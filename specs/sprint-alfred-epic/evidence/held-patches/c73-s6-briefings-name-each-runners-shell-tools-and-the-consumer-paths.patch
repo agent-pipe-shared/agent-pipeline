@@ -1,0 +1,257 @@
+diff --git a/harness/scripts/generate-agent-obligations.mjs b/harness/scripts/generate-agent-obligations.mjs
+index 6a727a3c7..d1d954f59 100644
+--- a/harness/scripts/generate-agent-obligations.mjs
++++ b/harness/scripts/generate-agent-obligations.mjs
+@@ -454,6 +454,26 @@ export function renderAgentObligations({ rootDir = REPO_ROOT } = {}) {
+   put();
+   for (const line of SCRIPT_SYNOPSES) put(`- \`node <plugin-root>/scripts/${line}\``);
+   put();
++
++  put("## 11. The runner's shell and tools, the consumer's paths, the edit and evidence routes");
++  put();
++  put("<!-- hand-maintained (C73 S6, AC-264): measured from the 2026-11-30 greenfield transcripts on all three");
++  put("     runners; role/working rules, not values a guard exports. -->");
++  put();
++  put("- **Shell per runner.** Antigravity on Windows runs Windows PowerShell 5: no `&&` (use one command per call),");
++  put("  `Get-ChildItem` instead of `ls -la`/`ls -R`, `Select-String` instead of `rg`/`grep`, `Get-Content` instead of");
++  put("  `cat`; `rg` is absent unless probed. Claude and Codex on WSL or Linux run the closed POSIX grammar of §1.");
++  put("  One command per call on every runner.");
++  put("- **Your own briefing and this file** are read with the runner's native Read tool (an absolute path) or the");
++  put("  admitted read form of §1; never open with `ls && git rev-parse` or `ls plugins`.");
++  put("- **Consumer paths.** A Pipeline script is named by the absolute plugin root the dispatch printed:");
++  put("  `node <plugin-root>/scripts/<script>.mjs`, never `plugins/pipeline-core/...` relative to a consumer project");
++  put("  (the plugin is not in its tree: module not found). A consumer briefing does not cite a plugin-internal ADR or doc path.");
++  put("- **Edit and read routes.** Change files with the Edit or Write tool, never a heredoc append or a shell redirect.");
++  put("  Read with the admitted forms: no `grep --include`, no `tail -c`, no `node -e` (write a script under `scratch/`).");
++  put("- **Evidence route.** `capture-evidence.mjs --out <file>` takes the repo-relative evidence path the briefing names,");
++  put("  never a temporary directory outside the repository; one `--out` per capture, never reuse a path for a second capture.");
++  put();
+   return `${lines.join("\n")}\n`;
+ }
+ 
+diff --git a/harness/scripts/generate-agent-obligations.test.mjs b/harness/scripts/generate-agent-obligations.test.mjs
+index 7f3866561..aaa674c7f 100644
+--- a/harness/scripts/generate-agent-obligations.test.mjs
++++ b/harness/scripts/generate-agent-obligations.test.mjs
+@@ -420,3 +420,52 @@ test("C30K-K18: the two GIT-03 refusal texts that name forms keep their exact by
+   const malformed = finishedCommitMessageFindings("feat(x): x\n\nDispatch: invented (elephant)\nAI-Assisted: true\n", opts).findings.find((finding) => finding.code === "GIT-03-DISPATCH-MALFORMED");
+   assert.equal(malformed.detail, "the final `Dispatch: invented (elephant)` entry is not an admitted work-package binding");
+ });
++
++// C73 S6 (AC-264): briefings name each runner's real shell and tools, the consumer's real paths, and the edit and evidence routes.
++function section11() {
++  const document = renderAgentObligations();
++  const start = document.indexOf("## 11. ");
++  assert.ok(start >= 0, "a section 11 on the runner's shell, tools and routes exists");
++  return document.slice(start);
++}
++
++test("C73 S6: section 11 names the Antigravity-on-Windows shell as PowerShell 5 and the POSIX grammar for Claude and Codex", () => {
++  const text = section11();
++  assert.match(text, /Antigravity on Windows[^\n]*Windows PowerShell 5/u);
++  assert.match(text, /no `&&`/u);
++  for (const form of ["Get-ChildItem", "Select-String", "Get-Content"]) assert.ok(text.includes(form), `${form} is named`);
++  assert.match(text, /`rg` is absent unless probed/u);
++  assert.match(text, /one command per call/iu);
++  assert.match(text, /Claude and Codex on WSL or Linux[^\n]*closed POSIX grammar/u);
++  assert.match(text, /own briefing[^\n]*native Read tool/u);
++  assert.match(text, /never open with `ls && git rev-parse`/u);
++});
++
++test("C73 S6: section 11 names the consumer path rule and the edit and evidence routes", () => {
++  const text = section11();
++  assert.match(text, /<plugin-root>[^\n]*never `plugins\/pipeline-core\/\.\.\.` relative to a consumer/u);
++  assert.match(text, /plugin-internal ADR/u);
++  assert.match(text, /Edit or Write/u);
++  assert.match(text, /never a heredoc append/u);
++  for (const form of ["grep --include", "tail -c", "node -e"]) assert.ok(text.includes(form), `${form} is named as not admitted`);
++  assert.match(text, /capture-evidence\.mjs --out[^\n]*repo-relative evidence path/u);
++  assert.match(text, /one `--out` per capture/u);
++});
++
++test("C73 S6: the Critic template names the plugin root and the commit-required step before critic-round prepare", () => {
++  const critic = readFileSync(join(REPO_ROOT, "templates", "prompts", "critic-review.md"), "utf8");
++  assert.doesNotMatch(critic, /`node plugins\/pipeline-core\/scripts\//u, "no relative plugin script command for a consumer");
++  assert.match(critic, /critic-round prepare[^\n]*commit-required/u);
++  assert.match(critic, /full-test-suite\.json[^\n]*full-test-suite\.log[^\n]*lifecycle\.json/u);
++  const vendored = readFileSync(join(REPO_ROOT, "plugins", "pipeline-core", "templates", "prompts", "critic-review.md"), "utf8");
++  assert.equal(vendored, critic);
++});
++
++test("C73 S6: the Goldfish template points at section 11 and the references state the shell and the commit step", () => {
++  const goldfish = readFileSync(join(REPO_ROOT, "templates", "prompts", "goldfish-task.md"), "utf8");
++  assert.match(goldfish, /agent-obligations\.md[^\n]*§11/u);
++  const reference = readFileSync(join(REPO_ROOT, "plugins", "pipeline-core", "skills", "pipeline-start", "references", "antigravity-native-dispatch.md"), "utf8");
++  assert.match(reference, /Windows PowerShell 5/u);
++  const continuation = readFileSync(join(REPO_ROOT, "plugins", "pipeline-core", "skills", "pipeline-start", "references", "implementation-continuation.md"), "utf8");
++  assert.match(continuation, /critic-round prepare[^\n]*commit-required/u);
++});
+diff --git a/plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.v1.json b/plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.v1.json
+index 642a1b88b..be47a130a 100644
+--- a/plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.v1.json
++++ b/plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.v1.json
+@@ -40,7 +40,7 @@
+     },
+     {
+       "path": "templates/prompts/critic-review.md",
+-      "rawSha256": "2393af318da8864d916f2c948e7f8c31073c5e0407440813f762f730556dfb43"
++      "rawSha256": "0d8dd8887be59055bb70faea16deea5c576200cd290a024d5a4948a5840a1447"
+     }
+   ]
+ }
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/antigravity-native-dispatch.md b/plugins/pipeline-core/skills/pipeline-start/references/antigravity-native-dispatch.md
+index 5b0a77b7f..51f3e6946 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/antigravity-native-dispatch.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/antigravity-native-dispatch.md
+@@ -101,6 +101,9 @@ transport only. Do not `define_subagent` a Pipeline role yourself; `dispatch-bri
+   reaches it verbatim. The child commits on its own branch; the Elephant's commit is the take-over above followed by the existing
+   `scripts/goldfish-host-commit-recover.mjs` plan/apply route. There is no Antigravity-only commit mechanism and no in-session
+   implementation by the Elephant as a sanctioned route.
++- **The child's shell (measured 2026-11-30, three-runner greenfield).** On Windows an Antigravity child runs Windows PowerShell 5: no `&&`
++  (one command per call), `Get-ChildItem`/`Select-String`/`Get-Content` for `ls`/`rg`/`cat`, and `rg` is absent unless probed. Every flash worker
++  and Critic child that opened with bash forms lost 2-3 steps. The briefing carries `agent-obligations.md` §11, which states this per runner.
+ - **Not measured, so not assumed.** The spelling of `modelName` beyond the two values above, the descriptor state of a killed or
+   failed child, descriptor timing, a hook at a child's end, and whether a global (Pipeline) hook install fires once or twice per child tool call.
+ 
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md b/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md
+index e083c3452..16e074e05 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md
+@@ -136,6 +136,9 @@ To continue a course after its first Critic round (takeover of an old batch, lin
+ delta request, refusal codes), follow the section
+ "Continuing a Critic course after the first round (PF-94)" in `skills/critic-review/SKILL.md`.
+ 
++`critic-round prepare` first stops on `commit-required` while the Verify evidence is uncommitted: commit exactly the printed `commitPaths` (typically
++`full-test-suite.json`, `full-test-suite.log` and `lifecycle.json`) in one evidence-only commit with the printed commit command, then rerun the identical command.
++
+ A delta round (round 2 and later) has ONE route: `node <plugin-root>/scripts/critic-delta-round.mjs --root <root> --spec <spec> --log <evidence log>
+ --out <evidence file> --input <delta input json> [--candidate <ref>] [--base <ref>] [--confirm-full-round] -- <diagnostic command>`. It runs the
+ diagnostic, registers it, writes the delta skeleton, adds the delta request and runs the dispatch preflight, and it stops at each point where
+diff --git a/plugins/pipeline-core/templates/prompts/agent-obligations.md b/plugins/pipeline-core/templates/prompts/agent-obligations.md
+index d5fd49aba..c78583103 100644
+--- a/plugins/pipeline-core/templates/prompts/agent-obligations.md
++++ b/plugins/pipeline-core/templates/prompts/agent-obligations.md
+@@ -311,3 +311,22 @@ The argv shape and the required flags of the scripts used most. `--help` of the
+ - `node <plugin-root>/scripts/push-prepare.mjs --by <name> --remote <remote> --destination refs/heads/<branch>`
+ - `node <plugin-root>/scripts/pipeline-state.mjs set-phase --phase <design|implementation> | approve-push [--by <name>] --remote <remote> --destination <ref> --proof-request <path> --proof-authority <path> --proof <path>`
+ 
++## 11. The runner's shell and tools, the consumer's paths, the edit and evidence routes
++
++<!-- hand-maintained (C73 S6, AC-264): measured from the 2026-11-30 greenfield transcripts on all three
++     runners; role/working rules, not values a guard exports. -->
++
++- **Shell per runner.** Antigravity on Windows runs Windows PowerShell 5: no `&&` (use one command per call),
++  `Get-ChildItem` instead of `ls -la`/`ls -R`, `Select-String` instead of `rg`/`grep`, `Get-Content` instead of
++  `cat`; `rg` is absent unless probed. Claude and Codex on WSL or Linux run the closed POSIX grammar of §1.
++  One command per call on every runner.
++- **Your own briefing and this file** are read with the runner's native Read tool (an absolute path) or the
++  admitted read form of §1; never open with `ls && git rev-parse` or `ls plugins`.
++- **Consumer paths.** A Pipeline script is named by the absolute plugin root the dispatch printed:
++  `node <plugin-root>/scripts/<script>.mjs`, never `plugins/pipeline-core/...` relative to a consumer project
++  (the plugin is not in its tree: module not found). A consumer briefing does not cite a plugin-internal ADR or doc path.
++- **Edit and read routes.** Change files with the Edit or Write tool, never a heredoc append or a shell redirect.
++  Read with the admitted forms: no `grep --include`, no `tail -c`, no `node -e` (write a script under `scratch/`).
++- **Evidence route.** `capture-evidence.mjs --out <file>` takes the repo-relative evidence path the briefing names,
++  never a temporary directory outside the repository; one `--out` per capture, never reuse a path for a second capture.
++
+diff --git a/plugins/pipeline-core/templates/prompts/critic-review.md b/plugins/pipeline-core/templates/prompts/critic-review.md
+index f409c0788..d20477a54 100644
+--- a/plugins/pipeline-core/templates/prompts/critic-review.md
++++ b/plugins/pipeline-core/templates/prompts/critic-review.md
+@@ -22,6 +22,7 @@ USAGE (Elephant)
+    reading code. Do not retype the rules here — a hand-copied second list
+    drifts from the guard that owns it.
+ 1. **Root-commit range is ordinary, never a recovery incident.** When the candidate has no parent, use the canonical empty-tree range `4b825dc642cb6eb9a060e54bf8d69288fbee4904..HEAD` and run `scripts/critic-dispatch-preflight.mjs` directly. Do not create a temporary branch, synthetic parent, or rewritten history. The preflight and packet paths support this exact range; only a real, typed preflight refusal is a blocker.
++1a. **`critic-round prepare` stops on `commit-required` before the Critic can start** when the Verify evidence is not yet committed. Commit exactly the `commitPaths` it prints in one evidence-only commit (typically `full-test-suite.json`, `full-test-suite.log` and `lifecycle.json`) with the commit command it printed (message-file route), then run the identical `critic-round prepare` command again. A Critic in a consumer project runs plugin scripts by `<plugin-root>` only.
+ 2. Model per MP-07, TIERED (harness/review-protocol.md §2.1 T0/T3/T4):
+    mechanical/deterministic diffs (lockfiles, generated artifacts, pure
+    formatting, zero semantic delta) auto-pass — no critic dispatch. Class-mittel
+@@ -343,10 +344,10 @@ Dispatch metadata (`roles/goldfish.md` GF-01 field 6, critic variant):
+ - **80 % checkpoint (all runners, all dispatches):** at about 80 % of the base tool budget, if the task is not done, stop editing, commit what is already green, write an interim report (done / remaining / next step) into the dispatch record (Critic: into its own `critic-notes.md`) and end the turn with that report; the dispatcher decides whether to grant more budget or dispatch a follow-up. Claude enforces this with a hook notice from `guard-dispatch-budget.mjs`; Codex and Antigravity have no authenticated budget adapter yet, so there it is this briefing duty.
+ - {{ADVISOR_DEMAND_LINE: if the Elephant has a current bounded Advisor demand, include verbatim: "Do not invoke or reuse the Advisor; consultation ownership remains with the Elephant" (MP-26) — else delete this line.}}
+ - {{RISKS_WITHOUT_BEHAVIOUR_LINE: ONLY when the Spec's risk trace table lists risks that no test path, command or stated residual covers (derived on read by `inspectSpecRiskTrace`, ids only), replace this whole line with `risks without behaviour: <ids>; inspect whether the delivered behaviour or a stated residual covers each`; otherwise delete this line. Never add Spec prose or a characterization.}}
+-- **Compact bootstrap (MUST):** besides the files this briefing names, read only `roles/critic.md` and `plugins/pipeline-core/skills/critic-review/references/critic-protocol.md`, and run the preflight exactly once (`node <plugin-root>/scripts/pipeline-start-preflight.mjs --role critic`). Open no other role, protocol or Pipeline document unless this briefing names it.
++- **Compact bootstrap (MUST):** besides the files this briefing names, read only `roles/critic.md` and `<plugin-root>/skills/critic-review/references/critic-protocol.md`, and run the preflight exactly once (`node <plugin-root>/scripts/pipeline-start-preflight.mjs --role critic`). Open no other role, protocol or Pipeline document unless this briefing names it.
+ - **Verify evidence is bound (MUST):** the Verify evidence of this review ({{EVIDENCE_PATHS}}) is bound to the candidate commit and tree it names; read it and check that binding, nothing more. Run nothing to confirm it: no test, Verify or browser run is needed or expected from you.
+ - **What you check (MUST):** the Spec's acceptance criteria ({{SPEC_PATH}}), the guardrails/constraints above ({{GUARDRAILS_PATHS}}) and the diff of the enumerated commits ({{COMMIT_SHAS}}). This briefing names everything the review needs, so no Pipeline source (the briefing builder, dispatch preparation, guard scripts) has to be read to learn what to check. Where the dispatch lists code paths shared across the parts of a split review (a `shared-path:` row in the envelope), name the defect class of every finding and check those shared paths for the same class.
+-- **Admitted commands (one per tool call, never a `;` chain):** the full id and the tree id of a commit are `git log -1 --format=%H%x20%T <commit>`; the SHA-256 of a file is `sha256sum <file>`; a derived digest of the correction input bindings comes from `node plugins/pipeline-core/scripts/critic-correction-input-bindings.mjs derive --root --base --head --out`, never from code you write yourself. Commit ids in this briefing are 12 character ids that git resolves: type them as given, never retype a longer value.
++- **Admitted commands (one per tool call, never a `;` chain):** the full id and the tree id of a commit are `git log -1 --format=%H%x20%T <commit>`; the SHA-256 of a file is `sha256sum <file>`; a derived digest of the correction input bindings comes from `node <plugin-root>/scripts/critic-correction-input-bindings.mjs derive --root --base --head --out`, never from code you write yourself. Commit ids in this briefing are 12 character ids that git resolves: type them as given, never retype a longer value.
+ 
+ If anything else was handed to you (explanations, "background", implementor
+ justifications, summaries of intent beyond the spec): do not read its content.
+diff --git a/plugins/pipeline-core/templates/prompts/goldfish-task.md b/plugins/pipeline-core/templates/prompts/goldfish-task.md
+index 22d57c0a8..22e3e0734 100644
+--- a/plugins/pipeline-core/templates/prompts/goldfish-task.md
++++ b/plugins/pipeline-core/templates/prompts/goldfish-task.md
+@@ -29,6 +29,7 @@ USAGE (Elephant)
+    budget that is also the stop condition. Do not retype the rules here — the
+    copy drifts, which is the defect the generated file exists to remove.
+    A repeat grammar refusal prints only a short list of admitted shapes; the complete list is the generated "Admitted shell shapes" block of the briefing, which opens with that short list and says that inline `node -e` code is refused (write a script file under scratch/ instead).
++   The runner's real shell and tools, the consumer's plugin-root paths and the edit and evidence routes are in `agent-obligations.md` §11 (Antigravity on Windows is Windows PowerShell 5, without `&&` or `rg`): name the briefing's own read form and evidence path in field 2/3, never an opening `ls && git rev-parse`.
+ 1. **One briefing, one independently verifiable outcome — or one coherent
+    correction assignment for a frozen batch.** The item owner receives analysis,
+    test cases, implementation and targeted checks together. Do not split those
+diff --git a/templates/prompts/agent-obligations.md b/templates/prompts/agent-obligations.md
+index d5fd49aba..c78583103 100644
+--- a/templates/prompts/agent-obligations.md
++++ b/templates/prompts/agent-obligations.md
+@@ -311,3 +311,22 @@ The argv shape and the required flags of the scripts used most. `--help` of the
+ - `node <plugin-root>/scripts/push-prepare.mjs --by <name> --remote <remote> --destination refs/heads/<branch>`
+ - `node <plugin-root>/scripts/pipeline-state.mjs set-phase --phase <design|implementation> | approve-push [--by <name>] --remote <remote> --destination <ref> --proof-request <path> --proof-authority <path> --proof <path>`
+ 
++## 11. The runner's shell and tools, the consumer's paths, the edit and evidence routes
++
++<!-- hand-maintained (C73 S6, AC-264): measured from the 2026-11-30 greenfield transcripts on all three
++     runners; role/working rules, not values a guard exports. -->
++
++- **Shell per runner.** Antigravity on Windows runs Windows PowerShell 5: no `&&` (use one command per call),
++  `Get-ChildItem` instead of `ls -la`/`ls -R`, `Select-String` instead of `rg`/`grep`, `Get-Content` instead of
++  `cat`; `rg` is absent unless probed. Claude and Codex on WSL or Linux run the closed POSIX grammar of §1.
++  One command per call on every runner.
++- **Your own briefing and this file** are read with the runner's native Read tool (an absolute path) or the
++  admitted read form of §1; never open with `ls && git rev-parse` or `ls plugins`.
++- **Consumer paths.** A Pipeline script is named by the absolute plugin root the dispatch printed:
++  `node <plugin-root>/scripts/<script>.mjs`, never `plugins/pipeline-core/...` relative to a consumer project
++  (the plugin is not in its tree: module not found). A consumer briefing does not cite a plugin-internal ADR or doc path.
++- **Edit and read routes.** Change files with the Edit or Write tool, never a heredoc append or a shell redirect.
++  Read with the admitted forms: no `grep --include`, no `tail -c`, no `node -e` (write a script under `scratch/`).
++- **Evidence route.** `capture-evidence.mjs --out <file>` takes the repo-relative evidence path the briefing names,
++  never a temporary directory outside the repository; one `--out` per capture, never reuse a path for a second capture.
++
+diff --git a/templates/prompts/critic-review.md b/templates/prompts/critic-review.md
+index f409c0788..d20477a54 100644
+--- a/templates/prompts/critic-review.md
++++ b/templates/prompts/critic-review.md
+@@ -22,6 +22,7 @@ USAGE (Elephant)
+    reading code. Do not retype the rules here — a hand-copied second list
+    drifts from the guard that owns it.
+ 1. **Root-commit range is ordinary, never a recovery incident.** When the candidate has no parent, use the canonical empty-tree range `4b825dc642cb6eb9a060e54bf8d69288fbee4904..HEAD` and run `scripts/critic-dispatch-preflight.mjs` directly. Do not create a temporary branch, synthetic parent, or rewritten history. The preflight and packet paths support this exact range; only a real, typed preflight refusal is a blocker.
++1a. **`critic-round prepare` stops on `commit-required` before the Critic can start** when the Verify evidence is not yet committed. Commit exactly the `commitPaths` it prints in one evidence-only commit (typically `full-test-suite.json`, `full-test-suite.log` and `lifecycle.json`) with the commit command it printed (message-file route), then run the identical `critic-round prepare` command again. A Critic in a consumer project runs plugin scripts by `<plugin-root>` only.
+ 2. Model per MP-07, TIERED (harness/review-protocol.md §2.1 T0/T3/T4):
+    mechanical/deterministic diffs (lockfiles, generated artifacts, pure
+    formatting, zero semantic delta) auto-pass — no critic dispatch. Class-mittel
+@@ -343,10 +344,10 @@ Dispatch metadata (`roles/goldfish.md` GF-01 field 6, critic variant):
+ - **80 % checkpoint (all runners, all dispatches):** at about 80 % of the base tool budget, if the task is not done, stop editing, commit what is already green, write an interim report (done / remaining / next step) into the dispatch record (Critic: into its own `critic-notes.md`) and end the turn with that report; the dispatcher decides whether to grant more budget or dispatch a follow-up. Claude enforces this with a hook notice from `guard-dispatch-budget.mjs`; Codex and Antigravity have no authenticated budget adapter yet, so there it is this briefing duty.
+ - {{ADVISOR_DEMAND_LINE: if the Elephant has a current bounded Advisor demand, include verbatim: "Do not invoke or reuse the Advisor; consultation ownership remains with the Elephant" (MP-26) — else delete this line.}}
+ - {{RISKS_WITHOUT_BEHAVIOUR_LINE: ONLY when the Spec's risk trace table lists risks that no test path, command or stated residual covers (derived on read by `inspectSpecRiskTrace`, ids only), replace this whole line with `risks without behaviour: <ids>; inspect whether the delivered behaviour or a stated residual covers each`; otherwise delete this line. Never add Spec prose or a characterization.}}
+-- **Compact bootstrap (MUST):** besides the files this briefing names, read only `roles/critic.md` and `plugins/pipeline-core/skills/critic-review/references/critic-protocol.md`, and run the preflight exactly once (`node <plugin-root>/scripts/pipeline-start-preflight.mjs --role critic`). Open no other role, protocol or Pipeline document unless this briefing names it.
++- **Compact bootstrap (MUST):** besides the files this briefing names, read only `roles/critic.md` and `<plugin-root>/skills/critic-review/references/critic-protocol.md`, and run the preflight exactly once (`node <plugin-root>/scripts/pipeline-start-preflight.mjs --role critic`). Open no other role, protocol or Pipeline document unless this briefing names it.
+ - **Verify evidence is bound (MUST):** the Verify evidence of this review ({{EVIDENCE_PATHS}}) is bound to the candidate commit and tree it names; read it and check that binding, nothing more. Run nothing to confirm it: no test, Verify or browser run is needed or expected from you.
+ - **What you check (MUST):** the Spec's acceptance criteria ({{SPEC_PATH}}), the guardrails/constraints above ({{GUARDRAILS_PATHS}}) and the diff of the enumerated commits ({{COMMIT_SHAS}}). This briefing names everything the review needs, so no Pipeline source (the briefing builder, dispatch preparation, guard scripts) has to be read to learn what to check. Where the dispatch lists code paths shared across the parts of a split review (a `shared-path:` row in the envelope), name the defect class of every finding and check those shared paths for the same class.
+-- **Admitted commands (one per tool call, never a `;` chain):** the full id and the tree id of a commit are `git log -1 --format=%H%x20%T <commit>`; the SHA-256 of a file is `sha256sum <file>`; a derived digest of the correction input bindings comes from `node plugins/pipeline-core/scripts/critic-correction-input-bindings.mjs derive --root --base --head --out`, never from code you write yourself. Commit ids in this briefing are 12 character ids that git resolves: type them as given, never retype a longer value.
++- **Admitted commands (one per tool call, never a `;` chain):** the full id and the tree id of a commit are `git log -1 --format=%H%x20%T <commit>`; the SHA-256 of a file is `sha256sum <file>`; a derived digest of the correction input bindings comes from `node <plugin-root>/scripts/critic-correction-input-bindings.mjs derive --root --base --head --out`, never from code you write yourself. Commit ids in this briefing are 12 character ids that git resolves: type them as given, never retype a longer value.
+ 
+ If anything else was handed to you (explanations, "background", implementor
+ justifications, summaries of intent beyond the spec): do not read its content.
+diff --git a/templates/prompts/goldfish-task.md b/templates/prompts/goldfish-task.md
+index 22d57c0a8..22e3e0734 100644
+--- a/templates/prompts/goldfish-task.md
++++ b/templates/prompts/goldfish-task.md
+@@ -29,6 +29,7 @@ USAGE (Elephant)
+    budget that is also the stop condition. Do not retype the rules here — the
+    copy drifts, which is the defect the generated file exists to remove.
+    A repeat grammar refusal prints only a short list of admitted shapes; the complete list is the generated "Admitted shell shapes" block of the briefing, which opens with that short list and says that inline `node -e` code is refused (write a script file under scratch/ instead).
++   The runner's real shell and tools, the consumer's plugin-root paths and the edit and evidence routes are in `agent-obligations.md` §11 (Antigravity on Windows is Windows PowerShell 5, without `&&` or `rg`): name the briefing's own read form and evidence path in field 2/3, never an opening `ls && git rev-parse`.
+ 1. **One briefing, one independently verifiable outcome — or one coherent
+    correction assignment for a frozen batch.** The item owner receives analysis,
+    test cases, implementation and targeted checks together. Do not split those
