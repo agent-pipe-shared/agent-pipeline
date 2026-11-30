@@ -6,11 +6,10 @@ import { existsSync, lstatSync, realpathSync, statSync, readFileSync as w04ReadF
 import { basename, dirname, isAbsolute, join, relative, resolve, sep, dirname as w04Dirname } from "node:path";
 import { machinePlaneFilePath } from "../machine-plane.mjs";
 import { writeTargetPath } from "../tool-write-target.mjs";
-import { ONBOARDING_CONSENT_MARK_SCRIPT, PARTIAL_LIFECYCLE_INCIDENT_REPORT_PATH, PARTIAL_LIFECYCLE_SCRATCH_DIR, RESTART_RESUME_HINT_INPUT_PATH, RESUME_HINT_SCRIPT, WRITE_TOOLS } from "./constants.mjs";
+import { PARTIAL_LIFECYCLE_INCIDENT_REPORT_PATH, PARTIAL_LIFECYCLE_SCRATCH_DIR, RESTART_RESUME_HINT_INPUT_PATH, RESUME_HINT_SCRIPT, WRITE_TOOLS } from "./constants.mjs";
 import { isPathWithinRealpathedRoot, isProjectWritePath } from "./path-containment.mjs";
 import { simpleWords } from "./shell-grammar.mjs";
 import { isNodeInterpreterWord, sameNativePath } from "../path-spelling.mjs";
-import { verdict } from "./verdict.mjs";
 
 // ALFRED-QP3 (W0-4 F-2): the lane admits EXACTLY these three first path segments -- backlog, docs AND scratch -- and no
 // other. The earlier prose named two; the tracked tests (QP3-4*) now pin all three, including that a traversal out of
@@ -575,28 +574,4 @@ export function isIntakeLifecycleScratchMkdir(command, root, dependencies = {}) 
 
 function onboardingConsentMarkerPath(root, sessionId) {
   return join(root, ".claude", `.pipeline-install-consent-${sessionId}.json`);
-}
-
-function onboardingConsentBlocked(input, root) {
-  const toolName = String(input?.tool_name ?? "");
-  if (!WRITE_TOOLS.includes(toolName)) return null;
-  const sessionId = typeof input?.session_id === "string" && input.session_id !== ""
-    ? input.session_id
-    : null;
-  if (!sessionId) return null;
-  const markerPath = onboardingConsentMarkerPath(root, sessionId);
-  const exists = existsSync(markerPath);
-  if (exists) return null;
-  const command = `node "${ONBOARDING_CONSENT_MARK_SCRIPT}" record --root "${root}" --session-id "${sessionId}" --answer yes`;
-  // C73 S7c (S12 follow-up): the decline carries the user's own words exactly like the preflight's declineRecordAction; a decline ends the Pipeline's say in a folder that never
-  // enrolled, so it is followed by native work, not by a retry of this write. A folder that already enrolled refuses the decline record: the consent marker is not its gate.
-  const commandNo = `node "${ONBOARDING_CONSENT_MARK_SCRIPT}" record --root "${root}" --session-id "${sessionId}" --answer no --quote "<the-user-answer-verbatim>"`;
-  return verdict(
-    2,
-    "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-ONBOARDING-CONSENT-REQUIRED: "
-      + `Ask the user, then run this consent-record action with the observed answer:\n${command}\n`
-      + `(or, when the user declines, record it once with their answer word for word in place of the quote slot: ${commandNo})\n`
-      + "After recording yes, retry the identical write action. After a decline, work natively at once: no Pipeline gate, no Goldfish, no question again. "
-      + "A folder that has already enrolled refuses the decline record and the consent marker is not the gate there: do not retry, run the preflight and follow its next step.\n",
-  );
 }

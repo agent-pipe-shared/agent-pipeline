@@ -522,18 +522,13 @@ test("C73-S12: the start skill and its consent reference say a decline means nat
 
 // C73 S7c (S12 follow-up, AC-264 closest): the lifecycle guard's own consent text (lib/guard/write-scope.mjs, GUARD-ONBOARDING-CONSENT-REQUIRED) must match S12: the decline
 // command carries the verbatim quote slot exactly like the preflight's declineRecordAction, a decline is followed by native work (never by "retry the identical write"), and an
-// enrolled root is told that the decline record refuses there. MEASURED while writing this case: that text is NOT reachable today -- `onboardingConsentBlocked` has no call site
-// (not in this module, not in guard-lifecycle-ready.mjs, and it had none in the monolith before the split) -- so the reachable behaviour is pinned beside the text: a folder that
+// enrolled root is told that the decline record refuses there. MEASURED while writing this case: that text was NOT reachable -- `onboardingConsentBlocked` had no call site
+// (not in guard-lifecycle-ready.mjs, and none in the monolith before the split) -- so C73 FA deleted it and the case now pins its absence plus the reachable behaviour: a folder that
 // never enrolled lets the identical write through before and after the decline record, and an enrolled root shows GUARD-LIFECYCLE-NOT-READY, never the consent text.
-test("C73 S7c: the guard's consent text names the decline command with the quote slot and no retry loop, and the reachable behaviour is the measured one", async () => {
+test("C73 S7c: the unreachable lifecycle-guard consent text is gone, and the reachable behaviour is the measured one", async () => {
   const source = readFileSync(fileURLToPath(new URL("../lib/guard/write-scope.mjs", import.meta.url)), "utf8");
-  const text = source.slice(source.indexOf("function onboardingConsentBlocked("), source.indexOf("\n}\n", source.indexOf("function onboardingConsentBlocked(")));
-  assert.match(text, /--answer no --quote "<the-user-answer-verbatim>"/u, "the decline command carries the quote slot, as declineRecordAction does");
-  assert.match(text, /--answer yes`;/u, "the yes command is unchanged");
-  assert.doesNotMatch(text, /After recording yes or no, retry the identical write action/u, "no retry loop after a decline");
-  assert.match(text, /After recording yes, retry the identical write action/u);
-  assert.match(text, /After a decline[^"]*work natively/u);
-  assert.match(text, /already enrolled[^"]*not the gate/u, "an enrolled root is told the consent marker is not its gate");
+  assert.doesNotMatch(source, /onboardingConsentBlocked/u, "the never-called consent text builder is deleted; consent is enforced by hooks/onboarding-consent-guard.mjs");
+  assert.doesNotMatch(source, /GUARD-ONBOARDING-CONSENT-REQUIRED/u, "no second, unreachable copy of the consent refusal text lives in the lifecycle guard");
   const { evaluateLifecycleReadyGuard } = await import("../hooks/guard-lifecycle-ready.mjs");
   const write = { tool_name: "Edit", session_id: "s1", tool_input: { file_path: "src/app.js" } };
   gitFolder((root) => {

@@ -150,4 +150,4 @@ The hashes bind this generated page to the exact manifest bytes it read.
 | Claude Code | `<plugin root>/hooks/hooks.json` | `7884b694050526e3a8abb7ba16876869f7c653d63e45d5e146b9c268c1d9d524` |
 | Codex | `<plugin root>/hooks/codex-hooks.json` | `e1c90d4481c6fb67d98c775e18c91a3b641317e3125b831aa64c13db07eb6379` |
 | Antigravity | `<plugin root>/hooks.json` | `38a8af5f8bacface9ad5e1e3086167098e77f95408f989ccd97d404fc9feb36f` |
-| Claude Code (dispatcher table) | `<plugin root>/hooks/pretool-guard-table.mjs` | `5e952db0160538f615e3763eafb2c29cd74f037a25833708f4cda31cc1c1e18a` |
+| Claude Code (dispatcher table) | `<plugin root>/hooks/pretool-guard-table.mjs` | `595321c525c7252889641cb0a6acd5a7e460d033e05b40c103342cef9054c52b` |

@@ -32,6 +32,7 @@ import * as preCommit from "../../scripts/pre-commit-hook-install.mjs";
 import * as commitMsg from "../../scripts/commit-msg-hook-install.mjs";
 import { inspectGitHookSourceSnapshot } from "../git-hook-runtime-snapshot.mjs";
 import { checkCloneProvisioning } from "../../scripts/check-clone-provisioning.mjs";
+import { sourceCheckoutGate } from "./source-checkout-gate.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..", "..", "..", "..");
@@ -439,7 +440,11 @@ test("P7 keep: Goldfish and Critic never receive or execute the refresh under th
   }
 });
 
-test("P7 keep: a soft status caused by a FAILED self-application attestation never gets the refresh (with or without a version mismatch)", async () => {
+// The self-application attestation only runs where the plugin root sits in a Git checkout (`pluginRootHasSelfApplicationGit`, lib/self-application-attestation-gate.mjs:
+// `<root>/.git`); an installed marketplace copy has no `.git`, the attestation is skipped by design and the injected rejected observation is never consulted, so a plain
+// version mismatch correctly offers the refresh there. The case measures a failed attestation, which cannot occur in a gitless installed copy: skip it there.
+const attestationRuns = sourceCheckoutGate(repoRoot, [".git"]);
+test("P7 keep: a soft status caused by a FAILED self-application attestation never gets the refresh (with or without a version mismatch)", { skip: attestationRuns.skip }, async () => {
   for (const installedVersion of ["0.4.4+test", "0.4.5+test"]) {
     for (const role of ["elephant", undefined]) {
       const { result } = await run({ role, hooks: STALE_TWO, installedVersion, observation: rejectedObservation });
