@@ -249,10 +249,12 @@ function sanctionedPrepareDispatchDesignReviewArgs(args, root) {
       companions += 1;
       continue;
     }
-    if (seen.has(flag)) return false;
-    seen.add(flag);
+    // C72 W6-FL (C57): the approval scripts spell the feature `--feature-id`, and prepare-dispatch reads that as `--feature` (W5-A); both are ONE flag here, so together they are a duplicate.
+    const name = flag === "--feature-id" ? "--feature" : flag;
+    if (seen.has(name)) return false;
+    seen.add(name);
     if (flag === "--root") { if (value !== root) return false; }
-    else if (flag === "--feature") { if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(value)) return false; }
+    else if (name === "--feature") { if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(value)) return false; }
     else if (flag === "--prd" || flag === "--spec" || flag === "--previous") { if (!relPath(value)) return false; }
     else if (flag === "--previous-commit" || flag === "--ruleset-sha") { if (!/^[a-f0-9]{7,64}$/u.test(value)) return false; }
     else if (flag === "--model-id" || flag === "--effort") { if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/u.test(value)) return false; }

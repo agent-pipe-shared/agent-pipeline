@@ -718,6 +718,26 @@ export function proofFlagsMatchMirror(flags, expected, platform = process.platfo
     && proofPathSameMeaning(flags.proof, expected.proof, platform);
 }
 
+/**
+ * C72 W6-FL (C66 residual): a candidate that is NOT the expected path by meaning but IS once the letter case and a `\\?\` long-path prefix are ignored differs from the printed
+ * path in spelling only (win32 only: POSIX paths are case-sensitive and a prefix means nothing there, so a case difference there names another path). It is never admitted: the proof
+ * binds the exact path. The answer only names the cause of the refusal.
+ */
+export function proofPathSpellingOnly(candidate, expected, platform = process.platform) {
+  if (platform !== "win32" || typeof candidate !== "string" || typeof expected !== "string") return false;
+  const bare = candidate.replace(/^(?:\\\\|\/\/)\?[\\/]/u, "");
+  if (!win32Path.isAbsolute(bare) || !win32Path.isAbsolute(expected)) return false;
+  if (bare === candidate && proofPathSameMeaning(candidate, expected, "win32")) return false;
+  return win32Path.resolve(bare).toLowerCase() === win32Path.resolve(expected).toLowerCase();
+}
+
+/** The refusal of a mirror flag set in which a flag is spelled differently from its printed path only; null when no flag is (the route is then judged as before). */
+export function mirrorSpellingOnlyRefusal(flags, expected, platform = process.platform) {
+  const spelled = [[flags["proof-request"], expected.request], [flags["proof-authority"], expected.authority], [flags.proof, expected.proof]];
+  return spelled.some(([candidate, printed]) => proofPathSpellingOnly(candidate, printed, platform))
+    ? { ok: false, code: "CRITICAL-PROOF-EXTERNAL-PATH", cause: "spelling-only" } : null;
+}
+
 function localPushScratchJson(dir, value, expectedPath) {
   if (!proofPathSameMeaning(value, expectedPath)) {
     return { ok: false, code: "CRITICAL-PROOF-SCRATCH-PATH" };
@@ -749,7 +769,7 @@ function localMirrorScratchArtifacts(dir, flags, kind) {
   const common = defaultGitCommonDir(dir);
   if (!common.ok) return null;
   const expected = criticalScratchArtifactPaths(dir, common.path, kind);
-  if (!proofFlagsMatchMirror(flags, expected)) return null;
+  if (!proofFlagsMatchMirror(flags, expected)) return mirrorSpellingOnlyRefusal(flags, expected);
   const anchor = repoScopedPushKeyAnchor(dir, common.path);
   if (anchor === null) return { ok: false, code: "CRITICAL-PROOF-LOCAL-ANCHOR-UNAVAILABLE" };
   const request = localPushScratchJson(dir, flags["proof-request"], expected.request);

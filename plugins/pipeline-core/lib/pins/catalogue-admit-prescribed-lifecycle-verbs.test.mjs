@@ -909,3 +909,48 @@ test("D41 feature-package registrar: the existing admitted shapes and path refus
     }
   });
 });
+
+// ---- C72 W6-FL (C57 rest): the alias flag spellings W5-A added get the same guard verdict as the printed spelling, and nothing is newly admitted ----
+const prepareScript = join(scriptsDir, "prepare-dispatch.mjs");
+const approvalScript = join(scriptsDir, "po-human-approval.mjs");
+const designReview = (f, featureFlag, ...extra) => scriptAction(prepareScript, "design-review", "--root", f.root, featureFlag, f.featureId, "--prd", f.sources.prd.path, "--spec", f.sources.spec.path, ...extra);
+
+test("C72 W6-FL prepare-dispatch design-review: --feature-id is admitted exactly like --feature; both together, a bad id and every other verb stay refused", () => {
+  withFixture("feature", f => {
+    bothAdmit(designReview(f, "--feature"), f, "the printed spelling");
+    bothAdmit(designReview(f, "--feature-id"), f, "the alias spelling");
+    bothAdmit(designReview(f, "--feature-id", "--out", "scratch/briefing.md", "--ruleset-sha", "abcdef1"), f, "the alias with the optional flags");
+    bothRefuse(designReview(f, "--feature-id", "--feature", f.featureId), f, "both spellings are one flag: a duplicate");
+    bothRefuse(scriptAction(prepareScript, "design-review", "--root", f.root, "--feature-id", "--bad id", "--prd", f.sources.prd.path, "--spec", f.sources.spec.path), f, "an id outside the id shape");
+    bothRefuse(scriptAction(prepareScript, "design-review", "--root", f.root, "--feature-id", f.featureId, "--prd", f.sources.prd.path, "--spec", f.sources.spec.path, "--extra", "x"), f, "an unknown flag next to the alias");
+    bothRefuse(scriptAction(prepareScript, "goldfish", "--root", f.root, "--feature-id", f.featureId, "--prd", f.sources.prd.path, "--spec", f.sources.spec.path), f, "the alias on another verb");
+    bothRefuse(scriptAction(prepareScript, "critic", "--root", f.root, "--feature-id", f.featureId, "--prd", f.sources.prd.path, "--spec", f.sources.spec.path), f, "the alias on the critic verb");
+  });
+});
+
+test("C72 W6-FL reader-review, sign-intent, approve, prepare and verify: the alias spelling gets the SAME verdict as the printed one (no new admission, no new refusal)", async () => {
+  const { isHumanPoSigningCommand } = await import("../guard/po-commands.mjs");
+  const { USAGE } = await import("../../scripts/po-human-approval-part-1.mjs");
+  assert.match(USAGE, /--request <repo-scratch-relative-path> \(alias: --proof-request\)/u, "the usage names both spellings of the sign-intent request flag");
+  assert.match(USAGE, /--feature for --feature-id wherever --feature-id is shown/u, "the usage names both spellings of the feature flag");
+  withFixture("feature", f => {
+    const same = (label, printed, alias) => {
+      assert.equal(admitted(alias, f), admitted(printed, f), `${label}: catalogue verdict`);
+      assert.equal(guardCode(alias, f), guardCode(printed, f), `${label}: real guard verdict`);
+    };
+    const reader = (flag) => scriptAction(prepareScript, "reader-review", "--root", f.root, flag, f.featureId, "--candidate", "a".repeat(40));
+    same("reader-review --feature-id", reader("--feature"), reader("--feature-id"));
+    const directory = join(f.root, "..", "external-approval-dir");
+    const approval = (verb, ...rest) => scriptAction(approvalScript, verb, "--repo-root", f.root, "--directory", directory, ...rest);
+    for (const verb of ["prepare", "approve", "verify"]) same(`${verb} --feature`, approval(verb, "--feature-id", f.featureId), approval(verb, "--feature", f.featureId));
+    same("sign-intent --proof-request", scriptAction(approvalScript, "sign-intent", "--repo-root", f.root, "--request", "scratch/x-request.json"), scriptAction(approvalScript, "sign-intent", "--repo-root", f.root, "--proof-request", "scratch/x-request.json"));
+    // The signing verbs stay the person's own whichever spelling names the request or the feature.
+    for (const [verb, rest] of [["sign-intent", ["--request", "scratch/x-request.json"]], ["sign-intent", ["--proof-request", "scratch/x-request.json"]],
+      ["approve", ["--feature-id", f.featureId]], ["approve", ["--feature", f.featureId]]]) {
+      assert.equal(isHumanPoSigningCommand(render(scriptAction(approvalScript, verb, "--repo-root", f.root, "--directory", directory, ...rest)), f.root), true, `${verb} ${rest[0]}`);
+    }
+    for (const verb of ["prepare", "verify"]) {
+      assert.equal(admitted(approval(verb, "--feature", f.featureId), f), false, `${verb} --feature is not newly admitted`);
+    }
+  });
+});

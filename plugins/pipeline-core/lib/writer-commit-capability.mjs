@@ -9,8 +9,12 @@
  * common directory (HMAC-authenticated, key in the same store). The pre-commit hook admits a staged protected path only when
  * its staged blob hashes to a recorded digest (`writerCommitAdmission`, lib/protected-test-paths.mjs, the consumer in the
  * shape of the G20-55 closed-continuity admission). Nothing here is a signature: the capability is a statement by the writer
- * about its own output, so it can never cover a path it did not write, a gate-strength path (GS-*) or a shipped-baseline
- * path (hooks, guard libraries, the protected baseline itself); those are excluded at arming.
+ * about its own output, so it can never cover a path it did not write or a shipped-baseline path (hooks, guard libraries,
+ * the protected baseline itself); those are excluded at arming. A gate-strength path (GS-*) is excluded too, with exactly
+ * two exceptions (ADR-0096; `WRITER_GATE_STRENGTH_IDS`, lib/protected-test-paths-core.mjs): `materialize-architecture` may arm
+ * its own GS-17 output, and `approve-plan` may arm the GS-16 rewrite of an EXISTING boundary policy, which the pre-commit hook
+ * admits only when the staged bytes are exactly what the CURRENT approved design derives (the same design-approval proof the
+ * close walk applies, C72 W5-A). Every other gate-strength change at commit still needs the human-guard override.
  *
  * Entry points (stable; the one-shot close calls them):
  *   armWriterCommitCapability({ rootDir, writer, rerun, files: [{ path, sha256 }] })  the shared mechanism
@@ -127,7 +131,8 @@ export function armWriterCommitCapability({ rootDir, writer, rerun, files, nowMs
     const rule = protectedTestPathRuleFor(rules, file.path);
     let gate = null;
     try { gate = gateStrengthRuleFor(file.path, root); } catch { gate = null; }
-    // ADR-0096: the one writer of a gate definition may arm its own output, and only the gate ids the closed map names for it.
+    // ADR-0096: a writer the closed map names (`materialize-architecture` for GS-17, `approve-plan` for GS-16) may arm its own output, only for the gate ids the map lists for it. Arming is not admission: for GS-16 the hook still
+    // admits the staged bytes only when they equal the current design-approved rewrite of the tracked policy (C72 W5-A); every other gate-strength path stays excluded here and keeps the human-guard override.
     const ownGate = gate !== null && writerGateIds.includes(gate.id);
     if ((gate && !ownGate) || (rule && (staticIds.has(rule.id) || rule.id === "PB-BASELINE-UNAVAILABLE"))) { excluded.push(file.path); continue; }
     armed.push(file);

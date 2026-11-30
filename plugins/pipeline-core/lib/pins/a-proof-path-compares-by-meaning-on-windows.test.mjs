@@ -91,3 +91,61 @@ test("C72 W5-A: the cause table names a spelling-only difference, with its repai
   assert.doesNotMatch(criticalProofRefusalHint("CRITICAL-PROOF-EXTERNAL-PATH", "", null, "no-such-cause"), /Cause:/u, "an unknown cause adds nothing");
   assert.doesNotMatch(criticalProofRefusalHint("CRITICAL-ACTION-PROOF-EXPIRED", "", null, "spelling-only"), /Cause: spelling-only/u, "only the external-path refusal carries a cause");
 });
+
+// C72 W6-FL (C66 residual, producer half): the refusal of a proof path that differs from the printed mirror path only in spelling carries the cause `spelling-only`.
+// It stays a refusal: the proof binds the exact path, so a spelling-only difference is never admitted and never called `inside-repository`.
+const SPELLING = (spell) => ({ "proof-request": spell(MIRROR.request), "proof-authority": spell(MIRROR.authority), proof: spell(MIRROR.proof) });
+const upperFolder = (value) => value.replace("\\private\\", "\\PRIVATE\\");
+const longPrefix = (value) => `\\\\?\\${value}`;
+
+test("C72 W6-FL: proofPathSpellingOnly is true only for a letter-case or long-path-prefix difference on win32", () => {
+  assert.equal(typeof c344.proofPathSpellingOnly, "function");
+  const only = (candidate) => c344.proofPathSpellingOnly(candidate, MIRROR.request, "win32");
+  assert.equal(only(upperFolder(MIRROR.request)), true, "folder case");
+  assert.equal(only(MIRROR.request.replace("push-request.json", "PUSH-Request.JSON")), true, "file case");
+  assert.equal(only(longPrefix(MIRROR.request)), true, "long-path prefix");
+  assert.equal(only(longPrefix(upperFolder(MIRROR.request))), true, "long-path prefix and case together");
+  assert.equal(only(slashes(upperFolder(MIRROR.request))), true, "forward slashes with a case difference");
+});
+
+test("C72 W6-FL: the controls are never spelling-only: the same meaning, another path, another drive, a relative path, a non-string, POSIX", () => {
+  const only = (candidate, expected = MIRROR.request, platform = "win32") => c344.proofPathSpellingOnly(candidate, expected, platform);
+  assert.equal(only(MIRROR.request), false, "exact");
+  assert.equal(only(slashes(MIRROR.request)), false, "slashes are the same meaning, not a spelling difference");
+  assert.equal(only(lowerDrive(MIRROR.request)), false, "the drive-letter case is the same meaning");
+  assert.equal(only(MIRROR.authority), false, "another file");
+  assert.equal(only("D:\\Users\\tester\\repo\\private\\mirror\\push-request.json"), false, "another drive");
+  assert.equal(only("C:\\Users\\tester\\elsewhere\\push-request.json"), false, "another folder");
+  assert.equal(only("private\\MIRROR\\push-request.json"), false, "relative");
+  assert.equal(only(undefined), false);
+  assert.equal(only(null), false);
+  assert.equal(only(42), false);
+  assert.equal(only(MIRROR.request, undefined), false);
+  assert.equal(only("/REPO/private/mirror/a.json", "/repo/private/mirror/a.json", "linux"), false, "on POSIX a case difference names another path");
+  assert.equal(only("\\\\?\\/repo/a.json", "/repo/a.json", "linux"), false, "a long-path prefix means nothing on POSIX");
+});
+
+test("C72 W6-FL: a mirror flag set with one spelling-only flag is refused with the cause spelling-only, never admitted, never inside-repository", async () => {
+  assert.equal(typeof c344.mirrorSpellingOnlyRefusal, "function");
+  for (const spell of [upperFolder, longPrefix, (value) => longPrefix(upperFolder(value))]) {
+    const refusal = c344.mirrorSpellingOnlyRefusal(SPELLING(spell), MIRROR, "win32");
+    assert.equal(refusal?.ok, false, "a refusal, never an admission");
+    assert.equal(refusal?.code, "CRITICAL-PROOF-EXTERNAL-PATH");
+    assert.equal(refusal?.cause, "spelling-only");
+  }
+  // One flag is enough, and the two exact siblings do not hide it behind a false cause.
+  const one = c344.mirrorSpellingOnlyRefusal({ ...SPELLING((value) => value), proof: upperFolder(MIRROR.proof) }, MIRROR, "win32");
+  assert.equal(one?.cause, "spelling-only");
+  const { criticalProofRefusalHint } = await import("../../scripts/pipeline-state-c34-11.mjs");
+  const hint = criticalProofRefusalHint(one.code, "", null, one.cause);
+  assert.match(hint, /Cause: spelling-only\./u);
+  assert.doesNotMatch(hint, /inside-repository/u);
+});
+
+test("C72 W6-FL: no spelling-only cause for an exact, a same-meaning, an external or a missing flag set (the route is unchanged)", () => {
+  for (const flags of [SPELLING((value) => value), SPELLING(slashes), SPELLING(lowerDrive), {}, { "proof-request": "scratch/push-request.json" },
+    { "proof-request": "D:\\elsewhere\\a.json", "proof-authority": "D:\\elsewhere\\b.json", proof: "D:\\elsewhere\\c.json" }]) {
+    assert.equal(c344.mirrorSpellingOnlyRefusal(flags, MIRROR, "win32"), null, JSON.stringify(flags));
+  }
+  assert.equal(c344.mirrorSpellingOnlyRefusal(SPELLING(upperFolder), MIRROR, "linux"), null, "on POSIX the route is unchanged");
+});
