@@ -1,0 +1,214 @@
+diff --git a/plugins/pipeline-core/lib/architecture-design.mjs b/plugins/pipeline-core/lib/architecture-design.mjs
+index a8ab926d0..97e08bd53 100644
+--- a/plugins/pipeline-core/lib/architecture-design.mjs
++++ b/plugins/pipeline-core/lib/architecture-design.mjs
+@@ -18,6 +18,7 @@ import { initialGreenfieldMapTargets } from "./architecture-map-scaffold.mjs";
+ import { resolveModuleForPath } from "./architecture-module-inventory.mjs";
+ import { readConsumerVerifyConfiguration } from "./consumer-verify.mjs";
+ import { architectureOverview, renderArchitectureOverview } from "./architecture-overview.mjs";
++import { writerCommitRoute } from "./writer-commit-capability.mjs";
+ const moduleSchema = JSON.parse(readFileSync(new URL("../schemas/pipeline.module-inventory.v1.json", import.meta.url), "utf8"));
+ 
+ export const ARCHITECTURE_DESIGN_SCHEMA = "pipeline.architecture-design.v1";
+@@ -939,7 +940,7 @@ export function architectureCommitStep(rootDir, extraPaths = []) {
+   }
+   const uncommittedPaths = status.stdout.split("\0").filter(Boolean).map(entry => entry.slice(3)).sort();
+   if (uncommittedPaths.length === 0) return { uncommittedPaths, commitStep: null };
+-  return { uncommittedPaths, commitStep: `The materialized architecture is not committed yet; commit it so the audit trail holds it: git add -- ${uncommittedPaths.join(" ")} ; then commit with a Conventional Commit message (for example docs(architecture): materialize the approved architecture design) through the project's commit route, before implementation starts.` };
++  return { uncommittedPaths, commitStep: writerCommitRoute(uncommittedPaths, "docs(architecture): materialize the approved architecture design", { rootDir }) };
+ }
+ 
+ export function materializeArchitectureDesign(rootDir, { lock, ...inspectDeps } = {}) {
+diff --git a/plugins/pipeline-core/lib/architecture-public-greenfield-route.test.mjs b/plugins/pipeline-core/lib/architecture-public-greenfield-route.test.mjs
+index c50eab3ce..a4aa6a657 100644
+--- a/plugins/pipeline-core/lib/architecture-public-greenfield-route.test.mjs
++++ b/plugins/pipeline-core/lib/architecture-public-greenfield-route.test.mjs
+@@ -7,6 +7,10 @@ import test from 'node:test';
+ import * as fixture from './architecture-prospective-materialization.fixture.mjs';
+ import { inspectArchitectureEntryReadiness } from './architecture-entry-readiness.mjs';
+ import { architectureCommitStep, inspectArchitectureDesign, inspectClosedFeatureArchitecture } from './architecture-design.mjs';
++import { stage0Footprint } from './stage0-commit-footprint.mjs';
++import * as writerCommit from './writer-commit-capability.mjs';
++
++const writerCommitRoute = (paths, message) => writerCommit.writerCommitRoute(paths, message);
+ import { observeArchitectureAdoptionOrientation } from './architecture-adoption-orientation.mjs';
+ import { checkPlanningAdoptionDisposition, resolveAdoptionState } from '../scripts/architecture-adoption.mjs';
+ 
+@@ -115,12 +119,36 @@ test('G20-36 materialize-architecture names the exact commit step while the mate
+   // The prose commit step is `commitStep`; `nextAction` stays reserved for the structured action guided drivers execute.
+   assert.match(output.commitStep, /git add -- .*architecture\/design-materialization\.json/u);
+   assert.match(output.commitStep, /commit/u);
++  // C73 S5d (AC-264): the step is a full ready route (the writer commit capability's message-file form, trailers included), not "the project's commit route".
++  assert.match(output.commitStep, /git commit -F scratch\/commit-msg\/writer-output\.txt -- /u);
++  assert.equal(output.commitStep.includes("project's commit route"), false, output.commitStep);
++  // The trailer named is the one the stage-0 bound admits for exactly this footprint (measured on the real files, not assumed): stage-0 within the bound, else the design-phase form.
++  const footprint = stage0Footprint(output.uncommittedPaths.map(path => ({ path, lines: readFileSync(join(f.dir, path), 'utf8').split('\n').length - 1 })));
++  const within = footprint.files <= 3 && footprint.lines <= 60;
++  assert.equal(output.commitStep.includes('"Dispatch: stage-0 (elephant)"'), within, output.commitStep);
++  assert.equal(output.commitStep.includes('"Dispatch: design (elephant)"'), !within, output.commitStep);
++  if (!within) assert.match(output.commitStep, /count against the stage-0 bound/u);
+   assert.equal(output.nextAction, undefined, 'no prose nextAction for a guided driver to stop on');
+   fixture.git(f, 'add', '--', ...output.uncommittedPaths);
+   fixture.git(f, 'commit', '-q', '-m', 'docs(architecture): commit the materialized architecture\n\nDispatch: stage-0 (elephant)\nAI-Assisted: true');
+   assert.deepEqual(architectureCommitStep(f.dir), { uncommittedPaths: [], commitStep: null });
+ });
+ 
++// C73 S5d: exempt paths (any number) and up to 3 counted files keep the stage-0 trailer; over the bound the route switches to the design-phase trailer in groups of at most 10 paths. The bound itself is never widened.
++test('C73 S5d writerCommitRoute names the trailer the stage-0 bound admits for the footprint', () => {
++  const exempt = Array.from({ length: 12 }, (_, i) => `architecture/map/m${i}.md`);
++  const within = writerCommitRoute([...exempt, 'project/ref/a.json', 'project/ref/b.json'], 'docs(architecture): x');
++  assert.match(within, /"Dispatch: stage-0 \(elephant\)"/u, within);
++  assert.equal(within.includes('design (elephant)'), false, within);
++  assert.equal(within.includes('stage-0 bound'), false, within);
++  const over = writerCommitRoute([...exempt, 'project/ref/a.json', 'project/ref/b.json', 'project/ref/c.json', 'project/ref/d.json'], 'docs(architecture): x');
++  assert.match(over, /"Dispatch: design \(elephant\)"/u, over);
++  assert.equal(over.includes('stage-0 (elephant)"'), false, over);
++  assert.match(over, /4 of these files \(project\/ref\/a\.json, .*\) and 0 changed lines count against the stage-0 bound \(at most 3 files and 60 lines\)/u, over);
++  assert.equal(over.match(/git commit -F/gu).length, 2, 'sixteen paths: two commits of at most 10 paths');
++  assert.equal(over.match(/git add -- /gu).length, 2, over);
++});
++
+ function closeFeatureInState(f) {
+   const statePath = join(f.dir, fixture.stateRelative(f));
+   const { activeFeature, planApproval, ...rest } = JSON.parse(readFileSync(statePath, 'utf8'));
+diff --git a/plugins/pipeline-core/lib/po-gate-authority-read.mjs b/plugins/pipeline-core/lib/po-gate-authority-read.mjs
+index 3a1d41a68..7e70e4015 100644
+--- a/plugins/pipeline-core/lib/po-gate-authority-read.mjs
++++ b/plugins/pipeline-core/lib/po-gate-authority-read.mjs
+@@ -500,9 +500,10 @@ function activeFeatureState(repoRoot) {
+ 
+ // A draft package binds its PRD and Spec only at the approval, so the marker is still the author's line to update. The general text below
+ // names three lifecycle branches and sent agents through about 30 source reads (Codex greenfield 2026-11-08); here the state is known.
+-const draftSpecRepair = (planPath, specSha256) => `This package is still a draft, so the marker is yours to update: set the line in ${planPath} to`
+-  + ` <!-- technical-spec-sha256: ${specSha256} -->, commit the PRD and spec.md together, then run the command again.`
+-  + " No reopen-design and no PO step is needed. Every edit of spec.md needs this one-line update.";
++// C73 S5d: a verb seals the digest (submit-plan writes the Spec's current digest into the draft PRD, S5b measurement), so nothing here asks for a hand edit.
++const draftSpecRepair = (planPath) => `This package is still a draft: run pipeline-state.mjs submit-plan --by <name> --profile <epic|feature|mini>, which seals the current spec.md digest into ${planPath}`
++  + " itself, then commit the PRD and spec.md together and run the command again."
++  + " No reopen-design and no PO step is needed. Every edit of spec.md needs this re-seal.";
+ 
+ // The digests the PO signed in a final design approval, or null. A stored approval that is current, unrevoked and made by signature IS the
+ // PO's content acknowledgement of exactly these bytes: the signature ceremony shows the PRD and Spec and binds both digests, and no step
+@@ -619,7 +620,7 @@ function prdAuthority(repoRoot, active, expectedLanguage, requireAcknowledgement
+   }
+   if (specMarkers[0] !== specSha256) {
+     return fail("PO-GATE-PRD-SPEC-MISMATCH", `The active PRD technical Spec marker must exactly match the neighboring spec.md bytes (marker ${specMarkers[0]}, spec.md ${specSha256}).`,
+-      active.draftPackage ? draftSpecRepair(boundPlanPath, specSha256) : SPEC_REPAIR);
++      active.draftPackage ? draftSpecRepair(boundPlanPath) : SPEC_REPAIR);
+   }
+   // Additive third precondition, checked only once the mechanical path/
+   // cardinality check and the byte-exact Spec-digest binding above both
+diff --git a/plugins/pipeline-core/lib/po-gate-authority.test.mjs b/plugins/pipeline-core/lib/po-gate-authority.test.mjs
+index 4e23057d1..d1aa2b8a7 100644
+--- a/plugins/pipeline-core/lib/po-gate-authority.test.mjs
++++ b/plugins/pipeline-core/lib/po-gate-authority.test.mjs
+@@ -1644,6 +1644,25 @@ check("a Spec-digest mismatch names the re-pin verb of each state, not a hand ed
+   });
+ });
+ 
++// C73 S5d (AC-264): the DRAFT-package branch names the verb that seals the digest (submit-plan measured in this state by the S5b notes: code
++// PO-GATE-PRD-SPEC-MISMATCH, plan not approved, authority seal draft, one marker), then commits the PRD and reruns; no hand edit of the line.
++check("a draft-package Spec-digest mismatch names submit-plan, never a hand edit of the marker", () => {
++  withFixture({}, ({ primary, validate }) => {
++    const draft = JSON.parse(state());
++    draft.continuity.authority = { sealed: false, prd: { path: "specs/feature/prd_feature.md" }, spec: { path: "specs/feature/spec.md" }, result: null };
++    write(join(primary, ".claude", "pipeline-state.json"), `${JSON.stringify(draft, null, 2)}\n`);
++    write(join(primary, "specs", "feature", "spec.md"), spec("# Technical Spec\ndrifted\n"));
++    const result = validate();
++    assert.equal(result.code, "PO-GATE-PRD-SPEC-MISMATCH", JSON.stringify(result));
++    assert.match(result.repair, /pipeline-state\.mjs submit-plan --by <name> --profile <epic\|feature\|mini>/u, JSON.stringify(result));
++    assert.match(result.repair, /commit the PRD/u, JSON.stringify(result));
++    assert.match(result.repair, /run the command again/u, JSON.stringify(result));
++    assert.equal(/set the line/u.test(result.repair), false, JSON.stringify(result));
++    assert.equal(/<[!]-- technical-spec-sha256: [a-f0-9]{64} -->/u.test(result.repair), false, JSON.stringify(result));
++    assert.match(result.repair, /No reopen-design and no PO step is needed/u, JSON.stringify(result));
++  });
++});
++
+ // A1-PROMOGATE AC-13: the missing-marker remedy is honest that no automated
+ // route exists once a promotion has already bound the PRD -- it must not
+ // invent one and must not name the rebind, because the rebind refuses that
+diff --git a/plugins/pipeline-core/lib/writer-commit-capability.mjs b/plugins/pipeline-core/lib/writer-commit-capability.mjs
+index da06b0982..050405bbf 100644
+--- a/plugins/pipeline-core/lib/writer-commit-capability.mjs
++++ b/plugins/pipeline-core/lib/writer-commit-capability.mjs
+@@ -30,6 +30,7 @@ import { criticDispositionAddendumPath } from "./critic-disposition-addendum.mjs
+ import { gateStrengthRuleFor } from "./guard-gate-strength-core.mjs";
+ import { ensureHardenedPrivateDirectory } from "./hardened-private-directory.mjs";
+ import { loadShippedProtectedBaseline } from "./protected-baseline.mjs";
++import { STAGE0_MAX_FILES, STAGE0_MAX_LINES, stage0Footprint } from "./stage0-commit-footprint.mjs";
+ import { loadProtectedTestPathRules, protectedTestPathRuleFor, writerCommitMac, writerCommitStoreDir, WRITER_COMMIT_SCHEMA, WRITER_GATE_STRENGTH_IDS } from "./protected-test-paths.mjs";
+ 
+ const SHA256 = /^[a-f0-9]{64}$/u;
+@@ -83,16 +84,34 @@ export function ignoredWriterOutputs(root, listed) {
+ }
+ 
+ /** The exact commit that publishes `paths`, as the next step a writer prints. */
+-export function writerCommitSteps(paths, message) {
++export function writerCommitSteps(paths, message, dispatch = "stage-0 (elephant)") {
+   const list = paths.map(quoted).join(" ");
+   // GIT-03 needs both trailers in the final block, and the push guard refuses parentheses on a command line, so the route is a message file.
+   return [
+     `git add -- ${list}`,
+-    `Write this to ${WRITER_MESSAGE_FILE}: the line "${message}", a blank line, then the two lines "AI-Assisted: true" and "Dispatch: stage-0 (elephant)".`,
++    `Write this to ${WRITER_MESSAGE_FILE}: the line "${message}", a blank line, then the two lines "AI-Assisted: true" and "Dispatch: ${dispatch}".`,
+     `git commit -F ${WRITER_MESSAGE_FILE} -- ${list}`,
+   ];
+ }
+ 
++const DESIGN_COMMIT_MAX_PATHS = 10;
++const lineCountOf = (rootDir, path) => { try { return readFileSync(resolve(rootDir, path), "utf8").split("\n").length - 1; } catch { return 0; } };
++/**
++ * C73 S5d (AC-264): the ONE admitted commit route for files a Pipeline writer wrote (materialize-architecture), as ready commands. The stage-0 trailer is admitted only
++ * while the staged footprint (non-exempt files and changed lines, lib/stage0-commit-footprint.mjs, never widened here) stays within the bound; the materialized
++ * architecture also writes project/ reference and design-approval evidence files that the bound counts (3-17 files), and a commit with the stage-0 trailer over the bound is
++ * refused (GIT-03-STAGE0-EXCEEDS-BOUND). Over the bound the route is the design-phase form `Dispatch: design (elephant)` (EL-16, not measured by the footprint), in commits of
++ * at most DESIGN_COMMIT_MAX_PATHS paths, the number the authorship verifier can check. Never a hand edit of a trailer.
++ */
++export function writerCommitRoute(paths, message, { rootDir = null } = {}) {
++  const footprint = stage0Footprint(paths.map((path) => ({ path, lines: rootDir === null ? 0 : lineCountOf(rootDir, path) })));
++  const within = footprint.files <= STAGE0_MAX_FILES && footprint.lines <= STAGE0_MAX_LINES;
++  const groups = within ? [paths] : Array.from({ length: Math.ceil(paths.length / DESIGN_COMMIT_MAX_PATHS) }, (_, index) => paths.slice(index * DESIGN_COMMIT_MAX_PATHS, (index + 1) * DESIGN_COMMIT_MAX_PATHS));
++  const why = within ? "" : ` ${footprint.files} of these files (${footprint.touched.slice(0, 3).join(", ")}${footprint.files > 3 ? ", ..." : ""}) and ${footprint.lines} changed lines count against the stage-0 bound (at most ${STAGE0_MAX_FILES} files and ${STAGE0_MAX_LINES} lines), so the stage-0 trailer would be refused; use the design-phase trailer:`;
++  const steps = groups.map((group) => writerCommitSteps(group, message, within ? undefined : "design (elephant)").join(" ; ")).join(" ; then ");
++  return `The materialized architecture is not committed yet; commit it so the audit trail holds it (nothing here needs a human override):${why} ${steps}. Do this before implementation starts.`;
++}
++
+ function repoRootOf(rootDir, spawn) {
+   const top = spawn("git", ["rev-parse", "--show-toplevel"], { cwd: rootDir, encoding: "utf8", timeout: 15000 });
+   if (top.status !== 0 || typeof top.stdout !== "string" || top.stdout.trim() === "") throw writerCommitError("WC-REPO", `${rootDir} is not inside a git work tree`, "run the writer from the project root");
+diff --git a/plugins/pipeline-core/scripts/pipeline-start-preflight-enforcement.test.mjs b/plugins/pipeline-core/scripts/pipeline-start-preflight-enforcement.test.mjs
+index 4d62038aa..7a1164924 100644
+--- a/plugins/pipeline-core/scripts/pipeline-start-preflight-enforcement.test.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-start-preflight-enforcement.test.mjs
+@@ -255,18 +255,24 @@ const pipelineStartPipelineExitCodeOf = (result) => pipelineStartPreflightExitCo
+ // ---------------------------------------------------------------------------------------------------------------
+ 
+ for (const value of [
+-  Object.freeze({ ok: false, code: "MODEL-ROLE-BOOTSTRAP-HUMAN-CONFIRMATION-REQUIRED", status: "confirmation-required" }),
+-  Object.freeze({ ok: false, code: "MODEL-ROLE-BOOTSTRAP-NOT-CONFIRMED", status: "confirmation-required" }),
+-  Object.freeze({ ok: false, code: "MODEL-ROLE-BOOTSTRAP-ADMISSION-PENDING", status: "admission-pending" }),
++  // C73 S5b/S5d: a pending human confirmation reads `pending-confirmation` (still not ready-and-done: informational, confirmed by the human, with the
++  // agent-runnable command that prints the attended one); the other two codes keep the closed { status, code } shape.
++  Object.freeze({ ok: false, code: "MODEL-ROLE-BOOTSTRAP-HUMAN-CONFIRMATION-REQUIRED", status: "confirmation-required", expectStatus: "pending-confirmation", expectKeys: ["code", "command", "confirmedBy", "informational", "notice", "status"] }),
++  Object.freeze({ ok: false, code: "MODEL-ROLE-BOOTSTRAP-NOT-CONFIRMED", status: "confirmation-required", expectStatus: "confirmation-required", expectKeys: ["code", "status"] }),
++  Object.freeze({ ok: false, code: "MODEL-ROLE-BOOTSTRAP-ADMISSION-PENDING", status: "admission-pending", expectStatus: "admission-pending", expectKeys: ["code", "status"] }),
+ ]) {
+-  test(`RED F4 (Ruling 84): the field carries \`${value.status}\` / ${value.code} as its own status, not \`unavailable\``, async () => {
++  test(`RED F4 (Ruling 84): the field carries \`${value.expectStatus}\` / ${value.code} as its own status, not \`unavailable\``, async () => {
+     const { result } = await run({ role: "elephant", hooks: {}, modelRole: value });
+     assert.equal(result.status, "ready", "precondition: ready envelope (the readback is reported, not gating)");
+     assert.ok(result.modelRoleBootstrap, "modelRoleBootstrap must be present");
+-    assert.equal(result.modelRoleBootstrap.status, value.status,
++    assert.equal(result.modelRoleBootstrap.status, value.expectStatus,
+       "Ruling 84 F4: modelRoleBootstrapField folds everything but `ready` into `unavailable`, hiding that a human confirmation or an admission is merely pending");
+     assert.equal(result.modelRoleBootstrap.code, value.code);
+-    assert.deepEqual(Object.keys(result.modelRoleBootstrap).sort(), ["code", "status"], "the field stays the closed { status, code } shape");
++    assert.deepEqual(Object.keys(result.modelRoleBootstrap).sort(), value.expectKeys, "the field keeps its closed key set");
++    if (value.expectStatus === "pending-confirmation") {
++      assert.equal(result.modelRoleBootstrap.informational, true, "a pending confirmation is informational, never reported as ready-and-done");
++      assert.equal(result.modelRoleBootstrap.confirmedBy, "human");
++    }
+   });
+ }
+ 
