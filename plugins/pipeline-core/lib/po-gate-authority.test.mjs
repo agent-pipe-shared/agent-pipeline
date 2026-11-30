@@ -1644,6 +1644,25 @@ check("a Spec-digest mismatch names the re-pin verb of each state, not a hand ed
   });
 });
 
+// C73 S5d (AC-264): the DRAFT-package branch names the verb that seals the digest (submit-plan measured in this state by the S5b notes: code
+// PO-GATE-PRD-SPEC-MISMATCH, plan not approved, authority seal draft, one marker), then commits the PRD and reruns; no hand edit of the line.
+check("a draft-package Spec-digest mismatch names submit-plan, never a hand edit of the marker", () => {
+  withFixture({}, ({ primary, validate }) => {
+    const draft = JSON.parse(state());
+    draft.continuity.authority = { sealed: false, prd: { path: "specs/feature/prd_feature.md" }, spec: { path: "specs/feature/spec.md" }, result: null };
+    write(join(primary, ".claude", "pipeline-state.json"), `${JSON.stringify(draft, null, 2)}\n`);
+    write(join(primary, "specs", "feature", "spec.md"), spec("# Technical Spec\ndrifted\n"));
+    const result = validate();
+    assert.equal(result.code, "PO-GATE-PRD-SPEC-MISMATCH", JSON.stringify(result));
+    assert.match(result.repair, /pipeline-state\.mjs submit-plan --by <name> --profile <epic\|feature\|mini>/u, JSON.stringify(result));
+    assert.match(result.repair, /commit the PRD/u, JSON.stringify(result));
+    assert.match(result.repair, /run the command again/u, JSON.stringify(result));
+    assert.equal(/set the line/u.test(result.repair), false, JSON.stringify(result));
+    assert.equal(/<[!]-- technical-spec-sha256: [a-f0-9]{64} -->/u.test(result.repair), false, JSON.stringify(result));
+    assert.match(result.repair, /No reopen-design and no PO step is needed/u, JSON.stringify(result));
+  });
+});
+
 // A1-PROMOGATE AC-13: the missing-marker remedy is honest that no automated
 // route exists once a promotion has already bound the PRD -- it must not
 // invent one and must not name the rebind, because the rebind refuses that

@@ -500,9 +500,10 @@ function activeFeatureState(repoRoot) {
 
 // A draft package binds its PRD and Spec only at the approval, so the marker is still the author's line to update. The general text below
 // names three lifecycle branches and sent agents through about 30 source reads (Codex greenfield 2026-11-08); here the state is known.
-const draftSpecRepair = (planPath, specSha256) => `This package is still a draft, so the marker is yours to update: set the line in ${planPath} to`
-  + ` <!-- technical-spec-sha256: ${specSha256} -->, commit the PRD and spec.md together, then run the command again.`
-  + " No reopen-design and no PO step is needed. Every edit of spec.md needs this one-line update.";
+// C73 S5d: a verb seals the digest (submit-plan writes the Spec's current digest into the draft PRD, S5b measurement), so nothing here asks for a hand edit.
+const draftSpecRepair = (planPath) => `This package is still a draft: run pipeline-state.mjs submit-plan --by <name> --profile <epic|feature|mini>, which seals the current spec.md digest into ${planPath}`
+  + " itself, then commit the PRD and spec.md together and run the command again."
+  + " No reopen-design and no PO step is needed. Every edit of spec.md needs this re-seal.";
 
 // The digests the PO signed in a final design approval, or null. A stored approval that is current, unrevoked and made by signature IS the
 // PO's content acknowledgement of exactly these bytes: the signature ceremony shows the PRD and Spec and binds both digests, and no step
@@ -619,7 +620,7 @@ function prdAuthority(repoRoot, active, expectedLanguage, requireAcknowledgement
   }
   if (specMarkers[0] !== specSha256) {
     return fail("PO-GATE-PRD-SPEC-MISMATCH", `The active PRD technical Spec marker must exactly match the neighboring spec.md bytes (marker ${specMarkers[0]}, spec.md ${specSha256}).`,
-      active.draftPackage ? draftSpecRepair(boundPlanPath, specSha256) : SPEC_REPAIR);
+      active.draftPackage ? draftSpecRepair(boundPlanPath) : SPEC_REPAIR);
   }
   // Additive third precondition, checked only once the mechanical path/
   // cardinality check and the byte-exact Spec-digest binding above both

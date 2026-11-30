@@ -255,18 +255,24 @@ const pipelineStartPipelineExitCodeOf = (result) => pipelineStartPreflightExitCo
 // ---------------------------------------------------------------------------------------------------------------
 
 for (const value of [
-  Object.freeze({ ok: false, code: "MODEL-ROLE-BOOTSTRAP-HUMAN-CONFIRMATION-REQUIRED", status: "confirmation-required" }),
-  Object.freeze({ ok: false, code: "MODEL-ROLE-BOOTSTRAP-NOT-CONFIRMED", status: "confirmation-required" }),
-  Object.freeze({ ok: false, code: "MODEL-ROLE-BOOTSTRAP-ADMISSION-PENDING", status: "admission-pending" }),
+  // C73 S5b/S5d: a pending human confirmation reads `pending-confirmation` (still not ready-and-done: informational, confirmed by the human, with the
+  // agent-runnable command that prints the attended one); the other two codes keep the closed { status, code } shape.
+  Object.freeze({ ok: false, code: "MODEL-ROLE-BOOTSTRAP-HUMAN-CONFIRMATION-REQUIRED", status: "confirmation-required", expectStatus: "pending-confirmation", expectKeys: ["code", "command", "confirmedBy", "informational", "notice", "status"] }),
+  Object.freeze({ ok: false, code: "MODEL-ROLE-BOOTSTRAP-NOT-CONFIRMED", status: "confirmation-required", expectStatus: "confirmation-required", expectKeys: ["code", "status"] }),
+  Object.freeze({ ok: false, code: "MODEL-ROLE-BOOTSTRAP-ADMISSION-PENDING", status: "admission-pending", expectStatus: "admission-pending", expectKeys: ["code", "status"] }),
 ]) {
-  test(`RED F4 (Ruling 84): the field carries \`${value.status}\` / ${value.code} as its own status, not \`unavailable\``, async () => {
+  test(`RED F4 (Ruling 84): the field carries \`${value.expectStatus}\` / ${value.code} as its own status, not \`unavailable\``, async () => {
     const { result } = await run({ role: "elephant", hooks: {}, modelRole: value });
     assert.equal(result.status, "ready", "precondition: ready envelope (the readback is reported, not gating)");
     assert.ok(result.modelRoleBootstrap, "modelRoleBootstrap must be present");
-    assert.equal(result.modelRoleBootstrap.status, value.status,
+    assert.equal(result.modelRoleBootstrap.status, value.expectStatus,
       "Ruling 84 F4: modelRoleBootstrapField folds everything but `ready` into `unavailable`, hiding that a human confirmation or an admission is merely pending");
     assert.equal(result.modelRoleBootstrap.code, value.code);
-    assert.deepEqual(Object.keys(result.modelRoleBootstrap).sort(), ["code", "status"], "the field stays the closed { status, code } shape");
+    assert.deepEqual(Object.keys(result.modelRoleBootstrap).sort(), value.expectKeys, "the field keeps its closed key set");
+    if (value.expectStatus === "pending-confirmation") {
+      assert.equal(result.modelRoleBootstrap.informational, true, "a pending confirmation is informational, never reported as ready-and-done");
+      assert.equal(result.modelRoleBootstrap.confirmedBy, "human");
+    }
   });
 }
 

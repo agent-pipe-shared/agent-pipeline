@@ -18,6 +18,7 @@ import { initialGreenfieldMapTargets } from "./architecture-map-scaffold.mjs";
 import { resolveModuleForPath } from "./architecture-module-inventory.mjs";
 import { readConsumerVerifyConfiguration } from "./consumer-verify.mjs";
 import { architectureOverview, renderArchitectureOverview } from "./architecture-overview.mjs";
+import { writerCommitRoute } from "./writer-commit-capability.mjs";
 const moduleSchema = JSON.parse(readFileSync(new URL("../schemas/pipeline.module-inventory.v1.json", import.meta.url), "utf8"));
 
 export const ARCHITECTURE_DESIGN_SCHEMA = "pipeline.architecture-design.v1";
@@ -939,7 +940,7 @@ export function architectureCommitStep(rootDir, extraPaths = []) {
   }
   const uncommittedPaths = status.stdout.split("\0").filter(Boolean).map(entry => entry.slice(3)).sort();
   if (uncommittedPaths.length === 0) return { uncommittedPaths, commitStep: null };
-  return { uncommittedPaths, commitStep: `The materialized architecture is not committed yet; commit it so the audit trail holds it: git add -- ${uncommittedPaths.join(" ")} ; then commit with a Conventional Commit message (for example docs(architecture): materialize the approved architecture design) through the project's commit route, before implementation starts.` };
+  return { uncommittedPaths, commitStep: writerCommitRoute(uncommittedPaths, "docs(architecture): materialize the approved architecture design", { rootDir }) };
 }
 
 export function materializeArchitectureDesign(rootDir, { lock, ...inspectDeps } = {}) {

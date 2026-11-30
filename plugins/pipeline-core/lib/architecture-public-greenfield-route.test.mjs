@@ -7,6 +7,10 @@ import test from 'node:test';
 import * as fixture from './architecture-prospective-materialization.fixture.mjs';
 import { inspectArchitectureEntryReadiness } from './architecture-entry-readiness.mjs';
 import { architectureCommitStep, inspectArchitectureDesign, inspectClosedFeatureArchitecture } from './architecture-design.mjs';
+import { stage0Footprint } from './stage0-commit-footprint.mjs';
+import * as writerCommit from './writer-commit-capability.mjs';
+
+const writerCommitRoute = (paths, message) => writerCommit.writerCommitRoute(paths, message);
 import { observeArchitectureAdoptionOrientation } from './architecture-adoption-orientation.mjs';
 import { checkPlanningAdoptionDisposition, resolveAdoptionState } from '../scripts/architecture-adoption.mjs';
 
@@ -115,10 +119,34 @@ test('G20-36 materialize-architecture names the exact commit step while the mate
   // The prose commit step is `commitStep`; `nextAction` stays reserved for the structured action guided drivers execute.
   assert.match(output.commitStep, /git add -- .*architecture\/design-materialization\.json/u);
   assert.match(output.commitStep, /commit/u);
+  // C73 S5d (AC-264): the step is a full ready route (the writer commit capability's message-file form, trailers included), not "the project's commit route".
+  assert.match(output.commitStep, /git commit -F scratch\/commit-msg\/writer-output\.txt -- /u);
+  assert.equal(output.commitStep.includes("project's commit route"), false, output.commitStep);
+  // The trailer named is the one the stage-0 bound admits for exactly this footprint (measured on the real files, not assumed): stage-0 within the bound, else the design-phase form.
+  const footprint = stage0Footprint(output.uncommittedPaths.map(path => ({ path, lines: readFileSync(join(f.dir, path), 'utf8').split('\n').length - 1 })));
+  const within = footprint.files <= 3 && footprint.lines <= 60;
+  assert.equal(output.commitStep.includes('"Dispatch: stage-0 (elephant)"'), within, output.commitStep);
+  assert.equal(output.commitStep.includes('"Dispatch: design (elephant)"'), !within, output.commitStep);
+  if (!within) assert.match(output.commitStep, /count against the stage-0 bound/u);
   assert.equal(output.nextAction, undefined, 'no prose nextAction for a guided driver to stop on');
   fixture.git(f, 'add', '--', ...output.uncommittedPaths);
   fixture.git(f, 'commit', '-q', '-m', 'docs(architecture): commit the materialized architecture\n\nDispatch: stage-0 (elephant)\nAI-Assisted: true');
   assert.deepEqual(architectureCommitStep(f.dir), { uncommittedPaths: [], commitStep: null });
+});
+
+// C73 S5d: exempt paths (any number) and up to 3 counted files keep the stage-0 trailer; over the bound the route switches to the design-phase trailer in groups of at most 10 paths. The bound itself is never widened.
+test('C73 S5d writerCommitRoute names the trailer the stage-0 bound admits for the footprint', () => {
+  const exempt = Array.from({ length: 12 }, (_, i) => `architecture/map/m${i}.md`);
+  const within = writerCommitRoute([...exempt, 'project/ref/a.json', 'project/ref/b.json'], 'docs(architecture): x');
+  assert.match(within, /"Dispatch: stage-0 \(elephant\)"/u, within);
+  assert.equal(within.includes('design (elephant)'), false, within);
+  assert.equal(within.includes('stage-0 bound'), false, within);
+  const over = writerCommitRoute([...exempt, 'project/ref/a.json', 'project/ref/b.json', 'project/ref/c.json', 'project/ref/d.json'], 'docs(architecture): x');
+  assert.match(over, /"Dispatch: design \(elephant\)"/u, over);
+  assert.equal(over.includes('stage-0 (elephant)"'), false, over);
+  assert.match(over, /4 of these files \(project\/ref\/a\.json, .*\) and 0 changed lines count against the stage-0 bound \(at most 3 files and 60 lines\)/u, over);
+  assert.equal(over.match(/git commit -F/gu).length, 2, 'sixteen paths: two commits of at most 10 paths');
+  assert.equal(over.match(/git add -- /gu).length, 2, over);
 });
 
 function closeFeatureInState(f) {
