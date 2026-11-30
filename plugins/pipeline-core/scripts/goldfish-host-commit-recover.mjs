@@ -42,6 +42,7 @@ const DISPATCH_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/u;
 const OID = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u;
 const SELF = fileURLToPath(import.meta.url);
 const WRITER = fileURLToPath(new URL("./dispatch-record-write.mjs", import.meta.url));
+const SAR = fileURLToPath(new URL("./session-authority-repair.mjs", import.meta.url));
 const SYNTAX = "plan|apply --root <root> [--dispatch-id <id>] [--allowed-path <p>]... [--path <p>]... [--briefing <briefing file> --handback <hand-back file>] [--expect-sha256 <digest>]";
 const MAX_INPUT_BYTES = 2 * 1024 * 1024;
 const MAX_OUTSIDE_LISTED = 20;
@@ -440,18 +441,38 @@ export function plan(options) {
       ...sealed.flatMap((p) => ["--path", p]), ...(source === "explicit-flags" ? allowed.flatMap((p) => ["--allowed-path", p]) : []),
       "--expect-sha256", result.planSha256];
   }
+  // C72 W4-RT3: the answer "already recovered" is no dead end: the commit is proven, so apply (with this digest, which only has to be well formed here) completes the release
+  // of the dispatch's armed member that a lost registry-lock race left behind. The digest binds the proven commit and HEAD for the reader; apply recomputes everything.
+  if (recovered) {
+    result.memberRetire = `apply with the command in next also completes the lost terminal release of the armed registry member of ${dispatchId}: only that member, only once its reservation is settled by commit ${landed.slice(0, 12)} (session-authority-repair.mjs retire-settled-members --dispatch-id ${dispatchId}); a registry lock that stays held is a typed refusal that names the retry`;
+    result.planSha256 = sha(JSON.stringify({ dispatchId, head: headSha, landed }));
+    result.next = ["node", SELF, "apply", "--root", root, "--dispatch-id", dispatchId,
+      ...(inputs ? ["--briefing", inputs.briefing.rel, "--handback", inputs.handback.rel] : []), ...(source === "explicit-flags" ? allowed.flatMap((p) => ["--allowed-path", p]) : []),
+      "--expect-sha256", result.planSha256];
+  }
   result.root = root;
   return result;
 }
 
-export function apply(options) {
+/** `deps.retireMember` (tests only): the one seam of the member retire; the default is the single-dispatch retire route of lib/routine-repair.mjs. */
+export function apply(options, deps = {}) {
   if (!options.expect || !/^[a-f0-9]{64}$/u.test(options.expect)) {
     return { schema: PLAN_SCHEMA, status: "refused", code: "GHCR-EXPECT-SHA256-REQUIRED", paths: [],
       refusals: [refuse("GHCR-EXPECT-SHA256-REQUIRED", "apply commits only what plan showed", "run plan and pass its planSha256 as --expect-sha256")] };
   }
   const planned = plan(options);
   // C28: a second run of a recovery that is done says so, changes nothing but the now-stale hint of that dispatch, and exits 0.
-  if (planned.status === "already-recovered") { clearHints(planned); return planned; }
+  // C72 W4-RT3: its commit is proven here (the dispatch's own trailer between its candidate and HEAD), so the terminal release a lost registry-lock race left undone is completed
+  // for exactly that dispatch's member; the retire route itself checks that the reservation is settled and never touches another member.
+  if (planned.status === "already-recovered") {
+    clearHints(planned);
+    const released = memberRelease(planned, planned.commit, deps, "repeat of the recovery of");
+    const refused = released.memberRetire.status === "refused" && /LOCK-HELD/u.test(String(released.memberRetire.code ?? ""));
+    return refused ? { ...planned, ...released, status: "refused", code: "GHCR-MEMBER-RELEASE-PENDING",
+      refusals: [refuse("GHCR-MEMBER-RELEASE-PENDING", `the commit ${planned.commit} of ${planned.dispatchId} is in the history, but the registry lock stayed held, so the release of its member was not completed: ${String(released.memberRetire.reason ?? "").slice(0, 200)}`,
+        `repeat the same command once the lock is free: ${commandLine("apply", planned.root, options, planned.dispatchId, ["--expect-sha256", options.expect])} ; or the targeted release alone: ${released.memberRetireNext}`)] }
+      : { ...planned, ...released };
+  }
   if (planned.status !== "ready") return planned;
   if (planned.planSha256 !== options.expect) {
     return { ...planned, status: "refused", code: "GHCR-PLAN-DIGEST-MISMATCH", paths: [],
@@ -460,7 +481,7 @@ export function apply(options) {
   }
   // C28: the dispatch's own commit exists and only the record after it was lost: no commit is made, the record is written for exactly that commit.
   if (planned.mode === "record-only") return landRecord(planned, planned.commit, { schema: PLAN_SCHEMA, status: "recorded", code: "GHCR-RECORDED", dispatchId: planned.dispatchId, commit: planned.commit,
-    paths: [], stopFailure: planned.stopFailure, messagePath: null, refusals: [] });
+    paths: [], stopFailure: planned.stopFailure, messagePath: null, refusals: [] }, deps);
   const messageFile = join(planned.root, planned.messagePath);
   mkdirSync(join(planned.root, "scratch", "commit-msg"), { recursive: true });
   writeFileSync(messageFile, buildMessage({ dispatchId: planned.dispatchId, stopFailure: planned.stopFailure }), "utf8");
@@ -476,7 +497,7 @@ export function apply(options) {
   }
   const commit = git(planned.root, ["rev-parse", "HEAD"]).out.trim();
   return landRecord(planned, commit, { schema: PLAN_SCHEMA, status: "committed", code: "GHCR-COMMITTED", dispatchId: planned.dispatchId, commit,
-    paths: planned.paths, stopFailure: planned.stopFailure, messagePath: planned.messagePath, refusals: [] });
+    paths: planned.paths, stopFailure: planned.stopFailure, messagePath: planned.messagePath, refusals: [] }, deps);
 }
 
 /** The hint of a dispatch whose recovery is done is cleared (C28); records of other dispatches stay. */
@@ -486,9 +507,21 @@ function clearHints(planned) {
 
 /** C67-TN1B (toil T37): the dispatch's own commit exists, so its reservation is settled by commit; the member it left armed is retired for THAT dispatch only
  * (best effort, reported as `memberRetire`; the commit and the record stand whatever it answers). */
-function landRecord(planned, commit, committedResult) {
+function landRecord(planned, commit, committedResult, deps = {}) {
   const landed = landRecordOnly(planned, commit, committedResult);
-  return { ...landed, memberRetire: retireDispatchMember({ root: planned.root, dispatchId: planned.dispatchId, reason: `goldfish-host-commit-recover apply landed ${commit}: its reservation is settled by that commit` }) };
+  return { ...landed, ...memberRelease(planned, commit, deps, "landed") };
+}
+
+/**
+ * C72 W4-RT3: the member retire of THIS dispatch (the TN1B route; a registry lock held by a sibling is waited for within that route's bound). A member the retire did not release
+ * is named with the exact targeted command (never the whole-registry repair): `retire-settled-members --dispatch-id` retires only the members of that dispatch and only
+ * when its reservation is settled, so it is safe to run again once the cause (a held lock, a reservation not settled yet) is gone.
+ */
+function memberRelease(planned, commit, deps, what) {
+  const retire = typeof deps.retireMember === "function" ? deps.retireMember : retireDispatchMember;
+  const memberRetire = retire({ root: planned.root, dispatchId: planned.dispatchId, reason: `goldfish-host-commit-recover apply ${what} ${commit}: its reservation is settled by that commit` });
+  const next = `node ${SAR} retire-settled-members --root ${shellWord(planned.root)} --reason "<why>" --dispatch-id ${planned.dispatchId}`;
+  return { memberRetire, ...(memberRetire?.status === "retired" ? {} : { memberRetireNext: next }) };
 }
 
 function landRecordOnly(planned, commit, committedResult) {

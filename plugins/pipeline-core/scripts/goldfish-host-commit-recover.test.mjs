@@ -15,6 +15,7 @@ import test from "node:test";
 
 import { isSanctionedLifecycleCommand } from "../lib/guard/command-catalogue.mjs";
 import { writeNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
+import { apply, parseArgs } from "./goldfish-host-commit-recover.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const script = join(here, "goldfish-host-commit-recover.mjs");
@@ -590,6 +591,96 @@ test("C67C-S1 (f): after the landing an allowed path is edited again: the aside 
     assert.equal(applied.json.code, "GHCR-SETTLED-NOT-LANDED", JSON.stringify(applied.json));
     assert.equal(git(root, "rev-parse", "HEAD"), commit);
     assert.equal(commitCount(root), 2);
+  } finally { cleanup(root); }
+});
+
+// C72 W4-RT3 (AC-264, closest accepted criterion): the dispatch's host commit is in the history and only its terminal release was lost (W3-R1). The repeat of the
+// recovery completes that release for exactly that dispatch, through the one retire route, and names the retry when the registry lock stays held. The retire
+// route is the one test seam (`deps.retireMember`); no process race is run.
+const inProcess = (root, ...argv) => parseArgs(["apply", "--root", root, ...argv]);
+const landedFixture = () => {
+  const made = fixture();
+  const { args, commit } = landAndSettleKeepingPending(made.root);
+  return { ...made, args, commit };
+};
+/** The real apply from the live pending state (the pending state and its armed member stay: the retire is not run by a CLI process without a registry here). */
+function landAndSettleKeepingPending(root) {
+  const plan = run(root, "plan").json;
+  assert.equal(plan.status, "ready", JSON.stringify(plan));
+  const args = ["--dispatch-id", plan.dispatchId, ...plan.paths.flatMap((path) => ["--path", path]), "--expect-sha256", plan.planSha256];
+  const applied = run(root, "apply", ...args);
+  assert.equal(applied.json.status, "committed", JSON.stringify(applied.json));
+  return { args, commit: applied.json.commit };
+}
+
+test("C72 W4-RT3 (1): the repeat of a landed recovery releases the member of exactly that dispatch (the retire is asked once, for that dispatch id) and says so", () => {
+  const { root, args, commit } = landedFixture();
+  try {
+    const calls = [];
+    const result = apply(inProcess(root, ...args), { retireMember: (call) => { calls.push(call); return { status: "retired", retired: ["member-1"] }; } });
+    assert.equal(result.status, "already-recovered", JSON.stringify(result));
+    assert.equal(result.commit, commit);
+    assert.deepEqual(calls.map((call) => call.dispatchId), [DISPATCH], "the retire is asked for this dispatch and no other");
+    assert.deepEqual(result.memberRetire, { status: "retired", retired: ["member-1"] });
+    assert.equal(git(root, "rev-parse", "HEAD"), commit, "the repeat made no commit");
+  } finally { cleanup(root); }
+});
+
+test("C72 W4-RT3 (1): a registry lock that stays held is a typed refusal that names the exact retry; the commit stands and nothing else is touched", () => {
+  const { root, args, commit } = landedFixture();
+  try {
+    const held = { status: "refused", code: "SDC-LOCK-HELD", reason: "registry-lock-held: a sibling holds the session authority registry lock" };
+    const result = apply(inProcess(root, ...args), { retireMember: () => held });
+    assert.equal(result.status, "refused", JSON.stringify(result));
+    assert.equal(result.code, "GHCR-MEMBER-RELEASE-PENDING", JSON.stringify(result));
+    assert.equal(result.commit, commit);
+    assert.deepEqual(result.memberRetire, held);
+    assert.match(result.refusals[0].next, /goldfish-host-commit-recover\.mjs apply --root \S+ --dispatch-id C18-1B-FIXTURE .*--expect-sha256 [a-f0-9]{64}/u, result.refusals[0].next);
+    assert.match(result.refusals[0].next, /retire-settled-members/u, "the targeted retire is named as the alternative");
+    assert.equal(git(root, "rev-parse", "HEAD"), commit);
+  } finally { cleanup(root); }
+});
+
+test("C72 W4-RT3 (1): a repeat whose commit is not proven asks for no retire (never release a member whose dispatch commit is not proven)", () => {
+  const made = fixture();
+  try {
+    const calls = [];
+    const planned = run(made.root, "plan").json;
+    const result = apply(inProcess(made.root, "--dispatch-id", planned.dispatchId, ...planned.paths.flatMap((path) => ["--path", path]), "--expect-sha256", "f".repeat(64)), { retireMember: (call) => { calls.push(call); return { status: "retired" }; } });
+    assert.notEqual(result.status, "already-recovered", JSON.stringify(result));
+    assert.deepEqual(calls, [], "no commit of the dispatch exists, so no member is released");
+  } finally { cleanup(made.root); }
+});
+
+test("C72 W4-RT3 (1): plan on the already-recovered path is read-only and prints the runnable apply (the digest it computes) and says what that apply now does; the guard admits that shape", () => {
+  const { root, commit } = landedFixture();
+  try {
+    const before = git(root, "status", "--porcelain=v1");
+    const planned = run(root, "plan", "--dispatch-id", DISPATCH);
+    assert.equal(planned.json.status, "already-recovered", JSON.stringify(planned.json));
+    assert.match(planned.json.planSha256, /^[a-f0-9]{64}$/u);
+    assert.match(planned.json.memberRetire, /completes the lost terminal release of the armed registry member of C18-1B-FIXTURE/u);
+    assert.deepEqual(planned.json.next.slice(0, 7), ["node", script, "apply", "--root", root, "--dispatch-id", DISPATCH]);
+    assert.equal(planned.json.next.at(-2), "--expect-sha256");
+    assert.equal(git(root, "status", "--porcelain=v1"), before, "plan wrote nothing");
+    assert.equal(git(root, "rev-parse", "HEAD"), commit);
+    // The printed apply runs (an already-recovered answer, exit 0, nothing committed) and is the exact shape the guard admits.
+    const applied = spawnSync(process.execPath, planned.json.next.slice(1), { cwd: root, encoding: "utf8" });
+    assert.equal(JSON.parse(applied.stdout).status, "already-recovered", applied.stdout);
+    const real = realpathSync(resolve(here, "..", "..", ".."));
+    const shape = planned.json.next.slice(2).map((word) => (word === root ? `'${real}'` : word));
+    assert.equal(isSanctionedLifecycleCommand(`node '${resolve(real, "plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs")}' ${shape.join(" ")}`, real), true, shape.join(" "));
+  } finally { cleanup(root); }
+});
+
+test("C72 W4-RT3 (3): a landing whose retire answers nothing-to-retire or kept names the targeted retire command for that dispatch, so the next step is never a whole-registry repair", () => {
+  const { root, args } = landedFixture();
+  try {
+    for (const answer of [{ status: "nothing-to-retire" }, { status: "kept", reason: "its reservation is open" }]) {
+      const result = apply(inProcess(root, ...args), { retireMember: () => answer });
+      assert.equal(result.status, "already-recovered", JSON.stringify(result));
+      assert.match(String(result.memberRetireNext), /session-authority-repair\.mjs retire-settled-members --root \S+ --reason "[^"]+" --dispatch-id C18-1B-FIXTURE/u, JSON.stringify(result));
+    }
   } finally { cleanup(root); }
 });
 

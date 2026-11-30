@@ -242,6 +242,9 @@ const livenessRecords = (liveness) => (Array.isArray(liveness) ? liveness : Arra
  * C67-TN2 (toil T37), pure: which armed or running native-goldfish members belong to a SETTLED dispatch. A member maps by its binding digest to exactly one
  * reservation row (the way `proveNothingInFlight` maps it); it is retired only when that reservation is integrated, integrated by commit or cancelled (the rule
  * of `planSettledPending`) and its dispatch record is not judged alive. Everything else is kept, with the reason. Reads the inspect rows only.
+ * C72 W4-RT3: a reservation settled by a commit that is present (`integrated-by-commit` with its `commit` read from the history) is no longer in flight, so a record
+ * judged alive no longer vetoes it (the record of a Goldfish whose host commit landed stays open, owned by a live session, until its own lost steps are completed).
+ * The veto stays for every other settled kind: a native integration or a cancellation proves no commit, and a cancelled Goldfish may still run.
  */
 export function planSettledMembers({ members, reservations, liveness } = {}) {
   const retire = [], kept = [];
@@ -250,7 +253,7 @@ export function planSettledMembers({ members, reservations, liveness } = {}) {
   for (const member of Array.isArray(members) ? members : []) {
     const matching = rows.filter((row) => typeof row?.bindingSha256 === "string" && row.bindingSha256 === member?.bindingSha256);
     const row = matching.length === 1 ? matching[0] : null;
-    const why = row === null ? "it maps to no single pending reservation" : row.status === "unreadable" ? "its reservation cannot be read" : !SETTLED_RESERVATION.has(row.settled) ? "its reservation is open" : alive.has(row.dispatchId) ? "its dispatch record is judged alive" : null;
+    const why = row === null ? "it maps to no single pending reservation" : row.status === "unreadable" ? "its reservation cannot be read" : !SETTLED_RESERVATION.has(row.settled) ? "its reservation is open" : alive.has(row.dispatchId) && !(row.settled === "integrated-by-commit" && /^[0-9a-f]{40}$/u.test(String(row.commit ?? ""))) ? "its dispatch record is judged alive" : null;
     if (why !== null) { kept.push({ memberId: member?.memberId ?? null, reason: why }); continue; }
     retire.push({ memberId: member.memberId, phase: member.phase, bindingSha256: member.bindingSha256, dispatchId: row.dispatchId ?? null, sliceId: row.sliceId ?? null, settled: row.settled, pending: row.pending, terminal: row.settled === "cancelled" ? "cancelled" : "completed" });
   }
@@ -271,8 +274,10 @@ export function retireDispatchMember({ root, dispatchId, reason, spawn = bounded
     const json = parseJson(run.stdout);
     const kept = Array.isArray(json?.keptMembers) ? json.keptMembers : [];
     if (json?.status === "members-retired") return { status: "retired", retired: (Array.isArray(json.retired) ? json.retired : []).map((row) => row.memberId) };
-    if (json?.status === "nothing-to-retire") return kept.length ? { status: "kept", reason: String(kept[0].reason).slice(0, 240) } : { status: "nothing-to-retire" };
-    return { status: "refused", reason: short(json?.reason ?? (run.stderr || "the retire reported nothing readable")), ...(typeof json?.code === "string" ? { code: json.code } : {}) };
+    // C72 W4-RT3: why no member was found (a count the retire read, never a guess) travels with the answer, so a silent empty answer can be told from a clean one.
+    if (json?.status === "nothing-to-retire") return kept.length ? { status: "kept", reason: String(kept[0].reason).slice(0, 240) } : { status: "nothing-to-retire", ...(typeof json.note === "string" ? { note: json.note.slice(0, 300) } : {}) };
+    // The registry-lock refusal carries its own repair (wait for the holder): it is kept with the code, so the caller can tell a held lock from any other refusal.
+    return { status: "refused", reason: short(json?.reason ?? (run.stderr || "the retire reported nothing readable")), ...(typeof json?.code === "string" ? { code: json.code } : {}), ...(typeof json?.repair === "string" ? { repair: json.repair.slice(0, 400) } : {}) };
   } catch (error) { return { status: "refused", reason: short(error) }; }
 }
 function boundedSpawn(script, args, cwd) {

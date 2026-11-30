@@ -774,14 +774,18 @@ function verbProgress({ flags }) {
   const target = ledgerTarget(flags, { required: false, verb: "progress" });
   const stale = staleMinutes(flags);
   const live = target === null ? [] : ledgerCall(() => liveSlices({ ...target, evidenceDir, sliceIds, now, ...(stale === undefined ? {} : { staleAfterMinutes: stale }) }));
-  const delivery = inspectNativeGoldfishItemDelivery({ root: queueRoot() });
-  const registry = delivery.status === "observed"
-    ? { status: "observed", active: delivery.items.filter((item) => item.phase === "active").map(({ itemId, dispatchId, phase, checkpoint }) => ({ itemId, dispatchId, phase, checkpoint })) }
-    : { status: String(delivery.status ?? "refused"), code: delivery.code ?? null };
+  // C72 W4-RT3: the readback never takes the registry lock (a sibling's lost lock race must not stall it); a read that races a write is a typed note.
+  const registry = progressRegistry(inspectNativeGoldfishItemDelivery({ root: queueRoot(), lockFree: true }));
   return {
     running: live.map(({ sliceId, agentType, sources, launchedAt, lastActivityAt, silentMinutes, stale: isStale }) => ({ sliceId, agentType, sources, launchedAt, lastActivityAt, silentMinutes, stale: isStale, lastLog: lastRecordLog(evidenceDir, sliceId) })),
     registry,
   };
+}
+
+/** C72 W4-RT3: the `registry` part of the progress readback from a lock-free item delivery observation; a read that raced a write keeps its typed note (fail-open). */
+export function progressRegistry(delivery) {
+  if (delivery?.status === "observed") return { status: "observed", active: delivery.items.filter((item) => item.phase === "active").map(({ itemId, dispatchId, phase, checkpoint }) => ({ itemId, dispatchId, phase, checkpoint })) };
+  return { status: String(delivery?.status ?? "refused"), code: delivery?.code ?? null, ...(typeof delivery?.note === "string" ? { note: delivery.note } : {}) };
 }
 
 /** C72 W3-R1 (B16): the native item delivery of a slice, found by its dispatch id and then by its item id; null when there is none. */

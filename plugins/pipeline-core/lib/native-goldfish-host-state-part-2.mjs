@@ -119,12 +119,24 @@ export function readNativeReservedItemScopes({repository,boundary}={}) {
   return {reservations};
 }
 
+const RECOVER_SCRIPT=fileURLToPath(new URL('../scripts/goldfish-host-commit-recover.mjs',import.meta.url));
+/** C72 W4-RT3: the targeted repair of a refusal by the host commit of a sibling: the retire of every settled sibling whose member is still armed (it releases only that dispatch's
+ * member, and only when the retire route itself finds its reservation settled), and, for a failed sibling that is NOT settled, the recovery command that lands or confirms its commit. A live lane
+ * (unsettled, no failure) is never named. `undefined` when no sibling qualifies, so the caller keeps the refusal's own text. */
+function siblingCommitRepair(root,armedSettled,failedSibling){
+  const retire=[...new Set(armedSettled)].filter(id=>ID.test(id)).map(id=>`node ${REPAIR_SCRIPT} retire-settled-members --root ${root} --reason "<why>" --dispatch-id ${id}`);
+  const recover=typeof failedSibling==='string'&&ID.test(failedSibling)&&!armedSettled.includes(failedSibling)
+    ?[`node ${RECOVER_SCRIPT} plan --root ${root} --dispatch-id ${failedSibling} --briefing scratch/briefing-${failedSibling}.md --handback scratch/handback-${failedSibling}.txt (then apply with the digest it prints)`]:[];
+  const steps=[...retire,...recover];
+  return steps.length?`${steps.join(' ; ')} -- each command targets one dispatch: the retire releases only that dispatch's armed member and only when its reservation is settled (integrated, integrated by commit or cancelled; it refuses anything else by name), the recovery lands or confirms its commit; no other Goldfish is touched, so no other dispatch has to stop first`:undefined;
+}
+
 function nativeConcurrentPlan({repository,boundary,allowedPaths,baseCommit,ownPendingSha256,expectedRef,scopePaths=allowedPaths}) {
   const owner=nativeAuthorityOwner(repository),port=createNativeGoldfishAuthorityProducerPort({repository}),current=nativeManagedCurrentOwner(repository);
   if(current.association.state!=='bound')throw nativeManagedFault('native-concurrent-owner-unbound');
   const producer=inspectSourceOwnedSessionAuthorityProducerRecord({boundary,producerPort:port});
   const members=new Map(inspectNativeMemberRecords({boundary,port,producer}).map(member=>[member.record.bindingSha256,member.record]));
-  const read=nativeAuthorityScan(owner),foreignPaths=new Set(),siblingScopes=new Set(),foreignCommits=[],inFlightSiblings=[],settled=readSettledItemSliceIds({repository,boundary});
+  const read=nativeAuthorityScan(owner),foreignPaths=new Set(),siblingScopes=new Set(),foreignCommits=[],inFlightSiblings=[],armedSettled=[],settled=readSettledItemSliceIds({repository,boundary});
   for(const entry of read.entries.filter(row=>row.relativePath.startsWith('pending-')&&row.sourceFact.sha256!==ownPendingSha256)) {
     const pending=effectiveNativePendingState(read,entry),operation=[...owner.operations.values()].find(row=>row.pendingSha256===entry.sourceFact.sha256),member=members.get(operation.bindingSha256);
     if(!member||!pending.binding.itemDelivery||!pending.delivery||operation.association.state!=='bound')continue;
@@ -137,7 +149,9 @@ function nativeConcurrentPlan({repository,boundary,allowedPaths,baseCommit,ownPe
     // slice's own change set (AGY-HOST-COMMIT-PATH-MISMATCH, "claimed but not changed"). Its other paths stay foreign as before.
     if(member.phase!=='released'){const settledSibling=settled.has(pending.delivery.sliceId);for(const path of pending.binding.allowedPaths){if(settledSibling&&allowedPaths.includes(path))continue;foreignPaths.add(path);siblingScopes.add(path);}
       // C66 WP-5: the literal RED evidence file(s) an in-flight sibling declares sit untracked in the shared tree beside its work; they are the sibling's, not this slice's change. A released sibling's are not kept foreign.
-      for(const path of declaredRedEvidencePaths(pending.binding))foreignPaths.add(path);inFlightSiblings.push(pending.binding.dispatchId);}
+      for(const path of declaredRedEvidencePaths(pending.binding))foreignPaths.add(path);inFlightSiblings.push(pending.binding.dispatchId);
+      // C72 W4-RT3: a settled sibling whose member is still armed lost its terminal release; a refusal below names the targeted retire for exactly that dispatch.
+      if(settledSibling)armedSettled.push(pending.binding.dispatchId);}
     const terminal=read.entries.find(row=>row.relativePath===`authority-terminal-${entry.sourceFact.sha256}.json`);
     if(terminal){const observed=read.entries.find(row=>row.sourceFact.sha256===terminal.value.observationSha256);
       if(!observed||!observed.value.changedPaths.every(path=>pending.binding.allowedPaths.includes(path)))throw nativeManagedFault('native-concurrent-foreign-observation');
@@ -178,8 +192,10 @@ function nativeConcurrentPlan({repository,boundary,allowedPaths,baseCommit,ownPe
       // refused (nothing proves its lineage), but at once and by name, so the failure says which sibling to recover first.
       const failedSibling=inFlightSiblings.find(dispatchId=>{const outcome=readSiblingOutcome(dispatchId);
         return typeof outcome?.commit==='string'&&outcome.commit.length>=7&&commit.startsWith(outcome.commit)&&outcome.status!=='authored-commit-recorded';});
-      if(failedSibling)throw Object.assign(nativeManagedFault('native-concurrent-sibling-commit-unrecorded'),{message:`native-concurrent-sibling-commit-unrecorded sibling ${failedSibling} commit ${commit.slice(0,12)}`,siblingDispatchId:failedSibling});
-      throw nativeManagedFault('native-concurrent-unowned-head');}
+      // C72 W4-RT3: both refusals name the targeted repair of the dispatch they found (the guard prints it), not only the registry-wide heal.
+      const targeted=siblingCommitRepair(repository.primaryRoot,armedSettled,failedSibling??null);
+      if(failedSibling)throw Object.assign(nativeManagedFault('native-concurrent-sibling-commit-unrecorded'),{message:`native-concurrent-sibling-commit-unrecorded sibling ${failedSibling} commit ${commit.slice(0,12)}`,siblingDispatchId:failedSibling,...(targeted?{repair:targeted}:{})});
+      throw Object.assign(nativeManagedFault('native-concurrent-unowned-head'),targeted?{repair:targeted}:{});}
       parent=commit;unproven=true;continue;}
     const observed=read.entries.find(row=>row.sourceFact.sha256===proof.observationSha256);
     if(observed.value.parent!==parent)throw nativeManagedFault('native-concurrent-parent-proof');
@@ -421,14 +437,18 @@ export function itemDeliveryUnobservedLine(code){
 }
 
 /** Bounded readback; producer references come from the actual authority owner. */
-export function inspectNativeGoldfishItemDelivery({root}={}) {
+// C72 W4-RT3: `lockFree` is the read-only snapshot of the readback verbs (slice-queue progress): the registry is read under the read scope (no lock taken, nothing written,
+// the catalogue generation compared before and after), so a sibling holding the lock no longer blocks it. A scan that races a write for as long as the budget lasts is a typed
+// refusal with a note (SQ-ITEM-READ-RACED), never an exception. `generationOf` and `lockWait` are the read scope's own test seams.
+export function inspectNativeGoldfishItemDelivery({root,lockFree=false,generationOf=null,lockWait=null}={}) {
   try {
     const governed=resolveGovernedItemQueue({root});
     if(governed.status!=='required')return governed;
     const repository=inspectSignedDescriptorCustodyRepository(root);
     if(!nativeManagedRegistryPresent(repository))return {status:'refused',code:'SQ-ITEM-REGISTRY-UNAVAILABLE'};
     const port=createNativeGoldfishAuthorityProducerPort({repository});
-    return withSessionAuthorityBoundary({repository},boundary=>{
+    const enter=callback=>lockFree?withStopReadScope({repository,generationOf,lockWait:{budgetMs:2000,...(lockWait??{})}},callback).result:withSessionAuthorityBoundary({repository},callback);
+    return enter(boundary=>{
       const producer=inspectSourceOwnedSessionAuthorityProducerRecord({boundary,producerPort:port});
       const [inventory]=readNativeManagedInventory(repository,'native-goldfish');
       const members=producer.record.members.map(row=>inspectSourceOwnedSessionAuthorityMemberRecord({boundary,producerPort:port,memberRef:row.memberRef}));
@@ -448,7 +468,10 @@ export function inspectNativeGoldfishItemDelivery({root}={}) {
       });
       return {status:'observed',producerRef:producer.producerRef??producer.ref??null,items};
     });
-  } catch {return {status:'refused',code:'SQ-ITEM-OWNER-READBACK-UNAVAILABLE'};}
+  } catch(error) {
+    if(lockFree&&error?.code==='SDC-AUTHORITY-CAS'&&error?.reason==='read-generation-drift')return {status:'refused',code:'SQ-ITEM-READ-RACED',note:'the registry changed while it was read (a write raced this lock-free read); nothing was waited for and nothing was changed: ask again'};
+    return {status:'refused',code:'SQ-ITEM-OWNER-READBACK-UNAVAILABLE'};
+  }
 }
 
 /** A briefing candidate older than the current checkout still admits when the checkout only advanced

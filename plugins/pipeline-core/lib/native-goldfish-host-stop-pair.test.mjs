@@ -11,7 +11,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { nativeGoldfishHookMessage } from "../hooks/native-goldfish-host.mjs";
 import { registerTestCaseCompletion } from "./test-case-completion.mjs";
-import { prepareNativeGoldfishHostState, resolveGovernedItemQueue, restoreWrittenQueueRows } from "./native-goldfish-host-state.mjs";
+import { inspectNativeGoldfishItemDelivery, prepareNativeGoldfishHostState, resolveGovernedItemQueue, restoreWrittenQueueRows } from "./native-goldfish-host-state.mjs";
+import { planSettledMembers } from "./routine-repair.mjs";
 import { finalizeNativeGoldfishHostReturn } from "./native-goldfish-host-finalizer.mjs";
 import { NATIVE_GOLDFISH_HOST_DIRECTIVE } from "./native-goldfish-host-return.mjs";
 import { createGovernanceScopeController } from "./governance-scope.mjs";
@@ -97,6 +98,18 @@ const SAR = new URL("../scripts/session-authority-repair.mjs", import.meta.url).
 const runCli = (script, args) => { const r = spawnSync(process.execPath, [script, ...args], { encoding: "utf8" }); let json = null; try { json = JSON.parse(r.stdout); } catch { /* reported with the stderr below */ } return { status: r.status, json, text: `${r.stdout.slice(0, 1500)} ${r.stderr.slice(0, 600)}` }; };
 const inspectRegistry = (root) => runCli(SAR, ["inspect", "--root", root]);
 const registryProblems = (inspect) => (inspect.json?.registry?.producers ?? []).filter((row) => row.status !== "ok");
+// C72 W4-RT3: the recovery command, the dispatch ids whose native member is armed or running (as a later process reads the registry), and a sibling's host-style commit.
+const RECOVER = new URL("../scripts/goldfish-host-commit-recover.mjs", import.meta.url).pathname;
+function armedDispatches(root) {
+  const inspected = inspectRegistry(root).json;
+  const members = (inspected?.registry?.producers ?? []).filter((row) => row.producerId === "native-goldfish").flatMap((row) => row.inFlightMembers ?? []);
+  return members.map((member) => (inspected.reservations ?? []).find((row) => row.bindingSha256 === member.bindingSha256)?.dispatchId ?? `unmapped:${member.memberId}`).sort();
+}
+function landCommit(root, one, trailer) {
+  writeFileSync(join(root, one.file), one.content); git(root, "add", "--", one.file);
+  git(root, "commit", "-q", "-m", `feat: ${one.id}`, ...(trailer ? ["-m", `Dispatch: ${one.id} (goldfish)`] : []));
+  return git(root, "rev-parse", "HEAD");
+}
 /** C19K-W246: the receipt of the later stop of a pair names the earlier stop's host commit as its sibling proof (the settle keeps the lineage). */
 function assertSiblingProof(repository, commit) {
   const dir = join(repository.commonDir, "agent-pipeline/run/native-goldfish-host-commit");
@@ -486,6 +499,130 @@ const cases = [
     assert.notEqual(refused.status, "authored-commit-recorded", JSON.stringify(refused));
     assert.equal(refused.detail?.reason, "native-concurrent-unowned-head", JSON.stringify(refused));
     assert.equal(git(root, "rev-parse", "HEAD"), head, "nothing was committed on top of the commit");
+  }) },
+
+  // C72 W4-RT3 (AC-264, the closest accepted criterion): one lost registry-lock race must not serialize a whole parallel wave. Each case below is one repair route.
+  // Measured on the C72 build: a Goldfish whose host commit landed but whose terminal release was lost keeps its member armed (W3-R1); a sibling whose stop failed
+  // before its commit, recovered by the recovery command, kept its member armed too (W3-CL2).
+  { id: "W4RT3-1", name: "C72 W4-RT3 (1): the recovery command's repeat for a dispatch whose host commit landed releases exactly that dispatch's armed member and no other; the recovery landing of the uncommitted sibling retires its own member", run: () => fixture(async ({ root }) => {
+    const { launch } = setup(root, { ownRuntime: false });
+    const first = launch(0), second = launch(1);
+    const [failed, refused] = await concurrentPair(root, [first, second], "", { staged: "sibling-fails" });
+    assert.match(String(failed.commit), /^[0-9a-f]{40}$/u, `the first stop made its host commit before it failed: ${JSON.stringify(failed)}`);
+    assert.equal(refused.detail?.reason, "native-concurrent-sibling-commit-unrecorded", JSON.stringify(refused));
+    assert.deepEqual(armedDispatches(root), [first.id, second.id], "both members are still armed after the two stops");
+    // W3-R1: the commit exists and only its release was lost; the repeat names that and releases that member only.
+    const repeat = runCli(RECOVER, ["apply", "--root", root, "--dispatch-id", first.id, "--expect-sha256", "0".repeat(64)]);
+    assert.equal(repeat.json?.status, "already-recovered", repeat.text);
+    assert.equal(repeat.json.memberRetire?.status, "retired", repeat.text);
+    assert.deepEqual(armedDispatches(root), [second.id], "only the member of the proven dispatch was released; the sibling's member is untouched");
+    // W3-CL2: the recovery commit of the uncommitted sibling retires the member it settled.
+    const planned = runCli(RECOVER, ["plan", "--root", root, "--dispatch-id", second.id]);
+    assert.equal(planned.json?.status, "ready", planned.text);
+    const applied = runCli(RECOVER, ["apply", "--root", root, "--dispatch-id", second.id, ...planned.json.paths.flatMap((path) => ["--path", path]), "--expect-sha256", planned.json.planSha256]);
+    assert.equal(applied.json?.status, "committed", applied.text);
+    assert.equal(applied.json.memberRetire?.status, "retired", applied.text);
+    assert.deepEqual(armedDispatches(root), [], "no member is left armed once both commits are proven");
+  }) },
+  { id: "W4RT3-2", name: "C72 W4-RT3 (2): routine-repair heal without --no-goldfish-running releases the member of a dispatch whose host commit landed while another Goldfish still runs, and leaves the live member armed", run: () => fixture(async ({ root }) => {
+    const { launch } = setup(root, { ownRuntime: false });
+    const first = launch(0), second = launch(1);
+    const [failed] = await concurrentPair(root, [first, second], "", { staged: "sibling-fails" });
+    assert.match(String(failed.commit), /^[0-9a-f]{40}$/u, JSON.stringify(failed));
+    assert.deepEqual(armedDispatches(root), [first.id, second.id]);
+    const healed = runCli(ROUTINE, ["run", "heal", "--root", root, "--reason", "w4rt3: a lost terminal release left the member of a landed dispatch armed"]);
+    assert.deepEqual(healed.json?.settledPending?.settledMembers?.retired?.map((row) => row.dispatchId), [first.id], healed.text);
+    assert.deepEqual(armedDispatches(root), [second.id], "the live dispatch's member stays armed");
+  }) },
+  { id: "W4RT3-2P", name: "C72 W4-RT3 (2): planSettledMembers lifts the live-record veto only for a reservation settled by a commit that is present; a native integration, a cancellation, a missing commit and an open reservation keep it", run: () => {
+    const sha = (letter) => letter.repeat(64), commit = "a".repeat(40);
+    const members = ["A", "B", "C", "D", "E"].map((letter) => ({ memberId: `m-${letter}`, phase: "armed", bindingSha256: sha(letter.toLowerCase()) }));
+    const row = (letter, settled, extra = {}) => ({ pending: `pending-claude-${sha(letter.toLowerCase())}.json`, bindingSha256: sha(letter.toLowerCase()), dispatchId: `D-${letter}`, sliceId: `D-${letter}`, settled, commit: null, ...extra });
+    const reservations = [row("A", "integrated-by-commit", { commit }), row("B", "integrated-by-commit"), row("C", "integrated"), row("D", "cancelled"), row("E", null)];
+    const liveness = { records: ["A", "B", "C", "D", "E"].map((letter) => ({ taskId: `D-${letter}`, verdict: "alive" })) };
+    const plan = planSettledMembers({ members, reservations, liveness });
+    assert.deepEqual(plan.retire.map((entry) => entry.dispatchId), ["D-A"], JSON.stringify(plan));
+    assert.deepEqual(plan.kept.map((entry) => entry.memberId).sort(), ["m-B", "m-C", "m-D", "m-E"], JSON.stringify(plan));
+    const quiet = planSettledMembers({ members, reservations, liveness: { records: [] } });
+    assert.deepEqual(quiet.retire.map((entry) => entry.dispatchId), ["D-A", "D-B", "D-C", "D-D"], "without a live record the rule is unchanged");
+  } },
+  { id: "W4RT3-3A", name: "C72 W4-RT3 (3): an admission refused native-concurrent-unowned-head by the host commit of a sibling that is settled and still armed names the exact retire-settled-members repair for that dispatch", run: () => fixture(({ root }) => {
+    const { runtime, launch } = setup(root);
+    const [first, third] = [launch(0), launch(2)];
+    assert.equal(runtime.run(() => prepareNativeGoldfishHostState({ root, runner: "claude", input: first.input })).ok, true);
+    landCommit(root, first, true);
+    const refused = runtime.run(() => prepareNativeGoldfishHostState({ root, runner: "claude", input: third.input }));
+    assert.equal(refused.ok, false, JSON.stringify(refused));
+    assert.equal(refused.reason, "native-concurrent-unowned-head", JSON.stringify(refused));
+    assert.match(String(refused.repair).slice(0, 800), new RegExp(`session-authority-repair\\.mjs retire-settled-members --root \\S+ --reason "[^"]+" --dispatch-id ${first.id}\\b`, "u"), String(refused.repair));
+  }) },
+  { id: "W4RT3-3B", name: "C72 W4-RT3 (3): the same refusal for a sibling that is still unsettled (a live lane) never names the retire", run: () => fixture(({ root }) => {
+    const { runtime, launch } = setup(root);
+    const [first, third] = [launch(0), launch(2)];
+    assert.equal(runtime.run(() => prepareNativeGoldfishHostState({ root, runner: "claude", input: first.input })).ok, true);
+    landCommit(root, first, false);
+    const refused = runtime.run(() => prepareNativeGoldfishHostState({ root, runner: "claude", input: third.input }));
+    assert.equal(refused.ok, false, JSON.stringify(refused));
+    assert.equal(refused.reason, "native-concurrent-unowned-head", JSON.stringify(refused));
+    assert.doesNotMatch(String(refused.repair ?? ""), /retire-settled-members/u, String(refused.repair));
+  }) },
+  { id: "W4RT3-3C", name: "C72 W4-RT3 (3): native-concurrent-sibling-commit-unrecorded for a settled armed sibling names the retire of that dispatch; for an unsettled one it names the recovery command of that dispatch", run: () => fixture(({ root }) => {
+    const { repository, runtime, launch } = setup(root);
+    const [first, third] = [launch(0), launch(2)];
+    assert.equal(runtime.run(() => prepareNativeGoldfishHostState({ root, runner: "claude", input: first.input })).ok, true);
+    const commit = landCommit(root, first, true);
+    assert.equal(writeNativeGoldfishStopOutcome({ commonDir: repository.commonDir, dispatchId: first.id, result: { status: "recovery-required", commit }, message: "fixture" }), true);
+    const settled = runtime.run(() => prepareNativeGoldfishHostState({ root, runner: "claude", input: third.input }));
+    assert.equal(settled.reason, "native-concurrent-sibling-commit-unrecorded", JSON.stringify(settled));
+    assert.match(String(settled.repair).slice(0, 800), new RegExp(`retire-settled-members --root \\S+ --reason "[^"]+" --dispatch-id ${first.id}\\b`, "u"), String(settled.repair));
+  }) },
+  { id: "W4RT3-3D", name: "C72 W4-RT3 (3): an unsettled failed sibling's refusal names the recovery command with that dispatch id", run: () => fixture(({ root }) => {
+    const { repository, runtime, launch } = setup(root);
+    const [first, third] = [launch(0), launch(2)];
+    assert.equal(runtime.run(() => prepareNativeGoldfishHostState({ root, runner: "claude", input: first.input })).ok, true);
+    const commit = landCommit(root, first, false);
+    assert.equal(writeNativeGoldfishStopOutcome({ commonDir: repository.commonDir, dispatchId: first.id, result: { status: "recovery-required", commit }, message: "fixture" }), true);
+    const refused = runtime.run(() => prepareNativeGoldfishHostState({ root, runner: "claude", input: third.input }));
+    assert.equal(refused.reason, "native-concurrent-sibling-commit-unrecorded", JSON.stringify(refused));
+    assert.match(String(refused.repair).slice(0, 800), new RegExp(`goldfish-host-commit-recover\\.mjs plan --root \\S+ --dispatch-id ${first.id}\\b`, "u"), String(refused.repair));
+    assert.doesNotMatch(String(refused.repair), /retire-settled-members/u, String(refused.repair));
+  }) },
+  { id: "W4RT3-4", name: "C72 W4-RT3 (4): the item-delivery readback that slice-queue progress uses answers while another process holds the registry lock when it is asked lock-free, and a read that races a write is a typed note, not a refusal of the verb", run: () => fixture(async ({ root }) => {
+    const { repository, runtime, launch } = setup(root);
+    const first = launch(0);
+    assert.equal(runtime.run(() => prepareNativeGoldfishHostState({ root, runner: "claude", input: first.input })).ok, true);
+    const dir = mkdtempSync(join(nativeContractFixtureParent(), "native-goldfish-lock-holder-"));
+    const holder = spawn(process.execPath, ["--input-type=module", "-e",
+      `import {existsSync,writeFileSync} from 'node:fs';import {join} from 'node:path';`
+      + `import {inspectSignedDescriptorCustodyRepository} from ${JSON.stringify(new URL("./worktree-lifecycle.mjs", import.meta.url).href)};`
+      + `import {withSessionAuthorityBoundary} from ${JSON.stringify(new URL("./session-authority-registry.mjs", import.meta.url).href)};`
+      + `const dir=${JSON.stringify(dir)};const repository=inspectSignedDescriptorCustodyRepository(${JSON.stringify(root)});`
+      + `withSessionAuthorityBoundary({repository},()=>{writeFileSync(join(dir,'held'),'1');const until=Date.now()+60000;while(!existsSync(join(dir,'release'))&&Date.now()<until)Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10);});`],
+    { stdio: ["ignore", "ignore", openSync(join(dir, "holder.log"), "w")] });
+    const exited = new Promise((resolve) => holder.once("exit", resolve));
+    try {
+      const until = Date.now() + 30000;
+      while (!existsSync(join(dir, "held")) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 25));
+      assert.ok(existsSync(join(dir, "held")), `the holder took the registry lock: ${readFileSync(join(dir, "holder.log"), "utf8").slice(0, 600)}`);
+      // Control: the held lock blocks the locked readback (refused after the bounded wait), so the lock-free answers below prove something.
+      const locked = inspectNativeGoldfishItemDelivery({ root });
+      assert.equal(locked.status, "refused", JSON.stringify(locked));
+      // The verb itself, in a fresh process on the governed course, while the lock is held.
+      const verb = spawnSync(process.execPath, [new URL("../scripts/slice-queue.mjs", import.meta.url).pathname, "progress", "--root", root], { cwd: root, encoding: "utf8", timeout: 60000 });
+      let progress = null; try { progress = JSON.parse(verb.stdout); } catch { /* asserted below */ }
+      assert.equal(progress?.registry?.status, "observed", `${verb.stdout.slice(0, 800)} ${verb.stderr.slice(0, 400)}`);
+      assert.deepEqual(progress.registry.active.map((item) => item.dispatchId), [first.id]);
+      const free = inspectNativeGoldfishItemDelivery({ root, lockFree: true });
+      assert.equal(free.status, "observed", JSON.stringify(free));
+      assert.deepEqual(free.items.map((item) => [item.dispatchId, item.phase]), [[first.id, "active"]]);
+      // A scan whose catalogue generation moves for as long as the budget lasts is a read that raced a write: a typed note, never a thrown refusal.
+      let tick = 0;
+      const raced = inspectNativeGoldfishItemDelivery({ root, lockFree: true, generationOf: () => `g${tick++}`, lockWait: { budgetMs: 0 } });
+      assert.equal(raced.status, "refused", JSON.stringify(raced));
+      assert.equal(raced.code, "SQ-ITEM-READ-RACED", JSON.stringify(raced));
+      assert.match(String(raced.note), /write|race/iu, JSON.stringify(raced));
+    } finally { writeFileSync(join(dir, "release"), "1"); await exited; holder.kill(); rmSync(dir, { recursive: true, force: true }); }
+    assert.ok(repository.commonDir.length > 0);
   }) },
 ];
 

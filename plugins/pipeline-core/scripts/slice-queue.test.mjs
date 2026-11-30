@@ -738,7 +738,18 @@ check("C72 W3-R1 requalify: the item is found by its dispatch id, then by its it
   assert.equal(queueCli.findDeliveryItem(items, "S-9"), null);
 });
 
-assert.equal(cases.length, 43,"the complete CLI corpus must be registered before execution begins");
+// C72 W4-RT3 (AC-264, closest accepted criterion): progress reads the registry without its lock. A read that raced a write is a typed note beside the answer, never a
+// failure of the verb (the lock-free read itself is proven against a held registry lock in lib/native-goldfish-host-stop-pair.test.mjs, case W4RT3-4).
+check("C72 W4-RT3 progress: the registry part keeps the typed note of a lock-free read that raced a write, and an observation lists only the active items", () => {
+  const raced = queueCli.progressRegistry({ status: "refused", code: "SQ-ITEM-READ-RACED", note: "the registry changed while it was read" });
+  assert.deepEqual(raced, { status: "refused", code: "SQ-ITEM-READ-RACED", note: "the registry changed while it was read" });
+  const plain = queueCli.progressRegistry({ status: "refused", code: "SQ-ITEM-REGISTRY-UNAVAILABLE" });
+  assert.deepEqual(plain, { status: "refused", code: "SQ-ITEM-REGISTRY-UNAVAILABLE" });
+  const observed = queueCli.progressRegistry({ status: "observed", items: [{ itemId: "AC-1", dispatchId: "S-1", phase: "active", checkpoint: null, pendingSha256: "a".repeat(64) }, { itemId: "AC-2", dispatchId: "S-2", phase: "integrated", checkpoint: null }] });
+  assert.deepEqual(observed, { status: "observed", active: [{ itemId: "AC-1", dispatchId: "S-1", phase: "active", checkpoint: null }] });
+});
+
+assert.equal(cases.length, 44,"the complete CLI corpus must be registered before execution begins");
 process.on("exit", () => {
   for (const dir of sandboxes) rmSync(dir, { recursive: true, force: true });
 });

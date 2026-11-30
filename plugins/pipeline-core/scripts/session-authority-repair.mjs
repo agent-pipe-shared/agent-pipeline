@@ -461,7 +461,12 @@ function retireSettledMembers(repository, root, reason, dispatchId = null) {
   const named = (member) => reservations.some((row) => row.bindingSha256 === member.bindingSha256 && (row.dispatchId === dispatchId || row.sliceId === dispatchId));
   const members = nativeInFlightMembers(repository).filter((member) => dispatchId === null || named(member));
   const plan = planSettledMembers({ members, reservations, liveness });
-  if (!plan.retire.length) return { status: "nothing-to-retire", retired: [], keptMembers: plan.kept };
+  // C72 W4-RT3: an empty answer for a NAMED dispatch says what was read (armed members, rows naming the dispatch, rows with no binding digest), so it is never silent.
+  if (!plan.retire.length) {
+    const named = dispatchId === null ? [] : reservations.filter((row) => row.dispatchId === dispatchId || row.sliceId === dispatchId);
+    return { status: "nothing-to-retire", retired: [], keptMembers: plan.kept,
+      ...(dispatchId !== null && members.length === 0 ? { note: `no armed or running native-goldfish member maps to ${dispatchId}: the registry lists ${nativeInFlightMembers(repository).length} armed or running member(s); ${named.length} reservation row(s) name it, ${named.filter((row) => row.bindingSha256 === null).length} of them without a binding digest` } : {}) };
+  }
   const pendingDir = join(repository.commonDir, "agent-pipeline", "run", "native-goldfish-host-commit");
   const aside = join(repository.commonDir, "agent-pipeline", "session-authority-abandoned", `${new Date().toISOString().replace(/[^0-9]/gu, "")}-${randomBytes(4).toString("hex")}-settled-pending`);
   // The pending states move BEFORE the registry boundary is entered (as heal's retirement of settled pending states does): the boundary's own entry scans the namespace
