@@ -321,6 +321,113 @@ test("CDR19 an unexpected failure of a dependency is a typed refusal with exit 2
   assert.match(result.detail, /disk unreadable/u);
 });
 
+// C72 W2-K2 (C44 PO tile, C31, B19; AC-264 is the closest accepted criterion): one invocation prepares a narrow delta Critic. By default the driver still commits nothing
+// (CDR01, CDR09) but writes its own commit message file, so the printed command runs as it is; with --commit it makes the two evidence commits itself and goes on to the
+// preflight and prints the exact Critic launch. The Pipeline-owned evidence artifacts get their invariant ids from the driver.
+const K2_MESSAGE = "scratch/critic-delta-round-commit.txt";
+const K2_BODY = "AI-Assisted: true\nDispatch: stage-0 (elephant)\n";
+const K2_INPUT = `${JSON.stringify({ coordinatorImpactConfirmed: true, impactAmbiguous: false, pathInvariantMap: {} })}\n`;
+const K2_ARGV = (extra = []) => [...ARGV.slice(0, ARGV.indexOf("--")), ...extra, ...ARGV.slice(ARGV.indexOf("--"))];
+function k2Seam(options = {}, commitResult = { ok: true }) {
+  const made = seam(options);
+  const written = {}, commits = [];
+  made.deps.writeText = (path, text) => { written[path] = text; made.fs[path] = text; };
+  made.deps.commit = ({ paths, messagePath }) => { commits.push({ paths, messagePath, message: written[messagePath] }); return commitResult; };
+  return { ...made, written, commits };
+}
+const K2_PREFLIGHT = { candidateCommit: "c".repeat(40), baseCommit: "b".repeat(40), deltaRequestPath: "specs/f/evidence/delta.json", arguments: ["--root", "<root>", "--spec", "specs/f/spec.md", "--evidence", "<the registered diagnostic evidence path of the candidate>", "--base", "b".repeat(40), "--candidate", "c".repeat(40), "--registration-commit", "<the commit that contains commitPaths>", "--delta-request", "specs/f/evidence/delta.json", "--print-only"] };
+const K2_REQUEST = json({ status: "delta-request-added", manifestPath: "specs/f/lifecycle.json", deltaRequestPath: "specs/f/evidence/delta.json", commitPaths: ["specs/f/lifecycle.json", "specs/f/evidence/delta.json"], commitMessageHint: "chore(evidence): register the delta request", preflight: K2_PREFLIGHT });
+
+test("CDR11 with --commit one invocation commits the diagnostic and the request with its own messages, runs the preflight and prints the exact Critic launch", async () => {
+  const { deps, calls, commits, written } = k2Seam({ files: { "scratch/delta-input.json": K2_INPUT }, verbs: { "critic-diagnostic-evidence.mjs": json({}), "--add-diagnostic-evidence": registered(), "--add-delta-request": K2_REQUEST, "critic-dispatch-preflight.mjs": json({ schema: "pipeline.critic-dispatch-preflight.v1", status: "packet-ready" }) } });
+  const result = await runCriticDeltaRound({ argv: K2_ARGV(["--commit"]), deps });
+  assert.equal(result.status, "complete");
+  assert.equal(result.exitCode, 0);
+  assert.deepEqual(commits.map((entry) => entry.paths), [["specs/f/lifecycle.json", "specs/f/evidence/d.json", "specs/f/evidence/d.log"], ["specs/f/lifecycle.json", "specs/f/evidence/delta.json"]]);
+  assert.deepEqual(commits.map((entry) => entry.message), [`chore(evidence): register the Critic diagnostic of the correction commit\n\n${K2_BODY}`, `chore(evidence): register the delta request\n\n${K2_BODY}`]);
+  assert.ok(Object.hasOwn(written, K2_MESSAGE));
+  assert.deepEqual(calls.map((call) => call.script), ["critic-diagnostic-evidence.mjs", "register-feature-package.mjs", "register-feature-package.mjs", "critic-dispatch-preflight.mjs"]);
+  // the launch carries the flags the preflight ran with (the evidence, the real registration commit, the request), drops one the verb does not take, and states the effort of the review tier
+  assert.equal(result.launch, `node <plugin-root>/scripts/prepare-dispatch.mjs critic-round prepare --root /r --spec specs/f/spec.md --evidence specs/f/evidence/d.json --base ${"b".repeat(40)} --candidate ${"c".repeat(40)} --registration-commit ${SHA} --delta-request specs/f/evidence/delta.json --model-id <model id of the review tier> --effort high`);
+  assert.deepEqual(result.next, [result.launch], "the launch is the last thing printed");
+});
+
+test("CDR17 a touched critical zone makes the printed launch name the high-risk tier at max, and a refused preflight prints no launch", async () => {
+  const verbs = (preflight) => ({ "critic-diagnostic-evidence.mjs": json({}), "--add-diagnostic-evidence": registered(), "--add-delta-request": K2_REQUEST, "critic-dispatch-preflight.mjs": preflight });
+  const zone = await runCriticDeltaRound({ argv: K2_ARGV(["--commit"]), deps: k2Seam({ files: { "scratch/delta-input.json": K2_INPUT }, verbs: verbs(json({ status: "packet-ready", criticHighRisk: { zones: ["z"] } })) }).deps });
+  assert.match(zone.launch, /--model-id <model id of the high-risk tier> --effort max$/u);
+  const refused = await runCriticDeltaRound({ argv: K2_ARGV(["--commit"]), deps: k2Seam({ files: { "scratch/delta-input.json": K2_INPUT }, verbs: verbs({ status: 1, stdout: "", stderr: "CDP-REVIEW-ADMISSION" }) }).deps });
+  assert.equal(refused.status, "stopped");
+  assert.equal(Object.hasOwn(refused, "launch"), false);
+  assert.deepEqual(refused.next, []);
+});
+
+test("CDR12 without --commit the driver writes the commit message file the printed command names and still commits nothing", async () => {
+  const { deps, commits, written } = k2Seam({ verbs: { "critic-diagnostic-evidence.mjs": json({}), "--add-diagnostic-evidence": registered() } });
+  const result = await runCriticDeltaRound({ argv: ARGV, deps });
+  assert.equal(result.step, "commit-diagnostic");
+  assert.equal(written[K2_MESSAGE], `chore(evidence): register the Critic diagnostic of the correction commit\n\n${K2_BODY}`);
+  assert.ok(result.commitStep.commands.some((command) => command.includes(`git commit -F ${K2_MESSAGE} --`)));
+  assert.deepEqual(commits, [], "nothing is committed by default");
+  assert.match(result.next.join("\n"), /--commit/u, "the one-command route is named");
+});
+
+test("CDR13 a refused commit stops at that step with the git text and nothing after it runs", async () => {
+  const { deps, calls } = k2Seam({ verbs: { "critic-diagnostic-evidence.mjs": json({}), "--add-diagnostic-evidence": registered() } }, { ok: false, detail: "pre-commit hook refused" });
+  const result = await runCriticDeltaRound({ argv: K2_ARGV(["--commit"]), deps });
+  assert.equal(result.status, "stopped");
+  assert.equal(result.step, "commit-diagnostic");
+  assert.equal(result.code, "CDR-COMMIT-FAILED");
+  assert.match(result.detail, /pre-commit hook refused/u);
+  assert.deepEqual(calls.map((call) => call.script), ["critic-diagnostic-evidence.mjs", "register-feature-package.mjs"]);
+});
+
+const OWNED = ["specs/f/evidence/earlier-d.json", "specs/f/evidence/earlier-d.log"];
+const unknownIds = (missing) => json({ status: "refused", code: "FPR-DELTA-INVARIANT-UNKNOWN", reason: "no invariant id", missingPaths: missing, inputPath: "scratch/delta-input.json" }, 2);
+const mapOf = (files) => JSON.parse(files["scratch/delta-input.json"]).pathInvariantMap ?? {};
+
+test("CDR14 an unknown id for a Pipeline-owned evidence artifact is filled by the driver and the verb runs again; a source path stays the caller's", async () => {
+  const verbs = { "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }),
+    "--add-delta-request": (args, files) => (OWNED.every((path) => Object.hasOwn(mapOf(files), path)) ? unknownIds(["src/a.mjs"]) : unknownIds([...OWNED, "src/a.mjs"])) };
+  const { deps, calls, fs } = k2Seam({ files: { "specs/f/evidence/d.json": "{}", "scratch/delta-input.json": K2_INPUT }, verbs });
+  const result = await runCriticDeltaRound({ argv: ARGV, deps });
+  assert.equal(result.step, "invariant-ids");
+  assert.deepEqual(result.missing, ["src/a.mjs"], "only the source path is left to the caller");
+  assert.deepEqual(Object.keys(mapOf(fs)).sort(), OWNED);
+  for (const path of OWNED) assert.match(mapOf(fs)[path].join(","), /^[A-Za-z0-9._-]+$/u);
+  assert.equal(JSON.parse(fs["scratch/delta-input.json"]).coordinatorImpactConfirmed, true, "the judgments are kept as the caller wrote them");
+  assert.equal(JSON.parse(fs["scratch/delta-input.json"]).impactAmbiguous, false);
+  assert.equal(calls.filter((call) => call.args.includes("--add-delta-request")).length, 2);
+});
+
+test("CDR15 when only Pipeline-owned evidence artifacts lacked an id, the second run registers the request", async () => {
+  const verbs = { "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }),
+    "--add-delta-request": (args, files) => (Object.hasOwn(mapOf(files), OWNED[0]) ? K2_REQUEST : unknownIds(OWNED)) };
+  const { deps } = k2Seam({ files: { "specs/f/evidence/d.json": "{}", "scratch/delta-input.json": K2_INPUT }, verbs });
+  const result = await runCriticDeltaRound({ argv: ARGV, deps });
+  assert.equal(result.step, "commit-delta-request");
+});
+
+test("CDR16 the real commit executor stages ignored evidence by force, commits only the named paths with the message file and refuses a path outside the repository", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { commitEvidencePaths } = await import("../lib/critic-diagnostic-producer.mjs");
+  const root = mkdtempSync(join(tmpdir(), "cdr16-"));
+  const git = (...args) => spawnSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { encoding: "utf8" });
+  try {
+    git("init", "-q"); git("config", "user.name", "t"); git("config", "user.email", "t@example.invalid");
+    mkdirSync(join(root, "specs/f/evidence"), { recursive: true }); mkdirSync(join(root, "scratch"), { recursive: true });
+    writeFileSync(join(root, ".gitignore"), "evidence/\nspecs/f/evidence/*.log\n");
+    writeFileSync(join(root, "specs/f/evidence/d.log"), "log\n"); writeFileSync(join(root, "specs/f/evidence/d.json"), "{}\n"); writeFileSync(join(root, "other.txt"), "not named\n");
+    writeFileSync(join(root, K2_MESSAGE), `chore(evidence): register\n\n${K2_BODY}`);
+    assert.deepEqual(commitEvidencePaths({ root, paths: ["specs/f/evidence/d.log", "specs/f/evidence/d.json"], messagePath: K2_MESSAGE }), { ok: true });
+    assert.deepEqual(git("show", "--name-only", "--format=%B", "HEAD").stdout.trim().split("\n").filter(Boolean).sort(), ["AI-Assisted: true", "Dispatch: stage-0 (elephant)", "chore(evidence): register", "specs/f/evidence/d.json", "specs/f/evidence/d.log"]);
+    assert.match(git("status", "--porcelain").stdout, /\?\? (other\.txt|\.gitignore)/u, "an unnamed file is not swept in");
+    for (const bad of ["../x", "/etc/passwd", "-A", ""]) assert.equal(commitEvidencePaths({ root, paths: [bad], messagePath: K2_MESSAGE }).ok, false, JSON.stringify(bad));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("CDR09 an unusable command line is refused with the usage and runs nothing; the driver source runs no git commit", async () => {
   const { deps, calls } = seam();
   const refused = await runCriticDeltaRound({ argv: ["--root", "/r"], deps });

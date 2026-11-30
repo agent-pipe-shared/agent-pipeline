@@ -482,7 +482,7 @@ export function preflightCriticDispatch({ root, base = null, candidate, specPath
         ...(scope === null ? { baseCommit: reviewBase.commit } : { reviewScope: scope }),
         candidateCommit,
         candidateTree,
-        rulesetSha: candidateCommit,
+        rulesetSha: candidateCommit, // the packet's object id (assertOid); the briefing names the loaded ruleset id (C55, lib/critic-briefing-build.mjs; D216A: no write-capable import here)
         specPath: specReadback.path,
         governanceConstraintPaths: governance.governance === null
           ? []

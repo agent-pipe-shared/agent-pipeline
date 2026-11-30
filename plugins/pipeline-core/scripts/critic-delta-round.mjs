@@ -6,12 +6,13 @@
  * It orchestrates the verbs the route already has, in their order, and stops where a person must act:
  *   1. critic-diagnostic-evidence.mjs     (skipped when the diagnostic file exists)
  *   2. register-feature-package.mjs --add-diagnostic-evidence
- *   3. the evidence commit                 PRINTED, never run
+ *   3. the evidence commit                 PRINTED, never run (C72 W2-K2: with --commit the driver makes it itself, from a message file it writes, and goes on; the commit executor lives in
+ *                                          lib/critic-diagnostic-producer.mjs, so this file still runs no git commit and a run without --commit commits nothing)
  *   4. register-feature-package.mjs --write-delta-skeleton   (only when the input file is missing)
  *   5. the two judgment fields             the Coordinator's: this driver never fills coordinatorImpactConfirmed or impactAmbiguous
  *   6. register-feature-package.mjs --add-delta-request       (the verb names the invariant ids still missing; this driver never invents one)
- *   7. the request commit                  PRINTED, never run
- *   8. critic-dispatch-preflight.mjs with the arguments the verb printed
+ *   7. the request commit                  PRINTED, never run (or made with --commit, as step 3)
+ *   8. critic-dispatch-preflight.mjs with the arguments the verb printed; then the exact Critic launch is printed (C44: one narrow delta Critic, the request's range)
  *
  * Resumable: the state is observed, not stored. A rerun with the same command line skips what exists and is committed and stops at the next
  * missing fact. `--confirm-full-round` is passed to the verb only when the caller gave it. Exit 0 = the preflight ran, 2 = unusable command
@@ -21,20 +22,24 @@
  *          --input <delta input.json> [--candidate <ref>] [--base <ref>] [--feature <id>] [--confirm-full-round] -- <diagnostic command ...>
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { readConsumerVerifyConfiguration } from "../lib/consumer-verify.mjs";
 import { classifyEvidenceOnlyFollowers } from "../lib/critic-course-admission.mjs";
 import { criticDeltaCandidate, criticDeltaTail } from "../lib/feature-package-registration.mjs";
 import { DELTA_INPUT_SHAPE } from "../lib/feature-package-registration-support.mjs";
+import { commitEvidencePaths } from "../lib/critic-diagnostic-producer.mjs";
 import { findReusableProductReceipt } from "./verify-evidence-producer.mjs";
 
 export const DELTA_ROUND_SCHEMA = "pipeline.critic-delta-round.v1";
 const HERE = import.meta.dirname;
 const JUDGMENT_FIELDS = ["coordinatorImpactConfirmed", "impactAmbiguous"];
 const TRAILERS = ["AI-Assisted: true", "Dispatch: stage-0 (elephant)"];
-const USAGE = "critic-delta-round.mjs --root <root> --spec <spec path> --log <evidence .log> --out <evidence .json> --input <delta input.json> [--candidate <ref>] [--base <ref>] [--feature <id>] [--confirm-full-round] -- <diagnostic command ...>";
+const USAGE = "critic-delta-round.mjs --root <root> --spec <spec path> --log <evidence .log> --out <evidence .json> --input <delta input.json> [--candidate <ref>] [--base <ref>] [--feature <id>] [--confirm-full-round] [--commit] -- <diagnostic command ...>";
+// C72 W2-K2 (C31): the commit message the driver writes for the commits it prints or makes; C44: the one id of a Pipeline-owned evidence artifact (an artifact is no behaviour of the product).
+const MESSAGE_FILE = "scratch/critic-delta-round-commit.txt";
+const PIPELINE_EVIDENCE_INVARIANT = "pipeline-evidence-artifact";
 
 function parseArgv(argv) {
   const values = new Map();
@@ -42,10 +47,11 @@ function parseArgv(argv) {
   const split = argv.indexOf("--");
   const head = split < 0 ? argv : argv.slice(0, split);
   const command = split < 0 ? [] : argv.slice(split + 1);
-  let confirm = false;
+  let confirm = false, autoCommit = false;
   for (let i = 0; i < head.length; i++) {
     const token = head[i];
     if (token === "--confirm-full-round") { confirm = true; continue; }
+    if (token === "--commit") { autoCommit = true; continue; }
     const name = typeof token === "string" && token.startsWith("--") ? token.slice(2) : "";
     if (!names.has(name) || values.has(name)) return { error: `unknown or duplicate argument ${token}` };
     const value = head[++i];
@@ -55,7 +61,7 @@ function parseArgv(argv) {
   const missing = ["root", "spec", "log", "out", "input"].filter((name) => !values.has(name)).map((name) => `--${name}`);
   if (command.length === 0) missing.push("-- <diagnostic command>");
   if (missing.length > 0) return { error: `missing ${missing.join(", ")}` };
-  return { root: values.get("root"), spec: values.get("spec"), log: values.get("log"), out: values.get("out"), input: values.get("input"), candidate: values.get("candidate") ?? null, base: values.get("base") ?? null, feature: values.get("feature") ?? null, confirm, command };
+  return { root: values.get("root"), spec: values.get("spec"), log: values.get("log"), out: values.get("out"), input: values.get("input"), candidate: values.get("candidate") ?? null, base: values.get("base") ?? null, feature: values.get("feature") ?? null, confirm, autoCommit, command };
 }
 
 export function defaultDeps(rootInput) {
@@ -65,6 +71,8 @@ export function defaultDeps(rootInput) {
     run: (script, args) => { const r = spawnSync(process.execPath, [join(HERE, script), ...args], { encoding: "utf8", timeout: 600000, maxBuffer: 16 * 1024 * 1024 }); return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" }; },
     exists: (path) => existsSync(join(root, path)),
     readText: (path) => readFileSync(join(root, path), "utf8"),
+    writeText: (path, text) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); },
+    commit: ({ paths, messagePath }) => commitEvidencePaths({ root, paths, messagePath }),
     dirtyPaths: (_root, paths) => {
       const r = git(["status", "--porcelain", "--untracked-files=all", "--", ...paths]);
       if (r.status !== 0) throw new Error("git status failed");
@@ -121,16 +129,23 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
   const args = parseArgv(argv ?? []);
   const result = (fields) => ({ schema: DELTA_ROUND_SCHEMA, ...fields });
   if (args.error) return result({ status: "refused", step: "arguments", exitCode: 2, detail: `${args.error}; usage: ${USAGE}`, next: [] });
-  const { root, spec, log, out, input, candidate, base, feature, confirm, command } = args;
+  const { root, spec, log, out, input, candidate, base, feature, confirm, autoCommit, command } = args;
   const d = deps ?? defaultDeps(root);
   const stop = (step, fields) => result({ status: "stopped", step, exitCode: 3, ...fields });
-  const commitStep = (paths, message) => ({
-    paths, message, trailers: TRAILERS,
-    commands: [
-      `git add -f -- ${paths.join(" ")}`,
-      `git commit -F scratch/critic-delta-round-commit.txt -- ${paths.join(" ")}   (message file: the subject "${message}", a blank line, then the trailers ${TRAILERS.join(" and ")})`,
-    ],
-  });
+  // C31: the driver writes the message file itself (subject, blank line, trailers), so the printed command runs as it is and --commit needs nothing from the caller.
+  const commitStep = (paths, message) => {
+    if (typeof d.writeText === "function") d.writeText(MESSAGE_FILE, `${message}\n\n${TRAILERS.join("\n")}\n`);
+    return { paths, message, trailers: TRAILERS, commands: [`git add -f -- ${paths.join(" ")}`, `git commit -F ${MESSAGE_FILE} -- ${paths.join(" ")}`] };
+  };
+  // Stops at an evidence commit (the default: this run commits nothing) or makes it itself (--commit) and goes on; null = committed, the chain continues.
+  const commitOrStop = (stepName, paths, message) => {
+    const step = commitStep(paths, message);
+    const printed = [...step.commands, "then run this command again; this run commits nothing (add --commit to let the driver make the evidence commits itself, run the preflight and print the Critic launch)"];
+    if (!autoCommit) return stop(stepName, { commitStep: step, next: printed });
+    if (typeof d.commit !== "function") return stop(stepName, { code: "CDR-COMMIT-UNAVAILABLE", detail: "this run has no commit executor", commitStep: step, next: printed });
+    const done = d.commit({ paths: step.paths, messagePath: MESSAGE_FILE });
+    return done?.ok === true ? null : stop(stepName, { code: "CDR-COMMIT-FAILED", detail: `git did not take the evidence commit: ${String(done?.detail ?? "no detail").slice(0, 400)}`, commitStep: step, next: [...step.commands, "fix the cause named above and run this command again"] });
+  };
   const featureArgs = feature === null ? [] : ["--feature", feature];
 
   // 1. the diagnostic
@@ -189,8 +204,8 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
   const evidenceDirty = reg.status === "diagnostic-added" ? [] : d.dirtyPaths(root, [out, log]);
   const diagnosticPending = reg.status === "diagnostic-added" ? unique(reg.commitPaths) : unique(evidenceDirty.length > 0 ? [reg.manifestPath, ...evidenceDirty] : []);
   if (diagnosticPending.length > 0) {
-    const step = commitStep(diagnosticPending, "chore(evidence): register the Critic diagnostic of the correction commit");
-    return stop("commit-diagnostic", { commitStep: step, next: [...step.commands, "then run this command again (the commit is yours: this driver never commits)"] });
+    const stopped = commitOrStop("commit-diagnostic", diagnosticPending, "chore(evidence): register the Critic diagnostic of the correction commit");
+    if (stopped !== null) return stopped;
   }
 
   // 4/5. the input file and the Coordinator's two judgments
@@ -219,8 +234,20 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
   }
 
   // 6/7. the delta request and its evidence commit
-  const added = d.run("register-feature-package.mjs", ["--root", root, "--add-delta-request", input, ...(confirm ? ["--confirm-full-round"] : []), ...featureArgs]);
-  const request = lastJson(added.stdout);
+  const addRequest = () => d.run("register-feature-package.mjs", ["--root", root, "--add-delta-request", input, ...(confirm ? ["--confirm-full-round"] : []), ...featureArgs]);
+  let added = addRequest();
+  let request = lastJson(added.stdout);
+  // C44: the evidence artifacts the Pipeline itself wrote under the feature's evidence folder carry one fixed id, filled by the driver, so the caller never invents ids for them; a source path
+  // still needs the caller's own ids. The judgment fields and every other key of the input stay exactly as the caller wrote them.
+  if (request?.code === "FPR-DELTA-INVARIANT-UNKNOWN" && typeof d.writeText === "function") {
+    const evidenceDir = `specs/${feature ?? featureOfSpec(spec)}/evidence/`;
+    const owned = unique(request.missingPaths).filter((path) => path === log || path === out || (path.startsWith(evidenceDir) && !path.slice(evidenceDir.length).includes("/") && /\.(?:json|log|txt)$/u.test(path)));
+    if (owned.length > 0) {
+      d.writeText(input, `${JSON.stringify({ ...values, pathInvariantMap: { ...(values.pathInvariantMap ?? {}), ...Object.fromEntries(owned.map((path) => [path, [PIPELINE_EVIDENCE_INVARIANT]])) } }, null, 2)}\n`);
+      added = addRequest();
+      request = lastJson(added.stdout);
+    }
+  }
   if (request === null || request.status === "refused") {
     const code = request?.code ?? "CDR-DELTA-REQUEST";
     if (code === "FPR-DELTA-INVARIANT-UNKNOWN") {
@@ -238,8 +265,8 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
   const requestPaths = request.status === "delta-request-added" ? unique(request.commitPaths) : unique([request.manifestPath, request.deltaRequestPath]);
   const requestPending = request.status === "delta-request-added" ? requestPaths : d.dirtyPaths(root, requestPaths);
   if (requestPending.length > 0) {
-    const step = commitStep(requestPending, request.commitMessageHint ?? "chore(evidence): register the Critic delta request");
-    return stop("commit-delta-request", { commitStep: step, next: [...step.commands, "then run this command again (the commit is yours: this driver never commits)"] });
+    const stopped = commitOrStop("commit-delta-request", requestPending, request.commitMessageHint ?? "chore(evidence): register the Critic delta request");
+    if (stopped !== null) return stopped;
   }
 
   // 8. the dispatch preflight, with the arguments the verb printed and the real registration commit
@@ -251,7 +278,16 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
   const filled = printed.map((arg) => (arg === "<root>" ? root : /^<the registered diagnostic evidence path/u.test(arg) ? out : /^<the commit that contains/u.test(arg) ? head : arg));
   const preflight = d.run("critic-dispatch-preflight.mjs", filled);
   const body = lastJson(preflight.stdout);
-  return result({ status: preflight.status === 0 ? "complete" : "stopped", step: "preflight", exitCode: preflight.status === 0 ? 0 : preflight.status, preflight: body, detail: preflight.status === 0 ? null : String(preflight.stderr || preflight.stdout).slice(0, 600), next: [] });
+  // C44: the last thing printed is the exact Critic launch of this narrow delta round (one Critic, the range of the request). The model id is the dispatcher's; the review tier runs at effort high.
+  // The flags are the ones the preflight just ran with (the verb takes the same --spec, --base, --candidate, --evidence, --registration-commit and --delta-request), filtered to those the verb accepts; the effort is max
+  // only when the preflight found a touched critical zone (the verb then refuses a lower effort).
+  const takes = new Set(["--root", "--spec", "--base", "--candidate", "--evidence", "--guardrail", "--registration-commit", "--delta-request", "--task-id"]);
+  const carried = [];
+  for (let i = 0; i < filled.length; i++) if (takes.has(filled[i]) && typeof filled[i + 1] === "string" && !filled[i + 1].startsWith("--")) { carried.push(filled[i], filled[i + 1]); i++; }
+  const flagValue = (flag) => carried[carried.indexOf(flag) + 1];
+  const launch = preflight.status === 0 && /^[a-f0-9]{40,64}$/u.test(String(flagValue("--base"))) && /^[a-f0-9]{40,64}$/u.test(String(flagValue("--candidate")))
+    ? `node <plugin-root>/scripts/prepare-dispatch.mjs critic-round prepare ${carried.join(" ")} --model-id <model id of the ${body?.criticHighRisk ? "high-risk" : "review"} tier> --effort ${body?.criticHighRisk ? "max" : "high"}` : null;
+  return result({ status: preflight.status === 0 ? "complete" : "stopped", step: "preflight", exitCode: preflight.status === 0 ? 0 : preflight.status, preflight: body, detail: preflight.status === 0 ? null : String(preflight.stderr || preflight.stdout).slice(0, 600), ...(launch === null ? {} : { launch }), next: launch === null ? [] : [launch] });
 }
 
 if (isDirectInvocation(import.meta.url)) {

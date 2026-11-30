@@ -2515,6 +2515,14 @@ const G2069_KEYS = ["schema", "taskId", "projectId", "sessionId", "packetId", "t
 function g2069Printed(fx, overrides = {}, deps = { env: {} }) {
   return preflightModule.preflightCriticDispatchWithAdmitRequest(input(fx, overrides), deps);
 }
+test("C72 W2-K2 C55 the packet's ruleset field stays an object id of the repository (the candidate commit); the loaded ruleset id is the briefing's, never a key of the digest-bound result", () => {
+  const fx = fixture();
+  try {
+    const library = preflightCriticDispatch(input(fx));
+    assert.equal(library.dispatch.reviewerInput.rulesetSha, fx.candidate, "admit demands an object id of the repository's format (critic-packet-checkout assertOid)");
+    assert.equal(Object.hasOwn(library, "rulesetIdentity"), false);
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
 test("G20-69 the printed packet-ready result carries the complete admit request, its command and the next-step text; the library result is unchanged", () => {
   const fx = fixture();
   try {

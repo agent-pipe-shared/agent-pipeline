@@ -20,6 +20,8 @@ import { isAbsolute, posix, relative, resolve } from "node:path";
 import { criticToolBudget } from "./critic-split.mjs";
 import { inspectSpecRiskTrace } from "./spec-risk-trace.mjs";
 import { stampCriticBriefing, verifyCriticBriefing } from "./briefing-file-reference.mjs";
+import { observePipelineStartPreflight } from "./pipeline-start-preflight-observe-core.mjs";
+import { snapshotPhysicalPluginRoot } from "./public-core-observation.mjs";
 
 export const CRITIC_BRIEFING_SCHEMA = "pipeline.critic-briefing.v1";
 export const AGY_CRITIC_ENVELOPE_STAMP_PREFIX = "<!-- pipeline-agy-critic-envelope:v1 sha256=";
@@ -89,17 +91,54 @@ export function criticTemplateEnvelope(templateText) {
   return lines;
 }
 
-/** C72 W1-D (B27): a briefing names a commit or the ruleset by a 12 character id (git resolves it), never by a 40-64 character value a model would have to retype and mangle. */
+/** C72 W1-D (B27): a briefing names a commit or the ruleset by a 12 character id (git resolves a commit id), never by a 40-64 character value a model would have to retype and mangle. */
 const shortId = (id) => String(id).slice(0, 12);
 
-function reviewFacts(preflight, entry) {
+const HEX64 = /^[a-f0-9]{64}$/u;
+const rulesetIdMemo = new Map();
+/**
+ * C72 W2-K2 (C55): the loaded ruleset id, in the order the dispatch record takes it (dispatch-briefing-support-2.mjs: loaded identity, installed identity, content hash of the loaded
+ * plugin root). Never throws: no root, an unreadable observation or no source yields null, and the caller then keeps what it had. Memoised per process for the real observation (the loaded plugin is one per process), which is not cheap.
+ * `deps` ({ observe, snapshot }) is for tests.
+ */
+export function loadedRulesetId(root, deps = {}) {
+  if (typeof root !== "string" || root === "") return null;
+  const memo = deps.observe === undefined;
+  if (memo && rulesetIdMemo.has("loaded")) return rulesetIdMemo.get("loaded");
+  let id = null;
+  try {
+    const observation = (deps.observe ?? observePipelineStartPreflight)({ cwd: root });
+    const usable = (identity) => (identity?.status === "available" && HEX64.test(String(identity.value)) ? identity.value : null);
+    id = usable(observation?.rulesetSource?.loadedIdentity) ?? usable(observation?.rulesetSource?.installedIdentity);
+    if (id === null && typeof observation?.pluginRoot === "string" && observation.pluginRoot !== "") {
+      const contentSha256 = (deps.snapshot ?? snapshotPhysicalPluginRoot)(observation.pluginRoot)?.contentSha256;
+      id = HEX64.test(String(contentSha256)) ? contentSha256 : null;
+    }
+  } catch { id = null; }
+  if (memo) rulesetIdMemo.set("loaded", id);
+  return id;
+}
+
+/** C72 W2-K2 (C41): the code directories that two or more parts of a split review touch, sorted. */
+function sharedSplitDirectories(entries) {
+  const owners = new Map();
+  for (const entry of entries) {
+    for (const dir of new Set((entry.reviewerInput?.changedPaths ?? entry.paths ?? []).map((path) => posix.dirname(path)).filter((dir) => dir !== "."))) {
+      owners.set(dir, (owners.get(dir) ?? 0) + 1);
+    }
+  }
+  return [...owners].filter(([, count]) => count > 1).map(([dir]) => `${dir}/`).sort();
+}
+
+function reviewFacts(preflight, entry, rulesetId = null) {
   const input = entry?.reviewerInput ?? preflight?.dispatch?.reviewerInput;
   if (input === null || typeof input !== "object") refuse("CBB-PREFLIGHT-SHAPE", "the preflight result carries no reviewer input");
   for (const key of ["baseCommit", "candidateCommit", "rulesetSha", "specPath"]) {
     if (typeof input[key] !== "string" || input[key] === "") refuse("CBB-PREFLIGHT-SHAPE", `the reviewer input has no ${key}`);
   }
   return {
-    base: input.baseCommit, candidate: input.candidateCommit, rulesetSha: input.rulesetSha, spec: input.specPath,
+    // C72 W2-K2 (C55): the packet's `rulesetSha` is an object id of the repository (the candidate commit); the id a briefing shows is the loaded ruleset's, when one is known.
+    base: input.baseCommit, candidate: input.candidateCommit, rulesetSha: rulesetId ?? input.rulesetSha, spec: input.specPath,
     guardrails: [...(input.governanceConstraintPaths ?? []), ...(input.guardrailPaths ?? [])],
     evidence: [...(input.evidencePaths ?? [])],
   };
@@ -151,21 +190,25 @@ const ordinalOf = (preflight) => {
  * - projectName: the project name for the confirmation line
  * Returns { schema, briefings: [{ entryId, text, placeholders }] }.
  */
-export function renderCriticBriefings({ preflight, templateText, commits, bindingsPath = null, deltaTargetsPath = null, strippedDispatchPaths = [], runner = "claude", root = null, projectName, reviewPaths = null }) {
+export function renderCriticBriefings({ preflight, templateText, commits, bindingsPath = null, deltaTargetsPath = null, strippedDispatchPaths = [], runner = "claude", root = null, projectName, reviewPaths = null, rulesetId = undefined, rulesetDeps = {} }) {
   if (preflight?.status !== "packet-ready") refuse("CBB-PREFLIGHT-SHAPE", "a briefing is built only from a packet-ready preflight result");
   if (!Array.isArray(commits) || commits.length === 0 || commits.some((sha) => !/^[a-f0-9]{40,64}$/u.test(sha))) refuse("CBB-COMMITS", "the enumerated commit list is empty or malformed");
+  // C72 W2-K2 (C55): `rulesetId` (a caller that holds one) wins; otherwise the loaded ruleset id is resolved from the root, and null keeps the packet value.
+  const loadedId = typeof rulesetId === "string" ? rulesetId : loadedRulesetId(root, rulesetDeps);
   const entries = Array.isArray(preflight.split?.entries) && preflight.split.entries.length > 0 ? preflight.split.entries : [null];
   const ordinal = ordinalOf(preflight);
   const trigger = typeof preflight.admitRequest?.trigger === "string" ? preflight.admitRequest.trigger : "T1";
   const promptLines = Array.isArray(preflight.criticDispatchPromptLines) ? preflight.criticDispatchPromptLines : null;
   const briefings = entries.map((entry) => {
-    const facts = reviewFacts(preflight, entry);
+    const facts = reviewFacts(preflight, entry, loadedId);
     if (facts.candidate !== commits[commits.length - 1]) refuse("CBB-COMMITS", "the enumerated commits do not end at the reviewed candidate");
     assertBriefingPathsResolve({ root, base: facts.base, candidate: facts.candidate, spec: facts.spec, guardrails: facts.guardrails, evidence: facts.evidence,
       reviewed: entry ? (entry.reviewerInput?.changedPaths ?? entry.paths ?? []) : (Array.isArray(reviewPaths) ? reviewPaths : []) });
+    // C72 W2-K2 (C41): only a split review has shared paths to name; a whole-range review passes none.
+    const sharedDirs = entry === null ? null : sharedSplitDirectories(entries);
     const rendered = runner === "antigravity"
-      ? renderEnvelope({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, trigger, root, entry, ordinal, reviewPaths })
-      : renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, ordinal, promptLines, projectName, entry, runner, reviewPaths, root });
+      ? renderEnvelope({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, trigger, root, entry, ordinal, reviewPaths, sharedDirs })
+      : renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, ordinal, promptLines, projectName, entry, runner, reviewPaths, root, sharedDirs });
     // C28-CRITIC-TOIL: a range whose preflight bound correction input bindings (retained results, state or history files are in it) never gets a briefing that says "not applicable":
     // that Critic stops on missing bindings and a fresh one is spent. The caller derives them (prepare-dispatch.mjs does) or the briefing is refused here, after the template checks.
     if (bindingsPath === null && preflight.correctionInputBindings !== undefined && preflight.correctionInputBindings !== null) {
@@ -193,7 +236,7 @@ function untracedRiskIds(root, specPath) {
   } catch { return []; }
 }
 
-function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath = null, strippedDispatchPaths = [], ordinal, promptLines, projectName, entry, runner, reviewPaths, root }) {
+function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath = null, strippedDispatchPaths = [], ordinal, promptLines, projectName, entry, runner, reviewPaths, root, sharedDirs = null }) {
   const placeholders = [];
   const open = (name, hint) => { placeholders.push(name); return fill(name, hint); };
   const scope = entry?.batchScopeLine ?? promptLines?.[0] ?? `Batch scope (MP-07): the reviewed range ${facts.base.slice(0, 12)}..${facts.candidate.slice(0, 12)}, one batch.`;
@@ -203,6 +246,8 @@ function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPa
   const diffCommand = paths === null || paths.length === 0 ? "" : `\n- Diff command: \`git diff --no-textconv --no-ext-diff ${shortId(facts.base)} ${shortId(facts.candidate)} -- ${paths.join(" ")}\``;
   const scopeValue = scope.replace(/^Batch scope \(MP-07\):\s*/u, "")
     + (entry ? ` Paths of this part: ${paths.map((path) => `\`${path}\``).join(", ")}. Begin trajectory_evidence with "${entry.scopeMarker} ".` : (paths === null ? "" : ` Paths of this range: ${paths.map((path) => `\`${path}\``).join(", ")}.`))
+    // C72 W2-K2 (C41): scopes split by module found the same cross-cutting defect class separately; each part is asked to check the shared paths for it.
+    + (sharedDirs === null ? "" : `\n- Shared code paths across the split scopes: ${sharedDirs.length === 0 ? "none by directory" : sharedDirs.map((dir) => `\`${dir}\``).join(", ")}. For each part, name the defect class of every finding and check the shared paths for the same class.`)
     + diffCommand;
   const rationale = promptLines?.[1] ?? null;
   const list = (paths, none) => (paths.length === 0 ? none : paths.map((path) => `\`${path}\``).join(", "));
@@ -321,7 +366,7 @@ export function fillCriticBriefing({ text, values, carrier = null }) {
   return { text: final, body: verifyCriticBriefing(final).body, slots };
 }
 
-function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, root, entry, ordinal = null, reviewPaths = null, deltaTargetsPath = null, strippedDispatchPaths = [] }) {
+function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, root, entry, ordinal = null, reviewPaths = null, deltaTargetsPath = null, strippedDispatchPaths = [], sharedDirs = null }) {
   if (typeof root !== "string" || !posix.isAbsolute(root.replace(/\\/gu, "/")) && !/^[A-Za-z]:[\\/]/u.test(root)) refuse("CBB-ROOT", "an Antigravity envelope needs the absolute repository root");
   const abs = (path) => `${root.replace(/[\\/]+$/u, "")}/${path}`;
   const paths = entry ? (entry.reviewerInput?.changedPaths ?? entry.paths ?? []) : (Array.isArray(reviewPaths) && reviewPaths.length > 0 ? reviewPaths : null);
@@ -359,6 +404,8 @@ function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, r
         for (const path of paths ?? []) lines.push(`scope-path: ${abs(path)}`);
       }
     }
+    // C72 W2-K2 (C41): one row per code directory several parts touch; a whole-range review has none and the row is dropped.
+    else if (name === "SHARED_PATH") for (const dir of sharedDirs ?? []) lines.push(line.replace(`{{${name}}}`, abs(dir)));
     else refuse("CBB-TEMPLATE-PLACEHOLDER", `the Antigravity envelope holds a placeholder this builder does not know: ${name}`);
   }
   return { entryId: entry?.id ?? null, text: stampAgyCriticEnvelope(lines.join("\n")), placeholders };

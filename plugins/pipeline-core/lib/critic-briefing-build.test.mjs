@@ -505,3 +505,62 @@ test("C72 W1-D C30 the briefing names the admitted forms for tree ids, hashes an
   const text = w1dBriefing("claude");
   for (const needle of ["git log -1 --format=%H%x20%T <commit>", "sha256sum <file>", "critic-correction-input-bindings.mjs derive"]) assert.ok(text.includes(needle), needle);
 });
+
+// C72 W2-K2 (B26, C41, Antigravity field run; AC-264). The briefing text only: no role guard, no admission change.
+const EVIDENCE = "specs/demo/evidence/verify-c1.json";
+const k2Preflight = (extra = {}) => { const input = preflight(); input.dispatch.reviewerInput.evidencePaths = [EVIDENCE]; input.dispatch.reviewerInput.guardrailPaths = ["guardrails/global.md"]; return { ...input, ...extra }; };
+const k2Render = (input, runner = "claude") => renderCriticBriefings({ preflight: input, templateText: TEMPLATE, commits: [BASE, HEAD], runner, root: runner === "antigravity" ? "/work/repo" : null, projectName: "p" }).briefings;
+
+test("C72 W2-K2 B26 the briefing says the Verify evidence is bound to the candidate commit and tree, names the evidence file and expects no test, Verify or browser run", () => {
+  const text = k2Render(k2Preflight())[0].text;
+  const line = text.split("\n").find((entry) => entry.startsWith("- **Verify evidence is bound"));
+  assert.ok(line !== undefined, "a Verify evidence line");
+  assert.match(line, /bound to the candidate commit and tree/u);
+  assert.ok(line.includes(`\`${EVIDENCE}\``), "the line names the evidence file of this dispatch");
+  assert.match(line, /no test, Verify or browser run is needed or expected/u);
+  // The Antigravity Critic reads the same template itself, and its envelope carries the evidence row the line points at.
+  assert.match(TEMPLATE, /no test, Verify or browser run is needed or expected/u);
+  assert.ok(k2Render(k2Preflight(), "antigravity")[0].text.includes(`evidence: /work/repo/${EVIDENCE}`));
+});
+
+test("C72 W2-K2 item 3 the briefing names what the Critic checks (Spec criteria, guardrails, diff range) so no Pipeline source read is needed", () => {
+  const text = k2Render(k2Preflight())[0].text;
+  const line = text.split("\n").find((entry) => entry.startsWith("- **What you check"));
+  assert.ok(line !== undefined, "a What you check line");
+  assert.ok(line.includes(SPEC_PATH) && line.includes("guardrails/global.md"), "names the Spec and the guardrails");
+  assert.ok(line.includes(`${BASE.slice(0, 12)}`) || /commit list/u.test(line), "names the diff range");
+  assert.match(line, /no Pipeline source/u);
+  assert.match(TEMPLATE, /What you check/u, "the template itself says it, which is what an Antigravity Critic reads");
+});
+
+const splitInput = (paths) => k2Preflight({ split: { entries: paths.map((entryPaths, index) => ({ id: `group-${index + 1}`, scopeMarker: `scope:group-${index + 1}`, paths: entryPaths, batchScopeLine: `Batch scope (MP-07): group-${index + 1}`,
+  reviewerInput: { ...preflight().dispatch.reviewerInput, evidencePaths: [EVIDENCE], changedPaths: entryPaths } })) } });
+
+test("C72 W2-K2 C41 a split briefing lists the code directories shared across the scopes and asks each Critic to check the shared defect class there", () => {
+  const input = splitInput([["plugins/x/lib/a.mjs", "plugins/x/ui/a.mjs"], ["plugins/x/lib/b.mjs", "plugins/y/b.mjs"]]);
+  for (const briefing of k2Render(input)) {
+    assert.match(briefing.text, /Shared code paths across the split scopes: `plugins\/x\/lib\/`\./u, "only the directory both scopes touch is shared");
+    assert.match(briefing.text, /name the defect class of every finding and check the shared paths for the same class/u);
+  }
+  const envelope = k2Render(input, "antigravity")[0].text;
+  assert.ok(envelope.includes("shared-path: /work/repo/plugins/x/lib/"), "the envelope carries the shared path as an absolute row");
+  assert.equal(envelope.includes("shared-path: /work/repo/plugins/y"), false);
+  assert.deepEqual(dispatchFindings({ subagentType: "critic", prompt: envelope, transport: "antigravity" }).findings.filter(({ code }) => code.startsWith("DISPATCH-CONTAMINATION-")), [], "the paths-only contamination rules admit the shared-path row");
+  assert.equal(/Shared code paths across the split scopes/u.test(k2Render(k2Preflight())[0].text), false, "a whole-range review has no such text");
+});
+
+test("C72 W2-K2 C41 a split with no shared directory says so and still asks for the defect class", () => {
+  const text = k2Render(splitInput([["a/one.mjs"], ["b/two.mjs"]]))[0].text;
+  assert.match(text, /Shared code paths across the split scopes: none by directory\./u);
+  assert.match(text, /name the defect class of every finding/u);
+});
+
+// C72 W2-K2 C55 (AC-264): the briefing's ruleset id is the loaded one, never the candidate commit.
+test("C72 W2-K2 C55 the briefing and the envelope name the loaded ruleset id, not the candidate commit", () => {
+  const loaded = "d".repeat(64);
+  for (const runner of ["claude", "antigravity"]) {
+    const text = renderCriticBriefings({ preflight: k2Preflight(), templateText: TEMPLATE, commits: [BASE, HEAD], runner, root: runner === "antigravity" ? "/work/repo" : null, projectName: "p", rulesetId: loaded }).briefings[0].text;
+    assert.ok(text.includes(`ruleset-sha: ${loaded.slice(0, 12)}`) || text.includes(`Ruleset SHA: ${loaded.slice(0, 12)}`), `${runner}: the loaded id`);
+    assert.equal(text.includes("c".repeat(12)), false, `${runner}: the candidate-derived id is gone`);
+  }
+});

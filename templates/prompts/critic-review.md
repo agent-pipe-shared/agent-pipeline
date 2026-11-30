@@ -187,7 +187,8 @@ USAGE (Elephant)
    never the full body below. Copy this exact envelope after replacing only its
    placeholders; repeat a `commit`, `guardrail`, or `evidence` row when there
    is more than one. The `scope-marker` row appears only for one part of a
-   split review and is dropped otherwise. The first line is this canonical template path; the
+   split review and is dropped otherwise; the `shared-path` rows (code directories
+   that several parts of a split review touch) likewise. The first line is this canonical template path; the
    Critic reads it itself, then resolves the remaining bare references. Do not
    add a greeting, role description, summary, or any other prose around it.
 
@@ -202,6 +203,7 @@ USAGE (Elephant)
    ruleset-sha: {{RULESET_SHA}}
    model: {{MODEL}}
    scope-marker: {{SCOPE_MARKER}}
+   shared-path: {{SHARED_PATH}}
    - **Tool budget (hard cap, first-class field):** ≤30 tool uses.
    ```
    <!-- AGY-CRITIC-PROMPT-ENVELOPE:END -->
@@ -342,6 +344,8 @@ Dispatch metadata (`roles/goldfish.md` GF-01 field 6, critic variant):
 - {{ADVISOR_DEMAND_LINE: if the Elephant has a current bounded Advisor demand, include verbatim: "Do not invoke or reuse the Advisor; consultation ownership remains with the Elephant" (MP-26) — else delete this line.}}
 - {{RISKS_WITHOUT_BEHAVIOUR_LINE: ONLY when the Spec's risk trace table lists risks that no test path, command or stated residual covers (derived on read by `inspectSpecRiskTrace`, ids only), replace this whole line with `risks without behaviour: <ids>; inspect whether the delivered behaviour or a stated residual covers each`; otherwise delete this line. Never add Spec prose or a characterization.}}
 - **Compact bootstrap (MUST):** besides the files this briefing names, read only `roles/critic.md` and `plugins/pipeline-core/skills/critic-review/references/critic-protocol.md`, and run the preflight exactly once (`node <plugin-root>/scripts/pipeline-start-preflight.mjs --role critic`). Open no other role, protocol or Pipeline document unless this briefing names it.
+- **Verify evidence is bound (MUST):** the Verify evidence of this review ({{EVIDENCE_PATHS}}) is bound to the candidate commit and tree it names; read it and check that binding, nothing more. Run nothing to confirm it: no test, Verify or browser run is needed or expected from you.
+- **What you check (MUST):** the Spec's acceptance criteria ({{SPEC_PATH}}), the guardrails/constraints above ({{GUARDRAILS_PATHS}}) and the diff of the enumerated commits ({{COMMIT_SHAS}}). This briefing names everything the review needs, so no Pipeline source (the briefing builder, dispatch preparation, guard scripts) has to be read to learn what to check. Where the dispatch lists code paths shared across the parts of a split review (a `shared-path:` row in the envelope), name the defect class of every finding and check those shared paths for the same class.
 - **Admitted commands (one per tool call, never a `;` chain):** the full id and the tree id of a commit are `git log -1 --format=%H%x20%T <commit>`; the SHA-256 of a file is `sha256sum <file>`; a derived digest of the correction input bindings comes from `node plugins/pipeline-core/scripts/critic-correction-input-bindings.mjs derive --root --base --head --out`, never from code you write yourself. Commit ids in this briefing are 12 character ids that git resolves: type them as given, never retype a longer value.
 
 If anything else was handed to you (explanations, "background", implementor

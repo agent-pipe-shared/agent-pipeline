@@ -30,6 +30,22 @@ function git(root, args) {
   return result.stdout;
 }
 
+/**
+ * C72 W2-K2 (C44, C31): the Pipeline's own evidence commit, made by the delta driver only when it is run with --commit. The named paths are staged by force (evidence sits under ignored
+ * folders) and committed with the message file the driver wrote (subject, blank line, trailers); `--` limits the commit to those paths, so nothing else in the index rides along.
+ * Every path is repository-relative; never throws: `{ ok: true }` or `{ ok: false, detail }`.
+ */
+export function commitEvidencePaths({ root, paths, messagePath }) {
+  const relative = (path) => typeof path === "string" && path !== "" && !path.startsWith("-") && !path.startsWith("/") && !/^[A-Za-z]:/u.test(path) && !path.split(/[\\/]/u).includes("..");
+  if (!Array.isArray(paths) || paths.length === 0 || !paths.every(relative) || !relative(messagePath)) return { ok: false, detail: "the commit paths and the message file must be repository-relative" };
+  const run = (args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 60000 });
+  for (const args of [["add", "-f", "--", ...paths], ["commit", "-F", messagePath, "--", ...paths]]) {
+    const done = run(args);
+    if (done.error || done.status !== 0) return { ok: false, detail: String(done.error?.message ?? (done.stderr || done.stdout)).trim().slice(0, 400) };
+  }
+  return { ok: true };
+}
+
 function candidateBinding(root, candidate) {
   const commit = git(root, ["rev-parse", "--verify", `${candidate}^{commit}`]).trim();
   const tree = git(root, ["rev-parse", `${commit}^{tree}`]).trim();
