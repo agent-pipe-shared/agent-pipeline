@@ -1,0 +1,421 @@
+diff --git a/plugins/pipeline-core/lib/critic-course-admission-support.mjs b/plugins/pipeline-core/lib/critic-course-admission-support.mjs
+index ed72b4641..633904667 100644
+--- a/plugins/pipeline-core/lib/critic-course-admission-support.mjs
++++ b/plugins/pipeline-core/lib/critic-course-admission-support.mjs
+@@ -8,6 +8,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
+ import { isAbsolute, join } from "node:path";
+ import { validateCriticDispositionAddendum } from "./critic-disposition-addendum.mjs";
+ import { readConsumedCandidateReceipt } from "./critic-packet-preflight-read.mjs";
++import { securityTriageReceiptOnlyCommit } from "./critic-evidence-carry.mjs";
+ import { CRITIC_EXPORT_FILES, CriticCourseAdmissionError, FEATURE_ID, OID, criticExportDirectoriesBound, digest, fail, gitBytes, object, regularBlobAt } from "./critic-export-receipt-read.mjs";
+ 
+ // C70 U: these names, the Critic export receipt check and what it needs live in the read-only critic-export-receipt-read.mjs (a kernel path checks an export without loading this
+@@ -329,6 +330,13 @@ const ADDENDUM_EVIDENCE_PATH = /^(?:backlog\/)?evidence\/[^/]+\.md$/u;
+  * unreferenced file, or a source change ends the classification.
+  */
+ export function criticAddendumOnlyCommit(root, commit) {
++  // C73 S4d (AC-264): the one more commit the follower check and the carry admit beside a disposition addendum is the commit that only appends security triage receipts
++  // (critic-evidence-carry.mjs `securityTriageReceiptOnlyCommit`, the same append rule the carry already applies to a range). It rides on this function because
++  // the evidence-only definition in critic-course-admission.mjs reaches `exports`-profile commits only through it.
++  return disposition(root, commit) || securityTriageReceiptOnlyCommit(root, commit);
++}
++
++function disposition(root, commit) {
+   try {
+     const parents = gitBytes(root, ["rev-list", "--parents", "-n", "1", commit], "CCA-RANGE-READ").toString("utf8").trim().split(/\s+/u);
+     if (parents.length !== 2) return false;
+diff --git a/plugins/pipeline-core/lib/critic-diagnostic-evidence.test.mjs b/plugins/pipeline-core/lib/critic-diagnostic-evidence.test.mjs
+index ad23d3e0f..9613cd16a 100644
+--- a/plugins/pipeline-core/lib/critic-diagnostic-evidence.test.mjs
++++ b/plugins/pipeline-core/lib/critic-diagnostic-evidence.test.mjs
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: SUL-1.0
+ import assert from "node:assert/strict";
+ import { test } from "node:test";
+-import { existsSync, mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync } from "node:fs";
++import { chmodSync, existsSync, mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join, resolve } from "node:path";
+ import { spawnSync } from "node:child_process";
+@@ -894,3 +894,69 @@ test("C73-S4c a re-run without --base takes the required guardrails from the acc
+     assert.deepEqual(pathsOf("d6"), []);
+   } finally { rmSync(f.root, { recursive: true, force: true }); }
+ });
++
++// C73 S4d (item 1, AC-264; AGY greenfield 070_15 pass 25-26): the commit after the candidate that holds the security triage receipts (`security-scan.mjs --record-triage`) is evidence only: it adds
++// or appends rows to project/security-triage-receipts.json and nothing else. Every definition of "evidence-only" that admits an export or an addendum after the candidate admits it too; a commit that
++// touches any other path, or that rewrites, removes or malforms a row, is still a correction.
++const S4D_RECEIPTS = "project/security-triage-receipts.json";
++const s4dRow = (n, over = {}) => ({ findingId: `sf-${n.toString(16).padStart(16, "0")}`, decision: "accepted-with-reason", reason: "reviewed: the sink is not reachable", recordedAt: "2026-11-30T10:00:00.000Z", ...over });
++const s4dWrite = (f, rows, document = {}) => { mkdirSync(join(f.root, "project"), { recursive: true }); writeFileSync(join(f.root, S4D_RECEIPTS), `${JSON.stringify({ schema: "pipeline.security-triage-receipts.v1", receipts: rows, ...document }, null, 2)}\n`); };
++const s4dFollowers = (f, headCommit) => courseAdmission.classifyEvidenceOnlyFollowers({ repoRoot: f.root, featureId: FEATURE, candidateCommit: f.candidate.commit, headCommit });
++const s4dKind = (f, commit, profile) => courseAdmission.classifyEvidenceOnlyCommit({ repoRoot: f.root, featureId: FEATURE, commit, profile: courseAdmission.EVIDENCE_ONLY_PROFILES[profile] });
++test("C73-S4d (1) a commit that only adds or appends security triage receipts is evidence-only for the follower check, the profiles and the producer, and the diagnostic produced behind it validates", () => {
++  const f = followerFixture();
++  try {
++    s4dWrite(f, [s4dRow(1)]);
++    const first = commitAll(f.root, "chore(security): record triage receipt");
++    s4dWrite(f, [s4dRow(1), s4dRow(2, { decision: "fixed", reason: "patched" })]);
++    const second = commitAll(f.root, "chore(security): record a second triage receipt");
++    assert.deepEqual(s4dFollowers(f, second), { ok: true, reason: null, offending: null, commits: [first, second] });
++    for (const [commit, profile] of [[first, "followers"], [second, "followers"], [second, "carry"]]) assert.notEqual(s4dKind(f, commit, profile), null, `${profile} admits the receipt commit ${commit.slice(0, 8)}`);
++    assert.equal(s4dKind(f, second, "counters"), null, "the course counters stay registrations only");
++    const value = produceCriticDiagnostic(followerOptions(f));
++    assert.deepEqual(value.candidate, f.candidate, "the candidate, not HEAD, stays the bound identity");
++    assert.equal(value.targeted.status, "passed");
++    assert.equal(validateCriticDiagnostic(value, { root: f.root, candidate: f.candidate }).targeted.status, "passed", "the registration-side validator admits the same follower HEAD");
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++test("C73-S4d (1) a receipt commit with any other path, a rewritten, removed or malformed row, another shape or an executable file is a correction: the follower check names it and the producer refuses and writes nothing", () => {
++  const cases = [
++    ["a receipt plus a source change", (f) => { s4dWrite(f, [s4dRow(1)]); writeFileSync(join(f.root, "src/code.mjs"), "export const delivered = 2;\n"); }],
++    ["a receipt plus another project file", (f) => { s4dWrite(f, [s4dRow(1)]); writeFileSync(join(f.root, "project/other-record.json"), "{}\n"); }],
++    ["a receipt plus a test file", (f) => { s4dWrite(f, [s4dRow(1)]); writeFileSync(join(f.root, "src/code.test.mjs"), "// a test\n"); }],
++    ["a malformed appended row (bad id)", (f) => s4dWrite(f, [s4dRow(1, { findingId: "sf-xyz" })])],
++    ["an appended row with an unknown decision", (f) => s4dWrite(f, [s4dRow(1, { decision: "wont-fix" })])],
++    ["an appended row with a blank reason", (f) => s4dWrite(f, [s4dRow(1, { reason: "   " })])],
++    ["another schema", (f) => s4dWrite(f, [s4dRow(1)], { schema: "pipeline.other.v1" })],
++    ["an extra document key", (f) => s4dWrite(f, [s4dRow(1)], { note: "extra" })],
++    ["an executable receipt file", (f) => { s4dWrite(f, [s4dRow(1)]); chmodSync(join(f.root, S4D_RECEIPTS), 0o755); }],
++  ];
++  for (const [name, change] of cases) {
++    const f = followerFixture();
++    try {
++      change(f);
++      const commit = commitAll(f.root, `not evidence-only: ${name}`);
++      const classified = s4dFollowers(f, commit);
++      assert.equal(classified.ok, false, name);
++      assert.equal(classified.offending, commit, name);
++      const error = refusal(() => produceCriticDiagnostic(followerOptions(f)));
++      assert.equal(error?.code, "CDI-DIRTY-CANDIDATE", name);
++      assert.ok(error.message.includes("is not an evidence-only commit") && error.message.includes("Nothing was written"), error.message);
++      assert.equal(existsSync(join(f.root, `specs/${FEATURE}/evidence/targeted.log`)), false, `${name}: nothing was written`);
++    } finally { rmSync(f.root, { recursive: true, force: true }); }
++  }
++  const history = followerFixture();
++  try {
++    s4dWrite(history, [s4dRow(1), s4dRow(2)]);
++    const base = commitAll(history.root, "chore(security): record triage receipts");
++    assert.equal(s4dFollowers(history, base).ok, true, "premise: the first receipt commit is evidence-only");
++    for (const [name, rows] of [["a rewritten earlier row", [s4dRow(1, { reason: "edited afterwards" }), s4dRow(2), s4dRow(3)]], ["a removed row", [s4dRow(1)]]]) {
++      s4dWrite(history, rows);
++      const commit = commitAll(history.root, `not evidence-only: ${name}`);
++      const classified = s4dFollowers(history, commit);
++      assert.equal(classified.ok, false, name);
++      assert.equal(classified.offending, commit, name);
++      git(history.root, ["reset", "-q", "--hard", base]);
++    }
++  } finally { rmSync(history.root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/lib/critic-evidence-carry.mjs b/plugins/pipeline-core/lib/critic-evidence-carry.mjs
+index 90c547750..df805091a 100644
+--- a/plugins/pipeline-core/lib/critic-evidence-carry.mjs
++++ b/plugins/pipeline-core/lib/critic-evidence-carry.mjs
+@@ -257,6 +257,22 @@ function isTriageReceiptAppend(entry, ctx) {
+     && typeof row.reason === "string" && row.reason.trim() !== "" && row.reason.length <= MAX_RECEIPT_REASON);
+ }
+ 
++/**
++ * C73 S4d (AC-264; PRD and Spec unchanged; AGY greenfield 070_15 pass 25-26): the per-commit form of the same rule for the follower check of the Critic diagnostic. A commit is a triage-receipt-only commit when it has
++ * exactly one parent and its ONLY change is `project/security-triage-receipts.json`, which `isTriageReceiptAppend` admits (regular non-executable file, closed shape, rows only appended, each added row well formed).
++ * Any other path beside it, a merge, a rewritten, removed or malformed row, or an unreadable commit answers false; never throws.
++ */
++export function securityTriageReceiptOnlyCommit(repoRoot, commit) {
++  try {
++    if (typeof repoRoot !== "string" || repoRoot === "" || !OID.test(commit ?? "")) return false;
++    const parents = git(repoRoot, ["rev-list", "--parents", "-n", "1", commit]);
++    const ids = parents.stdout.trim().split(/\s+/u);
++    if (parents.status !== 0 || ids.length !== 2 || ids[0] !== commit) return false;
++    const entries = changedEntries(repoRoot, ids[1], commit);
++    return entries !== null && entries.length === 1 && isTriageReceiptAppend(entries[0], { root: repoRoot, from: ids[1], to: commit });
++  } catch { return false; }
++}
++
+ /**
+  * C71c (Antigravity existing-repository report): the close names the exact line a project's own .gitignore lacks (`/evidence/`, finish-feature C68 D6), and the commit that
+  * adds it lands after the Critic course closed, so it ended the carry and no delta round could be registered any more. Admitted when the root `.gitignore` is added or
+diff --git a/plugins/pipeline-core/lib/feature-package-registration-support.mjs b/plugins/pipeline-core/lib/feature-package-registration-support.mjs
+index 1255885a6..79d28f14f 100644
+--- a/plugins/pipeline-core/lib/feature-package-registration-support.mjs
++++ b/plugins/pipeline-core/lib/feature-package-registration-support.mjs
+@@ -316,7 +316,13 @@ export function writeDeltaInputSkeleton({ root, featureId, inputPath, baseCommit
+   const owned = moduleOwnershipIds(root, changedPaths.filter((path) => !evidencePaths.has(path) && !known.has(path)));
+   const map = Object.fromEntries(changedPaths.map((path) => [path, known.get(path) ?? owned.get(path) ?? []]));
+   const unmappedPaths = changedPaths.filter((path) => !evidencePaths.has(path) && map[path].length === 0);
+-  const prefilled = { previousRounds: changedPaths.filter((path) => known.has(path)), moduleOwnership: Object.fromEntries([...owned].map(([path, ids]) => [path, ids[0]])) };
++  // C73 S4d (2): where each non-evidence entry came from (`previous-round` is the earlier registered request of the course, ahead of the module fallback), and which of those paths are NEW since that round
++  // (null when the course holds no earlier request: nothing is new relative to nothing). The two judgment fields are never part of this.
++  const behaviourPaths = changedPaths.filter((path) => !evidencePaths.has(path));
++  const provenance = Object.fromEntries(behaviourPaths.map((path) => [path, known.has(path) ? "previous-round" : owned.has(path) ? "module-ownership" : "unmapped"]));
++  const newSincePreviousRound = known.size === 0 ? null : behaviourPaths.filter((path) => !known.has(path));
++  const prefilled = { previousRounds: changedPaths.filter((path) => known.has(path)), moduleOwnership: Object.fromEntries([...owned].map(([path, ids]) => [path, ids[0]])), provenance };
++  const newText = newSincePreviousRound !== null && newSincePreviousRound.length > 0 ? `${newSincePreviousRound.length} changed path(s) are new since the previous round: ${newSincePreviousRound.slice(0, 40).join(", ")}${newSincePreviousRound.length > 40 ? `, and ${newSincePreviousRound.length - 40} more` : ""}. ` : "";
+   const target = join(root, inputPath);
+   try {
+     mkdirSync(dirname(target), { recursive: true });
+@@ -326,7 +332,7 @@ export function writeDeltaInputSkeleton({ root, featureId, inputPath, baseCommit
+   const mapped = unmappedPaths.length === 0
+     ? `every changed path is mapped (${prefilled.previousRounds.length} from this course's earlier rounds, ${owned.size} from the module that owns it in the architecture map as module-<id>, ${evidenceCount} registered evidence path(s) need no entry): only ${DELTA_JUDGMENT_FIELDS.join(", ")} remain. `
+     : `${unmappedPaths.length} changed path(s) have no invariant id and no owning module: ${unmappedPaths.slice(0, 40).join(", ")}${unmappedPaths.length > 40 ? `, and ${unmappedPaths.length - 40} more` : ""}. `;
+-  return refused("FPR-DELTA-INPUT-PATH", `${mapped}${inputPath} did not exist: a path skeleton was written there (the ${changedPaths.length} changed path(s) of ${baseCommit}..${candidate}; a path whose invariant ids this course registered already carries them, the others an empty list). The Coordinator completes it: give every empty behaviour path its invariant ids${evidenceCount > 0 ? ` (${evidenceCount} of the paths are registered pipeline evidence, for example the lineage or the manifest: they need no entry, leave their lists empty)` : ""} (changedBehaviorClaims is derived from them and need not be written), and add ${DELTA_JUDGMENT_FIELDS.join(", ")} - these ${DELTA_JUDGMENT_FIELDS.length} fields stay a Coordinator judgment and are never filled, defaulted or inferred by a tool. Complete input example: ${DELTA_INPUT_SHAPE}. Mind the cost: impactAmbiguous set to true makes the next round a FULL round over the whole feature range (the verb then asks for --confirm-full-round). ${FULL_ROUND_GUIDANCE} Then rerun this command with the same path`, { inputPath, skeletonWritten: true, changedPaths, unmappedPaths, prefilled, coordinatorJudgment: DELTA_JUDGMENT_FIELDS });
++  return refused("FPR-DELTA-INPUT-PATH", `${mapped}${newText}${inputPath} did not exist: a path skeleton was written there (the ${changedPaths.length} changed path(s) of ${baseCommit}..${candidate}; a path whose invariant ids this course registered already carries them, the others an empty list). The Coordinator completes it: give every empty behaviour path its invariant ids${evidenceCount > 0 ? ` (${evidenceCount} of the paths are registered pipeline evidence, for example the lineage or the manifest: they need no entry, leave their lists empty)` : ""} (changedBehaviorClaims is derived from them and need not be written), and add ${DELTA_JUDGMENT_FIELDS.join(", ")} - these ${DELTA_JUDGMENT_FIELDS.length} fields stay a Coordinator judgment and are never filled, defaulted or inferred by a tool. Complete input example: ${DELTA_INPUT_SHAPE}. Mind the cost: impactAmbiguous set to true makes the next round a FULL round over the whole feature range (the verb then asks for --confirm-full-round). ${FULL_ROUND_GUIDANCE} Then rerun this command with the same path`, { inputPath, skeletonWritten: true, changedPaths, unmappedPaths, newSincePreviousRound, prefilled, coordinatorJudgment: DELTA_JUDGMENT_FIELDS });
+ }
+ 
+ /** C73 S4b (2): `module-<id>` for each path an architecture-map module owns (the best-matching owner, the map's own resolver); paths nothing owns are absent. Never throws: no map is no answer. */
+diff --git a/plugins/pipeline-core/lib/module-dispatch-scope.mjs b/plugins/pipeline-core/lib/module-dispatch-scope.mjs
+index a67e0e017..ca349cfe5 100644
+--- a/plugins/pipeline-core/lib/module-dispatch-scope.mjs
++++ b/plugins/pipeline-core/lib/module-dispatch-scope.mjs
+@@ -52,6 +52,24 @@ export function nextModuleSliceId(sliceId, takenIds = [], planSliceIds = []) {
+   return `${sliceId}-r1000`;
+ }
+ 
++const FURTHER_ATTEMPT_ID = /^(.+)-r([2-9]|[1-9]\d{1,2})$/u;
++const CORRECTION_NOTICE_FROM_ROUND = 4;
++
++/**
++ * C73 S4d (Codex greenfield 070_15: correction round 10 of one module with no signal): a module's further attempt is `<slice id>-r<N>`, and N is its correction round. From round 4 on this answers the
++ * ONE report-only notice (the round, the earlier round ids, the three options); below round 4, for a package without a module or for an id that is no further attempt it answers null. Pure, never throws, never a refusal.
++ */
++export function moduleCorrectionNotice(moduleId, id) {
++  try {
++    if (typeof moduleId !== "string" || moduleId === "" || typeof id !== "string") return null;
++    const match = FURTHER_ATTEMPT_ID.exec(id);
++    const round = match === null ? 0 : Number(match[2]);
++    if (round < CORRECTION_NOTICE_FROM_ROUND) return null;
++    const earlierRounds = [match[1], ...Array.from({ length: round - 2 }, (_, index) => `${match[1]}-r${index + 2}`)];
++    return { round, moduleId, sliceId: match[1], earlierRounds, message: `correction round ${round} for module ${moduleId}: earlier rounds ${earlierRounds.join(", ")}; options: split the slice, a design review of the module, a PO tile` };
++  } catch { return null; }
++}
++
+ /** The modules of an approved architecture design in a PRD under `root` (repository-relative path); never throws. */
+ export function readPrdModules(root, prd) {
+   if (typeof prd !== "string" || prd === "" || isAbsolute(prd)) return refuse("DBG-MODULE-PLAN-UNREADABLE", "the module plan must be a repository-relative PRD path; repair: name the PRD that holds the approved architecture design");
+diff --git a/plugins/pipeline-core/lib/module-slice-proposal.test.mjs b/plugins/pipeline-core/lib/module-slice-proposal.test.mjs
+index 115555e0f..b814cb59e 100644
+--- a/plugins/pipeline-core/lib/module-slice-proposal.test.mjs
++++ b/plugins/pipeline-core/lib/module-slice-proposal.test.mjs
+@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import test from "node:test";
+ 
+-import { deliversModuleSlice, moduleDispatchScope, nextModuleSliceId, readPrdModules } from "./module-dispatch-scope.mjs";
++import { deliversModuleSlice, moduleCorrectionNotice, moduleDispatchScope, nextModuleSliceId, readPrdModules } from "./module-dispatch-scope.mjs";
+ import { MODULE_SLICE_PROPOSAL_SCHEMA, proposeSlicesFromModules } from "./module-slice-proposal.mjs";
+ import { run as runProposal } from "../scripts/module-slice-proposal.mjs";
+ import { runCli } from "../scripts/slice-queue.mjs";
+@@ -422,6 +422,26 @@ test("C73 S4a: a dispatch id that does not name the module's slice is refused wi
+ });
+ 
+ // C73 S4a (Codex greenfield after a plugin update): the accepted results were unreadable, the refusal named only the slices to deliver.
++// C73 S4d (item 3, AC-264; Codex greenfield 070_15: the shell module reached correction slice r10 with no signal): the round is the numeric suffix of a module's further attempt id; from round 4 on the
++// build prints one report-only notice naming the earlier rounds and the three options. Never a stop: the answer is data, not a refusal.
++test("C73-S4d (3) the correction round of a module slice id is read from its -rN suffix and a notice exists from round 4 on, naming the earlier rounds and the three options", () => {
++  for (const id of ["slice-shell", "slice-shell-r2", "slice-shell-r3"]) assert.equal(moduleCorrectionNotice("shell", id), null, `${id}: below round 4 nothing is said`);
++  const notice = moduleCorrectionNotice("shell", "slice-shell-r4");
++  assert.equal(notice.round, 4);
++  assert.equal(notice.moduleId, "shell");
++  assert.equal(notice.sliceId, "slice-shell");
++  assert.deepEqual(notice.earlierRounds, ["slice-shell", "slice-shell-r2", "slice-shell-r3"]);
++  assert.equal(notice.message, "correction round 4 for module shell: earlier rounds slice-shell, slice-shell-r2, slice-shell-r3; options: split the slice, a design review of the module, a PO tile");
++  const tenth = moduleCorrectionNotice("shell", "slice-shell-r10");
++  assert.equal(tenth.round, 10);
++  assert.deepEqual(tenth.earlierRounds, ["slice-shell", ...[2, 3, 4, 5, 6, 7, 8, 9].map((n) => `slice-shell-r${n}`)]);
++  assert.match(tenth.message, /^correction round 10 for module shell: earlier rounds slice-shell, slice-shell-r2, .*, slice-shell-r9; options: /u);
++  for (const bad of [undefined, null, 7, "", "slice-shell-r1", "slice-shell-r0", "slice-shell-r1000", "slice-shell-r04", "slice-shell-rx", "-r5"]) assert.equal(moduleCorrectionNotice("shell", bad), null, `${String(bad)}: no round, no notice`);
++  assert.equal(moduleCorrectionNotice(undefined, "slice-shell-r5"), null, "a package without a module is no module correction");
++  assert.equal(moduleCorrectionNotice("shell", "slice-shell-r5").sliceId, "slice-shell");
++  assert.doesNotThrow(() => moduleCorrectionNotice({}, {}));
++});
++
+ test("C73 S4a: DBG-MODULE-NOT-RUNNABLE names the one repair for slices that were delivered but whose accepted result is unreadable", () => {
+   const blocked = moduleDispatchScope({ modules: SCOPE_MODULES, moduleId: "api", integratedSliceIds: [] });
+   assert.equal(blocked.code, "DBG-MODULE-NOT-RUNNABLE");
+diff --git a/plugins/pipeline-core/scripts/critic-delta-round.mjs b/plugins/pipeline-core/scripts/critic-delta-round.mjs
+index a81c6f1cf..b5ddd2703 100644
+--- a/plugins/pipeline-core/scripts/critic-delta-round.mjs
++++ b/plugins/pipeline-core/scripts/critic-delta-round.mjs
+@@ -261,11 +261,13 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
+   }
+ 
+   // 4/5. the input file and the Coordinator's two judgments
++  let skeletonWrittenNow = false;
+   if (!d.exists(input)) {
+     const written = lastJson(d.run("register-feature-package.mjs", ["--root", root, "--write-delta-skeleton", input, ...featureArgs]).stdout);
+     if (written?.status !== "delta-skeleton-written") {
+       return stop("skeleton", { code: written?.code ?? "CDR-SKELETON", detail: String(written?.reason ?? "the delta input skeleton could not be written").slice(0, 600), next: ["fix the cause named above and run this command again"] });
+     }
++    skeletonWrittenNow = true;
+   }
+   let values;
+   try { values = JSON.parse(d.readText(input)); } catch { values = null; }
+@@ -287,7 +289,13 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
+     return malformed("input", "CDR-INPUT-MALFORMED", input, [...new Set(all.map((entry) => entry.field))], "the input file", all.map((entry) => `${entry.field} ${entry.problem}`));
+   }
+   if (missingJudgment.length > 0) {
++    // C73 S4d (2): a skeleton this run wrote is summarised from the file itself: the entries the verb pre-filled (an earlier round of the course, else the owning module) and the paths that still need the Coordinator's ids.
++    const skeletonEntries = skeletonWrittenNow && mapOf !== null && typeof mapOf === "object" ? Object.entries(mapOf) : null;
++    const evidenceFolder = `specs/${feature ?? featureOfSpec(spec)}/evidence/`;
++    const skeleton = skeletonEntries === null ? null : { paths: skeletonEntries.length, prefilled: skeletonEntries.filter(([, ids]) => ids.length > 0).length,
++      needIds: skeletonEntries.filter(([path, ids]) => ids.length === 0 && !path.startsWith(evidenceFolder)).map(([path]) => path), underEvidenceFolder: skeletonEntries.filter(([path, ids]) => ids.length === 0 && path.startsWith(evidenceFolder)).length };
+     return stop("judgment", {
++      ...(skeleton === null ? {} : { skeleton }),
+       code: "CDR-JUDGMENT-MISSING", missing: missingJudgment, example: DELTA_INPUT_SHAPE,
+       detail: `${input} has no boolean value for ${missingJudgment.join(", ")}`,
+       next: [`set ${missingJudgment.join(" and ")} in ${input} yourself: they are the Coordinator's judgment and this driver never fills or defaults them. Complete example of the input (every required key; the values are placeholders for your own judgment, not defaults): ${DELTA_INPUT_SHAPE}`, "impactAmbiguous true makes the next round a FULL round over the whole feature range (the verb asks for --confirm-full-round)", "give every changed behaviour path its invariant ids in pathInvariantMap (the verb names the ones still missing in the next run), then run this command again"],
+diff --git a/plugins/pipeline-core/scripts/critic-delta-round.test.mjs b/plugins/pipeline-core/scripts/critic-delta-round.test.mjs
+index 3cddb40b5..c3b7723b4 100644
+--- a/plugins/pipeline-core/scripts/critic-delta-round.test.mjs
++++ b/plugins/pipeline-core/scripts/critic-delta-round.test.mjs
+@@ -91,6 +91,27 @@ test("CDR04 resumed after the evidence commit: an existing diagnostic is not pro
+   assert.ok(!calls.some((call) => call.args.includes("--add-delta-request")), "the request is not tried before the judgments exist");
+ });
+ 
++// C73 S4d (item 2, AC-264; AGY greenfield 070_15): when the driver itself wrote the skeleton this run, the stop names how many paths came pre-filled (from the earlier round or the module map) and which
++// paths still need the Coordinator's ids, so a 41-path map is no longer re-read line by line. A path under the feature's evidence folder is counted apart (a registered evidence file needs no entry).
++test("C73-S4d (2) the judgment stop after a skeleton the driver wrote reports the pre-filled paths and the ones that still need ids, and a resumed run (input already there) reports none", async () => {
++  const skeleton = `${JSON.stringify({ pathInvariantMap: { "src/a.mjs": ["inv-a"], "src/b.mjs": [], "src/c.mjs": ["module-core"], "specs/f/evidence/d.json": [] } })}\n`;
++  const { deps, fs } = seam({
++    files: { "specs/f/evidence/d.json": "{}" },
++    verbs: {
++      "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json", diagnosticPath: "specs/f/evidence/d.json" }),
++      "--write-delta-skeleton": (args, files) => { files["scratch/delta-input.json"] = skeleton; return json({ status: "delta-skeleton-written", changedPaths: ["src/a.mjs", "src/b.mjs", "src/c.mjs", "specs/f/evidence/d.json"] }); },
++    },
++  });
++  const result = await runCriticDeltaRound({ argv: ARGV, deps });
++  assert.equal(result.step, "judgment");
++  assert.deepEqual(result.skeleton, { paths: 4, prefilled: 2, needIds: ["src/b.mjs"], underEvidenceFolder: 1 });
++  assert.equal(fs["scratch/delta-input.json"], skeleton, "the judgment fields are still never filled");
++  const resumed = seam({ files: { "specs/f/evidence/d.json": "{}", "scratch/delta-input.json": skeleton }, verbs: { "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }) } });
++  const again = await runCriticDeltaRound({ argv: ARGV, deps: resumed.deps });
++  assert.equal(again.step, "judgment");
++  assert.equal(Object.hasOwn(again, "skeleton"), false, "a skeleton the driver did not write this run is not reported");
++});
++
+ test("CDR05 a changed behaviour path without a registered id stops with the missing paths named and no id invented", async () => {
+   const input = `${JSON.stringify({ coordinatorImpactConfirmed: true, impactAmbiguous: false, pathInvariantMap: {} })}\n`;
+   const { deps, calls, fs } = seam({
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+index 6c4724461..263e20a94 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+@@ -24,6 +24,7 @@ import { deriveCriticDeltaTargets } from "../lib/critic-delta-targets.mjs";
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+ import { buildDesignReviewBriefing } from "../lib/design-review-briefing.mjs";
+ import { BRIEFING_PACKAGE_FIELDS_HELP, briefingPackageSkeleton } from "../lib/dispatch-briefing-build.mjs";
++import { moduleCorrectionNotice } from "../lib/module-dispatch-scope.mjs";
+ import { closeCriticRound, prepareCriticRound } from "./critic-round-cli.mjs";
+ 
+ export const DISPATCH_PREPARATION_SCHEMA = "pipeline.dispatch-preparation.v1";
+@@ -134,8 +135,11 @@ const stepOf = (run) => (name, argv) => {
+ // A step that gives a code but no words still has to show what it printed: the repair points at this output.
+ const asReason = (step) => (step.value?.reason ?? step.value?.message ?? step.value?.error ? step.value : { ...(step.value ?? {}), reason: step.raw === "" ? undefined : step.raw });
+ 
++function readPackage(root, packagePath, deps) {
++  try { const parsed = JSON.parse((deps.readFile ?? readFileSync)(resolve(root, packagePath), "utf8")); return parsed !== null && typeof parsed === "object" ? parsed : {}; } catch { return {}; }
++}
+ function packageRunner(root, packagePath, deps) {
+-  try { return JSON.parse((deps.readFile ?? readFileSync)(resolve(root, packagePath), "utf8")).runner ?? "claude"; } catch { return "claude"; }
++  return readPackage(root, packagePath, deps).runner ?? "claude";
+ }
+ 
+ const NOT_RUNNABLE_CODE = "DBG-MODULE-NOT-RUNNABLE";
+@@ -205,8 +209,11 @@ export function prepareGoldfishDispatch({ root, packagePath, out = null, noGoldf
+   const built = step("dispatch-briefing.mjs", ["build", "--package", packagePath, "--out", briefing, "--root", root]);
+   if (built.exit !== 0 || built.value?.ok !== true) return stopped(verb, "build", asReason(built), "PREP-BUILD-FAILED");
+   const warnings = built.value.warnings ?? [];
+-  const runner = packageRunner(root, packagePath, deps);
+-  const common = { runner, briefing, sha256: built.value.sha256 ?? null, warnings, ...(beforeDispatch === null ? {} : { beforeDispatch }) };
++  const parsedPackage = readPackage(root, packagePath, deps);
++  const runner = parsedPackage.runner ?? "claude";
++  // C73 S4d (3): the build bound a module slice; from correction round 4 on the answer carries ONE report-only notice (never a stop; status, exit and call stay as they are).
++  const correction = moduleCorrectionNotice(parsedPackage.module, parsedPackage.id);
++  const common = { runner, briefing, sha256: built.value.sha256 ?? null, warnings, ...(correction === null ? {} : { correctionNotice: correction }), ...(beforeDispatch === null ? {} : { beforeDispatch }) };
+   if (runner === "codex") {
+     const prepared = step("codex-native-dispatch-prepare.mjs", ["prepare", "--root", root, "--briefing", briefing]);
+     if (prepared.exit !== 0 || !["prepared", "not-applicable"].includes(prepared.value?.status)) return stopped(verb, "codex-prepare", asReason(prepared), "PREP-CODEX-PREPARE-FAILED");
+@@ -844,6 +851,8 @@ if (isDirectInvocation(import.meta.url)) {
+   const argv = process.argv.slice(2);
+   if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) { process.stdout.write(PREPARE_DISPATCH_HELP); process.exit(0); }
+   const result = runPrepareDispatch(argv);
++  // C73 S4d (3): the correction notice of a module slice (single package or batch entries) is also printed as one line on stderr; report only.
++  for (const entry of [result, ...(Array.isArray(result.batch) ? result.batch : [])]) if (typeof entry?.correctionNotice?.message === "string") process.stderr.write(`NOTICE: ${entry.correctionNotice.message}\n`);
+   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+   process.exit(result.status === "ready" ? 0 : 2);
+ }
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+index e267c5d59..f6b7caabc 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+@@ -52,6 +52,31 @@ test("Goldfish ready on Claude names the Agent call and the default briefing pat
+   assert.deepEqual(steps.keys(), ["dispatch-briefing.mjs probe", "dispatch-briefing.mjs build"]);
+ });
+ 
++// C73 S4d (item 3, AC-264; Codex greenfield 070_15: correction round 10 of the shell module with no signal): a ready build of a module slice whose id is the 4th or later round adds ONE report-only
++// `correctionNotice`; the status, the exit and the call stay exactly as before, and nothing below round 4 or without a module says anything.
++test("C73-S4d (3) a ready Goldfish preparation of a module correction slice from round 4 on carries one correction notice, and changes nothing else", () => {
++  const ready = () => stub({ "dispatch-briefing.mjs probe": ok(READY), "dispatch-briefing.mjs build": ok(BUILT) });
++  const packageOf = (fields) => ({ readFile: () => JSON.stringify({ runner: "claude", ...fields }), runCommand: ready().runCommand });
++  const plain = prepareGoldfishDispatch(input, { ...withRunner("claude"), runCommand: ready().runCommand });
++  const fourth = prepareGoldfishDispatch(input, packageOf({ module: "shell", id: "slice-shell-r4" }));
++  assert.equal(fourth.status, "ready");
++  assert.deepEqual(fourth.next, plain.next, "the call to make is unchanged");
++  assert.deepEqual(fourth.warnings, plain.warnings, "the warnings are unchanged: the notice is its own field");
++  assert.equal(fourth.correctionNotice.round, 4);
++  assert.equal(fourth.correctionNotice.message, "correction round 4 for module shell: earlier rounds slice-shell, slice-shell-r2, slice-shell-r3; options: split the slice, a design review of the module, a PO tile");
++  assert.equal(Object.hasOwn(plain, "correctionNotice"), false);
++  for (const fields of [{ module: "shell", id: "slice-shell-r3" }, { module: "shell", id: "slice-shell" }, { id: "slice-shell-r9" }, { module: "shell" }]) {
++    assert.equal(Object.hasOwn(prepareGoldfishDispatch(input, packageOf(fields)), "correctionNotice"), false, JSON.stringify(fields));
++  }
++  const stopped = prepareGoldfishDispatch(input, { readFile: () => JSON.stringify({ runner: "claude", module: "shell", id: "slice-shell-r6" }), runCommand: stub({ "dispatch-briefing.mjs probe": no({ ready: false, findings: [{ code: "X", message: "m", repair: "r" }], warnings: [] }) }).runCommand });
++  assert.equal(stopped.status, "stopped");
++  assert.equal(Object.hasOwn(stopped, "correctionNotice"), false, "a stopped preparation binds no slice, so it names no round");
++  const batch = runPrepareDispatch(["goldfish", "--root", ROOT, "--package", "scratch/a.package.json", "--package", "scratch/b.package.json"], { readFile: (path) => JSON.stringify({ runner: "claude", module: "shell", id: String(path).includes("a.package") ? "slice-shell-r5" : "slice-shell-r2" }), runCommand: stub({ "dispatch-briefing.mjs probe": ok(READY), "dispatch-briefing.mjs build": ok(BUILT) }).runCommand });
++  assert.equal(batch.status, "ready");
++  assert.equal(batch.batch[0].correctionNotice.round, 5);
++  assert.equal(Object.hasOwn(batch.batch[1], "correctionNotice"), false);
++});
++
+ test("Goldfish on Codex runs the native preparation and returns its spawn_agent fields", () => {
+   const steps = stub({ "dispatch-briefing.mjs probe": ok(READY), "dispatch-briefing.mjs build": ok({ ...BUILT, dispatchCall: { tool: "spawn_agent" } }),
+     "codex-native-dispatch-prepare.mjs prepare": ok({ status: "prepared", bindWindowSeconds: 90, spawn_agent: { agent_type: "worker", message: "text", fork_turns: "none" }, next: "call it" }) });
+diff --git a/plugins/pipeline-core/scripts/register-feature-package-readback.test.mjs b/plugins/pipeline-core/scripts/register-feature-package-readback.test.mjs
+index fe6dc3b12..377cdf5e9 100644
+--- a/plugins/pipeline-core/scripts/register-feature-package-readback.test.mjs
++++ b/plugins/pipeline-core/scripts/register-feature-package-readback.test.mjs
+@@ -19,6 +19,7 @@ import { defaultDeps } from "./critic-delta-round.mjs";
+ import { admitSessionCriticReview, finalizeSessionCriticReview } from "./session-critic-finalizer.mjs";
+ import { addCriticDeltaRequest, addCriticDiagnosticEvidence, addCriticReviewLineage, addCriticReviewUnit, addVerifyEvidence, checkCriticLineageBeforeCommit, registerFeaturePackage } from "../lib/feature-package-registration.mjs";
+ import { validateFeaturePackage } from "../lib/feature-package-topology.mjs";
++import { writeDeltaInputSkeleton } from "../lib/feature-package-registration-support.mjs";
+ import { PLAN_SUBMISSION_SCHEMA, RETAINED_APPROVAL_SCHEMA, sha256CanonicalJson } from "../lib/plan-spec-state-v2.mjs";
+ import { REGISTER_FEATURE_PACKAGE_HELP, commitStagedPaths, otherStagedPaths, pushThreatModelReadback, runRegisterFeaturePackage } from "./register-feature-package.mjs";
+ 
+@@ -1125,6 +1126,27 @@ test("C73-S4b (2) the path skeleton pre-fills a source path from its architectur
+   assert.match(only.reason, /every changed path is mapped[^]*only coordinatorImpactConfirmed, impactAmbiguous remain/u);
+ });
+ 
++// C73 S4d (item 2, AC-264; AGY greenfield 070_15 pass 25-26): a path an earlier registered delta request of the course already mapped is pre-filled from it (named `previous-round`, before the module
++// fallback); the answer says which changed paths are NEW since then, so the Coordinator completes only those. The two judgment fields stay the Coordinator's (D223).
++test("C73-S4d (2) the skeleton names where each entry came from, and lists the changed source paths no earlier round mapped as new since then", () => {
++  const f = m12Round({ sources: ["src/fix2.mjs", "src/fix3.mjs", "docs/orphan.md"] });
++  put(f.root, "architecture/map/index.md", "# Architecture Navigation Map Index\n\n## Governed Modules\n\n- [application](application.md)\n");
++  put(f.root, "architecture/map/application.md", S4B_MODULE.replace("src/fix2.mjs", "src/fix3.mjs"));
++  const known = new Map([["src/fix2.mjs", ["inv-fix"]]]);
++  const answer = writeDeltaInputSkeleton({ root: f.root, featureId: SUCCESSOR, inputPath: "scratch/delta-prev.json", baseCommit: `${f.candidate2}^`, candidate: f.candidate2, known });
++  const skeleton = JSON.parse(readFileSync(join(f.root, "scratch/delta-prev.json"), "utf8"));
++  assert.deepEqual(skeleton.pathInvariantMap["src/fix2.mjs"], ["inv-fix"], "taken from the earlier request, ahead of the module fallback");
++  assert.deepEqual(skeleton.pathInvariantMap["src/fix3.mjs"], ["module-application"]);
++  assert.deepEqual(skeleton.pathInvariantMap["docs/orphan.md"], []);
++  assert.equal(Object.hasOwn(skeleton, "coordinatorImpactConfirmed") || Object.hasOwn(skeleton, "impactAmbiguous"), false, "a judgment field is never filled");
++  assert.deepEqual(answer.prefilled.provenance, { "src/fix2.mjs": "previous-round", "src/fix3.mjs": "module-ownership", "docs/orphan.md": "unmapped" });
++  assert.deepEqual(answer.newSincePreviousRound, ["docs/orphan.md", "src/fix3.mjs"], "the changed non-evidence paths no earlier request mapped, sorted");
++  assert.match(answer.reason, /new since the previous round: docs\/orphan\.md, src\/fix3\.mjs/u);
++  const first = writeDeltaInputSkeleton({ root: f.root, featureId: SUCCESSOR, inputPath: "scratch/delta-none.json", baseCommit: `${f.candidate2}^`, candidate: f.candidate2, known: new Map() });
++  assert.equal(first.newSincePreviousRound, null, "without an earlier request nothing is new since then");
++  assert.doesNotMatch(first.reason, /new since the previous round/u);
++});
++
+ test("C33b S7: --write-delta-skeleton writes the path skeleton and exits 0, and refuses to overwrite an existing file", () => {
+   const f = m12Round();
+   put(f.root, ".claude/pipeline-state.json", JSON.stringify({ schema: "pipeline.state.v0", ...DISCARDED_STATE }));

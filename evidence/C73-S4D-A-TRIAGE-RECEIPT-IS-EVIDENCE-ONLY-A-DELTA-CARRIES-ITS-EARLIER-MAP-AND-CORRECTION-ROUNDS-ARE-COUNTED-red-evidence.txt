@@ -1,0 +1,37 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c73-s4d --test-timeout=120000 plugins/pipeline-core/lib/critic-diagnostic-evidence.test.mjs
+label: red-diagnostic-evidence
+exitCode: 0
+head: a54df389827b582495f3443cda1cca30665623fe
+tree: 9578f20a21832738f1752a37bc3f355cee577f9b
+dirty: true
+--- stdout ---
+✖ C73-S4d (1) a commit that only adds or appends security triage receipts is evidence-only for the follower check, the profiles and the producer, and the diagnostic produced behind it validates (51.270534ms)
+✖ C73-S4d (1) a receipt commit with any other path, a rewritten, removed or malformed row, another shape or an executable file is a correction: the follower check names it and the producer refuses and writes nothing (713.6842ms)
+✖ failing tests:
+✖ C73-S4d (1) a commit that only adds or appends security triage receipts is evidence-only for the follower check, the profiles and the producer, and the diagnostic produced behind it validates (51.270534ms)
+✖ C73-S4d (1) a receipt commit with any other path, a rewritten, removed or malformed row, another shape or an executable file is a correction: the follower check names it and the producer refuses and writes nothing (713.6842ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  +   commits: [],
+  +   offending: 'cbb2b646ccc55829482ff5246cb1338023c3b5b1',
+  +   ok: false,
+  +   reason: 'not-evidence-only'
+  -   commits: [
+  -     'cbb2b646ccc55829482ff5246cb1338023c3b5b1',
+  -     '68afdf1a113b918288eeb9a51da8fe7eec03a13f'
+  -   ],
+  -   offending: null,
+  -   ok: true,
+  -   reason: null
+    actual: { ok: false, reason: 'not-evidence-only', offending: 'cbb2b646ccc55829482ff5246cb1338023c3b5b1', commits: [] },
+    expected: { ok: true, reason: null, offending: null, commits: [ 'cbb2b646ccc55829482ff5246cb1338023c3b5b1', '68afdf1a113b918288eeb9a51da8fe7eec03a13f' ] },
+  AssertionError [ERR_ASSERTION]: premise: the first receipt commit is evidence-only
+    actual: false,
+    expected: true,
+ℹ tests 51
+ℹ pass 49
+ℹ fail 2
+ℹ skipped 0
+exit 1
+
+--- stderr ---
