@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PO apply script for candidate 74: 9 held patches exported from the build clone chain df6f7a970..43877aa31
+# PO apply script for candidate 74: 10 held patches exported from the build clone chain df6f7a970..1c542b9bf
 # by scripts/export-held-chain.mjs, each applied as one commit with its original subject, then the derived files in ONE follow-up commit.
 # Run from the repository root with a clean tree: bash <this script>
 # Idempotent: a patch whose exact subject is already in the history of HEAD is skipped. `git apply --index` stages exactly the
@@ -23,6 +23,7 @@ step 06-73c825db5 'feat: C74 W4b the close fills telemetry from the usage ledger
 step 07-524fa728d 'fix: C74 prepare-dispatch shows the module correction notice once per round through the root'"'"'s marker store'
 step 08-6ff81a926 'fix: C74 the push target reader lives in the import-free push destination policy, so the kernel push-init stays closed; VCR01 counts SC47'
 step 09-43877aa31 'feat: C74 W5 a Critic child reuses its parent'"'"'s sealed continuity read, the start preflight always ends with a JSON line, denial telemetry loads the intake checkpoint lazily, the guard admits push-init --target'
+step 10-1c542b9bf 'fix: C74 W6 the Critic-child continuity reuse record lives in the private tree under the Git common directory, a scratch record is never read'
 
 cp "$H/verify-case-completion-augmentations.v1.json" harness/config/verify-case-completion-augmentations.v1.json
 git add -- harness/config/verify-case-completion-augmentations.v1.json
