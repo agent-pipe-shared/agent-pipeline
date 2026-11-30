@@ -689,8 +689,13 @@ const AUDIT_TOP = 50;
 
 const auditCounts = (map) => Object.fromEntries([...map.entries()].sort((left, right) => right[1] - left[1] || (left[0] < right[0] ? -1 : 1)).slice(0, AUDIT_TOP));
 
-/** The digest of merged session records: whole-session counts plus one window of `maxLines` records from record number `fromLine` (1-based). */
-export function auditDigest(runner, records, { fromLine = 1, maxLines = AUDIT_DEFAULT_LINES } = {}) {
+/**
+ * The digest of merged session records: whole-session counts plus one window of `maxLines` records from record number `fromLine` (1-based).
+ * C73 G9a: `childRecordSets` (one record list per child session; anything else is skipped) adds the refusals inside child sessions to `refusalsByCode`
+ * and says how many there were (`childSessionCount`, `childRefusalCount`, `childToolCallCount`); `toolCallCount`, `toolsByName` and the window stay the session's own.
+ * Without a child session the summary keeps its earlier shape.
+ */
+export function auditDigest(runner, records, { fromLine = 1, maxLines = AUDIT_DEFAULT_LINES } = {}, childRecordSets = []) {
   const rows = records.map((row, index) => auditRow(runner, row, index + 1));
   const tools = new Map(), refusals = new Map();
   let toolCallCount = 0;
@@ -698,10 +703,21 @@ export function auditDigest(runner, records, { fromLine = 1, maxLines = AUDIT_DE
     for (const name of row.tools) { tools.set(name, (tools.get(name) ?? 0) + 1); toolCallCount += 1; }
     for (const code of row.refusals) refusals.set(code, (refusals.get(code) ?? 0) + 1);
   }
+  const child = { childSessionCount: 0, childRefusalCount: 0, childToolCallCount: 0 };
+  for (const childRecords of childRecordSets) {
+    if (!Array.isArray(childRecords)) continue;
+    child.childSessionCount += 1;
+    childRecords.forEach((row, index) => {
+      const entry = auditRow(runner, row, index + 1);
+      for (const code of entry.refusals) { refusals.set(code, (refusals.get(code) ?? 0) + 1); child.childRefusalCount += 1; }
+      child.childToolCallCount += entry.tools.length;
+    });
+  }
   const slice = rows.slice(fromLine - 1, fromLine - 1 + maxLines);
   const toLine = fromLine - 1 + slice.length;
   return {
-    summary: { recordCount: rows.length, toolCallCount, toolsByName: auditCounts(tools), refusalsByCode: auditCounts(refusals), sidechainRecordCount: rows.filter((row) => row.sidechain).length },
+    summary: { recordCount: rows.length, toolCallCount, toolsByName: auditCounts(tools), refusalsByCode: auditCounts(refusals), sidechainRecordCount: rows.filter((row) => row.sidechain).length,
+      ...(child.childSessionCount > 0 ? child : {}) },
     window: { fromLine, toLine, returned: slice.length, total: rows.length, nextFromLine: toLine < rows.length ? toLine + 1 : null },
     records: slice.map(({ record, kind, role, at, tools: calls, refusals: codes, sidechain }) => ({ record, kind, role, at, ...(calls.length > 0 ? { tools: calls.slice(0, 16) } : {}),
       ...(codes.length > 0 ? { refusals: codes.slice(0, 16) } : {}), ...(sidechain ? { sidechain: true } : {}) })),

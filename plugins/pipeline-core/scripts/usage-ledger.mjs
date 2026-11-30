@@ -7,7 +7,8 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { USAGE_ATTRIBUTION_LIMITS, UsageIngestionError, summarizeUsageAttribution } from "../lib/runner-usage-v1.mjs";
 import { readProjectRouting } from "../lib/runner-profiles-v3.mjs";
-import { KEY_SEP, SESSION_ID_RE, TIMELINE_MAX_BYTES, TIMELINE_MAX_LINES, actorFromSegments, skipInheritedCodexRecords, antigravityStepTimelineEvents, bucketOfAgentType, buildRoleSummary, buildTimeline, claudePhaseMarkers, codexRolloutRole, detectTimelineFormat, isTimelineObject, readMeteringBundle, renderTimeline, rows, usage } from "../lib/usage-ledger-core.mjs";
+import { KEY_SEP, SESSION_ID_RE, TIMELINE_MAX_BYTES, TIMELINE_MAX_LINES, actorFromSegments, skipInheritedCodexRecords, antigravityStepTimelineEvents, bucketOfAgentType, buildRoleSummary, buildRunSummary, buildTimeline, claudePhaseMarkers, codexRolloutRole, detectTimelineFormat, isTimelineObject, piiHits, readMeteringBundle, renderRunSummary, renderTimeline, rows, runUnitsOfDigest, usage } from "../lib/usage-ledger-core.mjs";
+import { AUDIT_LIST_CAP } from "../lib/runner-transcript-recovery-cli-support.mjs";
 
 // Default price file lives next to this script (repo-relative by construction,
 // independent of the invoking cwd).
@@ -30,7 +31,8 @@ if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
     "       usage-ledger.mjs --timeline <transcript-file> [--json]",
     "       usage-ledger.mjs --row [label] --antigravity-transcript <transcript-file> [--model <name>]",
     "       usage-ledger.mjs --row [label] --codex-rollout <transcript-file>",
-    "Reads session transcripts and prints a usage table, a close-block cost row or a run timeline; it writes nothing.",
+    "       usage-ledger.mjs --run --root <project root> [--runner claude|codex|antigravity] [--json]",
+    "Reads session transcripts and prints a usage table, a close-block cost row, a run timeline or a whole-run summary by role; it writes nothing.",
     "",
   ].join("\n"));
   process.exit(0);
@@ -293,6 +295,53 @@ function runTimeline(args) {
   console.log(json ? JSON.stringify(timeline) : renderTimeline(timeline));
   process.exit(0);
 }
+
+// C73 G9a: `--run --root <project root> [--runner claude|codex|antigravity] [--json]` sums a whole run in one call. It reads the project's own sessions ONLY through
+// the transcript-recovery audit route (the one claim-free, project-scoped, bounded-field reader; no read of its own), prints counts, times and refusal codes (never a
+// path, a message or a tool input), and refuses to print anything that holds a home path, a user name or an e-mail shape: the refusal names the class and the count only.
+async function runRunMode(args) {
+  const form = "node plugins/pipeline-core/scripts/usage-ledger.mjs --run --root <project root> [--runner claude|codex|antigravity] [--json]";
+  const refuse = (why) => usage(`--run is exclusive: ${why} Runnable form: ${form}`);
+  const flags = new Map();
+  let json = false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--run") continue;
+    if (arg === "--json") { if (json) refuse("name --json once."); json = true; continue; }
+    if (arg !== "--root" && arg !== "--runner") refuse(`it accepts only --root <dir>, --runner <name> and --json (not ${arg.startsWith("--") ? arg : "a bare value"}).`);
+    if (flags.has(arg)) refuse(`name ${arg} once.`);
+    const value = args[++i];
+    if (!value || value.startsWith("--")) refuse(`${arg} requires a value.`);
+    flags.set(arg, value);
+  }
+  if (args.filter((arg) => arg === "--run").length !== 1) refuse("name --run once.");
+  if (!flags.has("--root")) refuse("--root <project root> is required.");
+  if (flags.has("--runner") && !["claude", "codex", "antigravity"].includes(flags.get("--runner"))) refuse("--runner is claude, codex or antigravity.");
+  const { auditRunnerTranscripts } = await import("./runner-transcript-recovery.mjs");
+  const base = { rootDir: flags.get("--root"), env: process.env, ...(flags.has("--runner") ? { runner: flags.get("--runner") } : {}) };
+  const list = auditRunnerTranscripts(base);
+  if (list.status !== "available") {
+    console.error(`usage-ledger --run: ${list.reason ?? "audit-unavailable"}`);
+    process.exit(1);
+  }
+  // One digest per session, folded to its units at once so a long run never holds every record list at the same time.
+  const entries = list.sessions.map((session) => {
+    const digest = auditRunnerTranscripts({ ...base, runner: list.runner, sessionId: session.sessionId, maxLines: Infinity });
+    return digest.status === "available" ? runUnitsOfDigest(list.runner, digest, AUDIT_LIST_CAP) : { unavailable: digest.reason ?? "audit-unavailable" };
+  });
+  const run = buildRunSummary(list.runner, list, entries);
+  run.pii = "clean";
+  const printed = json ? JSON.stringify(run) : renderRunSummary(run);
+  const hits = piiHits(printed);
+  if (hits.homePath + hits.userName + hits.email > 0) {
+    console.error(`usage-ledger --run: pii-check-failed (home-path ${hits.homePath}, user-name ${hits.userName}, email ${hits.email}); nothing printed`);
+    process.exit(1);
+  }
+  console.log(printed);
+  process.exit(0);
+}
+
+if (argv.includes("--run")) await runRunMode(argv);
 
 const transcriptRowFlag = argv.find((arg) => TRANSCRIPT_ROW_FLAGS.includes(arg));
 

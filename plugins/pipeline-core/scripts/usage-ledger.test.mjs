@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1459,4 +1459,210 @@ test("C71-D-2 (claude) a question open while a proof-wait runs is not counted tw
   } finally {
     for (const entry of [{ dir }, plain]) rmSync(entry.dir, { recursive: true, force: true });
   }
+});
+
+// ---------------------------------------------------------------------------------------------
+// C73 G9a (AC-264 closest accepted criterion, Spec unchanged; AGY 070_15 forensic follow-up: 27 single `--row` calls, ~25 `--timeline` calls, own totals and PII scripts, 28 minutes):
+// `--run --root <project root> [--runner claude|codex] [--json]` sums a whole run in ONE call through the transcript-recovery audit route (no read of its own): per role (main, goldfish,
+// critic, readiness, unclassified) sessions, steps, tool calls, refusals, tokens and active time, the refusals by code, and a PII check that refuses to print a hit.
+// ---------------------------------------------------------------------------------------------
+const RUN_PREFIX = "usage-ledger-run-";
+const RUN_USER = "fixture-user-zq";
+
+function runFixture() {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), RUN_PREFIX)));
+  const project = join(base, "project");
+  mkdirSync(project);
+  const env = { ...process.env, CLAUDE_CODE_SESSION_ID: "", CODEX_SESSION_ID: "", CODEX_THREAD_ID: "", CLAUDE_CONFIG_DIR: join(base, "claude-home"), CODEX_HOME: join(base, "codex-home"), HOME: join(base, "home"), USER: RUN_USER, USERNAME: RUN_USER };
+  return { base, project, env };
+}
+
+function runWrite(file, lines) {
+  mkdirSync(join(file, ".."), { recursive: true });
+  writeFileSync(file, `${lines.map((line) => JSON.stringify(line)).join("\n")}\n`);
+}
+
+const runStamp = (clock) => `2026-09-01T${clock}.000Z`;
+
+const runDenial = (code) => `PreToolUse:Bash hook error: BLOCKED (guard-lifecycle-ready, plugin pipeline-core): ${code}: refused ${SECRET_MARKER}`;
+
+function runClaudeProject(fx) {
+  const directory = join(fx.env.CLAUDE_CONFIG_DIR, "projects", fx.project.replace(/[^A-Za-z0-9]/gu, "-"));
+  const row = (sessionId, timestamp, message, extra = {}) => ({ sessionId, cwd: fx.project, timestamp, ...message, ...extra });
+  const assistant = (sessionId, timestamp, id, usage, content = []) => row(sessionId, timestamp, { type: "assistant", message: { id, role: "assistant", model: "claude-sonnet-5-5", usage, content } });
+  const user = (sessionId, timestamp, content) => row(sessionId, timestamp, { type: "user", message: { role: "user", content } });
+  const call = (id, name) => ({ type: "tool_use", id, name, input: { command: SECRET_MARKER } });
+  const result = (id, text) => [{ type: "tool_result", tool_use_id: id, is_error: true, content: text }];
+  runWrite(join(directory, "sess-main-1.jsonl"), [
+    user("sess-main-1", runStamp("09:00:00"), "hello"),
+    assistant("sess-main-1", runStamp("09:00:10"), "m1", { input_tokens: 100, output_tokens: 10, cache_creation_input_tokens: 1000, cache_read_input_tokens: 5000 }, [call("tu1", "Bash")]),
+    user("sess-main-1", runStamp("09:00:12"), result("tu1", runDenial("GUARD-OPERATOR-UNAPPROVED"))),
+    assistant("sess-main-1", runStamp("09:00:20"), "m2", { input_tokens: 50, output_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: 6000 }),
+    user("sess-main-1", runStamp("10:00:00"), "again"),
+    assistant("sess-main-1", runStamp("10:00:05"), "m3", { input_tokens: 5, output_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 100 }, [call("tu2", "Read")]),
+  ]);
+  runWrite(join(directory, "sess-prior-2.jsonl"), [
+    user("sess-prior-2", runStamp("08:00:00"), "earlier"),
+    assistant("sess-prior-2", runStamp("08:00:30"), "n1", { input_tokens: 7, output_tokens: 3, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }, [call("tu9", "Bash")]),
+    user("sess-prior-2", runStamp("08:00:31"), result("tu9", runDenial("GUARD-READ-COMMAND-UNSUPPORTED"))),
+  ]);
+  const children = join(directory, "sess-main-1", "subagents");
+  const child = (agentId, agentType, from, to) => {
+    const rows = [from, to].map((clock, index) => row("sess-main-1", runStamp(clock), { type: index === 0 ? "user" : "assistant", agentId, message: index === 0 ? { role: "user", content: "task" } : { id: `c-${agentId}`, role: "assistant", content: [] } }, { isSidechain: true }));
+    runWrite(join(children, `agent-${agentId}.jsonl`), rows);
+    writeFileSync(join(children, `agent-${agentId}.meta.json`), JSON.stringify(agentType === null ? {} : { agentType }));
+  };
+  child("g1", "pipeline-core:goldfish-deep", "09:00:11", "09:00:19");
+  child("c1", "critic", "09:00:21", "09:00:29");
+  child("r1", "readiness-reviewer", "09:00:30", "09:00:32");
+  child("x1", RUN_USER, "09:00:33", "09:00:34");
+}
+
+const runRoles = (data) => Object.fromEntries(data.roles.map((entry) => [entry.role, entry]));
+
+test("C73 G9a --run (claude): ONE call sums every session of the project by role, with refusals by code, tokens and active time, and prints no path, no text and no input", () => {
+  const fx = runFixture();
+  try {
+    runClaudeProject(fx);
+    const result = run(["--run", "--root", fx.project, "--runner", "claude", "--json"], { env: { ...fx.env, USER: "someone-else-entirely", USERNAME: "someone-else-entirely" } });
+    assert.equal(result.status, 0, result.stderr);
+    const data = JSON.parse(result.stdout);
+    assert.equal(data.schema, "pipeline.usage-run.v1");
+    assert.equal(data.runner, "claude");
+    assert.deepEqual(data.roles.map((entry) => entry.role), ["main", "goldfish", "critic", "readiness", "unclassified"]);
+    const roles = runRoles(data);
+    assert.deepEqual(roles.main, { role: "main", sessions: 2, records: 9, steps: 4, toolCalls: 3, refusals: 2, tokens: { input: 162, output: 38, cacheWrite: 1000, cacheRead: 11100 }, activeMs: 56000, grossMs: 3605000 + 31000 });
+    assert.deepEqual([roles.goldfish.sessions, roles.goldfish.records, roles.goldfish.grossMs], [1, 2, 8000]);
+    assert.deepEqual([roles.critic.sessions, roles.critic.records, roles.critic.grossMs], [1, 2, 8000]);
+    assert.deepEqual([roles.readiness.sessions, roles.readiness.records, roles.readiness.grossMs], [1, 2, 2000]);
+    assert.deepEqual([roles.unclassified.sessions, roles.unclassified.records, roles.unclassified.grossMs], [1, 2, 1000]);
+    for (const child of ["goldfish", "critic", "readiness", "unclassified"]) assert.deepEqual([roles[child].steps, roles[child].toolCalls, roles[child].tokens, roles[child].activeMs], [null, null, null, null], `${child}: not recorded by the audit route is n/a, never zero`);
+    assert.deepEqual(data.refusalsByCode, { "GUARD-OPERATOR-UNAPPROVED": 1, "GUARD-READ-COMMAND-UNSUPPORTED": 1 });
+    assert.deepEqual(data.unclassifiedAgentTypes, [RUN_USER]);
+    assert.equal(data.total.sessions, 6);
+    assert.equal(data.total.toolCalls, 3);
+    assert.equal(data.total.refusals, 2);
+    assert.equal(data.total.activeMs, 56000);
+    assert.equal(data.completeness, "partial", "children are counted but their tokens, tool calls and refusals are not in the audit digest");
+    assert.ok(data.incompleteReasons.includes("child-session-details-not-in-audit"), JSON.stringify(data.incompleteReasons));
+    assert.equal(data.pii, "clean");
+    for (const needle of [SECRET_MARKER, fx.base, "sess-main-1", "sess-prior-2", "guard-lifecycle-ready"]) assert.equal(result.stdout.includes(needle), false, `not printed: ${needle.slice(0, 20)}`);
+    const text = run(["--run", "--root", fx.project, "--runner", "claude"], { env: { ...fx.env, USER: "someone-else-entirely", USERNAME: "someone-else-entirely" } });
+    assert.equal(text.status, 0, text.stderr);
+    assert.match(text.stdout, /^# Run summary \(claude\)/mu);
+    assert.match(text.stdout, /^- main \| sessions 2 \| steps 4 \| tool calls 3 \| refusals 2 \| tokens in 162 \/ out 38 \/ cache-write 1000 \/ cache-read 11100 \| active 56\.0 s/mu);
+    assert.match(text.stdout, /^- goldfish \| sessions 1 \| steps n\/a \| tool calls n\/a \| refusals n\/a \| tokens n\/a \| active n\/a/mu);
+    assert.match(text.stdout, /^- GUARD-OPERATOR-UNAPPROVED: 1$/mu);
+    assert.match(text.stdout, /^PII check: clean$/mu);
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("C73 G9a --run: a hit of the PII check (here the user name as a label) refuses to print it, names only the class and the count, and fails", () => {
+  const fx = runFixture();
+  try {
+    runClaudeProject(fx);
+    for (const argv of [["--run", "--root", fx.project, "--runner", "claude"], ["--run", "--root", fx.project, "--runner", "claude", "--json"]]) {
+      const result = run(argv, { env: fx.env });
+      assert.notEqual(result.status, 0, argv.join(" "));
+      assert.equal(result.stdout, "", "nothing of the refused output reaches stdout");
+      assert.match(result.stderr, /pii-check-failed.*user-name 1/u);
+      assert.equal(`${result.stdout}${result.stderr}`.includes(RUN_USER), false, "the matched text is printed on neither stream");
+    }
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("C73 G9a --run (codex): sessions of the working directory are summed; the audit digest records no role, so they are unclassified, never guessed", () => {
+  const fx = runFixture();
+  try {
+    const directory = join(fx.env.CODEX_HOME, "sessions", "2026", "09");
+    const call = (clock, id) => ({ timestamp: runStamp(clock), type: "response_item", payload: { type: "function_call", name: "exec_command", call_id: id, arguments: SECRET_MARKER } });
+    const output = (clock, id, text) => ({ timestamp: runStamp(clock), type: "response_item", payload: { type: "function_call_output", call_id: id, output: text } });
+    const rollout = (name, sessionId, clock, records) => runWrite(join(directory, name), [{ type: "session_meta", timestamp: runStamp(clock), payload: { cwd: fx.project, session_id: sessionId } }, ...records]);
+    rollout("rollout-1.jsonl", "codex-one", "10:00:00", [call("10:00:05", "c1"), output("10:00:06", "c1", runDenial("GUARD-PARSE-UNSUPPORTED")), call("10:00:10", "c2"), output("10:00:11", "c2", "exit 0")]);
+    rollout("rollout-2.jsonl", "codex-two", "11:00:00", [call("11:00:05", "c3"), output("11:00:07", "c3", "exit 0")]);
+    const result = run(["--run", "--root", fx.project, "--runner", "codex", "--json"], { env: { ...fx.env, USER: "someone-else-entirely", USERNAME: "someone-else-entirely" } });
+    assert.equal(result.status, 0, result.stderr);
+    const data = JSON.parse(result.stdout);
+    assert.equal(data.runner, "codex");
+    const roles = runRoles(data);
+    assert.equal(roles.unclassified.sessions, 2);
+    assert.equal(roles.unclassified.toolCalls, 3);
+    assert.equal(roles.main.sessions, 0);
+    assert.deepEqual(data.refusalsByCode, { "GUARD-PARSE-UNSUPPORTED": 1 });
+    assert.deepEqual(data.unclassifiedAgentTypes, ["role-not-in-audit-digest"]);
+    assert.equal(result.stdout.includes(fx.base), false);
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("C73 G9a --run: an invalid invocation, an unreadable root and an unlisted runner are refused with a typed line; the other modes stay exclusive", () => {
+  const fx = runFixture();
+  try {
+    for (const argv of [["--run"], ["--run", "--root"], ["--run", "--root", fx.project, "--runner", "gemini"], ["--run", "--root", fx.project, "--session", "x"], ["--run", "--root", fx.project, "--row"], ["--run", "--root", fx.project, "--timeline", "x"], ["--run", "--root", fx.project, "--root", fx.project]]) {
+      const result = run(argv, { env: fx.env });
+      assert.notEqual(result.status, 0, argv.join(" "));
+      assert.equal(result.stdout, "", argv.join(" "));
+    }
+    const missing = run(["--run", "--root", fx.project, "--runner", "claude"], { env: fx.env });
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /usage-ledger --run: runner-session-storage-unavailable/u, "the audit route's typed reason is passed on");
+    assert.equal(missing.stderr.includes(fx.base), false);
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("C73 G9a the PII check: home paths of every system, the user name and e-mail shapes are counted by class, case-insensitively and as whole words", async () => {
+  const { piiHits, roleOfAgentType } = await import("../lib/usage-ledger-core.mjs");
+  const identity = { homeDir: "/srv/people/zed", userNames: ["zed", "ab"] };
+  assert.deepEqual(piiHits("clean: 12 sessions, GUARD-X-Y 3 refusals, zedonk and abc are other words", identity), { homePath: 0, userName: 0, email: 0 });
+  assert.deepEqual(piiHits("at /home/alice/src and /Users/bob/x and C:\\Users\\carol\\y and /srv/people/zed/z", identity), { homePath: 4, userName: 0, email: 0 });
+  assert.deepEqual(piiHits("hello ZED and zed, not zeds", identity), { homePath: 0, userName: 2, email: 0 });
+  assert.deepEqual(piiHits("write to a.b+c@example.org or x@y.io", identity), { homePath: 0, userName: 0, email: 2 });
+  assert.deepEqual(piiHits("", identity), { homePath: 0, userName: 0, email: 0 });
+  assert.deepEqual([roleOfAgentType(null), roleOfAgentType("pipeline-core:goldfish-mechanic"), roleOfAgentType("goldfish-implementor"), roleOfAgentType("critic"), roleOfAgentType("pipeline-core:readiness-reviewer"), roleOfAgentType("plan-verifier"), roleOfAgentType("x")],
+    ["unclassified", "goldfish", "goldfish", "critic", "readiness", "unclassified", "unclassified"], "face value only; the review bucket of the timeline is left alone");
+});
+
+test("C73 G9a --run: without --runner the runner is the one the environment names; none resolvable is a typed refusal, not a guess", () => {
+  const fx = runFixture();
+  try {
+    runClaudeProject(fx);
+    const named = run(["--run", "--root", fx.project, "--json"], { env: { ...fx.env, CLAUDE_CODE_SESSION_ID: "sess-main-1", USER: "someone-else-entirely", USERNAME: "someone-else-entirely" } });
+    assert.equal(named.status, 0, named.stderr);
+    assert.equal(JSON.parse(named.stdout).runner, "claude");
+    const none = run(["--run", "--root", fx.project, "--json"], { env: fx.env });
+    assert.equal(none.status, 1);
+    assert.equal(none.stdout, "");
+    assert.match(none.stderr, /usage-ledger --run: runner-not-resolvable/u);
+    const agy = run(["--run", "--root", fx.project, "--runner", "antigravity"], { env: fx.env });
+    assert.match(agy.stderr, /usage-ledger --run: antigravity-brain-not-listable/u, "the audit route types Antigravity unavailable; the run mode passes that on instead of walking a brain");
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("C73 G9a the run summary never claims more than the digests carry: a bound, an unreadable session, a child list reason and a child's refusals are all named", async () => {
+  const { buildRunSummary, runUnitsOfDigest } = await import("../lib/usage-ledger-core.mjs");
+  const digest = (summary, records = []) => ({ status: "available", summary: { recordCount: 3, toolCallCount: 2, toolsByName: {}, refusalsByCode: { "A-B": 3 }, firstTimestamp: runStamp("09:00:00"), lastTimestamp: runStamp("09:00:10"), completeness: "complete", incompleteReasons: [], usage: { status: "unavailable" }, childSessions: [], ...summary }, records });
+  const attributed = runUnitsOfDigest("claude", digest({ childRefusalCount: 2, childSessions: [{ agentType: "critic", recordCount: 4, firstTimestamp: runStamp("09:00:01"), lastTimestamp: runStamp("09:00:03") }] }), 100);
+  assert.deepEqual(attributed.units.map((unit) => [unit.role, unit.refusals, unit.steps, unit.tokens]), [["main", 1, null, null], ["critic", null, null, null]], "a refusal counted inside a child is not the main session's");
+  assert.deepEqual(attributed.reasons, ["child-session-details-not-in-audit"]);
+  assert.deepEqual(runUnitsOfDigest("claude", digest({ childSessions: "child-storage-unavailable" }), 100).reasons, ["child-storage-unavailable"]);
+  assert.deepEqual(runUnitsOfDigest("claude", digest({ childSessions: [{ agentType: null, recordCount: 1, firstTimestamp: null, lastTimestamp: null }] }), 1).reasons, ["child-session-details-not-in-audit", "child-list-capped"]);
+  const partial = runUnitsOfDigest("claude", digest({ completeness: "partial", incompleteReasons: ["records-skipped"] }), 100);
+  assert.deepEqual(partial.reasons, ["records-skipped"]);
+  const summary = buildRunSummary("claude", { total: 150, truncated: true, metadataComplete: false }, [partial, { unavailable: "requested-session-unavailable" }]);
+  assert.equal(summary.completeness, "partial");
+  assert.deepEqual(summary.incompleteReasons, ["candidate-bound-reached", "records-skipped", "session-list-truncated", "session-unavailable:requested-session-unavailable"]);
+  assert.deepEqual([summary.sessionsListed, summary.sessionsRead], [150, 1]);
+  assert.deepEqual(buildRunSummary("claude", { total: 0 }, []).total, { sessions: 0, records: 0, steps: null, toolCalls: null, refusals: null, tokens: null, activeMs: null, grossMs: null });
+  // Active time counts only the gaps up to the idle bound; a single record, none, or records out of order never invent time.
+  const timed = (clocks) => runUnitsOfDigest("claude", digest({}, clocks.map((clock) => ({ record: 1, at: runStamp(clock) }))), 100).units[0].activeMs;
+  assert.deepEqual([timed([]), timed(["09:00:00"]), timed(["09:00:00", "09:09:59", "09:20:00", "09:19:00"])], [null, 0, 599000]);
 });

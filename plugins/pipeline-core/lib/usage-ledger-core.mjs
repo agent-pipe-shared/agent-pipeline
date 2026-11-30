@@ -2,6 +2,7 @@
 // Guard module "usage-ledger-core" (layer 0), split out of usage-ledger.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { closeSync, fstatSync, lstatSync, openSync, readSync } from "node:fs";
+import { homedir, userInfo } from "node:os";
 import { USAGE_ATTRIBUTION_LIMITS } from "./runner-usage-v1.mjs";
 
 export const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -14,7 +15,7 @@ export const KEY_SEP = "::";
 export function usage(msg) {
   if (msg) console.error(msg);
   console.error(
-    "Usage: node plugins/pipeline-core/scripts/usage-ledger.mjs <transcripts-root> [--session <uuid>] [--latest [projectDirName]] [--row [label]] [--prices <path>] | --metering <sanitized-bundle.json...> | --timeline <transcript-file> [--json] | --row [label] --antigravity-transcript <transcript-file> [--model <name>] | --row [label] --codex-rollout <transcript-file>",
+    "Usage: node plugins/pipeline-core/scripts/usage-ledger.mjs <transcripts-root> [--session <uuid>] [--latest [projectDirName]] [--row [label]] [--prices <path>] | --metering <sanitized-bundle.json...> | --timeline <transcript-file> [--json] | --row [label] --antigravity-transcript <transcript-file> [--model <name>] | --row [label] --codex-rollout <transcript-file> | --run --root <project root> [--runner claude|codex|antigravity] [--json]",
   );
   console.error('Example (full table):  node plugins/pipeline-core/scripts/usage-ledger.mjs "$HOME/.claude/projects"');
   console.error(
@@ -117,7 +118,7 @@ const flattenCommand = (value) => (typeof value === "string" ? value : Array.isA
 
 // The command text of a Codex call: `function_call` carries JSON `arguments` (`cmd` or `command`, a string or an argv list),
 // `local_shell_call` an `action.command` argv, a `custom_tool_call` its raw `input` (an `apply_patch` input is a patch, never a command).
-function codexCallCommand(payload) {
+export function codexCallCommand(payload) {
   if (payload.type === "local_shell_call") return flattenCommand(payload.action?.command);
   if (payload.type === "custom_tool_call") return payload.name === "apply_patch" || typeof payload.input !== "string" ? null : payload.input;
   if (typeof payload.arguments !== "string") return null;
@@ -695,6 +696,154 @@ export function renderTimeline(timeline) {
     if (timeline.runner === "antigravity") lines.push("Note: this transcript layout does not record which tool produced a result, so results are not grouped by script.");
   }
   lines.push(...renderRoleSummary(timeline));
+  return lines.join("\n");
+}
+
+// --- Run mode (`--run --root <project root> [--runner claude|codex|antigravity] [--json]`, C73 G9a): one call sums a whole run. ---
+// The sessions come from the transcript-recovery audit route (the script passes its digests in; nothing here reads a file). A figure the digest does not carry is
+// `null` / `n/a`, never zero: a Claude child session is known by agent type, record count and time span only, and a Codex digest names no role.
+export const RUN_SCHEMA = "pipeline.usage-run.v1";
+
+// Active time of a session = the sum of the gaps between consecutive records that are at most this long; a longer gap is idle or human wait.
+export const RUN_IDLE_GAP_MS = 600000;
+
+export const RUN_ROLES = ["main", "goldfish", "critic", "readiness", "unclassified"];
+
+// Face value only (the review bucket of the timeline is a different question): goldfish-* is goldfish, critic is critic, readiness-reviewer is readiness.
+export function roleOfAgentType(value) {
+  if (typeof value !== "string") return "unclassified";
+  const name = value.replace(/^pipeline-core:/u, "");
+  if (/^goldfish-[a-z0-9-]+$/u.test(name)) return "goldfish";
+  if (name === "critic") return "critic";
+  return name === "readiness-reviewer" ? "readiness" : "unclassified";
+}
+
+const PII_HOME_PATTERNS = [/\/home\/[^\s/"'\\]+/gu, /\/Users\/[^\s/"'\\]+/gu, /[A-Za-z]:\\+Users\\+[^\s\\/"']+/gu];
+
+const PII_EMAIL_PATTERN = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/gu;
+
+// The names of the account that runs this process: the environment's and the system's, at least three characters (a shorter one would match ordinary words).
+export function currentPiiIdentity() {
+  let system = null;
+  try { system = userInfo().username; } catch { /* no system user entry */ }
+  return { homeDir: homedir(), userNames: [...new Set([process.env.USER, process.env.USERNAME, process.env.LOGNAME, system].filter((name) => typeof name === "string" && name.length >= 3))] };
+}
+
+// Counts per class in `text`: home paths (any system's, plus this account's own home directory), user names (whole words, any case) and e-mail shapes.
+// A match is consumed by the first class that finds it, so one path is never also a user name. Only counts leave this function, never the matched text.
+export function piiHits(text, identity = currentPiiIdentity()) {
+  const hits = { homePath: 0, userName: 0, email: 0 };
+  let rest = typeof text === "string" ? text : "";
+  const take = (pattern, key) => { rest = rest.replace(pattern, () => { hits[key] += 1; return " "; }); };
+  for (const pattern of PII_HOME_PATTERNS) take(pattern, "homePath");
+  if (typeof identity.homeDir === "string" && identity.homeDir.length >= 3) take(new RegExp(identity.homeDir.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"), "gu"), "homePath");
+  take(PII_EMAIL_PATTERN, "email");
+  for (const name of identity.userNames ?? []) {
+    if (typeof name === "string" && name !== "") take(new RegExp(`(?<![A-Za-z0-9_-])${name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}(?![A-Za-z0-9_-])`, "giu"), "userName");
+  }
+  return hits;
+}
+
+function activeMsOfStamps(stamps) {
+  if (stamps.length === 0) return null;
+  let sum = 0;
+  for (let i = 1; i < stamps.length; i++) {
+    const gap = stamps[i] - stamps[i - 1];
+    if (gap >= 0 && gap <= RUN_IDLE_GAP_MS) sum += gap;
+  }
+  return sum;
+}
+
+const spanMs = (first, last) => {
+  const from = timelineMs(first);
+  const to = timelineMs(last);
+  return from !== null && to !== null && to >= from ? to - from : null;
+};
+
+const addNullable = (left, right) => (left === null ? right : right === null ? left : left + right);
+
+const sumNullable = (list) => list.reduce((sum, value) => addNullable(sum, value), null);
+
+const addTokens = (left, right) => (left === null ? right : right === null ? left
+  : Object.fromEntries(["input", "output", "cacheWrite", "cacheRead"].map((key) => [key, addNullable(left[key], right[key])])));
+
+function runTokens(runner, usageData) {
+  if (!isTimelineObject(usageData) || usageData.status !== "available" || !isTimelineObject(usageData.counters)) return null;
+  const counters = usageData.counters;
+  const count = (key) => (Number.isSafeInteger(counters[key]) ? counters[key] : null);
+  return runner === "claude"
+    ? { input: count("input_tokens"), output: count("output_tokens"), cacheWrite: count("cache_creation_input_tokens"), cacheRead: count("cache_read_input_tokens") }
+    : { input: count("input_tokens"), output: count("output_tokens"), cacheWrite: null, cacheRead: count("cached_input_tokens") };
+}
+
+// The units of a run: one per audited session (role `main`; Codex names no role in the digest, so `unclassified`) and one per Claude child session of it.
+// `digest` is the result of the audit route's per-session call; `childCap` is the number of children after which that route stops listing.
+export function runUnitsOfDigest(runner, digest, childCap) {
+  const summary = digest.summary;
+  const records = Array.isArray(digest.records) ? digest.records : [];
+  const stamps = records.map((entry) => timelineMs(entry.at)).filter((ms) => ms !== null);
+  const refusalTotal = Object.values(summary.refusalsByCode ?? {}).reduce((sum, count) => sum + count, 0);
+  const own = {
+    role: runner === "claude" ? "main" : "unclassified", agentType: runner === "claude" ? null : "role-not-in-audit-digest",
+    records: summary.recordCount, steps: runner === "claude" && summary.usage?.status === "available" ? summary.usage.observations : null,
+    toolCalls: summary.toolCallCount, refusals: refusalTotal - (summary.childRefusalCount ?? 0), tokens: runTokens(runner, summary.usage),
+    activeMs: activeMsOfStamps(stamps), grossMs: spanMs(summary.firstTimestamp, summary.lastTimestamp),
+  };
+  const kids = Array.isArray(summary.childSessions) ? summary.childSessions : [];
+  const units = [own, ...kids.map((child) => ({
+    role: roleOfAgentType(child.agentType), agentType: typeof child.agentType === "string" ? child.agentType : "no-agent-type", records: child.recordCount,
+    steps: null, toolCalls: null, refusals: null, tokens: null, activeMs: null, grossMs: spanMs(child.firstTimestamp, child.lastTimestamp),
+  }))];
+  const reasons = [...(summary.completeness === "partial" ? summary.incompleteReasons ?? [] : [])];
+  if (kids.length > 0) reasons.push("child-session-details-not-in-audit");
+  if (typeof summary.childSessions === "string") reasons.push(summary.childSessions);
+  if (kids.length >= childCap) reasons.push("child-list-capped");
+  return { units, refusalsByCode: summary.refusalsByCode ?? {}, reasons };
+}
+
+// list: the audit route's session list result; entries: [{ units, refusalsByCode, reasons } | { unavailable: <reason> }] one per read session.
+export function buildRunSummary(runner, list, entries) {
+  const reasons = new Set();
+  if (list.truncated === true) reasons.add("session-list-truncated");
+  if (list.metadataComplete === false) reasons.add("candidate-bound-reached");
+  const units = [];
+  const refusalsByCode = {};
+  for (const entry of entries) {
+    if (entry.unavailable !== undefined) { reasons.add(`session-unavailable:${entry.unavailable}`); continue; }
+    units.push(...entry.units);
+    for (const reason of entry.reasons) reasons.add(reason);
+    for (const [code, count] of Object.entries(entry.refusalsByCode)) refusalsByCode[code] = (refusalsByCode[code] ?? 0) + count;
+  }
+  const rollup = (list) => ({
+    sessions: list.length, records: list.reduce((sum, unit) => sum + unit.records, 0), steps: sumNullable(list.map((unit) => unit.steps)), toolCalls: sumNullable(list.map((unit) => unit.toolCalls)),
+    refusals: sumNullable(list.map((unit) => unit.refusals)), tokens: list.map((unit) => unit.tokens).reduce(addTokens, null),
+    activeMs: sumNullable(list.map((unit) => unit.activeMs)), grossMs: sumNullable(list.map((unit) => unit.grossMs)),
+  });
+  const sortedCodes = Object.fromEntries(Object.entries(refusalsByCode).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)));
+  return {
+    schema: RUN_SCHEMA, runner, sessionsListed: list.total ?? entries.length, sessionsRead: entries.filter((entry) => entry.unavailable === undefined).length,
+    roles: RUN_ROLES.map((role) => ({ role, ...rollup(units.filter((unit) => unit.role === role)) })),
+    total: rollup(units), refusalsByCode: sortedCodes,
+    unclassifiedAgentTypes: [...new Set(units.filter((unit) => unit.role === "unclassified").map((unit) => unit.agentType))].sort(),
+    completeness: reasons.size === 0 ? "complete" : "partial", incompleteReasons: [...reasons].sort(),
+    activeTimeRule: `sum of the gaps of at most ${RUN_IDLE_GAP_MS / 1000} s between consecutive records of a session; a longer gap is idle or human wait`,
+    pii: "unchecked",
+  };
+}
+
+export function renderRunSummary(run) {
+  const secs = (ms) => (ms === null ? "n/a" : `${(ms / 1000).toFixed(1)} s`);
+  const na = (value) => (value === null ? "n/a" : String(value));
+  const tokens = (value) => (value === null ? "n/a" : `in ${na(value.input)} / out ${na(value.output)} / cache-write ${na(value.cacheWrite)} / cache-read ${na(value.cacheRead)}`);
+  const row = (name, entry) => `- ${name} | sessions ${entry.sessions} | steps ${na(entry.steps)} | tool calls ${na(entry.toolCalls)} | refusals ${na(entry.refusals)} | tokens ${tokens(entry.tokens)} | active ${secs(entry.activeMs)} | records ${entry.records} | gross ${secs(entry.grossMs)}`;
+  const lines = [`# Run summary (${run.runner})`, "", `Sessions listed ${run.sessionsListed}, read ${run.sessionsRead} | completeness ${run.completeness}${run.incompleteReasons.length > 0 ? ` (${run.incompleteReasons.join(", ")})` : ""}`, "", "Roles:"];
+  for (const entry of run.roles) lines.push(row(entry.role, entry));
+  lines.push(row("total", run.total), "", "Refusals by code:");
+  const codes = Object.entries(run.refusalsByCode);
+  if (codes.length === 0) lines.push("- none");
+  for (const [code, count] of codes) lines.push(`- ${code}: ${count}`);
+  if (run.unclassifiedAgentTypes.length > 0) lines.push("", `Unclassified agent types: ${run.unclassifiedAgentTypes.join(", ")}`);
+  lines.push("", `Active time: ${run.activeTimeRule}. A figure the audit digest does not carry is n/a, never zero.`, `PII check: ${run.pii}`);
   return lines.join("\n");
 }
 

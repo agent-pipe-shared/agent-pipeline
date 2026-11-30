@@ -192,3 +192,15 @@ This reference does not run itself and does not gate anything. It exists so
 the next Elephant preparing a forensic-analysis dispatch starts from a
 checklist instead of reconstructing the technique from a blank page, as
 happened the first two times this was done in the same session.
+
+## The whole run in one call: `usage-ledger.mjs --run`
+
+`node plugins/pipeline-core/scripts/usage-ledger.mjs --run --root <project root> [--runner claude|codex|antigravity] [--json]` replaces one `--row` or
+`--timeline` call per session. It reads the project's own sessions only through the audit route above (no read of its own, no claim, nothing written)
+and prints per role (`main`, `goldfish`, `critic`, `readiness`, `unclassified`; a Claude child is classified by the agent type its meta file records,
+face value, anything else is named under `unclassified`) the sessions, steps, tool calls, refusals, tokens and active time, then the refusals by code and
+the completeness with its reasons. Active time is the sum of the gaps of at most 600 s between records of a session (a longer gap is idle or human
+wait); it is not the `netRunMs` of `--timeline`, which needs the full records. A figure the audit digest does not carry is `n/a`, never zero: a Claude
+child session is known by agent type, record count and time span only, and a Codex digest records no role, so its sessions are `unclassified`.
+Antigravity is typed unavailable by the audit route. A PII check scans the finished output for home paths, the account's user name and e-mail
+shapes; on a hit nothing is printed and the refusal names the class and the count only.

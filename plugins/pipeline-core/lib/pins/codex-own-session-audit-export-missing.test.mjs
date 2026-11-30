@@ -549,3 +549,40 @@ test("C35 P0-3 & P2: large foreign session_meta (>512 KiB) and 0-byte rollout fi
     });
   } finally { cleanup(fx); }
 });
+
+// C73 G9a (CX8, AC-264 closest accepted criterion; Spec unchanged): `phaseWallTime` was a hard-coded 'unavailable'. A pipeline phase script a session ran (the same markers the usage
+// timeline reads) now closes the span from its call to the next marker call (or the end of the segment), summed per phase over the whole lineage; no marker keeps 'unavailable'.
+test("C73 G9a phase attribution: phase scripts the lineage ran split its wall time per phase over every segment, and no command text leaves the module", { skip: HOST_LIMIT }, () => {
+  const fx = fixture();
+  try {
+    const shell = (ts, callId, cmd) => at(ts, { type: "response_item", payload: { type: "function_call", name: "exec_command", call_id: callId, arguments: JSON.stringify({ cmd }) } });
+    const done = (ts) => at(ts, { type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "SECRET-ANSWER" }] } });
+    put(fx, "2026/10", SESSION, fx.project, { ts: "2026-10-19T10:00:00.000Z", rows: [
+      shell("2026-10-19T10:00:02.000Z", "c1", "node plugins/pipeline-core/scripts/dispatch-briefing.mjs build --package SECRET-PKG"),
+      shell("2026-10-19T10:00:30.000Z", "c2", "node harness/scripts/verify.mjs"),
+      shell("2026-10-19T10:00:31.000Z", "c3", "node --test plugins/pipeline-core/lib/x.test.mjs"),
+      shell("2026-10-19T10:05:00.000Z", "c4", "node plugins/pipeline-core/scripts/dispatch-briefing.mjs build"),
+      done("2026-10-19T10:06:00.000Z"),
+    ] });
+    put(fx, "2026/10", "audit-phase-child", fx.project, { ts: "2026-10-19T10:01:00.000Z", payload: viaSource(SESSION), rows: [
+      shell("2026-10-19T10:01:10.000Z", "k1", "node harness/scripts/verify.mjs"),
+      done("2026-10-19T10:01:40.000Z"),
+    ] });
+    withEnv(ENV(fx), () => {
+      const out = audit(fx);
+      assert.equal(out.status, "available", JSON.stringify(out).slice(0, 600));
+      assert.deepEqual(out.phaseWallTime, { status: "available", phases: [
+        { phase: "dispatch-briefing", wallMs: 28000 + 60000, toolCalls: 2 },
+        { phase: "verify", wallMs: 270000 + 30000, toolCalls: 3 }, // c2, the unmarked c3 inside its span, and the child's k1
+      ] });
+      const text = JSON.stringify(out);
+      for (const leak of ["SECRET-PKG", "SECRET-ANSWER", "audit-phase-child", SESSION, fx.project]) assert.equal(text.includes(leak), false, `must not leak ${leak}`);
+    });
+    // A session that ran no phase script keeps the old answer.
+    const plain = fixture();
+    try {
+      put(plain, "2026/10", SESSION, plain.project, { ts: "2026-10-19T10:00:00.000Z", rows: [at("2026-10-19T10:00:05.000Z", { type: "response_item", payload: { type: "function_call", name: "exec_command", call_id: "p1", arguments: JSON.stringify({ cmd: "node --test x.test.mjs" }) } })] });
+      withEnv(ENV(plain), () => assert.equal(audit(plain).phaseWallTime, "unavailable"));
+    } finally { cleanup(plain); }
+  } finally { cleanup(fx); }
+});

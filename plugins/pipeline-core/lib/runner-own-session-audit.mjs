@@ -17,6 +17,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, resolve, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { resolveModelRoleHostSessionIdentity } from './model-role-host-identity.mjs';
+import { PHASE_MARKERS, codexCallCommand } from './usage-ledger-core.mjs';
 
 // C29 (Codex run 3, C1; PO tile 2026-11-13 "full paginated audit export"): a lineage member is read whole, page by page
 // (`windowBytes` per page, one running sha256 over [0, snapshot size)), never by head and tail windows. Memory stays one page plus one
@@ -294,6 +295,32 @@ function summarizeSegmentForensics(fold) {
   };
 }
 
+/**
+ * C73 G9a (CX8): the wall time of one segment per pipeline phase. A phase runs from the call of its marker script to the next marker call, or to the
+ * segment's last record; the tool calls inside the span are counted with it. A segment that ran no phase script has no span.
+ */
+function phaseSpansOf(fold) {
+  const marks = [...fold.phaseMarks].sort((left, right) => left.ms - right.ms);
+  return marks.map((mark, index) => {
+    const end = index + 1 < marks.length ? marks[index + 1].ms : fold.endMs;
+    const last = index + 1 === marks.length;
+    return { phase: mark.phase, wallMs: Math.max(0, end - mark.ms), toolCalls: fold.toolCallStamps.filter(ms => ms >= mark.ms && (last ? ms <= end : ms < end)).length };
+  });
+}
+
+/** The phases of the whole lineage in order of first appearance, or 'unavailable' when no segment ran a phase script (the earlier answer). */
+function phaseWallTimeOf(segments) {
+  const phases = new Map();
+  for (const segment of segments) {
+    for (const span of segment.phaseSpans) {
+      const row = phases.get(span.phase) ?? { phase: span.phase, wallMs: 0, toolCalls: 0 };
+      row.wallMs += span.wallMs; row.toolCalls += span.toolCalls;
+      phases.set(span.phase, row);
+    }
+  }
+  return phases.size === 0 ? 'unavailable' : { status: 'available', phases: [...phases.values()] };
+}
+
 /** The agent id a Codex spawn result names (`{"agent_id": ...}`, the shape the export reads too), or null. */
 function spawnedAgentId(payload) {
   if (payload?.type !== 'function_call_output') return null;
@@ -313,7 +340,7 @@ function observe(member, root, LIM, hook, budget) {
     first: null, last: null, observations: 0, turns: 0, toolCalls: 0, assistantResponses: 0, spawned: new Set(), metaConflict: false,
     provenanceHumanCount: 0, provenanceHumanStamps: [], legacyHumanCount: 0, legacyHumanStamps: [], responseStamps: [],
     signatureWaitMs: 0, prevTotalKey: null, responseUsageCount: 0,
-    summedResponseUsage: Object.fromEntries(COUNTER_KEYS.map(key => [key, 0])), refusalCounts: {}, toolNameCounts: {} };
+    summedResponseUsage: Object.fromEntries(COUNTER_KEYS.map(key => [key, 0])), refusalCounts: {}, toolNameCounts: {}, phaseMarks: [], toolCallStamps: [] };
   const take = (line) => {
     if (line.length === 0 || !line.toString('utf8').trim()) return;
     if (line.length > LIM.recordBytes) { fold.unparsed += 1; return; }
@@ -340,6 +367,13 @@ function observe(member, root, LIM, hook, budget) {
         if (ms !== null) fold.responseStamps.push(ms);
       } else if (TOOL_CALL_TYPES.has(row.payload?.type)) {
         fold.toolCalls += 1;
+        // C73 G9a (CX8): a call of a pipeline phase script marks the start of that phase; only the phase name and the time are kept, never the command.
+        if (ms !== null) {
+          fold.toolCallStamps.push(ms);
+          const command = codexCallCommand(row.payload);
+          const marker = typeof command === 'string' ? PHASE_MARKERS.find(entry => entry.re.test(command)) : undefined;
+          if (marker) fold.phaseMarks.push({ ms, phase: marker.phase });
+        }
         const toolKey = label(typeof row.payload?.name === 'string' ? row.payload.name.toLowerCase() : row.payload?.type);
         fold.toolNameCounts[toolKey] = (fold.toolNameCounts[toolKey] ?? 0) + 1;
       } else if (row.payload?.type === 'function_call_output' || row.payload?.type === 'custom_tool_call_output') {
@@ -408,6 +442,7 @@ function observe(member, root, LIM, hook, budget) {
     ? Object.fromEntries(COUNTER_KEYS.map(key => [key, tokenCounters[key] - fold.first[key]])) : null;
   const { humanTurnCount, forensics } = summarizeSegmentForensics(fold);
   return {
+    phaseSpans: phaseSpansOf(fold),
     sortMs: fold.startMs, role: member.role, depth: member.depth, sessionSha256: digest(member.id), spawnedIds: fold.spawned,
     ...(member.parentId ? { parentSessionSha256: digest(member.parentId) } : {}),
     startedAt: iso(fold.startMs), endedAt: iso(fold.endMs), elapsedMs: fold.startMs === null || fold.endMs === null ? 'unavailable' : fold.endMs - fold.startMs,
@@ -500,7 +535,7 @@ export function auditCurrentRunnerSession(options = {}, internals = undefined) {
     return { schema: SCHEMA, runner, status: 'available',
       identityAssurance: 'host-environment-and-local-session-metadata',
       sessionSha256: digest(identity.sessionId), repositorySha256: digest(root),
-      modelIdentity: current.modelIdentity, phaseWallTime: 'unavailable', tokenCounters: current.tokenCounters,
+      modelIdentity: current.modelIdentity, phaseWallTime: phaseWallTimeOf(segments), tokenCounters: current.tokenCounters,
       startedAt: iso(starts.length ? Math.min(...starts) : null), endedAt: iso(ends.length ? Math.max(...ends) : null),
       completeness,
       truncated: incompleteReasons.some(reason => BOUND_REASON.test(reason)), incompleteReasons,
@@ -517,7 +552,7 @@ export function auditCurrentRunnerSession(options = {}, internals = undefined) {
       limits: LIM, scan: found.scan,
       lineage: { ancestors: distinct('parent'), descendants: distinct('child') },
       segmentCount: segments.length,
-      segments: segments.map(({ sortMs, spawnedIds, ...segment }, ordinal) => ({ ordinal, ...segment, spawnedChildren: spawnedIds.size })),
+      segments: segments.map(({ sortMs, spawnedIds, phaseSpans, ...segment }, ordinal) => ({ ordinal, ...segment, spawnedChildren: spawnedIds.size })),
       privacy: { transcriptContent: 'excluded', storagePaths: 'excluded', identifiers: 'sha256' } };
   } catch (error) {
     const known = new Set(['path-alias', 'nofollow-unavailable', 'snapshot-changed',

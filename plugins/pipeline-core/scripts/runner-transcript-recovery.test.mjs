@@ -739,6 +739,26 @@ test("C73 S7 audit: the digest is bounded per field (a code over 80 characters, 
   assert.deepEqual(past.records, []);
 });
 
+test("C73 G9a audit digest: refusals and tool calls inside child sessions are counted in refusalsByCode next to the session's own, and a session without children keeps its old shape", async () => {
+  const { auditDigest } = await import("../lib/runner-transcript-recovery-cli-support.mjs");
+  const denied = (code) => ({ type: "user", message: { role: "user", content: [{ type: "tool_result", is_error: true, content: `BLOCKED (hook): ${code}` }] } });
+  const used = (name) => ({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", name }] } });
+  const own = [denied("GUARD-A-B"), used("Bash")];
+  const kidOne = [denied("GUARD-A-B"), denied("GUARD-C-D"), used("Read"), used("Read")];
+  const kidTwo = [denied("GUARD-C-D")];
+  const alone = auditDigest("claude", own, {});
+  assert.deepEqual(alone.summary, { recordCount: 2, toolCallCount: 1, toolsByName: { Bash: 1 }, refusalsByCode: { "GUARD-A-B": 1 }, sidechainRecordCount: 0 }, "no children: the earlier shape, key for key");
+  const joined = auditDigest("claude", own, {}, [kidOne, kidTwo, null, "text", 7]);
+  assert.deepEqual(joined.summary.refusalsByCode, { "GUARD-A-B": 2, "GUARD-C-D": 2 });
+  assert.equal(joined.summary.childSessionCount, 2, "only a record list counts as a child session");
+  assert.equal(joined.summary.childRefusalCount, 3);
+  assert.equal(joined.summary.childToolCallCount, 2);
+  assert.equal(joined.summary.toolCallCount, 1, "the session's own tool calls keep their meaning");
+  assert.deepEqual(joined.summary.toolsByName, { Bash: 1 });
+  assert.equal(joined.summary.recordCount, 2);
+  assert.equal(joined.records.length, 2, "the window lists the session's own records only");
+});
+
 test("C73 S7 audit: Antigravity and an unresolvable or ambiguous runner are typed, never guessed", () => {
   withExportFixture(({ project, claudeHome, codexHome }) => {
     assert.deepEqual(auditRun(["--root", project, "--runner", "antigravity"], {}), { schema: SCHEMA, status: "unavailable", runner: "antigravity", reason: "antigravity-brain-not-listable" });
