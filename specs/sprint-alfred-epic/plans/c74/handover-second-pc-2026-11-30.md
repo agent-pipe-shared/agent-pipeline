@@ -1,0 +1,58 @@
+# Handover to the second PC — candidates 73, 73b and 74 (2026-11-30)
+
+Branch `feat/sprint-alfred`, push remote `upstream` (the `origin` fetch is broken on this machine). This file is the detail behind the
+C73/C74 line of `docs/state.md`; the release chain itself is the record.
+
+## Where things stand
+
+| Candidate | Content | State |
+|---|---|---|
+| C72 / C72i / C72b | see `specs/sprint-alfred-epic/plans/c72/decision-ledger.md` | applied and stamped (72b `ad02876ef`) |
+| C73 | 56 patches (all findings, toils and optimizations of the C72 reports, greenfield runs and transcript analyses) | applied by the PO, stamped `3bbc403cb` (`20261130203744.6ea2b97`) |
+| C73b | NGPS quick fix: bounded re-read at the reader, case NGPS5, private temp root for the inventory-reuse suite (3 patches) | applied by the PO (`fe7bfcd77`); not stamped on its own, the C74 stamp covers it |
+| C74 | 8 patches (below) | exported, rehearsed green, **waiting for the PO apply** |
+
+Installed plugin on this machine: still 72i (`ff9a0e8`). One install after the C74 apply covers C73, C73b and C74.
+
+## C74 content
+
+Apply script: `specs/sprint-alfred-epic/evidence/held-patches/c74-chain/po-apply-0.7-candidate74.sh` (base `df6f7a970`, export commit `0e44fe820`).
+
+| Patch | What |
+|---|---|
+| W1 | Antigravity envelope carries the plugin-view row; prepare-dispatch warns once per session; proof-wait prints the signing command as its first stderr line |
+| W4a | `repository-mode-promote.mjs --help` exits 0; a declined Pipeline prints its re-open route |
+| W2 | a lock that cannot be created (EROFS/EACCES/EPERM) is `SDC-AUTHORITY-UNAVAILABLE` / `registry-lock-create-failed`, not `SDC-LOCK-HELD`; the native publish unlinks its temporary entry right after the link, so a parallel reader never sees a second hard link (the measured NGPS cause; case NGPS6) |
+| W3 | `lib/governance-scope.mjs` loads its two enrollment modules at first use: a light hook call (SendMessage, WebFetch) 325 -> 83 ms; case LAT-4 |
+| VCR01 | counts NGPS6 (58 -> 61) |
+| W4b | the close fills `telemetryRun` from the usage ledger and names its push target with the exact push-init command; `push-init --target` answers it from local git configuration without probes; one correction-notice rule (`correctionNoticeOnce`) for the delta round and module further attempts |
+| stage-0 | prepare-dispatch passes the root's notice store (the module notice is shown once per round) |
+| stage-0 | the push-target reader moved to the import-free `lib/push-destination-policy.mjs`: W4b had made the never-liftable `push-init.mjs` import `finish-feature-close-messages.mjs` (kernel closure GMWKC01 red, 6 violations); VCR01 counts SC47 (329 -> 332) |
+
+Checks: rehearsal on a fresh clone of `0e44fe820` exit 0; on the rehearsal tree `post-sitting-checks` 10/10, kernel closure 11/11, case completion 32/32. In the integration clone: NGPS suite three concurrent runs 8/8 each; latency 4/4, governance-scope 33/33, prepare-dispatch 94/94, finish-feature 226/226, push-init 66/66, push-destination-policy 6/6, usage-ledger 62/62, critic-delta-round 40/40, slice-queue 47/47, module-slice-proposal 24/24, c73-guard-follow-ups 15/15, critic-briefing-build 31/31, signed-proof-wait 16/16, c73-wiring-follow-ups 13/13, session-authority-lock-wait 11/11. Full Verify: not run (after install). Critic: paused for Alfred.
+
+## Power loss during the C74 build
+
+The PC lost power while W2, W3 and W4b ran. Recovery, for the record:
+
+- main repository `git fsck --connectivity-only` clean;
+- host commits recovered with `goldfish-host-commit-recover.mjs plan/apply` (W2 `ccefd6c5d`, W3 `b0e7a844a`, W4b `6a4848a3e`);
+- the W3 held `.patch` was written as 0 bytes and the W3 slice clone's object store is corrupt; its working tree was intact, so the 21-line diff (governance scope + LAT-4) was carried into the integration clone by hand and re-tested;
+- the armed registry members were retired with `routine-repair.mjs run heal --no-goldfish-running` (status `healed`).
+
+## Not in C74 (carried to C75)
+
+- C62: a Critic child reuses one preflight (not delivered by W3).
+- F:25: empty preflight output, producer side (`pipeline-start-preflight-observe-core.mjs`, `scripts/pipeline-start-preflight.mjs`).
+- `lib/guard/denial-telemetry.mjs:8` imports `onboarding-continuity.mjs` statically; it is only used on a denial path. Making it lazy removes the remaining ~250 ms from Read/Grep/Bash/Edit hook calls.
+- B17: the Antigravity Stop payload needs a live measurement before a hook change.
+- `lib/guard/sanctioned-args-scripts.mjs` admits no `push-init --target`; not measured whether the guard refuses that read-only call.
+- PO tiles still open: T-S1b, T-S7, RED block/warn, git grep backslash, commandIsGitPush B, `python -c`, ADR-0119 D4, AG8 `specs/*`, C9 consent widening, C28.
+- Measure-only: CX16/21/22/24/25, AG9, E-1 Codex/AGY live run, Windows EPERM.
+
+## Next steps, in order
+
+1. PO: `bash specs/sprint-alfred-epic/evidence/held-patches/c74-chain/po-apply-0.7-candidate74.sh`.
+2. Elephant: `node scripts/stamp-candidate.mjs --dry-run`, then without the flag, commit with `Checkpoint-Intent: stage-0-candidate-stamp`.
+3. Push of `feat/sprint-alfred` to `upstream` through the checkpoint lane (`docs/push-release-flow.md`, "Feature-branch checkpoint"): `push-prepare.mjs --checkpoint` prints the PO's one `authorize-critical --kind push` signature, then the agent's `approve-push`, then the exact push. The signature binds HEAD: nothing is committed after it.
+4. On the second PC: pull, install (`install-procedure-local-marketplace`), bootstrap; Full Verify after install in parallel with the next greenfield test; Critic paused for Alfred; PO acceptance pending.
