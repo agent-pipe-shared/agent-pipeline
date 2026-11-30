@@ -87,4 +87,12 @@ add('ordinary exact in-root diagnostic remains admitted',()=>{
  assert.equal(parse(command).parseStatus,'accepted');assert.equal(outsideLabel(command),false);
  assert.equal(isReadOnlyDiagnosticCommand(command,project),true);
 });
+add('C73 S2: rg -N is a dash-led flag the shared rg option table does not carry, so it is no outside operand and stays unadmitted; the same read without it is admitted',()=>{
+ for(const flag of ['-N','--no-line-number']){
+  const command='rg -o '+flag+' needle scan.txt';
+  assert.equal(parse(command).parseStatus,'accepted');assert.equal(outsideLabel(command),false);
+  assert.equal(isReadOnlyDiagnosticCommand(command,project),false,'the flag is refused by lib/guard-command-grammar-core.mjs SEARCH_BOOLEAN (follow-up), never admitted here');
+ }
+ assert.equal(isReadOnlyDiagnosticCommand('rg -o needle scan.txt',project),true);
+});
 registerTestCaseCompletion({cases,fd:process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD===undefined?3:Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD),maxBytes:65536});

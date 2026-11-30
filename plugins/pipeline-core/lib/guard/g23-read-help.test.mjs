@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { registerTestCaseCompletion } from "../test-case-completion.mjs";
 import { isBoundedSingleRg, parseGuardCommand } from "../../hooks/guard-command-grammar.mjs";
-import { isSanctionedLifecycleCommand, SCRIPTS_ANSWERING_HELP, SCRIPTS_PRINTING_USAGE_ON_HELP } from "./command-catalogue.mjs";
+import { isSanctionedLifecycleCommand, SCRIPTS_ANSWERING_HELP, SCRIPTS_PRINTING_USAGE_ON_HELP, scriptHelpRefusalHint } from "./command-catalogue.mjs";
 import { isMissingSingleReadTarget, readToolScopeVerdict } from "./read-scope.mjs";
 import { isReadOnlyDiagnosticCommand } from "./shell-grammar.mjs";
 import * as denials from "./grammar-denials.mjs";
@@ -356,5 +356,33 @@ test("C72 W4-G3: commit-pipeline-owned and module-slice-proposal answer both hel
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-if (cases.length !== 10) throw new Error("G23 read/help case count drift");
+// C73 S2 (greenfield 070_15: `<pipeline script> --help` refused in draft). `--help` is read-only only for a script that answers it (running one that does not would start its main, so no wildcard over
+// scripts/ is admitted). Every script under scripts/ is therefore measured here, for BOTH flags: it is admitted, or its refusal names the ONE admitted spelling, and that spelling is itself admitted.
+// Appended last so the positional case ids keep their meaning (G23C011).
+test("C73 S2: every plugin script answers --help or is refused with the one admitted spelling (head -n 40 <script>, or the flag it answers), and that spelling is admitted in every lifecycle state", () => {
+  mkdirSync(fixtureBase, { recursive: true });
+  const scriptsDir = fileURLToPath(new URL("../../scripts/", import.meta.url));
+  const root = mkdtempSync(join(fixtureBase, "g23-help-c011-"));
+  try {
+    const names = readdirSync(scriptsDir).filter((name) => name.endsWith(".mjs") && !name.endsWith(".test.mjs"));
+    assert.ok(names.length > 100, "the measured set is the whole scripts directory");
+    let refusedWithSpelling = 0;
+    for (const name of names) {
+      const path = join(scriptsDir, name);
+      for (const flag of ["--help", "-h"]) {
+        const command = `node ${path} ${flag}`;
+        if (isSanctionedLifecycleCommand(command, root)) continue;
+        const hint = scriptHelpRefusalHint(command, root);
+        assert.equal(typeof hint, "string", `${name} ${flag}: a refused help request carries the cause and the admitted spelling`);
+        const spelling = hint.includes("head -n 40") ? `head -n 40 ${path}` : `node ${path} --help`;
+        assert.match(hint, /not about the feature's lifecycle/u, `${name} ${flag}: the refusal says it is not a lifecycle refusal`);
+        assert.equal(isReadOnlyDiagnosticCommand(spelling, root) || isSanctionedLifecycleCommand(spelling, root), true, `${name} ${flag}: the named spelling is admitted: ${spelling}`);
+        refusedWithSpelling += 1;
+      }
+    }
+    assert.ok(refusedWithSpelling > 0, "at least the scripts without a help branch are refused with a spelling");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+if (cases.length !== 11) throw new Error("G23 read/help case count drift");
 registerTestCaseCompletion({ cases, fd: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD ?? "3"), maxBytes: 65536 });

@@ -700,3 +700,139 @@ test("RCD33 (C72b R2): a glob read under the plugin root says globs are not expa
     assert.equal((await guardVerdict(project, "Bash", listing)).exitCode, 0, `${listing}: the other named listing form is admitted`);
   }
 });
+
+// C73 S2 (AC-264 closest criterion; greenfield 070_15, Claude F-2/P-A, 13 transcript passes). One case per form the three runners reached for. Every verdict below is measured through the
+// real guard (evaluateLifecycleReadyGuard) in two lifecycle states: BOUND (a ready gate) and UNBOUND (the consent-given marker only, no ready gate, i.e. before the bind).
+const C73_PLUGIN_ROOT = realpathSync(join(dirname(fileURLToPath(import.meta.url)), "..", ".."));
+const C73_FILES = { "scratch/briefing.md": "needle\n", "docs/a.md": "needle\n", "src/b.md": "needle\n", "lib/c.md": "needle\n", "README.md": "needle\n" };
+
+function guardUnbound(project, tool, input, extra = {}) {
+  return import("../../hooks/guard-lifecycle-ready.mjs").then((guard) => guard.evaluateLifecycleReadyGuard({ tool_name: tool, tool_input: input, ...extra }, { projectDir: project, runner: "claude" }));
+}
+const guardBoth = async (project, command) => [["unbound", await guardUnbound(project, "Bash", { command })], ["bound", await guardVerdict(project, "Bash", command)]];
+
+test("RCD34 (C73 S2): the read forms of the greenfield runs that the clone already admits stay admitted before and after the bind, with no refusal header", async (t) => {
+  const project = governedProject(t, C73_FILES);
+  const admitted = [
+    "cat scratch/briefing.md", `cat ${project}/scratch/briefing.md`, "cat docs/a.md src/b.md", "sed -n '1,40p' scratch/briefing.md",
+    "find docs src lib -type f", "find docs src lib -type f -name '*.md'", "find . -prune -o -name '*.md' -print", `find ${project} -prune -o -name '*.md' -print`,
+    "rg -n needle docs -g '!*.test.mjs'", "rg -l needle docs --glob '*.md'", "rg -o needle README.md", "which node", "sha256sum README.md",
+    `cat ${C73_PLUGIN_ROOT}/skills/pipeline-start/SKILL.md`, `head -n 40 ${C73_PLUGIN_ROOT}/scripts/pipeline-start-preflight.mjs`,
+  ];
+  for (const command of admitted) {
+    for (const [state, result] of await guardBoth(project, command)) {
+      assert.equal(result.exitCode, 0, `${state}: ${command}\n${result.stderr}`);
+      assert.equal(String(result.stderr ?? ""), "", `${state}: an admitted read carries no refusal header: ${command}`);
+    }
+  }
+  // The native Read tool of a plugin file before the bind: content is admitted without a header (the header only comes with a refusal).
+  const read = await guardUnbound(project, "Read", { file_path: join(C73_PLUGIN_ROOT, "skills", "pipeline-start", "SKILL.md") });
+  assert.equal(read.exitCode, 0, String(read.stderr));
+  assert.equal(String(read.stderr ?? ""), "", "a plugin read before the bind is admitted without a GUARD-LIFECYCLE-NOT-READY header");
+});
+
+test("RCD35 (C73 S2): an rg filename filter over a directory outside the project stays refused and the refusal names the one admitted spelling, which the guard admits", async (t) => {
+  const project = governedProject(t, C73_FILES);
+  const directory = `${C73_PLUGIN_ROOT}/lib/guard`;
+  const refused = `rg -l needle ${directory} --glob '*.md'`;
+  for (const [state, result] of await guardBoth(project, refused)) {
+    const text = String(result.stderr);
+    assert.equal(result.exitCode, 2, `${state}: stays refused`);
+    assert.match(text, /GUARD-READ-COMMAND-UNSUPPORTED/u, state);
+    assert.match(text, /not for a directory outside it/u, state);
+    assert.match(text, /rg -l <pattern> <dir> \| rg '\\\.md\$'/u, `${state}: the refusal names the one admitted spelling\n${text}`);
+  }
+  for (const spelling of [`rg -l needle ${directory} | rg '\\.md$'`, `rg --files ${directory} | rg '\\.md$'`]) {
+    for (const [state, result] of await guardBoth(project, spelling)) assert.equal(result.exitCode, 0, `${state}: ${spelling}\n${result.stderr}`);
+  }
+});
+
+test("RCD36 (C73 S2): rg -N is refused with the one admitted spelling (the same read without it), and that read is admitted", async (t) => {
+  const project = governedProject(t, C73_FILES);
+  assert.match(clusterSpellingHint("rg -o -N needle README.md", "-N", project) ?? "", /drop this flag/u);
+  assert.match(clusterSpellingHint("rg --no-line-number needle README.md", "--no-line-number", project) ?? "", /drop this flag/u);
+  assert.equal(clusterSpellingHint("ls -N docs", "-N", project), null, "the sentence is about rg only: another command's -N gets none");
+  assert.doesNotMatch(String((await guardVerdict(project, "Bash", "ls -N docs")).stderr), /rg prints a line number/u);
+  assert.equal(clusterSpellingHint("rg -n needle README.md", "-n", project), null, "an admitted flag gets no hint");
+  for (const [command, bare] of [["rg -o -N needle README.md", "rg -o needle README.md"], ["rg -N needle docs", "rg needle docs"], ["rg --no-line-number needle README.md", "rg needle README.md"]]) {
+    for (const [state, result] of await guardBoth(project, command)) {
+      assert.equal(result.exitCode, 2, `${state}: ${command} stays refused`);
+      assert.match(String(result.stderr), /drop this flag/u, `${state}: ${command}`);
+    }
+    for (const [state, result] of await guardBoth(project, bare)) assert.equal(result.exitCode, 0, `${state}: ${bare}`);
+  }
+});
+
+// Measured: the read of one configured key is admitted as `git config --get <key>`, with or without `-C <this root>`, before the bind too. The bare `git config <key>` (and its -C form) is NOT a
+// read in the grammar and stays refused; hooks/guard-lifecycle-ready.test.mjs "C23 bootstrap-binding-required" pins that refusal as part of "exactly the two author-identity writes", so it was left
+// as it is. The WRITE `git config user.name <value>` / `git -C <this root> config user.name <value>` under bootstrap-binding-required was fixed by C72b G1 (isAuthorIdentityConfigCommand).
+test("RCD37 (C73 S2): git config --get <key> is admitted before the bind with or without -C <this root>; the bare key, a value, an unset and a second key stay unadmitted", async (t) => {
+  const project = governedProject(t, C73_FILES);
+  for (const command of ["git config --get user.name", "git config --get user.email", `git -C ${project} config --get user.name`, "git config --list"]) {
+    const unbound = await guardUnbound(project, "Bash", { command });
+    assert.equal(unbound.exitCode, 0, `unbound: ${command}\n${unbound.stderr}`);
+    assert.equal(String(unbound.stderr ?? ""), "", command);
+  }
+  for (const command of ["git config user.name", `git -C ${project} config user.name`, "git config user.name Someone", "git config core.hooksPath x", "git config --unset user.name", "git config --add a.b c", "git config -e", "git config", "git config a.b c d"]) {
+    assert.equal(isReadOnlyDiagnosticCommand(command, project), false, `${command} is not a read`);
+  }
+});
+
+// P-A (Claude report): a fresh Explore reader could not read the runner's own session transcript directory. The refusing rule is the host-wide session-collection screen of a recursive read
+// in the passive-read policy (SESSION_COLLECTION_HOME_PATHS: `~/.claude/projects`, `~/.codex/sessions`), measured here with HOME pointed at a fixture. The host-supplied transcript_path names the session; its directory is the runner's own session
+// directory for THIS project, admitted as a read root exactly like its `memory/` sibling. Another project's directory, a directory without a transcript_path, and credentials stay refused.
+test("RCD38 (C73 S2, P-A): the directory of the host-supplied transcript_path is readable (shell and Read tool); another project's sessions, a read without transcript_path and a credential file are not", async (t) => {
+  const project = governedProject(t, C73_FILES);
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "c73-home-")));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const previousHome = process.env.HOME;
+  process.env.HOME = home;
+  t.after(() => { if (previousHome === undefined) delete process.env.HOME; else process.env.HOME = previousHome; });
+  const own = join(home, ".claude", "projects", "-enc-project");
+  const other = join(home, ".claude", "projects", "-enc-other");
+  mkdirSync(join(own, "own", "subagents"), { recursive: true });
+  mkdirSync(other, { recursive: true });
+  writeFileSync(join(own, "own.jsonl"), "{\"a\":\"needle\"}\n");
+  writeFileSync(join(own, "earlier.jsonl"), "{\"a\":\"needle\"}\n");
+  writeFileSync(join(own, "own", "subagents", "agent-x.jsonl"), "needle\n");
+  writeFileSync(join(other, "z.jsonl"), "needle\n");
+  writeFileSync(join(home, ".claude", ".credentials.json"), "{\"token\":\"fake\"}\n");
+  const withPath = { transcript_path: join(own, "own.jsonl"), session_id: "c73-s2" };
+  const verdict = (tool, input, extra) => guardUnbound(project, tool, input, extra);
+  // The refusing rule is the host-wide session-collection screen of a RECURSIVE read (passive-read-policy.mjs SESSION_COLLECTION_HOME_PATHS): a directory search stays refused without the host field.
+  for (const command of [`rg -n needle ${own}`, `rg --files ${own}`, `rg -l needle ${own} | rg jsonl`]) {
+    assert.equal((await verdict("Bash", { command }, withPath)).exitCode, 0, `with transcript_path: ${command}`);
+    assert.equal((await verdict("Bash", { command })).exitCode, 2, `non-vacuous: the same read without transcript_path stays refused: ${command}`);
+  }
+  // One exact file of a session is an ordinary outside read (D96) with or without the field; it is pinned so a later change cannot narrow it.
+  for (const command of [`cat ${join(own, "earlier.jsonl")}`, `ls ${own}`, `cat ${join(own, "own", "subagents", "agent-x.jsonl")}`, `rg -n needle ${join(own, "earlier.jsonl")}`]) {
+    assert.equal((await verdict("Bash", { command }, withPath)).exitCode, 0, `with transcript_path: ${command}`);
+    assert.equal((await verdict("Bash", { command })).exitCode, 0, `an exact file is admitted without it too: ${command}`);
+  }
+  assert.equal((await verdict("Read", { file_path: join(own, "earlier.jsonl") }, withPath)).exitCode, 0, "the Read tool reads a session of the own directory");
+  assert.equal((await verdict("Grep", { path: own, pattern: "needle" }, withPath)).exitCode, 0, "the Grep tool searches the own session directory");
+  assert.equal((await verdict("Grep", { path: own, pattern: "needle" })).exitCode, 2, "non-vacuous: the Grep tool without transcript_path stays refused");
+  for (const command of [`rg -n needle ${other}`, `rg --files ${join(home, ".claude", "projects")}`]) {
+    assert.equal((await verdict("Bash", { command }, withPath)).exitCode, 2, `stays refused: ${command}`);
+  }
+  // The root is bounded to the per-project layout (<home>/.claude/projects/<project>/<session>.jsonl). Codex keeps one directory per DAY for every project, and an unrelated directory
+  // holds whatever it holds: a transcript_path there makes no directory root, so the other sessions of that collection stay unreadable by recursion.
+  const day = join(home, ".codex", "sessions", "2026", "11", "30");
+  mkdirSync(day, { recursive: true });
+  writeFileSync(join(day, "rollout-a.jsonl"), "needle\n");
+  writeFileSync(join(day, "rollout-b.jsonl"), "needle\n");
+  const codexPath = { transcript_path: join(day, "rollout-a.jsonl"), session_id: "c73-s2-codex" };
+  for (const command of [`rg -n needle ${day}`, `rg --files ${day}`]) {
+    assert.equal((await verdict("Bash", { command }, codexPath)).exitCode, 2, `a Codex day directory is no own-session directory: ${command}`);
+  }
+  assert.equal((await verdict("Grep", { path: day, pattern: "needle" }, codexPath)).exitCode, 2, "the Grep tool neither");
+  const loose = join(home, "loose-dir");
+  mkdirSync(loose);
+  writeFileSync(join(loose, "t.jsonl"), "needle\n");
+  writeFileSync(join(loose, "u.jsonl"), "needle\n");
+  assert.equal((await verdict("Bash", { command: `rg -n needle ${loose}` }, { transcript_path: join(loose, "t.jsonl"), session_id: "c73-s2-loose" })).exitCode, 0, "a directory outside a runner session collection is an ordinary outside directory (D96), unaffected either way");
+  for (const command of [`cat ${join(home, ".claude", ".credentials.json")}`, `rg -n token ${join(home, ".claude", ".credentials.json")}`]) {
+    assert.equal((await verdict("Bash", { command }, withPath)).exitCode, 2, `a credential file stays refused: ${command}`);
+  }
+  assert.equal((await verdict("Read", { file_path: join(home, ".claude", ".credentials.json") }, withPath)).exitCode, 2, "a credential file is never admitted");
+});

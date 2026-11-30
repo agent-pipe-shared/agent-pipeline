@@ -153,3 +153,32 @@ test("AC-194 no regression: the read-only classification does not open a hidden 
   assertRefused("git grep --no-index needle -- probe.json $(git push origin main:refs/heads/x)");
   assertRefused('sh -c "git grep --no-index needle -- probe.json; git push origin main:refs/heads/x"');
 });
+
+// C73 S2 (Claude Critic, greenfield 070_15): `git grep -n -E <pattern> <revision> -- <files>` was refused as 'push target is not unambiguous'. Measured here, each shape through the real hook:
+// the forms below carry no backslash and no unquoted marker, so they are plain reads and are admitted for every flag, revision spelling and pathspec. The shapes that ARE still refused
+// (a backslash inside a double-quoted pattern, an unquoted `^{tree}` revision) are pinned by the cases above and below and need a change in hooks/guard-push-part-1.mjs
+// (provenNonPushMarkerCandidate: a backslash in double quotes before a character other than `"`, `\`, `$`, a backtick or a newline is a literal) and lib/git-cmd.mjs (hasBackslashOutsidePathTokens):
+// both outside this slice's write scope, reported as a follow-up, not decided here.
+test("C73 S2: git grep -E with an alternation over a revision and a pathspec is a plain read in every quoting that holds no backslash", () => {
+  for (const command of [
+    `git grep -n -E 'fixture|x' ${head} -- README.md`,
+    `git grep -n -E "fixture|x" ${head} -- README.md`,
+    `git grep -n -E '(fixture|x)' ${head} -- README.md`,
+    `git grep -n -E "(fixture|x)" ${head} -- README.md`,
+    `git grep -n -E '^fix.*$' ${head} -- README.md`,
+    `git grep -n -E 'fix\\|x' ${head} -- README.md`,
+    `git grep -n -E fixture ${head} -- README.md probe.json`,
+    `git grep -n -e fixture -e x ${head} -- README.md`,
+    `git grep -n -E 'fixture|x' ${head}~0 -- 'src/app/(payload)/x.ts'`,
+    `git grep -n -E 'fixture|x' ${head} -- 'README.md' '*.md'`,
+    `git grep -n -E fixture HEAD -- README.md`,
+    `git grep -n -E fixture HEAD~1 -- README.md`,
+    `git grep -c -E fixture ${head}`,
+    `git grep -n -P 'fix(?=ture)' ${head} -- README.md`,
+    `git grep -n -E 'fixture|x' ${head} -- README.md | head -5`,
+  ]) assertAllowed(command);
+  assertRefused(`git grep -n -E "fixture|x" ${head} -- README.md $( )`);
+  for (const hidden of [`git grep -n -E 'fixture|x' ${head} -- README.md; git push origin main:refs/heads/x`, `git grep -n -E 'fixture|x' ${head} -- README.md && git push origin main:refs/heads/x`]) {
+    assert.equal(runGuard(hidden).code, 2, `a push behind a git grep is still blocked: ${hidden}`);
+  }
+});

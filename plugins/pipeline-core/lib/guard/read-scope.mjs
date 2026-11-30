@@ -19,7 +19,7 @@ import { claudeSessionMemoryDirectory } from "./write-scope.mjs";
  * just above: this session's own transcript file, exactly as the CLI's PreToolUse hook payload
  * supplies it in `input.transcript_path`, never reconstructed, guessed, or pattern-matched from
  * a sampled naming scheme. Admitted downstream as an EXACT single-file match only -- never a
- * directory-prefix admission -- so a genuine agent need (reading its own session transcript) is
+ * directory-prefix admission (the per-project session directory is a root of its own, see sessionReadScopeRoots) -- so a genuine agent need (reading its own session transcript) is
  * met without reopening the boundary NVA-B-READCONTAIN-1 restored. That exact-match invariant
  * is enforced structurally at the sole downstream consumer, isApprovedSingleCommandReadArg()'s
  * extraRoots loop (NVA-B-GLRMINORS-1, Gap A) -- not merely by the ancestor-walk's own logic,
@@ -48,10 +48,12 @@ function claudeSessionTranscriptFilePath(input, dependencies = {}) {
 
 /**
  * Session content can contain user data or credentials, so the guard never admits a host-wide
- * session collection. The host supplies only the current Claude transcript path; its exact file
- * and the exact derived `memory/` directory are the sole session-derived read roots. A restart
- * needing a prior transcript must use a dedicated, project-filtering reader rather than turn a
- * shared runner storage directory into a generic shell-readable boundary.
+ * session collection. The host supplies only the current Claude transcript path; its exact file,
+ * the exact derived `memory/` directory and (C73 S2, per-project Claude layout only) the one
+ * directory that holds the file are the sole session-derived read roots. Another project's sessions
+ * and every other runner's layout are not roots: a restart needing those must use a dedicated,
+ * project-filtering reader rather than turn a shared runner storage directory into a generic
+ * shell-readable boundary.
  *
  * Each entry is admitted or omitted independently. Deliberately NOT a module-level constant
  * (unlike BOUNDED_PIPELINE_ADDITIONAL_ROOTS): both roots vary per invocation with `input`.
@@ -65,7 +67,18 @@ function claudeSessionTranscriptFilePath(input, dependencies = {}) {
 export function sessionReadScopeRoots(input, dependencies = {}) {
   const roots = [];
   const transcriptFile = claudeSessionTranscriptFilePath(input, dependencies);
-  if (transcriptFile !== null) roots.push(transcriptFile);
+  if (transcriptFile !== null) {
+    roots.push(transcriptFile);
+    // C73 S2 (P-A, Claude report): the directory that holds the host-supplied transcript file is the runner's own session directory for THIS project (its earlier sessions and the
+    // sub-agent files of this one). A recursive read there was refused as a host-wide session collection (passive-read-policy SESSION_COLLECTION_HOME_PATHS), which stopped a fresh reader
+    // from using the transcript-forensics route. It is derived from the host field exactly like the file above, never guessed; the credential screens of the policy still apply to it
+    // as a boundary, and another project's directory, or any read without a host transcript_path, is untouched. The guard has no role signal, so it is admitted for the session, not per role.
+    // Only the per-project layout of the Claude runner counts (<home>/.claude/projects/<project>/<session>.jsonl): any other layout (Codex keeps one directory per DAY for all projects) is a
+    // collection of other sessions' content and is not made a root here.
+    const sessionDirectory = dirname(transcriptFile);
+    const projectsDirectory = dirname(sessionDirectory);
+    if (!/[\0$`*?\[\]{}]/u.test(sessionDirectory) && basename(projectsDirectory) === "projects" && basename(dirname(projectsDirectory)) === ".claude") roots.push(sessionDirectory);
+  }
   const memoryDir = claudeSessionMemoryDirectory(input, dependencies);
   if (memoryDir !== null) roots.push(memoryDir);
   const explicitCwd = input?.tool_input?.cwd ?? input?.tool_input?.Cwd;
@@ -554,6 +567,15 @@ function isSafeRegisteredPluginDirectory(raw, root, extraRoots, pluginPathStatus
   catch { return false; }
 }
 
+// C73 S2 (P-A): a native Grep over a directory that lies inside the runner's own session directory (the directory root sessionReadScopeRoots derived from the host transcript_path).
+function isSafeOwnSessionDirectory(raw, root, sessionRoots) {
+  if (typeof raw !== "string" || !isAbsolute(raw)) return false;
+  try {
+    if (!statSync(raw).isDirectory() || !sessionRoots.some((boundary) => isPathWithinRoot(raw, boundary) && statSync(boundary).isDirectory())) return false;
+  } catch { return false; }
+  return isAllowedPassiveReadTarget(raw, { rootDir: root, recursive: true, directoryListing: true, additionalRecursiveRoots: sessionRoots });
+}
+
 function passiveTargetIsFile(raw, root) {
   try { return statSync(passiveCandidate(raw, root)).isFile(); }
   catch { return false; }
@@ -908,7 +930,8 @@ export function readToolScopeVerdict(input, root, dependencies) {
       && (pluginPath !== true || passiveTargetIsFile(path, root))
     : toolName === "Grep" ? pluginPath !== false && (taskOutput !== null
       || isSafeExactPassiveFile(path, root, sessionRoots)
-      || isSafeRegisteredPluginDirectory(path, root, sessionRoots, pluginPath))
+      || isSafeRegisteredPluginDirectory(path, root, sessionRoots, pluginPath)
+      || (pluginPath !== true && isSafeOwnSessionDirectory(path, root, sessionRoots)))
     : containedLiteralReadPath(path, root, dependencies, sessionRoots));
   const selectorSafe = toolName === "Glob"
     ? pluginPath !== false && containedRelativeGlob(selector)

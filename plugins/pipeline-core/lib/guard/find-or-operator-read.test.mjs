@@ -103,3 +103,24 @@ test("FOR04 the observed find, rg --files pipe, rg glob and rg alternation shape
     assert.equal(isReadOnlyDiagnosticCommand("rg -n \"a|b\" scratch/n.md | head -20", root), true, "a file operand is not a tree");
   } finally { rmSync(base, { recursive: true, force: true }); }
 });
+
+// C73 S2 (greenfield 070_15: `find <dir1> <dir2> <dir3> -type f [-name ...]` and `find <root> -prune -o ...` reported refused). Measured in this clone: both are admitted (C72b G2b), here pinned so a later
+// change cannot narrow them; the writers, runners and an operand outside a credential-free scope stay closed behind the same shapes.
+test("FOR05 (C73 S2) find over several start directories and find <root> -prune -o <predicate> are admitted, and every writer or runner behind them stays closed", () => {
+  const base = mkdtempSync(join(tmpdir(), "c73s2-find-"));
+  const root = join(base, "project");
+  try {
+    for (const dir of ["docs", "src", "lib"]) { mkdirSync(join(root, dir), { recursive: true }); writeFileSync(join(root, dir, "a.md"), "x\n"); }
+    const admitted = (command) => isReadOnlyDiagnosticCommand(command, root);
+    assert.equal(admitted("find docs src lib -type f"), true);
+    assert.equal(admitted("find docs src lib -type f -name '*.md'"), true);
+    assert.equal(admitted("find docs src lib -maxdepth 1 -type f -name a.md -print"), true);
+    assert.equal(admitted("find . -prune -o -name '*.md' -print"), true);
+    assert.equal(admitted(`find ${root} -prune -o -name '*.md' -print`), true);
+    assert.equal(admitted("find docs src lib -type f -delete"), false);
+    assert.equal(admitted("find docs src lib -type f -exec rm {} ;"), false);
+    assert.equal(admitted("find docs src lib -type f -fprint out.txt"), false);
+    assert.equal(admitted(`find ${root} -prune -o -name '*.md' -delete`), false);
+    assert.equal(admitted("find docs src lib -type f > out.txt"), false);
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});
