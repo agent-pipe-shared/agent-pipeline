@@ -1,0 +1,47 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c73-s4a --test-timeout=600000 plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+label: red-prepare-dispatch
+exitCode: 0
+head: ad02876efef886e022aadb4e1fb144268ae002f9
+tree: 8b9e47f1f1ad0fd41e6de1620c6cb34f46c89ac3
+dirty: false
+--- stdout ---
+✖ C73 S4a: an unknown flag names every flag the verb accepts, whether or not it came with a value (0.304018ms)
+✖ C73 S4a: a probe with several findings stops once with all of them, ordered, each with its own repair; one finding keeps the old shape (0.376307ms)
+✖ C73 S4a: DBG-MODULE-NOT-RUNNABLE for slices that carry integrated host commits names the one repair, with the root; slices without such commits keep the plain refusal (0.341488ms)
+✖ C73 S4a: with --no-goldfish-running the unreadable accepted results are healed once, the probe runs again, and a still blocked module stops naming that the heal ran (0.223898ms)
+✖ C73 S4a: the Codex preparation's copyable spawn call (agent type, model, reasoning effort) reaches the ready answer (0.181909ms)
+✖ failing tests:
+✖ C73 S4a: an unknown flag names every flag the verb accepts, whether or not it came with a value (0.304018ms)
+✖ C73 S4a: a probe with several findings stops once with all of them, ordered, each with its own repair; one finding keeps the old shape (0.376307ms)
+✖ C73 S4a: DBG-MODULE-NOT-RUNNABLE for slices that carry integrated host commits names the one repair, with the root; slices without such commits keep the plain refusal (0.341488ms)
+✖ C73 S4a: with --no-goldfish-running the unreadable accepted results are healed once, the probe runs again, and a still blocked module stops naming that the heal ran (0.223898ms)
+✖ C73 S4a: the Codex preparation's copyable spawn call (agent type, model, reasoning effort) reaches the ready answer (0.181909ms)
+✔ C41-WSL-CODEX-CRITIC: prepareCriticDispatch on Codex + WSL emits wslNote, admitRequestDefaults, fallbackWorkflow, and writes split.json (4.250911ms)
+  AssertionError [ERR_ASSERTION]: goldfish --runner claude
+    actual: 'unknown flag --runner',
+    expected: /^unknown flag --runner; accepted flags: /u,
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    actual: undefined,
+    expected: 3,
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  + undefined
+  - 'accepted-result-unreadable'
+    actual: undefined,
+    expected: 'accepted-result-unreadable',
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    actual: 'stopped',
+    expected: 'ready',
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  + undefined
+  - 'spawn_agent(agent_type="worker", model="gpt-5.9", reasoning_effort="high", fork_turns="none", message=<the briefing>)'
+    actual: undefined,
+    expected: 'spawn_agent(agent_type="worker", model="gpt-5.9", reasoning_effort="high", fork_turns="none", message=<the briefing>)',
+ℹ tests 83
+ℹ pass 78
+ℹ fail 5
+ℹ skipped 0
+exit 1
+
+--- stderr ---
