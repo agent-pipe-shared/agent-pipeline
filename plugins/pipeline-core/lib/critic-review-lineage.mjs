@@ -15,7 +15,7 @@ import {
   sha256Canonical,
 } from "./review-economy.mjs";
 import {readCriticCourseAdmission,resolveRegisteredCriticCourseIdentity} from './critic-course-admission.mjs';
-import {readConsumedCriticCourseResult,readConsumedCourseClaimBinding,projectConsumedCriticFindings} from './critic-verify-lifecycle.mjs';
+import {readConsumedCriticCourseResult,readConsumedCourseClaimBinding,projectConsumedCriticFindings} from './critic-verify-lifecycle-read.mjs';
 import {execFileSync} from 'node:child_process';
 import {readConsumedCandidateResult} from './critic-packet-preflight-read.mjs';
 import {readAcceptedCriticCriterion} from './critic-accepted-contract.mjs';

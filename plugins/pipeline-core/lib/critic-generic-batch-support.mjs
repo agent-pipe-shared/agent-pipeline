@@ -9,7 +9,10 @@ import { assessWindowsPrivatePath, hardenWindowsPrivateDirectory } from "./windo
 import { ensureAgentPipelineRoot, repairOwnedWindowsPrivateDirectory } from "./hardened-private-directory.mjs";
 import { sha256Canonical } from "./review-economy.mjs";
 import { canonicalJson, sha256, readConsumedSessionAdmission } from "./critic-packet-preflight-read.mjs";
-import { normalizePacketPath } from "./critic-packet-checkout.mjs";
+import { OID, eq, exact, compare, GenericCriticBatchError, fail, shape, paths, logical, invoke } from "./critic-generic-batch-read.mjs";
+
+// C72 W6-DC1: these declarations live in critic-generic-batch-read.mjs (write-free home); re-exported unchanged so every importer keeps this path.
+export { OID, eq, exact, compare, GenericCriticBatchError, fail, shape, paths, logical, invoke } from "./critic-generic-batch-read.mjs";
 
 export const GENERIC_CRITIC_BATCH_SCHEMA = "pipeline.critic-generic-batch.v1";
 
@@ -22,8 +25,6 @@ export const GENERIC_CRITIC_RESERVATION_SCHEMA = "pipeline.critic-generic-batch-
 export const SHA = /^[a-f0-9]{64}$/u;
 
 export const ID = /^[a-f0-9]{32}$/u;
-
-export const OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 
 export const DECLARATION = ["taskId", "baseCommit", "candidateCommit", "logicalWorkIds", "specPath", "guardrailPaths", "signedQualityImportAnchor"];
 
@@ -38,37 +39,9 @@ export const REGISTRATION = ["schema", "batchId", "repositoryFingerprint", "decl
 
 const RESERVATION = ["schema", "batchId", "registrationSha256", "ordinal", "mode", "packetId", "packetDigest", "claimSha256", "preflightSha256", "memberSha256", "parent", "candidate", "range", "deltaEvidenceSha256", "sourceSha256", "decisionSha256"];
 
-export const eq = (a, b) => canonicalJson(a) === canonicalJson(b);
-
 export const packetDigest = value => sha256(canonicalJson(value));
 
-export const exact = (v, keys) => v !== null && typeof v === "object" && !Array.isArray(v)
-  && Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v, k));
-
-export const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
-
-export class GenericCriticBatchError extends Error {
-  constructor(code, detail, releaseActions = null) { super(detail ?? "Generic Critic batch is unavailable or refused."); this.name = "GenericCriticBatchError"; this.code = code; this.detail = detail ?? null; this.releaseActions = releaseActions; }
-}
-
-export function fail(code, detail, releaseActions = null) { throw new GenericCriticBatchError(code, detail, releaseActions); }
-
-export function shape(v, keys) { if (!exact(v, keys)) fail("CGB-SHAPE"); }
-
 export function ref(v) { shape(v, ["batchId", "registrationSha256"]); if (!ID.test(v.batchId) || !SHA.test(v.registrationSha256)) fail("CGB-SHAPE"); return v; }
-
-export function paths(v, max = 128) {
-  if (!Array.isArray(v) || v.length < 1 || v.length > max) fail("CGB-BOUND");
-  const values = v.map(x => normalizePacketPath(x));
-  if (new Set(values).size !== values.length) fail("CGB-SHAPE");
-  return values.sort(compare);
-}
-
-export function logical(v) {
-  const values = paths(v);
-  if (values.some(x => x.length > 128 || !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/u.test(x))) fail("CGB-SHAPE");
-  return values;
-}
 
 function samePhysical(a, b) {
   return a.dev === b.dev && a.ino === b.ino && a.mode === b.mode && a.nlink === b.nlink
@@ -263,20 +236,6 @@ export function reservations(dir) {
     if (r) { if (rows.length !== ordinal - 1) fail("CGB-HELD"); rows.push(r); }
   }
   return rows;
-}
-
-export function invoke(action) {
-  try { return action(); }
-  catch (error) {
-    if (error instanceof GenericCriticBatchError) throw error;
-    // The returned code stays CGB-PHYSICAL for compatibility; `cause` and the bounded detail name the
-    // original failure so a foreign error (fs errno, git, JSON) is never mistaken for an opaque layout refusal.
-    const cause = typeof error?.code === "string" ? error.code : typeof error?.name === "string" ? error.name : "unknown";
-    const msg = typeof error?.message === "string" ? error.message.split(/\r?\n/u)[0].trim().slice(0, 160) : "";
-    const refusal = new GenericCriticBatchError("CGB-PHYSICAL", `foreign error (${cause}${msg ? `: ${msg}` : ""})`);
-    refusal.cause = cause;
-    throw refusal;
-  }
 }
 
 // CGR-02: a stale round must be replaceable without first running it to its end. For every packet the old batch still holds unconsumed (and that release accepts:
