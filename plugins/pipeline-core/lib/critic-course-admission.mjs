@@ -12,7 +12,7 @@ import { discoverRepository } from "./worktree-lifecycle.mjs";
 import { derivePoGateRepositoryFingerprint } from "./po-gate-authority.mjs";
 import { installEvidenceOnlyFollowerClassifier, validateCriticDiagnostic } from "./critic-diagnostic-evidence.mjs";
 import { readConsumedCandidateReceipt } from "./critic-packet-preflight-read.mjs";
-import { administrationDocumentationOnlyCommit, featureBoundDirectoryIds } from "./critic-evidence-carry.mjs";
+import { administrationDocumentationOnlyCommit, featureBoundDirectoryIds, securityTriageReceiptOnlyCommit } from "./critic-evidence-carry.mjs"; // C73 S4d: a commit that only appends security triage receipts is evidence-only under the exports profile
 import { locateCourseEvidenceGap } from "./course-evidence-gap.mjs";
 import { isSpecAddendumPath } from "./spec-addendum.mjs";
 import { bytes as projectAuthorityBytes, resolveProjectAuthorityPaths } from "./project-authority-read.mjs";
@@ -223,7 +223,7 @@ export const EVIDENCE_ONLY_PROFILES = Object.freeze({
 function evidenceOnlyKind(root, commit, manifestPath, featureId, profile, readReceipt) {
   if (evidenceOnlyCommit(root, commit, manifestPath, featureId)) return "registered";
   if (profile?.exports === true && (criticExportOnlyCommit(root, commit, [featureId], readReceipt)
-    || criticAddendumOnlyCommit(root, commit) || (profile.close === true && criticCloseCommit(root, commit, featureId, readReceipt)))) return "registered";
+    || criticAddendumOnlyCommit(root, commit) || securityTriageReceiptOnlyCommit(root, commit) || (profile.close === true && criticCloseCommit(root, commit, featureId, readReceipt)))) return "registered";
   // AC-108 / C46: with the carry profile, a commit that changes only administration and documentation paths (including the feature's bound dated spec directory) is passed over as well.
   if (profile?.exports === true && profile.administration === true && administrationDocumentationOnlyCommit(root, commit, { featureIds: featureBoundDirectoryIds(root, commit, featureId) })) return "administration";
   return null;
