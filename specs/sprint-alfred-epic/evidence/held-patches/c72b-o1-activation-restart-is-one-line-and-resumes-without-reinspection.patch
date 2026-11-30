@@ -1,0 +1,603 @@
+diff --git a/plugins/pipeline-core/hooks/antigravity-start-hint.test.mjs b/plugins/pipeline-core/hooks/antigravity-start-hint.test.mjs
+index b931cf1d6..715317bc7 100644
+--- a/plugins/pipeline-core/hooks/antigravity-start-hint.test.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-start-hint.test.mjs
+@@ -256,6 +256,31 @@ test("C68-S1 (b): a governed Git worktree arms, enforces and consumes the sessio
+   }
+ });
+ 
++// C72b O1 (B2): an Antigravity runner view older than the installed plugin gets the one refresh command in the hint; the hint stays read-only and runs nothing.
++test("C72b O1 B2: a governed workspace whose loaded view is older than the installed plugin carries the one refresh command, and no other state does", async () => {
++  const root = initializedRoot();
++  try {
++    mkdirSync(join(root, ".git", "agent-pipeline"), { recursive: true });
++    const source = join(root, "installed-source");
++    const loaded = (extra) => () => ({ status: "refresh-required", loadedKind: "managed-copy", sourcePluginRoot: source, ...extra });
++    const hint = await observeAgyStartHint({ workspaceRoot: root, observeLoaded: loaded() });
++    assert.equal(hint.governed, true);
++    assert.deepEqual(hint.refresh, { kind: "command", executable: process.execPath, argv: [join(source, "install-agy.mjs"), "--refresh", "--yes"], mutation: true, requiresConfirmation: true });
++    assert.equal((await observeAgyStartHint({ workspaceRoot: root, observeLoaded: loaded({ loadedKind: "direct" }) })).refresh?.argv[0], join(source, "install-agy.mjs"));
++    for (const [label, observed] of [
++      ["an unknown (foreign) view", loaded({ loadedKind: "unknown" })],
++      ["a current view", () => ({ status: "current", loadedKind: "managed-copy", sourcePluginRoot: source })],
++      ["an unavailable topology", () => ({ status: "unavailable", reason: "AT-TOPOLOGY-UNVERIFIABLE" })],
++      ["a source root that is not a string", loaded({ sourcePluginRoot: undefined })],
++      ["a relative source root", loaded({ sourcePluginRoot: "relative/src" })],
++    ]) assert.equal((await observeAgyStartHint({ workspaceRoot: root, observeLoaded: observed })).refresh, undefined, label);
++    rmSync(join(root, ".git", "agent-pipeline"), { recursive: true });
++    assert.equal((await observeAgyStartHint({ workspaceRoot: root, observeLoaded: loaded() })).refresh, undefined, "an ungoverned workspace is never told to refresh");
++  } finally {
++    rmSync(root, { recursive: true, force: true });
++  }
++});
++
+ test("antigravity-start-hint: initialized but ungoverned Git root remains optional", () => {
+   const root = initializedRoot();
+   const { home, env } = fixtureEnv();
+diff --git a/plugins/pipeline-core/lib/agy-start-hint.mjs b/plugins/pipeline-core/lib/agy-start-hint.mjs
+index c842335c8..7c85b9ab2 100644
+--- a/plugins/pipeline-core/lib/agy-start-hint.mjs
++++ b/plugins/pipeline-core/lib/agy-start-hint.mjs
+@@ -2,15 +2,28 @@
+ // Read-only start hint: reports whether the workspace is Pipeline-governed and what agy has loaded.
+ // Writes nothing (no lock, no state, no registration).
+ import { existsSync, lstatSync } from 'node:fs';
+-import { join } from 'node:path';
++import { isAbsolute, join } from 'node:path';
+ import { observeAntigravityLoadedTopology } from './antigravity-plugin-topology.mjs';
+ import { resolveGitCommonDir } from './guard-dispatch-budget-core.mjs';
+ 
+-export async function observeAgyStartHint({ workspaceRoot, configRoot, loadedPluginRoot } = {}) {
++/**
++ * C72b O1 (B2): the one refresh that brings an Antigravity runner view that differs from the installed plugin (topology `refresh-required`) up to date, named as data. Only a known loaded kind
++ * (the managed copy or the source itself, never `unknown`) and an absolute installed source root; the hint stays read-only: it names the command, it never runs it
++ * (`--refresh --yes` replaces the marketplace copy), and the preflight prints it.
++ */
++function refreshActionFor(loaded) {
++  const source = loaded?.sourcePluginRoot;
++  if (loaded?.status !== 'refresh-required' || loaded.loadedKind === 'unknown' || typeof loaded.loadedKind !== 'string'
++    || typeof source !== 'string' || !isAbsolute(source)) return null;
++  return { kind: 'command', executable: process.execPath, argv: [join(source, 'install-agy.mjs'), '--refresh', '--yes'], mutation: true, requiresConfirmation: true };
++}
++
++export async function observeAgyStartHint({ workspaceRoot, configRoot, loadedPluginRoot, observeLoaded = observeAntigravityLoadedTopology } = {}) {
+   // In a Git worktree `.git` is a pointer file: the private state lives under the Git common directory (C68 S1).
+   const dotGit = join(workspaceRoot, '.git');
+   const gitDir = lstatSync(dotGit, { throwIfNoEntry: false })?.isFile() ? (resolveGitCommonDir(workspaceRoot) ?? dotGit) : dotGit;
+   const governed = ['project/pipeline.json', 'pipeline.user.yaml'].some((rel) => existsSync(join(workspaceRoot, rel))) || existsSync(join(gitDir, 'agent-pipeline'));
+-  const loaded = observeAntigravityLoadedTopology({ loadedPluginRoot, configRoot, workspaceRoot });
+-  return { governed, loaded };
++  const loaded = observeLoaded({ loadedPluginRoot, configRoot, workspaceRoot });
++  const refresh = governed ? refreshActionFor(loaded) : null;
++  return { governed, loaded, ...(refresh === null ? {} : { refresh }) };
+ }
+diff --git a/plugins/pipeline-core/scripts/codex-onboarding-launch.mjs b/plugins/pipeline-core/scripts/codex-onboarding-launch.mjs
+index 7bbdc0e29..a410218dc 100644
+--- a/plugins/pipeline-core/scripts/codex-onboarding-launch.mjs
++++ b/plugins/pipeline-core/scripts/codex-onboarding-launch.mjs
+@@ -13,6 +13,7 @@ import {
+   issueLaunchTicket,
+ } from "../lib/codex-onboarding-runtime.mjs";
+ import { READBACK_STATUS_SCHEMA } from "./codex-project-runtime-readback-host.mjs";
++import { writeActivationResume } from "./onboarding-consent-mark.mjs";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ 
+ const READBACK_TIMEOUT_MS = 35_000;
+@@ -113,6 +114,9 @@ export function main(argv = process.argv.slice(2), {
+       return reportFailure("runtime-readback-unavailable", readback);
+     }
+     readbackProduced = true;
++    // C72b O1: the activation is done and verified by the readback; leave the resume record BEFORE the blocking session spawn below, so the next
++    // session need not repeat the inspection. The record holds no ticket or token, and a failed write never blocks the launch.
++    try { writeActivationResume({ rootDir: options.rootDir, runner: "codex", barrierSha256: options.barrierSha256 }); } catch { /* the next session then runs the full path */ }
+     const cleanEnvironment = { ...env };
+     delete cleanEnvironment.PIPELINE_CODEX_ONBOARDING_TICKET_ID;
+     delete cleanEnvironment.PIPELINE_CODEX_ONBOARDING_TOKEN;
+diff --git a/plugins/pipeline-core/scripts/onboarding-consent-mark.mjs b/plugins/pipeline-core/scripts/onboarding-consent-mark.mjs
+index ab9e88656..19617dafe 100644
+--- a/plugins/pipeline-core/scripts/onboarding-consent-mark.mjs
++++ b/plugins/pipeline-core/scripts/onboarding-consent-mark.mjs
+@@ -5,8 +5,11 @@ import {
+   closeSync,
+   existsSync,
+   fsyncSync,
++  lstatSync,
+   mkdirSync,
+   openSync,
++  readFileSync,
++  realpathSync,
+   renameSync,
+   writeFileSync,
+ } from "node:fs";
+@@ -54,23 +57,112 @@ function boundedQuote(quote) {
+   return flat === "" ? null : Array.from(flat).slice(0, ONBOARDING_CONSENT_QUOTE_MAX).join("");
+ }
+ 
++const sameList = (held, expected) => Array.isArray(held) && held.length === expected.length && held.every((entry, index) => entry === expected[index]);
++
++/** C72b O1: the stored record when it already says exactly this consent (same session, answer and current scope lists), else null (absent, corrupt, v1, drifted scope or another answer: all written again). */
++function recordedSameConsent(markerPath, sessionId, answer, scope, notCovered) {
++  let held;
++  try { held = JSON.parse(readFileSync(markerPath, "utf8")); } catch { return null; }
++  return held !== null && typeof held === "object"
++    && held.schema === ONBOARDING_CONSENT_MARK_SCHEMA && held.sessionId === sessionId && held.answer === answer
++    && typeof held.recordedAt === "string" && (held.quote === null || typeof held.quote === "string")
++    && sameList(held.scope, scope) && sameList(held.notCovered, notCovered)
++    ? held : null;
++}
++
+ export function recordOnboardingConsent(rootDir, sessionId, answer, now = new Date().toISOString(), quote = null) {
+   if (answer !== "yes" && answer !== "no") throw new Error("answer must be yes or no");
+   const markerPath = onboardingConsentMarkerPath(rootDir, sessionId);
++  // A "no" covers nothing; a "yes" covers exactly the steps the question named.
++  const scope = answer === "yes" ? ONBOARDING_CONSENT_COVERED_STEPS.map((step) => step.id) : [];
++  const notCovered = answer === "yes" ? ONBOARDING_CONSENT_NOT_COVERED.map((step) => step.id) : [];
++  // C72b O1 (AGY ran the record command twice): the same consent again writes nothing and keeps the original recordedAt and quote.
++  const already = recordedSameConsent(markerPath, sessionId, answer, scope, notCovered);
++  if (already !== null) return { markerPath, record: already, alreadyRecorded: true };
+   const record = {
+     schema: ONBOARDING_CONSENT_MARK_SCHEMA,
+     sessionId,
+     answer,
+     recordedAt: now,
+-    // A "no" covers nothing; a "yes" covers exactly the steps the question named.
+-    scope: answer === "yes" ? ONBOARDING_CONSENT_COVERED_STEPS.map((step) => step.id) : [],
+-    notCovered: answer === "yes" ? ONBOARDING_CONSENT_NOT_COVERED.map((step) => step.id) : [],
++    scope,
++    notCovered,
+     quote: boundedQuote(quote),
+   };
+   writeAtomic(markerPath, `${JSON.stringify(record)}\n`);
+   return { markerPath, record };
+ }
+ 
++// C72b O1 (Codex 070_15 line ~120, AGY lines 11-34): after the activation restart the next session verified the activated state and then repeated the
++// whole preflight and onboarding inspection (about 3 minutes measured). The activation leaves this resume record in the repository's private onboarding
++// state; the next onboarding-init reads it, still runs its one inspect anchor, and only then tells the agent what it need not repeat. Bound to the
++// root, the runner and (Codex) the restart barrier; short-lived; it never holds a launch ticket or token and is not authority: unreadable, expired or
++// mismatched means the full path.
++export const ACTIVATION_RESUME_SCHEMA = "pipeline.onboarding-activation-resume.v1";
++export const ACTIVATION_RESUME_TTL_MS = 60 * 60 * 1000;
++const ACTIVATION_RESUME_FILE = "activation-resume.json";
++const ACTIVATION_RESUME_KEYS = ["activatedAt", "barrierSha256", "expiresAt", "root", "runner", "schema"].join("|");
++const ACTIVATION_RESUME_RUNNERS = new Set(["codex", "antigravity"]);
++const ACTIVATION_RESUME_FUTURE_SKEW_MS = 5 * 60 * 1000;
++
++/**
++ * The repository's private Git-side state folder (`.git/agent-pipeline`, where the first-answer receipt and the launch tickets live), only for a plain checkout whose `.git` is a real
++ * directory: a linked worktree, a missing or a non-directory `.git` throws, so no record is written or read there (the full path runs) and no Git control directory is ever created.
++ */
++function activationResumeDirectory(root) {
++  const dotGit = join(root, ".git");
++  const stat = lstatSync(dotGit);
++  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("no plain Git control directory");
++  return join(dotGit, "agent-pipeline");
++}
++
++/** Never throws. `{ ok: true, path, record }` or `{ ok: false, code }`; a repository without Git control is never given one. */
++export function writeActivationResume({ rootDir, runner, barrierSha256 = null, now = Date.now() } = {}) {
++  try {
++    if (!ACTIVATION_RESUME_RUNNERS.has(runner)) return { ok: false, code: "ACTIVATION-RESUME-RUNNER" };
++    if (barrierSha256 !== null && !/^[a-f0-9]{64}$/u.test(String(barrierSha256))) return { ok: false, code: "ACTIVATION-RESUME-BARRIER" };
++    const root = realpathSync(rootDir);
++    const directory = activationResumeDirectory(root);
++    // The private root is created only where the platform needs no ACL hardening (the Windows hardening lives in a library this script does not import).
++    if (!existsSync(directory)) {
++      if (process.platform === "win32") return { ok: false, code: "ACTIVATION-RESUME-PRIVATE-ROOT" };
++      mkdirSync(directory, { mode: 0o700 });
++    }
++    const path = join(directory, ACTIVATION_RESUME_FILE);
++    const record = {
++      schema: ACTIVATION_RESUME_SCHEMA, runner, root, barrierSha256,
++      activatedAt: new Date(now).toISOString(), expiresAt: new Date(now + ACTIVATION_RESUME_TTL_MS).toISOString(),
++    };
++    writeAtomic(path, `${JSON.stringify(record)}\n`);
++    return { ok: true, path, record };
++  } catch {
++    return { ok: false, code: "ACTIVATION-RESUME-WRITE-UNAVAILABLE" };
++  }
++}
++
++/** Never throws. `{ status: "absent" | "invalid" | "mismatch" | "expired" | "valid", record? }`; only `valid` may shorten anything. */
++export function readActivationResume({ rootDir, runner, now = Date.now() } = {}) {
++  let root; let path;
++  try {
++    root = realpathSync(rootDir);
++    path = join(activationResumeDirectory(root), ACTIVATION_RESUME_FILE);
++    if (!existsSync(path)) return { status: "absent" };
++  } catch { return { status: "absent" }; }
++  try {
++    const stat = lstatSync(path);
++    if (!stat.isFile() || stat.size > 4096) return { status: "invalid" };
++    const record = JSON.parse(readFileSync(path, "utf8"));
++    if (record === null || typeof record !== "object" || Array.isArray(record) || Object.keys(record).sort().join("|") !== ACTIVATION_RESUME_KEYS
++      || record.schema !== ACTIVATION_RESUME_SCHEMA || !ACTIVATION_RESUME_RUNNERS.has(record.runner)
++      || (record.barrierSha256 !== null && !/^[a-f0-9]{64}$/u.test(String(record.barrierSha256)))) return { status: "invalid" };
++    const activated = Date.parse(record.activatedAt);
++    const expires = Date.parse(record.expiresAt);
++    if (!Number.isFinite(activated) || !Number.isFinite(expires) || new Date(activated).toISOString() !== record.activatedAt
++      || expires - activated !== ACTIVATION_RESUME_TTL_MS || activated > now + ACTIVATION_RESUME_FUTURE_SKEW_MS) return { status: "invalid" };
++    if (record.runner !== runner || record.root !== root) return { status: "mismatch" };
++    return now >= expires ? { status: "expired" } : { status: "valid", record };
++  } catch { return { status: "invalid" }; }
++}
++
+ function parseArgs(argv) {
+   if (argv[0] !== "record") throw new Error("usage: record --root <root> --session-id <id> --answer yes|no [--quote <the user's answer, verbatim>]");
+   const values = {};
+@@ -88,7 +180,9 @@ if (isDirectInvocation(import.meta.url)) {
+   try {
+     const args = parseArgs(process.argv.slice(2));
+     const result = recordOnboardingConsent(args.root, args["session-id"], args.answer, undefined, args.quote);
+-    process.stdout.write(`${JSON.stringify(result.record)}\n`);
++    // C72b O1: the stored record is printed either way; the second identical run adds the one key `alreadyRecorded` and a plain stderr line.
++    process.stdout.write(`${JSON.stringify(result.alreadyRecorded === true ? { ...result.record, alreadyRecorded: true } : result.record)}\n`);
++    if (result.alreadyRecorded === true) process.stderr.write("onboarding consent already recorded; nothing was written\n");
+   } catch (error) {
+     process.stderr.write(`${error.message}\n`);
+     process.exitCode = 2;
+diff --git a/plugins/pipeline-core/scripts/onboarding-consent-mark.test.mjs b/plugins/pipeline-core/scripts/onboarding-consent-mark.test.mjs
+index a8c67a0c5..5f97b2f7c 100644
+--- a/plugins/pipeline-core/scripts/onboarding-consent-mark.test.mjs
++++ b/plugins/pipeline-core/scripts/onboarding-consent-mark.test.mjs
+@@ -342,3 +342,114 @@ test("G20-45: the covering step is decided by the script and verb, not by a loos
+   assert.equal(coveringStepForArgv([]), null);
+   assert.equal(coveringStepForArgv(null), null);
+ });
++
++// C72b O1 (AGY 070_15 ran the record command twice): the same consent recorded again writes nothing and says so.
++test("C72b O1: the same consent recorded again writes nothing, keeps the original record and says already recorded", () => {
++  withRoot((root) => {
++    const first = recordOnboardingConsent(root, "s1", "yes", "2026-11-30T10:00:00.000Z", "ja");
++    assert.equal(first.alreadyRecorded, undefined, "the first record is a real write");
++    const before = readFileSync(first.markerPath, "utf8");
++    const second = recordOnboardingConsent(root, "s1", "yes", "2026-11-30T10:05:00.000Z", "ja, nochmal");
++    assert.equal(second.alreadyRecorded, true);
++    assert.equal(readFileSync(first.markerPath, "utf8"), before, "no byte of the stored record changes");
++    assert.equal(second.record.recordedAt, "2026-11-30T10:00:00.000Z");
++    assert.equal(second.record.quote, "ja", "the original quote stays");
++    assert.deepEqual(Object.keys(JSON.parse(before)).sort(), ["answer", "notCovered", "quote", "recordedAt", "schema", "scope", "sessionId"]);
++  });
++});
++
++test("C72b O1: a changed answer, an old v1 record, a drifted scope and a corrupt file are all written again", () => {
++  withRoot((root) => {
++    recordOnboardingConsent(root, "s1", "yes", "2026-11-30T10:00:00.000Z", "ja");
++    const changed = recordOnboardingConsent(root, "s1", "no", "2026-11-30T10:10:00.000Z");
++    assert.equal(changed.alreadyRecorded, undefined);
++    assert.equal(JSON.parse(readFileSync(changed.markerPath, "utf8")).answer, "no");
++    const path = onboardingConsentMarkerPath(root, "s2");
++    mkdirSync(join(root, ".claude"), { recursive: true });
++    writeFileSync(path, `${JSON.stringify({ schema: ONBOARDING_CONSENT_MARK_SCHEMA_V1, sessionId: "s2", answer: "yes", recordedAt: "2026-08-20T00:00:00.000Z" })}\n`);
++    assert.equal(recordOnboardingConsent(root, "s2", "yes", "2026-11-30T10:00:00.000Z").alreadyRecorded, undefined);
++    assert.equal(JSON.parse(readFileSync(path, "utf8")).schema, ONBOARDING_CONSENT_MARK_SCHEMA);
++    const drifted = onboardingConsentMarkerPath(root, "s3");
++    writeFileSync(drifted, `${JSON.stringify({ schema: ONBOARDING_CONSENT_MARK_SCHEMA, sessionId: "s3", answer: "yes", recordedAt: "2026-11-30T09:00:00.000Z", scope: ["an-older-scope"], notCovered: [], quote: null })}\n`);
++    assert.equal(recordOnboardingConsent(root, "s3", "yes", "2026-11-30T10:00:00.000Z").alreadyRecorded, undefined);
++    assert.deepEqual(JSON.parse(readFileSync(drifted, "utf8")).scope, ONBOARDING_CONSENT_COVERED_STEPS.map((step) => step.id));
++    const corrupt = onboardingConsentMarkerPath(root, "s4");
++    writeFileSync(corrupt, "{not json");
++    assert.equal(recordOnboardingConsent(root, "s4", "yes", "2026-11-30T10:00:00.000Z").alreadyRecorded, undefined);
++    assert.equal(JSON.parse(readFileSync(corrupt, "utf8")).answer, "yes");
++  });
++});
++
++// C72b O1 (Codex 070_15 line ~120, AGY 11-34): the activation restart leaves a resume record so the next session does not repeat the inspection.
++// `import * as` keeps a missing export a failed case, not a file that cannot load.
++const resumeMod = await import("./onboarding-consent-mark.mjs");
++
++function gitRoot(body) {
++  return withRoot((root) => {
++    const init = spawnSync("git", ["init", "-q", root], { encoding: "utf8" });
++    assert.equal(init.status, 0, init.stderr);
++    return body(root);
++  });
++}
++
++test("C72b O1: the activation resume record is bound to root, runner and barrier, expires, and never holds a ticket or token", () => {
++  gitRoot((root) => {
++    const t0 = Date.parse("2026-11-30T10:00:00.000Z");
++    const written = resumeMod.writeActivationResume({ rootDir: root, runner: "codex", barrierSha256: SHA, now: t0 });
++    assert.equal(written?.ok, true, JSON.stringify(written));
++    const raw = readFileSync(written.path, "utf8");
++    assert.deepEqual(Object.keys(JSON.parse(raw)).sort(), ["activatedAt", "barrierSha256", "expiresAt", "root", "runner", "schema"]);
++    assert.doesNotMatch(raw, /token|ticket/iu);
++    const valid = resumeMod.readActivationResume({ rootDir: root, runner: "codex", now: t0 + 60_000 });
++    assert.equal(valid.status, "valid");
++    assert.equal(valid.record.barrierSha256, SHA);
++    assert.equal(resumeMod.readActivationResume({ rootDir: root, runner: "antigravity", now: t0 + 60_000 }).status, "mismatch", "another runner's record is not honoured");
++    assert.equal(resumeMod.readActivationResume({ rootDir: root, runner: "codex", now: t0 + 2 * 60 * 60_000 }).status, "expired");
++    assert.equal(resumeMod.readActivationResume({ rootDir: root, runner: "codex", now: t0 - 10 * 60_000 }).status, "invalid", "a record from the future is not honoured");
++    writeFileSync(written.path, `${JSON.stringify({ ...JSON.parse(raw), extra: "x" })}\n`);
++    assert.equal(resumeMod.readActivationResume({ rootDir: root, runner: "codex", now: t0 + 60_000 }).status, "invalid", "an unknown key is not honoured");
++    writeFileSync(written.path, "{not json");
++    assert.equal(resumeMod.readActivationResume({ rootDir: root, runner: "codex", now: t0 + 60_000 }).status, "invalid");
++    rmSync(written.path);
++    assert.equal(resumeMod.readActivationResume({ rootDir: root, runner: "codex", now: t0 + 60_000 }).status, "absent");
++  });
++});
++
++test("C72b O1: the activation resume writer refuses a malformed barrier, never throws, and never creates a Git control directory", () => {
++  gitRoot((root) => {
++    assert.equal(resumeMod.writeActivationResume({ rootDir: root, runner: "codex", barrierSha256: "nothex" })?.ok, false);
++    assert.equal(resumeMod.writeActivationResume({ rootDir: root, runner: "gemini", barrierSha256: SHA })?.ok, false);
++  });
++  withRoot((root) => {
++    const written = resumeMod.writeActivationResume({ rootDir: root, runner: "codex", barrierSha256: SHA });
++    assert.equal(written?.ok, false, "no repository, so nothing is written");
++    assert.equal(existsSync(join(root, ".git")), false);
++    assert.equal(resumeMod.writeActivationResume({ rootDir: join(root, "missing"), runner: "codex", barrierSha256: SHA })?.ok, false);
++    assert.equal(resumeMod.readActivationResume({ rootDir: join(root, "missing"), runner: "codex" }).status, "absent");
++  });
++});
++
++test("C72b O1: the launcher writes the resume record only after the readback was produced and before the Codex session starts", () => {
++  const code = readFileSync(fileURLToPath(new URL("./codex-onboarding-launch.mjs", import.meta.url)), "utf8");
++  const produced = code.indexOf("readbackProduced = true");
++  const write = code.indexOf("writeActivationResume(");
++  const launch = code.indexOf('"pipeline-core:pipeline-start"');
++  assert.ok(write > produced && produced > 0 && launch > write, `order: produced ${produced}, write ${write}, launch ${launch}`);
++  assert.match(code, /try \{ writeActivationResume\([^\n]*\); \} catch/u, "a failed write never blocks the launch");
++});
++
++test("C72b O1: the record command run twice prints the stored record the second time with alreadyRecorded and a plain stderr line", () => {
++  withRoot((root) => {
++    const argv = [MARK_SCRIPT, "record", "--root", root, "--session-id", "s1", "--answer", "yes", "--quote", "ja bitte"];
++    const first = spawnSync(process.execPath, argv, { encoding: "utf8" });
++    assert.equal(first.status, 0, first.stderr);
++    assert.equal(JSON.parse(first.stdout).alreadyRecorded, undefined);
++    assert.equal(first.stderr, "");
++    const second = spawnSync(process.execPath, argv, { encoding: "utf8" });
++    assert.equal(second.status, 0, second.stderr);
++    const printed = JSON.parse(second.stdout);
++    assert.equal(printed.alreadyRecorded, true);
++    assert.equal(printed.recordedAt, JSON.parse(first.stdout).recordedAt);
++    assert.match(second.stderr, /already recorded/u);
++  });
++});
+diff --git a/plugins/pipeline-core/scripts/onboarding-init.mjs b/plugins/pipeline-core/scripts/onboarding-init.mjs
+index 08f457444..ddb86671a 100644
+--- a/plugins/pipeline-core/scripts/onboarding-init.mjs
++++ b/plugins/pipeline-core/scripts/onboarding-init.mjs
+@@ -15,6 +15,7 @@ import { narrowOwnNewPrivateState, windowsPrivateStateCause } from "../lib/windo
+ import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
+ import { PROJECT_ONBOARDING_INITIAL_ANSWERS_RECEIPT_SCHEMA, INITIAL_ROUND_INTAKE_CONSENT_GUIDANCE, INITIAL_ROUND_INTAKE_CONSENT_CLAUDE_GUIDANCE, INITIAL_ROUND_INTAKE_CONSENT_MATERIAL_GUIDANCE, ADVISOR_EXPORT_FOLDED_GUIDANCE, REMOTE_PUSH_PLANNED_GUIDANCE, withFieldsAtOnce, shellWord } from "../lib/project-onboarding-v3.mjs";
+ import { boundedOpaqueCopyCommand } from "../lib/copy-safe-command.mjs";
++import { readActivationResume, writeActivationResume } from "./onboarding-consent-mark.mjs";
+ import { BOOTSTRAP_TRUST_RECOVERY_SCRIPT_PATH, DEFAULT_RUN_BUDGET_MS, DEFAULT_STEP_CAP, ONBOARDING_SCRIPT_PATH, PUSH_APPROVAL_MODES, SCHEMA, applyTrustAnchorBootstrap, canonicalJson, parseArgs, parseJsonFile, usage } from "../lib/onboarding-init-cli-support-1.mjs";
+ import { applyInitialOnboardingAnswersCore } from "../lib/onboarding-init-cli-support-2.mjs";
+ 
+@@ -372,8 +373,27 @@ export function setRepositoryLongPaths({ projectRoot, spawn = spawnSync, exists
+   } catch { return false; }
+ }
+ 
++// C72b O1: the outcomes that prove the driver's own inspect walk got past the restart (the activated state is in place); anything else skips nothing.
++const ACTIVATION_VERIFIED_OUTCOMES = new Set(["ready", "collect-input", "pending-asks", "external-operator"]);
++
++/**
++ * C72b O1 (Codex 070_15 line ~120, AGY 11-34): a valid Codex activation resume record (written by `codex-onboarding-launch.mjs` right before it starts the new session) says the
++ * restart happened. The driver's own inspect anchor has just verified the state, so a verified outcome tells the agent not to run the onboarding inspection again; an outcome that did
++ * not get past the restart skips nothing. The Antigravity record is written by the session that STILL has to be closed, so it proves no restart: it is reported as `restart-requested` with
++ * nothing to skip, and a session that itself received `runner-restart-required` has not restarted. The record is not authority and changes no readiness: absent, expired, another
++ * runner's or unreadable adds no key.
++ */
++function withActivationResume(result, root, runner, readResume) {
++  if (runner !== "codex" && runner !== "antigravity") return result;
++  let read = null;
++  try { read = readResume({ rootDir: root, runner }); } catch { read = null; }
++  if (read?.status !== "valid") return result;
++  const status = runner === "antigravity" ? "restart-requested" : ACTIVATION_VERIFIED_OUTCOMES.has(result?.outcome) ? "verified" : "not-verified";
++  return { ...result, activationResume: { status, runner, activatedAt: read.record.activatedAt, skipRepeat: status === "verified" ? ["onboarding-inspection"] : [] } };
++}
++
+ export function driveOnboardingInit(options = {}) {
+-  const { exists = actorExistsSync, platform = process.platform, privateStateCause = windowsPrivateStateCause, narrowNewPrivateState = narrowOwnNewPrivateState, setLongPaths = setRepositoryLongPaths } = options;
++  const { exists = actorExistsSync, platform = process.platform, privateStateCause = windowsPrivateStateCause, narrowNewPrivateState = narrowOwnNewPrivateState, setLongPaths = setRepositoryLongPaths, readResume = readActivationResume, writeResume = writeActivationResume } = options;
+   const hadRepository = options?.rootDir ? exists(join(resolve(options.rootDir), ".git")) : true;
+   const hadStateFolder = options?.rootDir ? exists(join(resolve(options.rootDir), "project")) : true;
+   const core = driveOnboardingInitCore(options);
+@@ -385,8 +405,13 @@ export function driveOnboardingInit(options = {}) {
+   }
+   if (platform === "win32") { try { setLongPaths({ projectRoot: root }); } catch { /* the preflight reports a missing value */ } }
+   const restart = antigravityRestartStop(core, root, hadRepository, exists);
+-  if (restart !== null) return restart;
+-  const result = withWindowsRightsAsk(core, root, platform, privateStateCause);
++  if (restart !== null) {
++    // C72b O1: the human restarts Antigravity once; the record lets the same command after it continue without repeating the inspection.
++    let resumeRecorded = false;
++    try { resumeRecorded = writeResume({ rootDir: root, runner: "antigravity" })?.ok === true; } catch { resumeRecorded = false; }
++    return { ...restart, restart: { ...restart.restart, resumeRecorded } };
++  }
++  const result = withActivationResume(withWindowsRightsAsk(core, root, platform, privateStateCause), root, options.runner ?? null, readResume);
+   for (const repositoryCapability of ["local", "host-managed"]) {
+     let choice = null;
+     try { choice = heldIdentityChoice(root, repositoryCapability); } catch { choice = null; }
+diff --git a/plugins/pipeline-core/scripts/onboarding-init.test.mjs b/plugins/pipeline-core/scripts/onboarding-init.test.mjs
+index b5917f4b5..4e665bfe8 100644
+--- a/plugins/pipeline-core/scripts/onboarding-init.test.mjs
++++ b/plugins/pipeline-core/scripts/onboarding-init.test.mjs
+@@ -2671,6 +2671,74 @@ test("C30J-J23: the wording is defined once and both rendering sites use that on
+   } finally { dispose(root); }
+ });
+ 
++// C72b O1 (Codex 070_15 line ~120, AGY lines 11-34): after the activation restart the next session verifies the activated state with the one
++// inspect anchor and is told what it need not repeat; a record that is absent, expired, another runner's or not verified skips nothing.
++const resumeLib = await import("./onboarding-consent-mark.mjs");
++const RESUME_SHA = "b".repeat(64);
++
++function gitFreshRoot() {
++  const root = freshRoot();
++  assert.equal(spawnSync("git", ["init", "-q", root], { encoding: "utf8" }).status, 0);
++  return root;
++}
++
++function countingRun(body) {
++  const seen = [];
++  return { seen, run: (executable, argv) => { seen.push(argv); return respond(body); } };
++}
++
++test("C72b O1: a valid Codex activation resume record is verified by one inspect and names what the next session need not repeat", () => {
++  const root = gitFreshRoot();
++  try {
++    assert.equal(resumeLib.writeActivationResume({ rootDir: root, runner: "codex", barrierSha256: RESUME_SHA })?.ok, true);
++    const { seen, run } = countingRun({ schema: "pipeline.synthetic.v1", status: "ready", nextAction: null });
++    const result = driveOnboardingInit({ rootDir: root, runner: "codex", run, probeRoute: () => ({ ok: true }) });
++    assert.equal(result.outcome, "ready");
++    assert.equal(seen.length, 1, "the activated state is verified by the one inspect anchor, nothing is re-run");
++    assert.equal(result.activationResume?.status, "verified");
++    assert.equal(result.activationResume.runner, "codex");
++    assert.deepEqual(result.activationResume.skipRepeat, ["onboarding-inspection"]);
++    assert.doesNotMatch(JSON.stringify(result.activationResume), /token|ticket/iu);
++  } finally { dispose(root); }
++});
++
++test("C72b O1: no resume record, an expired one, another runner's, or a not-verified outcome skips nothing", () => {
++  const root = gitFreshRoot();
++  try {
++    const ready = { schema: "pipeline.synthetic.v1", status: "ready", nextAction: null };
++    const drive = (runner, body = ready) => driveOnboardingInit({ rootDir: root, runner, run: countingRun(body).run, probeRoute: () => ({ ok: true }) });
++    assert.equal(drive("codex").activationResume, undefined, "no record");
++    resumeLib.writeActivationResume({ rootDir: root, runner: "codex", barrierSha256: RESUME_SHA, now: Date.now() - 3 * 60 * 60_000 });
++    assert.equal(drive("codex").activationResume, undefined, "an expired record");
++    resumeLib.writeActivationResume({ rootDir: root, runner: "codex", barrierSha256: RESUME_SHA });
++    assert.equal(drive("antigravity").activationResume, undefined, "another runner's record");
++    const restart = drive("codex", { schema: "pipeline.synthetic.v1", status: "in-progress", nextAction: { kind: "restart-process" } });
++    assert.equal(restart.outcome, "unsupported-next-action");
++    assert.equal(restart.activationResume?.status, "not-verified");
++    assert.deepEqual(restart.activationResume.skipRepeat, [], "an activation that did not take skips nothing");
++  } finally { dispose(root); }
++});
++
++// Antigravity: the record is written by the session that still has to be closed, so a second driver call in that same session must NOT read as a restart that happened.
++test("C72b O1: the Antigravity restart stop leaves a record that reports only a requested restart and skips nothing", () => {
++  const root = freshRoot();
++  const existing = freshRoot();
++  const home = freshHome();
++  try {
++    const env = withConflictingAmbientRunner({ ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home }, "antigravity");
++    const first = driveOnboardingInit({ rootDir: root, runner: "antigravity", env });
++    assert.equal(first.outcome, "runner-restart-required", JSON.stringify(first));
++    assert.equal(first.restart.resumeRecorded, true);
++    assert.equal(resumeLib.readActivationResume({ rootDir: root, runner: "antigravity" }).status, "valid");
++    const second = driveOnboardingInit({ rootDir: root, runner: "antigravity", env });
++    assert.equal(second.outcome, "pending-asks");
++    assert.equal(second.activationResume?.status, "restart-requested", "the same session calling again has not restarted");
++    assert.deepEqual(second.activationResume.skipRepeat, [], "an Antigravity record proves no restart, so nothing is skipped");
++    spawnSync("git", ["init", "--initial-branch=main"], { cwd: existing, encoding: "utf8" });
++    assert.equal(driveOnboardingInit({ rootDir: existing, runner: "antigravity", env }).activationResume, undefined, "a repository that already existed leaves no record");
++  } finally { for (const dir of [root, existing, home]) dispose(dir); }
++});
++
+ test("DEFAULT_STEP_CAP is a small, positive constant", () => {
+   assert.ok(Number.isInteger(DEFAULT_STEP_CAP));
+   assert.ok(DEFAULT_STEP_CAP > 0);
+diff --git a/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs b/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs
+index ba501766d..ea45095b6 100644
+--- a/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs
+@@ -586,6 +586,10 @@ export function main(options = {}) {
+   if (routeNotice !== "") {
+     try { process.stderr.write(`${routeNotice}\n`); } catch { /* stderr unavailable; the JSON field on stdout still carries the status */ }
+   }
++  const agyNotice = agyRefreshNotice(agyStartHint);
++  if (agyNotice !== "") {
++    try { process.stderr.write(`${agyNotice}\n`); } catch { /* stderr unavailable; the JSON field on stdout still carries the hint */ }
++  }
+   const refreshNotice = hookRefreshNotice(result);
+   if (refreshNotice !== "") {
+     try { process.stderr.write(`${refreshNotice}\n`); } catch { /* stderr unavailable; stdout still carries the status */ }
+@@ -643,6 +647,17 @@ export function criticRouteNotice(status) {
+   return (status?.status === "fallback" || status?.status === "untested") && typeof status.line === "string" ? status.line : "";
+ }
+ 
++/**
++ * C72b O1 (B2): one plain stderr line naming the exact refresh command when the loaded Antigravity runner view differs from the installed plugin (the topology says `refresh-required`; whether the view is older or newer is not decided here), so the first start
++ * repairs it instead of failing later with a drift code. Empty for any hint without a well-formed refresh command (never a guess); a warning only, it never decides the exit code.
++ */
++export function agyRefreshNotice(hint) {
++  const refresh = hint?.refresh;
++  if (typeof refresh?.executable !== "string" || !Array.isArray(refresh.argv) || refresh.argv.length === 0 || !refresh.argv.every((part) => typeof part === "string")) return "";
++  const word = (part) => (/^[A-Za-z0-9_./:@%+=,-]+$/u.test(part) ? part : `"${part}"`);
++  return `Antigravity runner view differs from the installed plugin; run this once, then restart Agy: ${[refresh.executable, ...refresh.argv].map(word).join(" ")}`;
++}
++
+ /** Only a governed project's Elephant (or a role-less run) has a Critic duty to warn about; ungoverned directories and Goldfish or Critic runs skip the attempt. */
+ function observeCriticRouteForEntry(role) {
+   try {
+diff --git a/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs b/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
+index 807299e3d..381045e5f 100644
+--- a/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
+@@ -3156,3 +3156,21 @@ test("C72-W1I C8: an EPERM from a sandboxed spawn is named as the sandbox bounda
+   assert.doesNotMatch(text, /home.?dir/iu, "never reads as a home-directory problem");
+   assert.equal(sandboxFailureW1i.describeSandboxFailure(sandboxFailureW1i.sanitizeSandboxFailure({ failureCode: "sandbox_spawn_failed", osCode: "ENOENT" })), null, "only a permission refusal is the sandbox's");
+ });
++
++// C72b O1 (B2): when the loaded Antigravity runner view is older than the installed plugin, the first start prints the one refresh instead of failing later with a drift code.
++test("C72b O1 B2: agyRefreshNotice is one plain line naming the exact refresh command, and only for a hint that carries one", () => {
++  const notice = preflightModule.agyRefreshNotice;
++  assert.equal(typeof notice, "function", "the entry exports the notice");
++  const line = notice({ governed: true, loaded: { status: "refresh-required" }, refresh: { kind: "command", executable: "/fixture/node", argv: ["/fixture/src/install-agy.mjs", "--refresh", "--yes"], mutation: true, requiresConfirmation: true } });
++  assert.doesNotMatch(line, /\n/u, "one line");
++  assert.match(line, /install-agy\.mjs"? --refresh --yes/u);
++  assert.match(line, /differs from the installed plugin/u);
++  assert.match(line, /restart/iu, "the refresh is followed by an Agy restart");
++  for (const hint of [null, undefined, {}, { governed: true, loaded: { status: "refresh-required" } }, { refresh: { argv: [] } }, { refresh: { executable: "/x", argv: ["a", 5] } }]) assert.equal(notice(hint), "", JSON.stringify(hint));
++});
++
++test("C72b O1 B2: the process entry prints that notice to stderr beside the other plain notices, and it never decides the exit code", () => {
++  const code = readFileSync(fileURLToPath(new URL("./pipeline-start-preflight.mjs", import.meta.url)), "utf8");
++  assert.match(code, /agyRefreshNotice\(agyStartHint\)/u);
++  assert.match(code, /process\.stderr\.write\(`\$\{agyNotice\}\\n`\)/u);
++});
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md b/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md
+index 17487275b..4c66668a7 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md
+@@ -147,6 +147,17 @@ named in the question the user answered and stored in the consent record
+ as a bounded quote); the design approval, push, release and any human-guard
+ override stay outside it.
+ 
++When `onboarding-init.mjs` prints `activationResume` with status `verified`
++(Codex), the activation restart already happened and its own inspect anchor has
++just verified the activated state: do not run the onboarding inspection again
++(`skipRepeat`) and continue with its `outcome`. The start preflight comes first
++and is not repeated after it either. Status `not-verified`, `restart-requested`
++or no `activationResume` skips nothing. The record behind it
++(`onboarding-consent-mark.mjs`, written by `codex-onboarding-launch.mjs` and by
++the Antigravity restart stop) holds no ticket or token, expires after one hour
++and is no authority. Run the consent record action once; a second identical run
++prints `alreadyRecorded` and writes nothing.
++
+ For inherited handoff run `codex-project-runtime-readback-host.mjs --root
+ "$PWD"`; accept only `pipeline.codex-project-runtime-readback-status.v1`,
+ status `produced`, then re-inspect V4 from the beginning. Never print tickets,
+@@ -227,4 +238,10 @@ project's Git repository. Antigravity only recognizes a repository that existed
+ when the session started, so the first code worker would be refused. Run a held
+ consent record action, tell the human the restart in `restart.humanAction`, and
+ stop. The questions come after the restart, and the same driver command continues
+-from the state on disk.
++from the state on disk. The stop leaves a record (`restart.resumeRecorded`)
++that reports only `restart-requested` and skips nothing: the session that received
++`runner-restart-required` has not restarted and still stops, however often it calls
++the driver again. The Antigravity runner view that differs from the installed plugin
++is a separate case: when the preflight prints the one `install-agy.mjs --refresh
++--yes` line (`agyStartHint.refresh`), hand that line to the human once and restart
++Agy; do not wait for a drift code later.
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/resume-hint.md b/plugins/pipeline-core/skills/pipeline-start/references/resume-hint.md
+index 94740dad2..898545d0d 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/resume-hint.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/resume-hint.md
+@@ -9,6 +9,12 @@ The capture duty, the one admitted pre-restart command and the next-session
+ read duty are stated in `SKILL.md` step 7 (always loaded); this file holds the
+ rest.
+ 
++In the first session of a first onboarding (no restart yet), `onboarding-init.mjs`
++is the first read: do not run `resume-hint.mjs` capture or inspect before the human
++answered the first question round (it costs about six calls before the identity
++question and holds nothing yet). Capture only when a restart or session cut is
++intended; the session after a restart reads the card as described below.
++
+ A short goal with no further material input needs no card. Interpret user intent
+ rather than keywords: an intended restart or session cut captures the card;
+ changed scope or constraints refresh it; canonised or revoked information is
