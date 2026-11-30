@@ -124,7 +124,7 @@ export function commandAfterDocumentedOverridePrefix(command) {
 // K-32 (Glossover, 29c): `add` joins the set, and one leading `--literal-pathspecs` is admitted before the subcommand, so the
 // Goldfish commit steps for a framework route path (`'src/app/(payload)/[...slug]/route.ts'`, single-quoted) are proven non-push.
 // A marker character still has to sit inside quotes; an unquoted one fails exactly as before.
-const NON_PUSH_MARKER_SUBCOMMANDS = new Set(["add", "commit", "grep", "log", "show", "diff", "status", "rev-parse", "rev-list", "cat-file", "ls-tree"]);
+const NON_PUSH_MARKER_SUBCOMMANDS = new Set(["add", "commit", "grep", "log", "show", "diff", "status", "rev-parse", "rev-list", "cat-file", "ls-tree", "diff-tree"]);
 
 const NON_PUSH_BODY_GIT_SUBCOMMANDS = new Set(["merge-base", "rev-parse", "log", "show", "diff", "status", "rev-list", "describe", "ls-files", "symbolic-ref"]);
 
@@ -145,7 +145,8 @@ function substitutionBodyIsPlain(body) {
 
 // PO decision 2026-11-09 (CGR-08): 29 Critic refusals in one greenfield run. Exactly this one read is admitted unquoted; the whole text must match,
 // so a chain, a pipe, a substitution or another brace form still takes the strict path below. Bash and zsh leave a brace with no comma literal.
-const REV_PARSE_TREE_READ_RE = /^git rev-parse [A-Za-z0-9_][A-Za-z0-9_./@-]*\^\{tree\}$/u;
+// C72 W1-H (AC-264): the same read for several operands (`rev-parse A^{tree} B~1^{tree}`): every operand is one revision word ending in exactly `^{tree}`.
+const REV_PARSE_TREE_READ_RE = /^git rev-parse(?: [A-Za-z0-9_][A-Za-z0-9_./@~-]*\^\{tree\})+$/u;
 
 export function provenNonPushMarkerCandidate(text) {
   if (typeof text !== "string" || text === "" || text.length > 4096) return false;
@@ -192,9 +193,12 @@ export function provenNonPushMarkerCandidate(text) {
             i = close + 1;
           } else {
             const name = /^[A-Za-z_][A-Za-z0-9_]*/u.exec(text.slice(i + 1));
-            if (name === null) return false;
+            // C72 W1-H (AC-264): a `$` that starts no expansion is data inside double quotes: before a space or the closing quote, or as `$5`, `$?`, `$$`,
+            // `$#`, `$@`, `$*`, `$!`, `$-` (a positional or special parameter runs no command). `${`, `$((`, `$'` and every other follower stay unproven.
+            const special = /^[0-9?#@*!$-]/u.test(text[i + 1] ?? "");
+            if (name === null && !special && text[i + 1] !== " " && text[i + 1] !== '"') return false;
             cur.text += "$";
-            i += 1 + name[0].length;
+            i += 1 + (name === null ? (special ? 1 : 0) : name[0].length);
           }
         } else {
           cur.text += c;

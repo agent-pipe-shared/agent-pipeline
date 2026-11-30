@@ -2668,6 +2668,57 @@ function freshRepoIn(parentDir, name, { approvedMini = false } = {}) {
   }
 }
 
+// ---- C72 W1-H (AC-264, intake rows C30 and C4): read-only object queries and a plain commit message are no push --------------------------
+// Field runs: a Critic's `git rev-parse A^{tree} B^{tree}` and `git diff-tree -r "<rev>^{tree}" <rev>` were refused as a possible hidden push, and a commit
+// message with a `$` that no variable name follows (`"costs $5 (approx)"`) took three calls to land. Every refused shape below keeps today's refusal.
+// Not changed on purpose: the unquoted `^{commit}` and `cat-file` reads stay pinned as refused by PG-K153-07b/07c above.
+{
+  const { dir } = freshRepo("w1h-readonly-and-commit");
+  writeManifest(dir, manifestPush({ approval: "required" }));
+  const W1H_PUSH = "git push origin main:refs/heads/feature-test";
+  for (const [id, command] of [
+    ["W1H-A01", "git rev-parse HEAD^{tree} HEAD^{tree}"],
+    ["W1H-A02", "git rev-parse HEAD~1^{tree}"],
+    ["W1H-A03", "git rev-parse HEAD^{tree} HEAD~2^{tree}"],
+    ["W1H-A04", "git rev-parse 0123456789abcdef0123456789abcdef01234567^{tree}"],
+    ["W1H-A05", 'git diff-tree -r "HEAD^{tree}" HEAD'],
+    ["W1H-A06", "git diff-tree -r --format='%h (%s)' HEAD"],
+    ["W1H-A07", "git diff-tree --no-commit-id --name-only -r HEAD"],
+    ["W1H-A08", 'git commit -m "costs $5 (approx)"'],
+    ["W1H-A09", 'git commit -m "a $ b (c) git"'],
+    ["W1H-A10", 'git commit -m "ends with $"'],
+    ["W1H-A11", 'git commit -m "status $? (x) git" --trailer "AI-Assisted: true" --trailer "Dispatch: W1H (goldfish)"'],
+    ["W1H-A12", 'git commit -m "pid $$ (x)"'],
+    ["W1H-A13", "git commit -m 'single $5 (x) git push is guarded' --trailer \"AI-Assisted: true\""],
+    ["W1H-A14", 'git commit -m "docs: git push is guarded (see $HOME)"'],
+  ]) {
+    check(`${id} allow  read-only object query or plain commit message: ${command}`, command, dir, ALLOW, { stderrEmpty: true });
+  }
+  for (const [id, command] of [
+    ["W1H-R01", `git commit -m "$(${W1H_PUSH})"`],
+    ["W1H-R02", 'git commit -m "`' + W1H_PUSH + '`"'],
+    ["W1H-R03", `git commit -m x <(${W1H_PUSH})`],
+    ["W1H-R04", `git rev-parse HEAD; ${W1H_PUSH}`],
+    ["W1H-R05", `bash -c '${W1H_PUSH}'`],
+    ["W1H-R06", `git -c "alias.x=!${W1H_PUSH}" x -- "(x)"`],
+    ["W1H-R07", "git log --format='%h (%s)' | sh"],
+    ["W1H-R08", `git commit -m "costs $5 $(${W1H_PUSH})"`],
+    ["W1H-R09", 'git commit -m "$ `' + W1H_PUSH + '`"'],
+    ["W1H-R10", `git commit -m "$(git rev-parse HEAD; ${W1H_PUSH})"`],
+    ["W1H-R11", `git diff-tree -r "$(${W1H_PUSH})" HEAD`],
+    ["W1H-R12", `git diff-tree -r "HEAD^{tree}" HEAD && ${W1H_PUSH}`],
+    ["W1H-R13", `git rev-parse HEAD^{tree} HEAD^{tree} ; ${W1H_PUSH}`],
+    ["W1H-R14", "git rev-parse HEAD^{tree,commit}"],
+    ["W1H-R15", "git rev-parse HEAD^{tree} --git-dir^{tree}"],
+    ["W1H-R16", 'git commit -m "x ${HOME} (y)"'],
+    ["W1H-R17", 'git commit -m "x $((1+2)) (y)"'],
+    ["W1H-R18", "git commit -m \"x $'a' (y)\""],
+    ["W1H-R19", `git commit -m "a (b)" | sh`],
+  ]) {
+    check(`${id} block  still refused: ${command}`, command, dir, BLOCK);
+  }
+}
+
 // ---- PG-N27-TAG: a tag on an already published commit passes; every other tag stays gated (D206, N27a) ------------------
 // Trust assumption pinned here: a commit reachable from a LOCAL remote-tracking ref of the SAME remote name counts as published.
 {
