@@ -1,0 +1,20 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c72b-r3 plugins/pipeline-core/lib/claude-intake-prompt-capture.test.mjs
+label: red-intake-pointer
+exitCode: 0
+head: ab1eb9cd45f628acf964854927ba5339235a2c32
+tree: 4bf5696ff5f799d4770d409e40ba7d780a21c5bf
+dirty: false
+--- stdout ---
+✖ CIP006 AC-145: the remaining intake refusals end with the working text-file form (10.052071ms)
+✖ failing tests:
+✖ CIP006 AC-145: the remaining intake refusals end with the working text-file form (10.052071ms)
+  AssertionError [ERR_ASSERTION]: reference shape: names no external hashing tool
+    actual: "CLAUDE-INTAKE-REFERENCE-SHAPE: the native intake reference is unusable. Working form: write the PO's intake material verbatim to a file under scratch/ and capture it with the text-file apply action that project-onboarding-v3.mjs prints (--text-file <path> --text-file-sha256 <digest>, digest from `sha256sum <file>`).",
+    expected: /sha256sum/u,
+ℹ tests 6
+ℹ pass 5
+ℹ fail 1
+ℹ skipped 0
+exit 1
+
+--- stderr ---

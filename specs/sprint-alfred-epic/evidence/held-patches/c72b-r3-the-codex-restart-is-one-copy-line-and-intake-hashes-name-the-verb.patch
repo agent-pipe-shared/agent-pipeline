@@ -1,0 +1,279 @@
+diff --git a/plugins/pipeline-core/hooks/antigravity-start-hint.mjs b/plugins/pipeline-core/hooks/antigravity-start-hint.mjs
+index 2496b46a5..cc0cdb505 100644
+--- a/plugins/pipeline-core/hooks/antigravity-start-hint.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-start-hint.mjs
+@@ -1,6 +1,8 @@
+ #!/usr/bin/env node
+ // SPDX-License-Identifier: SUL-1.0
+ import { existsSync, lstatSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
++import { homedir } from 'node:os';
++import { observeAgyStartHint } from '../lib/agy-start-hint.mjs';
+ import { dirname, isAbsolute, join, resolve } from 'node:path';
+ import { machinePlaneFilePath } from '../lib/machine-plane.mjs';
+ import { fileURLToPath } from 'node:url';
+@@ -74,12 +76,24 @@ export function claimOptionalHintDelivery(sessionId, dependencies = {}) {
+   }
+ }
+ 
++/**
++ * C72b R3: the first start's message plus the one refresh line when the start hint names the refresh command
++ * (`observeAgyStartHint().refresh`, O1). Any hint without a well-formed command adds nothing; the hook never runs it.
++ */
++export function agyStartHookMessage(base, agyStartHint) {
++  const refresh = agyStartHint?.refresh;
++  if (typeof refresh?.executable !== 'string' || !Array.isArray(refresh.argv) || refresh.argv.length === 0
++    || !refresh.argv.every((part) => typeof part === 'string')) return base;
++  const word = (part) => (/^[A-Za-z0-9_./:@%+=,-]+$/u.test(part) ? part : `"${part}"`);
++  return `${base}\nAntigravity runner view differs from the installed plugin; run this once, then restart Agy: ${[refresh.executable, ...refresh.argv].map(word).join(' ')}`;
++}
++
+ export function antigravityRepositoryRoot(input) {
+   const candidate = Array.isArray(input?.workspacePaths) ? input.workspacePaths[0] : null;
+   return typeof candidate === 'string' && isAbsolute(candidate) ? resolve(candidate) : null;
+ }
+ 
+-function main() {
++async function main() {
+   let input;
+   try {
+     input = JSON.parse(readFileSync(0, 'utf8'));
+@@ -192,13 +206,20 @@ function main() {
+     return;
+   }
+ 
++  // Read-only and fail-open: an unreadable topology adds no line and never blocks the start.
++  let agyStartHint = null;
++  try {
++    agyStartHint = await observeAgyStartHint({ workspaceRoot: antigravityRepositoryRoot(input), configRoot: resolve(homedir(), '.gemini'), loadedPluginRoot: PLUGIN_ROOT });
++  } catch {
++    agyStartHint = null;
++  }
+   process.stdout.write(JSON.stringify({
+     injectSteps: [
+       {
+-        ephemeralMessage: `${decision.context}\nModel-role bootstrap: use this session's native hook ID ${sessionId} with the installed model-role-bootstrap.mjs --runner antigravity --host-session-id option. This ID is an ephemeral session locator, not approval or provider attestation.`
++        ephemeralMessage: agyStartHookMessage(`${decision.context}\nModel-role bootstrap: use this session's native hook ID ${sessionId} with the installed model-role-bootstrap.mjs --runner antigravity --host-session-id option. This ID is an ephemeral session locator, not approval or provider attestation.`, agyStartHint)
+       }
+     ]
+   }) + '\n');
+ }
+ 
+-main();
++if (isGovernanceHookEntry(import.meta.url)) await main();
+diff --git a/plugins/pipeline-core/hooks/antigravity-start-hint.test.mjs b/plugins/pipeline-core/hooks/antigravity-start-hint.test.mjs
+index 715317bc7..6c12df9f1 100644
+--- a/plugins/pipeline-core/hooks/antigravity-start-hint.test.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-start-hint.test.mjs
+@@ -281,6 +281,29 @@ test("C72b O1 B2: a governed workspace whose loaded view is older than the insta
+   }
+ });
+ 
++// C72b R3: the first start's hook message carries the one refresh line when the hint names it, and nothing extra otherwise.
++test("C72b R3: the start hook message prints the hint's refresh command once, and only when the hint carries one", async () => {
++  const { agyStartHookMessage } = await import("./antigravity-start-hint.mjs");
++  const root = initializedRoot();
++  try {
++    mkdirSync(join(root, ".git", "agent-pipeline"), { recursive: true });
++    const source = join(root, "installed-source");
++    const hint = await observeAgyStartHint({ workspaceRoot: root, observeLoaded: () => ({ status: "refresh-required", loadedKind: "managed-copy", sourcePluginRoot: source }) });
++    const base = "BASE CONTEXT";
++    const message = agyStartHookMessage(base, hint);
++    assert.ok(message.startsWith(`${base}\n`));
++    assert.match(message, /differs from the installed plugin; run this once, then restart Agy: /u);
++    assert.ok(message.includes(join(source, "install-agy.mjs")), "names the refresh script");
++    assert.ok(message.includes("--refresh --yes"), "names the refresh flags");
++    assert.equal(message.split("\n").length, 2, "one extra line, no more");
++    for (const empty of [undefined, null, {}, { governed: true }, { refresh: { executable: 1, argv: [] } }]) {
++      assert.equal(agyStartHookMessage(base, empty), base, JSON.stringify(empty));
++    }
++  } finally {
++    rmSync(root, { recursive: true, force: true });
++  }
++});
++
+ test("antigravity-start-hint: initialized but ungoverned Git root remains optional", () => {
+   const root = initializedRoot();
+   const { home, env } = fixtureEnv();
+diff --git a/plugins/pipeline-core/lib/claude-intake-prompt-capture.mjs b/plugins/pipeline-core/lib/claude-intake-prompt-capture.mjs
+index 674616382..b1b902634 100644
+--- a/plugins/pipeline-core/lib/claude-intake-prompt-capture.mjs
++++ b/plugins/pipeline-core/lib/claude-intake-prompt-capture.mjs
+@@ -37,7 +37,7 @@ const exactKeys = (value, keys) => value !== null && typeof value === "object" &
+   && Object.keys(value).sort().join("\0") === [...keys].sort().join("\0");
+ 
+ // AC-145 (C18-14B): the one sentence every unusable-reference refusal ends with. Wording only.
+-export const INTAKE_TEXT_FILE_POINTER = "Working form: write the PO's intake material verbatim to a file under scratch/ and capture it with the text-file apply action that project-onboarding-v3.mjs prints (--text-file <path> --text-file-sha256 <digest>, digest from `sha256sum <file>`).";
++export const INTAKE_TEXT_FILE_POINTER = "Working form: write the PO's intake material verbatim to a file under scratch/ and capture it with the intake-capture-apply text-file action that project-onboarding-v3.mjs prints (--text-file <path>; the command computes the digest itself, and an explicit --text-file-sha256 <digest> is still checked when given).";
+ 
+ function unavailable(code) {
+   return { status: "unavailable", code };
+diff --git a/plugins/pipeline-core/lib/claude-intake-prompt-capture.test.mjs b/plugins/pipeline-core/lib/claude-intake-prompt-capture.test.mjs
+index 4ad829aaa..901013edc 100644
+--- a/plugins/pipeline-core/lib/claude-intake-prompt-capture.test.mjs
++++ b/plugins/pipeline-core/lib/claude-intake-prompt-capture.test.mjs
+@@ -241,12 +241,12 @@ try {
+     "--text-file", "<existing-repository-file>", "--text-file-sha256", "<sha256-of-existing-file>", "--activate", "--runner", "claude"]);
+   assert.ok(claude.textFileApplyAction, "the working text-file form is offered next to the turn-ref action");
+   assert.deepEqual(claude.textFileApplyAction.argv, [script, "intake-capture-apply", "--root", "/r",
+-    "--text-file", "scratch/onboarding-intake.txt", "--text-file-sha256", "<sha256-of-scratch-text-file>", "--activate", "--runner", "claude"]);
++    "--text-file", "scratch/onboarding-intake.txt", "--activate", "--runner", "claude"]);
+   assert.equal(claude.textFileApplyAction.mutation, claude.applyAction.mutation);
+   assert.deepEqual(claude.textFileApplyAction.expected, claude.applyAction.expected);
+   assert.match(claude.guidance, /scratch\/onboarding-intake\.txt/u);
+   assert.match(claude.guidance, /verbatim/u);
+-  assert.match(claude.guidance, /sha256sum scratch\/onboarding-intake\.txt/u);
++  assert.doesNotMatch(claude.guidance, /sha256sum/u);
+   const other = onboarding.intakeCaptureAction("/r", "codex");
+   assert.equal(other.textFileApplyAction, undefined, "non-Claude runners are unchanged");
+   assert.deepEqual(other.applyAction.argv, [script, "intake-capture-apply", "--root", "/r",
+@@ -262,9 +262,10 @@ try {
+   }
+ } }, { id: "CIP006", name: "AC-145: the remaining intake refusals end with the working text-file form", run: () => {
+ try {
+-  const pointerParts = ["--text-file", "--text-file-sha256", "sha256sum", "scratch/"];
++  const pointerParts = ["intake-capture-apply", "--text-file", "computes the digest itself", "scratch/"];
+   const assertPointer = (text, label) => {
+     assert.equal(typeof text, "string", `${label}: refusal text present`);
++    assert.doesNotMatch(text, /sha256sum/u, `${label}: names no external hashing tool`);
+     for (const part of pointerParts) assert.ok(text.includes(part), `${label}: names ${part}`);
+   };
+   const root = fixture("pointer-refusals");
+diff --git a/plugins/pipeline-core/lib/project-onboarding-v3-c34-4.mjs b/plugins/pipeline-core/lib/project-onboarding-v3-c34-4.mjs
+index 9437ab886..87d8cb0cd 100644
+--- a/plugins/pipeline-core/lib/project-onboarding-v3-c34-4.mjs
++++ b/plugins/pipeline-core/lib/project-onboarding-v3-c34-4.mjs
+@@ -26,32 +26,15 @@ function restartCopyCommands(executable, argv) {
+     || !/^[a-f0-9]{64}$/u.test(barrierSha256)) {
+     throw new TypeError("restart action cannot be rendered as a bounded command");
+   }
+-  const posix = [
+-    ...boundedAssignmentLines("P", launcher),
+-    ...boundedAssignmentLines("R", root),
+-    ...boundedAssignmentLines("B", barrierSha256),
+-    'node "$P" --root "$R" --barrier-sha256 "$B" --activate',
+-  ];
+-  const powershell = [
+-    ...boundedAssignmentLines("$P", launcher, "powershell"),
+-    ...boundedAssignmentLines("$R", root, "powershell"),
+-    ...boundedAssignmentLines("$B", barrierSha256, "powershell"),
+-    "& node $P --root $R --barrier-sha256 $B --activate",
+-  ];
+-  const cmd = [
+-    ...boundedAssignmentLines("P", launcher, "cmd"),
+-    ...boundedAssignmentLines("R", root, "cmd"),
+-    ...boundedAssignmentLines("B", barrierSha256, "cmd"),
+-    'node "%P%" --root "%R%" --barrier-sha256 "%B%" --activate',
+-  ];
+-  for (const line of [...posix, ...powershell, ...cmd]) {
+-    if (line.length > COPY_COMMAND_MAX_COLUMNS) throw new TypeError("copy command line exceeds its bound");
+-  }
++  // C72b R3: ONE line per shell the human copies and runs (the barrier digest stays required; same argv as before).
++  // The cmd.exe form refuses the characters cmd expands before running, exactly as the former SET lines did.
++  if (/[%!"^&|<>()\r\n]/u.test(launcher)) throw new TypeError("cmd copy command value is unsafe");
++  const tail = `--root . --barrier-sha256 ${barrierSha256} --activate`;
+   return {
+-    maxColumns: COPY_COMMAND_MAX_COLUMNS,
+-    posix: posix.join("\n"),
+-    powershell: powershell.join("\n"),
+-    cmd: cmd.join("\r\n"),
++    instruction: "Run this one line in a real terminal outside this session; it restarts the session.",
++    posix: `node ${singleQuoted(launcher)} ${tail}`,
++    powershell: `& node ${singleQuoted(launcher, true)} ${tail}`,
++    cmd: `node "${launcher}" ${tail}`,
+   };
+ }
+ 
+diff --git a/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs b/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs
+index b37e9adca..e0821a7ef 100644
+--- a/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs
++++ b/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs
+@@ -945,34 +945,25 @@ function assertPlanLifecycleInspectAction(action) {
+ 
+ function assertBoundedRestartCopyCommand(action) {
+   const copy = action?.launch?.copyCommand;
+-  assert.deepEqual(Object.keys(copy).sort(), ["cmd", "maxColumns", "posix", "powershell"]);
+-  assert.equal(copy.maxColumns, 72);
++  // C72b R3: the restart is ONE line the human copies (one short sentence before it), per shell.
++  assert.deepEqual(Object.keys(copy).sort(), ["cmd", "instruction", "posix", "powershell"]);
++  assert.equal(typeof copy.instruction, "string");
++  assert.equal(/[\r\n]/u.test(copy.instruction), false);
+   for (const command of [copy.posix, copy.powershell, copy.cmd]) {
+     assert.equal(typeof command, "string");
+-    assert.equal(command.split(/\r?\n/u).every((line) => line.length <= copy.maxColumns), true);
++    assert.equal(/[\r\n]/u.test(command), false, "one line");
++    assert.ok(command.includes(`--barrier-sha256 ${action.launch.argv[4]} --activate`), "the barrier digest stays required and visible");
+   }
++  assert.equal(copy.posix.split(" --root . ").length, 2);
+   if (process.platform !== "win32") {
+-    const lines = copy.posix.split("\n");
+-    const assignments = lines.slice(0, -1).join("\n");
+-    assert.equal(lines.at(-1), 'node "$P" --root "$R" --barrier-sha256 "$B" --activate');
+-    assert.equal(lines.some((line) => line.endsWith("\\")), false);
+-    const probe = spawnSync("bash", ["-c", `${assignments}\nprintf '%s\\0%s\\0%s' "$P" "$R" "$B"`], {
+-      encoding: "buffer",
+-      shell: false,
+-    });
++    const probe = spawnSync("bash", ["-c", copy.posix.replace(/^node /u, "printf '%s\\0' ")], { encoding: "buffer", shell: false });
+     assert.equal(probe.status, 0, String(probe.stderr));
+-    assert.deepEqual(probe.stdout.toString("utf8").split("\0"), [
+-      action.launch.argv[0],
+-      action.launch.argv[2],
+-      action.launch.argv[4],
++    assert.deepEqual(probe.stdout.toString("utf8").split("\0").slice(0, -1), [
++      action.launch.argv[0], "--root", ".", "--barrier-sha256", action.launch.argv[4], "--activate",
+     ]);
+   }
+-  const powershellLines = copy.powershell.split("\n");
+-  assert.equal(powershellLines.at(-1), "& node $P --root $R --barrier-sha256 $B --activate");
+-  assert.equal(powershellLines.some((line) => line.endsWith("`")), false);
+-  const cmdLines = copy.cmd.split("\r\n");
+-  assert.equal(cmdLines.at(-1), 'node "%P%" --root "%R%" --barrier-sha256 "%B%" --activate');
+-  assert.equal(cmdLines.some((line) => line.endsWith("^")), false);
++  assert.ok(copy.powershell.startsWith("& node '"), copy.powershell);
++  assert.ok(copy.cmd.startsWith('node "'), copy.cmd);
+   return copy;
+ }
+ 
+diff --git a/plugins/pipeline-core/skills/pipeline-start/SKILL.md b/plugins/pipeline-core/skills/pipeline-start/SKILL.md
+index acd373818..d1b53465f 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/SKILL.md
++++ b/plugins/pipeline-core/skills/pipeline-start/SKILL.md
+@@ -163,7 +163,7 @@ Temporary files go only in the repository's `scratch/`, never host temp or
+    their shapes differ: `intent` is one string; the other three are **arrays** of
+    short strings, at most 4, 4 and 3 entries. For `materialInput`, answered
+    `values`, bootstrap passivity and the sanitisation rules,
+-   load `references/resume-hint.md` before capture or consumption.
++   load `references/resume-hint.md` (and `activationResume`) before capture or consumption.
+ 
+ 8. **Normal restart is handover-only:** a same-topic restart, context cut, or
+    request to save progress is not a block close. Update only the calibrated
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md b/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md
+index 4c66668a7..9087b1633 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md
+@@ -107,7 +107,8 @@ or `ls -1`, which Windows does not provide in the admitted form (use the
+ runner's native Read, Glob and Grep tools). When a tool result already carries such a
+ pre-rendered field — for example `launch.copyCommand` in
+ `project-onboarding-v3.mjs`'s `restartCopyCommands`, whose `posix`/
+-`powershell`/`cmd` arrays are each a line already bounded under
++`powershell`/`cmd` fields are each ONE unwrapped line (the barrier digest stays
++required) with a one-sentence `instruction`, no longer bounded under
+ `COPY_COMMAND_MAX_COLUMNS` — relay it VERBATIM, line for line, from that
+ same tool result. Never hand-reconstruct the command from memory of a
+ prior turn, even for an identical earlier restart action: re-read it.
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/resume-hint.md b/plugins/pipeline-core/skills/pipeline-start/references/resume-hint.md
+index 898545d0d..5c775aa2a 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/resume-hint.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/resume-hint.md
+@@ -13,7 +13,10 @@ In the first session of a first onboarding (no restart yet), `onboarding-init.mj
+ is the first read: do not run `resume-hint.mjs` capture or inspect before the human
+ answered the first question round (it costs about six calls before the identity
+ question and holds nothing yet). Capture only when a restart or session cut is
+-intended; the session after a restart reads the card as described below.
++intended; the session after a restart reads the card as described below. When
++`onboarding-init.mjs` prints `activationResume`, read it per the "Advisory and
++restart" section of `references/onboarding-recovery.md`: `verified` means the
++onboarding inspection is not repeated, anything else skips nothing.
+ 
+ A short goal with no further material input needs no card. Interpret user intent
+ rather than keywords: an intended restart or session cut captures the card;
