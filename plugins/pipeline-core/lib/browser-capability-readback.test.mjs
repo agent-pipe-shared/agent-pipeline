@@ -238,3 +238,4 @@ test("T-14 a malformed manifest or a hostile version string yields the unpinned 
   const installed = fixture(t);
   assert.equal("installCommand" in mod.observeBrowserCapability(installed.options("browser-missing")), false);
 });
+

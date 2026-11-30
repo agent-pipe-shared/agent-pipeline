@@ -125,8 +125,36 @@ test("an unpinned project gets the unpinned command and says it pins no version;
   } finally { rmSync(launch, { recursive: true, force: true }); }
 });
 
+// C73 S5c (Claude greenfield 2026-11-30, 070_15; AC-264 closest accepted criterion, PRD and Spec unchanged): AC-22/AC-23 ended unit-tested only and no note said what was not browser-verified.
+test("C73 S5c (2): every unavailable answer without a fallback names the rerun commands with the classes it accepts and the UNAVAILABLE note path; a declared fallback names the note too", () => {
+  const cases = [
+    ["BEP-PLAYWRIGHT-PACKAGE-UNAVAILABLE", mkdtempSync(join(tmpdir(), "browser-guide-"))],
+    ["BEP-BROWSER-HOST-DEPENDENCY-UNAVAILABLE", fixture('throw new Error("error while loading shared libraries: libnspr4.so");')],
+    ["BEP-CHROMIUM-LAUNCH-UNAVAILABLE", fixture('throw new Error("browser process exited");')],
+  ];
+  try {
+    for (const [code, root] of cases) {
+      const result = preflightBrowserEvidence({ rootDir: root });
+      assert.equal(result.code, code);
+      const guide = result.fallbackGuidance;
+      assert.deepEqual(guide.acceptedFallbackClasses, ["static", "offline-behaviour"], `${code}: the classes a fallback accepts, never browser-e2e itself`);
+      assert.equal(guide.commands.length, 2, code);
+      for (const [index, evidenceClass] of ["static", "offline-behaviour"].entries()) {
+        assert.match(guide.commands[index], new RegExp(`^node \\S+browser-evidence-preflight\\.mjs --root ${root.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")} --fallback-evidence ${evidenceClass}$`, "u"), `${code}: ${guide.commands[index]}`);
+      }
+      assert.match(guide.unavailableNote, /UNAVAILABLE, never passed/u);
+      assert.match(guide.unavailableNote, /specs\/<feature>\/evidence\//u, "the one admitted evidence location");
+      assert.match(guide.unavailableNote, /not browser-verified/u, "every criterion that was only unit-tested is named");
+      assert.equal(guide.evidenceClass, "static", "the keys the earlier pin reads are kept");
+      const degraded = preflightBrowserEvidence({ rootDir: root, fallbackEvidence: "static" });
+      assert.equal(degraded.status, "degraded", code);
+      assert.match(degraded.evidenceNote, /UNAVAILABLE, never passed/u, `${code}: the note is named when the fallback is declared too`);
+    }
+  } finally { for (const [, root] of cases) rmSync(root, { recursive: true, force: true }); }
+});
+
 // Each original sibling callback is registered individually; no envelope case.
-if (completionCases.length !== 9) throw new Error("Required completion declared case count drift");
+if (completionCases.length !== 10) throw new Error("Required completion declared case count drift");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

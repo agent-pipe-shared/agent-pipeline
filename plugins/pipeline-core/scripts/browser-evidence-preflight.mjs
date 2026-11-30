@@ -16,6 +16,7 @@ import { spawnSync } from "node:child_process";
 import { readFile } from "node:fs";
 import { createServer } from "node:http";
 import { extname, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { playwrightInstallCommand } from "../lib/browser-capability-readback.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
@@ -171,6 +172,7 @@ export function preflightBrowserEvidence({ rootDir = process.cwd(), requiredEvid
       testExecuted: false,
       installAttempted: false,
       detail: `Browser E2E is unavailable (${observed.state}); the caller explicitly selected ${fallbackEvidence} evidence instead.`,
+      evidenceNote: UNAVAILABLE_NOTE,
       exitCode: 2,
     });
   }
@@ -186,19 +188,28 @@ export function preflightBrowserEvidence({ rootDir = process.cwd(), requiredEvid
   return Object.freeze({
     ...unavailable(code, `Browser E2E is unavailable before any test ran (${observed.state}).${installSentence}`, { requiredEvidence, fallbackEvidence }),
     ...installFields,
-    fallbackGuidance: FALLBACK_GUIDANCE,
+    fallbackGuidance: fallbackGuidance(resolve(rootDir)),
     exitCode: 1,
   });
 }
 
 // C72 W2-RT2 (C12/C19): the sanctioned substitute for a static app is named instead of leaving `fallbackEvidence: null`
 // with nothing to do. It is guidance: the caller still declares the fallback, and the result stays degraded and non-zero.
-const FALLBACK_GUIDANCE = Object.freeze({
-  evidenceClass: "static",
-  declare: "rerun this preflight with --fallback-evidence static (or offline-behaviour for a local-only behaviour run)",
-  record: "record the evidence class as static (offline-behaviour when scripted without a browser) and that browser-e2e was unavailable; it is not a browser-e2e claim",
-  localServer: "startStaticEvidenceServer({ dir }) serves the static app on 127.0.0.1 with a free port and stop() releases it; a Chrome extension refuses file://, so open the printed url instead",
-});
+// C73 S5c (Claude greenfield 2026-11-30, 070_15): the way forward is named as FULL commands with the classes a fallback accepts (derived from BROWSER_EVIDENCE_CLASSES, never browser-e2e itself), and the evidence note: a browser
+// check that could not run is recorded as UNAVAILABLE in a report under the feature's evidence folder (the browser-verifier report path of templates/prompts/browser-verifier.md), never as passed.
+const UNAVAILABLE_NOTE = "record browser-e2e as UNAVAILABLE, never passed, in a report under specs/<feature>/evidence/ (the browser-verifier report path, templates/prompts/browser-verifier.md) and name every acceptance criterion that stays not browser-verified (only unit-tested or static)";
+const fallbackGuidance = (rootDir) => {
+  const acceptedFallbackClasses = BROWSER_EVIDENCE_CLASSES.filter((evidenceClass) => evidenceClass !== "browser-e2e");
+  return Object.freeze({
+    evidenceClass: "static",
+    declare: "rerun this preflight with --fallback-evidence static (or offline-behaviour for a local-only behaviour run)",
+    acceptedFallbackClasses,
+    commands: acceptedFallbackClasses.map((evidenceClass) => `node ${fileURLToPath(import.meta.url)} --root ${rootDir} --fallback-evidence ${evidenceClass}`),
+    unavailableNote: UNAVAILABLE_NOTE,
+    record: "record the evidence class as static (offline-behaviour when scripted without a browser) and that browser-e2e was unavailable; it is not a browser-e2e claim",
+    localServer: "startStaticEvidenceServer({ dir }) serves the static app on 127.0.0.1 with a free port and stop() releases it; a Chrome extension refuses file://, so open the printed url instead",
+  });
+};
 
 /** Starts a throwaway static file server on a free 127.0.0.1 port (never a fixed one: a stale server held the port in the field). Serves only files below `dir`. */
 export async function startStaticEvidenceServer({ dir } = {}) {

@@ -4229,3 +4229,50 @@ test("C73 S5a (3): an untracked proof-wait stop marker and an earlier verify-can
     assert.equal(readFileSync(join(f.root, marker), "utf8"), '{"proof":"p"}\n', "the marker is given back byte for byte");
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
+
+// ---- C73 S5c (AGY greenfield 2026-11-30, 070_15; AC-264 closest accepted criterion, PRD and Spec unchanged) ---------------------------------------------------------------------------
+// A close stopped before the acceptance (triage receipts pending, their overflow) and the agent decided to fix code: the one route back to `implementing` is named in the stop itself, as a command, never a PO override.
+const FIX_CODE_LINE = /to fix code instead: node (\S+) feature-package-plan --root (\S+) --manifest specs\/feature-abc\/lifecycle\.json --next-state implementing, then node \S+ feature-package-apply --root \S+ --manifest specs\/feature-abc\/lifecycle\.json --next-state implementing --plan-sha256 <the planSha256 the plan printed>/u;
+test("C73 S5c (1): the message module builds the one 'to fix code instead' line from the writer, root and manifest, on one line, without an override or a checkout", async () => {
+  const messages = await import("../lib/finish-feature-close-messages.mjs");
+  assert.equal(typeof messages.fixCodeInsteadLine, "function", "fixCodeInsteadLine is exported");
+  const line = messages.fixCodeInsteadLine({ stateWriter: "/p/pipeline-state.mjs", root: "/r", manifest: "specs/x/lifecycle.json" });
+  assert.match(line, /^to fix code instead: node \/p\/pipeline-state\.mjs feature-package-plan --root \/r --manifest specs\/x\/lifecycle\.json --next-state implementing, then node \/p\/pipeline-state\.mjs feature-package-apply --root \/r --manifest specs\/x\/lifecycle\.json --next-state implementing --plan-sha256 <the planSha256 the plan printed>/u);
+  assert.doesNotMatch(line, /\n/u, "one line");
+  assert.doesNotMatch(line, /override|human-decline/u, "no PO override and no decline (nobody declined) is named as the route");
+  assert.match(line, /no acceptance is recorded or signed/u, "the line says when the route applies");
+  assert.match(line, /do not commit them/u, "the close's own uncommitted outputs are left alone");
+});
+
+test("C73 S5c (1): the security triage stop names the route back to implementing in one line; the first line of the repair still says nothing is signed", () => {
+  const f = signatureFixture();
+  try {
+    const stopped = oneShotClose(f.input, { runCommand: withScanEvidence(f, [H2_FINDING]) });
+    assert.equal(stopped.stop.code, "ONESHOT-SECURITY-TRIAGE-PENDING", JSON.stringify(stopped).slice(0, 300));
+    const found = FIX_CODE_LINE.exec(stopped.stop.repair);
+    assert.ok(found !== null, stopped.stop.repair.slice(0, 900));
+    assert.equal(found[1], STATE_WRITER, "the real writer path");
+    assert.equal(stopped.stop.repair.split("\n").filter((line) => line.includes("to fix code instead:")).length, 1, "named once, on one line");
+    assert.doesNotMatch(stopped.stop.repair, /--human-decline/u, "a decline is the human's answer: it is not the route of an agent that decided to fix code");
+    nothingRecorded(f);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C73 S5c (1): the receipts overflow stop names the same route back, and its other wording is unchanged", async () => {
+  const many = signatureFixture();
+  try {
+    await writeReceipts(many, Array.from({ length: 9 }, (_, n) => receiptOf(fakeId(n + 10))));
+    const stopped = oneShotClose(many.input, { runCommand: withScanEvidence(many, Array.from({ length: 9 }, (_, n) => fakeFinding(n + 10))) });
+    assert.equal(stopped.stop.code, "ONESHOT-TRIAGE-RECEIPTS-OVERFLOW", JSON.stringify(stopped).slice(0, 300));
+    assert.ok(FIX_CODE_LINE.test(stopped.stop.repair), stopped.stop.repair.slice(0, 1200));
+    assert.match(stopped.stop.repair, /nothing was written; the signed acceptance lists every dismissal and never cuts one/u, "the old wording stays");
+    assert.equal(stopped.stop.repair.split("\n").filter((line) => line.includes("to fix code instead:")).length, 1);
+    nothingRecorded(many);
+  } finally { rmSync(many.root, { recursive: true, force: true }); }
+});
+
+test("C73 S5c (1): the file-length bound holds and the new line lives in the message module, not in finish-feature.mjs", () => {
+  const source = readFileSync(fileURLToPath(new URL("./finish-feature.mjs", import.meta.url)), "utf8");
+  assert.ok(source.split("\n").length <= 1000, "finish-feature.mjs stays within its file-length bound");
+  assert.doesNotMatch(source, /to fix code instead:/u, "the sentence is built in lib/finish-feature-close-messages.mjs");
+});

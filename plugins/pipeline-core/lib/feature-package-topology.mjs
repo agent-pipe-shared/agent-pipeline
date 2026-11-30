@@ -12,6 +12,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from 
 import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PLAN_LIFECYCLE_STATUSES } from "./plan-spec-state-v2.mjs";
+import { ACCEPTANCE_BEGIN } from "./close-acceptance-record-read.mjs";
 
 export const FEATURE_PACKAGE_SCHEMA = "pipeline.feature-package.v1";
 export const FEATURE_STATES = Object.freeze([...PLAN_LIFECYCLE_STATUSES, "verifying", "completed", "superseded", "abandoned", "retained"]);
@@ -272,6 +273,38 @@ export function featurePackageDigestRoute(rootDir = process.cwd(), manifestPath)
 }
 
 /**
+ * C73 S5c: is an acceptance of this feature on record, in any of the three places the close reads (the registered acceptance artifact, `acceptance.md`, the evidence fallback) or signed (the proof file)? Read from disk, fail closed:
+ * a file that exists but cannot be read counts as a record. The signing REQUEST the stop prints is no acceptance and is not looked at.
+ */
+function acceptanceOnRecord(root, manifestRel, featureId, candidate) {
+  const base = `specs/${featureId}`;
+  const places = [`${base}/acceptance.md`, `${base}/evidence/human-acceptance.md`];
+  try {
+    const entry = JSON.parse(readFileSync(join(root, manifestRel), "utf8")).artifacts.find((item) => item?.class === "acceptance");
+    if (typeof entry?.path === "string" && entry.path.startsWith(`${base}/`) && !entry.path.split("/").includes("..")) places.push(entry.path);
+  } catch { /* the default places still count */ }
+  for (const place of places) {
+    if (!existsSync(join(root, place))) continue;
+    try { if (readFileSync(join(root, place), "utf8").includes(ACCEPTANCE_BEGIN)) return place; } catch { return place; }
+  }
+  const evidenceProof = `${base}/evidence/acceptance-signature-proof.json`;
+  if (existsSync(join(root, evidenceProof))) return evidenceProof;
+  // Signed but not recorded yet: the PO's proof (plain or merged acceptance-and-push) lands in scratch/ next to its request and is copied into the evidence only when the rerun records it. It counts when its request names the candidate
+  // this package is bound to (scratch/ is untracked, so an old proof of another candidate must not close the route for good); a proof whose request cannot be read fails closed.
+  let names = [];
+  try { names = readdirSync(join(root, "scratch")).sort(); } catch { return null; }
+  for (const name of names) {
+    const found = /^(acceptance(?:-push)?)-proof-([a-f0-9]{16})\.json$/u.exec(name);
+    if (found === null) continue;
+    const requestPath = `scratch/${found[1]}-request-${found[2]}.json`;
+    let request = null;
+    try { request = JSON.parse(readFileSync(join(root, requestPath), "utf8")); } catch { return `${requestPath} (unreadable; the proof scratch/${name} sits beside it)`; }
+    if (request?.candidate?.commit === candidate?.commit && request?.candidate?.tree === candidate?.tree) return `scratch/${name}`;
+  }
+  return null;
+}
+
+/**
  * A non-mutating, idempotent transition preview by default. Application remains a
  * human-gated writer. `options.autoRebindMutable` (default false) is passed straight
  * through to the underlying `validateFeaturePackage` call (PHX-WP-MUTABLE-ARTIFACT-AUTOREBIND):
@@ -298,6 +331,12 @@ export function planFeaturePackageTransition(rootDir = process.cwd(), manifestPa
   // (the caller proves that from State, `options.correctionRoundFeatureId`). It goes to `implementing`; the second move to `verifying` rebinds the candidate as always.
   const returnsToCorrection = from === "completed" && nextState === "implementing"
     && typeof options?.correctionRoundFeatureId === "string" && options.correctionRoundFeatureId === checked.receipt.featureId;
+  // C73 S5c (AGY greenfield 2026-11-30, 070_15): a close that stopped BEFORE the acceptance (triage receipts pending or overflowing) left the package `completed`; the agent that then decides to fix code had no route back except a PO override.
+  // Not a correction round (nobody declined). The one more exit: the active feature with NO acceptance recorded or signed anywhere; never one with a record or a proof (that acceptance is never left).
+  const stoppedCloseShape = from === "completed" && nextState === "implementing" && !returnsToCorrection
+    && typeof options?.activeFeatureId === "string" && options.activeFeatureId === checked.receipt.featureId;
+  const acceptanceFound = stoppedCloseShape ? acceptanceOnRecord(resolve(rootDir), checked.receipt.manifest, checked.receipt.featureId, checked.receipt.candidate) : null;
+  const returnsFromStoppedClose = stoppedCloseShape && acceptanceFound === null;
   const admitted = new Set([
     "draft:awaiting-approval",
     "awaiting-approval:draft",
@@ -309,11 +348,11 @@ export function planFeaturePackageTransition(rootDir = process.cwd(), manifestPa
     "verifying:completed",
     "verifying:implementing",
   ]);
-  if (!admitted.has(`${from}:${nextState}`) && !requalifies && !returnsToCorrection) {
+  if (!admitted.has(`${from}:${nextState}`) && !requalifies && !returnsToCorrection && !returnsFromStoppedClose) {
     // 17 (AGY greenfield): the agent asked for implementing -> completed in one step and had to read this file to learn the chain.
     const next = [...admitted].filter((key) => key.startsWith(`${from}:`)).map((key) => key.slice(from.length + 1));
     return { schema: "pipeline.feature-package-transition-plan.v1", status: "rejected", reason: "invalid-transition", from, to: nextState,
-      repair: `a package moves one admitted step at a time (draft > awaiting-approval > approved > implementing > verifying > completed); from ${from} the admitted next states are ${next.length === 0 ? "none" : next.join(", ")}; plan and apply each step in turn${from === "completed" ? "; a completed package of the active feature returns to verifying only when HEAD has moved past its candidate, and to implementing only after a declined acceptance retired its Result (the close's decline route writes that step itself)" : ""}`, findings: [] };
+      repair: `a package moves one admitted step at a time (draft > awaiting-approval > approved > implementing > verifying > completed); from ${from} the admitted next states are ${next.length === 0 ? "none" : next.join(", ")}; plan and apply each step in turn${from === "completed" ? "; a completed package of the active feature returns to verifying only when HEAD has moved past its candidate, and to implementing only after a declined acceptance retired its Result (the close's decline route writes that step itself); a close that stopped before the acceptance may also return it to implementing, never while an acceptance is recorded or signed" : ""}`, findings: acceptanceFound === null ? [] : [`an acceptance is recorded or signed: ${acceptanceFound}`] };
   }
   // The first move into `verifying` binds the package candidate: no other verb writes it, and `verifying`/`completed`
   // require one (FTP-CANDIDATE). It is the current HEAD, and only when a registered, passing Verify evidence for exactly

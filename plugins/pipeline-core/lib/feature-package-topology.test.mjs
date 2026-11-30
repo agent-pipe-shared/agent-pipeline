@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: SUL-1.0
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { featurePackageArtifactPath, planFeaturePackageBootstrap, planFeaturePackageReconcile, planFeaturePackageTransition, validateFeaturePackage, validateFeatureTopology } from "./feature-package-topology.mjs";
 import { readFileSync } from "node:fs";
@@ -53,8 +52,61 @@ try {
     assert.equal(returned.candidate, undefined, "no candidate is bound on the way back; the move to verifying rebinds it");
     assert.equal(correction({}).reason, "invalid-transition", "without the proof of a correction round a completed package stays completed");
     assert.equal(correction({ correctionRoundFeatureId: "another-feature" }).reason, "invalid-transition", "a foreign feature is not in a correction round");
+    // C73 S5c: with an acceptance recorded the active feature alone is still no correction round (this pin is the original one, run on a package that has a record).
+    const acceptanceMark = "<!-- close-acceptance:begin -->\n## Human acceptance\n<!-- close-acceptance:end -->\n";
+    fileIn(root, `${c21Base}/evidence/human-acceptance.md`, acceptanceMark);
     assert.equal(correction({ activeFeatureId: c21 }).reason, "invalid-transition", "an active feature alone is not a correction round");
+    rmSync(join(root, c21Base, "evidence", "human-acceptance.md"));
     assert.match(correction({}).repair, /to implementing only after a declined acceptance/u);
+    // C73 S5c (Greenfield 2026-11-30, AGY 070_15; AC-264 closest, PRD and Spec unchanged): a close that stopped before the acceptance (triage receipts, their overflow) left the package `completed`, and the agent that decides to fix code had no
+    // route back to `implementing` except a PO override. The one admitted case: the ACTIVE feature and NO acceptance on record anywhere (neither of the three places nor a signature proof). Never a recorded or signed acceptance.
+    const stopped = correction({ activeFeatureId: c21 });
+    assert.equal(stopped.status, "preview", JSON.stringify(stopped)); assert.equal(stopped.from, "completed"); assert.equal(stopped.to, "implementing");
+    assert.equal(stopped.candidate, undefined, "no candidate is bound on the way back; the move to verifying rebinds it");
+    assert.equal(correction({ activeFeatureId: "another-feature" }).reason, "invalid-transition", "a foreign or closed feature stays completed");
+    assert.equal(correction({}).reason, "invalid-transition", "no active feature named");
+    fileIn(root, `${c21Base}/evidence/acceptance-signature-request.json`, "{}\n");
+    assert.equal(correction({ activeFeatureId: c21 }).status, "preview", "the signing request the stop itself printed is no acceptance");
+    for (const place of ["evidence/human-acceptance.md", "evidence/acceptance-signature-proof.json"]) {
+      fileIn(root, `${c21Base}/${place}`, place.endsWith("md") ? acceptanceMark : "{}\n");
+      const refused = correction({ activeFeatureId: c21 });
+      assert.equal(refused.reason, "invalid-transition", `${place}: a recorded or signed acceptance is never left`);
+      assert.match(refused.repair, /acceptance is recorded or signed/u, "and the refusal says why");
+      rmSync(join(root, c21Base, "evidence", place.split("/")[1]));
+    }
+    // SIGNED but not yet recorded: the PO's proof lands in scratch/ first and the close copies it into the evidence folder only when the rerun with --acceptance-proof records it. Bound to the candidate the package is bound to,
+    // never to file existence (scratch/ is untracked and old proofs stay there): a proof for another candidate leaves the route open, a proof beside an unreadable request refuses and names the file.
+    {
+      const scratch = (name, text) => fileIn(root, `scratch/${name}`, text);
+      const requestFor = (candidate) => `${JSON.stringify({ schema: "pipeline.feature-acceptance-request.v1", featureId: c21, candidate })}\n`;
+      const hex = "0123456789abcdef";
+      try {
+        scratch(`acceptance-proof-${hex}.json`, "{}\n"); scratch(`acceptance-request-${hex}.json`, requestFor(newHead));
+        assert.equal(correction({ activeFeatureId: c21 }).status, "preview", "a proof signed for another candidate does not close the route (scratch/ keeps old proofs)");
+        scratch(`acceptance-request-${hex}.json`, requestFor(oldCandidate));
+        const signed = correction({ activeFeatureId: c21 });
+        assert.equal(signed.reason, "invalid-transition", "a proof signed for the candidate this package is bound to is a signed acceptance, recorded or not");
+        assert.match(signed.repair, /acceptance is recorded or signed/u); assert.match(signed.findings.join("\n"), new RegExp(`scratch/acceptance-proof-${hex}\\.json`, "u"), "and the refusal names the proof");
+        rmSync(join(root, "scratch"), { recursive: true, force: true });
+        const mergedHex = "fedcba9876543210";
+        scratch(`acceptance-push-proof-${mergedHex}.json`, "{}\n"); scratch(`acceptance-push-request-${mergedHex}.json`, requestFor(oldCandidate));
+        assert.equal(correction({ activeFeatureId: c21 }).reason, "invalid-transition", "the merged acceptance-and-push proof counts the same way");
+        rmSync(join(root, "scratch"), { recursive: true, force: true });
+        scratch(`acceptance-proof-${hex}.json`, "{}\n");
+        const unreadable = correction({ activeFeatureId: c21 });
+        assert.equal(unreadable.reason, "invalid-transition", "a proof without a readable request fails closed");
+        assert.match(unreadable.findings.join("\n"), new RegExp(`scratch/acceptance-request-${hex}\\.json`, "u"), "and names the request that could not be read");
+      } finally { rmSync(join(root, "scratch"), { recursive: true, force: true }); }
+      assert.equal(correction({ activeFeatureId: c21 }).status, "preview", "no scratch folder: the route is open again");
+    }
+    // The registered acceptance artifact is the third place: a package whose acceptance.md carries the record.
+    {
+      const signedId = "signed-feature"; const signedBase = `specs/${signedId}`;
+      const art = (klass, name, authority, mutability, retention, bytes = `${klass}\n`) => ({ class: klass, ...file(`${signedBase}/${name}`, bytes), authority, mutability, retention });
+      file(`${signedBase}/lifecycle.json`, `${JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: signedId, rigor: 2 }, state: "completed", artifacts: [art("prd", "prd.md", true, "mutable", "active"), art("spec", "spec.md", true, "mutable", "active"), art("acceptance", "acceptance.md", true, "mutable", "active", acceptanceMark), art("result", "result.md", true, "append-only", "retain"), art("candidate-evidence", "evidence/verify.json", false, "immutable", "retain", passing(newHead))], candidate: oldCandidate, supersedes: null })}\n`);
+      const refused = planFeaturePackageTransition(root, `${signedBase}/lifecycle.json`, "implementing", { activeFeatureId: signedId });
+      assert.equal(refused.reason, "invalid-transition", JSON.stringify(refused));
+    }
   }
   const bootstrapId = "bootstrap-feature";
   const bootstrapBase = `specs/${bootstrapId}`;

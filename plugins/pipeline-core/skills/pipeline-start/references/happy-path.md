@@ -179,6 +179,8 @@ Owner: `docs/push-release-flow.md`, section "Releasing a consumer project". A co
 | Signing preparation | the agent runs every preparation step; only the sign-off is the PO's | the agent runs every preparation step; only the sign-off is the PO's | the agent runs every preparation step; only the sign-off is the PO's |
 | Observation boundary | tool-level only (main session and dispatched subagent share one hook; admitted `node` scripts can still read outside the repo); not covered: unhooked native reads, plugin scripts reading own inputs, or OS boundaries (use a container/dedicated user/read-only mounts if needed) | tool-level only where the guard runs; spawned worker scripts outside the repo are unmeasured; not covered: unhooked native reads, plugin scripts reading own inputs, or OS boundaries (OS encapsulation recommended, not built) | tool-level only on calls admitted by prepare; `node` reads outside the repo are unmeasured; not covered: unhooked native reads, plugin scripts reading own inputs, or OS boundaries (OS encapsulation recommended, not built) |
 
+Observation boundary, in one line: enforced: the tool-call guard (hooked tool calls only); not enforced: process-level reads (an admitted `node` script reads outside the repo unmeasured), unhooked native reads and OS isolation (recommended, not built); a consumer project reports observationGovernance `not-applicable`, which means no mechanism is installed there, not that a boundary is enforced.
+
 A missing row has no source here; ask the PO instead of assuming. Machine-readable source: `runner-capabilities.mjs --runner <claude|codex|antigravity>`.
 
 ## Gaps this guide does not close

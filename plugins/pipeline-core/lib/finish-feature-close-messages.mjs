@@ -152,6 +152,12 @@ export function qualityGapsOf({ root, stageZero, testFirst }) {
   try { readmeSkeleton = readmeSkeletonOpen({ exists: (path) => existsSync(resolve(root, path)), readBytes: (path) => readFileSync(resolve(root, path)) }); } catch { readmeSkeleton = false; }
   return acceptanceQualityGaps({ missingRed: testFirst?.dispatches ?? [], stageZeroWithoutTest: (stageZero?.commits ?? []).map((entry) => entry.commit), readmeSkeleton });
 }
+// C73 S5c (AGY greenfield 2026-11-30, 070_15): a stop BEFORE the acceptance (triage receipts pending or overflowing) named no way back to `implementing` for an agent that decides to fix code; the PO had to sign an override for the Pipeline's own
+// uncommitted close write. The decline is no route (it records the HUMAN's literal answer, and nobody was asked). The route is the package transition the planner admits while no acceptance is recorded or signed (lib/feature-package-topology.mjs).
+export function fixCodeInsteadLine({ stateWriter, root, manifest }) {
+  const flags = `--root ${root} --manifest ${manifest} --next-state implementing`;
+  return `to fix code instead: node ${stateWriter} feature-package-plan ${flags}, then node ${stateWriter} feature-package-apply ${flags} --plan-sha256 <the planSha256 the plan printed> (admitted while no acceptance is recorded or signed; a plan with status noop means the package already says implementing, skip the apply; the close's own uncommitted outputs, the package record and the Verify evidence, stay as they are: do not commit them or check them out, the rerun discards and rewrites them); then commit the fix, run a Critic delta round on the new candidate and rerun the identical command with the new packet`;
+}
 export const closeQualityGaps = ({ root, featureId, runner }) => qualityGapsOf({ root, stageZero: stageZeroCommitsWithoutTest({ root, featureId, runner }), testFirst: testFirstBriefedWithoutEvidence({ root, featureId }) });
 
 // C28 (AC-108, WSL run): the tracked, redacted projection of the feature's dispatches (briefing texts with digests, dispatch records) goes into the feature's evidence directory, so it travels in the

@@ -345,6 +345,21 @@ test("C73 S5a: readmeSkeletonOpen is true only while the README still carries th
   assert.equal(rows(full({ exists: (path) => path === "README.md", readBytes: () => Buffer.from("Not filled yet.") }))["readme-filled"].status, "missing", "and still says missing for the skeleton");
 });
 
+// C73 S5c (Claude greenfield 2026-11-30; AC-264 closest accepted criterion, PRD and Spec unchanged): the consumer readback said 'documented/implicit, no enforced mechanism'; the reference states in ONE line what the boundary enforces and what it does not. Text only.
+test("C73 S5c (3): the happy-path reference states in one line what the observation boundary enforces and what it does not, and says the consumer's not-applicable is no mechanism", async () => {
+  const { readFileSync } = await import("node:fs");
+  const text = readFileSync(new URL("../skills/pipeline-start/references/happy-path.md", import.meta.url), "utf8");
+  const found = text.split("\n").filter((line) => line.startsWith("Observation boundary, in one line:"));
+  assert.equal(found.length, 1, "exactly one such line");
+  const line = found[0];
+  assert.match(line, /enforced: the tool-call guard/u, "what is enforced");
+  assert.match(line, /not enforced: .*process-level reads/u, "what is not");
+  assert.match(line, /OS isolation/u);
+  assert.match(line, /observationGovernance `not-applicable`/u, "a consumer reads not-applicable");
+  assert.match(line, /no mechanism is installed/u, "and that is no enforced mechanism");
+  assert.equal(text.indexOf("| Observation boundary |") < text.indexOf(line), true, "the line follows the table row it summarises");
+});
+
 test("AC-239 audit index: paths with sha256 only where the file exists", () => {
   const bytes = { "specs/feature/prd.md": "p", [SEC]: "s" };
   const index = buildAuditIndex({
