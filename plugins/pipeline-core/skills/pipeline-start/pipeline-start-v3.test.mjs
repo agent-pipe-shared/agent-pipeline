@@ -137,7 +137,8 @@ assert.match(core, /input received\n   after a short kickoff goal has already in
 assert.match(core, /do not;? ?\n?\s*reduce it to a new short kickoff goal or merely promise to remember it/u);
 assert.match(core, /Read back `resume-hint\.mjs inspect` after a\n   successful capture/u);
 
-assert.match(core, /load `references\/resume-hint\.md` before capture or consumption/u);
+// C72b R3 added `(and `activationResume`)` to the skill sentence; the pin follows the text (C73 int fix).
+assert.match(core, /load `references\/resume-hint\.md`(?: \(and `activationResume`\))? before capture or consumption/u);
 assert.match(all, /checkpoint-origin material chunks are the original\nproduct-material record/u);
 assert.match(all, /retain their bytes and capture order, do not\nrecapture an existing chunk merely to satisfy a tool ritual/u);
 assert.match(all, /answered onboarding values separate from product requirements/u);
