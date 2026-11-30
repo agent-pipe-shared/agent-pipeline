@@ -1,0 +1,390 @@
+diff --git a/plugins/pipeline-core/lib/finish-feature-close-messages.mjs b/plugins/pipeline-core/lib/finish-feature-close-messages.mjs
+index 6de6c8fb45a8a03ac3885c4b3f733a121d3ba8f1..f2cfa41d4ce57a7bce60ba425618e1fe31344675 100644
+--- a/plugins/pipeline-core/lib/finish-feature-close-messages.mjs
++++ b/plugins/pipeline-core/lib/finish-feature-close-messages.mjs
+@@ -160,7 +160,7 @@ export function qualityGapsOf({ root, stageZero, testFirst }) {
+ // uncommitted close write. The decline is no route (it records the HUMAN's literal answer, and nobody was asked). The route is the package transition the planner admits while no acceptance is recorded or signed (lib/feature-package-topology.mjs).
+ export function fixCodeInsteadLine({ stateWriter, root, manifest }) {
+   const flags = `--root ${root} --manifest ${manifest} --next-state implementing`;
+-  return `to fix code instead: node ${stateWriter} feature-package-plan ${flags}, then node ${stateWriter} feature-package-apply ${flags} --plan-sha256 <the planSha256 the plan printed> (admitted while no acceptance is recorded or signed; a plan with status noop means the package already says implementing, skip the apply; the close's own uncommitted outputs, the package record and the Verify evidence, stay as they are: do not commit them or check them out, the rerun discards and rewrites them); then commit the fix, run a Critic delta round on the new candidate and rerun the identical command with the new packet`;
++  return `to fix code instead: node ${stateWriter} feature-package-plan ${flags}, then node ${stateWriter} feature-package-apply ${flags} --plan-sha256 <the planSha256 the plan printed> (admitted while no acceptance is recorded or signed; a plan with status noop means the package already says implementing, skip the apply; the stop itself restored the tracked package record, and the untracked Verify and scan evidence stay as they are: do not commit them or check them out, the rerun discards and rewrites them); then commit the fix, run a Critic delta round on the new candidate and rerun the identical command with the new packet`;
+ }
+ export const closeQualityGaps = ({ root, featureId, runner }) => qualityGapsOf({ root, stageZero: stageZeroCommitsWithoutTest({ root, featureId, runner }), testFirst: testFirstBriefedWithoutEvidence({ root, featureId }) });
+ 
+diff --git a/plugins/pipeline-core/lib/security-triage-receipt.mjs b/plugins/pipeline-core/lib/security-triage-receipt.mjs
+index 9a294c337c0d91456ab2855b1f8ba70f56251bcb..163ffdd70d9f1d70ea5b7f56a02e8544298440b7 100644
+--- a/plugins/pipeline-core/lib/security-triage-receipt.mjs
++++ b/plugins/pipeline-core/lib/security-triage-receipt.mjs
+@@ -109,16 +109,47 @@ export function triageReceiptRows(root, now = new Date()) {
+ export const TRIAGE_DISMISSAL_PREFIX = "dismissed security finding";
+ const MAX_CHECK_LINE = 200;
+ export function dismissalCheckLines(root, now = new Date()) {
++  return [...new Set([...dismissalGroups(root, now).values()].map(groupLine))];
++}
++
++/**
++ * C73 G13 (AG4, AGY greenfield 2026-11-30): eleven accepted dismissals of one rule hit the cap of 8 as eleven lines. The acceptance now lists dismissals AGGREGATED per rule and file: the cap bounds lines, never findings.
++ * The standing dismissals of the current scan are grouped by tool, rule and path. A group of one finding is the single-finding line of before; a larger group is ONE line that names the count, the rule, the file, the reasons and
++ * a digest of the sorted finding ids (the signed list binds the exact id set: another finding of the same rule and file is another line), with as many ids as fit the line bound. Every id stays in the committed receipt file.
++ * Without readable scan evidence the rule and file are unknown, so each dismissal is its own group.
++ */
++function dismissalGroups(root, now) {
+   const latest = latestReceipts(root); // the file only appends, so the LAST receipt of a finding is its standing decision: a later `fixed` retires an earlier dismissal; C73 G10a: an expired dismissal is no standing dismissal
+   // C72 W3-CL2 (W1-F1 follow-up): a receipt whose finding left the CURRENT scan is retired, so the list (and its bound of 8) counts this close's dismissals, not every one ever recorded.
+   // Without readable scan evidence nothing can be said to have left it, so nothing is retired.
+-  let current = null;
+-  try { const document = JSON.parse(readFileSync(join(root, EVIDENCE_PATH), "utf8")); if (Array.isArray(document?.findings)) current = new Set(document.findings.map(securityFindingId)); } catch { current = null; }
+-  const lines = [...latest.values()].filter((entry) => entry.decision === "accepted-with-reason" && !dismissalExpired(entry, now) && (current === null || current.has(entry.findingId))).map((entry) => {
+-    const line = `${TRIAGE_DISMISSAL_PREFIX} ${entry.findingId} (${entry.decision}): ${entry.reason.replace(/[\u0000-\u001f\u007f\s]+/gu, " ").trim()}`;
+-    return line.length > MAX_CHECK_LINE ? `${line.slice(0, MAX_CHECK_LINE - 3).trimEnd()}...` : line;
+-  });
+-  return [...new Set(lines)];
++  let byId = null;
++  try { const document = JSON.parse(readFileSync(join(root, EVIDENCE_PATH), "utf8")); if (Array.isArray(document?.findings)) byId = new Map(document.findings.map((finding) => [securityFindingId(finding), finding])); } catch { byId = null; }
++  const groups = new Map();
++  for (const entry of latest.values()) {
++    if (entry.decision !== "accepted-with-reason" || dismissalExpired(entry, now) || (byId !== null && !byId.has(entry.findingId))) continue;
++    const finding = byId?.get(entry.findingId) ?? null;
++    const key = finding === null ? entry.findingId : groupKeyOf(finding);
++    if (!groups.has(key)) groups.set(key, { finding, members: [] });
++    groups.get(key).members.push(entry);
++  }
++  return groups;
++}
++/** The rule-and-file key of an acceptance line (tool, rule, root-relative path). */
++const groupKeyOf = (finding) => [finding?.tool, finding?.rule, String(finding?.path ?? "").replaceAll("\\", "/")].map(String).join("\0");
++const oneLine = (text) => String(text).replace(/[\u0000-\u001f\u007f\s]+/gu, " ").trim();
++const clipLine = (line) => (line.length > MAX_CHECK_LINE ? `${line.slice(0, MAX_CHECK_LINE - 3).trimEnd()}...` : line);
++function groupLine({ finding, members }) {
++  if (members.length === 1) return clipLine(`${TRIAGE_DISMISSAL_PREFIX} ${members[0].findingId} (${members[0].decision}): ${oneLine(members[0].reason)}`);
++  const ids = members.map((entry) => entry.findingId).sort();
++  const digest = createHash("sha256").update(ids.join("\n")).digest("hex").slice(0, 12);
++  const path = oneLine(String(finding?.path ?? "an unknown file").replaceAll("\\", "/"));
++  const where = path.length > 60 ? `...${path.slice(-57)}` : path;
++  const head = clipLine([`${TRIAGE_DISMISSAL_PREFIX}s (${ids.length} accepted-with-reason)`, oneLine(finding?.rule ?? "unknown rule").slice(0, 60), "in", where, `[ids ${digest}]`].join(" "));
++  const reasons = [...new Set(members.map((entry) => oneLine(entry.reason)))].join(" | ");
++  const withReasons = clipLine(`${head}: ${reasons.length > 70 ? `${reasons.slice(0, 67).trimEnd()}...` : reasons}`);
++  const room = MAX_CHECK_LINE - withReasons.length - 8;
++  const fit = Math.max(0, Math.min(ids.length, Math.floor((room - 12) / 20)));
++  return fit === 0 ? withReasons : clipLine(`${withReasons} (${ids.slice(0, fit).join(" ")}${fit < ids.length ? ` +${ids.length - fit} more` : ""})`);
+ }
+ 
+ /**
+@@ -132,17 +163,24 @@ export const MAX_ACCEPTED_TRIAGE_ENTRIES = 8;
+  * be fixed (a finding that left the scan is no dismissal) so that at most the limit are accepted. The same text serves the scan's pending lines, the close's triage stop and the recording warning.
+  */
+ export function triageLimitSentence(root, now = new Date()) {
+-  const open = untriagedFindings(root, now).length;
+-  const standing = dismissalCheckLines(root, now).length;
+-  if (open + standing <= MAX_ACCEPTED_TRIAGE_ENTRIES) return null;
+-  return `${open} findings need triage; acceptance admits at most ${MAX_ACCEPTED_TRIAGE_ENTRIES} accepted-with-reason entries${standing > 0 ? ` (${standing} already recorded)` : ""}: fix at least ${open + standing - MAX_ACCEPTED_TRIAGE_ENTRIES} of them, or the acceptance cannot list every dismissal`;
++  // C73 G13: the limit bounds acceptance LINES, which are one per rule and file, so the open findings are counted by the group they would join or open.
++  const open = untriagedFindings(root, now);
++  const groups = dismissalGroups(root, now);
++  const standing = [...groups.values()].reduce((sum, group) => sum + group.members.length, 0);
++  const lines = new Set([...groups.keys(), ...open.map(groupKeyOf)]).size;
++  if (lines <= MAX_ACCEPTED_TRIAGE_ENTRIES) return null;
++  const shared = lines === open.length + standing ? "" : `; dismissals of one rule in one file share one acceptance line, so ${lines} lines would result and fixing every finding of a rule-and-file group removes its line`;
++  return `${open.length} findings need triage; acceptance admits at most ${MAX_ACCEPTED_TRIAGE_ENTRIES} accepted-with-reason entries${standing > 0 ? ` (${standing} already recorded)` : ""}: fix at least ${lines - MAX_ACCEPTED_TRIAGE_ENTRIES} of them, or the acceptance cannot list every dismissal${shared}`;
+ }
+ 
+-/** C73 S5a: the sentence for a receipt that has just been recorded past the limit (null while the dismissals standing in the current scan fit): the receipt stays recorded, the acceptance cannot list it. */
++/** C73 S5a: the sentence for a receipt that has just been recorded past the limit (null while the dismissals standing in the current scan fit): the receipt stays recorded, the acceptance cannot list it. C73 G13: it counts aggregated lines. */
+ export function triageLimitExceededSentence(root, now = new Date()) {
+-  const standing = dismissalCheckLines(root, now).length;
+-  if (standing <= MAX_ACCEPTED_TRIAGE_ENTRIES) return null;
+-  return `${standing} accepted-with-reason entries are recorded, but acceptance admits at most ${MAX_ACCEPTED_TRIAGE_ENTRIES}: fix at least ${standing - MAX_ACCEPTED_TRIAGE_ENTRIES} of those findings (a finding that left the scan is no dismissal), or the close stops with ONESHOT-TRIAGE-RECEIPTS-OVERFLOW`;
++  const groups = dismissalGroups(root, now);
++  const standing = [...groups.values()].reduce((sum, group) => sum + group.members.length, 0);
++  const lines = groups.size;
++  if (lines <= MAX_ACCEPTED_TRIAGE_ENTRIES) return null;
++  const shared = lines === standing ? "" : ` (${standing} dismissed findings make ${lines} acceptance lines, one per rule and file; fixing every finding of a rule-and-file group removes its line)`;
++  return `${lines} accepted-with-reason entries are recorded, but acceptance admits at most ${MAX_ACCEPTED_TRIAGE_ENTRIES}${shared}: fix at least ${lines - MAX_ACCEPTED_TRIAGE_ENTRIES} of those findings (a finding that left the scan is no dismissal), or the close stops with ONESHOT-TRIAGE-RECEIPTS-OVERFLOW`;
+ }
+ 
+ /**
+diff --git a/plugins/pipeline-core/lib/security-triage-receipt.test.mjs b/plugins/pipeline-core/lib/security-triage-receipt.test.mjs
+index 99f2322f2944f6ed720bf45a4d8b94f61147813d..95009bf3e5e3a9f136b80d43ba48fcbf30561be2 100644
+--- a/plugins/pipeline-core/lib/security-triage-receipt.test.mjs
++++ b/plugins/pipeline-core/lib/security-triage-receipt.test.mjs
+@@ -81,3 +81,83 @@ test("C73 G10a: the expiry bounds only the dismissal count of the acceptance lim
+   assert.equal(lib.dismissalCheckLines(root, new Date(T0.getTime() + 2 * DAY)).length, 0);
+   assert.equal(lib.triageLimitExceededSentence(root, new Date(T0.getTime() + 2 * DAY)), null);
+ });
++
++// C73 G13 (AG4; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged): the acceptance list carries dismissals AGGREGATED per rule and file, so the cap of 8 bounds lines, never single findings.
++const RULE = "pipeline-default-dom-sink";
++const domFinding = (path, line) => ({ tool: "semgrep", rule: RULE, severity: "medium", path, line });
++// eleven findings of ONE rule in three files (4 + 4 + 3)
++const ELEVEN = [...[1, 2, 3, 4].map((n) => domFinding("src/a.js", n)), ...[1, 2, 3, 4].map((n) => domFinding("src/b.js", n)), ...[1, 2, 3].map((n) => domFinding("src/c.js", n))];
++function projectOf(t, findings) {
++  const root = mkdtempSync(join(tmpdir(), "triage-aggregate-"));
++  t.after(() => rmSync(root, { recursive: true, force: true }));
++  mkdirSync(join(root, "evidence"), { recursive: true });
++  writeFileSync(join(root, "evidence", "security-latest.json"), JSON.stringify({ findings, execution: null }));
++  return root;
++}
++const idsOf = (findings) => findings.map((finding) => lib.securityFindingId(finding));
++
++test("C73 G13 (2): eleven dismissals of one rule in three files are three acceptance lines; each line names the count, rule and file and stays inside the line bound; every finding id stays in the receipt file", (t) => {
++  const root = projectOf(t, ELEVEN);
++  writeRows(root, idsOf(ELEVEN).map((findingId) => row(findingId, "accepted-with-reason")));
++  const lines = lib.dismissalCheckLines(root, T0);
++  assert.equal(lines.length, 3, lines.join("\n"));
++  for (const [line, path, count] of [[lines.find((entry) => entry.includes("src/a.js")), "src/a.js", 4], [lines.find((entry) => entry.includes("src/b.js")), "src/b.js", 4], [lines.find((entry) => entry.includes("src/c.js")), "src/c.js", 3]]) {
++    assert.ok(typeof line === "string", `a line for ${path}`);
++    assert.ok(line.startsWith(lib.TRIAGE_DISMISSAL_PREFIX), "the prefix the close filters on stays");
++    assert.ok(line.includes(RULE) && line.includes("accepted-with-reason") && new RegExp(`\\b${count}\\b`, "u").test(line), line);
++    assert.ok(line.length <= 200, `${line.length} characters`);
++  }
++  assert.equal(lib.readTriageReceipts(root).receipts.length, 11, "no dismissal is dropped from the receipt file");
++  assert.equal(lib.triageLimitExceededSentence(root, T0), null, "three lines fit the cap of 8");
++});
++
++test("C73 G13 (2): the aggregated line binds the exact id set: the same count with one other finding is another line, and a group of one keeps today's single-finding line", (t) => {
++  const root = projectOf(t, ELEVEN);
++  const ids = idsOf(ELEVEN);
++  writeRows(root, [ids[0], ids[1]].map((findingId) => row(findingId, "accepted-with-reason")));
++  const first = lib.dismissalCheckLines(root, T0);
++  writeRows(root, [ids[0], ids[2]].map((findingId) => row(findingId, "accepted-with-reason")));
++  const second = lib.dismissalCheckLines(root, T0);
++  assert.equal(first.length, 1); assert.equal(second.length, 1);
++  assert.notEqual(first[0], second[0], "swapping one finding for another of the same rule and file changes the signed line");
++  writeRows(root, [row(ids[0], "accepted-with-reason")]);
++  assert.deepEqual(lib.dismissalCheckLines(root, T0), [`${lib.TRIAGE_DISMISSAL_PREFIX} ${ids[0]} (accepted-with-reason): reviewed`], "one finding: the exact line of before");
++});
++
++test("C73 G13 (2): a later fixed receipt leaves the group; different reasons of one group are all named; two rules in one file are two lines; no scan evidence means no grouping", (t) => {
++  const root = projectOf(t, [...ELEVEN.slice(0, 3), { ...domFinding("src/a.js", 9), rule: "pipeline-default-sql-string-build" }]);
++  const ids = idsOf([...ELEVEN.slice(0, 3), { ...domFinding("src/a.js", 9), rule: "pipeline-default-sql-string-build" }]);
++  writeRows(root, [row(ids[0], "accepted-with-reason", { reason: "output is escaped by the template" }), row(ids[1], "accepted-with-reason", { reason: "the value is a constant" }), row(ids[2], "accepted-with-reason"), row(ids[2], "fixed"), row(ids[3], "accepted-with-reason")]);
++  const lines = lib.dismissalCheckLines(root, T0);
++  assert.equal(lines.length, 2, lines.join("\n"));
++  const group = lines.find((entry) => entry.includes(RULE));
++  assert.ok(group.includes("output is escaped by the template") && group.includes("the value is a constant"), group);
++  assert.ok(/\b2\b/u.test(group), "the fixed finding is no member of the group");
++  const bare = mkdtempSync(join(tmpdir(), "triage-aggregate-bare-")); t.after(() => rmSync(bare, { recursive: true, force: true }));
++  writeRows(bare, [row(ids[0], "accepted-with-reason"), row(ids[1], "accepted-with-reason")]);
++  assert.equal(lib.dismissalCheckLines(bare, T0).length, 2, "without scan evidence the rule and file are unknown: nothing is grouped");
++});
++
++test("C73 G13 (2): the recording warning counts aggregated lines: eleven dismissals in nine files exceed the cap by one and say how the lines come about", (t) => {
++  const findings = ELEVEN.map((finding, index) => domFinding(`src/file${Math.min(index, 8)}.js`, index + 1)); // 8 files of one finding and a ninth file of three
++  const root = projectOf(t, findings);
++  writeRows(root, idsOf(findings).map((findingId) => row(findingId, "accepted-with-reason")));
++  const sentence = lib.triageLimitExceededSentence(root, T0) ?? "";
++  assert.match(sentence, /^9 accepted-with-reason entries are recorded, but acceptance admits at most 8/u, sentence);
++  assert.match(sentence, /11 dismissed findings make 9 acceptance lines/u, sentence);
++  assert.match(sentence, /fix at least 1 of those findings/u, sentence);
++});
++
++test("C73 G13 (2): the early limit sentence counts aggregated lines: eleven open findings in three files fit; eleven in eleven files name the count; open findings join the standing group of their rule and file", (t) => {
++  const grouped = projectOf(t, ELEVEN);
++  assert.equal(lib.triageLimitSentence(grouped, T0), null, "three rule-and-file lines would result");
++  const spread = projectOf(t, ELEVEN.map((finding, index) => domFinding(`src/view${index}.js`, index + 1)));
++  assert.match(lib.triageLimitSentence(spread, T0) ?? "", /^11 findings need triage; acceptance admits at most 8 accepted-with-reason entries: fix at least 3/u);
++  const joined = projectOf(t, [...ELEVEN.slice(0, 4), ...ELEVEN.map((finding, index) => domFinding(`src/other${index}.js`, index + 1)).slice(0, 8)]);
++  writeRows(joined, idsOf(ELEVEN.slice(0, 4)).map((findingId) => row(findingId, "accepted-with-reason")));
++  assert.match(lib.triageLimitSentence(joined, T0) ?? "", /fix at least 1\b/u, "four standing dismissals of one file are ONE line; with eight open files that is nine lines, one over the cap");
++  writeRows(joined, idsOf(ELEVEN.slice(0, 4)).map((findingId) => row(findingId, "accepted-with-reason")));
++  const room = projectOf(t, [...ELEVEN.slice(0, 4), ...ELEVEN.map((finding, index) => domFinding(`src/other${index}.js`, index + 1)).slice(0, 7)]);
++  writeRows(room, idsOf(ELEVEN.slice(0, 4)).map((findingId) => row(findingId, "accepted-with-reason")));
++  assert.equal(lib.triageLimitSentence(room, T0), null, "one standing line plus seven open files is eight lines: it fits");
++});
+diff --git a/plugins/pipeline-core/scripts/finish-feature-support.mjs b/plugins/pipeline-core/scripts/finish-feature-support.mjs
+index 08ac844e42111f5dd59f96b6878c7d023bdb4907..4161348070eb2a5bbac3495f341016657120badb 100644
+--- a/plugins/pipeline-core/scripts/finish-feature-support.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature-support.mjs
+@@ -489,5 +489,24 @@ export function parse(argv) {
+   return { rootDir: value["--root"] ?? process.cwd(), by: value["--by"], architectureImpact: value["--architecture-impact"], auditRequest: value["--audit-request"], criticVerifyLifecycle: value["--critic-verify-lifecycle"], continuityCloseRequest: value["--continuity-close-request"] ?? null, resumeLifecycleId: value["--resume-lifecycle-id"] ?? null };
+ }
+ 
++/**
++ * C73 G13 (AG4, AGY greenfield 2026-11-30): a stop BEFORE the acceptance is asked leaves no uncommitted tracked change of the close's own writing. The candidate Verify stages move the package manifest to `completed`; a stop
++ * after them (the pending triage, a refused register or package move) and the typed overflow stop of a rerun (it comes before the rerun's own discard of an earlier call's leftovers) used to leave
++ * that tracked change behind, and the next native Goldfish dispatch refused it as uncommitted. The tracked own outputs are restored to the committed bytes, and only when EVERY tracked dirty path is one of them (a
++ * person's tracked change in the tree means the stop cannot tell what is whose, so nothing is touched). Untracked evidence stays: the scan evidence is what a `fixed` receipt is recorded against, and untracked
++ * files never block a dispatch. The stops that ask for the acceptance (the question, the signature request and its refusals) keep their evidence on purpose: the rerun with the answer or the proof reuses it.
++ */
++const STOP_RESTORES = new Set(["security-triage", "register-verify-evidence", "critic-verify-lifecycle", "critic-standing", "critic-acknowledgement", "gate-changes"]);
++export function restoreBeforeAcceptanceStop({ runner, featureId, stage, code }) {
++  if (!STOP_RESTORES.has(stage) && !String(stage).startsWith("feature-package-") && code !== "ONESHOT-TRIAGE-RECEIPTS-OVERFLOW") return [];
++  const own = new Set([`specs/${featureId}/lifecycle.json`, `specs/${featureId}/evidence/verify-candidate.json`, `specs/${featureId}/evidence/audit-request.json`, `specs/${featureId}/evidence/close-request.json`]);
++  const status = runner("git", ["status", "--porcelain=v1", "--untracked-files=no"]);
++  if (status?.status !== 0) return [];
++  const dirty = String(status.stdout ?? "").split("\n").filter((line) => line !== "").map((line) => line.slice(3));
++  if (dirty.length === 0 || !dirty.every((path) => own.has(path))) return [];
++  for (const path of dirty) runner("git", ["checkout", "--", path]);
++  return dirty;
++}
++
+ // C32 (Codex greenfield report): a lone --help prints the usage and exits zero, like the other scripts of the close.
+ export const FINISH_HELP = "Usage: finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--critic-packet-id <32-hex>] [--resume-lifecycle-id <id>] [--open-check \"<check>\" ...] [--human-acceptance \"<the fixed yes form>\" | --human-decline \"<the human's literal answer>\"] [--sbom-override-proof scratch/sbom-override-proof-<16 hex>.json] [--acceptance-proof scratch/acceptance-proof-<16 hex>.json] [--started-note \"<one line: how you really started the result>\"] [--stage] [--full-output]\n       finish-feature.mjs --root <repo> --by <name> --architecture-impact <value> --audit-request <repo-relative-json> --critic-verify-lifecycle <receipt-id> [--continuity-close-request <repo-relative-json>] [--resume-lifecycle-id <id>]\nThe first form is the normal close on every runner: it collects the evidence itself and stops with the next step; the second takes every input already at hand. Each prints one JSON object on stdout; a stop prints its repair on stderr and exits 2. The first form prints a compact object (the report parts a reader of details needs are in scratch/finish-feature-details.json, named by its details key); --full-output prints the whole object.";
+diff --git a/plugins/pipeline-core/scripts/finish-feature.mjs b/plugins/pipeline-core/scripts/finish-feature.mjs
+index d9c142f63f1335c8ed90301be6ee2ac904868e70..17b98b1da060a9df47c210a5ef904768c061a9c6 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.mjs
+@@ -35,7 +35,7 @@ import { readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy
+ import { loadResidualAcceptanceDepsForPacket } from "../lib/critic-verify-readiness.mjs";
+ import { gateChangeWayOutText, gateDefinitionRuleFor } from "../lib/gate-definition-changes.mjs";
+ import { diagnoseResultCloseBinding } from "./pipeline-state.mjs";
+-import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_RECORD_FILES, SECURITY_RECORD_PATH, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, binderEvidenceOf, buildMergedOffer, chosenUnmaterializedAdrDrafts, telemetryInputFacts, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectMissingProjectAdrs, detectOpenAdrDrafts, detectUncoveredDispatchChecks, discardConsumedUntrackedResumeHint, fail, flagPairs, holdOutputs, ignoredLockfileWarningsOf, isCloseHeldOutput, mergedAcceptanceFacts, oneShotStdout, parse, unmetPrerequisitesAfterTriage, parseOneShot, poSignBlock, putBackOutputs, readFeatureState, readJsonFile, sha256Hex, stageOneShotCommit, statePathFor, trustAnchorsOf, uncoveredChecksSummary, withEntryRefusalText, withStageProgress, writeRepoJson } from "./finish-feature-support.mjs";
++import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_RECORD_FILES, SECURITY_RECORD_PATH, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, binderEvidenceOf, buildMergedOffer, chosenUnmaterializedAdrDrafts, telemetryInputFacts, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectMissingProjectAdrs, detectOpenAdrDrafts, detectUncoveredDispatchChecks, discardConsumedUntrackedResumeHint, fail, flagPairs, holdOutputs, ignoredLockfileWarningsOf, isCloseHeldOutput, mergedAcceptanceFacts, oneShotStdout, parse, unmetPrerequisitesAfterTriage, parseOneShot, poSignBlock, putBackOutputs, readFeatureState, readJsonFile, restoreBeforeAcceptanceStop, sha256Hex, stageOneShotCommit, statePathFor, trustAnchorsOf, uncoveredChecksSummary, withEntryRefusalText, withStageProgress, writeRepoJson } from "./finish-feature-support.mjs";
+ 
+ import { RERUN_KEEPS_VERIFY, collectCriticReports, decideVerifyReuse, lifecycleFileOf as lifecycleFileFor, packetOfAuditRequestIn, pushEvidenceStepOf, readHeldVerify, verifyStatementOf } from "../lib/finish-feature-verify-reuse.mjs";
+ import { cleanTreeRouteOf, closeFollowUpOf, closeQualityGaps, commitPaths, dirtyNamesOf, fixCodeInsteadLine, qualityGapsOf, readCloseStatus, readRepositoryModeFacts, stageZeroCommitsWithoutTest, testFirstBriefedWithoutEvidence, writeDispatchProjection, writeGateChangesRecord, writeReleasedRoundsRecord } from "../lib/finish-feature-close-messages.mjs";
+@@ -176,6 +176,8 @@ export function finishFeature({ rootDir = process.cwd(), by, architectureImpact,
+ const failedWithTransientWindowsOpen = (out) => out?.status !== 0 && /\bWIN-AUTH-OPEN\b/u.test(`${out?.stderr ?? ""}\n${out?.stdout ?? ""}`);
+ function stopResult(stage, code, reason, repair, extra = {}) { return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "stopped", stage, stop: Object.freeze({ code, reason: String(reason).slice(0, 1200), repair }), ...extra }); }
+ 
++const stopWithoutRestore = stopResult;
++
+ // C72 W1-F1 (B20/B23): the early warning runs once at the entry of every close call, whatever stage the call stops at, and is part of the result only when there is something to say.
+ export function oneShotClose(options = {}, deps = {}) {
+   const warnings = ignoredLockfileWarningsOf(options?.rootDir ?? process.cwd());
+@@ -210,6 +212,8 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+   const featureId = state.activeFeature?.id;
+   const statePath = statePathFor(root);
+   const evidenceDir = featureId === undefined ? null : `specs/${featureId}/evidence`;
++  // C73 G13 (AG4): a stop before the acceptance is asked restores the tracked package record the stages moved (the shadow keeps every stop below on one path; the acceptance-ask stops keep their evidence).
++  const stopResult = (stage, code, reason, repair, extra) => { if (featureId !== undefined) restoreBeforeAcceptanceStop({ runner, featureId, stage, code }); return stopWithoutRestore(stage, code, reason, repair, extra); };
+   const rerunBase = humanCommandLine({ argv: [fileURLToPath(import.meta.url), "--one-shot", "--root", root, "--by", actor, "--architecture-impact", String(architectureImpact)] });
+   let packetForRerun = criticPacketId;
+   // C24 (Claude greenfield): a resume dropped the packet, and with two Critic rounds on record the printed command stopped at ONESHOT-CRITIC-PACKET-MISSING.
+@@ -533,7 +537,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+       // C72 W1-F1 (PO tile B30): every finding a triage receipt dismisses is one line of the open checks, which the acceptance request binds and the PO signs, so the one signature covers each dismissal with its id, decision and reason.
+       // They come first and are never cut: the list holds at most 8 lines besides the standing check, so more than fits is a typed stop before any write (a decline needs no signature and is not stopped).
+       const dismissals = humanDecline === null ? dismissalCheckLines(root) : [];
+-      const dismissalOverflow = (others) => (dismissals.length === 0 || dismissals.length + others.length <= MAX_ACCEPTED_TRIAGE_ENTRIES ? null : stopResult("acceptance", "ONESHOT-TRIAGE-RECEIPTS-OVERFLOW", `${dismissals.length} security findings are dismissed by triage receipts and ${others.length} other open checks are named; the signed acceptance list holds at most ${MAX_ACCEPTED_TRIAGE_ENTRIES} lines besides the standing check, so the acceptance cannot list every dismissal.`,
++      const dismissalOverflow = (others) => (dismissals.length === 0 || dismissals.length + others.length <= MAX_ACCEPTED_TRIAGE_ENTRIES ? null : stopResult("acceptance", "ONESHOT-TRIAGE-RECEIPTS-OVERFLOW", `${dismissals.length} acceptance lines of dismissed security findings (one line per rule and file) stand from triage receipts and ${others.length} other open checks are named; the signed acceptance list holds at most ${MAX_ACCEPTED_TRIAGE_ENTRIES} lines besides the standing check, so the acceptance cannot list every dismissal.`,
+         `nothing was written; the signed acceptance lists every dismissal and never cuts one: fix the findings that can be fixed and, while the scan evidence still lists them, record a later receipt as fixed with security-scan --record-triage (the last receipt of a finding decides, a fixed finding is no dismissal), and trim the other open checks, so that dismissals and open checks together are at most ${MAX_ACCEPTED_TRIAGE_ENTRIES}, then rerun the identical command: ${rerun(again)}${named}. ${fixCode}`));
+       const overflowNow = dismissalOverflow([...earlierAccepted, ...(openChecks ?? [])]); if (overflowNow !== null) return overflowNow;
+       const askedChecks = openChecksOf([...dismissals, ...earlierAccepted, ...(openChecks ?? [])]);
+diff --git a/plugins/pipeline-core/scripts/finish-feature.test.mjs b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+index 10f74bda62a312542bce58ee1618d52590e8d3ad..3c8c27e5dca9dbf1345f12145d78b750ad8660b5 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.test.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+@@ -4163,7 +4163,7 @@ test("C73 S5a (1): the closed-local summary lists the quality gaps FIRST, as a r
+ });
+ 
+ test("C73 S5a (2): the security triage stop states the acceptance limit and the count before the first receipt; a count within the limit adds nothing", () => {
+-  const eleven = Array.from({ length: 11 }, (_, index) => ({ ...H2_FINDING, line: index + 1 }));
++  const eleven = Array.from({ length: 11 }, (_, index) => ({ ...H2_FINDING, path: `src/db${index}.js`, line: index + 1 })); // C73 G13: the acceptance lists dismissals per rule AND file, so eleven findings are eleven lines only in eleven files
+   const f = signatureFixture();
+   try {
+     const stopped = oneShotClose(f.input, { runCommand: withScanEvidence(f, eleven) });
+@@ -4297,6 +4297,114 @@ test("C73 S5c (1): the file-length bound holds and the new line lives in the mes
+   assert.doesNotMatch(source, /to fix code instead:/u, "the sentence is built in lib/finish-feature-close-messages.mjs");
+ });
+ 
++// ---- C73 G13 (AG4, AGY greenfield 2026-11-30; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged) -----------------------------------------------------------------
++// A close that stops BEFORE the acceptance signature leaves no uncommitted tracked change (the package manifest the stages moved to `completed`), so the next dispatch is admitted; and the acceptance lists dismissals
++// aggregated per rule and file, so eleven dismissals fit the cap of 8 lines. The fixture commits a real manifest and its package-apply stand-in really rewrites it (the plain stand-in writes nothing).
++const LIFECYCLE_FILE = "specs/feature-abc/lifecycle.json";
++function commitManifest(f) { writeFileSync(join(f.root, LIFECYCLE_FILE), `${JSON.stringify({ state: "draft" })}\n`); f.git("add", "--", LIFECYCLE_FILE); f.git("commit", "-q", "-m", "baseline package manifest"); }
++const manifestRunner = (f, base, { failApplyTo = null, failRegister = false } = {}) => (executable, argv) => {
++  const script = Array.isArray(argv) ? String(argv[0]).split("/").at(-1) : "";
++  if (script === "register-feature-package.mjs" && failRegister) { writeFileSync(join(f.root, LIFECYCLE_FILE), `${JSON.stringify({ state: "draft", registered: true })}\n`); return { status: 2, stdout: "", stderr: "register refused\n" }; }
++  if (script === "pipeline-state.mjs" && argv[1] === "feature-package-apply") {
++    const next = argv[argv.indexOf("--next-state") + 1];
++    if (failApplyTo === next) return { status: 2, stdout: "", stderr: "Error: package move refused\n" };
++    writeFileSync(join(f.root, LIFECYCLE_FILE), `${JSON.stringify({ state: next, candidate: { commit: f.git("rev-parse", "HEAD").trim() } })}\n`);
++  }
++  return base(executable, argv);
++};
++const trackedChanges = (f) => f.git("status", "--porcelain", "--untracked-files=no").trim();
++async function assertNextDispatchAdmitted(f) {
++  const { evaluateNativeGoldfishParentCall } = await import("../lib/agy-native-goldfish.mjs");
++  assert.equal(trackedChanges(f), "", "no tracked path is uncommitted");
++  assert.equal(readFileSync(join(f.root, LIFECYCLE_FILE), "utf8"), `${JSON.stringify({ state: "draft" })}\n`, "the manifest is what HEAD holds");
++  const verdict = evaluateNativeGoldfishParentCall({ workspacePaths: [f.root] }, [{ TypeName: "goldfish-implementor", Workspace: "branch" }]);
++  assert.deepEqual({ ok: verdict.ok, codeWriter: verdict.codeWriter }, { ok: true, codeWriter: true }, JSON.stringify(verdict).slice(0, 300));
++}
++const mediumIn = (count, pathOf = (index) => `src/view${index}.js`) => Array.from({ length: count }, (_, index) => ({ ...H2_FINDING, rule: "pipeline-default-dom-sink", path: pathOf(index), line: index + 1 }));
++
++test("C73 G13 (1) journey: a close that stops on the pending triage and then on the receipts overflow leaves no uncommitted tracked change, keeps the scan evidence the fixed receipts need, and the next dispatch is admitted; fixing three findings lets the rerun reach the signature", async () => {
++  const f = signatureFixture(); commitManifest(f);
++  try {
++    const findings = mediumIn(11);
++    const run = manifestRunner(f, withScanEvidence(f, findings));
++    const pending = oneShotClose(f.input, { runCommand: run });
++    assert.equal(pending.stop.code, "ONESHOT-SECURITY-TRIAGE-PENDING", JSON.stringify(pending).slice(0, 300));
++    await assertNextDispatchAdmitted(f);
++    assert.equal(existsSync(join(f.root, "evidence/security-latest.json")), true, "the scan evidence the receipts are recorded against stays");
++    await writeReceipts(f, findings.map((finding) => receiptOf(w3SecurityFindingId(finding))));
++    const overflow = oneShotClose(f.input, { runCommand: run });
++    assert.equal(overflow.stop.code, "ONESHOT-TRIAGE-RECEIPTS-OVERFLOW", JSON.stringify(overflow).slice(0, 300));
++    await assertNextDispatchAdmitted(f);
++    assert.equal(existsSync(join(f.root, "evidence/security-latest.json")), true, "the scan evidence stays: a fixed receipt is recorded against it");
++    await writeReceipts(f, [...findings.map((finding) => receiptOf(w3SecurityFindingId(finding))), ...findings.slice(0, 3).map((finding) => receiptOf(w3SecurityFindingId(finding), { decision: "fixed", reason: "replaced by textContent" }))]);
++    const asked = oneShotClose(f.input, { runCommand: run });
++    assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(asked).slice(0, 400));
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
++test("C73 G13 (1): an overflow stop restores the manifest an EARLIER call left at completed (the acceptance-ask stop leaves it by design), and the acceptance-ask stop itself keeps it", async () => {
++  const f = signatureFixture(); commitManifest(f);
++  try {
++    const findings = [...mediumIn(8), fakeFinding(99)]; // the ninth is low: it needs no receipt of its own, a receipt for it is a ninth dismissal
++    const run = manifestRunner(f, withScanEvidence(f, findings));
++    await writeReceipts(f, findings.slice(0, 8).map((finding) => receiptOf(w3SecurityFindingId(finding)))); // eight lines fit the cap, so the first call reaches the signature stop
++    const asked = oneShotClose(f.input, { runCommand: run });
++    assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(asked).slice(0, 300));
++    assert.equal(JSON.parse(readFileSync(join(f.root, LIFECYCLE_FILE), "utf8")).state, "completed", "the signature stop keeps its evidence for the signed rerun (the PO's step)");
++    await writeReceipts(f, findings.map((finding) => receiptOf(w3SecurityFindingId(finding))));
++    const overflow = oneShotClose(f.input, { runCommand: run });
++    assert.equal(overflow.stop.code, "ONESHOT-TRIAGE-RECEIPTS-OVERFLOW", JSON.stringify(overflow).slice(0, 300));
++    await assertNextDispatchAdmitted(f);
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
++test("C73 G13 (1): every other stop between the first write and the acceptance ask restores the manifest: a refused register, a refused move to completed", async () => {
++  for (const options of [{ failRegister: true }, { failApplyTo: "completed" }]) {
++    const f = signatureFixture(); commitManifest(f);
++    try {
++      const stopped = oneShotClose(f.input, { runCommand: manifestRunner(f, withScanEvidence(f, []), options) });
++      assert.equal(stopped.status, "stopped", JSON.stringify(stopped).slice(0, 300));
++      assert.notEqual(stopped.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(options));
++      await assertNextDispatchAdmitted(f);
++    } finally { rmSync(f.root, { recursive: true, force: true }); }
++  }
++});
++
++test("C73 G13 (1): a tracked path that is not the close's own output keeps the stop from restoring anything (a person's work is never overwritten)", async () => {
++  const f = signatureFixture(); commitManifest(f);
++  try {
++    const findings = mediumIn(11);
++    writeFileSync(join(f.root, "README.md"), "# a person's edit\n"); f.git("add", "--", "README.md"); f.git("commit", "-q", "-m", "readme"); writeFileSync(join(f.root, "README.md"), "# a person's newer edit\n");
++    const pending = oneShotClose(f.input, { runCommand: manifestRunner(f, withScanEvidence(f, findings)) });
++    assert.equal(pending.stop.code, "ONESHOT-SECURITY-TRIAGE-PENDING", JSON.stringify(pending).slice(0, 300));
++    assert.equal(readFileSync(join(f.root, "README.md"), "utf8"), "# a person's newer edit\n", "the foreign edit is untouched");
++    assert.equal(JSON.parse(readFileSync(join(f.root, LIFECYCLE_FILE), "utf8")).state, "completed", "with a foreign tracked change in the tree nothing is restored: the stop cannot tell what is whose");
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
++test("C73 G13 (2) journey: eleven accepted dismissals of one rule in three files are three lines of the signed acceptance; the signature passes, the record keeps the list, and every finding id stays in the receipt file", async () => {
++  const f = signatureFixture();
++  try {
++    const findings = mediumIn(11, (index) => (index < 4 ? "src/a.js" : index < 8 ? "src/b.js" : "src/c.js"));
++    const deps = { runCommand: withScanEvidence(f, findings) };
++    assert.equal(oneShotClose(f.input, deps).stop.code, "ONESHOT-SECURITY-TRIAGE-PENDING", "the first call writes the scan evidence and stops on the pending triage"); // the real order: scan evidence, then the receipts, then the acceptance
++    await writeReceipts(f, findings.map((finding) => receiptOf(w3SecurityFindingId(finding))));
++    const asked = oneShotClose(f.input, deps);
++    assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(asked).slice(0, 400));
++    const requestPath = requestPathOf(asked.stop);
++    const request = JSON.parse(readFileSync(join(f.root, requestPath), "utf8"));
++    assert.equal(request.openChecks.length, 4, request.openChecks.join("\n"));
++    assert.equal(request.openChecks.filter((check) => check.startsWith(DISMISSAL_PREFIX)).length, 3);
++    assert.equal(request.openChecks.at(-1), STANDING_CHECK);
++    const signed = signAcceptance(f, requestPath);
++    const passed = oneShotClose({ ...f.input, acceptanceProof: signed.proofPath }, deps);
++    assert.equal(passed.status, "commit-required", JSON.stringify(passed).slice(0, 500));
++    assert.deepEqual(readAcceptanceRecord(f.root, "feature-abc").openChecks, request.openChecks, "the record keeps the signed list");
++    const stored = JSON.parse(readFileSync(join(f.root, "project/security-triage-receipts.json"), "utf8"));
++    assert.deepEqual(stored.receipts.map((entry) => entry.findingId).sort(), findings.map((finding) => w3SecurityFindingId(finding)).sort(), "no dismissal is dropped");
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
+ // ---- C73 G3 (AC-264 is the closest existing accepted criterion, PRD and Spec unchanged): the close and the acceptance re-derive their open lists from current evidence ----------------------
+ test("C73 G3 (CX9): a caller-named 'Verify pending' check is dropped once the close's own candidate Verify passed, named in the result; any other check, a mixed one included, stays", async () => {
+   const { refreshOpenChecks } = await import("../lib/close-acceptance-record.mjs");

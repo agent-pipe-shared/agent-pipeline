@@ -1,0 +1,61 @@
+diff --git a/docs/product-capability-inventory.json b/docs/product-capability-inventory.json
+index f8ef52a5a093f46b9b3d1b2c576eaf790e6c33eb..60d5c19e98944240bd6d91b6b9ab1eb68617f004 100644
+--- a/docs/product-capability-inventory.json
++++ b/docs/product-capability-inventory.json
+@@ -249,6 +249,7 @@
+         "verify-phase:harness/scripts/verify.mjs:antigravity-native-dispatch-prepare-tests",
+         "verify-phase:harness/scripts/verify.mjs:antigravity-native-dispatch-pretool-tests",
+         "verify-phase:harness/scripts/verify.mjs:antigravity-native-read-credential-roots-tests",
++        "verify-phase:harness/scripts/verify.mjs:antigravity-pretool-guard-parallel-tests",
+         "verify-phase:harness/scripts/verify.mjs:antigravity-pretool-guard-tests",
+         "verify-phase:harness/scripts/verify.mjs:antigravity-topology-integration-tests",
+         "verify-phase:harness/scripts/verify.mjs:antigravity-topology-refresh-host-tests",
+@@ -575,6 +576,8 @@
+         "verify-phase:harness/scripts/verify.mjs:guard-human-override-tests",
+         "verify-phase:harness/scripts/verify.mjs:guard-land-wave-catalogue-tests",
+         "verify-phase:harness/scripts/verify.mjs:guard-lifecycle-ready-tests",
++        "verify-phase:harness/scripts/verify.mjs:c73-guard-follow-ups-tests",
++        "verify-phase:harness/scripts/verify.mjs:c73-wiring-follow-ups-tests",
+         "verify-phase:harness/scripts/verify.mjs:guard-no-route-denials-seed-no-override-request-tests",
+         "verify-phase:harness/scripts/verify.mjs:guard-onboarding-consent-lock-tests",
+         "verify-phase:harness/scripts/verify.mjs:guard-push-architecture-tests",
+@@ -697,6 +700,7 @@
+         "verify-phase:harness/scripts/verify.mjs:native-goldfish-host-finalizer-tests",
+         "verify-phase:harness/scripts/verify.mjs:native-goldfish-host-parallel-admission-tests",
+         "verify-phase:harness/scripts/verify.mjs:native-goldfish-host-return-regression-tests",
++        "verify-phase:harness/scripts/verify.mjs:native-goldfish-host-parallel-stops-tests",
+         "verify-phase:harness/scripts/verify.mjs:native-goldfish-host-return-tests",
+         "verify-phase:harness/scripts/verify.mjs:native-goldfish-host-state-fanout-tests",
+         "verify-phase:harness/scripts/verify.mjs:native-goldfish-host-state-regression-tests",
+@@ -918,6 +922,7 @@
+         "verify-phase:harness/scripts/verify.mjs:pin-no-uninstall-path-for-a-repository-that-once-opted-in-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-node-v24-on-windows-creates-a-real-nul-file-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-nongit-retirement-reader-calls-inaccessible-controller-helper-tests",
++        "verify-phase:harness/scripts/verify.mjs:source-checkout-gate-pin-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-onboarding-home-override-does-not-bind-machine-plane-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-onboarding-init-greenfield-matrix-is-serial-and-slow-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-onboarding-test-runner-reports-async-pass-before-settlement-tests",
+@@ -1004,6 +1009,7 @@
+         "verify-phase:harness/scripts/verify.mjs:pipeline-state-approve-announce-tests",
+         "verify-phase:harness/scripts/verify.mjs:pipeline-state-approve-push-argv-closure-tests",
+         "verify-phase:harness/scripts/verify.mjs:pipeline-state-approve-push-chat-catalogue-repair-tests",
++        "verify-phase:harness/scripts/verify.mjs:pipeline-state-approve-push-proof-path-tests",
+         "verify-phase:harness/scripts/verify.mjs:pipeline-state-calibration-recovery-tests",
+         "verify-phase:harness/scripts/verify.mjs:pipeline-state-close-audit-tests",
+         "verify-phase:harness/scripts/verify.mjs:pipeline-state-decision-reference-tests",
+@@ -1052,6 +1058,7 @@
+         "verify-phase:harness/scripts/verify.mjs:pre-gate-tests",
+         "verify-phase:harness/scripts/verify.mjs:pre-push-hook-install-tests",
+         "verify-phase:harness/scripts/verify.mjs:prepare-dispatch-tests",
++        "verify-phase:harness/scripts/verify.mjs:pretool-dispatch-latency-tests",
+         "verify-phase:harness/scripts/verify.mjs:pretool-dispatch-parity-tests",
+         "verify-phase:harness/scripts/verify.mjs:print-verify-failures-tests",
+         "verify-phase:harness/scripts/verify.mjs:private-document-binding-tests",
+@@ -1196,6 +1203,7 @@
+         "verify-phase:harness/scripts/verify.mjs:security-scan-tests",
+         "verify-phase:harness/scripts/verify.mjs:security-scan-v2-integration-tests",
+         "verify-phase:harness/scripts/verify.mjs:security-scanner-diagnostics-tests",
++        "verify-phase:harness/scripts/verify.mjs:security-triage-receipt-tests",
+         "verify-phase:harness/scripts/verify.mjs:self-application-attestation-gate-tests",
+         "verify-phase:harness/scripts/verify.mjs:self-verify-selection-tests",
+         "verify-phase:harness/scripts/verify.mjs:semgrep-baseline-tests",

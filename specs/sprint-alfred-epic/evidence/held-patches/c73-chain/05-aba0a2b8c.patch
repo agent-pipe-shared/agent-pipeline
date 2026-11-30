@@ -1,0 +1,636 @@
+diff --git a/plugins/pipeline-core/lib/close-quality-readback.mjs b/plugins/pipeline-core/lib/close-quality-readback.mjs
+index 9e093176051a199e31022afaf151c850cb0ffe06..4a5a2c3372b8c66767b58fbc826813a780ed4f8d 100644
+--- a/plugins/pipeline-core/lib/close-quality-readback.mjs
++++ b/plugins/pipeline-core/lib/close-quality-readback.mjs
+@@ -234,6 +234,22 @@ function readmeRow(readers) {
+   return README_SKELETON.test(Buffer.from(bytes.value).toString("utf8")) ? row(id, "missing", README_PATH, README_REPAIR) : row(id, "present", README_PATH);
+ }
+ 
++/** C73 S5a: true only while the README still carries the onboarding skeleton; no README, an unreadable one or a filled one is false (an unknown signal is never reported as a gap). */
++export const readmeSkeletonOpen = (readers = {}) => readmeRow(readers).status === "missing";
++
++/**
++ * C73 S5a (Claude greenfield 2026-11-30, 070_15): the report-only gaps (a dispatch briefed test-first without attested RED evidence, a stage-0 commit without a test, the README skeleton) stay a hint, never a gate,
++ * but the human who signs the acceptance must see them where they decide. ONE line, each open gap once: `signing accepts: 2 slices without RED (a, b); README skeleton`. Null when no gap is open.
++ */
++export function acceptanceQualityGaps({ missingRed = [], stageZeroWithoutTest = [], readmeSkeleton = false } = {}) {
++  const named = (list) => `${list.slice(0, 3).join(", ")}${list.length > 3 ? ", ..." : ""}`;
++  const items = [];
++  if (missingRed.length > 0) items.push(`${missingRed.length} ${missingRed.length === 1 ? "slice" : "slices"} without RED (${named(missingRed)})`);
++  if (stageZeroWithoutTest.length > 0) items.push(`${stageZeroWithoutTest.length} stage-0 ${stageZeroWithoutTest.length === 1 ? "commit" : "commits"} without a test (${named(stageZeroWithoutTest)})`);
++  if (readmeSkeleton === true) items.push("README skeleton");
++  return items.length === 0 ? null : { items, line: `signing accepts: ${items.join("; ")}` };
++}
++
+ function handoverRow(readers, handoverPath) {
+   const id = "handover-freshness";
+   const updated = call(readers.handoverUpdatedMs);
+diff --git a/plugins/pipeline-core/lib/close-quality-readback.test.mjs b/plugins/pipeline-core/lib/close-quality-readback.test.mjs
+index 941b0606fec4b2e3f5824f795efcdbac93f4cf4f..467c7c34aefa97ebec531f2b6f4069e707be6c58 100644
+--- a/plugins/pipeline-core/lib/close-quality-readback.test.mjs
++++ b/plugins/pipeline-core/lib/close-quality-readback.test.mjs
+@@ -317,6 +317,34 @@ test("AC-239: a row is never present when its signal cannot be read, and the rea
+   for (const id of QUALITY_ROW_IDS) assert.equal(all[id].status, "unknown", id);
+ });
+ 
++// C73 S5a (Claude greenfield 2026-11-30, 070_15; AC-264 closest, PRD and Spec unchanged): the three report-only gaps (briefed test-first without attested RED, a stage-0 commit without a test, the README skeleton) stay
++// report-only, and the acceptance names them in one line where the human decides.
++test("C73 S5a: the report-only quality gaps become ONE 'signing accepts' line, each named once; no gap, no line", async () => {
++  const mod = await import("./close-quality-readback.mjs");
++  assert.equal(typeof mod.acceptanceQualityGaps, "function", "acceptanceQualityGaps is exported");
++  assert.equal(mod.acceptanceQualityGaps({}), null);
++  assert.equal(mod.acceptanceQualityGaps({ missingRed: [], stageZeroWithoutTest: [], readmeSkeleton: false }), null);
++  const two = mod.acceptanceQualityGaps({ missingRed: ["slice-essen", "vertical-einkauf"], readmeSkeleton: true });
++  assert.equal(two.line, "signing accepts: 2 slices without RED (slice-essen, vertical-einkauf); README skeleton");
++  assert.deepEqual(two.items, ["2 slices without RED (slice-essen, vertical-einkauf)", "README skeleton"]);
++  const all = mod.acceptanceQualityGaps({ missingRed: ["slice-essen"], stageZeroWithoutTest: ["abc123456789", "def123456789"], readmeSkeleton: true });
++  assert.equal(all.line, "signing accepts: 1 slice without RED (slice-essen); 2 stage-0 commits without a test (abc123456789, def123456789); README skeleton");
++  const long = mod.acceptanceQualityGaps({ missingRed: ["a", "b", "c", "d", "e"] });
++  assert.equal(long.line, "signing accepts: 5 slices without RED (a, b, c, ...)", "a long list is cut after three names, never the count");
++});
++
++test("C73 S5a: readmeSkeletonOpen is true only while the README still carries the onboarding skeleton; no README or an unreadable one says nothing", async () => {
++  const mod = await import("./close-quality-readback.mjs");
++  assert.equal(typeof mod.readmeSkeletonOpen, "function", "readmeSkeletonOpen is exported");
++  const readers = (text) => ({ exists: (path) => path === "README.md" && text !== null, readBytes: () => { if (text === undefined) throw new Error("unreadable"); return Buffer.from(text ?? ""); } });
++  assert.equal(mod.readmeSkeletonOpen(readers("# App\n\nNot filled yet.\n")), true);
++  assert.equal(mod.readmeSkeletonOpen(readers("# App\n\nRun `npm start`; test with `npm test`.\n")), false);
++  assert.equal(mod.readmeSkeletonOpen(readers(null)), false, "no README: not applicable, no gap");
++  assert.equal(mod.readmeSkeletonOpen(readers(undefined)), false, "unreadable: unknown is never reported as a gap");
++  assert.equal(rows(full())["readme-filled"].status, "not-applicable", "the readback row itself is unchanged (full() has no README)");
++  assert.equal(rows(full({ exists: (path) => path === "README.md", readBytes: () => Buffer.from("Not filled yet.") }))["readme-filled"].status, "missing", "and still says missing for the skeleton");
++});
++
+ test("AC-239 audit index: paths with sha256 only where the file exists", () => {
+   const bytes = { "specs/feature/prd.md": "p", [SEC]: "s" };
+   const index = buildAuditIndex({
+diff --git a/plugins/pipeline-core/lib/finish-feature-close-messages.mjs b/plugins/pipeline-core/lib/finish-feature-close-messages.mjs
+index 1621b1742825a9c56776213f279236e3237f3156..5d869b4c79eeab48b44e53e8cd9a106aec75a70b 100644
+--- a/plugins/pipeline-core/lib/finish-feature-close-messages.mjs
++++ b/plugins/pipeline-core/lib/finish-feature-close-messages.mjs
+@@ -10,17 +10,29 @@ import { armWriterCommitCapability, writerCommitSteps } from "./writer-commit-ca
+ import { featureStatusVocabulary, readAcceptanceRecord } from "./close-acceptance-record.mjs";
+ import { prepareCloseAuditFollowUp } from "./audit-proof-collection.mjs";
+ import { featureRangeBase, isEvidencePath } from "./close-commit-split.mjs";
++import { acceptanceQualityGaps, readmeSkeletonOpen } from "./close-quality-readback.mjs";
++
++// C73 S5a (AGY greenfield 2026-11-30): the run files the Pipeline writes ITSELF and writes again, measured: the proof-wait Stop check's once-per-proof marker (hooks/proof-wait-stop-check.mjs, under .agent-pipeline/ on Codex and
++// Antigravity, under .claude/ on Claude) and the Verify result an earlier step of the close wrote (evidence/verify-candidate.json). Untracked, they stopped the close as foreign dirt and the agent moved them by hand. ONE place names them:
++// the clean-tree route below tells the exact cleanup, and the close's rerun holds them out of the Verify's tree and gives them back (isCloseHeldOutput). Anything else, a lookalike included, stays foreign.
++const TRANSIENT_RUN_FILE = /^(?:\.agent-pipeline|\.claude)\/\.proof-wait-stop-[A-Za-z0-9._-]+\.json$|^evidence\/verify-candidate\.json$/u;
++export const isPipelineTransientRunFile = (path) => typeof path === "string" && TRANSIENT_RUN_FILE.test(path);
+ 
+ // C30G-D2 (AC-108): ONE ordered route for every stop whose repair needs a CLEAN tree (a PO signature, an owned commit, a Verify of the committed candidate).
+ // A person who followed the old text ("commit them or move them") was sent into a hand edit of evidence. Null on a clean tree, so the plain repair stays as it was.
+ export function cleanTreeRouteOf({ runner, root, stateWriter, refuses, sign = null, then }) {
+   const porcelain = runner("git", ["status", "--porcelain=v1", "--untracked-files=all"]);
+-  const dirty = porcelain?.status === 0 ? String(porcelain.stdout ?? "").split("\n").filter((line) => line !== "").map((line) => line.slice(3)) : [];
+-  if (dirty.length === 0) return null;
+-  const steps = [`(1) the Pipeline's own outputs go in with node ${join(dirname(stateWriter), "commit-pipeline-owned.mjs")} --root ${root} --agent (when it refuses with CPO-MANIFEST-EVIDENCE or CPO-FOREIGN-CHANGES, its result carries the repair to follow, git restore for a deleted or modified tracked file), everything else is moved out of the work tree, never deleted`];
++  const entries = porcelain?.status === 0 ? String(porcelain.stdout ?? "").split("\n").filter((line) => line !== "").map((line) => ({ untracked: line.startsWith("??"), path: line.slice(3) })) : [];
++  const transient = entries.filter(({ untracked, path }) => untracked && isPipelineTransientRunFile(path)).map(({ path }) => path);
++  const dirty = entries.map(({ path }) => path).filter((path) => !transient.includes(path));
++  if (dirty.length === 0 && transient.length === 0) return null;
++  const steps = [];
++  if (transient.length > 0) steps.push(`(${steps.length + 1}) the Pipeline's own run files ${transient.join(", ")} are untracked records it writes itself and writes again (a proof-wait stop marker, an earlier Verify result): move exactly these out of the work tree (into scratch/, for example), never commit them`);
++  if (dirty.length > 0) steps.push(`(${steps.length + 1}) the Pipeline's own outputs go in with node ${join(dirname(stateWriter), "commit-pipeline-owned.mjs")} --root ${root} --agent (when it refuses with CPO-MANIFEST-EVIDENCE or CPO-FOREIGN-CHANGES, its result carries the repair to follow, git restore for a deleted or modified tracked file), everything else is moved out of the work tree, never deleted`);
+   if (sign !== null) steps.push(`(${steps.length + 1}) ${sign} (the signature is made on the clean tree at the current HEAD: commit nothing between the signature and its command)`);
+   steps.push(`(${steps.length + 1}) ${then}`);
+-  return `the work tree has ${dirty.length} uncommitted path(s) (${dirty.slice(0, 8).join(", ")}${dirty.length > 8 ? ", ..." : ""}) and ${refuses} refuses a dirty tree, so in this order: ${steps.join("; ")}`;
++  const all = [...transient, ...dirty];
++  return `the work tree has ${all.length} uncommitted path(s) (${all.slice(0, 8).join(", ")}${all.length > 8 ? ", ..." : ""}) and ${refuses} refuses a dirty tree, so in this order: ${steps.join("; ")}`;
+ }
+ 
+ // The uncommitted paths under `pathspecs`, and the one commit that publishes them (armed for the protected ones). Not rawGit: its trim() would eat the leading space of the first " M" status entry.
+@@ -133,6 +145,15 @@ export function testFirstBriefedWithoutEvidence({ root, featureId, readInputs })
+   } catch { return null; }
+ }
+ 
++// C73 S5a (Claude greenfield 2026-11-30): the three report-only gaps above and the README skeleton as ONE value for the acceptance stop and the closed-local summary (`acceptanceQualityGaps`: items and the `signing accepts:` line, or
++// null). Report-only by decision (C32, C67-TD T11, C68 D13: a hint, never a gate): this only makes them visible where the human decides; nothing here refuses, and an unreadable source is no gap.
++export function qualityGapsOf({ root, stageZero, testFirst }) {
++  let readmeSkeleton = false;
++  try { readmeSkeleton = readmeSkeletonOpen({ exists: (path) => existsSync(resolve(root, path)), readBytes: (path) => readFileSync(resolve(root, path)) }); } catch { readmeSkeleton = false; }
++  return acceptanceQualityGaps({ missingRed: testFirst?.dispatches ?? [], stageZeroWithoutTest: (stageZero?.commits ?? []).map((entry) => entry.commit), readmeSkeleton });
++}
++export const closeQualityGaps = ({ root, featureId, runner }) => qualityGapsOf({ root, stageZero: stageZeroCommitsWithoutTest({ root, featureId, runner }), testFirst: testFirstBriefedWithoutEvidence({ root, featureId }) });
++
+ // C28 (AC-108, WSL run): the tracked, redacted projection of the feature's dispatches (briefing texts with digests, dispatch records) goes into the feature's evidence directory, so it travels in the
+ // one close commit and the bundle carries it. Nothing to project, or a source that cannot be read, writes nothing and never stops the close. Returns the written path or null.
+ export function writeDispatchProjection({ root, evidenceDir, featureId, readInputs }) {
+diff --git a/plugins/pipeline-core/lib/security-triage-receipt.mjs b/plugins/pipeline-core/lib/security-triage-receipt.mjs
+index 3b3fc561cdd2214fc0fec5b73e2c57d403e043b1..3fc462a9f4e8cf98e86b780c82f8edf02b059889 100644
+--- a/plugins/pipeline-core/lib/security-triage-receipt.mjs
++++ b/plugins/pipeline-core/lib/security-triage-receipt.mjs
+@@ -110,21 +110,52 @@ export function dismissalCheckLines(root) {
+ }
+ 
+ /**
+- * The sanctioned writer. Refuses (typed, nothing written) an unknown decision, an empty or oversized reason, a malformed id, or an id that is not
+- * a finding of the current scan evidence that needs a receipt. Appends to the project's receipt file by an atomic replace.
++ * C73 S5a (AGY greenfield 2026-11-30): the acceptance request the PO signs lists every dismissal as one line of its open checks and holds at most this many lines besides the standing check
++ * (`openChecksOf` of lib/close-acceptance-record.mjs cuts at the same number; the one-shot close's overflow stop reads this constant). The close stopped on it only AFTER eleven receipts had been recorded.
+  */
+-export function recordTriageReceipt({ root, findingId, decision, reason, now = new Date() }) {
++export const MAX_ACCEPTED_TRIAGE_ENTRIES = 8;
++
++/**
++ * C73 S5a: the limit sentence, stated BEFORE the first receipt: null while the findings still open plus the dismissals already standing fit the limit, otherwise the count, the limit and how many findings must
++ * be fixed (a finding that left the scan is no dismissal) so that at most the limit are accepted. The same text serves the scan's pending lines, the close's triage stop and the recording warning.
++ */
++export function triageLimitSentence(root) {
++  const open = untriagedFindings(root).length;
++  const standing = dismissalCheckLines(root).length;
++  if (open + standing <= MAX_ACCEPTED_TRIAGE_ENTRIES) return null;
++  return `${open} findings need triage; acceptance admits at most ${MAX_ACCEPTED_TRIAGE_ENTRIES} accepted-with-reason entries${standing > 0 ? ` (${standing} already recorded)` : ""}: fix at least ${open + standing - MAX_ACCEPTED_TRIAGE_ENTRIES} of them, or the acceptance cannot list every dismissal`;
++}
++
++/** C73 S5a: the sentence for a receipt that has just been recorded past the limit (null while the dismissals standing in the current scan fit): the receipt stays recorded, the acceptance cannot list it. */
++export function triageLimitExceededSentence(root) {
++  const standing = dismissalCheckLines(root).length;
++  if (standing <= MAX_ACCEPTED_TRIAGE_ENTRIES) return null;
++  return `${standing} accepted-with-reason entries are recorded, but acceptance admits at most ${MAX_ACCEPTED_TRIAGE_ENTRIES}: fix at least ${standing - MAX_ACCEPTED_TRIAGE_ENTRIES} of those findings (a finding that left the scan is no dismissal), or the close stops with ONESHOT-TRIAGE-RECEIPTS-OVERFLOW`;
++}
++
++/**
++ * The sanctioned writer for one or several findings (C73 S5a: ONE decision and reason for the batch, each finding its own receipt row, written by one atomic replace). Refuses (typed, nothing written) an unknown decision,
++ * an empty or oversized reason, no id, a malformed id, or an id that is not a finding of the current scan evidence that needs a receipt: one bad id refuses the whole batch and is named. Appends to the project's receipt file.
++ */
++export function recordTriageReceipts({ root, findingIds, decision, reason, now = new Date() }) {
+   if (!TRIAGE_DECISIONS.includes(decision)) throw new TriageError("TRIAGE-DECISION", `The decision must be one of ${TRIAGE_DECISIONS.join(" or ")}, got: ${String(decision)}.`);
+   if (typeof reason !== "string" || reason.trim() === "" || reason.length > MAX_REASON) throw new TriageError("TRIAGE-REASON", `The reason text must be 1 to ${MAX_REASON} characters and not blank.`);
+-  if (!ID_RE.test(findingId ?? "")) throw new TriageError("TRIAGE-FINDING-ID", "The finding id must look like sf-<16 hex digits>, as printed by the open item.");
++  const ids = [...new Set(Array.isArray(findingIds) ? findingIds : [findingIds])];
++  if (ids.length === 0) throw new TriageError("TRIAGE-FINDING-ID", "At least one finding id is needed, as printed by the open item.");
++  for (const findingId of ids) if (!ID_RE.test(findingId ?? "")) throw new TriageError("TRIAGE-FINDING-ID", `The finding id must look like sf-<16 hex digits>, as printed by the open item (got: ${String(findingId).slice(0, 40)}).`);
+   const known = requiredInEvidence(root).map(securityFindingId);
+-  if (!known.includes(findingId)) throw new TriageError("TRIAGE-UNKNOWN-FINDING", `${findingId} is not a finding of ${EVIDENCE_PATH} that needs a receipt (${known.length === 0 ? "none does" : `known: ${known.join(", ")}`}).`);
+-  const receipt = { findingId, decision, reason: reason.trim(), recordedAt: now.toISOString() };
++  for (const findingId of ids) if (!known.includes(findingId)) throw new TriageError("TRIAGE-UNKNOWN-FINDING", `${findingId} is not a finding of ${EVIDENCE_PATH} that needs a receipt (${known.length === 0 ? "none does" : `known: ${known.join(", ")}`}); nothing was recorded.`);
++  const receipts = ids.map((findingId) => ({ findingId, decision, reason: reason.trim(), recordedAt: now.toISOString() }));
+   const path = join(root, SECURITY_TRIAGE_RECEIPTS_PATH);
+   mkdirSync(dirname(path), { recursive: true });
+-  const document = { schema: SECURITY_TRIAGE_RECEIPT_SCHEMA, receipts: [...readTriageReceipts(root).receipts, receipt] };
++  const document = { schema: SECURITY_TRIAGE_RECEIPT_SCHEMA, receipts: [...readTriageReceipts(root).receipts, ...receipts] };
+   const staged = `${path}.pending`;
+   writeFileSync(staged, `${JSON.stringify(document, null, 2)}\n`);
+   renameSync(staged, path);
+-  return receipt;
++  return receipts;
++}
++
++/** The sanctioned writer for one finding: the batch writer with one id (same checks, same row, same file). */
++export function recordTriageReceipt({ root, findingId, decision, reason, now = new Date() }) {
++  return recordTriageReceipts({ root, findingIds: [findingId], decision, reason, now })[0];
+ }
+diff --git a/plugins/pipeline-core/scripts/finish-feature-support.mjs b/plugins/pipeline-core/scripts/finish-feature-support.mjs
+index 43f8ec3281a7985037e2550bd61f79528d0d9714..08ac844e42111f5dd59f96b6878c7d023bdb4907 100644
+--- a/plugins/pipeline-core/scripts/finish-feature-support.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature-support.mjs
+@@ -11,6 +11,7 @@ import { spawnSyncClosed as spawnSync } from "../lib/sync-process.mjs";
+ import { fileURLToPath } from "node:url";
+ import { renderPoTerminalCommand } from "../lib/copy-safe-command.mjs";
+ import { awaitSignatureFields } from "../lib/signed-proof-wait.mjs";
++import { isPipelineTransientRunFile } from "../lib/finish-feature-close-messages.mjs";
+ import { LEGACY_STATE, NEUTRAL_STATE, resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
+ import { readHumanApprovalMode } from "../lib/critical-human-proof-policy-read.mjs";
+ import { readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy.mjs";
+@@ -49,7 +50,11 @@ export const PO_HUMAN_APPROVAL = fileURLToPath(new URL("./po-human-approval.mjs"
+ export const poSignBlock = (label, root, requestPath) => renderPoTerminalCommand({ label, executable: process.execPath, argv: [PO_HUMAN_APPROVAL, "sign-intent", "--repo-root", root, "--request", requestPath] }).text;
+ 
+ // C35: uniform bounded proof-wait readback for feature acceptance and SBOM override scratch proofs (subjectSha256 null because their proof filenames already bind intentSha256.slice(0, 16) and their request schemas are feature-acceptance / sbom-override rather than critical-action).
+-export const closeSignatureWait = (root, proofPath, poCommand) => awaitSignatureFields({ root, proofPath, subjectSha256: null, signCommand: poCommand });
++// C73 S5a: `gapLine` (the report-only quality gaps the signature accepts, lib/close-quality-readback.mjs) leads the poNow sentence, so the signing command stays its last lines; the details-only copy (signAndWaitPair) is unchanged.
++export const closeSignatureWait = (root, proofPath, poCommand, gapLine = null) => {
++  const wait = awaitSignatureFields({ root, proofPath, subjectSha256: null, signCommand: poCommand });
++  return gapLine === null ? wait : { ...wait, poNow: `Report-only quality gaps, ${gapLine}.\n${wait.poNow}` };
++};
+ 
+ // P3: the same five dispositions the coordinator accepts (the driver used to know only three and refused the rest before the coordinator spoke).
+ export const IMPACT = new Set(["architecture-conforms", "architecture-changed", "architecture-decision-added", "architecture-decision-superseded", "architecture-summary-updated", "no-architecture-impact"]);
+@@ -361,7 +366,8 @@ export function telemetryInputFacts(root) {
+  * leftovers when the call stopped after writing them. The leftover rollback keeps their bytes and puts them back once the candidate Verify has run; it never deletes what the audit request, the bundle and the one
+  * close commit read. `isCloseHeldOutput` names them; `holdOutputs` reads, `putBackOutputs` writes the same bytes again.
+  */
+-export const isCloseHeldOutput = (path, evidenceDir) => path === `${evidenceDir}/gate-changes.json` || path.startsWith(`${evidenceDir}/critic/`);
++// C73 S5a: the Pipeline's own transient run files (a proof-wait stop marker, an earlier Verify result; lib/finish-feature-close-messages.mjs names them once) are held and given back the same way, so they never count as foreign dirt.
++export const isCloseHeldOutput = (path, evidenceDir) => path === `${evidenceDir}/gate-changes.json` || path.startsWith(`${evidenceDir}/critic/`) || isPipelineTransientRunFile(path);
+ export const holdOutputs = (root, paths) => paths.map((path) => ({ path, bytes: readFileSync(resolve(root, path)) }));
+ export function putBackOutputs(root, held) { for (const { path, bytes } of held) { mkdirSync(dirname(resolve(root, path)), { recursive: true }); writeFileSync(resolve(root, path), bytes); } }
+ // W5: the Verify security record (the v2 envelope the security completeness gate reads, and its verdict) the audit request names for the bundle.
+diff --git a/plugins/pipeline-core/scripts/finish-feature.mjs b/plugins/pipeline-core/scripts/finish-feature.mjs
+index bc36d1010be849cb3e08cc9e11bf9dd01d373207..826b5532e7bebcc94e3a42d87f7d5bc6112781cf 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.mjs
+@@ -25,7 +25,7 @@ import { securityCapabilityPlanFacts } from "./security-scan.mjs";
+ import { closeSecurityScope, closeSecurityCoverage, describeCloseSecurityScope, closeFollowUpSentence } from "../lib/security-close-status.mjs";
+ import { projectEvidenceIgnoreFinding } from "../lib/project-onboarding-v3-c34-1.mjs";
+ import { securityTriageOpenItems, securityTriageVerdict } from "../lib/security-completeness-gate.mjs";
+-import { TRIAGE_DISMISSAL_PREFIX, dismissalCheckLines, triageReceiptRows } from "../lib/security-triage-receipt.mjs";
++import { MAX_ACCEPTED_TRIAGE_ENTRIES, TRIAGE_DISMISSAL_PREFIX, dismissalCheckLines, triageLimitSentence, triageReceiptRows } from "../lib/security-triage-receipt.mjs";
+ import { declaredRepositoryMode } from "./repository-freshness.mjs";
+ import { exportCriticRoundFromJournal } from "./session-critic-finalizer.mjs";
+ import { FOLLOWUP_EVIDENCE } from "../lib/critical-action-authorization.mjs";
+@@ -38,7 +38,7 @@ import { diagnoseResultCloseBinding } from "./pipeline-state.mjs";
+ import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_RECORD_FILES, SECURITY_RECORD_PATH, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, binderEvidenceOf, buildMergedOffer, chosenUnmaterializedAdrDrafts, telemetryInputFacts, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectMissingProjectAdrs, detectOpenAdrDrafts, detectUncoveredDispatchChecks, discardConsumedUntrackedResumeHint, fail, flagPairs, holdOutputs, ignoredLockfileWarningsOf, isCloseHeldOutput, mergedAcceptanceFacts, oneShotStdout, parse, unmetPrerequisitesAfterTriage, parseOneShot, poSignBlock, putBackOutputs, readFeatureState, readJsonFile, sha256Hex, stageOneShotCommit, statePathFor, trustAnchorsOf, uncoveredChecksSummary, withEntryRefusalText, withStageProgress, writeRepoJson } from "./finish-feature-support.mjs";
+ 
+ import { RERUN_KEEPS_VERIFY, collectCriticReports, decideVerifyReuse, lifecycleFileOf as lifecycleFileFor, packetOfAuditRequestIn, pushEvidenceStepOf, readHeldVerify, verifyStatementOf } from "../lib/finish-feature-verify-reuse.mjs";
+-import { cleanTreeRouteOf, closeFollowUpOf, commitPaths, readCloseStatus, readRepositoryModeFacts, stageZeroCommitsWithoutTest, testFirstBriefedWithoutEvidence, writeDispatchProjection, writeGateChangesRecord, writeReleasedRoundsRecord } from "../lib/finish-feature-close-messages.mjs";
++import { cleanTreeRouteOf, closeFollowUpOf, closeQualityGaps, commitPaths, qualityGapsOf, readCloseStatus, readRepositoryModeFacts, stageZeroCommitsWithoutTest, testFirstBriefedWithoutEvidence, writeDispatchProjection, writeGateChangesRecord, writeReleasedRoundsRecord } from "../lib/finish-feature-close-messages.mjs";
+ export { closePostimageScanStop, closePostimageScanText, splitOneShotArgv, stageOneShotCommit } from "./finish-feature-support.mjs";
+ 
+ export function finishFeature({ rootDir = process.cwd(), by, architectureImpact, auditRequest, criticVerifyLifecycle, continuityCloseRequest = null, lifecycleId = null, resumeLifecycleId = null } = {}, deps = {}) {
+@@ -531,8 +531,8 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+       // C72 W1-F1 (PO tile B30): every finding a triage receipt dismisses is one line of the open checks, which the acceptance request binds and the PO signs, so the one signature covers each dismissal with its id, decision and reason.
+       // They come first and are never cut: the list holds at most 8 lines besides the standing check, so more than fits is a typed stop before any write (a decline needs no signature and is not stopped).
+       const dismissals = humanDecline === null ? dismissalCheckLines(root) : [];
+-      const dismissalOverflow = (others) => (dismissals.length === 0 || dismissals.length + others.length <= 8 ? null : stopResult("acceptance", "ONESHOT-TRIAGE-RECEIPTS-OVERFLOW", `${dismissals.length} security findings are dismissed by triage receipts and ${others.length} other open checks are named; the signed acceptance list holds at most 8 lines besides the standing check, so the acceptance cannot list every dismissal.`,
+-        `nothing was written; the signed acceptance lists every dismissal and never cuts one: fix the findings that can be fixed and, while the scan evidence still lists them, record a later receipt as fixed with security-scan --record-triage (the last receipt of a finding decides, a fixed finding is no dismissal), and trim the other open checks, so that dismissals and open checks together are at most 8, then rerun the identical command: ${rerun(again)}${named}`));
++      const dismissalOverflow = (others) => (dismissals.length === 0 || dismissals.length + others.length <= MAX_ACCEPTED_TRIAGE_ENTRIES ? null : stopResult("acceptance", "ONESHOT-TRIAGE-RECEIPTS-OVERFLOW", `${dismissals.length} security findings are dismissed by triage receipts and ${others.length} other open checks are named; the signed acceptance list holds at most ${MAX_ACCEPTED_TRIAGE_ENTRIES} lines besides the standing check, so the acceptance cannot list every dismissal.`,
++        `nothing was written; the signed acceptance lists every dismissal and never cuts one: fix the findings that can be fixed and, while the scan evidence still lists them, record a later receipt as fixed with security-scan --record-triage (the last receipt of a finding decides, a fixed finding is no dismissal), and trim the other open checks, so that dismissals and open checks together are at most ${MAX_ACCEPTED_TRIAGE_ENTRIES}, then rerun the identical command: ${rerun(again)}${named}`));
+       const overflowNow = dismissalOverflow([...earlierAccepted, ...(openChecks ?? [])]); if (overflowNow !== null) return overflowNow;
+       const askedChecks = openChecksOf([...dismissals, ...earlierAccepted, ...(openChecks ?? [])]);
+       // C68 D1 (two signatures at the end): the Critic disposition of the bound round (null for a full native Critic) is named in the question or the signing card and bound into the signed request; the close admits a caller-authored Critic only on exactly it.
+@@ -722,8 +722,11 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+       // C71 H2 (W3/W4; ADR-0093 addendum 2026-11-29): the triage rule's stop, BEFORE any acceptance is offered (the question, the signature request): a finding at medium or above without a receipt is open, and the receipts are part of the candidate the acceptance binds.
+       // Read from the scan evidence the candidate Verify wrote; an unreadable verdict never stops the close (the scan itself still blocks). The receipt commit moves the candidate, the rerun verifies and asks for the new one.
+       let triage = null; try { const verdict = securityTriageVerdict({ projectDir: root }); if (verdict.verdict === "PASS-PENDING-TRIAGE") triage = verdict; } catch { triage = null; }
++      const triageLimit = triage === null ? null : triageLimitSentence(root); // C73 S5a: the acceptance limit is named BEFORE the first receipt, not when the acceptance hits it after eleven
+       if (triage !== null) return stopResult("security-triage", "ONESHOT-SECURITY-TRIAGE-PENDING", triage.message.split("\n")[0],
+-        `nothing is signed or recorded, and no acceptance is offered before this. Record a receipt for each open finding (it never unblocks a blocking finding), commit only project/security-triage-receipts.json, and leave everything else uncommitted:\n${triage.items.join("\n")}\nthen rerun the identical command: ${rerun(again)}${named}; the rerun verifies the new candidate again and then asks for the acceptance, whose card lists the receipts.\nStill unmet after this stop: ${unmetPrerequisitesAfterTriage(signatureMode).slice(1).map((entry) => `${entry.code} (${entry.what})`).join("; ")}.`, { securityTriageOpen: triage.items, unmetPrerequisites: unmetPrerequisitesAfterTriage(signatureMode) });
++        `nothing is signed or recorded, and no acceptance is offered before this. ${triageLimit === null ? "" : `${triageLimit}. `}Record a receipt for each open finding (it never unblocks a blocking finding; one --record-triage call takes several ids with one decision and reason), commit only project/security-triage-receipts.json, and leave everything else uncommitted:\n${triage.items.join("\n")}\nthen rerun the identical command: ${rerun(again)}${named}; the rerun verifies the new candidate again and then asks for the acceptance, whose card lists the receipts.\nStill unmet after this stop: ${unmetPrerequisitesAfterTriage(signatureMode).slice(1).map((entry) => `${entry.code} (${entry.what})`).join("; ")}.`, { securityTriageOpen: triage.items, unmetPrerequisites: unmetPrerequisitesAfterTriage(signatureMode) });
++      // C73 S5a: the report-only gaps (briefed test-first without RED, stage-0 without a test, README skeleton) stay a hint, never a gate, and are named where the human decides: one `signing accepts:` line.
++      const gaps = accepted === null ? closeQualityGaps({ root, featureId, runner }) : null; const gapSentence = gaps === null ? "" : ` Report-only quality gaps, ${gaps.line}.`; const gapKey = gaps === null ? {} : { qualityGaps: gaps.items };
+       if (accepted === null && signatureMode) {
+         // C33-ACC-S3: the signature stop, written like the question after the Verify (its repair says the same about the uncommitted outputs). Every refusal of a proof prints the same two commands again.
+         if (signaturePending === null) return stopResult("acceptance", "ONESHOT-HEAD-UNREADABLE", "The candidate tree (HEAD^{tree}) could not be read, so the signature request cannot be bound to it.", `diagnose the repository read-only with \`git rev-parse --verify HEAD^{tree}\` and \`git fsck --no-dangling\`, repair what they name, then rerun the identical command: ${rerun(again)}${named}`);
+@@ -733,21 +736,21 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+         const mergedStop = signaturePending.merged;
+         const poCommand = poSignBlock(mergedStop ? "PO tests, accepts and signs" : "PO signs the feature acceptance", root, requestPath);
+         const acceptancePurpose = signatureHandoverPurpose({ kind: mergedStop ? "feature-acceptance-push" : "feature-acceptance", language: mergedStop ? signaturePending.language : state.continuity?.runtime?.humanFacingLanguage, criticDisposition, triageReceipts: triageReceiptRows(root) });
+-        const awaitSignature = closeSignatureWait(root, proofPath, poCommand);
++        const awaitSignature = closeSignatureWait(root, proofPath, poCommand, gaps?.line ?? null);
+         const lead = refused ?? (humanAcceptance === null ? "" : "The answer given with --human-acceptance was not recorded: in signature mode no sentence is an acceptance, only the PO's signature is. ");
+         if (mergedStop) { // C70 Z: ONE signature, a product acceptance first; the test list is shown to the PO before the wait (the guard requires it on every runner)
+           const testList = describeMergedAcceptanceRequest(request, request.intentSha256).lines;
+-          return stopResult("acceptance", code, `${lead}Product acceptance of the feature package ${featureId} at candidate ${candidateHead} needs the PO's signature (this project's approval mode is signature): the PO tests the result and accepts it, and the same signature allows the close's own commits to be pushed to ${request.subject.remote} ${request.subject.destination} until ${request.action.expiresAt}. The candidate Verify has passed for this candidate. ${criticDispositionSentence(criticDisposition)}${criticDisposition === null ? "" : " "}Checks still open: ${mergedChecks.join("; ")}.`,
++          return stopResult("acceptance", code, `${lead}Product acceptance of the feature package ${featureId} at candidate ${candidateHead} needs the PO's signature (this project's approval mode is signature): the PO tests the result and accepts it, and the same signature allows the close's own commits to be pushed to ${request.subject.remote} ${request.subject.destination} until ${request.action.expiresAt}. The candidate Verify has passed for this candidate. ${criticDispositionSentence(criticDisposition)}${criticDisposition === null ? "" : " "}Checks still open: ${mergedChecks.join("; ")}.${gapSentence}`,
+             `${refused === null ? "" : `${refused} `}${verifyStatement} The evidence is written but not committed (${verifyPath}; the feature package manifest moved to completed): do not commit it and do not change the tree. ${RERUN_KEEPS_VERIFY} so leave the tree as it is. Tell the human in one line how you really started or opened the delivered result and what it showed (or that you could not and why); if you want that line in the signed card, rerun this command first with --started-note "<that one line>" (and --open-check "<check>" for a check you know is missing), which prints a new request. This is ONE signature and the PO's act, never the agent's: it is the PO's product acceptance first and it also allows the push. In ONE visible chat message, first print the test list (the result's testList lines, verbatim: how to start the product, the acceptance criteria and every open check) and state signaturePurpose to the PO, then hand the PO awaitSignature.poNow (containing the copy-safe sign-intent block in poCommand, never re-typed or joined into one line -- it signs the request ${requestPath} and writes the proof to ${proofPath}); the guard refuses the wait until that message shows the signing command and the test list. Then start awaitSignature.waitAction (proof-wait.mjs --proof ${proofPath}, never asking the PO to report back), and once ${proofPath} is present rerun the identical command with the proof added: ${rerun(again)}${named}${noteArg} --acceptance-proof ${proofPath}. If the human does not accept, no signature is needed: rerun the identical command with ${rerun(again)}${named} --human-decline "<the human's literal answer>"; the feature then returns to a correction round without reopening the design. The signature names this candidate commit and tree: do not commit or change the tree between the signature and the rerun.`,
+-            { acceptanceRequest: requestPath, poCommand, signaturePurpose: acceptancePurpose, awaitSignature, verify: verifyReport, testList });
++            { acceptanceRequest: requestPath, poCommand, signaturePurpose: acceptancePurpose, awaitSignature, verify: verifyReport, testList, ...gapKey });
+         }
+-        return stopResult("acceptance", code, `${lead}Product acceptance of the feature package ${featureId} at candidate ${candidateHead} needs the PO's signature (this project's approval mode is signature). The candidate Verify has passed for this candidate. ${criticDispositionSentence(criticDisposition)}${criticDisposition === null ? "" : " "}Checks still open: ${askedChecks.join("; ")}.`,
++        return stopResult("acceptance", code, `${lead}Product acceptance of the feature package ${featureId} at candidate ${candidateHead} needs the PO's signature (this project's approval mode is signature). The candidate Verify has passed for this candidate. ${criticDispositionSentence(criticDisposition)}${criticDisposition === null ? "" : " "}Checks still open: ${askedChecks.join("; ")}.${gapSentence}`,
+           `${refused === null ? "" : `${refused} `}${verifyStatement} The evidence is written but not committed (${verifyPath}; the feature package manifest moved to completed): do not commit it and do not change the tree. ${RERUN_KEEPS_VERIFY} so leave the tree as it is. Tell the human in one line how you really started or opened the delivered result and what it showed (or that you could not and why); if you want that line in the signed card, rerun this command first with --started-note "<that one line>" (and --open-check "<check>" for a check you know is missing), which prints a new request. The signature is the PO's, never the agent's: first state signaturePurpose to the PO, then hand the PO awaitSignature.poNow (containing the copy-safe sign-intent block in poCommand, never re-typed or joined into one line -- it signs the request ${requestPath}, shows the feature, the candidate, the open checks and the note, and writes the proof to ${proofPath}), start awaitSignature.waitAction (proof-wait.mjs --proof ${proofPath}, never asking the PO to report back), and once ${proofPath} is present rerun the identical command with the proof added: ${rerun(again)}${named}${noteArg} --acceptance-proof ${proofPath}. If the human does not accept, no signature is needed: rerun the identical command with ${rerun(again)}${named} --human-decline "<the human's literal answer>"; the feature then returns to a correction round without reopening the design. The signature names this candidate commit and tree: do not commit or change the tree between the signature and the rerun.`,
+-          { acceptanceRequest: requestPath, poCommand, signaturePurpose: acceptancePurpose, awaitSignature, verify: verifyReport });
++          { acceptanceRequest: requestPath, poCommand, signaturePurpose: acceptancePurpose, awaitSignature, verify: verifyReport, ...gapKey });
+       }
+       if (accepted === null) {
+         return stopResult("acceptance", "ONESHOT-ACCEPTANCE-REQUIRED", acceptanceQuestion({ featureId, candidate: candidateHead, openChecks: askedChecks, form: yesForm, verifyPassed: true, criticDisposition }),
+-          `${verifyStatement} The evidence is written but not committed (${verifyPath}; the feature package manifest moved to completed): do not commit it. ${RERUN_KEEPS_VERIFY} so leave the tree as it is. In the same message, say in one line how you really started or opened the delivered result and what it showed, whatever kind of result it is, or say plainly that you could not and why, and then also name it with --open-check. Ask the human exactly this one sentence in the chat (reason above), then ${bothWays} If a check you know about is missing from the sentence (for example a real device check), first rerun with --open-check "<check>" so the sentence names it, then ask. The answer is recorded in the feature's acceptance record as an attribution record; nothing is signed.`, { verify: verifyReport });
++          `${verifyStatement} The evidence is written but not committed (${verifyPath}; the feature package manifest moved to completed): do not commit it. ${RERUN_KEEPS_VERIFY} so leave the tree as it is. In the same message, say in one line how you really started or opened the delivered result and what it showed, whatever kind of result it is, or say plainly that you could not and why, and then also name it with --open-check. Ask the human exactly this one sentence in the chat (reason above), then ${bothWays} If a check you know about is missing from the sentence (for example a real device check), first rerun with --open-check "<check>" so the sentence names it, then ask. The answer is recorded in the feature's acceptance record as an attribution record; nothing is signed.${gaps === null ? "" : ` In that same message name the report-only quality gaps this acceptance accepts: ${gaps.items.join("; ")}.`}`, { verify: verifyReport, ...gapKey });
+       }
+       // C22 (CGR-06): after the Verify and the package moves, so the Verify ran on the tree the candidate names; the record then travels in the one close commit (specs/<feature>).
+       stages.push("acceptance-record");
+@@ -887,6 +890,9 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+     const frozenArgv = [VERIFY_PRODUCER, "--root", root, "--mode", "candidate", "--out", "evidence/verify-candidate.json"];
+     let verify = runner(process.execPath, frozenArgv);
+     if (failedWithTransientWindowsOpen(verify)) { stages.push("verify-candidate-frozen-rerun"); verify = runner(process.execPath, frozenArgv); } // C68 D6 (A20): one bounded rerun, recorded
++    let frozenDirty = false; try { frozenDirty = verify?.status !== 0 && JSON.parse(String(verify?.stdout ?? "")).status === "dirty"; } catch { frozenDirty = false; } // C73 S5a: a dirty tree (a run file the Pipeline wrote itself) is not a red suite: the clean-tree route, never "commit the fix"
++    const frozenRoute = frozenDirty ? cleanTreeRoute({ refuses: "the candidate Verify", then: `rerun the identical command: ${rerun(id)}` }) : null;
++    if (frozenRoute !== null) return stopResult("verify-candidate-frozen", "ONESHOT-VERIFY-RED", "The candidate Verify reported status dirty: it judges only a committed candidate, and the work tree holds uncommitted paths (no suite ran).", frozenRoute, { resumeLifecycleId: id, next: rerun(id) });
+     if (verify?.status !== 0) return stopResult("verify-candidate-frozen", "ONESHOT-VERIFY-RED", failedText(verify), `fix what the Verify output names and commit the fix (the freeze renews), then rerun the identical command: ${rerun(id)}`, { resumeLifecycleId: id, next: rerun(id) });
+     stages.push("security-scan");
+     // C71c (Antigravity existing-repository report): the subject is the frozen HEAD, so the scan reads its committed bytes. In the shared tree the
+@@ -938,15 +944,16 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+     const adrDrafts = detectOpenAdrDrafts(root); // C71 A (W15): a listing, never a refusal
+     const stageZeroWithoutTest = stageZeroCommitsWithoutTest({ root, featureId: closedFeatureId, runner }); // C67-TD T11: a warning, never a refusal
+     const testFirstOpen = testFirstBriefedWithoutEvidence({ root, featureId: closedFeatureId }); // C68 D13 T20: a warning, never a refusal
++    const qualityGaps = qualityGapsOf({ root, stageZero: stageZeroWithoutTest, testFirst: testFirstOpen }); // C73 S5a: the same report-only gaps plus the README skeleton, listed FIRST in the summary
+     // C68 D6 (VEP-DRIFT): a project-owned .gitignore without /evidence/ is named with the exact line to add; no .gitignore at all (onboarding seeds one) or an unreadable one says nothing.
+     let evidenceIgnoreGap = null; try { const ignorePath = resolve(root, ".gitignore"); evidenceIgnoreGap = existsSync(ignorePath) ? projectEvidenceIgnoreFinding(readFileSync(ignorePath, "utf8")) : null; } catch { evidenceIgnoreGap = null; }
+     // C68 D6 (A14/X7): an untriaged medium DOM-injection-sink finding is an open item (it stays below the block threshold, so it never blocks the close).
+     let securityTriageOpen = []; try { securityTriageOpen = securityTriageOpenItems({ projectDir: root }); } catch { securityTriageOpen = []; }
+-    return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "closed-local", featureId: closedFeatureId, lifecycleId: id, stages, closeStatus, securityScope, commits, ...(stageZeroWithoutTest === null ? {} : { stageZeroWithoutTest }), ...(testFirstOpen === null ? {} : { testFirstOpen }), ...(repositoryMode === null ? {} : { repositoryMode }), ...(remoteSetup === null ? {} : { remoteSetup }), ...(dispatchCheckCoverage === null ? {} : { dispatchCheckCoverage }), ...(adrCoverage === null ? {} : { adrCoverage }), ...(adrDrafts === null ? {} : { adrDrafts }), ...(evidenceIgnoreGap === null ? {} : { evidenceIgnoreGap }), ...(securityTriageOpen.length === 0 ? {} : { securityTriageOpen }), ...pushEvidenceStep(closedFeatureId),
++    return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "closed-local", featureId: closedFeatureId, lifecycleId: id, stages, closeStatus, securityScope, commits, ...(qualityGaps === null ? {} : { qualityGaps: qualityGaps.items }), ...(stageZeroWithoutTest === null ? {} : { stageZeroWithoutTest }), ...(testFirstOpen === null ? {} : { testFirstOpen }), ...(repositoryMode === null ? {} : { repositoryMode }), ...(remoteSetup === null ? {} : { remoteSetup }), ...(dispatchCheckCoverage === null ? {} : { dispatchCheckCoverage }), ...(adrCoverage === null ? {} : { adrCoverage }), ...(adrDrafts === null ? {} : { adrDrafts }), ...(evidenceIgnoreGap === null ? {} : { evidenceIgnoreGap }), ...(securityTriageOpen.length === 0 ? {} : { securityTriageOpen }), ...pushEvidenceStep(closedFeatureId),
+       ...(followUp === null ? {} : { followUp }),
+       ...(followUp?.status === "committed" ? { next: "The evidence follow-up is committed. Run pushEvidence.command when it is present: the final Verify at HEAD (pushEvidence) runs AFTER this commit, because the commit moved HEAD; then push-init." }
+         : followUp?.status === "written-uncommitted" ? { next: "Commit followUp.commit.steps first, then run pushEvidence.command when it is present: the final Verify at HEAD (pushEvidence) runs AFTER that commit, because the commit moves HEAD; then push-init." } : {}),
+-      message: `The feature is closed locally. Technical close: ${phase}. Product acceptance: ${acceptance === null ? "not recorded" : "recorded"}. Push: not done by the close. Status: ${closeStatus.statuses.summary}. ${describeCommitSplit(commits)} ${securitySentence}${repositoryMode === null ? "" : ` The calibration still says local-only although a remote exists (${remotes.join(", ")}): ${repositoryMode.next}`}${remoteSetup === null ? "" : ` The project is local-only and has no remote yet (${remoteSetup.status}): ${remoteSetup.next}`}${dispatchCheckCoverage === null ? "" : ` ${dispatchCheckCoverage.notice}`}${stageZeroWithoutTest === null ? "" : ` ${stageZeroWithoutTest.notice}`}${testFirstOpen === null ? "" : ` ${testFirstOpen.notice}`}${adrCoverage === null ? "" : ` ${adrCoverage.notice}`}${adrDrafts === null ? "" : ` ${adrDrafts.notice}`}${evidenceIgnoreGap === null ? "" : ` ${evidenceIgnoreGap.notice}`}${securityTriageOpen.map((line) => ` ${line}`).join("")} Publication, push and release are separate human-gated steps and were not touched. To prepare the push, run pushEvidence.command when it is present, then push-init.${followUp === null ? "" : ` ${closeFollowUpSentence(followUp.status)}`}` });
++      message: `${qualityGaps === null ? "" : `Open quality gaps (report-only, nothing is refused): ${qualityGaps.items.join("; ")}. `}The feature is closed locally. Technical close: ${phase}. Product acceptance: ${acceptance === null ? "not recorded" : "recorded"}. Push: not done by the close. Status: ${closeStatus.statuses.summary}. ${describeCommitSplit(commits)} ${securitySentence}${repositoryMode === null ? "" : ` The calibration still says local-only although a remote exists (${remotes.join(", ")}): ${repositoryMode.next}`}${remoteSetup === null ? "" : ` The project is local-only and has no remote yet (${remoteSetup.status}): ${remoteSetup.next}`}${dispatchCheckCoverage === null ? "" : ` ${dispatchCheckCoverage.notice}`}${stageZeroWithoutTest === null ? "" : ` ${stageZeroWithoutTest.notice}`}${testFirstOpen === null ? "" : ` ${testFirstOpen.notice}`}${adrCoverage === null ? "" : ` ${adrCoverage.notice}`}${adrDrafts === null ? "" : ` ${adrDrafts.notice}`}${evidenceIgnoreGap === null ? "" : ` ${evidenceIgnoreGap.notice}`}${securityTriageOpen.map((line) => ` ${line}`).join("")} Publication, push and release are separate human-gated steps and were not touched. To prepare the push, run pushEvidence.command when it is present, then push-init.${followUp === null ? "" : ` ${closeFollowUpSentence(followUp.status)}`}` });
+   }
+   return stopResult("inspect", "ONESHOT-PHASE-UNEXPECTED", `The close coordinator is in phase ${phase}, which this command does not continue from.`, `inspect it: node ${COORDINATOR} drive --root ${root} --lifecycle ${id} --actor ${JSON.stringify(actor)}`, { resumeLifecycleId: id });
+ }
+diff --git a/plugins/pipeline-core/scripts/finish-feature.test.mjs b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+index 0a8781adc5208923feaee89ca0bfd9aa8e0fa3c3..319d640743f82d2c9133888dd2a23394bdeec7c6 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.test.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+@@ -4061,3 +4061,171 @@ test("W3-CL2 C70: every open minor of every Critic round of the feature becomes
+     for (const name of items) assert.ok(result.commit.paths.includes(`backlog/items/${name}`), `${name} travels in the one close commit`);
+   } finally { rmSync(f.root, { recursive: true, force: true }); }
+ });
++
++// ---- C73 S5a (Claude and AGY greenfield 2026-11-30; AC-264 closest accepted criterion, PRD and Spec unchanged) -------------------------------------------------------------------
++// The report-only quality gaps are named where the human decides, the acceptance limit of the triage receipts is named before the first receipt, and the Pipeline's own transient run files never stop the close.
++const README_SKELETON_TEXT = "# Shop\n\nHow to start: Not filled yet.\n";
++const commitReadme = (f, text) => { writeFileSync(join(f.root, "README.md"), text); f.git("add", "--", "README.md"); f.git("commit", "-q", "-m", "docs: readme"); };
++
++test("C73 S5a (1): the signature stop names the report-only quality gaps in one line of the poNow sentence, the stop reason and a qualityGaps key; no gap, no line; nothing is refused", () => {
++  const f = signatureFixture();
++  try {
++    commitReadme(f, README_SKELETON_TEXT);
++    const asked = oneShotClose(f.input, { runCommand: withScanEvidence(f, []) });
++    assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(asked).slice(0, 400));
++    assert.deepEqual(asked.qualityGaps, ["README skeleton"]);
++    const poNow = asked.awaitSignature.poNow;
++    assert.match(poNow, /signing accepts: README skeleton/u);
++    assert.ok(poNow.indexOf("signing accepts") < poNow.indexOf("sign-intent"), "the gap line comes before the one signing command, which stays last");
++    assert.match(asked.stop.reason, /signing accepts: README skeleton/u);
++    assert.match(w2clCompact(asked).poNow, /signing accepts: README skeleton/u, "the compact stdout carries it as well");
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++  const clean = signatureFixture();
++  try {
++    commitReadme(clean, "# Shop\n\nStart with `npm start`, test with `npm test`.\n");
++    const asked = oneShotClose(clean.input, { runCommand: withScanEvidence(clean, []) });
++    assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(asked).slice(0, 300));
++    assert.equal(asked.qualityGaps, undefined); assert.doesNotMatch(asked.awaitSignature.poNow, /signing accepts/u); assert.doesNotMatch(asked.stop.reason, /signing accepts/u);
++  } finally { rmSync(clean.root, { recursive: true, force: true }); }
++});
++
++test("C73 S5a (1): the merged-signature stop and the chat-mode question carry the same gap line; a filled README leaves both unchanged", () => {
++  const merged = mergedFixture();
++  try {
++    commitReadme(merged, README_SKELETON_TEXT);
++    const asked = oneShotClose(mergedInput(merged), mergedDeps(merged));
++    assert.ok(mergedRequestPathOf(asked.stop), `a merged request is offered: ${JSON.stringify(asked).slice(0, 300)}`);
++    assert.deepEqual(asked.qualityGaps, ["README skeleton"]);
++    assert.match(asked.awaitSignature.poNow, /signing accepts: README skeleton/u); assert.match(asked.stop.reason, /signing accepts: README skeleton/u);
++  } finally { rmSync(merged.root, { recursive: true, force: true }); }
++  const chat = oneShotFixture({ acceptance: false });
++  try {
++    commitReadme(chat, README_SKELETON_TEXT);
++    const asked = oneShotClose(chat.input, { runCommand: chat.runner });
++    assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-REQUIRED", JSON.stringify(asked).slice(0, 300));
++    assert.deepEqual(asked.qualityGaps, ["README skeleton"]);
++    assert.match(asked.stop.repair, /name the report-only quality gaps this acceptance accepts: README skeleton\./u);
++    assert.equal(existsSync(join(chat.root, ACCEPTANCE_FILE)), false, "asking records nothing");
++  } finally { rmSync(chat.root, { recursive: true, force: true }); }
++  const filled = oneShotFixture({ acceptance: false });
++  try {
++    commitReadme(filled, "# Shop\n\nStart with `npm start`.\n");
++    const asked = oneShotClose(filled.input, { runCommand: filled.runner });
++    assert.equal(asked.qualityGaps, undefined); assert.doesNotMatch(asked.stop.repair, /quality gaps/u);
++  } finally { rmSync(filled.root, { recursive: true, force: true }); }
++});
++
++test("C73 S5a (1): a signature request with a gap is still signable: the gap changes the sentence, never the signed request or the code", () => {
++  const f = signatureFixture();
++  const g = signatureFixture();
++  try {
++    commitReadme(f, README_SKELETON_TEXT);
++    const gap = oneShotClose(f.input, { runCommand: withScanEvidence(f, []) });
++    const none = oneShotClose(g.input, { runCommand: withScanEvidence(g, []) });
++    assert.equal(gap.stop.code, none.stop.code);
++    const signed = signAcceptance(f, requestPathOf(gap.stop));
++    const passed = oneShotClose({ ...f.input, acceptanceProof: signed.proofPath }, { runCommand: withScanEvidence(f, []) });
++    assert.equal(passed.status, "commit-required", JSON.stringify(passed).slice(0, 400));
++  } finally { rmSync(f.root, { recursive: true, force: true }); rmSync(g.root, { recursive: true, force: true }); }
++});
++
++test("C73 S5a (1): the closed-local summary lists the quality gaps FIRST, as a report-only line, and the three signals stay report-only", async () => {
++  const { f } = await closedLocalBundleFixture({ bundle: false });
++  try {
++    const plain = oneShotClose(f.resumed, { runCommand: f.runner });
++    assert.equal(plain.status, "closed-local"); assert.equal(plain.qualityGaps, undefined); assert.match(plain.message, /^The feature is closed locally\./u);
++    writeFileSync(join(f.root, "README.md"), README_SKELETON_TEXT);
++    const gap = oneShotClose(f.resumed, { runCommand: f.runner });
++    assert.equal(gap.status, "closed-local", "a gap never blocks the close");
++    assert.deepEqual(gap.qualityGaps, ["README skeleton"]);
++    assert.match(gap.message, /^Open quality gaps \(report-only, nothing is refused\): README skeleton\. The feature is closed locally\./u);
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
++test("C73 S5a (2): the security triage stop states the acceptance limit and the count before the first receipt; a count within the limit adds nothing", () => {
++  const eleven = Array.from({ length: 11 }, (_, index) => ({ ...H2_FINDING, line: index + 1 }));
++  const f = signatureFixture();
++  try {
++    const stopped = oneShotClose(f.input, { runCommand: withScanEvidence(f, eleven) });
++    assert.equal(stopped.stop.code, "ONESHOT-SECURITY-TRIAGE-PENDING", JSON.stringify(stopped).slice(0, 300));
++    const limit = stopped.stop.repair.indexOf("11 findings need triage; acceptance admits at most 8 accepted-with-reason entries: fix at least 3");
++    assert.ok(limit >= 0, stopped.stop.repair.slice(0, 600));
++    assert.ok(limit < stopped.stop.repair.indexOf("--record-triage"), "the limit comes before the first recording command");
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++  const g = signatureFixture();
++  try {
++    const stopped = oneShotClose(g.input, { runCommand: withScanEvidence(g, [H2_FINDING]) });
++    assert.equal(stopped.stop.code, "ONESHOT-SECURITY-TRIAGE-PENDING");
++    assert.doesNotMatch(stopped.stop.repair, /acceptance admits at most/u);
++  } finally { rmSync(g.root, { recursive: true, force: true }); }
++});
++
++test("C73 S5a (2): the overflow stop and the triage limit read the same constant, not two literals", async () => {
++  const { MAX_ACCEPTED_TRIAGE_ENTRIES } = await import("../lib/security-triage-receipt.mjs");
++  assert.equal(MAX_ACCEPTED_TRIAGE_ENTRIES, 8);
++  const source = readFileSync(fileURLToPath(new URL("./finish-feature.mjs", import.meta.url)), "utf8");
++  assert.match(source, /dismissals\.length \+ others\.length <= MAX_ACCEPTED_TRIAGE_ENTRIES/u);
++  assert.ok(source.split("\n").length <= 1000, "finish-feature.mjs stays within its file-length bound");
++});
++
++test("C73 S5a (3): the Pipeline's own transient run files are recognised in one place, and a lookalike, a tracked change or another file is not", async () => {
++  const messages = await import("../lib/finish-feature-close-messages.mjs");
++  const support = await import("./finish-feature-support.mjs");
++  assert.equal(typeof messages.isPipelineTransientRunFile, "function", "isPipelineTransientRunFile is exported");
++  for (const own of [".agent-pipeline/.proof-wait-stop-codex-3f9a.json", ".claude/.proof-wait-stop-0a1b2c.json", "evidence/verify-candidate.json"]) {
++    assert.equal(messages.isPipelineTransientRunFile(own), true, own);
++    assert.equal(support.isCloseHeldOutput(own, "specs/feature-abc/evidence"), true, `${own} is held out of the Verify's tree and given back`);
++  }
++  for (const foreign of [".agent-pipeline/notes.json", ".agent-pipeline/.proof-wait-stop-codex-3f9a.json.bak", ".agent-pipeline/sub/.proof-wait-stop-x.json", "evidence/verify-candidate.json.bak", "src/evidence/verify-candidate.json", "evidence/other.json"]) {
++    assert.equal(messages.isPipelineTransientRunFile(foreign), false, foreign);
++    assert.equal(support.isCloseHeldOutput(foreign, "specs/feature-abc/evidence"), false, foreign);
++  }
++});
++
++test("C73 S5a (3): a clean-tree route names the transient run files and their exact cleanup apart from foreign paths, and sends nothing of them to the owned-output commit", async () => {
++  const { cleanTreeRouteOf } = await import("../lib/finish-feature-close-messages.mjs");
++  const runnerOf = (...lines) => () => ({ status: 0, stdout: `${lines.join("\n")}\n` });
++  const base = { root: "/work", stateWriter: "/plugin/scripts/pipeline-state.mjs", refuses: "the candidate Verify", then: "rerun the identical command" };
++  const own = ["?? .agent-pipeline/.proof-wait-stop-codex-3f9a.json", "?? evidence/verify-candidate.json"];
++  const only = cleanTreeRouteOf({ ...base, runner: runnerOf(...own) });
++  assert.match(only, /Pipeline's own run files/u); assert.match(only, /\.agent-pipeline\/\.proof-wait-stop-codex-3f9a\.json/u); assert.match(only, /evidence\/verify-candidate\.json/u);
++  assert.doesNotMatch(only, /commit-pipeline-owned/u, "run files are not committed");
++  const mixed = cleanTreeRouteOf({ ...base, runner: runnerOf(...own, "?? src/new.js") });
++  assert.match(mixed, /Pipeline's own run files/u); assert.match(mixed, /src\/new\.js/u); assert.match(mixed, /commit-pipeline-owned/u);
++  for (const foreign of ["?? .agent-pipeline/notes.json", " M evidence/verify-candidate.json"]) {
++    const route = cleanTreeRouteOf({ ...base, runner: runnerOf(foreign) });
++    assert.doesNotMatch(route, /Pipeline's own run files/u, `${foreign} is not a transient run file`);
++    assert.match(route, /uncommitted path/u);
++  }
++  assert.equal(cleanTreeRouteOf({ ...base, runner: runnerOf() }), null, "a clean tree has no route");
++});
++
++test("C73 S5a (3): the frozen-candidate Verify that reports status dirty names the clean-tree route with the transient run file, never 'commit the fix'; a red suite keeps its old text", () => {
++  const f = oneShotFixture({ closed: true, startPhase: "tracked-close-finalized" });
++  try {
++    mkdirSync(join(f.root, ".agent-pipeline"), { recursive: true }); writeFileSync(join(f.root, ".agent-pipeline/.proof-wait-stop-codex-3f9a.json"), '{"proof":"p"}\n');
++    const producerReports = (report) => (executable, argv) => (argv[0].split("/").at(-1) === "verify-evidence-producer.mjs" ? { status: 1, stdout: JSON.stringify(report), stderr: "" } : f.runner(executable, argv));
++    const dirty = oneShotClose({ ...f.input, resumeLifecycleId: "lc-1" }, { runCommand: producerReports({ status: "dirty" }) });
++    assert.deepEqual({ status: dirty.status, stage: dirty.stage, code: dirty.stop?.code }, { status: "stopped", stage: "verify-candidate-frozen", code: "ONESHOT-VERIFY-RED" }, JSON.stringify(dirty).slice(0, 400));
++    assert.match(dirty.stop.repair, /Pipeline's own run files \.agent-pipeline\/\.proof-wait-stop-codex-3f9a\.json/u);
++    assert.doesNotMatch(dirty.stop.repair, /commit the fix/u, "a run file is never committed");
++    const red = oneShotClose({ ...f.input, resumeLifecycleId: "lc-1" }, { runCommand: producerReports({ status: "red" }) });
++    assert.match(red.stop.repair, /fix what the Verify output names and commit the fix/u, "a red suite keeps its text");
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
++test("C73 S5a (3): an untracked proof-wait stop marker and an earlier verify-candidate.json no longer make the rerun refuse as foreign dirt: they are held out of the tree and given back", () => {
++  const f = signatureFixture();
++  try {
++    const { passed } = signedClose(f);
++    assert.equal(passed.status, "commit-required", JSON.stringify(passed).slice(0, 300));
++    rewindClose(f, { onlyOwn: true });
++    const marker = ".agent-pipeline/.proof-wait-stop-codex-3f9a.json";
++    mkdirSync(join(f.root, ".agent-pipeline"), { recursive: true }); mkdirSync(join(f.root, "evidence"), { recursive: true });
++    writeFileSync(join(f.root, marker), '{"proof":"p"}\n'); writeFileSync(join(f.root, "evidence/verify-candidate.json"), "{}\n");
++    const rerun = oneShotClose(f.input, { runCommand: f.runner });
++    assert.equal(rerun.status, "commit-required", JSON.stringify(rerun).slice(0, 500));
++    assert.ok(rerun.stages.includes("discard-own-leftovers"), `the run files did not count as foreign dirt: ${JSON.stringify(rerun.stages)}`);
++    assert.equal(readFileSync(join(f.root, marker), "utf8"), '{"proof":"p"}\n', "the marker is given back byte for byte");
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/scripts/security-scan.mjs b/plugins/pipeline-core/scripts/security-scan.mjs
+index d390f0ea5c02a68bda75d6afbe168d70905f61bf..4a572be81103bbbcfde3f4baa0ffe6def9a86380 100644
+--- a/plugins/pipeline-core/scripts/security-scan.mjs
++++ b/plugins/pipeline-core/scripts/security-scan.mjs
+@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
+ import { loadManifestSafe } from "../lib/manifest.mjs";
+ import { buildScannerDiagnostics, observeLocalRules } from "../lib/security-scanner-diagnostics.mjs";
+ import { publishScannerDiagnostics } from "../lib/security-scanner-diagnostics-publication.mjs";
+-import { recordTriageReceipt, untriagedFindings } from "../lib/security-triage-receipt.mjs";
++import { recordTriageReceipts, triageLimitExceededSentence, triageLimitSentence, untriagedFindings } from "../lib/security-triage-receipt.mjs";
+ import { resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
+ import { resolveSecurityGateMode } from "../lib/security-completeness-gate.mjs";
+ import { deriveReportStatus, elementsOfCompletedScan, formatSecurityCloseStatus, isCriticalStakes, markNotRunScans, readCalibrationStakes, readScannerExceptions, securityCloseWarnings } from "../lib/security-close-status.mjs";
+@@ -840,10 +840,12 @@ export function formatPendingTriageLines(root) {
+   let pending = [];
+   try { pending = untriagedFindings(root); } catch { return []; }
+   if (pending.length === 0) return [];
++  const limit = triageLimitSentence(root); // C73 S5a: the acceptance limit is named before the first receipt, not when the close hits it
+   return [`Security triage pending: ${pending.length} finding(s) at medium or above need a receipt before the close (otherwise the close stops with ONESHOT-SECURITY-TRIAGE-PENDING):`,
++    ...(limit === null ? [] : [`  ${limit}`]),
+     ...pending.slice(0, 20).map((entry) => `  ${entry.id} ${entry.tool} ${entry.severity} ${entry.rule} ${entry.path ?? "?"}${entry.line ? `:${entry.line}` : ""}`),
+     ...(pending.length > 20 ? [`  ... and ${pending.length - 20} more`] : []),
+-    "  record each with: node <plugin-root>/scripts/security-scan.mjs --record-triage <id> --decision accepted-with-reason|fixed --reason <text>"];
++    "  record each with: node <plugin-root>/scripts/security-scan.mjs --record-triage <id> [<id> ...] --decision accepted-with-reason|fixed --reason <text> (several ids share one decision and reason)"];
+ }
+ 
+ function parseArgs(argv) {
+@@ -868,15 +870,19 @@ function parseArgs(argv) {
+     } else if (a === "--remote") {
+       opts.remoteName = argv[++i];
+       if (!opts.remoteName || opts.remoteName.startsWith("-")) throw new Error("--remote requires a configured remote name");
+-    } else if (a === "--record-triage" || a === "--decision" || a === "--reason") {
+-      // C68 D6 (A14/X7): the sanctioned writer of a triage receipt (lib/security-triage-receipt.mjs); the value check is the writer's own, typed.
+-      opts[a === "--record-triage" ? "recordTriage" : a.slice(2)] = argv[++i] ?? "";
++    } else if (a === "--record-triage") {
++      // C68 D6 (A14/X7): the sanctioned writer of a triage receipt (lib/security-triage-receipt.mjs); the value check is the writer's own, typed. C73 S5a: one or more ids (the flag may repeat), one decision and reason.
++      const ids = []; while (i + 1 < argv.length && !argv[i + 1].startsWith("--")) ids.push(argv[++i]);
++      if (ids.length === 0) throw new Error("--record-triage needs at least one finding id");
++      opts.recordTriage = [...(opts.recordTriage ?? []), ...ids];
++    } else if (a === "--decision" || a === "--reason") {
++      opts[a.slice(2)] = argv[++i] ?? "";
+     } else {
+       throw new Error(`unknown argument: ${a}`);
+     }
+   }
+   if ((opts.recordTriage !== undefined) !== (opts.decision !== undefined) || (opts.recordTriage !== undefined) !== (opts.reason !== undefined)) {
+-    throw new Error("--record-triage <finding-id> needs --decision accepted-with-reason|fixed and --reason <text>, all three together");
++    throw new Error("--record-triage <finding-id> [<finding-id> ...] needs --decision accepted-with-reason|fixed and --reason <text>, all three together");
+   }
+   if (!Number.isFinite(opts.timeoutMs) || opts.timeoutMs <= 0) {
+     throw new Error(`--timeout-ms must be a positive number, got: ${opts.timeoutMs}`);
+@@ -886,7 +892,7 @@ function parseArgs(argv) {
+ 
+ export const SECURITY_SCAN_HELP = `Usage: security-scan.mjs [--root <dir>] [--timeout-ms <ms>] [--scan-mode snapshot|shared-tree] [--out-dir scratch/<dir>] [--remote <name>]
+        security-scan.mjs --close-postimages <feature-id> [--root <dir>] [--timeout-ms <ms>]
+-       security-scan.mjs --record-triage <finding-id> --decision accepted-with-reason|fixed --reason <text> [--root <dir>]
++       security-scan.mjs --record-triage <finding-id> [<finding-id> ...] --decision accepted-with-reason|fixed --reason <text> [--root <dir>]
+        security-scan.mjs --help | -h
+ 
+ Runs the configured security scanners (gitleaks, osv-scanner, semgrep, license-check, trivy) against a clean candidate snapshot
+@@ -919,7 +925,9 @@ export async function main(argv = process.argv.slice(2)) {
+   if (opts.recordTriage !== undefined) {
+     // C68 D6 (A14/X7): records the triage receipt of one medium finding named by the current evidence; runs no scan and writes no evidence.
+     try {
+-      process.stdout.write(`${JSON.stringify(recordTriageReceipt({ root: rootDir, findingId: opts.recordTriage, decision: opts.decision, reason: opts.reason }))}\n`);
++      for (const receipt of recordTriageReceipts({ root: rootDir, findingIds: opts.recordTriage, decision: opts.decision, reason: opts.reason })) process.stdout.write(`${JSON.stringify(receipt)}\n`);
++      const limit = opts.decision === "accepted-with-reason" ? triageLimitExceededSentence(rootDir) : null; // C73 S5a: a receipt past the acceptance limit is recorded, and the limit is named at once
++      if (limit !== null) process.stderr.write(`warning: ${limit}\n`);
+       process.exitCode = 0;
+     } catch (error) {
+       process.stderr.write(`error: ${error?.code ?? "TRIAGE-ERROR"}: ${error?.message ?? error}\n`);
+diff --git a/plugins/pipeline-core/scripts/security-scan.test.mjs b/plugins/pipeline-core/scripts/security-scan.test.mjs
+index 99060dab49a8804defa1f6cb4a045e090d7edfc9..0b9c4ab1db9aad77418bbd0905fa87bed8f0755d 100644
+--- a/plugins/pipeline-core/scripts/security-scan.test.mjs
++++ b/plugins/pipeline-core/scripts/security-scan.test.mjs
+@@ -2415,6 +2415,61 @@ security:
+   assertEqual("C71 H: after two receipts five findings are still open", triage.untriagedFindings(rootDir).length, 5);
+ }
+ 
++// ---- C73 S5a (AGY greenfield 2026-11-30; AC-264 closest, PRD and Spec unchanged): one batch call records many receipts; the acceptance limit is named before the first receipt ---------
++// The writer's own suite (lib/security-triage-receipt.mjs has no suite of its own): its cases are reached through the CLI and the lib import here.
++{
++  const triage = await import("../lib/security-triage-receipt.mjs");
++  const findingsOf = (count) => Array.from({ length: count }, (_, index) => ({ tool: "semgrep", severity: "medium", rule: "pipeline-default-dom-injection-sink", path: `src/view${index}.js`, line: index + 1, msg: "innerHTML sink" }));
++  const rootWith = (name, findings) => {
++    const dir = makeRootDir(name);
++    mkdirSync(join(dir, "evidence"), { recursive: true });
++    writeFileSync(join(dir, "evidence", "security-latest.json"), `${JSON.stringify({ schema: "pipeline.security-evidence.v1", findings, scanners: [] })}\n`);
++    return dir;
++  };
++  const cliIn = (dir) => (args) => spawnSync(process.execPath, [SCRIPT, "--root", dir, ...args], { encoding: "utf8", shell: false });
++  const receiptsOf = (dir) => { try { return JSON.parse(readFileSync(join(dir, "project", "security-triage-receipts.json"), "utf8")).receipts; } catch { return null; } };
++  const REASON = "the value is a constant of our own bundle";
++
++  // (1) the batch form: several ids, ONE decision and reason, each finding its own receipt row
++  const batchFindings = findingsOf(3);
++  const batchRoot = rootWith("triage-batch-root", batchFindings);
++  const ids = batchFindings.map(triage.securityFindingId);
++  const batch = cliIn(batchRoot)(["--record-triage", ...ids, "--decision", "accepted-with-reason", "--reason", REASON]);
++  assertEqual("C73 S5a: --record-triage <id> <id> <id> records all three with one decision and reason (exit 0)", batch.status, 0);
++  assertEqual("C73 S5a: the batch prints one receipt line per finding, exactly the single-id line shape", batch.stdout.trim().split("\n").map((line) => { try { return JSON.parse(line).findingId; } catch { return null; } }), ids);
++  assertEqual("C73 S5a: each finding has its own receipt row with the shared decision and reason", (receiptsOf(batchRoot) ?? []).map((row) => [row.findingId, row.decision, row.reason]), ids.map((id) => [id, "accepted-with-reason", REASON]));
++  assertEqual("C73 S5a: after the batch no finding is open", triage.untriagedFindings(batchRoot).length, 0);
++
++  // (2) the repeated flag spells the same batch
++  const repeatRoot = rootWith("triage-repeat-root", batchFindings);
++  const repeated = cliIn(repeatRoot)(["--record-triage", ids[0], "--record-triage", ids[1], "--decision", "fixed", "--reason", "replaced by textContent"]);
++  assertEqual("C73 S5a: a repeated --record-triage flag records both findings (exit 0)", [repeated.status, (receiptsOf(repeatRoot) ?? []).map((row) => row.findingId)], [0, [ids[0], ids[1]]]);
++
++  // (3) one unknown id refuses the WHOLE batch, names it, and writes nothing
++  const refuseRoot = rootWith("triage-refuse-root", batchFindings);
++  const stranger = "sf-0000000000000000";
++  const refused = cliIn(refuseRoot)(["--record-triage", ids[0], stranger, ids[1], "--decision", "accepted-with-reason", "--reason", REASON]);
++  assertEqual("C73 S5a: a batch with an unknown id is refused whole (exit 2, TRIAGE-UNKNOWN-FINDING, the id named, no receipt file)", [refused.status, /TRIAGE-UNKNOWN-FINDING/u.test(refused.stderr), refused.stderr.includes(stranger), receiptsOf(refuseRoot)], [2, true, true, null]);
++  const malformed = cliIn(refuseRoot)(["--record-triage", ids[0], "not-an-id", "--decision", "fixed", "--reason", "x"]);
++  assertEqual("C73 S5a: a malformed id in a batch is refused whole as well, and named", [malformed.status, /TRIAGE-FINDING-ID/u.test(malformed.stderr), malformed.stderr.includes("not-an-id"), receiptsOf(refuseRoot)], [2, true, true, null]);
++
++  // (4) the limit is named UP FRONT (the pending-triage lines of every scan) and again when a receipt would exceed it
++  assertEqual("C73 S5a: the acceptance limit is the one constant of 8 accepted-with-reason entries", triage.MAX_ACCEPTED_TRIAGE_ENTRIES, 8);
++  const manyFindings = findingsOf(11);
++  const manyRoot = rootWith("triage-limit-root", manyFindings);
++  const pendingLines = scanModule.formatPendingTriageLines(manyRoot).join("\n");
++  assertTrue("C73 S5a: eleven pending findings: the lines state the count, the limit and how many to fix, before any record-triage", pendingLines.includes("11 findings need triage; acceptance admits at most 8 accepted-with-reason entries: fix at least 3"), pendingLines);
++  const fewRoot = rootWith("triage-few-root", findingsOf(3));
++  assertTrue("C73 S5a: three pending findings fit the limit: no limit sentence", !scanModule.formatPendingTriageLines(fewRoot).join("\n").includes("acceptance admits at most"), scanModule.formatPendingTriageLines(fewRoot).join("\n"));
++  const manyIds = manyFindings.map(triage.securityFindingId);
++  const underLimit = cliIn(manyRoot)(["--record-triage", ...manyIds.slice(0, 8), "--decision", "accepted-with-reason", "--reason", REASON]);
++  assertEqual("C73 S5a: eight accepted entries are within the limit: no warning (exit 0)", [underLimit.status, underLimit.stderr.includes("at most 8")], [0, false]);
++  const overLimit = cliIn(manyRoot)(["--record-triage", manyIds[8], "--decision", "accepted-with-reason", "--reason", REASON]);
++  assertEqual("C73 S5a: the ninth accepted receipt still records (exit 0) and warns that the acceptance admits at most 8", [overLimit.status, /at most 8/u.test(overLimit.stderr), /warning/iu.test(overLimit.stderr)], [0, true, true]);
++  const fixedOne = cliIn(manyRoot)(["--record-triage", manyIds[9], "--decision", "fixed", "--reason", "replaced by textContent"]);
++  assertEqual("C73 S5a: a receipt that is `fixed` is no dismissal and never warns", [fixedOne.status, fixedOne.stderr.includes("at most 8")], [0, false]);
++}
++
+ // ---- Summary -------------------------------------------------------------------------------------
+ try {
+   rmSync(FIXTURE_ROOT, { recursive: true, force: true });

@@ -1,0 +1,248 @@
+diff --git a/docs/audit-bundles-technical.md b/docs/audit-bundles-technical.md
+index 0d12b9b08c58f87949c4c014ace9ccb5baa896fb..1d918db4aabf3b795a724e78755d73d46b2a0371 100644
+--- a/docs/audit-bundles-technical.md
++++ b/docs/audit-bundles-technical.md
+@@ -100,8 +100,11 @@ entries, each turned into an `approval-proofs:<kind>` gap item (item shape
+ `{item, status, code, bundlePath}`, `status` `gap`, a null `bundlePath`). The
+ close takes them from `collectAuditProofs` through `auditApprovalGaps`
+ (`lib/audit-proof-collection.mjs`): a chat-mode plan approval
+-(`CHAT-ATTRIBUTION-ONLY`), a human-guard override capability (`CHAT-ATTRIBUTION-ONLY` when
+-every capability is a chat attribution, otherwise `PROOF-NOT-RETAINED-IN-CAPABILITY`)
++(`CHAT-ATTRIBUTION-ONLY`), a human-guard override capability that kept no proof in the
++override ledger (`CHAT-ATTRIBUTION-ONLY` when every capability is a chat attribution,
++otherwise `PROOF-NOT-RETAINED-IN-CAPABILITY`; a signed override keeps its verified public proof, the five public fields only, in the
++`authorized` event of the override ledger, whichever runner armed it, and is carried under
++`proofs/`, not named as a gap)
+ and a proof that is not carriable (`PROOF-NOT-CARRIABLE`). Only the name of an
+ absence is carried, never a record of the private store; nothing blocks, no
+ status is stored, and the verifier is unchanged, so a bundle built before this
+@@ -122,8 +125,9 @@ proof exists whose signed digest equals that binding, it verifies against the
+ project's key directory and trust anchor with a registered human key, and it was
+ consumed once. Verdicts: `traced`; `attribution-only` (a chat-mode approval, an
+ attribution record and not proof); `untraceable` with the exact break (exit 1).
+-It never signs, never consumes a proof and never approves anything. Records that
+-the stores do not retain a proof for are reported as untraceable with their
++It never signs, never consumes a proof and never approves anything. A signed override
++keeps its verified public proof in the override ledger and traces; only a record
++the stores retain no proof for is reported as untraceable with its
+ reason code (`PROOF-NOT-RETAINED-IN-CAPABILITY`, `PLAN-PROOF-NOT-RETAINED`,
+ `DESIGN-INTENT-NOT-RECONSTRUCTIBLE`); publication, release-preflight and briefed
+ test authorizations are named as not enumerated in every result.
+diff --git a/plugins/pipeline-core/lib/c73-wiring-follow-ups.test.mjs b/plugins/pipeline-core/lib/c73-wiring-follow-ups.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..600bd1fe7fab30933f903777971bea983977c559
+--- /dev/null
++++ b/plugins/pipeline-core/lib/c73-wiring-follow-ups.test.mjs
+@@ -0,0 +1,69 @@
++// SPDX-License-Identifier: SUL-1.0
++// C73 G7c: helpers that earlier C73 slices landed are wired into the readbacks that need them (AC-264 is the closest accepted criterion).
++// Items: (1) Codex prepare prints the host-commit wait command, (2) the transcript audit keeps child refusals, (3) G10a helpers are used by
++// their readbacks, (4) the audit-bundle doc states the override proof exactly, (7) DBG-DEEP-TIER-UNJUSTIFIED. Items 5 (S4d forward) and 6 (R2 ignore
++// seed) were already delivered in the clone and are pinned here only so they stay delivered.
++
++import test from "node:test";
++import assert from "node:assert/strict";
++import { readFileSync } from "node:fs";
++import { dirname, join } from "node:path";
++import { fileURLToPath } from "node:url";
++
++const HERE = dirname(fileURLToPath(import.meta.url));
++const PLUGIN = join(HERE, "..");
++const source = (...parts) => readFileSync(join(PLUGIN, ...parts), "utf8");
++
++test("G1: the Codex prepare answer carries the exact host-commit wait command, as the Claude route prints it", () => {
++  const text = source("scripts", "codex-native-dispatch-prepare.mjs");
++  assert.match(text, /import \{[^}]*hostCommitWaitCommand[^}]*\} from "\.\.\/lib\/native-goldfish-stop-outcome\.mjs"/u);
++  assert.match(text, /hostCommitWaitCommand\(\{[^}]*dispatchId[^}]*after/u);
++  assert.match(text, /status: "prepared"[^\n]*hostCommitWaitCommand/u);
++});
++
++test("G9a: the transcript audit keeps child-session refusals and child usage", () => {
++  const text = source("scripts", "runner-transcript-recovery.mjs");
++  const entry = /function childEntry\([^)]*\) \{[\s\S]*?\n\}/u.exec(text)?.[0] ?? "";
++  assert.match(entry, /Object\.defineProperty\([^)]*"records"/u, "child records are carried non-enumerable");
++  assert.match(text, /auditDigest\(runner, [^\n]*\{ fromLine, maxLines \},\s*Array\.isArray\(described\.childSessions\)[^\n]*\.records/u, "the 4th argument carries the child record sets");
++  const children = /const children = Array\.isArray\(described\.childSessions\)[^\n]*\n[^\n]*/u.exec(text)?.[0] ?? "";
++  assert.match(children, /usage: child\.usage/u);
++});
++
++// G10a close-quality-readback (formatSecurityCoverageLine) is NOT wired here: the function lives in scripts/security-scan-cli-support.mjs and lib must not import scripts/;
++// it has to move into lib/security-close-status.mjs (owned by the G13 slice) first. Named as a follow-up in the notes.
++
++test("G10a: the preflight and the governance diagnostic use the one scope status text", async () => {
++  assert.match(source("lib", "pipeline-start-preflight-observe-core.mjs"), /governanceScopeStatusText/u);
++  const { diagnoseGovernanceScope } = await import("../scripts/governance-scope-diagnose.mjs");
++  const root = process.platform === "win32" ? "C:\\work" : "/work";
++  const scope = { schema: "pipeline.governance-scope.v1", state: "inactive", root, scopeKey: null, repositoryKind: "git", provenance: { kind: "none", refs: [] }, diagnostics: [], requiresEnforcement: false, hintAllowed: true };
++  const result = diagnoseGovernanceScope({ rootDir: root }, { observeGovernanceScopeFn: () => scope, governanceScopeFailureDiagnosticFn: () => null });
++  assert.equal(result.status, "observed");
++  assert.match(result.statusText, /not active for this folder/u);
++});
++
++test("G6: the audit-bundle doc says a signed override keeps its verified public proof", () => {
++  const text = readFileSync(join(PLUGIN, "..", "..", "docs", "audit-bundles-technical.md"), "utf8");
++  assert.ok((text.match(/override ledger/gu) ?? []).length >= 2, "both places name the override ledger proof");
++  assert.doesNotMatch(text, /otherwise `PROOF-NOT-RETAINED-IN-CAPABILITY`\)/u);
++});
++
++test("S4d and R2 stay delivered: the delta skeleton answer forwards prefilled and newSincePreviousRound, the ignore seed carries the proof-wait marker", () => {
++  assert.match(source("lib", "feature-package-registration.mjs"), /status: "delta-skeleton-written"[^\n]*newSincePreviousRound: written\.newSincePreviousRound, prefilled: written\.prefilled/u);
++  assert.match(source("lib", "project-onboarding-v3-c34-1.mjs"), /"\/\.claude\/\.proof-wait-stop-\*\.json"/u);
++});
++
++test("DBG-DEEP-TIER-UNJUSTIFIED: a goldfish-deep package without a reserved class warns and names the implementor tier; never a refusal", async () => {
++  const { deepTierWarnings } = await import("../scripts/dispatch-briefing.mjs");
++  const unjustified = deepTierWarnings({ agentType: "goldfish-deep", modelWhy: "it is a big change" });
++  assert.equal(unjustified.length, 1);
++  assert.equal(unjustified[0].code, "DBG-DEEP-TIER-UNJUSTIFIED");
++  assert.match(unjustified[0].message, /goldfish-implementor/u);
++  assert.equal(deepTierWarnings({ agentType: "goldfish-deep" }).length, 1, "no rationale at all warns too");
++  for (const why of ["design latitude: the shape of the API is open", "authors a new test suite", "verify authorship for the gate", "guardrail authorship", "hook authorship", "canon authorship", "class-high risk"]) {
++    assert.deepEqual(deepTierWarnings({ agentType: "goldfish-deep", modelWhy: why }), [], why);
++  }
++  assert.deepEqual(deepTierWarnings({ agentType: "goldfish-implementor", modelWhy: "" }), []);
++  assert.deepEqual(deepTierWarnings({ agentType: "goldfish-mechanic" }), []);
++});
+diff --git a/plugins/pipeline-core/lib/pipeline-start-preflight-observe-core.mjs b/plugins/pipeline-core/lib/pipeline-start-preflight-observe-core.mjs
+index babf6e5601810516d18f80f40e903ae2181237c4..4cdf978fa519671dec1fc6daf0c31e1752191350 100644
+--- a/plugins/pipeline-core/lib/pipeline-start-preflight-observe-core.mjs
++++ b/plugins/pipeline-core/lib/pipeline-start-preflight-observe-core.mjs
+@@ -22,7 +22,7 @@ import { inspectArchitectureDecisionContinuity } from "./architecture-decision-c
+ import { ProjectOnboardingReadyError, requireProjectOnboardingReady } from "./project-onboarding-ready-gate.mjs";
+ import { observeCodexPublicCoreIdentity, observePublicCoreIdentity } from "./public-core-observation.mjs";
+ import { RULESET_SOURCE_SCHEMA } from "./ruleset-source.mjs";
+-import { observeGovernanceScope, governanceScopeFailureDiagnostic, governanceScopeDiagnosticAction, readGovernanceEnrollmentRetirement } from "./governance-scope.mjs";
++import { observeGovernanceScope, governanceScopeFailureDiagnostic, governanceScopeDiagnosticAction, governanceScopeStatusText, readGovernanceEnrollmentRetirement } from "./governance-scope.mjs";
+ import { deps as onboardingDeps, observeUninstalledState } from "./project-onboarding-v3-core.mjs";
+ import { observeAntigravityLoadedTopologyWithWiring as observeAntigravityLoadedTopology } from "./antigravity-topology-refresh-host.mjs";
+ import { assessWindowsAuthorityReadiness } from "./windows-authority-readiness.mjs";
+@@ -194,6 +194,8 @@ export function observePipelineStartPreflight(rawOptions = {}) {
+       schema: SCHEMA, statusScope: "pipeline-governance-activation",
+       status: state === "inactive" ? "pipeline-governance-inactive" : state === "declined" ? "pipeline-governance-declined" : "pipeline-governance-unverifiable",
+       governanceScope: validScope ? governanceScope : null,
++      // C73 G7c (G10a): the one typed sentence per scope state; an invalid observation reads as unverifiable-active, never as active.
++      statusText: governanceScopeStatusText(validScope ? governanceScope : null).text,
+       ...(diagnostic ? { cause: diagnostic.cause, topologyDiagnostic: diagnostic.topologyDiagnostic } : {}),
+       // G20-45: the question the agent relays verbatim, naming every step the user's yes covers (and what it does not), plus the
+       // action that records the answer with its verbatim quote. Only for the inactive project the hint is allowed for.
+diff --git a/plugins/pipeline-core/scripts/codex-native-dispatch-prepare.mjs b/plugins/pipeline-core/scripts/codex-native-dispatch-prepare.mjs
+index 7df97648fc0a61615101fe619c6825281eec263d..1fbc4c7b4fc8a5e4315ff6ad7cc2473341329320 100644
+--- a/plugins/pipeline-core/scripts/codex-native-dispatch-prepare.mjs
++++ b/plugins/pipeline-core/scripts/codex-native-dispatch-prepare.mjs
+@@ -39,6 +39,7 @@ import { DISPATCH_ADMISSION_BRIEFING_RUNNERS, parseNativeGoldfishBriefing } from
+ import { CODEX_POINTER_RECORD_SUBDIRS, loadReferencedBriefing, renderCodexPointerMessage, renderPointerPrompt } from "../lib/briefing-file-reference.mjs";
+ import { NATIVE_GOLDFISH_CODEX_PREPARED_START_BINDING_TTL_MS, findUnclaimedCodexPending, nativeGoldfishHostStateInternals } from "../lib/native-goldfish-host-state.mjs";
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
++import { hostCommitWaitCommand } from "../lib/native-goldfish-stop-outcome.mjs";
+ import { recordSplitWaveLaunches } from "../lib/parallel-wave-gate.mjs";
+ 
+ export const CODEX_PREPARE_SCHEMA = "pipeline.codex-native-dispatch-prepare.v1";
+@@ -173,12 +174,14 @@ export function prepareCodexNativeDispatch({ root, briefing, env = process.env,
+   // C73 S4a (Codex greenfield 2026-11-30): the run guessed the model and the reasoning effort; the exact call, from the briefing's own binding, as one copyable line.
+   const spawnCall = parsed.ok && typeof parsed.binding.model === "string" && typeof parsed.binding.effort === "string"
+     ? `spawn_agent(agent_type=${JSON.stringify(agentType)}, model=${JSON.stringify(parsed.binding.model)}, reasoning_effort=${JSON.stringify(parsed.binding.effort)}, fork_turns="none", message=${pointer ? JSON.stringify(pointerMessage) : `<the exact text of ${briefing}, which is spawn_agent.message of this answer>`})` : null;
+-  return { schema: CODEX_PREPARE_SCHEMA, status: "prepared", dispatchId, preparedToken, bindWindowSeconds, briefingDelivery, ...(spawnCall === null ? {} : { spawnCall }), ...(briefingDelivery === "full-text" && !byReference ? { briefingDeliveryNote: FULL_TEXT_NOTE } : {}), briefingSha256,
++  // C73 G7c (G1 follow-up): Codex has no PostToolUse hook that could print it after the spawn, so the prepare answer carries the exact wait command (`after` = this preparation).
++  const waitCommand = dispatchId === null ? null : hostCommitWaitCommand({ root: physicalRoot, dispatchId, after: new Date().toISOString() });
++  return { schema: CODEX_PREPARE_SCHEMA, status: "prepared", dispatchId, preparedToken, bindWindowSeconds, briefingDelivery, ...(spawnCall === null ? {} : { spawnCall }), ...(waitCommand === null ? {} : { hostCommitWaitCommand: waitCommand }),...(briefingDelivery === "full-text" && !byReference ? { briefingDeliveryNote: FULL_TEXT_NOTE } : {}), briefingSha256,
+     // C66 TA1 (T8): like the Critic path, the child starts from its briefing alone and never inherits the parent's history.
+     spawn_agent: { agent_type: agentType, message: pointer ? pointerMessage : text, fork_turns: "none" },
+     waitContract: { minTimeoutMs: 240_000, maxIdleProbesWhileWorkerRunning: 2 },
+     ...(warnings.length > 0 ? { warnings } : {}),
+-    next: `Call spawn_agent now with exactly spawn_agent.agent_type and spawn_agent.message (${pointer ? `the pointer to the verified briefing file ${briefing}, which must stay unchanged until the child has stopped; the SubagentStop hook refuses the host commit of a changed file` : "the verified briefing bytes"})${spawnCall === null ? "" : ", and the model and reasoning_effort that spawnCall names (the briefing's own binding)"} within ${bindWindowSeconds} seconds of this preparation; the SubagentStart hook binds the started child to the prepared state and the SubagentStop hook host-commits its work. After spawning, call wait_agent with timeout_ms >= 240000 (4 minutes) and do NOT busy-poll git status/cat/rg while the worker is running (>2 passive probes are blocked with GUARD-ORCHESTRATOR-BUSY-POLL). If the window passes first, run prepare again (it reuses the prepared state while the window is open).`,
++    next: `Call spawn_agent now with exactly spawn_agent.agent_type and spawn_agent.message (${pointer ? `the pointer to the verified briefing file ${briefing}, which must stay unchanged until the child has stopped; the SubagentStop hook refuses the host commit of a changed file` : "the verified briefing bytes"})${spawnCall === null ? "" : ", and the model and reasoning_effort that spawnCall names (the briefing's own binding)"} within ${bindWindowSeconds} seconds of this preparation; the SubagentStart hook binds the started child to the prepared state and the SubagentStop hook host-commits its work. After spawning, call wait_agent with timeout_ms >= 240000 (4 minutes) and do NOT busy-poll git status/cat/rg while the worker is running (>2 passive probes are blocked with GUARD-ORCHESTRATOR-BUSY-POLL). If the window passes first, run prepare again (it reuses the prepared state while the window is open).${waitCommand === null ? "" : " When the child has stopped, run hostCommitWaitCommand (it waits for the host commit and prints its result)."}`,
+     modelCalls: 0 };
+ }
+ 
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.mjs
+index 77ea20cf5a7a53b83ab81ebde7f3162b0738ef79..8a9da3ee5071932856d63b3e015994f4c058697f 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.mjs
+@@ -300,6 +300,14 @@ function claudeCallWarnings(pkg) {
+   return [{ code: "DBG-MODEL-ALIAS-ONLY", message: `the configured model ${id} reaches the tool layer only as its family alias ${family}: the Agent tool's model parameter carries no full model id (MP-29), so the host runs the model that alias currently names` }];
+ }
+ 
++// PO standing rule 2026-11-30: the deep tier is reserved for design latitude, authoring a new test suite or the verify, authoring guardrail / hook / canon text, and class-high risk.
++const DEEP_TIER_RESERVED_CLASSES = /design[ -]latitude|test[ -]suite|verify[ -]authorship|authors? (?:a |the )?(?:new )?(?:test|verify)|(?:guardrail|hook|canon)s?[ /,-]*(?:\w+[ /,-]+){0,3}authorship|class[ -]high|high[ -]risk/iu;
++/** Warning only, never a refusal: a goldfish-deep package whose model rationale (`modelWhy`) names none of the reserved classes. */
++export function deepTierWarnings(pkg) {
++  if (pkg?.agentType !== "goldfish-deep" || DEEP_TIER_RESERVED_CLASSES.test(String(pkg.modelWhy ?? ""))) return [];
++  return [{ code: "DBG-DEEP-TIER-UNJUSTIFIED", message: "the package asks for goldfish-deep and its modelWhy names none of the reserved classes (design latitude, authoring a new test suite or the verify, authoring guardrail / hook / canon text, class-high risk); the default is goldfish-implementor; repair: switch agentType to goldfish-implementor, or name the reserved class in modelWhy" }];
++}
++
+ /** The D196 (R4) estimate warnings of build, as a pure function of the package and the binding's tool budget. */
+ function estimateWarningsOf(pkg, budget) {
+   const estimateWarnings = [];
+@@ -374,7 +382,7 @@ export function buildDispatchBriefing(options, deps = {}) {
+   };
+   return {
+     schema: BRIEFING_BUILD_SCHEMA, ok: true, dispatchId: pkg.id, path: options.out ?? null,
+-    sha256: rendered.sha256, pipelineVersion: generated.pipelineVersion ?? null, rulesetIdentitySource: generated.rulesetIdentitySource ?? null, warnings: [...moduleScope.warnings, ...generated.warnings, ...packageAdvisories(pkg), ...estimateWarnings, ...(base === null ? [] : claudeCallWarnings(pkg))], dispatchCall, ...(generated.preDispatch === undefined ? {} : { preDispatch: generated.preDispatch }), ...(options.out === undefined ? { text: rendered.text } : {}),
++    sha256: rendered.sha256, pipelineVersion: generated.pipelineVersion ?? null, rulesetIdentitySource: generated.rulesetIdentitySource ?? null, warnings: [...moduleScope.warnings, ...generated.warnings, ...packageAdvisories(pkg), ...deepTierWarnings(pkg), ...estimateWarnings, ...(base === null ? [] : claudeCallWarnings(pkg))], dispatchCall, ...(generated.preDispatch === undefined ? {} : { preDispatch: generated.preDispatch }), ...(options.out === undefined ? { text: rendered.text } : {}),
+   };
+ }
+ 
+@@ -467,7 +475,7 @@ export function probeDispatchReadiness(options, deps = {}) {
+     else {
+       const budget = skeletonToolBudget(generated.skeleton);
+       try { decision = budgetDecision(pkg, budget); } catch (error) { failWith("tool-budget", error); }
+-      warnings = [...moduleWarnings, ...generated.warnings, ...packageAdvisories(pkg), ...estimateWarningsOf(pkg, budget), ...(typeof generated.binding?.agentType === "string" ? claudeCallWarnings(pkg) : [])];
++      warnings = [...moduleWarnings, ...generated.warnings, ...packageAdvisories(pkg), ...deepTierWarnings(pkg), ...estimateWarningsOf(pkg, budget), ...(typeof generated.binding?.agentType === "string" ? claudeCallWarnings(pkg) : [])];
+       if (decision !== null && calibration !== null && findings.length === 0) {
+         try { renderGoldfishBriefing(pkg, generated, calibration, decision); } catch (error) { failWith("render", error); }
+       } else if (findings.length > 0 || decision === null || calibration === null) skipped.push("render");
+diff --git a/plugins/pipeline-core/scripts/governance-scope-diagnose.mjs b/plugins/pipeline-core/scripts/governance-scope-diagnose.mjs
+index eeae950c8fb4f353deb243f050a4b9d1a42157f3..2b4f0b78e8f5a594779cd5f66bc741e86ae25837 100644
+--- a/plugins/pipeline-core/scripts/governance-scope-diagnose.mjs
++++ b/plugins/pipeline-core/scripts/governance-scope-diagnose.mjs
+@@ -4,7 +4,7 @@
+ import {lstatSync,realpathSync} from 'node:fs';
+ import {isAbsolute,resolve} from 'node:path';
+ import {fileURLToPath} from 'node:url';
+-import {observeGovernanceScope,governanceScopeFailureDiagnostic} from '../lib/governance-scope.mjs';
++import {observeGovernanceScope,governanceScopeFailureDiagnostic,governanceScopeStatusText} from '../lib/governance-scope.mjs';
+ import {isDirectInvocation} from '../lib/entrypoint.mjs';
+ import {normalizeRootArgument} from '../lib/root-argument.mjs';
+ const exact=(v,keys)=>v!==null&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).sort().join('|')===[...keys].sort().join('|');
+@@ -43,7 +43,7 @@ export function diagnoseGovernanceScope({rootDir},{observeGovernanceScopeFn=obse
+   const base={schema:'pipeline.governance-scope-diagnosis.v1',status:'unavailable',root:rootDir,governanceScope:null,cause:null,topologyDiagnostic:null,authority:false,mutation:false,pipelineWorkPerformed:false};
+   try{const scope=observeGovernanceScopeFn({rootDir});if(!validScope(scope))return base;
+     const diagnostic=governanceScopeFailureDiagnosticFn(scope);
+-    return {...base,status:'observed',governanceScope:scope,...(validDiagnostic(diagnostic)?diagnostic:{})};
++    return {...base,status:'observed',governanceScope:scope,statusText:governanceScopeStatusText(scope).text,...(validDiagnostic(diagnostic)?diagnostic:{})};
+   }catch{return base;}
+ }
+ export function run(argv=process.argv.slice(2),deps={}){
+diff --git a/plugins/pipeline-core/scripts/runner-transcript-recovery.mjs b/plugins/pipeline-core/scripts/runner-transcript-recovery.mjs
+index e953e2e11186da8fead09244875791b34cd5e4ca..a53792dec3134588eeb3c905aef741ee3fb38cc4 100644
+--- a/plugins/pipeline-core/scripts/runner-transcript-recovery.mjs
++++ b/plugins/pipeline-core/scripts/runner-transcript-recovery.mjs
+@@ -406,11 +406,14 @@ function childTranscriptSummary(runner, chunks) {
+ }
+ 
+ function childEntry(childId, agentType, spawnDepth, span, summary) {
+-  return {
++  const entry = {
+     childId, agentType, spawnDepth,
+     startTurnIndex: span.start, endTurnIndex: span.end,
+     transcript: summary.transcript, usage: summary.usage,
+   };
++  // C73 G7c (G9a follow-up): the parsed records travel non-enumerable, so the audit can count the child's refusals and tool calls while no export or JSON.stringify of the entry ever carries them.
++  Object.defineProperty(entry, "records", { value: summary.records, enumerable: false });
++  return entry;
+ }
+ 
+ function sortedChildren(children) {
+@@ -754,9 +757,10 @@ export function auditRunnerTranscripts({ sessionId, fromLine = 1, maxLines = AUD
+     const stamps = records.map(recordTimestampMs).filter((ms) => ms !== null);
+     return { records, firstMs: stamps.length > 0 ? stamps[0] : null, mtimeMs: snapshot.identity.mtimeMs, filePath: snapshot.segment.filePath };
+   }).sort(compareSegments);
+-  const digest = auditDigest(runner, segments.flatMap((segment) => segment.records), { fromLine, maxLines });
++  const digest = auditDigest(runner, segments.flatMap((segment) => segment.records), { fromLine, maxLines },
++    Array.isArray(described.childSessions) ? described.childSessions.map((child) => child.records) : []);
+   const children = Array.isArray(described.childSessions) ? described.childSessions.slice(0, AUDIT_LIST_CAP)
+-    .map((child) => ({ childId: child.childId, agentType: child.agentType, recordCount: child.transcript.recordCount, firstTimestamp: child.transcript.firstTimestamp, lastTimestamp: child.transcript.lastTimestamp })) : described.childSessions;
++    .map((child) => ({ childId: child.childId, agentType: child.agentType, recordCount: child.transcript.recordCount, firstTimestamp: child.transcript.firstTimestamp, lastTimestamp: child.transcript.lastTimestamp, usage: child.usage })) : described.childSessions;
+   return {
+     schema: SCHEMA, status: "available", runner, sessionId, current: markCurrent(sessionId),
+     summary: { ...digest.summary, segmentCount: described.segmentCount, turnCount: described.turns.count, firstTimestamp: described.firstTimestamp, lastTimestamp: described.lastTimestamp,

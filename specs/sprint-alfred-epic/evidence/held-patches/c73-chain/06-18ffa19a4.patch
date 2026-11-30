@@ -1,0 +1,420 @@
+diff --git a/plugins/pipeline-core/lib/browser-capability-readback.test.mjs b/plugins/pipeline-core/lib/browser-capability-readback.test.mjs
+index 78bc3ba08fb327a21ee59466a7ac3c9dcc58f4cc..c3923cb979432d42a1cab235bdfd5bffedd802c0 100644
+--- a/plugins/pipeline-core/lib/browser-capability-readback.test.mjs
++++ b/plugins/pipeline-core/lib/browser-capability-readback.test.mjs
+@@ -238,3 +238,4 @@ test("T-14 a malformed manifest or a hostile version string yields the unpinned
+   const installed = fixture(t);
+   assert.equal("installCommand" in mod.observeBrowserCapability(installed.options("browser-missing")), false);
+ });
++
+diff --git a/plugins/pipeline-core/lib/close-quality-readback.test.mjs b/plugins/pipeline-core/lib/close-quality-readback.test.mjs
+index 467c7c34aefa97ebec531f2b6f4069e707be6c58..21924bed6ada0931492c0a9393f0f68e41abc021 100644
+--- a/plugins/pipeline-core/lib/close-quality-readback.test.mjs
++++ b/plugins/pipeline-core/lib/close-quality-readback.test.mjs
+@@ -345,6 +345,21 @@ test("C73 S5a: readmeSkeletonOpen is true only while the README still carries th
+   assert.equal(rows(full({ exists: (path) => path === "README.md", readBytes: () => Buffer.from("Not filled yet.") }))["readme-filled"].status, "missing", "and still says missing for the skeleton");
+ });
+ 
++// C73 S5c (Claude greenfield 2026-11-30; AC-264 closest accepted criterion, PRD and Spec unchanged): the consumer readback said 'documented/implicit, no enforced mechanism'; the reference states in ONE line what the boundary enforces and what it does not. Text only.
++test("C73 S5c (3): the happy-path reference states in one line what the observation boundary enforces and what it does not, and says the consumer's not-applicable is no mechanism", async () => {
++  const { readFileSync } = await import("node:fs");
++  const text = readFileSync(new URL("../skills/pipeline-start/references/happy-path.md", import.meta.url), "utf8");
++  const found = text.split("\n").filter((line) => line.startsWith("Observation boundary, in one line:"));
++  assert.equal(found.length, 1, "exactly one such line");
++  const line = found[0];
++  assert.match(line, /enforced: the tool-call guard/u, "what is enforced");
++  assert.match(line, /not enforced: .*process-level reads/u, "what is not");
++  assert.match(line, /OS isolation/u);
++  assert.match(line, /observationGovernance `not-applicable`/u, "a consumer reads not-applicable");
++  assert.match(line, /no mechanism is installed/u, "and that is no enforced mechanism");
++  assert.equal(text.indexOf("| Observation boundary |") < text.indexOf(line), true, "the line follows the table row it summarises");
++});
++
+ test("AC-239 audit index: paths with sha256 only where the file exists", () => {
+   const bytes = { "specs/feature/prd.md": "p", [SEC]: "s" };
+   const index = buildAuditIndex({
+diff --git a/plugins/pipeline-core/lib/feature-package-topology.mjs b/plugins/pipeline-core/lib/feature-package-topology.mjs
+index 17f2a1333fc292dc50070435c16051d1d7dc88f2..94fd78f0fa22ce52ea4063c27406f389a08a4af1 100644
+--- a/plugins/pipeline-core/lib/feature-package-topology.mjs
++++ b/plugins/pipeline-core/lib/feature-package-topology.mjs
+@@ -12,6 +12,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from
+ import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { PLAN_LIFECYCLE_STATUSES } from "./plan-spec-state-v2.mjs";
++import { ACCEPTANCE_BEGIN } from "./close-acceptance-record-read.mjs";
+ 
+ export const FEATURE_PACKAGE_SCHEMA = "pipeline.feature-package.v1";
+ export const FEATURE_STATES = Object.freeze([...PLAN_LIFECYCLE_STATUSES, "verifying", "completed", "superseded", "abandoned", "retained"]);
+@@ -271,6 +272,38 @@ export function featurePackageDigestRoute(rootDir = process.cwd(), manifestPath)
+   return parts.join(" ");
+ }
+ 
++/**
++ * C73 S5c: is an acceptance of this feature on record, in any of the three places the close reads (the registered acceptance artifact, `acceptance.md`, the evidence fallback) or signed (the proof file)? Read from disk, fail closed:
++ * a file that exists but cannot be read counts as a record. The signing REQUEST the stop prints is no acceptance and is not looked at.
++ */
++function acceptanceOnRecord(root, manifestRel, featureId, candidate) {
++  const base = `specs/${featureId}`;
++  const places = [`${base}/acceptance.md`, `${base}/evidence/human-acceptance.md`];
++  try {
++    const entry = JSON.parse(readFileSync(join(root, manifestRel), "utf8")).artifacts.find((item) => item?.class === "acceptance");
++    if (typeof entry?.path === "string" && entry.path.startsWith(`${base}/`) && !entry.path.split("/").includes("..")) places.push(entry.path);
++  } catch { /* the default places still count */ }
++  for (const place of places) {
++    if (!existsSync(join(root, place))) continue;
++    try { if (readFileSync(join(root, place), "utf8").includes(ACCEPTANCE_BEGIN)) return place; } catch { return place; }
++  }
++  const evidenceProof = `${base}/evidence/acceptance-signature-proof.json`;
++  if (existsSync(join(root, evidenceProof))) return evidenceProof;
++  // Signed but not recorded yet: the PO's proof (plain or merged acceptance-and-push) lands in scratch/ next to its request and is copied into the evidence only when the rerun records it. It counts when its request names the candidate
++  // this package is bound to (scratch/ is untracked, so an old proof of another candidate must not close the route for good); a proof whose request cannot be read fails closed.
++  let names = [];
++  try { names = readdirSync(join(root, "scratch")).sort(); } catch { return null; }
++  for (const name of names) {
++    const found = /^(acceptance(?:-push)?)-proof-([a-f0-9]{16})\.json$/u.exec(name);
++    if (found === null) continue;
++    const requestPath = `scratch/${found[1]}-request-${found[2]}.json`;
++    let request = null;
++    try { request = JSON.parse(readFileSync(join(root, requestPath), "utf8")); } catch { return `${requestPath} (unreadable; the proof scratch/${name} sits beside it)`; }
++    if (request?.candidate?.commit === candidate?.commit && request?.candidate?.tree === candidate?.tree) return `scratch/${name}`;
++  }
++  return null;
++}
++
+ /**
+  * A non-mutating, idempotent transition preview by default. Application remains a
+  * human-gated writer. `options.autoRebindMutable` (default false) is passed straight
+@@ -298,6 +331,12 @@ export function planFeaturePackageTransition(rootDir = process.cwd(), manifestPa
+   // (the caller proves that from State, `options.correctionRoundFeatureId`). It goes to `implementing`; the second move to `verifying` rebinds the candidate as always.
+   const returnsToCorrection = from === "completed" && nextState === "implementing"
+     && typeof options?.correctionRoundFeatureId === "string" && options.correctionRoundFeatureId === checked.receipt.featureId;
++  // C73 S5c (AGY greenfield 2026-11-30, 070_15): a close that stopped BEFORE the acceptance (triage receipts pending or overflowing) left the package `completed`; the agent that then decides to fix code had no route back except a PO override.
++  // Not a correction round (nobody declined). The one more exit: the active feature with NO acceptance recorded or signed anywhere; never one with a record or a proof (that acceptance is never left).
++  const stoppedCloseShape = from === "completed" && nextState === "implementing" && !returnsToCorrection
++    && typeof options?.activeFeatureId === "string" && options.activeFeatureId === checked.receipt.featureId;
++  const acceptanceFound = stoppedCloseShape ? acceptanceOnRecord(resolve(rootDir), checked.receipt.manifest, checked.receipt.featureId, checked.receipt.candidate) : null;
++  const returnsFromStoppedClose = stoppedCloseShape && acceptanceFound === null;
+   const admitted = new Set([
+     "draft:awaiting-approval",
+     "awaiting-approval:draft",
+@@ -309,11 +348,11 @@ export function planFeaturePackageTransition(rootDir = process.cwd(), manifestPa
+     "verifying:completed",
+     "verifying:implementing",
+   ]);
+-  if (!admitted.has(`${from}:${nextState}`) && !requalifies && !returnsToCorrection) {
++  if (!admitted.has(`${from}:${nextState}`) && !requalifies && !returnsToCorrection && !returnsFromStoppedClose) {
+     // 17 (AGY greenfield): the agent asked for implementing -> completed in one step and had to read this file to learn the chain.
+     const next = [...admitted].filter((key) => key.startsWith(`${from}:`)).map((key) => key.slice(from.length + 1));
+     return { schema: "pipeline.feature-package-transition-plan.v1", status: "rejected", reason: "invalid-transition", from, to: nextState,
+-      repair: `a package moves one admitted step at a time (draft > awaiting-approval > approved > implementing > verifying > completed); from ${from} the admitted next states are ${next.length === 0 ? "none" : next.join(", ")}; plan and apply each step in turn${from === "completed" ? "; a completed package of the active feature returns to verifying only when HEAD has moved past its candidate, and to implementing only after a declined acceptance retired its Result (the close's decline route writes that step itself)" : ""}`, findings: [] };
++      repair: `a package moves one admitted step at a time (draft > awaiting-approval > approved > implementing > verifying > completed); from ${from} the admitted next states are ${next.length === 0 ? "none" : next.join(", ")}; plan and apply each step in turn${from === "completed" ? "; a completed package of the active feature returns to verifying only when HEAD has moved past its candidate, and to implementing only after a declined acceptance retired its Result (the close's decline route writes that step itself); a close that stopped before the acceptance may also return it to implementing, never while an acceptance is recorded or signed" : ""}`, findings: acceptanceFound === null ? [] : [`an acceptance is recorded or signed: ${acceptanceFound}`] };
+   }
+   // The first move into `verifying` binds the package candidate: no other verb writes it, and `verifying`/`completed`
+   // require one (FTP-CANDIDATE). It is the current HEAD, and only when a registered, passing Verify evidence for exactly
+diff --git a/plugins/pipeline-core/lib/feature-package-topology.test.mjs b/plugins/pipeline-core/lib/feature-package-topology.test.mjs
+index d036a3b44fb1fbe0d3ac70269b3c815ea1da659c..079519cf270f50c45e528cbfdbfc019c3daef51b 100644
+--- a/plugins/pipeline-core/lib/feature-package-topology.test.mjs
++++ b/plugins/pipeline-core/lib/feature-package-topology.test.mjs
+@@ -2,8 +2,7 @@
+ // SPDX-License-Identifier: SUL-1.0
+ import assert from "node:assert/strict";
+ import { createHash } from "node:crypto";
+-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+-import { tmpdir } from "node:os";
++import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import { featurePackageArtifactPath, planFeaturePackageBootstrap, planFeaturePackageReconcile, planFeaturePackageTransition, validateFeaturePackage, validateFeatureTopology } from "./feature-package-topology.mjs";
+ import { readFileSync } from "node:fs";
+@@ -53,8 +52,61 @@ try {
+     assert.equal(returned.candidate, undefined, "no candidate is bound on the way back; the move to verifying rebinds it");
+     assert.equal(correction({}).reason, "invalid-transition", "without the proof of a correction round a completed package stays completed");
+     assert.equal(correction({ correctionRoundFeatureId: "another-feature" }).reason, "invalid-transition", "a foreign feature is not in a correction round");
++    // C73 S5c: with an acceptance recorded the active feature alone is still no correction round (this pin is the original one, run on a package that has a record).
++    const acceptanceMark = "<!-- close-acceptance:begin -->\n## Human acceptance\n<!-- close-acceptance:end -->\n";
++    fileIn(root, `${c21Base}/evidence/human-acceptance.md`, acceptanceMark);
+     assert.equal(correction({ activeFeatureId: c21 }).reason, "invalid-transition", "an active feature alone is not a correction round");
++    rmSync(join(root, c21Base, "evidence", "human-acceptance.md"));
+     assert.match(correction({}).repair, /to implementing only after a declined acceptance/u);
++    // C73 S5c (Greenfield 2026-11-30, AGY 070_15; AC-264 closest, PRD and Spec unchanged): a close that stopped before the acceptance (triage receipts, their overflow) left the package `completed`, and the agent that decides to fix code had no
++    // route back to `implementing` except a PO override. The one admitted case: the ACTIVE feature and NO acceptance on record anywhere (neither of the three places nor a signature proof). Never a recorded or signed acceptance.
++    const stopped = correction({ activeFeatureId: c21 });
++    assert.equal(stopped.status, "preview", JSON.stringify(stopped)); assert.equal(stopped.from, "completed"); assert.equal(stopped.to, "implementing");
++    assert.equal(stopped.candidate, undefined, "no candidate is bound on the way back; the move to verifying rebinds it");
++    assert.equal(correction({ activeFeatureId: "another-feature" }).reason, "invalid-transition", "a foreign or closed feature stays completed");
++    assert.equal(correction({}).reason, "invalid-transition", "no active feature named");
++    fileIn(root, `${c21Base}/evidence/acceptance-signature-request.json`, "{}\n");
++    assert.equal(correction({ activeFeatureId: c21 }).status, "preview", "the signing request the stop itself printed is no acceptance");
++    for (const place of ["evidence/human-acceptance.md", "evidence/acceptance-signature-proof.json"]) {
++      fileIn(root, `${c21Base}/${place}`, place.endsWith("md") ? acceptanceMark : "{}\n");
++      const refused = correction({ activeFeatureId: c21 });
++      assert.equal(refused.reason, "invalid-transition", `${place}: a recorded or signed acceptance is never left`);
++      assert.match(refused.repair, /acceptance is recorded or signed/u, "and the refusal says why");
++      rmSync(join(root, c21Base, "evidence", place.split("/")[1]));
++    }
++    // SIGNED but not yet recorded: the PO's proof lands in scratch/ first and the close copies it into the evidence folder only when the rerun with --acceptance-proof records it. Bound to the candidate the package is bound to,
++    // never to file existence (scratch/ is untracked and old proofs stay there): a proof for another candidate leaves the route open, a proof beside an unreadable request refuses and names the file.
++    {
++      const scratch = (name, text) => fileIn(root, `scratch/${name}`, text);
++      const requestFor = (candidate) => `${JSON.stringify({ schema: "pipeline.feature-acceptance-request.v1", featureId: c21, candidate })}\n`;
++      const hex = "0123456789abcdef";
++      try {
++        scratch(`acceptance-proof-${hex}.json`, "{}\n"); scratch(`acceptance-request-${hex}.json`, requestFor(newHead));
++        assert.equal(correction({ activeFeatureId: c21 }).status, "preview", "a proof signed for another candidate does not close the route (scratch/ keeps old proofs)");
++        scratch(`acceptance-request-${hex}.json`, requestFor(oldCandidate));
++        const signed = correction({ activeFeatureId: c21 });
++        assert.equal(signed.reason, "invalid-transition", "a proof signed for the candidate this package is bound to is a signed acceptance, recorded or not");
++        assert.match(signed.repair, /acceptance is recorded or signed/u); assert.match(signed.findings.join("\n"), new RegExp(`scratch/acceptance-proof-${hex}\\.json`, "u"), "and the refusal names the proof");
++        rmSync(join(root, "scratch"), { recursive: true, force: true });
++        const mergedHex = "fedcba9876543210";
++        scratch(`acceptance-push-proof-${mergedHex}.json`, "{}\n"); scratch(`acceptance-push-request-${mergedHex}.json`, requestFor(oldCandidate));
++        assert.equal(correction({ activeFeatureId: c21 }).reason, "invalid-transition", "the merged acceptance-and-push proof counts the same way");
++        rmSync(join(root, "scratch"), { recursive: true, force: true });
++        scratch(`acceptance-proof-${hex}.json`, "{}\n");
++        const unreadable = correction({ activeFeatureId: c21 });
++        assert.equal(unreadable.reason, "invalid-transition", "a proof without a readable request fails closed");
++        assert.match(unreadable.findings.join("\n"), new RegExp(`scratch/acceptance-request-${hex}\\.json`, "u"), "and names the request that could not be read");
++      } finally { rmSync(join(root, "scratch"), { recursive: true, force: true }); }
++      assert.equal(correction({ activeFeatureId: c21 }).status, "preview", "no scratch folder: the route is open again");
++    }
++    // The registered acceptance artifact is the third place: a package whose acceptance.md carries the record.
++    {
++      const signedId = "signed-feature"; const signedBase = `specs/${signedId}`;
++      const art = (klass, name, authority, mutability, retention, bytes = `${klass}\n`) => ({ class: klass, ...file(`${signedBase}/${name}`, bytes), authority, mutability, retention });
++      file(`${signedBase}/lifecycle.json`, `${JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: signedId, rigor: 2 }, state: "completed", artifacts: [art("prd", "prd.md", true, "mutable", "active"), art("spec", "spec.md", true, "mutable", "active"), art("acceptance", "acceptance.md", true, "mutable", "active", acceptanceMark), art("result", "result.md", true, "append-only", "retain"), art("candidate-evidence", "evidence/verify.json", false, "immutable", "retain", passing(newHead))], candidate: oldCandidate, supersedes: null })}\n`);
++      const refused = planFeaturePackageTransition(root, `${signedBase}/lifecycle.json`, "implementing", { activeFeatureId: signedId });
++      assert.equal(refused.reason, "invalid-transition", JSON.stringify(refused));
++    }
+   }
+   const bootstrapId = "bootstrap-feature";
+   const bootstrapBase = `specs/${bootstrapId}`;
+diff --git a/plugins/pipeline-core/lib/finish-feature-close-messages.mjs b/plugins/pipeline-core/lib/finish-feature-close-messages.mjs
+index 5d869b4c79eeab48b44e53e8cd9a106aec75a70b..97c07dad64261611fbd7c83949936c024f690e65 100644
+--- a/plugins/pipeline-core/lib/finish-feature-close-messages.mjs
++++ b/plugins/pipeline-core/lib/finish-feature-close-messages.mjs
+@@ -152,6 +152,12 @@ export function qualityGapsOf({ root, stageZero, testFirst }) {
+   try { readmeSkeleton = readmeSkeletonOpen({ exists: (path) => existsSync(resolve(root, path)), readBytes: (path) => readFileSync(resolve(root, path)) }); } catch { readmeSkeleton = false; }
+   return acceptanceQualityGaps({ missingRed: testFirst?.dispatches ?? [], stageZeroWithoutTest: (stageZero?.commits ?? []).map((entry) => entry.commit), readmeSkeleton });
+ }
++// C73 S5c (AGY greenfield 2026-11-30, 070_15): a stop BEFORE the acceptance (triage receipts pending or overflowing) named no way back to `implementing` for an agent that decides to fix code; the PO had to sign an override for the Pipeline's own
++// uncommitted close write. The decline is no route (it records the HUMAN's literal answer, and nobody was asked). The route is the package transition the planner admits while no acceptance is recorded or signed (lib/feature-package-topology.mjs).
++export function fixCodeInsteadLine({ stateWriter, root, manifest }) {
++  const flags = `--root ${root} --manifest ${manifest} --next-state implementing`;
++  return `to fix code instead: node ${stateWriter} feature-package-plan ${flags}, then node ${stateWriter} feature-package-apply ${flags} --plan-sha256 <the planSha256 the plan printed> (admitted while no acceptance is recorded or signed; a plan with status noop means the package already says implementing, skip the apply; the close's own uncommitted outputs, the package record and the Verify evidence, stay as they are: do not commit them or check them out, the rerun discards and rewrites them); then commit the fix, run a Critic delta round on the new candidate and rerun the identical command with the new packet`;
++}
+ export const closeQualityGaps = ({ root, featureId, runner }) => qualityGapsOf({ root, stageZero: stageZeroCommitsWithoutTest({ root, featureId, runner }), testFirst: testFirstBriefedWithoutEvidence({ root, featureId }) });
+ 
+ // C28 (AC-108, WSL run): the tracked, redacted projection of the feature's dispatches (briefing texts with digests, dispatch records) goes into the feature's evidence directory, so it travels in the
+diff --git a/plugins/pipeline-core/scripts/browser-evidence-preflight.mjs b/plugins/pipeline-core/scripts/browser-evidence-preflight.mjs
+index 9b8c31107fd527517c064b2dbb7a6dfce53fd09d..0ff05dfad79c5e6338be31ea724b9ff4439d720c 100644
+--- a/plugins/pipeline-core/scripts/browser-evidence-preflight.mjs
++++ b/plugins/pipeline-core/scripts/browser-evidence-preflight.mjs
+@@ -16,6 +16,7 @@ import { spawnSync } from "node:child_process";
+ import { readFile } from "node:fs";
+ import { createServer } from "node:http";
+ import { extname, resolve, sep } from "node:path";
++import { fileURLToPath } from "node:url";
+ 
+ import { playwrightInstallCommand } from "../lib/browser-capability-readback.mjs";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+@@ -171,6 +172,7 @@ export function preflightBrowserEvidence({ rootDir = process.cwd(), requiredEvid
+       testExecuted: false,
+       installAttempted: false,
+       detail: `Browser E2E is unavailable (${observed.state}); the caller explicitly selected ${fallbackEvidence} evidence instead.`,
++      evidenceNote: UNAVAILABLE_NOTE,
+       exitCode: 2,
+     });
+   }
+@@ -186,19 +188,28 @@ export function preflightBrowserEvidence({ rootDir = process.cwd(), requiredEvid
+   return Object.freeze({
+     ...unavailable(code, `Browser E2E is unavailable before any test ran (${observed.state}).${installSentence}`, { requiredEvidence, fallbackEvidence }),
+     ...installFields,
+-    fallbackGuidance: FALLBACK_GUIDANCE,
++    fallbackGuidance: fallbackGuidance(resolve(rootDir)),
+     exitCode: 1,
+   });
+ }
+ 
+ // C72 W2-RT2 (C12/C19): the sanctioned substitute for a static app is named instead of leaving `fallbackEvidence: null`
+ // with nothing to do. It is guidance: the caller still declares the fallback, and the result stays degraded and non-zero.
+-const FALLBACK_GUIDANCE = Object.freeze({
+-  evidenceClass: "static",
+-  declare: "rerun this preflight with --fallback-evidence static (or offline-behaviour for a local-only behaviour run)",
+-  record: "record the evidence class as static (offline-behaviour when scripted without a browser) and that browser-e2e was unavailable; it is not a browser-e2e claim",
+-  localServer: "startStaticEvidenceServer({ dir }) serves the static app on 127.0.0.1 with a free port and stop() releases it; a Chrome extension refuses file://, so open the printed url instead",
+-});
++// C73 S5c (Claude greenfield 2026-11-30, 070_15): the way forward is named as FULL commands with the classes a fallback accepts (derived from BROWSER_EVIDENCE_CLASSES, never browser-e2e itself), and the evidence note: a browser
++// check that could not run is recorded as UNAVAILABLE in a report under the feature's evidence folder (the browser-verifier report path of templates/prompts/browser-verifier.md), never as passed.
++const UNAVAILABLE_NOTE = "record browser-e2e as UNAVAILABLE, never passed, in a report under specs/<feature>/evidence/ (the browser-verifier report path, templates/prompts/browser-verifier.md) and name every acceptance criterion that stays not browser-verified (only unit-tested or static)";
++const fallbackGuidance = (rootDir) => {
++  const acceptedFallbackClasses = BROWSER_EVIDENCE_CLASSES.filter((evidenceClass) => evidenceClass !== "browser-e2e");
++  return Object.freeze({
++    evidenceClass: "static",
++    declare: "rerun this preflight with --fallback-evidence static (or offline-behaviour for a local-only behaviour run)",
++    acceptedFallbackClasses,
++    commands: acceptedFallbackClasses.map((evidenceClass) => `node ${fileURLToPath(import.meta.url)} --root ${rootDir} --fallback-evidence ${evidenceClass}`),
++    unavailableNote: UNAVAILABLE_NOTE,
++    record: "record the evidence class as static (offline-behaviour when scripted without a browser) and that browser-e2e was unavailable; it is not a browser-e2e claim",
++    localServer: "startStaticEvidenceServer({ dir }) serves the static app on 127.0.0.1 with a free port and stop() releases it; a Chrome extension refuses file://, so open the printed url instead",
++  });
++};
+ 
+ /** Starts a throwaway static file server on a free 127.0.0.1 port (never a fixed one: a stale server held the port in the field). Serves only files below `dir`. */
+ export async function startStaticEvidenceServer({ dir } = {}) {
+diff --git a/plugins/pipeline-core/scripts/browser-evidence-preflight.test.mjs b/plugins/pipeline-core/scripts/browser-evidence-preflight.test.mjs
+index 5f36bdfe927238675f2364e4159c806dd0db7b99..e117b8072b9058d4c84433e87ea4a795fa20d81b 100644
+--- a/plugins/pipeline-core/scripts/browser-evidence-preflight.test.mjs
++++ b/plugins/pipeline-core/scripts/browser-evidence-preflight.test.mjs
+@@ -125,8 +125,36 @@ test("an unpinned project gets the unpinned command and says it pins no version;
+   } finally { rmSync(launch, { recursive: true, force: true }); }
+ });
+ 
++// C73 S5c (Claude greenfield 2026-11-30, 070_15; AC-264 closest accepted criterion, PRD and Spec unchanged): AC-22/AC-23 ended unit-tested only and no note said what was not browser-verified.
++test("C73 S5c (2): every unavailable answer without a fallback names the rerun commands with the classes it accepts and the UNAVAILABLE note path; a declared fallback names the note too", () => {
++  const cases = [
++    ["BEP-PLAYWRIGHT-PACKAGE-UNAVAILABLE", mkdtempSync(join(tmpdir(), "browser-guide-"))],
++    ["BEP-BROWSER-HOST-DEPENDENCY-UNAVAILABLE", fixture('throw new Error("error while loading shared libraries: libnspr4.so");')],
++    ["BEP-CHROMIUM-LAUNCH-UNAVAILABLE", fixture('throw new Error("browser process exited");')],
++  ];
++  try {
++    for (const [code, root] of cases) {
++      const result = preflightBrowserEvidence({ rootDir: root });
++      assert.equal(result.code, code);
++      const guide = result.fallbackGuidance;
++      assert.deepEqual(guide.acceptedFallbackClasses, ["static", "offline-behaviour"], `${code}: the classes a fallback accepts, never browser-e2e itself`);
++      assert.equal(guide.commands.length, 2, code);
++      for (const [index, evidenceClass] of ["static", "offline-behaviour"].entries()) {
++        assert.match(guide.commands[index], new RegExp(`^node \\S+browser-evidence-preflight\\.mjs --root ${root.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")} --fallback-evidence ${evidenceClass}$`, "u"), `${code}: ${guide.commands[index]}`);
++      }
++      assert.match(guide.unavailableNote, /UNAVAILABLE, never passed/u);
++      assert.match(guide.unavailableNote, /specs\/<feature>\/evidence\//u, "the one admitted evidence location");
++      assert.match(guide.unavailableNote, /not browser-verified/u, "every criterion that was only unit-tested is named");
++      assert.equal(guide.evidenceClass, "static", "the keys the earlier pin reads are kept");
++      const degraded = preflightBrowserEvidence({ rootDir: root, fallbackEvidence: "static" });
++      assert.equal(degraded.status, "degraded", code);
++      assert.match(degraded.evidenceNote, /UNAVAILABLE, never passed/u, `${code}: the note is named when the fallback is declared too`);
++    }
++  } finally { for (const [, root] of cases) rmSync(root, { recursive: true, force: true }); }
++});
++
+ // Each original sibling callback is registered individually; no envelope case.
+-if (completionCases.length !== 9) throw new Error("Required completion declared case count drift");
++if (completionCases.length !== 10) throw new Error("Required completion declared case count drift");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openCompletionDescriptor(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/scripts/finish-feature.mjs b/plugins/pipeline-core/scripts/finish-feature.mjs
+index 826b5532e7bebcc94e3a42d87f7d5bc6112781cf..656d2f10a901b4d447e9045414e7647ff7c55d76 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.mjs
+@@ -38,7 +38,7 @@ import { diagnoseResultCloseBinding } from "./pipeline-state.mjs";
+ import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_RECORD_FILES, SECURITY_RECORD_PATH, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, binderEvidenceOf, buildMergedOffer, chosenUnmaterializedAdrDrafts, telemetryInputFacts, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectMissingProjectAdrs, detectOpenAdrDrafts, detectUncoveredDispatchChecks, discardConsumedUntrackedResumeHint, fail, flagPairs, holdOutputs, ignoredLockfileWarningsOf, isCloseHeldOutput, mergedAcceptanceFacts, oneShotStdout, parse, unmetPrerequisitesAfterTriage, parseOneShot, poSignBlock, putBackOutputs, readFeatureState, readJsonFile, sha256Hex, stageOneShotCommit, statePathFor, trustAnchorsOf, uncoveredChecksSummary, withEntryRefusalText, withStageProgress, writeRepoJson } from "./finish-feature-support.mjs";
+ 
+ import { RERUN_KEEPS_VERIFY, collectCriticReports, decideVerifyReuse, lifecycleFileOf as lifecycleFileFor, packetOfAuditRequestIn, pushEvidenceStepOf, readHeldVerify, verifyStatementOf } from "../lib/finish-feature-verify-reuse.mjs";
+-import { cleanTreeRouteOf, closeFollowUpOf, closeQualityGaps, commitPaths, qualityGapsOf, readCloseStatus, readRepositoryModeFacts, stageZeroCommitsWithoutTest, testFirstBriefedWithoutEvidence, writeDispatchProjection, writeGateChangesRecord, writeReleasedRoundsRecord } from "../lib/finish-feature-close-messages.mjs";
++import { cleanTreeRouteOf, closeFollowUpOf, closeQualityGaps, commitPaths, fixCodeInsteadLine, qualityGapsOf, readCloseStatus, readRepositoryModeFacts, stageZeroCommitsWithoutTest, testFirstBriefedWithoutEvidence, writeDispatchProjection, writeGateChangesRecord, writeReleasedRoundsRecord } from "../lib/finish-feature-close-messages.mjs";
+ export { closePostimageScanStop, closePostimageScanText, splitOneShotArgv, stageOneShotCommit } from "./finish-feature-support.mjs";
+ 
+ export function finishFeature({ rootDir = process.cwd(), by, architectureImpact, auditRequest, criticVerifyLifecycle, continuityCloseRequest = null, lifecycleId = null, resumeLifecycleId = null } = {}, deps = {}) {
+@@ -254,6 +254,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+     // C21C (Codex greenfield): the commits a close needs on its way (the proof, its own evidence) move HEAD past the candidate of a package that is
+     // already `completed`; a resumed close skipped the evidence stages and then refused with FCA-PACKAGE, with no way out. It now qualifies the new HEAD again.
+     const packageManifest = `specs/${featureId}/lifecycle.json`;
++    const fixCode = fixCodeInsteadLine({ stateWriter: STATE_WRITER, root, manifest: packageManifest }); // C73 S5c: the one route back to implementing, named by the stops that happen before the acceptance
+     const packageAt = () => {
+       let value = null;
+       try { value = JSON.parse(readFileSync(resolve(root, packageManifest), "utf8")); } catch { return { state: null, moved: false }; }
+@@ -340,7 +341,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+       }
+       packetForRerun = packet;
+       const early = earlyCloseStop({ root, planFn: deps.securityPlanFn ?? securityCapabilityPlanFacts, headTree: rawGit(["rev-parse", "HEAD^{tree}"]), rerun: rerun(again) }); // C72 W3-CL2 (B23): a missing required capability and a pending triage are named before anything is written
+-      if (early !== null) return stopResult(early.stage, early.code, early.reason, early.repair, early.extra);
++      if (early !== null) return stopResult(early.stage, early.code, early.reason, early.code === "ONESHOT-SECURITY-TRIAGE-PENDING" ? `${early.repair}\n${fixCode}` : early.repair, early.extra); // C73 S5c: the pending-triage stop names the route back to implementing in every place it stops
+       // C28c (PO decision 2026-11-11): the SBOM is a standard part of the close. An existing record is checked, otherwise one is generated from the tracked lockfiles. A finding of any blocking state
+       // (stale, invalid, partial, unsupported) stops the close HERE, before the acceptance question or any write, so nothing half-closed is left; only a human's literal override, recorded in the record, lets it pass.
+       // Nothing is written yet: the files are written after the candidate Verify, with the other close evidence, from this same result.
+@@ -532,7 +533,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+       // They come first and are never cut: the list holds at most 8 lines besides the standing check, so more than fits is a typed stop before any write (a decline needs no signature and is not stopped).
+       const dismissals = humanDecline === null ? dismissalCheckLines(root) : [];
+       const dismissalOverflow = (others) => (dismissals.length === 0 || dismissals.length + others.length <= MAX_ACCEPTED_TRIAGE_ENTRIES ? null : stopResult("acceptance", "ONESHOT-TRIAGE-RECEIPTS-OVERFLOW", `${dismissals.length} security findings are dismissed by triage receipts and ${others.length} other open checks are named; the signed acceptance list holds at most ${MAX_ACCEPTED_TRIAGE_ENTRIES} lines besides the standing check, so the acceptance cannot list every dismissal.`,
+-        `nothing was written; the signed acceptance lists every dismissal and never cuts one: fix the findings that can be fixed and, while the scan evidence still lists them, record a later receipt as fixed with security-scan --record-triage (the last receipt of a finding decides, a fixed finding is no dismissal), and trim the other open checks, so that dismissals and open checks together are at most ${MAX_ACCEPTED_TRIAGE_ENTRIES}, then rerun the identical command: ${rerun(again)}${named}`));
++        `nothing was written; the signed acceptance lists every dismissal and never cuts one: fix the findings that can be fixed and, while the scan evidence still lists them, record a later receipt as fixed with security-scan --record-triage (the last receipt of a finding decides, a fixed finding is no dismissal), and trim the other open checks, so that dismissals and open checks together are at most ${MAX_ACCEPTED_TRIAGE_ENTRIES}, then rerun the identical command: ${rerun(again)}${named}. ${fixCode}`));
+       const overflowNow = dismissalOverflow([...earlierAccepted, ...(openChecks ?? [])]); if (overflowNow !== null) return overflowNow;
+       const askedChecks = openChecksOf([...dismissals, ...earlierAccepted, ...(openChecks ?? [])]);
+       // C68 D1 (two signatures at the end): the Critic disposition of the bound round (null for a full native Critic) is named in the question or the signing card and bound into the signed request; the close admits a caller-authored Critic only on exactly it.
+@@ -724,7 +725,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+       let triage = null; try { const verdict = securityTriageVerdict({ projectDir: root }); if (verdict.verdict === "PASS-PENDING-TRIAGE") triage = verdict; } catch { triage = null; }
+       const triageLimit = triage === null ? null : triageLimitSentence(root); // C73 S5a: the acceptance limit is named BEFORE the first receipt, not when the acceptance hits it after eleven
+       if (triage !== null) return stopResult("security-triage", "ONESHOT-SECURITY-TRIAGE-PENDING", triage.message.split("\n")[0],
+-        `nothing is signed or recorded, and no acceptance is offered before this. ${triageLimit === null ? "" : `${triageLimit}. `}Record a receipt for each open finding (it never unblocks a blocking finding; one --record-triage call takes several ids with one decision and reason), commit only project/security-triage-receipts.json, and leave everything else uncommitted:\n${triage.items.join("\n")}\nthen rerun the identical command: ${rerun(again)}${named}; the rerun verifies the new candidate again and then asks for the acceptance, whose card lists the receipts.\nStill unmet after this stop: ${unmetPrerequisitesAfterTriage(signatureMode).slice(1).map((entry) => `${entry.code} (${entry.what})`).join("; ")}.`, { securityTriageOpen: triage.items, unmetPrerequisites: unmetPrerequisitesAfterTriage(signatureMode) });
++        `nothing is signed or recorded, and no acceptance is offered before this. ${triageLimit === null ? "" : `${triageLimit}. `}Record a receipt for each open finding (it never unblocks a blocking finding; one --record-triage call takes several ids with one decision and reason), commit only project/security-triage-receipts.json, and leave everything else uncommitted:\n${triage.items.join("\n")}\nthen rerun the identical command: ${rerun(again)}${named}; the rerun verifies the new candidate again and then asks for the acceptance, whose card lists the receipts.\n${fixCode}\nStill unmet after this stop: ${unmetPrerequisitesAfterTriage(signatureMode).slice(1).map((entry) => `${entry.code} (${entry.what})`).join("; ")}.`, { securityTriageOpen: triage.items, unmetPrerequisites: unmetPrerequisitesAfterTriage(signatureMode) });
+       // C73 S5a: the report-only gaps (briefed test-first without RED, stage-0 without a test, README skeleton) stay a hint, never a gate, and are named where the human decides: one `signing accepts:` line.
+       const gaps = accepted === null ? closeQualityGaps({ root, featureId, runner }) : null; const gapSentence = gaps === null ? "" : ` Report-only quality gaps, ${gaps.line}.`; const gapKey = gaps === null ? {} : { qualityGaps: gaps.items };
+       if (accepted === null && signatureMode) {
+diff --git a/plugins/pipeline-core/scripts/finish-feature.test.mjs b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+index 319d640743f82d2c9133888dd2a23394bdeec7c6..9c7989f8716a2f134bd7b3727170862db33ee592 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.test.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+@@ -4229,3 +4229,50 @@ test("C73 S5a (3): an untracked proof-wait stop marker and an earlier verify-can
+     assert.equal(readFileSync(join(f.root, marker), "utf8"), '{"proof":"p"}\n', "the marker is given back byte for byte");
+   } finally { rmSync(f.root, { recursive: true, force: true }); }
+ });
++
++// ---- C73 S5c (AGY greenfield 2026-11-30, 070_15; AC-264 closest accepted criterion, PRD and Spec unchanged) ---------------------------------------------------------------------------
++// A close stopped before the acceptance (triage receipts pending, their overflow) and the agent decided to fix code: the one route back to `implementing` is named in the stop itself, as a command, never a PO override.
++const FIX_CODE_LINE = /to fix code instead: node (\S+) feature-package-plan --root (\S+) --manifest specs\/feature-abc\/lifecycle\.json --next-state implementing, then node \S+ feature-package-apply --root \S+ --manifest specs\/feature-abc\/lifecycle\.json --next-state implementing --plan-sha256 <the planSha256 the plan printed>/u;
++test("C73 S5c (1): the message module builds the one 'to fix code instead' line from the writer, root and manifest, on one line, without an override or a checkout", async () => {
++  const messages = await import("../lib/finish-feature-close-messages.mjs");
++  assert.equal(typeof messages.fixCodeInsteadLine, "function", "fixCodeInsteadLine is exported");
++  const line = messages.fixCodeInsteadLine({ stateWriter: "/p/pipeline-state.mjs", root: "/r", manifest: "specs/x/lifecycle.json" });
++  assert.match(line, /^to fix code instead: node \/p\/pipeline-state\.mjs feature-package-plan --root \/r --manifest specs\/x\/lifecycle\.json --next-state implementing, then node \/p\/pipeline-state\.mjs feature-package-apply --root \/r --manifest specs\/x\/lifecycle\.json --next-state implementing --plan-sha256 <the planSha256 the plan printed>/u);
++  assert.doesNotMatch(line, /\n/u, "one line");
++  assert.doesNotMatch(line, /override|human-decline/u, "no PO override and no decline (nobody declined) is named as the route");
++  assert.match(line, /no acceptance is recorded or signed/u, "the line says when the route applies");
++  assert.match(line, /do not commit them/u, "the close's own uncommitted outputs are left alone");
++});
++
++test("C73 S5c (1): the security triage stop names the route back to implementing in one line; the first line of the repair still says nothing is signed", () => {
++  const f = signatureFixture();
++  try {
++    const stopped = oneShotClose(f.input, { runCommand: withScanEvidence(f, [H2_FINDING]) });
++    assert.equal(stopped.stop.code, "ONESHOT-SECURITY-TRIAGE-PENDING", JSON.stringify(stopped).slice(0, 300));
++    const found = FIX_CODE_LINE.exec(stopped.stop.repair);
++    assert.ok(found !== null, stopped.stop.repair.slice(0, 900));
++    assert.equal(found[1], STATE_WRITER, "the real writer path");
++    assert.equal(stopped.stop.repair.split("\n").filter((line) => line.includes("to fix code instead:")).length, 1, "named once, on one line");
++    assert.doesNotMatch(stopped.stop.repair, /--human-decline/u, "a decline is the human's answer: it is not the route of an agent that decided to fix code");
++    nothingRecorded(f);
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
++test("C73 S5c (1): the receipts overflow stop names the same route back, and its other wording is unchanged", async () => {
++  const many = signatureFixture();
++  try {
++    await writeReceipts(many, Array.from({ length: 9 }, (_, n) => receiptOf(fakeId(n + 10))));
++    const stopped = oneShotClose(many.input, { runCommand: withScanEvidence(many, Array.from({ length: 9 }, (_, n) => fakeFinding(n + 10))) });
++    assert.equal(stopped.stop.code, "ONESHOT-TRIAGE-RECEIPTS-OVERFLOW", JSON.stringify(stopped).slice(0, 300));
++    assert.ok(FIX_CODE_LINE.test(stopped.stop.repair), stopped.stop.repair.slice(0, 1200));
++    assert.match(stopped.stop.repair, /nothing was written; the signed acceptance lists every dismissal and never cuts one/u, "the old wording stays");
++    assert.equal(stopped.stop.repair.split("\n").filter((line) => line.includes("to fix code instead:")).length, 1);
++    nothingRecorded(many);
++  } finally { rmSync(many.root, { recursive: true, force: true }); }
++});
++
++test("C73 S5c (1): the file-length bound holds and the new line lives in the message module, not in finish-feature.mjs", () => {
++  const source = readFileSync(fileURLToPath(new URL("./finish-feature.mjs", import.meta.url)), "utf8");
++  assert.ok(source.split("\n").length <= 1000, "finish-feature.mjs stays within its file-length bound");
++  assert.doesNotMatch(source, /to fix code instead:/u, "the sentence is built in lib/finish-feature-close-messages.mjs");
++});
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md b/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
+index 1a70c643f5d697e5f694fbb0b30833cee1ee3391..ec55f6c3ced7d404aa6ad8cb02ba3d291dbaa80f 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
+@@ -179,6 +179,8 @@ Owner: `docs/push-release-flow.md`, section "Releasing a consumer project". A co
+ | Signing preparation | the agent runs every preparation step; only the sign-off is the PO's | the agent runs every preparation step; only the sign-off is the PO's | the agent runs every preparation step; only the sign-off is the PO's |
+ | Observation boundary | tool-level only (main session and dispatched subagent share one hook; admitted `node` scripts can still read outside the repo); not covered: unhooked native reads, plugin scripts reading own inputs, or OS boundaries (use a container/dedicated user/read-only mounts if needed) | tool-level only where the guard runs; spawned worker scripts outside the repo are unmeasured; not covered: unhooked native reads, plugin scripts reading own inputs, or OS boundaries (OS encapsulation recommended, not built) | tool-level only on calls admitted by prepare; `node` reads outside the repo are unmeasured; not covered: unhooked native reads, plugin scripts reading own inputs, or OS boundaries (OS encapsulation recommended, not built) |
+ 
++Observation boundary, in one line: enforced: the tool-call guard (hooked tool calls only); not enforced: process-level reads (an admitted `node` script reads outside the repo unmeasured), unhooked native reads and OS isolation (recommended, not built); a consumer project reports observationGovernance `not-applicable`, which means no mechanism is installed there, not that a boundary is enforced.
++
+ A missing row has no source here; ask the PO instead of assuming. Machine-readable source: `runner-capabilities.mjs --runner <claude|codex|antigravity>`.
+ 
+ ## Gaps this guide does not close

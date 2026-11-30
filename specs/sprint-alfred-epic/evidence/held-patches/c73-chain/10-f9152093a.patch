@@ -1,0 +1,689 @@
+diff --git a/plugins/pipeline-core/lib/critic-diagnostic-evidence.test.mjs b/plugins/pipeline-core/lib/critic-diagnostic-evidence.test.mjs
+index 48ed010e2b3ef3f6d5b30272edd69586ccdef4ba..ad23d3e0fd07c55619b6b19515840cd06655472f 100644
+--- a/plugins/pipeline-core/lib/critic-diagnostic-evidence.test.mjs
++++ b/plugins/pipeline-core/lib/critic-diagnostic-evidence.test.mjs
+@@ -851,3 +851,46 @@ test("C73-S4b CDI-GUARDRAILS names the required guardrails the diagnostic lacks
+     assert.deepEqual(stale.missingPaths, ["guard.md"], "a guardrail held with another digest is lacking too");
+   } finally { rmSync(f.root, { recursive: true, force: true }); }
+ });
++
++// C73 S4c (item 4, AC-264; AGY 070_15 round 2): a re-run of the diagnostic without --base derived no required guardrails and the preflight refused it again (the CDP-EVIDENCE-MODE loop).
++// Without --base the required guardrails now come from the ACCEPTED earlier diagnostic of the same round: one that the feature manifest registers, that binds exactly this candidate commit and tree
++// and that validates. Add-only: a registered diagnostic of another candidate, an unregistered file and a registered file that no longer validates add nothing.
++test("C73-S4c a re-run without --base takes the required guardrails from the accepted earlier diagnostic of the same candidate and from nothing else", () => {
++  const f = derivedFixture();
++  try {
++    const script = resolve("plugins/pipeline-core/scripts/critic-diagnostic-evidence.mjs");
++    const cli = (name, extra = []) => spawnSync(process.execPath, [script, "--root", f.root, "--spec", "spec.md", "--log", `specs/feat/evidence/${name}.log`, "--out", `specs/feat/evidence/${name}.json`, ...extra, "--", process.execPath, "-e", "process.exit(0)"], { encoding: "utf8" });
++    const file = (name) => join(f.root, `specs/feat/evidence/${name}.json`);
++    const pathsOf = (name) => JSON.parse(readFileSync(file(name), "utf8")).guardrails.map((row) => row.path);
++    const register = (...names) => { mkdirSync(join(f.root, "specs", "feat"), { recursive: true }); writeFileSync(join(f.root, "specs", "feat", "lifecycle.json"), JSON.stringify({ artifacts: names.flatMap((name) => [`${name}.json`, `${name}.log`].map((leaf) => ({ class: "candidate-evidence", path: `specs/feat/evidence/${leaf}` }))) })); };
++    const first = cli("d1", ["--base", f.base]);
++    assert.equal(first.status, 0, first.stderr);
++    const required = pathsOf("d1");
++    assert.ok(required.includes(MANIFEST_JSON) && required.length > 1, JSON.stringify(required));
++    // an unregistered file is not accepted: the re-run behaves as it did (the explicit set only, here empty)
++    assert.equal(cli("d2").status, 0);
++    assert.deepEqual(pathsOf("d2"), []);
++    // registered, same candidate, valid: the re-run holds every required guardrail, and the output validates against them
++    register("d1");
++    const third = cli("d3");
++    assert.equal(third.status, 0, third.stderr);
++    assert.deepEqual(pathsOf("d3"), required);
++    const value = JSON.parse(readFileSync(file("d3"), "utf8"));
++    assert.doesNotThrow(() => validateCriticDiagnostic(value, { root: f.root, candidate: f.candidate, spec: value.spec, guardrails: JSON.parse(readFileSync(file("d1"), "utf8")).guardrails }));
++    // add-only: an explicit --guardrail joins the inherited set, deduplicated and sorted
++    assert.equal(cli("d4", ["--guardrail", "guard.md"]).status, 0);
++    assert.deepEqual(pathsOf("d4"), [...new Set([...required, "guard.md"])].sort());
++    // a registered file that no longer validates (its digest was altered) adds nothing
++    const original = readFileSync(file("d1"), "utf8");
++    const tampered = JSON.parse(original); tampered.guardrails[0].sha256 = "f".repeat(64);
++    writeFileSync(file("d1"), JSON.stringify(tampered, null, 2));
++    assert.equal(cli("d5").status, 0);
++    assert.deepEqual(pathsOf("d5"), []);
++    writeFileSync(file("d1"), original);
++    // a registered diagnostic of ANOTHER candidate is not this round's: after a new commit it is ignored
++    writeFileSync(join(f.root, "later.md"), "a later change\n");
++    commitAll(f.root, "a later candidate");
++    assert.equal(cli("d6").status, 0);
++    assert.deepEqual(pathsOf("d6"), []);
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/lib/critic-diagnostic-producer.mjs b/plugins/pipeline-core/lib/critic-diagnostic-producer.mjs
+index bb87e6a6350756596f416945a08845d66810a9d3..ae73f43e22dc601606eba5857c9ea76723d78208 100644
+--- a/plugins/pipeline-core/lib/critic-diagnostic-producer.mjs
++++ b/plugins/pipeline-core/lib/critic-diagnostic-producer.mjs
+@@ -1,8 +1,8 @@
+ // SPDX-License-Identifier: SUL-1.0
+ import { spawnSyncClosed } from "./sync-process.mjs";
+-import { mkdirSync, writeFileSync } from "node:fs";
++import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+ import { homedir } from "node:os";
+-import { dirname, resolve } from "node:path";
++import { dirname, join, resolve } from "node:path";
+ import { captureEvidence, findResidualHostPath, formatArtifact, redactResidualHostPaths, redactText } from "./capture-evidence-core.mjs";
+ import { validateVerifySuiteReceipt } from "./verify-resume.mjs";
+ import {
+@@ -157,12 +157,36 @@ function writeDerivedLog({ root, logPath, command, label, bound, derived }) {
+   return { exitCode: 0 };
+ }
+ 
++/**
++ * C73 S4c: the guardrail paths of the ACCEPTED earlier diagnostics of this round, for a re-run that gives no --base (the producer then derives nothing and the preflight refused the result again).
++ * Accepted means: registered in the manifest of the feature the log path belongs to, bound to exactly this candidate commit and tree, and passing the validator. Any other file adds nothing; never throws.
++ */
++export function acceptedEarlierGuardrailPaths({ root, bound, logPath }) {
++  try {
++    const featureId = diagnosticEvidenceLocation(logPath)?.featureId;
++    if (typeof featureId !== "string") return [];
++    const manifest = JSON.parse(readFileSync(join(root, "specs", featureId, "lifecycle.json"), "utf8"));
++    const paths = new Set();
++    for (const entry of Array.isArray(manifest?.artifacts) ? manifest.artifacts : []) {
++      const path = entry?.path;
++      if (typeof path !== "string" || !path.endsWith(".json") || diagnosticEvidenceLocation(path)?.featureId !== featureId) continue;
++      try {
++        const value = JSON.parse(readDiagnosticArtifact(root, path).toString("utf8"));
++        if (value?.schema !== CRITIC_DIAGNOSTIC_SCHEMA || value.candidate?.commit !== bound.commit || value.candidate?.tree !== bound.tree) continue;
++        validateCriticDiagnostic(value, { root, candidate: bound });
++        for (const row of value.guardrails) paths.add(row.path);
++      } catch { /* a file that does not read or validate is no accepted diagnostic */ }
++    }
++    return [...paths].sort();
++  } catch { return []; }
++}
++
+ /**
+  * Execute, capture and bind an actual targeted run. No caller-supplied success flag.
+  * `derivedReceipt` ({ receipt, logBytes, receiptSha256 }, found by the Verify producer's `findReusableProductReceipt`) lets the result be derived from a Verify receipt of this exact candidate and command
+  * instead of a second suite run; the assurance is then `verify-receipt-derived`. A receipt that does not pass `derivableReceipt`, or a HEAD that is neither the candidate nor the candidate plus evidence-only commits, runs the suite as before.
+  */
+-export function produceCriticDiagnostic({ root, candidate = "HEAD", baseRef = undefined, specPath, guardrailPaths = [], command, label = "targeted-check", logPath, fullVerifyPath = null, pending = [], derivedReceipt = null }) {
++export function produceCriticDiagnostic({ root, candidate = "HEAD", baseRef = undefined, specPath, guardrailPaths = [], command, label = "targeted-check", logPath, fullVerifyPath = null, pending = [], derivedReceipt = null, inheritEarlierGuardrails = false }) {
+   const bound = candidateBinding(root, candidate);
+   if (baseRef !== undefined) {
+     let base;
+@@ -170,7 +194,7 @@ export function produceCriticDiagnostic({ root, candidate = "HEAD", baseRef = un
+     if (!OID.test(base)) fail("CDI-BASE");
+     try { guardrailPaths = deriveRequiredCriticGuardrails({ root, candidate: bound.commit, base, explicitGuardrails: guardrailPaths }).paths; }
+     catch (error) { fail(error?.code ?? "CDI-GUARDRAIL-DERIVATION"); }
+-  }
++  } else if (inheritEarlierGuardrails) guardrailPaths = [...guardrailPaths, ...acceptedEarlierGuardrailPaths({ root, bound, logPath })]; // C73 S4c: add-only; the --base route is untouched
+   const head = git(root, ["rev-parse", "HEAD"]).trim();
+   const refused = followerRefusal(root, bound, head, specPath, [...new Set(guardrailPaths)]);
+   if (refused !== null || git(root, ["diff", "--name-only", head, "--"]).trim() !== "") dirtyCandidateRefusal(root, bound, false, refused);
+diff --git a/plugins/pipeline-core/scripts/critic-delta-round.mjs b/plugins/pipeline-core/scripts/critic-delta-round.mjs
+index 3fec1ec739107faf04c2ee6a7f73b503960d006f..a81c6f1cf45af722bfb525a877d360499311b0ba 100644
+--- a/plugins/pipeline-core/scripts/critic-delta-round.mjs
++++ b/plugins/pipeline-core/scripts/critic-delta-round.mjs
+@@ -30,6 +30,7 @@ import { classifyEvidenceOnlyFollowers } from "../lib/critic-course-admission.mj
+ import { criticDeltaCandidate, criticDeltaTail } from "../lib/feature-package-registration.mjs";
+ import { DELTA_INPUT_SHAPE } from "../lib/feature-package-registration.mjs";
+ import { commitEvidencePaths } from "../lib/critic-diagnostic-producer.mjs";
++import { LINEAGE_FILE } from "../lib/feature-package-registration-support.mjs";
+ import { findReusableProductReceipt } from "./verify-evidence-producer.mjs";
+ 
+ export const DELTA_ROUND_SCHEMA = "pipeline.critic-delta-round.v1";
+@@ -77,6 +78,7 @@ export function defaultDeps(rootInput) {
+   return {
+     run: (script, args) => { const r = spawnSync(process.execPath, [join(HERE, script), ...args], { encoding: "utf8", timeout: 600000, maxBuffer: 16 * 1024 * 1024 }); return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" }; },
+     exists: (path) => existsSync(join(root, path)),
++    priorRounds: (_root, featureId) => readPriorRounds(root, featureId),
+     readText: (path) => readFileSync(join(root, path), "utf8"),
+     writeText: (path, text) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); },
+     commit: ({ paths, messagePath }) => commitEvidencePaths({ root, paths, messagePath }),
+@@ -116,6 +118,45 @@ export function defaultDeps(rootInput) {
+   };
+ }
+ 
++/**
++ * C73 S4c (item 5, AC-264; Codex greenfield 070_15: the shell slice reached correction round 10 with no signal): the rounds the feature manifest registers, `[{ round, findings }]` in round order, read from the
++ * committed lineage records (`course.reviewRound`, `findings`). `findings` is null when a record holds no finding list. Never throws; no manifest or no readable record is an empty list.
++ */
++export function readPriorRounds(root, featureId) {
++  try {
++    if (typeof featureId !== "string" || !/^[a-z0-9-]+$/u.test(featureId)) return [];
++    const manifest = JSON.parse(readFileSync(join(root, "specs", featureId, "lifecycle.json"), "utf8"));
++    const rounds = [];
++    for (const entry of Array.isArray(manifest?.artifacts) ? manifest.artifacts : []) {
++      if (entry?.class !== "candidate-evidence" || typeof entry.path !== "string" || !LINEAGE_FILE.test(entry.path)) continue;
++      try {
++        const record = JSON.parse(readFileSync(join(root, entry.path), "utf8"));
++        const round = record?.course?.reviewRound;
++        if (Number.isSafeInteger(round) && round >= 1) rounds.push({ round, findings: Array.isArray(record.findings) ? record.findings.length : null });
++      } catch { /* an unreadable record is no round */ }
++    }
++    return rounds.sort((a, b) => a.round - b.round);
++  } catch { return []; }
++}
++
++const NOTICE_FROM_ROUND = 4;
++const NOTICE_OPTIONS = [
++  "split the slice: a loop that keeps finding something new in one slice is usually a slice that is too large for one round",
++  "a design review of the module: findings that move from one place to the next point at the module's design, not at its latest change",
++  "a PO tile: the decision to continue, to narrow the criterion or to stop belongs to the PO, not to a further round",
++];
++/** The one notice of a round that opens at round 4 or later; null below that. Report only: nothing here stops, blocks or changes a round. */
++function convergenceNotice(prior) {
++  const known = Array.isArray(prior) ? prior.filter((entry) => Number.isSafeInteger(entry?.round)) : [];
++  const round = Math.max(0, ...known.map((entry) => entry.round)) + 1;
++  if (round < NOTICE_FROM_ROUND) return null;
++  const findingsPerRound = known.map(({ round: number, findings }) => ({ round: number, findings: Number.isSafeInteger(findings) ? findings : null }));
++  const unknown = findingsPerRound.filter((entry) => entry.findings === null).map((entry) => entry.round);
++  const gap = unknown.length === 0 ? null : `no finding count is recorded for round ${unknown.join(", round ")}: its lineage record holds no finding list`;
++  const perRound = findingsPerRound.map((entry) => `round ${entry.round}: ${entry.findings === null ? "not recorded" : `${entry.findings} finding${entry.findings === 1 ? "" : "s"}`}`).join("; ");
++  return { round, findingsPerRound, gap, options: NOTICE_OPTIONS, message: `this opens round ${round} on the feature (earlier rounds: ${perRound}). A correction loop this long rarely converges by another round; admitted options: ${NOTICE_OPTIONS.join(" | ")}. This is a notice, not a stop` };
++}
++
+ const lastJson = (text) => {
+   for (const line of String(text ?? "").split("\n").map((entry) => entry.trim()).filter(Boolean).reverse()) {
+     try { const value = JSON.parse(line); if (value !== null && typeof value === "object") return value; } catch { /* not the JSON line */ }
+@@ -133,14 +174,16 @@ export async function runCriticDeltaRound(options = {}) {
+ }
+ 
+ async function driveCriticDeltaRound({ argv, deps } = {}) {
+-  const result = (fields) => ({ schema: DELTA_ROUND_SCHEMA, ...fields });
++  let notice = null; // C73 S4c: set once the command line is valid; every later outcome of this driver carries it
++  const result = (fields) => ({ schema: DELTA_ROUND_SCHEMA, ...fields, ...(notice === null ? {} : { convergenceNotice: notice }) });
+   // C73 S4b (4): a lone --help (or -h) prints the usage and runs nothing.
+   if (Array.isArray(argv) && argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) return result({ status: "help", step: "arguments", exitCode: 0, detail: `usage: ${USAGE}`, next: [] });
+   const args = parseArgv(argv ?? []);
+   if (args.error) return result({ status: "refused", step: "arguments", exitCode: 2, detail: `${args.error}; usage: ${USAGE}`, problems: args.problems, next: [] });
+   const { root, spec, log, out, input, candidate, base, feature, confirm, autoCommit, command } = args;
+   const d = deps ?? defaultDeps(root);
+-  const stop = (step, fields) => result({ status: "stopped", step, exitCode: 3, ...fields });
++  try { if (typeof d.priorRounds === "function") notice = convergenceNotice(d.priorRounds(root, feature ?? featureOfSpec(spec))); } catch { notice = null; }
++  const stop =(step, fields) => result({ status: "stopped", step, exitCode: 3, ...fields });
+   // C31: the driver writes the message file itself (subject, blank line, trailers), so the printed command runs as it is and --commit needs nothing from the caller.
+   const commitStep = (paths, message) => {
+     if (typeof d.writeText === "function") d.writeText(MESSAGE_FILE, `${message}\n\n${TRAILERS.join("\n")}\n`);
+@@ -310,6 +353,7 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
+ 
+ if (isDirectInvocation(import.meta.url)) {
+   const outcome = await runCriticDeltaRound({ argv: process.argv.slice(2) });
++  if (outcome.convergenceNotice) console.error(`NOTICE: ${outcome.convergenceNotice.message}`);
+   for (const line of outcome.next ?? []) console.error(`NEXT: ${line}`);
+   console.log(JSON.stringify(outcome));
+   process.exitCode = outcome.exitCode;
+diff --git a/plugins/pipeline-core/scripts/critic-delta-round.test.mjs b/plugins/pipeline-core/scripts/critic-delta-round.test.mjs
+index 37a7a440f3ccbe3bd4ba5959452a1484ca146722..3cddb40b57e7231d3b08b4b89e448a21da1d4a72 100644
+--- a/plugins/pipeline-core/scripts/critic-delta-round.test.mjs
++++ b/plugins/pipeline-core/scripts/critic-delta-round.test.mjs
+@@ -510,3 +510,61 @@ test("C73-S4b the input file is validated whole: a malformed map, an unexpected
+   for (const needle of ["pathInvariantMap", "foo", "coordinatorImpactConfirmed", "impactAmbiguous"]) assert.ok(text.includes(needle), `${needle} missing from: ${text}`);
+   assert.ok(!calls.some((call) => call.args.includes("--add-delta-request")));
+ });
++
++// C73 S4c (item 5, AC-264; Codex greenfield 070_15 passes 22-23: the shell slice reached correction round 10 with no signal from the Pipeline): opening round 4 or later prints ONE
++// convergence notice. Report only: the status, the exit code, the step and the next steps never change, and a reader that fails prints nothing.
++const NOTICE_VERBS = { "critic-diagnostic-evidence.mjs": json({}), "--add-diagnostic-evidence": registered() };
++const withRounds = (priorRounds, options = {}) => { const made = seam({ verbs: NOTICE_VERBS, ...options }); made.deps.priorRounds = priorRounds; return made; };
++const stripNotice = ({ convergenceNotice: _notice, ...rest }) => rest;
++
++test("C73-S4c a delta round that opens round 4 prints the convergence notice: the round, the findings of each earlier round and the three admitted options, and changes nothing else", async () => {
++  const plain = await runCriticDeltaRound({ argv: ARGV, deps: seam({ verbs: NOTICE_VERBS }).deps });
++  const { deps, calls } = withRounds((root, feature) => { assert.equal(feature, "f", "the feature of the spec path"); return [{ round: 1, findings: 5 }, { round: 2, findings: 3 }, { round: 3, findings: 2 }]; });
++  const result = await runCriticDeltaRound({ argv: ARGV, deps });
++  const notice = result.convergenceNotice;
++  assert.equal(notice?.round, 4, JSON.stringify(result));
++  assert.deepEqual(notice.findingsPerRound, [{ round: 1, findings: 5 }, { round: 2, findings: 3 }, { round: 3, findings: 2 }]);
++  assert.equal(notice.gap, null);
++  assert.equal(notice.options.length, 3);
++  const text = `${notice.message}\n${notice.options.join("\n")}`;
++  for (const needle of [/round 4/u, /round 1: 5 finding/u, /round 2: 3 finding/u, /round 3: 2 finding/u, /split the slice/u, /design review of the module/u, /PO tile/u]) assert.match(text, needle);
++  assert.deepEqual(stripNotice(result), stripNotice(plain), "report only: the outcome is the same with and without the notice");
++  assert.deepEqual(calls.map((call) => call.script), ["critic-diagnostic-evidence.mjs", "register-feature-package.mjs"], "the reader runs no verb");
++});
++
++test("C73-S4c the notice is silent below round 4, never throws, and names the gap when a round holds no finding count", async () => {
++  for (const prior of [[], [{ round: 1, findings: 4 }], [{ round: 1, findings: 4 }, { round: 2, findings: 1 }]]) {
++    const result = await runCriticDeltaRound({ argv: ARGV, deps: withRounds(() => prior).deps });
++    assert.equal(Object.hasOwn(result, "convergenceNotice"), false, `${prior.length} earlier rounds`);
++  }
++  const broken = await runCriticDeltaRound({ argv: ARGV, deps: withRounds(() => { throw new Error("manifest unreadable"); }).deps });
++  assert.equal(broken.step, "commit-diagnostic");
++  assert.equal(Object.hasOwn(broken, "convergenceNotice"), false, "an unreadable record prints no notice and stops nothing");
++  const gap = await runCriticDeltaRound({ argv: ARGV, deps: withRounds(() => [{ round: 1, findings: 5 }, { round: 2, findings: null }, { round: 3, findings: 2 }]).deps });
++  assert.equal(gap.convergenceNotice.round, 4);
++  assert.match(gap.convergenceNotice.gap, /round 2/u);
++  assert.match(gap.convergenceNotice.message, /round 2: not recorded/u);
++  const help = await runCriticDeltaRound({ argv: ["--help"], deps: withRounds(() => [{ round: 1, findings: 1 }, { round: 2, findings: 1 }, { round: 3, findings: 1 }]).deps });
++  assert.equal(Object.hasOwn(help, "convergenceNotice"), false, "help and a refused command line open no round");
++});
++
++test("C73-S4c the default reader takes the round and its finding count from the registered lineage records and skips what it cannot read", async () => {
++  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
++  const { tmpdir } = await import("node:os");
++  const { join } = await import("node:path");
++  const { defaultDeps } = await import("./critic-delta-round.mjs");
++  const root = mkdtempSync(join(tmpdir(), "cdr-rounds-"));
++  try {
++    mkdirSync(join(root, "specs", "f", "evidence"), { recursive: true });
++    const name = (digit) => `specs/f/evidence/critic-lineage-${digit.repeat(64)}.json`;
++    const artifacts = [{ class: "candidate-evidence", path: name("1") }, { class: "candidate-evidence", path: name("2") }, { class: "candidate-evidence", path: name("3") }, { class: "candidate-evidence", path: name("4") }, { class: "candidate-evidence", path: "specs/f/evidence/critic-diagnostic.json" }];
++    writeFileSync(join(root, "specs", "f", "lifecycle.json"), JSON.stringify({ artifacts }));
++    writeFileSync(join(root, name("1")), JSON.stringify({ course: { reviewRound: 1 }, findings: [{}, {}, {}, {}, {}] }));
++    writeFileSync(join(root, name("2")), JSON.stringify({ course: { reviewRound: 2 }, findings: [{}, {}, {}] }));
++    writeFileSync(join(root, name("3")), JSON.stringify({ course: { reviewRound: 3 } }));
++    // name("4") is listed and absent; the diagnostic is no lineage record
++    const rounds = defaultDeps(root).priorRounds(root, "f");
++    assert.deepEqual(rounds, [{ round: 1, findings: 5 }, { round: 2, findings: 3 }, { round: 3, findings: null }]);
++    assert.deepEqual(defaultDeps(root).priorRounds(root, "no-such-feature"), [], "no manifest, no rounds, no throw");
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/scripts/critic-diagnostic-evidence.mjs b/plugins/pipeline-core/scripts/critic-diagnostic-evidence.mjs
+index 3cade3d34da247159abf8b78d91ad5bae776bdbe..1a0a61aada5fbb72a3d7a199b61908c77b0af9bb 100644
+--- a/plugins/pipeline-core/scripts/critic-diagnostic-evidence.mjs
++++ b/plugins/pipeline-core/scripts/critic-diagnostic-evidence.mjs
+@@ -39,7 +39,8 @@ export function runCriticDiagnosticCli(argv) {
+   diagnosticPath(out);
+   if (diagnosticEvidenceLocation(out) === null || out === options.logPath) throw new Error("Diagnostic output must be a separate evidence path");
+   const target = newDiagnosticPath(options.root, out);
+-  const evidence = produceCriticDiagnostic({ ...options, derivedReceipt: findDerivedReceipt(options) });
++  // C73 S4c: without --base nothing is derived, so the required guardrails of the accepted earlier diagnostic of this round (same candidate, registered, valid) are carried instead; add-only.
++  const evidence = produceCriticDiagnostic({ ...options, derivedReceipt: findDerivedReceipt(options), inheritEarlierGuardrails: options.baseRef === undefined });
+   mkdirSync(dirname(target), { recursive: true });
+   writeFileSync(target, JSON.stringify(evidence, null, 2) + "\n", { flag: "wx" });
+   return { schema: "pipeline.critic-diagnostic-production.v1", path: out, fullVerify: evidence.fullVerify.status, targeted: evidence.targeted.status, releaseQualified: false };
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs b/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
+index eaa514827a7ef7e71b62578c563270dfb23eb4ef..56a5816ecf2de9cbe7c0a3d0671530ec1561b941 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
+@@ -130,6 +130,98 @@ export function specAddendumContextLines(root, specPath) {
+   return read.applied.map((addendum) => `- Spec addendum (ADR-0095, PO-approved, part of the Spec): \`${addendum.path}\` (sha256 \`${addendum.sha256}\`) corrects ${addendum.findingIds.map((id) => `\`${id}\``).join(", ")}; where it and \`${specPath}\` differ, the addendum wins.`);
+ }
+ 
++/**
++ * The acceptance of a binding: the Spec path, the criterion locator (its byte span) and the item id. One function for the binding and for the readiness probe.
++ * `soft` is the caller's refusal: `refuse` (it throws, the first refusal ends the call) or the probe's collector. Under the collector a refusal that leaves no locator
++ * (no acceptance row, an ambiguous row or id, a criterion the Spec does not state) is recorded and returned as `unlocated` with `locator` and `itemId` null, so the
++ * probe goes on with the checks that need neither. A caller that sees `unlocated` must never build a binding: it holds no locator, and none is invented.
++ * @returns {{ specPath: string, specBytes: Buffer, locator: object|null, itemId: string|null, unlocated: {code: string, message: string}|null }}
++ */
++export function resolveAcceptance(root, { spec, criterion, item, maintenance = false }, { soft = refuse, warnings = [], defaultSpecPath = defaultSpecPathFromState } = {}) {
++  const specPath = spec ?? defaultSpecPath(root);
++  if (typeof specPath !== "string" || specPath === "") refuse("DBG-SPEC-UNRESOLVED", "no --spec was given and the project authority state names no plan spec; pass --spec");
++  if (!/^specs\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/[A-Za-z0-9_./-]+$/u.test(specPath) || specPath.split("/").some((part) => part === "." || part === ".." || part === "")) {
++    refuse("DBG-SPEC-PATH", `spec path ${JSON.stringify(specPath)} must be specs/<feature>/<file>`);
++  }
++  const specBytes = readRepoFile(root, specPath);
++  if (!specBytes || specBytes.byteLength < 1) refuse("DBG-SPEC-UNREADABLE", `spec ${specPath} is not a readable regular file under --root`);
++  let locator = null;
++  let itemId = null;
++  let unlocated = null;
++  const lacking = (code, message) => { soft(code, message); unlocated = { code, message }; };
++  if (maintenance) {
++    // No criterion: the item id is derived exactly as for a consumer criterion, <spec folder>.<item>.
++    itemId = `${specPath.split("/")[1]}.${item}`;
++    if (!ITEM_ID.test(itemId)) refuse("DBG-ITEM-ID", `derived item id ${JSON.stringify(itemId)} does not match ${ITEM_ID}`);
++  } else if (criterion !== undefined) {
++    // Generic route: a consumer's own `AC-<n>`; the item id is derived, no backlog item is involved.
++    let occurrences;
++    try { occurrences = findCriterionOccurrences(specBytes, criterion); } catch { refuse("DBG-SPEC-UNREADABLE", `spec ${specPath} is not valid UTF-8`); }
++    const [only] = occurrences;
++    if (occurrences.length === 0) lacking("DBG-CRITERION-MISSING", `${criterion} is not stated in ${specPath} in a supported shape: ${CRITERION_SHAPES}`);
++    else if (occurrences.length > 1) lacking("DBG-CRITERION-AMBIGUOUS", `${occurrences.length} places in ${specPath} state ${criterion} (${occurrences.map((entry) => entry.shape).join(", ")}); exactly one is required`);
++    else if (only.endByte - only.startByte > MAX_CRITERION_BYTES) lacking("DBG-CRITERION-TOO-LONG", `${criterion} is ${only.endByte - only.startByte} bytes in ${specPath}; the locator span is limited to ${MAX_CRITERION_BYTES}`);
++    else {
++      locator = {
++        schema: "pipeline.critic-criterion-locator.v1",
++        sourcePath: specPath,
++        sourceSha256: sha256(specBytes),
++        criterionId: criterion,
++        startByte: only.startByte,
++        endByte: only.endByte,
++        excerptSha256: sha256(specBytes.subarray(only.startByte, only.endByte)),
++      };
++      requireAcceptedCriterion(specBytes, specPath, locator, `${criterion} of item ${item}`, activeFeatureIdFromState(root) ?? undefined);
++      itemId = `${specPath.split("/")[1]}.${item}`;
++      if (!ITEM_ID.test(itemId)) refuse("DBG-ITEM-ID", `derived item id ${JSON.stringify(itemId)} does not match ${ITEM_ID}`);
++    }
++  } else {
++    const needle = `Original Alfred item ${item} is delivered`;
++    let rows;
++    try { rows = findCriterionRows(specBytes, needle); } catch { refuse("DBG-SPEC-UNREADABLE", `spec ${specPath} is not valid UTF-8`); }
++    if (rows.length === 0) lacking("DBG-AC-ROW-MISSING", `no 3-column acceptance row in ${specPath} names "${needle}" (item ${item}); repair: if this is a fresh fix-wave attempt covered by an existing accepted criterion, bind that actual criterion with --criterion AC-<n> and keep its approved Spec text unchanged; otherwise obtain the missing acceptance authority through the normal design route`);
++    else if (rows.length > 1) lacking("DBG-AC-ROW-AMBIGUOUS", `${rows.length} acceptance rows in ${specPath} name "${needle}" (item ${item})`);
++    else if (!isCriterionId(rows[0][0].value)) lacking("DBG-AC-ROW-ID", `the row naming item ${item} has id cell ${JSON.stringify(rows[0][0].value)}, not ${CRITERION_ID_FORMS}`);
++    else {
++      const [idCell, criterionCell, evidenceCell] = rows[0];
++      locator = {
++        schema: "pipeline.critic-criterion-locator.v1",
++        sourcePath: specPath,
++        sourceSha256: sha256(specBytes),
++        criterionId: idCell.value,
++        startByte: criterionCell.startByte,
++        endByte: criterionCell.endByte,
++        excerptSha256: sha256(specBytes.subarray(criterionCell.startByte, criterionCell.endByte)),
++      };
++      requireAcceptedCriterion(specBytes, specPath, locator, `${idCell.value} of item ${item}`, activeFeatureIdFromState(root) ?? undefined);
++      const itemPath = /backlog\/items\/[A-Za-z0-9][A-Za-z0-9._-]*\.md/u.exec(evidenceCell.value)?.[0];
++      if (!itemPath) refuse("DBG-ITEM-EVIDENCE-MISSING", `the Evidence cell of ${idCell.value} names no backlog/items/*.md file (item ${item}); repair: put the item's backlog/items/<file>.md path in that row's Evidence cell, or file the item first (backlog/README.md) and name it there`);
++      const itemBytes = readRepoFile(root, itemPath);
++      if (!itemBytes) refuse("DBG-ITEM-UNREADABLE", `backlog item ${itemPath} named by ${idCell.value} is not a readable regular file`);
++      const declaredId = parseAgentFrontmatter(itemBytes.toString("utf8")).id;
++      itemId = declaredId;
++      if (typeof declaredId !== "string" || !ITEM_ID.test(declaredId)) {
++        itemId = `pipeline.${item}`;
++        warnings.push({ code: "DBG-ITEM-ID-FALLBACK", path: itemPath, message: `${itemPath} has no usable id: frontmatter; fell back to ${itemId}` });
++      }
++    }
++  }
++  return { specPath, specBytes, locator, itemId, unlocated };
++}
++
++/**
++ * C73 S4c: the acceptance findings of a package that has other field defects, so the probe reports the acceptance row (or the criterion) in the same run. Only when the item slug,
++ * the Spec path and the criterion are themselves usable; nothing is guessed from a defective field. Never throws; reads the Spec and returns `[{ code, message }]`.
++ */
++export function packageAcceptanceFindings(root, parsed, deps = {}) {
++  const usable = (value) => typeof value === "string" && value !== "";
++  if (parsed === null || typeof parsed !== "object" || !usable(parsed.item) || !/^[a-z0-9][a-z0-9-]{0,127}$/u.test(parsed.item) || !usable(parsed.spec) || (parsed.criterion !== undefined && !usable(parsed.criterion))) return [];
++  const found = [];
++  try { resolveAcceptance(root, { spec: parsed.spec, criterion: parsed.criterion, item: parsed.item }, { soft: (code, message) => { found.push({ code, message }); }, defaultSpecPath: deps.defaultSpecPath }); }
++  catch (error) { found.push({ code: typeof error?.code === "string" ? error.code : "DBG-INTERNAL", message: String(error?.message ?? error) }); }
++  return found;
++}
++
+ /** Build the binding, its block and the skeleton from parsed options. Throws BriefingRefusal. */
+ export function generateDispatchBinding(options, deps = {}) {
+   const git = deps.git ?? defaultGit;
+@@ -250,72 +342,12 @@ export function generateDispatchBinding(options, deps = {}) {
+   }
+ 
+   // Original acceptance: the criterion, its byte span, and (Alfred route only) the backlog item it names.
+-  const specPath = options.spec ?? defaultSpecPath(root);
+-  if (typeof specPath !== "string" || specPath === "") refuse("DBG-SPEC-UNRESOLVED", "no --spec was given and the project authority state names no plan spec; pass --spec");
+-  if (!/^specs\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/[A-Za-z0-9_./-]+$/u.test(specPath) || specPath.split("/").some((part) => part === "." || part === ".." || part === "")) {
+-    refuse("DBG-SPEC-PATH", `spec path ${JSON.stringify(specPath)} must be specs/<feature>/<file>`);
+-  }
+-  const specBytes = readRepoFile(root, specPath);
+-  if (!specBytes || specBytes.byteLength < 1) refuse("DBG-SPEC-UNREADABLE", `spec ${specPath} is not a readable regular file under --root`);
+-  let locator;
+-  let itemId;
+-  if (maintenance) {
+-    // No criterion: the item id is derived exactly as for a consumer criterion, <spec folder>.<item>.
+-    itemId = `${specPath.split("/")[1]}.${item}`;
+-    if (!ITEM_ID.test(itemId)) refuse("DBG-ITEM-ID", `derived item id ${JSON.stringify(itemId)} does not match ${ITEM_ID}`);
+-  } else if (options.criterion !== undefined) {
+-    // Generic route: a consumer's own `AC-<n>`; the item id is derived, no backlog item is involved.
+-    let occurrences;
+-    try { occurrences = findCriterionOccurrences(specBytes, options.criterion); } catch { refuse("DBG-SPEC-UNREADABLE", `spec ${specPath} is not valid UTF-8`); }
+-    if (occurrences.length === 0) refuse("DBG-CRITERION-MISSING", `${options.criterion} is not stated in ${specPath} in a supported shape: ${CRITERION_SHAPES}`);
+-    if (occurrences.length > 1) refuse("DBG-CRITERION-AMBIGUOUS", `${occurrences.length} places in ${specPath} state ${options.criterion} (${occurrences.map((entry) => entry.shape).join(", ")}); exactly one is required`);
+-    const [only] = occurrences;
+-    if (only.endByte - only.startByte > MAX_CRITERION_BYTES) refuse("DBG-CRITERION-TOO-LONG", `${options.criterion} is ${only.endByte - only.startByte} bytes in ${specPath}; the locator span is limited to ${MAX_CRITERION_BYTES}`);
+-    locator = {
+-      schema: "pipeline.critic-criterion-locator.v1",
+-      sourcePath: specPath,
+-      sourceSha256: sha256(specBytes),
+-      criterionId: options.criterion,
+-      startByte: only.startByte,
+-      endByte: only.endByte,
+-      excerptSha256: sha256(specBytes.subarray(only.startByte, only.endByte)),
+-    };
+-    requireAcceptedCriterion(specBytes, specPath, locator, `${options.criterion} of item ${item}`, activeFeatureIdFromState(root) ?? undefined);
+-    itemId = `${specPath.split("/")[1]}.${item}`;
+-    if (!ITEM_ID.test(itemId)) refuse("DBG-ITEM-ID", `derived item id ${JSON.stringify(itemId)} does not match ${ITEM_ID}`);
+-  } else {
+-    const needle = `Original Alfred item ${item} is delivered`;
+-    let rows;
+-    try { rows = findCriterionRows(specBytes, needle); } catch { refuse("DBG-SPEC-UNREADABLE", `spec ${specPath} is not valid UTF-8`); }
+-    if (rows.length === 0) refuse("DBG-AC-ROW-MISSING", `no 3-column acceptance row in ${specPath} names "${needle}" (item ${item}); repair: if this is a fresh fix-wave attempt covered by an existing accepted criterion, bind that actual criterion with --criterion AC-<n> and keep its approved Spec text unchanged; otherwise obtain the missing acceptance authority through the normal design route`);
+-    if (rows.length > 1) refuse("DBG-AC-ROW-AMBIGUOUS", `${rows.length} acceptance rows in ${specPath} name "${needle}" (item ${item})`);
+-    const [idCell, criterionCell, evidenceCell] = rows[0];
+-    if (!isCriterionId(idCell.value)) refuse("DBG-AC-ROW-ID", `the row naming item ${item} has id cell ${JSON.stringify(idCell.value)}, not ${CRITERION_ID_FORMS}`);
+-    locator = {
+-      schema: "pipeline.critic-criterion-locator.v1",
+-      sourcePath: specPath,
+-      sourceSha256: sha256(specBytes),
+-      criterionId: idCell.value,
+-      startByte: criterionCell.startByte,
+-      endByte: criterionCell.endByte,
+-      excerptSha256: sha256(specBytes.subarray(criterionCell.startByte, criterionCell.endByte)),
+-    };
+-    requireAcceptedCriterion(specBytes, specPath, locator, `${idCell.value} of item ${item}`, activeFeatureIdFromState(root) ?? undefined);
+-    const itemPath = /backlog\/items\/[A-Za-z0-9][A-Za-z0-9._-]*\.md/u.exec(evidenceCell.value)?.[0];
+-    if (!itemPath) refuse("DBG-ITEM-EVIDENCE-MISSING", `the Evidence cell of ${idCell.value} names no backlog/items/*.md file (item ${item}); repair: put the item's backlog/items/<file>.md path in that row's Evidence cell, or file the item first (backlog/README.md) and name it there`);
+-    const itemBytes = readRepoFile(root, itemPath);
+-    if (!itemBytes) refuse("DBG-ITEM-UNREADABLE", `backlog item ${itemPath} named by ${idCell.value} is not a readable regular file`);
+-    const declaredId = parseAgentFrontmatter(itemBytes.toString("utf8")).id;
+-    itemId = declaredId;
+-    if (typeof declaredId !== "string" || !ITEM_ID.test(declaredId)) {
+-      itemId = `pipeline.${item}`;
+-      warnings.push({ code: "DBG-ITEM-ID-FALLBACK", path: itemPath, message: `${itemPath} has no usable id: frontmatter; fell back to ${itemId}` });
+-    }
+-  }
++  // C73 S4c: `unlocated` is set only under the probe's collector (a refusal after which no locator exists); every other caller refuses there, as before.
++  const { specPath, locator, itemId, unlocated } = resolveAcceptance(root, { spec: options.spec, criterion: options.criterion, item, maintenance }, { soft, warnings, defaultSpecPath });
+ 
+   // PF-47: a dispatch id that already names a governed queue row must match it; the admission would refuse
+   // the drift later under another name, so the binding refuses now and names the row's exact scope.
+-  const row = (deps.queueRow ?? defaultQueueRow)(root, dispatchId);
++  const row = unlocated === null ? (deps.queueRow ?? defaultQueueRow)(root, dispatchId) : null;
+   if (row && row.delivery?.status !== "unbound-legacy") {
+     if (row.state !== "ready") soft("DBG-QUEUE-ROW-NOT-READY", `slice ${dispatchId} is ${row.state} in the governed queue and cannot be rebound; choose a new --dispatch-id`);
+     if (row.delivery?.itemId !== itemId) soft("DBG-QUEUE-ROW-DRIFT", `slice ${dispatchId} belongs to item ${row.delivery?.itemId} in the governed queue, not ${itemId}; choose a new --dispatch-id`);
+@@ -344,7 +376,7 @@ export function generateDispatchBinding(options, deps = {}) {
+   // unless it carries a recon note that corrects the premise. Other classes, other items and a repository without a queue
+   // are not touched, and nothing in the output changes unless a note is given.
+   const queueRows = (deps.queueRows ?? defaultQueueRows)(root) ?? [];
+-  const wrongPremise = queueRows
++  const wrongPremise = (unlocated !== null ? [] : queueRows)
+     .filter((entry) => entry?.state === "cancelled" && entry.cancelClass === "wrong-premise" && entry.delivery?.itemId === itemId && entry.id !== dispatchId)
+     .map((entry) => entry.id).sort();  // K106: the duty ends once a slice of the SAME item was delivered (integrated: the lib's only completed-delivery status).
+   // The integration read runs only when a wrong-premise cancel exists; any fault leaves the duty in force.
+@@ -360,7 +392,7 @@ export function generateDispatchBinding(options, deps = {}) {
+   // D196 (R1): warn, never refuse, when another slice of this item is started and unfinished (a running or budget-checkpointed owner).
+   // D205: a started slice whose write scope is known and disjoint from this one is a parallel slice, not the owner of this outcome, so it is no warning;
+   // an unknown scope or any overlap keeps the warning (the overlap itself is still refused below).
+-  const startedOwners = (() => { try { const found = (deps.startedOwners ?? defaultStartedOwners)(root); return Array.isArray(found) ? found : []; } catch { return []; } })()
++  const startedOwners = (() => { try { if (unlocated !== null) return []; const found = (deps.startedOwners ?? defaultStartedOwners)(root); return Array.isArray(found) ? found : []; } catch { return []; } })()
+     .filter((entry) => entry && entry.itemId === itemId && entry.dispatchId !== dispatchId && typeof entry.dispatchId === "string")
+     .filter((entry) => !(Array.isArray(entry.writeScope) && entry.writeScope.length > 0 && !scopesOverlap(allowedPaths, entry.writeScope)))
+     .map((entry) => entry.dispatchId).sort();
+@@ -398,6 +430,8 @@ export function generateDispatchBinding(options, deps = {}) {
+     readPrd: deps.readPrdModules,
+   });
+   if (!wavePolicy.ok) soft(wavePolicy.code, wavePolicy.message);
++  // C73 S4c: a probe that holds no locator ends here, after the checks that need neither the locator nor the item id; it re-raises the refusal it already recorded (the probe lists it once), never a binding.
++  if (unlocated !== null) refuse(unlocated.code, unlocated.message);
+ 
+   // PF-61: non-blocking stop-failure diagnostics of background Goldfish; removed on next successful completion.
+   const stopFailures = (deps.stopFailures ?? defaultStopFailures)(root);
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.mjs
+index c9b88424526e0f752b377bed2090fdc9ea33eba7..6c5f0298fea7f2b230b07d14619fc716519b0e7f 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.mjs
+@@ -6,7 +6,7 @@ import { dirname, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { renderPointerPrompt } from "../lib/briefing-file-reference.mjs";
+ import { ANTIGRAVITY_NATIVE_MODELS, BRIEFING_BUILD_SCHEMA, BriefingPackageRefusal, BriefingRefusal, COMMAND_CHECK_PREFIX, DISPATCH_REFUSAL_SCHEMA, DOCUMENT_CHECK_PREFIX, USAGE, assertPackagePathsExist, budgetDecision, cliArguments, cliHelp, defaultIntegratedSliceIds, defaultQueueRows, defaultRegistryLock, resolveProjectAuthorityPaths, deliversModuleSlice, directInvocation, inspectSpecJourneys, listDirectoryFiles, moduleDispatchScope, observeCurrentPlanApprovalForCalibration, collectBriefingPackageProblems, estimateFloor, packageAdvisories, parseBindingArgv, readPrdModules, readRepoFile, refuse, renderGoldfishBriefing, resolveBriefingCalibration, resolveBriefingLineBound, scopesOverlap, skeletonToolBudget, staleApprovalRepair, validRepoPath, validateBriefingPackage } from "./dispatch-briefing-support-1.mjs";
+-import { generateDispatchBinding } from "./dispatch-briefing-support-2.mjs";
++import { generateDispatchBinding, packageAcceptanceFindings } from "./dispatch-briefing-support-2.mjs";
+ 
+ export { BriefingRefusal, DISPATCH_BINDING_SCHEMA, DISPATCH_REFUSAL_SCHEMA, budgetEnforcementFor, defaultStartedOwners, parseBindingArgv } from "./dispatch-briefing-support-1.mjs";
+ export { architectureContextLines, assertBindingInvariants, generateDispatchBinding, specAddendumContextLines } from "./dispatch-briefing-support-2.mjs";
+@@ -97,13 +97,11 @@ function resolveModulePackage(root, pkg, deps) {
+   const checkFile = pkg.check.startsWith(DOCUMENT_CHECK_PREFIX) ? pkg.check.slice(DOCUMENT_CHECK_PREFIX.length) : pkg.check;
+   const declared = [...(pkg.paths ?? []), ...(pkg.newFiles ?? []), ...(pkg.check.startsWith(COMMAND_CHECK_PREFIX) ? [] : [checkFile])];
+   const input = { modules: read.modules, moduleId: pkg.module, integratedSliceIds: integrated };
+-  const checked = moduleDispatchScope({ ...input, check: pkg.check, ...(declared.length === 0 ? {} : { paths: declared }) });
++  // G20-59 / C73 S4c: the wave order tracks a module by its slice id, so moduleDispatchScope judges the dispatch id as well (DBG-MODULE-SLICE-ID, with the next free id; the ids the queue already holds are not offered again).
++  let used = [];
++  try { const rows = (deps.queueRows ?? defaultQueueRows)(root); if (Array.isArray(rows)) used = rows.map((row) => row?.id).filter((id) => typeof id === "string"); } catch { used = []; }
++  const checked = moduleDispatchScope({ ...input, id: pkg.id, usedSliceIds: used, check: pkg.check, ...(declared.length === 0 ? {} : { paths: declared }) });
+   if (!checked.ok) throw new BriefingPackageRefusal(checked.code, checked.message);
+-  // G20-59: the wave order tracks a module by its slice id; a dispatch under another id is delivered and integrated, but the
+-  // modules waiting for it stay blocked, and the only way out was a second dispatch of the whole module.
+-  if (!deliversModuleSlice(pkg.id, checked.sliceId, checked.planSliceIds)) {
+-    throw new BriefingPackageRefusal("DBG-MODULE-SLICE-ID", `dispatch id ${JSON.stringify(String(pkg.id).slice(0, 64))} does not name the slice of module ${pkg.module}; the wave order tracks this module as ${checked.sliceId}, so a delivery under another id never releases the modules that wait for it; repair: set "id" to ${checked.sliceId} (a further attempt on the same module: ${checked.sliceId}-r2, -r3, ...), then build again`);
+-  }
+   // G20-65: the binding learns from the cut that the module is documentation-only (the generator itself cannot see the module).
+   const withDocumentation = (value) => (checked.documentationOnly === true ? { ...value, documentationModule: pkg.module } : value);
+   const specBytes = (() => { try { return readRepoFile(root, pkg.spec); } catch { return null; } })();
+@@ -388,7 +386,8 @@ export function probeDispatchReadiness(options, deps = {}) {
+   try { root = realpathSync(resolve(options.root ?? process.cwd())); } catch { refuse("DBG-ROOT-UNREADABLE", "--root cannot be resolved to a directory"); }
+   const findings = [];
+   const skipped = [];
+-  const find = (check, code, message, repair, kind = "failure") => { findings.push({ code, check, message, repair, kind }); };
++  // C73 S4c: the same finding is listed once (a binding that stops after a finding it already recorded raises it again).
++  const find = (check, code, message, repair, kind = "failure") => { if (!findings.some((entry) => entry.check === check && entry.code === code && entry.message === message)) findings.push({ code, check, message, repair, kind }); };
+   const failWith = (check, error) => {
+     const known = error instanceof BriefingRefusal || error instanceof BriefingPackageRefusal;
+     const message = String(error?.message ?? error);
+@@ -405,6 +404,8 @@ export function probeDispatchReadiness(options, deps = {}) {
+       const collected = collectBriefingPackageProblems(parsed, { exists: deps.pathExists ?? ((rel) => existsSync(resolve(root, rel))) });
+       if (collected.problems.every((problem) => problem.check === "package-paths")) return validateBriefingPackage(parsed);
+       for (const problem of collected.problems) find(problem.check, problem.code, problem.message, repairOf(problem.message));
++      // C73 S4c: the binding stage cannot run on a defective package, but its acceptance row needs only the item, the Spec path and the criterion: reported in the same run when those are usable.
++      for (const found of packageAcceptanceFindings(root, parsed, deps)) find("acceptance", found.code, found.message, repairOf(found.message));
+       pathsChecked = collected.pathsChecked;
+       return null;
+     } catch (error) {
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+index b53966700c1907164403daaab87e95033765365e..10883f9c79a645a0821c51343afe7221b62c94ab 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+@@ -3230,6 +3230,34 @@ test("G20-59: a module package under another dispatch id is refused before dispa
+   assert.equal(runDispatchBriefing(retry.argv, depsOf(retry.fx)).ok, true, "a numbered further attempt on the same module is admitted");
+ });
+ 
++// C73 S4c (S4a follow-up, AC-264): the build and the probe judge the dispatch id through moduleDispatchScope, so the refusal carries the rule and the next free id
++// (Claude greenfield report F-3: six refusals for `-fix1`-style ids, each naming only the plain slice id).
++test("C73 S4c: the build and the probe print the slice-id refusal with the rule and the next free id, also when the queue already holds the earlier attempts", async () => {
++  const { runDispatchBriefing } = await lib();
++  const plain = modulePackage({ id: "slice-core-fix1" });
++  const refused = runDispatchBriefing(plain.argv, depsOf(plain.fx));
++  assert.equal(refused.ok, false);
++  assert.equal(refused.code, "DBG-MODULE-SLICE-ID");
++  assert.match(refused.message, /the rule: the slice id, or a numbered further attempt on the same module \(slice-core-r2, slice-core-r3, \.\.\.\), nothing else/u, refused.message);
++  assert.match(refused.message, /repair: set "id" to slice-core, then build again/u, refused.message);
++  // the queue holds the first attempt and a cancelled -r2: the next free id is -r3 (never an id the queue already uses)
++  const rows = [{ id: "slice-core", state: "integrated" }, { id: "slice-core-r2", state: "cancelled" }];
++  const held = modulePackage({ id: "slice-core-fix1" });
++  const heldRefused = runDispatchBriefing(held.argv, depsOf(held.fx, { queueRows: () => rows }));
++  assert.equal(heldRefused.code, "DBG-MODULE-SLICE-ID");
++  assert.match(heldRefused.message, /repair: set "id" to slice-core-r3, then build again/u, heldRefused.message);
++  const probed = runDispatchBriefing(probeArgvOf(held.fx), probeDepsOf(held.fx, { queueRows: () => rows }));
++  const finding = probed.findings.find((entry) => entry.check === "module-scope");
++  assert.equal(finding?.code, "DBG-MODULE-SLICE-ID", JSON.stringify(probed.findings));
++  assert.match(finding.repair, /set "id" to slice-core-r3/u, finding.repair);
++  // a queue that cannot be read leaves the plain slice id; the id the refusal names is built under on the next call
++  const unreadable = modulePackage({ id: "slice-core-fix1" });
++  const fallback = runDispatchBriefing(unreadable.argv, depsOf(unreadable.fx, { queueRows: () => { throw new Error("queue unreadable"); } }));
++  assert.match(fallback.message, /repair: set "id" to slice-core, then build again/u, fallback.message);
++  const named = modulePackage({ id: "slice-core-r3" });
++  assert.equal(runDispatchBriefing(named.argv, depsOf(named.fx, { queueRows: () => rows })).ok, true, "the id the refusal named is admitted");
++});
++
+ test("G20-59: a further attempt on a dependency releases the waiting module like the first delivery", async () => {
+   const { runDispatchBriefing } = await lib();
+   const { fx, argv } = modulePackage({ module: "api" });
+@@ -4067,6 +4095,60 @@ test("C66 WP-3 (b): the probe lists every package defect as its own finding, the
+   for (const finding of own) assert.match(finding.repair, /repair: /u);
+ });
+ 
++// C73 S4c (item 2, AC-264; S4a follow-up 2): a missing acceptance row used to stop the binding stage at the first finding (a hard refusal), and a package field defect skipped the whole stage,
++// so a run saw one finding per call. In the probe the acceptance finding now stands beside the field, path and binding findings. The build refuses as before, with the first refusal only,
++// and a placeholder locator never leaves the probe: a probe that holds a finding is never ready and carries no dispatch call.
++const OVERLAP = { runningDispatches: () => [{ dispatchId: "OTHER-1", writeScope: [PATH_A], record: "dispatch-record-OTHER-1.json", verdict: "alive" }] };
++const probeCodes = (result) => result.findings.map((finding) => finding.code);
++test("C73-S4c probe: a missing acceptance row is reported next to the later binding refusals instead of ending the stage, and is reported once", async () => {
++  const { runDispatchBriefing } = await lib();
++  const { fx } = packageFixture({ item: "fresh-fix-wave" });
++  const result = runDispatchBriefing(probeArgvOf(fx), probeDepsOf(fx, OVERLAP));
++  assert.equal(result.ready, false);
++  assert.deepEqual(probeCodes(result).filter((code) => code === "DBG-AC-ROW-MISSING" || code === "DBG-SCOPE-OVERLAP").sort(), ["DBG-AC-ROW-MISSING", "DBG-SCOPE-OVERLAP"], JSON.stringify(result.findings));
++  assert.equal(probeCodes(result).length, new Set(probeCodes(result)).size, "no finding twice");
++  assert.equal(Object.hasOwn(result, "dispatchCall"), false, "never a dispatch call over a placeholder locator");
++  assert.ok(result.skipped.includes("tool-budget") && result.skipped.includes("render"), JSON.stringify(result.skipped));
++  // the unknown item id never produces a false queue-row drift
++  const drift = runDispatchBriefing(probeArgvOf(fx), probeDepsOf(fx, { queueRow: () => ({ id: "ALF-T1", state: "ready", delivery: { itemId: "pipeline.other" }, writeScope: [CHECK, PATH_A] }) }));
++  assert.ok(probeCodes(drift).includes("DBG-AC-ROW-MISSING"));
++  assert.ok(!probeCodes(drift).includes("DBG-QUEUE-ROW-DRIFT"), JSON.stringify(drift.findings));
++});
++
++test("C73-S4c probe: a criterion the Spec does not state is reported next to the later binding refusals too", async () => {
++  const { runDispatchBriefing } = await lib();
++  const { fx } = packageFixture({ criterion: "AC-99" });
++  const result = runDispatchBriefing(probeArgvOf(fx), probeDepsOf(fx, OVERLAP));
++  assert.ok(probeCodes(result).includes("DBG-CRITERION-MISSING"), JSON.stringify(result.findings));
++  assert.ok(probeCodes(result).includes("DBG-SCOPE-OVERLAP"), JSON.stringify(result.findings));
++  assert.equal(result.ready, false);
++});
++
++test("C73-S4c probe: a package field defect and a missing acceptance row come back together, and the build still refuses with the first one only", async () => {
++  const { runDispatchBriefing } = await lib();
++  const { fx, argv } = packageFixture({ item: "fresh-fix-wave", goal: undefined });
++  const result = runDispatchBriefing(probeArgvOf(fx), probeDepsOf(fx));
++  assert.ok(probeCodes(result).includes("DBG-PACKAGE-FIELD-MISSING"), JSON.stringify(result.findings));
++  const row = result.findings.find((finding) => finding.code === "DBG-AC-ROW-MISSING");
++  assert.ok(row, JSON.stringify(result.findings));
++  assert.match(row.repair, /--criterion AC-<n>|criterion/u);
++  assert.equal(result.ready, false);
++  assert.equal(Object.hasOwn(result, "dispatchCall"), false);
++  // an unusable item or Spec field is no ground for a guess: that field defect stays the only finding of its field
++  const noSpec = packageFixture({ item: "fresh-fix-wave", spec: 7 });
++  const unspecified = runDispatchBriefing(probeArgvOf(noSpec.fx), probeDepsOf(noSpec.fx));
++  assert.ok(unspecified.findings.some((finding) => finding.check === "package-fields"), JSON.stringify(unspecified.findings));
++  assert.ok(!probeCodes(unspecified).includes("DBG-AC-ROW-MISSING"), JSON.stringify(unspecified.findings));
++  // build: unchanged, one refusal, never a binding
++  const built = runDispatchBriefing(argv, depsOf(fx, OVERLAP));
++  assert.equal(built.ok, false);
++  const clean = packageFixture({ item: "fresh-fix-wave" });
++  const refused = runDispatchBriefing(clean.argv, depsOf(clean.fx, OVERLAP));
++  assert.equal(refused.ok, false);
++  assert.equal(refused.code, "DBG-AC-ROW-MISSING", "the build refuses at the first refusal, not at a later one");
++  assert.equal(Object.hasOwn(refused, "binding"), false);
++});
++
+ test("C66 WP-3 (c): the package skeleton derives what it can per source, marks the rest as fill slots, and refuses an unknown source with the list", async () => {
+   const { runDispatchBriefing } = await lib();
+   const { buildBriefingPackageSkeleton, validateBriefingPackage, PACKAGE_SKELETON_SOURCES, BriefingPackageRefusal } = await buildLib();
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+index e30a076a3005926b6ec7182a351f580a00c2f5ce..221f0a616fbdab955f0d5a741546361e36a5be0d 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+@@ -3229,6 +3229,14 @@ test("C33-FR3 the merge refusal of a missing child names the route that runs tod
+   try {
+     const admitted = g2072Admit(fx);
+     for (const id of ["api", "shared"]) assert.match(g2072Hook(fx, criticReturn(g2072Child(id))).stderr, /Source return issued/u);
++    // C73 S4c (S4b follow-up): a child whose Critic has not returned yet is pending (exit 3, stdout, no verdict, so no PASS); the missing-child repair text below belongs to a Critic that returned without a usable record.
++    const waiting = runCriticSplitMergeCli(["--root", fx.root, "--packet", admitted.packetId]);
++    assert.equal(waiting.exitCode, 3, waiting.stdout);
++    assert.equal(waiting.stderr, "");
++    const waited = JSON.parse(waiting.stdout);
++    assert.deepEqual([waited.status, waited.code, waited.pendingEntries], ["pending", "CSM-CHILD-PENDING", ["core"]]);
++    assert.equal(Object.hasOwn(waited, "verdict"), false, "a pending merge carries no verdict");
++    g2072Hook(fx, criticReturn({ ...g2072Child("core"), severity: "extra" }), { agent_id: "agent-core" });
+     const packet = JSON.parse(runCriticSplitMergeCli(["--root", fx.root, "--packet", admitted.packetId]).stderr);
+     assert.equal(packet.code, "CSM-CHILD-MISSING");
+     assert.match(packet.message, /no child verdict for entry core/u, packet.message);
+@@ -3374,7 +3382,12 @@ test("C21B the merge reads the children from their Source returns, so no verdict
+     const kids = ["api", "core", "shared"].map((id) => [id, g2072Child(id)]);
+     assert.match(g2072Hook(fx, criticReturn(kids[0][1])).stderr, new RegExp(`critic-split-merge\\.mjs --packet ${admitted.packetId}`, "u"));
+     const early = spawnSync(process.execPath, [MERGE_SCRIPT, "--root", fx.root, "--packet", admitted.packetId], { encoding: "utf8" });
+-    assert.equal(JSON.parse(early.stderr).code, "CSM-CHILD-MISSING", early.stderr);
++    // C73 S4c (S4b follow-up): the two children that have not returned are pending (exit 3, stdout), never a verdict and never a rejection.
++    assert.equal(early.status, 3, early.stdout);
++    assert.equal(early.stderr, "");
++    const waiting = JSON.parse(early.stdout);
++    assert.deepEqual([waiting.status, waiting.code, [...waiting.pendingEntries].sort()], ["pending", "CSM-CHILD-PENDING", ["core", "shared"]]);
++    assert.equal(Object.hasOwn(waiting, "verdict"), false, "a pending merge carries no verdict");
+     for (const [, value] of kids.slice(1)) g2072Hook(fx, criticReturn(value));
+     const mixed = spawnSync(process.execPath, [MERGE_SCRIPT, "--root", fx.root, "--packet", admitted.packetId, "--split", "scratch/x.json"], { encoding: "utf8" });
+     assert.equal(JSON.parse(mixed.stderr).code, "CSM-USAGE", mixed.stderr);
+@@ -3516,7 +3529,12 @@ test("C33A scope entries: the exception is cleared first, the merge takes it for
+     assert.equal(written.output.mode, "chat");
+     const mergeArgs = [MERGE_SCRIPT, "--root", fx.root, "--packet", admitted.packetId];
+     // Nothing is cleared yet: the plain merge and the exception merge both refuse, the missing entry still needs a return or a verified exception.
+-    assert.match(spawnSync(process.execPath, mergeArgs, { encoding: "utf8" }).stderr, /CSM-CHILD-MISSING/u);
++    // C73 S4c (S4b follow-up): the missing entry has not returned, so the plain merge answers pending (exit 3, stdout, no verdict): there is no PASS and the entry stays open.
++    const plain = spawnSync(process.execPath, mergeArgs, { encoding: "utf8" });
++    assert.equal(plain.status, 3, plain.stdout);
++    const plainBody = JSON.parse(plain.stdout);
++    assert.deepEqual([plainBody.status, plainBody.code, plainBody.pendingEntries], ["pending", "CSM-CHILD-PENDING", ["shared"]]);
++    assert.equal(Object.hasOwn(plainBody, "verdict"), false);
+     assert.match(spawnSync(process.execPath, [...mergeArgs, "--po-exception", written.output.requestPath], { encoding: "utf8" }).stderr, /CPE-APPROVAL-MISSING/u);
+     // The first finalize clears and records the approval, then names the merge as the next step (there is no verdict file yet).
+     const first = runSessionCriticFinalizerCli(["po-exception-finalize", "--root", fx.root, "--request", specPath], chat);

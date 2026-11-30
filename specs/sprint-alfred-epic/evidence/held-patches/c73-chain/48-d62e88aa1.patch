@@ -1,0 +1,120 @@
+diff --git a/harness/config/verify-case-completion.v1.json b/harness/config/verify-case-completion.v1.json
+index 50e3d6fccefc3013ba54f70d086ee8e1077f6602..a8ed66e5e56a5ae12110ce6310b33b0bde98122b 100644
+--- a/harness/config/verify-case-completion.v1.json
++++ b/harness/config/verify-case-completion.v1.json
+@@ -143,6 +143,11 @@
+       "path": "plugins/pipeline-core/scripts/browser-evidence-preflight.test.mjs",
+       "disposition": "required"
+     },
++    {
++      "name": "c73-guard-follow-ups-tests",
++      "path": "plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs",
++      "disposition": "required"
++    },
+     {
+       "name": "check-adr-consistency-tests",
+       "path": "harness/scripts/check-adr-consistency.test.mjs",
+@@ -1180,6 +1185,11 @@
+       "path": "plugins/pipeline-core/lib/native-goldfish-host-parallel-admission.test.mjs",
+       "disposition": "required"
+     },
++    {
++      "name": "native-goldfish-host-parallel-stops-tests",
++      "path": "plugins/pipeline-core/lib/native-goldfish-host-parallel-stops.test.mjs",
++      "disposition": "required"
++    },
+     {
+       "name": "native-goldfish-host-return-regression-tests",
+       "path": "plugins/pipeline-core/lib/native-goldfish-host-return-regression.test.mjs",
+diff --git a/harness/verify-suites.json b/harness/verify-suites.json
+index 4a2c156652390d0c1813ed64f63b96a39d56d97c..7d4b47e0b66eef2b800d909a8b72feb9b04dd08e 100644
+--- a/harness/verify-suites.json
++++ b/harness/verify-suites.json
+@@ -5437,6 +5437,54 @@
+       "file": "plugins/pipeline-core/scripts/runner-transcript-recovery-hosts.test.mjs",
+       "invariantPinned": "The runner-transcript-recovery child sessions of an export and the Antigravity export with its single-use handoff (C73 S7b split of the oversized recovery suite, AC-264)",
+       "nonOverlapNote": "Unique cases: the host-specific export paths of scripts/runner-transcript-recovery.mjs; the other two recovery suites keep the remaining verbs"
++    },
++    {
++      "name": "antigravity-pretool-guard-parallel-tests",
++      "file": "plugins/pipeline-core/hooks/antigravity-pretool-guard-parallel.test.mjs",
++      "invariantPinned": "Several Antigravity PreToolUse hook processes started at once on one workspace give the same verdicts as the same calls in series and leave no torn state file (C73 G12b, AC-264)",
++      "nonOverlapNote": "Unique cases: concurrent Antigravity PreToolUse processes on one workspace; the other Antigravity pretool suites pin the single-process verdicts"
++    },
++    {
++      "name": "pretool-dispatch-latency-tests",
++      "file": "plugins/pipeline-core/hooks/pretool-dispatch-latency.test.mjs",
++      "invariantPinned": "The PreToolUse dispatcher loads only the guards of its own tool, reports its own latency per runner only when PIPELINE_HOOK_LATENCY_FILE is set, and stays within a loose wall-time regression bound (C73 G9b, AC-264)",
++      "nonOverlapNote": "Unique cases: dispatcher module loading and latency reporting; the guard suites pin the verdicts of each guard"
++    },
++    {
++      "name": "c73-wiring-follow-ups-tests",
++      "file": "plugins/pipeline-core/lib/c73-wiring-follow-ups.test.mjs",
++      "invariantPinned": "Helpers that earlier C73 slices landed are wired into the readbacks that need them: Codex prepare prints the host-commit wait command, the transcript audit keeps child refusals, the audit-bundle doc states the override proof, DBG-DEEP-TIER-UNJUSTIFIED (C73 G7c, AC-264)",
++      "nonOverlapNote": "Unique cases: the C73 G7c wiring follow-ups; the helper suites pin the helpers themselves"
++    },
++    {
++      "name": "c73-guard-follow-ups-tests",
++      "file": "plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs",
++      "invariantPinned": "The closed shell grammar admits the verbs C73 added by their exact argv, refuses && on an Antigravity Windows host, and the refusal and PO-command texts fit the runner (C73 G7a, AC-264)",
++      "nonOverlapNote": "Unique cases: the C73 G7a grammar and denial-text follow-ups; the command-catalogue and denial-route suites pin the general behaviour"
++    },
++    {
++      "name": "native-goldfish-host-parallel-stops-tests",
++      "file": "plugins/pipeline-core/lib/native-goldfish-host-parallel-stops.test.mjs",
++      "invariantPinned": "Parallel native Goldfish stops survive a registry lock held past one stop's wait budget: a lost terminal release is finished by the next reader, a CAS miss of the terminal prepare is re-read, and the heal texts name the targeted repair first (C73 G12a, AC-264)",
++      "nonOverlapNote": "Unique cases: real parallel stops under a held registry lock; native-goldfish-host-stop-pair-tests pins the disjoint-scope pair"
++    },
++    {
++      "name": "source-checkout-gate-pin-tests",
++      "file": "plugins/pipeline-core/lib/pins/source-checkout-gate.test.mjs",
++      "invariantPinned": "A pin that reads repository-root files only a source checkout has skips with a stated reason naming the missing path in an installed plugin copy, and runs unchanged when the files exist (C73 G11, AC-264)",
++      "nonOverlapNote": "Unique cases: the source-checkout gate helper for pins; the individual pins use it"
++    },
++    {
++      "name": "security-triage-receipt-tests",
++      "file": "plugins/pipeline-core/lib/security-triage-receipt.test.mjs",
++      "invariantPinned": "A security-triage dismissal (accepted-with-reason) carries a per-row expiresAt lifetime bound and an expired one is re-shown; a row without it keeps today's behaviour (C73 G10a, AC-264)",
++      "nonOverlapNote": "Unique cases: the dismissal lifetime of the security-triage receipt; the Critic evidence-carry suites pin the closed document shape"
++    },
++    {
++      "name": "pipeline-state-approve-push-proof-path-tests",
++      "file": "plugins/pipeline-core/scripts/pipeline-state-approve-push-proof-path.test.mjs",
++      "invariantPinned": "approve-push names which proof flag does not match the printed scratch-mirror path instead of the false cause inside-repository, carries flag names only and admits nothing refused before (C73 G10a, AC-264)",
++      "nonOverlapNote": "Unique cases: the cause of a proof-path refusal; pipeline-state tests pin the approval itself"
+     }
+   ]
+ }
+diff --git a/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs b/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
+index cc0b318848fe91cc9d69940ba34c7e615bdb3ed7..cb21d64f4a8c606fae243f2d310e832f1f69251c 100644
+--- a/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
++++ b/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
+@@ -902,9 +902,13 @@ test("RCD41 (C73 R1): the lifecycle refusal of a bare `git config <key>` names `
+     assert.match(String(refused.stderr), new RegExp(`git config --get ${key.replace(".", "\\.")}`, "u"), `${command}: the refusal names the admitted read`);
+     assert.equal((await guardUnbound(project, "Bash", { command: `git config --get ${key}` })).exitCode, 0, `git config --get ${key} is the admitted read`);
+   }
+-  for (const command of ["git config user.name Someone", "git config --unset user.name", "git config core.hooksPath x", "git config", "git config a b c"]) {
++  for (const command of ["git config user.name Someone", "git config --unset user.name", "git config core.hooksPath x", "git config a b c"]) {
+     const refused = await guardUnbound(project, "Bash", { command });
+     assert.equal(refused.exitCode, 2, command);
+     assert.doesNotMatch(String(refused.stderr), /git config --get/u, `${command}: no read hint for a write or an unnamed key`);
+   }
++  // C73 G7b follows: `git config` with no key at all names the SHAPE of the admitted read (git config --get <key>), never a listing and never a write.
++  const unnamed = await guardUnbound(project, "Bash", { command: "git config" });
++  assert.equal(unnamed.exitCode, 2, "git config");
++  assert.match(String(unnamed.stderr), /git config --get <key>/u, "git config: the refusal names the shape of the admitted read");
+ });
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+index 10883f9c79a645a0821c51343afe7221b62c94ab..296857688c44e8cd2aa553e7158b771de595dd02 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+@@ -453,7 +453,8 @@ test("C42-SHARED-FANIN: architectureContextLines emits one bounded fan-in line o
+ 
+ test("the happy path names the project's line bound, not a bare 1000 (C33 change 10, neutral part)", () => {
+   const guide = readFileSync(join(HERE, "../skills/pipeline-start/references/happy-path.md"), "utf8");
+-  assert.ok(guide.includes("line bound: the project's line bound (default 1000)"), "the bound is the project's, with its default named");
++  // C73 FA trimmed the wording (happy-path.md budget); the meaning is unchanged: the bound is the project's, with its default named.
++  assert.ok(guide.includes("line bound: the project's line bound (default 1000)") || guide.includes("line bound: the project's, default 1000"), "the bound is the project's, with its default named");
+   assert.ok(!/\b1000 lines\b/u.test(guide), "a bare 1000 is not stated as the rule");
+ });
+ 

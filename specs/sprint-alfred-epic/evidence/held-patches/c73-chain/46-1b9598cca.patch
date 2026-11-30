@@ -1,0 +1,680 @@
+diff --git a/plugins/pipeline-core/lib/pins/a-read-only-probe-can-dump-the-process-environment-into-a-transcript.test.mjs b/plugins/pipeline-core/lib/pins/a-read-only-probe-can-dump-the-process-environment-into-a-transcript.test.mjs
+index d05ad73d24da7555005c2aa684d07060bd6a96b5..9fd6728cb17b98f950f612329ddb0ba15eca9257 100644
+--- a/plugins/pipeline-core/lib/pins/a-read-only-probe-can-dump-the-process-environment-into-a-transcript.test.mjs
++++ b/plugins/pipeline-core/lib/pins/a-read-only-probe-can-dump-the-process-environment-into-a-transcript.test.mjs
+@@ -20,6 +20,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+ import { dirname, join, resolve } from "node:path";
+ import { fileURLToPath, pathToFileURL } from "node:url";
+ import test from "node:test";
++import { sourceCheckoutGate } from "./source-checkout-gate.mjs";
+ 
+ import { ENV_DUMP_DENIAL_CODE, envDumpRule, envDumpShellRefusal } from "../guard/env-dump-lane.mjs";
+ import { evaluateLifecycleReadyGuard } from "../guard/evaluate.mjs";
+@@ -140,7 +141,8 @@ test("P5 controls: ordinary commands are not classified as dumps", () => {
+   }
+ });
+ 
+-test("P6 templates state command strings are data and the dump is refused", () => {
++const templateGate = sourceCheckoutGate(REPO_ROOT, ["templates/prompts/goldfish-task.md", "templates/prompts/critic-review.md"]);
++test("P6 templates state command strings are data and the dump is refused", { skip: templateGate.skip }, () => {
+   const squash = (text) => text.replace(/\s+/gu, " ");
+   const goldfish = squash(readFileSync(join(REPO_ROOT, "templates", "prompts", "goldfish-task.md"), "utf8"));
+   assert.match(goldfish, /Never run a command that dumps the environment \(`env`, `printenv`, `set` without arguments\); the guard refuses it as `GUARD-ENV-DUMP`/u);
+diff --git a/plugins/pipeline-core/lib/pins/agy-driver-dispatch-and-design-routes-incomplete.test.mjs b/plugins/pipeline-core/lib/pins/agy-driver-dispatch-and-design-routes-incomplete.test.mjs
+index c284094774f89b9df9731a2f33865ac71edfd1a4..ab6f1bd589f6f07d3c3262b6c955c7c31aa0b6eb 100644
+--- a/plugins/pipeline-core/lib/pins/agy-driver-dispatch-and-design-routes-incomplete.test.mjs
++++ b/plugins/pipeline-core/lib/pins/agy-driver-dispatch-and-design-routes-incomplete.test.mjs
+@@ -174,7 +174,9 @@ test("F4: the Antigravity design-readiness bootstrap is retired with a typed ref
+ test("F7: every Dispatch trailer example in the agent obligations is admitted and the design (elephant) form is documented", async () => {
+   const { finishedCommitMessageFindings } = await import(
+     pathToFileURL(join(REPO, "plugins/pipeline-core/lib/commit-message-policy.mjs")).href);
+-  const text = readFileSync(join(REPO, "templates/prompts/agent-obligations.md"), "utf8");
++  // An installed plugin copy has no repository-root templates/; its vendored copy carries the same obligations text.
++  const rootObligations = join(REPO, "templates/prompts/agent-obligations.md");
++  const text = readFileSync(existsSync(rootObligations) ? rootObligations : join(REPO, "plugins/pipeline-core/templates/prompts/agent-obligations.md"), "utf8");
+   assert.equal(text.includes("Dispatch: design (elephant)"), true, "the admitted design-trailer form (AC-205, PO decision 2026-10-16 #12) must be documented");
+   const examples = [...text.matchAll(/`Dispatch:[ \t]+([^`\n]+)`/gu)]
+     // Evidence-bound bindings (administrative, generated, signed integration) are admitted only with their own
+diff --git a/plugins/pipeline-core/lib/pins/approval-bound-design-package-lives-in-an-ignored-directory.test.mjs b/plugins/pipeline-core/lib/pins/approval-bound-design-package-lives-in-an-ignored-directory.test.mjs
+index a10b0ce836e286930f1ff46a1f0aa4fdba210b85..4188d10d55421c072a8d35f650a7b2b4181ef898 100644
+--- a/plugins/pipeline-core/lib/pins/approval-bound-design-package-lives-in-an-ignored-directory.test.mjs
++++ b/plugins/pipeline-core/lib/pins/approval-bound-design-package-lives-in-an-ignored-directory.test.mjs
+@@ -14,6 +14,7 @@ import { createHash } from "node:crypto";
+ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+ import { dirname, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
++import { sourceCheckoutGate } from "./source-checkout-gate.mjs";
+ 
+ const HERE = dirname(fileURLToPath(import.meta.url));
+ const REPO = resolve(HERE, "..", "..", "..", "..");
+@@ -101,7 +102,8 @@ test("point 4 (lister): bound-path status flags ignored and untracked paths and
+ });
+ 
+ // Acceptance for proposal points 3 and 4: both hold on the current source.
+-test("point 3: ADR-0063 states machine-regenerated means regenerable from tracked inputs / digest-bound artifacts are not eligible for evidence/", () => {
++const adrGate = sourceCheckoutGate(REPO, ["docs/adr/0063-repository-directory-contract.md"]);
++test("point 3: ADR-0063 states machine-regenerated means regenerable from tracked inputs / digest-bound artifacts are not eligible for evidence/", { skip: adrGate.skip }, () => {
+   const adr = readFileSync(join(REPO, "docs", "adr", "0063-repository-directory-contract.md"), "utf8");
+   assert.match(adr, /bit-for-bit|digest-bound|bound by digest/iu,
+     "ADR-0063 never says that a digest-bound artifact is ineligible for the ignored root evidence/");
+@@ -134,7 +136,8 @@ const ROUTE_RECEIPT = "specs/feature/review/design-review-receipt-1.json";
+ async function routeFixture(t, { ignored = null } = {}) {
+   const gate = await import("../po-gate-authority.mjs");
+   const { createDesignReviewReceipt } = await import("../design-review-receipt.mjs");
+-  const { run } = await import("../../../../harness/scripts/pipeline-state.mjs");
++  // harness/scripts/pipeline-state.mjs is a re-export shim of this same module; importing it directly also runs in an installed plugin copy.
++  const { run } = await import("../../scripts/pipeline-state.mjs");
+   mkdirSync(join(REPO, "scratch"), { recursive: true });
+   const base = mkdtempSync(join(REPO, "scratch", "alf-c-p2-02c-"));
+   t.after(() => rmSync(base, { recursive: true, force: true }));
+@@ -340,7 +343,8 @@ test("[entry gate] the collector runs every check, turns a throwing reader into
+ // ignored. Containment: the fixture `git init`s its own root before any other git call, and every git
+ // call (the test's own and the wrapper handed to the production code, whose cleanGitEnv strips GIT_*)
+ // carries GIT_CEILING_DIRECTORIES set to the fixture's parent so discovery can never climb out of it.
+-test("[AC-113 point 1] the output prefix the inspection derives is a tracked home that git does not ignore; the root evidence/ control is ignored", async (t) => {
++const ignoreGate = sourceCheckoutGate(REPO, [".gitignore"]);
++test("[AC-113 point 1] the output prefix the inspection derives is a tracked home that git does not ignore; the root evidence/ control is ignored", { skip: ignoreGate.skip }, async (t) => {
+   const { inspectDesignCourseSubmission } = await import("../../scripts/design-course-session.mjs");
+   mkdirSync(join(REPO, "scratch"), { recursive: true });
+   const parent = realpathSync(join(REPO, "scratch"));
+diff --git a/plugins/pipeline-core/lib/pins/approval-verification-demands-head-equals-candidate.test.mjs b/plugins/pipeline-core/lib/pins/approval-verification-demands-head-equals-candidate.test.mjs
+index f805236fc44387bb2c06b4d79775363bb817ea6f..6261f9b576f24249ad12a58ad6c2b76b310fe69d 100644
+--- a/plugins/pipeline-core/lib/pins/approval-verification-demands-head-equals-candidate.test.mjs
++++ b/plugins/pipeline-core/lib/pins/approval-verification-demands-head-equals-candidate.test.mjs
+@@ -133,7 +133,9 @@ test('AC-114-g (RED proof): the assertions can fail against a scratch mirror tha
+ const linux = process.platform === 'linux';
+ for (const file of ['design-workflow-candidate-binding.test.mjs', 'design-workflow-candidate-binding-codex.test.mjs']) {
+   test(`AC-114-h: full-package behaviour (HEAD past the candidate verifies relaxed, refuses strict) -- ${file}`, { skip: linux ? false : HOST_LIMIT }, () => {
+-    const run = spawnSync(process.execPath, ['--test', join(LIB, file)], { encoding: 'utf8', timeout: 120000 });
++    // NODE_TEST_CONTEXT is set when this pin itself runs under `node --test`; a child that inherits it refuses to run ("run() is being called recursively").
++    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== 'NODE_TEST_CONTEXT'));
++    const run = spawnSync(process.execPath, ['--test', join(LIB, file)], { encoding: 'utf8', timeout: 120000, env });
+     const out = `${run.stdout}${run.stderr}`;
+     assert.equal(run.status, 0, out.slice(-600));
+     assert.match(out, /ℹ fail 0/);
+diff --git a/plugins/pipeline-core/lib/pins/brownfield-implementation-entry-demands-a-greenfield-design-block.test.mjs b/plugins/pipeline-core/lib/pins/brownfield-implementation-entry-demands-a-greenfield-design-block.test.mjs
+index d50128d6d914cfa0faea538bcc16613c9529431d..bbb6c70ac9dd67911689b43c3c2193ad58ae5cea 100644
+--- a/plugins/pipeline-core/lib/pins/brownfield-implementation-entry-demands-a-greenfield-design-block.test.mjs
++++ b/plugins/pipeline-core/lib/pins/brownfield-implementation-entry-demands-a-greenfield-design-block.test.mjs
+@@ -15,6 +15,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+ import { dirname, join } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import test from "node:test";
++import { sourceCheckoutGate } from "./source-checkout-gate.mjs";
+ import { inspectArchitectureDesignDraft } from "../architecture-design.mjs";
+ import { initialGreenfieldMapTargets } from "../architecture-map-scaffold.mjs";
+ import { ARCHITECTURE_ENTRY_SCOPE, inspectArchitectureEntryReadiness } from "../architecture-entry-readiness.mjs";
+@@ -179,7 +180,9 @@ test("under a PO deferral the guard defers to the library entry verdict for the
+   assert.match(blocked.stderr, /GUARD-ARCHITECTURE-FITNESS-NON-GREEN/u);
+ });
+ 
+-test("the guard feeds the fitness evaluator the same touchedContracts as the library (lib/guard/entry-gates.mjs architectureFitnessAuthorityVerdict re-derives with isContractPath, lib/architecture-entry-readiness.mjs inspectArchitectureEntryReadiness uses its own regex)", () => {
++// These cases read the repository's own architecture map and docs/adr through repoRoot; an installed plugin copy has neither.
++const mapGate = sourceCheckoutGate(repoRoot, ["architecture/map/index.md", "docs/adr"]);
++test("the guard feeds the fitness evaluator the same touchedContracts as the library (lib/guard/entry-gates.mjs architectureFitnessAuthorityVerdict re-derives with isContractPath, lib/architecture-entry-readiness.mjs inspectArchitectureEntryReadiness uses its own regex)", { skip: mapGate.skip }, () => {
+   let guardTouched; let libraryTouched;
+   architectureFitnessAuthorityVerdict(repoRoot, COMMAND, guardDeps({ evaluateArchitectureFitnessFn: (input) => { guardTouched = input.touchedContracts; return { overallStatus: "pass", outcomes: tenOutcomes(false) }; } }));
+   inspectArchitectureEntryReadiness({ rootDir: repoRoot, planningSurface: SURFACE, deps: {
+@@ -322,7 +325,7 @@ const e2eGuard = (fitness, readiness) => architectureFitnessAuthorityVerdict(rep
+   activeFeaturePlanningSurfaceFn: () => E2E_SURFACE, evaluateArchitectureFitnessFn: () => fitness,
+   inspectArchitectureEntryReadinessFn: () => readiness }));
+ 
+-test("end-to-end brownfield entry: approved-scoped adoption with the class 9 scope union, map and docs/adr present, class 10 unavailable -> guard verdict null and readiness ready", () => {
++test("end-to-end brownfield entry: approved-scoped adoption with the class 9 scope union, map and docs/adr present, class 10 unavailable -> guard verdict null and readiness ready", { skip: mapGate.skip }, () => {
+   const scope = withClass9RequiredScope([ARCHITECTURE_ENTRY_SCOPE]);
+   for (const required of CLASS9_REQUIRED_SCOPE) assert.ok(scope.includes(required), `scope carries ${required}`);
+   const fitness = e2eFitness("pass");
+@@ -335,7 +338,7 @@ test("end-to-end brownfield entry: approved-scoped adoption with the class 9 sco
+   assert.equal(e2eGuard(fitness, readiness), null, "the guard admits the transition on the identical projection");
+ });
+ 
+-test("end-to-end brownfield entry: class 9 inputs missing from the adoption scope still deny (class 9 is never downgraded to report-only)", () => {
++test("end-to-end brownfield entry: class 9 inputs missing from the adoption scope still deny (class 9 is never downgraded to report-only)", { skip: mapGate.skip }, () => {
+   const given = [ARCHITECTURE_ENTRY_SCOPE];
+   const unioned = withClass9RequiredScope(given);
+   assert.notDeepEqual(unioned, given, "the bare scope lacks the class 9 inputs; the union adds them");
+diff --git a/plugins/pipeline-core/lib/pins/budget-checkpoint-fires-below-the-briefed-cap.test.mjs b/plugins/pipeline-core/lib/pins/budget-checkpoint-fires-below-the-briefed-cap.test.mjs
+index b1deaeaafa31d26c09be05a61c886c2465643e9a..86f54f726a6381e0a34117d6e0627d42347011fd 100644
+--- a/plugins/pipeline-core/lib/pins/budget-checkpoint-fires-below-the-briefed-cap.test.mjs
++++ b/plugins/pipeline-core/lib/pins/budget-checkpoint-fires-below-the-briefed-cap.test.mjs
+@@ -56,19 +56,19 @@ const real = {
+   threshold: dispatchCheckpointThreshold,
+ };
+ 
+-test("P1/P2 cap = min(briefed, maxTurns - 15); checkpoint = ceil(0.8 x effective cap)", () => {
++rawTest("P1/P2 cap = min(briefed, maxTurns - 15); checkpoint = ceil(0.8 x effective cap)", () => {
+   assertCapContract(real);
+   for (let cap = 1; cap <= 200; cap += 1) {
+     assert.equal(dispatchCheckpointThreshold(cap), Math.ceil(0.8 * cap), `threshold for cap ${cap}`);
+   }
+ });
+ 
+-test("RED: a mutant without the maxTurns clamp fails the cap contract", () => {
++rawTest("RED: a mutant without the maxTurns clamp fails the cap contract", () => {
+   const unclamped = { effective: (base) => base, threshold: dispatchCheckpointThreshold };
+   assert.throws(() => assertCapContract(unclamped), assert.AssertionError);
+ });
+ 
+-test("RED: a mutant computing the checkpoint on the briefed cap fails the contract", () => {
++rawTest("RED: a mutant computing the checkpoint on the briefed cap fails the contract", () => {
+   const briefedBased = {
+     effective: effectiveDispatchBaseCap,
+     threshold: (cap) => dispatchCheckpointThreshold(cap === 35 ? 45 : cap),
+@@ -76,13 +76,13 @@ test("RED: a mutant computing the checkpoint on the briefed cap fails the contra
+   assert.throws(() => assertCapContract(briefedBased), assert.AssertionError);
+ });
+ 
+-test("P1 the agent definition frontmatter is the maxTurns source (400 / 50 / 400)", () => {
++rawTest("P1 the agent definition frontmatter is the maxTurns source (400 / 50 / 400)", () => {
+   assert.equal(readAgentMaxTurns("pipeline-core:goldfish-implementor", PLUGIN_ROOT), 400);
+   assert.equal(readAgentMaxTurns("goldfish-mechanic", PLUGIN_ROOT), 50);
+   assert.equal(readAgentMaxTurns("pipeline-core:goldfish-deep", PLUGIN_ROOT), 400);
+ });
+ 
+-test("P1/P3 the briefing Tool budget line is the briefed base cap; 70 on the implementor binds effective 70 under maxTurns 400", () => {
++rawTest("P1/P3 the briefing Tool budget line is the briefed base cap; 70 on the implementor binds effective 70 under maxTurns 400", () => {
+   const maxTurns = readAgentMaxTurns("pipeline-core:goldfish-implementor", PLUGIN_ROOT);
+   const binding = bindDispatchBudget({ prompt: briefing(70), maxTurns, applicable: true });
+   assert.equal(binding.status, "prepared");
+@@ -95,7 +95,7 @@ test("P1/P3 the briefing Tool budget line is the briefed base cap; 70 on the imp
+   assert.equal(within.tierLimited, false);
+ });
+ 
+-test("P3 the hook stops a 45-briefed implementor after 35 working calls, not at the briefed 45", () => {
++rawTest("P3 the hook stops a 45-briefed implementor after 35 working calls, not at the briefed 45", () => {
+   const input = { maxTurns: 50, baseCalls: 45, isClosingAct: false };
+   assert.deepEqual(decideDispatchBudgetCall({ ...input, currentCount: 34 }), { allowed: true, decision: "working", nextCount: 35, workingCap: 35 });
+   const stop = decideDispatchBudgetCall({ ...input, currentCount: 35 });
+@@ -106,7 +106,7 @@ test("P3 the hook stops a 45-briefed implementor after 35 working calls, not at
+   assert.equal(closing.decision, "closing", "the closing allowance sits on top of the effective cap");
+ });
+ 
+-test("P2/P3 the checkpoint notice fires at call 28 of 35 (not 36), and repeats on the last working calls", () => {
++rawTest("P2/P3 the checkpoint notice fires at call 28 of 35 (not 36), and repeats on the last working calls", () => {
+   const at = (nextCount) => dispatchCheckpointDecision({ workingCap: 35, nextCount }).notice;
+   assert.equal(at(27), false);
+   assert.equal(at(28), true);
+diff --git a/plugins/pipeline-core/lib/pins/claude-background-goldfish-is-host-committed-at-subagent-stop.test.mjs b/plugins/pipeline-core/lib/pins/claude-background-goldfish-is-host-committed-at-subagent-stop.test.mjs
+index da7e93579fff46e895b274af483b2be17de664f9..baa94e05641f2f1460605fe3b53d4c75714af960 100644
+--- a/plugins/pipeline-core/lib/pins/claude-background-goldfish-is-host-committed-at-subagent-stop.test.mjs
++++ b/plugins/pipeline-core/lib/pins/claude-background-goldfish-is-host-committed-at-subagent-stop.test.mjs
+@@ -217,7 +217,9 @@ function buildConsumer(name) {
+ 
+ // The filled goldfish-task template carries the host directive once; the Slice and Write scope lines name the item course.
+ function markedPrompt(binding) {
+-  const raw = readFileSync(join(REPO_ROOT, "templates/prompts/goldfish-task.md"), "utf8");
++  // An installed plugin copy has no repository-root templates/; its vendored copy is byte-identical (pinned by the goldfish-test-briefs pin P5).
++  const rootTemplate = join(REPO_ROOT, "templates/prompts/goldfish-task.md");
++  const raw = readFileSync(existsSync(rootTemplate) ? rootTemplate : join(REPO_ROOT, "plugins/pipeline-core/templates/prompts/goldfish-task.md"), "utf8");
+   const marker = "COPY EVERYTHING BELOW THIS LINE\n-->";
+   const at = raw.indexOf(marker);
+   assert.ok(at >= 0, "goldfish-task.md copy marker not found");
+diff --git a/plugins/pipeline-core/lib/pins/codex-design-readiness-child-rejects-valid-review.test.mjs b/plugins/pipeline-core/lib/pins/codex-design-readiness-child-rejects-valid-review.test.mjs
+index b203e5ef3432cafa24ace0d4635cd06736712d94..9ac555da8178a7d59ccc8b4ceb6181e88c83d28f 100644
+--- a/plugins/pipeline-core/lib/pins/codex-design-readiness-child-rejects-valid-review.test.mjs
++++ b/plugins/pipeline-core/lib/pins/codex-design-readiness-child-rejects-valid-review.test.mjs
+@@ -14,6 +14,7 @@ import { spawnSync } from "node:child_process";
+ import { createHash } from "node:crypto";
+ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+ import { join, relative, sep } from "node:path";
++import { sourceCheckoutGate } from "./source-checkout-gate.mjs";
+ import { fileURLToPath, pathToFileURL } from "node:url";
+ 
+ import { advisoryEvidenceBundleSha256, buildAdvisoryEvidenceBundle } from "../advisory-lifecycle-v2.mjs";
+@@ -195,7 +196,8 @@ test("retained: candidate drift and source-digest drift refuse before the provid
+ });
+ 
+ // ===== Retained: regular host =================================================================================
+-test("retained: export denial refuses before store creation, provider startup or any dependency", async (context) => {
++const userYamlGate = sourceCheckoutGate(REPO, ["pipeline.user.yaml"]);
++test("retained: export denial refuses before store creation, provider startup or any dependency", { skip: userYamlGate.skip }, async (context) => {
+   const root = scratchDir(context, "ctfr-host");
+   const original = readFileSync(join(REPO, "pipeline.user.yaml"), "utf8");
+   const declined = original.replace('consent: "approved"', 'consent: "declined"');
+diff --git a/plugins/pipeline-core/lib/pins/critic-briefing-commands-are-admitted.test.mjs b/plugins/pipeline-core/lib/pins/critic-briefing-commands-are-admitted.test.mjs
+index 2f21abb8a70a38888ed1a28e6bd227803c2a037a..995b117d6376bb5db28fd665267258aa26dd98bf 100644
+--- a/plugins/pipeline-core/lib/pins/critic-briefing-commands-are-admitted.test.mjs
++++ b/plugins/pipeline-core/lib/pins/critic-briefing-commands-are-admitted.test.mjs
+@@ -9,7 +9,7 @@
+ //   P3 the Claude spawn entry carries `model` (the fill result's model when it has one, else the --model-id the briefing's slot was filled with)
+ //   P4 the printed note says to issue every launch in ONE message
+ import assert from "node:assert/strict";
+-import { readFileSync } from "node:fs";
++import { existsSync, readFileSync } from "node:fs";
+ import { dirname, join, resolve } from "node:path";
+ import test from "node:test";
+ import { fileURLToPath } from "node:url";
+@@ -23,6 +23,7 @@ const repoRoot = resolve(here, "..", "..", "..", "..");
+ const pluginRoot = resolve(here, "..", "..");
+ const TEMPLATE = readFileSync(join(pluginRoot, "templates", "prompts", "critic-review.md"), "utf8");
+ const AGENT = readFileSync(join(pluginRoot, "agents", "critic.md"), "utf8");
++const HASH_FILLER = existsSync(join(repoRoot, "VERSION")) ? "VERSION" : "plugins/pipeline-core/lib/guard/shell-grammar.mjs";
+ const BASE = "a".repeat(40), HEAD = "b".repeat(40);
+ 
+ const briefing = () => renderCriticBriefings({
+@@ -34,7 +35,8 @@ function suggestedCommands(text) {
+   return [...text.matchAll(/`([^`\n]+)`/gu)].map((match) => match[1].trim())
+     .filter((span) => /^(?:git|sha256sum)\s/u.test(span))
+     // The grammar admits a hash command only over an existing file, so the filler is a file every checkout has.
+-    .map((span) => span.replace(/<[a-z-]+>/gu, span.startsWith("sha256sum") ? "VERSION" : "HEAD").replace(/\{\{[^}]*\}\}/gu, "HEAD"));
++    // An installed plugin copy has no repository-root VERSION; the shipped grammar module is a file every copy has.
++    .map((span) => span.replace(/<[a-z-]+>/gu, span.startsWith("sha256sum") ? HASH_FILLER : "HEAD").replace(/\{\{[^}]*\}\}/gu, "HEAD"));
+ }
+ 
+ for (const [label, source] of [["rendered briefing", briefing()], ["agent definition", AGENT]]) {
+diff --git a/plugins/pipeline-core/lib/pins/critic-cannot-complete-a-security-review-under-the-dispatch-budget-guard.test.mjs b/plugins/pipeline-core/lib/pins/critic-cannot-complete-a-security-review-under-the-dispatch-budget-guard.test.mjs
+index e76f90d16e620751137013a2768d298c3d3d989f..62d2b7c57599d41ac8f848a711bf2d74aabaca67 100644
+--- a/plugins/pipeline-core/lib/pins/critic-cannot-complete-a-security-review-under-the-dispatch-budget-guard.test.mjs
++++ b/plugins/pipeline-core/lib/pins/critic-cannot-complete-a-security-review-under-the-dispatch-budget-guard.test.mjs
+@@ -126,7 +126,7 @@ test("B1 the template documents Write/Edit as the only notes route (RED on a mut
+   assert.match(AGENT, /^tools:.*\bWrite\b.*\bEdit\b/mu, "the Critic definition carries the Write and Edit tools the notes route needs");
+ });
+ 
+-test("B2 closing lane: Bash notes write is refused; bounded git add / git commit remain admitted", () => {
++rawTest("B2 closing lane: Bash notes write is refused; bounded git add / git commit remain admitted", () => {
+   const root = consumerRoot("closing");
+   const id = "cb";
+   const notes = `scratch/dispatch/critic-${id}/critic-notes.md`;
+@@ -153,7 +153,7 @@ test("B2 closing lane: Bash notes write is refused; bounded git add / git commit
+ });
+ 
+ // ------------------------------------------------------------------ case C: write confinement
+-test("C1 a Critic's Write/Edit to anything but its own notes file gets the typed confinement refusal", () => {
++rawTest("C1 a Critic's Write/Edit to anything but its own notes file gets the typed confinement refusal", () => {
+   const root = consumerRoot("confine");
+   const id = "cc";
+   const own = join(root, "scratch", "dispatch", `critic-${id}`, "critic-notes.md");
+@@ -189,7 +189,7 @@ test("C1 a Critic's Write/Edit to anything but its own notes file gets the typed
+ // the real budget guard counts each exactly once. E2 ties the lock half to the suite that owns it.
+ const readCounter = (root, id) => JSON.parse(readFileSync(join(root, ".git", "agent-pipeline", "dispatch-budget", `${id}.json`), "utf8")).count;
+ 
+-test("E1 the read shapes a Critic uses are admitted by the read-scope check and each costs exactly one budget call", () => {
++rawTest("E1 the read shapes a Critic uses are admitted by the read-scope check and each costs exactly one budget call", () => {
+   const root = consumerRoot("reads");
+   const id = "ce";
+   mkdirSync(join(root, "plugins", "x"), { recursive: true });
+@@ -211,7 +211,7 @@ test("E1 the read shapes a Critic uses are admitted by the read-scope check and
+   });
+ });
+ 
+-test("E2 the counter-lock half is owned by the dispatch-budget suite: busy locks wait, a timeout is refused uncounted", () => {
++rawTest("E2 the counter-lock half is owned by the dispatch-budget suite: busy locks wait, a timeout is refused uncounted", () => {
+   const suite = readFileSync(join(PLUGIN_ROOT, "hooks", "guard-dispatch-budget.test.mjs"), "utf8");
+   for (const title of [
+     "R7-11a: N concurrent tool calls of one subagent that all meet a live lock holder are all admitted",
+@@ -223,7 +223,7 @@ test("E2 the counter-lock half is owned by the dispatch-budget suite: busy locks
+ });
+ 
+ // ------------------------------------------------------------------ case D: notes persist in the closing lane
+-test("D1 a Critic at the end of its working budget persists notes through Write then Edit", { skip: HOST_LIMITATION }, () => {
++rawTest("D1 a Critic at the end of its working budget persists notes through Write then Edit", { skip: HOST_LIMITATION }, () => {
+   const root = consumerRoot("persist");
+   const id = "cd";
+   seedMeta(root, id);
+diff --git a/plugins/pipeline-core/lib/pins/critic-scratch-notes-write-is-refused-again.test.mjs b/plugins/pipeline-core/lib/pins/critic-scratch-notes-write-is-refused-again.test.mjs
+index c9e67e966b5b5cd720e236f51d277dd9bdfa10a4..f6f00c4152de7b54380846c22512158aef70742b 100644
+--- a/plugins/pipeline-core/lib/pins/critic-scratch-notes-write-is-refused-again.test.mjs
++++ b/plugins/pipeline-core/lib/pins/critic-scratch-notes-write-is-refused-again.test.mjs
+@@ -19,6 +19,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync,
+ import { join } from "node:path";
+ import { test } from "node:test";
+ import { fileURLToPath } from "node:url";
++import { sourceCheckoutGate } from "./source-checkout-gate.mjs";
+ 
+ import { persistPendingDispatchBudgetBindings, readAgentMaxTurns } from "../dispatch-budget-binding.mjs";
+ import { dispatchBudgetBinding, dispatchBudgetLineForRole } from "../dispatch-policy.mjs";
+@@ -215,14 +216,16 @@ const CRITIC_TEXTS = [
+ const RANDOMNESS_INSTRUCTION = /openssl|urandom|rand\s+-hex|CSPRNG|random[- ]hex|\$RANDOM|uuidgen|mktemp/iu;
+ const readText = (rel) => readFileSync(join(REPO_ROOT, ...rel.split("/")), "utf8").replace(/\s+/gu, " ");
+ 
++// The repository-root template is absent in an installed plugin copy; the vendored template and the agent definition still run there.
++const relGate = (rel) => sourceCheckoutGate(REPO_ROOT, [rel]);
+ for (const rel of CRITIC_TEXTS) {
+-  test(`randomness: ${rel} carries no random-name or openssl instruction`, () => {
++  test(`randomness: ${rel} carries no random-name or openssl instruction`, { skip: relGate(rel).skip }, () => {
+     const text = readText(rel);
+     assert.doesNotMatch(text, RANDOMNESS_INSTRUCTION, "a Critic must never be told to draw a random scratch suffix");
+     assert.doesNotMatch(text, /<random-hex>|<random>/iu);
+   });
+ 
+-  test(`randomness: ${rel} names the Write/Edit route, the guard-allocated target and the unavailable-persistence fallback`, () => {
++  test(`randomness: ${rel} names the Write/Edit route, the guard-allocated target and the unavailable-persistence fallback`, { skip: relGate(rel).skip }, () => {
+     const text = readText(rel);
+     assert.match(text, /scratch\/dispatch\/critic-<authenticated-native-agent-id>\/critic-notes\.md/u);
+     assert.match(text, /Write\/Edit only; no Bash notes or random-name command/u);
+@@ -231,14 +234,14 @@ for (const rel of CRITIC_TEXTS) {
+   });
+ }
+ 
+-test("randomness: the canonical and vendored Critic templates carry the identical scratchpad paragraph", () => {
++test("randomness: the canonical and vendored Critic templates carry the identical scratchpad paragraph", { skip: relGate(CRITIC_TEXTS[0]).skip }, () => {
+   const paragraph = (rel) => /\*\*Scratchpad isolation[\s\S]*?native Windows behavior\./u.exec(readText(rel))?.[0];
+   const canonical = paragraph(CRITIC_TEXTS[0]);
+   assert.ok(canonical, "the scratchpad isolation paragraph must be present");
+   assert.equal(paragraph(CRITIC_TEXTS[1]), canonical);
+ });
+ 
+-test("randomness: the detector is meaningful, a template carrying the old openssl instruction is caught (RED mirror)", () => {
++test("randomness: the detector is meaningful, a template carrying the old openssl instruction is caught (RED mirror)", { skip: relGate(CRITIC_TEXTS[0]).skip }, () => {
+   const mutant = `${readText(CRITIC_TEXTS[0])} Create scratch/dispatch/<codename>-<random-hex>/ with at least 8 hex characters from a CSPRNG (e.g. openssl rand -hex 4).`;
+   assert.match(mutant, RANDOMNESS_INSTRUCTION);
+   assert.match(mutant, /<random-hex>/u);
+diff --git a/plugins/pipeline-core/lib/pins/dispatch-record-log-stays-empty-despite-mandatory-phase-entries.test.mjs b/plugins/pipeline-core/lib/pins/dispatch-record-log-stays-empty-despite-mandatory-phase-entries.test.mjs
+index 35cf282415e58331d167d7d43d427274941e65da..f0e1fae44a7223ac0ae721c98dce01d7c0e18ae9 100644
+--- a/plugins/pipeline-core/lib/pins/dispatch-record-log-stays-empty-despite-mandatory-phase-entries.test.mjs
++++ b/plugins/pipeline-core/lib/pins/dispatch-record-log-stays-empty-despite-mandatory-phase-entries.test.mjs
+@@ -18,6 +18,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { fileURLToPath } from "node:url";
+ import { dirname, join, resolve } from "node:path";
++import { sourceCheckoutGate } from "./source-checkout-gate.mjs";
+ import { validateDispatchRecord, validatePreviousDispatchRecord, reportSha256, OUTCOME_CLASSIFICATION_SCHEMA } from "../dispatch-record.mjs";
+ import { CRITIC_REQUIRED_SCHEMA, CRITIC_SKIP_SCHEMA, CRITIC_TRIGGER_INPUT_SCHEMA } from "../critic-skip-decision.mjs";
+ import { writeDispatchRecordObject } from "../../scripts/dispatch-record-write.mjs";
+@@ -333,6 +334,7 @@ test("ACCEPTANCE fold: the briefing carries each log entry in a record write the
+   for (const agent of AGENTS) assert.match(bullet(text(`agents/${agent}.md`), "Report durability (GF-09-D"), /rather than as a write of its own/u, `${agent} must say the entry is not a write of its own`);
+ });
+ 
+-test("the two copies of the briefing template stay byte-identical (the fold edit touches both)", () => {
++const rootTemplateGate = sourceCheckoutGate(resolve(pluginRoot, "..", ".."), ["templates/prompts/goldfish-task.md"]);
++test("the two copies of the briefing template stay byte-identical (the fold edit touches both)", { skip: rootTemplateGate.skip }, () => {
+   assert.equal(text("templates/prompts/goldfish-task.md"), readFileSync(resolve(pluginRoot, "../../templates/prompts/goldfish-task.md"), "utf8"));
+ });
+diff --git a/plugins/pipeline-core/lib/pins/domain-scanner-findings-need-reproduction-before-remedy.test.mjs b/plugins/pipeline-core/lib/pins/domain-scanner-findings-need-reproduction-before-remedy.test.mjs
+index 8d479a89892109778dab4c5182421e6ac18d1f84..1f7a19ef95424d1d46e2ac96493cb228023333ea 100644
+--- a/plugins/pipeline-core/lib/pins/domain-scanner-findings-need-reproduction-before-remedy.test.mjs
++++ b/plugins/pipeline-core/lib/pins/domain-scanner-findings-need-reproduction-before-remedy.test.mjs
+@@ -124,7 +124,12 @@ test("C: a scan never generates or edits ignore files and cannot take scanner co
+   } finally { cleanup(); }
+ });
+ 
+-test("C: shipped scanner config has no secret-prefix whitelist, stopwords, global or regex allowlist", () => {
++// The case compares the repository-root scanner config with the shipped one; an installed plugin copy resolves only the shipped file.
++const SHIPPED_SCANNER_CONFIG = join(repoRoot, "plugins/pipeline-core/config/security/gitleaks-default.toml");
++const scannerConfigSkip = resolveGitleaksConfigPath() === SHIPPED_SCANNER_CONFIG
++  ? "source-checkout-only pin; not runnable in an installed plugin copy (missing: the repository-root scanner config; only the shipped plugins/pipeline-core/config/security/gitleaks-default.toml resolves)"
++  : false;
++test("C: shipped scanner config has no secret-prefix whitelist, stopwords, global or regex allowlist", { skip: scannerConfigSkip }, () => {
+   for (const p of [resolveGitleaksConfigPath(), join(repoRoot, "plugins/pipeline-core/config/security/gitleaks-default.toml")]) {
+     // Restated 2026-10-23 (QG-04, K141-FULL-VERIFY-RED-CLASSIFY; PO decision 2026-10-23 row 13 / K98, commit 0386004d3): the one
+     // sanctioned global allowlist is the exact `scratch/clones` path exclusion below. It is removed byte-for-byte before the checks, so any
+diff --git a/plugins/pipeline-core/lib/pins/elephant-main-context-spent-on-wake-ups-and-inline-reads.test.mjs b/plugins/pipeline-core/lib/pins/elephant-main-context-spent-on-wake-ups-and-inline-reads.test.mjs
+index 2915fb3b177bc06885ad60fbd55d680df1c1f725..70fd8c9a50bcda4f220a85c7d2cd248de6769bc2 100644
+--- a/plugins/pipeline-core/lib/pins/elephant-main-context-spent-on-wake-ups-and-inline-reads.test.mjs
++++ b/plugins/pipeline-core/lib/pins/elephant-main-context-spent-on-wake-ups-and-inline-reads.test.mjs
+@@ -71,7 +71,7 @@ const PAIRS = {
+   },
+ };
+ 
+-test("the pin covers exactly the causes the measurement tool reports", () => {
++rawTest("the pin covers exactly the causes the measurement tool reports", () => {
+   assert.deepEqual(Object.keys(PAIRS), CAUSES);
+   assert.deepEqual(Object.keys(classifyTranscript("").causes), CAUSES);
+ });
+@@ -95,7 +95,7 @@ for (const key of CAUSES) {
+   });
+ }
+ 
+-test("delegationCost: a single-action dispatch is measured as costlier than the inline read", () => {
++rawTest("delegationCost: a single-action dispatch is measured as costlier than the inline read", () => {
+   const { delegationCost } = classifyTranscript(PAIRS.delegationCost.before.join("\n")).causes;
+   assert.equal(delegationCost.costlierThanInline, true);
+   assert.ok(delegationCost.costRatio > 1);
+diff --git a/plugins/pipeline-core/lib/pins/every-dispatch-pays-a-bootstrap-receipt-detour.test.mjs b/plugins/pipeline-core/lib/pins/every-dispatch-pays-a-bootstrap-receipt-detour.test.mjs
+index eec0ee1594e644de64e9d6c59e694a574d5f3c43..c406c72425940109225502ec86248b93fd4448b7 100644
+--- a/plugins/pipeline-core/lib/pins/every-dispatch-pays-a-bootstrap-receipt-detour.test.mjs
++++ b/plugins/pipeline-core/lib/pins/every-dispatch-pays-a-bootstrap-receipt-detour.test.mjs
+@@ -41,7 +41,10 @@ import { START_PREFLIGHT_SCRIPT } from "../guard/constants.mjs";
+ const HERE = dirname(fileURLToPath(import.meta.url));
+ const REPO = resolve(HERE, "..", "..", "..", "..");
+ const SCRATCH = join(REPO, "scratch");
+-const TEMPLATE = join(REPO, "templates", "prompts", "goldfish-task.md");
++// An installed plugin copy has no repository-root templates/; its vendored template is the shipped one.
++const TEMPLATE = existsSync(join(REPO, "templates", "prompts", "goldfish-task.md"))
++  ? join(REPO, "templates", "prompts", "goldfish-task.md")
++  : join(REPO, "plugins", "pipeline-core", "templates", "prompts", "goldfish-task.md");
+ const AGENT = join(REPO, "plugins", "pipeline-core", "agents", "goldfish-implementor.md");
+ const HOOKS_JSON = join(REPO, "plugins", "pipeline-core", "hooks", "hooks.json");
+ const AGENT_TYPE = "pipeline-core:goldfish-implementor";
+diff --git a/plugins/pipeline-core/lib/pins/foreign-worktree-closes-the-implementation-gate.test.mjs b/plugins/pipeline-core/lib/pins/foreign-worktree-closes-the-implementation-gate.test.mjs
+index 7c47d59511591636e83e9c7748a52b0484f9034a..ea612b6bd99f72b442d7e071a3265c37235cb7c1 100644
+--- a/plugins/pipeline-core/lib/pins/foreign-worktree-closes-the-implementation-gate.test.mjs
++++ b/plugins/pipeline-core/lib/pins/foreign-worktree-closes-the-implementation-gate.test.mjs
+@@ -8,6 +8,7 @@ import {readFileSync,existsSync,mkdirSync,writeFileSync,rmSync,mkdtempSync} from
+ import {join,dirname} from 'node:path';
+ import {spawnSync} from 'node:child_process';
+ import {fileURLToPath} from 'node:url';
++import {sourceCheckoutGate} from './source-checkout-gate.mjs';
+ import {readDesignWorkflowPackageV2FromRepository} from '../design-workflow-package-v2.mjs';
+ import {resolvePoGateRepositoryTopology} from '../po-gate-authority.mjs';
+ 
+@@ -37,7 +38,9 @@ test('AC1 reader (RED today): the original cause of a git failure is retained as
+     'underlying cause lost: fix needed in lib/codex-advisor-binding-diagnostic.mjs (causes enum + causeOf) and the catch in lib/design-workflow-package-v2.mjs readDesignWorkflowPackageV2FromRepository');
+ });
+ 
+-test('AC2 typed environment condition: an unresolvable registered worktree throws DWP2-ENVIRONMENT-UNAVAILABLE / foreign-worktree',()=>{
++// resolvePoGateRepositoryTopology lstat-s <root>/.git; an installed plugin copy has no enclosing checkout.
++const gitGate=sourceCheckoutGate(repoRoot,['.git']);
++test('AC2 typed environment condition: an unresolvable registered worktree throws DWP2-ENVIRONMENT-UNAVAILABLE / foreign-worktree',{skip:gitGate.skip},()=>{
+   const git=args=>{
+     const a=args.join(' ');
+     if(a==='rev-parse --show-toplevel')return repoRoot+'\n';
+@@ -153,13 +156,13 @@ const topologyGit=(primaryRoot,foreignRoot)=>args=>{
+   const h='a'.repeat(40);
+   return `worktree ${primaryRoot}\0HEAD ${h}\0branch refs/heads/main\0\0worktree ${foreignRoot}\0HEAD ${h}\0branch refs/heads/other\0\0`;
+ };
+-test('AC2 primary root (F4): a failure resolving the PRIMARY worktree is its own typed error, not foreign-worktree, with the original error kept',()=>{
++test('AC2 primary root (F4): a failure resolving the PRIMARY worktree is its own typed error, not foreign-worktree, with the original error kept',{skip:gitGate.skip},()=>{
+   const gone=join(repoRoot,'scratch','foreign-worktree-pin-primary-gone');
+   const git=topologyGit(gone,repoRoot);
+   assert.throws(()=>resolvePoGateRepositoryTopology(repoRoot,{spawn:(_c,args)=>({status:0,stdout:git(args)})}),
+     e=>e.code==='PO-GATE-PRIMARY-ROOT-UNAVAILABLE'&&e.cause!=='foreign-worktree'&&e.underlyingError instanceof Error);
+ });
+-test('AC2 foreign root (F4): a non-primary registered worktree failure keeps the original error alongside the closed foreign-worktree cause',()=>{
++test('AC2 foreign root (F4): a non-primary registered worktree failure keeps the original error alongside the closed foreign-worktree cause',{skip:gitGate.skip},()=>{
+   const git=topologyGit(repoRoot,join(repoRoot,'scratch','foreign-worktree-pin-gone-2'));
+   assert.throws(()=>resolvePoGateRepositoryTopology(repoRoot,{spawn:(_c,args)=>({status:0,stdout:git(args)})}),
+     e=>e.code==='DWP2-ENVIRONMENT-UNAVAILABLE'&&e.cause==='foreign-worktree'&&e.underlyingError instanceof Error);
+diff --git a/plugins/pipeline-core/lib/pins/goldfish-budgets-omit-the-closing-ceremony.test.mjs b/plugins/pipeline-core/lib/pins/goldfish-budgets-omit-the-closing-ceremony.test.mjs
+index 40dd0e82f04d444a9ef20ef546b5f520be488759..e758bc3f9ac96f8b96e59b899c75fc64d7089d5b 100644
+--- a/plugins/pipeline-core/lib/pins/goldfish-budgets-omit-the-closing-ceremony.test.mjs
++++ b/plugins/pipeline-core/lib/pins/goldfish-budgets-omit-the-closing-ceremony.test.mjs
+@@ -51,7 +51,7 @@ test("C (template side): a locked index at commit time is retried once, then rep
+   assert.equal(hasIndexLockRetryOnce(template.replaceAll("retry once", "retry forever")), false);
+ });
+ 
+-test("C (producer side, real module): the producer renders the exact commit step the retry applies to", () => {
++rawTest("C (producer side, real module): the producer renders the exact commit step the retry applies to", () => {
+   const flow = createGoldfishCommitCommandFlow({ taskId: "GF-42", type: "fix", scope: "core",
+     summary: "pin the closing ceremony", bodyParagraphs: ["Explain why."], paths: ["a.txt"] });
+   assert.equal(flow.ok, true);
+@@ -63,7 +63,7 @@ test("C (producer side, real module): the producer renders the exact commit step
+ // (lib/goldfish-commit-command-flow.mjs, createGoldfishCommitCommandFlow) is render-only by design, so it
+ // carries the single retry as part of its rendered contract: each step's machine-readable `onIndexLock`
+ // field plus a one-sentence disclaimer rule. (Originally RED/todo: the producer had no index.lock retry.)
+-test("C (producer side, literal): producer owns a single index.lock retry", () => {
++rawTest("C (producer side, literal): producer owns a single index.lock retry", () => {
+   const flow = createGoldfishCommitCommandFlow({ taskId: "GF-42", type: "fix", scope: "core",
+     summary: "pin the closing ceremony", bodyParagraphs: ["Explain why."], paths: ["a.txt"] });
+   assert.equal(flow.ok, true);
+diff --git a/plugins/pipeline-core/lib/pins/goldfish-bugfix-module-conflicts-with-qg-04.test.mjs b/plugins/pipeline-core/lib/pins/goldfish-bugfix-module-conflicts-with-qg-04.test.mjs
+index cafe2645ee20ebd585160d95f8d47fa29ed4f4ef..8dce868679c8a11a2463402b936a60f6b5ea8888 100644
+--- a/plugins/pipeline-core/lib/pins/goldfish-bugfix-module-conflicts-with-qg-04.test.mjs
++++ b/plugins/pipeline-core/lib/pins/goldfish-bugfix-module-conflicts-with-qg-04.test.mjs
+@@ -86,7 +86,7 @@ test("P5 no document still forbids the implementing Goldfish from creating tests
+   }
+ });
+ 
+-test("RED mirror: the checkers fail on the pre-fix and a split-dispatch module", () => {
++rawTest("RED mirror: the checkers fail on the pre-fix and a split-dispatch module", () => {
+   const preFix =
+     "## Optional module: BUGFIX briefing Write a failing repro test, run it RED, then fix and keep the test.";
+   const splitFirst =
+diff --git a/plugins/pipeline-core/lib/pins/project-calibration-retains-new-project-placeholder.test.mjs b/plugins/pipeline-core/lib/pins/project-calibration-retains-new-project-placeholder.test.mjs
+index 12797133c1d7b0c74e6c73b1be524370d06c7628..ced2eb61bcf32da3a7fd357b0d6de8db1b37798d 100644
+--- a/plugins/pipeline-core/lib/pins/project-calibration-retains-new-project-placeholder.test.mjs
++++ b/plugins/pipeline-core/lib/pins/project-calibration-retains-new-project-placeholder.test.mjs
+@@ -26,7 +26,9 @@
+  * Real module, real directories under scratch/r6c-fixtures.
+  */
+ import assert from 'node:assert/strict';
+-import { test } from 'node:test';
++import { test as rawTest } from 'node:test';
++import { gatedTestFunction, sourceCheckoutGate } from './source-checkout-gate.mjs';
++let test = rawTest;
+ import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync, readdirSync, readFileSync, symlinkSync } from 'node:fs';
+ import { spawnSync } from 'node:child_process';
+ import { join } from 'node:path';
+@@ -241,6 +243,8 @@ const SOURCE_REFUSED = (root, label = 'case') => {
+   assert.equal(r.identityMode, undefined, label);
+ };
+ 
++// The S4x cases copy the real identity files of the repository; an installed plugin copy has no root project/pipeline.json.
++test = gatedTestFunction(sourceCheckoutGate(repository, ['project/pipeline.json', '.claude-plugin/marketplace.json']), rawTest);
+ test('S4x the real identity files of this repository resolve in a root with an arbitrary name, typed source-checkout', () => {
+   const root = sourceFixture('machine-two-checkout');
+   const r = read(root);
+@@ -334,6 +338,7 @@ test('S4x a symbolic-link marketplace file is refused PCI-ALIAS-REFUSED',
+     SOURCE_REFUSED(root);
+   });
+ 
++test = rawTest;
+ test('S5 no calibration file is refused PCI-CALIBRATION-MISSING', () => {
+   const r = read(fixture());
+   assert.equal(r.status, 'unavailable');
+diff --git a/plugins/pipeline-core/lib/pins/readiness-input-omits-current-advisor-observation.test.mjs b/plugins/pipeline-core/lib/pins/readiness-input-omits-current-advisor-observation.test.mjs
+index e53c68dd064828a30813375fcfaa9e67ea7fe811..e30ac897912250647235febdcbb6f510763aaa92 100644
+--- a/plugins/pipeline-core/lib/pins/readiness-input-omits-current-advisor-observation.test.mjs
++++ b/plugins/pipeline-core/lib/pins/readiness-input-omits-current-advisor-observation.test.mjs
+@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
+ import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+ import { basename, join } from 'node:path';
+ import { fileURLToPath } from 'node:url';
++import { sourceCheckoutGate } from './source-checkout-gate.mjs';
+ import { canonicalJson } from '../codex-sandbox-compatibility.mjs';
+ import { createAdvisoryRouteSelection } from '../advisory-route-selection.mjs';
+ import { readCurrentReadinessAdvisorObservation, rereadCurrentReadinessAdvisorObservation } from '../codex-readiness-finalization.mjs';
+@@ -355,7 +356,8 @@ const HISTORICAL = {
+   'design-readiness-c22c1cd2-20260928.json': ['cb6e6371330f6b9a8408e6da35880a72e8ae710aaa5ffbcfb1bf34e0f2c6e00d', 'ready-for-po-review'],
+   'design-readiness-f038d96e-20260928d.json': ['926bf9396d3976f42dddb215c7649a9651f0290c42cf6ab3dbfbd8a1c1f6a491', 'ready-for-po-review'],
+ };
+-test('AC-241 point 5: old not-ready Readiness reports are preserved unchanged and none was converted to ready', () => {
++const historicalGate = sourceCheckoutGate(repoRoot, Object.keys(HISTORICAL).map((file) => `specs/sprint-alfred-epic/evidence/${file}`));
++test('AC-241 point 5: old not-ready Readiness reports are preserved unchanged and none was converted to ready', { skip: historicalGate.skip }, () => {
+   const dir = join(repoRoot, 'specs', 'sprint-alfred-epic', 'evidence');
+   const reports = Object.entries(HISTORICAL).map(([file, [digest, outcome]]) => {
+     const bytes = readFileSync(join(dir, file));
+diff --git a/plugins/pipeline-core/lib/pins/role-route-preflight-with-self-dispatch-fallback.test.mjs b/plugins/pipeline-core/lib/pins/role-route-preflight-with-self-dispatch-fallback.test.mjs
+index a01e1870d191e8f5bbe4b6da78a8e49ae84b2c7d..218009b91fd8533e4ed398b1ba3f02425502bfbb 100644
+--- a/plugins/pipeline-core/lib/pins/role-route-preflight-with-self-dispatch-fallback.test.mjs
++++ b/plugins/pipeline-core/lib/pins/role-route-preflight-with-self-dispatch-fallback.test.mjs
+@@ -44,7 +44,7 @@ import { tmpdir } from "node:os";
+ import { dirname, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import rawTest from "node:test";
+-import { gatedTestFunction, sourceCheckoutGate } from "./source-checkout-gate.mjs";
++import { sourceCheckoutGate } from "./source-checkout-gate.mjs";
+ 
+ import { evaluateRoleRoutePreflight } from "../role-route-preflight.mjs";
+ import { registeredFunctionalTaskRoutes } from "../model-role-route-source.mjs";
+@@ -63,9 +63,10 @@ import { createReceiptFromDisk, main as receiptProducerMain } from "../../script
+ 
+ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
+ const pluginRoot = resolve(repoRoot, "plugins", "pipeline-core");
+-// The fallback cases build prompts from the repository-root templates and compare the enclosing checkout's HEAD; an installed plugin copy has neither.
+-const fileGate = sourceCheckoutGate(repoRoot, [".git", "templates/prompts/critic-review.md", "templates/prompts/goldfish-task.md"]);
+-const test = gatedTestFunction(fileGate, rawTest);
++// The fallback cases build prompts from the repository-root templates; an installed plugin copy has the byte-identical vendored copies under the plugin root (point 6 pins that), so the prompt source falls back to them and every case runs installed.
++const rootTemplateGate = sourceCheckoutGate(repoRoot, ["templates/prompts/critic-review.md", "templates/prompts/goldfish-task.md"]);
++const templateBase = rootTemplateGate.ok ? repoRoot : pluginRoot;
++const test = rawTest;
+ const digest = (char) => char.repeat(64);
+ const observed = (kind, evidenceSha256 = digest("a")) => ({ kind, evidenceSha256, hookRecordedStart: true, hookRecordedTerminal: true });
+ const ROLES = ["advisor", "critic", "goldfish.implement", "goldfish.mechanic", "goldfish.deep", "readiness", "plan-verifier"];
+@@ -126,7 +127,7 @@ test.after(() => {
+ });
+ 
+ function templateBody(relativePath) {
+-  const raw = readFileSync(join(pluginRoot, "..", "..", relativePath), "utf8");
++  const raw = readFileSync(join(templateBase, relativePath), "utf8");
+   const marker = "COPY EVERYTHING BELOW THIS LINE\n-->";
+   const index = raw.indexOf(marker);
+   assert.ok(index >= 0, `${relativePath}: copy marker`);
+@@ -138,8 +139,8 @@ function templateBody(relativePath) {
+ }
+ const PROMPTS = {
+   "consult-advisor": "Inspect input.txt with model codex; Ruleset-SHA: 0f38b425.",
+-  critic: fileGate.ok ? templateBody("templates/prompts/critic-review.md") : "",
+-  "goldfish-implementor": fileGate.ok ? templateBody("templates/prompts/goldfish-task.md") : "",
++  critic: templateBody("templates/prompts/critic-review.md"),
++  "goldfish-implementor": templateBody("templates/prompts/goldfish-task.md"),
+ };
+ const packetFor = (role, index) => ({
+   schema: ROLE_DISPATCH_REQUEST_SCHEMA, dispatchId: `fallback-${index}`, transport: "direct",
+diff --git a/plugins/pipeline-core/lib/pins/scratch-must-remain-writable-across-lifecycle-states.test.mjs b/plugins/pipeline-core/lib/pins/scratch-must-remain-writable-across-lifecycle-states.test.mjs
+index ffa4fc93d5a6aba6205f6186e6529e20f4cf5e2e..bbbec724602826dee2f149a0c3a30844014cc238 100644
+--- a/plugins/pipeline-core/lib/pins/scratch-must-remain-writable-across-lifecycle-states.test.mjs
++++ b/plugins/pipeline-core/lib/pins/scratch-must-remain-writable-across-lifecycle-states.test.mjs
+@@ -17,6 +17,7 @@ import test from "node:test";
+ import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+ import { join } from "node:path";
+ import { fileURLToPath } from "node:url";
++import { sourceCheckoutGate } from "./source-checkout-gate.mjs";
+ 
+ import { evaluateLifecycleReadyGuard } from "../../hooks/guard-lifecycle-ready.mjs";
+ import { GATE_STRENGTH_PATHS, gateStrengthRuleFor } from "../../hooks/guard-gate-strength.mjs";
+@@ -215,7 +216,9 @@ test("AC-247 point 4c: directory symlink into protected source is refused", (t)
+   assert.equal(isPhysicalScratchTarget("scratch/dir/new.md", { rootDir: root, liveRoots: [] }), false);
+ });
+ 
+-test("AC-247 point 5: inert nested hook/test/config snapshots are ordinary scratch for the test-path rules; real surfaces and live plugins under scratch stay protected", (t) => {
++// The protected test-path rules are read from the repository's project/guard-config.json, which an installed plugin copy does not carry.
++const guardConfigGate = sourceCheckoutGate(REPO, ["project/guard-config.json"]);
++test("AC-247 point 5: inert nested hook/test/config snapshots are ordinary scratch for the test-path rules; real surfaces and live plugins under scratch stay protected", { skip: guardConfigGate.skip }, (t) => {
+   const root = fixture(t);
+   const { rules } = loadProtectedTestPathRules({ rootDir: REPO });
+   assert.ok(rules.length > 0);
+diff --git a/plugins/pipeline-core/lib/pins/shell-grammar-file-is-a-kernel-path-without-capability-placement.test.mjs b/plugins/pipeline-core/lib/pins/shell-grammar-file-is-a-kernel-path-without-capability-placement.test.mjs
+index cb2b2487e9e39dc3859d9727724ad0bc0fd78e28..61bed0da1380d8eb45048f63507ba039143052a5 100644
+--- a/plugins/pipeline-core/lib/pins/shell-grammar-file-is-a-kernel-path-without-capability-placement.test.mjs
++++ b/plugins/pipeline-core/lib/pins/shell-grammar-file-is-a-kernel-path-without-capability-placement.test.mjs
+@@ -73,7 +73,7 @@ function checkRegistry(v) {
+   assert.deepEqual(rows[0].caseCompletion?.caseIds, CASE_IDS);
+ }
+ 
+-test("P1 grammar file is a never-liftable kernel path", () => checkKernel());
++rawTest("P1 grammar file is a never-liftable kernel path", () => checkKernel());
+ test("P2 exactly one capability (claude-hook-safety) places the grammar with its three tests", () => checkInventory(live()));
+ test("P3 architecture map contract and guard-split-map ownership", () => checkMapAndSplit(live()));
+ test("P4 verify-suites registers the placement suite exactly once with RGCP001-RGCP004", () => checkRegistry(live()));
+@@ -115,7 +115,7 @@ test("RED P4 missing, duplicated or mismatched suite registration is detected",
+ // QG-04: the previous RED P1 body filtered the grammar out of the list and then asserted the filtered list
+ // no longer included it; it never called checkKernel and could not fail. Replaced by two cases that drive
+ // checkKernel itself with mutated input.
+-test("RED P1 a path list without the grammar is detected", () => {
++rawTest("RED P1 a path list without the grammar is detected", () => {
+   // (a) the declared list lacks the grammar: the membership half throws
+   assert.throws(() => checkKernel({ paths: NEVER_LIFTABLE_KERNEL_PATHS.filter((p) => p !== GRAMMAR) }), /NEVER_LIFTABLE_KERNEL_PATHS/);
+   // (b) a target outside the kernel set passes membership once listed, but the real predicate refuses it
+diff --git a/plugins/pipeline-core/lib/pins/windows-os-temp-root-dacl-fails-private-state-assurance-for-test-fixtures.test.mjs b/plugins/pipeline-core/lib/pins/windows-os-temp-root-dacl-fails-private-state-assurance-for-test-fixtures.test.mjs
+index 48a86fba5a8f96a3b8ecf03533a82aa23c482277..8a1f92b837e1eb44fe9d82a6cbdc3ac82cf809ef 100644
+--- a/plugins/pipeline-core/lib/pins/windows-os-temp-root-dacl-fails-private-state-assurance-for-test-fixtures.test.mjs
++++ b/plugins/pipeline-core/lib/pins/windows-os-temp-root-dacl-fails-private-state-assurance-for-test-fixtures.test.mjs
+@@ -30,6 +30,7 @@ import { tmpdir } from "node:os";
+ import { dirname, join, resolve } from "node:path";
+ import { after, test } from "node:test";
+ import { fileURLToPath, pathToFileURL } from "node:url";
++import { sourceCheckoutGate } from "./source-checkout-gate.mjs";
+ 
+ import { makeFixture, state } from "../architecture-prospective-materialization.fixture.mjs";
+ import { assessWindowsPrivatePath, evaluateWindowsPrivateState } from "../windows-private-state.mjs";
+@@ -187,7 +188,8 @@ test("AC-270 P2 RED: a scratch mirror of the helper that skips hardening leaves
+ 
+ // ---- P4: consumer mapping --------------------------------------------------------------------------------------------
+ 
+-test("AC-270 P4: the helper imports only the existing adapter (no second policy) and an existing fixture suite adopts it", () => {
++const suitesGate = sourceCheckoutGate(REPO_ROOT, ["harness/verify-suites.json"]);
++test("AC-270 P4: the helper imports only the existing adapter (no second policy) and an existing fixture suite adopts it", { skip: suitesGate.skip }, () => {
+   const helper = readFileSync(HELPER_PATH, "utf8");
+   assert.match(helper, /from "\.\/windows-private-state\.mjs"/);
+   assert.doesNotMatch(helper, /allowSystem|acceptSystem|SYSTEM|Administrators/i, "the helper must not carry its own principal allowance");

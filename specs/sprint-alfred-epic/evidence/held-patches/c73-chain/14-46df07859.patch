@@ -1,0 +1,55 @@
+diff --git a/plugins/pipeline-core/lib/close-acceptance-record.mjs b/plugins/pipeline-core/lib/close-acceptance-record.mjs
+index 6f5ae71ea2302fcb3964612f8519775657ec9db4..d820dcf2efbf2289610dd39b9e95595dcc4ca2b0 100644
+--- a/plugins/pipeline-core/lib/close-acceptance-record.mjs
++++ b/plugins/pipeline-core/lib/close-acceptance-record.mjs
+@@ -17,6 +17,7 @@ import { criticalActionSha256, criticalActionSubjectSha256 } from "./critical-ac
+ import { criticDispositionLines, criticDispositionSentence, isCriticDisposition, orderedCriticDisposition } from "./close-critic-disposition.mjs";
+ import { readHumanApprovalMode } from "./critical-human-proof-policy-read.mjs";
+ import { readCriticalHumanProofPolicy } from "./critical-human-proof-policy.mjs";
++import { MAX_ACCEPTED_TRIAGE_ENTRIES } from "./security-triage-receipt.mjs"; // C73 S5a follow-up: the signed open-check list and the triage limit are one number
+ import { ACCEPTANCE_BEGIN, ACCEPTANCE_END, CHAT_RECORD_TYPE, SIGNED_RECORD_TYPE, parseAcceptanceRecord } from "./close-acceptance-record-read.mjs";
+ 
+ // C70 U: the section markers and the parser live in the read-only module (a kernel path reads the record without importing this writer); re-exported unchanged, so no caller changes.
+@@ -32,7 +33,7 @@ const lines = (text) => String(text).split(/\r?\n/u);
+ 
+ /** The checks the human is told are still open: the ones the caller named, then the standing one. */
+ export function openChecksOf(named) {
+-  const own = (Array.isArray(named) ? named : []).map((value) => String(value).replace(/\s+/gu, " ").trim().slice(0, 200)).filter((value) => value !== "").slice(0, 8);
++  const own = (Array.isArray(named) ? named : []).map((value) => String(value).replace(/\s+/gu, " ").trim().slice(0, 200)).filter((value) => value !== "").slice(0, MAX_ACCEPTED_TRIAGE_ENTRIES);
+   return [...own, STANDING_OPEN_CHECK];
+ }
+ 
+diff --git a/plugins/pipeline-core/lib/project-onboarding-v3-c34-1.mjs b/plugins/pipeline-core/lib/project-onboarding-v3-c34-1.mjs
+index 611a3ca4daa492dc512ba336b687388ff9995f94..7e23827991b5d93ecd1e4312d43044b722ec91cd 100644
+--- a/plugins/pipeline-core/lib/project-onboarding-v3-c34-1.mjs
++++ b/plugins/pipeline-core/lib/project-onboarding-v3-c34-1.mjs
+@@ -130,6 +130,7 @@ export const PROJECT_IGNORE_SEED = [
+   "/.claude/.stop-suggest-*.json",
+   "/.claude/.pipeline-install-consent-*.json",
+   "/.claude/.main-session-model-identity-*.json",
++  "/.claude/.proof-wait-stop-*.json",
+   "",
+ ].join("\n");
+ 
+diff --git a/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs b/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs
+index 09f332dae781f1b339589d90382fcb08ce4dc994..f2d7596ee10ad8d9725cae8aa9ed6452447073af 100644
+--- a/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs
++++ b/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs
+@@ -6554,7 +6554,7 @@ test("onboarding seeds ignore rules for the paths it writes into, and never touc
+     // gets no ask at all -- the check is content-based, not byte-identity.
+     const complete = root();
+     try {
+-      const completeBytes = "# mine\nnode_modules/\n/scratch/\n/evidence/\n/project/pipeline-state.json\n/.claude/worktrees/\n/.claude/settings.local.json\n/.claude/.usage-*.json\n/.claude/.stop-suggest-*.json\n/.claude/.pipeline-install-consent-*.json\n/.claude/.main-session-model-identity-*.json\n";
++      const completeBytes = "# mine\nnode_modules/\n/scratch/\n/evidence/\n/project/pipeline-state.json\n/.claude/worktrees/\n/.claude/settings.local.json\n/.claude/.usage-*.json\n/.claude/.stop-suggest-*.json\n/.claude/.pipeline-install-consent-*.json\n/.claude/.main-session-model-identity-*.json\n/.claude/.proof-wait-stop-*.json\n";
+       writeFileSync(join(complete, ".gitignore"), completeBytes);
+       const completeApplied = applyProjectOnboardingV3(
+         planProjectOnboardingV3({ runner: "codex", rootDir: complete, deps: fakeDeps }),
+@@ -6795,7 +6795,7 @@ test("once an owned .gitignore's ask is fulfilled with ordinary tools, the evide
+     // above) -- never a rewrite, an append onto the project's own bytes.
+     const gitignorePath = join(path, ".gitignore");
+     const beforeAppend = readFileSync(gitignorePath, "utf8");
+-    writeFileSync(gitignorePath, `${beforeAppend}\n/scratch/\n/evidence/\n/project/pipeline-state.json\n/.claude/worktrees/\n/.claude/settings.local.json\n/.claude/.usage-*.json\n/.claude/.stop-suggest-*.json\n/.claude/.pipeline-install-consent-*.json\n/.claude/.main-session-model-identity-*.json\n`);
++    writeFileSync(gitignorePath, `${beforeAppend}\n/scratch/\n/evidence/\n/project/pipeline-state.json\n/.claude/worktrees/\n/.claude/settings.local.json\n/.claude/.usage-*.json\n/.claude/.stop-suggest-*.json\n/.claude/.pipeline-install-consent-*.json\n/.claude/.main-session-model-identity-*.json\n/.claude/.proof-wait-stop-*.json\n`);
+ 
+     // A first commit -- the onboarding scaffold plus the now-repaired
+     // .gitignore -- stands in for the candidate a push signature would bind.

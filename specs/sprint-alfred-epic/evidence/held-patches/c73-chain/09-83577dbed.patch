@@ -1,0 +1,505 @@
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch-native-worker.test.mjs b/plugins/pipeline-core/hooks/guard-dispatch-native-worker.test.mjs
+index da0b8598875f7b1bfeec63213529b4f4d6ee85ea..09917dda47a72463da42ac9b1a6b0ed9b5e95e26 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch-native-worker.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch-native-worker.test.mjs
+@@ -284,6 +284,19 @@ manualCheck("GDW05 G20-63 the Codex prepare command admits a generated item brie
+   assert.equal(pending.sessionId, CODEX_SESSION, "the pending state is bound to the Codex session");
+   assert.equal(pending.binding.nativeAgentType, "worker");
+ });
++// C73 S4a (AC-264 closest accepted criterion; Codex greenfield 2026-11-30): the prepare answer did not print the exact spawn arguments, so the run guessed model and effort.
++manualCheck("GDW05b C73 S4a prepare prints the exact spawn call as one copyable block: agent type, model id, reasoning effort and the briefing, equal to the briefing's own binding", () => {
++  const { root, text } = preparedFixture("prepare-spawn-call");
++  const prepared = runPrepare(root, "scratch/briefing-prep.md");
++  assert.equal(prepared.code, 0, `${prepared.stdout} ${prepared.stderr}`);
++  const call = prepared.json.spawnCall;
++  assert.equal(typeof call, "string", "one block");
++  assert.equal(call.split("\n").length, 1, "a single line, copyable as it stands");
++  for (const part of ['agent_type="worker"', 'model="gpt-6-luna"', 'reasoning_effort="high"', 'fork_turns="none"']) assert.ok(call.includes(part), `${part} in ${call}`);
++  assert.ok(call.includes("scratch/briefing-prep.md"), "names the briefing file");
++  assert.equal(prepared.json.spawn_agent.message, text, "the existing fields are unchanged");
++  assert.equal(prepared.json.spawn_agent.model, undefined, "the existing spawn_agent object is not widened");
++});
+ manualCheck("GDW06 G20-63 prepare refuses an unmarked briefing, a non-Goldfish carrier and a tampered generated briefing with the guard's codes and leaves no state", () => {
+   const { root, text } = preparedFixture("prepare-refuse");
+   writeFileSync(join(root, "scratch", "handwritten.md"), "### 1. Goal\nA hand-written Goldfish briefing without the generator binding.\n");
+@@ -464,7 +477,7 @@ manualCheck("GDW14 C72B-X1-A prepare run from a shell with a root session id tha
+   assert.equal(queueRows(root).length, 0, "a refusal leaves no queue row");
+ });
+ 
+-assert.equal(cases.length, 14, "the native-worker dispatch regression corpus must register fourteen cases (G20-63 adds five, C66 WP-6 adds four, C72B-X1-A adds one)");
++assert.equal(cases.length, 15, "the native-worker dispatch regression corpus must register fifteen cases (G20-63 adds five, C66 WP-6 adds four, C72B-X1-A adds one, C73 S4a adds one)");
+ 
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+diff --git a/plugins/pipeline-core/lib/module-dispatch-scope.mjs b/plugins/pipeline-core/lib/module-dispatch-scope.mjs
+index ffed97fb9ffbcdaf4964dd3763ffe77b3c4e9d0f..a67e0e01716b8d3529c3ec0e10fca9de5d12c10a 100644
+--- a/plugins/pipeline-core/lib/module-dispatch-scope.mjs
++++ b/plugins/pipeline-core/lib/module-dispatch-scope.mjs
+@@ -41,6 +41,17 @@ export function deliversModuleSlice(id, sliceId, planSliceIds = []) {
+   return id.startsWith(sliceId) && FURTHER_ATTEMPT_SUFFIX.test(id.slice(sliceId.length)) && !planSliceIds.includes(id);
+ }
+ 
++/**
++ * C73 S4a: the next dispatch id a module's slice can be built under: the plain slice id while nothing took it, else the first numbered further
++ * attempt (`-r2`, `-r3`, ...) that neither a delivered slice (`takenIds`: accepted results and the ids the governed queue already holds) nor the plan uses.
++ */
++export function nextModuleSliceId(sliceId, takenIds = [], planSliceIds = []) {
++  const taken = new Set([...takenIds, ...planSliceIds.filter((id) => id !== sliceId)]);
++  if (!taken.has(sliceId)) return sliceId;
++  for (let attempt = 2; attempt < 1000; attempt += 1) if (!taken.has(`${sliceId}-r${attempt}`)) return `${sliceId}-r${attempt}`;
++  return `${sliceId}-r1000`;
++}
++
+ /** The modules of an approved architecture design in a PRD under `root` (repository-relative path); never throws. */
+ export function readPrdModules(root, prd) {
+   if (typeof prd !== "string" || prd === "" || isAbsolute(prd)) return refuse("DBG-MODULE-PLAN-UNREADABLE", "the module plan must be a repository-relative PRD path; repair: name the PRD that holds the approved architecture design");
+@@ -66,7 +77,7 @@ export function readPrdModules(root, prd) {
+  */
+ export function moduleDispatchScope(input) {
+   try {
+-    const { modules, moduleId, paths, integratedSliceIds, check } = input ?? {};
++    const { modules, moduleId, paths, integratedSliceIds, check, id, usedSliceIds } = input ?? {};
+     const proposal = proposeSlicesFromModules(modules);
+     if (!proposal.ok) return refuse("DBG-MODULE-CUT-INVALID", `the module cut cannot be proposed (${proposal.code}: ${proposal.reason}); repair: fix the architecture design of the plan`);
+     // C68 D17: modules whose owned paths overlap are proposed as one bundled slice; any member names that slice, and the members are one write scope.
+@@ -96,7 +107,12 @@ export function moduleDispatchScope(input) {
+     const planSliceIds = proposal.slices.map((entry) => entry.id);
+     const waiting = slice.dependsOn.filter((sliceId) => !accepted.some((id) => deliversModuleSlice(id, sliceId, planSliceIds)));
+     if (waiting.length > 0) {
+-      return refuse("DBG-MODULE-NOT-RUNNABLE", `module ${moduleId} is in wave ${slice.wave} and waits for ${waiting.join(", ")}, which ${waiting.length === 1 ? "has" : "have"} no accepted result yet; repair: deliver and integrate ${waiting.join(", ")} first (wave order: ${proposal.waves.map((wave, index) => `${index}: ${wave.join(", ")}`).join("; ")}), then build this briefing again; \`node <plugin-root>/scripts/slice-queue.mjs wave --queue <queue file>\` prints the order and the slice ${waiting.length === 1 ? "that releases" : "ids that release"} this module (${waiting.join(", ")})`, { moduleId, wave: slice.wave, waitingFor: waiting });
++      return refuse("DBG-MODULE-NOT-RUNNABLE", `module ${moduleId} is in wave ${slice.wave} and waits for ${waiting.join(", ")}, which ${waiting.length === 1 ? "has" : "have"} no accepted result yet; repair: deliver and integrate ${waiting.join(", ")} first (wave order: ${proposal.waves.map((wave, index) => `${index}: ${wave.join(", ")}`).join("; ")}), then build this briefing again; \`node <plugin-root>/scripts/slice-queue.mjs wave --queue <queue file>\` prints the order and the slice ${waiting.length === 1 ? "that releases" : "ids that release"} this module (${waiting.join(", ")}); if ${waiting.join(", ")} ${waiting.length === 1 ? "was" : "were"} already delivered and integrated and the result is still missing (for example right after a plugin update, when the accepted results cannot be read), run \`node <plugin-root>/scripts/routine-repair.mjs run heal --root <root> --reason "<why>"\` once (add --no-goldfish-running only when no Goldfish runs), then build again`, { moduleId, wave: slice.wave, waitingFor: waiting });
++    }
++    // C73 S4a: a delivery under another id never releases the modules that wait for it, so a call that names its id is judged here, with the id it could use instead.
++    if (id !== undefined && !deliversModuleSlice(id, slice.id, planSliceIds)) {
++      const nextSliceId = nextModuleSliceId(slice.id, [...accepted, ...(Array.isArray(usedSliceIds) ? usedSliceIds : [])], planSliceIds);
++      return refuse("DBG-MODULE-SLICE-ID", `dispatch id ${JSON.stringify(String(id).slice(0, 64))} does not name the slice of module ${moduleId}; the wave order tracks this module as ${slice.id}, so a delivery under another id never releases the modules that wait for it; the rule: the slice id, or a numbered further attempt on the same module (${slice.id}-r2, ${slice.id}-r3, ...), nothing else; repair: set "id" to ${nextSliceId}, then build again`, { moduleId, sliceId: slice.id, nextSliceId });
+     }
+     return { ok: true, schema: MODULE_DISPATCH_SCOPE_SCHEMA, moduleId, sliceId: slice.id, planSliceIds, wave: slice.wave, documentationOnly, writeScope: paths === undefined ? [...slice.writeScope] : [...paths] };
+   } catch (error) {
+diff --git a/plugins/pipeline-core/lib/module-slice-proposal.test.mjs b/plugins/pipeline-core/lib/module-slice-proposal.test.mjs
+index 5a86823ca267ee51fd5d875746ede0a3848d9e3d..115555e0f423090c7a20c8f76b5e59a90a4cad90 100644
+--- a/plugins/pipeline-core/lib/module-slice-proposal.test.mjs
++++ b/plugins/pipeline-core/lib/module-slice-proposal.test.mjs
+@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import test from "node:test";
+ 
+-import { deliversModuleSlice, moduleDispatchScope, readPrdModules } from "./module-dispatch-scope.mjs";
++import { deliversModuleSlice, moduleDispatchScope, nextModuleSliceId, readPrdModules } from "./module-dispatch-scope.mjs";
+ import { MODULE_SLICE_PROPOSAL_SCHEMA, proposeSlicesFromModules } from "./module-slice-proposal.mjs";
+ import { run as runProposal } from "../scripts/module-slice-proposal.mjs";
+ import { runCli } from "../scripts/slice-queue.mjs";
+@@ -395,6 +395,42 @@ test("G20-59: a numbered further attempt delivers its module's slice; another mo
+   assert.equal(moduleDispatchScope({ modules: SCOPE_MODULES, moduleId: "api", integratedSliceIds: ["slice-1a-core"] }).code, "DBG-MODULE-NOT-RUNNABLE");
+ });
+ 
++// C73 S4a (AC-264 closest accepted criterion; greenfield 2026-11-30, 6x per runner): agents guessed `slice-<module>-fix1` and were refused until they found the rule.
++test("C73 S4a: a dispatch id that does not name the module's slice is refused with the rule and the next valid id; a valid id and no id at all are admitted", () => {
++  const modules = SCOPE_MODULES;
++  assert.equal(nextModuleSliceId("slice-core", []), "slice-core", "no earlier attempt: the plain slice id");
++  assert.equal(nextModuleSliceId("slice-core", ["slice-core"]), "slice-core-r2");
++  assert.equal(nextModuleSliceId("slice-core", ["slice-core", "slice-core-r2", "slice-core-r3"]), "slice-core-r4");
++  assert.equal(nextModuleSliceId("slice-core", ["slice-core-r2"]), "slice-core", "a free plain id comes first");
++  const first = moduleDispatchScope({ modules, moduleId: "core", id: "slice-core-fix1", integratedSliceIds: [] });
++  assert.equal(first.ok, false);
++  assert.equal(first.code, "DBG-MODULE-SLICE-ID");
++  assert.match(first.message, /repair: set "id" to slice-core\b/u, "names one concrete id");
++  assert.match(first.message, /slice-core-r2, slice-core-r3/u, "names the rule of a further attempt");
++  assert.equal(first.nextSliceId, "slice-core");
++  const again = moduleDispatchScope({ modules, moduleId: "core", id: "slice-core-fix1", integratedSliceIds: [], usedSliceIds: ["slice-core"] });
++  assert.equal(again.nextSliceId, "slice-core-r2", "an id the queue already holds is not offered again");
++  assert.match(again.message, /repair: set "id" to slice-core-r2\b/u);
++  const delivered = moduleDispatchScope({ modules, moduleId: "core", id: "slice-1a-core", integratedSliceIds: ["slice-core"] });
++  assert.equal(delivered.nextSliceId, "slice-core-r2", "a delivered slice id is not offered again");
++  const foreign = moduleDispatchScope({ modules, moduleId: "core", id: "slice-api", integratedSliceIds: [] });
++  assert.equal(foreign.code, "DBG-MODULE-SLICE-ID", "another module's slice id is not this module's");
++  for (const id of ["slice-core", "slice-core-r2", "slice-core-r17"]) assert.equal(moduleDispatchScope({ modules, moduleId: "core", id, integratedSliceIds: [] }).ok, true, id);
++  assert.equal(moduleDispatchScope({ modules, moduleId: "core", integratedSliceIds: [] }).ok, true, "a call that names no id keeps its result");
++  const waiting = moduleDispatchScope({ modules, moduleId: "api", id: "slice-api-fix1", integratedSliceIds: [] });
++  assert.equal(waiting.code, "DBG-MODULE-NOT-RUNNABLE", "the wave order is judged before the id, as it always was");
++});
++
++// C73 S4a (Codex greenfield after a plugin update): the accepted results were unreadable, the refusal named only the slices to deliver.
++test("C73 S4a: DBG-MODULE-NOT-RUNNABLE names the one repair for slices that were delivered but whose accepted result is unreadable", () => {
++  const blocked = moduleDispatchScope({ modules: SCOPE_MODULES, moduleId: "api", integratedSliceIds: [] });
++  assert.equal(blocked.code, "DBG-MODULE-NOT-RUNNABLE");
++  assert.match(blocked.message, /routine-repair\.mjs run heal --root <root> --reason "<why>"/u);
++  assert.match(blocked.message, /--no-goldfish-running only when no Goldfish runs/u);
++  assert.match(blocked.message, /plugin update/u);
++  assert.deepEqual(blocked.waitingFor, ["slice-core"], "the typed field the caller reads is unchanged");
++});
++
+ test("MDS4: an unknown module, an invalid cut and a malformed call are typed refusals that never throw", () => {
+   assert.equal(moduleDispatchScope({ modules: SCOPE_MODULES, moduleId: "nope", integratedSliceIds: [] }).code, "DBG-MODULE-UNKNOWN");
+   const cycle = [mod("a", ["src/a/**"], ["b"]), mod("b", ["src/b/**"], ["a"])];
+diff --git a/plugins/pipeline-core/scripts/antigravity-native-dispatch-prepare.mjs b/plugins/pipeline-core/scripts/antigravity-native-dispatch-prepare.mjs
+index ccf754715666fe8ea48910029b122ce3bbcb59fe..bf6bb297a63b21690e1ebd34f4eb1f0400a2306e 100644
+--- a/plugins/pipeline-core/scripts/antigravity-native-dispatch-prepare.mjs
++++ b/plugins/pipeline-core/scripts/antigravity-native-dispatch-prepare.mjs
+@@ -8,6 +8,7 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
+ 
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { prepareAntigravityNativeDispatch } from "../lib/antigravity-native-dispatch-coordinator.mjs";
++import { ANTIGRAVITY_NATIVE_MODELS, evaluateDispatchModel } from "../lib/dispatch-model-enforcement.mjs";
+ 
+ const UNTRACKED_LISTED = 5;
+ 
+@@ -74,6 +75,25 @@ function applyPromptFile(value, root) {
+   };
+ }
+ 
++/**
++ * C73 S4a (Antigravity greenfield 2026-11-30, ~8 minutes): prepare accepted the model "inherit" and the dispatch was refused only at bind, without the valid ids.
++ * MEASURED at base (evaluateDispatchModel): a governed role of a route that selects a table id already refuses "inherit" with the list (DISPATCH-MODEL-MISSING), but the
++ * Critic (route `inherit`: its Model must be omitted) and a role the Pipeline does not govern pass `Model: "inherit"` or "" as "omitted", and the host's own bind then refuses it.
++ * An entry that names a `Model` names one id of the routing table (ANTIGRAVITY_NATIVE_MODELS) or is refused here with that list; an entry the role tier check already judges, and an
++ * entry without a `Model`, keep the answer they had.
++ */
++function unknownNativeModel(nativeSubagents) {
++  if (!Array.isArray(nativeSubagents)) return null;
++  for (const entry of nativeSubagents) {
++    if (entry === null || typeof entry !== "object" || typeof entry.Model !== "string" || ANTIGRAVITY_NATIVE_MODELS.includes(entry.Model)) continue;
++    const role = typeof entry.TypeName === "string" && entry.TypeName.startsWith("pipeline-core:") ? entry.TypeName.slice("pipeline-core:".length) : entry.TypeName;
++    if (!evaluateDispatchModel({ runner: "antigravity", subagentType: role, model: entry.Model }).ok) continue;
++    return rejection("AGY-NATIVE-MODEL-UNKNOWN", { field: "nativeSubagents.Model", validModels: [...ANTIGRAVITY_NATIVE_MODELS],
++      repair: `Model ${JSON.stringify(entry.Model.slice(0, 64))} is not an Antigravity routing-table id; set "Model" to one of ${ANTIGRAVITY_NATIVE_MODELS.join(", ")} (the alias the route of the role selects, never "inherit"), or leave "Model" out, then prepare again` });
++  }
++  return null;
++}
++
+ export function prepareFromRequest(requested, root = requested?.root, { requestPath = null } = {}) {
+   if (requested === null || typeof requested !== "object" || Array.isArray(requested)) {
+     return { status: "rejected", code: "AGY-NATIVE-REQUEST-SHAPE", modelCalls: 0, launcherCalls: 0 };
+@@ -111,6 +131,8 @@ function prepareFromShape(value, root, requestPath) {
+   } else {
+     return { status: "rejected", code: hasBatch && hasFlat ? "AGY-NATIVE-SHAPE-MIXED" : "AGY-NATIVE-REQUEST-SHAPE", modelCalls: 0, launcherCalls: 0 };
+   }
++  const unknownModel = unknownNativeModel(nativeSubagents);
++  if (unknownModel !== null) return unknownModel;
+   const prepared = prepareAntigravityNativeDispatch({ root, packets: value.packets, nativeSubagents, callShape, requireCriticEnvelopeStamp: true });
+   if (prepared.status !== "prepared" || !Array.isArray(nativeSubagents)) return prepared;
+   const exceptRelativePath = requestPath === null ? null : relative(root, requestPath).split(sep).join("/");
+diff --git a/plugins/pipeline-core/scripts/antigravity-native-dispatch-prepare.test.mjs b/plugins/pipeline-core/scripts/antigravity-native-dispatch-prepare.test.mjs
+index 6f437b4711c7f998374389286f898cfbbb23d7f5..4f46574002f62cf899721e18b40f67024c2b7a32 100644
+--- a/plugins/pipeline-core/scripts/antigravity-native-dispatch-prepare.test.mjs
++++ b/plugins/pipeline-core/scripts/antigravity-native-dispatch-prepare.test.mjs
+@@ -9,7 +9,7 @@
+ import assert from "node:assert/strict";
+ import { execFileSync, spawnSync } from "node:child_process";
+ import { createHash } from "node:crypto";
+-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
++import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+ import { dirname, join } from "node:path";
+ import { test } from "node:test";
+ import { fileURLToPath } from "node:url";
+@@ -164,6 +164,48 @@ test("WP-12: a promptFile that is absolute, outside the root, missing, a directo
+   assert.equal(prepareFromRequest(batch, root).code, "AGY-NATIVE-REQUEST-SHAPE");
+ }));
+ 
++// C73 S4a (AC-264 closest accepted criterion; Antigravity greenfield 2026-11-30, ~8 min): prepare accepted the model "inherit" and the dispatch was refused only at bind.
++test("C73 S4a: prepare refuses a model that is not in the routing table, \"inherit\" included, with the valid ids, for the roles the tier check lets it through (the Critic, an ungoverned role)", () => withRepository((root) => {
++  // MEASURED at base: the Critic route inherits the session model, so evaluateDispatchModel read `Model: "inherit"` and "" as "omitted" and passed them; an ungoverned role passes any string.
++  for (const TypeName of ["critic", "plain-helper"]) {
++    for (const Model of ["inherit", "gemini-3.7", "Flash", ""]) {
++      if (TypeName === "critic" && !["inherit", ""].includes(Model)) continue; // another value is the Critic route's own DISPATCH-MODEL-DUTY-MISMATCH (omit Model)
++      const refused = prepareFromRequest(flatRequest(root, { TypeName, Role: "Helper", Model }), root);
++      const where = `${TypeName} Model ${JSON.stringify(Model)}`;
++      assert.equal(refused.status, "rejected", where);
++      assert.equal(refused.code, "AGY-NATIVE-MODEL-UNKNOWN", where);
++      assert.equal(refused.field, "nativeSubagents.Model");
++      assert.deepEqual(refused.validModels, ["flash_lite", "flash", "pro"]);
++      assert.ok(refused.repair.includes("flash_lite, flash, pro") && refused.repair.includes("leave \"Model\" out"), refused.repair);
++      assert.equal(refused.launcherCalls, 0);
++    }
++  }
++  // A governed role keeps the refusal it always had, which already names the table: this check does not replace it.
++  for (const Model of ["inherit", "gemini-3.7"]) {
++    const kept = prepareFromRequest(flatRequest(root, { Model }), root);
++    assert.equal(kept.code, Model === "inherit" ? "DISPATCH-MODEL-MISSING" : "DISPATCH-MODEL-UNROUTED");
++    assert.ok(kept.repair.includes("flash_lite"), "the role tier check's own repair lists the ids");
++  }
++  assert.equal(prepareFromRequest(flatRequest(root, { Model: "pro" }), root).status, "prepared", "the table id the advisor route selects");
++  // flash_lite and flash are table ids too: this check passes them on, and the role's own tier check (DISPATCH-MODEL-*) then judges them for the advisor.
++  for (const Model of ["flash_lite", "flash"]) assert.notEqual(prepareFromRequest(flatRequest(root, { Model }), root).code, "AGY-NATIVE-MODEL-UNKNOWN", Model);
++  const bare = flatRequest(root);
++  delete bare.Model;
++  assert.equal(prepareFromRequest(bare, root).code, "DISPATCH-MODEL-MISSING", "a call that names no model keeps the role tier check's own answer, not this one");
++}));
++
++test("C73 S4a: the same refusal holds for a batch, naming the offending entry's value, and publishes nothing", () => withRepository((root) => {
++  const flat = flatRequest(root);
++  const { TypeName, Role, Prompt } = flat;
++  const batch = { packets: flat.packets, Subagents: [{ TypeName, Role, Prompt, Model: "pro" }, { TypeName: "critic", Role, Prompt: `${Prompt} second`, Model: "inherit" }] };
++  const refused = prepareFromRequest(batch, root);
++  assert.equal(refused.code, "AGY-NATIVE-MODEL-UNKNOWN");
++  assert.match(refused.repair, /Model "inherit" is not/u, "names the value it refused");
++  assert.equal(refused.launcherCalls, 0);
++  assert.equal(Object.hasOwn(refused, "invocation"), false, "nothing was prepared");
++  assert.equal(existsSync(join(git(root, "rev-parse", "--git-common-dir") === ".git" ? join(root, ".git") : git(root, "rev-parse", "--git-common-dir"), "agent-pipeline", "run", "antigravity-native-dispatch-batches")), false, "no prepared artifact was published");
++}));
++
+ test("WP-12: the CLI prepares a promptFile request and prints the file digest", () => withRepository((root) => {
+   writeFileSync(join(root, "agy-request.json"), `${JSON.stringify(fileRequest(root))}\n`);
+   const run = spawnSync(process.execPath, [prepareScript, "prepare", "--root", root, "--request", "agy-request.json"], { cwd: root, encoding: "utf8", shell: false });
+diff --git a/plugins/pipeline-core/scripts/codex-native-dispatch-prepare.mjs b/plugins/pipeline-core/scripts/codex-native-dispatch-prepare.mjs
+index f9af66bb79ed55c0029ab187d9d7ee77ceb4fe91..7df97648fc0a61615101fe619c6825281eec263d 100644
+--- a/plugins/pipeline-core/scripts/codex-native-dispatch-prepare.mjs
++++ b/plugins/pipeline-core/scripts/codex-native-dispatch-prepare.mjs
+@@ -170,12 +170,15 @@ export function prepareCodexNativeDispatch({ root, briefing, env = process.env,
+   const pointer = pointerMessage !== null && recordPointerBriefing({ commonDir, pendingToken: preparedToken, sessionId: identity.sessionId, dispatchId, path: briefing, sha256: briefingSha256 });
+   if (pointerMessage !== null && !pointer) warnings.push("the by-reference switch is on but the digest record of this prepared state could not be kept, so the full briefing text is returned");
+   const briefingDelivery = pointer ? "pointer" : "full-text";
+-  return { schema: CODEX_PREPARE_SCHEMA, status: "prepared", dispatchId, preparedToken, bindWindowSeconds, briefingDelivery, ...(briefingDelivery === "full-text" && !byReference ? { briefingDeliveryNote: FULL_TEXT_NOTE } : {}), briefingSha256,
++  // C73 S4a (Codex greenfield 2026-11-30): the run guessed the model and the reasoning effort; the exact call, from the briefing's own binding, as one copyable line.
++  const spawnCall = parsed.ok && typeof parsed.binding.model === "string" && typeof parsed.binding.effort === "string"
++    ? `spawn_agent(agent_type=${JSON.stringify(agentType)}, model=${JSON.stringify(parsed.binding.model)}, reasoning_effort=${JSON.stringify(parsed.binding.effort)}, fork_turns="none", message=${pointer ? JSON.stringify(pointerMessage) : `<the exact text of ${briefing}, which is spawn_agent.message of this answer>`})` : null;
++  return { schema: CODEX_PREPARE_SCHEMA, status: "prepared", dispatchId, preparedToken, bindWindowSeconds, briefingDelivery, ...(spawnCall === null ? {} : { spawnCall }), ...(briefingDelivery === "full-text" && !byReference ? { briefingDeliveryNote: FULL_TEXT_NOTE } : {}), briefingSha256,
+     // C66 TA1 (T8): like the Critic path, the child starts from its briefing alone and never inherits the parent's history.
+     spawn_agent: { agent_type: agentType, message: pointer ? pointerMessage : text, fork_turns: "none" },
+     waitContract: { minTimeoutMs: 240_000, maxIdleProbesWhileWorkerRunning: 2 },
+     ...(warnings.length > 0 ? { warnings } : {}),
+-    next: `Call spawn_agent now with exactly spawn_agent.agent_type and spawn_agent.message (${pointer ? `the pointer to the verified briefing file ${briefing}, which must stay unchanged until the child has stopped; the SubagentStop hook refuses the host commit of a changed file` : "the verified briefing bytes"}) within ${bindWindowSeconds} seconds of this preparation; the SubagentStart hook binds the started child to the prepared state and the SubagentStop hook host-commits its work. After spawning, call wait_agent with timeout_ms >= 240000 (4 minutes) and do NOT busy-poll git status/cat/rg while the worker is running (>2 passive probes are blocked with GUARD-ORCHESTRATOR-BUSY-POLL). If the window passes first, run prepare again (it reuses the prepared state while the window is open).`,
++    next: `Call spawn_agent now with exactly spawn_agent.agent_type and spawn_agent.message (${pointer ? `the pointer to the verified briefing file ${briefing}, which must stay unchanged until the child has stopped; the SubagentStop hook refuses the host commit of a changed file` : "the verified briefing bytes"})${spawnCall === null ? "" : ", and the model and reasoning_effort that spawnCall names (the briefing's own binding)"} within ${bindWindowSeconds} seconds of this preparation; the SubagentStart hook binds the started child to the prepared state and the SubagentStop hook host-commits its work. After spawning, call wait_agent with timeout_ms >= 240000 (4 minutes) and do NOT busy-poll git status/cat/rg while the worker is running (>2 passive probes are blocked with GUARD-ORCHESTRATOR-BUSY-POLL). If the window passes first, run prepare again (it reuses the prepared state while the window is open).`,
+     modelCalls: 0 };
+ }
+ 
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs b/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
+index bbe0a6478fccbce745a93a277b7cf184a5dc372c..eaa514827a7ef7e71b62578c563270dfb23eb4ef 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
+@@ -353,7 +353,7 @@ export function generateDispatchBinding(options, deps = {}) {
+     const readNote = options.reconNote === undefined ? null : readRepoFile(root, options.reconNote);
+     if (readNote === null || readNote.toString("utf8").trim() === "") {
+       const fault = options.reconNote === undefined ? "none was given" : `${options.reconNote} is not a non-empty regular file under --root`;
+-      soft("DBG-RECON-REQUIRED", `slice ${dispatchId} re-dispatches item ${itemId}, whose earlier attempt ${wrongPremise.join(", ")} the governed queue cancelled as wrong-premise (${CANCEL_CLASS_HELP["wrong-premise"]}); a new briefing built on the same premise repeats that stop, so it must carry a recon note and ${fault}. repair: write a recon note (what the earlier attempt assumed, what the code or Spec actually shows, the corrected premise) under ${RECON_NOTE_PREFIXES.join(" or ")}, add it to the briefing package as "reconNote": "<repository-relative path>" (for the binding command: --recon-note <path>), and regenerate the briefing. This duty ends once a slice of item ${itemId} has been delivered (integrated into the candidate): after that no recon note is needed for this item`);
++      soft("DBG-RECON-REQUIRED", `slice ${dispatchId} re-dispatches item ${itemId}, whose earlier attempt ${wrongPremise.join(", ")} the governed queue cancelled as wrong-premise (${CANCEL_CLASS_HELP["wrong-premise"]}); a new briefing built on the same premise repeats that stop, so it must carry a recon note and ${fault}. repair: write a recon note (what the earlier attempt assumed, what the code or Spec actually shows, the corrected premise) under ${RECON_NOTE_PREFIXES.join(" or ")}, add it to the briefing package as "reconNote": "<repository-relative path>" (for the binding command: --recon-note <path>), and regenerate the briefing. Concretely, for this dispatch: write ${RECON_NOTE_PREFIXES[0]}recon-${dispatchId}.md, then add "reconNote": "${RECON_NOTE_PREFIXES[0]}recon-${dispatchId}.md" to the package (binding command: --recon-note ${RECON_NOTE_PREFIXES[0]}recon-${dispatchId}.md); no script writes the recon note: create the file with your file-write tool. This duty ends once a slice of item ${itemId} has been delivered (integrated into the candidate): after that no recon note is needed for this item`);
+     }
+   }
+ 
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+index e091faff151e1bef95c96ba559ac05476bbf05db..b53966700c1907164403daaab87e95033765365e 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+@@ -1576,6 +1576,20 @@ test("D75 A a re-dispatch of a slice whose earlier attempt was cancelled wrong-p
+   assert.equal(result.skeleton, undefined);
+ });
+ 
++// C73 S4a (AC-264 closest accepted criterion; greenfield 2026-11-30): DBG-RECON-REQUIRED did not say which recon artifact, nor how it is produced.
++test("C73 S4a: DBG-RECON-REQUIRED names the exact recon artifact path, the package field and flag that carry it, and that no script writes it", async () => {
++  const { runDispatchBriefing } = await lib();
++  const fx = makeFixture();
++  const result = runDispatchBriefing(argvOf(fx), withRows(fx, [cancelledRow("wrong-premise")]));
++  assert.equal(result.code, "DBG-RECON-REQUIRED", result.message);
++  assert.ok(result.message.includes(`"reconNote": "${RECON_REL}"`), `the exact package line for ${RECON_REL}: ${result.message}`);
++  assert.ok(result.message.includes(`--recon-note ${RECON_REL}`), "the exact flag of the binding command");
++  assert.match(result.message, /no script writes the recon note: create the file with your file-write tool/u);
++  const named = runDispatchBriefing(argvOf(fx, {}, ["--recon-note", "scratch/mine.md"]), withRows(fx, [cancelledRow("wrong-premise")]));
++  assert.ok(named.message.includes("scratch/mine.md is not a non-empty regular file"), "a path the caller gave stays the path the refusal names");
++  assert.ok(named.message.includes(`"reconNote": "${RECON_REL}"`), "the suggested path is still printed");
++});
++
+ test("D75 A an existing, non-empty recon note admits the re-dispatch and changes nothing else in the binding", async () => {
+   const { runDispatchBriefing } = await lib();
+   const fx = makeFixture();
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+index 334d077576c60e2aa57e83f790f8830c850f61ec..6c4724461607bcd3c35133825bbbe03a49a3343a 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+@@ -138,6 +138,28 @@ function packageRunner(root, packagePath, deps) {
+   try { return JSON.parse((deps.readFile ?? readFileSync)(resolve(root, packagePath), "utf8")).runner ?? "claude"; } catch { return "claude"; }
+ }
+ 
++const NOT_RUNNABLE_CODE = "DBG-MODULE-NOT-RUNNABLE";
++const UNREADABLE_HEAL_REASON = "re-read the accepted results of delivered slices after a plugin update or a stale registry";
++const WAITS_FOR = /\bwaits for (.+?), which (?:has|have) no accepted result yet/u;
++const isAttemptOf = (entry, id) => entry === id || (entry.startsWith(`${id}-r`) && /^\d+$/u.test(entry.slice(id.length + 2)));
++
++/** C73 S4a: do ALL slices a module waits for appear in the history under a `Dispatch: <id> (goldfish)` trailer? Only the trailer read of the queue's commit evidence (it also checks base and scope); a git fault proves nothing: false. */
++function acceptedResultUnreadable(run, finding) {
++  const ids = (WAITS_FOR.exec(String(finding?.message ?? ""))?.[1] ?? "").split(", ").filter(Boolean);
++  if (ids.length === 0) return false;
++  const logged = run("git", ["log", "--no-merges", "--fixed-strings", "--grep=(goldfish)", "--format=%(trailers:key=Dispatch,valueonly,separator=%x0a)"]);
++  if (logged.status !== 0) return false;
++  const delivered = String(logged.stdout ?? "").split("\n").map((line) => /^(\S+) \(goldfish\)$/u.exec(line.trim())?.[1]).filter((entry) => typeof entry === "string");
++  return ids.every((id) => delivered.some((entry) => isAttemptOf(entry, id)));
++}
++
++function unreadableRepair(repair, root, healRan) {
++  const note = `the slices it waits for carry host commits with the Dispatch: <id> (goldfish) trailer (a read of the history by trailer: it does not check the slice's base commit or write scope, which the queue's own evidence does)`;
++  if (healRan) return `${repair ?? ""}; ${note}, and the heal (routine-repair run heal) was run by this command and released nothing: the accepted results are still missing, so the repair above stands (the commits may belong to an earlier feature or an attempt the queue does not count)`;
++  const heal = `node ${shellWord(scriptPath("routine-repair.mjs"))} run heal --root ${shellWord(root)} --reason "${UNREADABLE_HEAL_REASON}"`;
++  return `${repair ?? ""}; ${note}, so the missing result is probably unreadable (a plugin update or a stale registry) rather than undelivered; if they were delivered, the repair is: ${heal} (--no-goldfish-running only when no Goldfish runs: adding it to this command heals once itself), then run this command again`;
++}
++
+ function healCommand(warning) { return /\bnode\s+\S*routine-repair\.mjs\b.*$/u.exec(String(warning?.message ?? ""))?.[0] ?? null; }
+ 
+ export function prepareGoldfishDispatch({ root, packagePath, out = null, noGoldfishRunning = false }, deps = {}) {
+@@ -156,9 +178,28 @@ export function prepareGoldfishDispatch({ root, packagePath, out = null, noGoldf
+     beforeDispatch = null;
+     probe = step("dispatch-briefing.mjs", probeArgv);
+   }
++  // C73 S4a: DBG-MODULE-NOT-RUNNABLE for slices that carry integrated host commits means the accepted results cannot be read (a plugin update, a stale registry); the queue's own heal is the one repair.
++  const findingsOf = () => (Array.isArray(probe.value?.findings) ? probe.value.findings : []);
++  const notRunnable = () => findingsOf().find((entry) => entry?.code === NOT_RUNNABLE_CODE);
++  let unreadable = false;
++  let healRan = false;
++  if (probe.value?.ready !== true && notRunnable() !== undefined) {
++    unreadable = acceptedResultUnreadable(run, notRunnable());
++    if (unreadable && noGoldfishRunning === true) {
++      const repaired = step("routine-repair.mjs", ["run", "heal", "--root", root, "--reason", UNREADABLE_HEAL_REASON]);
++      if (repaired.exit !== 0) return stopped(verb, "heal", asReason(repaired), "PREP-HEAL-FAILED");
++      healRan = true;
++      probe = step("dispatch-briefing.mjs", probeArgv);
++    }
++  }
+   if (probe.value?.ready !== true) {
+-    const findings = Array.isArray(probe.value?.findings) ? probe.value.findings : [];
+-    return stopped(verb, "probe", findings[0] ?? asReason(probe), "PREP-PROBE-FAILED", { findings });
++    const stillUnreadable = unreadable && notRunnable() !== undefined;
++    const findings = findingsOf().map((entry) => (stillUnreadable && entry === notRunnable() ? { ...entry, repair: unreadableRepair(entry.repair, root, healRan) } : entry));
++    const answer = stopped(verb, "probe", findings[0] ?? asReason(probe), "PREP-PROBE-FAILED", { findings });
++    // C73 S4a: every finding of the probe in one refusal: the count and each repair in order (the stop keeps the first finding's code, reason and repair).
++    const stopExtra = { ...(stillUnreadable ? { cause: "accepted-result-unreadable", ...(healRan ? { healRan: true } : {}) } : {}),
++      ...(findings.length > 1 ? { findingCount: findings.length, repairSteps: findings.map((entry, index) => `(${index + 1}) ${entry?.code ?? "finding"}: ${entry?.repair ?? entry?.message ?? ""}`) } : {}) };
++    return Object.keys(stopExtra).length === 0 ? answer : { ...answer, stop: { ...answer.stop, ...stopExtra } };
+   }
+   const briefing = out ?? `scratch/${basename(packagePath).replace(/\.json$/u, "").replace(/\.package$/u, "")}.briefing.md`;
+   const built = step("dispatch-briefing.mjs", ["build", "--package", packagePath, "--out", briefing, "--root", root]);
+@@ -169,7 +210,7 @@ export function prepareGoldfishDispatch({ root, packagePath, out = null, noGoldf
+   if (runner === "codex") {
+     const prepared = step("codex-native-dispatch-prepare.mjs", ["prepare", "--root", root, "--briefing", briefing]);
+     if (prepared.exit !== 0 || !["prepared", "not-applicable"].includes(prepared.value?.status)) return stopped(verb, "codex-prepare", asReason(prepared), "PREP-CODEX-PREPARE-FAILED");
+-    return outcome(verb, "ready", { ...common, recommendedWaitTimeoutMs: 240000, next: { tool: "spawn_agent", ...prepared.value.spawn_agent, ...(prepared.value.bindWindowSeconds === undefined ? {} : { bindWindowSeconds: prepared.value.bindWindowSeconds }), ...(typeof prepared.value.briefingDeliveryNote === "string" ? { briefingDeliveryNote: prepared.value.briefingDeliveryNote } : {}), note: prepared.value.next ?? null } });
++    return outcome(verb, "ready", { ...common, recommendedWaitTimeoutMs: 240000, next: { tool: "spawn_agent", ...prepared.value.spawn_agent, ...(prepared.value.bindWindowSeconds === undefined ? {} : { bindWindowSeconds: prepared.value.bindWindowSeconds }), ...(typeof prepared.value.briefingDeliveryNote === "string" ? { briefingDeliveryNote: prepared.value.briefingDeliveryNote } : {}), ...(typeof prepared.value.spawnCall === "string" ? { spawnCall: prepared.value.spawnCall } : {}), note: prepared.value.next ?? null } });
+   }
+   if (runner === "antigravity") {
+     return outcome(verb, "ready", { ...common, next: { tool: "invoke_subagent", arguments: "flat, one child per call: TypeName is the bare role name, Model is \"flash\", Prompt is the briefing file verbatim including its final newline, Workspace is \"branch\" (a code-writing child runs in its own worktree; AGY-NATIVE-WORKSPACE-NOT-ISOLATED refuses any other)", briefing, watchdogHint: "After invoking the subagent, set a one-shot schedule timer (e.g. DurationSeconds: 420, TimerCondition: 'any') so a silent child stall wakes the coordinator automatically.", cleanupHint: "After agy-native-integrate.mjs lands and commits the child's work (or the child is discarded), call manage_subagents(Action: \"kill\", ConversationIds: [\"<childId>\"]) so Antigravity deletes its branched worktree immediately (logs and artifacts are preserved).", reference: "skills/pipeline-start/references/antigravity-native-dispatch.md" } });
+@@ -589,6 +630,11 @@ const SINGLE_FLAGS = { goldfish: { "--root": "root", "--package": "packagePath",
+   "critic-round prepare": { ...CRITIC_FLAGS, "--effort": "effort", "--session-label": "sessionLabel", "--agent-type": "agentType", "--route-id": "routeId", "--adapter": "adapter", "--provider": "provider" },
+   "critic-round close": { "--root": "root", "--folder": "folder", "--message-file": "messageFile" } };
+ 
++// C73 S4a: the flags a verb takes besides its SINGLE_FLAGS entries (repeated or switch flags); the parser and its unknown-flag refusal read this one table.
++const CRITIC_EXTRA_FLAGS = ["--guardrail", "--evidence"];
++const EXTRA_FLAGS = { goldfish: ["--no-goldfish-running"], critic: CRITIC_EXTRA_FLAGS, "critic-round prepare": CRITIC_EXTRA_FLAGS, "critic-fill": ["--fill"], "design-review": ["--companion"],
++  "critic-round close": ["--allow-caller-authored-fallback", "--stage", "--release"] };
++
+ // C71-P (W-T10, AC-264): the flags each verb requires, with their expected form; the refusal names every missing or invalid one at once (lib/argument-findings.mjs).
+ const SPEC_BASE_CANDIDATE = [{ flag: "--spec", form: "<path>" }, { flag: "--base", form: "<ref>" }, { flag: "--candidate", form: "<full commit id>" }];
+ const REQUIRED_FLAGS = { goldfish: [{ flag: "--package", form: "<package.json>" }], critic: SPEC_BASE_CANDIDATE, "critic-round prepare": SPEC_BASE_CANDIDATE,
+@@ -733,6 +779,8 @@ export function parsePrepareDispatchArgv(argv) {
+     if (flagKey === "critic-round close" && flag === "--stage") { options.stage = true; continue; }
+     if (flagKey === "critic-round close" && flag === "--release") { options.release = true; continue; }
+     if (flag === "--print-template") { options.printTemplate = true; continue; }
++    // C73 S4a: an unknown flag is refused before its value is read, and the refusal lists what the verb does accept (a guessed --runner cost a run per runner).
++    if (!Object.hasOwn(SINGLE_FLAGS[flagKey] ?? {}, flag) && !(EXTRA_FLAGS[flagKey] ?? []).includes(flag)) return { error: `unknown flag ${flag}; accepted flags: ${[...Object.keys(SINGLE_FLAGS[flagKey] ?? {}), ...(EXTRA_FLAGS[flagKey] ?? []), "--print-template"].join(" ")}` };
+     const value = flags[index + 1];
+     if (value === undefined || value.startsWith("--")) return { error: `${flag} needs a value` };
+     index += 1;
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+index 92584184f54561b022a69a8d3b5dceb583351064..e267c5d59566afb7ce69202e01641b32b5dc6f4b 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+@@ -1384,3 +1384,103 @@ test("C72 W5-A: --feature-id is read as --feature by design-review and reader-re
+   assert.match(parsePrepareDispatchArgv(["critic", "--root", ROOT, "--feature-id", "x"]).error, /unknown flag --feature-id/u, "no other verb takes it");
+   assert.match(parsePrepareDispatchArgv(["goldfish", "--root", ROOT, "--feature-id", "x"]).error, /unknown flag --feature-id/u);
+ });
++
++// --- C73 S4a (AC-264 closest accepted criterion; greenfield 2026-11-30, 070_15 on three runners): dispatch preparation names every gap at once and the exact spawn. ---
++
++test("C73 S4a: an unknown flag names every flag the verb accepts, whether or not it came with a value", () => {
++  const cases = [
++    [["goldfish"], ["--root", "--package", "--out", "--no-goldfish-running", "--print-template"]],
++    [["critic"], ["--root", "--spec", "--base", "--candidate", "--guardrail", "--evidence", "--label", "--print-template"]],
++    [["critic-fill"], ["--root", "--briefing", "--fill"]],
++    [["design-review"], ["--feature", "--prd", "--spec", "--companion", "--out"]],
++    [["critic-round", "close"], ["--folder", "--message-file", "--release", "--stage", "--allow-caller-authored-fallback"]],
++  ];
++  for (const [verb, accepted] of cases) {
++    for (const tail of [["--runner", "claude"], ["--runner"]]) {
++      const where = `${verb.join(" ")} ${tail.join(" ")}`;
++      const error = parsePrepareDispatchArgv([...verb, "--root", ROOT, ...tail]).error;
++      assert.match(error, /^unknown flag --runner; accepted flags: /u, where);
++      for (const flag of accepted) assert.ok(error.includes(flag), `${where}: names ${flag} in ${error}`);
++      const refused = runPrepareDispatch([...verb, "--root", ROOT, ...tail], {});
++      assert.equal(refused.stop.code, "PREP-ARGUMENT", where);
++      assert.ok(refused.stop.reason.includes(accepted[1]), `${where}: the answer carries the list`);
++    }
++  }
++  assert.match(parsePrepareDispatchArgv(["goldfish", "--root", ROOT, "--package", "p.json", "--runner", "claude"]).error, /unknown flag --runner/u, "a known flag before it changes nothing");
++});
++
++test("C73 S4a: a probe with several findings stops once with all of them, ordered, each with its own repair; one finding keeps the old shape", () => {
++  const last = `${"y".repeat(1800)} END-OF-LAST-REPAIR`;
++  const findings = [{ code: "A", message: "first", repair: "fix a" }, { code: "B", message: "second", repair: "fix b" }, { code: "C", message: "third", repair: last }];
++  const steps = stub({ "dispatch-briefing.mjs probe": no({ ready: false, findings, warnings: [] }) });
++  const result = prepareGoldfishDispatch(input, { ...withRunner("claude"), runCommand: steps.runCommand });
++  assert.equal(result.stop.code, "A", "the first finding's code stays the stop code (lock handling and callers key on it)");
++  assert.equal(result.stop.repair, "fix a");
++  assert.equal(result.stop.findingCount, 3);
++  assert.deepEqual(result.stop.repairSteps.slice(0, 2), ["(1) A: fix a", "(2) B: fix b"]);
++  assert.ok(result.stop.repairSteps[2].startsWith("(3) C: ") && result.stop.repairSteps[2].endsWith("END-OF-LAST-REPAIR"), "the last repair is whole, not cut");
++  assert.deepEqual(result.findings, findings);
++  const single = prepareGoldfishDispatch(input, { ...withRunner("claude"), runCommand: stub({ "dispatch-briefing.mjs probe": no({ ready: false, findings: [findings[0]], warnings: [] }) }).runCommand });
++  assert.equal(Object.hasOwn(single.stop, "findingCount"), false);
++  assert.equal(Object.hasOwn(single.stop, "repairSteps"), false);
++});
++
++const NOT_RUNNABLE_TEXT = "module api is in wave 1 and waits for slice-core, slice-ui, which have no accepted result yet; repair: deliver and integrate slice-core, slice-ui first";
++const NOT_RUNNABLE = { code: "DBG-MODULE-NOT-RUNNABLE", check: "module-scope", message: NOT_RUNNABLE_TEXT, repair: "repair: deliver and integrate slice-core, slice-ui first" };
++const BLOCKED = no({ ready: false, findings: [NOT_RUNNABLE], warnings: [] });
++const trailers = (...ids) => ({ status: 0, stdout: `${ids.map((id) => `${id} (goldfish)`).join("\n")}\n`, stderr: "" });
++
++test("C73 S4a: DBG-MODULE-NOT-RUNNABLE for slices that carry integrated host commits names the one repair, with the root; slices without such commits keep the plain refusal", () => {
++  const evidence = stub({ "dispatch-briefing.mjs probe": BLOCKED, "git log": trailers("slice-core", "slice-ui-r2", "unrelated") });
++  const result = prepareGoldfishDispatch(input, { ...withRunner("claude"), runCommand: evidence.runCommand });
++  assert.equal(result.status, "stopped");
++  assert.equal(result.stop.code, "DBG-MODULE-NOT-RUNNABLE");
++  assert.equal(result.stop.cause, "accepted-result-unreadable");
++  assert.match(result.stop.repair, /routine-repair\.mjs run heal --root \S+ --reason "[^"]+"/u);
++  assert.ok(result.stop.repair.includes(ROOT), "the exact root, not a placeholder");
++  assert.match(result.stop.repair, /--no-goldfish-running only when no Goldfish runs/u);
++  assert.match(result.stop.repair, /plugin update/u);
++  assert.match(result.stop.repair, /probably unreadable[^;]*rather than undelivered; if they were delivered, the repair is/u, "hedged: a trailer in the history is not the queue's full evidence");
++  assert.equal(result.findings[0].repair, result.stop.repair, "the finding list says the same");
++  assert.equal(evidence.keys().includes("routine-repair.mjs run"), false, "without --no-goldfish-running nothing is healed by this command");
++  const partial = stub({ "dispatch-briefing.mjs probe": BLOCKED, "git log": trailers("slice-core") });
++  const plain = prepareGoldfishDispatch(input, { ...withRunner("claude"), runCommand: partial.runCommand });
++  assert.deepEqual(plain.stop, { step: "probe", code: NOT_RUNNABLE.code, reason: NOT_RUNNABLE.message, repair: NOT_RUNNABLE.repair }, "one waited-for slice without a commit: the slice really is not delivered");
++  const none = stub({ "dispatch-briefing.mjs probe": BLOCKED, "git log": { status: 0, stdout: "", stderr: "" } });
++  assert.equal(prepareGoldfishDispatch(input, { ...withRunner("claude"), runCommand: none.runCommand }).stop.repair, NOT_RUNNABLE.repair);
++  const fault = stub({ "dispatch-briefing.mjs probe": BLOCKED, "git log": { status: 128, stdout: "", stderr: "fatal" } });
++  assert.equal(prepareGoldfishDispatch(input, { ...withRunner("claude"), runCommand: fault.runCommand }).stop.repair, NOT_RUNNABLE.repair, "a git fault proves nothing, so the refusal stays plain");
++});
++
++test("C73 S4a: with --no-goldfish-running the unreadable accepted results are healed once, the probe runs again, and a still blocked module stops naming that the heal ran", () => {
++  const healed = stub({ "dispatch-briefing.mjs probe": (count) => (count === 1 ? BLOCKED : ok(READY)), "git log": trailers("slice-core", "slice-ui"), "routine-repair.mjs run": ok({ status: "ok" }), "dispatch-briefing.mjs build": ok(BUILT) });
++  const ready = prepareGoldfishDispatch({ ...input, noGoldfishRunning: true }, { ...withRunner("claude"), runCommand: healed.runCommand });
++  assert.equal(ready.status, "ready");
++  assert.deepEqual(healed.keys(), ["dispatch-briefing.mjs probe", "git log", "routine-repair.mjs run", "dispatch-briefing.mjs probe", "dispatch-briefing.mjs build"]);
++  const heal = healed.calls.find((call) => call.key === "routine-repair.mjs run").argv;
++  assert.deepEqual(heal.slice(1, 4), ["run", "heal", "--root"]);
++  assert.ok(heal.includes("--reason") && !heal.includes("--no-goldfish-running"), "the heal is the registry's own and nothing else is passed");
++  const still = stub({ "dispatch-briefing.mjs probe": BLOCKED, "git log": trailers("slice-core", "slice-ui"), "routine-repair.mjs run": ok({ status: "ok" }) });
++  const stuck = prepareGoldfishDispatch({ ...input, noGoldfishRunning: true }, { ...withRunner("claude"), runCommand: still.runCommand });
++  assert.equal(stuck.status, "stopped");
++  assert.equal(stuck.stop.cause, "accepted-result-unreadable");
++  assert.equal(stuck.stop.healRan, true);
++  assert.match(stuck.stop.repair, /released nothing/u, "says the heal ran and did not help");
++  assert.ok(stuck.stop.repair.startsWith(NOT_RUNNABLE.repair), "the plain repair stands");
++  assert.doesNotMatch(stuck.stop.repair, /run heal --root/u, "the heal is not prescribed again after it ran");
++  assert.match(stuck.stop.repair, /does not check the slice's base commit or write scope/u, "the trailer read is not oversold");
++  assert.deepEqual(still.keys(), ["dispatch-briefing.mjs probe", "git log", "routine-repair.mjs run", "dispatch-briefing.mjs probe"], "one heal, one more probe, never a loop");
++  const failed = stub({ "dispatch-briefing.mjs probe": BLOCKED, "git log": trailers("slice-core", "slice-ui"), "routine-repair.mjs run": no({ code: "RR-X", reason: "heal refused" }) });
++  const refused = prepareGoldfishDispatch({ ...input, noGoldfishRunning: true }, { ...withRunner("claude"), runCommand: failed.runCommand });
++  assert.equal(refused.stop.step, "heal");
++  assert.equal(refused.stop.code, "RR-X");
++});
++
++test("C73 S4a: the Codex preparation's copyable spawn call (agent type, model, reasoning effort) reaches the ready answer", () => {
++  const spawnCall = "spawn_agent(agent_type=\"worker\", model=\"gpt-5.9\", reasoning_effort=\"high\", fork_turns=\"none\", message=<the briefing>)";
++  const steps = stub({ "dispatch-briefing.mjs probe": ok(READY), "dispatch-briefing.mjs build": ok({ ...BUILT, dispatchCall: { tool: "spawn_agent" } }),
++    "codex-native-dispatch-prepare.mjs prepare": ok({ status: "prepared", spawn_agent: { agent_type: "worker", message: "text", fork_turns: "none" }, spawnCall, next: "call it" }) });
++  const result = prepareGoldfishDispatch(input, { ...withRunner("codex"), runCommand: steps.runCommand });
++  assert.equal(result.next.spawnCall, spawnCall);
++  assert.equal(result.next.agent_type, "worker", "the existing fields are unchanged");
++});

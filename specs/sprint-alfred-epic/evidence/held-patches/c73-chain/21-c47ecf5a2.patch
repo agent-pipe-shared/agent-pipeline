@@ -1,0 +1,517 @@
+diff --git a/plugins/pipeline-core/hooks/codex-session-start-hint.mjs b/plugins/pipeline-core/hooks/codex-session-start-hint.mjs
+index 4ae47cf6aa6767d54a43a47e092d79b28a4df9a2..e5aaf53a6b6294b70c6a6005af358eb5454353df 100644
+--- a/plugins/pipeline-core/hooks/codex-session-start-hint.mjs
++++ b/plugins/pipeline-core/hooks/codex-session-start-hint.mjs
+@@ -192,7 +192,7 @@ export function sessionStartDecision(projectDir = process.cwd(), exists = exists
+     };
+   }
+   const message =
+-    "Agent Pipeline is available as an optional project workflow, but it is not active in this folder. Run the pipeline-start skill before any project work: its preflight is read-only in this folder and carries the exact question to relay, so the user is asked once and not first in your own words.";
++    "Agent Pipeline is available as an optional project workflow, but it is not active in this folder. Ask once at the start: run the pipeline-start skill before Pipeline work; its preflight is read-only in this folder and carries the exact question to relay, so the user is asked once and not first in your own words.";
+   return {
+     governed,
+     message,
+@@ -200,8 +200,9 @@ export function sessionStartDecision(projectDir = process.cwd(), exists = exists
+       message,
+       "Ask no consent question of your own, neither before that preflight result nor beside it: its consentQuestion is the only one, and it already says what Agent Pipeline is.",
+       "Relay its textByLanguage entry for the user's language (consentQuestion.text when that language has no entry) verbatim in one message, then end that turn and wait.",
+-      "Before an explicit affirmative answer, run only that preflight: do not execute its nextAction, inspect or plan onboarding, initialize Git, or change project files.",
++      "Before an explicit affirmative answer, run only that preflight: do not execute its nextAction, inspect or plan onboarding, initialize Git, or change project files. This holds only while the question is open (asked, not yet answered).",
+       "After consent, execute the returned nextAction; the one yes covers the steps the question names, and the remaining onboarding questions arrive together as one batch.",
++      "A decline ends the Pipeline's say in this folder: record it once with the preflight's declineRecordAction (the user's words in --quote), then do the user's task natively at once, with no Pipeline gate, no Goldfish and no question again.",
+       "Reply in the user's language.",
+     ].join(" "),
+   };
+diff --git a/plugins/pipeline-core/hooks/codex-session-start-hint.test.mjs b/plugins/pipeline-core/hooks/codex-session-start-hint.test.mjs
+index 83ec80635c823c39225fe28739e4e97cf0f54e0d..5e4c1f33db2ce324e792725fd2f8d40a2777d1f7 100644
+--- a/plugins/pipeline-core/hooks/codex-session-start-hint.test.mjs
++++ b/plugins/pipeline-core/hooks/codex-session-start-hint.test.mjs
+@@ -5,7 +5,9 @@ import { registerTestCaseCompletion } from "../lib/test-case-completion.mjs";
+ import { after as afterTests } from "node:test";
+ import assert from "node:assert/strict";
+ import { spawnSync } from "node:child_process";
+-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
++import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
++import { fileURLToPath } from "node:url";
++import { observePipelineStartPreflight } from "../lib/pipeline-start-preflight-observe-core.mjs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import { createGovernanceScopeController } from "../lib/governance-scope.mjs";
+@@ -47,7 +49,13 @@ cases.push({ id: "SSH001", name: "optional workflow remains inert and explains i
+   optional = sessionStartDecision(root);
+   assert.equal(optional.governed, false);
+   assert.match(optional.message, /optional project workflow/u);
+-  assert.match(optional.message, /before any project work/u);
++  // C73 S12 (AC-264): the hint asks once at the start and binds only Pipeline work, never "any project work" (a declined folder was left unable to build anything).
++  assert.match(optional.message, /Ask once at the start/u);
++  assert.match(optional.message, /before Pipeline work/u);
++  assert.doesNotMatch(optional.message, /before any project work/u);
++  assert.match(optional.context, /only while the question is open/u);
++  assert.match(optional.context, /declineRecordAction/u);
++  assert.match(optional.context, /natively at once/u);
+   assert.doesNotMatch(optional.message, /before running any Pipeline command/u);
+   // One consent question: the hint routes to the preflight's question and never asks a first one in the agent's own words.
+   assert.match(optional.context, /Ask no consent question of your own/u);
+@@ -453,5 +461,44 @@ cases.push({ id: "SSH009", name: "greenfield intake without resume card stays by
+   console.log("codex-session-start-hint: 49 passed");
+ 
+ } });
++// C73 S12 (AC-264): the decline is recorded through the command the preflight PRINTS, and afterwards the start hint of every runner stays silent: a
++// declined folder is never asked again (Claude and Codex share this hook with `--runner`, Antigravity calls sessionStartDecision from its own hook).
++function mainStdout(options) {
++  let stdout = "";
++  const originalWrite = process.stdout.write;
++  process.stdout.write = (chunk) => { stdout += chunk; return true; };
++  try { main(options); } finally { process.stdout.write = originalWrite; }
++  return stdout;
++}
++cases.push({ id: "SSH010", name: "after the printed decline command ran, the Claude, Codex and Antigravity start hints stay silent", run: () => {
++  const folder = realpathSync(mkdtempSync(join(tmpdir(), "codex-session-start-decline-")));
++  const home = realpathSync(mkdtempSync(join(tmpdir(), "codex-session-start-decline-home-")));
++  const agyHook = fileURLToPath(new URL("./antigravity-start-hint.mjs", import.meta.url));
++  // A fresh native session id per run: an already delivered once-per-session hint would also answer `{}` and prove nothing.
++  const runAgy = (id) => spawnSync(process.execPath, [agyHook], { input: JSON.stringify({ invocationNum: 1, workspacePaths: [folder], conversationId: id }), encoding: "utf8", env: { ...process.env, HOME: home, USERPROFILE: home } });
++  try {
++    const init = spawnSync("git", ["init", "-q"], { cwd: folder, encoding: "utf8" });
++    assert.equal(init.status, 0, init.stderr);
++    // Before the decline every runner still delivers the one question hint.
++    for (const runner of ["claude", "codex"]) assert.match(mainPayload({ projectDir: folder, runner }).hookSpecificOutput.additionalContext, /pipeline-start/u, runner);
++    assert.match(sessionStartDecision(folder, undefined, "agy-decline-1", "antigravity").context, /pipeline-start/u);
++    assert.match(JSON.parse(runAgy("agy-decline-1").stdout).injectSteps[0].ephemeralMessage, /pipeline-start/u);
++
++    const printed = observePipelineStartPreflight({ cwd: folder });
++    assert.equal(printed.status, "pipeline-governance-inactive");
++    assert.ok(printed.declineRecordAction, "the preflight prints the decline command");
++    const argv = printed.declineRecordAction.argv.map((entry) => (entry === "<the-user-answer-verbatim>" ? "nein nicht installieren" : entry));
++    const run = spawnSync(printed.declineRecordAction.executable, argv, { encoding: "utf8" });
++    assert.equal(run.status, 0, run.stderr);
++
++    assert.equal(observePipelineStartPreflight({ cwd: folder }).status, "pipeline-governance-declined");
++    for (const runner of ["claude", "codex"]) assert.equal(mainStdout({ projectDir: folder, runner }), "", `${runner}: no hint in a declined folder`);
++    assert.deepEqual(sessionStartDecision(folder, undefined, "agy-decline-1", "antigravity"), { governed: false, message: "", context: "" });
++    assert.equal(runAgy("agy-decline-2").stdout, "{}\n", "antigravity: no hint in a declined folder");
++  } finally {
++    rmSync(folder, { recursive: true, force: true });
++    rmSync(home, { recursive: true, force: true });
++  }
++} });
+ afterTests(() => rmSync(root, { recursive: true, force: true }));
+ registerTestCaseCompletion({ cases, fd: 3, maxBytes: 65536 });
+diff --git a/plugins/pipeline-core/lib/governance-scope.mjs b/plugins/pipeline-core/lib/governance-scope.mjs
+index 8a14919b5fd3f9fa5d9dd47eead70dd08610e5d0..01d8da5e2ccccfba80b98997893051875f5ad48e 100644
+--- a/plugins/pipeline-core/lib/governance-scope.mjs
++++ b/plugins/pipeline-core/lib/governance-scope.mjs
+@@ -328,15 +328,19 @@ export function createGovernanceScopeController({hostStateRoot=join(homedir(),'.
+       return observeFailure(freeze({...observation(ctx,null,dedicated||legacyActive?'unverifiable-active':'inactive',[typeof e.code==='string'&&/^GS-/.test(e.code)?e.code:'GS-UNAVAILABLE']),hintAllowed:false}),e);
+     }
+   }
+-  function planDecision({rootDir,decision,by}={}){
+-    if(!['enroll','decline'].includes(decision)||typeof by!=='string'||!by.trim()||by.length>256||/[\x00-\x1f]/.test(by))fail('GS-DECISION');
++  // C73 S12: `cleanOnly` (decline only) binds the plan to a folder that has NEVER enrolled: apply refuses over any record, any legacy enrollment signal or an unverifiable
++  // state, so a user's decline of a fresh folder can never stand an enrolled root's guards down. It is a request flag, not part of the plan payload.
++  const cleanInactive=o=>o.state==='inactive'&&o.record===null&&o.provenance.kind==='none';
++  function planDecision({rootDir,decision,by,cleanOnly=false}={}){
++    if(!['enroll','decline'].includes(decision)||typeof by!=='string'||!by.trim()||by.length>256||/[\x00-\x1f]/.test(by)||typeof cleanOnly!=='boolean'||cleanOnly&&decision!=='decline')fail('GS-DECISION');
+     const ctx=physicalContext(rootDir),before=inspect(ctx);const payload={schema:GOVERNANCE_DECISION_PLAN_SCHEMA,root:ctx.root,scopeKey:ctx.scopeKey,repositoryKind:ctx.repositoryKind,rootIdentity:ctx.rootIdentity,commonIdentity:ctx.commonIdentity,decision,by,preimageSha256:before.raw?.sha256??null};
+-    const plan=freeze({...payload,planSha256:digest(JSON.stringify(payload))});plans.set(plan,{ctx,before,history:decision==='enroll'?enrollmentHistory(ctx):null,serialized:JSON.stringify(plan)});return plan;
++    const plan=freeze({...payload,planSha256:digest(JSON.stringify(payload))});plans.set(plan,{ctx,before,history:decision==='enroll'?enrollmentHistory(ctx):null,serialized:JSON.stringify(plan),cleanOnly});return plan;
+   }
+   function applyDecision(plan,{activate=false,planSha256}={}){
+     const known=plans.get(plan);if(!activate||!known||JSON.stringify(plan)!==known.serialized||planSha256!==plan.planSha256)fail('GS-PLAN');
+     const ctx=physicalContext(plan.root);if(JSON.stringify(ctx)!==JSON.stringify(known.ctx))fail('GS-SCOPE-DRIFT');
+     const current=inspect(ctx);if(current.raw?.sha256!==known.before.raw?.sha256)fail('GS-PREIMAGE-DRIFT');
++    if(known.cleanOnly&&!cleanInactive(current))fail('GS-DECLINE-NOT-CLEAN');
+     if(plan.decision==='enroll'&&current.state==='active'){if(ctx.common)persistPositiveProof(ctx,plan);plans.delete(plan);return observe({rootDir:ctx.root});}
+     if(plan.decision==='enroll'&&current.state==='unverifiable-active')fail('GS-ACTIVE-UNVERIFIABLE');
+     const history=plan.decision==='enroll'?enrollmentHistory(ctx):null;
+@@ -356,6 +360,7 @@ export function createGovernanceScopeController({hostStateRoot=join(homedir(),'.
+     try{
+       physical(dirname(target),{directory:true});fd=openSync(lock,constants.O_CREAT|constants.O_EXCL|constants.O_WRONLY|(constants.O_NOFOLLOW??0),0o600);locked=true;lockIdentity=identity(fstatSync(fd));
+       const afterLock=inspect(ctx);if(afterLock.raw?.sha256!==current.raw?.sha256)fail('GS-PREIMAGE-DRIFT');
++      if(known.cleanOnly&&!cleanInactive(afterLock))fail('GS-DECLINE-NOT-CLEAN');
+       if(history!==null&&JSON.stringify(enrollmentHistory(ctx))!==JSON.stringify(history))fail('GS-HISTORY-DRIFT');
+       // Publish historical positive proof before changing config: an interrupted
+       // explicitly authorized enrollment remains governed diagnostically. An
+diff --git a/plugins/pipeline-core/lib/governance-scope.test.mjs b/plugins/pipeline-core/lib/governance-scope.test.mjs
+index eec52b8b4169af75ac7a868f6c7a9fc0340f54d7..a9afab003b5d5262af76cb92c7c9f50dd2d8632b 100644
+--- a/plugins/pipeline-core/lib/governance-scope.test.mjs
++++ b/plugins/pipeline-core/lib/governance-scope.test.mjs
+@@ -258,8 +258,28 @@ test('C70-Q2-2: both Node-child spawn sites (readback default and retirement wri
+  assert.equal(source.match(/outputThroughFiles:true/g)?.length,2);
+ });
+ 
++// C73 S12 (AC-264): a user's decline of a folder that never enrolled is recorded through the sanctioned decline decision, and only from a
++// clean inactive scope: the request carries `cleanOnly` and the apply refuses (GS-DECLINE-NOT-CLEAN) over an active record or any legacy
++// enrollment signal, so a decline can never stand an enrolled root's guards down.
++test('C73-S12: a cleanOnly decline is recorded for a clean inactive folder, the folder can enroll later, and an active or legacy-active root refuses it',t=>{
++ const f=fixture(t,{git:true});
++ const clean=f.controller.planDecision({rootDir:f.root,decision:'decline',by:'user-declined-onboarding',cleanOnly:true});
++ const declined=f.controller.applyDecision(clean,{activate:true,planSha256:clean.planSha256});
++ assert.equal(declined.state,'declined');assert.equal(declined.requiresEnforcement,false);assert.equal(declined.hintAllowed,false);
++ assert.equal(decide(f.controller,f.root,'enroll').state,'active');
++ const over=f.controller.planDecision({rootDir:f.root,decision:'decline',by:'user-declined-onboarding',cleanOnly:true});
++ assert.throws(()=>f.controller.applyDecision(over,{activate:true,planSha256:over.planSha256}),/GS-DECLINE-NOT-CLEAN/);
++ assert.equal(f.controller.observe({rootDir:f.root}).state,'active');
++ const g=fixture(t,{git:true});
++ put(g.root,'.agent-pipeline/onboarding-consent.json',JSON.stringify({schema:'pipeline.onboarding-consent-marker.v1',status:'consent-given-onboarding-incomplete',consentGivenAt:new Date().toISOString()})+'\n');
++ assert.equal(g.controller.observe({rootDir:g.root}).state,'active');
++ const legacy=g.controller.planDecision({rootDir:g.root,decision:'decline',by:'user-declined-onboarding',cleanOnly:true});
++ assert.throws(()=>g.controller.applyDecision(legacy,{activate:true,planSha256:legacy.planSha256}),/GS-DECLINE-NOT-CLEAN/);
++ assert.equal(g.controller.observe({rootDir:g.root}).state,'active');
++});
++
+ // Each original sibling callback is registered individually; no envelope case.
+-if (completionCases.length !== 25) throw new Error("Required completion declared case count drift");
++if (completionCases.length !== 26) throw new Error("Required completion declared case count drift");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openCompletionDescriptor(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/lib/pipeline-start-preflight-observe-core.mjs b/plugins/pipeline-core/lib/pipeline-start-preflight-observe-core.mjs
+index ebbd71ecbf9dd412ff96c7e0303f2ce96e75f79a..babf6e5601810516d18f80f40e903ae2181237c4 100644
+--- a/plugins/pipeline-core/lib/pipeline-start-preflight-observe-core.mjs
++++ b/plugins/pipeline-core/lib/pipeline-start-preflight-observe-core.mjs
+@@ -107,7 +107,18 @@ function onboardingConsentFields({ rootDir, scriptUrl }) {
+       requiresConfirmation: false,
+       executionBoundary: "host",
+       expected: { schema: "pipeline.onboarding-consent-mark.v2", answer: "yes" },
+-      guidance: "Relay consentQuestion.textByLanguage for the user's language (consentQuestion.text when it has no entry) verbatim, never paraphrased, as the only consent question: no question of your own before it or beside it. After an affirmative answer, run this record command once the first onboarding apply (the portable seed) has completed, replacing <the-user-answer-verbatim> with the user's answer word for word; a file written into .claude/ earlier makes a fresh root read as partial. The record is what lets later actions print coveredBy instead of asking again. A decline is recorded with --answer no and leaves the project inactive. The recorded yes also carries the Advisor export consent the question named: after recording it, run the same onboarding-init command once more so the first round is read after the record and does not ask the Advisor export consent a second time.",
++      guidance: "Relay consentQuestion.textByLanguage for the user's language (consentQuestion.text when it has no entry) verbatim, never paraphrased, as the only consent question: no question of your own before it or beside it. After an affirmative answer, run this record command once the first onboarding apply (the portable seed) has completed, replacing <the-user-answer-verbatim> with the user's answer word for word; a file written into .claude/ earlier makes a fresh root read as partial. The record is what lets later actions print coveredBy instead of asking again. A decline is recorded with declineRecordAction, never with this command: it ends the Pipeline's say in this folder and the work goes on natively. The recorded yes also carries the Advisor export consent the question named: after recording it, run the same onboarding-init command once more so the first round is read after the record and does not ask the Advisor export consent a second time.",
++    },
++    // C73 S12 (AC-264): the decline is its own ready command, not a sentence inside the yes-path guidance. After "no" the agent records it once and works natively.
++    declineRecordAction: {
++      kind: "command",
++      executable: process.execPath,
++      argv: [resolve(dirname(fileURLToPath(scriptUrl)), "onboarding-consent-mark.mjs"), "record", "--root", rootDir, "--session-id", "onboarding", "--answer", "no", "--quote", "<the-user-answer-verbatim>"],
++      mutation: true,
++      requiresConfirmation: false,
++      executionBoundary: "host",
++      expected: { schema: "pipeline.onboarding-consent-mark.v2", answer: "no" },
++      guidance: "If the user declines (any answer that is not a yes), run this command once, replacing <the-user-answer-verbatim> with their answer word for word, then do the user's task natively at once: no Pipeline gate, no Goldfish, no question again, and no refusal to build. The record makes the next preflight report pipeline-governance-declined and silences the start hint for this folder; it never touches a folder that already enrolled. If the command refuses, the decline still stands for this conversation: work natively.",
+     },
+   };
+ }
+@@ -179,7 +190,7 @@ export function observePipelineStartPreflight(rawOptions = {}) {
+         } catch { retirementInProgress = false; }
+       }
+     }
+-    return {
++    const activation = {
+       schema: SCHEMA, statusScope: "pipeline-governance-activation",
+       status: state === "inactive" ? "pipeline-governance-inactive" : state === "declined" ? "pipeline-governance-declined" : "pipeline-governance-unverifiable",
+       governanceScope: validScope ? governanceScope : null,
+@@ -223,6 +234,11 @@ export function observePipelineStartPreflight(rawOptions = {}) {
+               }
+             : null,
+     };
++    // C73 S12 (AC-264): a declined folder with no action to offer is the user's "no": say once, in the result itself, that the work goes on natively.
++    if (activation.status === "pipeline-governance-declined" && activation.nextAction === null && !diagnostic) {
++      activation.guidance = "The user declined Agent Pipeline for this folder. Do the user's task natively at once: no Pipeline gate, no Goldfish, no question again, and no refusal to build.";
++    }
++    return activation;
+   }
+   const pluginRoot = resolve(dirname(fileURLToPath(scriptUrl)), "..");
+   // CLAUDECODE is set by every Claude Code session (main and subagent); its
+diff --git a/plugins/pipeline-core/scripts/onboarding-consent-mark.mjs b/plugins/pipeline-core/scripts/onboarding-consent-mark.mjs
+index 19617dafe5497f9516c9ee1bcca3ab46446382ad..769af884a7257a27ef739e6a3c5e562439ad4488 100644
+--- a/plugins/pipeline-core/scripts/onboarding-consent-mark.mjs
++++ b/plugins/pipeline-core/scripts/onboarding-consent-mark.mjs
+@@ -92,6 +92,30 @@ export function recordOnboardingConsent(rootDir, sessionId, answer, now = new Da
+   return { markerPath, record };
+ }
+ 
++export const FOLDER_DECLINE_QUOTE_PLACEHOLDER = "<the-user-answer-verbatim>";
++
++/**
++ * C73 S12 (AC-264): the user's decline of a folder that never enrolled. Recorded ONCE through the governance scope's own decline decision (cleanOnly), so
++ * the next preflight reports `declined` and every runner's start hint stays silent instead of asking again. Never without the user's own words (a
++ * `--quote` that is empty or still the placeholder is refused), never over an enrolled root or any legacy enrollment signal (the scope refuses), and no
++ * file is written into the folder: a `.claude/` file would make a later onboarding of the same folder read as partial. The words are kept in the record's `by`.
++ */
++export async function recordFolderDecline(rootDir, sessionId, quote, { now = new Date().toISOString(), scopeLib = null } = {}) {
++  const words = boundedQuote(quote);
++  if (words === null || words === FOLDER_DECLINE_QUOTE_PLACEHOLDER) throw new Error("a decline of the folder needs the user's own answer, verbatim, in --quote (not the placeholder)");
++  const scope = scopeLib ?? await import("../lib/governance-scope.mjs");
++  const root = resolve(rootDir);
++  const record = { schema: ONBOARDING_CONSENT_MARK_SCHEMA, sessionId, answer: "no", recordedAt: now, scope: [], notCovered: [], quote: words, folder: "declined" };
++  const observed = scope.observeGovernanceScope({ rootDir: root });
++  if (observed.state === "declined") return { record, alreadyRecorded: true };
++  if (observed.state !== "inactive" || observed.hintAllowed !== true) throw new Error(`a decline is recorded only for a folder that never enrolled (governance scope: ${observed.state}); nothing was written`);
++  const by = `user-declined-onboarding: "${Array.from(words).slice(0, 160).join("")}"`;
++  const plan = scope.planGovernanceScopeDecision({ rootDir: root, decision: "decline", by, cleanOnly: true });
++  const applied = scope.applyGovernanceScopeDecision(plan, { activate: true, planSha256: plan.planSha256 });
++  if (applied.state !== "declined") throw new Error("the decline was not read back as declined; nothing further was written");
++  return { record };
++}
++
+ // C72b O1 (Codex 070_15 line ~120, AGY lines 11-34): after the activation restart the next session verified the activated state and then repeated the
+ // whole preflight and onboarding inspection (about 3 minutes measured). The activation leaves this resume record in the repository's private onboarding
+ // state; the next onboarding-init reads it, still runs its one inspect anchor, and only then tells the agent what it need not repeat. Bound to the
+@@ -179,7 +203,11 @@ function parseArgs(argv) {
+ if (isDirectInvocation(import.meta.url)) {
+   try {
+     const args = parseArgs(process.argv.slice(2));
+-    const result = recordOnboardingConsent(args.root, args["session-id"], args.answer, undefined, args.quote);
++    // C73 S12: `--answer no` WITH the user's words declines the folder (governance scope); without words it keeps writing the session marker the guard's own
++    // refusal text names (`--answer no`, no quote), which never declines anything.
++    const result = args.answer === "no" && boundedQuote(args.quote) !== null
++      ? await recordFolderDecline(args.root, args["session-id"], args.quote)
++      : recordOnboardingConsent(args.root, args["session-id"], args.answer, undefined, args.quote);
+     // C72b O1: the stored record is printed either way; the second identical run adds the one key `alreadyRecorded` and a plain stderr line.
+     process.stdout.write(`${JSON.stringify(result.alreadyRecorded === true ? { ...result.record, alreadyRecorded: true } : result.record)}\n`);
+     if (result.alreadyRecorded === true) process.stderr.write("onboarding consent already recorded; nothing was written\n");
+diff --git a/plugins/pipeline-core/scripts/onboarding-consent-mark.test.mjs b/plugins/pipeline-core/scripts/onboarding-consent-mark.test.mjs
+index 5f97b2f7cd8eeff4cff541d279c04cba01f0ff21..72094e568e05f0cc18261772b00a1dec32f186ef 100644
+--- a/plugins/pipeline-core/scripts/onboarding-consent-mark.test.mjs
++++ b/plugins/pipeline-core/scripts/onboarding-consent-mark.test.mjs
+@@ -3,7 +3,7 @@
+ 
+ import assert from "node:assert/strict";
+ import { spawnSync } from "node:child_process";
+-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
++import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+ import { mkdtempSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+@@ -26,6 +26,7 @@ import {
+   readOnboardingConsentRecord,
+ } from "../lib/onboarding-consent-scope.mjs";
+ import { sanctionedOnboardingConsentMarkArgs } from "../lib/guard/sanctioned-args-scripts.mjs";
++import { createGovernanceScopeController, observeGovernanceScope } from "../lib/governance-scope.mjs";
+ 
+ const MARK_SCRIPT = fileURLToPath(new URL("./onboarding-consent-mark.mjs", import.meta.url));
+ const STATE_SCRIPT = fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url));
+@@ -453,3 +454,91 @@ test("C72b O1: the record command run twice prints the stored record the second
+     assert.match(second.stderr, /already recorded/u);
+   });
+ });
++
++// C73 S12 (AC-264): a user's decline of a folder that never enrolled is recorded once, where the folder's governance scope reads it, so the next
++// preflight and every runner's start hint see "declined" instead of asking again. It is recorded only from a clean inactive scope, never without
++// the user's own words, and never over an enrolled root.
++function gitFolder(body) {
++  return withRoot((raw) => {
++    const root = realpathSync(raw);
++    const init = spawnSync("git", ["init", "-q"], { cwd: root, encoding: "utf8" });
++    assert.equal(init.status, 0, init.stderr);
++    return body(root);
++  });
++}
++const declineArgv = (root, quote) => [MARK_SCRIPT, "record", "--root", root, "--session-id", "onboarding", "--answer", "no", "--quote", quote];
++const runDecline = (root, quote, env = process.env) => spawnSync(process.execPath, declineArgv(root, quote), { encoding: "utf8", env });
++
++test("C73-S12: a decline with the user's own words is recorded for the folder: the scope reads declined, the record prints the quote and nothing is written under .claude", () => {
++  gitFolder((root) => {
++    assert.equal(observeGovernanceScope({ rootDir: root }).state, "inactive");
++    const run = runDecline(root, "nein nicht installieren");
++    assert.equal(run.status, 0, run.stderr);
++    const printed = JSON.parse(run.stdout);
++    assert.equal(printed.answer, "no");
++    assert.equal(printed.quote, "nein nicht installieren");
++    const scope = observeGovernanceScope({ rootDir: root });
++    assert.equal(scope.state, "declined");
++    assert.equal(scope.requiresEnforcement, false);
++    assert.equal(scope.hintAllowed, false);
++    assert.equal(existsSync(join(root, ".claude")), false, "a .claude file would make a later onboarding of this folder read as partial");
++    const again = runDecline(root, "nein nicht installieren");
++    assert.equal(again.status, 0, again.stderr);
++    assert.equal(JSON.parse(again.stdout).alreadyRecorded, true);
++    assert.equal(observeGovernanceScope({ rootDir: root }).state, "declined");
++  });
++});
++
++test("C73-S12: an unfilled quote slot is refused and writes nothing; a decline without a quote keeps the old marker behaviour and never declines the folder", () => {
++  gitFolder((root) => {
++    const slot = runDecline(root, "<the-user-answer-verbatim>");
++    assert.equal(slot.status, 2, slot.stdout);
++    assert.match(slot.stderr, /verbatim/u);
++    assert.equal(observeGovernanceScope({ rootDir: root }).state, "inactive");
++    assert.equal(existsSync(join(root, ".claude")), false);
++    const bare = spawnSync(process.execPath, [MARK_SCRIPT, "record", "--root", root, "--session-id", "s2", "--answer", "no"], { encoding: "utf8" });
++    assert.equal(bare.status, 0, bare.stderr);
++    assert.equal(existsSync(onboardingConsentMarkerPath(root, "s2")), true);
++    assert.equal(observeGovernanceScope({ rootDir: root }).state, "inactive", "no words from the user, no decline of the folder");
++  });
++});
++
++test("C73-S12: the start skill and its consent reference say a decline means native work, and the no-deliverable-file rule holds only while the question is open", () => {
++  const skills = fileURLToPath(new URL("../skills/pipeline-start/", import.meta.url));
++  const flat = (name) => readFileSync(join(skills, name), "utf8").replace(/\s+/gu, " ");
++  const skill = flat("SKILL.md");
++  const recovery = flat("references/onboarding-recovery.md");
++  assert.match(skill, /A decline: record it once with `declineRecordAction`, then work natively at once \(no gate, no Goldfish, no repeat question\)/u);
++  assert.match(skill, /status `ready`, `pipeline-governance-inactive`, `pipeline-governance-declined`,/u);
++  assert.doesNotMatch(skill, /A decline leaves the project inactive/u);
++  assert.match(skill, /the rule before consent exists \(no deliverable file\) are in `references\/onboarding-recovery\.md`/u, "the existing pointer is kept");
++  assert.match(recovery, /\*\*Before this consent exists:\*\* never create a deliverable file/u, "the existing lead is kept");
++  assert.match(recovery, /holds only while the question is open \(asked, not yet answered\)/u);
++  assert.match(recovery, /A decline ends the Pipeline's say in this folder: record it once with the `declineRecordAction` the preflight printed/u);
++  assert.match(recovery, /then do the user's task natively at once, with no Pipeline gate, no Goldfish and no question again/u);
++  assert.match(recovery, /never refuse to build, and never search for a rule that forbids it/u);
++  assert.match(recovery, /`pipeline-governance-declined` with no `nextAction`/u);
++});
++
++test("C73-S12: a decline never lowers an enrolled root or one with a legacy enrollment signal: it is refused, the scope stays active and nothing is written", () => {
++  gitFolder((root) => {
++    const controller = createGovernanceScopeController({ hostStateRoot: join(root, ".git", "fixture-host-state") });
++    const plan = controller.planDecision({ rootDir: root, decision: "enroll", by: "disposable-s12-fixture" });
++    assert.equal(controller.applyDecision(plan, { activate: true, planSha256: plan.planSha256 }).state, "active");
++    const config = readFileSync(join(root, ".git", "config"), "utf8");
++    const run = runDecline(root, "nein");
++    assert.equal(run.status, 2, run.stdout);
++    assert.equal(observeGovernanceScope({ rootDir: root }).state, "active");
++    assert.equal(readFileSync(join(root, ".git", "config"), "utf8"), config);
++    assert.equal(existsSync(join(root, ".claude")), false);
++  });
++  gitFolder((root) => {
++    mkdirSync(join(root, ".agent-pipeline"), { recursive: true });
++    writeFileSync(join(root, ".agent-pipeline", "onboarding-consent.json"), `${JSON.stringify({ schema: "pipeline.onboarding-consent-marker.v1", status: "consent-given-onboarding-incomplete", consentGivenAt: new Date().toISOString() })}\n`);
++    assert.equal(observeGovernanceScope({ rootDir: root }).state, "active");
++    const run = runDecline(root, "nein");
++    assert.equal(run.status, 2, run.stdout);
++    assert.equal(observeGovernanceScope({ rootDir: root }).state, "active");
++    assert.deepEqual(readdirSync(root).filter((name) => name !== ".git" && name !== ".agent-pipeline"), []);
++  });
++});
+diff --git a/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs b/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
+index 7d110f4b3e76a440586b733f9de7fb4f996189b5..1ef0d3ad308a2da8b7330a5fe0deb01047bbcc2a 100644
+--- a/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
+@@ -14,6 +14,7 @@ import { assessWindowsAuthorityReadiness } from "../lib/windows-authority-readin
+ import { validateRulesetSource } from "../lib/ruleset-source.mjs";
+ import { snapshotPhysicalPluginRoot } from "../lib/public-core-observation.mjs";
+ import { startSessionDescriptor } from "../lib/worktree-lifecycle.mjs";
++import { observeGovernanceScope as observeRealGovernanceScope } from "../lib/governance-scope.mjs";
+ import { applyInstall } from "./pre-push-hook-install.mjs";
+ import {
+   installedPipelineIdentity, installedPipelineVersion, observePipelineStartPreflight,
+@@ -2753,6 +2754,52 @@ test("G20-45: the pipeline-governance-inactive result carries the consent questi
+   assert.equal(result.nextAction.requiresConfirmation, false);
+ });
+ 
++// C73 S12 (AC-264, PO 2026-11-30, Codex greenfield): after "nein nicht installieren" the agent refused to build anything, because the only decline
++// text ("A decline is recorded with --answer no") sat inside the yes-path guidance and nothing said that work then goes on natively.
++test("C73-S12: the inactive result prints declineRecordAction beside consentRecordAction, and both guidances say a decline means native work", () => {
++  const result = preflight({
++    cwd: ROOT_CURRENT,
++    observeGovernanceScopeFn: ({ rootDir }) => ({ schema: "pipeline.governance-scope.v1", state: "inactive", root: rootDir, scopeKey: "b".repeat(64), repositoryKind: "git", provenance: { kind: "none", refs: [] }, diagnostics: [], requiresEnforcement: false, hintAllowed: true }),
++  });
++  assert.equal(result.status, "pipeline-governance-inactive");
++  const decline = result.declineRecordAction;
++  assert.ok(decline, "a separate decline command is printed");
++  assert.equal(decline.kind, "command");
++  assert.deepEqual(decline.argv.slice(1, 10), ["record", "--root", ROOT_CURRENT, "--session-id", "onboarding", "--answer", "no", "--quote", "<the-user-answer-verbatim>"]);
++  assert.ok(decline.argv[0].endsWith(join("scripts", "onboarding-consent-mark.mjs")), decline.argv[0]);
++  assert.equal(decline.mutation, true);
++  assert.equal(decline.requiresConfirmation, false);
++  assert.deepEqual(decline.expected, { schema: "pipeline.onboarding-consent-mark.v2", answer: "no" });
++  assert.match(decline.guidance, /the user's task natively at once/u);
++  assert.match(decline.guidance, /no Pipeline gate, no Goldfish, no question again/u);
++  assert.match(decline.guidance, /word for word/u);
++  assert.equal(result.consentRecordAction.argv.includes("no"), false, "the yes command stays the yes command");
++  assert.doesNotMatch(result.consentRecordAction.guidance, /leaves the project inactive/u);
++  assert.match(result.consentRecordAction.guidance, /declineRecordAction/u);
++});
++
++test("C73-S12: after the printed decline command ran, the next preflight reports declined with no onboarding offer and says to work natively", () => {
++  const root = realpathSync(mkdtempSync(join(tmpdir(), "c73-s12-decline-")));
++  try {
++    execFileSync("git", ["init", "--quiet"], { cwd: root });
++    const first = preflight({ cwd: root, observeGovernanceScopeFn: observeRealGovernanceScope });
++    assert.equal(first.status, "pipeline-governance-inactive");
++    assert.ok(first.declineRecordAction, "the printed decline command exists");
++    const argv = first.declineRecordAction.argv.map((entry) => (entry === "<the-user-answer-verbatim>" ? "nein nicht installieren" : entry));
++    const run = spawnSync(first.declineRecordAction.executable, argv, { encoding: "utf8" });
++    assert.equal(run.status, 0, run.stderr);
++    const second = preflight({ cwd: root, observeGovernanceScopeFn: observeRealGovernanceScope });
++    assert.equal(second.status, "pipeline-governance-declined");
++    assert.equal(second.nextAction, null);
++    for (const key of ["consentQuestion", "consentRecordAction", "declineRecordAction"]) assert.equal(Object.hasOwn(second, key), false, key);
++    assert.equal(second.pipelineWorkPerformed, false);
++    assert.match(second.guidance, /natively/u);
++    assert.equal(existsSync(join(root, ".claude")), false);
++  } finally {
++    rmSync(root, { recursive: true, force: true });
++  }
++});
++
+ // C31-B10 (L19, AC-112): a worktree-isolated dispatch starts from refs/remotes/origin/HEAD, not from HEAD. The preflight says so,
+ // read-only, only when that ref exists and points at another commit than HEAD. Absent ref, equal commit or any git fault: nothing.
+ function buildOriginHeadFixture({ originHead }) {
+diff --git a/plugins/pipeline-core/skills/pipeline-start/SKILL.md b/plugins/pipeline-core/skills/pipeline-start/SKILL.md
+index d1b53465f5dcd098577e654d7b4ccee821cd55e3..5685fa3f14b035560a507c546c7e0e1de33b2e08 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/SKILL.md
++++ b/plugins/pipeline-core/skills/pipeline-start/SKILL.md
+@@ -11,8 +11,7 @@ NVA-B60-17 uses `lib/bootstrap-payload-budget.mjs` (metric
+ token count). A full Elephant bootstrap is session-bound: run it at
+ `startup|resume|clear`, a runtime re-entry, or a typed recovery needing it —
+ never for an ordinary task, message, tool result, commit, test, PO response,
+-or active-goal continuation in the same ready session. Normal bootstrap
+-targets 10–15k units; an original payload over 45,000 is rejected.
++or active-goal continuation in the same ready session; an original payload over 45,000 is rejected.
+ 
+ ## Role and runtime identity
+ 
+@@ -21,23 +20,22 @@ Resolve the plugin root, then run exactly:
+ `node "${PIPELINE_PLUGIN_ROOT}/scripts/pipeline-start-preflight.mjs"`
+ 
+ A dispatched Goldfish appends `--role goldfish`. Accept only schema `pipeline.start-preflight.v1`, status `ready`,
+-`pipeline-governance-inactive`, `plugin-refresh-required`, `windows-authority-unavailable`, the hook statuses or the hard recovery status below, absolute matching `pluginRoot`, valid
++`pipeline-governance-inactive`, `pipeline-governance-declined`, `plugin-refresh-required`, `windows-authority-unavailable`, the hook statuses or the hard recovery status below, absolute matching `pluginRoot`, valid
+ version/source/boundary/handoff, and a read-only `nextAction` when ready.
+ Goldfish/Critic validate but never execute onboarding; Elephant executes the
+ returned action at its declared boundary. Resolve role before preflight:
+ conflicting or unknown carriers stop — Critic is closed, never Elephant.
+-A ready line is compact: green, repeated detail is left out and the unchanged
++A ready line is compact: the unchanged
+ full envelope is written to the repo-relative path in `fullEnvelope`; read that
+ file only when a field you need is not on the line.
+ 
+ For `pipeline-governance-inactive`, ask the human once whether this project
+ should use the Pipeline. That question lists in short what agreeing
+ installs and activates, git hooks included, by relaying `consentQuestion.text` verbatim, never paraphrased, no question of your own first. Only after an affirmative answer, execute the exact
+-read-only `onboarding-init.mjs` command in `nextAction`; the driver handles
+-mutations; then run `consentRecordAction`. When an escalation review asks why a
++read-only `onboarding-init.mjs` command in `nextAction`, then run `consentRecordAction`. When an escalation review asks why a
+ covered action runs, give its `escalationJustification` line verbatim; the
+ design approval, push, release and any human-guard override are never covered.
+-A decline leaves the project inactive. That question also carries the Advisor
++A decline: record it once with `declineRecordAction`, then work natively at once (no gate, no Goldfish, no repeat question). That question also carries the Advisor
+ consent (no separate Advisor question); after `consentRecordAction`, rerun the
+ same `onboarding-init.mjs` command once. What the consent covers, the commit
+ author question and the rule before consent exists (no deliverable file) are in
+@@ -279,7 +277,7 @@ lifecycle recovery action. Never bypass a real gate or turn an automated
+ evidence failure into an invented PO approval.
+ 
+ A confirmation with only one real option is plain text plus waiting for the
+-reply, never `AskUserQuestion` (it rejects a single-option call).
++reply, never `AskUserQuestion`.
+ 
+ ## Compact
+ 
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md b/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md
+index 9087b1633d0e8c1f5759449bbe85379fcaf6ce3e..444e10bcfd162eea157954ac3b518c5455298635 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md
+@@ -68,9 +68,19 @@ never sooner — never `--global`, never an untyped value.
+ 
+ **Before this consent exists:** never create a deliverable file — reading,
+ explaining, answering are fine, artifacts are not, even in the turn you say
+-you will wait for a yes. Never volunteer whether the Pipeline fits the task;
+-that call is the human's — if asked, state cost/benefit neutrally, not a
+-recommendation.
++you will wait for a yes. This holds only while the question is open (asked,
++not yet answered): the user's answer ends it, yes or no. Never volunteer
++whether the Pipeline fits the task; that call is the human's — if asked, state
++cost/benefit neutrally, not a recommendation.
++
++A decline ends the Pipeline's say in this folder: record it once with the
++`declineRecordAction` the preflight printed (the user's answer word for word in
++`--quote`), then do the user's task natively at once, with no Pipeline gate, no
++Goldfish and no question again. Work natively: never refuse to build, and never
++search for a rule that forbids it (none exists after a decline). Status
++`pipeline-governance-declined` with no `nextAction` is the same state in a later
++session: work natively and do not ask. Only the user's own later request to use
++the Pipeline changes it.
+ 
+ ## Required tools: install together, or record a deferral
+ 

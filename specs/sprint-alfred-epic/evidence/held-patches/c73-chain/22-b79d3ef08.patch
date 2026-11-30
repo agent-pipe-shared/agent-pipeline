@@ -1,0 +1,36 @@
+diff --git a/plugins/pipeline-core/skills/pipeline-start/pipeline-start-v3.test.mjs b/plugins/pipeline-core/skills/pipeline-start/pipeline-start-v3.test.mjs
+index 3136fe89ed7fd8e43183e22eed129dd5bc7444f1..a84b402ad7dd3e5a63fe73a62feacf657d13c1b2 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/pipeline-start-v3.test.mjs
++++ b/plugins/pipeline-core/skills/pipeline-start/pipeline-start-v3.test.mjs
+@@ -137,7 +137,8 @@ assert.match(core, /input received\n   after a short kickoff goal has already in
+ assert.match(core, /do not;? ?\n?\s*reduce it to a new short kickoff goal or merely promise to remember it/u);
+ assert.match(core, /Read back `resume-hint\.mjs inspect` after a\n   successful capture/u);
+ 
+-assert.match(core, /load `references\/resume-hint\.md` before capture or consumption/u);
++// C72b R3 added `(and `activationResume`)` to the skill sentence; the pin follows the text (C73 int fix).
++assert.match(core, /load `references\/resume-hint\.md`(?: \(and `activationResume`\))? before capture or consumption/u);
+ assert.match(all, /checkpoint-origin material chunks are the original\nproduct-material record/u);
+ assert.match(all, /retain their bytes and capture order, do not\nrecapture an existing chunk merely to satisfy a tool ritual/u);
+ assert.match(all, /answered onboarding values separate from product requirements/u);
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md b/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
+index ec55f6c3ced7d404aa6ad8cb02ba3d291dbaa80f..f7f0fa13d38600f9be252cf5b0825265a86d89f4 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
+@@ -179,12 +179,11 @@ Owner: `docs/push-release-flow.md`, section "Releasing a consumer project". A co
+ | Signing preparation | the agent runs every preparation step; only the sign-off is the PO's | the agent runs every preparation step; only the sign-off is the PO's | the agent runs every preparation step; only the sign-off is the PO's |
+ | Observation boundary | tool-level only (main session and dispatched subagent share one hook; admitted `node` scripts can still read outside the repo); not covered: unhooked native reads, plugin scripts reading own inputs, or OS boundaries (use a container/dedicated user/read-only mounts if needed) | tool-level only where the guard runs; spawned worker scripts outside the repo are unmeasured; not covered: unhooked native reads, plugin scripts reading own inputs, or OS boundaries (OS encapsulation recommended, not built) | tool-level only on calls admitted by prepare; `node` reads outside the repo are unmeasured; not covered: unhooked native reads, plugin scripts reading own inputs, or OS boundaries (OS encapsulation recommended, not built) |
+ 
+-Observation boundary, in one line: enforced: the tool-call guard (hooked tool calls only); not enforced: process-level reads (an admitted `node` script reads outside the repo unmeasured), unhooked native reads and OS isolation (recommended, not built); a consumer project reports observationGovernance `not-applicable`, which means no mechanism is installed there, not that a boundary is enforced.
++Observation boundary, in one line: enforced: the tool-call guard; not enforced: process-level reads, unhooked native reads, OS isolation; a consumer's observationGovernance `not-applicable` means no mechanism is installed there.
+ 
+-A missing row has no source here; ask the PO instead of assuming. Machine-readable source: `runner-capabilities.mjs --runner <claude|codex|antigravity>`.
++A missing row: ask the PO, never assume. Machine-readable source: `runner-capabilities.mjs --runner <claude|codex|antigravity>`.
+ 
+ ## Gaps this guide does not close
+ 
+-- A complete line for `approve-plan` is not documented anywhere (a PO ceremony; follow the action `inspect` returns). The `critic-dispatch-preflight.mjs` flag set and the `plan-transition` shape above come from the scripts' own refusal text and usage; the per-phase evidence options of `plan-transition` are what `close-coordinator.mjs next <phase>` prints, not invented here.
+-- `--architecture-impact` accepts a different value list in the close-feature skill and in the Antigravity close reference; use the list the returned argv or `--help` prints.
+-- Nothing here has been run end to end on Codex or Antigravity.
++- `approve-plan` is a PO ceremony with no documented line; follow `inspect`'s action. The `critic-dispatch-preflight.mjs` flags and the `plan-transition` shape come from the scripts' own usage; per-phase evidence options: what `close-coordinator.mjs next <phase>` prints.
++- `--architecture-impact` value lists differ between the close-feature skill and the Antigravity close reference; use what the returned argv or `--help` prints.
+\ No newline at end of file

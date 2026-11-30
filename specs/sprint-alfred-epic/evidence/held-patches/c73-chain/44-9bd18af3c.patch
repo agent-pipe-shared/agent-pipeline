@@ -1,0 +1,399 @@
+diff --git a/plugins/pipeline-core/hooks/guard-apply-patch.mjs b/plugins/pipeline-core/hooks/guard-apply-patch.mjs
+index b36a9434b49518962423cba0004c0c129b7e4685..44ef9eb20eb060a7276e73bcc6716baa97860a9f 100644
+--- a/plugins/pipeline-core/hooks/guard-apply-patch.mjs
++++ b/plugins/pipeline-core/hooks/guard-apply-patch.mjs
+@@ -3,8 +3,8 @@
+ 
+ /** Extract apply_patch paths and run the existing write-path guards per path. */
+ import { spawn } from "node:child_process";
+-import { readFileSync } from "node:fs";
+-import { basename } from "node:path";
++import { readFileSync, realpathSync } from "node:fs";
++import { basename, isAbsolute, relative, resolve, sep } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
+ import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
+@@ -256,5 +256,16 @@ for (const { job, result } of results) {
+     stderr.push(`[guard-apply-patch] Guard failed for ${job.filePath}.`);
+   }
+ }
++// C73 G7e: a refused patch that spelled an in-root file with an absolute path names the relative spelling to use (prose only: nothing is admitted or rewritten, and a path outside the root gets no hint).
++if (exitCode === 2) {
++  const base = process.env.CLAUDE_PROJECT_DIR ?? process.cwd();
++  const roots = [resolve(base)];
++  try { roots.push(realpathSync(base)); } catch { /* the unresolved spelling is enough */ }
++  for (const { filePath } of paths) {
++    if (!isAbsolute(filePath)) continue;
++    const rel = roots.map((root) => relative(root, filePath)).find((value) => value !== "" && value !== ".." && !value.startsWith(`..${sep}`) && !isAbsolute(value));
++    if (rel !== undefined) stderr.push(`[guard-apply-patch] The patch names an in-root file with an absolute path; use the relative path ${rel.split(sep).join("/")} in the patch header.`);
++  }
++}
+ if (stderr.length > 0) process.stderr.write(`${stderr.filter(Boolean).join("\n")}\n`);
+ process.exit(exitCode);
+diff --git a/plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs b/plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs
+index e1d14af16d67a25efc50b3521cf288342f0032f0..31250e00fdcc3e06286c4564dea5fd95c56eab0f 100644
+--- a/plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs
++++ b/plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs
+@@ -2,7 +2,7 @@
+ // C73 G7a (AC-264): the closed shell grammar admits the verbs C73 added by their exact argv, refuses `&&` on an Antigravity Windows (PowerShell 5.1) host, and the
+ // refusal / PO-command texts fit the runner; the budget refusal prints the exact grant line. Written before the change.
+ import assert from "node:assert/strict";
+-import { execFileSync } from "node:child_process";
++import { execFileSync, spawnSync } from "node:child_process";
+ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+@@ -159,4 +159,93 @@ test("a bare `git config` refusal names the admitted read of one key", () => {
+   } finally { rmSync(dir, { recursive: true, force: true }); }
+ });
+ 
++// ---- C73 G7e (AC-264): follow-ups that G7b and G12a named outside the guard library ----
++const HOOKS = join(PLUGIN, "hooks");
++const RESUME_HINT = join(PLUGIN, "scripts", "resume-hint.mjs");
++const SESSION_ENV = ["CLAUDE_CODE_SESSION_ID", "CODEX_SESSION_ID", "CODEX_THREAD_ID"];
++const cleanEnv = (extra = {}) => { const env = { ...process.env }; for (const key of SESSION_ENV) delete env[key]; return { ...env, ...extra }; };
++
++test("G7e-1: an apply_patch with an absolute path inside the root is refused naming the in-root relative path", () => {
++  const dir = governedFixture("c73gf-applypatch-");
++  try {
++    const run = (path) => spawnSync(process.execPath, [join(HOOKS, "guard-apply-patch.mjs")], {
++      cwd: dir, env: { ...process.env, CLAUDE_PROJECT_DIR: dir }, encoding: "utf8",
++      input: JSON.stringify({ tool_name: "apply_patch", tool_input: { command: `*** Begin Patch\n*** Add File: ${path}\n+x\n*** End Patch\n` } }),
++    });
++    const absolute = run(join(dir, "docs", "a.md"));
++    assert.equal(absolute.status, 2, absolute.stderr);
++    assert.match(absolute.stderr, /relative path[^\n]*docs\/a\.md/u, "the refusal names the in-root relative path to use");
++    const hintLine = absolute.stderr.split("\n").find((line) => /use the relative path/u.test(line));
++    assert.equal(hintLine.includes(dir), false, "the hint does not repeat the absolute root");
++    assert.equal(run("docs/a.md").status, 2, "the relative spelling is refused here too (session not ready), without the hint");
++    assert.doesNotMatch(run("docs/a.md").stderr, /use the relative path/u);
++    const outside = run("/definitely/elsewhere/a.md");
++    assert.doesNotMatch(outside.stderr, /use the relative path/u, "a path outside the root gets no in-root hint");
++    const traversal = run(`${dir}/docs/../../x.md`);
++    assert.doesNotMatch(traversal.stderr, /use the relative path/u, "a traversal spelling gets no hint");
++  } finally { rmSync(dir, { recursive: true, force: true }); }
++});
++
++test("G7e-2: resume-hint consume and query are admitted without --session-id, and the script derives or refuses with a named repair", () => {
++  for (const verb of ["consume", "query"]) {
++    assert.equal(isSanctionedLifecycleCommand(node("resume-hint.mjs", `${verb} --root ${root}`), root), true, `${verb} --root`);
++    assert.equal(isSanctionedLifecycleCommand(node("resume-hint.mjs", `${verb} --root ${root} --session-id abc`), root), true, `${verb} with id`);
++    for (const args of [`${verb}`, `${verb} --root /elsewhere`, `${verb} --root ${root} --extra`, `${verb} --root ${root} --root ${root}`, `${verb} --root ${root} stray`]) {
++      assert.equal(isSanctionedLifecycleCommand(node("resume-hint.mjs", args), root), false, args);
++    }
++  }
++  const dir = governedFixture("c73gf-resume-");
++  try {
++    const run = (verb, env) => spawnSync(process.execPath, [RESUME_HINT, verb, "--root", dir], { cwd: dir, env, encoding: "utf8" });
++    const none = run("query", cleanEnv());
++    assert.notEqual(none.status, 0);
++    assert.match(`${none.stdout}${none.stderr}`, /--session-id <id>/u, "no derivable id: the refusal names the repair");
++    const ambiguous = run("query", cleanEnv({ CLAUDE_CODE_SESSION_ID: "s-one", CODEX_THREAD_ID: "s-two" }));
++    assert.notEqual(ambiguous.status, 0);
++    assert.match(`${ambiguous.stdout}${ambiguous.stderr}`, /--session-id <id>/u, "two different ids are ambiguous, never guessed");
++    const derived = run("query", cleanEnv({ CLAUDE_CODE_SESSION_ID: "s-one" }));
++    assert.doesNotMatch(`${derived.stdout}${derived.stderr}`, /requires --session-id/u, "one unambiguous id is derived");
++    const same = run("query", cleanEnv({ CLAUDE_CODE_SESSION_ID: "s-one", CODEX_SESSION_ID: "s-one" }));
++    assert.doesNotMatch(`${same.stdout}${same.stderr}`, /requires --session-id/u, "the same id twice is still unambiguous");
++  } finally { rmSync(dir, { recursive: true, force: true }); }
++});
++
++test("G7e-3: a closed-grammar refusal says no override exists and names the admitted shape", async () => {
++  const { humanGuardRouteUnavailableReason } = await import("../human-guard-override.mjs");
++  for (const outcome of [{ planned: { status: "external-operator-required", code: "HGO-NONOVERRIDABLE-GRAMMAR" } }, { error: { code: "HGO-NONOVERRIDABLE-GRAMMAR" } }]) {
++    const text = humanGuardRouteUnavailableReason("command", outcome);
++    assert.doesNotMatch(text, /attempted to plan/u);
++    assert.doesNotMatch(text, /Reason:/u);
++    assert.match(text, /No override exists/u);
++    assert.match(text, /rg -n needle probe\.txt/u, "names an admitted shape");
++  }
++  // every other refusal keeps its text
++  assert.match(humanGuardRouteUnavailableReason("command", { planned: { status: "author-repair-required", code: "HGO-AUTHOR" } }), /attempted to plan one/u);
++  assert.match(humanGuardRouteUnavailableReason("command", { error: { code: "SDC-AUTHORITY-UNAVAILABLE" } }), /attempted to plan one/u);
++  // through the real guard
++  const dir = governedFixture("c73gf-nogrammar-");
++  try {
++    const READY = () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" });
++    const result = evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command: "git status ; git log" } }, { projectDir: dir, requireProjectOnboardingReadyFn: READY });
++    assert.equal(result.exitCode, 2);
++    assert.doesNotMatch(String(result.stderr), /attempted to plan/u);
++  } finally { rmSync(dir, { recursive: true, force: true }); }
++});
++
++test("G7e-4: the PowerShell lane offers wave and critic-round prepare --delta in a ready session only", () => {
++  const dir = governedFixture("c73gf-pwsh-");
++  try {
++    const READY = () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" });
++    const NOT_READY = () => { throw new ProjectOnboardingReadyError("PORG-NOT-READY", "not ready", { intent: "session", lifecycleStatus: "partial" }); };
++    const exitOf = (command, ready) => evaluateLifecycleReadyGuard({ tool_name: "PowerShell", tool_input: { command } }, { projectDir: dir, requireProjectOnboardingReadyFn: ready }).exitCode;
++    const wave = node("prepare-dispatch.mjs", `wave --root ${dir} --dir scratch/c73`);
++    const delta = node("prepare-dispatch.mjs", `critic-round prepare --root ${dir} --spec specs/f/spec.md --base main --candidate ${SHA} --delta --delta-input scratch/delta.json --label l1 -- node --test x.test.mjs`);
++    for (const command of [wave, delta]) {
++      assert.equal(exitOf(command, READY), 0, `ready: ${command}`);
++      assert.equal(exitOf(command, NOT_READY), 2, `not ready: ${command}`);
++    }
++    assert.equal(exitOf(node("usage-ledger.mjs", `--run --root ${dir}`), NOT_READY), 0, "the read-only ledger run keeps its admission");
++  } finally { rmSync(dir, { recursive: true, force: true }); }
++});
++
+ registerTestCaseCompletion({ cases, fd: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD ?? "3"), maxBytes: 65536 });
+diff --git a/plugins/pipeline-core/lib/guard/command-catalogue.mjs b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+index a764af9948c2d138fe56133c603fb1d94432a714..930bdf2c2003440284e3fef8af68c1cdba1a597f 100644
+--- a/plugins/pipeline-core/lib/guard/command-catalogue.mjs
++++ b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+@@ -378,6 +378,7 @@ function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
+     // no readiness/authority/approval effect; lib/resume-hint.mjs). The bootstrap tells the agent to run `consume` once delivery
+     // begins, which in a draft project used to be refused as an opaque script. Exactly `<verb> --root <this root> --session-id <id>`.
+     if (args[0] === "consume" || args[0] === "query") {
++      if (args.length === 3) return exactRoot(args, root, 1); // C73 G7e: the script derives the session id itself, or refuses and names `--session-id <id>`
+       return exactRoot(args, root, 1) && args.length === 5 && args[3] === "--session-id"
+         && typeof args[4] === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(args[4]);
+     }
+diff --git a/plugins/pipeline-core/lib/guard/powershell-dialect.mjs b/plugins/pipeline-core/lib/guard/powershell-dialect.mjs
+index 80c489f8e66ae603f1364d90df9850e38b5b3c4a..38304b5a1ed6227b1f94086d9d6cad1b42904903 100644
+--- a/plugins/pipeline-core/lib/guard/powershell-dialect.mjs
++++ b/plugins/pipeline-core/lib/guard/powershell-dialect.mjs
+@@ -59,7 +59,7 @@ function powerShellScratchPath(target, root, dependencies, allowScratchRoot = fa
+ // composition, variables, splatting, or a general-purpose call operator.
+ // The bare `node <script> ...` spelling gets the same check, so a literal email in an answer flag does not depend on which spelling the agent chose (live
+ // Windows run: the bare form was refused for its `@`, the same argv passed in Bash). PowerShell evaluates an unquoted (...) argument, so one is refused outright.
+-export function sanctionedPowerShellNodeCall(command, root) {
++export function sanctionedPowerShellNodeCall(command, root, dependencies = null) {
+   if (typeof command !== "string") return false;
+   const body = command.replace(/^\s*&\s+/u, "");
+   if (/[\r\n;$`|<>]/u.test(body)) return false;
+@@ -72,7 +72,17 @@ export function sanctionedPowerShellNodeCall(command, root) {
+   // The parser returns dequoted argv. Reject PowerShell expansion and wildcard forms while
+   // allowing ordinary literal values such as ops@example.test.
+   if (argv.some((arg) => typeof arg !== "string" || arg === "" || /[\0$`*?\[\]{}]/u.test(arg) || arg.startsWith("@"))) return false;
+-  return isSanctionedLifecycleCommand(body, root, { platform: "win32", processExecPath: process.execPath });
++  return sanctionedForSession(body, root, dependencies, { platform: "win32", processExecPath: process.execPath });
++}
++
++// C73 G7e: `prepare-dispatch wave` and `critic-round prepare --delta` write under the repository, so the PowerShell lane offers them in a READY session only, as the Bash lane does
++// (lifecycle-gate.mjs passes `notReady: true`). Every other shape keeps exactly the admission it had; readiness is observed only for a shape the not-ready list refuses.
++// A caller that passes no dependencies (evaluate.mjs' early dev-plan skip, which only decides whether the dev-plan lane is consulted; admission is decided by powerShellScopeVerdict below,
++// which passes them) keeps the unnarrowed list.
++function sanctionedForSession(command, root, dependencies, options = {}) {
++  if (dependencies === null) return isSanctionedLifecycleCommand(command, root, options);
++  if (isSanctionedLifecycleCommand(command, root, { ...options, notReady: true })) return true;
++  return isSanctionedLifecycleCommand(command, root, options) && sessionIsReady(root, dependencies);
+ }
+ 
+ // C19C-W169 (E7 PowerShell part): the pieces of the Bash grammar the dialect shares instead of re-listing.
+@@ -179,7 +189,7 @@ function powerShellScopeVerdictFull(input, root, dependencies) {
+       "$env:PIPELINE_PLUGIN_ROOT = \"<plugin-root>\"; node \"$env:PIPELINE_PLUGIN_ROOT/scripts/pipeline-start-preflight.mjs\"",
+       "node \"<plugin-root>/scripts/pipeline-state.mjs\" inspect"));
+   }
+-  if (sanctionedPowerShellNodeCall(command, root)) return verdict(0);
++  if (sanctionedPowerShellNodeCall(command, root, dependencies)) return verdict(0);
+   // PowerShell interpolation and composition must never be interpreted as a literal path.
+   if (/[\r\n;$`@|&<>]/u.test(command)) {
+     // C72 W3-G2 (C10): `&&` is bash; Windows PowerShell 5 has no such operator, so the refusal names the spelling PowerShell has.
+@@ -256,7 +266,7 @@ function powerShellScopeVerdictFull(input, root, dependencies) {
+       "list", "Get-ChildItem -Force docs"));
+   }
+   if (["node", "node.exe"].includes(name)
+-    && (isSanctionedLifecycleCommand(command, root) || isReadyReadOnlyScriptRoute(command, root, dependencies))) return verdict(0);
++    && (sanctionedForSession(command, root, dependencies) || isReadyReadOnlyScriptRoute(command, root, dependencies))) return verdict(0);
+   const bareExecutable = executable.toLowerCase();
+   // Only the literal executable `git` / `git.exe` (never a path). A read-only observation gets the verdict the Bash grammar gives the same words
+   // (isReadOnlyDiagnosticCommand is the table; the dialect keeps no list of its own). Characters PowerShell reads as syntax inside an argument
+diff --git a/plugins/pipeline-core/lib/human-guard-override-c34-5-core.mjs b/plugins/pipeline-core/lib/human-guard-override-c34-5-core.mjs
+index ed089aac02c270ad11141ce5189923ce31acb5fc..e98cae6b1a30ce4b81ad29ed362e98f5c647fec4 100644
+--- a/plugins/pipeline-core/lib/human-guard-override-c34-5-core.mjs
++++ b/plugins/pipeline-core/lib/human-guard-override-c34-5-core.mjs
+@@ -320,6 +320,10 @@ const ROUTE_TOKEN_MAX_LENGTH = 64;
+ 
+ const ROUTE_UNTYPED_CODE = "HGO-UNTYPED";
+ 
++const GRAMMAR_NO_OVERRIDE_CODE = "HGO-NONOVERRIDABLE-GRAMMAR";
++
++const GRAMMAR_ADMITTED_EXAMPLE = "one simple command per call, such as `rg -n needle probe.txt` (the complete admitted list is printed above).";
++
+ const ROUTE_UNTYPED_STATUS = "unrecognized";
+ 
+ /**
+@@ -400,6 +404,11 @@ export function humanGuardAuditLockRecoveryLine(error, options = {}) {
+  */
+ export function humanGuardRouteUnavailableReason(subject, outcome = {}, options = {}) {
+   const noun = routeToken(subject, ROUTE_SUBJECT_TOKEN, "action");
++  // C73 G7e (C6): a refusal of the closed shell grammar has no override at all, so it never says the guard "attempted to plan one" and prints no planner reason: it says so plainly and names an admitted shape.
++  const routeCode = object(outcome) ? (Object.hasOwn(outcome, "error") ? outcome.error?.code : outcome.planned?.code) : undefined;
++  if (routeCode === GRAMMAR_NO_OVERRIDE_CODE) {
++    return `No override exists for this ${noun}: the shell grammar is closed and no human can lift it. Re-spell it as one admitted shape, for example: ${GRAMMAR_ADMITTED_EXAMPLE}`;
++  }
+   const headline = `No human override route is offered for this exact ${noun}; the guard attempted to plan one.`;
+   if (object(outcome) && Object.hasOwn(outcome, "error")) {
+     const code = routeToken(outcome.error?.code, ROUTE_CODE_TOKEN, ROUTE_UNTYPED_CODE);
+diff --git a/plugins/pipeline-core/lib/resume-hint.mjs b/plugins/pipeline-core/lib/resume-hint.mjs
+index 44a7cfd340fd6efc342418919f44b01b8ff559a6..efc19a476453adb5f3375cb5cfada15cde90cfde 100644
+--- a/plugins/pipeline-core/lib/resume-hint.mjs
++++ b/plugins/pipeline-core/lib/resume-hint.mjs
+@@ -370,6 +370,21 @@ export const DELIVERY_RECORD_SCHEMA = "pipeline.resume-hint-delivery.v1";
+  */
+ export function computeCardDigest(card) { return digest(card); }
+ 
++/**
++ * C73 G7e: the session id of the runner this process runs under, when the environment names exactly ONE (the three variables the runners set; the same id spelled twice counts once).
++ * Two different ids (a Codex child carries its own thread id next to the coordinator's) or none give null: the caller then asks for `--session-id <id>`, never a guess. A value the
++ * guard's `--session-id` admission would refuse (shape or length) is not an id either.
++ */
++export function deriveResumeHintSessionId(env = process.env) {
++  const ids = new Set();
++  for (const name of ["CLAUDE_CODE_SESSION_ID", "CODEX_SESSION_ID", "CODEX_THREAD_ID"]) {
++    const found = env?.[name];
++    if (typeof found === "string" && found !== "") ids.add(found);
++  }
++  const [only] = ids;
++  return ids.size === 1 && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(only) ? only : null;
++}
++
+ function receiptFileName(sessionId) { return `${createHash("sha256").update(String(sessionId), "utf8").digest("hex")}.json`; }
+ 
+ // resolvePrivateStateDir() and readJsonRecord() (the `.git/agent-pipeline/resume-hint` private state directory and its
+diff --git a/plugins/pipeline-core/lib/routine-repair.mjs b/plugins/pipeline-core/lib/routine-repair.mjs
+index a0b19669533f20b837a05334e80090bde12924c8..d50c744f8d33f25c49dbd7aef6654fbc6c836899 100644
+--- a/plugins/pipeline-core/lib/routine-repair.mjs
++++ b/plugins/pipeline-core/lib/routine-repair.mjs
+@@ -10,6 +10,8 @@ import { spawnSync } from "node:child_process";
+ import { isAbsolute, join, relative, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { PENDING_NAME, planSettledPending, short } from "./settled-pending-plan.mjs";
++import { finishLostNativeAuthorityReleases } from "./native-goldfish-host-finalizer.mjs";
++import { inspectSignedDescriptorCustodyRepository } from "./worktree-lifecycle.mjs";
+ 
+ export const ROUTINE_REPAIR_RECORD_SCHEMA = "pipeline.routine-repair-record.v1";
+ export const ROUTINE_REPAIR_LIST_SCHEMA = "pipeline.routine-repair-list.v1";
+@@ -346,6 +348,11 @@ function commonDirOf(root) {
+   return isAbsolute(dir) ? dir : resolve(root, dir);
+ }
+ 
++// C73 G7e: the finisher of the durable release-pending marker (lib/native-goldfish-host-finalizer.mjs, G12a), run on this root's repository.
++function finishLostReleasesOf({ root }) {
++  return finishLostNativeAuthorityReleases({ repository: inspectSignedDescriptorCustodyRepository(root) });
++}
++
+ const abandonedRel = (name) => `agent-pipeline/session-authority-abandoned/${name}`;
+ 
+ /**
+@@ -367,7 +374,7 @@ export function runRoutineRepair(request, deps = {}) {
+   else if (commonDir === null) result = refuse("RR-ROOT", "--root is not a git repository");
+   else {
+     // ownerRouteSpawn (tests only): the owner-route orphan release is its own delegate, separate from the session-authority-repair stub.
+-    try { result = execute(plan, { root, commonDir, spawn, ownerSpawn: deps.ownerRouteSpawn ?? defaultSpawn, livenessFn: deps.livenessFn, queueFn: deps.queueFn, parseBriefing: deps.parseBriefing, now, moved, retained, pointers }); }
++    try { result = execute(plan, { root, commonDir, spawn, finishLostReleases: deps.finishLostReleases ?? finishLostReleasesOf, ownerSpawn: deps.ownerRouteSpawn ?? defaultSpawn, livenessFn: deps.livenessFn, queueFn: deps.queueFn, parseBriefing: deps.parseBriefing, now, moved, retained, pointers }); }
+     catch (error) { result = refuse("RR-FAILED", short(error)); }
+   }
+   const code = result.ok ? (result.code ?? "done") : result.code;
+@@ -685,6 +692,10 @@ function execute(plan, ctx) {
+     // binding with an owner-route invocation record whose process is proven dead is released; a live or unverifiable owner is reported.
+     const ownerRoute = releaseOwnerRouteOrphan(ctx.ownerSpawn, root);
+     if (ownerRoute.status === "refused" && /^COR-ORPHAN-RELEASE/u.test(ownerRoute.code ?? "")) return refuse(ownerRoute.code ?? "RR-OWNER-ROUTE-RELEASE", ownerRoute.message ?? "the owner-route orphan release was refused", `node ${OWNER_ROUTE} release-orphan --root ${root}`);
++    // C73 G7e (G12a follow-up): a stop that landed its host commit and lost its registry release is finished FIRST (the same finisher as terminal prepare, the settle loop and launch admission), so the
++    // inspect below judges the namespace after that release, not a drift it would have cleared. Never throws; what it cannot finish stays for the next reader.
++    let finishedLost = [];
++    try { finishedLost = ctx.finishLostReleases({ root }) ?? []; } catch { finishedLost = []; }
+     // W7: the settled pending states leave BEFORE the delegate runs, so heal re-anchors the registry on the namespace as it stays.
+     let settledPending;
+     try {
+@@ -720,7 +731,7 @@ function execute(plan, ctx) {
+     // D203: a producer still reconcile-refused after heal names the move-aside routine as the next step.
+     const after = parseJson(spawn(SAR, ["inspect", "--root", root], root).stdout);
+     const stillRefused = after === null ? [] : classifyInspectFindings(after).filter((row) => row.reconcileRefused === true);
+-    const base = { ...healed, ownerRoute, settledPending, ...(stillRefused.length ? { stillReconcileRefused: stillRefused.map((row) => row.source), next: moveAsideNext() } : {}) };
++    const base = { ...healed, ownerRoute, settledPending, ...(finishedLost.length ? { finishedLostReleases: finishedLost } : {}), ...(stillRefused.length ? { stillReconcileRefused: stillRefused.map((row) => row.source), next: moveAsideNext() } : {}) };
+     // Interim (PO 2026-11-01): heal's own retirement of the settled pending states drifts the namespace under a registry member that a
+     // dispatch ended without releasing (no host commit), and the registry then refuses strictly. When that is ALL that is left and nothing
+     // can be running, heal finishes the job itself with the same retained-aside move-aside, instead of handing the human a second command.
+diff --git a/plugins/pipeline-core/lib/routine-repair.test.mjs b/plugins/pipeline-core/lib/routine-repair.test.mjs
+index 88044e09da14deacd14a1f419ca9e4e057f8bb3a..e15dc6954a5142bdb7fe4272b4546a7d0ee757d6 100644
+--- a/plugins/pipeline-core/lib/routine-repair.test.mjs
++++ b/plugins/pipeline-core/lib/routine-repair.test.mjs
+@@ -1012,6 +1012,39 @@ test("interim: heal on a clean project does exactly what it did before and recor
+   assert.deepEqual(calls.map((call) => call.args[0]), ["inspect", "heal", "inspect"]);
+ }));
+ 
++// C73 G7e (G12a follow-up, AC-264): the durable release-pending marker of a stop that landed its host commit and lost its registry release is finished by heal too, BEFORE heal judges drift.
++test("C73 G7e: heal finishes a lost native release before it reads the registry, and reports what it finished", () => withRepo((root) => {
++  const { calls, spawn } = stub(emptyInspect);
++  const order = [];
++  const finish = (arg) => { order.push(`finish:${arg?.root === root}`); return ["D-lost"]; };
++  const spawnOrdered = (script, args, cwd) => { order.push(args[0]); return spawn(script, args, cwd); };
++  const { exit, result } = runRoutineRepair({ kind: "heal", root, reason: "r" }, { spawn: spawnOrdered, finishLostReleases: finish, ...SETTLED_DEPS });
++  assert.equal(exit, 0);
++  assert.equal(order[0], "finish:true", "the finisher runs first, with this root");
++  assert.deepEqual(order.slice(1), ["inspect", "heal", "inspect"]);
++  assert.deepEqual(result.finishedLostReleases, ["D-lost"]);
++  assert.deepEqual(calls.map((call) => call.args[0]), ["inspect", "heal", "inspect"]);
++}));
++
++test("C73 G7e: a finisher that throws or finds nothing leaves heal exactly as it was", () => withRepo((root) => {
++  for (const finish of [() => { throw new Error("boom"); }, () => []]) {
++    const { calls, spawn } = stub(emptyInspect);
++    const { exit, result } = runRoutineRepair({ kind: "heal", root, reason: "r" }, { spawn, finishLostReleases: finish, ...SETTLED_DEPS });
++    assert.equal(exit, 0);
++    assert.equal(result.code, "healed");
++    assert.equal(result.finishedLostReleases, undefined);
++    assert.deepEqual(calls.map((call) => call.args[0]), ["inspect", "heal", "inspect"]);
++  }
++}));
++
++test("C73 G7e: the session-authority-repair heal verb calls the same finisher before it enters the registry boundary", () => {
++  const source = readFileSync(fileURLToPath(new URL("../scripts/session-authority-repair.mjs", import.meta.url)), "utf8");
++  const finisher = source.indexOf("finishLostNativeAuthorityReleases({ repository");
++  const boundary = source.indexOf("retireAbandonedChatGateCeremonies({ repository, boundary })");
++  assert.ok(finisher > 0, "the heal verb calls finishLostNativeAuthorityReleases");
++  assert.ok(boundary > finisher, "and does so before the heal boundary");
++});
++
+ // C71-P (W-T10, AC-264): an argument refusal names every missing or invalid flag at once and carries the usage line of the subcommand that was called.
+ test("C71-P CLI: a heal call with neither --reason nor --root carries the usage line of heal only", () => {
+   const out = [];
+diff --git a/plugins/pipeline-core/scripts/resume-hint.mjs b/plugins/pipeline-core/scripts/resume-hint.mjs
+index ae109def7771de8d7c78e861ab5dc73bb708ba17..10b36eb8adbad4ddbeb0f3aa0d8ec0e1883643a2 100644
+--- a/plugins/pipeline-core/scripts/resume-hint.mjs
++++ b/plugins/pipeline-core/scripts/resume-hint.mjs
+@@ -4,7 +4,7 @@ import { readFileSync, unlinkSync } from "node:fs";
+ import { resolve } from "node:path";
+ import {
+   captureResumeHint, discardResumeHint, inspectResumeHint, verbatimMaterialRejection,
+-  recordResumeHintCardDigest, readResumeHintCardDigest, recordResumeHintConsumption, queryResumeHintConsumption,
++  recordResumeHintCardDigest, readResumeHintCardDigest, recordResumeHintConsumption, queryResumeHintConsumption, deriveResumeHintSessionId,
+ } from "../lib/resume-hint.mjs";
+ import {
+   applyOnboardingIntakeCapture, applyOnboardingIntakeConsent,
+@@ -80,9 +80,10 @@ function main() {
+   // `sessionId`'s DIGEST is always derived inside lib/resume-hint.mjs from the card's own
+   // recorded bytes, never accepted here as a flag.
+   if (command === "consume" || command === "query") {
+-    const sessionId = value(args, "--session-id");
++    // C73 G7e: without --session-id the id is derived from the runner's own session environment when that names exactly ONE id; two different ids, or none, refuse below and name the flag.
++    const sessionId = value(args, "--session-id") ?? deriveResumeHintSessionId(process.env);
+     // C32 (Antigravity greenfield 2026-11-19, F19): the refusal named the flag and not where its value comes from. The id is the caller's own opaque identity (see recordResumeHintConsumption).
+-    if (!sessionId) throw new Error(`${command} requires --session-id <id>: any non-empty id of this session that you choose once and reuse, the same value for consume and query (the receipt is keyed by its hash); use the session id your runner shows when it shows one, otherwise any fixed word, for example --session-id onboarding; consume and query must use the same id`);
++    if (!sessionId) throw new Error(`${command} requires --session-id <id>: any non-empty id of this session that you choose once and reuse, the same value for consume and query (the receipt is keyed by its hash); use the session id your runner shows when it shows one, otherwise any fixed word, for example --session-id onboarding; consume and query must use the same id (no single session id could be derived from this runner's environment)`);
+     return command === "consume"
+       ? recordResumeHintConsumption({ rootDir, sessionId })
+       : queryResumeHintConsumption({ rootDir, sessionId });
+diff --git a/plugins/pipeline-core/scripts/session-authority-repair.mjs b/plugins/pipeline-core/scripts/session-authority-repair.mjs
+index 426904326a75659f5c6a62753e1efe82b8a4539c..e7a4c52d94d459f146a3a6f52fab4387d897a0e3 100644
+--- a/plugins/pipeline-core/scripts/session-authority-repair.mjs
++++ b/plugins/pipeline-core/scripts/session-authority-repair.mjs
+@@ -59,6 +59,7 @@ import { fileURLToPath } from "node:url";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { moveStopFailuresAside, planSettledMembers, proveNothingInFlight, retireDispatchMember } from "../lib/routine-repair.mjs";
+ import { planSettledPending } from "../lib/settled-pending-plan.mjs";
++import { finishLostNativeAuthorityReleases } from "../lib/native-goldfish-host-finalizer.mjs";
+ import { readDispatchRecordLiveness } from "../lib/dispatch-record-liveness.mjs";
+ import { inspectSessionCleanupManifestLocks, inspectSignedDescriptorCustodyRepository, retireDeadSessionCleanupManifestLocks } from "../lib/worktree-lifecycle.mjs";
+ import { createSessionAuthorityParticipantPorts } from "../lib/session-authority-observers.mjs";
+@@ -572,6 +573,8 @@ export function runSessionAuthorityRepair(argv, out = (text) => process.stdout.w
+   const before = new Set(markers(repository));
+   // Independent of the registry, so a registry refusal below never leaves it unrepaired.
+   const scratchBound = parsed.verb === "heal" ? bindScratch(root, scratch) : null;
++  // C73 G7e (G12a follow-up): a stop that landed its host commit and lost its registry release is finished before heal judges drift (the same finisher as terminal prepare and launch admission; never throws).
++  if (parsed.verb === "heal") finishLostNativeAuthorityReleases({ repository });
+   let healed = null;
+   // Outside the registry boundary: custody never reclaims these locks itself, and no boundary entry is needed to retire them.
+   let retiredCleanupLocks = null;

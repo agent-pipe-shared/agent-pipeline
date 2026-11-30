@@ -1,0 +1,390 @@
+diff --git a/plugins/pipeline-core/lib/guard/po-commands.mjs b/plugins/pipeline-core/lib/guard/po-commands.mjs
+index a0a3de937276c7753be2f64845026382faf75f5d..57efcf08c7f6e46f49131fec4168361725d12a6f 100644
+--- a/plugins/pipeline-core/lib/guard/po-commands.mjs
++++ b/plugins/pipeline-core/lib/guard/po-commands.mjs
+@@ -273,13 +273,26 @@ function transcriptShowsPendingSigningCommand(transcriptPath, proofPath, runner
+ // returns on the first read.
+ const PROOF_WAIT_REREAD_DELAYS_MS = [200, 200, 200];
+ 
+-function transcriptShowsSigningCommandAfterReread(transcriptPath, proofPath, runner, tokens) {
+-  if (transcriptShowsPendingSigningCommand(transcriptPath, proofPath, runner, tokens)) return true;
+-  for (const delayMs of PROOF_WAIT_REREAD_DELAYS_MS) {
++// C73 S3-A (Claude greenfield 2026-11-30, F-1): measured on the live transcript, the refusals of a command the PO could see were the host not yet having written the CURRENT assistant message (the text and the wait are
++// one message) when the hook ran; the identical wait a few seconds later, with no new text, was admitted. The hook input names its own tool call (`tool_use_id`): until the transcript holds that id the message is not written
++// yet, so the guard polls (about 4 s, stopping the moment the call appears) instead of refusing on a transcript that cannot show the message; once the call is in the transcript the text before it is too, and a missing
++// command is a real refusal that needs no wait. Without an id (an older host, Codex, Antigravity) the 600 ms re-read above stays.
++const PROOF_WAIT_FLUSH_DELAYS_MS = Object.freeze(Array.from({ length: 16 }, () => 250));
++const transcriptHoldsToolUse = (transcriptPath, toolUseId) => { const tail = readTranscriptTailUtf8(transcriptPath); return tail !== null && tail.includes(toolUseId); };
++
++/** `{ shown, callFlushed }`: callFlushed is true/false only when the hook input named its tool call, else null. */
++function transcriptShowsSigningCommandAfterReread(transcriptPath, proofPath, runner, tokens, { toolUseId = null, delaysMs = null } = {}) {
++  const shownNow = () => transcriptShowsPendingSigningCommand(transcriptPath, proofPath, runner, tokens);
++  const delays = delaysMs ?? (toolUseId === null ? PROOF_WAIT_REREAD_DELAYS_MS : PROOF_WAIT_FLUSH_DELAYS_MS);
++  const flushed = () => (toolUseId === null ? null : transcriptHoldsToolUse(transcriptPath, toolUseId));
++  if (shownNow()) return { shown: true, callFlushed: flushed() };
++  if (flushed() === true) return { shown: false, callFlushed: true };
++  for (const delayMs of delays) {
+     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delayMs);
+-    if (transcriptShowsPendingSigningCommand(transcriptPath, proofPath, runner, tokens)) return true;
++    if (shownNow()) return { shown: true, callFlushed: flushed() };
++    if (flushed() === true) return { shown: false, callFlushed: true };
+   }
+-  return false;
++  return { shown: false, callFlushed: toolUseId === null ? null : false, waitedMs: delays.reduce((sum, delayMs) => sum + delayMs, 0) };
+ }
+ 
+ /**
+@@ -289,7 +302,7 @@ function transcriptShowsSigningCommandAfterReread(transcriptPath, proofPath, run
+  * already on disk, refuse `proof-wait.mjs` until (1) a visible assistant `text` block in the transcript contains the
+  * signing command for this ceremony and (2) `Bash` runs the wait with `run_in_background: true`.
+  */
+-export function claudeProofWaitVisibilityRefusal({ input, command, root, toolName, runner }) {
++export function claudeProofWaitVisibilityRefusal({ input, command, root, toolName, runner, rereadDelaysMs = null }) {
+   // C70 Z: Claude keeps the rule for every ceremony; Codex and Antigravity are held to it for the merged acceptance-and-push signature only (their other ceremonies are unchanged).
+   if (!["claude", "codex", "antigravity"].includes(runner) || (toolName !== "Bash" && toolName !== "PowerShell")) return null;
+   const target = parseProofWaitCommandTarget(command, root, toolName);
+@@ -318,12 +331,22 @@ export function claudeProofWaitVisibilityRefusal({ input, command, root, toolNam
+   if (typeof transcriptPath !== "string" || transcriptPath === "" || transcriptPath.includes("\0") || !existsSync(transcriptPath)) {
+     return null;
+   }
+-  if (!transcriptShowsSigningCommandAfterReread(transcriptPath, target.proofPath, runner, tokens)) {
++  const toolUseId = typeof input?.tool_use_id === "string" && input.tool_use_id !== "" && input.tool_use_id.length <= 200 ? input.tool_use_id : null;
++  const seen = transcriptShowsSigningCommandAfterReread(transcriptPath, target.proofPath, runner, tokens, { toolUseId, delaysMs: Array.isArray(rereadDelaysMs) ? rereadDelaysMs : null });
++  if (!seen.shown) {
++    // C73 S3-A: what the re-read established, in words: a flushed call means the missing text is real (retrying the same call cannot help); an unflushed one means the host had not written the message (one identical retry is right).
++    const lookedFor = seen.callFlushed === true ? "your tool call is already in the transcript, so nothing is left to wait for" : `re-read the transcript for ${seen.waitedMs === undefined ? "about 600 ms" : `${Math.round(seen.waitedMs / 100) / 10} s`}`;
++    const flushNote = seen.callFlushed === true
++      ? "Your tool call is already in the transcript, so a message printed before it would be there too: it holds no signing command. Issuing this wait again without new reply text cannot succeed.\n"
++      : (seen.callFlushed === false
++        ? `The host had not written your current message to the transcript within ${Math.round((seen.waitedMs ?? 0) / 100) / 10} s, so a signing command printed in it could not be read. If you did print it in this message, issue the identical wait command once more (no new text is needed); if you did not, put it in your reply text first.\n`
++        : "");
+     return verdict(
+       2,
+       "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN: "
+         + `cannot wait for ${target.proofPath} because the PO's signing command ${tokens === null ? "" : "and the test list "}has not been printed in your visible assistant chat text yet.\n`
+-        + `Looked for (and re-read the transcript for about 600 ms): ${signingTokenLookedFor(target.proofPath)}${tokens === null ? "" : `, together with the test list of this acceptance in the same message: ${tokens.start === null ? "the how-to-start path" : `the start path ${tokens.start}`}, every acceptance-criterion id (${tokens.ids.join(", ")}) and the purpose line "${tokens.purpose === null ? "Signing means ..." : tokens.purpose.source.replace(/\\/gu, "")}"`}.\n`
++        + flushNote
++        + `Looked for (and ${lookedFor}): ${signingTokenLookedFor(target.proofPath)}${tokens === null ? "" : `, together with the test list of this acceptance in the same message: ${tokens.start === null ? "the how-to-start path" : `the start path ${tokens.start}`}, every acceptance-criterion id (${tokens.ids.join(", ")}) and the purpose line "${tokens.purpose === null ? "Signing means ..." : tokens.purpose.source.replace(/\\/gu, "")}"`}.\n`
+         + "The PO sees only your own chat message text, never tool outputs, JSON fields, thinking blocks, or background jobs.\n"
+         // C72 W1-E1 (B10, D1): this refusal used to lead to an end of turn without a running wait ("type 'signed'"); it now ends in the wait, issued again at once.
+         + "Repair: put the exact signing command in your reply text now: the complete poNow sentence INCLUDING the full copy-safe po-human-approval.mjs signing command block verbatim in your visible chat reply (never say 'run the command above'), then issue the IDENTICAL wait command again at once, in the same turn, before ending it (this exact proof-wait.mjs call with run_in_background: true; do not change it), then write the same poNow sentence, including its command lines, once more as the final text of the message with no tool call after it (that second copy is the only permitted repeat); never end the turn without a running wait, because the PO must not have to say 'done'.\n",
+diff --git a/plugins/pipeline-core/lib/push-threat-model-materialize.mjs b/plugins/pipeline-core/lib/push-threat-model-materialize.mjs
+index dc6e268718f54b2624a0f35ec4452608ca7786e7..83aa79d140cb6ff9277df07f92c2cb28253b12fa 100644
+--- a/plugins/pipeline-core/lib/push-threat-model-materialize.mjs
++++ b/plugins/pipeline-core/lib/push-threat-model-materialize.mjs
+@@ -15,6 +15,7 @@ import { spawnSync } from "node:child_process";
+ import { existsSync, readFileSync } from "node:fs";
+ import { join } from "node:path";
+ 
++import { derivePatterns } from "./check-private-identifiers-core.mjs";
+ import { readHumanApprovalMode } from "./critical-human-proof-policy.mjs";
+ import { gateConfig, loadManifestSafe } from "./manifest.mjs";
+ import { CALIBRATION_PATHS } from "./project-authority-read.mjs";
+@@ -74,11 +75,31 @@ export const PUSH_THREAT_MODEL_QUESTIONS = Object.freeze([
+ ]);
+ export const PUSH_THREAT_MODEL_ANSWER_MAX = 2000;
+ 
+-/** The four answers as one-line texts, or null unless there are exactly four non-blank strings (C68 D8 R6: all four together, never a partial record). */
++// C73 S3-A (Claude greenfield 2026-11-30): answers carried the git-config email, the pre-commit private-identifier check blocked the committed file and the writer would not overwrite it. The answers are held to that
++// check's categories up front: the home directory and user path of THIS machine (check-private-identifiers-core derivePatterns), and any email address or home-directory path whoever's it is.
++export const PUSH_THREAT_MODEL_PRIVATE_IDENTIFIER_RULE = "the pre-commit private-identifier check (check-private-identifiers: home-path, user-path and email)";
++const ANSWER_EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/u;
++const ANSWER_HOME_PATH = /(?:^|[^A-Za-z0-9_])(?:\/home\/[A-Za-z0-9._-]+|\/Users\/[A-Za-z0-9._-]+|[A-Za-z]:[\\/]+Users[\\/]+[A-Za-z0-9._-]+)(?=[\\/\s]|$)/iu;
++// Question 1 asks which remote a push reaches, and `git@host:org/repo.git` is the scp-style remote of every common host, not a person's address: it is taken out before the email shape is read.
++const SCP_STYLE_REMOTE = /\bgit@[A-Za-z0-9.-]+:/gu;
++function privateIdentifierCategory(line) {
++  if (ANSWER_EMAIL.test(line.replace(SCP_STYLE_REMOTE, " "))) return "email";
++  if (ANSWER_HOME_PATH.test(line)) return "home-path";
++  let patterns = [];
++  try { patterns = derivePatterns(); } catch { patterns = []; }
++  return patterns.find((pattern) => pattern.expression.test(line))?.category ?? null;
++}
++/** The category (`email`, `home-path`, `user-path`) of the first answer that holds a private identifier, or null. The refusal names `PUSH_THREAT_MODEL_PRIVATE_IDENTIFIER_RULE`. */
++export function pushThreatModelAnswerPrivateIdentifier(answers) {
++  for (const answer of Array.isArray(answers) ? answers : []) { const category = typeof answer === "string" ? privateIdentifierCategory(answer) : null; if (category !== null) return category; }
++  return null;
++}
++
++/** The four answers as one-line texts, or null unless there are exactly four non-blank strings (C68 D8 R6: all four together, never a partial record) and none holds a private identifier (C73 S3-A). */
+ export function normalizePushThreatModelAnswers(answers) {
+   if (!Array.isArray(answers) || answers.length !== PUSH_THREAT_MODEL_QUESTIONS.length) return null;
+   const lines = answers.map((answer) => (typeof answer === "string" ? answer.replace(/[\r\n]+/gu, " ").trim() : ""));
+-  return lines.every((line) => line !== "" && line.length <= PUSH_THREAT_MODEL_ANSWER_MAX) ? lines : null;
++  return lines.every((line) => line !== "" && line.length <= PUSH_THREAT_MODEL_ANSWER_MAX) && pushThreatModelAnswerPrivateIdentifier(lines) === null ? lines : null;
+ }
+ 
+ /** The shipped template, whole and first, then the filled facts, then the one judgement section: marked while unanswered, the project's own four answers once recorded (`answers`). */
+@@ -141,6 +162,25 @@ export function completePushThreatModelAnswers(existingText, answers) {
+   return String(existingText).includes("\r\n") ? next.replace(/\n/gu, "\r\n") : next;
+ }
+ 
++/**
++ * C73 S3-A: the typed rewrite. The text of an existing file with ONLY the writer's own earlier ANSWERED block replaced by new answers (the same four, checked by the same rules); everything else stays byte for byte.
++ * null unless the file holds that generated answered block exactly once and unedited (the block rebuilt from its own answers must equal what the file holds): an unanswered file is completed, an edited one is never rewritten.
++ */
++export function rewritePushThreatModelAnswers(existingText, answers) {
++  const recorded = normalizePushThreatModelAnswers(answers);
++  if (recorded === null) return null;
++  const body = lf(existingText);
++  const head = judgementLines(recorded)[0];
++  const start = body.indexOf(head);
++  if (start < 0 || body.indexOf(head, start + 1) >= 0) return null;
++  const earlier = [...body.slice(start).matchAll(/^ {3}Answer: (.*)$/gmu)].slice(0, PUSH_THREAT_MODEL_QUESTIONS.length).map((match) => match[1]);
++  if (earlier.length !== PUSH_THREAT_MODEL_QUESTIONS.length) return null;
++  const old = judgementLines(earlier).join("\n");
++  if (!body.slice(start).startsWith(old)) return null;
++  const next = `${body.slice(0, start)}${judgementLines(recorded).join("\n")}${body.slice(start + old.length)}`;
++  return String(existingText).includes("\r\n") ? next.replace(/\n/gu, "\r\n") : next;
++}
++
+ /** True while the marker is still there, or the file is the shipped template itself (line endings aside). */
+ export function isPushThreatModelTemplateUnchanged(fileText, templateText) {
+   const body = lf(fileText);
+diff --git a/plugins/pipeline-core/lib/signed-proof-wait.mjs b/plugins/pipeline-core/lib/signed-proof-wait.mjs
+index 0eb6b83cb8a876657c6615c375c077031802be51..9204f5cccd9eddc6e2d8c463121de0cf86ef0f12 100644
+--- a/plugins/pipeline-core/lib/signed-proof-wait.mjs
++++ b/plugins/pipeline-core/lib/signed-proof-wait.mjs
+@@ -304,8 +304,11 @@ export function waitForSignedProof({ root, proof: rawProof, timeoutSeconds = PRO
+     // message on every timeout is the toil the run showed (570 s of active waiting with repeated messages).
+     const handed = isCriticalMirrorProof(proof) ? CRITICAL_SIGNING_STEP : (sign === null ? "the signing step" : text(sign));
+     // C72 W3-E2 (B10): a timed-out wait is the expected state of a human step, not a refusal: status awaiting-signature (the script exits 0), the typed code stays.
+-    return { status: "awaiting-signature", code: "PROOF-WAIT-TIMEOUT", proofPath: proof, ...waited(), reason: `no signed proof appeared at ${proof} within ${timeoutSeconds}s; signing is a human step and the time waited is PO wait`,
+-      repair: `the PO already has the one signing command (${handed}); do not repeat it and post no status message; wait silently again, started the same way as the first wait: ${again} ${PROOF_WAIT_GIVE_UP}` };
++    // C73 S3-A (Claude greenfield 2026-11-30): the default wait is 570 s (cap 600) and ended while the PO was still signing; every printed wait command carries its seconds explicitly, so the default is not what a run uses and is left as it is.
++    // The result instead carries the signing command and this identical wait as ONE block, for the agent whose PO asks where the command is (AGY: it was collapsed above a background wait) or who must show it again; the silent default stays.
++    const pair = awaitSignatureFields({ root, proofPath: proof, seconds: timeoutSeconds, subjectSha256 }).signAndWaitPair;
++    return { status: "awaiting-signature", code: "PROOF-WAIT-TIMEOUT", proofPath: proof, ...waited(), reason: `no signed proof appeared at ${proof} within ${timeoutSeconds}s; signing is a human step and the time waited is PO wait`, signAndWaitPair: pair,
++      repair: `the PO already has the one signing command (${handed}); do not repeat it and post no status message; wait silently again, started the same way as the first wait: ${again} ${PROOF_WAIT_GIVE_UP} Only when the PO asks where the command is, or the command is no longer in view, show signAndWaitPair: the signing command and this identical wait as one block.` };
+   }
+   if (last.state === "stale") {
+     return { status: "refused", code: "PROOF-WAIT-STALE", proofPath: proof, ...waited(), reason: `a signed proof sits at ${proof} but it is an older signature's mirror, not one for the expected subject (${last.reason})`,
+diff --git a/plugins/pipeline-core/lib/signed-proof-wait.test.mjs b/plugins/pipeline-core/lib/signed-proof-wait.test.mjs
+index ff82483b792e00ee003e39aa3abd47d378ad007e..ae0eca6eb9b0215f1d7ab3c83ffa2a35f1c8058d 100644
+--- a/plugins/pipeline-core/lib/signed-proof-wait.test.mjs
++++ b/plugins/pipeline-core/lib/signed-proof-wait.test.mjs
+@@ -166,3 +166,65 @@ test("C72 W3-E2 (2): every sign-intent printer of pipeline-state-c34-6 prints it
+   const fields = awaitSignatureFields({ root, proofPath, signCommand: "node sign.mjs sign-intent --request x" });
+   assert.ok(fields.signAndWaitPair.includes(commandText(fields.waitAction)));
+ });
++
++// C73 S3-A (Claude greenfield 2026-11-30, report F-1; AC-264 is the closest existing accepted criterion, Spec unchanged). Measured on the live transcript: of the six GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN refusals, two (a design
++// approval, an acceptance) had the signing command in the SAME assistant message as the wait; the identical wait was admitted a few seconds later with no new text, and a replay of the transcript up to that call is admitted by the
++// matcher, so the cause is the host not having written the current message to the transcript at hook time, not a token rule. The other four had no reply text at all (the command was only in a tool result): a correct refusal.
++const toolUseRecord = (id, command) => `${JSON.stringify({ type: "assistant", message: { role: "assistant", model: "claude-sonnet-4-6", content: [{ type: "tool_use", id, name: "Bash", input: { command, run_in_background: true } }] } })}\n`;
++const guardWithId = (root, command, transcriptPath, toolUseId, extra = {}) => claudeProofWaitVisibilityRefusal({ input: { tool_name: "Bash", tool_use_id: toolUseId, tool_input: { command, run_in_background: true }, transcript_path: transcriptPath }, command, root, toolName: "Bash", runner: "claude", ...extra });
++
++test("C73 S3-A (1): a signing command in the same message as the wait is recognised although the host writes that message to the transcript late", async () => {
++  const { spawn } = await import("node:child_process");
++  const root = freshRoot();
++  const transcriptPath = join(root, "session.jsonl");
++  writeFileSync(transcriptPath, assistant("Working on it."));
++  const command = waitCommand(root);
++  const late = `${assistant(signing(root))}${toolUseRecord("toolu_late", command)}`;
++  const child = spawn(process.execPath, ["-e", "setTimeout(() => require('node:fs').appendFileSync(process.argv[1], process.argv[2]), 1500)", transcriptPath, late], { stdio: "ignore" });
++  const exited = new Promise((done) => child.on("exit", done));
++  const refusal = guardWithId(root, command, transcriptPath, "toolu_late");
++  await exited;
++  assert.equal(refusal, null, "the message that carries the wait is flushed 1.5 s after the hook started: the guard waits for it instead of refusing a command the PO can see");
++});
++
++test("C73 S3-A (2): no signing command shown at all is still refused at once when the call is already in the transcript, and the refusal says retrying the same call cannot help", () => {
++  const root = freshRoot();
++  const transcriptPath = join(root, "session.jsonl");
++  const command = waitCommand(root);
++  writeFileSync(transcriptPath, `${assistant("Preparing the signature.")}${toolUseRecord("toolu_now", command)}`);
++  const started = Date.now();
++  const refusal = guardWithId(root, command, transcriptPath, "toolu_now");
++  assert.match(refusal?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
++  assert.match(refusal.stderr, /already in the transcript/u, "the refusal says the call was flushed, so the missing text is real");
++  assert.match(refusal.stderr, /without new reply text cannot succeed/u);
++  assert.ok(Date.now() - started < 400, `a flushed call does not wait for a flush (${Date.now() - started} ms)`);
++});
++
++test("C73 S3-A (3): a call the host has not written within the flush window is refused with the flush named and the one identical retry prescribed", () => {
++  const root = freshRoot();
++  const transcriptPath = join(root, "session.jsonl");
++  writeFileSync(transcriptPath, assistant("Older message."));
++  const refusal = guardWithId(root, waitCommand(root), transcriptPath, "toolu_never", { rereadDelaysMs: [20, 20] });
++  assert.match(refusal?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
++  assert.match(refusal.stderr, /had not written your current message to the transcript/u);
++  assert.match(refusal.stderr, /issue the identical wait command once more/u);
++  const without = claudeProofWaitVisibilityRefusal({ input: { tool_name: "Bash", tool_input: { command: waitCommand(root), run_in_background: true }, transcript_path: transcriptPath }, command: waitCommand(root), root, toolName: "Bash", runner: "claude", rereadDelaysMs: [5] });
++  assert.doesNotMatch(without?.stderr ?? "", /had not written your current message/u, "a host input without a tool_use_id keeps the old text");
++});
++
++test("C73 S3-A (4): a timed-out wait carries the signing command and the identical wait as one block, for the agent that must show it again", () => {
++  const root = freshRoot();
++  const proof = "scratch/acceptance-proof-0123456789abcdef.json";
++  const out = waitForSignedProof({ root, proof, timeoutSeconds: 0, observe: () => ({ state: "absent" }) });
++  assert.equal(out.status, "awaiting-signature");
++  assert.equal(typeof out.signAndWaitPair, "string");
++  assert.ok(out.signAndWaitPair.includes("sign-intent") && out.signAndWaitPair.includes("scratch/acceptance-request-0123456789abcdef.json"), "the signing command is in the block");
++  assert.ok(out.signAndWaitPair.includes(commandText(signedProofWait.proofWaitCommand(root, proof, 0))), "the identical wait is in the block");
++  assert.match(out.repair, /signAndWaitPair/u);
++  assert.match(out.repair, /do not repeat it/u, "the silent-wait rule of C29 stays for the ordinary timeout");
++  // The push proof is a critical mirror: sign-intent cannot sign it and the wait has no plan to rebuild its authorize-critical command from, so the block holds the identical wait and says the signing step printed the command.
++  const push = waitForSignedProof({ root, proof: "scratch/critical-push-proof-0123456789ab.json", timeoutSeconds: 0, subjectSha256: "a".repeat(64), observe: () => ({ state: "absent" }) });
++  assert.equal(push.status, "awaiting-signature");
++  assert.ok(push.signAndWaitPair.includes(commandText(signedProofWait.proofWaitCommand(root, "scratch/critical-push-proof-0123456789ab.json", 0, "a".repeat(64)))), "the identical wait, with its --subject, is in the block");
++  assert.match(push.signAndWaitPair, /the signing step printed it/u, "no signing command is invented for a critical mirror");
++});
+diff --git a/plugins/pipeline-core/scripts/finish-feature-support.mjs b/plugins/pipeline-core/scripts/finish-feature-support.mjs
+index 633b96d58a881a061933d61149675322405c83be..43f8ec3281a7985037e2550bd61f79528d0d9714 100644
+--- a/plugins/pipeline-core/scripts/finish-feature-support.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature-support.mjs
+@@ -398,7 +398,26 @@ export function compactOneShotResult(result) {
+   }
+   // C72 W2-CL (C36): the repair of a stop is printed on stderr by the CLI, and the whole result is in the details file: stdout carries it no third time (a path list in it was printed three times).
+   if (out.status === "stopped" && typeof out.stop?.repair === "string") { const { repair: _repair, ...stop } = out.stop; out.stop = { ...stop, repairOn: "stderr" }; }
+-  return { ...out, details: ONE_SHOT_DETAILS_PATH, ...(moved.length === 0 ? {} : { detailsHold: moved }) };
++  // C73 S3-A (Claude greenfield 2026-11-30, measured: the first stdout of the acceptance stop was 10 KB long and the host cut it after poCommand, so awaitSignature.poNow, three keys further down, never reached the agent, which then
++  // dug in the details file): the sentence the agent hands the PO is a top-level key right after `stop`, and its two copies inside awaitSignature (poNow, signAndWaitPair) stay in the details file only.
++  let shaped = out;
++  if (typeof out.awaitSignature?.poNow === "string") {
++    const { poNow, signAndWaitPair: _pair, ...awaitRest } = out.awaitSignature;
++    const entries = Object.entries(out).map(([key, value]) => [key, key === "awaitSignature" ? { ...awaitRest, poNowOn: "the top-level poNow key" } : value]);
++    entries.splice(Math.max(0, entries.findIndex(([key]) => key === "stop")) + 1, 0, ["poNow", poNow]);
++    shaped = Object.fromEntries(entries);
++  }
++  return { ...shaped, details: ONE_SHOT_DETAILS_PATH, ...(moved.length === 0 ? {} : { detailsHold: moved }) };
++}
++
++// C73 S3-A: the triage stop comes before the acceptance is offered, and the receipts commit moves the candidate, so the acceptance (and its signing command) can only be printed by the next run. The stop names it now, so one run shows every prerequisite the close can know.
++export function unmetPrerequisitesAfterTriage(signatureMode) {
++  return Object.freeze([
++    Object.freeze({ code: "ONESHOT-SECURITY-TRIAGE-PENDING", what: "record a triage receipt for each open finding and commit only project/security-triage-receipts.json" }),
++    Object.freeze(signatureMode
++      ? { code: "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", what: "the PO's signature on the acceptance request of the NEW candidate: the receipts commit moves the candidate, so the next run prints that request, its signing command and the poNow sentence" }
++      : { code: "ONESHOT-ACCEPTANCE-REQUIRED", what: "the human's answer to the acceptance question for the NEW candidate, asked by the next run" }),
++  ]);
+ }
+ /** The object the CLI prints: the whole result when asked (or when the details file cannot be written, so nothing is ever lost), otherwise the compact one after the full result is written to the details file. */
+ export function oneShotStdout(root, result, fullOutput) {
+diff --git a/plugins/pipeline-core/scripts/finish-feature.mjs b/plugins/pipeline-core/scripts/finish-feature.mjs
+index 84f598c323ddbb24d722c6192d2fdf7ed2ecb97c..bc36d1010be849cb3e08cc9e11bf9dd01d373207 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.mjs
+@@ -35,7 +35,7 @@ import { readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy
+ import { loadResidualAcceptanceDepsForPacket } from "../lib/critic-verify-readiness.mjs";
+ import { gateChangeWayOutText, gateDefinitionRuleFor } from "../lib/gate-definition-changes.mjs";
+ import { diagnoseResultCloseBinding } from "./pipeline-state.mjs";
+-import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_RECORD_FILES, SECURITY_RECORD_PATH, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, binderEvidenceOf, buildMergedOffer, chosenUnmaterializedAdrDrafts, telemetryInputFacts, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectMissingProjectAdrs, detectOpenAdrDrafts, detectUncoveredDispatchChecks, discardConsumedUntrackedResumeHint, fail, flagPairs, holdOutputs, ignoredLockfileWarningsOf, isCloseHeldOutput, mergedAcceptanceFacts, oneShotStdout, parse, parseOneShot, poSignBlock, putBackOutputs, readFeatureState, readJsonFile, sha256Hex, stageOneShotCommit, statePathFor, trustAnchorsOf, uncoveredChecksSummary, withEntryRefusalText, withStageProgress, writeRepoJson } from "./finish-feature-support.mjs";
++import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_RECORD_FILES, SECURITY_RECORD_PATH, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, binderEvidenceOf, buildMergedOffer, chosenUnmaterializedAdrDrafts, telemetryInputFacts, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectMissingProjectAdrs, detectOpenAdrDrafts, detectUncoveredDispatchChecks, discardConsumedUntrackedResumeHint, fail, flagPairs, holdOutputs, ignoredLockfileWarningsOf, isCloseHeldOutput, mergedAcceptanceFacts, oneShotStdout, parse, unmetPrerequisitesAfterTriage, parseOneShot, poSignBlock, putBackOutputs, readFeatureState, readJsonFile, sha256Hex, stageOneShotCommit, statePathFor, trustAnchorsOf, uncoveredChecksSummary, withEntryRefusalText, withStageProgress, writeRepoJson } from "./finish-feature-support.mjs";
+ 
+ import { RERUN_KEEPS_VERIFY, collectCriticReports, decideVerifyReuse, lifecycleFileOf as lifecycleFileFor, packetOfAuditRequestIn, pushEvidenceStepOf, readHeldVerify, verifyStatementOf } from "../lib/finish-feature-verify-reuse.mjs";
+ import { cleanTreeRouteOf, closeFollowUpOf, commitPaths, readCloseStatus, readRepositoryModeFacts, stageZeroCommitsWithoutTest, testFirstBriefedWithoutEvidence, writeDispatchProjection, writeGateChangesRecord, writeReleasedRoundsRecord } from "../lib/finish-feature-close-messages.mjs";
+@@ -723,7 +723,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+       // Read from the scan evidence the candidate Verify wrote; an unreadable verdict never stops the close (the scan itself still blocks). The receipt commit moves the candidate, the rerun verifies and asks for the new one.
+       let triage = null; try { const verdict = securityTriageVerdict({ projectDir: root }); if (verdict.verdict === "PASS-PENDING-TRIAGE") triage = verdict; } catch { triage = null; }
+       if (triage !== null) return stopResult("security-triage", "ONESHOT-SECURITY-TRIAGE-PENDING", triage.message.split("\n")[0],
+-        `nothing is signed or recorded, and no acceptance is offered before this. Record a receipt for each open finding (it never unblocks a blocking finding), commit only project/security-triage-receipts.json, and leave everything else uncommitted:\n${triage.items.join("\n")}\nthen rerun the identical command: ${rerun(again)}${named}; the rerun verifies the new candidate again and then asks for the acceptance, whose card lists the receipts.`, { securityTriageOpen: triage.items });
++        `nothing is signed or recorded, and no acceptance is offered before this. Record a receipt for each open finding (it never unblocks a blocking finding), commit only project/security-triage-receipts.json, and leave everything else uncommitted:\n${triage.items.join("\n")}\nthen rerun the identical command: ${rerun(again)}${named}; the rerun verifies the new candidate again and then asks for the acceptance, whose card lists the receipts.\nStill unmet after this stop: ${unmetPrerequisitesAfterTriage(signatureMode).slice(1).map((entry) => `${entry.code} (${entry.what})`).join("; ")}.`, { securityTriageOpen: triage.items, unmetPrerequisites: unmetPrerequisitesAfterTriage(signatureMode) });
+       if (accepted === null && signatureMode) {
+         // C33-ACC-S3: the signature stop, written like the question after the Verify (its repair says the same about the uncommitted outputs). Every refusal of a proof prints the same two commands again.
+         if (signaturePending === null) return stopResult("acceptance", "ONESHOT-HEAD-UNREADABLE", "The candidate tree (HEAD^{tree}) could not be read, so the signature request cannot be bound to it.", `diagnose the repository read-only with \`git rev-parse --verify HEAD^{tree}\` and \`git fsck --no-dangling\`, repair what they name, then rerun the identical command: ${rerun(again)}${named}`);
+diff --git a/plugins/pipeline-core/scripts/finish-feature.test.mjs b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+index 9a14970fbeaa66bd729b6bb1dc03ed15a6afc2b3..0a8781adc5208923feaee89ca0bfd9aa8e0fa3c3 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.test.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+@@ -3157,6 +3157,43 @@ test("C71 H2 TH2-4 a plain rerun does not pass the stop: the Verify is reused (i
+   }
+ });
+ 
++// C73 S3-A (Claude greenfield 2026-11-30, report F-1; AC-264 closest, PRD and Spec unchanged): the one-shot close stopped twice in two runs (the triage stop, then the signature stop) and the agent dug poNow out of the details file.
++// One refusal now lists every unmet prerequisite the close can know, and a stopped result that carries a signing hand-over prints its poNow sentence as a top-level key of the compact stdout.
++test("C73 S3-A (5): the triage stop lists every prerequisite still unmet, in order, in signature mode and in chat mode; nothing else changes about it", () => {
++  for (const [mode, make, second] of [["signature", () => signatureFixture(), "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED"], ["chat", () => oneShotFixture({ acceptance: false }), "ONESHOT-ACCEPTANCE-REQUIRED"]]) {
++    const f = make();
++    try {
++      const stopped = oneShotClose(f.input, { runCommand: withScanEvidence(f, [H2_FINDING]) });
++      assert.equal(stopped.stop.code, "ONESHOT-SECURITY-TRIAGE-PENDING", `${mode}: ${JSON.stringify(stopped).slice(0, 300)}`);
++      assert.deepEqual(stopped.unmetPrerequisites.map((entry) => entry.code), ["ONESHOT-SECURITY-TRIAGE-PENDING", second], `${mode}: the triage receipts first, then the acceptance of the new candidate`);
++      for (const entry of stopped.unmetPrerequisites) assert.equal(typeof entry.what, "string", entry.code);
++      assert.match(stopped.stop.repair, new RegExp(`Still unmet after this stop: .*${second}`, "u"), `${mode}: the repair names the next prerequisite too`);
++      assert.deepEqual(w2clCompact(stopped).unmetPrerequisites, stopped.unmetPrerequisites, `${mode}: stdout keeps the list`);
++    } finally { rmSync(f.root, { recursive: true, force: true }); }
++  }
++});
++
++test("C73 S3-A (6): a stop that hands the PO a signing sentence prints that sentence (poNow) as a top-level key of the compact stdout, beside the copy-safe signing block", () => {
++  const f = signatureFixture();
++  try {
++    const asked = oneShotClose(f.input, { runCommand: f.runner });
++    assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(asked).slice(0, 300));
++    const compact = w2clCompact(asked);
++    assert.equal(typeof asked.awaitSignature.poNow, "string");
++    assert.equal(compact.poNow, asked.awaitSignature.poNow, "poNow is a top-level key of the stdout object, not only inside awaitSignature or the details file");
++    const keys = Object.keys(compact);
++    assert.equal(keys.indexOf("poNow"), keys.indexOf("stop") + 1, "it comes right after the stop: a long stdout is cut from the end, and the sentence used to sit after the 2 KB signing block and the purpose");
++    assert.equal(compact.awaitSignature.poNow, undefined, "the copy inside awaitSignature is not printed a second time");
++    assert.equal(compact.awaitSignature.signAndWaitPair, undefined, "nor the pair, which repeats the signing block");
++    assert.deepEqual(compact.awaitSignature.waitAction, asked.awaitSignature.waitAction, "the wait action stays");
++    assert.ok(JSON.stringify(compact).length < JSON.stringify(asked).length, "stdout is shorter than the whole result");
++    assert.equal(compact.poCommand, asked.poCommand, "the copy-safe sign-intent block stays on stdout");
++    assert.ok(compact.poNow.includes("sign-intent"), "the sentence carries the signing command");
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++  const plain = { schema: "pipeline.one-shot-close.v1", status: "stopped", stage: "x", stop: { code: "X", reason: "r", repair: "p" } };
++  assert.equal(Object.hasOwn(w2clCompact(plain), "poNow"), false, "a stop without a signing hand-over gains no poNow key");
++});
++
+ test("C66-CM F17: a local-only close with no remote says no-remote-yet and what to do next; a remote or another mode leaves it out", () => {
+   const f = closedLocalFixture();
+   try {
+diff --git a/plugins/pipeline-core/scripts/push-init.test.mjs b/plugins/pipeline-core/scripts/push-init.test.mjs
+index 3346503f9c959a0e285712a5cd21a7e5f458d6d0..3064964b1d092666a3a80e8a9a87461ffd281702 100644
+--- a/plugins/pipeline-core/scripts/push-init.test.mjs
++++ b/plugins/pipeline-core/scripts/push-init.test.mjs
+@@ -636,6 +636,53 @@ test("C68-D8 R6 materialize-push-threat-model records the four answers from a fi
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
+ 
++// C73 S3-A (Claude greenfield 2026-11-30, report F-1; AC-264 closest, PRD and Spec unchanged): the four answers carried the git-config email, the pre-commit private-identifier check blocked the file, and the writer refused to overwrite
++// it, so the agent edited it by hand. The answers are checked up front by the same rule (email, home-directory path) and the writer's own earlier answered output can be replaced by a typed rewrite.
++test("C73 S3-A (7): answers holding an email address or a home-directory path are refused up front, by the rule of the pre-commit private-identifier check, in the library and through the CLI; nothing is written", async () => {
++  const lib = await import("../lib/push-threat-model-materialize.mjs");
++  const clean = ["Releases the site to origin/main", "Only the owner depends on it", "Revert the commit", "None beyond the table"];
++  assert.deepEqual(lib.normalizePushThreatModelAnswers(clean), clean);
++  for (const [dirty, category] of [["Contact owner@example.com for rollbacks", "email"], ["The deploy script lives in /home/someone/site/deploy.sh", "home-path"], ["Reads C:\\Users\\someone\\site", "home-path"], ["See /Users/someone/site", "home-path"]]) {
++    const answers = [clean[0], dirty, clean[2], clean[3]];
++    assert.equal(lib.normalizePushThreatModelAnswers(answers), null, dirty);
++    assert.equal(lib.pushThreatModelAnswerPrivateIdentifier(answers), category, dirty);
++    assert.throws(() => lib.renderPushThreatModel("# T\n", {}, answers), TypeError, "the renderer refuses them too");
++  }
++  assert.equal(lib.pushThreatModelAnswerPrivateIdentifier(clean), null);
++  const remote = [clean[0], "A push reaches git@github.com:org/site.git on the main branch", clean[2], clean[3]];
++  assert.deepEqual(lib.normalizePushThreatModelAnswers(remote), remote, "an scp-style git remote is no email address");
++  assert.equal(lib.normalizePushThreatModelAnswers([clean[0], "Mail git@github.com:org/x.git or owner@example.com", clean[2], clean[3]]), null, "a real address beside a remote is still refused");
++  assert.match(lib.PUSH_THREAT_MODEL_PRIVATE_IDENTIFIER_RULE, /pre-commit private-identifier check/u, "the refusal can name the rule it applies");
++  const root = freshFixtureRoot();
++  try {
++    mkdirSync(join(root, "scratch"), { recursive: true }); mkdirSync(join(root, "project"), { recursive: true });
++    writeFileSync(join(root, "scratch", "answers.json"), JSON.stringify([clean[0], "Contact owner@example.com", clean[2], clean[3]]));
++    const logs = []; const old = { log: console.log, error: console.error };
++    console.log = (...args) => { logs.push(args.map(String).join(" ")); }; console.error = console.log;
++    let status; try { status = pipelineStateRun(["materialize-push-threat-model", "--answers-file", "scratch/answers.json"], { dir: root, now: () => LIFECYCLE_AT }); } finally { Object.assign(console, old); }
++    assert.equal(status, 2, logs.join("\n"));
++    assert.ok(!existsSync(join(root, "project", "push-threat-model.md")), "nothing was written");
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("C73 S3-A (8): a typed rewrite replaces the writer's own earlier answered block and nothing else; an unanswered, edited or invalid file is never rewritten", async () => {
++  const lib = await import("../lib/push-threat-model-materialize.mjs");
++  const first = ["One a", "Two a", "Three a", "Four a"]; const second = ["One b", "Two b", "Three b", "Four b"];
++  const written = lib.renderPushThreatModel("# Template\nText\n", { project: "demo", remotes: ["origin"] }, first);
++  const rewritten = lib.rewritePushThreatModelAnswers(written, second);
++  assert.equal(typeof rewritten, "string");
++  for (const answer of second) assert.ok(rewritten.includes(answer), answer);
++  for (const answer of first) assert.ok(!rewritten.includes(answer), `${answer} is gone`);
++  assert.equal(lib.rewritePushThreatModelAnswers(rewritten, first), written, "everything outside the answered block is byte for byte the same");
++  const crlf = written.replace(/\n/gu, "\r\n");
++  assert.equal(lib.rewritePushThreatModelAnswers(crlf, second), rewritten.replace(/\n/gu, "\r\n"), "line endings are kept");
++  assert.equal(lib.rewritePushThreatModelAnswers(lib.renderPushThreatModel("# Template\n", {}, null), second), null, "an unanswered file has no answered block of its own");
++  assert.equal(lib.rewritePushThreatModelAnswers(written.replace("The project answered each question below", "The team answered"), second), null, "a file edited around the block is not rewritten");
++  assert.equal(lib.rewritePushThreatModelAnswers(written.replace("   Answer: Two a", "   Answer: Two a, edited\n   An extra line"), second), null, "an edited answer block is not rewritten");
++  assert.equal(lib.rewritePushThreatModelAnswers(written, [second[0], "mail me at owner@example.com", second[2], second[3]]), null, "the private-identifier rule applies to a rewrite too");
++  assert.equal(lib.rewritePushThreatModelAnswers(written, second.slice(0, 3)), null, "all four answers together");
++});
++
+ // C68 D8 R14 (b), second producer: the guard forgets a shown signing command whenever a later tool result holds `proof-present` and the proof path. The awaitSignature readback of
+ // inspect, push-init and push-prepare holds both (`waitAction.expected.statuses: ["proof-present"]` and `proofPath`), so a readback taken AFTER the command was shown, before the
+ // wait, made a correct flow meet GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN. Only the wait's own completed result (`"status":"proof-present"`) is a finished ceremony.

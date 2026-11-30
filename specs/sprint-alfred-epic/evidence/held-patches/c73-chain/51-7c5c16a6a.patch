@@ -1,0 +1,14 @@
+diff --git a/docs/product-capability-inventory.json b/docs/product-capability-inventory.json
+index d225b40c554a78e5b336c8c59d4455cc3264dbd0..db5e666af8e97dd129bb697d2fd4c8769863cd63 100644
+--- a/docs/product-capability-inventory.json
++++ b/docs/product-capability-inventory.json
+@@ -699,8 +699,8 @@
+         "verify-phase:harness/scripts/verify.mjs:native-goldfish-host-finalizer-regression-tests",
+         "verify-phase:harness/scripts/verify.mjs:native-goldfish-host-finalizer-tests",
+         "verify-phase:harness/scripts/verify.mjs:native-goldfish-host-parallel-admission-tests",
+-        "verify-phase:harness/scripts/verify.mjs:native-goldfish-host-return-regression-tests",
+         "verify-phase:harness/scripts/verify.mjs:native-goldfish-host-parallel-stops-tests",
++        "verify-phase:harness/scripts/verify.mjs:native-goldfish-host-return-regression-tests",
+         "verify-phase:harness/scripts/verify.mjs:native-goldfish-host-return-tests",
+         "verify-phase:harness/scripts/verify.mjs:native-goldfish-host-state-fanout-tests",
+         "verify-phase:harness/scripts/verify.mjs:native-goldfish-host-state-regression-tests",

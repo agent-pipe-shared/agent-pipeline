@@ -1,0 +1,511 @@
+diff --git a/plugins/pipeline-core/hooks/pretool-dispatch-latency.test.mjs b/plugins/pipeline-core/hooks/pretool-dispatch-latency.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..0804ea161b541fe2bed1dbb8d090c842be398ef1
+--- /dev/null
++++ b/plugins/pipeline-core/hooks/pretool-dispatch-latency.test.mjs
+@@ -0,0 +1,135 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * C73 G9b (AC-264 closest binding; intake B13/D2): the PreToolUse dispatcher pays only for the guards of its own tool, and says how long a call took.
++ * Cases are written from the finding ("one hook call costs about 550 ms; cut module loading in the dispatcher"), not from the implementation.
++ *
++ *   LAT-1  a call loads no guard file of a row its tool does not name (measured with a module resolve trace in the real dispatcher process)
++ *   LAT-2  the dispatcher reports its own latency per runner when PIPELINE_HOOK_LATENCY_FILE is set, and writes nothing otherwise
++ *   LAT-3  the wall time of a call per tool class stays within a loose regression bound of a bare node start (a regression bound, not a number)
++ *
++ * Measurement for the slice notes: PIPELINE_LATENCY_RUNS=50 node --test ... runs LAT-3 with 50 calls per class and prints one line per class.
++ */
++import assert from "node:assert/strict";
++import { execFileSync, spawnSync } from "node:child_process";
++import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { basename, dirname, join } from "node:path";
++import { test } from "node:test";
++import { fileURLToPath, pathToFileURL } from "node:url";
++
++import { applyGovernanceScopeDecision, planGovernanceScopeDecision } from "../lib/governance-scope.mjs";
++import * as TABLE from "./pretool-guard-table.mjs";
++
++const HOOKS_DIR = dirname(fileURLToPath(import.meta.url));
++const DISPATCHER = join(HOOKS_DIR, "pretool-dispatch.mjs");
++const RUNS = Math.max(1, Math.min(200, Number(process.env.PIPELINE_LATENCY_RUNS ?? process.argv.find((arg) => /^\d+$/u.test(arg)) ?? 5)));
++const WORK = mkdtempSync(join(tmpdir(), "pretool-latency-"));
++
++const TRACE_PRELOAD = join(WORK, "trace-loads.mjs");
++writeFileSync(TRACE_PRELOAD, [
++  "import { registerHooks } from \"node:module\";",
++  "import { appendFileSync } from \"node:fs\";",
++  "registerHooks({ resolve(specifier, context, nextResolve) {",
++  "  const resolved = nextResolve(specifier, context);",
++  "  if (typeof resolved.url === \"string\" && resolved.url.startsWith(\"file:\")) appendFileSync(process.env.PTL_LOAD_LOG, `${resolved.url}\\n`);",
++  "  return resolved;",
++  "} });",
++  "",
++].join("\n"));
++
++function enrolledRepo() {
++  const root = mkdtempSync(join(WORK, "repo-"));
++  execFileSync("git", ["init", "--quiet"], { cwd: root });
++  const plan = planGovernanceScopeDecision({ rootDir: root, decision: "enroll", by: "pretool latency fixture" });
++  assert.equal(applyGovernanceScopeDecision(plan, { activate: true, planSha256: plan.planSha256 }).state, "active");
++  return root;
++}
++const ROOT = enrolledRepo();
++
++const CLASSES = {
++  SendMessage: { to: "nobody", message: "probe" },
++  TodoWrite: { todos: [] },
++  WebFetch: { url: "https://example.invalid", prompt: "probe" },
++  Read: { file_path: join(ROOT, "README.md") },
++  Edit: { file_path: join(ROOT, "a.txt"), old_string: "a", new_string: "b" },
++  Bash: { command: "git status --short", description: "probe" },
++};
++
++function runDispatcher(tool, { runnerArgs = ["--runner", "claude"], env = {}, preload = null } = {}) {
++  const payload = JSON.stringify({ tool_name: tool, tool_input: CLASSES[tool], session_id: "latency", cwd: ROOT });
++  const args = [...(preload ? ["--import", pathToFileURL(preload).href] : []), DISPATCHER, ...runnerArgs];
++  const started = process.hrtime.bigint();
++  const run = spawnSync(process.execPath, args, { cwd: ROOT, input: payload, encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: ROOT, ...env }, timeout: 60000 });
++  return { run, ms: Number(process.hrtime.bigint() - started) / 1e6 };
++}
++const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
++
++test("LAT-1 a call loads no guard file of a row its tool does not name (the five in-process evaluators included)", { skip: typeof process.getBuiltinModule("node:module")?.registerHooks === "function" ? false : "module.registerHooks is unavailable" }, () => {
++  const guardFileOf = (id) => TABLE.GUARDS[id].module ?? TABLE.GUARDS[id].file;
++  // A named guard may itself import another guard file (guard-slicing.mjs reaches guard-dispatch.mjs); that edge is the guard's, not the dispatcher's.
++  const withOwnImports = (files) => {
++    const all = new Set(files);
++    for (const file of all) {
++      for (const match of readFileSync(join(HOOKS_DIR, file), "utf8").matchAll(/from\s+["']\.\/(guard-[^"']+\.mjs)["']/gu)) all.add(match[1]);
++    }
++    return all;
++  };
++  for (const tool of Object.keys(CLASSES)) {
++    const named = withOwnImports(TABLE.TOOLS[tool].map(guardFileOf));
++    const log = join(WORK, `loads-${tool}.log`);
++    const { run } = runDispatcher(tool, { env: { PTL_LOAD_LOG: log }, preload: TRACE_PRELOAD });
++    assert.ok(run.status !== null && run.status <= 2, `${tool}: the dispatcher ran (${run.status}) ${run.stderr.slice(0, 300)}`);
++    assert.ok(existsSync(log), `${tool}: the resolve trace is written (the trace itself works)`);
++    const loaded = new Set(readFileSync(log, "utf8").split("\n").filter(Boolean).map((url) => basename(fileURLToPath(url))));
++    assert.ok(loaded.has("pretool-guard-table.mjs"), `${tool}: the trace sees the dispatcher's own imports`);
++    const wrong = Object.keys(TABLE.GUARDS).map(guardFileOf).filter((file) => !named.has(file) && loaded.has(file));
++    assert.deepEqual(wrong, [], `${tool}: guard files loaded although the tool's table row does not name them`);
++  }
++});
++
++test("LAT-2 the dispatcher reports its own latency per runner in an opt-in file, and writes nothing without it", () => {
++  const file = join(WORK, "latency.jsonl");
++  const { run } = runDispatcher("SendMessage", { env: { PIPELINE_HOOK_LATENCY_FILE: file } });
++  assert.ok(run.status !== null && run.status <= 2, run.stderr);
++  runDispatcher("Read", { runnerArgs: ["--runner", "codex"], env: { PIPELINE_HOOK_LATENCY_FILE: file } });
++  runDispatcher("Read", { runnerArgs: [], env: { PIPELINE_HOOK_LATENCY_FILE: file } });
++  assert.ok(existsSync(file), "the latency file is written when asked for");
++  const lines = readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
++  assert.equal(lines.length, 3, "one line per call");
++  assert.deepEqual(lines.map((line) => [line.tool, line.runner]), [["SendMessage", "claude"], ["Read", "codex"], ["Read", null]]);
++  for (const line of lines) {
++    assert.equal(line.schema, "pipeline.hook-latency.v1");
++    assert.equal(line.hook, "pretool-dispatch");
++    assert.ok([0, 1, 2].includes(line.exitCode));
++    assert.ok(Number.isFinite(line.totalMs) && line.totalMs > 0, "totalMs: from process start to the verdict");
++    assert.ok(Number.isFinite(line.chainMs) && line.chainMs >= 0 && line.chainMs <= line.totalMs, "chainMs: the guards only, never more than the total");
++  }
++  const none = join(WORK, "never.jsonl");
++  runDispatcher("Read", { env: { PIPELINE_HOOK_LATENCY_FILE: "" } });
++  assert.ok(!existsSync(none) && readFileSync(file, "utf8").split("\n").filter(Boolean).length === 3, "an empty path writes nothing, and nothing else is ever written");
++});
++
++test("LAT-3 per tool class the call stays within a loose regression bound of a bare node start (one line per class is printed)", () => {
++  const bare = [];
++  const bareFile = join(WORK, "bare.mjs");
++  writeFileSync(bareFile, "\n");
++  for (let index = 0; index < RUNS; index += 1) {
++    const started = process.hrtime.bigint();
++    spawnSync(process.execPath, [bareFile], { encoding: "utf8" });
++    bare.push(Number(process.hrtime.bigint() - started) / 1e6);
++  }
++  const bareMs = median(bare);
++  console.log(`LATENCY runs=${RUNS} node-start median ${bareMs.toFixed(0)} ms (${process.platform}, node ${process.version})`);
++  for (const tool of Object.keys(CLASSES)) {
++    const samples = [];
++    const reported = join(WORK, `reported-${tool}.jsonl`); // the dispatcher's own account of the same calls (LAT-2's line)
++    for (let index = 0; index < RUNS; index += 1) samples.push(runDispatcher(tool, { env: { PIPELINE_HOOK_LATENCY_FILE: reported } }).ms);
++    const sorted = [...samples].sort((a, b) => a - b);
++    const own = readFileSync(reported, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
++    console.log(`LATENCY ${tool.padEnd(12)} median ${median(samples).toFixed(0)} ms  min ${sorted[0].toFixed(0)}  max ${sorted.at(-1).toFixed(0)}  over a bare node start ${(median(samples) - bareMs).toFixed(0)} ms; self-reported: process ${median(own.map((line) => line.totalMs)).toFixed(0)} ms, guard chain ${median(own.map((line) => line.chainMs)).toFixed(0)} ms`);
++    assert.equal(own.length, RUNS, `${tool}: one self-reported line per call`);
++    assert.ok(median(samples) <= 10 * bareMs + 1500, `${tool}: median ${median(samples).toFixed(0)} ms exceeds the regression bound of 10 x ${bareMs.toFixed(0)} ms + 1500 ms`);
++  }
++});
++
++test.after(() => { try { rmSync(WORK, { recursive: true, force: true }); } catch { /* a temp directory */ } });
+diff --git a/plugins/pipeline-core/hooks/pretool-dispatch.mjs b/plugins/pipeline-core/hooks/pretool-dispatch.mjs
+index 3834e3f77a291ebcb1181508c324e4f7fc08c633..b3e1e0baf6e844f946977fafc3ef6ae8ce01b99d 100644
+--- a/plugins/pipeline-core/hooks/pretool-dispatch.mjs
++++ b/plugins/pipeline-core/hooks/pretool-dispatch.mjs
+@@ -27,10 +27,12 @@
+  *      then record what they observe natively, which no separate guard process or read-only script does (ADR-0127 Decision 3).
+  * Exit semantics are the host's: 0 allow, 2 block (stderr to the agent), 1 allow with a warning (stderr to the user).
+  *
+- * The in-process evaluators of the first five guards are reached by static import in the table; the write-family guards of S2a
+- * (a row with `module`) are imported lazily, only when their row runs, through the one computed `import()` below (its edge is
+- * declared in the closure test; lazy loading of the five static ones is a follow-up named in the slice notes). Guards without
+- * an evaluator are spawned exactly as the host spawns them.
++ * Every in-process guard (a row with `module`) is imported lazily, only when its row runs, through the one computed `import()` below
++ * (its edge is declared in the closure test); the table imports no guard file (C73 G9b, B13/D2: a call used to pay for the five
++ * evaluators of every other tool as well). Guards without an evaluator are spawned exactly as the host spawns them.
++ *   8. C73 G9b: with PIPELINE_HOOK_LATENCY_FILE set, the process appends one line `pipeline.hook-latency.v1` per call (runner, tool, exit code,
++ *      the time from process start and the time spent in the guard chain), so a slow runner is measured where it runs. A diagnostic only: a
++ *      failed write changes nothing, and without the variable nothing is written.
+  */
+ import { appendFileSync, readFileSync } from "node:fs";
+ import { dirname, join } from "node:path";
+@@ -50,10 +52,12 @@ const firstLine = (error) => String(error?.stack ?? error?.message ?? error).spl
+  * computed `import()` of this file; the kernel closure test declares its alternatives (the table's guard modules). A module that
+  * cannot be imported or does not export the evaluator throws, and the caller degrades that guard alone.
+  */
+-async function loadGuardEvaluator(hooksDir, moduleFile) {
++async function loadGuardEvaluator(hooksDir, row) {
++  const moduleFile = row.module;
++  const exportName = typeof row.exportName === "string" ? row.exportName : "evaluatePreToolUse"; // C73 G9b: five rows name their guard's own export
+   const loaded = await import(pathToFileURL(join(hooksDir, moduleFile)).href);
+-  if (typeof loaded.evaluatePreToolUse !== "function") throw new TypeError(`${moduleFile} does not export evaluatePreToolUse`);
+-  return loaded.evaluatePreToolUse;
++  if (typeof loaded[exportName] !== "function") throw new TypeError(`${moduleFile} does not export ${exportName}`);
++  return typeof row.adapt === "function" ? row.adapt(loaded[exportName]) : loaded[exportName];
+ }
+ 
+ /** Opt-in: a warning that does not reach the agent (the call was refused) is appended to the authority trace file when that trace is on. */
+@@ -111,7 +115,7 @@ export async function runPreToolUseChain({ raw, runner = null, table, env, cwd,
+       verdict = typeof row.evaluate === "function"
+         ? await runGuardBody(row.evaluate, input, ctx)
+         : typeof row.module === "string"
+-          ? await runGuardBody(await loadGuardEvaluator(hooksDir, row.module), input, ctx)
++          ? await runGuardBody(await loadGuardEvaluator(hooksDir, row), input, ctx)
+           : spawnGuardScript(join(hooksDir, row.file), { id, raw, cwd, env, timeoutSec: row.timeoutSec, args: row.args ?? [] });
+     } catch (error) {
+       verdict = { exitCode: 1, stdout: "", stderr: `pretool-dispatch: guard ${id} failed (${firstLine(error)}); treated as exit 1 (allow with a warning), the other guards ran.\n` };
+@@ -136,6 +140,14 @@ export async function runPreToolUseChain({ raw, runner = null, table, env, cwd,
+   return settle({ exitCode: warnings.length > 0 ? 1 : 0, stdout: merged.stdout, stderr: warnings.map((warning) => warning.stderr).join("") });
+ }
+ 
++/** C73 G9b (B13): opt-in, one line per call: how long this hook process took and how much of it the guard chain was. Never changes a verdict. */
++function reportLatency(env, line) {
++  const file = env.PIPELINE_HOOK_LATENCY_FILE;
++  if (typeof file !== "string" || file === "") return;
++  const tenth = (ms) => Math.round(ms * 10) / 10;
++  try { appendFileSync(file, `${JSON.stringify({ schema: "pipeline.hook-latency.v1", hook: "pretool-dispatch", ...line, totalMs: tenth(line.totalMs), chainMs: tenth(line.chainMs) })}\n`); } catch { /* a diagnostic never changes a verdict */ }
++}
++
+ function argValue(argv, flag) {
+   const at = argv.indexOf(flag);
+   return at === -1 ? null : (argv[at + 1] ?? null);
+@@ -150,10 +162,13 @@ async function runFromProcess() {
+   let toolName = null;
+   try { toolName = JSON.parse(raw)?.tool_name ?? null; } catch { /* null: the whole table */ }
+   const familySec = PRETOOL_TABLE.familyTimeoutSec(typeof toolName === "string" ? toolName : null);
++  const runner = argValue(process.argv.slice(2), "--runner");
++  const chainStarted = performance.now();
+   const result = await runPreToolUseChain({
+-    raw, runner: argValue(process.argv.slice(2), "--runner"), table: PRETOOL_TABLE, env: process.env, cwd: process.cwd(),
++    raw, runner, table: PRETOOL_TABLE, env: process.env, cwd: process.cwd(),
+     deadlineMs: familySec === null ? null : familySec * 1000,
+   });
++  reportLatency(process.env, { runner, tool: typeof toolName === "string" ? toolName : null, exitCode: result.exitCode, totalMs: performance.now(), chainMs: performance.now() - chainStarted });
+   // Flush stdout before exiting: process.exit() can truncate a pending pipe write (as guard-dispatch-budget does).
+   const finish = () => process.stderr.write(result.stderr, () => process.exit(result.exitCode));
+   if (result.stdout !== "") process.stdout.write(result.stdout, finish);
+diff --git a/plugins/pipeline-core/hooks/pretool-dispatch.parity.test.mjs b/plugins/pipeline-core/hooks/pretool-dispatch.parity.test.mjs
+index 1398280c6a9e06fa184cf7714742a8fcc5ea4f27..1b19b4d7c36f83efd47ed7d85e8b5da35a9e4d1e 100644
+--- a/plugins/pipeline-core/hooks/pretool-dispatch.parity.test.mjs
++++ b/plugins/pipeline-core/hooks/pretool-dispatch.parity.test.mjs
+@@ -793,6 +793,16 @@ test("PTD-45 the dispatcher and the table load these four guard modules lazily:
+   for (const [id, spec] of Object.entries(S2A)) assert.equal(rows[id].module, spec.file, `${id}: the row names its module`);
+ });
+ 
++test("PTD-59 C73 G9b: the five guards that exposed a differently named evaluator are lazily loaded too: no static import of any guard file in the dispatcher or the table, every row names its module", () => {
++  for (const file of [DISPATCHER, TABLE_MODULE]) {
++    assert.deepEqual([...readFileSync(file, "utf8").matchAll(/from\s+["']\.\/(guard-[^"']+)["']/gu)].map((match) => match[1]), [], `${relative(REPO_ROOT, file)} imports no guard file statically`);
++  }
++  const { rows } = runScenario({ kind: "table" });
++  for (const [id, file] of Object.entries({ "dispatch-budget": "guard-dispatch-budget.mjs", "handover-size": "guard-handover-size.mjs", "lifecycle-ready": "guard-lifecycle-ready.mjs", slicing: "guard-slicing.mjs", "advisor-prohibition": "guard-advisor-prohibition.mjs" })) {
++    assert.equal(rows[id].module, file, `${id}: the row names its module`);
++  }
++});
++
+ test("PTD-47 the verdict receipt is a cache: a cold and a warm receipt give the same verdict, stderr and stdout (ADR-0127 Decision 3)", () => {
+   const root = newRepo("receipt");
+   try {
+diff --git a/plugins/pipeline-core/hooks/pretool-guard-table.mjs b/plugins/pipeline-core/hooks/pretool-guard-table.mjs
+index f88d0d1585a9e837a16e21cb018040e7f46dcdf3..ad44f9de81cdc9a26ce320afe9e930731f7424c0 100644
+--- a/plugins/pipeline-core/hooks/pretool-guard-table.mjs
++++ b/plugins/pipeline-core/hooks/pretool-guard-table.mjs
+@@ -20,6 +20,9 @@
+  *   module      (S2a) the guard's own file exports `evaluatePreToolUse(input, ctx)` with the same contract; the dispatcher imports that
+  *               module only when this row runs (a computed `import()` in hooks/pretool-dispatch.mjs, declared in the kernel closure
+  *               test), so a call pays for the guards of its own tool only. The direct entry of the file is unchanged.
++ *   exportName  (C73 G9b) the export the dispatcher takes from `module` when it is not `evaluatePreToolUse`.
++ *   adapt       (C73 G9b) `(exported) => (input, ctx) => verdict`: the parse rule of that guard's own direct entry around its exported
++ *               evaluator. Only with `module`; the table itself imports no guard file.
+  *
+  * TOOLS: tool name -> guard ids in today's order. A matcher is only a routing set; the table is per tool because the matchers
+  * overlap and differ (PowerShell has no budget or worktree guard, Agent has no budget guard, SendMessage only the budget guard):
+@@ -27,37 +30,34 @@
+  *
+  * The nine guards of S2a (testpath, devplan, consent-lock, el01-tripwire) and C71 R3a (gate-strength, worktree-isolation, git, push, dispatch) are named by
+  * `module` and loaded lazily by the dispatcher; they take the parsed input and `ctx` directly, no wrapper. Only `native-goldfish-host` (a single-entry
+- * hook of the SubagentHandback matcher, never a dispatcher member) is still started as a process. The five guards that already export an evaluator run in-process through the wrappers below. Each wrapper reproduces the
++ * hook of the SubagentHandback matcher, never a dispatcher member) is still started as a process. The five guards that already export an evaluator under another name
++ * (C73 G9b: also loaded lazily, by `module` + `exportName`; no static import is left in this file) run in-process through the adapters below. Each adapter reproduces the
+  * parse rule and the options of that guard's own direct entry, line for line, so the verdict cannot differ:
+  *   budget, handover-size  `JSON.parse(raw || "{}")`; unparsable input exits 0.   slicing, advisor-prohibition  strict parse; unparsable exits 0.
+  *   lifecycle-ready        its own `main(raw, { runner })`; unparsable input is a refusal.
+  * No wrapper passes an option the direct entry does not pass (root directory defaults come from env and cwd, as there).
+  */
+-import { evaluateAdvisorProhibitionGuard } from "./guard-advisor-prohibition.mjs";
+-import { evaluateDispatchBudgetGuard } from "./guard-dispatch-budget.mjs";
+-import { evaluateHandoverSizeGuard } from "./guard-handover-size.mjs";
+-import { main as lifecycleReadyMain } from "./guard-lifecycle-ready.mjs";
+-import { evaluateSlicingGuard } from "./guard-slicing.mjs";
+-
+ const parseOrNull = (text) => { try { return JSON.parse(text); } catch { return null; } };
+ 
+-const budget = (_input, ctx) => {
++// C73 G9b (B13/D2): these five adapters take the guard's own exported evaluator, which the dispatcher imports only when the row runs (`module` + `exportName`),
++// and return the `(input, ctx) => verdict` of the row. The parse rule and the options are the ones the static wrappers had, line for line.
++const budget = (evaluateDispatchBudgetGuard) => (_input, ctx) => {
+   const parsed = parseOrNull(ctx.raw || "{}");
+   return parsed === null ? { exitCode: 0 } : evaluateDispatchBudgetGuard(parsed);
+ };
+-const handoverSize = (_input, ctx) => {
++const handoverSize = (evaluateHandoverSizeGuard) => (_input, ctx) => {
+   const parsed = parseOrNull(ctx.raw || "{}");
+   return parsed === null ? { exitCode: 0 } : evaluateHandoverSizeGuard(parsed);
+ };
+-const slicing = (_input, ctx) => {
++const slicing = (evaluateSlicingGuard) => (_input, ctx) => {
+   const parsed = parseOrNull(ctx.raw);
+   return parsed === null ? { exitCode: 0 } : evaluateSlicingGuard(parsed);
+ };
+-const advisorProhibition = (_input, ctx) => {
++const advisorProhibition = (evaluateAdvisorProhibitionGuard) => (_input, ctx) => {
+   const parsed = parseOrNull(ctx.raw);
+   return parsed === null ? { exitCode: 0 } : evaluateAdvisorProhibitionGuard(parsed);
+ };
+-const lifecycleReady = (_input, ctx) => {
++const lifecycleReady = (lifecycleReadyMain) => (_input, ctx) => {
+   let stderr = "";
+   const exitCode = lifecycleReadyMain(ctx.raw, { runner: ctx.runner, writeErrorFn: (text) => { stderr += text; } });
+   return { exitCode, stderr };
+@@ -67,10 +67,10 @@ const lifecycleReady = (_input, ctx) => {
+ // here, next to the row it explains, verbatim.
+ export const GUARDS = Object.freeze({
+   // Dispatch budget (NVA-BUDGETGUARD-1, 2026-08-27). Counts a dispatched subagent's tool calls externally instead of trusting its self-report, and once the working cap is reached permits only closing acts -- so the dispatch stops BEFORE the harness cliff, at the one point where a handover is still possible. Measured motivation: three dispatches ran 62, 53 and 50 tool calls against a stated ~40-45 allowance, and one reported "34 logged" while the runtime recorded 62. The matcher is MATCH-ALL ON PURPOSE -- the budget is a count of ALL tool calls, so a matcher naming individual tools would undercount silently, the same failure class this file already paid for with NotebookEdit; the installed runtime treats an absent matcher, "*" and ".*" as match-all, and that was verified against the running binary rather than assumed, because a matcher the runtime does not recognise is a SILENT no-op that looks exactly like success. The orchestrating session is identified and exempted INSIDE the guard (subagent detection on transcript_path), never by the matcher, so this hook never limits the Elephant. CORRECTION (2026-08-27, same day): this registration first carried a match-all matcher, and it matched NOTHING -- a live dispatch made 34 tool calls without moving the counter once. The runtime binary does contain a match-all predicate accepting an absent matcher and the two wildcard literals, which is why the choice was believed proven; that predicate simply does not govern plugin PreToolUse matchers. Hooks DO reach subagents -- the same dispatch was refused mid-run by guard-lifecycle-ready on its Bash|PowerShell matcher, which is the control separating "hooks do not fire in subagents" from "this matcher is not honoured". The matcher now enumerates, using the identical alternation construction every other working matcher here already uses, deliberately wider than any single agent's toolset because undercounting is the failure this guard exists to prevent. Wired by the source checkout's wire-dispatch-budget-hook.mjs; see hooks/guard-dispatch-budget.mjs. C28 (AC-108): SendMessage joins the list, because a resume of a stopped Critic is a SendMessage of the orchestrator, and the guard admits only the generated resume text of the Critic's recorded grant (DISPATCH-BUDGET-CRITIC-RESUME-NOT-GENERATED); the payload fields tool_input.to and tool_input.message are those of the Claude SendMessage tool. S3: the "matcher" is now the list of tools whose TOOLS row names "dispatch-budget" below.
+-  "dispatch-budget": { file: "guard-dispatch-budget.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: true, evaluate: budget },
++  "dispatch-budget": { file: "guard-dispatch-budget.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: true, module: "guard-dispatch-budget.mjs", exportName: "evaluateDispatchBudgetGuard", adapt: budget },
+   // Worktree-isolation count check (NVA-W7-WORKTREECOUNT, 2026-08-29). Compares a pre/post `git worktree list` count around an isolation:"worktree"-flagged Agent/Workflow dispatch and surfaces a mismatch as a stderr warning (exit 1, never blocks -- it cannot un-launch a dispatch that already ran). Matcher is match-all for the same reason guard-dispatch-budget.mjs's is: the check needs to observe the FIRST tool call after a dispatch launches, whatever tool that happens to be, not just another dispatch call. See lib/worktree-count-check.mjs for the tested comparison logic and backlog/items/2026-08-25-workflow-tool-isolation-worktree-never-created-a-worktree-this-session.md for the incident this closes the detection gap for.
+   "worktree-isolation": { file: "guard-worktree-isolation.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: true, module: "guard-worktree-isolation.mjs" },
+-  "lifecycle-ready": { file: "guard-lifecycle-ready.mjs", args: ["--runner", "claude"], timeoutSec: null, standDown: "own", mustRun: false, evaluate: lifecycleReady },
++  "lifecycle-ready": { file: "guard-lifecycle-ready.mjs", args: ["--runner", "claude"], timeoutSec: null, standDown: "own", mustRun: false, module: "guard-lifecycle-ready.mjs", exportName: "main", adapt: lifecycleReady },
+   "gate-strength": { file: "guard-gate-strength.mjs", timeoutSec: null, standDown: "own", mustRun: false, module: "guard-gate-strength.mjs" },
+   git: { file: "guard-git.mjs", timeoutSec: 10, standDown: "own", mustRun: false, module: "guard-git.mjs" },
+   push: { file: "guard-push.mjs", timeoutSec: 30, standDown: "exit0-unenrolled", mustRun: false, module: "guard-push.mjs" },
+@@ -78,12 +78,12 @@ export const GUARDS = Object.freeze({
+   devplan: { file: "guard-devplan.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false, module: "guard-devplan.mjs" },
+   "consent-lock": { file: "guard-onboarding-consent-lock.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false, module: "guard-onboarding-consent-lock.mjs" },
+   "el01-tripwire": { file: "guard-el01-tripwire.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false, module: "guard-el01-tripwire.mjs" },
+-  "handover-size": { file: "guard-handover-size.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: false, evaluate: handoverSize },
++  "handover-size": { file: "guard-handover-size.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: false, module: "guard-handover-size.mjs", exportName: "evaluateHandoverSizeGuard", adapt: handoverSize },
+   // Dispatch preflight (2026-08-06). The FIRST matcher in this family that covers the subagent tool at all -- until now the role contracts in roles/ and templates/prompts/ were prose an Elephant could simply not open, and on 2026-08-06 one did not: a hand-written Critic briefing carried a claims list, a hunt list and a rerun-commands list, all three forbidden verbatim by critic-review.md. Both tool names are matched deliberately (`Task` in Claude Code, `Agent` elsewhere): a matcher naming the wrong tool is a SILENT no-op, the exact failure class this file already paid for with NotebookEdit. Structural check only -- it catches the accident, not a reworded steer; see hooks/guard-dispatch.mjs.
+   dispatch: { file: "guard-dispatch.mjs", timeoutSec: 330, standDown: "exit0-unenrolled", mustRun: false, module: "guard-dispatch.mjs" },
+   // Dispatch slicing nudge (NVA-B-SLICING-WIRE-1). Claude-only attended wiring for the non-blocking orchestrator slicing advisory. Wired by the source checkout's wire-slicing-hook.mjs.
+-  slicing: { file: "guard-slicing.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: false, evaluate: slicing },
+-  "advisor-prohibition": { file: "guard-advisor-prohibition.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: false, evaluate: advisorProhibition },
++  slicing: { file: "guard-slicing.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: false, module: "guard-slicing.mjs", exportName: "evaluateSlicingGuard", adapt: slicing },
++  "advisor-prohibition": { file: "guard-advisor-prohibition.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: false, module: "guard-advisor-prohibition.mjs", exportName: "evaluateAdvisorProhibitionGuard", adapt: advisorProhibition },
+   "native-goldfish-host": { file: "native-goldfish-host.mjs", args: ["--runner", "claude"], timeoutSec: 120, standDown: "exit0-unenrolled", mustRun: false },
+ });
+ 
+diff --git a/plugins/pipeline-core/lib/session-power-address-repair.mjs b/plugins/pipeline-core/lib/session-power-address-repair.mjs
+index a265c5933c122eb5ca3b826df6e989846ebaed2d..902773277c1dd80416677a97e57abd2bf834c9ff 100644
+--- a/plugins/pipeline-core/lib/session-power-address-repair.mjs
++++ b/plugins/pipeline-core/lib/session-power-address-repair.mjs
+@@ -265,10 +265,17 @@ export function applyAddressRootRepair({ home, expectedPlanSha256, hooks = {} }
+ }
+ 
+ const FIRST_ENTRIES = 5;
++/** C73 G9b (B15): a printed line stays within this many bytes whatever the entries hold (the finding: a plan of 4097 slots printed about 1.1 MB). */
++const PRINT_BOUND_BYTES = 4096;
++const byteLength = (value) => Buffer.byteLength(JSON.stringify(value));
+ 
+-/** C72 W2-RT2 (B15): the printed form of a plan: counts, the first entries and the digest; the full plan lives in `planFile`. */
++/**
++ * C72 W2-RT2 (B15): the printed form of a plan: counts, the first entries and the digest; the full plan lives in `planFile`.
++ * C73 G9b: the first entries are dropped, the longer list first, until the line fits PRINT_BOUND_BYTES (a repository path can be 4096 bytes long);
++ * the counts and the digest always stay.
++ */
+ export function summarizeAddressPlan(plan, { planFile = null, first = FIRST_ENTRIES } = {}) {
+-  return {
++  const summary = {
+     schema: plan.schema, rootPath: plan.rootPath, bound: plan.bound, counts: plan.counts, overBound: plan.overBound,
+     withinBoundAfterRepair: plan.withinBoundAfterRepair, planSha256: plan.planSha256,
+     firstCandidates: plan.candidates.slice(0, first),
+@@ -276,6 +283,25 @@ export function summarizeAddressPlan(plan, { planFile = null, first = FIRST_ENTR
+     planFile,
+     note: "counts and the first entries only; the full plan (every candidate and entry) is in planFile",
+   };
++  while (byteLength(summary) > PRINT_BOUND_BYTES && summary.firstCandidates.length + summary.firstForeign.length > 0) {
++    (byteLength(summary.firstCandidates) >= byteLength(summary.firstForeign) ? summary.firstCandidates : summary.firstForeign).pop();
++  }
++  return summary;
++}
++
++/**
++ * C73 G9b (B15): the printed form of a typed refusal. A refusal after a long move (`ARR-MOVE-FAILED`, `ARR-READBACK-FAILED`) carries the list of every slot
++ * moved so far in its details; a list prints as `<key>Count` and `first<Key>` (the slots are in the aside directory anyway), every other detail as it is.
++ */
++export function summarizeAddressRefusal(error, { first = FIRST_ENTRIES } = {}) {
++  const details = {};
++  for (const [key, value] of Object.entries(error?.details ?? {})) {
++    if (Array.isArray(value)) {
++      details[`${key}Count`] = value.length;
++      details[`first${key.charAt(0).toUpperCase()}${key.slice(1)}`] = value.slice(0, first);
++    } else details[key] = value;
++  }
++  return { status: "refused", code: error.code, message: error.message, details };
+ }
+ 
+ /** The printed form of an apply result; the full result lives in `resultFile`. */
+diff --git a/plugins/pipeline-core/lib/session-power-address-repair.test.mjs b/plugins/pipeline-core/lib/session-power-address-repair.test.mjs
+index a2e999a4da92e21a88687d6041d7cf85892daf3f..c9df730887a5a9c848df1a0971982f428805ac32 100644
+--- a/plugins/pipeline-core/lib/session-power-address-repair.test.mjs
++++ b/plugins/pipeline-core/lib/session-power-address-repair.test.mjs
+@@ -17,8 +17,11 @@ import {
+   applyAddressRootRepair,
+   planAddressRootRepair,
+   repairAddressRootQuietly,
++  summarizeAddressPlan,
+ } from "./session-power-address-repair.mjs";
++import * as addressRepair from "./session-power-address-repair.mjs";
+ import { parseAddressRepairArgs } from "../scripts/session-power-address-repair.mjs";
++import * as addressRepairCli from "../scripts/session-power-address-repair.mjs";
+ 
+ const here = (relative) => fileURLToPath(new URL(relative, import.meta.url));
+ const posix = { skip: process.platform === "linux" && typeof process.getuid === "function" ? false : "address custody is linux-only" };
+@@ -388,3 +391,66 @@ test("the CLI accepts only plan and apply with a digest and has no way to select
+     assert.equal(printed.code, "ARR-USAGE");
+   }
+ });
++
++// ---- C73 G9b (B15, AC-264 closest binding): the plan that reached 1.1 MB, measured, and every printed line bounded -------------------------
++
++test("B15 measured: at 4097 slots the full plan is about a megabyte and almost all of it is `candidates` and `entries`; the printed summary of that plan fits one 4096-byte line", posix, () => {
++  const s = scenario({ kept: 97, absent: 4000 });
++  const plan = planAddressRootRepair({ home: s.home });
++  const bytes = (value) => Buffer.byteLength(JSON.stringify(value));
++  const total = bytes(plan);
++  const grown = bytes(plan.candidates) + bytes(plan.entries);
++  assert.ok(total > 500000, `the full plan is ${total} bytes: the finding is real`);
++  assert.ok(grown / total > 0.95, `candidates + entries are ${grown} of ${total} bytes: they are the fields that grow`);
++  const printed = JSON.stringify(summarizeAddressPlan(plan, { planFile: "/tmp/plan.json" }));
++  assert.ok(Buffer.byteLength(printed) <= 4096, `the printed summary is ${Buffer.byteLength(printed)} bytes`);
++  assert.equal(JSON.parse(printed).counts.absentRepository, 4000, "counts survive");
++});
++
++test("B15: the printed plan stays within 4096 bytes whatever the entries hold (long repository paths drop the first entries, never the counts or the digest)", posix, () => {
++  const s = scenario({ kept: 1, absent: 0 });
++  const long = join(s.home, "repos", ...Array.from({ length: 5 }, () => "x".repeat(200))); // a path past 1000 bytes, no component past 255 (ENAMETOOLONG would keep the slot)
++  for (let index = 100; index < 112; index += 1) writeSlot(s.home, index, `${long}-${index}`);
++  const plan = planAddressRootRepair({ home: s.home });
++  assert.ok(Buffer.byteLength(JSON.stringify(plan.candidates.slice(0, 5))) > 4096, "the fixture really overflows five entries");
++  const summary = summarizeAddressPlan(plan, { planFile: "/tmp/plan.json" });
++  assert.ok(Buffer.byteLength(JSON.stringify(summary)) <= 4096);
++  assert.equal(summary.planSha256, plan.planSha256);
++  assert.equal(summary.counts.absentRepository, 12);
++  assert.equal(summary.planFile, "/tmp/plan.json");
++  assert.ok(summary.firstCandidates.length < 5, "entries were dropped to fit, so the file holds what the line does not");
++});
++
++test("B15: a typed refusal prints counts and the first entries of every list in its details, never the list", () => {
++  const moved = Array.from({ length: 3900 }, (_, index) => sha(String(index)).slice(0, 16));
++  for (const [code, details] of [["ARR-MOVE-FAILED", { moved, failedSlot: "abcdabcdabcdabcd" }], ["ARR-READBACK-FAILED", { moved, readback: { movedPresentInAside: false, movedAbsentFromRoot: true, anchorsIntact: true } }]]) {
++    const error = new AddressRepairError(code, "a slot could not be moved aside; nothing was removed", details);
++    const printed = addressRepair.summarizeAddressRefusal(error);
++    const line = JSON.stringify(printed);
++    assert.ok(Buffer.byteLength(line) <= 4096, `${code}: ${Buffer.byteLength(line)} bytes`);
++    assert.deepEqual([printed.status, printed.code, printed.message], ["refused", code, error.message]);
++    assert.equal(printed.details.movedCount, 3900);
++    assert.deepEqual(printed.details.firstMoved, moved.slice(0, 5));
++    assert.ok(!Object.hasOwn(printed.details, "moved"), "the list itself is not printed");
++    if (details.failedSlot) assert.equal(printed.details.failedSlot, details.failedSlot, "a scalar detail is kept");
++    if (details.readback) assert.deepEqual(printed.details.readback, details.readback, "a small object detail is kept");
++  }
++  const plain = addressRepair.summarizeAddressRefusal(new AddressRepairError("ARR-PLAN-MISMATCH", "changed", { actualPlanSha256: "a".repeat(64) }));
++  assert.deepEqual(plain.details, { actualPlanSha256: "a".repeat(64) }, "a refusal without a list prints as before");
++  assert.deepEqual(addressRepair.summarizeAddressRefusal(new AddressRepairError("ARR-USAGE", "usage")).details, {});
++});
++
++test("B15: the full plan or result goes under the working directory's scratch/ when that is a real directory, else to the temp directory", () => {
++  assert.equal(typeof addressRepairCli.fullFileBase, "function");
++  const project = makeHome();
++  assert.equal(addressRepairCli.fullFileBase(project), tmpdir(), "no scratch/ here: the temp directory, as before");
++  symlinkSync(tmpdir(), join(project, "scratch"));
++  assert.equal(addressRepairCli.fullFileBase(project), tmpdir(), "a symlinked scratch/ is never followed");
++  const other = makeHome();
++  mkdirSync(join(other, "scratch"));
++  assert.equal(addressRepairCli.fullFileBase(other), join(other, "scratch"), "a real scratch/ is where an agent in that project can read the file");
++});
++
++test("B15: the CLI prints a refusal through summarizeAddressRefusal", () => {
++  assert.match(readFileSync(here("../scripts/session-power-address-repair.mjs"), "utf8"), /summarizeAddressRefusal\(error\)/u);
++});
+diff --git a/plugins/pipeline-core/scripts/session-power-address-repair.mjs b/plugins/pipeline-core/scripts/session-power-address-repair.mjs
+index 46ff7cc588680722ab4feaa40cd72def5c79be25..6e4c21871af57b8e2e94cff4502a566e5d64ed6b 100644
+--- a/plugins/pipeline-core/scripts/session-power-address-repair.mjs
++++ b/plugins/pipeline-core/scripts/session-power-address-repair.mjs
+@@ -5,16 +5,16 @@
+ //   node <plugin-root>/scripts/session-power-address-repair.mjs plan
+ //   node <plugin-root>/scripts/session-power-address-repair.mjs apply --plan-sha256 <planSha256 from plan>
+ //
+-// `plan` never changes the address root (it writes only its own full-plan file under the temp directory). `apply` moves slots of repositories that no longer exist into
++// `plan` never changes the address root (it writes only its own full-plan file, under the working directory's scratch/ when that exists, else the temp directory). `apply` moves slots of repositories that no longer exist into
+ // `<home>/.apsp-aside/<UTC stamp>-<8 hex>/` and reads the result back; nothing is removed.
+ // The home is always the OS account's home (D72: no redirectable authority path), so this CLI has
+ // no option, environment variable or argument that selects another one.
+ // Exit 0 on success, 2 on a typed refusal, 1 on an unexpected failure.
+-import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
++import { lstatSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+ import { tmpdir, userInfo } from "node:os";
+ import { join } from "node:path";
+ import { fileURLToPath, pathToFileURL } from "node:url";
+-import { AddressRepairError, applyAddressRootRepair, planAddressRootRepair, summarizeAddressPlan, summarizeAddressResult } from "../lib/session-power-address-repair.mjs";
++import { AddressRepairError, applyAddressRootRepair, planAddressRootRepair, summarizeAddressPlan, summarizeAddressRefusal, summarizeAddressResult } from "../lib/session-power-address-repair.mjs";
+ 
+ const USAGE = "usage: session-power-address-repair.mjs plan | session-power-address-repair.mjs apply --plan-sha256 <64 hex from plan>";
+ 
+@@ -29,8 +29,15 @@ export function parseAddressRepairArgs(argv) {
+ 
+ // C72 W2-RT2 (B15): a full plan or result was 1.1 MB on stdout. The full document goes to a private file
+ // in the temp directory (named by digest); stdout carries the counts, the first entries and the digest.
++// C73 G9b (B15): where the directory goes. The working directory's `scratch/` when that is a real directory (an agent in that project may read the file there;
++// the temp directory is outside its read scope), else the temp directory as before. A symlinked `scratch/` is never followed. Never created: no `scratch/`, no write there.
++export function fullFileBase(cwd = process.cwd(), temp = tmpdir()) {
++  const scratch = join(cwd, "scratch");
++  try { return lstatSync(scratch).isDirectory() ? scratch : temp; } catch { return temp; } // lstat: a symlink is not a directory here
++}
++
+ function writeFull(name, value) {
+-  const file = join(mkdtempSync(join(tmpdir(), "address-repair-")), name); // a fresh private (0700) directory, never a predictable shared path
++  const file = join(mkdtempSync(join(fullFileBase(), "address-repair-")), name); // a fresh private (0700) directory, never a predictable shared path
+   writeFileSync(file, `${JSON.stringify(value, null, 1)}\n`, { mode: 0o600 });
+   return file;
+ }
+@@ -56,7 +63,7 @@ function main(argv) {
+       : printableResult(applyAddressRootRepair({ home, expectedPlanSha256: args.planSha256 }));
+   } catch (error) {
+     if (error instanceof AddressRepairError) {
+-      output = { status: "refused", code: error.code, message: error.message, details: error.details };
++      output = summarizeAddressRefusal(error); // C73 G9b (B15): a list in the details prints as a count and the first entries
+       exitCode = 2;
+     } else {
+       output = { status: "failed", code: "ARR-UNEXPECTED", message: String(error?.message ?? error).slice(0, 256) };

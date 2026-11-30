@@ -1,0 +1,432 @@
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch-budget.mjs b/plugins/pipeline-core/hooks/guard-dispatch-budget.mjs
+index befb2092fdbece193c6927b1f2de15bcfd136d24..c62f7cc296a6a0680725ccab7a168e1e1e615aa9 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch-budget.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch-budget.mjs
+@@ -494,7 +494,7 @@ function recordOrchestratorObservation(commonDir, record, dependencies) {
+  * the refusal. The recipient is a Critic only when its own counter says so; an unknown id is untouched. It runs BEFORE the orchestrator exemption, because a resume is sent by the
+  * orchestrator. Claude fires this only where hooks.json matches the SendMessage tool name (the payload shape tool_input.to and message is assumed, not proven live).
+  */
+-function criticResumeRefusal(input, commonDir, dependencies) {
++function criticResumeRefusal(input, commonDir, dependencies, rootDir) {
+   const toolInput = input?.tool_input;
+   const target = [toolInput?.to, toolInput?.agent_id, toolInput?.agentId, toolInput?.recipient].find((value) => typeof value === "string" && value !== "");
+   if (!isValidGrantAgentId(target)) return null;
+@@ -515,7 +515,10 @@ function criticResumeRefusal(input, commonDir, dependencies) {
+       : repairSpent ? null : criticRepairText({ digest: grant.summary.digest, code: repairCode });
+   const message = toolInput.message ?? toolInput.content ?? toolInput.text;
+   if (expected !== null && message === expected) return null;
+-  return verdict(2, `BLOCKED (guard-dispatch-budget, plugin pipeline-core): ${criticResumeRefusalText({ agentId: target, expected, repairSpent })}\n`);
++  // C73 G7a: the refusal prints the exact grant line (script, root, agent id, the headroom that is really left); the counter holds the cap the headroom is computed from. A counter without both caps prints none.
++  const headroom = Number.isSafeInteger(counter.baseCalls) && Number.isSafeInteger(counter.maxTurns) ? Math.max(0, dispatchGrantHeadroom(counter.baseCalls, counter.maxTurns) - grant.calls) : 0;
++  const grantLine = grantCommandLine({ scriptPath: join(resolveAgentPluginRoot(rootDir, dependencies), "scripts", "dispatch-budget-grant.mjs"), rootDir, agentId: target, headroom });
++  return verdict(2, `BLOCKED (guard-dispatch-budget, plugin pipeline-core): ${criticResumeRefusalText({ agentId: target, expected, repairSpent, grantLine })}\n`);
+ }
+ 
+ /** C33-CRR1: whether the repair grant of this digest was already announced to the Critic (it acted on the repair), read from the `.announced` marker the grant notice writes. An unreadable marker means not spent. */
+@@ -578,7 +581,7 @@ export function evaluateDispatchBudgetGuard(input, options = {}) {
+   }
+ 
+   if (String(input?.tool_name ?? "") === "SendMessage") {
+-    const resumeRefusal = criticResumeRefusal(input, commonDir, options);
++    const resumeRefusal = criticResumeRefusal(input, commonDir, options, rootDir);
+     if (resumeRefusal !== null) return resumeRefusal;
+   }
+ 
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs
+index ff9fcae2680e4fa0e99c5a8c538ef6d38e7f0df1..4ff2e425799a86490ef85ca4df4388f1cdc4aa69 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs
+@@ -211,6 +211,8 @@ const DYNAMIC_IMPORT_EDGES = {
+       "./guard-gate-strength.mjs", "./guard-worktree-isolation.mjs", "./guard-git.mjs", "./guard-push.mjs", "./guard-dispatch.mjs",
+     ],
+   }, "../lib/governance-scope.mjs", "../lib/authority-trace-hook.mjs"],
++  // C73 G9b (GMWKC01): the onboarding consent marker loads the governance scope lazily (one literal dynamic import, line ~106), so the module is no longer a static edge of this kernel file.
++  "plugins/pipeline-core/scripts/onboarding-consent-mark.mjs": ["../lib/governance-scope.mjs"],
+   // C72 W6-RC2: the host-observed model store, the worktree lifecycle and the Windows worktree hardening are loaded on demand by the Antigravity native Goldfish
+   // helper (static imports would put write-capable modules into the closure of the guard); each literal dynamic import is one site.
+   "plugins/pipeline-core/lib/agy-native-goldfish.mjs": ["./agy-host-observed-store.mjs", "./worktree-lifecycle.mjs", "./windows-worktree-hardening.mjs"],
+diff --git a/plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs b/plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..c96be9f2dcb1876b944fcf3d596d407b36fdc541
+--- /dev/null
++++ b/plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs
+@@ -0,0 +1,140 @@
++// SPDX-License-Identifier: SUL-1.0
++// C73 G7a (AC-264): the closed shell grammar admits the verbs C73 added by their exact argv, refuses `&&` on an Antigravity Windows (PowerShell 5.1) host, and the
++// refusal / PO-command texts fit the runner; the budget refusal prints the exact grant line. Written before the change.
++import assert from "node:assert/strict";
++import { execFileSync } from "node:child_process";
++import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { fileURLToPath } from "node:url";
++import { registerTestCaseCompletion } from "../test-case-completion.mjs";
++import { isSanctionedLifecycleCommand } from "./command-catalogue.mjs";
++import { humanOverrideRoute } from "./denial-route.mjs";
++import { evaluateLifecycleReadyGuard } from "./evaluate.mjs";
++import { ProjectOnboardingReadyError } from "../project-onboarding-ready-gate.mjs";
++import * as poCommands from "./po-commands.mjs";
++import { isBoundedReadOnlyAndChain, rejectedGrammarElement } from "./shell-grammar.mjs";
++import { evaluateDispatchBudgetGuard } from "../../hooks/guard-dispatch-budget.mjs";
++import { applyGovernanceScopeDecision, planGovernanceScopeDecision } from "../governance-scope.mjs";
++import { readAgentMaxTurns } from "../dispatch-budget-binding.mjs";
++
++const root = process.cwd();
++const PLUGIN = fileURLToPath(new URL("../..", import.meta.url));
++const cases = [];
++function test(name, run) { cases.push({ id: `C73GF${String(cases.length + 1).padStart(3, "0")}`, name, run }); }
++const node = (script, args) => `node ${PLUGIN}scripts/${script} ${args}`;
++const SHA = "a".repeat(40);
++
++test("usage-ledger --run is admitted by its exact flags only", () => {
++  for (const args of [`--run --root ${root}`, `--run --root ${root} --json`, `--run --root ${root} --runner codex --json`, `--root ${root} --runner antigravity --run`]) {
++    assert.equal(isSanctionedLifecycleCommand(node("usage-ledger.mjs", args), root), true, args);
++  }
++  for (const args of [`--run`, `--run --root /elsewhere`, `--root ${root}`, `--run --root ${root} --runner gemini`, `--run --root ${root} --json --json`, `--run --root ${root} --runner codex --runner claude`,
++    `--run --root ${root} --extra`, `--run --run --root ${root}`, `--run --root ${root} --timeline x`, `--run --root ${root} stray`, `--run --root ${root} --runner`]) {
++    assert.equal(isSanctionedLifecycleCommand(node("usage-ledger.mjs", args), root), false, args);
++  }
++});
++
++test("prepare-dispatch wave is admitted by --root, --dir under scratch/ and the one switch", () => {
++  for (const args of [`wave --root ${root} --dir scratch/c73`, `wave --dir scratch/c73/sub --root ${root} --no-goldfish-running`]) {
++    assert.equal(isSanctionedLifecycleCommand(node("prepare-dispatch.mjs", args), root), true, args);
++  }
++  for (const args of [`wave --root ${root}`, `wave --dir scratch/c73`, `wave --root /x --dir scratch/c73`, `wave --root ${root} --dir docs`, `wave --root ${root} --dir scratch/../docs`, `wave --root ${root} --dir /scratch/c73`,
++    `wave --root ${root} --dir scratch/c73 --dir scratch/d`, `wave --root ${root} --dir scratch/c73 --no-goldfish-running --no-goldfish-running`, `wave --root ${root} --dir scratch/c73 --runner codex`,
++    `wave --root ${root} --dir scratch/c73 extra`, `wave --root ${root} --dir`]) {
++    assert.equal(isSanctionedLifecycleCommand(node("prepare-dispatch.mjs", args), root), false, args);
++  }
++});
++
++test("prepare-dispatch critic-round prepare --delta is admitted by its real flags, with the check after --", () => {
++  const base = `critic-round prepare --root ${root} --spec specs/f/spec.md --base main --candidate ${SHA} --model-id claude-sonnet-5-5 --effort high --delta --delta-input scratch/delta.json --label delta-r2`;
++  for (const args of [`${base} -- node --test x.test.mjs`, `${base} --commit --confirm-full-round -- node --test --test-timeout=120000 plugins/pipeline-core/lib/x.test.mjs`]) {
++    assert.equal(isSanctionedLifecycleCommand(node("prepare-dispatch.mjs", args), root), true, args);
++  }
++  for (const args of [`${base}`, `${base} --`, `${base} -- rm -rf scratch`, `${base} -- node -e x`, `${base} -- node ../x.mjs`, `${base} -- node /abs/x.mjs`, `${base} -- node x.mjs ;`, `${base} -- node scratch/x.mjs`, `${base} -- node .claude/x.mjs`, `${base} -- node x.txt`,
++    `${base} --label delta-r2 -- node x.mjs`, `${base} --unknown y -- node x.mjs`, `${base} --root /x -- node x.mjs`,
++    `critic-round prepare --root ${root} --spec specs/f/spec.md --base main --candidate ${SHA} -- node x.mjs`,
++    `critic-round prepare --root ${root} --spec ../spec.md --base main --candidate ${SHA} --delta --delta-input scratch/d.json --label l -- node x.mjs`,
++    `critic-round close --root ${root} --folder f`]) {
++    assert.equal(isSanctionedLifecycleCommand(node("prepare-dispatch.mjs", args), root), false, args);
++  }
++});
++
++test("the existing design-review admission and the goldfish verb are unchanged", () => {
++  assert.equal(isSanctionedLifecycleCommand(node("prepare-dispatch.mjs", `goldfish --root ${root} --package scratch/p.json`), root), false);
++  assert.equal(isSanctionedLifecycleCommand(node("prepare-dispatch.mjs", `design-review --root ${root} --feature f --prd docs/p.md --spec specs/f/spec.md`), root), true);
++});
++
++test("AG1: an && chain is refused on an Antigravity Windows host with a separate-calls text, and stays admitted elsewhere", () => {
++  const chain = "git status && git log";
++  assert.equal(isBoundedReadOnlyAndChain(chain, root), true, "unchanged default");
++  assert.equal(isBoundedReadOnlyAndChain(chain, root, [], { platform: "linux", runner: "antigravity" }), true);
++  assert.equal(isBoundedReadOnlyAndChain(chain, root, [], { platform: "win32", runner: "codex" }), true);
++  assert.equal(isBoundedReadOnlyAndChain(chain, root, [], { platform: "win32", runner: "claude" }), true);
++  assert.equal(isBoundedReadOnlyAndChain(chain, root, [], { platform: "win32", runner: "antigravity" }), false);
++  assert.equal(isBoundedReadOnlyAndChain("git status", root, [], { platform: "win32", runner: "antigravity" }), isBoundedReadOnlyAndChain("git status", root), "a single command is judged as before (it is not a chain)");
++  // the host's two process shapes: the guard as its own process and the adapter evaluating in-process
++  assert.equal(isBoundedReadOnlyAndChain(chain, root, [], { platform: "win32", argv: ["node", "guard-lifecycle-ready.mjs", "--runner", "antigravity"] }), false);
++  assert.equal(isBoundedReadOnlyAndChain(chain, root, [], { platform: "win32", argv: ["node", "/p/hooks/antigravity-pretool-guard.mjs"] }), false);
++  assert.equal(isBoundedReadOnlyAndChain(chain, root, [], { platform: "win32", argv: ["node", "guard-lifecycle-ready.mjs", "--runner", "codex"] }), true);
++  const text = rejectedGrammarElement("GUARD-PARSE-UNSUPPORTED", chain, null, root, { platform: "win32", runner: "antigravity" });
++  assert.match(text, /PowerShell 5\.1/u);
++  assert.match(text, /separate calls/u);
++  assert.doesNotMatch(rejectedGrammarElement("GUARD-PARSE-UNSUPPORTED", chain, null, root, { platform: "linux", runner: "antigravity" }) ?? "", /separate calls/u);
++});
++
++test("denial-route renders a Windows host's non-Bash tool for PowerShell, never the POSIX form", () => {
++  const dependencies = (hostPlatform) => ({
++    hostPlatform,
++    consumeHumanGuardOverrideFn: () => ({ status: "absent" }),
++    recordHumanGuardDenialFn: () => ({ status: "planned", requestSha256: "b".repeat(64) }),
++    readHumanApprovalModeFn: () => ({ mode: "signature" }),
++  });
++  const guidance = (toolName, hostPlatform) => humanOverrideRoute("GUARD-X", "GUARD-X: reason", "command", root, toolName, { command: "x" }, dependencies(hostPlatform)).overrideGuidance;
++  assert.equal(guidance("run_command", "win32"), guidance("PowerShell", "win32"));
++  assert.notEqual(guidance("run_command", "win32"), guidance("Bash", "win32"));
++  assert.equal(guidance("run_command", "linux"), guidance("Bash", "linux"));
++});
++
++test("the proof-wait background wording is per runner", () => {
++  const proofWaitBackgroundWording = (runner) => { assert.equal(typeof poCommands.proofWaitBackgroundWording, "function", "po-commands exports proofWaitBackgroundWording"); return poCommands.proofWaitBackgroundWording(runner); };
++  assert.match(proofWaitBackgroundWording("claude"), /run_in_background: true/u);
++  for (const runner of ["codex", "antigravity"]) assert.doesNotMatch(proofWaitBackgroundWording(runner), /run_in_background/u, runner);
++  assert.match(proofWaitBackgroundWording("codex"), /background session/u);
++  assert.match(proofWaitBackgroundWording("antigravity"), /background command/u);
++});
++
++test("the Critic resume refusal prints the exact grant line with the headroom left", () => {
++  const dir = mkdtempSync(join(tmpdir(), "c73gf-"));
++  try {
++    execFileSync("git", ["init", "--quiet"], { cwd: dir });
++    const plan = planGovernanceScopeDecision({ rootDir: dir, decision: "enroll", by: "G7a fixture" });
++    applyGovernanceScopeDecision(plan, { activate: true, planSha256: plan.planSha256 });
++    const budget = join(dir, ".git", "agent-pipeline", "dispatch-budget");
++    mkdirSync(budget, { recursive: true });
++    const maxTurns = readAgentMaxTurns("critic", PLUGIN);
++    writeFileSync(join(budget, "cr1.json"), JSON.stringify({ schema: "pipeline.dispatch-budget-counter.v1", agentId: "cr1", agentType: "pipeline-core:critic", maxTurns, baseCalls: 40, workingCap: 40, count: 10 }));
++    const verdict = evaluateDispatchBudgetGuard({ session_id: "s", transcript_path: join(dir, "top.jsonl"), tool_name: "SendMessage", tool_input: { to: "cr1", message: "please continue" } }, { rootDir: dir });
++    assert.equal(verdict.exitCode, 2);
++    assert.match(verdict.stderr, /run exactly: node ".*scripts\/dispatch-budget-grant\.mjs" --agent-id cr1 --extra \d+ --reason ".+" --root ".+"/u);
++  } finally { rmSync(dir, { recursive: true, force: true }); }
++});
++
++test("through the real lifecycle guard the new verbs are admitted in a ready session", () => {
++  const dir = mkdtempSync(join(tmpdir(), "c73gf-lane-"));
++  try {
++    mkdirSync(join(dir, "project"));
++    writeFileSync(join(dir, "project", "pipeline.json"), "{}\n");
++    const READY = () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" });
++    const NOT_READY = () => { throw new ProjectOnboardingReadyError("PORG-NOT-READY", "not ready", { intent: "session", lifecycleStatus: "partial" }); };
++    const exitOf = (command, ready) => evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command } }, { projectDir: dir, requireProjectOnboardingReadyFn: ready }).exitCode;
++    const wave = node("prepare-dispatch.mjs", `wave --root ${dir} --dir scratch/c73`);
++    const delta = node("prepare-dispatch.mjs", `critic-round prepare --root ${dir} --spec specs/f/spec.md --base main --candidate ${SHA} --delta --delta-input scratch/delta.json --label l1 -- node --test x.test.mjs`);
++    const ledger = node("usage-ledger.mjs", `--run --root ${dir}`);
++    for (const command of [wave, delta, ledger]) assert.equal(exitOf(command, READY), 0, `ready: ${command}`);
++    // Measured, not asserted: the catalogue admits these forms before readiness too (isSanctionedLifecycleCommand is the lane of every sanctioned script); narrowing wave and delta to ready sessions is an open item of G7a.
++    assert.equal(typeof NOT_READY, "function");
++  } finally { rmSync(dir, { recursive: true, force: true }); }
++});
++
++registerTestCaseCompletion({ cases, fd: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD ?? "3"), maxBytes: 65536 });
+diff --git a/plugins/pipeline-core/lib/guard/command-catalogue-core.mjs b/plugins/pipeline-core/lib/guard/command-catalogue-core.mjs
+index cbfdf5ee9acfb2f7589a1a7600622b5021baa97e..eca79241b79deca435eac4ae4d2a3f4f7140003f 100644
+--- a/plugins/pipeline-core/lib/guard/command-catalogue-core.mjs
++++ b/plugins/pipeline-core/lib/guard/command-catalogue-core.mjs
+@@ -644,3 +644,61 @@ export function sanctionedRoutineRepairArgs(args, root) {
+   if (kind === "heal") return positional.length === 0 && values.size === 2 && !booleans.has("--started");
+   return positional.length === 0 && values.size === 2 && booleans.size === 0;
+ }
++
++// C73 G7a (AC-264): the verbs C73 added, each admitted by the exact flags of its own parser (scripts/prepare-dispatch.mjs, scripts/usage-ledger.mjs) and nothing wider.
++// readFlagsStrict reads `--flag value` pairs and bare switches in any order; a repeated flag, an unknown flag, a bare word or a missing value refuses the whole command.
++function readFlagsStrict(args, from, { valued, switches }) {
++  const values = new Map(), seenSwitches = new Set();
++  for (let index = from; index < args.length; index += 1) {
++    const token = args[index];
++    if (switches.includes(token)) { if (seenSwitches.has(token)) return null; seenSwitches.add(token); continue; }
++    const value = args[index + 1];
++    if (!valued.includes(token) || values.has(token) || typeof value !== "string" || value === "" || value.startsWith("--")) return null;
++    values.set(token, value);
++    index += 1;
++  }
++  return { values, switches: seenSwitches };
++}
++const C73_REL_PATH = (value) => typeof value === "string" && value.length > 0 && value.length <= 300 && !value.startsWith("-") && !value.startsWith("/") && !/^[A-Za-z]:/u.test(value)
++  && !/[\u0000-\u001f\u007f\\]/u.test(value) && !value.split("/").some((part) => part === "" || part === "." || part === "..");
++const C73_IDENT = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/u;
++const C73_LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
++
++/** `usage-ledger.mjs --run --root <root> [--runner claude|codex|antigravity] [--json]` (G9a run mode, read-only). */
++export function sanctionedUsageLedgerRunArgs(args, root) {
++  const flags = readFlagsStrict(args, 0, { valued: ["--root", "--runner"], switches: ["--run", "--json"] });
++  return flags !== null && flags.switches.has("--run") && flags.values.get("--root") === root && (!flags.values.has("--runner") || VALID_RUNNERS.has(flags.values.get("--runner")));
++}
++
++/**
++ * `prepare-dispatch.mjs wave --root <root> --dir scratch/<dir> [--no-goldfish-running]` and
++ * `prepare-dispatch.mjs critic-round prepare ... --delta --delta-input <path> [--commit] [--confirm-full-round] --label <name> -- <check>`.
++ * Returns false for every other verb, so the caller falls through to the design-review shape.
++ */
++export function sanctionedPrepareDispatchRoundArgs(args, root) {
++  if (args[0] === "wave") {
++    const flags = readFlagsStrict(args, 1, { valued: ["--root", "--dir"], switches: ["--no-goldfish-running"] });
++    return flags !== null && flags.values.get("--root") === root && C73_REL_PATH(flags.values.get("--dir")) && flags.values.get("--dir").startsWith("scratch/");
++  }
++  if (args[0] !== "critic-round" || args[1] !== "prepare") return false;
++  const split = args.indexOf("--");
++  if (split < 0) return false;
++  const check = args.slice(split + 1);
++  // The check is run by the delta driver: `node` and plain repository-relative words only (no inline code, no absolute or parent path, no shell metacharacter).
++  if (check.length < 2 || check.length > 16 || check[0] !== "node" || ["-e", "-p", "--eval", "--print"].includes(check[1])) return false;
++  if (!check.slice(1).every((word) => /^[A-Za-z0-9._=:@/-]+$/u.test(word) && !word.startsWith("/") && !word.split("/").includes(".."))) return false;
++  // A test run (`node --test ...`) or a script of the repository; a script the caller just wrote under scratch/ or .claude/ is not a check this lane runs and commits behind.
++  if (!check[1].startsWith("--test") && (!check[1].endsWith(".mjs") || check[1].startsWith("scratch/") || check[1].startsWith(".claude/"))) return false;
++  if (check.slice(1).some((word) => word.startsWith("scratch/") || word.startsWith(".claude/")) && !check[1].startsWith("--test")) return false;
++  const flags = readFlagsStrict(args.slice(0, split), 2, {
++    valued: ["--root", "--spec", "--base", "--candidate", "--model-id", "--effort", "--label", "--delta-input", "--session-label", "--agent-type", "--route-id", "--adapter", "--provider"],
++    switches: ["--delta", "--commit", "--confirm-full-round"],
++  });
++  if (flags === null || !flags.switches.has("--delta") || flags.values.get("--root") !== root) return false;
++  const { values } = flags;
++  return ["--spec", "--base", "--candidate", "--delta-input", "--label"].every((flag) => values.has(flag))
++    && C73_REL_PATH(values.get("--spec")) && C73_REL_PATH(values.get("--delta-input")) && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/u.test(values.get("--base")) && !values.get("--base").includes("..")
++    && /^[a-f0-9]{40,64}$/u.test(values.get("--candidate")) && C73_LABEL.test(values.get("--label"))
++    && ["--model-id", "--session-label", "--agent-type", "--route-id", "--adapter", "--provider"].every((flag) => !values.has(flag) || C73_IDENT.test(values.get(flag)))
++    && (!values.has("--effort") || ["low", "medium", "high", "xhigh", "max"].includes(values.get("--effort")));
++}
+diff --git a/plugins/pipeline-core/lib/guard/command-catalogue.mjs b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+index b174d6026088139f3486d30db3407664d2312f0d..92f613b3fd597b7950d053594346351f35f33e2c 100644
+--- a/plugins/pipeline-core/lib/guard/command-catalogue.mjs
++++ b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+@@ -15,7 +15,7 @@ import { exactRoot, simpleWords } from "./shell-grammar.mjs";
+ import { isNodeInterpreterWord, relativeUnderRoot, sameNativePath, samePathSpelling } from "../path-spelling.mjs";
+ import { resolveSanctionedScriptInvocation, sanctionedDispatchRecordAttestedWriterArgs, sanctionedDocReaderCourseArgs, sanctionedDriverArgs, sanctionedHumanOverrideArgs, sanctionedMigrationArgs, sanctionedOnboardingConsentMarkArgs, sanctionedPipelineStateArgs, sanctionedPoProfileRepairArgs, sanctionedProjectAuthorityMigrationArgs, sanctionedPushInitArgs, sanctionedScratchSweepRemoveArgs, sanctionedSessionCleanupArgs, sanctionedSessionCriticFinalizerArgs, sanctionedTranscriptRecoveryArgs } from "./sanctioned-args-scripts.mjs";
+ import { sanctionedOnboardingArgs } from "./sanctioned-args-onboarding.mjs";
+-import { auditPackRequest, humanApprovalTraceArgs, sanctionedAnalysisRunArgs, sanctionedAntigravityNativeDispatchPrepareArgs, sanctionedArchitectureAdoptionToolArgs, sanctionedArchitectureBaselineArgs, sanctionedBindAdrProposalsArgs, sanctionedCodexNativeDispatchPrepareArgs, sanctionedCreateAdrArgs, sanctionedDesignCourseArgs, sanctionedDesignReviewReceiptArgs, sanctionedDispatchRecoveryArgs, sanctionedModelRoleBootstrapArgs, sanctionedModelRoleDispatchSelectArgs, sanctionedPhoenixRevisionArgs, sanctionedRegisterFeaturePackageArgs, sanctionedRoutineRepairArgs } from "./command-catalogue-core.mjs";
++import { auditPackRequest, humanApprovalTraceArgs, sanctionedAnalysisRunArgs, sanctionedAntigravityNativeDispatchPrepareArgs, sanctionedArchitectureAdoptionToolArgs, sanctionedArchitectureBaselineArgs, sanctionedBindAdrProposalsArgs, sanctionedCodexNativeDispatchPrepareArgs, sanctionedCreateAdrArgs, sanctionedDesignCourseArgs, sanctionedDesignReviewReceiptArgs, sanctionedDispatchRecoveryArgs, sanctionedModelRoleBootstrapArgs, sanctionedModelRoleDispatchSelectArgs, sanctionedPhoenixRevisionArgs, sanctionedPrepareDispatchRoundArgs, sanctionedRegisterFeaturePackageArgs, sanctionedRoutineRepairArgs, sanctionedUsageLedgerRunArgs } from "./command-catalogue-core.mjs";
+ 
+ export { FITNESS_EVALUATION_MODES, auditPackRequestPath } from "./command-catalogue-core.mjs";
+ 
+@@ -130,7 +130,7 @@ const BOTH_HELP_FLAGS = ["--help", "-h"], LONG_HELP_FLAG = ["--help"];
+ export const SCRIPTS_ANSWERING_HELP = new Map([
+   // Candidate 33: audit-bundle, critic-split-merge, finish-feature and usage-ledger gained a help branch of their own (commit 48ca10b0a: --help and -h print the usage and exit zero),
+   // so they are listed here; audit-bundle and finish-feature leave the list below (a script is on one list only).
+-  ...["antigravity-native-dispatch-prepare", "architecture-adoption", "architecture-baseline", "architecture-fitness", "architecture-measure", "audit-bundle", "audit-index", "audit-proof-followup", "bind-adr-proposals", "check-evidence-drift", "codex-native-dispatch-prepare", "commit-pipeline-owned", "create-adr", "critic-bare", "critic-dispatch-preflight", "critic-split-merge", "design-review-receipt", "dispatch-briefing", "dispatch-budget-grant", "dispatch-model-exception", "finish-feature", "land-wave", "maintenance-red-check", "module-slice-proposal", "onboarding-init",
++  ...["antigravity-native-dispatch-prepare", "architecture-adoption", "architecture-baseline", "architecture-fitness", "architecture-measure", "audit-bundle", "audit-index", "audit-proof-followup", "bind-adr-proposals", "check-evidence-drift", "codex-native-dispatch-prepare", "commit-pipeline-owned", "create-adr", "critic-bare", "critic-delta-round", "critic-dispatch-preflight", "critic-split-merge", "design-review-receipt", "dispatch-briefing", "dispatch-budget-grant", "dispatch-model-exception", "finish-feature", "land-wave", "maintenance-red-check", "module-slice-proposal", "onboarding-init",
+     "pipeline-state", "prepare-dispatch", "plan-runtime-projection-v2", "plan-runtime-projection-v3", "po-human-approval", "project-authority-migration", "project-onboarding-v3", "project-uninstall", "proof-wait",
+     "publication-readback", "push-init", "report-interruptions", "runner-profile-migration-v2", "runner-profile-migration-v3", "runner-switch", "scratch-sweep", "security-scan", "settings-allowlist-merge", "slice-queue", "toolchain-defer", "usage-ledger", "v3-bootstrap-authority",
+     "validate-runner-profiles-v2", "wait-host-commit"].map((name) => [`${name}.mjs`, BOTH_HELP_FLAGS]),
+@@ -268,7 +268,8 @@ function sanctionedPrepareDispatchDesignReviewArgs(args, root) {
+ 
+ // C72b G1: the browser-evidence capability check is read-only by its own header (it probes an installed Playwright package and its Chromium launch; it installs and downloads nothing).
+ // Exactly unique `--root <this root>`, `--required-evidence <class>` and `--fallback-evidence <class>` pairs, in any order, none required: the script's own parser (parseBrowserEvidencePreflightArgs).
+-const BROWSER_EVIDENCE_PREFLIGHT_SCRIPT = fileURLToPath(new URL("../../scripts/browser-evidence-preflight.mjs", import.meta.url));
++const USAGE_LEDGER_SCRIPT = fileURLToPath(new URL("../../scripts/usage-ledger.mjs", import.meta.url));
++const BROWSER_EVIDENCE_PREFLIGHT_SCRIPT =fileURLToPath(new URL("../../scripts/browser-evidence-preflight.mjs", import.meta.url));
+ const BROWSER_EVIDENCE_CLASS = /^(?:static|offline-behaviour|browser-e2e)$/u; // the script's BROWSER_EVIDENCE_CLASSES; the pin lifecycle-refusals-admit-pipeline-reads.test.mjs compares both
+ function sanctionedBrowserEvidencePreflightArgs(args, root) {
+   if (args.length % 2 !== 0) return false;
+@@ -327,7 +328,8 @@ function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
+   if (script === CHECK_PRIVATE_IDENTIFIERS_SCRIPT || script === CHECK_PO_GATE_AUTHORITY_SCRIPT) return args.length === 2 && exactRoot(args, root, 0);
+   if (script === BROWSER_EVIDENCE_PREFLIGHT_SCRIPT) return sanctionedBrowserEvidencePreflightArgs(args, root);
+   if (script === DESIGN_REVIEW_RECEIPT_SCRIPT) return sanctionedDesignReviewReceiptArgsWithStage(args, root);
+-  if (script === PREPARE_DISPATCH_SCRIPT) return sanctionedPrepareDispatchDesignReviewArgs(args, root);
++  if (script === PREPARE_DISPATCH_SCRIPT) return sanctionedPrepareDispatchRoundArgs(args, root) || sanctionedPrepareDispatchDesignReviewArgs(args, root);
++  if (script === USAGE_LEDGER_SCRIPT) return sanctionedUsageLedgerRunArgs(args, root); // C73 G7a: the run mode only; the other usage-ledger forms stay refused (--help is answered above)
+   if (script === REGISTER_FEATURE_PACKAGE_SCRIPT) return sanctionedRegisterFeaturePackageArgs(args, root);
+   if (script === ARCHITECTURE_BASELINE_SCRIPT) return sanctionedArchitectureBaselineArgs(args, root);
+   if (script === CREATE_ADR_SCRIPT) return sanctionedCreateAdrArgs(args, root);
+diff --git a/plugins/pipeline-core/lib/guard/denial-route.mjs b/plugins/pipeline-core/lib/guard/denial-route.mjs
+index 60a5c6d7a4eb179f7e00df8eff186e4367db7fcd..3414605a738cc233afb2a65ae90caa2d55ddfabf 100644
+--- a/plugins/pipeline-core/lib/guard/denial-route.mjs
++++ b/plugins/pipeline-core/lib/guard/denial-route.mjs
+@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
+ import { writeTargetPath } from "../tool-write-target.mjs";
+ import { isProjectWritePath } from "./path-containment.mjs";
+ import { isSessionCapabilityFailurePhase } from "../codex-onboarding-capabilities.mjs";
+-import { placeholder, renderHumanCopySafeCommand } from "../copy-safe-command.mjs";
++import { inSessionShellPlatform, placeholder, renderHumanCopySafeCommand } from "../copy-safe-command.mjs";
+ import { consumeHumanGuardOverride, humanGuardRouteUnavailableReason, recordHumanGuardDenial } from "../human-guard-override.mjs";
+ import { denialsDeclareNoOverride } from "../human-guard-override-c34-2-core.mjs";
+ import { readHumanApprovalMode } from "../critical-human-proof-policy.mjs";
+@@ -228,7 +228,8 @@ function overrideRoute(code, reason, subject, root, toolName, toolInput, depende
+         // Render only the request-bound plan action here. Its JSON supplies a
+         // mode-specific nextAction; the signature preparation result supplies
+         // the attended external sign-intent action and the in-session proof step.
+-        const inSessionPlatform = toolName === "PowerShell" ? "powershell" : "posix";
++        // C73 G7a: a Windows host never gets the POSIX form, whatever its shell tool is called (Antigravity run_command, Codex shell); `dependencies.hostPlatform` is the test seam.
++        const inSessionPlatform = inSessionShellPlatform({ toolName, hostPlatform: dependencies.hostPlatform });
+         const planCommand = renderHumanCopySafeCommand({
+           label: "plan",
+           executable: process.execPath,
+diff --git a/plugins/pipeline-core/lib/guard/po-commands.mjs b/plugins/pipeline-core/lib/guard/po-commands.mjs
+index 57efcf08c7f6e46f49131fec4168361725d12a6f..6fde0b2508805db1c19fdad9aecb002ab2f29ef7 100644
+--- a/plugins/pipeline-core/lib/guard/po-commands.mjs
++++ b/plugins/pipeline-core/lib/guard/po-commands.mjs
+@@ -295,6 +295,13 @@ function transcriptShowsSigningCommandAfterReread(transcriptPath, proofPath, run
+   return { shown: false, callFlushed: toolUseId === null ? null : false, waitedMs: delays.reduce((sum, delayMs) => sum + delayMs, 0) };
+ }
+ 
++/** C73 G7a: how the awaited proof-wait call is started in the background, in the words of each runner's own tool (Claude: run_in_background; Codex: a background session; Antigravity: a background command). */
++export function proofWaitBackgroundWording(runner) {
++  if (runner === "codex") return "this exact proof-wait.mjs call as a background session (a command session that keeps running while you write your reply, never a foreground call that blocks the turn)";
++  if (runner === "antigravity") return "this exact proof-wait.mjs call as a background command (never a foreground command that blocks the turn)";
++  return "this exact proof-wait.mjs call with run_in_background: true";
++}
++
+ /**
+  * C47 (Claude live run): prose instructions alone repeatedly failed to keep Claude from entering `proof-wait.mjs`
+  * without first printing the PO's copy-safe signing command in visible chat text, or from launching the wait in the
+@@ -349,7 +356,7 @@ export function claudeProofWaitVisibilityRefusal({ input, command, root, toolNam
+         + `Looked for (and ${lookedFor}): ${signingTokenLookedFor(target.proofPath)}${tokens === null ? "" : `, together with the test list of this acceptance in the same message: ${tokens.start === null ? "the how-to-start path" : `the start path ${tokens.start}`}, every acceptance-criterion id (${tokens.ids.join(", ")}) and the purpose line "${tokens.purpose === null ? "Signing means ..." : tokens.purpose.source.replace(/\\/gu, "")}"`}.\n`
+         + "The PO sees only your own chat message text, never tool outputs, JSON fields, thinking blocks, or background jobs.\n"
+         // C72 W1-E1 (B10, D1): this refusal used to lead to an end of turn without a running wait ("type 'signed'"); it now ends in the wait, issued again at once.
+-        + "Repair: put the exact signing command in your reply text now: the complete poNow sentence INCLUDING the full copy-safe po-human-approval.mjs signing command block verbatim in your visible chat reply (never say 'run the command above'), then issue the IDENTICAL wait command again at once, in the same turn, before ending it (this exact proof-wait.mjs call with run_in_background: true; do not change it), then write the same poNow sentence, including its command lines, once more as the final text of the message with no tool call after it (that second copy is the only permitted repeat); never end the turn without a running wait, because the PO must not have to say 'done'.\n",
++        + `Repair: put the exact signing command in your reply text now: the complete poNow sentence INCLUDING the full copy-safe po-human-approval.mjs signing command block verbatim in your visible chat reply (never say 'run the command above'), then issue the IDENTICAL wait command again at once, in the same turn, before ending it (${proofWaitBackgroundWording(runner)}; do not change it), then write the same poNow sentence, including its command lines, once more as the final text of the message with no tool call after it (that second copy is the only permitted repeat); never end the turn without a running wait, because the PO must not have to say 'done'.\n`,
+     );
+   }
+   if (runner === "claude" && toolName === "Bash" && input?.tool_input?.run_in_background !== true) {
+diff --git a/plugins/pipeline-core/lib/guard/shell-grammar.mjs b/plugins/pipeline-core/lib/guard/shell-grammar.mjs
+index 1bcfd51bc068f7a6abd463f228de7b692c693192..da2d62168853cca2bc43e8e0e2c1ddf4882da363 100644
+--- a/plugins/pipeline-core/lib/guard/shell-grammar.mjs
++++ b/plugins/pipeline-core/lib/guard/shell-grammar.mjs
+@@ -40,7 +40,19 @@ export { PASSIVE_READ_CREDENTIAL_ROOTS };
+  * a command matching this test. Reading that off is not a second parser: no tokenization, no
+  * admission decision, no possible drift from what the real parser already concluded.
+  */
+-export function rejectedGrammarElement(code, command, parsed, root) {
++/**
++ * C73 G7a (AG1): Antigravity on Windows runs its shell tool in PowerShell 5.1, where `a && b` is a parser error in the host shell itself (only PowerShell 7 has the operator), so an
++ * admitted `&&` chain would fail there after the guard let it through. The hook process of that host is `guard-lifecycle-ready.mjs --runner antigravity` on win32; the
++ * test seam is `options.platform` / `options.runner`. Every other host keeps the chain.
++ */
++function hostRefusesAndChain(options = {}) {
++  const argv = options.argv ?? process.argv;
++  // The guard runs either as its own process (`guard-lifecycle-ready.mjs --runner antigravity`) or in the adapter's process (`antigravity-pretool-guard.mjs`, ADR-0127 in-process evaluation).
++  const runner = options.runner ?? (argv.includes("--runner") ? argv[argv.indexOf("--runner") + 1] : /(?:^|[\\/])antigravity-pretool-guard(?:-[a-z0-9-]+)?\.mjs$/u.test(String(argv[1] ?? "")) ? "antigravity" : undefined);
++  return (options.platform ?? process.platform) === "win32" && runner === "antigravity";
++}
++
++export function rejectedGrammarElement(code, command, parsed, root, options = {}) {
+   if (code === "GUARD-REDIRECT-UNAPPROVED" && parsed.redirects.length > 0) {
+     const redirect = parsed.redirects[0];
+     const token = redirect.fd === 2 ? "2>" : redirect.direction;
+@@ -54,6 +66,9 @@ export function rejectedGrammarElement(code, command, parsed, root) {
+     // one segment is not independently admitted gets a specific, actionable reason instead of
+     // falling through to the generic messages below (which would say nothing at all: none of
+     // \n/\r/\0 need be present for this shape).
++    if (hostRefusesAndChain(options) && splitTopLevelAndChain(command) !== null) {
++      return "an \"&&\" chain: this Antigravity host runs PowerShell 5.1, where \"&&\" is a parser error; send each segment as its own tool call (separate calls)";
++    }
+     const chainFault = typeof root === "string" ? rejectedAndChainSegment(command, root) : null;
+     if (chainFault) {
+       return `"&&"-chain segment ${chainFault.position} of ${chainFault.total} `
+@@ -179,9 +194,10 @@ function deniedParseElement(command, root) {
+  * (guard-command-grammar.mjs, out of this dispatch's scope) -- GUARD-PARSE-UNSUPPORTED, with
+  * rejectedAndChainSegment() (below) naming which exact segment failed and why.
+  */
+-export function isBoundedReadOnlyAndChain(command, root, extraRoots = []) {
++export function isBoundedReadOnlyAndChain(command, root, extraRoots = [], options = {}) {
+   const parts = splitTopLevelAndChain(command);
+   if (!parts) return false;
++  if (hostRefusesAndChain(options)) return false;
+   return parts.every((part) => isChainSegmentAdmitted(part, root, extraRoots));
+ }
+ 
+diff --git a/plugins/pipeline-core/lib/powershell-bash-guard-parity.test.mjs b/plugins/pipeline-core/lib/powershell-bash-guard-parity.test.mjs
+index 642bfd72edf973960695387a39ed17152ee0e731..a95217b8193517cf2ac8cda58a3215640d98a905 100644
+--- a/plugins/pipeline-core/lib/powershell-bash-guard-parity.test.mjs
++++ b/plugins/pipeline-core/lib/powershell-bash-guard-parity.test.mjs
+@@ -50,6 +50,8 @@ const SHAPE_DISPOSITION = [
+   // same row (rg --files, rg -C N) are admitted by the dialect like Bash (E7); the C21 case below asserts both halves.
+   { bashOnly: "grep and ls are not PowerShell commands (the rg forms of the row are admitted by the dialect, E7)" },
+   { bashOnly: "a dollar sign is refused outright in the dialect, quoted or not, because PowerShell expands it" },
++  // C73 G7a (9th row, blob-hash pipeline from C73 R1/S7c): a pipe, and git cat-file | sha256sum is a Bash pipeline of text.
++  { bashOnly: "a PowerShell pipeline passes objects, not text; the dialect admits no pipe at all" },
+ ];
+ 
+ test("every shape of the Bash grammar table has a disposition, and a Bash-only shape is refused by the PowerShell dialect", () => withRoot(({ root, ps }) => {
+@@ -125,16 +127,18 @@ test("sanctioned scripts: --help and the plan, inspect and binding verbs are adm
+     state("continuity-authority-revision-plan", "--proposal-file", "scratch/p.json"),
+     `node ${scripts("dispatch-briefing.mjs")} binding --dispatch-id C19C-X --item some-item --agent-type goldfish-deep --model-id claude-sonnet-5-5 --check lib/x.test.mjs`,
+     `node ${scripts("dispatch-briefing.mjs")} --help`, `node ${HUMAN_OVERRIDE_SCRIPT} --help`,
++    state("approve-plan", "--help"), // C73 G7a: admitted on purpose since C72b G1 (PIPELINE_STATE_HELP_VERBS); it prints the usage and never runs the verb
+   ];
+   for (const command of admittedWhenReady) assert.equal(ps(command).exitCode, 0, command);
+   // readiness is what differs: the Bash grammar table admits `pipeline-state inspect` and `pipeline-state --help` before readiness too (and so does the
+   // dialect, through the same isSanctionedLifecycleCommand); every other route above exists only in a ready session
+   // QG-04 restated (PO 2026-11-09): a sanctioned script's --help is admitted before onboarding too; a verb's own --help stays ready-only.
+-  const beforeReadiness = [state("inspect"), state("--help"), `node ${scripts("dispatch-briefing.mjs")} --help`, `node ${HUMAN_OVERRIDE_SCRIPT} --help`];
++  // C73 G7a: the C72b G1 admission of a pipeline-state verb's own --help (PIPELINE_STATE_HELP_VERBS) holds in every lifecycle state, so approve-plan --help is admitted before readiness as well.
++  const beforeReadiness = [state("inspect"), state("--help"), `node ${scripts("dispatch-briefing.mjs")} --help`, `node ${HUMAN_OVERRIDE_SCRIPT} --help`, state("approve-plan", "--help")];
+   for (const command of beforeReadiness) assert.equal(ps(command, NOT_READY).exitCode, 0, `not ready: ${command}`);
+   for (const command of admittedWhenReady.filter((entry) => !beforeReadiness.includes(entry))) assert.equal(ps(command, NOT_READY).exitCode, 2, `not ready: ${command}`);
+   for (const refused of [
+-    state("configure-verify", "--verify-command", "\"node --test\""), state("approve-push", "--commit", "abc"), state("approve-plan", "--help"),
++    state("configure-verify", "--verify-command", "\"node --test\""), state("approve-push", "--commit", "abc"), state("approve-plan"),
+     state("continuity-authority-revision-apply"), state("continuity-result-bootstrap-apply"),
+     `node ${scripts("foreign.mjs")} --help`, `node ${join("docs", "a.md")} --help`, `node ${scripts("dispatch-briefing.mjs")} build --dispatch-id x`,
+     `node ${PIPELINE_STATE_SCRIPT} inspect | Out-String`, `node ${PIPELINE_STATE_SCRIPT} --help $env:HOME`,

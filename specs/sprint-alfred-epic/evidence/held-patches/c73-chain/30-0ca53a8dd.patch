@@ -1,0 +1,718 @@
+diff --git a/plugins/pipeline-core/lib/design-review-receipt.test.mjs b/plugins/pipeline-core/lib/design-review-receipt.test.mjs
+index f9ebaa35cc950e270f64185d4c561c5f63d4cff2..2e529eb79e896dcd5b986f669d76c091ac076785 100644
+--- a/plugins/pipeline-core/lib/design-review-receipt.test.mjs
++++ b/plugins/pipeline-core/lib/design-review-receipt.test.mjs
+@@ -20,6 +20,7 @@ import {
+   summarizeDesignReviewReceipt,
+ } from "./design-review-receipt.mjs";
+ import { checkOpenFindingsAgainstReport, designReviewReportLines, designReviewReportSections } from "./design-review-report-sections.mjs";
++import * as sectionsModule from "./design-review-report-sections.mjs";
+ import { designReviewRoundFinding } from "./dispatch-policy.mjs";
+ import { consumeDesignReviewObservation, listUnreceiptedDesignReviewRounds, recordDesignReviewObservation } from "./design-review-observation.mjs";
+ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+@@ -740,6 +741,24 @@ test("C31a: a label line ends the section, an id-anchored resolved status drops
+   assert.deepStrictEqual(designReviewReportSections("Blocking findings:\n- DESIGN-REVIEW-4 x\n## Notes\n- DESIGN-REVIEW-5 y").blocking, ["DESIGN-REVIEW-4"]);
+ });
+ 
++// C73 G4b (5) (AC-264 is the closest accepted criterion; Claude design greenfield, C2 rest): a blocker the report marks resolved is accepted either way. The status may stand in a bracket after the id, and passing such an id as
++// --open-finding (the repair the refusal text itself names) is no DRC-FINDINGS-SPLIT. A genuine finding that merely mentions the word stays open and still must be passed.
++test("C73-G4b (5): a resolved blocker is accepted whether or not it is passed as an open finding, and a bracketed status after the id counts", () => {
++  const report = [
++    "Blocking findings:",
++    "- DESIGN-REVIEW-1 the snapshot has two locations.",
++    "- DESIGN-REVIEW-2 (resolved in round 2): the cap is now stated.",
++    "- DESIGN-REVIEW-3: resolved.",
++    "- DESIGN-REVIEW-4 (blocking: must be closed before build) the import has no limit.",
++  ].join("\n");
++  assert.deepStrictEqual(designReviewReportSections(report).blocking, ["DESIGN-REVIEW-1", "DESIGN-REVIEW-4"], "a bracketed status drops the item; a bracket that only says the word closed stays open");
++  assert.deepStrictEqual(sectionsModule.designReviewReportResolved?.(report), ["DESIGN-REVIEW-2", "DESIGN-REVIEW-3"]);
++  assert.deepStrictEqual(checkOpenFindingsAgainstReport(report, ["DESIGN-REVIEW-1", "DESIGN-REVIEW-4"]), { ok: true }, "not passing a resolved blocker is fine");
++  assert.deepStrictEqual(checkOpenFindingsAgainstReport(report, ["DESIGN-REVIEW-1", "DESIGN-REVIEW-2", "DESIGN-REVIEW-4"]), { ok: true }, "passing a resolved blocker is accepted too");
++  assert.deepStrictEqual(checkOpenFindingsAgainstReport(report, ["DESIGN-REVIEW-1"]), { ok: false, missing: ["DESIGN-REVIEW-4"], extra: [], questionsAsFindings: [] }, "a genuine finding is still required");
++  assert.deepStrictEqual(checkOpenFindingsAgainstReport(report, ["DESIGN-REVIEW-1", "DESIGN-REVIEW-4", "DESIGN-REVIEW-9"]), { ok: false, missing: [], extra: ["DESIGN-REVIEW-9"], questionsAsFindings: [] }, "an id the report does not list at all is still refused");
++});
++
+ test("C30-6: a legacy report without a Blocking findings section is not split and is not checked", () => {
+   const legacy = "NOT READY\nDESIGN-REVIEW-1 something\nDESIGN-REVIEW-2 something else";
+   assert.deepStrictEqual(designReviewReportSections(legacy), { structured: false });
+diff --git a/plugins/pipeline-core/lib/design-review-report-sections.mjs b/plugins/pipeline-core/lib/design-review-report-sections.mjs
+index 14066fceaf06e185c5a2abe3a6258795e8e39ff8..1c938a777b89e5d2f670cea1febfcf80cc7be266 100644
+--- a/plugins/pipeline-core/lib/design-review-report-sections.mjs
++++ b/plugins/pipeline-core/lib/design-review-report-sections.mjs
+@@ -31,6 +31,8 @@ const ENDS_WITH_COLON = /:\s*(?:\*\*|__)?\s*$/u;
+ // A status token, not a sentence that happens to start with the word: the word stands alone or is followed by "in substance" / "for ...",
+ // then a sentence end. "DR-4: Resolved paths escape the root" and "DR-5 - Closed-loop retry has no cap" stay open findings.
+ const RESOLVED_STATUS = /^\s*(?:\([^)]*\))?\s*[:\-—–]?\s*(?:\*\*|__)?(?:resolved|withdrawn|closed)(?:\*\*|__)?(?:[ \t]+(?:in[ \t]+substance|for[ \t]+[^.;\n]{1,60}?))?[ \t]*(?:[.;,)]|$)/iu;
++// C73 G4b (5): a status that stands in a bracket right after the id ("DR-2 (resolved in round 2): ..."): the bracket must BEGIN with the status word, so "(blocking: must be closed before build)" stays open.
++const RESOLVED_BRACKET = /^\s*\(\s*(?:resolved|withdrawn|closed)\b[^)]{0,80}\)/iu;
+ // A label line names an earlier round's status list; it must say so (round, earlier, previous, prior, status) to end a section.
+ const LABEL_KEYWORD = /\b(?:round|earlier|previous|prior|status)\b/iu;
+ 
+@@ -40,6 +42,7 @@ function scan(text) {
+   if (!lines.some((line) => BLOCKING_HEADING.test(line))) return null;
+   const blocking = [];
+   const questions = [];
++  const resolved = [];
+   let section = null;
+   let itemsInSection = 0;
+   lines.forEach((line, index) => {
+@@ -56,11 +59,17 @@ function scan(text) {
+       return;
+     }
+     itemsInSection += 1;
+-    if (section === "blocking" && RESOLVED_STATUS.test(line.slice(match[0].length))) return;
++    if (section === "blocking" && (RESOLVED_STATUS.test(line.slice(match[0].length)) || RESOLVED_BRACKET.test(line.slice(match[0].length)))) { if (!resolved.includes(match[1])) resolved.push(match[1]); return; }
+     const bucket = section === "blocking" ? blocking : questions;
+     if (!bucket.some((entry) => entry.id === match[1])) bucket.push({ id: match[1], line: index + 1 });
+   });
+-  return { blocking, questions };
++  return { blocking, questions, resolved };
++}
++
++/** C73 G4b (5): the ids of the blockers the report itself marks resolved (sorted); a caller may pass them as open findings or leave them out. */
++export function designReviewReportResolved(text) {
++  const scanned = typeof text === "string" ? scan(text) : null;
++  return scanned === null ? [] : [...scanned.resolved].sort();
+ }
+ 
+ /**
+@@ -93,7 +102,9 @@ export function checkOpenFindingsAgainstReport(text, openFindingIds) {
+   if (!sections.structured) return { ok: true };
+   const passed = [...new Set(openFindingIds)].sort();
+   const missing = sections.blocking.filter((id) => !passed.includes(id));
+-  const extra = passed.filter((id) => !sections.blocking.includes(id));
++  // C73 G4b (5): an id the report lists as a RESOLVED blocker is accepted when it is passed (it is the repair the refusal text names) and when it is left out.
++  const resolved = designReviewReportResolved(text);
++  const extra = passed.filter((id) => !sections.blocking.includes(id) && !resolved.includes(id));
+   const questionsAsFindings = extra.filter((id) => sections.questions.includes(id));
+   return missing.length === 0 && extra.length === 0 ? { ok: true } : { ok: false, missing, extra, questionsAsFindings };
+ }
+diff --git a/plugins/pipeline-core/lib/feature-package-registration.mjs b/plugins/pipeline-core/lib/feature-package-registration.mjs
+index 2adf8d0edd15caca3e68278001b9ed327578d94b..33dc81686ae1a53dbfc072ebcd30b9d70f066ab3 100644
+--- a/plugins/pipeline-core/lib/feature-package-registration.mjs
++++ b/plugins/pipeline-core/lib/feature-package-registration.mjs
+@@ -11,7 +11,7 @@ import { COURSE_EVIDENCE_GAP_CODES, FEATURE_ID, courseEvidenceGapText, deriveSea
+ import { administrationDocumentationOnlyCommit, featureBoundDirectoryIds } from "./critic-evidence-carry.mjs";
+ import { readConsumedCourseClaimBinding } from "./critic-verify-lifecycle.mjs";
+ import { readConsumedCandidateResult } from "./critic-packet-preflight-read.mjs";
+-import { sha256Canonical } from "./review-economy.mjs";
++import { deltaInputBindingProblems, sha256Canonical } from "./review-economy.mjs";
+ import { SPEC_ADDENDUM_APPROVAL_FILE, SPEC_ADDENDUM_KIND, isSpecAddendumPath, readSpecAddenda, specAddendumApprovalPath } from "./spec-addendum.mjs";
+ import { criticalActionSubjectSha256 } from "./critical-action-approval-request.mjs";
+ import { readPrivateApprovals } from "./critical-action-authorization.mjs";
+@@ -842,6 +842,9 @@ export function addCriticDeltaRequest({ root: rootInput, inputPath, readAccepted
+     if (Object.hasOwn(input, "pathInvariantMap") && (!object(input.pathInvariantMap) || !Object.values(input.pathInvariantMap).every((ids) => Array.isArray(ids) && ids.every((id) => typeof id === "string" && id !== "")))) return shapeRepair("pathInvariantMap is optional; if it is given it must map a changed path to an array of invariant id strings (an empty array means: take the ids this course registered for the path)");
+     for (const key of ["coordinatorImpactConfirmed", "impactAmbiguous"]) if (typeof input[key] !== "boolean") return shapeRepair(`${key} must be true or false`);
+     if (Object.hasOwn(input, LEGACY_DELTA_INPUT_KEY) && typeof input[LEGACY_DELTA_INPUT_KEY] !== "boolean") return shapeRepair(`${LEGACY_DELTA_INPUT_KEY} is no longer supplied; if it is present it must be true or false and it is ignored`);
++    // C73 G4b (1) (CX7): the id and path forms the admission demands are checked on the input here, every offender at once, so nothing is written for a request the preflight would refuse (RE-DELTA-BINDINGS-INVALID).
++    const bad = deltaInputBindingProblems({ pathInvariantMap: input.pathInvariantMap, changedBehaviorClaims: input.changedBehaviorClaims });
++    if (bad.length > 0) return shapeRepair(`the supplied ids would be refused by the review admission (RE-DELTA-BINDINGS-INVALID): ${bad.map((entry) => `${entry.binding}: ${entry.problem}`).join("; ")}. Expected: ${[...new Set(bad.map((entry) => `${entry.binding} is ${entry.expected}`))].join(" | ")}. Correct ${inputPath} and run again: register-feature-package.mjs --root <root> --add-delta-request ${inputPath}. Nothing was written`);
+     // C30d (PO report on Claude Code, 2026-11-16): `true` in impactAmbiguous turns the next round into a FULL round over the whole feature range (RE-DELTA-FALLBACK-FULL),
+     // several times the size and cost of the diff round, and a registered value cannot be taken back. The consequence is therefore stated BEFORE anything is written, and the
+     // verb registers it only on the Coordinator's explicit flag. No tool changes the judgment itself (D223).
+@@ -881,7 +884,7 @@ export function addCriticDeltaRequest({ root: rootInput, inputPath, readAccepted
+   if (absent) {
+     const written = writeDeltaInputSkeleton({ root, featureId, inputPath, baseCommit: tail.commit, candidate, known });
+     if (skeletonOnly && written.skeletonWritten === true) {
+-      return { schema: FEATURE_PACKAGE_REGISTRATION_SCHEMA, status: "delta-skeleton-written", manifestPath, inputPath, skeletonWritten: true, baseCommit: tail.commit, candidateCommit: candidate, changedPaths: written.changedPaths, coordinatorJudgment: written.coordinatorJudgment, next: `complete ${inputPath} (fill invariant ids for every behaviour path and set ${DELTA_JUDGMENT_FIELDS.join(", ")}) and run register-feature-package.mjs --root <root> --add-delta-request ${inputPath}` };
++      return { schema: FEATURE_PACKAGE_REGISTRATION_SCHEMA, status: "delta-skeleton-written", manifestPath, inputPath, skeletonWritten: true, baseCommit: tail.commit, candidateCommit: candidate, changedPaths: written.changedPaths, unmappedPaths: written.unmappedPaths, newSincePreviousRound: written.newSincePreviousRound, prefilled: written.prefilled, coordinatorJudgment: written.coordinatorJudgment, next: `complete ${inputPath} (fill invariant ids for every behaviour path and set ${DELTA_JUDGMENT_FIELDS.join(", ")}) and run register-feature-package.mjs --root <root> --add-delta-request ${inputPath}` };
+     }
+     return written;
+   }
+@@ -914,6 +917,9 @@ export function addCriticDeltaRequest({ root: rootInput, inputPath, readAccepted
+     return refused("FPR-DELTA-COMPILE", `the delta request does not compile (${code})`, extra2);
+   }
+   const { descriptor, artifact } = compiled.value;
++  // C73 G4b (1), failure class: an id that reaches the request through the registered ids of an earlier round (not through this input) must pass the same form rules before the write.
++  const carried = deltaInputBindingProblems({ pathInvariantMap: descriptor.pathInvariantMap, changedBehaviorClaims: descriptor.changedBehaviorClaims });
++  if (carried.length > 0) return shapeRepair(`the request to register would be refused by the review admission (RE-DELTA-BINDINGS-INVALID): ${carried.map((entry) => `${entry.binding}: ${entry.problem}`).join("; ")}. These ids come from an earlier registered request of this course or from the claim list; give the paths their own ids in ${inputPath}. Nothing was written`);
+   const derived = [...descriptor.changedPaths].sort();
+   const rerun = `register-feature-package.mjs --root <root> --add-delta-request ${inputPath}`;
+   const notChanged = Object.keys(effectiveMap).filter((path) => !derived.includes(path));
+diff --git a/plugins/pipeline-core/lib/review-economy.mjs b/plugins/pipeline-core/lib/review-economy.mjs
+index f87f8e4718642c0fe88a2f740e803875723af5ea..71e7816c37175bad2a15a759ca94d94a1f48f897 100644
+--- a/plugins/pipeline-core/lib/review-economy.mjs
++++ b/plugins/pipeline-core/lib/review-economy.mjs
+@@ -29,6 +29,26 @@ const DELTA_BINDING_FORMS = Object.freeze({
+   impactAmbiguous: "true or false",
+ });
+ 
++/**
++ * C73 G4b (1): the id and path form rules of `admitReviewAttempt`, read from the INPUT of a delta request (the supplied claim list and the supplied map), so the registration verb refuses BEFORE it writes the request
++ * instead of leaving RE-DELTA-BINDINGS-INVALID to the preflight. Every offender is returned, each with its field, the offending value and the expected form of that field. An empty id list means "take the registered ids" and is no problem.
++ */
++export function deltaInputBindingProblems({ pathInvariantMap, changedBehaviorClaims } = {}) {
++  const problems = [];
++  const shown = (value) => JSON.stringify(typeof value === "string" ? value.slice(0, 120) : value);
++  const add = (binding, problem) => problems.push({ binding, problem, expected: DELTA_BINDING_FORMS[binding] });
++  if (Array.isArray(changedBehaviorClaims)) for (const claim of changedBehaviorClaims) if (typeof claim !== "string" || !SAFE_ID.test(claim)) add("changedBehaviorClaims", `${shown(claim)} is not a bare id`);
++  if (isObject(pathInvariantMap)) {
++    for (const [path, ids] of Object.entries(pathInvariantMap)) {
++      if (!validRepoPath(path)) add("pathInvariantMap", `the key ${shown(path)} is not a repository-relative path`);
++      if (!Array.isArray(ids)) continue;
++      for (const id of ids) if (typeof id !== "string" || (id !== "" && !SAFE_ID.test(id))) add("pathInvariantMap", `${path}: ${shown(id)} is not a bare id`);
++      for (const id of new Set(ids.filter((entry, index) => typeof entry === "string" && ids.indexOf(entry) !== index))) add("pathInvariantMap", `${path}: the id ${shown(id)} is listed more than once`);
++    }
++  }
++  return problems;
++}
++
+ const deltaBindingReason = (binding) => `the delta request field ${binding} is invalid; expected ${DELTA_BINDING_FORMS[binding] ?? "the registered form"}. Correct the input file and register the request again: ${DELTA_REGISTER_COMMAND}`;
+ 
+ export function admitReviewAttempt(input) {
+diff --git a/plugins/pipeline-core/lib/review-economy.test.mjs b/plugins/pipeline-core/lib/review-economy.test.mjs
+index a7355bf0a68e7b6e0e5cc135ebff5e5d122ac548..f6affbed27b29866839c7908514e13bea32374cb 100644
+--- a/plugins/pipeline-core/lib/review-economy.test.mjs
++++ b/plugins/pipeline-core/lib/review-economy.test.mjs
+@@ -23,6 +23,7 @@ import {
+   validateCourseDecisionReceipt,
+   validateWorkflowFallbackReceipt,
+ } from "./review-economy.mjs";
++import * as reviewEconomy from "./review-economy.mjs";
+ import reviewAttemptSchema from "../scripts/review-attempt.schema.json" with { type: "json" };
+ import { compileCriticReviewLineage } from "./critic-review-lineage.mjs";
+ import { safePath } from "./critic-review-lineage-core.mjs";
+@@ -169,6 +170,14 @@ ok("RE22h without evidencePaths the same unkeyed path is refused exactly as befo
+ ok("RE22i an unkeyed behaviour path is still refused when other paths are evidence, and the refusal names only that path", (() => { const r = admitReviewAttempt({ ...withEvidence, changedPaths: [...withEvidence.changedPaths, "src/new.mjs"], evidencePaths: [lineagePath] }); return r.code === "RE-DELTA-UNKNOWN-PATH" && r.reason.includes("src/new.mjs") && !r.reason.includes(lineagePath); })());
+ ok("RE22j a map that also keys an evidence path (what the registration verb still writes) gives the same decision as before", (() => { const map = { ...pathInvariantMap, [lineagePath]: ["INV-09"] }; const a = admitReviewAttempt({ ...withEvidence, pathInvariantMap: map, pathInvariantMapSha256: sha256Canonical(map), evidencePaths: [lineagePath] }); const b = admitReviewAttempt({ ...withEvidence, pathInvariantMap: map, pathInvariantMapSha256: sha256Canonical(map) }); return a.ok === true && JSON.stringify(a) === JSON.stringify(b) && a.affectedInvariantIds.includes("INV-09"); })());
+ ok("RE22k evidencePaths must be a duplicate-free list of changed paths, otherwise the binding is refused by name", [[lineagePath], "src/a.mjs,src/b.mjs", [lineagePath, lineagePath], [42]].every((bad, index) => { const attempt = index === 0 ? { ...delta, evidencePaths: bad } : { ...withEvidence, evidencePaths: bad }; const r = admitReviewAttempt(attempt); return r.ok === false && r.code === "RE-DELTA-BINDINGS-INVALID" && r.binding === "evidencePaths" && r.reason.includes("evidencePaths"); }));
++// C73 G4b (1) (AC-264 is the closest accepted criterion; Codex greenfield 070_15, CX7): the same form rules the admission applies are readable from the INPUT of a delta request, so the registration verb refuses before it writes.
++ok("RE-G4B-1a a claim list and a map whose ids are bare tokens have no input problem", typeof reviewEconomy.deltaInputBindingProblems === "function" && reviewEconomy.deltaInputBindingProblems({ changedBehaviorClaims: ["inv-1", "INV_2.a"], pathInvariantMap: { "src/a.mjs": ["inv-1"], "src/b.mjs": [] } }).length === 0);
++ok("RE-G4B-1b every offender is named with its field, its path and the expected form: a written-out claim, a duplicate id, a path that is no repository path", (() => {
++  const problems = reviewEconomy.deltaInputBindingProblems?.({ changedBehaviorClaims: ["not a bare id!", "fine-id"], pathInvariantMap: { "src/a.mjs": ["the guard refuses a stale plan"], "src/b.mjs": ["dup", "dup"], "../escape.mjs": ["ok-id"] } });
++  if (!Array.isArray(problems)) return false;
++  const text = JSON.stringify(problems);
++  return problems.length === 4 && text.includes("not a bare id!") && text.includes("the guard refuses a stale plan") && text.includes("src/b.mjs") && text.includes("../escape.mjs") && problems.every((entry) => ["changedBehaviorClaims", "pathInvariantMap"].includes(entry.binding) && typeof entry.problem === "string" && entry.problem.length > 0);
++})());
+ ok("RE23 D190 no round count (here the fourth) creates a course gate for a diff round",admitReviewAttempt({ ...delta, round: 4 }).courseGateRequired !== true);
+ // D190: the old cap now gates only a FULL request; a diff round past it is admitted.
+ ok("RE24 fourth Critic round creates course gate for a full request", admitReviewAttempt({ ...delta, round: 5, requestedMode: "full" }).courseGateRequired === true);
+diff --git a/plugins/pipeline-core/scripts/critic-delta-round.mjs b/plugins/pipeline-core/scripts/critic-delta-round.mjs
+index b5ddd2703fd2c4b9184875b2e86341031bd990d5..aa7345877eaf245a7d7128f2f8e896c1f4809685 100644
+--- a/plugins/pipeline-core/scripts/critic-delta-round.mjs
++++ b/plugins/pipeline-core/scripts/critic-delta-round.mjs
+@@ -30,6 +30,8 @@ import { classifyEvidenceOnlyFollowers } from "../lib/critic-course-admission.mj
+ import { criticDeltaCandidate, criticDeltaTail } from "../lib/feature-package-registration.mjs";
+ import { DELTA_INPUT_SHAPE } from "../lib/feature-package-registration.mjs";
+ import { commitEvidencePaths } from "../lib/critic-diagnostic-producer.mjs";
++import { CRITIC_DIAGNOSTIC_SCHEMA } from "../lib/critic-diagnostic-evidence.mjs";
++import { deriveRequiredCriticGuardrails } from "../lib/critic-required-guardrails.mjs";
+ import { LINEAGE_FILE } from "../lib/feature-package-registration-support.mjs";
+ import { findReusableProductReceipt } from "./verify-evidence-producer.mjs";
+ 
+@@ -115,6 +117,18 @@ export function defaultDeps(rootInput) {
+         return findReusableProductReceipt({ root, commit: commit.stdout.trim(), tree: tree.stdout.trim(), command, allowFollowers: true }) === null ? null : command;
+       } catch { return null; }
+     },
++    // C73 G4b (4): the guardrails the producer derives over base..candidate (the diagnostic's own bound candidate) against the ones the diagnostic file holds. null = cannot decide (another evidence schema, an unreadable file,
++    // a base that does not resolve): the preflight stays the judge then.
++    guardrailGap: (_root, { out, base }) => {
++      try {
++        const value = JSON.parse(readFileSync(join(root, out), "utf8"));
++        const commit = value?.candidate?.commit, resolved = git(["rev-parse", "--verify", `${base}^{commit}`]);
++        if (value?.schema !== CRITIC_DIAGNOSTIC_SCHEMA || typeof commit !== "string" || resolved.status !== 0 || !Array.isArray(value.guardrails)) return null;
++        const required = deriveRequiredCriticGuardrails({ root, candidate: commit, base: resolved.stdout.trim(), explicitGuardrails: [] }).paths;
++        const held = value.guardrails.map((row) => row?.path).filter((path) => typeof path === "string");
++        return { required, held, missing: required.filter((path) => !held.includes(path)) };
++      } catch { return null; }
++    },
+   };
+ }
+ 
+@@ -146,7 +160,7 @@ const NOTICE_OPTIONS = [
+   "a PO tile: the decision to continue, to narrow the criterion or to stop belongs to the PO, not to a further round",
+ ];
+ /** The one notice of a round that opens at round 4 or later; null below that. Report only: nothing here stops, blocks or changes a round. */
+-function convergenceNotice(prior) {
++function convergenceNotice(prior, slice = null) {
+   const known = Array.isArray(prior) ? prior.filter((entry) => Number.isSafeInteger(entry?.round)) : [];
+   const round = Math.max(0, ...known.map((entry) => entry.round)) + 1;
+   if (round < NOTICE_FROM_ROUND) return null;
+@@ -154,7 +168,21 @@ function convergenceNotice(prior) {
+   const unknown = findingsPerRound.filter((entry) => entry.findings === null).map((entry) => entry.round);
+   const gap = unknown.length === 0 ? null : `no finding count is recorded for round ${unknown.join(", round ")}: its lineage record holds no finding list`;
+   const perRound = findingsPerRound.map((entry) => `round ${entry.round}: ${entry.findings === null ? "not recorded" : `${entry.findings} finding${entry.findings === 1 ? "" : "s"}`}`).join("; ");
+-  return { round, findingsPerRound, gap, options: NOTICE_OPTIONS, message: `this opens round ${round} on the feature (earlier rounds: ${perRound}). A correction loop this long rarely converges by another round; admitted options: ${NOTICE_OPTIONS.join(" | ")}. This is a notice, not a stop` };
++  return { round, slice, findingsPerRound, gap, options: NOTICE_OPTIONS, message: `this opens round ${round} on the feature (earlier rounds: ${perRound}). A correction loop this long rarely converges by another round; admitted options: ${NOTICE_OPTIONS.join(" | ")}. This is a notice, not a stop` };
++}
++
++/**
++ * C73 G4b (3): the notice counts per slice (the feature course the rounds are registered on) and is shown once per round: the last round announced is kept in a marker under scratch/, so a resumed or repeated run of the
++ * same round prints nothing and the next round prints again. Without a usable slice name or a store the notice is printed every time, as before; a marker that cannot be read or written never stops the round.
++ */
++function noticeOncePerRound(notice, slice, d) {
++  if (notice === null || typeof slice !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(slice) || [d.exists, d.readText, d.writeText].some((fn) => typeof fn !== "function")) return notice;
++  const marker = `scratch/critic-delta-notice-${slice}.json`;
++  try {
++    if (d.exists(marker)) { const shown = JSON.parse(d.readText(marker)); if (Number.isSafeInteger(shown?.round) && shown.round >= notice.round) return null; }
++    d.writeText(marker, `${JSON.stringify({ slice, round: notice.round })}\n`);
++  } catch { /* an unreadable marker prints the notice again */ }
++  return notice;
+ }
+ 
+ const lastJson = (text) => {
+@@ -173,6 +201,18 @@ export async function runCriticDeltaRound(options = {}) {
+   catch (error) { return { schema: DELTA_ROUND_SCHEMA, status: "refused", step: "unexpected", exitCode: 2, code: "CDR-UNEXPECTED", detail: `${String(error?.message ?? error).slice(0, 400)}; nothing was committed by this driver. Run it again; if it repeats, the message names the failing step`, next: [] }; }
+ }
+ 
++/**
++ * C73 G4b (4): the stable ONE-CALL entry of a delta round (the one `critic-round prepare --delta` is wired to): the same driver with the evidence commits made by the driver itself (`--commit`), so one call goes from the
++ * correction commit to the printed Critic launch. Everything else is the driver's: the base comes from the registered lineage, the guardrails are checked before the registration, the Coordinator's judgment is never filled.
++ */
++export function prepareCriticDeltaRound({ argv, deps } = {}) {
++  const list = Array.isArray(argv) ? argv : [];
++  const split = list.indexOf("--");
++  const head = split < 0 ? list : list.slice(0, split);
++  const full = list.length === 1 || head.includes("--commit") ? list : [...head, "--commit", ...(split < 0 ? [] : list.slice(split))];
++  return runCriticDeltaRound({ argv: full, deps });
++}
++
+ async function driveCriticDeltaRound({ argv, deps } = {}) {
+   let notice = null; // C73 S4c: set once the command line is valid; every later outcome of this driver carries it
+   const result = (fields) => ({ schema: DELTA_ROUND_SCHEMA, ...fields, ...(notice === null ? {} : { convergenceNotice: notice }) });
+@@ -182,7 +222,8 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
+   if (args.error) return result({ status: "refused", step: "arguments", exitCode: 2, detail: `${args.error}; usage: ${USAGE}`, problems: args.problems, next: [] });
+   const { root, spec, log, out, input, candidate, base, feature, confirm, autoCommit, command } = args;
+   const d = deps ?? defaultDeps(root);
+-  try { if (typeof d.priorRounds === "function") notice = convergenceNotice(d.priorRounds(root, feature ?? featureOfSpec(spec))); } catch { notice = null; }
++  const slice = feature ?? featureOfSpec(spec);
++  try { if (typeof d.priorRounds === "function") notice = noticeOncePerRound(convergenceNotice(d.priorRounds(root, slice), slice), slice, d); } catch { notice = null; }
+   const stop =(step, fields) => result({ status: "stopped", step, exitCode: 3, ...fields });
+   // C31: the driver writes the message file itself (subject, blank line, trailers), so the printed command runs as it is and --commit needs nothing from the caller.
+   const commitStep = (paths, message) => {
+@@ -201,10 +242,11 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
+   const featureArgs = feature === null ? [] : ["--feature", feature];
+ 
+   // 1. the diagnostic
++  let useBase = base;
+   if (!d.exists(out)) {
+     // B19/C31: without --candidate the driver chooses the candidate the verb will choose, and takes the base of the round from the registered lineage; with --base the producer derives the required guardrails
+     // of the range itself, so the first round's guardrails are carried and no hand-assembled evidence is needed (CDP-EVIDENCE-MODE).
+-    let useCandidate = candidate, useBase = base, useCommand = command;
++    let useCandidate = candidate, useCommand = command;
+     const detached = (sha, diagnosticCommand) => {
+       const checkout = `scratch/critic-candidate-${String(sha).replace(/[^a-z0-9]/giu, "").slice(0, 12)}`;
+       return [
+@@ -240,6 +282,23 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
+     }
+   }
+ 
++  // C73 G4b (4) (AGY AG7b, CDP-EVIDENCE-MODE): the diagnostic, produced now or found, is compared with the guardrails the preflight will require over the base..candidate range BEFORE it is registered, so a file that lacks one
++  // costs no evidence commit: the driver stops here and names the one call that repeats the round with new evidence names. The base is the command line's, else the registered lineage's; without a base nothing can be derived and the preflight stays the judge.
++  if (typeof d.guardrailGap === "function") {
++    let gapBase = useBase;
++    if (gapBase === null && typeof d.pickCandidate === "function") { try { gapBase = d.pickCandidate(root, slice)?.base ?? null; } catch { gapBase = null; } }
++    let gap = null;
++    if (gapBase !== null) { try { gap = d.guardrailGap(root, { out, base: gapBase }); } catch { gap = null; } }
++    if (gap !== null && Array.isArray(gap.missing) && gap.missing.length > 0) {
++      const fresh = (path, ending) => path.replace(new RegExp(`\\.${ending}$`, "u"), `-2.${ending}`);
++      return stop("diagnostic", {
++        code: "CDR-DIAGNOSTIC-GUARDRAILS", missing: gap.missing, held: Array.isArray(gap.held) ? gap.held : [],
++        detail: `${out} lacks the required guardrail(s) ${gap.missing.join(", ")} (the list over ${gapBase}..the candidate is ${Array.isArray(gap.required) ? gap.required.join(", ") : "not known"}); nothing was registered or committed`,
++        next: [`evidence is never overwritten, so repeat the round once with new evidence names and the base; the producer then derives every required guardrail itself: node <plugin-root>/scripts/critic-delta-round.mjs --root ${root} --spec ${spec} --log ${fresh(log, "log")} --out ${fresh(out, "json")} --input ${input} --base ${gapBase}${candidate === null ? "" : ` --candidate ${candidate}`} --commit -- ${command.join(" ")}`],
++      });
++    }
++  }
++
+   // 2/3. the registration and its evidence commit
+   const registered = d.run("register-feature-package.mjs", ["--root", root, "--add-diagnostic-evidence", out]);
+   const reg = lastJson(registered.stdout);
+@@ -261,13 +320,14 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
+   }
+ 
+   // 4/5. the input file and the Coordinator's two judgments
+-  let skeletonWrittenNow = false;
++  let skeletonWrittenNow = false, skeletonAnswer = null;
+   if (!d.exists(input)) {
+     const written = lastJson(d.run("register-feature-package.mjs", ["--root", root, "--write-delta-skeleton", input, ...featureArgs]).stdout);
+     if (written?.status !== "delta-skeleton-written") {
+       return stop("skeleton", { code: written?.code ?? "CDR-SKELETON", detail: String(written?.reason ?? "the delta input skeleton could not be written").slice(0, 600), next: ["fix the cause named above and run this command again"] });
+     }
+     skeletonWrittenNow = true;
++    skeletonAnswer = written;
+   }
+   let values;
+   try { values = JSON.parse(d.readText(input)); } catch { values = null; }
+@@ -292,8 +352,11 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
+     // C73 S4d (2): a skeleton this run wrote is summarised from the file itself: the entries the verb pre-filled (an earlier round of the course, else the owning module) and the paths that still need the Coordinator's ids.
+     const skeletonEntries = skeletonWrittenNow && mapOf !== null && typeof mapOf === "object" ? Object.entries(mapOf) : null;
+     const evidenceFolder = `specs/${feature ?? featureOfSpec(spec)}/evidence/`;
++    // C73 G4b (2): when the verb's own answer carries the paths it could not map and the paths new since the previous round, the summary takes them from it (exact); otherwise from the file (approximate).
++    const answered = Array.isArray(skeletonAnswer?.unmappedPaths) ? skeletonAnswer.unmappedPaths : null;
+     const skeleton = skeletonEntries === null ? null : { paths: skeletonEntries.length, prefilled: skeletonEntries.filter(([, ids]) => ids.length > 0).length,
+-      needIds: skeletonEntries.filter(([path, ids]) => ids.length === 0 && !path.startsWith(evidenceFolder)).map(([path]) => path), underEvidenceFolder: skeletonEntries.filter(([path, ids]) => ids.length === 0 && path.startsWith(evidenceFolder)).length };
++      needIds: answered ?? skeletonEntries.filter(([path, ids]) => ids.length === 0 && !path.startsWith(evidenceFolder)).map(([path]) => path), underEvidenceFolder: skeletonEntries.filter(([path, ids]) => ids.length === 0 && path.startsWith(evidenceFolder)).length,
++      ...(skeletonAnswer?.newSincePreviousRound === undefined ? {} : { newSincePreviousRound: skeletonAnswer.newSincePreviousRound }) };
+     return stop("judgment", {
+       ...(skeleton === null ? {} : { skeleton }),
+       code: "CDR-JUDGMENT-MISSING", missing: missingJudgment, example: DELTA_INPUT_SHAPE,
+diff --git a/plugins/pipeline-core/scripts/critic-delta-round.test.mjs b/plugins/pipeline-core/scripts/critic-delta-round.test.mjs
+index c3b7723b40e7567960d31c527a3e74c651c812b7..fa3ee4bf446d8829e1a3596adad9d17c697f091e 100644
+--- a/plugins/pipeline-core/scripts/critic-delta-round.test.mjs
++++ b/plugins/pipeline-core/scripts/critic-delta-round.test.mjs
+@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
+ import { readFileSync } from "node:fs";
+ import { spawnSync } from "node:child_process";
+ import { runCriticDeltaRound, DELTA_ROUND_SCHEMA } from "./critic-delta-round.mjs";
++import * as roundModule from "./critic-delta-round.mjs";
+ 
+ const ARGV = ["--root", "/r", "--spec", "specs/f/spec.md", "--log", "specs/f/evidence/d.log", "--out", "specs/f/evidence/d.json", "--input", "scratch/delta-input.json", "--candidate", "abc1234", "--base", "def5678", "--", "node", "--test", "x.test.mjs"];
+ const SHA = "a".repeat(40);
+@@ -589,3 +590,91 @@ test("C73-S4c the default reader takes the round and its finding count from the
+     assert.deepEqual(defaultDeps(root).priorRounds(root, "no-such-feature"), [], "no manifest, no rounds, no throw");
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
++
++// C73 G4b (AC-264 is the closest accepted criterion; AGY greenfield 070_15 AG7b, Codex CX7, S4c/S4d follow-ups): the delta round is prepared in one call. The guardrails of a diagnostic are checked BEFORE it is registered, the
++// convergence notice is printed once per round of a slice, the skeleton summary reads the verb's own answer, and the one-call entry makes the evidence commits itself.
++const PRIOR_3 = [{ round: 1, findings: 5 }, { round: 2, findings: 3 }, { round: 3, findings: 2 }];
++const noticeSpec = (argv, id) => argv.map((arg) => (arg === "specs/f/spec.md" ? `specs/${id}/spec.md` : arg));
++
++test("C73-G4b (3) the convergence notice counts per slice: it is printed once for a round, not again by a resumed run of the same round, and again when the round advances or another slice is reviewed", async () => {
++  const made = k2Seam({ verbs: NOTICE_VERBS });
++  let prior = PRIOR_3;
++  made.deps.priorRounds = () => prior;
++  const first = await runCriticDeltaRound({ argv: ARGV, deps: made.deps });
++  assert.equal(first.convergenceNotice?.round, 4, JSON.stringify(first));
++  assert.ok(Object.keys(made.written).some((path) => /notice/u.test(path)), "the printed round is recorded");
++  const resumed = await runCriticDeltaRound({ argv: ARGV, deps: made.deps });
++  assert.equal(Object.hasOwn(resumed, "convergenceNotice"), false, "a resumed run of the same round prints nothing");
++  assert.deepEqual(stripNotice(first), stripNotice(resumed), "the outcome itself is unchanged");
++  const other = await runCriticDeltaRound({ argv: noticeSpec(ARGV, "g"), deps: made.deps });
++  assert.equal(other.convergenceNotice?.round, 4, "another slice has its own count");
++  prior = [...PRIOR_3, { round: 4, findings: 1 }];
++  const next = await runCriticDeltaRound({ argv: ARGV, deps: made.deps });
++  assert.equal(next.convergenceNotice?.round, 5, "the next round is a new notice");
++  assert.equal(next.convergenceNotice?.slice, "f", "the notice names the slice it counts");
++});
++
++const FULL_GAP = { required: ["AGENTS.md", "architecture/boundary-policy.json"], held: ["architecture/boundary-policy.json"], missing: ["AGENTS.md"] };
++test("C73-G4b (4) a diagnostic that lacks required guardrails stops BEFORE anything is registered or committed, names the exact new route, and one that holds them goes on", async () => {
++  const seen = [];
++  const lacking = k2Seam({ files: { "specs/f/evidence/d.json": "{}" }, verbs: { "--add-diagnostic-evidence": registered() } });
++  lacking.deps.guardrailGap = (root, args) => { seen.push(args); return FULL_GAP; };
++  const stopped = await runCriticDeltaRound({ argv: K2_ARGV(["--commit"]), deps: lacking.deps });
++  assert.equal(stopped.status, "stopped");
++  assert.equal(stopped.step, "diagnostic");
++  assert.equal(stopped.code, "CDR-DIAGNOSTIC-GUARDRAILS");
++  assert.deepEqual(stopped.missing, ["AGENTS.md"]);
++  assert.equal(seen[0]?.out, "specs/f/evidence/d.json");
++  assert.equal(seen[0]?.base, "def5678", "the base of the command line decides the list");
++  assert.ok(!lacking.calls.some((call) => call.args.includes("--add-diagnostic-evidence")), "nothing is registered");
++  assert.deepEqual(lacking.commits, [], "nothing is committed");
++  const route = stopped.next.join("\n");
++  for (const needle of [/critic-delta-round\.mjs/u, /--base def5678/u, /--log specs\/f\/evidence\/d-2\.log/u, /--out specs\/f\/evidence\/d-2\.json/u, /never overwritten/u]) assert.match(route, needle);
++  const holding = k2Seam({ files: { "specs/f/evidence/d.json": "{}" }, verbs: { "--add-diagnostic-evidence": registered() } });
++  holding.deps.guardrailGap = () => ({ required: ["AGENTS.md"], held: ["AGENTS.md"], missing: [] });
++  await runCriticDeltaRound({ argv: K2_ARGV(["--commit"]), deps: holding.deps });
++  assert.ok(holding.calls.some((call) => call.args.includes("--add-diagnostic-evidence")), "a diagnostic that holds every guardrail is registered as before");
++  // no --base on the command line: the base of the registered lineage (the driver's own pick) decides, so a re-run does not lose the list
++  const lineage = k2Seam({ files: { "specs/f/evidence/d.json": "{}" }, verbs: {} });
++  lineage.deps.pickCandidate = () => picked({ followers: [], evidenceOnly: true });
++  const lineageSeen = [];
++  lineage.deps.guardrailGap = (root, args) => { lineageSeen.push(args); return FULL_GAP; };
++  const viaLineage = await runCriticDeltaRound({ argv: [...NO_CANDIDATE_ARGV.slice(0, NO_CANDIDATE_ARGV.indexOf("--")), "--commit", ...NO_CANDIDATE_ARGV.slice(NO_CANDIDATE_ARGV.indexOf("--"))], deps: lineage.deps });
++  assert.equal(lineageSeen[0]?.base, BASE_SHA);
++  assert.equal(viaLineage.code, "CDR-DIAGNOSTIC-GUARDRAILS");
++});
++
++test("C73-G4b (2) the skeleton summary reads the verb's own answer: needIds are exactly the paths it could not map, the paths new since the previous round are named", async () => {
++  const skeleton = `${JSON.stringify({ pathInvariantMap: { "src/a.mjs": ["inv-a"], "src/b.mjs": [], "docs/evidence-elsewhere.json": [], "specs/f/evidence/d.json": [] } })}\n`;
++  const { deps } = seam({
++    files: { "specs/f/evidence/d.json": "{}" },
++    verbs: {
++      "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }),
++      "--write-delta-skeleton": (args, files) => { files["scratch/delta-input.json"] = skeleton; return json({ status: "delta-skeleton-written", changedPaths: ["docs/evidence-elsewhere.json", "specs/f/evidence/d.json", "src/a.mjs", "src/b.mjs"], unmappedPaths: ["src/b.mjs"], newSincePreviousRound: ["src/b.mjs"], prefilled: { provenance: { "src/a.mjs": "previous-round", "src/b.mjs": "unmapped" } } }); },
++    },
++  });
++  const result = await runCriticDeltaRound({ argv: ARGV, deps });
++  assert.equal(result.step, "judgment");
++  assert.deepEqual(result.skeleton, { paths: 4, prefilled: 1, needIds: ["src/b.mjs"], underEvidenceFolder: 1, newSincePreviousRound: ["src/b.mjs"] });
++});
++
++// The AGY-shaped journey: no --candidate, no --base, one call with the one-call entry. The driver picks the candidate and the base of the lineage, produces the diagnostic with that base, checks its guardrails, makes both
++// evidence commits itself and reaches a ready Critic dispatch; the input file only holds the Coordinator's own judgment and ids.
++test("C73-G4b (4) journey: an AGY-shaped delta round prepared in one call reaches a ready Critic dispatch with no hand edit and no extra evidence commit", async () => {
++  assert.equal(typeof roundModule.prepareCriticDeltaRound, "function", "the stable one-call entry exists");
++  const input = `${JSON.stringify({ coordinatorImpactConfirmed: true, impactAmbiguous: false, pathInvariantMap: { "src/a.mjs": ["inv-a"] } })}\n`;
++  const made = k2Seam({ files: { "scratch/delta-input.json": input }, verbs: { "critic-diagnostic-evidence.mjs": json({}), "--add-diagnostic-evidence": registered(), "--add-delta-request": K2_REQUEST, "critic-dispatch-preflight.mjs": json({ schema: "pipeline.critic-dispatch-preflight.v1", status: "packet-ready" }) } });
++  made.deps.pickCandidate = () => picked({ followers: [{ oid: "d".repeat(40), subject: "chore(evidence): lineage of round 1" }], evidenceOnly: true });
++  made.deps.reusableVerifyCommand = () => null;
++  let checked = 0;
++  made.deps.guardrailGap = () => { checked += 1; return { required: ["AGENTS.md"], held: ["AGENTS.md"], missing: [] }; };
++  const result = await roundModule.prepareCriticDeltaRound?.({ argv: NO_CANDIDATE_ARGV, deps: made.deps });
++  assert.equal(result?.status, "complete", JSON.stringify(result));
++  assert.equal(result.exitCode, 0);
++  const produced = made.calls.find((call) => call.script === "critic-diagnostic-evidence.mjs");
++  assert.deepEqual(produced.args.slice(produced.args.indexOf("--candidate"), produced.args.indexOf("--candidate") + 4), ["--candidate", CODE_SHA, "--base", BASE_SHA], "the base of the lineage reaches the producer");
++  assert.equal(checked, 1, "the guardrails were checked once, before the registration");
++  assert.equal(made.commits.length, 2, "exactly the diagnostic commit and the request commit, no repair round");
++  assert.match(result.launch, /^node <plugin-root>\/scripts\/prepare-dispatch\.mjs critic-round prepare /u);
++  assert.deepEqual(result.next, [result.launch]);
++});
+diff --git a/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs b/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs
+index 235277667f4285ced65aa2cada3939559b2c3ec9..4baede03456bc88d9be588c2c97d81f6e0e80eba 100644
+--- a/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs
++++ b/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs
+@@ -112,7 +112,7 @@ function matchingCandidateEvidence(bytes, candidateCommit, candidateTree, path,
+       // route is the producer's own derivation (`--base`), never a typed `--guardrail`. The exact base is the one this preflight derived the list over.
+       const reason = diagnosticBase === null
+         ? `${path} lacks required guardrails (${requiredGuardrailPaths.join(", ")}); this review has no commit base to derive them over, so re-produce the diagnostic with one --guardrail per listed path that is not a protected calibration path`
+-        : `${path} lacks required guardrails (${requiredGuardrailPaths.join(", ")}); the diagnostic lacks: ${missingGuardrails.join(", ")} and ${heldGuardrails.length === 0 ? "holds no guardrail" : `holds ${heldGuardrails.join(", ")}`}; the list is decided by --base (the producer derives it over the range base..candidate; a --guardrail adds only the path typed), so a repeat without --base ${diagnosticBase} repeats this refusal, and evidence is never overwritten: pass a new --log and --out name (CDI-OUTPUT-EXISTS otherwise). Re-produce the diagnostic so the producer derives the required guardrails itself: node \${PIPELINE_PLUGIN_ROOT}/scripts/critic-diagnostic-evidence.mjs --root <root> --spec <spec> --log <evidence log> --out <evidence file> --candidate ${candidateCommit} --base ${diagnosticBase} -- <command>; with --base it adds every required guardrail on its own, so never pass a protected calibration path by --guardrail (the shell guard refuses that command). Keep --base exactly as printed (this preflight's base; a base equal to the candidate derives an empty set). Produce it while HEAD is still the candidate or only evidence-only commits (a registration, an export, an addendum) follow it, and the tree is clean (CDI-DIRTY-CANDIDATE after a follow-up commit that is not evidence-only); a second diagnostic for the same candidate gives CCA-DELTA-BINDING until the delta request is registered again`;
++        : `${path} lacks required guardrails (${requiredGuardrailPaths.join(", ")}); the diagnostic lacks: ${missingGuardrails.join(", ")} and ${heldGuardrails.length === 0 ? "holds no guardrail" : `holds ${heldGuardrails.join(", ")}`}; the list is decided by --base (the producer derives it over the range base..candidate; a --guardrail adds only the path typed), so a repeat without --base ${diagnosticBase} repeats this refusal, and evidence is never overwritten: pass a new --log and --out name (CDI-OUTPUT-EXISTS otherwise). Re-produce the diagnostic so the producer derives the required guardrails itself: node \${PIPELINE_PLUGIN_ROOT}/scripts/critic-diagnostic-evidence.mjs --root <root> --spec <spec> --log <evidence log> --out <evidence file> --candidate ${candidateCommit} --base ${diagnosticBase} -- <command>; with --base it adds every required guardrail on its own, so never pass a protected calibration path by --guardrail (the shell guard refuses that command). Keep --base exactly as printed (this preflight's base; a base equal to the candidate derives an empty set). For a delta round the one call is node \${PIPELINE_PLUGIN_ROOT}/scripts/critic-delta-round.mjs --root <root> --spec <spec> --log <new log> --out <new file> --input <input.json> --base ${diagnosticBase} --commit -- <command>: it checks the diagnostic's guardrails before anything is registered and makes the evidence commits itself. Produce it while HEAD is still the candidate or only evidence-only commits (a registration, an export, an addendum) follow it, and the tree is clean (CDI-DIRTY-CANDIDATE after a follow-up commit that is not evidence-only); a second diagnostic for the same candidate gives CCA-DELTA-BINDING until the delta request is registered again`;
+       fail("CDP-EVIDENCE-MODE", `Invalid Critic diagnostic evidence: ${path}; the diagnostic lacks required guardrails: ${requiredGuardrailPaths.join(", ")}`, { diagnosticCode, requiredGuardrailPaths, missingGuardrails, heldGuardrails, diagnosticBase, reason });
+     }
+     // C66 WP-8 (S6 A, greenfield F12): with a feature package the refusal prints the capture command whole, the evidence path already under
+diff --git a/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs b/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
+index 5d17dcf7afac0cb46c0f37264073ec7e63de6298..d0fbd6734c110dc603948bc030277d9ba454eeba 100644
+--- a/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
++++ b/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
+@@ -20,6 +20,7 @@ import { syncBuiltinESMExports } from "node:module";
+ import { fileURLToPath } from "node:url";
+ import { planVerifySelection, verifyEvidenceSatisfiesBoundary } from "../lib/verify-selection.mjs";
+ import { produceCriticDiagnostic } from "../lib/critic-diagnostic-producer.mjs";
++import { defaultDeps } from "./critic-delta-round.mjs";
+ import { runCriticDiagnosticCli, CRITIC_DIAGNOSTIC_EVIDENCE_HELP } from "./critic-diagnostic-evidence.mjs";
+ import { compileCriticReviewLineage } from "../lib/critic-review-lineage.mjs";
+ import { admitSessionCriticReview } from "./session-critic-finalizer.mjs";
+@@ -1333,6 +1334,31 @@ test("C73-S4b the missing-guardrails refusal names what the diagnostic holds and
+   } finally { rmSync(fx.root, { recursive: true, force: true }); }
+ });
+ 
++// C73 G4b (4) (AC-264 is the closest accepted criterion; AGY greenfield 070_15 AG7b): the refusal names the one call that prepares the round (it takes the base from the lineage, checks the diagnostic's guardrails before it registers
++// anything, and makes the evidence commits itself), so the repair is not another hand-made produce, register and commit cycle.
++test("C73-G4b (4) the missing-guardrails refusal names the one-call route that checks the guardrails before anything is registered", () => {
++  const fx = fixture();
++  try {
++    const value = produceCriticDiagnostic({ root: fx.root, specPath: "specs/spec.md", guardrailPaths: [], command: [process.execPath, "-e", "process.exit(0)"], logPath: "evidence/lacking-g4b.log" });
++    writeFileSync(join(fx.root, "evidence/lacking-g4b.json"), JSON.stringify(value));
++    assert.throws(() => preflightCriticDispatch(input(fx, { evidencePaths: ["evidence/lacking-g4b.json"] })), (error) => {
++      const reason = String(error.details.reason);
++      assert.match(reason, /critic-delta-round\.mjs[^]*--commit/u);
++      assert.match(reason, /before anything is registered/u);
++      // the driver's own early check (its default dependency, not an injected one) finds exactly what the preflight lists as missing
++      const early = defaultDeps(fx.root).guardrailGap(fx.root, { out: "evidence/lacking-g4b.json", base: fx.base });
++      assert.deepEqual(early?.missing, error.details.missingGuardrails);
++      assert.deepEqual(early?.required, error.details.requiredGuardrailPaths);
++      return true;
++    });
++    // a diagnostic produced with the base holds every derived guardrail: no gap, and the same file passes the preflight's guardrail check
++    const based = produceCriticDiagnostic({ root: fx.root, specPath: "specs/spec.md", baseRef: fx.base, guardrailPaths: [], command: [process.execPath, "-e", "process.exit(0)"], logPath: "evidence/based-g4b.log" });
++    writeFileSync(join(fx.root, "evidence/based-g4b.json"), JSON.stringify(based));
++    assert.deepEqual(defaultDeps(fx.root).guardrailGap(fx.root, { out: "evidence/based-g4b.json", base: fx.base })?.missing, []);
++    assert.equal(defaultDeps(fx.root).guardrailGap(fx.root, { out: "evidence/not-there.json", base: fx.base }), null, "an unreadable file is no decision");
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
++
+ // N43 (Toolbox hand-over 2026-10-31): a candidate that changes the calibration makes `.claude/pipeline.json` a required guardrail, and the shell guard
+ // refuses any command that names that protected path (so `--guardrail .claude/pipeline.json` can never be typed). The producer already derives the
+ // required guardrails itself when it is given `--base`; the refusal must say so, with the exact base, instead of leaving the agent without a route.
+diff --git a/plugins/pipeline-core/scripts/design-review-receipt.mjs b/plugins/pipeline-core/scripts/design-review-receipt.mjs
+index 61f287d3deb231d2d166bdd253540a1863f20062..51def6cbe1192602572c97771dda92a673fb05c3 100644
+--- a/plugins/pipeline-core/scripts/design-review-receipt.mjs
++++ b/plugins/pipeline-core/scripts/design-review-receipt.mjs
+@@ -32,7 +32,7 @@
+ 
+ import { execFileSync } from "node:child_process";
+ import { createHash } from "node:crypto";
+-import { lstatSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
++import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+ import { dirname, join, sep } from "node:path";
+ 
+ import { createDesignReviewReceipt, describeDesignReviewFindingIdRefusal, describeDesignReviewSourcesRefusal, DESIGN_REVIEW_UNOBSERVED_ASSURANCE } from "../lib/design-review-receipt.mjs";
+@@ -163,7 +163,7 @@ function missingParentMessage(outPath, specPath = null) {
+ }
+ 
+ /** Resolve the output location: a new file in an existing directory inside the repository. */
+-function resolveOutput(repoReal, outPath, specPath = null) {
++function resolveOutput(repoReal, outPath, specPath = null, { createParent = false } = {}) {
+   const absolute = join(repoReal, ...outPath.split("/"));
+   try {
+     lstatSync(absolute);
+@@ -176,7 +176,14 @@ function resolveOutput(repoReal, outPath, specPath = null) {
+   try {
+     if (!isInside(repoReal, realpathSync(dirname(absolute)))) return refuse("DRC-PATH-UNSAFE", `the output directory resolves outside the repository: ${outPath}`);
+   } catch {
+-    return refuse("DRC-OUT-PARENT-MISSING", missingParentMessage(outPath, specPath));
++    if (!createParent) return refuse("DRC-OUT-PARENT-MISSING", missingParentMessage(outPath, specPath));
++    // C73 G4b (6): the report export makes the missing folder of its own output, but only where the nearest existing ancestor is inside the repository (a link out of it is refused, nothing is created), and it re-checks the result.
++    let ancestor = dirname(absolute);
++    for (;;) {
++      try { if (!isInside(repoReal, realpathSync(ancestor))) return refuse("DRC-PATH-UNSAFE", `the output directory resolves outside the repository: ${outPath}`); break; }
++      catch { if (dirname(ancestor) === ancestor) return refuse("DRC-OUT-PARENT-MISSING", missingParentMessage(outPath, specPath)); ancestor = dirname(ancestor); }
++    }
++    return { ok: true, absolute, parentToCreate: true };
+   }
+   return { ok: true, absolute };
+ }
+@@ -473,7 +480,7 @@ export function exportReportFromObservation(input, deps = {}) {
+   let repoReal;
+   try { repoReal = realpathSync(request.repo); if (!statSync(repoReal).isDirectory()) throw new Error("not a directory"); }
+   catch { return refuse("DRC-REPO-INVALID", "the repository root is not an existing directory"); }
+-  const output = resolveOutput(repoReal, request.outPath);
++  const output = resolveOutput(repoReal, request.outPath, null, { createParent: true });
+   if (!output.ok) return output;
+   let commonDir = null;
+   try { commonDir = typeof deps.commonDirFn === "function" ? deps.commonDirFn(repoReal) : resolveGitCommonDir(repoReal); } catch { commonDir = null; }
+@@ -494,6 +501,13 @@ export function exportReportFromObservation(input, deps = {}) {
+     }
+     record = open[0];
+   }
++  // C73 G4b (6): the folder is made only now, right before the write, so no refusal above leaves an empty folder behind; the result is re-checked to be inside the repository.
++  if (output.parentToCreate === true) {
++    try {
++      mkdirSync(dirname(output.absolute), { recursive: true });
++      if (!isInside(repoReal, realpathSync(dirname(output.absolute)))) return refuse("DRC-PATH-UNSAFE", `the output directory resolves outside the repository: ${request.outPath}`);
++    } catch { return refuse("DRC-OUT-PARENT-MISSING", missingParentMessage(request.outPath)); }
++  }
+   try { writeFileSync(output.absolute, record.text, { flag: "wx" }); }
+   catch (error) {
+     if (error?.code === "EEXIST") return refuse("DRC-OUT-EXISTS", `the output already exists and is never overwritten: ${request.outPath}`);
+diff --git a/plugins/pipeline-core/scripts/design-review-receipt.test.mjs b/plugins/pipeline-core/scripts/design-review-receipt.test.mjs
+index e88bbd156211df5ce2890a4e20f3b021558c71b8..0c794d836ea0b4ff40047599ec0e9371cff7a6bb 100644
+--- a/plugins/pipeline-core/scripts/design-review-receipt.test.mjs
++++ b/plugins/pipeline-core/scripts/design-review-receipt.test.mjs
+@@ -702,6 +702,28 @@ test("D247: an unobserved reviewer stop leaves its reason, and export-report nam
+   assert.equal(existsSync(join(repo, "specs/feat-x/review/none.md")), false);
+ }));
+ 
++// C73 G4b (6) (AC-264 is the closest accepted criterion; Claude design greenfield, DRC-OUT-PARENT-MISSING twice): the readiness export makes the missing folder of its own output inside the repository, and never one that leaves it.
++test("C73-G4b (6): export-report creates the missing output folder itself, and refuses a folder that resolves outside the repository without creating anything", withRepo(async (repo, t) => {
++  const { recordDesignReviewObservation } = await import("../lib/design-review-observation.mjs");
++  const world = observationWorld(t);
++  recordDesignReviewObservation({ commonDir: world.commonDir, runner: "claude", input: world.stop("# Observed review\n\nVerdict: PASS\n") });
++  const out = "evidence/readiness/new/report.md";
++  assert.equal(existsSync(join(repo, "evidence/readiness")), false, "the folder is absent before the export");
++  const exported = runMain(["export-report", "--repo", repo, "--out", out], CLAUDE, world.deps);
++  assert.equal(exported.code, 0, `${exported.stderr}${JSON.stringify(exported.json)}`);
++  assert.equal(readFileSync(join(repo, out), "utf8"), "# Observed review\n\nVerdict: PASS\n");
++  const outside = mkdtempSync(join(tmpdir(), "drc-outside-"));
++  t.after(() => rmSync(outside, { recursive: true, force: true }));
++  symlinkSync(outside, join(repo, "linked"));
++  recordDesignReviewObservation({ commonDir: world.commonDir, runner: "claude", input: world.stop("# Second review\n") });
++  const escaped = runMain(["export-report", "--repo", repo, "--out", "linked/sub/report.md"], CLAUDE, world.deps);
++  assert.equal(escaped.json.code, "DRC-PATH-UNSAFE", JSON.stringify(escaped.json));
++  assert.equal(existsSync(join(outside, "sub")), false, "nothing is created outside the repository");
++  const unknown = runMain(["export-report", "--repo", repo, "--out", "evidence/refused/report.md", "--observation", "a".repeat(64)], CLAUDE, world.deps);
++  assert.equal(unknown.json.code, "DRC-OBSERVATION-MISSING");
++  assert.equal(existsSync(join(repo, "evidence/refused")), false, "a refusal before the write leaves no empty folder behind");
++}));
++
+ test("D247: a background reviewer's SubagentHandback is the observed text, never later trailing prose (PF-61/PF-70)", async (t) => {
+   const { observeClaudeDesignReview } = await import("../lib/design-review-observation.mjs");
+   const { readSubagentHandbackMessage } = await import("../lib/native-goldfish-host-finalizer.mjs");
+diff --git a/plugins/pipeline-core/scripts/register-feature-package-readback.test.mjs b/plugins/pipeline-core/scripts/register-feature-package-readback.test.mjs
+index 377cdf5e94a6f16d18d30011ac128e3a054a9367..9173a81ac66eab0ff85ea3bf9499bd1d42570dc4 100644
+--- a/plugins/pipeline-core/scripts/register-feature-package-readback.test.mjs
++++ b/plugins/pipeline-core/scripts/register-feature-package-readback.test.mjs
+@@ -19,6 +19,7 @@ import { defaultDeps } from "./critic-delta-round.mjs";
+ import { admitSessionCriticReview, finalizeSessionCriticReview } from "./session-critic-finalizer.mjs";
+ import { addCriticDeltaRequest, addCriticDiagnosticEvidence, addCriticReviewLineage, addCriticReviewUnit, addVerifyEvidence, checkCriticLineageBeforeCommit, registerFeaturePackage } from "../lib/feature-package-registration.mjs";
+ import { validateFeaturePackage } from "../lib/feature-package-topology.mjs";
++import { prepareRegisteredCriticDeltaRequest } from "../lib/critic-course-admission.mjs";
+ import { writeDeltaInputSkeleton } from "../lib/feature-package-registration-support.mjs";
+ import { PLAN_SUBMISSION_SCHEMA, RETAINED_APPROVAL_SCHEMA, sha256CanonicalJson } from "../lib/plan-spec-state-v2.mjs";
+ import { REGISTER_FEATURE_PACKAGE_HELP, commitStagedPaths, otherStagedPaths, pushThreatModelReadback, runRegisterFeaturePackage } from "./register-feature-package.mjs";
+@@ -932,16 +933,47 @@ test("C31-M2-3: a changed path with no registered invariant is a typed refusal t
+   assert.deepEqual(Object.keys(registeredRequest(f.root, partial).pathInvariantMap), ["src/fix2.mjs"]);
+ });
+ 
+-test("C31-M2-5: the real preflight refuses a delta request with an invalid supplied claim list naming the field, the expected form and the command (reason and repair on the printed line)", () => {
++// C73 G4b (1) (the case C31-M2-5 changed, with its reason): before G4b a delta request whose supplied claim list is no list of bare ids was REGISTERED and only the preflight refused it
++// (RE-DELTA-BINDINGS-INVALID, the same form is still pinned by RE22 of review-economy.test.mjs). The criterion now is that the verb refuses first, names the field, the offender and the expected form, and writes nothing.
++test("C31-M2-5: a delta request with an invalid supplied claim list is refused by the verb before anything is written, naming the field, the offender, the expected form and the command", () => {
+   const f = consumedRound();
+-  const candidate = correctedRound(f);
++  correctedRound(f);
+   deltaInput(f.root, { "placeholder.mjs": ["inv-one"] });
+   const changed = addCriticDeltaRequest({ root: f.root, inputPath: "scratch/delta-input.json", state: DISCARDED_STATE }).changedPaths;
++  const before = git(f.root, ["status", "--porcelain", "--untracked-files=all", "--", "specs"]);
+   put(f.root, "scratch/delta-input.json", JSON.stringify({ changedBehaviorClaims: ["not a bare id!"], coordinatorImpactConfirmed: true, impactAmbiguous: false, pathInvariantMap: Object.fromEntries(changed.map((path) => [path, ["inv-one"]])) }));
+-  const added = addCriticDeltaRequest({ root: f.root, inputPath: "scratch/delta-input.json", state: DISCARDED_STATE });
+-  assert.equal(added.status, "delta-request-added", JSON.stringify(added));
+-  const registration = commitPaths(f.root, added.commitPaths, "register the delta request");
+-  const argv = ["--root", f.root, "--base", added.preflight.baseCommit, "--candidate", candidate, "--spec", CRITIC_SPEC(SUCCESSOR), "--evidence", `specs/${SUCCESSOR}/evidence/diagnostic-r2.json`, "--registration-commit", registration, "--delta-request", added.deltaRequestPath];
++  const refused = addCriticDeltaRequest({ root: f.root, inputPath: "scratch/delta-input.json", state: DISCARDED_STATE });
++  assert.equal(refused.status, "refused", JSON.stringify(refused));
++  assert.equal(refused.code, "FPR-DELTA-INPUT-SHAPE");
++  assert.match(refused.reason, /changedBehaviorClaims/u);
++  assert.match(refused.reason, /not a bare id!/u);
++  assert.match(refused.reason, /bare ids/u);
++  assert.match(refused.reason, /register-feature-package\.mjs --root <root> --add-delta-request/u);
++  assert.equal(git(f.root, ["status", "--porcelain", "--untracked-files=all", "--", "specs"]), before, "a refusal writes nothing");
++});
++
++// The preflight half of the former C31-M2-5, kept with its assertions: a request registered by an OLDER build (compiled directly here, the verb now refuses to write it) still meets the real preflight's RE-DELTA-BINDINGS-INVALID
++// with the field, the expected form and the command on the printed line.
++test("C31-M2-5b: the real preflight refuses a delta request with an invalid claim list that an older build registered, naming the field, the expected form and the command (reason and repair on the printed line)", () => {
++  const f = consumedRound();
++  const candidate = correctedRound(f);
++  deltaInput(f.root, { "placeholder.mjs": ["inv-one"] });
++  const changed = addCriticDeltaRequest({ root: f.root, inputPath: "scratch/delta-input.json", state: DISCARDED_STATE }).changedPaths;
++  const map = Object.fromEntries(changed.map((path) => [path, ["inv-one"]]));
++  put(f.root, "scratch/delta-input.json", JSON.stringify({ coordinatorImpactConfirmed: true, impactAmbiguous: false, pathInvariantMap: map }));
++  const valid = addCriticDeltaRequest({ root: f.root, inputPath: "scratch/delta-input.json", state: DISCARDED_STATE });
++  assert.equal(valid.status, "delta-request-added", JSON.stringify(valid));
++  const written = JSON.parse(readFileSync(join(f.root, valid.deltaRequestPath), "utf8"));
++  git(f.root, ["checkout", "--", valid.manifestPath]);
++  rmSync(join(f.root, valid.deltaRequestPath));
++  const compiled = prepareRegisteredCriticDeltaRequest({ courseRequest: { repoRoot: f.root, featureId: SUCCESSOR, baseCommit: valid.preflight.baseCommit, candidateCommit: candidate, registrationCommit: git(f.root, ["rev-parse", "HEAD"]), requestedMode: "delta", acceptedReference: null, criterionLocator: null }, changedBehaviorClaims: ["not a bare id!"], pathInvariantMap: written.pathInvariantMap, coordinatorImpactConfirmed: true, impactAmbiguous: false, deterministicEvidencePaths: null });
++  assert.equal(compiled.ok, true, JSON.stringify(compiled));
++  const { artifact } = compiled.value;
++  const manifest = JSON.parse(readFileSync(join(f.root, valid.manifestPath), "utf8"));
++  put(f.root, artifact.path, artifact.bytes);
++  put(f.root, valid.manifestPath, `${JSON.stringify({ ...manifest, artifacts: [...manifest.artifacts, artifact.registration] }, null, 2)}\n`);
++  const registration = commitPaths(f.root, [valid.manifestPath, artifact.path], "register the delta request");
++  const argv = ["--root", f.root, "--base", valid.preflight.baseCommit, "--candidate", candidate, "--spec", CRITIC_SPEC(SUCCESSOR), "--evidence", `specs/${SUCCESSOR}/evidence/diagnostic-r2.json`, "--registration-commit", registration, "--delta-request", artifact.path];
+   const run = spawnSync(process.execPath, [join(SCRIPTS_DIR, "critic-dispatch-preflight.mjs"), ...argv], { encoding: "utf8", shell: false, env: GIT_ENV, cwd: f.root });
+   const printed = JSON.parse(`${run.stdout}${run.stderr}`.split("\n").find((line) => line.startsWith("{")));
+   assert.equal(printed.code, "RE-DELTA-BINDINGS-INVALID", `${run.stdout}${run.stderr}`);
+@@ -950,6 +982,26 @@ test("C31-M2-5: the real preflight refuses a delta request with an invalid suppl
+   assert.match(printed.repair, /register-feature-package\.mjs --root <root> --add-delta-request/u);
+ });
+ 
++test("C73-G4b (1): every id the admission would refuse is named in one refusal, a written-out description, a duplicate id and a bad path alike, and nothing is written", () => {
++  const f = consumedRound();
++  correctedRound(f);
++  deltaInput(f.root, { "placeholder.mjs": ["inv-one"] });
++  const changed = addCriticDeltaRequest({ root: f.root, inputPath: "scratch/delta-input.json", state: DISCARDED_STATE }).changedPaths;
++  const before = git(f.root, ["status", "--porcelain", "--untracked-files=all", "--", "specs"]);
++  const map = { ...Object.fromEntries(changed.map((path) => [path, ["inv-one"]])), "src/fix2.mjs": ["the guard refuses a stale plan", "dup", "dup"] };
++  put(f.root, "scratch/delta-input.json", JSON.stringify({ coordinatorImpactConfirmed: true, impactAmbiguous: false, pathInvariantMap: map }));
++  const refused = addCriticDeltaRequest({ root: f.root, inputPath: "scratch/delta-input.json", state: DISCARDED_STATE });
++  assert.equal(refused.code, "FPR-DELTA-INPUT-SHAPE", JSON.stringify(refused));
++  assert.match(refused.reason, /pathInvariantMap/u);
++  assert.match(refused.reason, /src\/fix2\.mjs/u);
++  assert.match(refused.reason, /the guard refuses a stale plan/u);
++  assert.match(refused.reason, /dup/u);
++  assert.equal(git(f.root, ["status", "--porcelain", "--untracked-files=all", "--", "specs"]), before, "a refusal writes nothing");
++  // a bare token is fine: the same input made valid registers as before
++  put(f.root, "scratch/delta-input.json", JSON.stringify({ coordinatorImpactConfirmed: true, impactAmbiguous: false, pathInvariantMap: { ...Object.fromEntries(changed.map((path) => [path, ["inv-one"]])), "src/fix2.mjs": ["inv-fix"] } }));
++  assert.equal(addCriticDeltaRequest({ root: f.root, inputPath: "scratch/delta-input.json", state: DISCARDED_STATE }).status, "delta-request-added", "a valid form still registers");
++});
++
+ test("C31-M2-4: the help documents the optional fields with one complete copy-paste input", () => {
+   assert.match(REGISTER_FEATURE_PACKAGE_HELP, /changedBehaviorClaims[^\n]*(?:optional|derived)/iu);
+   assert.match(REGISTER_FEATURE_PACKAGE_HELP, /Complete input example/u);
+@@ -1147,6 +1199,21 @@ test("C73-S4d (2) the skeleton names where each entry came from, and lists the c
+   assert.doesNotMatch(first.reason, /new since the previous round/u);
+ });
+ 
++// C73 G4b (2) (AC-264 is the closest accepted criterion; S4d forward): the answer of the skeleton verb itself carries where each entry came from and what is new, not only the refusal of --add-delta-request.
++test("C73-G4b (2): the --write-delta-skeleton answer carries prefilled.provenance, newSincePreviousRound and unmappedPaths", () => {
++  const f = m12Round({ sources: ["src/fix2.mjs", "docs/orphan.md"] });
++  put(f.root, "architecture/map/index.md", "# Architecture Navigation Map Index\n\n## Governed Modules\n\n- [application](application.md)\n");
++  put(f.root, "architecture/map/application.md", S4B_MODULE);
++  put(f.root, ".claude/pipeline-state.json", JSON.stringify({ schema: "pipeline.state.v0", ...DISCARDED_STATE }));
++  const out = [];
++  assert.equal(runRegisterFeaturePackage(["--root", f.root, "--write-delta-skeleton", "scratch/skel-g4b.json", "--feature", SUCCESSOR], (t) => out.push(t)), 0, out.join(""));
++  const body = JSON.parse(out.join(""));
++  assert.equal(body.status, "delta-skeleton-written");
++  assert.deepEqual(body.prefilled?.provenance, { "src/fix2.mjs": "module-ownership", "docs/orphan.md": "unmapped" });
++  assert.equal(body.newSincePreviousRound, null, "the course holds no earlier request");
++  assert.deepEqual(body.unmappedPaths, ["docs/orphan.md"]);
++});
++
+ test("C33b S7: --write-delta-skeleton writes the path skeleton and exits 0, and refuses to overwrite an existing file", () => {
+   const f = m12Round();
+   put(f.root, ".claude/pipeline-state.json", JSON.stringify({ schema: "pipeline.state.v0", ...DISCARDED_STATE }));

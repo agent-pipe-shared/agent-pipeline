@@ -1,0 +1,398 @@
+diff --git a/plugins/pipeline-core/lib/guard/find-or-operator-read.test.mjs b/plugins/pipeline-core/lib/guard/find-or-operator-read.test.mjs
+index af467dcee02834454a1ff222b88e5959a20560ac..a79d6b6b969f1394d2a0e3026b8da0b71a63eb18 100644
+--- a/plugins/pipeline-core/lib/guard/find-or-operator-read.test.mjs
++++ b/plugins/pipeline-core/lib/guard/find-or-operator-read.test.mjs
+@@ -103,3 +103,24 @@ test("FOR04 the observed find, rg --files pipe, rg glob and rg alternation shape
+     assert.equal(isReadOnlyDiagnosticCommand("rg -n \"a|b\" scratch/n.md | head -20", root), true, "a file operand is not a tree");
+   } finally { rmSync(base, { recursive: true, force: true }); }
+ });
++
++// C73 S2 (greenfield 070_15: `find <dir1> <dir2> <dir3> -type f [-name ...]` and `find <root> -prune -o ...` reported refused). Measured in this clone: both are admitted (C72b G2b), here pinned so a later
++// change cannot narrow them; the writers, runners and an operand outside a credential-free scope stay closed behind the same shapes.
++test("FOR05 (C73 S2) find over several start directories and find <root> -prune -o <predicate> are admitted, and every writer or runner behind them stays closed", () => {
++  const base = mkdtempSync(join(tmpdir(), "c73s2-find-"));
++  const root = join(base, "project");
++  try {
++    for (const dir of ["docs", "src", "lib"]) { mkdirSync(join(root, dir), { recursive: true }); writeFileSync(join(root, dir, "a.md"), "x\n"); }
++    const admitted = (command) => isReadOnlyDiagnosticCommand(command, root);
++    assert.equal(admitted("find docs src lib -type f"), true);
++    assert.equal(admitted("find docs src lib -type f -name '*.md'"), true);
++    assert.equal(admitted("find docs src lib -maxdepth 1 -type f -name a.md -print"), true);
++    assert.equal(admitted("find . -prune -o -name '*.md' -print"), true);
++    assert.equal(admitted(`find ${root} -prune -o -name '*.md' -print`), true);
++    assert.equal(admitted("find docs src lib -type f -delete"), false);
++    assert.equal(admitted("find docs src lib -type f -exec rm {} ;"), false);
++    assert.equal(admitted("find docs src lib -type f -fprint out.txt"), false);
++    assert.equal(admitted(`find ${root} -prune -o -name '*.md' -delete`), false);
++    assert.equal(admitted("find docs src lib -type f > out.txt"), false);
++  } finally { rmSync(base, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/lib/guard/g23-read-help.test.mjs b/plugins/pipeline-core/lib/guard/g23-read-help.test.mjs
+index b477ffb122b1de0139420991a1450ee08adfc900..6e0ff156fdacddec458a9a8d41fddefe274cf69b 100644
+--- a/plugins/pipeline-core/lib/guard/g23-read-help.test.mjs
++++ b/plugins/pipeline-core/lib/guard/g23-read-help.test.mjs
+@@ -6,7 +6,7 @@ import { dirname, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { registerTestCaseCompletion } from "../test-case-completion.mjs";
+ import { isBoundedSingleRg, parseGuardCommand } from "../../hooks/guard-command-grammar.mjs";
+-import { isSanctionedLifecycleCommand, SCRIPTS_ANSWERING_HELP, SCRIPTS_PRINTING_USAGE_ON_HELP } from "./command-catalogue.mjs";
++import { isSanctionedLifecycleCommand, SCRIPTS_ANSWERING_HELP, SCRIPTS_PRINTING_USAGE_ON_HELP, scriptHelpRefusalHint } from "./command-catalogue.mjs";
+ import { isMissingSingleReadTarget, readToolScopeVerdict } from "./read-scope.mjs";
+ import { isReadOnlyDiagnosticCommand } from "./shell-grammar.mjs";
+ import * as denials from "./grammar-denials.mjs";
+@@ -356,5 +356,33 @@ test("C72 W4-G3: commit-pipeline-owned and module-slice-proposal answer both hel
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
+ 
+-if (cases.length !== 10) throw new Error("G23 read/help case count drift");
++// C73 S2 (greenfield 070_15: `<pipeline script> --help` refused in draft). `--help` is read-only only for a script that answers it (running one that does not would start its main, so no wildcard over
++// scripts/ is admitted). Every script under scripts/ is therefore measured here, for BOTH flags: it is admitted, or its refusal names the ONE admitted spelling, and that spelling is itself admitted.
++// Appended last so the positional case ids keep their meaning (G23C011).
++test("C73 S2: every plugin script answers --help or is refused with the one admitted spelling (head -n 40 <script>, or the flag it answers), and that spelling is admitted in every lifecycle state", () => {
++  mkdirSync(fixtureBase, { recursive: true });
++  const scriptsDir = fileURLToPath(new URL("../../scripts/", import.meta.url));
++  const root = mkdtempSync(join(fixtureBase, "g23-help-c011-"));
++  try {
++    const names = readdirSync(scriptsDir).filter((name) => name.endsWith(".mjs") && !name.endsWith(".test.mjs"));
++    assert.ok(names.length > 100, "the measured set is the whole scripts directory");
++    let refusedWithSpelling = 0;
++    for (const name of names) {
++      const path = join(scriptsDir, name);
++      for (const flag of ["--help", "-h"]) {
++        const command = `node ${path} ${flag}`;
++        if (isSanctionedLifecycleCommand(command, root)) continue;
++        const hint = scriptHelpRefusalHint(command, root);
++        assert.equal(typeof hint, "string", `${name} ${flag}: a refused help request carries the cause and the admitted spelling`);
++        const spelling = hint.includes("head -n 40") ? `head -n 40 ${path}` : `node ${path} --help`;
++        assert.match(hint, /not about the feature's lifecycle/u, `${name} ${flag}: the refusal says it is not a lifecycle refusal`);
++        assert.equal(isReadOnlyDiagnosticCommand(spelling, root) || isSanctionedLifecycleCommand(spelling, root), true, `${name} ${flag}: the named spelling is admitted: ${spelling}`);
++        refusedWithSpelling += 1;
++      }
++    }
++    assert.ok(refusedWithSpelling > 0, "at least the scripts without a help branch are refused with a spelling");
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++if (cases.length !== 11) throw new Error("G23 read/help case count drift");
+ registerTestCaseCompletion({ cases, fd: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD ?? "3"), maxBytes: 65536 });
+diff --git a/plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs b/plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs
+index 0f0de0b5dae5bcd53e8ae98ee7ed4cb6edcdc8a1..270ba84c016fffe210c0d6d20bdedec712229e21 100644
+--- a/plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs
++++ b/plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs
+@@ -59,7 +59,8 @@ export function firstUnadmittedGlobValue(command, root) {
+ }
+ 
+ export const EXTERNAL_DIRECTORY_FILTER_HINT = "a filename filter is admitted for a search inside the project, not for a directory outside it; "
+-  + "search that directory without the filter, or name one file";
++  + "search that directory without the filter, or name one file; to keep only some names, narrow the listing with a second rg, "
++  + "the admitted spelling is `rg -l <pattern> <dir> | rg '\\.md$'` (for the names alone: `rg --files <dir> | rg '\\.md$'`)";
+ 
+ /**
+  * Names the filename filter when it is the whole reason an `rg` search of an approved directory outside the project is refused: the same
+@@ -159,6 +160,23 @@ export function opaqueInterpreterHint(command, flag, root, options = {}) {
+   return typeof flag === "string" && inlineInterpreterFlag(command, root, options) === flag ? OPAQUE_INTERPRETER_HINT : null;
+ }
+ 
++/**
++ * C73 S2 (Claude report F-2): `rg -o -N` was refused with no spelling. When rg's output is captured (as it is here) it numbers lines only with `-n`, so `-N`/`--no-line-number` only restates
++ * the default. The sentence is printed only for an rg command, and only after the grammar admitted the same command without that one flag. Prose only; it grants nothing.
++ * @returns {string|null}
++ */
++function noLineNumberHint(command, flag, root) {
++  if (typeof command !== "string" || (flag !== "-N" && flag !== "--no-line-number")) return null;
++  let parsed;
++  try { parsed = parseGuardCommand(command, root, { platform: "linux" }); } catch { return null; }
++  if (parsed?.parseStatus !== "accepted" || parsed.segments.length !== 1 || parsed.operators.length !== 0 || parsed.redirects.length !== 0) return null;
++  const { executable, argv } = parsed.segments[0];
++  if (basename(String(executable)) !== "rg" || !argv.includes(flag)) return null;
++  const bare = argv.filter((word) => word !== flag);
++  if (!isReadOnlyDiagnosticCommand([executable, ...bare.map(quote)].join(" "), root)) return null;
++  return `with captured output rg numbers lines only with -n, so ${flag} only restates the default: drop this flag, the same read without it is admitted`;
++}
++
+ /**
+  * F9 (candidate 19): a short-flag cluster is refused where the same flags given one by one are admitted. C22B (2026-11-09): a cluster of boolean flags
+  * (`rg -ln`) is now admitted by the grammar itself, so this hint fires only for a cluster that holds a flag taking a value (`rg -nA 5`, split `-n -A 5`).
+@@ -170,6 +188,8 @@ export function clusterSpellingHint(command, flag, root) {
+   // interpreter program has no spelling that is admitted, so it is answered here first, with its cause and route, before the split-spelling probe below.
+   const inline = opaqueInterpreterHint(command, flag, root);
+   if (inline !== null) return inline;
++  const noLineNumber = noLineNumberHint(command, flag, root);
++  if (noLineNumber !== null) return noLineNumber;
+   if (typeof command !== "string" || typeof flag !== "string" || !/^-[A-Za-z]{2,}$/u.test(flag)) return null;
+   let parsed;
+   try { parsed = parseGuardCommand(command, root, { platform: "linux" }); } catch { return null; }
+diff --git a/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs b/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
+index e188a7fad106f97749f0ec3a0addaf772a12ba3c..3ef85ec67f9c560560b59c9de036b7c3e462d7d2 100644
+--- a/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
++++ b/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
+@@ -700,3 +700,139 @@ test("RCD33 (C72b R2): a glob read under the plugin root says globs are not expa
+     assert.equal((await guardVerdict(project, "Bash", listing)).exitCode, 0, `${listing}: the other named listing form is admitted`);
+   }
+ });
++
++// C73 S2 (AC-264 closest criterion; greenfield 070_15, Claude F-2/P-A, 13 transcript passes). One case per form the three runners reached for. Every verdict below is measured through the
++// real guard (evaluateLifecycleReadyGuard) in two lifecycle states: BOUND (a ready gate) and UNBOUND (the consent-given marker only, no ready gate, i.e. before the bind).
++const C73_PLUGIN_ROOT = realpathSync(join(dirname(fileURLToPath(import.meta.url)), "..", ".."));
++const C73_FILES = { "scratch/briefing.md": "needle\n", "docs/a.md": "needle\n", "src/b.md": "needle\n", "lib/c.md": "needle\n", "README.md": "needle\n" };
++
++function guardUnbound(project, tool, input, extra = {}) {
++  return import("../../hooks/guard-lifecycle-ready.mjs").then((guard) => guard.evaluateLifecycleReadyGuard({ tool_name: tool, tool_input: input, ...extra }, { projectDir: project, runner: "claude" }));
++}
++const guardBoth = async (project, command) => [["unbound", await guardUnbound(project, "Bash", { command })], ["bound", await guardVerdict(project, "Bash", command)]];
++
++test("RCD34 (C73 S2): the read forms of the greenfield runs that the clone already admits stay admitted before and after the bind, with no refusal header", async (t) => {
++  const project = governedProject(t, C73_FILES);
++  const admitted = [
++    "cat scratch/briefing.md", `cat ${project}/scratch/briefing.md`, "cat docs/a.md src/b.md", "sed -n '1,40p' scratch/briefing.md",
++    "find docs src lib -type f", "find docs src lib -type f -name '*.md'", "find . -prune -o -name '*.md' -print", `find ${project} -prune -o -name '*.md' -print`,
++    "rg -n needle docs -g '!*.test.mjs'", "rg -l needle docs --glob '*.md'", "rg -o needle README.md", "which node", "sha256sum README.md",
++    `cat ${C73_PLUGIN_ROOT}/skills/pipeline-start/SKILL.md`, `head -n 40 ${C73_PLUGIN_ROOT}/scripts/pipeline-start-preflight.mjs`,
++  ];
++  for (const command of admitted) {
++    for (const [state, result] of await guardBoth(project, command)) {
++      assert.equal(result.exitCode, 0, `${state}: ${command}\n${result.stderr}`);
++      assert.equal(String(result.stderr ?? ""), "", `${state}: an admitted read carries no refusal header: ${command}`);
++    }
++  }
++  // The native Read tool of a plugin file before the bind: content is admitted without a header (the header only comes with a refusal).
++  const read = await guardUnbound(project, "Read", { file_path: join(C73_PLUGIN_ROOT, "skills", "pipeline-start", "SKILL.md") });
++  assert.equal(read.exitCode, 0, String(read.stderr));
++  assert.equal(String(read.stderr ?? ""), "", "a plugin read before the bind is admitted without a GUARD-LIFECYCLE-NOT-READY header");
++});
++
++test("RCD35 (C73 S2): an rg filename filter over a directory outside the project stays refused and the refusal names the one admitted spelling, which the guard admits", async (t) => {
++  const project = governedProject(t, C73_FILES);
++  const directory = `${C73_PLUGIN_ROOT}/lib/guard`;
++  const refused = `rg -l needle ${directory} --glob '*.md'`;
++  for (const [state, result] of await guardBoth(project, refused)) {
++    const text = String(result.stderr);
++    assert.equal(result.exitCode, 2, `${state}: stays refused`);
++    assert.match(text, /GUARD-READ-COMMAND-UNSUPPORTED/u, state);
++    assert.match(text, /not for a directory outside it/u, state);
++    assert.match(text, /rg -l <pattern> <dir> \| rg '\\\.md\$'/u, `${state}: the refusal names the one admitted spelling\n${text}`);
++  }
++  for (const spelling of [`rg -l needle ${directory} | rg '\\.md$'`, `rg --files ${directory} | rg '\\.md$'`]) {
++    for (const [state, result] of await guardBoth(project, spelling)) assert.equal(result.exitCode, 0, `${state}: ${spelling}\n${result.stderr}`);
++  }
++});
++
++test("RCD36 (C73 S2): rg -N is refused with the one admitted spelling (the same read without it), and that read is admitted", async (t) => {
++  const project = governedProject(t, C73_FILES);
++  assert.match(clusterSpellingHint("rg -o -N needle README.md", "-N", project) ?? "", /drop this flag/u);
++  assert.match(clusterSpellingHint("rg --no-line-number needle README.md", "--no-line-number", project) ?? "", /drop this flag/u);
++  assert.equal(clusterSpellingHint("ls -N docs", "-N", project), null, "the sentence is about rg only: another command's -N gets none");
++  assert.doesNotMatch(String((await guardVerdict(project, "Bash", "ls -N docs")).stderr), /rg prints a line number/u);
++  assert.equal(clusterSpellingHint("rg -n needle README.md", "-n", project), null, "an admitted flag gets no hint");
++  for (const [command, bare] of [["rg -o -N needle README.md", "rg -o needle README.md"], ["rg -N needle docs", "rg needle docs"], ["rg --no-line-number needle README.md", "rg needle README.md"]]) {
++    for (const [state, result] of await guardBoth(project, command)) {
++      assert.equal(result.exitCode, 2, `${state}: ${command} stays refused`);
++      assert.match(String(result.stderr), /drop this flag/u, `${state}: ${command}`);
++    }
++    for (const [state, result] of await guardBoth(project, bare)) assert.equal(result.exitCode, 0, `${state}: ${bare}`);
++  }
++});
++
++// Measured: the read of one configured key is admitted as `git config --get <key>`, with or without `-C <this root>`, before the bind too. The bare `git config <key>` (and its -C form) is NOT a
++// read in the grammar and stays refused; hooks/guard-lifecycle-ready.test.mjs "C23 bootstrap-binding-required" pins that refusal as part of "exactly the two author-identity writes", so it was left
++// as it is. The WRITE `git config user.name <value>` / `git -C <this root> config user.name <value>` under bootstrap-binding-required was fixed by C72b G1 (isAuthorIdentityConfigCommand).
++test("RCD37 (C73 S2): git config --get <key> is admitted before the bind with or without -C <this root>; the bare key, a value, an unset and a second key stay unadmitted", async (t) => {
++  const project = governedProject(t, C73_FILES);
++  for (const command of ["git config --get user.name", "git config --get user.email", `git -C ${project} config --get user.name`, "git config --list"]) {
++    const unbound = await guardUnbound(project, "Bash", { command });
++    assert.equal(unbound.exitCode, 0, `unbound: ${command}\n${unbound.stderr}`);
++    assert.equal(String(unbound.stderr ?? ""), "", command);
++  }
++  for (const command of ["git config user.name", `git -C ${project} config user.name`, "git config user.name Someone", "git config core.hooksPath x", "git config --unset user.name", "git config --add a.b c", "git config -e", "git config", "git config a.b c d"]) {
++    assert.equal(isReadOnlyDiagnosticCommand(command, project), false, `${command} is not a read`);
++  }
++});
++
++// P-A (Claude report): a fresh Explore reader could not read the runner's own session transcript directory. The refusing rule is the host-wide session-collection screen of a recursive read
++// in the passive-read policy (SESSION_COLLECTION_HOME_PATHS: `~/.claude/projects`, `~/.codex/sessions`), measured here with HOME pointed at a fixture. The host-supplied transcript_path names the session; its directory is the runner's own session
++// directory for THIS project, admitted as a read root exactly like its `memory/` sibling. Another project's directory, a directory without a transcript_path, and credentials stay refused.
++test("RCD38 (C73 S2, P-A): the directory of the host-supplied transcript_path is readable (shell and Read tool); another project's sessions, a read without transcript_path and a credential file are not", async (t) => {
++  const project = governedProject(t, C73_FILES);
++  const home = realpathSync(mkdtempSync(join(tmpdir(), "c73-home-")));
++  t.after(() => rmSync(home, { recursive: true, force: true }));
++  const previousHome = process.env.HOME;
++  process.env.HOME = home;
++  t.after(() => { if (previousHome === undefined) delete process.env.HOME; else process.env.HOME = previousHome; });
++  const own = join(home, ".claude", "projects", "-enc-project");
++  const other = join(home, ".claude", "projects", "-enc-other");
++  mkdirSync(join(own, "own", "subagents"), { recursive: true });
++  mkdirSync(other, { recursive: true });
++  writeFileSync(join(own, "own.jsonl"), "{\"a\":\"needle\"}\n");
++  writeFileSync(join(own, "earlier.jsonl"), "{\"a\":\"needle\"}\n");
++  writeFileSync(join(own, "own", "subagents", "agent-x.jsonl"), "needle\n");
++  writeFileSync(join(other, "z.jsonl"), "needle\n");
++  writeFileSync(join(home, ".claude", ".credentials.json"), "{\"token\":\"fake\"}\n");
++  const withPath = { transcript_path: join(own, "own.jsonl"), session_id: "c73-s2" };
++  const verdict = (tool, input, extra) => guardUnbound(project, tool, input, extra);
++  // The refusing rule is the host-wide session-collection screen of a RECURSIVE read (passive-read-policy.mjs SESSION_COLLECTION_HOME_PATHS): a directory search stays refused without the host field.
++  for (const command of [`rg -n needle ${own}`, `rg --files ${own}`, `rg -l needle ${own} | rg jsonl`]) {
++    assert.equal((await verdict("Bash", { command }, withPath)).exitCode, 0, `with transcript_path: ${command}`);
++    assert.equal((await verdict("Bash", { command })).exitCode, 2, `non-vacuous: the same read without transcript_path stays refused: ${command}`);
++  }
++  // One exact file of a session is an ordinary outside read (D96) with or without the field; it is pinned so a later change cannot narrow it.
++  for (const command of [`cat ${join(own, "earlier.jsonl")}`, `ls ${own}`, `cat ${join(own, "own", "subagents", "agent-x.jsonl")}`, `rg -n needle ${join(own, "earlier.jsonl")}`]) {
++    assert.equal((await verdict("Bash", { command }, withPath)).exitCode, 0, `with transcript_path: ${command}`);
++    assert.equal((await verdict("Bash", { command })).exitCode, 0, `an exact file is admitted without it too: ${command}`);
++  }
++  assert.equal((await verdict("Read", { file_path: join(own, "earlier.jsonl") }, withPath)).exitCode, 0, "the Read tool reads a session of the own directory");
++  assert.equal((await verdict("Grep", { path: own, pattern: "needle" }, withPath)).exitCode, 0, "the Grep tool searches the own session directory");
++  assert.equal((await verdict("Grep", { path: own, pattern: "needle" })).exitCode, 2, "non-vacuous: the Grep tool without transcript_path stays refused");
++  for (const command of [`rg -n needle ${other}`, `rg --files ${join(home, ".claude", "projects")}`]) {
++    assert.equal((await verdict("Bash", { command }, withPath)).exitCode, 2, `stays refused: ${command}`);
++  }
++  // The root is bounded to the per-project layout (<home>/.claude/projects/<project>/<session>.jsonl). Codex keeps one directory per DAY for every project, and an unrelated directory
++  // holds whatever it holds: a transcript_path there makes no directory root, so the other sessions of that collection stay unreadable by recursion.
++  const day = join(home, ".codex", "sessions", "2026", "11", "30");
++  mkdirSync(day, { recursive: true });
++  writeFileSync(join(day, "rollout-a.jsonl"), "needle\n");
++  writeFileSync(join(day, "rollout-b.jsonl"), "needle\n");
++  const codexPath = { transcript_path: join(day, "rollout-a.jsonl"), session_id: "c73-s2-codex" };
++  for (const command of [`rg -n needle ${day}`, `rg --files ${day}`]) {
++    assert.equal((await verdict("Bash", { command }, codexPath)).exitCode, 2, `a Codex day directory is no own-session directory: ${command}`);
++  }
++  assert.equal((await verdict("Grep", { path: day, pattern: "needle" }, codexPath)).exitCode, 2, "the Grep tool neither");
++  const loose = join(home, "loose-dir");
++  mkdirSync(loose);
++  writeFileSync(join(loose, "t.jsonl"), "needle\n");
++  writeFileSync(join(loose, "u.jsonl"), "needle\n");
++  assert.equal((await verdict("Bash", { command: `rg -n needle ${loose}` }, { transcript_path: join(loose, "t.jsonl"), session_id: "c73-s2-loose" })).exitCode, 0, "a directory outside a runner session collection is an ordinary outside directory (D96), unaffected either way");
++  for (const command of [`cat ${join(home, ".claude", ".credentials.json")}`, `rg -n token ${join(home, ".claude", ".credentials.json")}`]) {
++    assert.equal((await verdict("Bash", { command }, withPath)).exitCode, 2, `a credential file stays refused: ${command}`);
++  }
++  assert.equal((await verdict("Read", { file_path: join(home, ".claude", ".credentials.json") }, withPath)).exitCode, 2, "a credential file is never admitted");
++});
+diff --git a/plugins/pipeline-core/lib/guard/read-option-operands.test.mjs b/plugins/pipeline-core/lib/guard/read-option-operands.test.mjs
+index dec7e52b94039234ec6fd1efc69db352dd6b2340..59a62cf98eda5df48390f1839450db607efaaf35 100644
+--- a/plugins/pipeline-core/lib/guard/read-option-operands.test.mjs
++++ b/plugins/pipeline-core/lib/guard/read-option-operands.test.mjs
+@@ -87,4 +87,12 @@ add('ordinary exact in-root diagnostic remains admitted',()=>{
+  assert.equal(parse(command).parseStatus,'accepted');assert.equal(outsideLabel(command),false);
+  assert.equal(isReadOnlyDiagnosticCommand(command,project),true);
+ });
++add('C73 S2: rg -N is a dash-led flag the shared rg option table does not carry, so it is no outside operand and stays unadmitted; the same read without it is admitted',()=>{
++ for(const flag of ['-N','--no-line-number']){
++  const command='rg -o '+flag+' needle scan.txt';
++  assert.equal(parse(command).parseStatus,'accepted');assert.equal(outsideLabel(command),false);
++  assert.equal(isReadOnlyDiagnosticCommand(command,project),false,'the flag is refused by lib/guard-command-grammar-core.mjs SEARCH_BOOLEAN (follow-up), never admitted here');
++ }
++ assert.equal(isReadOnlyDiagnosticCommand('rg -o needle scan.txt',project),true);
++});
+ registerTestCaseCompletion({cases,fd:process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD===undefined?3:Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD),maxBytes:65536});
+diff --git a/plugins/pipeline-core/lib/guard/read-scope.mjs b/plugins/pipeline-core/lib/guard/read-scope.mjs
+index e891f5c6f576b5a75b59d03b56ced707df12a973..ed6dceb7e6c4cd72cede443cae65b3d44184c35b 100644
+--- a/plugins/pipeline-core/lib/guard/read-scope.mjs
++++ b/plugins/pipeline-core/lib/guard/read-scope.mjs
+@@ -19,7 +19,7 @@ import { claudeSessionMemoryDirectory } from "./write-scope.mjs";
+  * just above: this session's own transcript file, exactly as the CLI's PreToolUse hook payload
+  * supplies it in `input.transcript_path`, never reconstructed, guessed, or pattern-matched from
+  * a sampled naming scheme. Admitted downstream as an EXACT single-file match only -- never a
+- * directory-prefix admission -- so a genuine agent need (reading its own session transcript) is
++ * directory-prefix admission (the per-project session directory is a root of its own, see sessionReadScopeRoots) -- so a genuine agent need (reading its own session transcript) is
+  * met without reopening the boundary NVA-B-READCONTAIN-1 restored. That exact-match invariant
+  * is enforced structurally at the sole downstream consumer, isApprovedSingleCommandReadArg()'s
+  * extraRoots loop (NVA-B-GLRMINORS-1, Gap A) -- not merely by the ancestor-walk's own logic,
+@@ -48,10 +48,12 @@ function claudeSessionTranscriptFilePath(input, dependencies = {}) {
+ 
+ /**
+  * Session content can contain user data or credentials, so the guard never admits a host-wide
+- * session collection. The host supplies only the current Claude transcript path; its exact file
+- * and the exact derived `memory/` directory are the sole session-derived read roots. A restart
+- * needing a prior transcript must use a dedicated, project-filtering reader rather than turn a
+- * shared runner storage directory into a generic shell-readable boundary.
++ * session collection. The host supplies only the current Claude transcript path; its exact file,
++ * the exact derived `memory/` directory and (C73 S2, per-project Claude layout only) the one
++ * directory that holds the file are the sole session-derived read roots. Another project's sessions
++ * and every other runner's layout are not roots: a restart needing those must use a dedicated,
++ * project-filtering reader rather than turn a shared runner storage directory into a generic
++ * shell-readable boundary.
+  *
+  * Each entry is admitted or omitted independently. Deliberately NOT a module-level constant
+  * (unlike BOUNDED_PIPELINE_ADDITIONAL_ROOTS): both roots vary per invocation with `input`.
+@@ -65,7 +67,18 @@ function claudeSessionTranscriptFilePath(input, dependencies = {}) {
+ export function sessionReadScopeRoots(input, dependencies = {}) {
+   const roots = [];
+   const transcriptFile = claudeSessionTranscriptFilePath(input, dependencies);
+-  if (transcriptFile !== null) roots.push(transcriptFile);
++  if (transcriptFile !== null) {
++    roots.push(transcriptFile);
++    // C73 S2 (P-A, Claude report): the directory that holds the host-supplied transcript file is the runner's own session directory for THIS project (its earlier sessions and the
++    // sub-agent files of this one). A recursive read there was refused as a host-wide session collection (passive-read-policy SESSION_COLLECTION_HOME_PATHS), which stopped a fresh reader
++    // from using the transcript-forensics route. It is derived from the host field exactly like the file above, never guessed; the credential screens of the policy still apply to it
++    // as a boundary, and another project's directory, or any read without a host transcript_path, is untouched. The guard has no role signal, so it is admitted for the session, not per role.
++    // Only the per-project layout of the Claude runner counts (<home>/.claude/projects/<project>/<session>.jsonl): any other layout (Codex keeps one directory per DAY for all projects) is a
++    // collection of other sessions' content and is not made a root here.
++    const sessionDirectory = dirname(transcriptFile);
++    const projectsDirectory = dirname(sessionDirectory);
++    if (!/[\0$`*?\[\]{}]/u.test(sessionDirectory) && basename(projectsDirectory) === "projects" && basename(dirname(projectsDirectory)) === ".claude") roots.push(sessionDirectory);
++  }
+   const memoryDir = claudeSessionMemoryDirectory(input, dependencies);
+   if (memoryDir !== null) roots.push(memoryDir);
+   const explicitCwd = input?.tool_input?.cwd ?? input?.tool_input?.Cwd;
+@@ -554,6 +567,15 @@ function isSafeRegisteredPluginDirectory(raw, root, extraRoots, pluginPathStatus
+   catch { return false; }
+ }
+ 
++// C73 S2 (P-A): a native Grep over a directory that lies inside the runner's own session directory (the directory root sessionReadScopeRoots derived from the host transcript_path).
++function isSafeOwnSessionDirectory(raw, root, sessionRoots) {
++  if (typeof raw !== "string" || !isAbsolute(raw)) return false;
++  try {
++    if (!statSync(raw).isDirectory() || !sessionRoots.some((boundary) => isPathWithinRoot(raw, boundary) && statSync(boundary).isDirectory())) return false;
++  } catch { return false; }
++  return isAllowedPassiveReadTarget(raw, { rootDir: root, recursive: true, directoryListing: true, additionalRecursiveRoots: sessionRoots });
++}
++
+ function passiveTargetIsFile(raw, root) {
+   try { return statSync(passiveCandidate(raw, root)).isFile(); }
+   catch { return false; }
+@@ -908,7 +930,8 @@ export function readToolScopeVerdict(input, root, dependencies) {
+       && (pluginPath !== true || passiveTargetIsFile(path, root))
+     : toolName === "Grep" ? pluginPath !== false && (taskOutput !== null
+       || isSafeExactPassiveFile(path, root, sessionRoots)
+-      || isSafeRegisteredPluginDirectory(path, root, sessionRoots, pluginPath))
++      || isSafeRegisteredPluginDirectory(path, root, sessionRoots, pluginPath)
++      || (pluginPath !== true && isSafeOwnSessionDirectory(path, root, sessionRoots)))
+     : containedLiteralReadPath(path, root, dependencies, sessionRoots));
+   const selectorSafe = toolName === "Glob"
+     ? pluginPath !== false && containedRelativeGlob(selector)
+diff --git a/plugins/pipeline-core/lib/pins/guard-push-refuses-a-read-only-git-grep-no-index-as-ambiguous-push-target.test.mjs b/plugins/pipeline-core/lib/pins/guard-push-refuses-a-read-only-git-grep-no-index-as-ambiguous-push-target.test.mjs
+index 49658488a1af2c61b97dbf315b537dfc8af34e18..f551b26d2d5d00053820b0b77b488f77d8bc9e41 100644
+--- a/plugins/pipeline-core/lib/pins/guard-push-refuses-a-read-only-git-grep-no-index-as-ambiguous-push-target.test.mjs
++++ b/plugins/pipeline-core/lib/pins/guard-push-refuses-a-read-only-git-grep-no-index-as-ambiguous-push-target.test.mjs
+@@ -153,3 +153,32 @@ test("AC-194 no regression: the read-only classification does not open a hidden
+   assertRefused("git grep --no-index needle -- probe.json $(git push origin main:refs/heads/x)");
+   assertRefused('sh -c "git grep --no-index needle -- probe.json; git push origin main:refs/heads/x"');
+ });
++
++// C73 S2 (Claude Critic, greenfield 070_15): `git grep -n -E <pattern> <revision> -- <files>` was refused as 'push target is not unambiguous'. Measured here, each shape through the real hook:
++// the forms below carry no backslash and no unquoted marker, so they are plain reads and are admitted for every flag, revision spelling and pathspec. The shapes that ARE still refused
++// (a backslash inside a double-quoted pattern, an unquoted `^{tree}` revision) are pinned by the cases above and below and need a change in hooks/guard-push-part-1.mjs
++// (provenNonPushMarkerCandidate: a backslash in double quotes before a character other than `"`, `\`, `$`, a backtick or a newline is a literal) and lib/git-cmd.mjs (hasBackslashOutsidePathTokens):
++// both outside this slice's write scope, reported as a follow-up, not decided here.
++test("C73 S2: git grep -E with an alternation over a revision and a pathspec is a plain read in every quoting that holds no backslash", () => {
++  for (const command of [
++    `git grep -n -E 'fixture|x' ${head} -- README.md`,
++    `git grep -n -E "fixture|x" ${head} -- README.md`,
++    `git grep -n -E '(fixture|x)' ${head} -- README.md`,
++    `git grep -n -E "(fixture|x)" ${head} -- README.md`,
++    `git grep -n -E '^fix.*$' ${head} -- README.md`,
++    `git grep -n -E 'fix\\|x' ${head} -- README.md`,
++    `git grep -n -E fixture ${head} -- README.md probe.json`,
++    `git grep -n -e fixture -e x ${head} -- README.md`,
++    `git grep -n -E 'fixture|x' ${head}~0 -- 'src/app/(payload)/x.ts'`,
++    `git grep -n -E 'fixture|x' ${head} -- 'README.md' '*.md'`,
++    `git grep -n -E fixture HEAD -- README.md`,
++    `git grep -n -E fixture HEAD~1 -- README.md`,
++    `git grep -c -E fixture ${head}`,
++    `git grep -n -P 'fix(?=ture)' ${head} -- README.md`,
++    `git grep -n -E 'fixture|x' ${head} -- README.md | head -5`,
++  ]) assertAllowed(command);
++  assertRefused(`git grep -n -E "fixture|x" ${head} -- README.md $( )`);
++  for (const hidden of [`git grep -n -E 'fixture|x' ${head} -- README.md; git push origin main:refs/heads/x`, `git grep -n -E 'fixture|x' ${head} -- README.md && git push origin main:refs/heads/x`]) {
++    assert.equal(runGuard(hidden).code, 2, `a push behind a git grep is still blocked: ${hidden}`);
++  }
++});

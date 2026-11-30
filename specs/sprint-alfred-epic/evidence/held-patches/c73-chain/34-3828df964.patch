@@ -1,0 +1,457 @@
+diff --git a/plugins/pipeline-core/lib/critic-round.mjs b/plugins/pipeline-core/lib/critic-round.mjs
+index bad486f8851179214e0d4a4abdfc34cd729be116..752fa97806528353bd0587ae519ccebbbae1a7fb 100644
+--- a/plugins/pipeline-core/lib/critic-round.mjs
++++ b/plugins/pipeline-core/lib/critic-round.mjs
+@@ -90,7 +90,7 @@ function fromMessageFile({ root, messageFile, fs }) {
+  * The verdict of one round, or a typed refusal `{ ok: false, code, message }`; never throws for a state of the packet.
+  * @param {{ root: string, round: object, messageFile?: string, mergeFn?: (argv: string[]) => {exitCode: number, stdout: string, stderr: string}, fs?: object, spawn?: Function }} request
+  */
+-export function collectRoundVerdict({ root, round, messageFile, mergeFn, fs = nodeFs, spawn = spawnSync } = {}) {
++export function collectRoundVerdict({ root, round, messageFile, mergeFn, folder = null, fs = nodeFs, spawn = spawnSync } = {}) {
+   const controlRoot = controlRootOf(root, spawn);
+   if (controlRoot === null) return refuse("CRR-GIT-DIR", "the Git directory of the repository could not be read; repair: run from the repository root");
+   const packetDir = join(controlRoot, round.packetId);
+@@ -123,14 +123,31 @@ export function collectRoundVerdict({ root, round, messageFile, mergeFn, fs = no
+     if (merged.exitCode !== 0 && body?.status === "rejected" && typeof body.code === "string") return refuse(body.code, String(body.message ?? ""));
+     return refuse("CRR-MERGE-UNREADABLE", "the packet-form merge returned no readable result; repair: run critic-split-merge.mjs --packet by hand and read its refusal");
+   }
+-  if (typeof messageFile !== "string" || messageFile === "") return refuse("CRR-NO-RECORD", noRecordMessage(round));
++  if (typeof messageFile !== "string" || messageFile === "") return refuse("CRR-NO-RECORD", noRecordMessage(round, root, folder));
+   return fromMessageFile({ root, messageFile, fs });
+ }
+ 
+-/** C72 W2-K1: the refusal of a packet without a Source return names a route its own runner admits. Codex keeps the saved message (its default route); Claude and Antigravity never get it, because their close refuses it. */
+-function noRecordMessage(round) {
+-  if (round.runner === "codex") return "the packet holds no Source return (a runner whose stop hook issues none); repair: save the Critic's final message under scratch/ and pass it as the message file";
+-  return `the packet holds no Source return; repair:${criticNoRecordRoute({ scriptPath: fileURLToPath(new URL("../scripts/dispatch-budget-grant.mjs", import.meta.url)), rootDir: null })}`;
++/**
++ * C73 G8 (B17 rest): the ONE exact command that resumes a round, built from the round state it read: the close command of the folder whose `round.json` names `packetId` (the folder the prepare step printed).
++ * `folder` names it when the caller knows it; otherwise `scratch/critic-briefing/*` is read and exactly one folder must name the packet. Null when none or several do: a path is never guessed.
++ */
++export function roundCloseCommand({ root, packetId, folder = null, fs = nodeFs } = {}) {
++  let named = [];
++  try {
++    const folders = folder !== null ? [folder] : fs.readdirSync(join(root, "scratch", "critic-briefing")).filter((name) => FOLDER.test(name)).sort();
++    named = folders.flatMap((name) => { try { const state = readRoundState(root, name, { fs }); return state?.packetId === packetId ? [{ name, state }] : []; } catch { return []; } });
++  } catch { named = []; }
++  if (named.length !== 1) return null;
++  const arg = (value) => (/^[\w@%+=:,./\\-]+$/u.test(value) ? value : JSON.stringify(value));
++  const script = fileURLToPath(new URL("../scripts/prepare-dispatch.mjs", import.meta.url)).replace(/\\/gu, "/");
++  return `node ${arg(script)} critic-round close --root ${arg(root)} --folder ${named[0].name}${named[0].state.runner === "codex" ? " --message-file <the Critic's saved final message>" : ""}`;
++}
++
++/** C72 W2-K1: the refusal of a packet without a Source return names a route its own runner admits. Codex keeps the saved message (its default route); Claude and Antigravity never get it, because their close refuses it. C73 G8: with the exact close command of the round. */
++function noRecordMessage(round, root, folder) {
++  const closeLine = roundCloseCommand({ root, packetId: round.packetId, folder });
++  if (round.runner === "codex") return `the packet holds no Source return (a runner whose stop hook issues none); repair: save the Critic's final message under scratch/ and pass it as the message file${closeLine === null ? " (no round state names this packet, so no exact close command can be printed: the prepare step printed it with its folder)" : `, exactly: ${closeLine};`}`;
++  return `the packet holds no Source return; repair:${criticNoRecordRoute({ scriptPath: fileURLToPath(new URL("../scripts/dispatch-budget-grant.mjs", import.meta.url)), rootDir: root, closeLine })}`;
+ }
+ 
+ /**
+diff --git a/plugins/pipeline-core/lib/critic-round.test.mjs b/plugins/pipeline-core/lib/critic-round.test.mjs
+index df8a95a3cd5f358e3198c3b91aa854699ce450b5..75960f0f8a246ec6b83f0c2f2f7da5a60680c56f 100644
+--- a/plugins/pipeline-core/lib/critic-round.test.mjs
++++ b/plugins/pipeline-core/lib/critic-round.test.mjs
+@@ -262,3 +262,106 @@ test("C72-K1 no hand-written file is recovery input: a planted verdict.json, a s
+     assert.equal(salvageCapturedReturn({ root: fx.root, round: round({ runner: "claude" }) }).replayed, 0, "a capture that is not private is not replayed");
+   } finally { cleanup(fx); }
+ });
++
++// C73 G8 (B17 rest, AC-264): every refusal of the no-Source-return family prints the ONE exact command that resumes the round, built from the round state it read; each journey runs the printed command once.
++const PRINTED = /node (\S+prepare-dispatch\.mjs critic-round close --root \S+ --folder [^;\s]+)/u;
++const printed = (message) => PRINTED.exec(message)?.[1]?.split(" ") ?? null;
++const runPrinted = (fx, tokens) => spawnSync(process.execPath, tokens, { encoding: "utf8", cwd: fx.root });
++const withRoundState = async (fx, runner) => { const { writeRoundState } = await lib(); writeRoundState(fx.root, "f1", round({ runner })); };
++
++test("C73-G8 (1) CRR-NO-RECORD names the exact close command of the round state it read, the grant line with its project root, and no command when no round state names the packet", async () => {
++  const { collectRoundVerdict } = await lib();
++  const fx = fixture("claude");
++  try {
++    const bare = collectRoundVerdict({ root: fx.root, round: round({ runner: "claude" }) });
++    assert.doesNotMatch(bare.message, /prepare-dispatch\.mjs/u, "no round state, no guessed folder");
++    assert.match(bare.message, /no round state/u, "it says why no exact command is printed");
++    await withRoundState(fx, "claude");
++    const refused = collectRoundVerdict({ root: fx.root, round: round({ runner: "claude" }) });
++    const tokens = printed(refused.message);
++    assert.notEqual(tokens, null, refused.message);
++    assert.deepEqual(tokens.slice(1), ["critic-round", "close", "--root", fx.root, "--folder", "f1"]);
++    assert.match(refused.message, /dispatch-budget-grant\.mjs[^"]*" --agent-id <agent id of that Critic> .* --root "/u, "the grant line names the project root");
++    await withRoundState(fx, "codex");
++    const codex = collectRoundVerdict({ root: fx.root, round: round({ runner: "codex" }) });
++    assert.match(codex.message, /prepare-dispatch\.mjs critic-round close --root \S+ --folder f1 --message-file <the Critic's saved final message>/u);
++  } finally { cleanup(fx); }
++});
++
++test("C73-G8 (2) journey CRR-NO-RECORD: the printed close command, run once, replays the captured final message and the packet holds its Source return", async () => {
++  const { collectRoundVerdict } = await lib();
++  const fx = fixture("claude");
++  try {
++    await withRoundState(fx, "claude");
++    assert.equal((await capture(fx)).status, "captured");
++    const refused = collectRoundVerdict({ root: fx.root, round: round({ runner: "claude" }) });
++    assert.equal(refused.code, "CRR-NO-RECORD");
++    assert.equal(existsSync(join(fx.packetDir, "source-return.json")), false);
++    const tokens = printed(refused.message);
++    assert.notEqual(tokens, null, refused.message);
++    const closed = runPrinted(fx, tokens);
++    assert.equal(existsSync(join(fx.packetDir, "source-return.json")), true, `${closed.stdout}${closed.stderr}`);
++    assert.doesNotMatch(`${closed.stdout}${closed.stderr}`, /CRR-NO-RECORD/u, "the next state is past the collect refusal");
++  } finally { cleanup(fx); }
++});
++
++test("C73-G8 (3) journey CSM-PACKET-NO-RECORDS: the merge refusal prints the same exact close command; running it replays the captured child return and the merge then waits for the other entry", async () => {
++  const { runCriticSplitMergeCli } = await import("../scripts/critic-split-merge.mjs");
++  const { CRITIC_SPLIT_SCHEMA, criticSplitDigest } = await import("./critic-split.mjs");
++  const entry = (id) => ({ id, moduleId: id, paths: [`src/${id}/m.mjs`], scopeMarker: `scope:${id}`, reviewerInput: {}, batchScopeLine: `part ${id}` });
++  const split = { schema: CRITIC_SPLIT_SCHEMA, base: "a".repeat(40), candidate: "a".repeat(40), maxChangedFiles: 10, changedFileCount: 2, plan: { status: "none", path: null }, entries: [entry("api"), entry("core")] };
++  const fx = fixture("claude");
++  try {
++    fx.put("split.json", split);
++    fx.put("session-admission.json", { packetId: PACKET_ID, packetDigest: JSON.parse(readFileSync(join(fx.packetDir, "claim.json"), "utf8")).packetDigest, sessionId: "session-round-1", splitSha256: criticSplitDigest(split) });
++    await withRoundState(fx, "claude");
++    const merge = () => runCriticSplitMergeCli(["--root", fx.root, "--packet", PACKET_ID]);
++    const refused = JSON.parse(merge().stderr);
++    assert.equal(refused.code, "CSM-PACKET-NO-RECORDS");
++    const tokens = printed(refused.message);
++    assert.notEqual(tokens, null, refused.message);
++    assert.deepEqual(tokens.slice(1), ["critic-round", "close", "--root", fx.root, "--folder", "f1"]);
++    assert.match(refused.message, /identical critic-round close command again/u, "the earlier wording stays");
++    const text = returnText(verdict({ trajectory_evidence: "scope:api candidate evidence inspected" }));
++    assert.equal((await capture(fx, { text })).status, "captured");
++    const closed = runPrinted(fx, tokens);
++    assert.match(`${closed.stdout}${closed.stderr}`, /CSM-CHILD-PENDING/u, "the close reaches the merge's own next refusal");
++    assert.ok(`${closed.stdout}${closed.stderr}`.includes(`exactly node ${tokens.join(" ")} again`), "the close refusal repeats the exact command as its repair");
++    assert.equal(readdirSyncOf(fx.packetDir).filter((name) => /^source-return-[a-f0-9]{64}\.json$/u.test(name)).length, 1, "the child return of entry api is recorded");
++    const next = merge();
++    assert.deepEqual([next.exitCode, JSON.parse(next.stdout).code], [3, "CSM-CHILD-PENDING"], `${next.stdout}${next.stderr}`);
++  } finally { cleanup(fx); }
++});
++
++test("C73-G8 (5) journey C41: the cross-cutting entry gets its own Source return through the real issuer, and its finding that cites only a path of another part merges into a failing round", async () => {
++  const { runCriticSplitMergeCli } = await import("../scripts/critic-split-merge.mjs");
++  const { CRITIC_SPLIT_SCHEMA, criticSplitDigest } = await import("./critic-split.mjs");
++  const { salvageCapturedReturn } = await lib();
++  const entry = (id, paths) => ({ id, moduleId: id === "seams" ? null : id, paths, scopeMarker: `scope:${id}`, reviewerInput: {}, batchScopeLine: `part ${id}` });
++  const split = { schema: CRITIC_SPLIT_SCHEMA, base: "a".repeat(40), candidate: "a".repeat(40), maxChangedFiles: 10, changedFileCount: 2, plan: { status: "none", path: null },
++    entries: [entry("api", ["src/api/m.mjs"]), entry("core", ["src/core/m.mjs"]), entry("seams", ["src/api/m.mjs"])] };
++  const fx = fixture("claude");
++  try {
++    fx.put("split.json", split);
++    fx.put("session-admission.json", { packetId: PACKET_ID, packetDigest: JSON.parse(readFileSync(join(fx.packetDir, "claim.json"), "utf8")).packetDigest, sessionId: "session-round-1", splitSha256: criticSplitDigest(split) });
++    const finding = { gap: "g", risk: "r", severity: "major", evidence: "src/core/m.mjs:3 reads state the api part writes late", spec_ref: "AC-1" };
++    for (const [id, over] of [["api", {}], ["core", {}], ["seams", { pass: false, findings: [finding] }]]) {
++      assert.equal((await capture(fx, { text: returnText(verdict({ trajectory_evidence: `scope:${id} candidate evidence inspected`, ...over })), agentId: `agent-${id}` })).status, "captured", id);
++    }
++    assert.equal(salvageCapturedReturn({ root: fx.root, round: round({ runner: "claude" }) }).replayed, 3, "one Source return per entry, the cross-cutting entry included");
++    const merged = runCriticSplitMergeCli(["--root", fx.root, "--packet", PACKET_ID]);
++    assert.equal(merged.exitCode, 0, `${merged.stdout}${merged.stderr}`);
++    const body = JSON.parse(merged.stdout);
++    assert.deepEqual([body.status, body.verdict.pass, body.verdict.findings.length], ["merged", false, 1]);
++  } finally { cleanup(fx); }
++});
++
++test("C73-G8 (4) the budget refusal of a message to a Critic with no recorded grant prints the exact grant line when the hook hands it over, and the prose route only without it", async () => {
++  const { criticResumeRefusalText } = await import("./dispatch-budget-notice.mjs");
++  const line = 'node "/p/scripts/dispatch-budget-grant.mjs" --agent-id ae4b9c --extra 40 --reason "finish the remaining scope of the continuation card" --root "/r"';
++  const exact = criticResumeRefusalText({ agentId: "ae4b9c", expected: null, grantLine: line });
++  assert.ok(exact.includes(`run exactly: ${line}`), exact);
++  assert.doesNotMatch(exact, /the grant line of its checkpoint notice/u, "no prose route beside the exact line");
++  assert.match(exact, /do not resume it: an aborted Critic left no verdict/u, "the other-cause route is unchanged");
++  assert.match(criticResumeRefusalText({ agentId: "ae4b9c", expected: null }), /the grant line of its checkpoint notice/u, "without a line the earlier text stays");
++});
+diff --git a/plugins/pipeline-core/lib/critic-split.mjs b/plugins/pipeline-core/lib/critic-split.mjs
+index 36cdddca768830ee3a1bcb310836e890f8d265bf..4cbfa1174acf2dd86f52b26a838d61fb2c6670c1 100644
+--- a/plugins/pipeline-core/lib/critic-split.mjs
++++ b/plugins/pipeline-core/lib/critic-split.mjs
+@@ -15,7 +15,7 @@
+  */
+ import { spawnSync } from "node:child_process";
+ import { existsSync, readFileSync, readdirSync } from "node:fs";
+-import { join, resolve } from "node:path";
++import { join, posix, resolve } from "node:path";
+ import { deriveCriticCorrectionInputBindings } from "./critic-correction-input-bindings.mjs";
+ import { pathMatchesPattern } from "./architecture-module-inventory.mjs";
+ import { extractFindingCitations } from "./critic-delta-confinement-core.mjs";
+@@ -90,6 +90,9 @@ export function criticSizing(files) {
+   return { ...sizing, notice: `${files} files are above the ${SPLIT_MAX_CHANGED_FILES} one Critic reads within its budget (estimated ${criticReviewNeed(files)} calls against the budget checkpoint at call ${dispatchCheckpointThreshold(CRITIC_WORKING_CAP)} of ${CRITIC_WORKING_CAP}): expect a budget checkpoint and a grant, or review a smaller range. The Critic's turn limit is fixed by the pinned agent file (agents/critic.md, maxTurns ${CRITIC_MAX_TURNS}), so the part size is the lever.` };
+ }
+ export const SPLIT_SHARED_ENTRY_ID = "shared";
++// C73 G8 (C41): the one cross-cutting entry of a split review: its paths are the changed files other parts import, a SUBSET of the part paths, so it is the only entry allowed to repeat a path.
++export const SPLIT_SEAMS_ENTRY_ID = "seams";
++export const isSeamsEntry = (entry) => entry?.id === SPLIT_SEAMS_ENTRY_ID && entry?.moduleId === null;
+ export const SPLIT_SCOPE_PREFIX = "scope:";
+ export const splitScopeMarker = (id) => `${SPLIT_SCOPE_PREFIX}${id}`;
+ 
+@@ -353,6 +356,28 @@ export function isDeltaCriticResult(result) {
+   return Number.isInteger(course?.round) && course.round >= 2 && course?.mode !== "full" && course?.impactAmbiguous !== true;
+ }
+ 
++// C73 G8 (C41): the seams between the parts. A split Critic reviews its own paths only, so a defect class that spans parts (a contract one part changes and another consumes, shared state, ordering) is found
++// separately in each part or by none. The cross-cutting entry holds the changed files that a file of ANOTHER part imports (relative specifiers of JavaScript and TypeScript sources, static or dynamic), the most
++// widely imported first, at most one Critic's file bound. A range whose parts import nothing of each other has no seams and no extra entry.
++const SEAM_SOURCE = /\.(?:mjs|cjs|js|jsx|ts|tsx)$/u;
++const SEAM_SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\(\s*)["'](\.{1,2}\/[^"'\n]+)["']/gu;
++const SEAM_SUFFIXES = ["", ".mjs", ".js", ".cjs", ".ts", ".tsx", ".jsx", "/index.mjs", "/index.js", "/index.ts"];
++const SEAM_MAX_READS = 400;
++function seamPaths(root, candidate, parts) {
++  const owner = new Map(parts.flatMap((part) => part.paths.map((path) => [path, part.id])));
++  const importedBy = new Map();
++  for (const file of [...owner.keys()].filter((path) => SEAM_SOURCE.test(path)).sort().slice(0, SEAM_MAX_READS)) {
++    const shown = spawnSync("git", ["-C", root, "show", `${candidate}:${file}`], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
++    if (shown.status !== 0) continue;
++    for (const match of shown.stdout.matchAll(SEAM_SPECIFIER)) {
++      const target = posix.normalize(posix.join(posix.dirname(file), match[1]));
++      const hit = SEAM_SUFFIXES.map((suffix) => `${target}${suffix}`).find((path) => owner.has(path));
++      if (hit !== undefined && owner.get(hit) !== owner.get(file)) importedBy.set(hit, new Set([...(importedBy.get(hit) ?? []), owner.get(file)]));
++    }
++  }
++  return [...importedBy].sort((left, right) => right[1].size - left[1].size || (left[0] < right[0] ? -1 : 1)).slice(0, SPLIT_MAX_CHANGED_FILES).map(([path]) => path).sort();
++}
++
+ export function buildCriticSplit({ root, result }) {
+   const paths = rangePaths(root, result);
+   if (paths === null) return null;
+@@ -408,14 +433,20 @@ export function buildCriticSplit({ root, result }) {
+   const parts = packSmallGroups(cut, SPLIT_MAX_CHANGED_FILES, moduleIds, weigh, { maxCombinedLines });
+   if (parts.length < 2 && remaining.length <= SPLIT_MAX_CHANGED_FILES) return null;
+   const range = `${base.slice(0, 12)}..${candidate.slice(0, 12)}`;
++  // A delta round reviews the correction diff only (its verdict is confined to the changed hunks), so it gets no cross-cutting pass.
++  const seams = !isDelta && parts.length >= 2 && !parts.some((part) => part.id === SPLIT_SEAMS_ENTRY_ID) ? seamPaths(root, candidate, parts) : [];
+   return {
+     schema: CRITIC_SPLIT_SCHEMA, base, candidate, maxChangedFiles: SPLIT_MAX_CHANGED_FILES, changedFileCount: changed.length,
+     plan: { status: plan.status, path: plan.path },
+-    entries: parts.map((group, index) => ({
++    entries: [...parts.map((group, index) => ({
+       id: group.id, moduleId: group.moduleId, paths: group.paths, scopeMarker: splitScopeMarker(group.id),
+       reviewerInput: { ...result.dispatch.reviewerInput, changedPaths: group.paths },
+       batchScopeLine: `Batch scope (MP-07): ${group.label} of the reviewed range ${range} (${group.paths.length} of ${changed.length} changed files), part ${index + 1} of ${parts.length} of one split review round.`,
+-    })),
++    })), ...(seams.length === 0 ? [] : [{
++      id: SPLIT_SEAMS_ENTRY_ID, moduleId: null, paths: seams, scopeMarker: splitScopeMarker(SPLIT_SEAMS_ENTRY_ID),
++      reviewerInput: { ...result.dispatch.reviewerInput, changedPaths: seams },
++      batchScopeLine: `Batch scope (MP-07): the cross-cutting pass of the reviewed range ${range} over the seams between its ${parts.length} parts (${seams.length} changed files that another part imports; the parts review their own paths only). Review the contracts between the parts, the shared state and the ordering across them, and any defect class that recurs in several parts; a finding may cite any path of the range, once.`,
++    }])],
+   };
+ }
+ 
+@@ -435,7 +466,7 @@ export function admittedSplitCoverageProblem({ root, result, split }) {
+   const plan = readPlan(root, range.candidate, result.spec?.path ?? "");
+   if (split.plan.status !== plan.status || split.plan.path !== plan.path) return "the split was cut along another architecture plan";
+   const reviewable = new Set(range.remaining.filter((file) => !isDeliveryRecord(file)));
+-  const covered = split.entries.flatMap((entry) => entry.paths);
++  const covered = split.entries.filter((entry) => !isSeamsEntry(entry)).flatMap((entry) => entry.paths);
+   if (covered.length !== reviewable.size || !covered.every((path) => reviewable.has(path))) return "the split entries do not hold every reviewable path of the range exactly once";
+   for (const entry of split.entries) {
+     if (entry.paths.length > split.maxChangedFiles && entry.paths.length !== 1) return `split entry ${entry.id} is above the bound it was admitted under`;
+@@ -457,8 +488,11 @@ export function criticSplitProblem(split) {
+       || !(entry.moduleId === null || entry.moduleId === entry.id) || !isObject(entry.reviewerInput) || typeof entry.batchScopeLine !== "string"
+       || !Array.isArray(entry.paths) || entry.paths.length === 0 || !entry.paths.every((path) => typeof path === "string" && path !== "")) return `split entry ${JSON.stringify(String(entry?.id).slice(0, 40))} is not well formed or repeats an id`;
+     ids.add(entry.id);
++    if (isSeamsEntry(entry)) continue; // C73 G8: the cross-cutting entry repeats part paths; it is checked against the parts below
+     for (const path of entry.paths) { if (paths.has(path)) return `path ${JSON.stringify(path.slice(0, 120))} is in two split entries`; paths.add(path); }
+   }
++  const seams = split.entries.find(isSeamsEntry);
++  if (seams !== undefined && (split.entries.length < 3 || !seams.paths.every((path) => paths.has(path)) || new Set(seams.paths).size !== seams.paths.length)) return "the cross-cutting entry seams must hold distinct paths of the other entries, and exists only beside two or more parts";
+   return null;
+ }
+ 
+@@ -527,6 +561,7 @@ function projectionOnlyUnverifiable(verdict) {
+     && verdict.findings.every(({ severity }) => severity === "minor") && absent.length > 0 && absent.every((clause) => PROJECTION_TOPIC.test(clause));
+ }
+ function childScopeProblem(split, entry, verdict) {
++  if (isSeamsEntry(entry)) return null; // C73 G8: the cross-cutting pass reviews the seams between the parts, so its findings may cite any path of the range
+   const others = split.entries.filter((other) => other.id !== entry.id);
+   for (const finding of verdict.findings) {
+     if (!entry.paths.some((path) => cites(finding.evidence, path)) && others.some((other) => other.paths.some((path) => cites(finding.evidence, path)))) {
+diff --git a/plugins/pipeline-core/lib/critic-split.test.mjs b/plugins/pipeline-core/lib/critic-split.test.mjs
+index da31725abbf78abb286c2a97e07351b9feef6d3c..55a9a4b8f8d116540bbb6a04fa032476906df830 100644
+--- a/plugins/pipeline-core/lib/critic-split.test.mjs
++++ b/plugins/pipeline-core/lib/critic-split.test.mjs
+@@ -590,3 +590,64 @@ test("C68 F6: root evidence/dispatch-record-*.json files are left out of the spl
+     assert.equal(covered.filter((path) => path.startsWith("src/a/")).length, 40, "every source path is still covered");
+   } finally { rmSync(fx.root, { recursive: true, force: true }); }
+ });
++
++// C73 G8 (C41, AC-264): a split review gets one cross-cutting pass over the seams between its parts, an entry of its own whose findings merge like the part findings.
++function seamFixture() {
++  const root = mkdtempSync(join(tmpdir(), "critic-split-seams-"));
++  git(root, ["init", "-q"]);
++  writeFileSync(join(root, "README.md"), "x\n");
++  const base = commit(root, "base");
++  for (const dir of ["a", "b", "c"]) mkdirSync(join(root, "src", dir), { recursive: true });
++  for (let index = 0; index < 12; index += 1) {
++    const n = String(index).padStart(2, "0");
++    writeFileSync(join(root, "src", "a", `f${n}.mjs`), lines(30));
++    writeFileSync(join(root, "src", "b", `g${n}.mjs`), `import { l0 } from "../a/f00.mjs";\nexport const g = l0;\n${lines(30)}`);
++    writeFileSync(join(root, "src", "c", `h${n}.mjs`), `import { g } from "../b/g00";\nimport("../a/f01.mjs");\nexport const h = g;\n${lines(30)}`);
++  }
++  const candidate = commit(root, "candidate");
++  return { root, result: { status: "packet-ready", base: { commit: base }, candidate: { commit: candidate }, spec: { path: "specs/feat/spec.md" }, dispatch: { reviewerInput: {} } } };
++}
++
++test("C73-G8 (C41) the split of a range whose parts import each other ends in one cross-cutting entry over the files other parts import; a range without such imports gets none", () => {
++  const fx = seamFixture();
++  try {
++    const split = buildCriticSplit({ root: fx.root, result: fx.result });
++    assert.ok(split !== null && split.entries.length >= 3, "SETUP: 36 files are split into parts");
++    const seams = split.entries.find((entry) => entry.id === splitLib.SPLIT_SEAMS_ENTRY_ID);
++    assert.ok(seams !== undefined, "the cross-cutting entry exists");
++    assert.equal(split.entries.at(-1), seams, "it follows the parts");
++    assert.deepEqual([seams.moduleId, seams.scopeMarker], [null, "scope:seams"]);
++    assert.deepEqual(seams.paths, ["src/a/f00.mjs", "src/a/f01.mjs", "src/b/g00.mjs"], "the files other parts import, with and without extension, static and dynamic");
++    assert.match(seams.batchScopeLine, /cross-cutting pass[\s\S]*contracts[\s\S]*shared state[\s\S]*ordering/u);
++    assert.deepEqual(seams.reviewerInput.changedPaths, seams.paths);
++    const parts = split.entries.filter((entry) => entry !== seams);
++    assert.ok(seams.paths.every((path) => parts.some((part) => part.paths.includes(path))), "every seam file is also in its part");
++    assert.equal(criticSplitProblem(split), null);
++    assert.equal(splitLib.admittedSplitCoverageProblem({ root: fx.root, result: fx.result, split }), null, "the parts alone cover the range exactly once");
++    assert.deepEqual(buildCriticSplit({ root: fx.root, result: fx.result }), split, "admit rebuilds the identical object");
++    assert.deepEqual(parts.flatMap((entry) => entry.paths).filter((path) => path.startsWith("src/")).length, 36);
++    const delta = buildCriticSplit({ root: fx.root, result: { ...fx.result, coordinatorOnly: { courseAdmission: { round: 2, mode: "delta" } } } });
++    assert.ok(delta !== null && delta.entries.length >= 3, "SETUP: the same range as a delta round is split too");
++    assert.equal(delta.entries.some((entry) => entry.id === splitLib.SPLIT_SEAMS_ENTRY_ID), false, "a delta round reviews the correction diff only and gets no cross-cutting pass");
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++  const plain = rangeFixture(many(40, 5));
++  try { assert.equal(buildCriticSplit({ root: plain.root, result: plain.result }).entries.some((entry) => entry.id === splitLib.SPLIT_SEAMS_ENTRY_ID), false, "no import between the parts, no seam pass"); } finally { rmSync(plain.root, { recursive: true, force: true }); }
++});
++
++test("C73-G8 (C41) the cross-cutting entry may repeat paths of the parts and nothing else; its findings merge like the part findings and may cite any path of the range", () => {
++  const split = { ...cd1Split(), entries: [cd1Entry("a", ["src/a.mjs"]), cd1Entry("b", ["src/b.mjs"]), cd1Entry("seams", ["src/a.mjs"])] };
++  assert.equal(criticSplitProblem(split), null, "a seam path repeats a part path");
++  const entryOf = (index, paths) => ({ ...split, entries: split.entries.map((entry, at) => (at === index ? { ...entry, paths } : entry)) });
++  assert.match(criticSplitProblem(entryOf(2, ["src/other.mjs"])), /not well formed|seam/u, "a seam path no part holds is refused");
++  assert.match(criticSplitProblem(entryOf(1, ["src/a.mjs"])), /in two split entries/u, "two parts still never share a path");
++  assert.match(criticSplitProblem({ ...split, entries: split.entries.map((entry) => (entry.id === "seams" ? { ...entry, moduleId: "seams" } : entry)) }), /in two split entries/u, "a module named like the seam entry is no seam pass: it may not repeat a path");
++  const seamFinding = { gap: "g", risk: "r", severity: "major", evidence: "src/b.mjs:3 consumes the state src/a.mjs:9 writes", spec_ref: "AC-1" };
++  const onlyOther = { gap: "g", risk: "r", severity: "major", evidence: "src/b.mjs:3", spec_ref: "AC-2" };
++  const children = (seamVerdict, aVerdict = cd1Verdict("a")) => [{ entryId: "a", verdict: aVerdict }, { entryId: "b", verdict: cd1Verdict("b") }, { entryId: "seams", verdict: seamVerdict }];
++  const merged = splitLib.mergeSplitVerdicts(split, children(cd1Verdict("seams", { pass: false, findings: [onlyOther, seamFinding] })));
++  assert.equal(merged.ok, true, JSON.stringify(merged));
++  assert.deepEqual([merged.verdict.pass, merged.verdict.findings.length], [false, 2], "the seam findings are in the merged verdict and fail the round");
++  assert.equal(splitLib.mergeSplitVerdicts(split, children(cd1Verdict("seams"), cd1Verdict("a", { pass: false, findings: [onlyOther] }))).code, "CSM-CHILD-OUT-OF-SCOPE", "a part still reviews only its own paths");
++  assert.equal(splitLib.mergeSplitVerdicts(split, children(cd1Verdict("seams"))).verdict.pass, true, "a clean pass of every entry stays a pass");
++  assert.equal(splitLib.mergeSplitVerdicts(split, children(cd1Verdict("seams")).slice(0, 2)).code, "CSM-CHILD-MISSING", "the seam pass is an entry like the others: without its return the round is not complete");
++});
+diff --git a/plugins/pipeline-core/lib/dispatch-budget-notice.mjs b/plugins/pipeline-core/lib/dispatch-budget-notice.mjs
+index ef754ec26c603420769253dc47add552ca1a993a..951ce5379cebbb9b644c9016f741ac60897bfead 100644
+--- a/plugins/pipeline-core/lib/dispatch-budget-notice.mjs
++++ b/plugins/pipeline-core/lib/dispatch-budget-notice.mjs
+@@ -91,9 +91,11 @@ export function criticVerdictStopText({ code }) {
+  * C72 W2-K1: what a refusal of "no Source return" prints instead of a route the runner refuses. Three routes in order: the captured final message of the Critic replayed by the recovery mode of the
+  * identical close command, the generated resume text of the repair grant (its exact shape is printed, the digest is the one the grant prints), and a new dispatch only as the last resort.
+  */
+-export function criticNoRecordRoute({ scriptPath, rootDir, closeCommand = "critic-round close" }) {
++export function criticNoRecordRoute({ scriptPath, rootDir, closeCommand = "critic-round close", closeLine }) {
+   const shape = criticRepairText({ digest: "<digest the grant prints>", code: "CSM-CHILD-MISSING" });
+-  return ` Recovery, in this order: (1) run the identical ${closeCommand} command again: its recovery mode replays the final message the Critic's own stop captured (never a file anyone wrote) and finalizes; `
++  // C73 G8 (B17 rest): `closeLine` is the exact close command the caller read from the round state (a string), or null when no round state names the packet; undefined keeps the generic wording.
++  const exact = typeof closeLine === "string" ? `, exactly: ${closeLine}` : closeLine === null ? " (no round state names this packet, so no exact close command can be printed: the prepare step printed it with its folder)" : "";
++  return ` Recovery, in this order: (1) run the identical ${closeCommand} command again (its recovery mode replays the final message the Critic's own stop captured, never a file anyone wrote, and finalizes)${exact}; `
+     + `(2) when no capture exists, run ${repairGrantCommandLine({ scriptPath, rootDir, code: "CSM-CHILD-MISSING" })} and send the generated text it prints to that Critic with SendMessage (shape: ${shape}); `
+     + "(3) a new dispatch is the last resort, only when no usable Critic output exists at all.";
+ }
+@@ -114,12 +116,12 @@ export function criticResumeText({ digest }) {
+ }
+ 
+ /** The refusal of a message to a running Critic that is not its generated resume text. It hands over the exact text to send and never repeats the refused message. */
+-export function criticResumeRefusalText({ agentId, expected, repairSpent = false }) {
++export function criticResumeRefusalText({ agentId, expected, repairSpent = false, grantLine = null }) {
+   return `DISPATCH-BUDGET-CRITIC-RESUME-NOT-GENERATED: the message to the running Critic ${agentId} is not the generated resume text of its recorded grant. A Critic is resumed only with that text, which carries the grant digest and nothing about findings, verdicts or earlier rounds. `
+     + (repairSpent
+       ? "The one repair resume of this Critic is already used (it acted on the repair grant): do not resume it again, dispatch the same entry again from the Critic template as a fresh Critic."
+       : expected === null
+-      ? "No grant is recorded for this Critic. If it stopped at its budget checkpoint, record a grant first (the grant line of its checkpoint notice), then send the generated text. "
++      ? `No grant is recorded for this Critic. If it stopped at its budget checkpoint, record a grant first (${typeof grantLine === "string" && grantLine !== "" ? `run exactly: ${grantLine}` : "the grant line of its checkpoint notice"}), then send the generated text. `
+         + "If it stopped for any other reason (an API or infrastructure error, a cancelled or duplicate dispatch), do not resume it: an aborted Critic left no verdict, so dispatch the same round again from the Critic template as a fresh agent."
+       : `Send exactly this text, unchanged: ${expected}`);
+ }
+diff --git a/plugins/pipeline-core/lib/pins/critic-round-recovery-walks-the-real-chain.test.mjs b/plugins/pipeline-core/lib/pins/critic-round-recovery-walks-the-real-chain.test.mjs
+index 5b7c78abcc4771ea2d78047db2f6159852514d41..6e2dda8a45e9e9d5c4e4164cc6f9871f83848394 100644
+--- a/plugins/pipeline-core/lib/pins/critic-round-recovery-walks-the-real-chain.test.mjs
++++ b/plugins/pipeline-core/lib/pins/critic-round-recovery-walks-the-real-chain.test.mjs
+@@ -73,6 +73,25 @@ test("C72-K1 pin: CLOSE-CRITIC-EVIDENCE-MISSING names the consumed receipts (pac
+   assert.match(source, /criticReceiptSha256\}/u);
+ });
+ 
++// C73 G8 (B8 residual, AC-264), MEASURED: the refreeze hint of a lapsed override window is built from the plan's own request (script, root, request digest) and nothing a feature owns, so a second
++// feature's plan names its own command and never the earlier one; no caller of the core check leaves the hint out. Nothing needed repairing, so this pin holds the measurement.
++test("C73-G8 (B8) the refreeze hint of an expired plan is the exact command of that plan's own request, for a second feature too, and every caller of the check hands it over", async () => {
++  const { assertPlanNotExpired } = await import("../human-guard-override-c34-4-core.mjs");
++  const { refreezeInstruction } = await import("../human-guard-override-c34-3-core.mjs");
++  const expired = { expiresAt: "2020-01-01T00:00:00.000Z" };
++  const refused = (sha, root) => { try { assertPlanNotExpired(expired, Date.now(), refreezeInstruction({ scriptPath: "/p/scripts/guard-human-override.mjs", root, requestSha256: sha })); } catch (error) { return error; } return null; };
++  const first = refused("a".repeat(64), "/work/feature-one");
++  const second = refused("b".repeat(64), "/work/feature-two");
++  for (const [error, sha, root] of [[first, "a", "/work/feature-one"], [second, "b", "/work/feature-two"]]) {
++    assert.equal(error?.code, "HGO-EXPIRED");
++    assert.match(error.message, new RegExp(`refreeze-plan --repo ${root} --request-sha256 ${sha.repeat(64)}`, "u"), "the exact refreeze command of this request");
++  }
++  assert.doesNotMatch(second.message, /feature-one|a{64}/u, "nothing of the earlier feature's plan carries over");
++  const callers = ["human-guard-override-c34-7-core.mjs", "human-guard-override-c34-6-core.mjs"].map((name) => readFileSync(join(PLUGIN, "lib", name), "utf8"));
++  assert.equal([...callers[0].matchAll(/assertPlanNotExpired\(planned, nowMs, refreezeInstruction\(/gu)].length, 2, "both arming routes pass the hint");
++  assert.match(callers[1], /assertPlanNotExpired\(persisted,nowMs\); \} catch \(error\) \{ if \(error\?\.code === "HGO-EXPIRED"\) fail\("HGO-EXPIRED", `\$\{error\.message\}\$\{refreezeInstruction\(refreeze\)\}`\)/u, "the refreeze route appends it");
++});
++
+ test("C72-K1 pin: the text the stop check re-prompts with and the text of the grant route ask for the same final message", () => {
+   for (const code of ["CSM-CHILD-MISSING", "CSM-CHILD-INVALID"]) {
+     const text = criticVerdictStopText({ code });
+diff --git a/plugins/pipeline-core/scripts/critic-round-cli.mjs b/plugins/pipeline-core/scripts/critic-round-cli.mjs
+index 94ed69eba2bbb844ebac52a4c583f29364580415..99f9976bc65ac3bc7016f44124c05ba331a80de5 100644
+--- a/plugins/pipeline-core/scripts/critic-round-cli.mjs
++++ b/plugins/pipeline-core/scripts/critic-round-cli.mjs
+@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
+ import { CODEX_T1_ASSURANCE_BY_ADAPTER, CRITIC_FILL_VOCABULARY, fillCriticBriefing } from "../lib/critic-briefing-build.mjs";
+ import { criticRunnerFromEnv } from "../lib/critic-route-assurance.mjs";
+ import { addCriticReviewLineage } from "../lib/feature-package-registration.mjs";
+-import { admitOutcome, collectRoundVerdict, CRITIC_ROUND_SCHEMA, readRoundState, reboundRequestRoute, releaseRoundPacket, salvageCapturedReturn, writeRoundState } from "../lib/critic-round.mjs";
++import { admitOutcome, collectRoundVerdict, CRITIC_ROUND_SCHEMA, readRoundState, reboundRequestRoute, releaseRoundPacket, roundCloseCommand, salvageCapturedReturn, writeRoundState } from "../lib/critic-round.mjs";
+ import { SAFE_ID, admitRequestPlaceholderPaths } from "../lib/session-critic-finalizer-read.mjs";
+ import { runCriticSplitMergeForRound } from "./critic-split-merge.mjs";
+ import { recordedRoundOutcome, runSessionCriticFinalizerCli } from "./session-critic-finalizer.mjs";
+@@ -253,7 +253,7 @@ export function closeCriticRound(options, deps, host) {
+     return refuse(host, "lineage", "close", "PREP-ROUND-LINEAGE-OPEN", `this round was finalized but its lineage is not registered yet${retry?.code === undefined ? "" : ` (cause ${retry.code}: ${String(retry.message ?? "").slice(0, 1200)})`}`,
+       `the Critic output is kept and the round is finalized: this is a typed retry, never a new dispatch. Fix the named cause and run the identical close command again, or run register-feature-package.mjs --root ${root} --add-review-lineage --packet ${state.packetId}, then commit the paths it prints`);
+   }
+-  let collected = collectRoundVerdict({ root, round: state, messageFile: options.messageFile, mergeFn: runCriticSplitMergeForRound });
++  let collected = collectRoundVerdict({ root, round: state, messageFile: options.messageFile, mergeFn: runCriticSplitMergeForRound, folder: options.folder });
+   // C72 W2-K1 (PO requirement 2026-11-29, B17): the recovery mode of this close. It is entered by the close itself, never by a file the caller writes: when the packet holds no usable Source return, the final
+   // message the Critic's own stop captured (lib/critic-round.mjs, written by hooks/critic-verdict-stop-check.mjs into the private packet directory) is replayed through the Source-return issuer and collected again.
+   let recovery = null;
+@@ -261,10 +261,14 @@ export function closeCriticRound(options, deps, host) {
+     const salvaged = salvageCapturedReturn({ root, round: state });
+     if (salvaged.ok && salvaged.replayed > 0) {
+       recovery = { used: true, reason: collected.code, input: "captured-final-message-of-the-critic-stop", replayed: salvaged.replayed };
+-      collected = collectRoundVerdict({ root, round: state, messageFile: options.messageFile, mergeFn: runCriticSplitMergeForRound });
++      collected = collectRoundVerdict({ root, round: state, messageFile: options.messageFile, mergeFn: runCriticSplitMergeForRound, folder: options.folder });
+     } else if (!salvaged.ok) collected = { ...collected, message: `${collected.message}; recovery tried and found nothing: ${salvaged.message}` };
+   }
+-  if (!collected.ok) return refuse(host, "collect", "close", collected.code, collected.message, "run the identical close command again once the named cause is fixed; nothing was written. The close enters its recovery mode itself when the Critic's own stop was captured; a new dispatch is the last resort");
++  if (!collected.ok) {
++    // C73 G8 (B17 rest): the repair names the ONE exact command of this round (the folder is the one the caller passed).
++    const closeLine = roundCloseCommand({ root, packetId: state.packetId, folder: options.folder, fs: fsOf(deps) });
++    return refuse(host, "collect", "close", collected.code, collected.message, `run ${closeLine === null ? "the identical close command" : `exactly ${closeLine}`} again once the named cause is fixed; nothing was written. The close enters its recovery mode itself when the Critic's own stop was captured; a new dispatch is the last resort`);
++  }
+   const fs = fsOf(deps);
+   let verdictPath;
+   try { verdictPath = JSON.parse(String(fs.readFileSync(resolve(root, state.requestPath), "utf8"))).verdictPath; } catch { verdictPath = null; }
+diff --git a/plugins/pipeline-core/scripts/critic-split-merge.mjs b/plugins/pipeline-core/scripts/critic-split-merge.mjs
+index ef14af0af1039d836de1627aef42fc8a6c4f4ecf..58b6a565ad5f74dcd77c7024add247f33d569705 100644
+--- a/plugins/pipeline-core/scripts/critic-split-merge.mjs
++++ b/plugins/pipeline-core/scripts/critic-split-merge.mjs
+@@ -26,6 +26,7 @@ import { fileURLToPath } from "node:url";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { criticNoRecordRoute, repairGrantCommandLine } from "../lib/dispatch-budget-notice.mjs";
+ import { criticSplitDigest, mergeSplitVerdicts } from "../lib/critic-split.mjs";
++import { roundCloseCommand } from "../lib/critic-round.mjs";
+ import { CRITIC_PO_EXCEPTION_KIND, verifyClearedCriticPoException } from "../lib/critic-po-exception.mjs";
+ import { readPrivateApprovals, resolveCriticalApprovalCommonDir } from "../lib/critical-action-authorization.mjs";
+ import { describeCriticStopNote, readAdmittedSplit, readCriticReturnProblems, readCriticSplitSourceReturns, readCriticStopNote, settleSplitReturns } from "../lib/critic-source-return.mjs";
+@@ -44,7 +45,7 @@ function childrenFromPacket(root, packetId) {
+   let records = [];
+   try { records = readCriticSplitSourceReturns({ controlRoot: packetsRoot, packetId }); } catch { records = []; }
+   const problems = problemText(readCriticReturnProblems({ controlRoot: packetsRoot, packetId }));
+-  if (records.length === 0) throw new MergeUsageError(`packet ${JSON.stringify(String(packetId).slice(0, 40))} holds no Critic Source return${problems};${describeCriticStopNote(readCriticStopNote({ controlRoot: packetsRoot }))} repair:${criticNoRecordRoute({ scriptPath: join(dirname(fileURLToPath(import.meta.url)), "dispatch-budget-grant.mjs"), rootDir: root })} The hand-fed form (--split <split file> and one --child <entryId>=<verdict file> per entry) labels the verdict caller-authored`, "CSM-PACKET-NO-RECORDS");
++  if (records.length === 0) throw new MergeUsageError(`packet ${JSON.stringify(String(packetId).slice(0, 40))} holds no Critic Source return${problems};${describeCriticStopNote(readCriticStopNote({ controlRoot: packetsRoot }))} repair:${criticNoRecordRoute({ scriptPath: join(dirname(fileURLToPath(import.meta.url)), "dispatch-budget-grant.mjs"), rootDir: root, closeLine: roundCloseCommand({ root, packetId }) })} The hand-fed form (--split <split file> and one --child <entryId>=<verdict file> per entry) labels the verdict caller-authored`, "CSM-PACKET-NO-RECORDS");
+   const digests = new Set(records.map((record) => record?.splitSha256));
+   const split = digests.size === 1 ? readAdmittedSplit(join(packetsRoot, packetId), [...digests][0]) : undefined;
+   if (split === undefined) throw new MergeUsageError(`the Source returns of packet ${packetId} do not bind one admitted split; repair: pass --split <split file> and one --child <entryId>=<verdict file> per entry`, "CSM-PACKET-SPLIT");

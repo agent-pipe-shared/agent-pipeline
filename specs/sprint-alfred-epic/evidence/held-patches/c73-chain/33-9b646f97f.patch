@@ -1,0 +1,635 @@
+diff --git a/plugins/pipeline-core/lib/governance-scope.mjs b/plugins/pipeline-core/lib/governance-scope.mjs
+index 01d8da5e2ccccfba80b98997893051875f5ad48e..52398359902308d6b26da3c1d611640f2d166eaa 100644
+--- a/plugins/pipeline-core/lib/governance-scope.mjs
++++ b/plugins/pipeline-core/lib/governance-scope.mjs
+@@ -205,18 +205,23 @@ function enrollmentHistory(ctx){
+   }
+   return retained;
+ }
+-export function createGovernanceScopeController({hostStateRoot=join(homedir(),'.local','state','agent-pipeline','activation')}={}){
++export function createGovernanceScopeController({hostStateRoot}={}){
+   // Sealed host constructor dependency. Do not populate this from tool JSON.
+-  const hostRoot=resolve(hostStateRoot),plans=new WeakMap(),positiveWitnesses=new Map();
+-  function storage(ctx){return ctx.common?join(ctx.common,'config'):join(hostRoot,ctx.scopeKey+'.json');}
++  // C73 G10a (HOMEDIR): the default host store is named at FIRST USE, never at import or construction, so a sandbox that cannot name a home directory still imports this module and observes a Git folder
++  // that has its own record; a use that needs the host store without one refuses with the typed GS-HOME-UNAVAILABLE.
++  let hostRootValue=null;
++  const hostRootDir=()=>{if(hostRootValue===null){let home=null;if(hostStateRoot===undefined){try{home=homedir();}catch{home=null;}if(typeof home!=='string'||home.length===0)fail('GS-HOME-UNAVAILABLE');}hostRootValue=resolve(hostStateRoot===undefined?join(home,'.local','state','agent-pipeline','activation'):hostStateRoot);}return hostRootValue;};
++  const plans=new WeakMap(),positiveWitnesses=new Map();
++  function storage(ctx){return ctx.common?join(ctx.common,'config'):join(hostRootDir(),ctx.scopeKey+'.json');}
+   // Private historical proof is not a second decision authority. Only an
+   // explicit sanctioned transaction writes it; it can preserve enforcement
+   // when Git's sole current-decision config cannot be read by a fresh hook.
+-  function proofPath(ctx){return join(hostRoot,ctx.scopeKey+'.git-proof.json');}
++  function proofPath(ctx){return join(hostRootDir(),ctx.scopeKey+'.git-proof.json');}
+   function readPositiveProof(root,rootIdentity){
+-    const path=proofPath({scopeKey:digest(root)});let scopedClaimObserved=false;
++    let path,scopedClaimObserved=false;
+     const proofContext={root,rootIdentity,scopeKey:digest(root),repositoryKind:'unavailable',common:null,commonIdentity:null,hostControlIdentity:null};
+     try{
++    const hostRoot=hostRootDir();path=proofPath({scopeKey:digest(root)});
+     if(physical(hostRoot,{missing:true,directory:true})===null)return null;
+     try{lstatSync(path);scopedClaimObserved=true;}catch(error){if(error.code==='ENOENT')return null;throw error;}
+     const raw=readOptional(path,{used:0},65536);if(!raw)fail('GS-PROOF-DRIFT');
+@@ -240,7 +245,7 @@ export function createGovernanceScopeController({hostStateRoot=join(homedir(),'.
+     try{
+       const data=Buffer.from(JSON.stringify(value)+'\n');let written=0;while(written<data.length){const n=writeSync(fd,data,written,data.length-written,null);if(n<=0)fail('GS-WRITE');written+=n;}fsyncSync(fd);closeSync(fd);fd=null;
+       const actual=readOptional(target,{used:0},65536);if(actual?.sha256!==prior?.sha256||actual&& !sameIdentity(actual.identity,prior.identity)||!sameIdentity(identity(physical(temporary)),fileIdentity))fail('GS-PROOF-DRIFT');
+-      renameSync(temporary,target);syncDirectory(hostRoot);if(!readPositiveProof(ctx.root,ctx.rootIdentity))fail('GS-PROOF-READBACK');
++      renameSync(temporary,target);syncDirectory(hostRootDir());if(!readPositiveProof(ctx.root,ctx.rootIdentity))fail('GS-PROOF-READBACK');
+     }finally{if(fd!==null)closeSync(fd);const st=physical(temporary,{missing:true});if(st&&sameIdentity(identity(st),fileIdentity))unlinkSync(temporary);}
+   }
+   function inspect(ctx){
+@@ -249,7 +254,7 @@ export function createGovernanceScopeController({hostStateRoot=join(homedir(),'.
+     let record=null,block=null;
+     if(raw){
+       if(ctx.common)({record,block}=configRecord(raw.text,ctx.scopeKey));
+-      else{privatePath(hostRoot,true);privatePath(path,false);try{record=JSON.parse(raw.text);}catch{fail('GS-RECORD');}}
++      else{privatePath(hostRootDir(),true);privatePath(path,false);try{record=JSON.parse(raw.text);}catch{fail('GS-RECORD');}}
+     }
+     if(record&&!recordValid(record,ctx))fail('GS-RECORD-BINDING');
+     const legacy=record?null:legacyObservation(ctx,budget);
+@@ -258,8 +263,23 @@ export function createGovernanceScopeController({hostStateRoot=join(homedir(),'.
+       if(!exact(value,["schema","root","rootIdentity","planSha256","phase"])||value.schema!=="pipeline.enrollment-git-removal-barrier.v1"||value.root!==ctx.root||!exact(value.rootIdentity,["dev","ino"])||!sameIdentity(value.rootIdentity,ctx.rootIdentity)||!/^[a-f0-9]{64}$/u.test(value.planSha256)||!["requested","created","retired"].includes(value.phase))fail("GS-GIT-CREATION-BARRIER");
+       if(value.phase!=="retired")return {ctx,path,raw,record,block,state:"declined",provenance:{kind:"enrollment-git-creation-removal-barrier",refs:[{path:".agent-pipeline/enrollment-git-creation-barrier.json",sha256:removal.sha256}]}};
+     }
++    // C73 G10a (S12 rest): a Git folder with no record of its own and no enrollment signal re-reads a decline made BEFORE `git init` (machine host store, same root).
++    const carried=!record&&legacy.kind==='none'&&ctx.common?preGitDecline(ctx):null;
++    if(carried)return {ctx,path,raw,record,block,state:'declined',provenance:carried,carried:true};
+     return {ctx,path,raw,record,block,state:record?.state??legacy.state,provenance:record?{kind:'explicit-local-decision',refs:[{path:ctx.common?'git-common-config':ctx.scopeKey+'.json',sha256:raw.sha256}]}:{kind:legacy.kind,refs:legacy.refs}};
+   }
++  // Read-only and fail-open to "no carried decline": only a valid `declined` record of this exact root (same path, same folder identity, no Git common identity yet) is carried, never an `active` one, and a damaged,
++  // missing or unreadable host store (no home directory included) is simply no decline. It never writes: the decline moves into Git config only when the user says it again (cleanOnly decline) or enrolls.
++  function preGitDecline(ctx){
++    try{
++      const hostRoot=hostRootDir();if(physical(hostRoot,{missing:true,directory:true})===null)return null;
++      const file=join(hostRoot,ctx.scopeKey+'.json'),raw=readOptional(file,{used:0});if(raw===null)return null;
++      privatePath(hostRoot,true);privatePath(file,false);
++      const record=JSON.parse(raw.text);
++      if(!recordValid(record,{...ctx,common:null,commonIdentity:null})||record.state!=='declined')return null;
++      return {kind:'explicit-local-decision',refs:[{path:ctx.scopeKey+'.json',sha256:raw.sha256}]};
++    }catch{return null;}
++  }
+   function observation(ctx,result,state=result?.state??'inactive',codes=[]){return freeze({schema:GOVERNANCE_SCOPE_SCHEMA,state,root:ctx?.root??null,scopeKey:ctx?.scopeKey??null,repositoryKind:ctx?.repositoryKind??'unavailable',provenance:result?.provenance??{kind:'none',refs:[]},diagnostics:codes,requiresEnforcement:['active','unverifiable-active'].includes(state),hintAllowed:state==='inactive'&&ctx!==null});}
+   function verifiedObservation(ctx,result,state=result?.state??'inactive',codes=[]){
+     // A bounded historical diagnostic witness, never a current decision. Its
+@@ -330,7 +350,8 @@ export function createGovernanceScopeController({hostStateRoot=join(homedir(),'.
+   }
+   // C73 S12: `cleanOnly` (decline only) binds the plan to a folder that has NEVER enrolled: apply refuses over any record, any legacy enrollment signal or an unverifiable
+   // state, so a user's decline of a fresh folder can never stand an enrolled root's guards down. It is a request flag, not part of the plan payload.
+-  const cleanInactive=o=>o.state==='inactive'&&o.record===null&&o.provenance.kind==='none';
++  // C73 G10a: a decline carried over `git init` is still a clean scope for saying "no" again (that write moves it into Git config); it never admits a decline over an active or legacy-active root.
++  const cleanInactive=o=>o.record===null&&(o.carried===true||o.state==='inactive'&&o.provenance.kind==='none');
+   function planDecision({rootDir,decision,by,cleanOnly=false}={}){
+     if(!['enroll','decline'].includes(decision)||typeof by!=='string'||!by.trim()||by.length>256||/[\x00-\x1f]/.test(by)||typeof cleanOnly!=='boolean'||cleanOnly&&decision!=='decline')fail('GS-DECISION');
+     const ctx=physicalContext(rootDir),before=inspect(ctx);const payload={schema:GOVERNANCE_DECISION_PLAN_SCHEMA,root:ctx.root,scopeKey:ctx.scopeKey,repositoryKind:ctx.repositoryKind,rootIdentity:ctx.rootIdentity,commonIdentity:ctx.commonIdentity,decision,by,preimageSha256:before.raw?.sha256??null};
+@@ -376,7 +397,7 @@ export function createGovernanceScopeController({hostStateRoot=join(homedir(),'.
+     }finally{if(fd!==null)closeSync(fd);if(locked){const actual=physical(lock,{missing:true});if(actual&&sameIdentity(identity(actual),lockIdentity))unlinkSync(lock);}}
+   }
+   function ensureHostRoot(){
+-    const full=resolve(hostRoot);let current=parse(full).root,createdRoot=false;
++    const hostRoot=hostRootDir(),full=resolve(hostRoot);let current=parse(full).root,createdRoot=false;
+     for(const name of full.slice(current.length).split(sep).filter(Boolean)){current=join(current,name);if(physical(current,{missing:true})===null){mkdirSync(current,{mode:0o700});syncDirectory(dirname(current));if(current===hostRoot)createdRoot=true;}physical(current,{directory:true});}
+     if(process.platform==='win32'&&createdRoot&&hardenWindowsPrivateDirectory(hostRoot).status!=='secure')fail('GS-PRIVATE-MODE');
+     privatePath(hostRoot,true);
+@@ -463,6 +484,14 @@ export function governanceScopeDiagnosticAction({rootDir}={},options={}){
+ }
+ const defaultController=createGovernanceScopeController();
+ export const observeGovernanceScope=options=>defaultController.observe(options);
++// C73 G10a (S12 rest): one typed status and one sentence per scope state. An enrollment record that cannot be verified is its own answer (`unverifiable-active`, the diagnostic code named, guards stay on), never "active";
++// a state this reader does not know is read the same way, never as active. Pure: reads only `state` and the first typed diagnostic of an observation.
++export function governanceScopeStatusText(observation){
++  const state=['active','inactive','declined','unverifiable-active'].includes(observation?.state)?observation.state:'unverifiable-active';
++  const first=Array.isArray(observation?.diagnostics)?observation.diagnostics[0]:null,code=typeof first==='string'&&/^GS-[A-Z0-9-]{1,60}$/u.test(first)?first:null;
++  const text={active:'The Pipeline is active for this folder: its enrollment record was read and verified.',inactive:'The Pipeline is not active for this folder: there is no enrollment record and no decline.',declined:'The Pipeline was declined for this folder: native work, no Pipeline gate, and the question is not asked again.','unverifiable-active':`An enrollment record exists for this folder but cannot be verified${code===null?'':` (${code})`}; the guards stay on and nothing was changed. Run the governance-scope diagnostic for this folder before anything is recorded.`}[state];
++  return {status:state,text};
++}
+ export const planGovernanceScopeDecision=options=>defaultController.planDecision(options);
+ export const applyGovernanceScopeDecision=(plan,options)=>defaultController.applyDecision(plan,options);
+ export const recordGovernanceEnrollmentAfterOnboarding=({controller=defaultController,...options}={})=>{
+diff --git a/plugins/pipeline-core/lib/governance-scope.test.mjs b/plugins/pipeline-core/lib/governance-scope.test.mjs
+index a9afab003b5d5262af76cb92c7c9f50dd2d8632b..518e08c31575d0893ba95a8501daf24dc09e7a94 100644
+--- a/plugins/pipeline-core/lib/governance-scope.test.mjs
++++ b/plugins/pipeline-core/lib/governance-scope.test.mjs
+@@ -278,8 +278,62 @@ test('C73-S12: a cleanOnly decline is recorded for a clean inactive folder, the
+  assert.equal(g.controller.observe({rootDir:g.root}).state,'active');
+ });
+ 
++// C73 G10a (AC-264; S12 rest, journey): a decline recorded while the folder is not yet a Git repository lives in the machine host store; `git init` moves the scope record to Git config, where
++// nothing was recorded. The decline must survive: observe re-reads it (read-only, declined only, only over a clean scope), a later yes enrolls through config, an enrollment signal or a damaged host record never carries it.
++test('C73-G10a journey: a decline in a plain folder survives git init, stays read-only, loses to a later yes, and is never carried over an enrollment signal or a damaged record',t=>{
++ const f=fixture(t),declined=f.controller.planDecision({rootDir:f.root,decision:'decline',by:'user-declined-onboarding',cleanOnly:true});
++ assert.equal(f.controller.applyDecision(declined,{activate:true,planSha256:declined.planSha256}).state,'declined');
++ runGit(f.root,['init','--initial-branch=main']);
++ const snapshot=files(f.base),after=f.controller.observe({rootDir:f.root});
++ assert.equal(after.repositoryKind,'git');assert.equal(after.state,'declined');assert.equal(after.requiresEnforcement,false);assert.equal(after.hintAllowed,false);
++ assert.notEqual(after.provenance.kind,'none');
++ assert.equal(createGovernanceScopeController({hostStateRoot:f.host}).observe({rootDir:f.root}).state,'declined');
++ assert.deepEqual(files(f.base),snapshot,'carrying the decline over writes nothing');
++ // the same decline said again after git init is idempotent and lands in Git config
++ const again=f.controller.planDecision({rootDir:f.root,decision:'decline',by:'user-declined-onboarding',cleanOnly:true});
++ assert.equal(f.controller.applyDecision(again,{activate:true,planSha256:again.planSha256}).state,'declined');
++ assert.match(runGit(f.root,['config','--local','--get',`agent-pipeline.activation-${after.scopeKey}.record`]),/"state":"declined"/u);
++ // a later yes wins over the carried decline
++ const g=fixture(t),gd=g.controller.planDecision({rootDir:g.root,decision:'decline',by:'user-declined-onboarding',cleanOnly:true});g.controller.applyDecision(gd,{activate:true,planSha256:gd.planSha256});
++ runGit(g.root,['init','--initial-branch=main']);assert.equal(g.controller.observe({rootDir:g.root}).state,'declined');
++ assert.equal(decide(g.controller,g.root,'enroll').state,'active');assert.equal(createGovernanceScopeController({hostStateRoot:g.host}).observe({rootDir:g.root}).state,'active');
++ // an enrollment signal beside the old decline: the decline is not carried (a decline never lowers an enrolled root)
++ const h=fixture(t),hd=h.controller.planDecision({rootDir:h.root,decision:'decline',by:'user-declined-onboarding',cleanOnly:true});h.controller.applyDecision(hd,{activate:true,planSha256:hd.planSha256});
++ runGit(h.root,['init','--initial-branch=main']);
++ put(h.root,'.agent-pipeline/onboarding-consent.json',JSON.stringify({schema:'pipeline.onboarding-consent-marker.v1',status:'consent-given-onboarding-incomplete',consentGivenAt:new Date().toISOString()})+'\n');
++ assert.equal(h.controller.observe({rootDir:h.root}).state,'active');
++ // a damaged host record is not a decline and never throws; a folder that never declined stays inactive after git init
++ const k=fixture(t),kd=k.controller.planDecision({rootDir:k.root,decision:'decline',by:'user-declined-onboarding',cleanOnly:true});k.controller.applyDecision(kd,{activate:true,planSha256:kd.planSha256});
++ const record=join(k.host,readdirSync(k.host).find(name=>name.endsWith('.json')));writeFileSync(record,'not json\n');
++ runGit(k.root,['init','--initial-branch=main']);const damaged=k.controller.observe({rootDir:k.root});assert.notEqual(damaged.state,'declined');assert.equal(damaged.requiresEnforcement,false);
++ const m=fixture(t);runGit(m.root,['init','--initial-branch=main']);assert.equal(m.controller.observe({rootDir:m.root}).state,'inactive');assert.equal(m.controller.observe({rootDir:m.root}).hintAllowed,true);
++});
++
++// C73 G10a (HOMEDIR): the home directory is read at first use, not at import, so a sandbox that cannot name a home still imports the module, observes an enrolled Git folder and an untouched one.
++test('C73-G10a: the module imports without a home directory; an enrolled folder is observed and an untouched one stays inactive',t=>{
++ const f=fixture(t,{git:true});decide(f.controller,f.root,'enroll');const plain=fixture(t,{git:true});
++ const script=join(f.base,'no-home-probe.mjs');
++ writeFileSync(script,["import os from 'node:os';import {syncBuiltinESMExports} from 'node:module';","os.homedir=()=>{throw new Error('home directory unavailable');};syncBuiltinESMExports();","const [,,url,enrolled,untouched]=process.argv;const m=await import(url);",
++  "const a=m.observeGovernanceScope({rootDir:enrolled}),b=m.observeGovernanceScope({rootDir:untouched});console.log(JSON.stringify({enrolled:a.state,untouched:b.state,hint:b.hintAllowed}));"].join('\n')+'\n');
++ const r=spawnSync(process.execPath,[script,new URL('./governance-scope.mjs',import.meta.url).href,f.root,plain.root],{encoding:'utf8',timeout:30000,shell:false,cwd:f.base});
++ assert.equal(r.status,0,r.stderr);assert.deepEqual(JSON.parse(r.stdout.trim().split('\n').at(-1)),{enrolled:'active',untouched:'inactive',hint:true});
++});
++
++// C73 G10a (S12 rest): an enrollment record that cannot be verified is its own typed status with its own text, never "active".
++test('C73-G10a: governanceScopeStatusText gives each state its own typed status and sentence; an unverifiable active record is not "active"',async()=>{
++ const lib=await import('./governance-scope.mjs');assert.equal(typeof lib.governanceScopeStatusText,'function');
++ const base={schema:'pipeline.governance-scope.v1',root:'/p',scopeKey:'k',repositoryKind:'git',provenance:{kind:'none',refs:[]},diagnostics:[]};
++ const text=state=>lib.governanceScopeStatusText({...base,state,diagnostics:state==='unverifiable-active'?['GS-RECORD-BINDING']:[]});
++ const rows=['active','inactive','declined','unverifiable-active'].map(text);
++ assert.deepEqual(rows.map(row=>row.status),['active','inactive','declined','unverifiable-active']);
++ assert.equal(new Set(rows.map(row=>row.text)).size,4);
++ assert.match(rows[3].text,/cannot be verified/u);assert.match(rows[3].text,/GS-RECORD-BINDING/u);assert.doesNotMatch(rows[3].text,/\bis active\b/u);
++ assert.match(rows[0].text,/\bis active\b/u);assert.doesNotMatch(rows[0].text,/cannot be verified/u);assert.match(rows[2].text,/declin/u);
++ assert.deepEqual(lib.governanceScopeStatusText({state:'surprise'}).status,'unverifiable-active','an unknown state is never read as active');
++});
++
+ // Each original sibling callback is registered individually; no envelope case.
+-if (completionCases.length !== 26) throw new Error("Required completion declared case count drift");
++if (completionCases.length !== 29) throw new Error("Required completion declared case count drift");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openCompletionDescriptor(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/lib/security-triage-receipt.mjs b/plugins/pipeline-core/lib/security-triage-receipt.mjs
+index 3fc462a9f4e8cf98e86b780c82f8edf02b059889..9a294c337c0d91456ab2855b1f8ba70f56251bcb 100644
+--- a/plugins/pipeline-core/lib/security-triage-receipt.mjs
++++ b/plugins/pipeline-core/lib/security-triage-receipt.mjs
+@@ -63,8 +63,21 @@ function evidenceDocument(root) {
+ 
+ const requiredInEvidence = (root) => { const { findings, execution } = evidenceDocument(root); return triageRequiredFindings(findings, execution); };
+ 
++/**
++ * C73 G10a (dismissal lifetime): a dismissal (`accepted-with-reason`) is not forever. The writer gives it `expiresAt` = the recording time plus this many days, and once that instant has passed the dismissal no
++ * longer closes its finding: the finding is open again (`untriagedFindings`), the dismissal line and the card row are gone, and the PO decides again. A `fixed` row has no lifetime. A row WITHOUT `expiresAt` was
++ * written before the bound existed; it keeps its earlier behaviour (no expiry is invented from `recordedAt`, so no old receipt turns into a time bomb) and it is re-decided only by recording it again.
++ * The bound is a per-row field, never a document key: the evidence-only follower check admits exactly the two keys of the closed document.
++ */
++export const TRIAGE_DISMISSAL_LIFETIME_DAYS = 90;
++const DAY_MS = 24 * 60 * 60 * 1000;
++const isoInstant = (value) => typeof value === "string" && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
+ const validReceipt = (entry) => entry !== null && typeof entry === "object" && ID_RE.test(entry.findingId ?? "") && TRIAGE_DECISIONS.includes(entry.decision)
+-  && typeof entry.reason === "string" && entry.reason.trim() !== "" && entry.reason.length <= MAX_REASON;
++  && typeof entry.reason === "string" && entry.reason.trim() !== "" && entry.reason.length <= MAX_REASON && (entry.expiresAt === undefined || isoInstant(entry.expiresAt));
++/** True for a dismissal whose lifetime bound has passed at `now`; a fixed row and a row without a bound never are. */
++const dismissalExpired = (entry, now) => entry.decision === "accepted-with-reason" && typeof entry.expiresAt === "string" && Date.parse(entry.expiresAt) <= now.getTime();
++/** The LATEST valid receipt of each finding: the file only appends, so the last row is the standing decision. */
++const latestReceipts = (root) => { const latest = new Map(); for (const entry of readTriageReceipts(root).receipts) latest.set(entry.findingId, entry); return latest; };
+ 
+ /** The valid receipts of the project; anything outside the closed shape (unreadable, another schema, a bad entry) is dropped and counted in `dropped`. */
+ export function readTriageReceipts(root) {
+@@ -75,16 +88,16 @@ export function readTriageReceipts(root) {
+   return { receipts, dropped: document.receipts.length - receipts.length };
+ }
+ 
+-/** The findings that need a receipt and have none. */
+-export function untriagedFindings(root) {
+-  const triaged = new Set(readTriageReceipts(root).receipts.map((entry) => entry.findingId));
++/** The findings that need a receipt and have none, or whose latest receipt is a dismissal that has expired (C73 G10a). */
++export function untriagedFindings(root, now = new Date()) {
++  const triaged = new Set([...latestReceipts(root)].filter(([, entry]) => !dismissalExpired(entry, now)).map(([findingId]) => findingId));
+   return requiredInEvidence(root).map((finding) => ({ id: securityFindingId(finding), tool: finding.tool, severity: finding.severity, rule: finding.rule, path: finding.path ?? null, line: finding.line ?? null })).filter((entry) => !triaged.has(entry.id));
+ }
+ 
+ /** The receipts of the project joined with their finding (rule, path) from the evidence, for the acceptance card; a receipt whose finding is gone keeps null rule and path. */
+-export function triageReceiptRows(root) {
++export function triageReceiptRows(root, now = new Date()) {
+   const byId = new Map(requiredInEvidence(root).map((finding) => [securityFindingId(finding), finding]));
+-  const rows = readTriageReceipts(root).receipts.map((entry) => ({ findingId: entry.findingId, rule: byId.get(entry.findingId)?.rule ?? null, path: byId.get(entry.findingId)?.path ?? null, decision: entry.decision, reason: entry.reason }));
++  const rows = readTriageReceipts(root).receipts.filter((entry) => !dismissalExpired(entry, now)).map((entry) => ({ findingId: entry.findingId, rule: byId.get(entry.findingId)?.rule ?? null, path: byId.get(entry.findingId)?.path ?? null, decision: entry.decision, reason: entry.reason }));
+   return rows.sort((a, b) => (a.rule === null) - (b.rule === null)); // stable: the receipts of the current scan first, so a bounded card shows them before older ones
+ }
+ 
+@@ -95,14 +108,13 @@ export function triageReceiptRows(root) {
+  */
+ export const TRIAGE_DISMISSAL_PREFIX = "dismissed security finding";
+ const MAX_CHECK_LINE = 200;
+-export function dismissalCheckLines(root) {
+-  const latest = new Map(); // the file only appends, so the LAST receipt of a finding is its standing decision: a later `fixed` retires an earlier dismissal
+-  for (const entry of readTriageReceipts(root).receipts) latest.set(entry.findingId, entry);
++export function dismissalCheckLines(root, now = new Date()) {
++  const latest = latestReceipts(root); // the file only appends, so the LAST receipt of a finding is its standing decision: a later `fixed` retires an earlier dismissal; C73 G10a: an expired dismissal is no standing dismissal
+   // C72 W3-CL2 (W1-F1 follow-up): a receipt whose finding left the CURRENT scan is retired, so the list (and its bound of 8) counts this close's dismissals, not every one ever recorded.
+   // Without readable scan evidence nothing can be said to have left it, so nothing is retired.
+   let current = null;
+   try { const document = JSON.parse(readFileSync(join(root, EVIDENCE_PATH), "utf8")); if (Array.isArray(document?.findings)) current = new Set(document.findings.map(securityFindingId)); } catch { current = null; }
+-  const lines = [...latest.values()].filter((entry) => entry.decision === "accepted-with-reason" && (current === null || current.has(entry.findingId))).map((entry) => {
++  const lines = [...latest.values()].filter((entry) => entry.decision === "accepted-with-reason" && !dismissalExpired(entry, now) && (current === null || current.has(entry.findingId))).map((entry) => {
+     const line = `${TRIAGE_DISMISSAL_PREFIX} ${entry.findingId} (${entry.decision}): ${entry.reason.replace(/[\u0000-\u001f\u007f\s]+/gu, " ").trim()}`;
+     return line.length > MAX_CHECK_LINE ? `${line.slice(0, MAX_CHECK_LINE - 3).trimEnd()}...` : line;
+   });
+@@ -119,16 +131,16 @@ export const MAX_ACCEPTED_TRIAGE_ENTRIES = 8;
+  * C73 S5a: the limit sentence, stated BEFORE the first receipt: null while the findings still open plus the dismissals already standing fit the limit, otherwise the count, the limit and how many findings must
+  * be fixed (a finding that left the scan is no dismissal) so that at most the limit are accepted. The same text serves the scan's pending lines, the close's triage stop and the recording warning.
+  */
+-export function triageLimitSentence(root) {
+-  const open = untriagedFindings(root).length;
+-  const standing = dismissalCheckLines(root).length;
++export function triageLimitSentence(root, now = new Date()) {
++  const open = untriagedFindings(root, now).length;
++  const standing = dismissalCheckLines(root, now).length;
+   if (open + standing <= MAX_ACCEPTED_TRIAGE_ENTRIES) return null;
+   return `${open} findings need triage; acceptance admits at most ${MAX_ACCEPTED_TRIAGE_ENTRIES} accepted-with-reason entries${standing > 0 ? ` (${standing} already recorded)` : ""}: fix at least ${open + standing - MAX_ACCEPTED_TRIAGE_ENTRIES} of them, or the acceptance cannot list every dismissal`;
+ }
+ 
+ /** C73 S5a: the sentence for a receipt that has just been recorded past the limit (null while the dismissals standing in the current scan fit): the receipt stays recorded, the acceptance cannot list it. */
+-export function triageLimitExceededSentence(root) {
+-  const standing = dismissalCheckLines(root).length;
++export function triageLimitExceededSentence(root, now = new Date()) {
++  const standing = dismissalCheckLines(root, now).length;
+   if (standing <= MAX_ACCEPTED_TRIAGE_ENTRIES) return null;
+   return `${standing} accepted-with-reason entries are recorded, but acceptance admits at most ${MAX_ACCEPTED_TRIAGE_ENTRIES}: fix at least ${standing - MAX_ACCEPTED_TRIAGE_ENTRIES} of those findings (a finding that left the scan is no dismissal), or the close stops with ONESHOT-TRIAGE-RECEIPTS-OVERFLOW`;
+ }
+@@ -145,7 +157,8 @@ export function recordTriageReceipts({ root, findingIds, decision, reason, now =
+   for (const findingId of ids) if (!ID_RE.test(findingId ?? "")) throw new TriageError("TRIAGE-FINDING-ID", `The finding id must look like sf-<16 hex digits>, as printed by the open item (got: ${String(findingId).slice(0, 40)}).`);
+   const known = requiredInEvidence(root).map(securityFindingId);
+   for (const findingId of ids) if (!known.includes(findingId)) throw new TriageError("TRIAGE-UNKNOWN-FINDING", `${findingId} is not a finding of ${EVIDENCE_PATH} that needs a receipt (${known.length === 0 ? "none does" : `known: ${known.join(", ")}`}); nothing was recorded.`);
+-  const receipts = ids.map((findingId) => ({ findingId, decision, reason: reason.trim(), recordedAt: now.toISOString() }));
++  const expiresAt = decision === "accepted-with-reason" ? new Date(now.getTime() + TRIAGE_DISMISSAL_LIFETIME_DAYS * DAY_MS).toISOString() : null; // C73 G10a: a dismissal carries its lifetime bound
++  const receipts = ids.map((findingId) => ({ findingId, decision, reason: reason.trim(), recordedAt: now.toISOString(), ...(expiresAt === null ? {} : { expiresAt }) }));
+   const path = join(root, SECURITY_TRIAGE_RECEIPTS_PATH);
+   mkdirSync(dirname(path), { recursive: true });
+   const document = { schema: SECURITY_TRIAGE_RECEIPT_SCHEMA, receipts: [...readTriageReceipts(root).receipts, ...receipts] };
+diff --git a/plugins/pipeline-core/lib/security-triage-receipt.test.mjs b/plugins/pipeline-core/lib/security-triage-receipt.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..99f2322f2944f6ed720bf45a4d8b94f61147813d
+--- /dev/null
++++ b/plugins/pipeline-core/lib/security-triage-receipt.test.mjs
+@@ -0,0 +1,83 @@
++// SPDX-License-Identifier: SUL-1.0
++// C73 G10a (AC-264 is the closest accepted criterion; PRD and Spec unchanged): a dismissal (`accepted-with-reason`) carries a lifetime bound and an expired one is re-shown.
++// The bound is a per-row `expiresAt` (never a new document key: the evidence-only check of critic-evidence-carry admits exactly the two keys of the closed document shape). A row
++// without it is a row written before the bound existed; it keeps today's behaviour, so no old receipt becomes a time bomb. `now` is injectable, like the `expires` of the scanner exceptions.
++import assert from "node:assert/strict";
++import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { test } from "node:test";
++
++const lib = await import("./security-triage-receipt.mjs");
++const DAY = 24 * 60 * 60 * 1000;
++const T0 = new Date("2026-11-30T10:00:00.000Z");
++const FINDINGS = [
++  { tool: "semgrep", rule: "pipeline-default-dom-sink", severity: "high", path: "src/a.js", line: 3 },
++  { tool: "semgrep", rule: "pipeline-default-sql-string-build", severity: "medium", path: "src/db.js", line: 9 },
++];
++
++function project(t) {
++  const root = mkdtempSync(join(tmpdir(), "triage-lifetime-"));
++  t.after(() => rmSync(root, { recursive: true, force: true }));
++  mkdirSync(join(root, "evidence"), { recursive: true });
++  writeFileSync(join(root, "evidence", "security-latest.json"), JSON.stringify({ findings: FINDINGS, execution: null }));
++  return root;
++}
++const ids = FINDINGS.map((finding) => lib.securityFindingId(finding));
++const writeRows = (root, rows) => { mkdirSync(join(root, "project"), { recursive: true }); writeFileSync(join(root, lib.SECURITY_TRIAGE_RECEIPTS_PATH), `${JSON.stringify({ schema: lib.SECURITY_TRIAGE_RECEIPT_SCHEMA, receipts: rows })}\n`); };
++const row = (findingId, decision, extra = {}) => ({ findingId, decision, reason: "reviewed", recordedAt: "2026-11-01T00:00:00.000Z", ...extra });
++const openIds = (root, now) => lib.untriagedFindings(root, now).map((entry) => entry.id).sort();
++
++test("C73 G10a: the writer gives a dismissal an expiry from the injected clock and leaves a fixed finding without one", (t) => {
++  const root = project(t);
++  const written = lib.recordTriageReceipts({ root, findingIds: [ids[0]], decision: "accepted-with-reason", reason: "bound parameters", now: T0 });
++  assert.equal(typeof lib.TRIAGE_DISMISSAL_LIFETIME_DAYS, "number", "the lifetime is one named constant");
++  assert.ok(lib.TRIAGE_DISMISSAL_LIFETIME_DAYS >= 1);
++  assert.equal(written[0].expiresAt, new Date(T0.getTime() + lib.TRIAGE_DISMISSAL_LIFETIME_DAYS * DAY).toISOString());
++  const fixed = lib.recordTriageReceipts({ root, findingIds: [ids[1]], decision: "fixed", reason: "replaced", now: T0 });
++  assert.equal(Object.hasOwn(fixed[0], "expiresAt"), false, "a fixed finding has no lifetime");
++  const stored = JSON.parse(readFileSync(join(root, lib.SECURITY_TRIAGE_RECEIPTS_PATH), "utf8"));
++  assert.deepEqual(Object.keys(stored).sort(), ["receipts", "schema"], "the document keeps exactly its two keys");
++  assert.equal(lib.readTriageReceipts(root).receipts.length, 2);
++});
++
++test("C73 G10a: an expired dismissal is re-shown as an open finding and drops out of the dismissal list; before its expiry nothing changes", (t) => {
++  const root = project(t);
++  lib.recordTriageReceipts({ root, findingIds: ids, decision: "accepted-with-reason", reason: "bound parameters", now: T0 });
++  const inside = new Date(T0.getTime() + (lib.TRIAGE_DISMISSAL_LIFETIME_DAYS - 1) * DAY);
++  const after = new Date(T0.getTime() + (lib.TRIAGE_DISMISSAL_LIFETIME_DAYS + 1) * DAY);
++  assert.deepEqual(openIds(root, inside), []);
++  assert.equal(lib.dismissalCheckLines(root, inside).length, 2);
++  assert.deepEqual(openIds(root, after), [...ids].sort(), "both dismissals are open again");
++  assert.deepEqual(lib.dismissalCheckLines(root, after), [], "an expired dismissal is no standing dismissal");
++  assert.equal(lib.triageReceiptRows(root, after).length, 0, "the acceptance card lists only standing receipts");
++  assert.equal(lib.triageLimitSentence(root, after), null);
++});
++
++test("C73 G10a: the LATEST receipt of a finding decides; a later fixed closes an expired dismissal, a later fresh dismissal renews it, a later expired one re-opens a fixed", (t) => {
++  const root = project(t);
++  const expired = new Date(T0.getTime() + 400 * DAY);
++  const old = row(ids[0], "accepted-with-reason", { recordedAt: T0.toISOString(), expiresAt: new Date(T0.getTime() + DAY).toISOString() });
++  writeRows(root, [old, row(ids[0], "fixed"), row(ids[1], "fixed"), row(ids[1], "accepted-with-reason", { recordedAt: T0.toISOString(), expiresAt: new Date(T0.getTime() + DAY).toISOString() })]);
++  assert.deepEqual(openIds(root, expired), [ids[1]], "ids[0]: dismissal then fixed is closed; ids[1]: fixed then an expired dismissal is open again");
++  writeRows(root, [old, row(ids[0], "accepted-with-reason", { recordedAt: expired.toISOString(), expiresAt: new Date(expired.getTime() + 30 * DAY).toISOString() })]);
++  assert.deepEqual(openIds(root, expired).includes(ids[0]), false, "a fresh dismissal after an expired one renews it");
++});
++
++test("C73 G10a: a row without an expiry (written before the bound existed) never expires, and a row with an unreadable expiry is dropped and counted", (t) => {
++  const root = project(t);
++  const far = new Date(T0.getTime() + 3650 * DAY);
++  writeRows(root, [row(ids[0], "accepted-with-reason"), row(ids[1], "accepted-with-reason", { expiresAt: "next week" })]);
++  assert.equal(lib.readTriageReceipts(root).dropped, 1);
++  assert.deepEqual(openIds(root, far), [ids[1]], "the legacy row still dismisses, the row with the bad expiry is no receipt");
++  assert.equal(lib.dismissalCheckLines(root, far).length, 1);
++});
++
++test("C73 G10a: the expiry bounds only the dismissal count of the acceptance limit: expired dismissals stop counting toward the 8", (t) => {
++  const root = project(t);
++  const rows = ids.map((findingId) => row(findingId, "accepted-with-reason", { recordedAt: T0.toISOString(), expiresAt: new Date(T0.getTime() + DAY).toISOString() }));
++  writeRows(root, rows);
++  assert.equal(lib.dismissalCheckLines(root, T0).length, 2);
++  assert.equal(lib.dismissalCheckLines(root, new Date(T0.getTime() + 2 * DAY)).length, 0);
++  assert.equal(lib.triageLimitExceededSentence(root, new Date(T0.getTime() + 2 * DAY)), null);
++});
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-approve-push-proof-path.test.mjs b/plugins/pipeline-core/scripts/pipeline-state-approve-push-proof-path.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..da705093aa30021f78832fc399672c195bd1cfa6
+--- /dev/null
++++ b/plugins/pipeline-core/scripts/pipeline-state-approve-push-proof-path.test.mjs
+@@ -0,0 +1,82 @@
++// SPDX-License-Identifier: SUL-1.0
++// C73 G10a (C66 rest; AC-264 is the closest accepted criterion, PRD and Spec unchanged). `approve-push` compares the three proof flags with the printed scratch-mirror paths by meaning (C72 W4-E3, W6-FL: separators,
++// drive-letter case; a spelling-only difference is named and never admitted). What was left: a flag set that mixes the mirror with another path fell through to the external route and was refused with the
++// false cause `inside-repository` ("never a copy kept in the project"), although the real cause is that ONE flag does not name the printed mirror path. The refusal now names which flag and which path was expected.
++// Nothing is admitted that was refused before: the answer only changes the cause of a refusal. The cause carries flag NAMES only, never the path the caller typed.
++import assert from "node:assert/strict";
++import { mkdtempSync, rmSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { spawnSync } from "node:child_process";
++import { test } from "node:test";
++
++const c344 = await import("./pipeline-state-c34-4.mjs");
++const c3411 = await import("./pipeline-state-c34-11.mjs");
++const { criticalScratchArtifactPaths } = await import("./po-human-approval.mjs");
++
++const MIRROR = Object.freeze({
++  request: "C:\\Users\\tester\\repo\\private\\mirror\\push-request.json",
++  authority: "C:\\Users\\tester\\repo\\private\\mirror\\push-authority.json",
++  proof: "C:\\Users\\tester\\repo\\private\\mirror\\push-proof.json",
++});
++const OTHER = "C:\\Users\\tester\\keys\\elsewhere.json";
++const flags = (over = {}) => ({ "proof-request": MIRROR.request, "proof-authority": MIRROR.authority, proof: MIRROR.proof, ...over });
++
++test("C73 G10a: the mismatch refusal names every flag that is off the printed mirror path, in flag order, and nothing else", () => {
++  assert.equal(typeof c344.mirrorMismatchRefusal, "function");
++  const one = c344.mirrorMismatchRefusal(flags({ proof: OTHER }), MIRROR, "win32");
++  assert.deepEqual(one, { ok: false, code: "CRITICAL-PROOF-EXTERNAL-PATH", cause: "mirror-mismatch:proof" });
++  const two = c344.mirrorMismatchRefusal(flags({ "proof-authority": OTHER, proof: "scratch/proof.json" }), MIRROR, "win32");
++  assert.equal(two?.cause, "mirror-mismatch:proof-authority,proof");
++  assert.equal(JSON.stringify(two).includes("elsewhere"), false, "the path the caller typed is never echoed into the cause");
++  assert.equal(c344.mirrorMismatchRefusal(flags({ "proof-request": undefined }), MIRROR, "win32")?.cause, "mirror-mismatch:proof-request", "a missing flag of a mirror set is a flag that is off the mirror");
++  assert.equal(c344.mirrorMismatchRefusal(flags({ "proof-authority": MIRROR.request }), MIRROR, "win32")?.cause, "mirror-mismatch:proof-authority", "a flag carrying another mirror file is off its own mirror path");
++});
++
++test("C73 G10a: the same meaning is not a mismatch, and a set that never touched the mirror keeps the external route", () => {
++  const slashes = (value) => value.replaceAll("\\", "/");
++  assert.equal(c344.mirrorMismatchRefusal(flags(), MIRROR, "win32"), null, "the exact set");
++  assert.equal(c344.mirrorMismatchRefusal({ "proof-request": slashes(MIRROR.request), "proof-authority": MIRROR.authority.replace(/^C:/u, "c:"), proof: MIRROR.proof }, MIRROR, "win32"), null, "other spellings of the same meaning match");
++  const external = { "proof-request": "C:\\keys\\r.json", "proof-authority": "C:\\keys\\trust-policy.json", proof: "C:\\keys\\p.json" };
++  assert.equal(c344.mirrorMismatchRefusal(external, MIRROR, "win32"), null, "three external paths: the external route judges them as before");
++  assert.equal(c344.mirrorMismatchRefusal({}, MIRROR, "win32"), null, "no flag at all");
++});
++
++test("C73 G10a: the spelling-only answer still wins over the mismatch answer, and a mismatch is still a refusal (never an admission)", () => {
++  const upperFolder = (value) => value.replace("\\private\\", "\\PRIVATE\\");
++  const spelled = flags({ proof: upperFolder(MIRROR.proof) });
++  assert.equal(c344.mirrorSpellingOnlyRefusal(spelled, MIRROR, "win32")?.cause, "spelling-only");
++  assert.equal(c344.proofFlagsMatchMirror(flags({ proof: OTHER }), MIRROR, "win32"), false);
++  assert.equal(c344.mirrorMismatchRefusal(flags({ proof: OTHER }), MIRROR, "win32").ok, false);
++});
++
++test("C73 G10a: the refusal text names the flag and the expected path of a mixed set, and keeps the true cause of every other refusal", () => {
++  const hint = c3411.criticalProofRefusalHint("CRITICAL-PROOF-EXTERNAL-PATH", "", MIRROR, "mirror-mismatch:proof-authority,proof");
++  assert.match(hint, /Cause: mirror-mismatch\./u);
++  assert.ok(hint.includes(`--proof-authority is not ${MIRROR.authority}`), hint);
++  assert.ok(hint.includes(`--proof is not ${MIRROR.proof}`), hint);
++  assert.equal(hint.includes(`--proof-request is not`), false, "a flag that matched is not blamed");
++  assert.doesNotMatch(hint, /inside-repository|never a copy kept in the project/u, "the false cause is gone");
++  assert.match(hint, /one set, never mixed/u, "the base text stays");
++  assert.match(c3411.criticalProofRefusalHint("CRITICAL-PROOF-EXTERNAL-PATH", "", MIRROR, "inside-repository"), /Cause: inside-repository\./u, "the true cause keeps its text");
++  const open = c3411.criticalProofRefusalHint("CRITICAL-PROOF-EXTERNAL-PATH", "", null, "mirror-mismatch:proof");
++  assert.doesNotMatch(open, /Cause: mirror-mismatch/u, "without a mirror there is nothing to name; the refusal degrades to the plain text");
++  assert.equal(c3411.criticalProofRefusalHint("CRITICAL-PROOF-EXTERNAL-PATH", "", MIRROR, "mirror-mismatch:proof; rm -rf").includes("rm -rf"), false, "an unknown flag token is never printed");
++  assert.doesNotMatch(c3411.criticalProofRefusalHint("CRITICAL-ACTION-PROOF-EXPIRED", "", MIRROR, "mirror-mismatch:proof"), /Cause: mirror-mismatch/u, "only the external-path refusal carries a cause");
++});
++
++test("C73 G10a: through the real mirror route a mixed set is refused with the mismatch cause, three external paths are left to the external route, and the exact set is still taken", (t) => {
++  const dir = mkdtempSync(join(tmpdir(), "proof-path-"));
++  t.after(() => rmSync(dir, { recursive: true, force: true }));
++  const git = spawnSync("git", ["init", "--initial-branch=main", dir], { encoding: "utf8", shell: false });
++  assert.equal(git.status, 0, git.stderr);
++  assert.equal(typeof c344.localMirrorScratchArtifacts, "function");
++  const mirror = criticalScratchArtifactPaths(dir, join(dir, ".git"), "push");
++  const exact = { "proof-request": mirror.request, "proof-authority": mirror.authority, proof: mirror.proof };
++  const mixed = c344.localMirrorScratchArtifacts(dir, { ...exact, proof: join(tmpdir(), "elsewhere-proof.json") }, "push");
++  assert.deepEqual(mixed, { ok: false, code: "CRITICAL-PROOF-EXTERNAL-PATH", cause: "mirror-mismatch:proof" });
++  assert.equal(c344.localMirrorScratchArtifacts(dir, { "proof-request": join(tmpdir(), "a.json"), "proof-authority": join(tmpdir(), "b.json"), proof: join(tmpdir(), "c.json") }, "push"), null, "an all-external set is not this route's business");
++  const taken = c344.localMirrorScratchArtifacts(dir, exact, "push");
++  assert.notEqual(taken, null, "the exact mirror set takes the mirror route (here it stops at the missing key anchor, after the path check)");
++  assert.equal(taken.cause, undefined);
++});
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-11.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-11.mjs
+index 78b687fcc3e8fecb7d0b23767896bc24d51ec6ea..59eea96d606a9615ea625bcf45f79ccf80223cd3 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-11.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-11.mjs
+@@ -855,7 +855,13 @@ export function expiredMirrorNote({ dir, kind, code }) {
+ /** C67 TB2: `cause` is the typed trigger the CRITICAL-PROOF-EXTERNAL-PATH refusal carried (`verified.cause`); it adds the one repair for that trigger. */
+ export function criticalProofRefusalHint(code, renewal = "", mirror = null, cause = undefined) {
+   const base = criticalProofRefusalBase(code, renewal, mirror);
+-  return code === "CRITICAL-PROOF-EXTERNAL-PATH" && typeof cause === "string" && Object.hasOwn(EXTERNAL_PATH_CAUSE_HINTS, cause) ? base + EXTERNAL_PATH_CAUSE_HINTS[cause] : base;
++  if (code === "CRITICAL-PROOF-EXTERNAL-PATH" && typeof cause === "string" && Object.hasOwn(EXTERNAL_PATH_CAUSE_HINTS, cause)) return base + EXTERNAL_PATH_CAUSE_HINTS[cause];
++  // C73 G10a (C66 rest): `mirror-mismatch:<flag>[,<flag>...]` names the flags that are off the printed mirror path and the path each was expected to name (flag names are a closed set; the caller's own text is never echoed).
++  const named = code === "CRITICAL-PROOF-EXTERNAL-PATH" && typeof cause === "string" && mirror !== null ? /^mirror-mismatch:((?:proof-request|proof-authority|proof)(?:,(?:proof-request|proof-authority|proof))*)$/u.exec(cause) : null;
++  const expected = { "proof-request": mirror?.request, "proof-authority": mirror?.authority, proof: mirror?.proof };
++  return named !== null && named[1].split(",").every((flag) => typeof expected[flag] === "string")
++    ? `${base} Cause: mirror-mismatch. ${named[1].split(",").map((flag) => `--${flag} is not ${expected[flag]}`).join("; ")}. Repair: pass all three flags exactly as the mirror above, or all three external paths the signing step printed; a flag naming another file is never accepted.`
++    : base;
+ }
+ 
+ function criticalProofRefusalBase(code, renewal, mirror) {
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-4.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-4.mjs
+index 2b0090578871cd08d7fca0a911fa7c35d28ffe73..11b2d0059705b39210a74186ae4563156dcbdaa6 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-4.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-4.mjs
+@@ -738,6 +738,18 @@ export function mirrorSpellingOnlyRefusal(flags, expected, platform = process.pl
+     ? { ok: false, code: "CRITICAL-PROOF-EXTERNAL-PATH", cause: "spelling-only" } : null;
+ }
+ 
++/**
++ * C73 G10a (C66 rest): a flag set that uses the printed mirror for SOME flags and another path for the rest used to fall through to the external route and be refused as `inside-repository` ("never a copy kept in the
++ * project"), which is not what is wrong. The real cause is that the flags named here do not name the printed mirror path (by meaning, as proofPathSameMeaning reads it). The cause carries the flag NAMES only
++ * (`mirror-mismatch:proof-authority,proof`), never what the caller typed; the hint prints the expected path. A set that matches no mirror path at all is the external route's business and answers null, as does a
++ * set that matches all three. It only names the cause of a refusal: nothing that was refused is admitted.
++ */
++export function mirrorMismatchRefusal(flags, expected, platform = process.platform) {
++  const rows = [["proof-request", expected.request], ["proof-authority", expected.authority], ["proof", expected.proof]];
++  const off = rows.filter(([name, printed]) => !proofPathSameMeaning(flags?.[name], printed, platform)).map(([name]) => name);
++  return off.length > 0 && off.length < rows.length ? { ok: false, code: "CRITICAL-PROOF-EXTERNAL-PATH", cause: `mirror-mismatch:${off.join(",")}` } : null;
++}
++
+ function localPushScratchJson(dir, value, expectedPath) {
+   if (!proofPathSameMeaning(value, expectedPath)) {
+     return { ok: false, code: "CRITICAL-PROOF-SCRATCH-PATH" };
+@@ -765,11 +777,11 @@ function repoScopedPushKeyAnchor(dir, gitCommonDir) {
+   } catch { return null; }
+ }
+ 
+-function localMirrorScratchArtifacts(dir, flags, kind) {
++export function localMirrorScratchArtifacts(dir, flags, kind) {
+   const common = defaultGitCommonDir(dir);
+   if (!common.ok) return null;
+   const expected = criticalScratchArtifactPaths(dir, common.path, kind);
+-  if (!proofFlagsMatchMirror(flags, expected)) return mirrorSpellingOnlyRefusal(flags, expected);
++  if (!proofFlagsMatchMirror(flags, expected)) return mirrorSpellingOnlyRefusal(flags, expected) ?? mirrorMismatchRefusal(flags, expected);
+   const anchor = repoScopedPushKeyAnchor(dir, common.path);
+   if (anchor === null) return { ok: false, code: "CRITICAL-PROOF-LOCAL-ANCHOR-UNAVAILABLE" };
+   const request = localPushScratchJson(dir, flags["proof-request"], expected.request);
+diff --git a/plugins/pipeline-core/scripts/security-scan-cli-support.mjs b/plugins/pipeline-core/scripts/security-scan-cli-support.mjs
+index d9840d5ceee812e1cb701ad7ddd74009583759a7..a2a2ea80d20e2ae2661f6edf05eb3a40ab581770 100644
+--- a/plugins/pipeline-core/scripts/security-scan-cli-support.mjs
++++ b/plugins/pipeline-core/scripts/security-scan-cli-support.mjs
+@@ -747,3 +747,39 @@ export function capabilityPlanFacts(rootDir, { env = process.env, platform = pro
+     return { active: true, source, required: plan.required, missing };
+   } catch { return { active: false }; }
+ }
++
++/**
++ * C72 W2-SEC (C46) + C73 G10a: what the v2 verdict (the exit authority) found, one list per answer so a missing required capability is never read as a pass: passed, not applicable (nothing to scan), skipped (an
++ * optional capability whose tool should have run but is unavailable: the verdict reads it "not-applicable" and names it in `skippedCapabilities`), and required-capability-missing with the capability, its tool, the
++ * reason it did not run and why it is required. A skipped capability is never listed as not applicable. Pure; null without a coverage record.
++ */
++function coverageAnswers(verdictDoc) {
++  const coverage = verdictDoc?.coverage;
++  if (!coverage) return null;
++  const skippedReasons = verdictDoc.skippedCapabilities !== null && typeof verdictDoc.skippedCapabilities === "object" ? verdictDoc.skippedCapabilities : {};
++  const skipped = coverage.notApplicable.filter((id) => Object.hasOwn(skippedReasons, id));
++  return { coverage, skippedReasons, skipped, notApplicable: coverage.notApplicable.filter((id) => !skipped.includes(id)) };
++}
++export function formatV2CoverageLines(verdictDoc) {
++  const answers = coverageAnswers(verdictDoc);
++  if (answers === null) return [];
++  const { coverage, skipped, notApplicable, skippedReasons } = answers;
++  const list = (items) => (items.length === 0 ? "none" : items.join(", "));
++  const lines = ["v2 security coverage (the verdict below is the exit authority):",
++    `  passed: ${list(coverage.passed)}`,
++    `  not applicable: ${list(notApplicable)}`];
++  if (skipped.length > 0) lines.push(`  skipped (tool unavailable): ${skipped.map((id) => `${id} (${skippedReasons[id] ?? "no reason recorded"})`).join(", ")}`);
++  lines.push(`  required-capability-missing: ${list(coverage.requiredCapabilityMissing.map((item) => item.capabilityId))}`);
++  for (const item of coverage.requiredCapabilityMissing) lines.push(`    ${item.capabilityId} (${item.tool ?? "no tool"}): ${item.reason ?? "no reason recorded"} -- ${item.why}`);
++  if (coverage.other.length > 0) lines.push(`  other: ${list(coverage.other.map((item) => `${item.capabilityId}=${item.outcome}`))}`);
++  return lines;
++}
++
++/** C73 G10a (C46 rest): the same four answers as ONE line, the security line a close or an acceptance card can print; null without a coverage record. */
++export function formatSecurityCoverageLine(verdictDoc) {
++  const answers = coverageAnswers(verdictDoc);
++  if (answers === null) return null;
++  const list = (items) => (items.length === 0 ? "none" : items.join(", "));
++  const { coverage, skipped, notApplicable } = answers;
++  return `Security coverage -- passed: ${list(coverage.passed)}; not applicable: ${list(notApplicable)}; skipped (tool unavailable): ${list(skipped)}; required but missing: ${list(coverage.requiredCapabilityMissing.map((item) => item.capabilityId))}${coverage.other.length > 0 ? `; other: ${list(coverage.other.map((item) => `${item.capabilityId}=${item.outcome}`))}` : ""}`;
++}
+diff --git a/plugins/pipeline-core/scripts/security-scan.mjs b/plugins/pipeline-core/scripts/security-scan.mjs
+index 4a572be81103bbbcfde3f4baa0ffe6def9a86380..e21b3926697800fa87808aac9c8be061e8940405 100644
+--- a/plugins/pipeline-core/scripts/security-scan.mjs
++++ b/plugins/pipeline-core/scripts/security-scan.mjs
+@@ -21,9 +21,11 @@ import { blockingTrivyFindingFilter, formatTrivyBaselineLines, TRIVY_BASELINE_SC
+ import { evaluateAllCapabilities, aggregateVerdict, projectRunOutcomeToControlResult, validateSecurityEvidenceV2, SECURITY_EVIDENCE_V2_SCHEMA, FINDING_SEVERITIES } from "../lib/security-evidence-evaluator.mjs";
+ import { buildCapabilityPlan } from "../lib/security-capability-plan-builder.mjs";
+ import { resolveApplicableControls } from "../lib/security-policy-resolver.mjs";
+-import { DEFAULT_CONTROL_CATALOG_PATH, DEFAULT_TIMEOUT_MS, capabilityPlanFacts, SCANNER_DEFS, buildAdapterConfig, canonicalJson, cleanupCandidateSnapshot, describePlanSource, describeRuleSet, fileSha256, formatRuleSetLines, isNonEmptyStr, infrastructureInputFromFiles, isScannerEnabled, materializeCandidate, observeCandidate, relativizeEvidencePaths, resolveBlockOn, resolveCommit, resolveEvidenceRoot, resolveGovernancePoliciesPath, resolveProjectName, runChildProcessPreflight, sameCandidate, scannerEntry, securityPolicyBinding, semgrepBaselineStep, sha256, suiteCapabilityIds, trivyBaselineStep } from "./security-scan-cli-support.mjs";
++import { DEFAULT_CONTROL_CATALOG_PATH, DEFAULT_TIMEOUT_MS, capabilityPlanFacts, SCANNER_DEFS, buildAdapterConfig, canonicalJson, cleanupCandidateSnapshot, describePlanSource, describeRuleSet, fileSha256, formatRuleSetLines, formatSecurityCoverageLine, formatV2CoverageLines, isNonEmptyStr, infrastructureInputFromFiles, isScannerEnabled, materializeCandidate, observeCandidate, relativizeEvidencePaths, resolveBlockOn, resolveCommit, resolveEvidenceRoot, resolveGovernancePoliciesPath, resolveProjectName, runChildProcessPreflight, sameCandidate, scannerEntry, securityPolicyBinding, semgrepBaselineStep, sha256, suiteCapabilityIds, trivyBaselineStep } from "./security-scan-cli-support.mjs";
+ 
+ export { describePlanSource, formatRuleSetLines, resolveEvidenceRoot, runChildProcessPreflight, sameCandidate } from "./security-scan-cli-support.mjs";
++// C72 W2-SEC (C46) + C73 G10a: the v2 coverage lists and the one-line security status live in the support file (this file is at its line bound); they are the same exports as before.
++export { formatSecurityCoverageLine, formatV2CoverageLines } from "./security-scan-cli-support.mjs";
+ 
+ /** C72 W3-CL2 (B23): the required capabilities of the project's v2 plan and the ones that cannot run, decided without running a scanner. */
+ export const securityCapabilityPlanFacts = (rootDir, options = {}) => capabilityPlanFacts(rootDir, { ...options, planFn: sourceCapabilityPlan });
+@@ -815,23 +817,6 @@ export async function scanClosePostimages({ rootDir, featureId, env = process.en
+   }
+ }
+ 
+-/**
+- * C72 W2-SEC (C46): what the v2 verdict (the exit authority) found, one list per outcome so a missing required capability is never read as a pass:
+- * passed, not applicable, and required-capability-missing with the capability, its tool, the reason it did not run and why it is required.
+- */
+-export function formatV2CoverageLines(verdictDoc) {
+-  const coverage = verdictDoc?.coverage;
+-  if (!coverage) return [];
+-  const list = (items) => (items.length === 0 ? "none" : items.join(", "));
+-  const lines = ["v2 security coverage (the verdict below is the exit authority):",
+-    `  passed: ${list(coverage.passed)}`,
+-    `  not applicable: ${list(coverage.notApplicable)}`,
+-    `  required-capability-missing: ${list(coverage.requiredCapabilityMissing.map((item) => item.capabilityId))}`];
+-  for (const item of coverage.requiredCapabilityMissing) lines.push(`    ${item.capabilityId} (${item.tool ?? "no tool"}): ${item.reason ?? "no reason recorded"} -- ${item.why}`);
+-  if (coverage.other.length > 0) lines.push(`  other: ${list(coverage.other.map((item) => `${item.capabilityId}=${item.outcome}`))}`);
+-  return lines;
+-}
+-
+ /**
+  * B23 (C72): the findings at medium or above that still need a triage receipt, as printed lines (empty when none, or when no scan evidence is readable).
+  * Without it the pending triage first appeared as ONESHOT-SECURITY-TRIAGE-PENDING at the close, after the Critic round. Never throws.
+@@ -973,6 +958,8 @@ export async function main(argv = process.argv.slice(2)) {
+     const b = verdictV2?.verdict;
+     console.log(`v2 plan source: ${verdictV2?.plan?.source} -- ${verdictV2?.plan?.sourceNote}`);
+     for (const line of formatV2CoverageLines(verdictV2)) console.log(line);
++    const coverageLine = formatSecurityCoverageLine(verdictV2);
++    if (coverageLine !== null) console.log(coverageLine);
+     console.log(
+       `v2 policy-complete verdict (exit authority, exit ${exitCode}): ` +
+         `${b?.blocking || verdictV2?.planFault ? "BLOCKING" : "clean"} (${b?.offendingCapabilities?.length ?? 0} offending required capabilities${verdictV2?.planFault ? "; the capability plan could not be built" : ""})`,
+diff --git a/plugins/pipeline-core/scripts/security-scan.test.mjs b/plugins/pipeline-core/scripts/security-scan.test.mjs
+index 0b9c4ab1db9aad77418bbd0905fa87bed8f0755d..cff02ab8d435b888a7cd67c90e9a21e15915c03c 100644
+--- a/plugins/pipeline-core/scripts/security-scan.test.mjs
++++ b/plugins/pipeline-core/scripts/security-scan.test.mjs
+@@ -2470,6 +2470,27 @@ security:
+   assertEqual("C73 S5a: a receipt that is `fixed` is no dismissal and never warns", [fixedOne.status, fixedOne.stderr.includes("at most 8")], [0, false]);
+ }
+ 
++// ---- C73 G10a (C46 rest; AC-264 closest, PRD and Spec unchanged): passed, not applicable, skipped and missing are four separate answers -------------------------------------------
++// The v2 verdict reads an optional capability whose tool should have run but is absent as "not-applicable" and names it in `skippedCapabilities`; the printed lists used to fold it into "not applicable",
++// beside the capabilities that have nothing to scan. The one-line form is what the close and the acceptance can print as the security line.
++{
++  const verdict = {
++    coverage: { passed: ["cap.secrets"], notApplicable: ["cap.iac", "cap.sca"], requiredCapabilityMissing: [{ capabilityId: "cap.sast", tool: "semgrep", reason: "semgrep is not installed", why: "cap.sast is required by the plan" }], other: [] },
++    skippedCapabilities: { "cap.iac": "trivy is not installed" },
++  };
++  const lines = scanModule.formatV2CoverageLines(verdict);
++  const lineOf = (label) => lines.find((line) => line.trimStart().startsWith(label)) ?? "";
++  assertEqual("C73 G10a: the not-applicable list holds only what has nothing to scan", lineOf("not applicable:").trim(), "not applicable: cap.sca");
++  assertTrue("C73 G10a: a skipped optional capability has its own list with the reason, apart from not applicable", /^skipped \(tool unavailable\): cap\.iac \(trivy is not installed\)$/u.test(lineOf("skipped (tool unavailable):").trim()), lines);
++  assertTrue("C73 G10a: the existing passed and required-capability-missing lines stay as they were", lineOf("passed:").trim() === "passed: cap.secrets" && lineOf("required-capability-missing:").trim() === "required-capability-missing: cap.sast", lines);
++  const one = typeof scanModule.formatSecurityCoverageLine === "function" ? scanModule.formatSecurityCoverageLine(verdict) : null;
++  assertEqual("C73 G10a: the one-line security status names the four answers separately", one, "Security coverage -- passed: cap.secrets; not applicable: cap.sca; skipped (tool unavailable): cap.iac; required but missing: cap.sast");
++  const clean = typeof scanModule.formatSecurityCoverageLine === "function" ? scanModule.formatSecurityCoverageLine({ coverage: { passed: ["cap.sast"], notApplicable: [], requiredCapabilityMissing: [], other: [] } }) : null;
++  assertEqual("C73 G10a: an empty answer reads none, never a blank, and a verdict without skippedCapabilities reads as before", clean, "Security coverage -- passed: cap.sast; not applicable: none; skipped (tool unavailable): none; required but missing: none");
++  assertEqual("C73 G10a: no coverage record, no line", typeof scanModule.formatSecurityCoverageLine === "function" ? scanModule.formatSecurityCoverageLine({}) : "missing", null);
++  assertEqual("C73 G10a: no verdict, no lines (unchanged)", scanModule.formatV2CoverageLines(null), []);
++}
++
+ // ---- Summary -------------------------------------------------------------------------------------
+ try {
+   rmSync(FIXTURE_ROOT, { recursive: true, force: true });

@@ -1,0 +1,652 @@
+diff --git a/plugins/pipeline-core/hooks/codex-pretool-guard.mjs b/plugins/pipeline-core/hooks/codex-pretool-guard.mjs
+index 5bf98eb4613bab8613b1c39b54b4cc230165c030..5bcc3441e2a70e1934a38a1f721cc85694e7295e 100644
+--- a/plugins/pipeline-core/hooks/codex-pretool-guard.mjs
++++ b/plugins/pipeline-core/hooks/codex-pretool-guard.mjs
+@@ -5,7 +5,7 @@
+ import { createHash } from "node:crypto";
+ import { spawnSync } from "node:child_process";
+ import { existsSync, mkdirSync, read, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+-import { join, resolve } from "node:path";
++import { basename, dirname, join, resolve, sep } from "node:path";
+ import { fileURLToPath } from "node:url";
+ 
+ import {
+@@ -417,6 +417,64 @@ function childStopEnded(commonGitDir, dispatchId, createdAtMs) {
+   return false;
+ }
+ 
++// C73 G2 (CX12): a read of the Pipeline's own reference material (the plugin's skills/templates/docs and the project's docs/; a project templates/ is product source and is not included) shows nothing about a running worker, so it is no working-tree probe and spends none of the budget.
++// Only a plain read command whose every path operand resolves inside those directories is exempt: a product file, a mixed operand, a `..` traversal, a chain, a substitution or a command without a path operand still counts.
++const REFERENCE_READ_COMMAND_RE = /^(?:cat|sed|head|tail|rg|grep|ls|find)\b/u;
++// Fail closed: only the flags listed per command are read; any other flag (an attached pattern or script such as --regexp=x, -ex, --expression=x, a mutating -i) makes the read count. The pattern or script positional is skipped, every other positional is a path.
++// A path that a bound worker may write (its allowedPaths, or a directory holding one) is never exempt, whichever directory it sits in.
++const REFERENCE_READ_SHAPES = {
++  cat: { clusters: "nbsETvA", values: [], long: [] },
++  head: { clusters: "qv", values: ["-n", "-c"], long: [], numeric: true },
++  tail: { clusters: "qv", values: ["-n", "-c"], long: [], numeric: true },
++  ls: { clusters: "lahRA1FdtSr", values: [], long: [] },
++  sed: { clusters: "nErsuz", values: [], long: [], pattern: true },
++  rg: { clusters: "nilcwvsHhNISFxuaU", values: ["-A", "-B", "-C", "-m", "-g"], long: ["--files", "--no-heading", "--line-number", "--ignore-case", "--files-with-matches", "--count", "--fixed-strings"], pattern: true },
++  grep: { clusters: "nilcwvsHhrEFxaI", values: ["-A", "-B", "-C", "-m"], long: [], pattern: true },
++  find: { clusters: "", values: [], long: [] },
++};
++const physicalPath = (path) => {
++  try { return realpathSync(path); } catch { /* not there: resolve its directory instead */ }
++  try { return join(realpathSync(dirname(path)), basename(path)); } catch { return path; }
++};
++function isReferenceRead(command, projectRoot, boundPaths = []) {
++  if (/[`$\n\r]/u.test(command) || /[;&|<>()\\]/u.test(command.replace(/"[^"]*"|'[^']*'/gu, ""))) return false;
++  const tokens = (command.match(/"[^"]*"|'[^']*'|\S+/gu) ?? []).map((token) => (/^(["']).*\1$/u.test(token) ? token.slice(1, -1) : token));
++  const name = tokens.shift(), shape = REFERENCE_READ_SHAPES[name];
++  if (!Object.hasOwn(REFERENCE_READ_SHAPES, name)) return false;
++  let operands = [], listing = false;
++  if (name === "find") {
++    const at = tokens.findIndex((token) => token.startsWith("-"));
++    const predicates = at < 0 ? [] : tokens.slice(at);
++    for (let index = 0; index < predicates.length; index += 1) {
++      if (["-name", "-iname", "-type", "-maxdepth", "-mindepth", "-path", "-ipath"].includes(predicates[index])) index += 1;
++      else if (predicates[index] !== "-print") return false;
++    }
++    operands = at < 0 ? tokens : tokens.slice(0, at);
++  } else {
++    for (let index = 0; index < tokens.length; index += 1) {
++      const token = tokens[index];
++      if (token.startsWith("--")) { if (!shape.long.includes(token)) return false; if (token === "--files") listing = true; continue; }
++      if (token.length > 1 && token.startsWith("-")) {
++        if (shape.values.includes(token)) { index += 1; if (index >= tokens.length) return false; continue; }
++        if (shape.numeric === true && /^-\d+$/u.test(token)) continue;
++        if (shape.clusters !== "" && new RegExp(`^-[${shape.clusters}]+$`, "u").test(token)) continue;
++        return false;
++      }
++      operands.push(token);
++    }
++    if (shape.pattern === true && !listing) operands = operands.slice(1);
++  }
++  if (operands.length === 0) return false;
++  const roots = [join(PLUGIN_ROOT, "skills"), join(PLUGIN_ROOT, "templates"), join(PLUGIN_ROOT, "docs"), join(projectRoot, "docs")].map(physicalPath);
++  const bound = boundPaths.filter((path) => typeof path === "string" && path !== "").map((path) => physicalPath(resolve(projectRoot, path)));
++  return operands.every((operand) => {
++    if (operand.startsWith("~")) return false;
++    const absolute = physicalPath(resolve(projectRoot, operand));
++    const within = (outer, inner) => inner === outer || inner.startsWith(`${outer}${sep}`);
++    return roots.some((root) => within(root, absolute)) && !bound.some((path) => within(path, absolute) || within(absolute, path));
++  });
++}
++
+ function evaluateOrchestratorBusyPoll(projectRoot, sessionId, agentId, toolName, command) {
+   if (toolName !== "Bash" || (typeof agentId === "string" && agentId !== "")) return null;
+   if (typeof sessionId !== "string" || sessionId === "") return null;
+@@ -448,9 +506,10 @@ function evaluateOrchestratorBusyPoll(projectRoot, sessionId, agentId, toolName,
+         const pendingBytes = readFileSync(pendingPath);
+         if (createHash("sha256").update(pendingBytes).digest("hex") !== assoc.pendingSha256) continue;
+         let dispatchId = assoc.agentId ?? "worker";
+-        let boundCandidate = null, createdAtMs = 0;
++        let boundCandidate = null, createdAtMs = 0, allowedPaths = [];
+         try {
+           const parsedPending = JSON.parse(pendingBytes.toString("utf8"));
++          if (Array.isArray(parsedPending?.binding?.allowedPaths)) allowedPaths = parsedPending.binding.allowedPaths.filter((path) => typeof path === "string");
+           if (typeof parsedPending?.binding?.dispatchId === "string") dispatchId = parsedPending.binding.dispatchId;
+           if (typeof parsedPending?.binding?.candidateCommit === "string") boundCandidate = parsedPending.binding.candidateCommit;
+           if (Number.isSafeInteger(parsedPending?.createdAtMs) && parsedPending.createdAtMs > 0) createdAtMs = parsedPending.createdAtMs;
+@@ -460,7 +519,7 @@ function evaluateOrchestratorBusyPoll(projectRoot, sessionId, agentId, toolName,
+         // C68 D5 (X9): a child whose stop already ended (a recorded stop outcome, a checkpoint included, or a stop-failure record) executes nothing: it is not busy,
+         // whether or not the terminal marker or the dispatch record exists yet.
+         if (childStopEnded(commonGitDir, dispatchId, createdAtMs)) continue;
+-        live.push({ pendingSha256: assoc.pendingSha256, dispatchId, boundCandidate });
++        live.push({ pendingSha256: assoc.pendingSha256, dispatchId, boundCandidate, allowedPaths });
+       } catch { /* ignore unreadable entry */ }
+     }
+     if (live.length === 0) return null;
+@@ -474,6 +533,8 @@ function evaluateOrchestratorBusyPoll(projectRoot, sessionId, agentId, toolName,
+       ? live
+       : live.filter((entry) => entry.boundCandidate === null || entry.boundCandidate === currentHead);
+     if (activeLive.length === 0) return null;
++    // C73 G2 (CX12): a read of the Pipeline's own reference material is no probe and spends none of the budget; a path a live worker may write is never reference material.
++    if (REFERENCE_READ_COMMAND_RE.test(trimmed) && isReferenceRead(trimmed, projectRoot, activeLive.flatMap((entry) => entry.allowedPaths))) return null;
+     activeLive.sort((a, b) => a.pendingSha256.localeCompare(b.pendingSha256));
+     const fingerprint = createHash("sha256").update(activeLive.map((x) => x.pendingSha256).join("\0")).digest("hex").slice(0, 24);
+     // C42: store poll counter outside native-goldfish-host-commit/ so the session authority registry never sees an unknown file.
+@@ -493,7 +554,7 @@ function evaluateOrchestratorBusyPoll(projectRoot, sessionId, agentId, toolName,
+     } catch { /* non-fatal */ }
+     if (count <= ORCHESTRATOR_BUSY_POLL_MAX_PROBES) return null;
+     const names = [...new Set(activeLive.map((x) => x.dispatchId))].join(", ");
+-    return `BLOCKED (codex-pretool-guard, plugin pipeline-core): GUARD-ORCHESTRATOR-BUSY-POLL: Bound Goldfish worker(s) actively running (${names}). Stop polling the working tree between short waits (${count} passive probes while live); call wait_agent with timeout_ms >= 240000 (4 minutes) and wait for the worker to finish or return a checkpoint.`;
++    return `BLOCKED (codex-pretool-guard, plugin pipeline-core): GUARD-ORCHESTRATOR-BUSY-POLL: Bound Goldfish worker(s) actively running (${names}). Stop polling the working tree between short waits (${count} passive probes while live); call wait_agent with timeout_ms >= 240000 (4 minutes) and wait for the worker to finish or return a checkpoint. A wait_agent that returns at that cap with the worker still running is normal: call wait_agent again; a probe of the working tree shows nothing the worker's hand-back will not.`;
+   } catch {
+     return null;
+   }
+diff --git a/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs b/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs
+index bdacd5a3dab2fcddc54427c46dfc0e763f12483a..037d7ad7159b1802eb32ef25ca2c6e5bad2d76bd 100644
+--- a/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs
++++ b/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs
+@@ -48,7 +48,7 @@ process.once("exit", () => rmSync(testRuntimeBin, { recursive: true, force: true
+ const checkFilter = process.env.PIPELINE_CODEX_PRETOOL_TEST_FILTER ?? "";
+ const shardIndex = Number.parseInt(process.env.PIPELINE_CODEX_PRETOOL_TEST_SHARD ?? "", 10);
+ const shardCount = 3;
+-const totalChecks = 51; // C68 D5 added the X9 check; C71 AA added the shared-helper wiring check; C72 W3-G2 added the C6 transport check; C73 R1 added the same-tail twin check; C73 S7b added the audit and land-wave --dispatch admission check
++const totalChecks = 53; // C73 G2 added the reference-read and wait_agent-cap checks; C68 D5 added the X9 check; C71 AA added the shared-helper wiring check; C72 W3-G2 added the C6 transport check; C73 R1 added the same-tail twin check; C73 S7b added the audit and land-wave --dispatch admission check
+ const shardResults = [];
+ const readyLifecycleEnvByRoot = new Map();
+ const readyLifecycleExternalParents = new Set();
+@@ -1893,6 +1893,91 @@ check("C68-D5-X9: a child whose stop already ended (stop outcome, checkpoint or
+   }
+ });
+ 
++// C73 G2 (CX12, CX25; AC-264 is the closest existing accepted criterion, Spec unchanged). Measured in a Codex run: reads of the plugin's own skill references counted as working-tree probes while a worker ran, and the refusal text left the
++// agent to guess what a wait_agent that returns at its 4-minute cap means. A product-file read is never exempt.
++check("C73-G2-CX12: reads of the plugin's skills/templates/docs and the project's docs/templates are no working-tree probe; every product read, mixed operand, traversal, chain and git probe still is", () => {
++  const parent = "01990000-0000-7000-8000-000000000031", child = "01990000-0000-7000-8000-000000000032", dispatchId = "G2-CX12";
++  const pluginRoot = fileURLToPath(new URL("../", import.meta.url)).replace(/\/$/u, "");
++  const root = fixture();
++  try {
++    const nativeDir = join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-commit");
++    mkdirSync(nativeDir, { recursive: true, mode: 0o700 });
++    const headCommit = spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8", shell: false }).stdout.trim();
++    const pendingObj = { schema: "pipeline.native-goldfish-host-state.v3", runner: "codex", sessionId: parent, agentId: null, toolUseId: `prepared-codex-${"4".repeat(64)}`,
++      binding: { dispatchId, candidateCommit: headCommit, allowedPaths: ["tools/build.mjs", "docs/worker-owned.md"] }, createdAtMs: Date.now() - 60_000 };
++    const pendingBytes = `${JSON.stringify(pendingObj, null, 2)}\n`;
++    const pendingFile = `pending-codex-${sha256(`${parent}\0${pendingObj.toolUseId}`)}.json`;
++    writeFileSync(join(nativeDir, pendingFile), pendingBytes, { mode: 0o600 });
++    writeFileSync(join(nativeDir, `agent-codex-${sha256(`${parent}\0${child}`)}.json`), `${JSON.stringify({ schema: "pipeline.native-goldfish-host-agent-binding.v1", runner: "codex", sessionId: parent,
++      agentId: child, pendingFile, pendingSha256: sha256(pendingBytes), agentType: "worker", createdAtMs: Date.now() }, null, 2)}\n`, { mode: 0o600 });
++    const probe = (command) => { const result = run({ session_id: parent, tool_name: "Bash", tool_input: { command } }, root); return result.status === 0 && result.stdout.trim() === "" ? {} : decision(result); };
++    const busy = (command) => { const out = probe(command); return out.permissionDecision === "deny" && /GUARD-ORCHESTRATOR-BUSY-POLL/u.test(out.permissionDecisionReason ?? ""); };
++    const reference = [
++      `cat ${pluginRoot}/skills/pipeline-start/SKILL.md`,
++      `sed -n 1,40p ${pluginRoot}/skills/pipeline-start/references/happy-path.md`,
++      `rg -n coordinator ${pluginRoot}/skills/pipeline-start/references`,
++      `head -20 ${pluginRoot}/templates/prompts/goldfish-task.md`,
++      `cat ${root}/docs/state.md`,
++      "rg -n needle docs/guide",
++      "rg -n -C 2 needle docs/guide",
++      "head -n 20 docs/state.md",
++      "find docs/guide -name '*.md' -type f",
++    ];
++    for (const command of reference) assert.equal(busy(command), false, `a reference read is no probe and spends no budget: ${command}`);
++    assert.equal(busy("git status --short"), false, "probe 1 of the budget");
++    assert.equal(busy("cat tools/build.mjs"), false, "probe 2 of the budget (a product read)");
++    assert.equal(busy("git diff --stat"), true, "probe 3 is over the budget");
++    for (const command of reference) assert.equal(busy(command), false, `a reference read stays admitted once the budget is spent: ${command}`);
++    const stillProbes = [
++      "cat tools/build.mjs",
++      `cat ${pluginRoot}/skills/pipeline-start/SKILL.md tools/build.mjs`,
++      `cat ${pluginRoot}/skills/../hooks/codex-pretool-guard.mjs`,
++      "cat docs/../tools/build.mjs",
++      `cat ${pluginRoot}/skills/pipeline-start/SKILL.md && cat tools/build.mjs`,
++      `cat ${pluginRoot}/skills/pipeline-start/SKILL.md; cat tools/build.mjs`,
++      `cat ${pluginRoot}/skills/pipeline-start/SKILL.md | head -3`,
++      "cat",
++      "cat templates/base.html",
++      "rg --regexp=needle tools/build.mjs docs/guide",
++      "rg -eneedle tools/build.mjs docs/guide",
++      `sed --expression=p tools/build.mjs ${root}/docs/a.md`,
++      "sed -i s/a/b/ docs/guide/a.md",
++      "find docs/guide -exec cat {} +",
++      "cat docs/worker-owned.md",
++      "rg -n needle docs",
++      "git status --short",
++      "ls tools",
++      `rg -n needle ${pluginRoot}/scripts`,
++    ];
++    for (const command of stillProbes) assert.equal(busy(command), true, `still a working-tree probe over the budget: ${command}`);
++    // The MEASURE of "a refusal attached to a successful prepare": a node dispatch command is never a passive probe, so the busy-poll guard cannot be what refused it.
++    const prepare = probe(`node ${pluginRoot}/scripts/codex-native-dispatch-prepare.mjs --root ${root} --briefing scratch/none.md`);
++    assert.doesNotMatch(prepare.permissionDecisionReason ?? "", /GUARD-ORCHESTRATOR-BUSY-POLL/u);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++check("C73-G2-CX25: the busy-poll refusal says what a wait_agent that returns at its cap with the worker still running means, and keeps the 240000 floor the wave policy demands", () => {
++  const parent = "01990000-0000-7000-8000-000000000041", child = "01990000-0000-7000-8000-000000000042";
++  const root = fixture();
++  try {
++    const nativeDir = join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-commit");
++    mkdirSync(nativeDir, { recursive: true, mode: 0o700 });
++    const headCommit = spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8", shell: false }).stdout.trim();
++    const pendingObj = { schema: "pipeline.native-goldfish-host-state.v3", runner: "codex", sessionId: parent, agentId: null, toolUseId: `prepared-codex-${"5".repeat(64)}`,
++      binding: { dispatchId: "G2-CX25", candidateCommit: headCommit, allowedPaths: ["tools/build.mjs"] }, createdAtMs: Date.now() - 60_000 };
++    const pendingBytes = `${JSON.stringify(pendingObj, null, 2)}\n`;
++    const pendingFile = `pending-codex-${sha256(`${parent}\0${pendingObj.toolUseId}`)}.json`;
++    writeFileSync(join(nativeDir, pendingFile), pendingBytes, { mode: 0o600 });
++    writeFileSync(join(nativeDir, `agent-codex-${sha256(`${parent}\0${child}`)}.json`), `${JSON.stringify({ schema: "pipeline.native-goldfish-host-agent-binding.v1", runner: "codex", sessionId: parent,
++      agentId: child, pendingFile, pendingSha256: sha256(pendingBytes), agentType: "worker", createdAtMs: Date.now() }, null, 2)}\n`, { mode: 0o600 });
++    for (let i = 0; i < 2; i += 1) run({ session_id: parent, tool_name: "Bash", tool_input: { command: "git status --short" } }, root);
++    const blocked = decision(run({ session_id: parent, tool_name: "Bash", tool_input: { command: "git status --short" } }, root));
++    assert.equal(blocked.permissionDecision, "deny");
++    assert.match(blocked.permissionDecisionReason, /timeout_ms >= 240000/u);
++    assert.match(blocked.permissionDecisionReason, /returns at that cap with the worker still running is normal: call wait_agent again/u);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
+ check("C41-ORCHESTRATOR-BUSY-POLL: limits Orchestrator passive working-tree polling while a bound Codex worker is live without blocking worker or post-stop reads", () => {
+   const root = readyLifecycleFixture("chat");
+   try {
+diff --git a/plugins/pipeline-core/hooks/proof-wait-stop-check.mjs b/plugins/pipeline-core/hooks/proof-wait-stop-check.mjs
+index 2b3ce07bf32fe4b794324d5ffd96b845be00263f..34b523004f3530c24c39cb53497fa22bbfc2480a 100644
+--- a/plugins/pipeline-core/hooks/proof-wait-stop-check.mjs
++++ b/plugins/pipeline-core/hooks/proof-wait-stop-check.mjs
+@@ -25,7 +25,7 @@ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
+ import { pendingSigningWithoutWait } from "../lib/guard/po-commands.mjs";
+ import { nativeHookSessionId } from "../lib/native-hook-failure-memory.mjs";
+-import { commandText, proofWaitCommand } from "../lib/signed-proof-wait.mjs";
++import { commandText, PROOF_WAIT_DEFAULT_SECONDS, proofWaitCommand, signCommandForProof } from "../lib/signed-proof-wait.mjs";
+ 
+ const MAX_INPUT_BYTES = 1024 * 1024;
+ const MAX_TRANSCRIPT_BYTES = 4 * 1024 * 1024;
+@@ -38,7 +38,9 @@ export const markerPath = (root, sessionId, runner = "claude") => (runner === "c
+   : join(root, "scratch", `.proof-wait-stop-${runner}-${sessionId}.json`));
+ 
+ const assistantRecord = (blocks) => ({ type: "assistant", message: { role: "assistant", content: blocks } });
+-const toolResultRecord = (id, content) => ({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: typeof content === "string" ? content : JSON.stringify(content ?? "") }] } });
++const toolResultRecord = (id, content, isError = false) => ({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: typeof content === "string" ? content : JSON.stringify(content ?? ""), ...(isError ? { is_error: true } : {}) }] } });
++/** C73 G2 (CX5): the output an exec_command returns when its yield ran out while the process still runs. A turn that ends now ends that wait with it, so it is read like a refused wait: the proof is shown again. */
++const YIELDED_RUNNING = /\bProcess running with session ID\b/u;
+ const toolUseRecord = (id, command) => assistantRecord([{ type: "tool_use", id, name: "Bash", input: { command } }]);
+ 
+ /** The command text of a Codex `function_call` (its `arguments` is JSON: a `command` argv or string, or `cmd`); unparsable arguments are kept as they are. */
+@@ -46,7 +48,9 @@ function codexCommand(args) {
+   try {
+     const parsed = JSON.parse(args);
+     const value = parsed?.command ?? parsed?.cmd;
+-    if (Array.isArray(value)) return String(value.at(-1) ?? "");
++    // C73 G2 (CX5b): a wait is matched by its script and proof, never by the interpreter. An argv array that runs the interpreter directly (`[node, script, --root, ..., --timeout, 570]`) has its script in the middle, so the whole
++    // argv is read; a shell wrapper (`[bash, -lc, "<command>"]`) reads as before because its command is one element of that same text.
++    if (Array.isArray(value)) return value.map((part) => String(part ?? "")).join(" ");
+     if (typeof value === "string") return value;
+   } catch { /* the raw text is searched instead */ }
+   return typeof args === "string" ? args : "";
+@@ -60,7 +64,7 @@ function stringsOf(value, depth = 0) {
+ }
+ 
+ /** One runner record as zero or more Claude-shaped records. */
+-function claudeShaped(runner, record, index) {
++function claudeShaped(runner, record, index, waitCalls = new Set()) {
+   if (record === null || typeof record !== "object") return [];
+   if (runner === "codex") {
+     const payload = record.payload;
+@@ -68,8 +72,15 @@ function claudeShaped(runner, record, index) {
+     if (payload.type === "message" && payload.role === "assistant") {
+       return [assistantRecord((Array.isArray(payload.content) ? payload.content : []).filter((part) => typeof part?.text === "string").map((part) => ({ type: "text", text: part.text })))];
+     }
+-    if (payload.type === "function_call") return [toolUseRecord(String(payload.call_id ?? `cx-${index}`), codexCommand(payload.arguments))];
+-    if (payload.type === "function_call_output") return [toolResultRecord(String(payload.call_id ?? ""), typeof payload.output === "string" ? payload.output : payload.output?.content ?? payload.output)];
++    if (payload.type === "function_call") {
++      const id = String(payload.call_id ?? `cx-${index}`), command = codexCommand(payload.arguments);
++      if (command.includes("proof-wait.mjs")) waitCalls.add(id);
++      return [toolUseRecord(id, command)];
++    }
++    if (payload.type === "function_call_output") {
++      const id = String(payload.call_id ?? ""), output = typeof payload.output === "string" ? payload.output : payload.output?.content ?? payload.output;
++      return [toolResultRecord(id, output, waitCalls.has(id) && YIELDED_RUNNING.test(typeof output === "string" ? output : JSON.stringify(output ?? "")))];
++    }
+     return [];
+   }
+   if (record.type === "PLANNER_RESPONSE") return typeof record.content === "string" ? [assistantRecord([{ type: "text", text: record.content }])] : [];
+@@ -86,8 +97,8 @@ function pendingForRunner(runner, transcriptPath, root) {
+     if (typeof transcriptPath !== "string" || transcriptPath === "" || transcriptPath.includes("\0") || !existsSync(transcriptPath)) return [];
+     const raw = readFileSync(transcriptPath, "utf8");
+     const text = raw.length > MAX_TRANSCRIPT_BYTES ? raw.slice(raw.length - MAX_TRANSCRIPT_BYTES) : raw;
+-    const records = [];
+-    text.split(/\r?\n/u).forEach((line, index) => { try { records.push(...claudeShaped(runner, JSON.parse(line), index)); } catch { /* a line that is no record is not read */ } });
++    const records = [], waitCalls = new Set();
++    text.split(/\r?\n/u).forEach((line, index) => { try { records.push(...claudeShaped(runner, JSON.parse(line), index, waitCalls)); } catch { /* a line that is no record is not read */ } });
+     scratch = mkdtempSync(join(tmpdir(), "proof-wait-stop-"));
+     const shaped = join(scratch, "transcript.jsonl");
+     writeFileSync(shaped, records.map((record) => `${JSON.stringify(record)}\n`).join(""));
+@@ -111,11 +122,19 @@ function writeMarker(path, blocked) {
+ }
+ 
+ /** The instruction: what is pending, the exact wait command where it can be derived, and why ending the turn is wrong. */
+-export function blockReason(entry, root) {
++export function blockReason(entry, root, runner = "claude") {
+   const wait = entry.proofPath === null
+     ? `the identical wait for ${entry.proofName} that the signing step printed (awaitSignature.waitAction), with --root and --proof set as printed`
+     : commandText(proofWaitCommand(root, entry.proofPath));
+-  return `Pipeline: you showed the PO the signing command for ${entry.proofName} but started no wait for it after that, so the PO would have to come back and say "done" before anything continues. Ending the turn now is wrong: start the wait now, in this same turn, as a background shell call (run_in_background): ${wait}. Then end the turn. This is said once for this proof.`;
++  const shown = `Pipeline: you showed the PO the signing command for ${entry.proofName} but started no wait for it after that, so the PO would have to come back and say "done" before anything continues. Ending the turn now is wrong: start the wait now, in this same turn, `;
++  // C73 G2 (CX5): Codex exec_command has no background mode. A wait that was started with a short yield (1000 ms) keeps running only while the turn lasts, so the Codex route is ONE foreground exec_command whose yield covers the whole window, or write_stdin polls until the output holds a status.
++  if (runner === "codex") {
++    return `${shown}as ONE foreground exec_command (Codex has no background mode) whose yield_time_ms covers the whole window, at least ${(PROOF_WAIT_DEFAULT_SECONDS + 30) * 1000}, or poll its session with write_stdin until the output holds status proof-present or awaiting-signature: ${wait}. A wait that only yielded dies with the turn; never end the turn while a proof is awaited. This is said once for this proof.`;
++  }
++  // C73 G2 (AG6d): Antigravity folds the text that precedes a tool call, so the PO saw no command; the final message after the wait has started carries the signing command again.
++  const sign = runner === "antigravity" && entry.proofPath !== null ? signCommandForProof(root, entry.proofPath) : null;
++  const again = sign === null ? "" : ` The PO sees only your final message: once the wait has started, repeat the signing command in it, as the last text with no tool call after it: ${commandText(sign)}`;
++  return `${shown}as a background shell call (run_in_background): ${wait}. Then end the turn.${again} This is said once for this proof.`;
+ }
+ 
+ /** The proofs whose signing command was shown and for which no wait was started after it. */
+@@ -129,7 +148,7 @@ export function decideStop({ input, root, blocked = [], runner = "claude" }) {
+   if (input?.stop_hook_active === true) return null;
+   const pending = pendingProofs({ input, root, runner });
+   const entry = pending.find((candidate) => !blocked.includes(candidate.proofName));
+-  return entry === undefined ? null : { entry, reason: blockReason(entry, root) };
++  return entry === undefined ? null : { entry, reason: blockReason(entry, root, runner) };
+ }
+ 
+ async function readInput() {
+diff --git a/plugins/pipeline-core/hooks/proof-wait-stop-check.test.mjs b/plugins/pipeline-core/hooks/proof-wait-stop-check.test.mjs
+index 8eb6bfd6e0d93ff3269e1067859ab7ab78bbf435..732a5762b269f67f2a7225c43d099afe715c17b3 100644
+--- a/plugins/pipeline-core/hooks/proof-wait-stop-check.test.mjs
++++ b/plugins/pipeline-core/hooks/proof-wait-stop-check.test.mjs
+@@ -279,3 +279,44 @@ test("C73 R2: the Claude marker is removed too once the wait started, and a stop
+   stopAntigravity(agy, [agyText(signingText(agy)), agyStep(waitFor(agy))]);
+   assert.deepEqual(markerFiles(agy), [], "Antigravity: no marker file after the wait started");
+ });
++
++// C73 G2 (CX5, CX5b, AG6d; AC-264 is the closest existing accepted criterion, Spec unchanged). Measured in a Codex run: exec_command has no background mode, the agent started the wait with a
++// 1 s yield and ended the turn (the wait died with it); the Stop hook also asked for a second wait because the first named another node binary.
++const codexExec = (cmd, id = "c1") => ({ type: "response_item", payload: { type: "function_call", name: "exec_command", call_id: id, arguments: JSON.stringify({ cmd, yield_time_ms: 1000 }) } });
++const codexArgv = (argv, id = "c1") => ({ type: "response_item", payload: { type: "function_call", name: "shell", call_id: id, arguments: JSON.stringify({ command: argv }) } });
++const YIELDED = "Chunk ID: a1b2c3\nWall time: 1.0021 seconds\nProcess running with session ID 4711\nOriginal token count: 0\nOutput:\n";
++const finishedWith = (status) => `Chunk ID: d4e5f6\nWall time: 12.5 seconds\nProcess exited with code 0\nOriginal token count: 80\nOutput:\n${JSON.stringify({ schema: "pipeline.signed-proof-wait.v1", status, proofPath: PROOF })}\n`;
++const writeStdin = (id) => ({ type: "response_item", payload: { type: "function_call", name: "write_stdin", call_id: id, arguments: JSON.stringify({ session_id: 4711, chars: "", yield_time_ms: 600000 }) } });
++
++test("C73 G2 (CX5b): a wait is matched by its script and proof, never by the interpreter path: an argv array, another node binary, a quoted Windows path and exec_command's cmd all count as a running wait", () => {
++  const root = freshRoot();
++  const argv = ["/opt/other/node22/bin/node", PROOF_WAIT_SCRIPT, "--root", root, "--proof", PROOF, "--timeout", "570"];
++  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexArgv(argv)], { sessionId: "g2-a" }), {}, "an argv array whose last element is the timeout");
++  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexExec(`/opt/other/node22/bin/node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${PROOF} --timeout 570`)], { sessionId: "g2-b" }), {}, "exec_command cmd with another node binary");
++  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexCall(`& "C:\\Program Files\\nodejs\\node.exe" "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${PROOF} --timeout 570`)], { sessionId: "g2-c" }), {}, "a quoted Windows interpreter path");
++  assert.equal(stopCodex(root, [codexText(signingText(root)), codexArgv(argv.map((part) => (part === PROOF ? "scratch/other-proof-0123456789ab.json" : part)))], { sessionId: "g2-d" }).decision, "block", "a wait for another proof does not count");
++});
++
++test("C73 G2 (CX5): a Codex wait that only yielded (the session is still running, nothing waits for the turn) holds the stop and names the Codex route; a finished or polled wait passes", () => {
++  const root = freshRoot();
++  const call = codexExec(`node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${PROOF} --timeout 570`);
++  const held = stopCodex(root, [codexText(signingText(root)), call, codexOut(YIELDED)], { sessionId: "g2-e" });
++  assert.equal(held.decision, "block", "the yielded wait ended with the turn");
++  assert.match(held.reason, /foreground/u);
++  assert.match(held.reason, /yield_time_ms/u);
++  assert.match(held.reason, /write_stdin/u);
++  assert.doesNotMatch(held.reason, /run_in_background/u, "Codex has no background mode");
++  assert.ok(held.reason.includes(`--proof ${PROOF}`), "the exact wait is still named");
++  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), call, codexOut(YIELDED)], { sessionId: "g2-e" }), {}, "said once for this proof");
++  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), call, codexOut(finishedWith("proof-present"))], { sessionId: "g2-f" }), {}, "a foreground wait that ended with the proof");
++  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), call, codexOut(YIELDED), writeStdin("c2"), codexOut(finishedWith("proof-present"), "c2")], { sessionId: "g2-g" }), {}, "polled with write_stdin until proof-present");
++  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), call], { sessionId: "g2-h" }), {}, "a wait whose output has not come back yet is a running wait");
++});
++
++test("C73 G2 (AG6d): the Antigravity reason carries the signing command, because the text before a tool call is folded and the PO reportedly saw no command", () => {
++  const root = freshRoot();
++  const noted = stopAntigravity(root, [agyText(signingText(root))], { sessionId: "g2-ag" });
++  assert.match(noted.stderr, /sign-intent/u);
++  assert.match(noted.stderr, /po-human-approval\.mjs/u);
++  assert.match(noted.stderr, /final message/u);
++});
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state.mjs
+index 601858bcd3ff1621f166f7bffda7f7704878a3ab..351d01523fd87315e829f6f4badb5523abe2d804 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state.mjs
+@@ -38,7 +38,7 @@ export { NATIVE_INTEGRATION_RACE_REFUSALS, amendNativeGoldfishItemWriteScope, ca
+ /** C72 W2-RT2 (B16): the refusal keeps its `reason` and names the evidence it needs and the command that shows its state, so an agent does not move on after the last slice. */
+ export function targetedEvidenceRequiredFault() {
+   const error = nativeManagedFault('native-item-targeted-evidence-required');
+-  error.repair = 'main integration needs an authority-check record for this delivery with verdict passed and every briefed targeted check at status 0, taken at the delivery commit and tree that the terminal receipt names. The host writes that record when the item\'s Goldfish stops and its briefed targeted checks have run; run `node <plugin-root>/scripts/slice-queue.mjs report --queue <queue path>` to see which slice lacks it, and do not integrate main until every slice shows it (a missing or failed record means that slice needs a correction dispatch or a requalification, not a skipped step)';
++  error.repair = 'main integration needs an authority-check record for this delivery with verdict passed and every briefed targeted check at status 0, taken at the delivery commit and tree that the terminal receipt names. The host writes that record when the item\'s Goldfish stops and its briefed targeted checks have run; run `node <plugin-root>/scripts/slice-queue.mjs report --queue <queue path>` to see which slice lacks it, and do not integrate main until every slice shows it (a missing or failed record means that slice needs a correction dispatch or a requalification, not a skipped step); a requalification re-runs the item qualification and is `node <plugin-root>/scripts/slice-queue.mjs requalify <slice id> --queue <queue path>`';
+   return error;
+ }
+ export function heldDependencyRepair() {
+@@ -136,11 +136,28 @@ export function integrationReadinessRefusal(readiness) {
+   if (readiness.reason === "item-check-source-not-candidate") return { ...fail("NGHS-ITEM-INTEGRATION-CHECKER-CHANGED"),
+     reason: "integration readiness refused: a check source of an integrated dependency differs between the working tree and the commit",
+     repair: "a dependency's check file was edited and not committed (git status names it). Wait for the dispatch that edits it to land its host commit, or commit or restore that change, then dispatch this one again; the session registry needs no repair" };
++  // C73 G2 (CX2): a workspace sandbox that cannot read the host integration state answers with an errno, never with a module state. Say that, and the rerun, instead of "no accepted result" or a dependency held.
++  if (SANDBOX_BLIND.test(String(readiness.reason ?? ""))) return { ...fail("NGHS-ITEM-INTEGRATION-SANDBOX-BLIND"),
++    reason: `integration readiness not observed (${readiness.code}): this process could not read the host integration state from this sandbox (${String(readiness.reason).slice(0, 80)}); no dependency or lock was judged`,
++    repair: SANDBOX_RERUN };
+   if (readiness.code !== "SDC-LOCK-HELD") return {...fail('NGHS-ITEM-INTEGRATION-DEPENDENCY-HELD'),reason:`integration readiness ${readiness.status} (${readiness.code}): ${String(readiness.reason??'').slice(0,120)}`,repair:readinessUnavailableRepair()};
+   return { ...fail("NGHS-ITEM-INTEGRATION-LOCK-HELD"), reason: `integration readiness not observed (${readiness.code}): the session registry lock was held by another launch`,
+-    repair: "another launch held the session registry lock until this admission's wait ran out; the dependency itself was not judged. Send this dispatch again, alone, with one Agent call per message; nothing else needs repair" };
++    repair: `another launch held the session registry lock until this admission's wait ran out; the dependency itself was not judged. Send this dispatch again, alone, with one Agent call per message; nothing else needs repair. If node ${REPAIR_SCRIPT} inspect --root <root> shows the lock absent, the lock is not held: this process could not create or read it from its sandbox, so ${SANDBOX_RERUN}` };
+ }
+ 
++/**
++ * C73 G2 (CX2): the refusal the slice-queue CLI prints for a readiness it could not observe: the checker-changed and sandbox-blind causes keep their own code, reason and repair; a lock refusal keeps its code and reason and gains the repair
++ * (a lock that inspect shows absent was never held); any other refusal is null and keeps the CLI's generic line.
++ */
++export function integrationReadinessCliRefusal(readiness) {
++  if (readiness?.reason === "item-check-source-not-candidate" || SANDBOX_BLIND.test(String(readiness?.reason ?? ""))) return integrationReadinessRefusal(readiness);
++  return readiness?.code === "SDC-LOCK-HELD" ? { code: readiness.code, reason: "Source integration readiness is unavailable.", repair: integrationReadinessRefusal(readiness).repair } : null;
++}
++
++/** C73 G2 (CX2): the errno spellings a workspace sandbox answers a read of the host's integration state with. */
++const SANDBOX_BLIND = /\b(?:EPERM|EACCES|EROFS)\b|operation not permitted|permission denied|read-only file system/iu;
++const SANDBOX_RERUN = "rerun the identical command outside the workspace sandbox (escalated); the host state is unreadable from here, not wrong";
++
+ export function readinessUnavailableRepair() {
+   const routine = fileURLToPath(new URL("../scripts/routine-repair.mjs", import.meta.url));
+   return `the session-authority registry could not be read; run node ${REPAIR_SCRIPT} inspect --root <root> to see which producer refuses, then node ${routine} run heal --root <root> --reason "<why>" and inspect again. If a producer is still reconcile-refused and no Goldfish runs, run node ${REPAIR_SCRIPT} move-aside --no-goldfish-running --root <root> --reason "<why>" (the registry is retained aside, nothing is deleted, and the next dispatch initializes it fresh), then dispatch again`;
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs
+index d6dc9e94c40dcb3bb17ce0d77efff5f784a79a3e..733f46011094aa40e617231de6cc7ad61e0436c2 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs
+@@ -134,6 +134,36 @@ const cases = [
+     assert.match(checker.repair, /git status/u);
+     assert.doesNotMatch(checker.repair, /move-aside|heal/u);
+   } },
++  { id: "C73-G2-a-cx2-sandbox-blind-state-is-named", name: "C73 G2 (CX2) host state a sandboxed process cannot read is named as unreadable, with the escalated rerun, instead of a wrong module state or a lock that is not held", run: async () => {
++    const blind = integrationReadinessRefusal({ status: "refused", code: "SDC-AUTHORITY-UNAVAILABLE", reason: "EPERM: operation not permitted, open '.git/agent-pipeline/session-authority/registry.lock'" });
++    assert.equal(blind.code, "NGHS-ITEM-INTEGRATION-SANDBOX-BLIND");
++    assert.match(blind.reason, /could not read the host integration state from this sandbox/u);
++    assert.doesNotMatch(blind.reason, /dependency held|no accepted result|not runnable/u, "no module state is claimed");
++    assert.match(blind.repair, /rerun the identical command outside the workspace sandbox \(escalated\)/u);
++    assert.doesNotMatch(blind.repair, /move-aside|heal/u, "an unreadable view is no registry fault to repair");
++    const lock = integrationReadinessRefusal({ status: "refused", code: "SDC-LOCK-HELD", reason: "registry-lock-held" });
++    assert.equal(lock.code, "NGHS-ITEM-INTEGRATION-LOCK-HELD", "the code consumers key on stays");
++    assert.match(lock.repair, /session-authority-repair\.mjs inspect --root <root>[^.]*shows the lock absent, the lock is not held[^.]*sandbox[^.]*escalated/u);
++    assert.match(lock.repair, /Send this dispatch again, alone/u);
++    const plain = integrationReadinessRefusal({ status: "refused", code: "SAR-READ", reason: "unreadable" });
++    assert.doesNotMatch(`${plain.reason} ${plain.repair}`, /sandbox/u, "an ordinary unreadable registry keeps its own route");
++    // The slice-queue CLI prints the same cause: sandbox-blind keeps its own code, a lock refusal keeps its code and gains the repair, anything else keeps the generic line.
++    const { integrationReadinessCliRefusal } = await import("./native-goldfish-host-state.mjs");
++    const cliBlind = integrationReadinessCliRefusal({ status: "refused", code: "SQ-ITEM-INTEGRATION-READBACK-UNAVAILABLE", reason: "EACCES: permission denied, scandir '.git/agent-pipeline'" });
++    assert.equal(cliBlind.code, "NGHS-ITEM-INTEGRATION-SANDBOX-BLIND");
++    assert.match(cliBlind.repair, /outside the workspace sandbox \(escalated\)/u);
++    const cliLock = integrationReadinessCliRefusal({ status: "refused", code: "SDC-LOCK-HELD", reason: "registry-lock-held" });
++    assert.equal(cliLock.code, "SDC-LOCK-HELD");
++    assert.match(cliLock.repair, /shows the lock absent, the lock is not held/u);
++    assert.equal(integrationReadinessCliRefusal({ status: "refused", code: "SAR-READ", reason: "unreadable" }), null);
++  } },
++  { id: "C73-G2-b-b16-requalify-is-named", name: "C73 G2 (B16) the main-integration refusal names the requalify verb beside the report verb", run: async () => {
++    const { targetedEvidenceRequiredFault } = await import("./native-goldfish-host-state.mjs");
++    const { repair } = targetedEvidenceRequiredFault();
++    assert.match(repair, /slice-queue\.mjs requalify <slice id> --queue <queue path>/u);
++    assert.match(repair, /slice-queue\.mjs report/u);
++    assert.match(repair, /authority-check/u);
++  } },
+   { id: "D177-a-memo-per-admission", name: "D177 the admission memo computes once per key and boundary and does not leak across boundaries", run: async () => {
+     const { memoPerAdmission } = await import("./native-goldfish-host-state.mjs");
+     const first = {}, second = {}; let calls = 0;
+diff --git a/plugins/pipeline-core/lib/signed-proof-wait.mjs b/plugins/pipeline-core/lib/signed-proof-wait.mjs
+index 3dd32d52ff4fef7a1aad21cc9630b9f1693b1535..f7715601951925189a4e18a74c158f6b3ae6a808 100644
+--- a/plugins/pipeline-core/lib/signed-proof-wait.mjs
++++ b/plugins/pipeline-core/lib/signed-proof-wait.mjs
+@@ -31,6 +31,8 @@ export const PROOF_WAIT_MAX_WINDOWS = 4;
+ export const PROOF_WAIT_GIVE_UP = `Wait for at most ${PROOF_WAIT_MAX_WINDOWS} windows in all; if no proof is there after the last one, end the turn with one line saying the step still waits for the PO's signature and the PO tells you once it is signed, then continue from the same inspect readback.`;
+ /** C29 (C9): the label every wait result carries; the time waited for a human signature is PO wait, never active agent time. */
+ export const PROOF_WAIT_CLASS = "po-wait";
++/** C73 G2 (CX5): Codex exec_command has no background mode; a wait yielded after 1000 ms and the turn ended (twice) with it. The one Codex route, said once for every printer of the wait. */
++export const CODEX_WAIT_ROUTE = (seconds) => `On Codex (exec_command has no background mode) run waitAction as ONE foreground exec_command whose yield_time_ms covers the whole window (at least ${(seconds + 30) * 1000}), or poll its session with write_stdin until the output holds status proof-present or awaiting-signature; a short yield ends the wait (a 1000 ms yield did, when the turn ended), so the turn never ends while a proof is awaited.`;
+ export const PROOF_SCHEMA = "pipeline.po-approval-proof.v1";
+ export const PROOF_WAIT_SCRIPT = fileURLToPath(new URL("../scripts/proof-wait.mjs", import.meta.url));
+ const PO_HUMAN_APPROVAL_SCRIPT = fileURLToPath(new URL("../scripts/po-human-approval.mjs", import.meta.url));
+@@ -183,7 +185,7 @@ export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEF
+   const signAndWaitPair = [
+     "1. Signing command: copy it verbatim into your reply text for the PO:",
+     signingLine(signCommandValue) ?? "(the signing step printed it; it cannot be derived here)",
+-    `2. Then, in the same turn, the exact wait for ${proofPath}, as a background shell call (run_in_background):`,
++    `2. Then, in the same turn, the exact wait for ${proofPath}, as a background shell call (run_in_background; on Codex one foreground exec_command, see afterSigning):`,
+     text(wait),
+   ].join("\n");
+   return {
+@@ -205,7 +207,7 @@ export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEF
+       // C67 TS2 (PO 2026-11-27, Claude Code: the signing output was still swallowed): the remote and desktop views fold the text that precedes a tool call together with it and
+       // reliably show only the final text of a turn, so the same sentence is written once more after the background call has started. The guard still wants the first copy before the wait.
+       + "Once that call has started, write the same poNow sentence, including its command lines, once more as the final text of the message, with no tool call after it, and end the turn: the remote and desktop views fold the text that precedes a tool call, so the PO reliably sees only the final text of a turn. This second copy is the only permitted repeat. "
+-      + `The exit of the background call wakes you for your next turn, then read the next step from the same inspect readback. A runner without such a wake, or a refused background call, runs waitAction in the same turn directly after the sentence instead. Signing is a human step and can take many minutes: PROOF-WAIT-TIMEOUT only means the file is not there yet, so run waitAction again, silently: no status message and no repeated signing command between waits. ${PROOF_WAIT_GIVE_UP} The waited time (waitedSeconds, waitClass "${PROOF_WAIT_CLASS}") is PO wait, never active agent time. Tell the PO which command to run, never that it happens automatically. Nothing to paste back: the PO pastes no proof, no output and no confirmation; the proof file written at ${proofPath} is the whole hand-over and this wait collects it.`
++      + `The exit of the background call wakes you for your next turn, then read the next step from the same inspect readback. A runner without such a wake, or a refused background call, runs waitAction in the same turn directly after the sentence instead. ${CODEX_WAIT_ROUTE(seconds)} Signing is a human step and can take many minutes: PROOF-WAIT-TIMEOUT only means the file is not there yet (status awaiting-signature, exit code 0), so run waitAction again, silently: no status message and no repeated signing command between waits. ${PROOF_WAIT_GIVE_UP} The waited time (waitedSeconds, waitClass "${PROOF_WAIT_CLASS}") is PO wait, never active agent time. Tell the PO which command to run, never that it happens automatically. Nothing to paste back: the PO pastes no proof, no output and no confirmation; the proof file written at ${proofPath} is the whole hand-over and this wait collects it.`
+       + (subjectSha256 === null ? "" : ` The wait ends only for the expected subject ${subjectSha256}: an older signature's file at that path does not end it.`)
+       // C72 W1-E1 (B10, D1): the agent that started the wait before its reply text carried the command, met the refusal and then ended its turn without a wait; the PO had to type "done".
+       + " signAndWaitPair holds the signing command and its exact wait command as one block to copy. A wait refused because the command is not in your reply text is issued again at once, in the same turn, unchanged, after you put the command in your reply text; the turn never ends without a running wait.",
+diff --git a/plugins/pipeline-core/lib/signed-proof-wait.test.mjs b/plugins/pipeline-core/lib/signed-proof-wait.test.mjs
+index ae0eca6eb9b0215f1d7ab3c83ffa2a35f1c8058d..d0f571095b955681c50ffaa61cd72faabfccbe45 100644
+--- a/plugins/pipeline-core/lib/signed-proof-wait.test.mjs
++++ b/plugins/pipeline-core/lib/signed-proof-wait.test.mjs
+@@ -228,3 +228,24 @@ test("C73 S3-A (4): a timed-out wait carries the signing command and the identic
+   assert.ok(push.signAndWaitPair.includes(commandText(signedProofWait.proofWaitCommand(root, "scratch/critical-push-proof-0123456789ab.json", 0, "a".repeat(64)))), "the identical wait, with its --subject, is in the block");
+   assert.match(push.signAndWaitPair, /the signing step printed it/u, "no signing command is invented for a critical mirror");
+ });
++
++// C73 G2 (CX5, AG6d, B10 rest; AC-264 is the closest existing accepted criterion, Spec unchanged). Codex exec_command has no background mode: the text said "background shell call ... the exit wakes you", the agent yielded 1000 ms and ended the turn.
++test("C73 G2 (CX5): the signing instruction names the Codex route: one foreground exec_command whose yield covers the whole window, or write_stdin polls, and the turn never ends while a proof is awaited", () => {
++  const fields = awaitSignatureFields({ root: "/p", proofPath: "scratch/acceptance-proof-0123456789abcdef.json", seconds: 570 });
++  assert.match(fields.afterSigning, /Codex[^.]*no background mode[\s\S]*ONE foreground exec_command[\s\S]*yield_time_ms[\s\S]*write_stdin/u);
++  assert.ok(fields.afterSigning.includes("600000"), "the yield covers the wait window plus a margin (570 s + 30 s)");
++  assert.match(fields.afterSigning, /1000 ms[^.]*ends the wait|a short yield ends the wait/u, "the measured short-yield failure is named");
++  assert.match(fields.afterSigning, /never ends while a proof is awaited/u);
++  assert.match(fields.signAndWaitPair, /Codex[^\n]*foreground exec_command/u, "the pair names the Codex form on the wait line");
++  // Claude keeps its own route and the C67 TS2 final repeat.
++  assert.match(fields.afterSigning, /as a background shell call \(run_in_background[\s\S]*once more as the final text of the message/u);
++});
++
++test("C73 G2 (B10 rest, AG6d): every printed timeout says awaiting-signature with exit 0, and the one final copy of the signing text stays for the PO's final message", () => {
++  const fields = awaitSignatureFields({ root: "/p", proofPath: "scratch/acceptance-proof-0123456789abcdef.json", seconds: 570 });
++  assert.match(fields.afterSigning, /PROOF-WAIT-TIMEOUT only means the file is not there yet \(status awaiting-signature, exit code 0\)/u);
++  assert.match(fields.afterSigning, /write the same poNow sentence, including its command lines, once more as the final text of the message, with no tool call after it/u, "AG6d: the final-text copy (C67 TS2) is the delivered half; the wait's own first output is a follow-up");
++  const out = waitForSignedProof({ root: "/p", proof: "scratch/acceptance-proof-0123456789abcdef.json", timeoutSeconds: 0, observe: () => ({ state: "absent" }) });
++  assert.equal(out.status, "awaiting-signature");
++  assert.equal(out.code, "PROOF-WAIT-TIMEOUT");
++});
+diff --git a/plugins/pipeline-core/scripts/push-init.mjs b/plugins/pipeline-core/scripts/push-init.mjs
+index ad2119f9aefae61a68ec979ec189e079b8d2b6e8..33e183388e9f228ef8b38731222bcf383368db12 100644
+--- a/plugins/pipeline-core/scripts/push-init.mjs
++++ b/plugins/pipeline-core/scripts/push-init.mjs
+@@ -467,6 +467,14 @@ function inspectSecurityRemoteCheck(root, remote, prepareDeps = {}) {
+   return null;
+ }
+ 
++/** C73 G2 (CX11): `gh auth status` read as an exit status only (its text names the account and is never read), bounded to 5 s; any fault, a missing gh included, is "not known to work". `transportDeps.ghAuthStatus` injects it. */
++function ghCredentialHelperWorks(transportDeps) {
++  try {
++    const probe = typeof transportDeps?.ghAuthStatus === "function" ? transportDeps.ghAuthStatus : () => spawnSync("gh", ["auth", "status"], { encoding: "utf8", timeout: 5000, shell: false, stdio: ["ignore", "ignore", "ignore"] });
++    return probe()?.status === 0;
++  } catch { return false; }
++}
++
+ function pushTransportField({ root, by, remote, destination, base, candidate, recordRef, transport, transportDeps }) {
+   if (transport !== null && transport !== undefined) {
+     if (transport.kind === "ssh-key" && typeof transport.reference === "string" && transport.reference !== "") {
+@@ -481,9 +489,15 @@ function pushTransportField({ root, by, remote, destination, base, candidate, re
+   }
+   const recorded = readPushTransport(remote, transportDeps);
+   if (recorded !== null) return { status: "recorded", remote, kind: recorded.kind, reference: recorded.reference };
++  // C73 G2 (CX11): a Codex run met a failing SSH key where HTTPS through the GitHub CLI's credential helper worked. One read-only probe decides which transport the question leads with.
++  const working = ghCredentialHelperWorks(transportDeps);
++  const ask = `Ask the PO once, now, before the first push is prepared, how a push to "${remote}" reaches the remote: the SSH key it should use (the PO names it), the Git credential helper, or the configured default when the default route already works. The answer is remembered in this machine's own Pipeline file, never in a tracked file, and read by every later push. Never list a key directory or guess key names; a name the PO gives is stored, a key's content never is.`;
+   return {
+     status: "unasked", remote,
+-    question: `Ask the PO once, now, before the first push is prepared, how a push to "${remote}" reaches the remote: the SSH key it should use (the PO names it), the Git credential helper, or the configured default when the default route already works. The answer is remembered in this machine's own Pipeline file, never in a tracked file, and read by every later push. Never list a key directory or guess key names; a name the PO gives is stored, a key's content never is.`,
++    ...(working ? { workingTransport: { kind: "credential-helper", reference: "gh" } } : {}),
++    question: working
++      ? `The GitHub CLI is signed in on this machine (\`gh auth status\` exited 0), so the Git credential helper \`gh\` is the transport that is known to work here: offer it first (--transport-kind credential-helper --transport-reference gh), then the SSH key or the configured default. ${ask}`
++      : ask,
+     applyAction: {
+       kind: "command", executable: process.execPath,
+       argv: [PUSH_INIT_SCRIPT_PATH, ...buildPushInitArgv({ root, by, remote, destination, base, candidate, recordRef }), "--transport-kind", "<ssh-key|credential-helper|configured-default>", "--transport-reference", "<key path or helper name; drop this pair's reference for configured-default>"],
+@@ -725,7 +739,7 @@ function drivePushInitCore({
+     // CGF-07/22: a Codex and a Claude run each spent turn after turn re-checking a signature only the human can produce.
+     // Claude greenfield report: the design step sees its own signature arrive, the push made the PO paste the output back. The same bounded wait, when the proof lands where it can be watched.
+     ...(prepare.report.awaitSignature ? { awaitSignature: prepare.report.awaitSignature } : {}),
+-    humanGate: `Hand the signature command to the human once.${prepare.report.awaitSignature ? ` Order matters: first write awaitSignature.poNow, with its command lines, into your message text; only then start awaitSignature.waitAction, in the background (a wait started before the command is in your visible text is refused with GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN). awaitSignature.signAndWaitPair is the one pair to copy: the signing command, then its exact wait. A wait that was refused is issued again at once, in the same turn, unchanged; the turn never ends without a running wait. You start the wait yourself in that same turn, right after the command text; the human never has to ask for it. Then run awaitSignature.waitAction as awaitSignature.afterSigning says: it returns by itself when the proof arrives or its window ends, and the human reports nothing back (nothing to paste back). A wait that ends with PROOF-WAIT-TIMEOUT is this same state (status awaiting-signature), not a failure of the push step: it only means the file is not there yet. ${PROOF_WAIT_GIVE_UP}` : " Then end the turn."} Nothing changes until the human answers: do not re-run this driver, poll the proof by hand or repeat the request. An automatic continuation gets one line saying the push waits for the signature. Commit nothing meanwhile, a new commit voids the prepared approval.`,
++    humanGate: `Hand the signature command to the human once.${prepare.report.awaitSignature ? ` Order matters: first write awaitSignature.poNow, with its command lines, into your message text; only then start awaitSignature.waitAction, in the background (a wait started before the command is in your visible text is refused with GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN). awaitSignature.signAndWaitPair is the one pair to copy: the signing command, then its exact wait. A wait that was refused is issued again at once, in the same turn, unchanged; the turn never ends without a running wait. You start the wait yourself in that same turn, right after the command text; the human never has to ask for it. Then run awaitSignature.waitAction as awaitSignature.afterSigning says: it returns by itself when the proof arrives or its window ends, and the human reports nothing back (nothing to paste back). On Codex (no background mode) start the wait as ONE foreground exec_command with a yield_time_ms that covers the whole window, or poll its session with write_stdin until the output holds a status: a short yield ends the wait, so the turn never ends while a proof is awaited. A wait that ends with PROOF-WAIT-TIMEOUT is this same state (status awaiting-signature, exit code 0), not a failure of the push step: it only means the file is not there yet. ${PROOF_WAIT_GIVE_UP}` : " Then end the turn."} Nothing changes until the human answers: do not re-run this driver, poll the proof by hand or repeat the request. An automatic continuation gets one line saying the push waits for the signature. Commit nothing meanwhile, a new commit voids the prepared approval.`,
+     signatureCommand: {
+       executedByDriver: false,
+       ...(prepare.report.signaturePurpose ? { purpose: prepare.report.signaturePurpose } : {}),
+diff --git a/plugins/pipeline-core/scripts/push-init.test.mjs b/plugins/pipeline-core/scripts/push-init.test.mjs
+index 5b94a7ca67930bc2d5d86e6401632b85b4c4ab85..9ec9c60ded85fbffad21c9ead0982c658c9c8cde 100644
+--- a/plugins/pipeline-core/scripts/push-init.test.mjs
++++ b/plugins/pipeline-core/scripts/push-init.test.mjs
+@@ -972,6 +972,36 @@ test("C28-ONBOARDING-QUESTIONS: the push transport is asked once, remembered mac
+   } finally { rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
+ });
+ 
++// C73 G2 (CX11; AC-264 is the closest existing accepted criterion, Spec unchanged). Measured in a Codex run: the SSH key failed, HTTPS through the GitHub CLI credential helper worked, and push-init only asked "SSH key or credential helper".
++// The one read-only probe is `gh auth status`, taken as an exit status only (its text names the account and is never read), bounded in time, and only where the question is asked.
++test("C73 G2 (CX11): where the GitHub CLI is signed in, the transport question leads with the working credential helper; no gh, a failing gh or a throwing probe leave the question as it was, and the probe never leaks its output", async () => {
++  const root = freshFixtureRoot();
++  const home = realpathSync(mkdtempSync(join(tmpdir(), "c73-g2-transport-home-")));
++  try {
++    const drive = (ghAuthStatus) => drivePushInit({
++      rootDir: root, by: "tester", remote: "origin", destination: "refs/heads/main",
++      satisfiabilityDeps: satisfiabilityDepsAllGreen(), prepareDeps: prepareDepsAllGreen(), transportDeps: { homedirFn: () => home, ...(ghAuthStatus === undefined ? {} : { ghAuthStatus }) },
++    });
++    let calls = 0;
++    const signedIn = drive(() => { calls += 1; return { status: 0, stdout: "Logged in to github.com account LEAKED-ACCOUNT-NAME (keyring)" }; });
++    assert.equal(calls, 1);
++    assert.equal(signedIn.transport.status, "unasked");
++    assert.match(signedIn.transport.question, /^The GitHub CLI is signed in on this machine \(`gh auth status` exited 0\)/u);
++    assert.ok(signedIn.transport.question.indexOf("credential helper") < signedIn.transport.question.indexOf("SSH key"), "the working transport comes first");
++    assert.deepEqual(signedIn.transport.workingTransport, { kind: "credential-helper", reference: "gh" });
++    assert.equal(JSON.stringify(signedIn).includes("LEAKED-ACCOUNT-NAME"), false, "the probe's text is never read into the result");
++    assert.ok(signedIn.transport.applyAction.argv.includes("--transport-kind"), "the answer is still the one run of this driver");
++    for (const [name, probe] of [["gh signed out", () => ({ status: 1 })], ["gh absent", () => ({ status: null, error: new Error("ENOENT") })], ["a throwing probe", () => { throw new Error("boom"); }]]) {
++      const plain = drive(probe);
++      assert.equal(plain.transport.status, "unasked", name);
++      assert.match(plain.transport.question, /^Ask the PO once, now/u, name);
++      assert.equal(Object.hasOwn(plain.transport, "workingTransport"), false, name);
++    }
++    drivePushInit({ rootDir: root, by: "tester", remote: "origin", destination: "refs/heads/main", satisfiabilityDeps: satisfiabilityDepsAllGreen(), prepareDeps: prepareDepsAllGreen(), transport: { kind: "configured-default", reference: null }, transportDeps: { homedirFn: () => home, ghAuthStatus: () => { calls += 1; return { status: 0 }; } } });
++    assert.equal(calls, 1, "an answered question does not probe again");
++  } finally { rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
++});
++
+ test("C28-ONBOARDING-QUESTIONS: --transport-kind / --transport-reference parse as one answer or not at all", () => {
+   const base = ["--root", "/x", "--by", "t", "--remote", "origin", "--destination", "refs/heads/main"];
+   const ok = parseArgs([...base, "--transport-kind", "ssh-key", "--transport-reference", "/home/f/.ssh/id_fixture"]);
+@@ -1060,6 +1090,24 @@ test("C68-D1 R14 drivePushInit: the signature stop names the order (command text
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
+ 
++// C73 G2 (CX5, B10 rest; AC-264 is the closest existing accepted criterion, Spec unchanged): the push stop's gate text names the Codex form of the wait and the exit code of a timed-out wait wherever it prints the status.
++test("C73 G2 (CX5, B10 rest) drivePushInit: the signature stop names the Codex foreground wait and that a timed-out wait is status awaiting-signature with exit code 0", async () => {
++  const { pushPrepareReport: real } = await import("./push-prepare.mjs");
++  const { awaitSignatureFields } = await import("../lib/signed-proof-wait.mjs");
++  const root = freshFixtureRoot();
++  try {
++    const watched = drivePushInit({
++      rootDir: root, by: "tester", remote: "origin", destination: "refs/heads/main",
++      satisfiabilityDeps: satisfiabilityDepsAllGreen(), prepareDeps: prepareDepsAllGreen(),
++      pushPrepareReport: (...args) => { const prepared = real(...args); prepared.report.awaitSignature = awaitSignatureFields({ root, proofPath: "scratch/critical-push-proof-0123456789ab.json", signCommand: "node sign-this" }); return prepared; },
++    });
++    assert.equal(watched.outcome, "signature-required", JSON.stringify(watched));
++    assert.match(watched.humanGate, /PROOF-WAIT-TIMEOUT is this same state \(status awaiting-signature, exit code 0\)/u);
++    assert.match(watched.humanGate, /On Codex[^.]*foreground exec_command[^.]*yield_time_ms[^.]*write_stdin/u);
++    assert.match(watched.humanGate, /never ends while a proof is awaited/u);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
+ // C72 W2-E (B10 rest; PO tile B10, AC-264 is the closest existing accepted criterion, Spec unchanged): waiting for the PO is the expected state of this step, so the result says `awaiting-signature` and the exit stays 0,
+ // and a wait that ran out (PROOF-WAIT-TIMEOUT) is named as that same state, never as a failure of the push step.
+ test("C72 W2-E B10: the signature stop ends with status awaiting-signature, exit 0, and says a timed-out wait is the same state", async () => {
+diff --git a/plugins/pipeline-core/scripts/slice-queue.mjs b/plugins/pipeline-core/scripts/slice-queue.mjs
+index 51c8de658bfcd02f6fe366bff281983a5b657f84..19f167008d6c68bd06c358e4988416dd7cd9562e 100644
+--- a/plugins/pipeline-core/scripts/slice-queue.mjs
++++ b/plugins/pipeline-core/scripts/slice-queue.mjs
+@@ -47,7 +47,7 @@ import { mkdirSync, readFileSync, renameSync, statSync, lstatSync, realpathSync,
+ import { basename, dirname, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ 
+-import { resolveGovernedItemQueue, observeGovernedItemIntegrationReadiness, integrationReadinessRefusal, cancelUnstartedGovernedItemSlice, importGovernedHandoverQueue, inspectNativeGoldfishItemDelivery, requalifyNativeGoldfishItemDelivery } from "../lib/native-goldfish-host-state.mjs";
++import { resolveGovernedItemQueue, observeGovernedItemIntegrationReadiness, integrationReadinessCliRefusal, cancelUnstartedGovernedItemSlice, importGovernedHandoverQueue, inspectNativeGoldfishItemDelivery, requalifyNativeGoldfishItemDelivery } from "../lib/native-goldfish-host-state.mjs";
+ import { sliceQueueLocation, readSliceQueueSource, writeWorkingQueue } from "../lib/slice-queue-location.mjs";
+ import { nativeManagedCurrentOwner } from "../lib/native-managed-authority-support.mjs";
+ import { inspectSignedDescriptorCustodyRepository } from "../lib/worktree-lifecycle.mjs";
+@@ -347,7 +347,7 @@ function deriveStatus(flags, loaded) {
+     ? []
+     : ledgerCall(() => liveSlices({ ...target, evidenceDir, sliceIds, now, ...(stale === undefined ? {} : { staleAfterMinutes: stale }) }));
+   let integrationReadiness;
+-  if(loaded.raw.schema==='pipeline.slice-queue.v2'){const observed=observeGovernedItemIntegrationReadiness({root:queueRoot()});if(observed.status!=='observed'){const refusal=observed.reason==='item-check-source-not-candidate'?integrationReadinessRefusal(observed):null;
++  if(loaded.raw.schema==='pipeline.slice-queue.v2'){const observed=observeGovernedItemIntegrationReadiness({root:queueRoot()});if(observed.status!=='observed'){const refusal=integrationReadinessCliRefusal(observed);
+     throw new CliError(refusal?.code??observed.code??'SQ-ITEM-INTEGRATION-READBACK-UNAVAILABLE',EXIT.INVALID,refusal?refusal.reason:'Source integration readiness is unavailable.',refusal?{repair:refusal.repair}:{});}
+   integrationReadiness=observed.handle;}
+   const status = readyAndLive({ queue: loaded.raw, records, live, now, integrationReadiness }, { platform: process.platform, ...(stale === undefined ? {} : { staleAfterMinutes: stale }) });

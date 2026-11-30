@@ -1,0 +1,318 @@
+diff --git a/docs/product-capability-inventory.json b/docs/product-capability-inventory.json
+index c13aee8194047433744989324bf121c60888a9f7..f8ef52a5a093f46b9b3d1b2c576eaf790e6c33eb 100644
+--- a/docs/product-capability-inventory.json
++++ b/docs/product-capability-inventory.json
+@@ -1164,6 +1164,8 @@
+         "verify-phase:harness/scripts/verify.mjs:runner-profile-migration-v3-tests",
+         "verify-phase:harness/scripts/verify.mjs:runner-profiles-v2-tests",
+         "verify-phase:harness/scripts/verify.mjs:runner-profiles-v3-tests",
++        "verify-phase:harness/scripts/verify.mjs:runner-transcript-recovery-export-tests",
++        "verify-phase:harness/scripts/verify.mjs:runner-transcript-recovery-hosts-tests",
+         "verify-phase:harness/scripts/verify.mjs:runner-transcript-recovery-tests",
+         "verify-phase:harness/scripts/verify.mjs:runner-usage-v1-tests",
+         "verify-phase:harness/scripts/verify.mjs:runtime-projection-removal-tests",
+diff --git a/harness/verify-suites.json b/harness/verify-suites.json
+index 5ef33995a1f1645d5dd1c64d2a44522806cb731c..4a2c156652390d0c1813ed64f63b96a39d56d97c 100644
+--- a/harness/verify-suites.json
++++ b/harness/verify-suites.json
+@@ -5425,6 +5425,18 @@
+       "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-x2-a-closed-feature-residual-acceptance-binds-its-own-feature-and-its-consumption-time.check.test.mjs",
+       "invariantPinned": "The C72b X2 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
+       "nonOverlapNote": "Unique test suite for the C72b X2 held patch file; the product suites pin the behaviour"
++    },
++    {
++      "name": "runner-transcript-recovery-export-tests",
++      "file": "plugins/pipeline-core/scripts/runner-transcript-recovery-export.test.mjs",
++      "invariantPinned": "The runner-transcript-recovery export verb: usage, name-index order, completeness, turns, effort, byte bound and child-session lookup (C73 S7b split of the oversized recovery suite, AC-264)",
++      "nonOverlapNote": "Unique cases: the export verb of scripts/runner-transcript-recovery.mjs; runner-transcript-recovery-tests keeps recover, claims, list, read and audit, and runner-transcript-recovery-hosts-tests keeps the child sessions and the Antigravity handoff"
++    },
++    {
++      "name": "runner-transcript-recovery-hosts-tests",
++      "file": "plugins/pipeline-core/scripts/runner-transcript-recovery-hosts.test.mjs",
++      "invariantPinned": "The runner-transcript-recovery child sessions of an export and the Antigravity export with its single-use handoff (C73 S7b split of the oversized recovery suite, AC-264)",
++      "nonOverlapNote": "Unique cases: the host-specific export paths of scripts/runner-transcript-recovery.mjs; the other two recovery suites keep the remaining verbs"
+     }
+   ]
+ }
+diff --git a/plugins/pipeline-core/hooks/guard-land-wave-catalogue.test.mjs b/plugins/pipeline-core/hooks/guard-land-wave-catalogue.test.mjs
+index 87de9f42ec3272e1f694f2a036a68c2e437a9fbb..4b4aacb911d0621c4d91b0bb2397381a556632c7 100644
+--- a/plugins/pipeline-core/hooks/guard-land-wave-catalogue.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-land-wave-catalogue.test.mjs
+@@ -1,8 +1,10 @@
+ // SPDX-License-Identifier: SUL-1.0
+ /**
+- * C70 L (AC-264): the guard catalogue admits `land-wave.mjs` as exactly two argv shapes and nothing else:
++ * C70 L (AC-264): the guard catalogue admits `land-wave.mjs` as exactly three argv shapes and nothing else (C73 S7b added the third):
+  *   plan  --root <this root> --wave scratch/<manifest>
+  *   apply --root <this root> --wave scratch/<manifest> --expect-sha256 <64 hex>
++ *   plan|apply --root <this root> --dispatch <id> [--dispatch <id>...] INSTEAD of --wave (1..50 distinct ids; apply also takes its --expect-sha256 <64 hex>);
++ *   the cases below pin the first two shapes and the refusals, the --dispatch neighbours are pinned in guard-lifecycle-ready.test.mjs "C73 S7b".
+  * Each case asks the real hook classifier (`isSanctionedLifecycleCommand`, the hook's own export) and then the real guard entry (`main` of
+  * guard-lifecycle-ready.mjs, in a governed root whose onboarding is NOT ready, the state in which only a sanctioned lifecycle command passes):
+  * exit 0 only where the classifier says admitted, exit 2 otherwise.
+diff --git a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+index 39573a767fa9ffa81ff05fe4a5a040c2dd26b3c6..857d3ff7b2e796ceda1b62397b780368cbc5e6ac 100644
+--- a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+@@ -8106,6 +8106,55 @@ test("C73 S7b: land-wave --dispatch is admitted as the alternative to --wave (1.
+   } finally { rmSync(projectDir, { recursive: true, force: true }); }
+ });
+ 
++// C73 S7c (S8 follow-up, AC-264 closest): session-cleanup.mjs takes `--root` as an exact alias of `--repo`; the guard admits it in exactly the positions `--repo` has
++// (never both at once), and every neighbour of the alias stays refused. Asked on the sanctioned-argv function itself: a READY session lifts that screen (S7b measurement).
++test("C73 S7c: session-cleanup --root is admitted exactly where --repo is, never both at once, and every neighbour stays refused", async () => {
++  const { sanctionedSessionCleanupArgs } = await import("../lib/guard/sanctioned-args-scripts.mjs");
++  const root = "/work/project", other = "/work/other", digest = "a".repeat(64), by = ["--by", "operator", "--reason", "orphan"];
++  for (const flag of ["--repo", "--root"]) {
++    const tails = [
++      ["start"], ["status"], ["release-binding"], ["plan-recovery"], ["plan-human-recovery"], ["plan-privatization"], ["plan-archive-orphan"],
++    ].map(([verb]) => [verb, flag, root]);
++    tails.push(["release-orphan-binding", flag, root, ...by], ["archive-orphan", flag, root, "--session-descriptor", "d-1", "--expected-descriptor-sha256", digest, ...by],
++      ["confirm-privatization", flag, root, "--plan-sha256", digest, "--accept"], ["apply-recovery", flag, root, "--plan-sha256", digest, "--activate"],
++      ["apply-privatization", flag, root, "--plan-sha256", digest, "--activate"], ["cleanup", flag, root, "--session-descriptor", "d-1", "--expected-descriptor-sha256", digest]);
++    for (const args of tails) {
++      assert.equal(sanctionedSessionCleanupArgs(args, root), true, `${flag}: ${args[0]}`);
++      assert.equal(sanctionedSessionCleanupArgs([...args, "--runner", "codex"], root), true, `${flag}: ${args[0]} with the runner tail`);
++      assert.equal(sanctionedSessionCleanupArgs([...args, "--runner", "gemini"], root), false, `${flag}: ${args[0]} with a wrong runner`);
++      assert.equal(sanctionedSessionCleanupArgs([...args, "stray"], root), false, `${flag}: ${args[0]} with a stray word`);
++      assert.equal(sanctionedSessionCleanupArgs([args[0], flag, other, ...args.slice(3)], root), false, `${flag}: ${args[0]} with another root`);
++    }
++  }
++  for (const args of [
++    ["status", "--root", root, "--repo", root], ["status", "--repo", root, "--root", root], ["status", "--root", root, "--root", root], ["status", "--repo", root, "--repo", root],
++    ["status", `--root=${root}`], ["status", `--repo=${root}`], ["status", "--ROOT", root], ["status", "--Root", root], ["status", "--root"], ["status", "--root", ""],
++    ["status", "--runner", "codex", "--root", root], ["status", "--runner", "codex", "--repo", root], ["status", "-root", root], ["status", "root", root],
++    ["archive-orphan", "--session-descriptor", "d-1", "--root", root, "--expected-descriptor-sha256", "a".repeat(64), ...by],
++    ["cleanup", "--session-descriptor", "d-1", "--expected-descriptor-sha256", "a".repeat(64), "--root", root],
++    ["archive-orphan", "--root", root, "--owner-nonce-file", "x", "--session-descriptor", "d-1", "--expected-descriptor-sha256", "a".repeat(64), ...by],
++    ["unknown-verb", "--root", root], ["unknown-verb", "--repo", root], [],
++  ]) assert.equal(sanctionedSessionCleanupArgs(args, root), false, JSON.stringify(args));
++});
++
++test("C73 S7c: at the guard entry (not ready, all three runners) session-cleanup --root passes exactly like --repo, and the refused neighbours stay refused", () => {
++  const projectDir = hgoGitFixture("signature");
++  try {
++    const script = posixCommandPath(fileURLToPath(new URL("../scripts/session-cleanup.mjs", import.meta.url))), root = posixCommandPath(projectDir);
++    const verdict = s7bVerdictAcrossRunners(projectDir);
++    const digest = "a".repeat(64);
++    for (const flag of ["--repo", "--root"]) {
++      for (const tail of [`status ${flag} ${root}`, `plan-recovery ${flag} ${root} --runner codex`, `archive-orphan ${flag} ${root} --session-descriptor d-1 --expected-descriptor-sha256 ${digest} --by op --reason why`]) {
++        assert.deepEqual(verdict(`node ${script} ${tail}`), { sanctioned: true, exitCode: 0 }, `${flag}: ${tail}`);
++      }
++    }
++    for (const tail of [`status --root /tmp`, `status --root ${root}/..`, `status --root ${root} --repo ${root}`, `status --repo ${root} --root ${root}`, `status --root=${root}`,
++      `status --ROOT ${root}`, `archive-orphan --root ${root} --owner-nonce-file n --session-descriptor d-1 --expected-descriptor-sha256 ${digest} --by op --reason why`]) {
++      assert.deepEqual(verdict(`node ${script} ${tail}`), { sanctioned: false, exitCode: 2 }, tail);
++    }
++  } finally { rmSync(projectDir, { recursive: true, force: true }); }
++});
++
+ test("a sibling transcript path follows the same passive read policy", () => {
+   const projectDir = hgoGitFixture("signature");
+   const claudeHome = mkdtempSync(join(tmpdir(), "guard-lifecycle-claude-home-"));
+@@ -8903,7 +8952,8 @@ test("DEVPLANSHELL-1: a shell write to a dev-plan-gated path is refused, while r
+       // refused shell write and moved to the admitted list below. The test-runner, python and bash spellings stay refused.
+       // C71 G2 (ADR-0119 addendum 2026-11-29, AC-264): that admission is now for a script that writes only under scratch/; a script run as
+       // node scratch/<name>.mjs that writes a product path is refused again (asserted in the block right after the refused list), so the probe is restated, not removed.
+-      `node --test scratch/probe.test.mjs`,
++      // C73 S7c (item 4): `node --test scratch/probe.test.mjs` moved from this list to that block: since C73 S1b the node scan reads EVERY operand of `node --test` (its note: "`node --test a b` scans
++      // every operand"), so the probe, which writes game.js, meets the specific scratch-script code instead of the generic shell code. It is still refused (exit 2); only the code is the briefed new one.
+       `python scratch/probe.py`,
+       `bash scratch/probe.sh`,
+       `npm init -y`,
+@@ -8925,6 +8975,11 @@ test("DEVPLANSHELL-1: a shell write to a dev-plan-gated path is refused, while r
+       assert.equal(result.exitCode, 2, "admitted a scratch script that writes game.js");
+       assert.match(result.stderr, /GUARD-DEVPLAN-SCRATCH-SCRIPT-PRODUCT-WRITE/u);
+       assert.match(result.stderr, /prepare-dispatch\.mjs goldfish/u);
++      // C73 S7c (item 4): the restated third row, the test-runner spelling of the same product write (C73 S1b scans every `node --test` operand).
++      const runner = devPlanShellRun(path, "node --test scratch/probe.test.mjs");
++      assert.equal(runner.exitCode, 2, "admitted a scratch test file that writes game.js");
++      assert.match(runner.stderr, /GUARD-DEVPLAN-SCRATCH-SCRIPT-PRODUCT-WRITE/u);
++      assert.match(runner.stderr, /prepare-dispatch\.mjs goldfish/u);
+     }
+     mkdirSync(dirname(join(path, DEVPLANSHELL_TARGET)), { recursive: true });
+     writeFileSync(join(path, DEVPLANSHELL_TARGET), "// benign passive-read fixture\n");
+diff --git a/plugins/pipeline-core/lib/grammar-denials-core.mjs b/plugins/pipeline-core/lib/grammar-denials-core.mjs
+index 90a443f0ff7c8b6bc88d7c598360cdebfe21c34b..a2fda3e7f6f7aeec73d110546543aae974685178 100644
+--- a/plugins/pipeline-core/lib/grammar-denials-core.mjs
++++ b/plugins/pipeline-core/lib/grammar-denials-core.mjs
+@@ -149,6 +149,13 @@ export const ADMITTED_GRAMMAR_SHAPES = [
+     spelling: "a search pattern holding a dollar sign or a backtick stands in single quotes, since double quotes would let the shell expand it",
+     example: "rg -n 'needle$' probe.txt",
+   },
++  {
++    // C73 S7c (S7b item 5; admitted by the guard since C73 R1, pinned by RCD40): a reviewer compares the hash of a git blob with a receipt.
++    spelling: "a bounded blob-hash pipeline: \"git [--no-pager] cat-file (blob|-p) <rev> | sha256sum\" (also \"sha256sum -\", \"shasum -a 256\", \"shasum -a 256 -\"); "
++      + "<rev> is a 7..40 digit hex id, or <rev>:<contained path> such as HEAD:README.md",
++    // probe.txt, like every other row: the table walkers (P2 of advertised-git-to-head-pipeline-is-refused, the PowerShell parity walk) write probe.txt into their fixture root.
++    example: "git cat-file blob HEAD:probe.txt | sha256sum",
++  },
+ ];
+ 
+ function grammarShapeLines() {
+diff --git a/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs b/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
+index bc1d8922c71e836376e11c2e3a9e5e0009550f21..cc0b318848fe91cc9d69940ba34c7e615bdb3ed7 100644
+--- a/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
++++ b/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
+@@ -461,6 +461,13 @@ test("RCD24: C22B - Claude, Codex and Antigravity run the same recursive-grep ru
+   const grammar = (await import("./grammar-denials.mjs")).ADMITTED_GRAMMAR_SHAPES.map((shape) => shape.spelling).join("\n");
+   assert.match(grammar, /grep -r/u, "the printed grammar list names recursive grep");
+   assert.match(grammar, /--exclude-dir/u);
++  // C73 S7c (S7b item 5): the blob-hash pipeline the guard has admitted since R1 (RCD40) is part of the printed list, and the row's own example is admitted.
++  const shapes = (await import("./grammar-denials.mjs")).ADMITTED_GRAMMAR_SHAPES;
++  const blobRows = shapes.filter((shape) => /cat-file \(blob\|-p\) <rev> \| sha256sum/u.test(shape.spelling));
++  assert.equal(blobRows.length, 1, "the printed grammar list names the blob-hash pipeline exactly once");
++  assert.equal(blobRows[0].example, "git cat-file blob HEAD:probe.txt | sha256sum", "the example names probe.txt like every other row (the table walkers write probe.txt into their fixture)");
++  writeFileSync(join(project, "probe.txt"), "needle\n");
++  assert.equal(isReadOnlyDiagnosticCommand(blobRows[0].example, project), true, "the row's example is admitted by the guard itself");
+ });
+ 
+ test("RCD7: the helper never grants: the diagnosed command itself stays refused", () => {
+diff --git a/plugins/pipeline-core/lib/guard/sanctioned-args-scripts.mjs b/plugins/pipeline-core/lib/guard/sanctioned-args-scripts.mjs
+index 50183699763a3722a5cb5c17dc7982fd4c0e1299..41e265ae2661f38a87a5c8fdd106c08698f71832 100644
+--- a/plugins/pipeline-core/lib/guard/sanctioned-args-scripts.mjs
++++ b/plugins/pipeline-core/lib/guard/sanctioned-args-scripts.mjs
+@@ -273,8 +273,11 @@ export function sanctionedMigrationArgs(args, root) {
+ export function sanctionedSessionCleanupArgs(args, root) {
+   const exactRunnerTail = (index) => args[index] === "--runner"
+     && (args[index + 1] === "claude" || args[index + 1] === "codex");
++  // C73 S7c (S8 follow-up): `--root` is an exact alias of `--repo` in the script (one argv normalisation ahead of every grammar), so it is admitted in the one
++  // position `--repo` has, once; the fixed argv lengths below leave no room for the second spelling, and `--root=<x>` or another case never equals either flag.
++  const repoFlag = args[1] === "--repo" || args[1] === "--root";
+   if (["start", "status", "release-binding", "plan-recovery", "plan-human-recovery", "plan-privatization", "plan-archive-orphan"].includes(args[0])) {
+-    const base = args[1] === "--repo" && args[2] === root;
++    const base = repoFlag && args[2] === root;
+     return base && (args.length === 3 || (exactRunnerTail(3) && args.length === 5));
+   }
+   if (args[0] === "release-orphan-binding") {
+@@ -282,7 +285,7 @@ export function sanctionedSessionCleanupArgs(args, root) {
+       && value.trim() !== "" && Buffer.byteLength(value, "utf8") <= 500;
+     const validReason = (value) => typeof value === "string"
+       && value.trim() !== "" && Buffer.byteLength(value, "utf8") <= 2000;
+-    const base = args[1] === "--repo" && args[2] === root
++    const base = repoFlag && args[2] === root
+       && args[3] === "--by" && validBy(args[4])
+       && args[5] === "--reason" && validReason(args[6]);
+     return base && (args.length === 7 || (exactRunnerTail(7) && args.length === 9));
+@@ -296,7 +299,7 @@ export function sanctionedSessionCleanupArgs(args, root) {
+       && value.trim() !== "" && Buffer.byteLength(value, "utf8") <= 500;
+     const validReason = (value) => typeof value === "string"
+       && value.trim() !== "" && Buffer.byteLength(value, "utf8") <= 2000;
+-    const base = args[1] === "--repo" && args[2] === root
++    const base = repoFlag && args[2] === root
+       && args[3] === "--session-descriptor"
+       && /^[A-Za-z0-9._-]{1,80}$/u.test(args[4] ?? "") && !/^\.{1,2}$/u.test(args[4])
+       && args[5] === "--expected-descriptor-sha256" && HEX.test(args[6] ?? "")
+@@ -305,19 +308,19 @@ export function sanctionedSessionCleanupArgs(args, root) {
+     return base && (args.length === 11 || (exactRunnerTail(11) && args.length === 13));
+   }
+   if (args[0] === "confirm-privatization") {
+-    const base = args[1] === "--repo" && args[2] === root
++    const base = repoFlag && args[2] === root
+       && args[3] === "--plan-sha256" && HEX.test(args[4] ?? "")
+       && args[5] === "--accept";
+     return base && (args.length === 6 || (exactRunnerTail(6) && args.length === 8));
+   }
+   if (["apply-recovery", "apply-privatization"].includes(args[0])) {
+-    const base = args[1] === "--repo" && args[2] === root
++    const base = repoFlag && args[2] === root
+       && args[3] === "--plan-sha256" && HEX.test(args[4] ?? "")
+       && args[5] === "--activate";
+     return base && (args.length === 6 || (exactRunnerTail(6) && args.length === 8));
+   }
+   const base = args[0] === "cleanup"
+-    && args[1] === "--repo" && args[2] === root
++    && repoFlag && args[2] === root
+     && args[3] === "--session-descriptor"
+     && /^[A-Za-z0-9._-]{1,80}$/u.test(args[4] ?? "")
+     && args[5] === "--expected-descriptor-sha256"
+diff --git a/plugins/pipeline-core/lib/guard/write-scope.mjs b/plugins/pipeline-core/lib/guard/write-scope.mjs
+index e71a31015626de044c378190a9610a3de2e3d413..eaa4726c60c4613f8791e18aedb99722fb2a1af6 100644
+--- a/plugins/pipeline-core/lib/guard/write-scope.mjs
++++ b/plugins/pipeline-core/lib/guard/write-scope.mjs
+@@ -588,12 +588,15 @@ function onboardingConsentBlocked(input, root) {
+   const exists = existsSync(markerPath);
+   if (exists) return null;
+   const command = `node "${ONBOARDING_CONSENT_MARK_SCRIPT}" record --root "${root}" --session-id "${sessionId}" --answer yes`;
+-  const commandNo = `node "${ONBOARDING_CONSENT_MARK_SCRIPT}" record --root "${root}" --session-id "${sessionId}" --answer no`;
++  // C73 S7c (S12 follow-up): the decline carries the user's own words exactly like the preflight's declineRecordAction; a decline ends the Pipeline's say in a folder that never
++  // enrolled, so it is followed by native work, not by a retry of this write. A folder that already enrolled refuses the decline record: the consent marker is not its gate.
++  const commandNo = `node "${ONBOARDING_CONSENT_MARK_SCRIPT}" record --root "${root}" --session-id "${sessionId}" --answer no --quote "<the-user-answer-verbatim>"`;
+   return verdict(
+     2,
+     "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-ONBOARDING-CONSENT-REQUIRED: "
+       + `Ask the user, then run this consent-record action with the observed answer:\n${command}\n`
+-      + `(or to record refusal: ${commandNo})\n`
+-      + "After recording yes or no, retry the identical write action.\n",
++      + `(or, when the user declines, record it once with their answer word for word in place of the quote slot: ${commandNo})\n`
++      + "After recording yes, retry the identical write action. After a decline, work natively at once: no Pipeline gate, no Goldfish, no question again. "
++      + "A folder that has already enrolled refuses the decline record and the consent marker is not the gate there: do not retry, run the preflight and follow its next step.\n",
+   );
+ }
+diff --git a/plugins/pipeline-core/scripts/onboarding-consent-mark.test.mjs b/plugins/pipeline-core/scripts/onboarding-consent-mark.test.mjs
+index 72094e568e05f0cc18261772b00a1dec32f186ef..0683d71d06e6e1f322609a3e7a21883619c18731 100644
+--- a/plugins/pipeline-core/scripts/onboarding-consent-mark.test.mjs
++++ b/plugins/pipeline-core/scripts/onboarding-consent-mark.test.mjs
+@@ -520,6 +520,46 @@ test("C73-S12: the start skill and its consent reference say a decline means nat
+   assert.match(recovery, /`pipeline-governance-declined` with no `nextAction`/u);
+ });
+ 
++// C73 S7c (S12 follow-up, AC-264 closest): the lifecycle guard's own consent text (lib/guard/write-scope.mjs, GUARD-ONBOARDING-CONSENT-REQUIRED) must match S12: the decline
++// command carries the verbatim quote slot exactly like the preflight's declineRecordAction, a decline is followed by native work (never by "retry the identical write"), and an
++// enrolled root is told that the decline record refuses there. MEASURED while writing this case: that text is NOT reachable today -- `onboardingConsentBlocked` has no call site
++// (not in this module, not in guard-lifecycle-ready.mjs, and it had none in the monolith before the split) -- so the reachable behaviour is pinned beside the text: a folder that
++// never enrolled lets the identical write through before and after the decline record, and an enrolled root shows GUARD-LIFECYCLE-NOT-READY, never the consent text.
++test("C73 S7c: the guard's consent text names the decline command with the quote slot and no retry loop, and the reachable behaviour is the measured one", async () => {
++  const source = readFileSync(fileURLToPath(new URL("../lib/guard/write-scope.mjs", import.meta.url)), "utf8");
++  const text = source.slice(source.indexOf("function onboardingConsentBlocked("), source.indexOf("\n}\n", source.indexOf("function onboardingConsentBlocked(")));
++  assert.match(text, /--answer no --quote "<the-user-answer-verbatim>"/u, "the decline command carries the quote slot, as declineRecordAction does");
++  assert.match(text, /--answer yes`;/u, "the yes command is unchanged");
++  assert.doesNotMatch(text, /After recording yes or no, retry the identical write action/u, "no retry loop after a decline");
++  assert.match(text, /After recording yes, retry the identical write action/u);
++  assert.match(text, /After a decline[^"]*work natively/u);
++  assert.match(text, /already enrolled[^"]*not the gate/u, "an enrolled root is told the consent marker is not its gate");
++  const { evaluateLifecycleReadyGuard } = await import("../hooks/guard-lifecycle-ready.mjs");
++  const write = { tool_name: "Edit", session_id: "s1", tool_input: { file_path: "src/app.js" } };
++  gitFolder((root) => {
++    assert.deepEqual(evaluateLifecycleReadyGuard(write, { projectDir: root }), { exitCode: 0, stderr: "" }, "a folder that never enrolled: the guard stands down");
++    // The argv shape the guard text prints: the WRITE's session id (not the preflight's "onboarding"), `--answer no`, the quote slot filled with the user's words.
++    const printed = [MARK_SCRIPT, "record", "--root", root, "--session-id", "s1", "--answer", "no", "--quote", "nein nicht installieren"];
++    assert.equal(sanctionedOnboardingConsentMarkArgs(printed.slice(1), root), true, "the guard admits the printed decline command");
++    const run = spawnSync(process.execPath, printed, { encoding: "utf8" });
++    assert.equal(run.status, 0, run.stderr);
++    assert.equal(observeGovernanceScope({ rootDir: root }).state, "declined");
++    assert.deepEqual(evaluateLifecycleReadyGuard(write, { projectDir: root }), { exitCode: 0, stderr: "" }, "after the decline record the identical write passes");
++  });
++  gitFolder((root) => {
++    const controller = createGovernanceScopeController({ hostStateRoot: join(root, ".git", "fixture-host-state") });
++    const plan = controller.planDecision({ rootDir: root, decision: "enroll", by: "disposable-s7c-fixture" });
++    assert.equal(controller.applyDecision(plan, { activate: true, planSha256: plan.planSha256 }).state, "active");
++    const blocked = evaluateLifecycleReadyGuard(write, { projectDir: root });
++    assert.equal(blocked.exitCode, 2);
++    assert.match(blocked.stderr, /GUARD-LIFECYCLE-NOT-READY/u);
++    assert.doesNotMatch(blocked.stderr, /GUARD-ONBOARDING-CONSENT-REQUIRED/u);
++    const decline = runDecline(root, "nein");
++    assert.equal(decline.status, 2, "the decline record refuses on an enrolled root");
++    assert.match(decline.stderr, /only for a folder that never enrolled/u);
++  });
++});
++
+ test("C73-S12: a decline never lowers an enrolled root or one with a legacy enrollment signal: it is refused, the scope stays active and nothing is written", () => {
+   gitFolder((root) => {
+     const controller = createGovernanceScopeController({ hostStateRoot: join(root, ".git", "fixture-host-state") });
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/transcript-forensics.md b/plugins/pipeline-core/skills/pipeline-start/references/transcript-forensics.md
+index c87878474d28ac91193a13af2933ca65f442ab57..62c04a920d986624e952ff730a3593e802bb28a2 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/transcript-forensics.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/transcript-forensics.md
+@@ -78,6 +78,11 @@ The one sanctioned read-only route (C73 S7), for the current runner and THIS pro
+ - The guard admits a script's argv shape by an exact list (`lib/guard/sanctioned-args-scripts.mjs`, `sanctionedTranscriptRecoveryArgs`). A guard refusal of `audit` itself, not of its
+   result, means that list has not been extended for this verb yet; it is not a reason to read the runner's session directory by another route.
+ 
++**A raw `read` pages; page it, do not read the transcript by hand (C73 S7b, CX15).** A session whose raw text fits in 256 KiB (262144 bytes of stdout) is printed as before. A larger one prints its
++first page as the JSON window shape plus `nextFromLine` (the 1-based line the next page starts at), `nextCommand` (the exact command for the next page, which the guard already admits: run it
++as printed, one call per page), `childSessionIds` (the sessions of this project that name it as their parent, ids only, at most 25) and `childSessionCount` (the total). One record longer than the
++bound cannot be cut: its page is printed whole with `lineExceedsBound: true`. Follow `nextCommand` until it is `null` (the last page); never open the transcript file by another route to get around the bound.
++
+ ## Standard categories to check every time
+ 
+ State each as a concrete question against the actual transcript, not as a
