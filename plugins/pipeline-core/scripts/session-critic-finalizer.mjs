@@ -28,6 +28,7 @@ import { SESSION_CRITIC_ASSURANCE, PACKET_ID, SHA256, OID, SAFE_ID, SessionCriti
 import { criticPoExceptionDisplay, criticPoExceptionResultFields, runCriticPoExceptionVerb } from "../lib/critic-po-exception.mjs";
 import { criticPoExceptionHostPorts, criticPoExceptionSignBlock, criticPoExceptionSignaturePurpose } from "../lib/critic-po-exception-host.mjs";
 import { SESSION_CRITIC_RESULT_SCHEMA, assertVerdict, validateResult, receiptFor } from "../lib/critic-session-result.mjs";
+import { loadedRulesetId } from "../lib/critic-briefing-build.mjs";
 import { CLI_HELP, EVENT_KEYS, GENERIC_BATCH_CORRECTION_REQUEST_SCHEMA, GENERIC_BATCH_REGISTRATION_REQUEST_SCHEMA, REQUEST_KEYS, REVIEW_KEYS, ROUTE_KEYS, SCF_REQUEST_SHAPE, SESSION_CRITIC_ADMISSION_RESULT_SCHEMA, SESSION_CRITIC_BATCH_RECOVERY_REQUEST_SCHEMA, SESSION_CRITIC_CLI_ERROR_SCHEMA, SESSION_CRITIC_EVIDENCE_INDEX_SCHEMA, SESSION_CRITIC_EXPORT_REQUEST_SCHEMA, SESSION_CRITIC_EXPORT_RESULT_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V2_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V3_SCHEMA, SESSION_CRITIC_FINALIZE_RESULT_SCHEMA, SESSION_CRITIC_RELEASE_REQUEST_SCHEMA, SESSION_CRITIC_TAKEOVER_INSPECT_REQUEST_SCHEMA, SESSION_CRITIC_TAKEOVER_SUPERSEDE_REQUEST_SCHEMA, SIGNED_IMPORT_REVIEW_ANCHOR_SCHEMA, SUCCESSOR_FEATURE_ID, actionIdentity, candidateFor, controlRootFor, featureReservationFor, genericBatchFor, genericCourseFor, originGate, readBoundedJson, readPhysicalRequest, rebindStaleRoute, repoPath, routeBindingMessage, routeDifferences, routeFor, selectedSessionCriticModelRole, sessionId, takeoverRequestRepair, takeoverTarget, takeoverVerbHelp } from "./session-critic-finalizer-cli-support.mjs";
 
 export { GENERIC_BATCH_CORRECTION_REQUEST_SCHEMA, GENERIC_BATCH_REGISTRATION_REQUEST_SCHEMA, SESSION_CRITIC_ADMISSION_RESULT_SCHEMA, SESSION_CRITIC_BATCH_RECOVERY_REQUEST_SCHEMA, SESSION_CRITIC_CLI_ERROR_SCHEMA, SESSION_CRITIC_EVIDENCE_INDEX_SCHEMA, SESSION_CRITIC_EXPORT_REQUEST_SCHEMA, SESSION_CRITIC_EXPORT_RESULT_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V2_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V3_SCHEMA, SESSION_CRITIC_FINALIZE_RESULT_SCHEMA, SESSION_CRITIC_RELEASE_REQUEST_SCHEMA, SESSION_CRITIC_TAKEOVER_INSPECT_REQUEST_SCHEMA, SESSION_CRITIC_TAKEOVER_SUPERSEDE_REQUEST_SCHEMA, SIGNED_IMPORT_REVIEW_ANCHOR_SCHEMA, featureCourseInputFor, splitChildMissingMessage, takeoverIdentityDetail, takeoverVerbHelp } from "./session-critic-finalizer-cli-support.mjs";
@@ -285,6 +286,8 @@ export function admitSessionCriticReview(options, deps = {}) {
     baseCommit: candidateFor(preflight).base,
     candidateCommit: preflight.candidate.commit,
     rulesetOid: preflight.dispatch.reviewerInput.rulesetSha,
+    // C72 W3-K3 (C55): the loaded ruleset id (the one the Critic's briefing names), its own packet field next to the object id; none when it cannot be resolved (never a failure).
+    ...(() => { const rulesetId = (deps.rulesetIdFn ?? loadedRulesetId)(root); return typeof rulesetId === "string" ? { rulesetId } : {}; })(),
     trigger: options.trigger ?? "T1",
     route,
     references: referencesFor(preflight, options.taskId, signedImportAnchor),
@@ -340,6 +343,7 @@ function buildResult({ packet, packetDigest, session, verdict, independence, spl
     candidate: { base: packet.candidate.base, commit: packet.candidate.commit, tree: packet.candidate.tree },
     reviewRange: { base: packet.diff.base, commit: packet.diff.commit, diffSha256: packet.diff.sha256 },
     rulesetSha: packet.ruleset.oid,
+    ...(packet.ruleset.id === undefined ? {} : { rulesetId: packet.ruleset.id }),
     assurance: SESSION_CRITIC_ASSURANCE,
     // C33A: a round-scope PO exception has no verdict; the fragment says what it is (lib/critic-po-exception.mjs).
     ...(poException === undefined ? {} : { poException: poException.poException }),

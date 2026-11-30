@@ -323,14 +323,14 @@ check("binds an admissible closed Nova A5 lineage at claim and rejects a forged 
     const records = String(probe.output[3]).trim().split("\n").map((line) => JSON.parse(line));
     const disposed = records.filter((record) => record.event === "DISPOSED");
     assert.equal(records[0].event, "DECLARED");
-    assert.equal(records[0].caseCount, 20);
-    assert.equal(disposed.length, 20);
+    assert.equal(records[0].caseCount, 21); // 20 + the W3-K3 ruleset-id case
+    assert.equal(disposed.length, 21);
     assert.equal(disposed.find((record) => record.id === "CPP02")?.disposition, "fail");
     assert.equal(disposed.find((record) => record.id === "CPP09")?.disposition, "pass");
     assert.equal(disposed.find((record) => record.id === "CPP10")?.disposition, "pass");
-    assert.deepEqual(records.at(-1).counts, { pass: 19, fail: 1, skip: 0, todo: 0 });
-    assert.equal(records.at(-1).declaredCount, 20);
-    assert.equal(records.at(-1).disposedCount, 20);
+    assert.deepEqual(records.at(-1).counts, { pass: 20, fail: 1, skip: 0, todo: 0 });
+    assert.equal(records.at(-1).declaredCount, 21);
+    assert.equal(records.at(-1).disposedCount, 21);
   }
 });
 
@@ -633,7 +633,24 @@ check("behind a follower a forged capture header, a non-evidence head and a diag
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
-assert.equal(cases.length, 20,"the complete candidate packet corpus must be registered before execution begins");
+// C72 W3-K3 (C55 receipt half, AC-264 closest accepted criterion): the loaded ruleset id is its own packet field next to the object id, never put into it.
+check("carries the loaded ruleset id as ruleset.id next to the object id, omits it without one, and refuses a value that is not a 64-hex id", () => {
+  const f = fixture();
+  try {
+    const plain = prepareCandidatePacket(options(f, "1".repeat(32)), { now: new Date("2026-07-18T12:00:00.000Z"), nonce: () => Buffer.alloc(32, 50) });
+    assert.deepEqual(Object.keys(plain.packet.ruleset), ["oid", "objectFormat"], "no id given: the packet shape is exactly the old one");
+    const id = "9".repeat(64);
+    const carried = prepareCandidatePacket({ ...options(f, "2".repeat(32)), rulesetId: id }, { now: new Date("2026-07-18T12:00:00.000Z"), nonce: () => Buffer.alloc(32, 51) });
+    assert.deepEqual(carried.packet.ruleset, { oid: f.candidate, objectFormat: "sha1", id }, "the object id stays the candidate's; the loaded id is its own field");
+    assert.equal(readFileSync(join(carried.packetDir, "packet.json"), "utf8").includes(id), true, "the field is part of the sealed packet, hence of its digest");
+    for (const bad of ["not-a-sha", "9".repeat(40), "G".repeat(64), 7]) {
+      assert.throws(() => prepareCandidatePacket({ ...options(f, "3".repeat(32)), rulesetId: bad }), expectCode("CPP-ARGUMENT"), `rulesetId ${String(bad)}`);
+      assert.equal(existsSync(join(f.control, "3".repeat(32))), false, "a refused id leaves no packet directory");
+    }
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+assert.equal(cases.length, 21, "the complete candidate packet corpus must be registered before execution begins (20 + the W3-K3 ruleset-id case)");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

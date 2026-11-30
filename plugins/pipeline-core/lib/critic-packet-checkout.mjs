@@ -14,6 +14,7 @@ import { isSuccessfulSpawn } from "./successful-spawn.mjs";
 import { GIT_NULL_DEVICE } from "./git-null-device.mjs";
 import { assessWindowsPrivatePath } from "./windows-private-state.mjs";
 import { CRITIC_PACKET_GOVERNANCE_INPUT_SCHEMA, validateCriticPacketGovernance } from "./critic-packet-governance.mjs";
+import { snapshotPhysicalPluginRoot } from "./public-core-observation.mjs";
 import { revalidateDiagnosticBundle } from "./critic-diagnostic-packet.mjs";
 import { RECORD_SCHEMA, SESSION_REVIEW_TTL_SECONDS, SHA256, OID, CriticPacketError, fail, exactKeys, canonicalJson, sha256, readJson, packetContext, currentState } from "./critic-packet-preflight-read.mjs";
 
@@ -64,6 +65,27 @@ export function assertOid(value, objectFormat, label) {
   const length = objectFormat === "sha1" ? 40 : objectFormat === "sha256" ? 64 : 0;
   if (!OID.test(value) || value.length !== length) fail("CPP-REF", `${label} does not match ${objectFormat}.`);
   return value;
+}
+
+/**
+ * C72 W3-K3 (C55): the ONE place the ruleset identity order is written. The ruleset id of a packet is NOT an object id (assertOid above demands the repository's format, 40 hex in a sha1 repository, for `ruleset.oid`): it is the
+ * 64-hex content id of the loaded ruleset, taken in the order loaded identity, installed identity, content hash of the loaded plugin root. Pure over an observation of the pipeline-start preflight; the dispatch record
+ * (scripts/dispatch-briefing-support-2.mjs) keeps its registry-lock wait and refusals and asks this for the order, and the Critic briefing and the packet use `loadedRulesetId` (lib/critic-briefing-build.mjs).
+ * Never throws. @returns {{ id: string|null, source: "loaded"|"installed"|"content-hash"|null }}
+ */
+export function rulesetIdFromObservation(observation, { snapshot = snapshotPhysicalPluginRoot } = {}) {
+  const usable = (identity) => (identity?.status === "available" && SHA256.test(String(identity.value)) ? identity.value : null);
+  try {
+    const loaded = usable(observation?.rulesetSource?.loadedIdentity);
+    if (loaded !== null) return { id: loaded, source: "loaded" };
+    const installed = usable(observation?.rulesetSource?.installedIdentity);
+    if (installed !== null) return { id: installed, source: "installed" };
+    if (typeof observation?.pluginRoot === "string" && observation.pluginRoot !== "") {
+      const contentSha256 = snapshot(observation.pluginRoot)?.contentSha256;
+      if (SHA256.test(String(contentSha256))) return { id: contentSha256, source: "content-hash" };
+    }
+  } catch { /* no source exists */ }
+  return { id: null, source: null };
 }
 
 export function candidateInventory(checkout, objectFormat) {

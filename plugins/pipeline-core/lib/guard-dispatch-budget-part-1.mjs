@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 // Guard module "guard-dispatch-budget-part-1" (layer 0), split out of guard-dispatch-budget.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
-import { constants, closeSync, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { constants, closeSync, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { hostname, uptime } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -10,7 +10,7 @@ import { parseStrictJson } from "./governance-event.mjs";
 import { writeTargetPath } from "./tool-write-target.mjs";
 import { grantNoticeText, grantStateSentence, nativeHostBlockedContinuation } from "./dispatch-budget-notice.mjs";
 import { CLOSING_ALLOWANCE, DENIAL_CODE, INVALID_INPUT_CODE, SAFETY_MARGIN, describeGrantRecord, isValidGrantAgentId } from "./dispatch-budget-core.mjs";
-import { launchCanonical, launchExact, launchHash, launchRead, normalizedAgentType, resolveParentDispatchToolUseId } from "./guard-dispatch-budget-core.mjs";
+import { launchCanonical, launchExact, launchHash, launchRead, normalizedAgentType, resolveGitCommonDir, resolveParentDispatchToolUseId } from "./guard-dispatch-budget-core.mjs";
 
 export const WRITE_TOOLS = ["Edit", "Write", "NotebookEdit"];
 
@@ -154,7 +154,8 @@ export function criticWriteConfined({ agentId, agentType }) {
     "BLOCKED (guard-dispatch-budget, plugin pipeline-core): "
       + `${CRITIC_WRITE_CONFINED_CODE}: this dispatch (${agentType}, agent ${agentId}) tried to write a file other than its own notes file. `
       + "A Critic is read-only toward the repository; its one writable file is scratch/dispatch/critic-<id>/critic-notes.md (Write or Edit, that exact file name only). "
-      + `Source-owned notes target: ${ownedCriticNotesPath({ agentId, agentType }) ?? "unavailable"}. Use that target only when its creation route is admitted; otherwise return your report as text.\n`,
+      + `Source-owned notes target: ${ownedCriticNotesPath({ agentId, agentType }) ?? "unavailable"}. Use that target only when its creation route is admitted; otherwise return your report as text. `
+      + "The one other path a Critic may Write (Write only, never Edit) is the verdictPath of the request of its own claimed round.\n",
   );
 }
 
@@ -179,6 +180,57 @@ export function criticNotesNotice(identity, count) {
 
 export function isOwnedCriticNotesTarget(input, rootDir, identity, dependencies = {}) {
   const expected = ownedCriticNotesPath(identity);
+  return expected !== null && isOwnedWriteTarget(input, rootDir, expected, dependencies);
+}
+
+// C72 W3-K3 (B17, criterion AC-264 closest accepted): the Critic writes its own verdict. Besides its notes file, a Critic may Write EXACTLY the `verdictPath` named by the request of the round that owns the ONE
+// claimed Claude Critic packet (the same single-open-packet reading the SubagentStop verdict check uses: zero or several claimed packets, or a round or request that disagrees, admit nothing). Lean on purpose:
+// this guard runs on every Critic tool call, so it reads the packet and round files directly instead of importing the packet layer (a measured ~45 ms of module load).
+const CRITIC_PACKET_NAME = /^[a-f0-9]{32}$/u;
+const CRITIC_ROUND_FOLDER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+// A verdict file: .json, under scratch/ or an evidence/ folder, plain segments (no leading dot, so no `..` and no `.git`); a dispatch record is never one.
+const CRITIC_VERDICT_PATH_PATTERN = /^(?:scratch|evidence|specs\/[A-Za-z0-9_][A-Za-z0-9._-]*\/evidence)\/(?:[A-Za-z0-9_][A-Za-z0-9._-]*\/)*[A-Za-z0-9_][A-Za-z0-9._-]*\.json$/u;
+// The round's own binding is never a verdict file: a Critic that could rewrite round.json or the request could re-point its own admission.
+const CRITIC_ROUND_STATE_PATH = /^scratch\/critic-briefing\/[^/]+\/round\.json$/u;
+
+function readJsonFileOrNull(path) {
+  try { const parsed = JSON.parse(readFileSync(path, "utf8")); return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null; } catch { return null; }
+}
+
+/** The repository-relative verdictPath of the request of the one claimed Claude packet's round, or null (fail closed on anything unreadable, ambiguous or unsafe). */
+function ownedCriticVerdictPath(rootDir, identity, dependencies) {
+  if (!isCriticAgentType(identity?.agentType) || !isValidGrantAgentId(identity?.agentId)) return null;
+  try {
+    const root = resolve(rootDir);
+    const commonDir = (dependencies.resolveGitCommonDirFn ?? resolveGitCommonDir)(rootDir, dependencies);
+    if (typeof commonDir !== "string" || commonDir === "") return null;
+    const controlRoot = join(commonDir, "agent-pipeline", "critic-packets");
+    const open = readdirSync(controlRoot).filter((name) => {
+      if (!CRITIC_PACKET_NAME.test(name)) return false;
+      const packet = readJsonFileOrNull(join(controlRoot, name, "packet.json"));
+      const state = readJsonFileOrNull(join(controlRoot, name, "state.json"));
+      return packet !== null && state !== null && packet.packetId === name && state.packetId === name && state.phase === "claimed"
+        && packet.route?.runner === "claude" && packet.request?.sessionBinding !== undefined;
+    });
+    if (open.length !== 1) return null;
+    const rounds = readdirSync(join(root, "scratch", "critic-briefing")).filter((name) => CRITIC_ROUND_FOLDER_NAME.test(name)).map((folder) => readJsonFileOrNull(join(root, "scratch", "critic-briefing", folder, "round.json")))
+      .filter((round) => round !== null && round.schema === "pipeline.critic-round.v1" && round.packetId === open[0] && round.runner === "claude" && typeof round.requestPath === "string");
+    if (rounds.length !== 1) return null;
+    const requestRel = relative(root, resolve(root, rounds[0].requestPath));
+    if (requestRel === "" || requestRel.startsWith("..") || isAbsolute(requestRel)) return null;
+    const request = readJsonFileOrNull(resolve(root, requestRel));
+    if (request === null || request.packetId !== open[0] || typeof request.verdictPath !== "string") return null;
+    const verdictPath = request.verdictPath;
+    const requestPosix = requestRel.replaceAll("\\", "/");
+    return CRITIC_VERDICT_PATH_PATTERN.test(verdictPath) && !DISPATCH_RECORD_PATTERN.test(verdictPath)
+      && verdictPath !== requestPosix && !CRITIC_ROUND_STATE_PATH.test(verdictPath) ? verdictPath : null;
+  } catch { return null; }
+}
+
+/** A Write (never Edit or NotebookEdit) that names exactly the Critic's own verdictPath and reaches it through no link, no non-directory parent and no multiply linked file. */
+export function isOwnedCriticVerdictTarget(input, rootDir, identity, dependencies = {}) {
+  if (String(input?.tool_name ?? "") !== "Write") return false;
+  const expected = ownedCriticVerdictPath(rootDir, identity, dependencies);
   return expected !== null && isOwnedWriteTarget(input, rootDir, expected, dependencies);
 }
 
@@ -214,6 +266,8 @@ const CRITIC_NOTES_DIRECTORY_SCHEMA = "pipeline.critic-notes-directory.v1";
 export function prepareOwnedCriticNotesDirectory({ path, counter, identity, input, rootDir, dependencies }) {
   // No public issuer: only advanceCounter calls this after its real counter binding
   // and counted admission, while its existing counter lock is held.
+  // C72 W3-K3: a call that was admitted as the Critic's own verdict write (not its notes file) prepares nothing: the notes directory is neither created nor consulted for it.
+  if (!isOwnedCriticNotesTarget(input, rootDir, identity, dependencies)) return { ok: true, notesPath: null };
   const notesPath = ownedCriticNotesPath(identity);
   if (notesPath === null) return { ok: false, code: "critic-notes-identity" };
   const native = resolveParentDispatchToolUseId(input, identity, dependencies);
@@ -276,7 +330,7 @@ export function prepareOwnedCriticNotesDirectory({ path, counter, identity, inpu
 /** Budget-independent path custody check; current guard still owns budget/order. */
 export function writesOutsideCriticNotes(input, rootDir, identity, dependencies) {
   if (!WRITE_TOOLS.includes(String(input?.tool_name ?? ""))) return false;
-  return !isOwnedCriticNotesTarget(input, rootDir, identity, dependencies);
+  return !isOwnedCriticNotesTarget(input, rootDir, identity, dependencies) && !isOwnedCriticVerdictTarget(input, rootDir, identity, dependencies);
 }
 
 // C68 D13 (A5, per-call half): the browser-verifier writes only the `Report path:` its briefing names, read at call time from the first user row of its own transcript (the path

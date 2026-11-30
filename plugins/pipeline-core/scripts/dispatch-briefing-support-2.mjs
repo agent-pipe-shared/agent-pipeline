@@ -9,6 +9,7 @@ import { readSettledPendingPreview } from "../lib/routine-repair.mjs";
 import { createRequire } from "node:module";
 import { readSpecAddenda } from "../lib/spec-addendum.mjs";
 import { classifyCriticChangedPaths } from "../lib/critic-skip-decision.mjs";
+import { rulesetIdFromObservation } from "../lib/critic-packet-checkout.mjs";
 import { AGENT_TYPES, ANTIGRAVITY_NATIVE_MODELS, BLOCK_CLOSE, BLOCK_OPEN, CANCEL_CLASSES, CANCEL_CLASS_HELP, COMMAND_CHECK_PREFIX, CONFIGURED_VERIFY_CHECK, CRITERION_ID_FORMS, CRITERION_SHAPES, DEFAULT_AGENTS_DIR, DISPATCH_BINDING_SCHEMA, DOCUMENT_CHECK_FILE, DOCUMENT_CHECK_PREFIX, DUTY_ROUTE_OF_AGENT, EFFORT_ESCALATION_ACTS, EFFORT_RANK, INTERFACE_VIEW_MAX_CONTRACTS, INTERFACE_VIEW_MAX_DEPENDENCIES, INTERFACE_VIEW_MAX_RESPONSIBILITY, ITEM_ID, MAINTENANCE_BINDING_SCHEMA, MAX_ALLOWED_PATHS, MAX_CRITERION_BYTES, NATIVE_GOLDFISH_HOST_DIRECTIVE, NATIVE_GOLDFISH_ITEM_BRIEFING_SCHEMA, OID, OTHER_PROVIDER_MODEL, RECON_NOTE_PREFIXES, REGISTRY_LOCK_WAIT_MS, RUNNERS, SHA, STOP_FAILURE_DIR, STOP_FAILURE_LEGACY_DIR, STOP_FAILURE_SCHEMA, VERIFY_COMMAND_ID, acceptedFamilyForms, activeFeatureIdFromState, budgetEnforcementFor, continuityAuthorityDriftRefusalText, continuityAuthorityDriftSources, defaultAntigravityRoute, defaultAntigravityRouteModel, defaultClaudeRoute, defaultCodexRoute, defaultGit, defaultIntegratedSliceIds, defaultQueueRow, defaultQueueRows, defaultRegistryLock, defaultRetireRegistryLock, defaultRunningDispatches, defaultSpecPathFromState, defaultStartedOwners, defaultStopFailures, evaluateCorrectionWavePolicy, evaluateDispatchModel, findCriterionOccurrences, findCriterionRows, hasDeliveredSliceOfItem, isCriterionId, isReconNotePath, listDirectoryFiles, loadMapBundle, maintenanceReadiness, maintenanceScopeRefusal, modelBelongsToFamily, observeContinuityAuthorityDrift, observePipelineStartPreflight, owningModules, parseAgentFrontmatter, parseDispatchSlice, parseMaintenanceCheckSpelling, parseNativeGoldfishBriefing, preflightInputFor, protectedBaselineRuleFor, readConsumerVerifyConfiguration, readRepoFile, refuse, requireAcceptedCriterion, resolveAgentModel, resolveAuthorityArtifactPath, resolveProtectedBaseline, scopesOverlap, sha256, sleepMs, snapshotPhysicalPluginRoot, stopFailureCauseText, toolBudgetFor, validRepoPath, validateItemDeliveryBriefing, validateParallelCorrectionScope, generatedPathCovers, isGeneratedPathList } from "./dispatch-briefing-support-1.mjs";
 
 // C66 TM: the bound comes from the host-commit finalizer, loaded only when a build reaches the registry-lock wait: the public --help path reads no
@@ -579,21 +580,17 @@ export function generateDispatchBinding(options, deps = {}) {
       if (observationFault === "SDC-LOCK-HELD") refuse("DBG-RULESET-LOCK-HELD", `the session-authority registry lock was still contended when the ruleset identity was read again, so no fallback identity is taken; repair: retry this command`);
     }
   }
-  if (identityStatus === "available" && typeof identity?.value === "string" && SHA.test(identity.value)) rulesetSha = identity.value;
+  // C72 W3-K3 (C55): the order itself (loaded, installed, content hash) is written once, in lib/critic-packet-checkout.mjs; the lock wait above and the refusals below stay here.
+  const resolvedRuleset = rulesetIdFromObservation(observation, { snapshot: snapshotPluginRoot });
+  if (resolvedRuleset.source === "loaded") rulesetSha = resolvedRuleset.id;
   else {
-    const installed = observation?.rulesetSource?.installedIdentity;
-    if (installed?.status === "available" && typeof installed.value === "string" && SHA.test(installed.value)) {
-      rulesetSha = installed.value;
+    if (resolvedRuleset.source === "installed") {
+      rulesetSha = resolvedRuleset.id;
       rulesetFallback = "installedIdentity.value of the preflight ruleset source";
       rulesetFallbackIsWarning = true; // a recorded identity, not proven to be the loaded plugin's own
-    } else if (typeof observation?.pluginRoot === "string" && observation.pluginRoot !== "") {
-      try {
-        const snapshot = snapshotPluginRoot(observation.pluginRoot);
-        if (typeof snapshot?.contentSha256 === "string" && SHA.test(snapshot.contentSha256)) {
-          rulesetSha = snapshot.contentSha256;
-          rulesetFallback = "content hash of the loaded plugin root (snapshotPhysicalPluginRoot, lib/public-core-observation.mjs)";
-        }
-      } catch { /* no source exists: refused below */ }
+    } else if (resolvedRuleset.source === "content-hash") {
+      rulesetSha = resolvedRuleset.id;
+      rulesetFallback = "content hash of the loaded plugin root (snapshotPhysicalPluginRoot, lib/public-core-observation.mjs)";
     }
     // The content hash of the loaded plugin root is a deterministic identity of that plugin (the only one a local-development
     // install has): informational via `rulesetIdentitySource`, no warning. Only the lesser installed identity still warns.

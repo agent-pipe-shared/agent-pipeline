@@ -248,9 +248,27 @@ export function resolvedCriticAddendumFinding(root, entry, addendumEntry, option
  * publication (D212 C). Additive export; shares resolvedCriticAddendumFinding with every other consumer.
  */
 export function criticAddendumBindingFinding({ root, addendum, record, recordBytes, options = {} } = {}) {
-  return resolvedCriticAddendumFinding(root,
+  const finding = resolvedCriticAddendumFinding(root,
     { path: addendum.recordPath, bytes: recordBytes, record },
     { path: criticDispositionAddendumPath(addendum.taskId), addendum }, options);
+  // Only the receipt-identity mismatch gets the hint (the coordinator probes every receipt per record and discards the text of each miss: no git call for those).
+  return finding === null ? null : finding.endsWith(RECEIPT_IDENTITY_MISMATCH) ? `${finding}${boundReceiptHint(root, addendum, options)}` : finding;
+}
+
+/**
+ * C72 W3-K3 (B22): a refusal of an addendum names the consumed receipt of the packet it points at (reviewed candidate and receipt digest), so the digest is not dug out of the lineage files by hand. The binding rule
+ * itself is unchanged and shared (a dispatch covered by a split round finalized under another task id binds through that round's receipt when its commit lies in the reviewed range). Empty when no receipt can be read.
+ */
+const RECEIPT_IDENTITY_MISMATCH = "Critic addendum does not match a passed, consumed, task-bound Critic receipt";
+function boundReceiptHint(root, addendum, options) {
+  try {
+    const readBound = options.readBoundCriticReceipt ?? ((input, deps) => readBoundConsumedCriticReceipt(input, deps));
+    const gitCommonDir = resolve(root, readGit(root, ["rev-parse", "--git-common-dir"], options));
+    const tree = readGit(root, ["rev-parse", "--verify", `${addendum.reviewCandidateCommit}^{tree}`], options);
+    const bound = readBound({ gitCommonDir, criticPacketId: addendum.criticPacketId, candidate: { commit: addendum.reviewCandidateCommit, tree } }, undefined);
+    if (typeof bound?.criticReceiptSha256 !== "string" || typeof bound?.critic?.candidate?.commit !== "string") return "";
+    return `. The consumed receipt of packet ${addendum.criticPacketId} binds reviewCandidateCommit ${bound.critic.candidate.commit} with criticReceiptSha256 ${bound.criticReceiptSha256}; the addendum of a dispatch covered by that round names exactly these values`;
+  } catch { return ""; }
 }
 
 /** Single-record readback for authorship consumers; does not waive corpus coverage. */

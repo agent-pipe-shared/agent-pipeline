@@ -43,7 +43,7 @@ export const PREPARE_DISPATCH_HELP = `Usage:
        [--task-id <id>] [--prior-critic <path>] [--delta-request <path>] [--correction-input-bindings <file>] [--registration-commit <full commit id>] [--successor-of <feature-id>] [--model-id <model id>] [--critic-model <m> --critic-effort <e>] [--label <name> -- <check command> <args>]
   node <plugin-root>/scripts/prepare-dispatch.mjs critic-round prepare --root <root> --spec <path> --base <ref> --candidate <full commit id> --model-id <id> --effort <effort>
        [--route-id <id> --adapter <id> --provider <id> | --agent-type <type> on Codex] [--session-label <label>] [other critic flags, --label <name> -- <check command>]
-  node <plugin-root>/scripts/prepare-dispatch.mjs critic-round close --root <root> --folder <folder> [--message-file <path>] [--allow-caller-authored-fallback] [--stage]
+  node <plugin-root>/scripts/prepare-dispatch.mjs critic-round close --root <root> --folder <folder> [--message-file <path>] [--allow-caller-authored-fallback] [--stage] [--release]
   node <plugin-root>/scripts/prepare-dispatch.mjs critic-fill --root <root> --briefing <path> --fill NAME=value [--fill NAME=value]...
   node <plugin-root>/scripts/prepare-dispatch.mjs critic-pointer --root <root> --briefing <final path>
   node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <root> --feature <id> --prd <path> --spec <path> [--companion <path>]... [--previous <receipt>] [--previous-commit <sha>] [--out scratch/<file>.md]
@@ -72,6 +72,7 @@ critic-round prepare: the whole round preparation in one run. It reuses the crit
   scratch/critic-briefing/<folder>/round.json (a re-run reuses its packet id, so nothing is admitted twice) and prints one spawn instruction per briefing entry plus the close command.
 critic-round close: collects the Critic's verdict (the verdict kept beside its Source return; --message-file only for a Codex round without one, then labelled caller-authored), writes it where the request names it and
   finalizes through the finalizer; --allow-caller-authored-fallback stays the explicit opt-in and --stage stages exactly the printed paths. It prints the lineage commitPaths and never commits; a finished round answers with its recorded outcome.
+  --release (CGB-CONFLICT) releases this round's own stuck packet when it holds no Critic output (an output is recovered by the identical close, never discarded), so the prepare command can admit a fresh packet; it finalizes nothing.
 critic-fill: the Claude route to hand a Critic its briefing as a verified pointer instead of retyping the ~12k-token file. --briefing is a draft the critic verb wrote
   (scratch/critic-briefing/<folder>/critic[-<part>].briefing.md); every <FILL ...> slot needs one --fill NAME=value: MODEL_ID takes the concrete model id (one token, never
   inherit) and EFFORT one of low, medium, high, xhigh, max. A value for no slot, an open slot, a value outside that vocabulary and a draft with a Codex slot are
@@ -727,6 +728,7 @@ export function parsePrepareDispatchArgv(argv) {
     if (verb === "goldfish" && flag === "--no-goldfish-running") { options.noGoldfishRunning = true; continue; }
     if (flagKey === "critic-round close" && flag === "--allow-caller-authored-fallback") { options.allowCallerAuthoredFallback = true; continue; }
     if (flagKey === "critic-round close" && flag === "--stage") { options.stage = true; continue; }
+    if (flagKey === "critic-round close" && flag === "--release") { options.release = true; continue; }
     if (flag === "--print-template") { options.printTemplate = true; continue; }
     const value = flags[index + 1];
     if (value === undefined || value.startsWith("--")) return { error: `${flag} needs a value` };

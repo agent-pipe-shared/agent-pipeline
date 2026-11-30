@@ -231,6 +231,8 @@ export function prepareCandidatePacket(options, { now = new Date(), nonce = rand
     const base = assertOid(options.baseCommit, objectFormat, "baseCommit");
     const candidate = assertOid(options.candidateCommit, objectFormat, "candidateCommit");
     const rulesetOid = assertOid(options.rulesetOid, objectFormat, "rulesetOid");
+    // C72 W3-K3 (C55): the loaded ruleset id (64 hex, a content id, never an object id) is its own field next to the object id; absent unless the caller resolved one.
+    if (options.rulesetId !== undefined && !(typeof options.rulesetId === "string" && SHA256.test(options.rulesetId))) fail("CPP-ARGUMENT", "rulesetId must be a 64-hex ruleset content id.");
     const signedImportAnchor = options.signedQualityImportAnchor === undefined
       ? undefined : normalizeCoordinatorOnly({ signedQualityImportAnchor: options.signedQualityImportAnchor }, { base, commit: candidate }).signedQualityImportAnchor;
     const reviewAdmission = signedImportAnchor === undefined
@@ -326,7 +328,7 @@ export function prepareCandidatePacket(options, { now = new Date(), nonce = rand
         trigger: options.trigger ?? "T1",
         ...(sessionBinding === undefined ? {} : { sessionBinding }),
       },
-      ruleset: { oid: rulesetOid, objectFormat },
+      ruleset: { oid: rulesetOid, objectFormat, ...(options.rulesetId === undefined ? {} : { id: options.rulesetId }) },
       route,
       candidate: { base, commit: candidate, tree: candidateTree },
       diff,

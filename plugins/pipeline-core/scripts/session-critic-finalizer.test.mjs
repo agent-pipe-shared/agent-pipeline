@@ -22,6 +22,7 @@ import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 import { readReservedGenericCriticBatchAdmission, registerGenericCriticBatch } from "../lib/critic-generic-batch.mjs";
 import * as CGB from "../lib/critic-generic-batch.mjs";
 import * as CCA from "../lib/critic-course-admission.mjs";
+import { criticAddendumBindingFinding } from "../lib/review-admission-read.mjs";
 import { readBoundConsumedCriticReceipt, readConsumedCriticCourseResult } from "../lib/critic-verify-lifecycle.mjs";
 import { preflightCriticDispatch, preflightCriticDispatchWithAdmitRequest } from "./critic-dispatch-preflight.mjs";
 import { admitRequestPlaceholderPaths } from "../lib/session-critic-finalizer-read.mjs";
@@ -322,6 +323,32 @@ test("prelaunch admission creates one claimed, digest-bound packet before the ve
     assert.equal(replayed.packetDigest, admitted.packetDigest);
     assert.equal(replayed.admissionSha256, admitted.admissionSha256);
   } finally { cleanup(fx); }
+});
+
+// C72 W3-K3 (C55 receipt half, AC-264 closest accepted criterion): the loaded ruleset id is its own packet and result field next to the object id.
+test("C72 W3-K3 admit puts the loaded ruleset id into the packet as ruleset.id (the object id stays the candidate's) and the finalized result carries it; without an id nothing changes", () => {
+  const fx = fixture();
+  try {
+    const id = "7".repeat(64);
+    const withId = registered(fx, { packetId: "8".repeat(32) });
+    admitSessionCriticReview(withId, { rulesetIdFn: () => id });
+    const controlRoot = controlRootOf(fx);
+    const packet = inspectClaimedSessionAdmission({ controlRoot, packetId: withId.packetId }).packet;
+    assert.deepEqual(packet.ruleset, { oid: fx.candidate, objectFormat: packet.ruleset.objectFormat, id }, "the loaded id is a field of its own; the object id is still the candidate");
+    assert.equal(finalizeSessionCriticReview(withId).status, "completed");
+    const consumed = readConsumedCandidateResult({ controlRoot, packetId: withId.packetId });
+    assert.equal(consumed.result.rulesetId, id, "the durable result names the loaded ruleset");
+    assert.equal(consumed.result.rulesetSha, fx.candidate, "rulesetSha keeps meaning the object id the packet binds");
+  } finally { cleanup(fx); }
+  const fy = fixture();
+  try {
+    const plain = registered(fy, { packetId: "6".repeat(32) });
+    admitSessionCriticReview(plain, { rulesetIdFn: () => null });
+    const plainPacket = inspectClaimedSessionAdmission({ controlRoot: controlRootOf(fy), packetId: plain.packetId }).packet;
+    assert.deepEqual(Object.keys(plainPacket.ruleset), ["oid", "objectFormat"], "no resolvable id: the packet shape is the old one");
+    assert.equal(finalizeSessionCriticReview(plain).status, "completed");
+    assert.equal(Object.hasOwn(readConsumedCandidateResult({ controlRoot: controlRootOf(fy), packetId: plain.packetId }).result, "rulesetId"), false);
+  } finally { cleanup(fy); }
 });
 
 test("D60 (a) a first admit that fails after the claim is completed by the second admit without manual deletion", () => {
@@ -4054,4 +4081,64 @@ test("C72-K1 chain B21: a request whose route differs from the admitted one is r
     assert.equal(closed.callerAuthored, false);
     assert.deepEqual(closed.recovery.reboundRoute, [{ field: "modelTier", requested: "another-tier", admitted: options(fx).route.modelTier }]);
   } finally { cleanup(fx); }
+});
+
+// C72 W3-K3 (B22, AC-264 closest accepted criterion): a dispatch covered by a split round finalized under ANOTHER task id binds through the round's receipt, and a refusal names the receipt that does bind.
+test("C72 W3-K3 B22: criticAddendumBindingFinding binds a slice dispatch through a split round's receipt of another task id, and an unbound addendum is refused naming that receipt's packet and digest", () => {
+  const root = mkdtempSync(join(tmpdir(), "b22-split-"));
+  try {
+    const run = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+    const taskId = "SLICE-A";
+    mkdirSync(join(root, "evidence"), { recursive: true });
+    writeFileSync(join(root, ".gitignore"), "/evidence/\n");
+    writeFileSync(join(root, "a.txt"), "base\n");
+    run("init", "-q");
+    run("add", ".gitignore", "a.txt");
+    run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "base");
+    const base = run("rev-parse", "HEAD");
+    writeFileSync(join(root, "slice.txt"), "slice\n");
+    run("add", "slice.txt");
+    run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "slice a");
+    const sliceCommit = run("rev-parse", "HEAD");
+    writeFileSync(join(root, "slice-b.txt"), "slice b\n");
+    run("add", "slice-b.txt");
+    run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "slice b");
+    const reviewCommit = run("rev-parse", "HEAD");
+    const trigger = { schema: CRITIC_TRIGGER_INPUT_SCHEMA, rigorLevel: 2, riskClass: "low", riskFlag: false, diff: { mechanical: false, architecture: false, guardrails: false, security: false } };
+    const record = { schema: "pipeline.dispatch-record.v3", taskId, agentType: "goldfish-implementor", model: "claude-sonnet-5", effort: "medium",
+      rulesetSha: "0.6.2+local", dispatcher: "Elephant", candidateCommit: sliceCommit, resultSha256: sha("Done."), outcome: "completed", commits: [sliceCommit],
+      log: [], report: { text: "Private prose.", changedFiles: ["slice.txt"] }, criticRequired: { schema: CRITIC_REQUIRED_SCHEMA, trigger, appliedRow: "T3" } };
+    const recordBytes = Buffer.from(`${JSON.stringify(record, null, 2)}\n`);
+    const criticBytes = "Disposition of the split round.\n";
+    writeFileSync(join(root, `evidence/dispatch-record-${taskId}.json`), recordBytes);
+    writeFileSync(join(root, `evidence/critic-${taskId}.md`), criticBytes);
+    const receiptSha256 = "c".repeat(64), packetId = "d".repeat(32);
+    const addendum = (over = {}) => ({ schema: CRITIC_DISPOSITION_ADDENDUM_SCHEMA, recordPath: `evidence/dispatch-record-${taskId}.json`, recordSha256: sha(recordBytes), taskId, candidateCommit: sliceCommit,
+      reviewCandidateCommit: reviewCommit, criticPacketId: packetId, criticReceiptSha256: receiptSha256,
+      criticEvidence: { schema: "pipeline.critic-evidence-reference.v1", taskId, candidateCommit: sliceCommit, path: `evidence/critic-${taskId}.md`, sha256: sha(criticBytes) }, ...over });
+    const bound = { packet: { request: { taskId: "SPLIT-ROUND" }, candidate: { commit: reviewCommit }, references: [] },
+      critic: { reviewPass: true, candidate: { commit: reviewCommit }, reviewRange: { base, commit: reviewCommit, diffSha256: "e".repeat(64) } }, criticReceiptSha256: receiptSha256 };
+    const options = { gitRead: (args) => run(...args), readBoundCriticReceipt: () => bound, readCourseHistory: () => null };
+    assert.equal(criticAddendumBindingFinding({ root, addendum: addendum(), record, recordBytes, options }), null, "the slice commit lies inside the split round's reviewed range: bound");
+    const unbound = criticAddendumBindingFinding({ root, addendum: addendum({ criticReceiptSha256: "f".repeat(64) }), record, recordBytes, options });
+    assert.match(unbound, /does not match a passed, consumed, task-bound Critic receipt/u, "the refusal itself is unchanged");
+    assert.ok(unbound.includes(packetId) && unbound.includes(receiptSha256) && unbound.includes(reviewCommit), `the refusal names the consumed receipt that binds: ${unbound}`);
+    // Variant 1: the round's packet carries its private local dispatch evidence (the current form, assurance null): the course binding still holds.
+    const local = { schema: "pipeline.critic-local-dispatch-evidence.v1", taskId: "SPLIT-ROUND", recordPath: "evidence/dispatch-record-SPLIT-ROUND.json", recordSha256: "a".repeat(64), sourceCandidateCommit: reviewCommit, reviewCandidateCommit: reviewCommit, assurance: null, snapshotId: "b".repeat(64) };
+    const withLocal = { ...bound, packet: { ...bound.packet, coordinatorOnly: { localDispatchEvidence: local } } };
+    assert.equal(criticAddendumBindingFinding({ root, addendum: addendum(), record, recordBytes, options: { ...options, readBoundCriticReceipt: () => withLocal } }), null, "with local dispatch evidence on the round's packet");
+    // Variant 2: the dispatch's commit IS the review candidate (the end of the range, not strictly inside it).
+    const recordB = { ...record, taskId: "SLICE-B", candidateCommit: reviewCommit, commits: [reviewCommit] };
+    const bytesB = Buffer.from(`${JSON.stringify(recordB, null, 2)}\n`);
+    writeFileSync(join(root, "evidence/dispatch-record-SLICE-B.json"), bytesB);
+    writeFileSync(join(root, "evidence/critic-SLICE-B.md"), criticBytes);
+    const addendumB = { ...addendum(), recordPath: "evidence/dispatch-record-SLICE-B.json", recordSha256: sha(bytesB), taskId: "SLICE-B", candidateCommit: reviewCommit,
+      criticEvidence: { schema: "pipeline.critic-evidence-reference.v1", taskId: "SLICE-B", candidateCommit: reviewCommit, path: "evidence/critic-SLICE-B.md", sha256: sha(criticBytes) } };
+    assert.equal(criticAddendumBindingFinding({ root, addendum: addendumB, record: recordB, recordBytes: bytesB, options }), null, "a dispatch at the review candidate itself");
+    // The hint is added for the receipt-identity mismatch only: another refusal (a commit outside the range) carries none and reads no receipt.
+    let receiptReads = 0;
+    const outside = criticAddendumBindingFinding({ root, addendum: addendum({ candidateCommit: base, criticEvidence: { ...addendum().criticEvidence, candidateCommit: base } }), record: { ...record, candidateCommit: base }, recordBytes, options: { ...options, readBoundCriticReceipt: () => { receiptReads += 1; return bound; } } });
+    assert.equal(typeof outside, "string");
+    assert.equal(outside.includes("consumed receipt of packet"), false, "no hint on a refusal that is not the receipt identity");
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

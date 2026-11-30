@@ -21,7 +21,7 @@ import { criticToolBudget } from "./critic-split.mjs";
 import { inspectSpecRiskTrace } from "./spec-risk-trace.mjs";
 import { stampCriticBriefing, verifyCriticBriefing } from "./briefing-file-reference.mjs";
 import { observePipelineStartPreflight } from "./pipeline-start-preflight-observe-core.mjs";
-import { snapshotPhysicalPluginRoot } from "./public-core-observation.mjs";
+import { rulesetIdFromObservation } from "./critic-packet-checkout.mjs";
 
 export const CRITIC_BRIEFING_SCHEMA = "pipeline.critic-briefing.v1";
 export const AGY_CRITIC_ENVELOPE_STAMP_PREFIX = "<!-- pipeline-agy-critic-envelope:v1 sha256=";
@@ -94,7 +94,6 @@ export function criticTemplateEnvelope(templateText) {
 /** C72 W1-D (B27): a briefing names a commit or the ruleset by a 12 character id (git resolves a commit id), never by a 40-64 character value a model would have to retype and mangle. */
 const shortId = (id) => String(id).slice(0, 12);
 
-const HEX64 = /^[a-f0-9]{64}$/u;
 const rulesetIdMemo = new Map();
 /**
  * C72 W2-K2 (C55): the loaded ruleset id, in the order the dispatch record takes it (dispatch-briefing-support-2.mjs: loaded identity, installed identity, content hash of the loaded
@@ -106,18 +105,13 @@ export function loadedRulesetId(root, deps = {}) {
   const memo = deps.observe === undefined;
   if (memo && rulesetIdMemo.has("loaded")) return rulesetIdMemo.get("loaded");
   let id = null;
-  try {
-    const observation = (deps.observe ?? observePipelineStartPreflight)({ cwd: root });
-    const usable = (identity) => (identity?.status === "available" && HEX64.test(String(identity.value)) ? identity.value : null);
-    id = usable(observation?.rulesetSource?.loadedIdentity) ?? usable(observation?.rulesetSource?.installedIdentity);
-    if (id === null && typeof observation?.pluginRoot === "string" && observation.pluginRoot !== "") {
-      const contentSha256 = (deps.snapshot ?? snapshotPhysicalPluginRoot)(observation.pluginRoot)?.contentSha256;
-      id = HEX64.test(String(contentSha256)) ? contentSha256 : null;
-    }
-  } catch { id = null; }
+  try { id = rulesetIdFromObservation((deps.observe ?? observePipelineStartPreflight)({ cwd: root }), { snapshot: deps.snapshot }).id; } catch { id = null; }
   if (memo) rulesetIdMemo.set("loaded", id);
   return id;
 }
+
+// C72 W3-K3 (C55): the order itself (loaded, installed, content hash) is written once, in lib/critic-packet-checkout.mjs; re-exported here for the Critic-side callers.
+export { rulesetIdFromObservation };
 
 /** C72 W2-K2 (C41): the code directories that two or more parts of a split review touch, sorted. */
 function sharedSplitDirectories(entries) {

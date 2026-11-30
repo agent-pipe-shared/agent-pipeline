@@ -28,7 +28,7 @@ export function validateResult(result, packet, packetDigest = sha256(canonicalJs
   // C33A: a PO exception result carries the optional fragment; a round-scope one has no verdict at all (no Critic ran), an entries-scope one keeps the merged verdict of the returned entries.
   const exception = result?.poException;
   const verdictless = exception?.scope?.kind === "round";
-  if (!exact(result, [...(verdictless ? RESULT_KEYS.filter((key) => key !== "verdict") : RESULT_KEYS), ...["independence", "splitSha256", "poException", "unreviewedEntries"].filter((key) => Object.hasOwn(result ?? {}, key))]) || !(result.splitSha256 === undefined || SHA256.test(result.splitSha256)) || result.schema !== SESSION_CRITIC_RESULT_SCHEMA
+  if (!exact(result, [...(verdictless ? RESULT_KEYS.filter((key) => key !== "verdict") : RESULT_KEYS), ...["independence", "splitSha256", "poException", "unreviewedEntries", "rulesetId"].filter((key) => Object.hasOwn(result ?? {}, key))]) || !(result.splitSha256 === undefined || SHA256.test(result.splitSha256)) || result.schema !== SESSION_CRITIC_RESULT_SCHEMA
     // C66 TF1: recorded unreviewed entries belong to a split round with a verdict, are well formed and make the round a non-pass (an unreviewed entry is never treated as passed).
     || (Object.hasOwn(result, "unreviewedEntries") && (!validUnreviewedEntries(result.unreviewedEntries) || result.splitSha256 === undefined || verdictless || result.verdict?.pass !== false))
     || result.packetId !== packet.packetId || result.packetDigest !== packetDigest
@@ -44,7 +44,9 @@ export function validateResult(result, packet, packetDigest = sha256(canonicalJs
     || packet.route.assurance !== sessionBinding.assurance
     || canonicalJson(result.candidate) !== canonicalJson({ base: packet.candidate.base, commit: packet.candidate.commit, tree: packet.candidate.tree })
     || canonicalJson(result.reviewRange) !== canonicalJson({ base: packet.diff.base, commit: packet.diff.commit, diffSha256: packet.diff.sha256 })
-    || result.rulesetSha !== packet.ruleset.oid || result.assurance !== SESSION_CRITIC_ASSURANCE) fail("SCF-RESULT-BINDING");
+    || result.rulesetSha !== packet.ruleset.oid || result.assurance !== SESSION_CRITIC_ASSURANCE
+    // C72 W3-K3 (C55): the loaded ruleset id is a field of its own (never the object id above): the result carries it exactly when the packet does, and equal to it.
+    || Object.hasOwn(result, "rulesetId") !== (packet.ruleset.id !== undefined) || (packet.ruleset.id !== undefined && result.rulesetId !== packet.ruleset.id)) fail("SCF-RESULT-BINDING");
   if (!verdictless) assertVerdict(result.verdict);
   return result;
 }

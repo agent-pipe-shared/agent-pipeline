@@ -1309,6 +1309,25 @@ test("C70-K the verbs are in the help and the argument parser: usage lines for p
   assert.ok(bytes(repair) < REPAIR_LIMIT);
 });
 
+// --- C72 W3-K3 (AC-264 closest accepted criterion; intake row B21/CGB-CONFLICT): `critic-round close --release` is a flag of the close verb and reaches closeCriticRound's typed release. ---
+
+test("C72 W3-K3: critic-round close takes --release (the typed release of a stuck packet), no other verb does, and the help names it", () => {
+  const parsed = parsePrepareDispatchArgv(["critic-round", "close", "--root", ROOT, "--folder", "f1", "--release"]);
+  assert.equal(parsed.error, undefined, "--release is a known flag of the close verb");
+  assert.equal(parsed.options.release, true);
+  assert.equal(parsePrepareDispatchArgv(["critic-round", "close", "--root", ROOT, "--folder", "f1"]).options.release, undefined, "never on by default");
+  assert.ok(parsePrepareDispatchArgv(["critic-round", "prepare", "--root", ROOT, "--release"]).error, "prepare takes no --release");
+  assert.ok(parsePrepareDispatchArgv(["goldfish", "--root", ROOT, "--release"]).error, "goldfish takes no --release");
+  assert.match(PREPARE_DISPATCH_HELP, /critic-round close --root <root> --folder <folder>[^\n]*\[--release\]/u);
+  const k = kClose({ runner: "claude" });
+  try {
+    const released = k.run(["--release"]);
+    assert.equal(released.stop?.code === "PREP-ARGUMENT", false, "the flag is parsed, not refused as an argument");
+    assert.equal(released.stop?.step, "release", "the close reached the release step (this fixture holds no packet, so the release itself refuses)");
+    assert.deepEqual(k.finalized, [], "a release never finalizes");
+  } finally { k.cleanup(); }
+});
+
 // --- C72 W1-B (AC-264 closest accepted criterion; intake rows B5, C43): the preparation refusals name the valid values, the printed rerun carries the resolved task id, every printed Agent call carries its model. ---
 
 test("C72 W1-B: a PREP-ARGUMENT refusal names the valid values of each flag it names (route, adapter, provider, effort, model), not only the flag names", () => {

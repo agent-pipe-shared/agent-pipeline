@@ -74,9 +74,10 @@ function promptFor(packet) {
   return `${dispatchBudgetLineForRole("critic")}\n${canonicalJson({
     schema: "pipeline.claude-critic-prompt.v1",
     packetId: packet.packetId,
-    rulesetSha: packet.ruleset.oid,
+    // C72 W3-K3 (C55): the loaded ruleset id when the packet carries one (the id the briefing names), else the object id of old packets; never the candidate where an id exists.
+    rulesetSha: packet.ruleset.id ?? packet.ruleset.oid,
     selectedModel: packet.route.modelTier,
-    dispatchMetadata: `Ruleset SHA: ${packet.ruleset.oid}; selected model: ${packet.route.modelTier}`,
+    dispatchMetadata: `Ruleset SHA: ${packet.ruleset.id ?? packet.ruleset.oid}; selected model: ${packet.route.modelTier}`,
     candidate: { ...packet.candidate },
     diff: { ...packet.diff },
     references: refs(packet),

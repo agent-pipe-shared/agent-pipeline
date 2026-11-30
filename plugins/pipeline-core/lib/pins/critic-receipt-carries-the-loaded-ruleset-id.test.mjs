@@ -5,14 +5,19 @@
  * order the dispatch record uses (loaded identity, installed identity, content hash of the loaded plugin root).
  *
  * What this pins: the resolver order, its refusal-free failure (null, never a throw), and that the rendered briefing and envelope carry that id.
- * What it does not pin: the packet's `ruleset.oid` (the receipt field). It must stay an object id of the repository's format
- * (critic-packet-checkout.mjs assertOid), so the receipt change is a follow-up that needs critic-packet-preflight.mjs.
+ * W3-K3 (receipt half): `ruleset.oid` stays an object id of the repository's format (critic-packet-checkout.mjs assertOid); the loaded id is its OWN packet field `ruleset.id`
+ * (critic-packet-preflight.mjs `rulesetId`, put there by `admit`) and its own result field `rulesetId`; the resolver is one function (lib/critic-packet-checkout.mjs).
+ * What it does not pin: a `rulesetId` key of the consumed RECEIPT: its closed key set is validated by lib/session-critic-finalizer-read.mjs (outside the W3-K3 scope), a follow-up.
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { loadedRulesetId, renderCriticBriefings } from "../critic-briefing-build.mjs";
+import { loadedRulesetId, renderCriticBriefings, rulesetIdFromObservation as criticBriefingRulesetIdFromObservation } from "../critic-briefing-build.mjs";
+import { rulesetIdFromObservation } from "../critic-packet-checkout.mjs";
+import { SESSION_CRITIC_ASSURANCE } from "../session-critic-finalizer-read.mjs";
+import { SESSION_PACKET_BINDING_SCHEMA } from "../critic-packet-preflight-read.mjs";
+import { validateResult } from "../critic-session-result.mjs";
 
 const TEMPLATE = readFileSync(fileURLToPath(new URL("../../templates/prompts/critic-review.md", import.meta.url)), "utf8");
 const BASE = "a".repeat(40);
@@ -45,4 +50,46 @@ test("C55 the rendered briefing and envelope carry the id the printed preflight 
   const resolved = render("antigravity", { rulesetDeps: { observe: () => ({ rulesetSource: { loadedIdentity: identity(INSTALLED) } }) } });
   assert.ok(resolved.includes(`ruleset-sha: ${INSTALLED.slice(0, 12)}`), "with a root and no id given, the builder resolves the loaded id itself");
   assert.ok(render("claude", {}).includes("Ruleset SHA: bbbbbbbbbbbb"), "no root and no id: the packet value stays, a stated limit and not a silent change");
+});
+
+// --- C72 W3-K3 (C55 receipt half): ONE resolver, the packet and the result carry the id as a field of their own, the Claude Critic prompt names it. ---
+
+test("W3-K3 the one shared resolver: rulesetIdFromObservation takes the loaded, then the installed identity, then the content hash, and names which; nothing yields null and never throws", () => {
+  const snapshot = () => ({ contentSha256: CONTENT });
+  const from = (rulesetSource, pluginRoot = "/plugin", snap = snapshot) => rulesetIdFromObservation({ rulesetSource, pluginRoot }, { snapshot: snap });
+  assert.deepEqual(from({ loadedIdentity: identity(LOADED), installedIdentity: identity(INSTALLED) }), { id: LOADED, source: "loaded" });
+  assert.deepEqual(from({ loadedIdentity: { status: "unavailable" }, installedIdentity: identity(INSTALLED) }), { id: INSTALLED, source: "installed" });
+  assert.deepEqual(from({ loadedIdentity: { status: "unavailable" } }), { id: CONTENT, source: "content-hash" });
+  assert.deepEqual(from({ loadedIdentity: identity("not-a-sha") }, ""), { id: null, source: null });
+  assert.deepEqual(from({}, "/plugin", () => { throw new Error("no source"); }), { id: null, source: null });
+  assert.deepEqual(rulesetIdFromObservation(undefined, { snapshot }), { id: null, source: null });
+  assert.equal(loadedRulesetId("/r", { observe: () => ({ rulesetSource: { loadedIdentity: identity(LOADED) } }) }), LOADED, "the briefing resolver is this same function");
+});
+
+test("W3-K3 the dispatch record's resolver and the Critic briefing's resolver are one function (the loaded/installed/content-hash order is written once), and the host prompt names the packet's loaded id", () => {
+  const read = (rel) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
+  const support = read("../../scripts/dispatch-briefing-support-2.mjs");
+  assert.match(support, /import \{ rulesetIdFromObservation \} from "\.\.\/lib\/critic-packet-checkout\.mjs"/u, "the dispatch record resolves through the shared export");
+  assert.equal(criticBriefingRulesetIdFromObservation, rulesetIdFromObservation, "the Critic briefing re-exports the same function, not a copy");
+  assert.doesNotMatch(support, /contentSha256/u, "the content-hash step is no longer repeated there");
+  assert.match(support, /DBG-RULESET-LOCK-HELD/u, "its registry-lock wait and refusal stay where they were");
+  assert.match(read("../../scripts/critic-claude-host.mjs"), /Ruleset SHA: \$\{packet\.ruleset\.id \?\? packet\.ruleset\.oid\}/u, "the Claude Critic's dispatch metadata names the loaded id when the packet carries one");
+});
+
+test("W3-K3 the result binds packet.ruleset.id as its own field: present on both and equal, or absent on both; rulesetSha stays the object id", () => {
+  const sessionBinding = { schema: SESSION_PACKET_BINDING_SCHEMA, sessionId: "session-w3k3", preflightSha256: "a".repeat(64), assurance: SESSION_CRITIC_ASSURANCE, freshContext: true, historyInherited: false, mayDelegate: false };
+  const packetOf = (ruleset) => ({ packetId: "5".repeat(32), request: { sessionBinding }, route: { projectionDigest: sessionBinding.preflightSha256, assurance: SESSION_CRITIC_ASSURANCE },
+    candidate: { base: BASE, commit: HEAD, tree: "c".repeat(40) }, diff: { base: BASE, commit: HEAD, sha256: "d".repeat(64) }, ruleset });
+  const resultOf = (packet, extra = {}) => ({ schema: "pipeline.session-critic-result.v1", packetId: packet.packetId, packetDigest: "e".repeat(64), session: { id: "session-w3k3", freshContext: true, historyInherited: false, mayDelegate: false },
+    candidate: packet.candidate, reviewRange: { base: BASE, commit: HEAD, diffSha256: "d".repeat(64) }, rulesetSha: packet.ruleset.oid, assurance: SESSION_CRITIC_ASSURANCE,
+    verdict: { findings: [], deliberately_not_flagged: ["x"], trajectory_verdict: "consistent", trajectory_evidence: "e", briefing_violations: [], pass: true }, ...extra });
+  const withId = packetOf({ oid: HEAD, objectFormat: "sha1", id: LOADED });
+  const bare = packetOf({ oid: HEAD, objectFormat: "sha1" });
+  const accepts = (packet, result) => { try { return validateResult(result, packet, "e".repeat(64)) === result; } catch { return false; } };
+  assert.equal(accepts(bare, resultOf(bare)), true, "an old packet and result: unchanged");
+  assert.equal(accepts(withId, resultOf(withId, { rulesetId: LOADED })), true, "both carry the id");
+  assert.equal(accepts(withId, resultOf(withId)), false, "the packet names an id the result leaves out");
+  assert.equal(accepts(withId, resultOf(withId, { rulesetId: INSTALLED })), false, "another id");
+  assert.equal(accepts(bare, resultOf(bare, { rulesetId: LOADED })), false, "an id the packet never carried");
+  assert.equal(accepts(withId, resultOf(withId, { rulesetId: LOADED, rulesetSha: LOADED })), false, "the object id is not overloaded with the loaded id");
 });
