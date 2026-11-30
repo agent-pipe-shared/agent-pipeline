@@ -26,6 +26,10 @@ import { readBoundConsumedCriticReceipt, readConsumedCriticCourseResult } from "
 import { preflightCriticDispatch, preflightCriticDispatchWithAdmitRequest } from "./critic-dispatch-preflight.mjs";
 import { admitRequestPlaceholderPaths } from "../lib/session-critic-finalizer-read.mjs";
 import * as finalizerModule from "./session-critic-finalizer.mjs";
+import { closeCriticRound } from "./critic-round-cli.mjs";
+import { writeRoundState } from "../lib/critic-round.mjs";
+import { issueCriticSourceReturn } from "../lib/critic-source-return.mjs";
+import { checkCriticVerdictAtStop } from "../hooks/critic-verdict-stop-check.mjs";
 
 import {
   SESSION_CRITIC_ASSURANCE,
@@ -3937,4 +3941,117 @@ test("C67 TF1C (2) acceptPartial with no usable Source return at all refuses SCF
   const accepted = gate([record("a", verdict("a"))], [{ entryId: "a", verdict: verdict("a") }], { extra: { acceptPartial: true } });
   assert.equal(accepted.independence, "source-issued-origin");
   assert.equal(accepted.unreviewedEntries.length, 2);
+});
+
+// C72 W2-K1 (AC-264): the real chain of a round that failed mechanically: failure, recovery, finalized receipt. Real admit, real stop check, real Source-return issuer, real close, real finalizer.
+const K1_ROUND_HOST = { SELF: "prepare-dispatch.mjs", usageRepair: (what) => `usage of ${what}`,
+  stopped: (verb, step, stop, code, extra = {}) => ({ status: "stopped", verb, step, stop: { ...stop }, code, ...extra }), outcome: (verb, status, body) => ({ status, verb, ...body }) };
+function k1Round(fx, route = { ...options(fx).route, runner: "claude" }) {
+  const requestPath = writeScratchRequest(fx, "round-request.json", cliBatchRequest(fx, { route }));
+  const admit = runSessionCriticFinalizerCli(["admit", "--root", fx.root, "--request", requestPath]);
+  assert.equal(admit.exitCode, 0, JSON.stringify(admit.output));
+  writeRoundState(fx.root, "f1", { schema: "pipeline.critic-round.v1", packetId: "6".repeat(32), requestPath, briefings: ["scratch/critic-briefing/f1/critic.briefing.md"], runner: "claude", createdAt: new Date().toISOString() });
+  return { requestPath, commonDir: join(fx.root, ".git"), packetDir: join(fx.root, ".git", "agent-pipeline", "critic-packets", "6".repeat(32)) };
+}
+const k1Stop = (fx, text, extra = {}) => ({ hook_event_name: "SubagentStop", session_id: "33333333-aaaa-bbbb-cccc-444444444444", agent_type: "pipeline-core:critic", agent_id: "agent-critic-1", last_assistant_message: text, stop_hook_active: false, cwd: fx.root, ...extra });
+
+test("C72-K1 chain B17: prose is sent back, the valid return is captured, the close recovers it from the capture and finalizes source-issued, never caller-authored", () => {
+  const fx = fixture();
+  try {
+    const round = k1Round(fx);
+    const blocked = checkCriticVerdictAtStop({ commonDir: round.commonDir, input: k1Stop(fx, "The review is done, everything passes.") });
+    assert.equal(blocked.action, "block", "failure: the Critic returned no verdict");
+    const returned = checkCriticVerdictAtStop({ commonDir: round.commonDir, input: k1Stop(fx, criticReturn()) });
+    assert.equal(returned.status, "valid-captured");
+    assert.equal(existsSync(join(round.packetDir, "source-return.json")), false, "the old route would end here: no record, so the round cannot close");
+    const closed = closeCriticRound({ root: fx.root, folder: "f1" }, {}, K1_ROUND_HOST);
+    assert.equal(closed.status, "ready", JSON.stringify(closed));
+    assert.equal(closed.finalized, true);
+    assert.equal(closed.callerAuthored, false);
+    assert.equal(closed.origin, "source-return-sidecar");
+    assert.deepEqual([closed.recovery.used, closed.recovery.reason, closed.recovery.replayed], [true, "CRR-NO-RECORD", 1]);
+    const { receipt } = readConsumedCandidateReceipt({ controlRoot: join(round.commonDir, "agent-pipeline", "critic-packets"), packetId: "6".repeat(32) });
+    assert.equal(receipt.independence, "source-issued-origin", "the finalized receipt carries the runner-issued origin label");
+    // B24: a finalized round whose lineage is open is a typed retry over the same output, registered in process (injected here: this fixture has no feature course)
+    const registered = [];
+    const retried = closeCriticRound({ root: fx.root, folder: "f1" }, { recordedOutcome: () => ({ status: "consumed-unregistered" }), addLineageFn: (request) => { registered.push(request.packetId); return { status: "lineage-added", commitPaths: ["specs/x/lifecycle.json", "specs/x/lineage.json"] }; } }, K1_ROUND_HOST);
+    assert.deepEqual([retried.finalized, registered.length, retried.recovery.reason], [true, 1, "PREP-ROUND-LINEAGE-OPEN"]);
+    const failed = closeCriticRound({ root: fx.root, folder: "f1" }, { recordedOutcome: () => ({ status: "consumed-unregistered" }), addLineageFn: () => ({ status: "refused", code: "FPR-LINEAGE-COMPILE", message: "the course identity does not resolve (CCA-X)" }) }, K1_ROUND_HOST);
+    assert.equal(failed.stop.code, "PREP-ROUND-LINEAGE-OPEN");
+    assert.match(failed.stop.reason, /cause FPR-LINEAGE-COMPILE: the course identity does not resolve/u, "the refusal prints the cause");
+    assert.match(failed.stop.repair, /typed retry, never a new dispatch/u);
+  } finally { cleanup(fx); }
+});
+
+test("C72-K1 chain B17: with no capture and no record the close refuses, names the recovery and the last-resort new dispatch, and a hand-written verdict file changes nothing", () => {
+  const fx = fixture();
+  try {
+    const round = k1Round(fx);
+    writeFileSync(join(fx.root, "evidence", "critic-verdict.json"), `${JSON.stringify(verdict())}\n`);
+    const refused = closeCriticRound({ root: fx.root, folder: "f1" }, {}, K1_ROUND_HOST);
+    assert.equal(refused.status, "stopped", JSON.stringify(refused));
+    assert.equal(refused.stop.code, "CRR-NO-RECORD");
+    assert.match(refused.stop.reason, /new dispatch is the last resort/u);
+    assert.match(refused.stop.reason, /dispatch-budget-grant\.mjs/u, "the generated resume route");
+    const messageRefused = closeCriticRound({ root: fx.root, folder: "f1", messageFile: "scratch/x.txt" }, {}, K1_ROUND_HOST);
+    assert.equal(messageRefused.stop.code, "PREP-ARGUMENT");
+    assert.match(messageRefused.stop.reason, /recovery mode/u, "the Claude refusal of --message-file names the route that works");
+    assert.equal(existsSync(join(round.packetDir, "source-return.json")), false, "the planted file produced no record");
+  } finally { cleanup(fx); }
+});
+
+test("C72-K1 B21 admit: the same route is already-admitted; another route re-binds an unlaunched packet, and refuses naming both values once a Critic returned", () => {
+  const fx = fixture();
+  try {
+    const round = k1Round(fx);
+    const again = (route) => { const path = writeScratchRequest(fx, "round-request.json", cliBatchRequest(fx, { route })); return runSessionCriticFinalizerCli(["admit", "--root", fx.root, "--request", path]); };
+    const same = again({ ...options(fx).route, runner: "claude" });
+    assert.equal(same.output.status, "already-admitted", JSON.stringify(same.output));
+    const rebound = again({ ...options(fx).route, runner: "claude", modelTier: "another-tier" });
+    assert.equal(rebound.exitCode, 0, JSON.stringify(rebound.output));
+    assert.equal(rebound.output.status, "admitted", "nothing was launched, so the packet was re-bound, not kept with the old route");
+    assert.equal(inspectClaimedSessionAdmission({ controlRoot: join(round.commonDir, "agent-pipeline", "critic-packets"), packetId: "6".repeat(32) }).packet.route.modelTier, "another-tier");
+    assert.equal(issueCriticSourceReturn({ commonDir: round.commonDir, runner: "claude", input: k1Stop(fx, criticReturn()) }).status, "issued");
+    const refused = again({ ...options(fx).route, runner: "claude", modelTier: "third-tier" });
+    assert.equal(refused.exitCode, 2, JSON.stringify(refused.output));
+    assert.equal(refused.output.code, "SCF-PRELAUNCH-BINDING");
+    assert.match(refused.output.detail, /modelTier request "third-tier" admitted "another-tier"/u, "both values and the field");
+    assert.match(refused.output.detail, /critic-round close/u, "the repair route");
+  } finally { cleanup(fx); }
+});
+
+test("C72-K1 CGB-CONFLICT: a stuck packet without Critic output is released by the close itself; a packet that holds an output is never released, it is recovered", () => {
+  const fx = fixture();
+  try {
+    const round = k1Round(fx);
+    assert.equal(checkCriticVerdictAtStop({ commonDir: round.commonDir, input: k1Stop(fx, criticReturn()) }).status, "valid-captured");
+    const kept = closeCriticRound({ root: fx.root, folder: "f1", release: true }, {}, K1_ROUND_HOST);
+    assert.equal(kept.stop.code, "CRR-RELEASE-HAS-OUTPUT", JSON.stringify(kept));
+    assert.equal(existsSync(round.packetDir), true, "the packet with an output stays");
+  } finally { cleanup(fx); }
+  const fy = fixture();
+  try {
+    const round = k1Round(fy);
+    const released = closeCriticRound({ root: fy.root, folder: "f1", release: true }, {}, K1_ROUND_HOST);
+    assert.equal(released.status, "ready", JSON.stringify(released));
+    assert.equal(released.released, true);
+    assert.equal(existsSync(round.packetDir), false, "the stuck packet no longer owns the review unit");
+    assert.equal(existsSync(join(round.commonDir, "agent-pipeline", "critic-packets", "released", "6".repeat(32))), true, "parked, never deleted");
+  } finally { cleanup(fy); }
+});
+
+test("C72-K1 chain B21: a request whose route differs from the admitted one is re-bound once for a runner-issued verdict, and the result names both values", () => {
+  const fx = fixture();
+  try {
+    const round = k1Round(fx);
+    const request = JSON.parse(readFileSync(join(fx.root, round.requestPath), "utf8"));
+    request.route.modelTier = "another-tier";
+    writeFileSync(join(fx.root, round.requestPath), `${JSON.stringify(request)}\n`);
+    assert.equal(issueCriticSourceReturn({ commonDir: round.commonDir, runner: "claude", input: k1Stop(fx, criticReturn()) }).status, "issued");
+    const closed = closeCriticRound({ root: fx.root, folder: "f1" }, {}, K1_ROUND_HOST);
+    assert.equal(closed.status, "ready", JSON.stringify(closed));
+    assert.equal(closed.finalized, true);
+    assert.equal(closed.callerAuthored, false);
+    assert.deepEqual(closed.recovery.reboundRoute, [{ field: "modelTier", requested: "another-tier", admitted: options(fx).route.modelTier }]);
+  } finally { cleanup(fx); }
 });

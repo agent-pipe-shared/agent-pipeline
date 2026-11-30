@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: SUL-1.0
 // Guard module "session-critic-finalizer-cli-support" (layer 0), split out of session-critic-finalizer.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
-import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { releaseCriticPacket } from "../lib/critic-packet-release.mjs";
 import { isPhysicalScratchTarget } from "../lib/physical-scratch-boundary.mjs";
 import { ensureAgentPipelineRoot, repairOwnedWindowsPrivateDirectory } from "../lib/hardened-private-directory.mjs";
 import { hardenWindowsPrivateDirectory } from "../lib/windows-private-state.mjs";
@@ -14,7 +15,7 @@ import { CRITIC_SPLIT_SOURCE_RETURN_SCHEMA, readCriticSourceReturn, readCriticSp
 import { SPLIT_NEXT_ROUND_REPAIR, attributeVerdict, criticSplitDigest, mergeSplitVerdicts, splitFreshCriticRoute } from "../lib/critic-split.mjs";
 import { selectModelRoleForTask } from "./model-role-dispatch-select.mjs";
 import { COURSE_EVIDENCE_GAP_CODES, courseEvidenceGapText, locateCourseEvidenceGap, resolveRegisteredCriticCourseIdentity } from "../lib/critic-course-admission.mjs";
-import { canonicalJson, sha256 } from "./critic-packet-preflight.mjs";
+import { canonicalJson, inspectClaimedSessionAdmission, sha256 } from "./critic-packet-preflight.mjs";
 import { SESSION_CRITIC_ASSURANCE, PACKET_ID, SHA256, SAFE_ID, SessionCriticFinalizerError, fail, record, exact } from "../lib/session-critic-finalizer-read.mjs";
 
 /** Durable, runner-neutral acceptance boundary for the ordinary fresh-session Critic. */
@@ -135,6 +136,38 @@ export const CLI_HELP = [
 const HERE = dirname(fileURLToPath(import.meta.url));
 
 export const ROUTE_KEYS = Object.freeze(["routeId", "runner", "adapter", "provider", "modelTier", "effortTier"]);
+
+/**
+ * C72 W2-K1 (B21): the fields of the route the packet was ADMITTED with that differ from the route a request now names, as `[{ field, requested, admitted }]`; empty when they are the same
+ * (assurance and projection digest are derived values, not fields a request chooses).
+ */
+export function routeDifferences(admittedRoute, requestedRoute) {
+  return ROUTE_KEYS.filter((field) => admittedRoute?.[field] !== requestedRoute?.[field]).map((field) => ({ field, requested: requestedRoute?.[field] ?? null, admitted: admittedRoute?.[field] ?? null }));
+}
+const routeGapText = (differences) => differences.map(({ field, requested, admitted }) => `${field} request ${JSON.stringify(requested)} admitted ${JSON.stringify(admitted)}`).join("; ");
+/** The SCF-PRELAUNCH-BINDING text of a route that differs from the admitted one: the field, both values and the repair route (the code alone said only "invalid"). Short on purpose: the CLI prints the first 200 characters. */
+export const routeBindingMessage = (differences, repair) => `Session Critic route binding differs: ${routeGapText(differences)}; repair: ${repair}`;
+/** Any file a launched Critic leaves in the packet directory: its record, a send-back marker, a capture of its final message, or the reason of a return without a record. */
+const LAUNCH_TRACE = /^(?:source-return(?:-[a-f0-9]{64})?|verdict-requested-[a-f0-9]{64}|critic-return-capture-[a-f0-9]{64}|return-problem-(?:[a-f0-9]{64}|unknown)|verdict-stop-block-[a-f0-9]{64})\.json$/u;
+
+/**
+ * C72 W2-K1 (B21): `admit` on a packet that already exists answers already-admitted ONLY for the same route. A different route re-binds when nothing was launched: the unlaunched packet is released
+ * (its audit line names both values) and the caller admits afresh with the new route under the same packet id. When anything shows that a Critic ran, or the packet cannot be read, it refuses
+ * SCF-PRELAUNCH-BINDING naming both values and the repair. Returns true when the packet was released (the caller then admits afresh), false when the route is the same.
+ */
+export function rebindStaleRoute({ controlRoot, packetId, route, deps = {} }) {
+  let current;
+  try { current = inspectClaimedSessionAdmission({ controlRoot, packetId }, deps.packetDependencies); } catch { return false; }
+  const differences = routeDifferences(current.packet.route, route);
+  if (differences.length === 0) return false;
+  const text = routeGapText(differences);
+  const launched = readdirSync(join(controlRoot, packetId)).some((name) => LAUNCH_TRACE.test(name));
+  if (launched) fail("SCF-PRELAUNCH-BINDING", routeBindingMessage(differences, "a Critic returned, run critic-round close (recovery re-binds)"));
+  try { releaseCriticPacket({ controlRoot, packetId, reason: `route-rebind before launch: ${text}`.slice(0, 160).replace(/[^A-Za-z0-9 :,._-]/gu, "-") }); } catch (error) {
+    fail("SCF-PRELAUNCH-BINDING", `Session Critic finalization is invalid (route binding): ${text}. The unlaunched packet could not be re-bound (${error?.code ?? "release failed"}); repair: session-critic-finalizer.mjs release this packet, then prepare the round again`);
+  }
+  return true;
+}
 
 export const REQUEST_KEYS = Object.freeze(["schema", "taskId", "projectId", "sessionId", "packetId", "trigger", "route", "review", "verdictPath", "event"]);
 

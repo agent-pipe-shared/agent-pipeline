@@ -14,9 +14,13 @@
  */
 import * as nodeFs from "node:fs";
 import { spawnSync } from "node:child_process";
-import { isAbsolute, join, relative, resolve } from "node:path";
-import { PACKET_ID, canonicalJson, readJson, sha256 } from "./critic-packet-preflight-read.mjs";
-import { CRITIC_SOURCE_RETURN_VERDICT_FILE, extractCriticVerdict, readCriticSourceReturn, readCriticSplitSourceReturns } from "./critic-source-return.mjs";
+import { readdirSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { PACKET_ID, canonicalJson, currentState, packetContext, readJson, sha256 } from "./critic-packet-preflight-read.mjs";
+import { CRITIC_SOURCE_RETURN_VERDICT_FILE, extractCriticVerdict, issueCriticSourceReturn, readCriticSourceReturn, readCriticSplitSourceReturns } from "./critic-source-return.mjs";
+import { criticNoRecordRoute } from "./dispatch-budget-notice.mjs";
+import { releaseCriticPacket } from "./critic-packet-release.mjs";
 
 export const CRITIC_ROUND_SCHEMA = "pipeline.critic-round.v1";
 const RUNNERS = new Set(["claude", "codex", "antigravity"]);
@@ -119,8 +123,124 @@ export function collectRoundVerdict({ root, round, messageFile, mergeFn, fs = no
     if (merged.exitCode !== 0 && body?.status === "rejected" && typeof body.code === "string") return refuse(body.code, String(body.message ?? ""));
     return refuse("CRR-MERGE-UNREADABLE", "the packet-form merge returned no readable result; repair: run critic-split-merge.mjs --packet by hand and read its refusal");
   }
-  if (typeof messageFile !== "string" || messageFile === "") return refuse("CRR-NO-RECORD", "the packet holds no Source return (a runner whose stop hook issues none); repair: save the Critic's final message under scratch/ and pass it as the message file");
+  if (typeof messageFile !== "string" || messageFile === "") return refuse("CRR-NO-RECORD", noRecordMessage(round));
   return fromMessageFile({ root, messageFile, fs });
+}
+
+/** C72 W2-K1: the refusal of a packet without a Source return names a route its own runner admits. Codex keeps the saved message (its default route); Claude and Antigravity never get it, because their close refuses it. */
+function noRecordMessage(round) {
+  if (round.runner === "codex") return "the packet holds no Source return (a runner whose stop hook issues none); repair: save the Critic's final message under scratch/ and pass it as the message file";
+  return `the packet holds no Source return; repair:${criticNoRecordRoute({ scriptPath: fileURLToPath(new URL("../scripts/dispatch-budget-grant.mjs", import.meta.url)), rootDir: null })}`;
+}
+
+/**
+ * C72 W2-K1 (CGB-CONFLICT): the typed release of a round's own stuck packet, the same mode that recovers it: ONLY a packet that holds no usable Critic output (no Source return, no child return, no capture)
+ * is released, so the recovery of an existing output always wins over throwing the round away. Never throws. @returns {{ ok: true, status: string } | { ok: false, code: string, message: string }}
+ */
+export function releaseRoundPacket({ root, round, spawn = spawnSync } = {}) {
+  try {
+    const controlRoot = controlRootOf(root, spawn);
+    if (controlRoot === null) return { ok: false, code: "CRR-GIT-DIR", message: "the Git directory of the repository could not be read; repair: run from the repository root" };
+    const output = readdirSync(join(controlRoot, round.packetId)).filter((name) => name === "source-return.json" || /^source-return-[a-f0-9]{64}\.json$/u.test(name) || CAPTURE_NAME.test(name));
+    if (output.length > 0) return { ok: false, code: "CRR-RELEASE-HAS-OUTPUT", message: `the packet holds ${output.length} runner-captured Critic output file(s); release is only for a packet without usable output; repair: run the identical close command without the release option, it recovers that output` };
+    const released = releaseCriticPacket({ controlRoot, packetId: round.packetId, reason: "round close release: the packet holds no Critic output" });
+    return { ok: true, status: released.status };
+  } catch (error) { return { ok: false, code: String(error?.code ?? "CRR-RELEASE-FAILED"), message: "the packet could not be released; repair: session-critic-finalizer.mjs release, or run a new round" }; }
+}
+
+const ROUTE_FIELDS = ["routeId", "runner", "adapter", "provider", "modelTier", "effortTier"];
+/**
+ * C72 W2-K1 (B21): a request whose route differs from the route the packet was ADMITTED with (sealed in packet.json, never writable by the caller) is brought to the admitted values; the differences
+ * are returned as `[{ field, requested, admitted }]` so the receipt can name both values. Empty when nothing differs or anything cannot be read: then nothing is written.
+ */
+export function reboundRequestRoute({ root, round, fs = nodeFs, spawn = spawnSync } = {}) {
+  try {
+    const controlRoot = controlRootOf(root, spawn);
+    if (controlRoot === null) return [];
+    const admitted = JSON.parse(String(fs.readFileSync(join(controlRoot, round.packetId, "packet.json"), "utf8")))?.route;
+    const target = resolve(root, round.requestPath);
+    const request = JSON.parse(String(fs.readFileSync(target, "utf8")));
+    if (admitted === null || typeof admitted !== "object" || request?.route === null || typeof request?.route !== "object") return [];
+    const differences = ROUTE_FIELDS.filter((field) => typeof admitted[field] === "string" && request.route[field] !== admitted[field]).map((field) => ({ field, requested: request.route[field] ?? null, admitted: admitted[field] }));
+    if (differences.length === 0) return [];
+    for (const { field, admitted: value } of differences) request.route[field] = value;
+    fs.writeFileSync(target, `${JSON.stringify(request, null, 2)}\n`, "utf8");
+    return differences;
+  } catch { return []; }
+}
+
+// ---- C72 W2-K1 (B17): the runner-captured final message of the Critic's own stop, and its replay ----------------------------------------------------------------------------------------------
+export const CRITIC_RETURN_CAPTURE_SCHEMA = "pipeline.critic-return-capture.v1";
+const CAPTURE_NAME = /^critic-return-capture-[a-f0-9]{64}\.json$/u;
+const CAPTURE_KEYS = ["schema", "packetId", "runner", "agentType", "agentId", "atMs", "textSha256", "text"];
+const MAX_CAPTURE_BYTES = 400_000;
+const CAPTURE_RUNNERS = new Set(["claude", "codex"]);
+const CRITIC_TYPES = new Set(["critic", "critic-high-risk"]);
+const bareType = (value) => (typeof value === "string" && value.startsWith("pipeline-core:") ? value.slice("pipeline-core:".length) : value);
+
+/** The claimed session packets of one runner (the only ones a Critic stop can answer); the same reading as the Source-return issuer, without its time window. */
+export function openPacketsOf(controlRoot, runner) {
+  const open = [];
+  for (const packetId of readdirSync(controlRoot).filter((name) => PACKET_ID.test(name))) {
+    try {
+      const { packetDir, packet } = packetContext(controlRoot, packetId, { allowLegacyPreAssurance: true });
+      if (currentState(packetDir, packet).phase === "claimed" && packet.route?.runner === runner && packet.request?.sessionBinding !== undefined) open.push({ packetId, packetDir });
+    } catch { /* an unreadable or foreign entry is never a match */ }
+  }
+  return open;
+}
+
+/**
+ * The Critic's own stop kept its final message: written by the stop check (hooks/critic-verdict-stop-check.mjs) into the private packet directory of the ONE claimed packet of the runner, exclusively
+ * (mode 0600), only for a Critic agent type and only when the text holds a verdict that satisfies the schema. It is the input of the recovery mode of `critic-round close` and nothing else.
+ * Never throws. @returns {{ status: "captured"|"already-captured"|"not-applicable"|"no-open-packet"|"ambiguous"|"unavailable", packetId?: string }}
+ */
+export function captureCriticReturn({ commonDir, runner, input, text, nowMs = Date.now() } = {}) {
+  try {
+    if (!CAPTURE_RUNNERS.has(runner) || !CRITIC_TYPES.has(bareType(input?.agent_type)) || typeof text !== "string" || text.length > MAX_CAPTURE_BYTES || extractCriticVerdict(text) === null) return { status: "not-applicable" };
+    if (typeof commonDir !== "string" || commonDir === "") return { status: "unavailable" };
+    const controlRoot = join(commonDir, "agent-pipeline", "critic-packets");
+    if (!nodeFs.existsSync(controlRoot)) return { status: "no-open-packet" };
+    const open = openPacketsOf(controlRoot, runner);
+    if (open.length === 0) return { status: "no-open-packet" };
+    if (open.length > 1) return { status: "ambiguous" };
+    const agentId = typeof input.agent_id === "string" && input.agent_id !== "" && input.agent_id.length <= 200 ? input.agent_id : null;
+    const record = { schema: CRITIC_RETURN_CAPTURE_SCHEMA, packetId: open[0].packetId, runner, agentType: bareType(input.agent_type), agentId, atMs: nowMs, textSha256: sha256(text), text };
+    const file = join(open[0].packetDir, `critic-return-capture-${sha256(canonicalJson({ agentId, text }))}.json`);
+    let fd;
+    try { fd = nodeFs.openSync(file, "wx", 0o600); } catch (error) { if (error?.code === "EEXIST") return { status: "already-captured", packetId: open[0].packetId }; throw error; }
+    try { nodeFs.writeSync(fd, canonicalJson(record)); } finally { nodeFs.closeSync(fd); }
+    return { status: "captured", packetId: open[0].packetId };
+  } catch { return { status: "unavailable" }; }
+}
+
+/**
+ * The recovery input of a round: every capture of the round's own packet that is private, closed-shape, bound to this packet and runner, whose text digest matches and whose text still holds a schema-valid
+ * verdict is replayed through the Source-return issuer at the time of the original stop, so the record is exactly the one the stop would have issued. Nothing a caller can write is read:
+ * the captures live in the private packet directory, and a verdict file or a saved message is never consulted. Never throws.
+ * @returns {{ ok: true, replayed: number, statuses: string[] } | { ok: false, code: "CRR-NO-CAPTURE", message: string, replayed: 0 }}
+ */
+export function salvageCapturedReturn({ root, round, spawn = spawnSync } = {}) {
+  const none = (why) => ({ ok: false, replayed: 0, code: "CRR-NO-CAPTURE", message: `no usable captured Critic output (${why}); a new dispatch is the last resort, and only now` });
+  try {
+    const controlRoot = controlRootOf(root, spawn);
+    if (controlRoot === null || !CAPTURE_RUNNERS.has(round?.runner)) return none("the Git directory or the runner does not admit a capture");
+    const dir = join(controlRoot, round.packetId);
+    const usable = readdirSync(dir).filter((name) => CAPTURE_NAME.test(name)).sort().flatMap((name) => {
+      try {
+        const record = readJson(join(dir, name), "CRR-CAPTURE");
+        const valid = record !== null && typeof record === "object" && CAPTURE_KEYS.every((key) => Object.hasOwn(record, key)) && Object.keys(record).length === CAPTURE_KEYS.length
+          && record.schema === CRITIC_RETURN_CAPTURE_SCHEMA && record.packetId === round.packetId && record.runner === round.runner && CRITIC_TYPES.has(record.agentType)
+          && Number.isSafeInteger(record.atMs) && typeof record.text === "string" && sha256(record.text) === record.textSha256 && extractCriticVerdict(record.text) !== null;
+        return valid ? [record] : [];
+      } catch { return []; }
+    }).sort((left, right) => left.atMs - right.atMs);
+    if (usable.length === 0) return none("the packet holds no private capture of the Critic's own stop that still carries a valid verdict");
+    const commonDir = dirname(dirname(controlRoot));
+    const statuses = usable.map((record) => issueCriticSourceReturn({ commonDir, runner: record.runner, nowMs: record.atMs,
+      input: { hook_event_name: "SubagentStop", agent_type: record.agentType, ...(record.agentId === null ? {} : { agent_id: record.agentId }), last_assistant_message: record.text } }).status);
+    return { ok: true, replayed: statuses.filter((status) => status === "issued").length, statuses };
+  } catch { return none("the packet directory could not be read"); }
 }
 
 const ALREADY_ADMITTED = /^packet ([a-f0-9]{32})( \(released\))? already reviewed this exact range/u;

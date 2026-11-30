@@ -90,6 +90,16 @@
             "timeout": 300
           }
         ]
+      },
+      {
+        "$comment": "Critic verdict check at the Critic's own stop (C72 W2-K1, B17). A Critic that stops while exactly one claimed packet of this runner awaits a verdict and returns none that satisfies the verdict schema is sent back ONCE with the generated resume text (decision block); a valid verdict is kept privately in the packet directory as the recovery input of critic-round close. The Source return itself is still issued by the native-goldfish-host entry above. Every other stop, every fault and every second stop allows with empty stdout.",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/critic-verdict-stop-check.mjs\"",
+            "timeout": 30
+          }
+        ]
       }
     ],
     "PostToolUse": [

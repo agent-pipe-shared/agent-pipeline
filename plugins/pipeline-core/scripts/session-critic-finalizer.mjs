@@ -28,7 +28,7 @@ import { SESSION_CRITIC_ASSURANCE, PACKET_ID, SHA256, OID, SAFE_ID, SessionCriti
 import { criticPoExceptionDisplay, criticPoExceptionResultFields, runCriticPoExceptionVerb } from "../lib/critic-po-exception.mjs";
 import { criticPoExceptionHostPorts, criticPoExceptionSignBlock, criticPoExceptionSignaturePurpose } from "../lib/critic-po-exception-host.mjs";
 import { SESSION_CRITIC_RESULT_SCHEMA, assertVerdict, validateResult, receiptFor } from "../lib/critic-session-result.mjs";
-import { CLI_HELP, EVENT_KEYS, GENERIC_BATCH_CORRECTION_REQUEST_SCHEMA, GENERIC_BATCH_REGISTRATION_REQUEST_SCHEMA, REQUEST_KEYS, REVIEW_KEYS, ROUTE_KEYS, SCF_REQUEST_SHAPE, SESSION_CRITIC_ADMISSION_RESULT_SCHEMA, SESSION_CRITIC_BATCH_RECOVERY_REQUEST_SCHEMA, SESSION_CRITIC_CLI_ERROR_SCHEMA, SESSION_CRITIC_EVIDENCE_INDEX_SCHEMA, SESSION_CRITIC_EXPORT_REQUEST_SCHEMA, SESSION_CRITIC_EXPORT_RESULT_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V2_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V3_SCHEMA, SESSION_CRITIC_FINALIZE_RESULT_SCHEMA, SESSION_CRITIC_RELEASE_REQUEST_SCHEMA, SESSION_CRITIC_TAKEOVER_INSPECT_REQUEST_SCHEMA, SESSION_CRITIC_TAKEOVER_SUPERSEDE_REQUEST_SCHEMA, SIGNED_IMPORT_REVIEW_ANCHOR_SCHEMA, SUCCESSOR_FEATURE_ID, actionIdentity, candidateFor, controlRootFor, featureReservationFor, genericBatchFor, genericCourseFor, originGate, readBoundedJson, readPhysicalRequest, repoPath, routeFor, selectedSessionCriticModelRole, sessionId, takeoverRequestRepair, takeoverTarget, takeoverVerbHelp } from "./session-critic-finalizer-cli-support.mjs";
+import { CLI_HELP, EVENT_KEYS, GENERIC_BATCH_CORRECTION_REQUEST_SCHEMA, GENERIC_BATCH_REGISTRATION_REQUEST_SCHEMA, REQUEST_KEYS, REVIEW_KEYS, ROUTE_KEYS, SCF_REQUEST_SHAPE, SESSION_CRITIC_ADMISSION_RESULT_SCHEMA, SESSION_CRITIC_BATCH_RECOVERY_REQUEST_SCHEMA, SESSION_CRITIC_CLI_ERROR_SCHEMA, SESSION_CRITIC_EVIDENCE_INDEX_SCHEMA, SESSION_CRITIC_EXPORT_REQUEST_SCHEMA, SESSION_CRITIC_EXPORT_RESULT_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V2_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V3_SCHEMA, SESSION_CRITIC_FINALIZE_RESULT_SCHEMA, SESSION_CRITIC_RELEASE_REQUEST_SCHEMA, SESSION_CRITIC_TAKEOVER_INSPECT_REQUEST_SCHEMA, SESSION_CRITIC_TAKEOVER_SUPERSEDE_REQUEST_SCHEMA, SIGNED_IMPORT_REVIEW_ANCHOR_SCHEMA, SUCCESSOR_FEATURE_ID, actionIdentity, candidateFor, controlRootFor, featureReservationFor, genericBatchFor, genericCourseFor, originGate, readBoundedJson, readPhysicalRequest, rebindStaleRoute, repoPath, routeBindingMessage, routeDifferences, routeFor, selectedSessionCriticModelRole, sessionId, takeoverRequestRepair, takeoverTarget, takeoverVerbHelp } from "./session-critic-finalizer-cli-support.mjs";
 
 export { GENERIC_BATCH_CORRECTION_REQUEST_SCHEMA, GENERIC_BATCH_REGISTRATION_REQUEST_SCHEMA, SESSION_CRITIC_ADMISSION_RESULT_SCHEMA, SESSION_CRITIC_BATCH_RECOVERY_REQUEST_SCHEMA, SESSION_CRITIC_CLI_ERROR_SCHEMA, SESSION_CRITIC_EVIDENCE_INDEX_SCHEMA, SESSION_CRITIC_EXPORT_REQUEST_SCHEMA, SESSION_CRITIC_EXPORT_RESULT_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V2_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V3_SCHEMA, SESSION_CRITIC_FINALIZE_RESULT_SCHEMA, SESSION_CRITIC_RELEASE_REQUEST_SCHEMA, SESSION_CRITIC_TAKEOVER_INSPECT_REQUEST_SCHEMA, SESSION_CRITIC_TAKEOVER_SUPERSEDE_REQUEST_SCHEMA, SIGNED_IMPORT_REVIEW_ANCHOR_SCHEMA, featureCourseInputFor, splitChildMissingMessage, takeoverIdentityDetail, takeoverVerbHelp } from "./session-critic-finalizer-cli-support.mjs";
 export { SESSION_CRITIC_RECEIPT_SCHEMA, SESSION_CRITIC_ASSURANCE, SessionCriticFinalizerError, validateSessionCriticReceipt } from "../lib/session-critic-finalizer-read.mjs";
@@ -160,6 +160,9 @@ function resumeHeldGenericPacket(options, deps) {
   if (!isSuccessfulSpawn(head) || head.stdout.trim() !== packet.candidate?.commit || packet.request?.taskId !== options.taskId) return null;
   const preflightSha256 = packet.request?.sessionBinding?.preflightSha256;
   if (!SHA256.test(preflightSha256 ?? "")) return null;
+  // C72 W2-K1 (B21): a held packet answers already-admitted only for the route it was admitted with; an unlaunched one with another route is released and admitted afresh by the caller (null), a launched one refuses naming both values.
+  const heldRole = packet.request?.sessionBinding?.modelRole;
+  if (rebindStaleRoute({ controlRoot, packetId, route: heldRole === undefined ? options.route : { ...options.route, modelTier: heldRole.modelId }, deps })) return null;
   const reference = options.genericBatchRef;
   if (!exact(reference, ["batchId", "registrationSha256", "memberSha256"])) return null;
   const genericBatch = { batchRef: { batchId: reference.batchId, registrationSha256: reference.registrationSha256 }, memberSha256: reference.memberSha256 };
@@ -225,7 +228,8 @@ export function admitSessionCriticReview(options, deps = {}) {
     : { ...options.route, modelTier: modelRole.modelId }, preflightSha256);
   const genericBatch = genericBatchFor(options, preflight);
   const controlRoot = controlRootFor(root);
-  if (existsSync(join(controlRoot, packetId))) {
+  const reboundRoute = existsSync(join(controlRoot, packetId)) && rebindStaleRoute({ controlRoot, packetId, route, deps });
+  if (!reboundRoute && existsSync(join(controlRoot, packetId))) {
     const retained = genericBatch === null ? featureReservationFor(options,preflight,root,controlRoot,packetId,preflightSha256)
       : readReservedGenericCriticBatchAdmission({ controlRoot, packetId, preflightSha256, ...genericBatch });
     const course = genericCourseFor(retained.reservation);
@@ -451,6 +455,8 @@ export function finalizeSessionCriticReview(options, deps = {}) {
   const genericReservation = genericBatch === null ? null : readReservedGenericCriticBatchAdmission({ controlRoot, packetId, preflightSha256, ...genericBatch });
   if(genericBatch===null)featureReservationFor(options,preflight,root,controlRoot,packetId,preflightSha256);
   const expectedCourse = genericReservation === null ? courseDigestsFor(preflight) : genericCourseFor(genericReservation.reservation);
+  const routeGap = routeDifferences(packet.route, admittedRouteFor(packet, options.route, (deps.criticDutyFn ?? criticDutyForPreflight)({ root, preflight }), preflightSha256));
+  if (routeGap.length > 0) fail("SCF-PRELAUNCH-BINDING", routeBindingMessage(routeGap, "run critic-round close (recovery re-binds)"));
   if (admitted.admission.preflightSha256 !== preflightSha256
     || admitted.admission.courseSourceSha256 !== expectedCourse.courseSourceSha256
     || admitted.admission.courseDecisionSha256 !== expectedCourse.courseDecisionSha256

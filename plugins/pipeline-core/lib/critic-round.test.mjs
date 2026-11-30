@@ -3,7 +3,7 @@
 // The hook-path cases drive the real `issueCriticSourceReturn` against a hand-built claimed packet (the same on-disk shape `openAdmittedPackets` reads);
 // the split case injects the merge entry because a lib module never imports from scripts/.
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync as readdirSyncOf, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -19,7 +19,7 @@ const returnText = (value = verdict()) => `Report written.\n\n\`\`\`json\n${JSON
 const stop = (text) => ({ hook_event_name: "SubagentStop", session_id: "33333333-aaaa-bbbb-cccc-444444444444", agent_type: "critic", last_assistant_message: text, stop_hook_active: false, cwd: "/work" });
 
 /** A repository with one admitted, claimed packet of runner codex: exactly the files the stop hook reads. */
-function fixture() {
+function fixture(runner = "codex") {
   const root = mkdtempSync(join(tmpdir(), "critic-round-"));
   assert.equal(spawnSync("git", ["-C", root, "init", "-q", "-b", "main"]).status, 0);
   const controlRoot = join(root, ".git", "agent-pipeline", "critic-packets");
@@ -28,7 +28,7 @@ function fixture() {
   chmodSync(controlRoot, 0o700);
   const packetDir = join(controlRoot, PACKET_ID);
   mkdirSync(packetDir, { mode: 0o700 });
-  const packet = { schema: PACKET_SCHEMA, packetId: PACKET_ID, diffPaths: [], governance: {}, route: { runner: "codex", adapter: "session-functional-equivalent" },
+  const packet = { schema: PACKET_SCHEMA, packetId: PACKET_ID, diffPaths: [], governance: {}, route: { runner, adapter: "session-functional-equivalent" },
     request: { sessionBinding: { schema: SESSION_PACKET_BINDING_SCHEMA, sessionId: "session-round-1", preflightSha256: "a".repeat(64),
       assurance: "functional-equivalent-read-only; OS isolation not asserted", freshContext: true, historyInherited: false, mayDelegate: false } } };
   packet.bindings = bindingsFor(packet);
@@ -198,4 +198,67 @@ test("C70-I admitOutcome: SCF-RANGE-ALREADY-ADMITTED for the round's own packet 
   assert.equal(admitOutcome("SCF-RANGE-ALREADY-ADMITTED", round()).status, "refused", "a bare code names no packet");
   assert.deepEqual(admitOutcome({ code: "SCF-OTHER", message: "x" }, round()), { status: "refused", code: "SCF-OTHER", message: "x" });
   assert.deepEqual(admitOutcome("SCF-OTHER", round()), { status: "refused", code: "SCF-OTHER", message: "" });
+});
+
+// C72 W2-K1 (B17, AC-264): the runner-captured hand-back of the Critic's own stop is the one recovery input.
+const claudeStop = (text, agentId = "agent-critic-1") => ({ ...stop(text), agent_id: agentId });
+const capture = (fx, { text = returnText(), nowMs = Date.now(), agentId = "agent-critic-1" } = {}) => import("./critic-round.mjs")
+  .then(({ captureCriticReturn }) => captureCriticReturn({ commonDir: join(fx.root, ".git"), runner: "claude", input: claudeStop(text, agentId), text, nowMs }));
+
+test("C72-K1 CRR-NO-RECORD on Claude prints the generated resume route and the recovery close, never the message file the runner refuses", async () => {
+  const { collectRoundVerdict } = await lib();
+  const fx = fixture("claude");
+  try {
+    const refused = collectRoundVerdict({ root: fx.root, round: round({ runner: "claude" }) });
+    assert.equal(refused.code, "CRR-NO-RECORD");
+    assert.match(refused.message, /dispatch-budget-grant\.mjs/u, "the grant that generates the resume text");
+    assert.match(refused.message, /Grant digest .* is recorded as a repair resume/u, "the shape of the generated resume text");
+    assert.match(refused.message, /critic-round close/u, "the recovery mode of the close");
+    assert.match(refused.message, /last resort/u);
+    assert.doesNotMatch(refused.message, /message file/u, "no route the runner refuses");
+    const codex = collectRoundVerdict({ root: fx.root, round: round({ runner: "codex" }) });
+    assert.match(codex.message, /message file/u, "the Codex route keeps its message file");
+  } finally { cleanup(fx); }
+});
+
+test("C72-K1 the captured hand-back is replayed through the Source-return issuer: the record is source-issued, never caller-authored", async () => {
+  const { collectRoundVerdict, salvageCapturedReturn } = await lib();
+  assert.equal(typeof salvageCapturedReturn, "function");
+  const fx = fixture("claude");
+  try {
+    assert.equal((await capture(fx)).status, "captured");
+    assert.equal(collectRoundVerdict({ root: fx.root, round: round({ runner: "claude" }) }).code, "CRR-NO-RECORD", "no record before the replay");
+    const salvaged = salvageCapturedReturn({ root: fx.root, round: round({ runner: "claude" }) });
+    assert.equal(salvaged.ok, true, JSON.stringify(salvaged));
+    assert.equal(salvaged.replayed, 1);
+    const collected = collectRoundVerdict({ root: fx.root, round: round({ runner: "claude" }) });
+    assert.equal(collected.ok, true, JSON.stringify(collected));
+    assert.deepEqual(collected.verdict, verdict());
+    assert.equal(collected.callerAuthored, false);
+    assert.equal(collected.origin, "source-return-sidecar");
+    assert.equal(salvageCapturedReturn({ root: fx.root, round: round({ runner: "claude" }) }).replayed, 0, "a second salvage replays nothing");
+  } finally { cleanup(fx); }
+});
+
+test("C72-K1 no hand-written file is recovery input: a planted verdict.json, a saved message, a tampered or foreign capture are all refused, and no capture means a new dispatch as last resort", async () => {
+  const { collectRoundVerdict, salvageCapturedReturn } = await lib();
+  const fx = fixture("claude");
+  try {
+    mkdirSync(join(fx.root, "scratch", "critic-briefing", "f1"), { recursive: true });
+    writeFileSync(join(fx.root, "scratch", "critic-briefing", "f1", "verdict.json"), JSON.stringify(verdict()));
+    writeFileSync(join(fx.root, "scratch", "critic-message.txt"), returnText());
+    assert.equal(typeof salvageCapturedReturn, "function");
+    const none = salvageCapturedReturn({ root: fx.root, round: round({ runner: "claude" }) });
+    assert.equal(none.ok, false);
+    assert.equal(none.code, "CRR-NO-CAPTURE");
+    assert.match(none.message, /new dispatch is the last resort/u);
+    assert.equal((await capture(fx)).status, "captured");
+    const file = readdirSyncOf(fx.packetDir).find((name) => name.startsWith("critic-return-capture-"));
+    const original = readFileSync(join(fx.packetDir, file), "utf8");
+    writeFileSync(join(fx.packetDir, file), original.replace("consistent", "inconsistent"), { mode: 0o600 });
+    assert.equal(salvageCapturedReturn({ root: fx.root, round: round({ runner: "claude" }) }).replayed, 0, "a capture whose text digest differs is not replayed");
+    writeFileSync(join(fx.packetDir, file), original);
+    chmodSync(join(fx.packetDir, file), 0o644);
+    assert.equal(salvageCapturedReturn({ root: fx.root, round: round({ runner: "claude" }) }).replayed, 0, "a capture that is not private is not replayed");
+  } finally { cleanup(fx); }
 });

@@ -2049,4 +2049,18 @@ test("C68 S7b (d) the v1 reader still fails closed on a malformed, digest-mismat
   git(fx.root, ["add", "."]); git(fx.root, ["commit", "-qm", "inside entry, wrong digest"]);
   assert.throws(() => resolveRegisteredCriticCourseHistory({ repoRoot: fx.root, featureId: fx.featureId, candidateCommit: git(fx.root, ["rev-parse", "HEAD"]) }), rejects("CCA-EVIDENCE-DIGEST"));
 });
+test("C72-K1 (B9) CCA-EVIDENCE-DIGEST carries a typed recovery (the four steps and the commands), never the no-route object", () => {
+  const repair = criticCourseRepair("CCA-EVIDENCE-DIGEST");
+  assert.equal(typeof repair, "string");
+  assert.match(repair, /register-feature-package\.mjs --add-diagnostic-evidence/u);
+  assert.match(repair, /ONE evidence-only commit/u);
+  assert.match(repair, /--registration-commit/u);
+  assert.match(repair, /No new feature is needed/u);
+  assert.doesNotMatch(repair, /self-service/u);
+});
+test("C72-K1 (B9) CCA-MANIFEST-READ keeps its typed recovery: the command that finds the base and the successor route", () => {
+  const repair = criticCourseRepair("CCA-MANIFEST-READ");
+  assert.match(repair, /git log --diff-filter=A --format=%H -- specs\/<id>\/lifecycle\.json/u);
+  assert.match(repair, /--successor-of <feature id of the discarded predecessor>/u);
+});
 registerTestCaseCompletion({cases: completionCases, fd: 3, maxBytes: 16384});

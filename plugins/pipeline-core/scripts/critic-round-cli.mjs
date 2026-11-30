@@ -13,7 +13,8 @@ import { dirname, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CODEX_T1_ASSURANCE_BY_ADAPTER, CRITIC_FILL_VOCABULARY, fillCriticBriefing } from "../lib/critic-briefing-build.mjs";
 import { criticRunnerFromEnv } from "../lib/critic-route-assurance.mjs";
-import { admitOutcome, collectRoundVerdict, CRITIC_ROUND_SCHEMA, readRoundState, writeRoundState } from "../lib/critic-round.mjs";
+import { addCriticReviewLineage } from "../lib/feature-package-registration.mjs";
+import { admitOutcome, collectRoundVerdict, CRITIC_ROUND_SCHEMA, readRoundState, reboundRequestRoute, releaseRoundPacket, salvageCapturedReturn, writeRoundState } from "../lib/critic-round.mjs";
 import { SAFE_ID, admitRequestPlaceholderPaths } from "../lib/session-critic-finalizer-read.mjs";
 import { runCriticSplitMergeCli } from "./critic-split-merge.mjs";
 import { recordedRoundOutcome, runSessionCriticFinalizerCli } from "./session-critic-finalizer.mjs";
@@ -23,6 +24,8 @@ const VERB = "critic-round";
 const AGENT_TYPES = ["critic", "critic-high-risk", "default"];
 const LABEL = /^[a-z0-9][a-z0-9._-]{0,40}$/u;
 const CODE_PREFIX = /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+: /u;
+/** C72 W2-K1: the refusals of the collect step whose cause is a Source return that was never issued; the recovery mode of close replays the Critic's captured final message for exactly these. */
+const RECOVERABLE_COLLECT = new Set(["CRR-NO-RECORD", "CSM-PACKET-NO-RECORDS", "CSM-CHILD-MISSING"]);
 
 /** The file functions of the injected `deps` (tests keep the round in memory); the real ones otherwise. */
 const fsOf = (deps) => ({ existsSync: deps.exists ?? nodeFs.existsSync, readFileSync: deps.readFile ?? nodeFs.readFileSync, mkdirSync: deps.mkdir ?? nodeFs.mkdirSync, writeFileSync: deps.writeFile ?? nodeFs.writeFileSync });
@@ -145,13 +148,39 @@ export function closeCriticRound(options, deps, host) {
   let state;
   try { state = readRoundState(root, options.folder, { fs: fsOf(deps) }); } catch (error) { return refuse(host, "round", "close", String(error?.code ?? "CRR-ROUND-INVALID"), String(error?.message ?? error), "prepare the round again"); }
   if (state === null) return refuse(host, "round", "close", "PREP-ROUND-MISSING", `no round was prepared in ${options.folder}`, "run the prepare step first; it prints the close command with its folder");
-  if (options.messageFile !== undefined && state.runner !== "codex") return argumentRefusal(host, "close", "--message-file belongs to the no-record Codex route only; this round's Critic returns through its stop, which keeps the verdict");
+  if (options.messageFile !== undefined && state.runner !== "codex") return argumentRefusal(host, "close", "--message-file belongs to the no-record Codex route only; this round's Critic returns through its stop, which keeps the verdict; if it kept none, run this close command again without --message-file: its recovery mode replays the final message the Critic's own stop captured");
+  // C72 W2-K1 (CGB-CONFLICT): `options.release` (set by a `--release` flag once prepare-dispatch.mjs parses it) is the typed release of this round's stuck packet; it never discards a usable Critic output.
+  if (options.release === true) {
+    const released = releaseRoundPacket({ root, round: state });
+    if (!released.ok) return refuse(host, "release", "close", released.code, released.message, "run the identical close command without the release option");
+    return host.outcome(VERB, "ready", { packetId: state.packetId, released: true, next: { note: "the stuck packet no longer owns the review unit: run the prepare command again; it admits a fresh packet under this folder. A new dispatch of the Critic is the last resort, and now it is needed" } });
+  }
   // A finished round answers with what it recorded (exit 0); the finalizer would refuse the replay.
   const recorded = (deps.recordedOutcome ?? recordedRoundOutcome)({ root, packetId: state.packetId });
   if (recorded?.status === "recorded") return finished(host, state, [recorded.manifestPath, recorded.lineagePath]);
-  if (recorded?.status === "consumed-unregistered") return refuse(host, "lineage", "close", "PREP-ROUND-LINEAGE-OPEN", "this round was finalized but its lineage is not registered yet", `register-feature-package.mjs --root ${root} --add-review-lineage --packet ${state.packetId}, then commit the paths it prints`);
-  const collected = collectRoundVerdict({ root, round: state, messageFile: options.messageFile, mergeFn: runCriticSplitMergeCli });
-  if (!collected.ok) return refuse(host, "collect", "close", collected.code, collected.message, "fix the named cause and run the identical close command again; nothing was written");
+  if (recorded?.status === "consumed-unregistered") {
+    // C72 W2-K1 (B24): a finalized round whose lineage is not registered is a typed retry over the SAME Critic output: the registration runs here, in process, and its refusal prints the rule and the cause.
+    let retry;
+    try { retry = (deps.addLineageFn ?? addCriticReviewLineage)({ root, packetId: state.packetId }); } catch { retry = null; }
+    if (retry?.status === "lineage-added" || retry?.status === "already-registered") {
+      return finished(host, state, Array.isArray(retry.commitPaths) ? retry.commitPaths : [retry.manifestPath, retry.lineagePath].filter((path) => typeof path === "string"),
+        { recovery: { used: true, reason: "PREP-ROUND-LINEAGE-OPEN", input: "the-finalized-critic-output", step: "lineage-registered-in-process" } });
+    }
+    return refuse(host, "lineage", "close", "PREP-ROUND-LINEAGE-OPEN", `this round was finalized but its lineage is not registered yet${retry?.code === undefined ? "" : ` (cause ${retry.code}: ${String(retry.message ?? "").slice(0, 1200)})`}`,
+      `the Critic output is kept and the round is finalized: this is a typed retry, never a new dispatch. Fix the named cause and run the identical close command again, or run register-feature-package.mjs --root ${root} --add-review-lineage --packet ${state.packetId}, then commit the paths it prints`);
+  }
+  let collected = collectRoundVerdict({ root, round: state, messageFile: options.messageFile, mergeFn: runCriticSplitMergeCli });
+  // C72 W2-K1 (PO requirement 2026-11-29, B17): the recovery mode of this close. It is entered by the close itself, never by a file the caller writes: when the packet holds no usable Source return, the final
+  // message the Critic's own stop captured (lib/critic-round.mjs, written by hooks/critic-verdict-stop-check.mjs into the private packet directory) is replayed through the Source-return issuer and collected again.
+  let recovery = null;
+  if (!collected.ok && RECOVERABLE_COLLECT.has(collected.code)) {
+    const salvaged = salvageCapturedReturn({ root, round: state });
+    if (salvaged.ok && salvaged.replayed > 0) {
+      recovery = { used: true, reason: collected.code, input: "captured-final-message-of-the-critic-stop", replayed: salvaged.replayed };
+      collected = collectRoundVerdict({ root, round: state, messageFile: options.messageFile, mergeFn: runCriticSplitMergeCli });
+    } else if (!salvaged.ok) collected = { ...collected, message: `${collected.message}; recovery tried and found nothing: ${salvaged.message}` };
+  }
+  if (!collected.ok) return refuse(host, "collect", "close", collected.code, collected.message, "run the identical close command again once the named cause is fixed; nothing was written. The close enters its recovery mode itself when the Critic's own stop was captured; a new dispatch is the last resort");
   const fs = fsOf(deps);
   let verdictPath;
   try { verdictPath = JSON.parse(String(fs.readFileSync(resolve(root, state.requestPath), "utf8"))).verdictPath; } catch { verdictPath = null; }
@@ -159,7 +188,17 @@ export function closeCriticRound(options, deps, host) {
   if (inside === "" || inside.startsWith("..") || /^[A-Za-z]:|^[\\/]/u.test(verdictPath)) return refuse(host, "request", "close", "PREP-ROUND-REQUEST", `the request file ${state.requestPath} names no repository-relative verdictPath`, "run the prepare step again");
   fs.mkdirSync(dirname(resolve(root, verdictPath)), { recursive: true });
   fs.writeFileSync(resolve(root, verdictPath), `${JSON.stringify(collected.verdict, null, 2)}\n`, "utf8");
-  const result = (deps.finalizeCli ?? runSessionCriticFinalizerCli)(["finalize", "--root", root, "--request", state.requestPath, ...(options.allowCallerAuthoredFallback === true ? ["--allow-caller-authored-fallback"] : []), ...(options.stage === true ? ["--stage"] : [])]);
+  const finalizeArgv = ["finalize", "--root", root, "--request", state.requestPath, ...(options.allowCallerAuthoredFallback === true ? ["--allow-caller-authored-fallback"] : []), ...(options.stage === true ? ["--stage"] : [])];
+  let result = (deps.finalizeCli ?? runSessionCriticFinalizerCli)(finalizeArgv);
+  // C72 W2-K1 (B21): a stale admission (the request names another route than the packet was admitted with) is re-bound ONCE, only for a verdict a runner record issued (never a caller-authored one), and the
+  // receipt says both values. The finalizer re-derives every binding, so nothing is granted here: the request is brought to what the sealed packet says, or the refusal stays.
+  if (result.output?.code === "SCF-PRELAUNCH-BINDING" && collected.callerAuthored === false) {
+    const rebound = reboundRequestRoute({ root, round: state, fs });
+    if (rebound.length > 0) {
+      recovery = { ...(recovery ?? { used: true, reason: "SCF-PRELAUNCH-BINDING" }), used: true, reboundRoute: rebound };
+      result = (deps.finalizeCli ?? runSessionCriticFinalizerCli)(finalizeArgv);
+    }
+  }
   const output = result.output ?? {};
   if (result.exitCode !== 0 || output.status !== "completed") {
     return host.stopped(VERB, "finalize", { code: String(output.code ?? "SCF-INTERNAL"), reason: String(output.detail ?? `finalize returned status ${output.status ?? "none"}`).slice(0, 1500),
@@ -167,5 +206,5 @@ export function closeCriticRound(options, deps, host) {
   }
   const lineage = output.lineage ?? null;
   return finished(host, state, [...(Array.isArray(output.paths) ? output.paths : []), ...(Array.isArray(lineage?.commitPaths) ? lineage.commitPaths : [])],
-    { origin: collected.origin, callerAuthored: collected.callerAuthored, lineage, ...(output.staged === undefined ? {} : { staged: output.staged }), ...(output.stageRefused === undefined ? {} : { stageRefused: output.stageRefused }) });
+    { origin: collected.origin, callerAuthored: collected.callerAuthored, lineage, ...(recovery === null ? {} : { recovery }), ...(output.staged === undefined ? {} : { staged: output.staged }), ...(output.stageRefused === undefined ? {} : { stageRefused: output.stageRefused }) });
 }
