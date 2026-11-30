@@ -1,0 +1,227 @@
+diff --git a/plugins/pipeline-core/lib/critical-action-authorization-read.mjs b/plugins/pipeline-core/lib/critical-action-authorization-read.mjs
+index e57b801a33f0c6d6892f40dac66aba7e2af9231f..30ae47f762bc5d098a690ac508428d216692a568 100644
+--- a/plugins/pipeline-core/lib/critical-action-authorization-read.mjs
++++ b/plugins/pipeline-core/lib/critical-action-authorization-read.mjs
+@@ -113,18 +113,19 @@ const NO_AUTHORITY = Object.freeze({ source: "none", featureId: undefined, planS
+  * work). Anything missing, ambiguous, unsafe or not an ancestor yields no authority and the caller refuses exactly as before.
+  */
+ export function criticalActionAuthority({ state, kind, candidate, projectDir, gitFn = spawnSync }) {
+-  if (object(state?.activeFeature)) {
+-    const gate = state?.planApproval?.poGateAuthority;
+-    return { source: "active", featureId: state.activeFeature.id, planSha256: gate?.planSha256, specSha256: gate?.specSha256 };
+-  }
+-  if ((kind !== "push" && kind !== RESIDUAL_KIND) || typeof projectDir !== "string" || !validCandidate(candidate) || !Array.isArray(state?.closedFeatures)) return NO_AUTHORITY;
++  const hasActive = object(state?.activeFeature);
++  const gate = state?.planApproval?.poGateAuthority;
++  const active = hasActive ? { source: "active", featureId: state.activeFeature.id, planSha256: gate?.planSha256, specSha256: gate?.specSha256 } : NO_AUTHORITY;
++  // C72B-X2: only a residual acceptance consults the closed features while a feature is active (the fallback is the active feature, as before).
++  if (hasActive && kind !== RESIDUAL_KIND) return active;
++  if ((kind !== "push" && kind !== RESIDUAL_KIND) || typeof projectDir !== "string" || !validCandidate(candidate) || !Array.isArray(state?.closedFeatures)) return active;
+   try {
+     const rows = state.closedFeatures
+       .filter((entry) => object(entry) && CLOSED_FEATURE_ID.test(entry.id ?? "") && CLOSED_PLAN_PATH.test(entry.planPath ?? "")
+         && !entry.planPath.split("/").some((part) => part === "." || part === "..") && COMMIT_OID.test(entry.forCommit ?? "")
+         && Number.isFinite(Date.parse(entry.closedAt)))
+       .map((entry) => ({ entry, at: Date.parse(entry.closedAt) }));
+-    if (rows.length === 0) return NO_AUTHORITY;
++    if (rows.length === 0) return active;
+     const git = (args) => gitFn("git", ["-C", projectDir, ...args], { encoding: "buffer", maxBuffer: 64 * 1024 * 1024, shell: false });
+     const sha = (path) => {
+       const shown = git(["show", `${candidate.commit}:${path}`]);
+@@ -134,19 +135,22 @@ export function criticalActionAuthority({ state, kind, candidate, projectDir, gi
+     if (kind === RESIDUAL_KIND) {
+       // C34-RES: re-verifying a recorded residual acceptance after close-feature cleared activeFeature. `candidate` is the reviewed commit (before or at close),
+       // so it must be an ancestor of `forCommit` and carry that feature's PRD + sibling spec.md; among qualifying closed features the earliest close is the feature that owned it.
++      // C72B-X2: this holds EVEN WHILE a follow-up feature is active (its closed feature's acceptance is re-verified against that feature). A candidate equal to
++      // `forCommit` with a feature active is also that feature's own review candidate (no commit since the close): the active feature wins there, as before.
+       const qualifying = [];
+       for (const row of rows) {
+         const { id, planPath, forCommit } = row.entry;
++        if (hasActive && forCommit === candidate.commit) continue;
+         if (git(["merge-base", "--is-ancestor", candidate.commit, forCommit]).status !== 0) continue;
+         const specPath = specPathOf(planPath);
+         const planSha256 = sha(planPath);
+         const specSha256 = planSha256 ? sha(specPath) : undefined;
+         if (planSha256 && specSha256) qualifying.push({ at: row.at, value: { source: "closed", featureId: id, planPath, specPath, planSha256, specSha256 } });
+       }
+-      if (qualifying.length === 0) return NO_AUTHORITY;
++      if (qualifying.length === 0) return active;
+       const earliest = Math.min(...qualifying.map((row) => row.at));
+       const chosen = qualifying.filter((row) => row.at === earliest);
+-      return chosen.length === 1 ? chosen[0].value : NO_AUTHORITY;
++      return chosen.length === 1 ? chosen[0].value : active;
+     }
+     const latest = Math.max(...rows.map((row) => row.at));
+     const chosen = rows.filter((row) => row.at === latest);
+@@ -157,7 +161,15 @@ export function criticalActionAuthority({ state, kind, candidate, projectDir, gi
+     const planSha256 = sha(planPath);
+     const specSha256 = sha(specPath);
+     return planSha256 && specSha256 ? { source: "closed", featureId: id, planPath, specPath, planSha256, specSha256 } : NO_AUTHORITY;
+-  } catch { return NO_AUTHORITY; }
++  } catch { return active; }
++}
++
++// The earliest parsable `consumedAt` (ms) the consumption ledger holds for exactly this proof and kind, or undefined.
++function consumedAtMs(state, kind, recorded) {
++  const ledger = Array.isArray(state?.criticalProofConsumption) ? state.criticalProofConsumption : [];
++  const times = ledger.filter((entry) => object(entry) && entry.proofSha256 === recorded.proofSha256 && entry.kind === kind
++    && typeof entry.consumedAt === "string" && Number.isFinite(Date.parse(entry.consumedAt))).map((entry) => Date.parse(entry.consumedAt));
++  return times.length === 0 ? undefined : Math.min(...times);
+ }
+ 
+ /**
+@@ -185,7 +197,17 @@ export function verifySignedAction({ state, kind, prefix, candidate, subject, re
+   if (typeof expiresAt !== "string" || !Number.isFinite(Date.parse(expiresAt))) {
+     return { ok: false, code: `${prefix}-RECORD-INCOMPLETE` };
+   }
+-  if (Date.parse(expiresAt) < Date.parse(now)) return { ok: false, code: `${prefix}-EXPIRED` };
++  // The authority is resolved at most once per call (it costs git work), and the expiry needs it only for a residual acceptance.
++  let resolved;
++  const authorityOf = () => resolved ??= criticalActionAuthority({ state, kind, candidate, projectDir });
++  let expired = Date.parse(expiresAt) < Date.parse(now);
++  if (kind === RESIDUAL_KIND) {
++    // C72B-X2: a residual acceptance of a CLOSED feature is judged at its consumption (consumedAt <= expiresAt), not at now, so a correct historical
++    // record does not expire later. An active or carried acceptance, and one with no usable consumedAt, keeps the now-based check above.
++    const consumedMs = consumedAtMs(state, kind, recorded);
++    if (consumedMs !== undefined && authorityOf().source === "closed") expired = consumedMs > Date.parse(expiresAt);
++  }
++  if (expired) return { ok: false, code: `${prefix}-EXPIRED` };
+ 
+   // The subject, rebuilt from what is observably happening. Everything the guard can see
+   // about this action has to reproduce the digest inside the signed action.
+@@ -204,7 +226,7 @@ export function verifySignedAction({ state, kind, prefix, candidate, subject, re
+   // The intent, rebuilt around that action. This is where the plan/spec authority and the
+   // candidate tree enter: an approval signed under a different plan, or for a different
+   // tree at the same commit, cannot be replayed here.
+-  const authority = criticalActionAuthority({ state, kind, candidate, projectDir });
++  const authority = authorityOf();
+   let intent;
+   try {
+     intent = createPoApprovalIntent({
+diff --git a/plugins/pipeline-core/lib/critical-action-authorization.test.mjs b/plugins/pipeline-core/lib/critical-action-authorization.test.mjs
+index 1b29116647becfd9d73edbf65fb3a3e006d2ff57..55fd534c62d8dd8bde4ac716ef32c55be9c4a202 100644
+--- a/plugins/pipeline-core/lib/critical-action-authorization.test.mjs
++++ b/plugins/pipeline-core/lib/critical-action-authorization.test.mjs
+@@ -1008,7 +1008,9 @@ try {
+     assert.equal(verified.authorized, true);
+ 
+     // Negative controls: expired, tampered finding, unconsumed proof, untrusted key, non-ancestor forCommit, or ambiguous closedAt all fail closed.
+-    assert.equal(raCall(authorizeRecordedResidualAcceptance, root, postCloseState, { candidate: reviewed, now: "2099-01-01T00:00:00.000Z" }).code, "RESIDUAL-PROOF-EXPIRED");
++    // C72B-X2: expiry of a closed acceptance is measured at its consumption, so the expired control is a proof consumed AFTER expiresAt (a proof consumed inside the window stays valid: X2-2).
++    const consumedLate = [{ proofSha256: record.criticalProof.proofSha256, kind: "accept-residual-critic-findings", consumedAt: "2026-08-08T00:00:00.000Z" }];
++    assert.equal(raCall(authorizeRecordedResidualAcceptance, root, { ...postCloseState, criticalProofConsumption: consumedLate }, { candidate: reviewed, now: "2099-01-01T00:00:00.000Z" }).code, "RESIDUAL-PROOF-EXPIRED");
+     assert.equal(raCall(authorizeRecordedResidualAcceptance, root, { ...postCloseState, criticalProofConsumption: [] }, { candidate: reviewed }).code, "RESIDUAL-PROOF-NOT-CONSUMED");
+     assert.equal(raCall(authorizeRecordedResidualAcceptance, root, postCloseState, { candidate: reviewed, findings: [{ id: "f".repeat(64), severity: "minor" }] }).code, "RESIDUAL-PROOF-BINDING-MISMATCH");
+     const nonAncestorState = {
+@@ -1026,6 +1028,111 @@ try {
+     assert.equal(raCall(authorizeRecordedResidualAcceptance, root, ambiguousState, { candidate: reviewed }).code, "RESIDUAL-PROOF-STATE-AUTHORITY");
+   });
+ 
++  // C72B-X2 (AC-264): a recorded residual acceptance of a CLOSED feature A is re-verified against A while a follow-up feature B is
++  // active, and its expiry is measured at its consumption (consumedAt <= expiresAt), not at now. Push and other kinds are unchanged.
++  const X2_LATER = "2026-12-02T00:00:00.000Z";
++  const x2Fixture = () => {
++    const { key, root } = raSigRoot();
++    const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
++    const put = (rel, text) => { mkdirSync(dirname(join(root, rel)), { recursive: true }); writeFileSync(join(root, rel), text); };
++    const commit = (message) => {
++      git("add", "-A");
++      git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", message);
++      return { commit: git("rev-parse", "HEAD"), tree: git("rev-parse", "HEAD^{tree}") };
++    };
++    git("init", "--quiet");
++    put("specs/a/prd.md", "# A PRD\n"); put("specs/a/spec.md", "# A Spec\n"); put("app.mjs", "export const v = 1;\n");
++    const reviewed = commit("reviewed candidate R of feature A");
++    put("docs/close.md", "closed\n");
++    const closeA = commit("close feature A");
++    put("specs/b/prd.md", "# B PRD\n"); put("specs/b/spec.md", "# B Spec\n");
++    const afterClose = commit("feature B work after the close");
++    const a = { featureId: "feature-a", planSha256: sha256Of("# A PRD\n"), specSha256: sha256Of("# A Spec\n") };
++    const b = { featureId: "feature-b", planSha256: sha256Of("# B PRD\n"), specSha256: sha256Of("# B Spec\n") };
++    // Feature A is closed (its close commit is `closeA`); feature B is the ACTIVE feature.
++    const stateB = (record, consumedAt = NOW) => ({
++      activeFeature: { id: b.featureId },
++      planApproval: { poGateAuthority: { planSha256: b.planSha256, specSha256: b.specSha256 } },
++      closedFeatures: [{ id: a.featureId, planPath: "specs/a/prd.md", closedAt: "2026-08-06T13:00:00.000Z", closedBy: "PO", forCommit: closeA.commit }],
++      residualAcceptance: { lastAccepted: record },
++      criticalProofConsumption: consumedAt === null ? [] : [{ proofSha256: record.criticalProof.proofSha256, kind: RA_KIND, consumedAt }],
++    });
++    return { key, root, reviewed, closeA, afterClose, a, b, stateB };
++  };
++
++  check("X2-1 a closed feature's consumed residual acceptance verifies against that closed feature while another feature is active", () => {
++    const f = x2Fixture();
++    const record = raRecord({ key: f.key, candidate: f.reviewed, ...f.a });
++    const result = raCall(authorizeRecordedResidualAcceptance, f.root, f.stateB(record), { candidate: f.reviewed });
++    assert.equal(result.code, "RESIDUAL-PROOF-VERIFIED", JSON.stringify(result));
++    assert.equal(criticalActionAuthority({ state: f.stateB(record), kind: RA_KIND, candidate: f.reviewed, projectDir: f.root }).source, "closed");
++    // The same record signed under the ACTIVE feature's identity does not verify at a candidate that belongs to the closed feature.
++    const foreign = raRecord({ key: f.key, candidate: f.reviewed, ...f.b });
++    assert.equal(raCall(authorizeRecordedResidualAcceptance, f.root, f.stateB(foreign), { candidate: f.reviewed }).code, "RESIDUAL-PROOF-INTENT-MISMATCH");
++  });
++
++  check("X2-2 a closed, consumed residual acceptance stays valid after expiresAt when it was consumed inside its window", () => {
++    const f = x2Fixture();
++    const record = raRecord({ key: f.key, candidate: f.reviewed, ...f.a });
++    const result = raCall(authorizeRecordedResidualAcceptance, f.root, f.stateB(record, NOW), { candidate: f.reviewed, now: X2_LATER });
++    assert.equal(result.code, "RESIDUAL-PROOF-VERIFIED", JSON.stringify(result));
++    const atEdge = raCall(authorizeRecordedResidualAcceptance, f.root, f.stateB(record, EXPIRES), { candidate: f.reviewed, now: X2_LATER });
++    assert.equal(atEdge.code, "RESIDUAL-PROOF-VERIFIED", "consumedAt equal to expiresAt is inside the window");
++  });
++
++  check("X2-3 a proof consumed after its expiresAt, or with no usable consumption time, is EXPIRED once now is past expiresAt", () => {
++    const f = x2Fixture();
++    const record = raRecord({ key: f.key, candidate: f.reviewed, ...f.a });
++    const expired = (consumedAt) => raCall(authorizeRecordedResidualAcceptance, f.root, f.stateB(record, consumedAt), { candidate: f.reviewed, now: X2_LATER }).code;
++    assert.equal(expired("2026-08-08T00:00:00.000Z"), "RESIDUAL-PROOF-EXPIRED", "consumed after expiresAt");
++    assert.equal(expired(null), "RESIDUAL-PROOF-EXPIRED", "not consumed: unchanged");
++    assert.equal(expired("not-a-date"), "RESIDUAL-PROOF-EXPIRED", "an unparsable consumedAt keeps the now-based check");
++    const other = f.stateB(record, NOW);
++    other.criticalProofConsumption[0].kind = "push";
++    assert.equal(raCall(authorizeRecordedResidualAcceptance, f.root, other, { candidate: f.reviewed, now: X2_LATER }).code, "RESIDUAL-PROOF-EXPIRED", "a consumption entry of another kind does not count");
++    other.criticalProofConsumption[0] = { proofSha256: "9".repeat(64), kind: RA_KIND, consumedAt: NOW };
++    assert.equal(raCall(authorizeRecordedResidualAcceptance, f.root, other, { candidate: f.reviewed, now: X2_LATER }).code, "RESIDUAL-PROOF-EXPIRED", "an entry for another proof does not count");
++  });
++
++  check("X2-4 an active-feature acceptance past expiresAt is EXPIRED even when consumed inside its window", () => {
++    const key = keypair();
++    const { root } = fixture({ anchor: { keyReference: "po-key-1", publicKeySha256: key.publicKeySha256 } });
++    const state = raState(raRecord({ key }));
++    assert.equal(raCall(authorizeRecordedResidualAcceptance, root, state, { now: X2_LATER }).code, "RESIDUAL-PROOF-EXPIRED");
++    assert.equal(criticalActionAuthority({ state, kind: RA_KIND, candidate: { commit: COMMIT, tree: TREE }, projectDir: root }).source, "active");
++  });
++
++  check("X2-5 a candidate that is not an ancestor of the closed forCommit stays on the active feature; a candidate equal to forCommit stays active", () => {
++    const f = x2Fixture();
++    const onB = raRecord({ key: f.key, candidate: f.afterClose, ...f.b });
++    assert.equal(raCall(authorizeRecordedResidualAcceptance, f.root, f.stateB(onB), { candidate: f.afterClose }).code, "RESIDUAL-PROOF-VERIFIED");
++    assert.equal(criticalActionAuthority({ state: f.stateB(onB), kind: RA_KIND, candidate: f.afterClose, projectDir: f.root }).featureId, "feature-b");
++    const onA = raRecord({ key: f.key, candidate: f.afterClose, ...f.a });
++    assert.equal(raCall(authorizeRecordedResidualAcceptance, f.root, f.stateB(onA), { candidate: f.afterClose }).code, "RESIDUAL-PROOF-INTENT-MISMATCH", "a commit after the close is never closed authority");
++    // No new commit since the close: the candidate IS forCommit, also the active feature's own review candidate. The active feature wins (as before).
++    const atClose = raRecord({ key: f.key, candidate: f.closeA, ...f.b });
++    assert.equal(raCall(authorizeRecordedResidualAcceptance, f.root, f.stateB(atClose), { candidate: f.closeA }).code, "RESIDUAL-PROOF-VERIFIED");
++    assert.equal(criticalActionAuthority({ state: f.stateB(atClose), kind: RA_KIND, candidate: f.closeA, projectDir: f.root }).source, "active");
++    // Without an active feature the same candidate still resolves to the closed feature (the C34-RES rule).
++    const { activeFeature, planApproval, ...closedOnly } = f.stateB(atClose);
++    assert.equal(criticalActionAuthority({ state: closedOnly, kind: RA_KIND, candidate: f.closeA, projectDir: f.root }).source, "closed");
++  });
++
++  check("X2-6 push and other kinds keep the active feature first, and a push consumed in its window is still EXPIRED past expiresAt", () => {
++    const f = x2Fixture();
++    const record = raRecord({ key: f.key, candidate: f.reviewed, ...f.a });
++    for (const kind of ["push", "deploy"]) {
++      const authority = criticalActionAuthority({ state: f.stateB(record), kind, candidate: f.reviewed, projectDir: f.root });
++      assert.equal(authority.source, "active", kind);
++      assert.equal(authority.featureId, "feature-b", kind);
++    }
++    const key = keypair();
++    const p = closedFixture({ key });
++    const pushRecord = approvalRecord({ key, threatModel: p.threatModel, candidate: p.candidate, planSha256: p.planSha256, specSha256: p.specSha256 });
++    assert.equal(call(p.root, closedState(pushRecord, [closedEntry(p)]), { candidate: p.candidate }).code, "PUSH-PROOF-VERIFIED");
++    assert.equal(call(p.root, closedState(pushRecord, [closedEntry(p)]), { candidate: p.candidate, now: X2_LATER }).code, "PUSH-PROOF-EXPIRED");
++  });
++
+   // C69-I6 (ADR-0077 D2/D4): the push-time readers resolve the approval recorded for the push's OWN {remote, destination};
+   // approving destination B must leave destination A's approval usable. The private store holds one immutable record per
+   // approval; each case below writes real records through the store's writer and drives the real readers.

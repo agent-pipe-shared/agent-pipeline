@@ -1,0 +1,163 @@
+diff --git a/plugins/pipeline-core/lib/agy-host-commit-admission.mjs b/plugins/pipeline-core/lib/agy-host-commit-admission.mjs
+index 1336186bab178d8dc0f7df6f1bddab009759e2fb..533a753597dc7531d900a394a972338cba6e42ef 100644
+--- a/plugins/pipeline-core/lib/agy-host-commit-admission.mjs
++++ b/plugins/pipeline-core/lib/agy-host-commit-admission.mjs
+@@ -58,6 +58,14 @@ export function declaredRedEvidencePaths(binding) {
+   const feature = /^specs\/([A-Za-z0-9._-]+)\//u.exec(binding.itemDelivery?.criterionLocator?.sourcePath ?? "")?.[1];
+   return [`evidence/${id}-red-evidence.txt`, ...(feature === undefined || feature === "." || feature === ".." ? [] : [`specs/${feature}/evidence/${id}-red-evidence.txt`])];
+ }
++/**
++ * C72b F1: the paths of a sibling's recorded host commit that are NOT the sibling's own. Its own are its write scope (`allowedPaths`) and the literal RED evidence file(s) it declares
++ * (`declaredRedEvidencePaths`), which the host commit carries beside the claimed paths (C72 W4-S3). Anything else, however it got into that commit, stays foreign. Order of `changedPaths` is kept.
++ */
++export function undeclaredObservedPaths(binding, changedPaths) {
++  const declared = declaredRedEvidencePaths(binding);
++  return changedPaths.filter((path) => !binding.allowedPaths.includes(path) && !declared.includes(path));
++}
+ /**
+  * C66 TK (toil T33): the closed list of Pipeline-owned TRANSIENT runtime files, matched by exact path. The enrollment-consent lock is created and removed
+  * around a real write by whichever process (another session, another Goldfish) writes the consent marker; at one dispatch's stop it is another process's
+diff --git a/plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs b/plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs
+index 6c6ce2bb4237b0d1cb0f328000953e261ec2bbad..8885cd1ab2a5973f5313626928c0de0784e49b4e 100644
+--- a/plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs
++++ b/plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs
+@@ -719,7 +719,24 @@ test("AHC36 C72 W4-S3: the host commit stages exactly that one ignored literal w
+   assert.deepEqual(ignored, strayIgnored.map((name) => `evidence/${name}`).sort(), "the strays stay ignored and untracked");
+ }));
+ 
+-assert.equal(cases.length, 36,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
++test("AHC37 C72b F1: a sibling's observed host commit may carry its write scope and its own declared RED evidence literal; any other path stays foreign, by name and in order", () => {
++  const binding = { dispatchId: "F1-A", allowedPaths: ["src/one.mjs", "docs/a.md"], itemDelivery: { criterionLocator: { sourcePath: "specs/feat/spec.md" } } };
++  const red = "evidence/F1-A-red-evidence.txt", featureRed = "specs/feat/evidence/F1-A-red-evidence.txt";
++  const undeclared = (paths, own = binding) => admission.undeclaredObservedPaths(own, paths);
++  assert.deepEqual(undeclared(["src/one.mjs"]), [], "the write scope alone");
++  assert.deepEqual(undeclared([red, "src/one.mjs"]), [], "the commit of a sibling that carried its RED evidence file is its own");
++  assert.deepEqual(undeclared([featureRed, red, "docs/a.md", "src/one.mjs"]), [], "both declared literals of the binding");
++  assert.deepEqual(undeclared([red, "src/stray.mjs", "src/one.mjs", "docs/other.md"]), ["src/stray.mjs", "docs/other.md"], "an undeclared extra file still refuses, named in commit order");
++  assert.deepEqual(undeclared(["src/stray.mjs"]), ["src/stray.mjs"], "a commit of only an undeclared path");
++  for (const stray of ["evidence/F1-B-red-evidence.txt", "evidence/f1-a-red-evidence.txt", "evidence/F1-A-red-evidence.txt.bak", "evidence/F1-A-green-evidence.txt", "evidence/dispatch-record-F1-A.json",
++    "specs/other/evidence/F1-A-red-evidence.txt", "specs/feat/sub/evidence/F1-A-red-evidence.txt", "specs/feat/notes/F1-A-red-evidence.txt"]) {
++    assert.deepEqual(undeclared([stray, "src/one.mjs"]), [stray], `${stray} is not declared by this binding`);
++  }
++  assert.deepEqual(undeclared([red], { dispatchId: "F1-B", allowedPaths: ["src/two.mjs"] }), [red], "another dispatch's RED literal is foreign to this binding");
++  for (const bad of ["", "../x", "a/b", "a*", undefined, 7]) assert.deepEqual(undeclared(["evidence/-red-evidence.txt", "src/one.mjs"], { dispatchId: bad, allowedPaths: ["src/one.mjs"] }), ["evidence/-red-evidence.txt"], `no id ${String(bad)}: nothing declared`);
++});
++
++assert.equal(cases.length, 37,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state-fanout.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state-fanout.test.mjs
+index 75fcf908b4d8ec12f3795885d809738f406ff05e..cb96e6cff79ffd9457f4e8a7ac9cceec3a9bcdae 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state-fanout.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state-fanout.test.mjs
+@@ -274,6 +274,21 @@ const cases = [
+     assert.match(branch, /for\(const path of declaredRedEvidencePaths\(pending\.binding\)\)foreignPaths\.add\(path\);/u);
+     assert.equal((source.match(/declaredRedEvidencePaths\(/gu) ?? []).length, 1, "used nowhere outside the not-released branch");
+   } },
++  // C72b F1 (AC-264): the terminal check of a sibling whose host commit carried its declared RED evidence file. Pinned at the source for the same reason as NGFO10 (the registry fixture costs minutes);
++  // the behaviour is driven end to end by NGHS17B / NGHS17C in native-goldfish-host-state.test.mjs and the predicate itself by AHC37 in agy-host-commit-admission.test.mjs.
++  { id: "NGFO11", name: "C72b F1: the sibling observation check admits its write scope and declared RED evidence only, and the refusal names the sibling and the offending paths", run: () => {
++    const source = readFileSync(fileURLToPath(new URL("./native-goldfish-host-state-part-2.mjs", import.meta.url)), "utf8");
++    const check = /const terminal=read\.entries\.find\(([\s\S]*?)foreignCommits\.push/u.exec(source)?.[1] ?? "";
++    assert.match(check, /undeclaredObservedPaths\(pending\.binding,observed\.value\.changedPaths\)/u, "the observed paths are judged by the shared predicate");
++    assert.doesNotMatch(check, /changedPaths\.every\(/u, "no bare comparison with the write scope remains");
++    assert.match(check, /if\(undeclared\.length\)throw foreignObservationFault\(pending\.binding\.dispatchId,undeclared,/u, "any undeclared path refuses");
++    assert.match(check, /if\(!observed\)throw foreignObservationFault\(/u, "a missing observation still refuses");
++    const fault = /function foreignObservationFault\(([\s\S]*?)\n\}/u.exec(source)?.[1] ?? "";
++    assert.match(fault, /nativeManagedFault\('native-concurrent-foreign-observation'\)/u, "the reason slug callers match on is unchanged");
++    assert.match(fault, /siblingDispatchId:siblingId,offendingPaths:shown/u, "the sibling and the paths are typed on the error");
++    assert.match(fault, /message:`native-concurrent-foreign-observation sibling \$\{siblingId\} \$\{what\}`/u, "the message names the sibling and the path(s)");
++    assert.match(fault, /repair:`/u, "the refusal carries its own repair instead of the registry-wide inspect");
++  } },
+ ];
+ 
+ const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs
+index 841be058b8cbd9ea5ace2788b38e8f2efee0b29c..891acf430c1b5fe5a64da82713a83695ea071254 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs
+@@ -11,7 +11,7 @@ import { dirname, join, resolve, relative } from "node:path";
+ import { createAgyFamilyDispatchAuthorityProducerPort, readAgyIntegratedItemDelivery } from "./agy-session-dispatch.mjs";
+ import { readAgyAuthorityInventory } from "./agy-host-observed-store.mjs";
+ import { parseStrictJson } from "./governance-event.mjs";
+-import { NATIVE_CONCURRENT_HOST_COMMIT_BASELINE_SCHEMA, agyHostGitEnvironment, declaredRedEvidencePaths } from "./agy-host-commit-admission.mjs";
++import { NATIVE_CONCURRENT_HOST_COMMIT_BASELINE_SCHEMA, agyHostGitEnvironment, declaredRedEvidencePaths, undeclaredObservedPaths } from "./agy-host-commit-admission.mjs";
+ import { observeCurrentPlanApprovalForCalibration, stateRelativePath } from "./pipeline-state-plan-approval-core.mjs";
+ import { isMaintenanceDelivery, validateItemDeliveryBriefing } from "./native-goldfish-host-return.mjs";
+ import { sliceQueueLocation, readSliceQueueSource, readBoundedFile, writeWorkingQueue, takeHandoverQueue } from "./slice-queue-location.mjs";
+@@ -131,6 +131,15 @@ function siblingCommitRepair(root,armedSettled,failedSibling){
+   return steps.length?`${steps.join(' ; ')} -- each command targets one dispatch: the retire releases only that dispatch's armed member and only when its reservation is settled (integrated, integrated by commit or cancelled; it refuses anything else by name), the recovery lands or confirms its commit; no other Goldfish is touched, so no other dispatch has to stop first`:undefined;
+ }
+ 
++/** C72b F1: the refusal of a sibling whose recorded host commit carries a path that is neither its write scope nor its declared RED evidence file names the sibling and the offending path(s)
++ * (bounded), instead of leaving the operator with the registry-wide inspect. `reason` stays the closed slug callers match on. */
++function foreignObservationFault(siblingId,paths,commit){
++  const shown=paths.slice(0,8).map(path=>String(path).slice(0,160)),more=paths.length>shown.length?` and ${paths.length-shown.length} more`:'',where=typeof commit==='string'&&OID.test(commit)?` (host commit ${commit.slice(0,12)})`:'';
++  const what=shown.length?`path(s) ${shown.join(', ')}${more}`:'no readable observation record';
++  return Object.assign(nativeManagedFault('native-concurrent-foreign-observation'),{message:`native-concurrent-foreign-observation sibling ${siblingId} ${what}`,siblingDispatchId:siblingId,offendingPaths:shown,
++    repair:`the recorded host commit of sibling dispatch ${siblingId}${where} carries ${what}, which is neither that dispatch's write scope nor its own RED evidence file, so this dispatch cannot treat that commit as the sibling's own. Read git show --stat of that commit and the dispatch record of ${siblingId}; admit nothing by hand and heal nothing until the path is explained, then dispatch again`});
++}
++
+ function nativeConcurrentPlan({repository,boundary,allowedPaths,baseCommit,ownPendingSha256,expectedRef,scopePaths=allowedPaths}) {
+   const owner=nativeAuthorityOwner(repository),port=createNativeGoldfishAuthorityProducerPort({repository}),current=nativeManagedCurrentOwner(repository);
+   if(current.association.state!=='bound')throw nativeManagedFault('native-concurrent-owner-unbound');
+@@ -154,7 +163,10 @@ function nativeConcurrentPlan({repository,boundary,allowedPaths,baseCommit,ownPe
+       if(settledSibling)armedSettled.push(pending.binding.dispatchId);}
+     const terminal=read.entries.find(row=>row.relativePath===`authority-terminal-${entry.sourceFact.sha256}.json`);
+     if(terminal){const observed=read.entries.find(row=>row.sourceFact.sha256===terminal.value.observationSha256);
+-      if(!observed||!observed.value.changedPaths.every(path=>pending.binding.allowedPaths.includes(path)))throw nativeManagedFault('native-concurrent-foreign-observation');
++      if(!observed)throw foreignObservationFault(pending.binding.dispatchId,[],null);
++      // C72b F1: the sibling's host commit carries its declared RED evidence file beside its claimed paths (C72 W4-S3); only a path that is neither is foreign.
++      const undeclared=undeclaredObservedPaths(pending.binding,observed.value.changedPaths);
++      if(undeclared.length)throw foreignObservationFault(pending.binding.dispatchId,undeclared,observed.value.commit);
+       const associationPath=`evidence/dispatch-attempt-terminal-${pending.binding.dispatchId}.json`,associationBytes=readFileSync(join(repository.primaryRoot,associationPath));
+       if(nativeManagedDigest(associationBytes)!==terminal.value.terminalAssociationSha256)throw nativeManagedFault('native-concurrent-public-terminal');
+       const association=parseStrictJson(associationBytes);
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs
+index ab311aa03d6731b063f5186620087f6d9ee0ed55..47949db9eb6d17bbb64fd9109b62f89344ac19e5 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs
+@@ -822,6 +822,42 @@ const cases = [
+     });
+   }},
+ 
++  // C72b F1 (AC-264): a sibling's host commit carries its own RED evidence file (C72 W4-S3). That commit is the sibling's own, so a later sibling's host commit, and a dispatch admitted after it,
++  // are not refused native-concurrent-foreign-observation. The control assertions prove the RED file really rode in the first commit, so the case cannot pass for the wrong reason.
++  { id: "NGHS17B", name: "C72b F1: the second sibling's host commit lands after the first sibling's host commit carried its own RED evidence file", run: () => fixture(({ root }) => {
++    const { runtime, items } = d177Setup(root), red = (id) => `evidence/${id}-red-evidence.txt`;
++    const returned = (id) => { const item = items[id]; return { ...item.input, hook_event_name: "PostToolUse", tool_response: { status: "completed", resolvedModel: item.binding.model, content: [{ type: "text", text: JSON.stringify({ schema: "pipeline.native-goldfish-host-return.v1", dispatchId: id, candidateCommit: item.binding.candidateCommit, outcome: "succeeded", report: "F1 fixture return.", changedPaths: [`src/${item.path}.mjs`] }) }] } }; };
++    mkdirSync(join(root, "evidence"), { recursive: true });
++    for (const id of ["LEFT", "RIGHT"]) { writeFileSync(join(root, red(id)), `RED output of ${id}\n`); writeFileSync(join(root, `src/${items[id].path}.mjs`), `export const value='expected'; // F1 ${id}\n`); }
++    const files = (commit) => spawnSync("git", ["-C", root, "show", "--name-only", "--format=", commit], { encoding: "utf8" }).stdout.split("\n").filter(Boolean).sort();
++    const first = runtime.run(() => finalizeNativeGoldfishHostReturn({ root, runner: "claude", input: returned("LEFT") }));
++    assert.equal(first.status, "authored-commit-recorded", JSON.stringify(first));
++    assert.deepEqual(files(first.commit), [red("LEFT"), "src/change.mjs"], "control: the first host commit carries its own RED evidence file");
++    const second = runtime.run(() => finalizeNativeGoldfishHostReturn({ root, runner: "claude", input: returned("RIGHT") }));
++    assert.equal(second.status, "authored-commit-recorded", JSON.stringify(second));
++    assert.deepEqual(files(second.commit), [red("RIGHT"), "src/second.mjs"], "the second host commit carries its own RED evidence file");
++    assert.equal(spawnSync("git", ["-C", root, "rev-parse", `${second.commit}^`], { encoding: "utf8" }).stdout.trim(), first.commit, "the second host commit rides on the first sibling's host commit");
++  }) },
++  { id: "NGHS17C", name: "C72b F1: a dispatch admitted after a sibling's host commit that carried its RED evidence file is admitted", run: () => fixture(({ root }) => {
++    const { original, runtime } = d177Setup(root, false), red = "evidence/LEFT-red-evidence.txt";
++    const left = d177Item(runtime, root, original, "LEFT", "change", original.criterionLocator); assert.equal(left.prepared.ok, true, JSON.stringify(left.prepared));
++    mkdirSync(join(root, "evidence"), { recursive: true });
++    writeFileSync(join(root, red), "RED output of LEFT\n"); writeFileSync(join(root, "src/change.mjs"), "export const value='expected'; // F1 LEFT\n");
++    const stopped = runtime.run(() => finalizeNativeGoldfishHostReturn({ root, runner: "claude", input: { ...left.input, hook_event_name: "PostToolUse", tool_response: { status: "completed", resolvedModel: left.binding.model, content: [{ type: "text", text: JSON.stringify({ schema: "pipeline.native-goldfish-host-return.v1", dispatchId: "LEFT", candidateCommit: left.binding.candidateCommit, outcome: "succeeded", report: "F1 fixture return.", changedPaths: ["src/change.mjs"] }) }] } } }));
++    assert.equal(stopped.status, "authored-commit-recorded", JSON.stringify(stopped));
++    assert.deepEqual(spawnSync("git", ["-C", root, "show", "--name-only", "--format=", stopped.commit], { encoding: "utf8" }).stdout.split("\n").filter(Boolean).sort(), [red, "src/change.mjs"], "control: the sibling's host commit carries its own RED evidence file");
++    const head = spawnSync("git", ["-C", root, "rev-parse", "HEAD^{commit}", "HEAD^{tree}"], { encoding: "utf8" }).stdout.trim().split("\n");
++    const itemDelivery = { schema: "pipeline.item-delivery-briefing.v1", sliceId: "RIGHT", itemId: "RIGHT", criterionLocator: original.criterionLocators["AC-2"], checks: [{ id: "original-criterion", path: "src/second.test.mjs", dependencies: ["src/second.mjs", "src/second.test.mjs"] }] };
++    const binding = { ...makeBinding({ dispatchId: "RIGHT", commit: head[0], tree: head[1] }), allowedPaths: ["src/second.mjs"], schema: "pipeline.native-goldfish-host-briefing.v3", model: "sonnet", effort: "medium", itemDelivery };
++    const input = toolInput("claude", { root, session: "session-RIGHT", toolUseId: "tool-RIGHT", binding });
++    input.tool_input.prompt = input.tool_input.prompt.replace("host-commit:v1", "host-commit:v3") + "\nSlice: RIGHT\nWrite scope: src/second.mjs\n";
++    const prepared = runtime.run(() => prepareNativeGoldfishHostState({ root, runner: "claude", input }));
++    assert.equal(prepared.ok, true, JSON.stringify(prepared));
++    writeFileSync(join(root, "src/second.mjs"), "export const value='expected'; // F1 RIGHT\n");
++    const second = runtime.run(() => finalizeNativeGoldfishHostReturn({ root, runner: "claude", input: { ...input, hook_event_name: "PostToolUse", tool_response: { status: "completed", resolvedModel: binding.model, content: [{ type: "text", text: JSON.stringify({ schema: "pipeline.native-goldfish-host-return.v1", dispatchId: "RIGHT", candidateCommit: binding.candidateCommit, outcome: "succeeded", report: "F1 fixture return.", changedPaths: ["src/second.mjs"] }) }] } } }));
++    assert.equal(second.status, "authored-commit-recorded", JSON.stringify(second));
++  }) },
++
+   {id:'NGHS18',name:'native concurrency rejects fabricated foreign authority, expired custody, aliased roots, other repositories and unauthenticated HEAD commits',run:()=>fixture(({root})=>{
+     const controller=createGovernanceScopeController({hostStateRoot:join(root,'fixture-host')}),plan=controller.planDecision({rootDir:root,decision:'enroll',by:'fixture explicit original course'});assert.equal(controller.applyDecision(plan,{activate:true,planSha256:plan.planSha256}).state,'active');
+     const original=prepareApprovedItemCourseFixture({root}),repository=inspectSignedDescriptorCustodyRepository(root),runtime=createControlledMethodRuntimeFixture({repository,fixtureRoot:join(repository.commonDir,'agent-pipeline/controlled-method-fixtures/concurrent-negatives'),sessionId:'concurrent-original-owner'});initializeSessionAuthorityRegistry({repository},createSessionAuthorityParticipantPorts({repository}));
