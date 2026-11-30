@@ -11,7 +11,7 @@ import { dirname, join, resolve, relative } from "node:path";
 import { createAgyFamilyDispatchAuthorityProducerPort, readAgyIntegratedItemDelivery } from "./agy-session-dispatch.mjs";
 import { readAgyAuthorityInventory } from "./agy-host-observed-store.mjs";
 import { parseStrictJson } from "./governance-event.mjs";
-import { NATIVE_CONCURRENT_HOST_COMMIT_BASELINE_SCHEMA, agyHostGitEnvironment, declaredRedEvidencePaths } from "./agy-host-commit-admission.mjs";
+import { NATIVE_CONCURRENT_HOST_COMMIT_BASELINE_SCHEMA, agyHostGitEnvironment, declaredRedEvidencePaths, undeclaredObservedPaths } from "./agy-host-commit-admission.mjs";
 import { observeCurrentPlanApprovalForCalibration, stateRelativePath } from "./pipeline-state-plan-approval-core.mjs";
 import { isMaintenanceDelivery, validateItemDeliveryBriefing } from "./native-goldfish-host-return.mjs";
 import { sliceQueueLocation, readSliceQueueSource, readBoundedFile, writeWorkingQueue, takeHandoverQueue } from "./slice-queue-location.mjs";
@@ -131,6 +131,15 @@ function siblingCommitRepair(root,armedSettled,failedSibling){
   return steps.length?`${steps.join(' ; ')} -- each command targets one dispatch: the retire releases only that dispatch's armed member and only when its reservation is settled (integrated, integrated by commit or cancelled; it refuses anything else by name), the recovery lands or confirms its commit; no other Goldfish is touched, so no other dispatch has to stop first`:undefined;
 }
 
+/** C72b F1: the refusal of a sibling whose recorded host commit carries a path that is neither its write scope nor its declared RED evidence file names the sibling and the offending path(s)
+ * (bounded), instead of leaving the operator with the registry-wide inspect. `reason` stays the closed slug callers match on. */
+function foreignObservationFault(siblingId,paths,commit){
+  const shown=paths.slice(0,8).map(path=>String(path).slice(0,160)),more=paths.length>shown.length?` and ${paths.length-shown.length} more`:'',where=typeof commit==='string'&&OID.test(commit)?` (host commit ${commit.slice(0,12)})`:'';
+  const what=shown.length?`path(s) ${shown.join(', ')}${more}`:'no readable observation record';
+  return Object.assign(nativeManagedFault('native-concurrent-foreign-observation'),{message:`native-concurrent-foreign-observation sibling ${siblingId} ${what}`,siblingDispatchId:siblingId,offendingPaths:shown,
+    repair:`the recorded host commit of sibling dispatch ${siblingId}${where} carries ${what}, which is neither that dispatch's write scope nor its own RED evidence file, so this dispatch cannot treat that commit as the sibling's own. Read git show --stat of that commit and the dispatch record of ${siblingId}; admit nothing by hand and heal nothing until the path is explained, then dispatch again`});
+}
+
 function nativeConcurrentPlan({repository,boundary,allowedPaths,baseCommit,ownPendingSha256,expectedRef,scopePaths=allowedPaths}) {
   const owner=nativeAuthorityOwner(repository),port=createNativeGoldfishAuthorityProducerPort({repository}),current=nativeManagedCurrentOwner(repository);
   if(current.association.state!=='bound')throw nativeManagedFault('native-concurrent-owner-unbound');
@@ -154,7 +163,10 @@ function nativeConcurrentPlan({repository,boundary,allowedPaths,baseCommit,ownPe
       if(settledSibling)armedSettled.push(pending.binding.dispatchId);}
     const terminal=read.entries.find(row=>row.relativePath===`authority-terminal-${entry.sourceFact.sha256}.json`);
     if(terminal){const observed=read.entries.find(row=>row.sourceFact.sha256===terminal.value.observationSha256);
-      if(!observed||!observed.value.changedPaths.every(path=>pending.binding.allowedPaths.includes(path)))throw nativeManagedFault('native-concurrent-foreign-observation');
+      if(!observed)throw foreignObservationFault(pending.binding.dispatchId,[],null);
+      // C72b F1: the sibling's host commit carries its declared RED evidence file beside its claimed paths (C72 W4-S3); only a path that is neither is foreign.
+      const undeclared=undeclaredObservedPaths(pending.binding,observed.value.changedPaths);
+      if(undeclared.length)throw foreignObservationFault(pending.binding.dispatchId,undeclared,observed.value.commit);
       const associationPath=`evidence/dispatch-attempt-terminal-${pending.binding.dispatchId}.json`,associationBytes=readFileSync(join(repository.primaryRoot,associationPath));
       if(nativeManagedDigest(associationBytes)!==terminal.value.terminalAssociationSha256)throw nativeManagedFault('native-concurrent-public-terminal');
       const association=parseStrictJson(associationBytes);

@@ -719,7 +719,24 @@ test("AHC36 C72 W4-S3: the host commit stages exactly that one ignored literal w
   assert.deepEqual(ignored, strayIgnored.map((name) => `evidence/${name}`).sort(), "the strays stay ignored and untracked");
 }));
 
-assert.equal(cases.length, 36,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
+test("AHC37 C72b F1: a sibling's observed host commit may carry its write scope and its own declared RED evidence literal; any other path stays foreign, by name and in order", () => {
+  const binding = { dispatchId: "F1-A", allowedPaths: ["src/one.mjs", "docs/a.md"], itemDelivery: { criterionLocator: { sourcePath: "specs/feat/spec.md" } } };
+  const red = "evidence/F1-A-red-evidence.txt", featureRed = "specs/feat/evidence/F1-A-red-evidence.txt";
+  const undeclared = (paths, own = binding) => admission.undeclaredObservedPaths(own, paths);
+  assert.deepEqual(undeclared(["src/one.mjs"]), [], "the write scope alone");
+  assert.deepEqual(undeclared([red, "src/one.mjs"]), [], "the commit of a sibling that carried its RED evidence file is its own");
+  assert.deepEqual(undeclared([featureRed, red, "docs/a.md", "src/one.mjs"]), [], "both declared literals of the binding");
+  assert.deepEqual(undeclared([red, "src/stray.mjs", "src/one.mjs", "docs/other.md"]), ["src/stray.mjs", "docs/other.md"], "an undeclared extra file still refuses, named in commit order");
+  assert.deepEqual(undeclared(["src/stray.mjs"]), ["src/stray.mjs"], "a commit of only an undeclared path");
+  for (const stray of ["evidence/F1-B-red-evidence.txt", "evidence/f1-a-red-evidence.txt", "evidence/F1-A-red-evidence.txt.bak", "evidence/F1-A-green-evidence.txt", "evidence/dispatch-record-F1-A.json",
+    "specs/other/evidence/F1-A-red-evidence.txt", "specs/feat/sub/evidence/F1-A-red-evidence.txt", "specs/feat/notes/F1-A-red-evidence.txt"]) {
+    assert.deepEqual(undeclared([stray, "src/one.mjs"]), [stray], `${stray} is not declared by this binding`);
+  }
+  assert.deepEqual(undeclared([red], { dispatchId: "F1-B", allowedPaths: ["src/two.mjs"] }), [red], "another dispatch's RED literal is foreign to this binding");
+  for (const bad of ["", "../x", "a/b", "a*", undefined, 7]) assert.deepEqual(undeclared(["evidence/-red-evidence.txt", "src/one.mjs"], { dispatchId: bad, allowedPaths: ["src/one.mjs"] }), ["evidence/-red-evidence.txt"], `no id ${String(bad)}: nothing declared`);
+});
+
+assert.equal(cases.length, 37,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

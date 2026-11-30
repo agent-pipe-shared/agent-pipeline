@@ -822,6 +822,42 @@ const cases = [
     });
   }},
 
+  // C72b F1 (AC-264): a sibling's host commit carries its own RED evidence file (C72 W4-S3). That commit is the sibling's own, so a later sibling's host commit, and a dispatch admitted after it,
+  // are not refused native-concurrent-foreign-observation. The control assertions prove the RED file really rode in the first commit, so the case cannot pass for the wrong reason.
+  { id: "NGHS17B", name: "C72b F1: the second sibling's host commit lands after the first sibling's host commit carried its own RED evidence file", run: () => fixture(({ root }) => {
+    const { runtime, items } = d177Setup(root), red = (id) => `evidence/${id}-red-evidence.txt`;
+    const returned = (id) => { const item = items[id]; return { ...item.input, hook_event_name: "PostToolUse", tool_response: { status: "completed", resolvedModel: item.binding.model, content: [{ type: "text", text: JSON.stringify({ schema: "pipeline.native-goldfish-host-return.v1", dispatchId: id, candidateCommit: item.binding.candidateCommit, outcome: "succeeded", report: "F1 fixture return.", changedPaths: [`src/${item.path}.mjs`] }) }] } }; };
+    mkdirSync(join(root, "evidence"), { recursive: true });
+    for (const id of ["LEFT", "RIGHT"]) { writeFileSync(join(root, red(id)), `RED output of ${id}\n`); writeFileSync(join(root, `src/${items[id].path}.mjs`), `export const value='expected'; // F1 ${id}\n`); }
+    const files = (commit) => spawnSync("git", ["-C", root, "show", "--name-only", "--format=", commit], { encoding: "utf8" }).stdout.split("\n").filter(Boolean).sort();
+    const first = runtime.run(() => finalizeNativeGoldfishHostReturn({ root, runner: "claude", input: returned("LEFT") }));
+    assert.equal(first.status, "authored-commit-recorded", JSON.stringify(first));
+    assert.deepEqual(files(first.commit), [red("LEFT"), "src/change.mjs"], "control: the first host commit carries its own RED evidence file");
+    const second = runtime.run(() => finalizeNativeGoldfishHostReturn({ root, runner: "claude", input: returned("RIGHT") }));
+    assert.equal(second.status, "authored-commit-recorded", JSON.stringify(second));
+    assert.deepEqual(files(second.commit), [red("RIGHT"), "src/second.mjs"], "the second host commit carries its own RED evidence file");
+    assert.equal(spawnSync("git", ["-C", root, "rev-parse", `${second.commit}^`], { encoding: "utf8" }).stdout.trim(), first.commit, "the second host commit rides on the first sibling's host commit");
+  }) },
+  { id: "NGHS17C", name: "C72b F1: a dispatch admitted after a sibling's host commit that carried its RED evidence file is admitted", run: () => fixture(({ root }) => {
+    const { original, runtime } = d177Setup(root, false), red = "evidence/LEFT-red-evidence.txt";
+    const left = d177Item(runtime, root, original, "LEFT", "change", original.criterionLocator); assert.equal(left.prepared.ok, true, JSON.stringify(left.prepared));
+    mkdirSync(join(root, "evidence"), { recursive: true });
+    writeFileSync(join(root, red), "RED output of LEFT\n"); writeFileSync(join(root, "src/change.mjs"), "export const value='expected'; // F1 LEFT\n");
+    const stopped = runtime.run(() => finalizeNativeGoldfishHostReturn({ root, runner: "claude", input: { ...left.input, hook_event_name: "PostToolUse", tool_response: { status: "completed", resolvedModel: left.binding.model, content: [{ type: "text", text: JSON.stringify({ schema: "pipeline.native-goldfish-host-return.v1", dispatchId: "LEFT", candidateCommit: left.binding.candidateCommit, outcome: "succeeded", report: "F1 fixture return.", changedPaths: ["src/change.mjs"] }) }] } } }));
+    assert.equal(stopped.status, "authored-commit-recorded", JSON.stringify(stopped));
+    assert.deepEqual(spawnSync("git", ["-C", root, "show", "--name-only", "--format=", stopped.commit], { encoding: "utf8" }).stdout.split("\n").filter(Boolean).sort(), [red, "src/change.mjs"], "control: the sibling's host commit carries its own RED evidence file");
+    const head = spawnSync("git", ["-C", root, "rev-parse", "HEAD^{commit}", "HEAD^{tree}"], { encoding: "utf8" }).stdout.trim().split("\n");
+    const itemDelivery = { schema: "pipeline.item-delivery-briefing.v1", sliceId: "RIGHT", itemId: "RIGHT", criterionLocator: original.criterionLocators["AC-2"], checks: [{ id: "original-criterion", path: "src/second.test.mjs", dependencies: ["src/second.mjs", "src/second.test.mjs"] }] };
+    const binding = { ...makeBinding({ dispatchId: "RIGHT", commit: head[0], tree: head[1] }), allowedPaths: ["src/second.mjs"], schema: "pipeline.native-goldfish-host-briefing.v3", model: "sonnet", effort: "medium", itemDelivery };
+    const input = toolInput("claude", { root, session: "session-RIGHT", toolUseId: "tool-RIGHT", binding });
+    input.tool_input.prompt = input.tool_input.prompt.replace("host-commit:v1", "host-commit:v3") + "\nSlice: RIGHT\nWrite scope: src/second.mjs\n";
+    const prepared = runtime.run(() => prepareNativeGoldfishHostState({ root, runner: "claude", input }));
+    assert.equal(prepared.ok, true, JSON.stringify(prepared));
+    writeFileSync(join(root, "src/second.mjs"), "export const value='expected'; // F1 RIGHT\n");
+    const second = runtime.run(() => finalizeNativeGoldfishHostReturn({ root, runner: "claude", input: { ...input, hook_event_name: "PostToolUse", tool_response: { status: "completed", resolvedModel: binding.model, content: [{ type: "text", text: JSON.stringify({ schema: "pipeline.native-goldfish-host-return.v1", dispatchId: "RIGHT", candidateCommit: binding.candidateCommit, outcome: "succeeded", report: "F1 fixture return.", changedPaths: ["src/second.mjs"] }) }] } } }));
+    assert.equal(second.status, "authored-commit-recorded", JSON.stringify(second));
+  }) },
+
   {id:'NGHS18',name:'native concurrency rejects fabricated foreign authority, expired custody, aliased roots, other repositories and unauthenticated HEAD commits',run:()=>fixture(({root})=>{
     const controller=createGovernanceScopeController({hostStateRoot:join(root,'fixture-host')}),plan=controller.planDecision({rootDir:root,decision:'enroll',by:'fixture explicit original course'});assert.equal(controller.applyDecision(plan,{activate:true,planSha256:plan.planSha256}).state,'active');
     const original=prepareApprovedItemCourseFixture({root}),repository=inspectSignedDescriptorCustodyRepository(root),runtime=createControlledMethodRuntimeFixture({repository,fixtureRoot:join(repository.commonDir,'agent-pipeline/controlled-method-fixtures/concurrent-negatives'),sessionId:'concurrent-original-owner'});initializeSessionAuthorityRegistry({repository},createSessionAuthorityParticipantPorts({repository}));

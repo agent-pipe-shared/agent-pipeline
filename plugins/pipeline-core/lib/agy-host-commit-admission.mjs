@@ -59,6 +59,14 @@ export function declaredRedEvidencePaths(binding) {
   return [`evidence/${id}-red-evidence.txt`, ...(feature === undefined || feature === "." || feature === ".." ? [] : [`specs/${feature}/evidence/${id}-red-evidence.txt`])];
 }
 /**
+ * C72b F1: the paths of a sibling's recorded host commit that are NOT the sibling's own. Its own are its write scope (`allowedPaths`) and the literal RED evidence file(s) it declares
+ * (`declaredRedEvidencePaths`), which the host commit carries beside the claimed paths (C72 W4-S3). Anything else, however it got into that commit, stays foreign. Order of `changedPaths` is kept.
+ */
+export function undeclaredObservedPaths(binding, changedPaths) {
+  const declared = declaredRedEvidencePaths(binding);
+  return changedPaths.filter((path) => !binding.allowedPaths.includes(path) && !declared.includes(path));
+}
+/**
  * C66 TK (toil T33): the closed list of Pipeline-owned TRANSIENT runtime files, matched by exact path. The enrollment-consent lock is created and removed
  * around a real write by whichever process (another session, another Goldfish) writes the consent marker; at one dispatch's stop it is another process's
  * file, not a foreign change. It is excluded only while it is the writer's own regular file holding exactly its descriptor, or already gone, and only

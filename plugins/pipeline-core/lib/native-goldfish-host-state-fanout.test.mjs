@@ -274,6 +274,21 @@ const cases = [
     assert.match(branch, /for\(const path of declaredRedEvidencePaths\(pending\.binding\)\)foreignPaths\.add\(path\);/u);
     assert.equal((source.match(/declaredRedEvidencePaths\(/gu) ?? []).length, 1, "used nowhere outside the not-released branch");
   } },
+  // C72b F1 (AC-264): the terminal check of a sibling whose host commit carried its declared RED evidence file. Pinned at the source for the same reason as NGFO10 (the registry fixture costs minutes);
+  // the behaviour is driven end to end by NGHS17B / NGHS17C in native-goldfish-host-state.test.mjs and the predicate itself by AHC37 in agy-host-commit-admission.test.mjs.
+  { id: "NGFO11", name: "C72b F1: the sibling observation check admits its write scope and declared RED evidence only, and the refusal names the sibling and the offending paths", run: () => {
+    const source = readFileSync(fileURLToPath(new URL("./native-goldfish-host-state-part-2.mjs", import.meta.url)), "utf8");
+    const check = /const terminal=read\.entries\.find\(([\s\S]*?)foreignCommits\.push/u.exec(source)?.[1] ?? "";
+    assert.match(check, /undeclaredObservedPaths\(pending\.binding,observed\.value\.changedPaths\)/u, "the observed paths are judged by the shared predicate");
+    assert.doesNotMatch(check, /changedPaths\.every\(/u, "no bare comparison with the write scope remains");
+    assert.match(check, /if\(undeclared\.length\)throw foreignObservationFault\(pending\.binding\.dispatchId,undeclared,/u, "any undeclared path refuses");
+    assert.match(check, /if\(!observed\)throw foreignObservationFault\(/u, "a missing observation still refuses");
+    const fault = /function foreignObservationFault\(([\s\S]*?)\n\}/u.exec(source)?.[1] ?? "";
+    assert.match(fault, /nativeManagedFault\('native-concurrent-foreign-observation'\)/u, "the reason slug callers match on is unchanged");
+    assert.match(fault, /siblingDispatchId:siblingId,offendingPaths:shown/u, "the sibling and the paths are typed on the error");
+    assert.match(fault, /message:`native-concurrent-foreign-observation sibling \$\{siblingId\} \$\{what\}`/u, "the message names the sibling and the path(s)");
+    assert.match(fault, /repair:`/u, "the refusal carries its own repair instead of the registry-wide inspect");
+  } },
 ];
 
 const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
