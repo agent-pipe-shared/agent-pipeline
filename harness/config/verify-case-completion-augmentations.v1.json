@@ -546,7 +546,9 @@
           "CCA114",
           "CCA115",
           "CCA116",
-          "CCA117"
+          "CCA117",
+          "CCA118",
+          "CCA119"
         ],
         "maxBytes": 65536
       }
@@ -704,7 +706,9 @@
           "CDPF145",
           "CDPF146",
           "CDPF147",
-          "CDPF148"
+          "CDPF148",
+          "CDPF149",
+          "CDPF150"
         ],
         "maxBytes": 65536
       }
@@ -817,7 +821,11 @@
           "NGHF69",
           "NGHF70",
           "NGHF71",
-          "NGHF72"
+          "NGHF72",
+          "NGHF73",
+          "NGHF74",
+          "NGHF75",
+          "NGHF76"
         ],
         "maxBytes": 65536
       }
@@ -903,7 +911,8 @@
           "APM017",
           "APM018",
           "APM019",
-          "APM020"
+          "APM020",
+          "APM021"
         ],
         "maxBytes": 65536
       }
@@ -2114,7 +2123,9 @@
           "AHC31",
           "AHC32",
           "AHC33",
-          "AHC34"
+          "AHC34",
+          "AHC35",
+          "AHC36"
         ],
         "maxBytes": 65536
       },
@@ -2227,7 +2238,13 @@
           "SC35",
           "SC36",
           "SC37",
-          "SC38"
+          "SC38",
+          "SC39",
+          "SC40",
+          "SC41",
+          "SC42",
+          "SC43",
+          "SC44"
         ],
         "maxBytes": 65536
       },
@@ -2505,7 +2522,9 @@
           "DRC15",
           "DRC16",
           "DRC17",
-          "DRC18"
+          "DRC18",
+          "DRC19",
+          "DRC20"
         ],
         "maxBytes": 65536
       },
@@ -2612,7 +2631,8 @@
           "GD93",
           "GD94",
           "GD95",
-          "GD96"
+          "GD96",
+          "GD97"
         ],
         "maxBytes": 65536
       },
@@ -2649,7 +2669,13 @@
           "WPS023",
           "WPS024",
           "WPS025",
-          "WPS026"
+          "WPS026",
+          "WPS027",
+          "WPS028",
+          "WPS029",
+          "WPS030",
+          "WPS031",
+          "WPS032"
         ],
         "maxBytes": 65536
       },
@@ -2786,7 +2812,10 @@
           "DRW45",
           "DRW46",
           "DRW47",
-          "DRW48"
+          "DRW48",
+          "DRW49",
+          "DRW50",
+          "DRW51"
         ],
         "maxBytes": 65536
       },
@@ -2860,7 +2889,8 @@
           "NGHR14",
           "NGHR15",
           "NGHR16",
-          "NGHR17"
+          "NGHR17",
+          "NGHR18"
         ],
         "maxBytes": 65536
       },
@@ -3360,7 +3390,12 @@
           "G23C002",
           "G23C003",
           "G23C004",
-          "G23C005"
+          "G23C005",
+          "G23C006",
+          "G23C007",
+          "G23C008",
+          "G23C009",
+          "G23C010"
         ],
         "maxBytes": 65536
       }
@@ -3469,7 +3504,16 @@
           "NGSP9D",
           "NGSP9E",
           "NGSP9F",
-          "NGSPK14A"
+          "NGSPK14A",
+          "W4RT3-1",
+          "W4RT3-2",
+          "W4RT3-2P",
+          "W4RT3-3A",
+          "W4RT3-3B",
+          "W4RT3-3C",
+          "W4RT3-3D",
+          "W4RT3-4",
+          "W6RC2-HEAL"
         ],
         "maxBytes": 65536
       }
@@ -3604,7 +3648,9 @@
           "CDP036",
           "CDP037",
           "CDP038",
-          "CDP039"
+          "CDP039",
+          "CDP040",
+          "CDP041"
         ],
         "maxBytes": 65536
       },
@@ -3943,6 +3989,24 @@
         "maxBytes": 65536
       },
       "previousPolicySha256": "2d4710b8a305b9583e3f58754f57837e07092f1be3fd6195f815e8a8d2532144"
+    },
+    {
+      "name": "architecture-close-disposition-tests",
+      "file": "plugins/pipeline-core/lib/architecture-close-disposition.test.mjs",
+      "caseCompletion": {
+        "schema": "pipeline.verify-case-completion-policy.v1",
+        "caseIds": [
+          "ACD001",
+          "ACD002",
+          "ACD003",
+          "ACD004",
+          "ACD005",
+          "ACD006",
+          "ACD007"
+        ],
+        "maxBytes": 65536
+      },
+      "previousPolicySha256": "bd00ca0ddca564433acd6b0b24a806b0fa76ef1f0b5feaa8b28bb8c5b08da6c1"
     }
   ]
 }
