@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: SUL-1.0
-// Gate for pins that read repository-root files only a source checkout has (templates/, docs/,
-// harness/, specs/ ...). In an installed plugin copy those files are absent; the pin then skips
+// Gate for pins that read repository-root files only a source checkout has (the templates, docs,
+// harness and specs folders ...). In an installed plugin copy those files are absent; the pin then skips
 // with a stated reason instead of failing with ENOENT. Usage in a pin:
 //   const gate = sourceCheckoutGate(repoRoot, ["docs/runner-support.md"]);
 //   describe("...", { skip: gate.skip }, () => { ... });   // gate.skip is false in a source checkout

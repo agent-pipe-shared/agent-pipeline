@@ -738,6 +738,8 @@ export const ALLOWLIST = Object.freeze([
   { file: "plugins/pipeline-core/reader-inputs/product-capability-inventory.json", match: "\"setup.mjs\"", reason: readerInputMirrorAllowlistReason("Exact quoted evidence-file reference for a capability record.") },
   { file: "plugins/pipeline-core/reader-inputs/reader-review-protocol.md", match: "`harness/scripts/check-doc-reader-binding.mjs` owns the sixteen public document", reason: readerInputMirrorAllowlistReason("The mirrored reader protocol names the source checkout's binding checker as the owner of the public document set.") }, // L38
   { file: "plugins/pipeline-core/reader-inputs/reader-review-protocol.md", match: "node harness/scripts/check-doc-reader-binding.mjs \\", reason: readerInputMirrorAllowlistReason("The mirrored reader protocol shows the source checkout's binding-check command.") }, // L184
+  { file: "plugins/pipeline-core/scripts/push-prepare.mjs", match: "pushInitRange: existsSync(join(dir, \"harness/scripts/check-doc-reconciliation.mjs\"))", reason: "Optional-presence probe: push-prepare only checks whether the governed project ships this reconciliation checker and adds the --base/--candidate hint when it does; a consumer without the file gets no hint and no failure." },
+  { file: "plugins/pipeline-core/lib/push-prepare-core.mjs", match: "This project has harness/scripts/check-doc-reconciliation.mjs, so push-init also takes --base <ref> --candidate <ref>", reason: "The hint text is printed only when the optional-presence probe in push-prepare.mjs found the file in the governed project, so it never names a path a consumer lacks." },
 ]);
 
 function readerInputMirrorAllowlistReason(detail) {
