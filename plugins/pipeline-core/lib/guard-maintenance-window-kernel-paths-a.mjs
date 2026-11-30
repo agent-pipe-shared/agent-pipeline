@@ -160,6 +160,7 @@ export const KERNEL_PATHS_A = Object.freeze([
   "plugins/pipeline-core/lib/worktree-lifecycle-cleanup.mjs",
   "plugins/pipeline-core/lib/worktree-lifecycle-custody.mjs",
   "plugins/pipeline-core/lib/worktree-lifecycle-support.mjs",
+  "plugins/pipeline-core/lib/worktree-discovery-read.mjs", // C72 W6-DC2: the write-free home of discoverRepository; worktree-lifecycle-support.mjs imports it
   // Candidate 33 (L3-critic): the lib files that the critic scripts' shared code moved into, imported by kernel-listed critic and close modules.
   "plugins/pipeline-core/lib/critic-session-result.mjs",
   "plugins/pipeline-core/lib/critic-packet-checkout.mjs",
@@ -173,7 +174,7 @@ export const KERNEL_PATHS_A = Object.freeze([
   "plugins/pipeline-core/scripts/security-adapters/osv-scanner.mjs",
   "plugins/pipeline-core/scripts/security-adapters/semgrep.mjs",
   // Candidate 33 (kernel-closure S2): the planner of the settled pending states, split out of lib/routine-repair.mjs so that the kernel file
-  // lib/native-goldfish-host-state.mjs imports a leaf with only `node:` imports; routine-repair.mjs itself stays outside the kernel.
+  // lib/native-goldfish-host-state.mjs imports a leaf with only `node:` imports; routine-repair.mjs stayed outside the kernel until C72 (W4-RT3), when session-authority-repair.mjs began to import it; it is listed in the -b file.
   "plugins/pipeline-core/lib/settled-pending-plan.mjs",
   // Candidate 33 (L3-arch): the implementations that the kernel-listed architecture scripts now import from lib (the scripts keep every export and their CLI).
   "plugins/pipeline-core/lib/architecture-module-inventory.mjs",
@@ -456,6 +457,7 @@ export const KERNEL_PATHS_A = Object.freeze([
   // could rewrite any delegate could change the decision or evidence while
   // leaving the importing kernel byte-for-byte intact.
   "plugins/pipeline-core/lib/dispatch-budget-binding.mjs",
+  "plugins/pipeline-core/lib/dispatch-budget-binding-read.mjs", // C72 W6-DC2: the write-free home of the budget binding reads; dispatch-budget-binding.mjs and guard-dispatch-budget-core.mjs import it
   "plugins/pipeline-core/lib/dispatch-policy.mjs",
   "plugins/pipeline-core/lib/governance-hgo-consumption-action.mjs",
   "plugins/pipeline-core/lib/governance-hgo-consumption-source.mjs",

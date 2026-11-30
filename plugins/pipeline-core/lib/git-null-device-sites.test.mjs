@@ -12,7 +12,8 @@ import { fileURLToPath } from "node:url";
 import { GIT_NULL_DEVICE } from "./git-null-device.mjs";
 import { courseGitBytes } from "./critic-verify-lifecycle.mjs";
 
-const MODULES = ["calibration-verify-commit-transition.mjs", "critic-verify-lifecycle.mjs"];
+// C72 W6-DC1: courseGitBytes (the one git site of the lifecycle module) moved verbatim to the read module; critic-verify-lifecycle.mjs re-exports it.
+const MODULES = ["calibration-verify-commit-transition.mjs", "critic-verify-lifecycle-read.mjs"];
 
 // Stable case ids, in registration order; never renumbered (append new cases at the end).
 const cases = [];

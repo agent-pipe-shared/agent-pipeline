@@ -61,6 +61,15 @@ host directive into the complete six-field Goldfish briefing. Keep unused
 runner examples out of the dispatched message so hook preparation sees one
 unambiguous marker.
 
+A Codex coordinator that waits for a command it knows is slow (a test suite, a
+security or analysis scan, a Verify run) starts it with a longer first yield:
+pass a large `yield_time_ms` to `exec_command` (several minutes, up to the
+command's own bound) so the first read returns when the command ends or the
+yield runs out. It does not poll such a command every second with
+`write_stdin`: each poll costs a turn and prints nothing new. After the first
+yield, read the output once, say what is still running, and yield for as long
+again; a short yield stays right for a command expected to finish in seconds.
+
 A feature's implementation is incomplete until the `critic-review` skill has
 dispatched a Critic review and returned a result, whether pass or documented
 fail-then-fix. This applies in consuming projects. After applicable plan and

@@ -225,3 +225,24 @@ test("C72 W2-E (B10): the design-approval and mini-plan printer print the signin
   assert.match(block, /same turn/u);
   assert.match(block, /never end the turn without a running wait|identical wait again/u, "the re-issue rule travels with the pair");
 });
+
+// C72 W6-RC (W5-A follow-up): W5-A made `--proof-request` an accepted alias of `--request` for sign-intent, so a signing command shown with the alias is a pending signature too.
+// The printers keep `--request` (Coordinator decision); the reader of the Stop check accepts both spellings.
+test("C72 W6-RC: a sign-intent command shown with --proof-request is pending exactly like one with --request; a wait after it, a proof on disk and a proof-present result close it", () => {
+  const aliased = (root) => signingText(root).replace(` --request ${REQUEST}`, ` --proof-request ${REQUEST}`);
+  const root = freshRoot();
+  assert.ok(aliased(root).includes("--proof-request"), "fixture uses the alias spelling");
+  const blocked = stop(root, [text(aliased(root))], { sessionId: "alias-1" });
+  assert.equal(blocked.decision, "block", "the alias spelling is a pending signature");
+  assert.ok(blocked.reason.includes(`--proof ${PROOF}`), "the exact proof is named");
+  assert.deepEqual(stop(root, [text(aliased(root)), toolUse(waitFor(root))], { sessionId: "alias-2" }), {}, "a wait after the command passes");
+  assert.equal(stop(root, [toolUse(waitFor(root)), text(aliased(root))], { sessionId: "alias-3" }).decision, "block", "a wait started before the command does not");
+  const present = freshRoot();
+  writeFileSync(join(present, PROOF), `${JSON.stringify({ schema: "pipeline.po-approval-proof.v1" })}\n`);
+  assert.deepEqual(stop(present, [text(aliased(present))], { sessionId: "alias-4" }), {}, "the proof is on disk");
+  const done = freshRoot();
+  assert.deepEqual(stop(done, [text(aliased(done)), toolResult(JSON.stringify({ status: "proof-present", proofPath: PROOF }))], { sessionId: "alias-5" }), {}, "the ceremony finished");
+  const quoted = freshRoot();
+  const shown = `node ${join(quoted, "po-human-approval.mjs")} sign-intent --repo-root ${quoted} '--proof-request' '${REQUEST}'`;
+  assert.equal(stop(quoted, [text(shown)], { sessionId: "alias-6" }).decision, "block", "the quoted (PowerShell) rendering of the alias is read too");
+});

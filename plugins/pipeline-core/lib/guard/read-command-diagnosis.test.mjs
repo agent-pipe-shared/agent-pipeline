@@ -664,3 +664,15 @@ test("RCD31 (C71 K): every PowerShell grammar refusal renders a non-empty retryA
     assert.equal(action.mutation, /^(?:new-item|set-content|add-content)$/iu.test(action.executable), `${command}: the mutation flag tells the truth`);
   }
 });
+
+// C72 W6-RC (W4-G3 follow-up): the sentence a glob refusal prints must be true. W4-G3 admits a bounded stem glob (`0*.md`) beside `*.ext`, so a hint that says the filter
+// "admits only `*.ext`..." sends the reader away from a form the grammar accepts. RCD11 compares the printed sentence with the constant, so it needs no restating.
+test("RCD32 (C72 W6-RC): the glob-form hint names the bounded stem glob and no longer claims the filter admits only the extension forms", () => {
+  assert.doesNotMatch(GLOB_FORM_HINT, /admits only/u, "the hint does not claim an exclusive list");
+  assert.match(GLOB_FORM_HINT, /`0\*\.md`/u, "the hint names a stem glob");
+  for (const form of ["*.md", "*.test.mjs", "**/*.md", "*.d.ts", "0*.md", "**/0*.md"]) {
+    assert.equal(isReadOnlyDiagnosticCommand(`rg --files docs -g '${form}'`, root), true, `${form} is admitted, as the hint says`);
+  }
+  assert.equal(firstUnadmittedGlobValue("rg --files docs -g '0*.md'", root), null, "a stem glob is not named as unadmitted");
+  assert.equal(firstUnadmittedGlobValue("rg --files docs -g 'w130*'", root), "w130*", "a stem without an extension stays named");
+});

@@ -108,9 +108,11 @@ no hand-maintained guard count or command list.
 | Claude Code | SessionStart | startup&#124;resume&#124;clear | node "${CLAUDE_PLUGIN_ROOT}/hooks/codex-session-start-hint.mjs" --runner claude |
 | Claude Code | SessionStart | startup&#124;resume&#124;clear | node "${CLAUDE_PLUGIN_ROOT}/hooks/setup-check.mjs" |
 | Claude Code | SessionStart | startup&#124;resume&#124;clear | node "${CLAUDE_PLUGIN_ROOT}/hooks/staleness-check.mjs" |
+| Claude Code | Stop | (all) | node "${CLAUDE_PLUGIN_ROOT}/hooks/proof-wait-stop-check.mjs" |
 | Claude Code | Stop | (all) | node "${CLAUDE_PLUGIN_ROOT}/hooks/publication-readback-stop.mjs" |
 | Claude Code | Stop | (all) | node "${CLAUDE_PLUGIN_ROOT}/hooks/stop-suggest.mjs" |
 | Claude Code | SubagentStart | (all) | node "${CLAUDE_PLUGIN_ROOT}/hooks/subagent-start-receipt.mjs" |
+| Claude Code | SubagentStop | (all) | node "${CLAUDE_PLUGIN_ROOT}/hooks/critic-verdict-stop-check.mjs" |
 | Claude Code | SubagentStop | (all) | node "${CLAUDE_PLUGIN_ROOT}/hooks/native-goldfish-host.mjs" --runner claude |
 | Claude Code | UserPromptSubmit | (all) | node "${CLAUDE_PLUGIN_ROOT}/hooks/claude-intake-prompt-capture.mjs" |
 | Codex | PreToolUse | Bash | node "${PLUGIN_ROOT}/hooks/codex-pretool-guard.mjs"; Windows: node "${PLUGIN_ROOT}/hooks/codex-pretool-guard.mjs" |
@@ -119,6 +121,7 @@ no hand-maintained guard count or command list.
 | Codex | PreToolUse | spawn_agent&#124;update_plan | node "${PLUGIN_ROOT}/hooks/codex-slicing-hint.mjs" PreToolUse; Windows: node "${PLUGIN_ROOT}/hooks/codex-slicing-hint.mjs" PreToolUse |
 | Codex | PreToolUse | wait_agent | node "${PLUGIN_ROOT}/hooks/codex-pretool-guard.mjs"; Windows: node "${PLUGIN_ROOT}/hooks/codex-pretool-guard.mjs" |
 | Codex | SessionStart | startup&#124;resume&#124;clear&#124;compact | node "${PLUGIN_ROOT}/hooks/codex-session-start-hint.mjs" --runner codex; Windows: node "${PLUGIN_ROOT}/hooks/codex-session-start-hint.mjs" --runner codex |
+| Codex | Stop | (all) | node "${PLUGIN_ROOT}/hooks/proof-wait-stop-check.mjs" --runner codex; Windows: node "${PLUGIN_ROOT}/hooks/proof-wait-stop-check.mjs" --runner codex |
 | Codex | Stop | (all) | node "${PLUGIN_ROOT}/hooks/publication-readback-stop.mjs"; Windows: node "${PLUGIN_ROOT}/hooks/publication-readback-stop.mjs" |
 | Codex | SubagentStart | (all) | node "${PLUGIN_ROOT}/hooks/codex-slicing-hint.mjs" SubagentStart; Windows: node "${PLUGIN_ROOT}/hooks/codex-slicing-hint.mjs" SubagentStart |
 | Codex | SubagentStart | (all) | node "${PLUGIN_ROOT}/hooks/native-goldfish-host.mjs" --runner codex; Windows: node "${PLUGIN_ROOT}/hooks/native-goldfish-host.mjs" --runner codex |
@@ -144,7 +147,7 @@ The hashes bind this generated page to the exact manifest bytes it read.
 
 | Runner | Manifest | SHA-256 |
 | --- | --- | --- |
-| Claude Code | `<plugin root>/hooks/hooks.json` | `27c38db341abddb8da0aa7b0f28674ffb85f7a894476799bd16f44c61007abe3` |
-| Codex | `<plugin root>/hooks/codex-hooks.json` | `9ec0305e54edabc55612407426ff3cdd3e286fe353d469e402dcb7204f98b5b9` |
+| Claude Code | `<plugin root>/hooks/hooks.json` | `7884b694050526e3a8abb7ba16876869f7c653d63e45d5e146b9c268c1d9d524` |
+| Codex | `<plugin root>/hooks/codex-hooks.json` | `e1c90d4481c6fb67d98c775e18c91a3b641317e3125b831aa64c13db07eb6379` |
 | Antigravity | `<plugin root>/hooks.json` | `38a8af5f8bacface9ad5e1e3086167098e77f95408f989ccd97d404fc9feb36f` |
 | Claude Code (dispatcher table) | `<plugin root>/hooks/pretool-guard-table.mjs` | `5e952db0160538f615e3763eafb2c29cd74f037a25833708f4cda31cc1c1e18a` |

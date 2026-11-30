@@ -347,7 +347,8 @@ export function claudeProofWaitVisibilityRefusal({ input, command, root, toolNam
 // A proof is "shown" (command in text, no wait yet) or "waited" (a wait was started after the showing and was not refused). Showing the same command again after the wait (the sanctioned final repeat of the sentence) keeps "waited";
 // only a `"status":"proof-present"` result closes the ceremony. A wait whose tool result is an error or a guard refusal (the D1 class: refused, then the turn ended) does not count and puts the proof back to "shown".
 // The quote characters allowed between a flag and its value cover the PowerShell rendering (`'--request' '<path>'`) of the copy-safe command, whose text the reader resolves into one line.
-const SIGN_INTENT_REQUEST = /sign-intent\b[^\n]*?--request["']?\s+["']?([^\s"']+)["']?/gu;
+// C72 W6-RC (W5-A alias): `--proof-request` is accepted by sign-intent as a spelling of `--request`, so both flag names are read; the printers still print `--request`.
+const SIGN_INTENT_REQUEST = /sign-intent\b[^\n]*?--(?:proof-)?request["']?\s+["']?([^\s"']+)["']?/gu;
 const SIGN_INTENT_DIGEST = /sign-intent\b[^\n]*?--intent-sha256["']?\s+["']?([a-f0-9]{64})["']?/gu;
 const WAIT_PROOF_FLAG = /--proof\s+(?:"([^"]+)"|'([^']+)'|(\S+))/gu;
 const REFUSED_RESULT = /BLOCKED \(guard-|\bGUARD-[A-Z-]+\b/u;

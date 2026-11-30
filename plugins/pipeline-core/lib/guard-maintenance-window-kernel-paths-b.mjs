@@ -35,6 +35,7 @@ export const KERNEL_PATHS_B = Object.freeze([
   "plugins/pipeline-core/lib/critic-review-lineage.mjs",
   "plugins/pipeline-core/lib/critic-review-lineage-core.mjs",
   "plugins/pipeline-core/lib/critic-verify-lifecycle.mjs",
+  "plugins/pipeline-core/lib/critic-verify-lifecycle-read.mjs", // C72 W6-DC1: the write-free home of the consumed-course readers critic-verify-lifecycle.mjs and critic-review-lineage.mjs import
   "plugins/pipeline-core/lib/critic-evidence-carry.mjs",
   "plugins/pipeline-core/lib/administration-documentation-paths.mjs",
   "plugins/pipeline-core/lib/feature-close-audit-receipt.mjs",
@@ -273,6 +274,7 @@ export const KERNEL_PATHS_B = Object.freeze([
   "plugins/pipeline-core/lib/guard/scratch-script-write-scan.mjs",
   "plugins/pipeline-core/lib/critic-zone.mjs",
   "plugins/pipeline-core/lib/hardened-private-directory.mjs",
+  "plugins/pipeline-core/lib/hardened-read-only-fd.mjs", // C72 W6-DC2: the one read-only open (O_RDONLY|O_NOFOLLOW), proven by GST33c; guard-dispatch-budget-core.mjs imports it
   "plugins/pipeline-core/lib/hook-currentness.mjs",
   // Candidate 29e (ADR-0103, GMWKC01): the toolchain preflight imports the Trivy adapter's trigger rule and the Trivy readiness probe.
   "plugins/pipeline-core/scripts/security-adapters/trivy.mjs",
@@ -336,10 +338,12 @@ export const KERNEL_PATHS_B = Object.freeze([
   "plugins/pipeline-core/lib/consumer-release.mjs",
   "plugins/pipeline-core/lib/critic-diagnostic-producer.mjs",
   "plugins/pipeline-core/lib/critic-generic-batch.mjs",
+  "plugins/pipeline-core/lib/critic-generic-batch-read.mjs", // C72 W6-DC1: critic-generic-batch.mjs and critic-generic-batch-support.mjs import it
   "plugins/pipeline-core/lib/critic-verify-readiness.mjs",
   "plugins/pipeline-core/lib/darwin-native-process-observer.mjs",
   "plugins/pipeline-core/lib/design-decision-bindings.mjs",
   "plugins/pipeline-core/lib/dispatch-budget-launch-observation.mjs",
+  "plugins/pipeline-core/lib/dispatch-budget-launch-observation-read.mjs", // C72 W6-DC2: dispatch-budget-launch-observation.mjs imports it
   "plugins/pipeline-core/lib/doc-reader-documentation-snapshot.mjs",
   "plugins/pipeline-core/lib/doc-reader-plan-scope.mjs",
   "plugins/pipeline-core/lib/historical-fresh-review-admission.mjs",
@@ -440,6 +444,7 @@ export const KERNEL_PATHS_B = Object.freeze([
   // Candidate 33 (PS second cut): the accepted-delivery-contract reader, the plan-approval observer and the critic accepted-contract implementation live in lib/ and the kernel-listed script and facade import them.
   "plugins/pipeline-core/lib/critic-accepted-contract-core.mjs",
   "plugins/pipeline-core/lib/pipeline-state-accepted-contract-core.mjs",
+  "plugins/pipeline-core/lib/pipeline-state-accepted-contract-read.mjs", // C72 W6-DC2: pipeline-state-accepted-contract-core.mjs imports it
   "plugins/pipeline-core/lib/pipeline-state-plan-approval-core.mjs",
   // Candidate 33 (trust-anchor slice 1, ADR-0108): the leaf owner slot of the state-authority write seam; the kernel-listed facade scripts/pipeline-state.mjs claims it at load and lib/onboarding-continuity.mjs starts the sanctioned State run through it.
   "plugins/pipeline-core/lib/pipeline-state-authority-owner-slot.mjs",
@@ -620,4 +625,13 @@ export const KERNEL_PATHS_B = Object.freeze([
   "plugins/pipeline-core/lib/accepted-candidate-follow-up.mjs",
   "plugins/pipeline-core/lib/close-acceptance-record-read.mjs",
   "plugins/pipeline-core/lib/critic-export-receipt-read.mjs",
+  // Candidate 72 (W6-RC kernel-closure repair, GMWKC01): first-party modules that kernel files import since the C72 chain. Importer in brackets.
+  "plugins/pipeline-core/lib/critic-briefing-build.mjs", // session-critic-finalizer.mjs (script)
+  "plugins/pipeline-core/lib/spec-risk-trace.mjs", // critic-briefing-build.mjs
+  "plugins/pipeline-core/lib/agy-native-goldfish.mjs", // dispatch-record-write.mjs (script)
+  "plugins/pipeline-core/lib/windows-worktree-hardening.mjs", // agy-native-goldfish.mjs (dynamic edge, recordNativeChildWorktree)
+  "plugins/pipeline-core/lib/session-power-address-repair.mjs", // pipeline-start-preflight-observe-core.mjs
+  "plugins/pipeline-core/lib/architecture-boundary-module-pairs.mjs", // gate-definition-changes.mjs, protected-test-paths-core.mjs, pipeline-state-c34-14.mjs, architecture-boundary-check.mjs
+  "plugins/pipeline-core/scripts/session-authority-repair.mjs", // pipeline-state-c34-14.mjs
+  "plugins/pipeline-core/lib/routine-repair.mjs", // session-authority-repair.mjs
 ]);

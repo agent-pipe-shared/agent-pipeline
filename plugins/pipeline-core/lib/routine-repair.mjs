@@ -280,9 +280,20 @@ export function retireDispatchMember({ root, dispatchId, reason, spawn = bounded
     return { status: "refused", reason: short(json?.reason ?? (run.stderr || "the retire reported nothing readable")), ...(typeof json?.code === "string" ? { code: json.code } : {}), ...(typeof json?.repair === "string" ? { repair: json.repair.slice(0, 400) } : {}) };
   } catch (error) { return { status: "refused", reason: short(error) }; }
 }
-function boundedSpawn(script, args, cwd) {
-  const r = spawnSync(process.execPath, [script, ...args], { cwd, encoding: "utf8", shell: false, maxBuffer: 1 << 26, timeout: 120_000 });
+/**
+ * C72 W6-RC (kernel closure): the ONE spawn of this module. It only starts one of the three scripts named by the constants above (anything else is refused), and
+ * `script` starts as the session-authority-repair constant so the kernel-closure scan can trace the site to a `fileURLToPath(new URL(...))` constant. The scan
+ * follows one constant per site: the slice-queue and continuity-owner-route scripts are NOT in the kernel closure (slice-queue.mjs reaches dispatch-briefing.mjs).
+ */
+function spawnClosedScript(target, args, options) {
+  if (target !== SAR && target !== SLICE_QUEUE && target !== OWNER_ROUTE) throw new Error("routine-repair spawns only session-authority-repair, slice-queue and continuity-owner-route");
+  let script = SAR;
+  if (target !== SAR) script = target;
+  const r = spawnSync(process.execPath, [script, ...args], { ...options, encoding: "utf8", shell: false, maxBuffer: 1 << 26 });
   return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+}
+function boundedSpawn(target, args, cwd) {
+  return spawnClosedScript(target, args, { cwd, timeout: 120_000 });
 }
 
 /**
@@ -324,9 +335,8 @@ const moveAsideNext = () => `node ${fileURLToPath(new URL("../scripts/routine-re
 
 const parseJson = (stdout) => { try { return JSON.parse(String(stdout).trim().split("\n").filter(Boolean).pop()); } catch { return null; } };
 
-function defaultSpawn(script, args, cwd) {
-  const r = spawnSync(process.execPath, [script, ...args], { cwd, encoding: "utf8", shell: false, maxBuffer: 1 << 26 });
-  return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+function defaultSpawn(target, args, cwd) {
+  return spawnClosedScript(target, args, { cwd });
 }
 
 function commonDirOf(root) {

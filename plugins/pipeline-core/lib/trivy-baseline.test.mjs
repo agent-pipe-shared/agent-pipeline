@@ -72,9 +72,11 @@ function fakeScanner(name, body) {
 const FAKE_ENV = {
   PIPELINE_GITLEAKS_PATH: fakeScanner("gitleaks-clean", `import { writeFileSync } from "node:fs"; const a = process.argv.slice(2); writeFileSync(a[a.indexOf("--report-path") + 1], "[]");\n`),
   PIPELINE_OSV_SCANNER_PATH: fakeScanner("osv-clean", `if (process.argv.includes("--version")) { process.stdout.write("osv-scanner version: 2.0.3\\n"); process.exit(0); }\nprocess.stdout.write(JSON.stringify({ results: [] }));\n`),
+  // C72 W6-RC (W3-CL2 follow-up, as W3-SEC2 did for the snapshot suite): the plan also requires SAST (cap.sast), so Semgrep runs a clean fake instead of staying disabled.
+  PIPELINE_SEMGREP_PATH: fakeScanner("semgrep-clean", `process.stdout.write(JSON.stringify({ results: [] }));\n`),
 };
 const trustFakesElseDefault = (path, ...rest) => (typeof path === "string" && path.startsWith(FAKE_BIN) ? { ok: true, path } : assessTrustedExecutablePath(path, ...rest));
-const MANIFEST = "schema: pipeline.manifest.v0\n\ngates:\n  security:\n    mode: blocking\n    type: automated\n\nsecurity:\n  scanners:\n    gitleaks:\n      enabled: true\n    osv-scanner:\n      enabled: true\n    semgrep:\n      enabled: false\n    license-check:\n      enabled: false\n";
+const MANIFEST = "schema: pipeline.manifest.v0\n\ngates:\n  security:\n    mode: blocking\n    type: automated\n\nsecurity:\n  scanners:\n    gitleaks:\n      enabled: true\n    osv-scanner:\n      enabled: true\n    semgrep:\n      enabled: true\n    license-check:\n      enabled: false\n";
 
 test("the real chain: no trigger file is not applicable; an older Trivy finding is listed and does not block; a new one blocks; no feature means all block", { skip: trivyAvailable ? false : "trivy is not installed" }, async () => {
   const root = mkdtempSync(join(tmpdir(), "trivy-baseline-"));

@@ -11,10 +11,10 @@
  * Output: one line per operation and object (ctimeNs before and after), then a summary; paste it into the follow-up that flips the constant.
  * Exit code: 0 every row MOVED; 1 a row UNCHANGED or NOT-RUN (keep the receipt off); 2 not native Windows (nothing measured).
  */
-import { spawnSync } from "node:child_process";
 import { lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spawnSyncClosed } from "../plugins/pipeline-core/lib/sync-process.mjs";
 
 if (process.platform !== "win32") {
   console.log("receipt-ctime-bench: not native Windows; nothing was measured (exit 2)");
@@ -25,7 +25,7 @@ const keep = process.argv.includes("--keep");
 const EVERYONE = "*S-1-1-0";
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const ctime = (path) => String(lstatSync(path, { bigint: true }).ctimeNs);
-const icacls = (args) => spawnSync("icacls", args, { encoding: "utf8", windowsHide: true });
+const icacls = (args) => spawnSyncClosed("icacls", args, { encoding: "utf8", windowsHide: true });
 
 const base = mkdtempSync(join(tmpdir(), "receipt-ctime-bench-"));
 const rows = [];

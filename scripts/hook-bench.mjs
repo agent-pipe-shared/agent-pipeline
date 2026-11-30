@@ -24,6 +24,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { spawnSyncClosed } from "../plugins/pipeline-core/lib/sync-process.mjs";
 
 const dispatchMode = process.argv.includes("--dispatch");
 const [pluginArg, projectArg, runsArg] = process.argv.slice(2).filter((arg) => arg !== "--dispatch");
@@ -59,9 +60,9 @@ if (process.platform === "win32") {
   const probe = join(work, "ctime-probe.txt");
   writeFileSync(probe, "probe\n");
   const before = statSync(probe, { bigint: true });
-  spawnSync("icacls", [probe, "/grant", "*S-1-5-32-545:(R)"], { windowsHide: true });
+  spawnSyncClosed("icacls", [probe, "/grant", "*S-1-5-32-545:(R)"], { windowsHide: true });
   const after = statSync(probe, { bigint: true });
-  spawnSync("icacls", [probe, "/remove:g", "*S-1-5-32-545"], { windowsHide: true });
+  spawnSyncClosed("icacls", [probe, "/remove:g", "*S-1-5-32-545"], { windowsHide: true });
   const reverted = statSync(probe, { bigint: true });
   console.log(`ctime probe: ACL grant moved ctime: ${after.ctimeNs !== before.ctimeNs}; ACL removal moved ctime: ${reverted.ctimeNs !== after.ctimeNs}; mtime unchanged: ${reverted.mtimeNs === before.mtimeNs}; ino stable: ${reverted.ino === before.ino}`);
   rmSync(probe, { force: true });
@@ -82,7 +83,7 @@ for (const [tool, input] of Object.entries(samples)) {
         const traceFile = join(work, `trace-${tool}-${i}.jsonl`);
         rmSync(traceFile, { force: true });
         const env = { ...baseEnv, PIPELINE_AUTHORITY_TRACE: "1", PIPELINE_AUTHORITY_TRACE_FILE: traceFile, NODE_OPTIONS: `--import ${preload}` };
-        const { ms, r } = time(() => spawnSync(process.execPath, [join(pluginRoot, match[1]), ...args], { input: payload, env, cwd: projectDir, encoding: "utf8" }));
+        const { ms, r } = time(() => spawnSyncClosed(process.execPath, [join(pluginRoot, match[1]), ...args], { input: payload, outputThroughFiles: true, env, cwd: projectDir, encoding: "utf8" }));
         times.push(ms); exit = r.status;
         const last = existsSync(traceFile) ? readFileSync(traceFile, "utf8").split("\n").filter((l) => l.includes("hook-authority-trace.v1")).at(-1) : undefined;
         const trace = last ? JSON.parse(last) : null;
@@ -105,7 +106,7 @@ if (dispatchMode) {
     const commands = hooks.filter((group) => new RegExp(`^(${group.matcher})$`, "u").test(tool)).flatMap((group) => group.hooks)
       .map((hook) => /node\s+"\$\{CLAUDE_PLUGIN_ROOT\}\/([^"]+)"(.*)$/u.exec(hook.command)).filter(Boolean)
       .map((match) => [join(pluginRoot, match[1]), ...(match[2].trim() === "" ? [] : match[2].trim().split(/\s+/u))]);
-    const run = (args) => time(() => spawnSync(process.execPath, args, { input: payload, env: baseEnv, cwd: projectDir, encoding: "utf8" }));
+    const run = (args) => time(() => spawnSyncClosed(process.execPath, args, { input: payload, outputThroughFiles: true, env: baseEnv, cwd: projectDir, encoding: "utf8" }));
     const separate = []; const together = []; let separateExit = null; let dispatcherExit = null;
     for (let i = 0; i < runs; i += 1) {
       const each = commands.map((args) => run(args));

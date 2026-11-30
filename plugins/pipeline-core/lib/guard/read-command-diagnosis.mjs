@@ -24,8 +24,9 @@ const quote = (word) => `'${String(word).replaceAll("'", "'\\''")}'`;
  * F9 (candidate 19): the filename-filter forms the grammar admits for `rg -g`/`--glob`, as one sentence the refusal prints. It is
  * prose only; the grammar (`isBoundedFilenameFilter`) stays the single authority, and the helper below asks it rather than copying it.
  */
-export const GLOB_FORM_HINT = "a filename filter admits only `*.ext`, `*.test.ext`, `**/*.ext` or a multi-dot extension such as `*.d.ts`; "
-  + "to select files by name, list them with `rg --files <dir>` and narrow with `| rg <name>`";
+export const GLOB_FORM_HINT = "a filename filter admits `*.ext`, `*.test.ext`, `**/*.ext`, a multi-dot extension such as `*.d.ts`, or a bounded stem glob such as `0*.md` "
+  + "(letters, digits, `_` and `-` around one to three `*`, then an extension); "
+  + "to select files by any other name, list them with `rg --files <dir>` and narrow with `| rg <name>`";
 
 /**
  * Names an `rg` glob value that is the whole reason a single read command falls outside the grammar: the command is refused as written

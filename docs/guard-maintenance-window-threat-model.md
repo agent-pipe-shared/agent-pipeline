@@ -400,6 +400,34 @@ below assumes it holds and is written to catch a change that would break it.
   out of `lib/critic-course-admission-support.mjs`). None of the three imports a
   module that writes, so a maintenance window cannot rewrite what decides which
   commits may follow an accepted candidate in one signed push.
+- Candidate 72 (W6 decoupling cascade and the W6-RC kernel-closure reconcile) adds the write-free
+  read homes that kernel modules now import, each moved verbatim out of a module that also writes:
+  `lib/critic-verify-lifecycle-read.mjs` (the consumed-course readers of
+  `lib/critic-verify-lifecycle.mjs` and `lib/critic-review-lineage.mjs`),
+  `lib/critic-generic-batch-read.mjs` (the review-unit reader of
+  `lib/critic-generic-batch.mjs`), `lib/worktree-discovery-read.mjs` (repository
+  discovery for `lib/worktree-lifecycle-support.mjs`),
+  `lib/pipeline-state-accepted-contract-read.mjs`, `lib/dispatch-budget-binding-read.mjs`,
+  `lib/dispatch-budget-launch-observation-read.mjs` and `lib/hardened-read-only-fd.mjs` (the one
+  read-only open, `O_RDONLY | O_NOFOLLOW`, proven by GST33c). It also names the first-party modules
+  the C72 slices made reachable from kernel files: `lib/critic-briefing-build.mjs` and
+  `lib/spec-risk-trace.mjs` (the Critic briefing builder of
+  `scripts/session-critic-finalizer.mjs`), `lib/agy-native-goldfish.mjs` with its lazily loaded
+  `lib/windows-worktree-hardening.mjs` (imported by `scripts/dispatch-record-write.mjs`),
+  `lib/session-power-address-repair.mjs` (the start preflight),
+  `lib/architecture-boundary-module-pairs.mjs` (the module-pair entries that
+  `lib/gate-definition-changes.mjs`, `lib/protected-test-paths-core.mjs`,
+  `scripts/pipeline-state-c34-14.mjs` and `scripts/architecture-boundary-check.mjs` read) and
+  `scripts/session-authority-repair.mjs` (imported by `scripts/pipeline-state-c34-14.mjs`; it in
+  turn imports `lib/routine-repair.mjs`, whose one spawn site now refuses every script but its
+  three constants). The closure scan follows a single script constant per spawn site, so it traces
+  that site to `scripts/session-authority-repair.mjs` only; the other two scripts the site can start
+  (`scripts/slice-queue.mjs`, `scripts/continuity-owner-route.mjs`) are not kernel paths, because
+  `scripts/slice-queue.mjs` reaches `scripts/dispatch-briefing.mjs` and its lazy imports, which the
+  closure test's `DYNAMIC_IMPORT_EDGES` table does not declare yet (a recorded follow-up of
+  candidate 72, not a decision that they are safe to rewrite in a window).
+  A maintenance window therefore cannot rewrite what any of these decides while leaving the
+  importing kernel module byte-for-byte intact.
 - The 2026-09-18 Nova B candidate promotion and evidence closure adds
   `scripts/capture-evidence.mjs` and `lib/release-promotion-envelope.mjs`.
   `guard-lifecycle-ready.mjs` imports `capture-evidence.mjs` and
