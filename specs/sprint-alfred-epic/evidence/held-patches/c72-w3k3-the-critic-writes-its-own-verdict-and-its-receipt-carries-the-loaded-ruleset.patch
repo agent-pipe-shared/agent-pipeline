@@ -1,0 +1,881 @@
+diff --git a/plugins/pipeline-core/lib/critic-briefing-build.mjs b/plugins/pipeline-core/lib/critic-briefing-build.mjs
+index 7ace45a4c..7e79785f1 100644
+--- a/plugins/pipeline-core/lib/critic-briefing-build.mjs
++++ b/plugins/pipeline-core/lib/critic-briefing-build.mjs
+@@ -21,7 +21,7 @@ import { criticToolBudget } from "./critic-split.mjs";
+ import { inspectSpecRiskTrace } from "./spec-risk-trace.mjs";
+ import { stampCriticBriefing, verifyCriticBriefing } from "./briefing-file-reference.mjs";
+ import { observePipelineStartPreflight } from "./pipeline-start-preflight-observe-core.mjs";
+-import { snapshotPhysicalPluginRoot } from "./public-core-observation.mjs";
++import { rulesetIdFromObservation } from "./critic-packet-checkout.mjs";
+ 
+ export const CRITIC_BRIEFING_SCHEMA = "pipeline.critic-briefing.v1";
+ export const AGY_CRITIC_ENVELOPE_STAMP_PREFIX = "<!-- pipeline-agy-critic-envelope:v1 sha256=";
+@@ -94,7 +94,6 @@ export function criticTemplateEnvelope(templateText) {
+ /** C72 W1-D (B27): a briefing names a commit or the ruleset by a 12 character id (git resolves a commit id), never by a 40-64 character value a model would have to retype and mangle. */
+ const shortId = (id) => String(id).slice(0, 12);
+ 
+-const HEX64 = /^[a-f0-9]{64}$/u;
+ const rulesetIdMemo = new Map();
+ /**
+  * C72 W2-K2 (C55): the loaded ruleset id, in the order the dispatch record takes it (dispatch-briefing-support-2.mjs: loaded identity, installed identity, content hash of the loaded
+@@ -106,19 +105,14 @@ export function loadedRulesetId(root, deps = {}) {
+   const memo = deps.observe === undefined;
+   if (memo && rulesetIdMemo.has("loaded")) return rulesetIdMemo.get("loaded");
+   let id = null;
+-  try {
+-    const observation = (deps.observe ?? observePipelineStartPreflight)({ cwd: root });
+-    const usable = (identity) => (identity?.status === "available" && HEX64.test(String(identity.value)) ? identity.value : null);
+-    id = usable(observation?.rulesetSource?.loadedIdentity) ?? usable(observation?.rulesetSource?.installedIdentity);
+-    if (id === null && typeof observation?.pluginRoot === "string" && observation.pluginRoot !== "") {
+-      const contentSha256 = (deps.snapshot ?? snapshotPhysicalPluginRoot)(observation.pluginRoot)?.contentSha256;
+-      id = HEX64.test(String(contentSha256)) ? contentSha256 : null;
+-    }
+-  } catch { id = null; }
++  try { id = rulesetIdFromObservation((deps.observe ?? observePipelineStartPreflight)({ cwd: root }), { snapshot: deps.snapshot }).id; } catch { id = null; }
+   if (memo) rulesetIdMemo.set("loaded", id);
+   return id;
+ }
+ 
++// C72 W3-K3 (C55): the order itself (loaded, installed, content hash) is written once, in lib/critic-packet-checkout.mjs; re-exported here for the Critic-side callers.
++export { rulesetIdFromObservation };
++
+ /** C72 W2-K2 (C41): the code directories that two or more parts of a split review touch, sorted. */
+ function sharedSplitDirectories(entries) {
+   const owners = new Map();
+diff --git a/plugins/pipeline-core/lib/critic-packet-checkout.mjs b/plugins/pipeline-core/lib/critic-packet-checkout.mjs
+index 2900fc70a..773e82dd3 100644
+--- a/plugins/pipeline-core/lib/critic-packet-checkout.mjs
++++ b/plugins/pipeline-core/lib/critic-packet-checkout.mjs
+@@ -14,6 +14,7 @@ import { isSuccessfulSpawn } from "./successful-spawn.mjs";
+ import { GIT_NULL_DEVICE } from "./git-null-device.mjs";
+ import { assessWindowsPrivatePath } from "./windows-private-state.mjs";
+ import { CRITIC_PACKET_GOVERNANCE_INPUT_SCHEMA, validateCriticPacketGovernance } from "./critic-packet-governance.mjs";
++import { snapshotPhysicalPluginRoot } from "./public-core-observation.mjs";
+ import { revalidateDiagnosticBundle } from "./critic-diagnostic-packet.mjs";
+ import { RECORD_SCHEMA, SESSION_REVIEW_TTL_SECONDS, SHA256, OID, CriticPacketError, fail, exactKeys, canonicalJson, sha256, readJson, packetContext, currentState } from "./critic-packet-preflight-read.mjs";
+ 
+@@ -66,6 +67,27 @@ export function assertOid(value, objectFormat, label) {
+   return value;
+ }
+ 
++/**
++ * C72 W3-K3 (C55): the ONE place the ruleset identity order is written. The ruleset id of a packet is NOT an object id (assertOid above demands the repository's format, 40 hex in a sha1 repository, for `ruleset.oid`): it is the
++ * 64-hex content id of the loaded ruleset, taken in the order loaded identity, installed identity, content hash of the loaded plugin root. Pure over an observation of the pipeline-start preflight; the dispatch record
++ * (scripts/dispatch-briefing-support-2.mjs) keeps its registry-lock wait and refusals and asks this for the order, and the Critic briefing and the packet use `loadedRulesetId` (lib/critic-briefing-build.mjs).
++ * Never throws. @returns {{ id: string|null, source: "loaded"|"installed"|"content-hash"|null }}
++ */
++export function rulesetIdFromObservation(observation, { snapshot = snapshotPhysicalPluginRoot } = {}) {
++  const usable = (identity) => (identity?.status === "available" && SHA256.test(String(identity.value)) ? identity.value : null);
++  try {
++    const loaded = usable(observation?.rulesetSource?.loadedIdentity);
++    if (loaded !== null) return { id: loaded, source: "loaded" };
++    const installed = usable(observation?.rulesetSource?.installedIdentity);
++    if (installed !== null) return { id: installed, source: "installed" };
++    if (typeof observation?.pluginRoot === "string" && observation.pluginRoot !== "") {
++      const contentSha256 = snapshot(observation.pluginRoot)?.contentSha256;
++      if (SHA256.test(String(contentSha256))) return { id: contentSha256, source: "content-hash" };
++    }
++  } catch { /* no source exists */ }
++  return { id: null, source: null };
++}
++
+ export function candidateInventory(checkout, objectFormat) {
+   const output = git(checkout, ["ls-tree", "-r", "-z", "HEAD"]).stdout;
+   const entries = [];
+diff --git a/plugins/pipeline-core/lib/critic-session-result.mjs b/plugins/pipeline-core/lib/critic-session-result.mjs
+index e49063111..1821b96ed 100644
+--- a/plugins/pipeline-core/lib/critic-session-result.mjs
++++ b/plugins/pipeline-core/lib/critic-session-result.mjs
+@@ -28,7 +28,7 @@ export function validateResult(result, packet, packetDigest = sha256(canonicalJs
+   // C33A: a PO exception result carries the optional fragment; a round-scope one has no verdict at all (no Critic ran), an entries-scope one keeps the merged verdict of the returned entries.
+   const exception = result?.poException;
+   const verdictless = exception?.scope?.kind === "round";
+-  if (!exact(result, [...(verdictless ? RESULT_KEYS.filter((key) => key !== "verdict") : RESULT_KEYS), ...["independence", "splitSha256", "poException", "unreviewedEntries"].filter((key) => Object.hasOwn(result ?? {}, key))]) || !(result.splitSha256 === undefined || SHA256.test(result.splitSha256)) || result.schema !== SESSION_CRITIC_RESULT_SCHEMA
++  if (!exact(result, [...(verdictless ? RESULT_KEYS.filter((key) => key !== "verdict") : RESULT_KEYS), ...["independence", "splitSha256", "poException", "unreviewedEntries", "rulesetId"].filter((key) => Object.hasOwn(result ?? {}, key))]) || !(result.splitSha256 === undefined || SHA256.test(result.splitSha256)) || result.schema !== SESSION_CRITIC_RESULT_SCHEMA
+     // C66 TF1: recorded unreviewed entries belong to a split round with a verdict, are well formed and make the round a non-pass (an unreviewed entry is never treated as passed).
+     || (Object.hasOwn(result, "unreviewedEntries") && (!validUnreviewedEntries(result.unreviewedEntries) || result.splitSha256 === undefined || verdictless || result.verdict?.pass !== false))
+     || result.packetId !== packet.packetId || result.packetDigest !== packetDigest
+@@ -44,7 +44,9 @@ export function validateResult(result, packet, packetDigest = sha256(canonicalJs
+     || packet.route.assurance !== sessionBinding.assurance
+     || canonicalJson(result.candidate) !== canonicalJson({ base: packet.candidate.base, commit: packet.candidate.commit, tree: packet.candidate.tree })
+     || canonicalJson(result.reviewRange) !== canonicalJson({ base: packet.diff.base, commit: packet.diff.commit, diffSha256: packet.diff.sha256 })
+-    || result.rulesetSha !== packet.ruleset.oid || result.assurance !== SESSION_CRITIC_ASSURANCE) fail("SCF-RESULT-BINDING");
++    || result.rulesetSha !== packet.ruleset.oid || result.assurance !== SESSION_CRITIC_ASSURANCE
++    // C72 W3-K3 (C55): the loaded ruleset id is a field of its own (never the object id above): the result carries it exactly when the packet does, and equal to it.
++    || Object.hasOwn(result, "rulesetId") !== (packet.ruleset.id !== undefined) || (packet.ruleset.id !== undefined && result.rulesetId !== packet.ruleset.id)) fail("SCF-RESULT-BINDING");
+   if (!verdictless) assertVerdict(result.verdict);
+   return result;
+ }
+diff --git a/plugins/pipeline-core/lib/guard-dispatch-budget-part-1.mjs b/plugins/pipeline-core/lib/guard-dispatch-budget-part-1.mjs
+index 7556b9110..64674ce39 100644
+--- a/plugins/pipeline-core/lib/guard-dispatch-budget-part-1.mjs
++++ b/plugins/pipeline-core/lib/guard-dispatch-budget-part-1.mjs
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: SUL-1.0
+ // Guard module "guard-dispatch-budget-part-1" (layer 0), split out of guard-dispatch-budget.mjs; declarations moved verbatim (s2-guard-split-plan.md).
+ 
+-import { constants, closeSync, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
++import { constants, closeSync, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+ import { randomUUID } from "node:crypto";
+ import { hostname, uptime } from "node:os";
+ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+@@ -10,7 +10,7 @@ import { parseStrictJson } from "./governance-event.mjs";
+ import { writeTargetPath } from "./tool-write-target.mjs";
+ import { grantNoticeText, grantStateSentence, nativeHostBlockedContinuation } from "./dispatch-budget-notice.mjs";
+ import { CLOSING_ALLOWANCE, DENIAL_CODE, INVALID_INPUT_CODE, SAFETY_MARGIN, describeGrantRecord, isValidGrantAgentId } from "./dispatch-budget-core.mjs";
+-import { launchCanonical, launchExact, launchHash, launchRead, normalizedAgentType, resolveParentDispatchToolUseId } from "./guard-dispatch-budget-core.mjs";
++import { launchCanonical, launchExact, launchHash, launchRead, normalizedAgentType, resolveGitCommonDir, resolveParentDispatchToolUseId } from "./guard-dispatch-budget-core.mjs";
+ 
+ export const WRITE_TOOLS = ["Edit", "Write", "NotebookEdit"];
+ 
+@@ -154,7 +154,8 @@ export function criticWriteConfined({ agentId, agentType }) {
+     "BLOCKED (guard-dispatch-budget, plugin pipeline-core): "
+       + `${CRITIC_WRITE_CONFINED_CODE}: this dispatch (${agentType}, agent ${agentId}) tried to write a file other than its own notes file. `
+       + "A Critic is read-only toward the repository; its one writable file is scratch/dispatch/critic-<id>/critic-notes.md (Write or Edit, that exact file name only). "
+-      + `Source-owned notes target: ${ownedCriticNotesPath({ agentId, agentType }) ?? "unavailable"}. Use that target only when its creation route is admitted; otherwise return your report as text.\n`,
++      + `Source-owned notes target: ${ownedCriticNotesPath({ agentId, agentType }) ?? "unavailable"}. Use that target only when its creation route is admitted; otherwise return your report as text. `
++      + "The one other path a Critic may Write (Write only, never Edit) is the verdictPath of the request of its own claimed round.\n",
+   );
+ }
+ 
+@@ -182,6 +183,57 @@ export function isOwnedCriticNotesTarget(input, rootDir, identity, dependencies
+   return expected !== null && isOwnedWriteTarget(input, rootDir, expected, dependencies);
+ }
+ 
++// C72 W3-K3 (B17, criterion AC-264 closest accepted): the Critic writes its own verdict. Besides its notes file, a Critic may Write EXACTLY the `verdictPath` named by the request of the round that owns the ONE
++// claimed Claude Critic packet (the same single-open-packet reading the SubagentStop verdict check uses: zero or several claimed packets, or a round or request that disagrees, admit nothing). Lean on purpose:
++// this guard runs on every Critic tool call, so it reads the packet and round files directly instead of importing the packet layer (a measured ~45 ms of module load).
++const CRITIC_PACKET_NAME = /^[a-f0-9]{32}$/u;
++const CRITIC_ROUND_FOLDER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
++// A verdict file: .json, under scratch/ or an evidence/ folder, plain segments (no leading dot, so no `..` and no `.git`); a dispatch record is never one.
++const CRITIC_VERDICT_PATH_PATTERN = /^(?:scratch|evidence|specs\/[A-Za-z0-9_][A-Za-z0-9._-]*\/evidence)\/(?:[A-Za-z0-9_][A-Za-z0-9._-]*\/)*[A-Za-z0-9_][A-Za-z0-9._-]*\.json$/u;
++// The round's own binding is never a verdict file: a Critic that could rewrite round.json or the request could re-point its own admission.
++const CRITIC_ROUND_STATE_PATH = /^scratch\/critic-briefing\/[^/]+\/round\.json$/u;
++
++function readJsonFileOrNull(path) {
++  try { const parsed = JSON.parse(readFileSync(path, "utf8")); return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null; } catch { return null; }
++}
++
++/** The repository-relative verdictPath of the request of the one claimed Claude packet's round, or null (fail closed on anything unreadable, ambiguous or unsafe). */
++function ownedCriticVerdictPath(rootDir, identity, dependencies) {
++  if (!isCriticAgentType(identity?.agentType) || !isValidGrantAgentId(identity?.agentId)) return null;
++  try {
++    const root = resolve(rootDir);
++    const commonDir = (dependencies.resolveGitCommonDirFn ?? resolveGitCommonDir)(rootDir, dependencies);
++    if (typeof commonDir !== "string" || commonDir === "") return null;
++    const controlRoot = join(commonDir, "agent-pipeline", "critic-packets");
++    const open = readdirSync(controlRoot).filter((name) => {
++      if (!CRITIC_PACKET_NAME.test(name)) return false;
++      const packet = readJsonFileOrNull(join(controlRoot, name, "packet.json"));
++      const state = readJsonFileOrNull(join(controlRoot, name, "state.json"));
++      return packet !== null && state !== null && packet.packetId === name && state.packetId === name && state.phase === "claimed"
++        && packet.route?.runner === "claude" && packet.request?.sessionBinding !== undefined;
++    });
++    if (open.length !== 1) return null;
++    const rounds = readdirSync(join(root, "scratch", "critic-briefing")).filter((name) => CRITIC_ROUND_FOLDER_NAME.test(name)).map((folder) => readJsonFileOrNull(join(root, "scratch", "critic-briefing", folder, "round.json")))
++      .filter((round) => round !== null && round.schema === "pipeline.critic-round.v1" && round.packetId === open[0] && round.runner === "claude" && typeof round.requestPath === "string");
++    if (rounds.length !== 1) return null;
++    const requestRel = relative(root, resolve(root, rounds[0].requestPath));
++    if (requestRel === "" || requestRel.startsWith("..") || isAbsolute(requestRel)) return null;
++    const request = readJsonFileOrNull(resolve(root, requestRel));
++    if (request === null || request.packetId !== open[0] || typeof request.verdictPath !== "string") return null;
++    const verdictPath = request.verdictPath;
++    const requestPosix = requestRel.replaceAll("\\", "/");
++    return CRITIC_VERDICT_PATH_PATTERN.test(verdictPath) && !DISPATCH_RECORD_PATTERN.test(verdictPath)
++      && verdictPath !== requestPosix && !CRITIC_ROUND_STATE_PATH.test(verdictPath) ? verdictPath : null;
++  } catch { return null; }
++}
++
++/** A Write (never Edit or NotebookEdit) that names exactly the Critic's own verdictPath and reaches it through no link, no non-directory parent and no multiply linked file. */
++export function isOwnedCriticVerdictTarget(input, rootDir, identity, dependencies = {}) {
++  if (String(input?.tool_name ?? "") !== "Write") return false;
++  const expected = ownedCriticVerdictPath(rootDir, identity, dependencies);
++  return expected !== null && isOwnedWriteTarget(input, rootDir, expected, dependencies);
++}
++
+ /** Write or Edit that names exactly `expected` (repository-relative) and reaches it through no link, no non-directory parent and no multiply linked file. */
+ function isOwnedWriteTarget(input, rootDir, expected, dependencies) {
+   const toolName = String(input?.tool_name ?? "");
+@@ -214,6 +266,8 @@ const CRITIC_NOTES_DIRECTORY_SCHEMA = "pipeline.critic-notes-directory.v1";
+ export function prepareOwnedCriticNotesDirectory({ path, counter, identity, input, rootDir, dependencies }) {
+   // No public issuer: only advanceCounter calls this after its real counter binding
+   // and counted admission, while its existing counter lock is held.
++  // C72 W3-K3: a call that was admitted as the Critic's own verdict write (not its notes file) prepares nothing: the notes directory is neither created nor consulted for it.
++  if (!isOwnedCriticNotesTarget(input, rootDir, identity, dependencies)) return { ok: true, notesPath: null };
+   const notesPath = ownedCriticNotesPath(identity);
+   if (notesPath === null) return { ok: false, code: "critic-notes-identity" };
+   const native = resolveParentDispatchToolUseId(input, identity, dependencies);
+@@ -276,7 +330,7 @@ export function prepareOwnedCriticNotesDirectory({ path, counter, identity, inpu
+ /** Budget-independent path custody check; current guard still owns budget/order. */
+ export function writesOutsideCriticNotes(input, rootDir, identity, dependencies) {
+   if (!WRITE_TOOLS.includes(String(input?.tool_name ?? ""))) return false;
+-  return !isOwnedCriticNotesTarget(input, rootDir, identity, dependencies);
++  return !isOwnedCriticNotesTarget(input, rootDir, identity, dependencies) && !isOwnedCriticVerdictTarget(input, rootDir, identity, dependencies);
+ }
+ 
+ // C68 D13 (A5, per-call half): the browser-verifier writes only the `Report path:` its briefing names, read at call time from the first user row of its own transcript (the path
+diff --git a/plugins/pipeline-core/lib/pins/a-critic-writes-only-its-own-verdict-path.test.mjs b/plugins/pipeline-core/lib/pins/a-critic-writes-only-its-own-verdict-path.test.mjs
+new file mode 100644
+index 000000000..9d1fc81c2
+--- /dev/null
++++ b/plugins/pipeline-core/lib/pins/a-critic-writes-only-its-own-verdict-path.test.mjs
+@@ -0,0 +1,224 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * Pin for pipeline.a-critic-writes-only-its-own-verdict-path (C72 W3-K3, criterion AC-264 closest accepted; intake row B17).
++ * Six Critics of one round returned prose and the Elephant authored their verdict files, so the recorded verdict was caller-authored. The Critic write
++ * confinement (DISPATCH-BUDGET-CRITIC-WRITE-CONFINED, lib/guard-dispatch-budget-part-1.mjs) admitted nothing but the notes file, so the Critic could not write
++ * its own verdict. It now also admits ONE more path: a Write (never Edit, never NotebookEdit) to EXACTLY the `verdictPath` named by the request of the round
++ * that owns the ONE claimed Critic packet of the Claude runner. Black box: a real `node guard-dispatch-budget.mjs` child per call over a hand-built claimed
++ * packet, round state and request (the on-disk shapes critic-round.mjs and the Source-return issuer read).
++ *
++ * What it pins: the exact path is admitted without creating the notes directory; every look-alike, a second open packet, no open packet, an unsafe or foreign
++ * `verdictPath`, a link, a hard link, Edit/NotebookEdit and a Goldfish stay refused; the notes file is still admitted; every other refusal is unchanged.
++ * What it does not pin: that the stop check validates the file (it validates the final message and the hand-back; `critic-round close` rewrites the file).
++ */
++import assert from "node:assert/strict";
++import { execFileSync, spawnSync } from "node:child_process";
++import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
++import { join } from "node:path";
++import { test } from "node:test";
++import { fileURLToPath } from "node:url";
++
++import { persistPendingDispatchBudgetBindings } from "../dispatch-budget-binding.mjs";
++import { dispatchBudgetBinding, dispatchBudgetLineForRole } from "../dispatch-policy.mjs";
++import { applyGovernanceScopeDecision, planGovernanceScopeDecision } from "../governance-scope.mjs";
++import { PACKET_SCHEMA, SESSION_PACKET_BINDING_SCHEMA, bindingsFor, canonicalJson, recordBody, sha256 } from "../critic-packet-preflight-read.mjs";
++
++const PLUGIN_ROOT = fileURLToPath(new URL("../..", import.meta.url));
++const REPO_ROOT = join(PLUGIN_ROOT, "..", "..");
++const GUARD = join(PLUGIN_ROOT, "hooks", "guard-dispatch-budget.mjs");
++const CRITIC = "pipeline-core:critic";
++const GOLDFISH = "pipeline-core:goldfish-implementor";
++const IS_WINDOWS = process.platform === "win32";
++const HOST_LIMIT = "host limitation: needs POSIX directory mode bits, directory symlinks or hard links (Linux/WSL run)";
++const PACKET = "5".repeat(32), OTHER_PACKET = "6".repeat(32);
++const ID = "crit1";
++const VERDICT = "scratch/critic-briefing/f1/verdict.json";
++const notesRel = `scratch/dispatch/critic-${ID}/critic-notes.md`;
++
++const scratchBase = join(REPO_ROOT, "scratch");
++mkdirSync(scratchBase, { recursive: true });
++const roots = [];
++process.on("exit", () => { for (const r of roots) { try { rmSync(r, { recursive: true, force: true }); } catch { /* best effort */ } } });
++
++function addPacket(root, packetId, runner = "claude") {
++  const controlRoot = join(root, ".git", "agent-pipeline", "critic-packets");
++  mkdirSync(controlRoot, { recursive: true, mode: 0o700 });
++  chmodSync(join(root, ".git", "agent-pipeline"), 0o700);
++  chmodSync(controlRoot, 0o700);
++  const packetDir = join(controlRoot, packetId);
++  mkdirSync(packetDir, { mode: 0o700 });
++  const packet = { schema: PACKET_SCHEMA, packetId, diffPaths: [], governance: {}, route: { runner, adapter: "session-functional-equivalent" },
++    request: { sessionBinding: { schema: SESSION_PACKET_BINDING_SCHEMA, sessionId: `session-${packetId.slice(0, 4)}`, preflightSha256: "a".repeat(64), assurance: "functional-equivalent-read-only; OS isolation not asserted", freshContext: true, historyInherited: false, mayDelegate: false } } };
++  packet.bindings = bindingsFor(packet);
++  const packetDigest = sha256(canonicalJson(packet));
++  const put = (name, value) => writeFileSync(join(packetDir, name), canonicalJson(value), { mode: 0o600 });
++  put("packet.json", packet);
++  put("state.json", recordBody(packet, 2, "0".repeat(64), "claimed", {}, new Date().toISOString()));
++  put("claim.json", { packetDigest, timestamp: new Date().toISOString() });
++  put("session-admission.json", { packetId, packetDigest, sessionId: `session-${packetId.slice(0, 4)}` });
++}
++
++/** One round folder: `round.json` plus the request it names; the request's verdictPath is the one under test. */
++function addRound(root, folder, { packetId = PACKET, verdictPath = `scratch/critic-briefing/${folder}/verdict.json`, runner = "claude" } = {}) {
++  const dir = join(root, "scratch", "critic-briefing", folder);
++  mkdirSync(dir, { recursive: true });
++  const requestPath = `scratch/critic-briefing/${folder}/finalization-request.json`;
++  writeFileSync(join(root, requestPath), `${JSON.stringify({ packetId, verdictPath })}\n`);
++  const round = { schema: "pipeline.critic-round.v1", packetId, requestPath, briefings: [`scratch/critic-briefing/${folder}/critic.briefing.md`], runner, createdAt: "2026-11-29T00:00:00.000Z" };
++  writeFileSync(join(dir, "round.json"), `${JSON.stringify(round)}\n`);
++}
++
++/** A governance-enrolled throw-away repo with a Critic native binding for agent `crit1`, one claimed Claude packet and its round (verdictPath as given). */
++function criticRoot({ packet = true, round = {} } = {}) {
++  const root = mkdtempSync(join(scratchBase, "critic-verdict-pin-"));
++  roots.push(root);
++  execFileSync("git", ["init", "--quiet"], { cwd: root });
++  const plan = planGovernanceScopeDecision({ rootDir: root, decision: "enroll", by: "Critic verdict pin fixture" });
++  assert.equal(applyGovernanceScopeDecision(plan, { activate: true, planSha256: plan.planSha256 }).state, "active");
++  const binding = dispatchBudgetBinding({ subagentType: CRITIC, prompt: dispatchBudgetLineForRole(CRITIC), pluginRoot: PLUGIN_ROOT });
++  assert.equal(binding.status, "prepared");
++  const toolUseId = `toolu-critic-verdict-${Date.now()}`;
++  const persisted = persistPendingDispatchBudgetBindings({ commonDir: join(root, ".git"), toolUseId, bindings: [{ agentType: "critic", baseCalls: binding.baseCalls, maxTurns: binding.maxTurns, effectiveCap: binding.effectiveCap }] });
++  assert.equal(persisted.status, "prepared");
++  const metaDir = join(root, "parent-session", "subagents");
++  mkdirSync(metaDir, { recursive: true });
++  writeFileSync(join(metaDir, `agent-${ID}.meta.json`), JSON.stringify({ agentType: CRITIC, description: "x", toolUseId, spawnDepth: 1 }));
++  if (packet) addPacket(root, PACKET);
++  if (round !== null) addRound(root, "f1", round);
++  return root;
++}
++
++function call(root, toolName, toolInput, { agentId = ID, agentType = CRITIC } = {}) {
++  const payload = { session_id: "verdict-pin-session", transcript_path: join(root, "parent-session.jsonl"), tool_name: toolName, tool_input: toolInput, agent_id: agentId, agent_type: agentType };
++  const res = spawnSync(process.execPath, [GUARD], { input: JSON.stringify(payload), encoding: "utf8", timeout: 60000, cwd: root, env: { ...process.env, CLAUDE_PROJECT_DIR: root } });
++  return { status: res.status, stderr: res.stderr ?? "", stdout: res.stdout ?? "" };
++}
++const write = (root, rel, opts) => call(root, "Write", { file_path: join(root, rel), content: "{}\n" }, opts);
++const CONFINED = /DISPATCH-BUDGET-CRITIC-WRITE-CONFINED/u;
++const notesDir = (root) => join(root, "scratch", "dispatch", `critic-${ID}`);
++
++test("own verdict path: the Critic's Write to exactly its request's verdictPath is admitted and creates no notes directory", () => {
++  const root = criticRoot();
++  const res = write(root, VERDICT);
++  assert.equal(res.status, 0, `own verdict write refused (exit ${res.status}): ${res.stderr}`);
++  assert.equal(existsSync(notesDir(root)), false, "a verdict write must not create the notes directory or its receipt");
++});
++
++test("own verdict path: a foreign directory at the notes target does not block the verdict write; the notes file itself is still admitted and still guarded", () => {
++  const root = criticRoot();
++  mkdirSync(notesDir(root), { recursive: true });
++  assert.equal(write(root, VERDICT).status, 0, "the verdict lane never touches the notes directory");
++  const notes = write(root, notesRel);
++  assert.equal(notes.status, 2, "the foreign notes directory is still refused for the notes file");
++  assert.match(notes.stderr, /DISPATCH-BUDGET-CRITIC-NOTES-UNAVAILABLE/u);
++  const fresh = criticRoot();
++  assert.equal(write(fresh, notesRel).status, 0, "the notes file is still admitted");
++  assert.ok(existsSync(notesDir(fresh)));
++});
++
++for (const [label, relOf] of [
++  ["the .bak sibling", () => `${VERDICT}.bak`],
++  ["another file in the round folder", () => "scratch/critic-briefing/f1/other.json"],
++  ["the request file itself", () => "scratch/critic-briefing/f1/finalization-request.json"],
++  ["the round state", () => "scratch/critic-briefing/f1/round.json"],
++  ["the round folder (a directory)", () => "scratch/critic-briefing/f1"],
++  ["a deeper path under the verdict path", () => `${VERDICT}/deeper.json`],
++  ["a repository file", () => "README.md"],
++  ["another folder's verdict path", () => "scratch/critic-briefing/f2/verdict.json"],
++  ["the dispatch record", () => "evidence/dispatch-record-x.json"],
++]) {
++  test(`look-alike refusal: ${label} stays DISPATCH-BUDGET-CRITIC-WRITE-CONFINED`, () => {
++    const root = criticRoot();
++    addRound(root, "f2", { packetId: OTHER_PACKET }); // a round whose packet is not claimed
++    const res = write(root, relOf());
++    assert.equal(res.status, 2, `must be refused: ${res.stdout}`);
++    assert.match(res.stderr, CONFINED);
++  });
++}
++
++test("only a Write is admitted: Edit and NotebookEdit of the verdict path stay confined", () => {
++  const root = criticRoot();
++  const edit = call(root, "Edit", { file_path: join(root, VERDICT), old_string: "a", new_string: "b" });
++  assert.equal(edit.status, 2);
++  assert.match(edit.stderr, CONFINED);
++  const notebook = call(root, "NotebookEdit", { notebook_path: join(root, VERDICT), new_source: "x" });
++  assert.equal(notebook.status, 2);
++  assert.match(notebook.stderr, CONFINED);
++});
++
++test("fail closed on the packet: no claimed packet, two claimed packets and a Codex packet admit no verdict write", () => {
++  const none = criticRoot({ packet: false });
++  assert.match(write(none, VERDICT).stderr, CONFINED, "no claimed packet");
++  const two = criticRoot();
++  addPacket(two, OTHER_PACKET);
++  addRound(two, "f2", { packetId: OTHER_PACKET });
++  assert.match(write(two, VERDICT).stderr, CONFINED, "two claimed packets are ambiguous");
++  const codex = criticRoot({ packet: false });
++  addPacket(codex, PACKET, "codex");
++  assert.match(write(codex, VERDICT).stderr, CONFINED, "a Codex packet is no Claude Critic's packet");
++});
++
++test("fail closed on the round: no round state, a runner or packet that disagrees, and two rounds for the one packet admit no verdict write", () => {
++  assert.match(write(criticRoot({ round: null }), VERDICT).stderr, CONFINED, "no round state");
++  assert.match(write(criticRoot({ round: { runner: "codex" } }), VERDICT).stderr, CONFINED, "the round names another runner");
++  const mismatch = criticRoot({ round: { packetId: OTHER_PACKET } });
++  assert.match(write(mismatch, VERDICT).stderr, CONFINED, "the round's packet is not the claimed one");
++  const twice = criticRoot();
++  addRound(twice, "f2", { packetId: PACKET });
++  assert.match(write(twice, VERDICT).stderr, CONFINED, "two rounds name the one claimed packet: ambiguous");
++  assert.match(write(twice, "scratch/critic-briefing/f2/verdict.json").stderr, CONFINED);
++});
++
++for (const [label, verdictPath] of [
++  ["an absolute path", "/tmp/verdict.json"],
++  ["a parent traversal", "scratch/../README.json"],
++  ["a path under .git", ".git/verdict.json"],
++  ["a plugin source file", "plugins/pipeline-core/lib/x.json"],
++  ["a dispatch record", "evidence/dispatch-record-x.json"],
++  ["a non-JSON file", "scratch/critic-briefing/f1/verdict.txt"],
++  ["a Windows drive path", "C:/verdict.json"],
++]) {
++  test(`an unsafe verdictPath in the request admits nothing: ${label}`, () => {
++    const root = criticRoot({ round: { verdictPath } });
++    const res = write(root, verdictPath.startsWith("/") || /^[A-Za-z]:/u.test(verdictPath) ? verdictPath.replace(/^[A-Za-z]:/u, "") : verdictPath);
++    assert.equal(res.status, 2, res.stdout);
++    assert.match(res.stderr, CONFINED);
++  });
++}
++
++for (const [label, verdictPath] of [
++  ["a parent segment after specs/ (escapes to the dispatch records)", "specs/../evidence/dispatch-record-x.json"],
++  ["a parent segment deeper in", "scratch/critic-briefing/../../evidence/dispatch-record-y.json"],
++  ["a leading-dot segment", "scratch/.hidden/verdict.json"],
++  ["a specs segment with a leading dot", "specs/.x/evidence/verdict.json"],
++  ["the round's own request file", "scratch/critic-briefing/f1/finalization-request.json"],
++  ["the round's own state file", "scratch/critic-briefing/f1/round.json"],
++]) {
++  test(`a verdictPath that could rewrite the Critic's own binding or escape the folder is never admitted, even written with the same relative file_path: ${label}`, () => {
++    const root = criticRoot({ round: { verdictPath } });
++    const res = call(root, "Write", { file_path: verdictPath, content: "{}\n" });
++    assert.equal(res.status, 2, res.stdout);
++    assert.match(res.stderr, CONFINED);
++    const abs = write(root, verdictPath);
++    assert.equal(abs.status, 2, "and not as an absolute path either");
++  });
++}
++
++test("a hard-linked verdict file and a symlinked round folder are never admitted", { skip: IS_WINDOWS ? HOST_LIMIT : false }, () => {
++  const hard = criticRoot();
++  writeFileSync(join(hard, "scratch", "elsewhere.json"), "{}\n");
++  linkSync(join(hard, "scratch", "elsewhere.json"), join(hard, VERDICT));
++  assert.match(write(hard, VERDICT).stderr, CONFINED, "a multiply linked file");
++  const linked = criticRoot({ round: null });
++  mkdirSync(join(linked, "elsewhere"), { recursive: true });
++  mkdirSync(join(linked, "scratch", "critic-briefing"), { recursive: true });
++  symlinkSync(join(linked, "elsewhere"), join(linked, "scratch", "critic-briefing", "f1"), "dir");
++  assert.equal(existsSync(join(linked, "scratch", "critic-briefing", "f1", "round.json")), false);
++  assert.match(write(linked, VERDICT).stderr, CONFINED, "a symlinked folder");
++});
++
++test("a Goldfish never gets the verdict lane: the confinement is the Critic's only", () => {
++  const root = criticRoot();
++  const res = write(root, VERDICT, { agentType: GOLDFISH });
++  assert.doesNotMatch(res.stderr, /DISPATCH-BUDGET-CRITIC/u);
++});
+diff --git a/plugins/pipeline-core/lib/pins/critic-receipt-carries-the-loaded-ruleset-id.test.mjs b/plugins/pipeline-core/lib/pins/critic-receipt-carries-the-loaded-ruleset-id.test.mjs
+index 573d43fbb..1cd30830a 100644
+--- a/plugins/pipeline-core/lib/pins/critic-receipt-carries-the-loaded-ruleset-id.test.mjs
++++ b/plugins/pipeline-core/lib/pins/critic-receipt-carries-the-loaded-ruleset-id.test.mjs
+@@ -5,14 +5,19 @@
+  * order the dispatch record uses (loaded identity, installed identity, content hash of the loaded plugin root).
+  *
+  * What this pins: the resolver order, its refusal-free failure (null, never a throw), and that the rendered briefing and envelope carry that id.
+- * What it does not pin: the packet's `ruleset.oid` (the receipt field). It must stay an object id of the repository's format
+- * (critic-packet-checkout.mjs assertOid), so the receipt change is a follow-up that needs critic-packet-preflight.mjs.
++ * W3-K3 (receipt half): `ruleset.oid` stays an object id of the repository's format (critic-packet-checkout.mjs assertOid); the loaded id is its OWN packet field `ruleset.id`
++ * (critic-packet-preflight.mjs `rulesetId`, put there by `admit`) and its own result field `rulesetId`; the resolver is one function (lib/critic-packet-checkout.mjs).
++ * What it does not pin: a `rulesetId` key of the consumed RECEIPT: its closed key set is validated by lib/session-critic-finalizer-read.mjs (outside the W3-K3 scope), a follow-up.
+  */
+ import { test } from "node:test";
+ import assert from "node:assert/strict";
+ import { readFileSync } from "node:fs";
+ import { fileURLToPath } from "node:url";
+-import { loadedRulesetId, renderCriticBriefings } from "../critic-briefing-build.mjs";
++import { loadedRulesetId, renderCriticBriefings, rulesetIdFromObservation as criticBriefingRulesetIdFromObservation } from "../critic-briefing-build.mjs";
++import { rulesetIdFromObservation } from "../critic-packet-checkout.mjs";
++import { SESSION_CRITIC_ASSURANCE } from "../session-critic-finalizer-read.mjs";
++import { SESSION_PACKET_BINDING_SCHEMA } from "../critic-packet-preflight-read.mjs";
++import { validateResult } from "../critic-session-result.mjs";
+ 
+ const TEMPLATE = readFileSync(fileURLToPath(new URL("../../templates/prompts/critic-review.md", import.meta.url)), "utf8");
+ const BASE = "a".repeat(40);
+@@ -46,3 +51,45 @@ test("C55 the rendered briefing and envelope carry the id the printed preflight
+   assert.ok(resolved.includes(`ruleset-sha: ${INSTALLED.slice(0, 12)}`), "with a root and no id given, the builder resolves the loaded id itself");
+   assert.ok(render("claude", {}).includes("Ruleset SHA: bbbbbbbbbbbb"), "no root and no id: the packet value stays, a stated limit and not a silent change");
+ });
++
++// --- C72 W3-K3 (C55 receipt half): ONE resolver, the packet and the result carry the id as a field of their own, the Claude Critic prompt names it. ---
++
++test("W3-K3 the one shared resolver: rulesetIdFromObservation takes the loaded, then the installed identity, then the content hash, and names which; nothing yields null and never throws", () => {
++  const snapshot = () => ({ contentSha256: CONTENT });
++  const from = (rulesetSource, pluginRoot = "/plugin", snap = snapshot) => rulesetIdFromObservation({ rulesetSource, pluginRoot }, { snapshot: snap });
++  assert.deepEqual(from({ loadedIdentity: identity(LOADED), installedIdentity: identity(INSTALLED) }), { id: LOADED, source: "loaded" });
++  assert.deepEqual(from({ loadedIdentity: { status: "unavailable" }, installedIdentity: identity(INSTALLED) }), { id: INSTALLED, source: "installed" });
++  assert.deepEqual(from({ loadedIdentity: { status: "unavailable" } }), { id: CONTENT, source: "content-hash" });
++  assert.deepEqual(from({ loadedIdentity: identity("not-a-sha") }, ""), { id: null, source: null });
++  assert.deepEqual(from({}, "/plugin", () => { throw new Error("no source"); }), { id: null, source: null });
++  assert.deepEqual(rulesetIdFromObservation(undefined, { snapshot }), { id: null, source: null });
++  assert.equal(loadedRulesetId("/r", { observe: () => ({ rulesetSource: { loadedIdentity: identity(LOADED) } }) }), LOADED, "the briefing resolver is this same function");
++});
++
++test("W3-K3 the dispatch record's resolver and the Critic briefing's resolver are one function (the loaded/installed/content-hash order is written once), and the host prompt names the packet's loaded id", () => {
++  const read = (rel) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
++  const support = read("../../scripts/dispatch-briefing-support-2.mjs");
++  assert.match(support, /import \{ rulesetIdFromObservation \} from "\.\.\/lib\/critic-packet-checkout\.mjs"/u, "the dispatch record resolves through the shared export");
++  assert.equal(criticBriefingRulesetIdFromObservation, rulesetIdFromObservation, "the Critic briefing re-exports the same function, not a copy");
++  assert.doesNotMatch(support, /contentSha256/u, "the content-hash step is no longer repeated there");
++  assert.match(support, /DBG-RULESET-LOCK-HELD/u, "its registry-lock wait and refusal stay where they were");
++  assert.match(read("../../scripts/critic-claude-host.mjs"), /Ruleset SHA: \$\{packet\.ruleset\.id \?\? packet\.ruleset\.oid\}/u, "the Claude Critic's dispatch metadata names the loaded id when the packet carries one");
++});
++
++test("W3-K3 the result binds packet.ruleset.id as its own field: present on both and equal, or absent on both; rulesetSha stays the object id", () => {
++  const sessionBinding = { schema: SESSION_PACKET_BINDING_SCHEMA, sessionId: "session-w3k3", preflightSha256: "a".repeat(64), assurance: SESSION_CRITIC_ASSURANCE, freshContext: true, historyInherited: false, mayDelegate: false };
++  const packetOf = (ruleset) => ({ packetId: "5".repeat(32), request: { sessionBinding }, route: { projectionDigest: sessionBinding.preflightSha256, assurance: SESSION_CRITIC_ASSURANCE },
++    candidate: { base: BASE, commit: HEAD, tree: "c".repeat(40) }, diff: { base: BASE, commit: HEAD, sha256: "d".repeat(64) }, ruleset });
++  const resultOf = (packet, extra = {}) => ({ schema: "pipeline.session-critic-result.v1", packetId: packet.packetId, packetDigest: "e".repeat(64), session: { id: "session-w3k3", freshContext: true, historyInherited: false, mayDelegate: false },
++    candidate: packet.candidate, reviewRange: { base: BASE, commit: HEAD, diffSha256: "d".repeat(64) }, rulesetSha: packet.ruleset.oid, assurance: SESSION_CRITIC_ASSURANCE,
++    verdict: { findings: [], deliberately_not_flagged: ["x"], trajectory_verdict: "consistent", trajectory_evidence: "e", briefing_violations: [], pass: true }, ...extra });
++  const withId = packetOf({ oid: HEAD, objectFormat: "sha1", id: LOADED });
++  const bare = packetOf({ oid: HEAD, objectFormat: "sha1" });
++  const accepts = (packet, result) => { try { return validateResult(result, packet, "e".repeat(64)) === result; } catch { return false; } };
++  assert.equal(accepts(bare, resultOf(bare)), true, "an old packet and result: unchanged");
++  assert.equal(accepts(withId, resultOf(withId, { rulesetId: LOADED })), true, "both carry the id");
++  assert.equal(accepts(withId, resultOf(withId)), false, "the packet names an id the result leaves out");
++  assert.equal(accepts(withId, resultOf(withId, { rulesetId: INSTALLED })), false, "another id");
++  assert.equal(accepts(bare, resultOf(bare, { rulesetId: LOADED })), false, "an id the packet never carried");
++  assert.equal(accepts(withId, resultOf(withId, { rulesetId: LOADED, rulesetSha: LOADED })), false, "the object id is not overloaded with the loaded id");
++});
+diff --git a/plugins/pipeline-core/lib/review-admission-read.mjs b/plugins/pipeline-core/lib/review-admission-read.mjs
+index 354decd19..6b0776286 100644
+--- a/plugins/pipeline-core/lib/review-admission-read.mjs
++++ b/plugins/pipeline-core/lib/review-admission-read.mjs
+@@ -248,9 +248,27 @@ export function resolvedCriticAddendumFinding(root, entry, addendumEntry, option
+  * publication (D212 C). Additive export; shares resolvedCriticAddendumFinding with every other consumer.
+  */
+ export function criticAddendumBindingFinding({ root, addendum, record, recordBytes, options = {} } = {}) {
+-  return resolvedCriticAddendumFinding(root,
++  const finding = resolvedCriticAddendumFinding(root,
+     { path: addendum.recordPath, bytes: recordBytes, record },
+     { path: criticDispositionAddendumPath(addendum.taskId), addendum }, options);
++  // Only the receipt-identity mismatch gets the hint (the coordinator probes every receipt per record and discards the text of each miss: no git call for those).
++  return finding === null ? null : finding.endsWith(RECEIPT_IDENTITY_MISMATCH) ? `${finding}${boundReceiptHint(root, addendum, options)}` : finding;
++}
++
++/**
++ * C72 W3-K3 (B22): a refusal of an addendum names the consumed receipt of the packet it points at (reviewed candidate and receipt digest), so the digest is not dug out of the lineage files by hand. The binding rule
++ * itself is unchanged and shared (a dispatch covered by a split round finalized under another task id binds through that round's receipt when its commit lies in the reviewed range). Empty when no receipt can be read.
++ */
++const RECEIPT_IDENTITY_MISMATCH = "Critic addendum does not match a passed, consumed, task-bound Critic receipt";
++function boundReceiptHint(root, addendum, options) {
++  try {
++    const readBound = options.readBoundCriticReceipt ?? ((input, deps) => readBoundConsumedCriticReceipt(input, deps));
++    const gitCommonDir = resolve(root, readGit(root, ["rev-parse", "--git-common-dir"], options));
++    const tree = readGit(root, ["rev-parse", "--verify", `${addendum.reviewCandidateCommit}^{tree}`], options);
++    const bound = readBound({ gitCommonDir, criticPacketId: addendum.criticPacketId, candidate: { commit: addendum.reviewCandidateCommit, tree } }, undefined);
++    if (typeof bound?.criticReceiptSha256 !== "string" || typeof bound?.critic?.candidate?.commit !== "string") return "";
++    return `. The consumed receipt of packet ${addendum.criticPacketId} binds reviewCandidateCommit ${bound.critic.candidate.commit} with criticReceiptSha256 ${bound.criticReceiptSha256}; the addendum of a dispatch covered by that round names exactly these values`;
++  } catch { return ""; }
+ }
+ 
+ /** Single-record readback for authorship consumers; does not waive corpus coverage. */
+diff --git a/plugins/pipeline-core/scripts/critic-claude-host.mjs b/plugins/pipeline-core/scripts/critic-claude-host.mjs
+index 43abecd33..da537d51c 100644
+--- a/plugins/pipeline-core/scripts/critic-claude-host.mjs
++++ b/plugins/pipeline-core/scripts/critic-claude-host.mjs
+@@ -74,9 +74,10 @@ function promptFor(packet) {
+   return `${dispatchBudgetLineForRole("critic")}\n${canonicalJson({
+     schema: "pipeline.claude-critic-prompt.v1",
+     packetId: packet.packetId,
+-    rulesetSha: packet.ruleset.oid,
++    // C72 W3-K3 (C55): the loaded ruleset id when the packet carries one (the id the briefing names), else the object id of old packets; never the candidate where an id exists.
++    rulesetSha: packet.ruleset.id ?? packet.ruleset.oid,
+     selectedModel: packet.route.modelTier,
+-    dispatchMetadata: `Ruleset SHA: ${packet.ruleset.oid}; selected model: ${packet.route.modelTier}`,
++    dispatchMetadata: `Ruleset SHA: ${packet.ruleset.id ?? packet.ruleset.oid}; selected model: ${packet.route.modelTier}`,
+     candidate: { ...packet.candidate },
+     diff: { ...packet.diff },
+     references: refs(packet),
+diff --git a/plugins/pipeline-core/scripts/critic-packet-preflight.mjs b/plugins/pipeline-core/scripts/critic-packet-preflight.mjs
+index 42ce69880..25203d4c2 100644
+--- a/plugins/pipeline-core/scripts/critic-packet-preflight.mjs
++++ b/plugins/pipeline-core/scripts/critic-packet-preflight.mjs
+@@ -231,6 +231,8 @@ export function prepareCandidatePacket(options, { now = new Date(), nonce = rand
+     const base = assertOid(options.baseCommit, objectFormat, "baseCommit");
+     const candidate = assertOid(options.candidateCommit, objectFormat, "candidateCommit");
+     const rulesetOid = assertOid(options.rulesetOid, objectFormat, "rulesetOid");
++    // C72 W3-K3 (C55): the loaded ruleset id (64 hex, a content id, never an object id) is its own field next to the object id; absent unless the caller resolved one.
++    if (options.rulesetId !== undefined && !(typeof options.rulesetId === "string" && SHA256.test(options.rulesetId))) fail("CPP-ARGUMENT", "rulesetId must be a 64-hex ruleset content id.");
+     const signedImportAnchor = options.signedQualityImportAnchor === undefined
+       ? undefined : normalizeCoordinatorOnly({ signedQualityImportAnchor: options.signedQualityImportAnchor }, { base, commit: candidate }).signedQualityImportAnchor;
+     const reviewAdmission = signedImportAnchor === undefined
+@@ -326,7 +328,7 @@ export function prepareCandidatePacket(options, { now = new Date(), nonce = rand
+         trigger: options.trigger ?? "T1",
+         ...(sessionBinding === undefined ? {} : { sessionBinding }),
+       },
+-      ruleset: { oid: rulesetOid, objectFormat },
++      ruleset: { oid: rulesetOid, objectFormat, ...(options.rulesetId === undefined ? {} : { id: options.rulesetId }) },
+       route,
+       candidate: { base, commit: candidate, tree: candidateTree },
+       diff,
+diff --git a/plugins/pipeline-core/scripts/critic-packet-preflight.test.mjs b/plugins/pipeline-core/scripts/critic-packet-preflight.test.mjs
+index 0b0340fdf..70c844eb9 100644
+--- a/plugins/pipeline-core/scripts/critic-packet-preflight.test.mjs
++++ b/plugins/pipeline-core/scripts/critic-packet-preflight.test.mjs
+@@ -323,14 +323,14 @@ check("binds an admissible closed Nova A5 lineage at claim and rejects a forged
+     const records = String(probe.output[3]).trim().split("\n").map((line) => JSON.parse(line));
+     const disposed = records.filter((record) => record.event === "DISPOSED");
+     assert.equal(records[0].event, "DECLARED");
+-    assert.equal(records[0].caseCount, 20);
+-    assert.equal(disposed.length, 20);
++    assert.equal(records[0].caseCount, 21); // 20 + the W3-K3 ruleset-id case
++    assert.equal(disposed.length, 21);
+     assert.equal(disposed.find((record) => record.id === "CPP02")?.disposition, "fail");
+     assert.equal(disposed.find((record) => record.id === "CPP09")?.disposition, "pass");
+     assert.equal(disposed.find((record) => record.id === "CPP10")?.disposition, "pass");
+-    assert.deepEqual(records.at(-1).counts, { pass: 19, fail: 1, skip: 0, todo: 0 });
+-    assert.equal(records.at(-1).declaredCount, 20);
+-    assert.equal(records.at(-1).disposedCount, 20);
++    assert.deepEqual(records.at(-1).counts, { pass: 20, fail: 1, skip: 0, todo: 0 });
++    assert.equal(records.at(-1).declaredCount, 21);
++    assert.equal(records.at(-1).disposedCount, 21);
+   }
+ });
+ 
+@@ -633,7 +633,24 @@ check("behind a follower a forged capture header, a non-evidence head and a diag
+   } finally { rmSync(f.root, { recursive: true, force: true }); }
+ });
+ 
+-assert.equal(cases.length, 20,"the complete candidate packet corpus must be registered before execution begins");
++// C72 W3-K3 (C55 receipt half, AC-264 closest accepted criterion): the loaded ruleset id is its own packet field next to the object id, never put into it.
++check("carries the loaded ruleset id as ruleset.id next to the object id, omits it without one, and refuses a value that is not a 64-hex id", () => {
++  const f = fixture();
++  try {
++    const plain = prepareCandidatePacket(options(f, "1".repeat(32)), { now: new Date("2026-07-18T12:00:00.000Z"), nonce: () => Buffer.alloc(32, 50) });
++    assert.deepEqual(Object.keys(plain.packet.ruleset), ["oid", "objectFormat"], "no id given: the packet shape is exactly the old one");
++    const id = "9".repeat(64);
++    const carried = prepareCandidatePacket({ ...options(f, "2".repeat(32)), rulesetId: id }, { now: new Date("2026-07-18T12:00:00.000Z"), nonce: () => Buffer.alloc(32, 51) });
++    assert.deepEqual(carried.packet.ruleset, { oid: f.candidate, objectFormat: "sha1", id }, "the object id stays the candidate's; the loaded id is its own field");
++    assert.equal(readFileSync(join(carried.packetDir, "packet.json"), "utf8").includes(id), true, "the field is part of the sealed packet, hence of its digest");
++    for (const bad of ["not-a-sha", "9".repeat(40), "G".repeat(64), 7]) {
++      assert.throws(() => prepareCandidatePacket({ ...options(f, "3".repeat(32)), rulesetId: bad }), expectCode("CPP-ARGUMENT"), `rulesetId ${String(bad)}`);
++      assert.equal(existsSync(join(f.control, "3".repeat(32))), false, "a refused id leaves no packet directory");
++    }
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
++assert.equal(cases.length, 21, "the complete candidate packet corpus must be registered before execution begins (20 + the W3-K3 ruleset-id case)");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs b/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
+index ec8cb7b56..589054a40 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
+@@ -9,6 +9,7 @@ import { readSettledPendingPreview } from "../lib/routine-repair.mjs";
+ import { createRequire } from "node:module";
+ import { readSpecAddenda } from "../lib/spec-addendum.mjs";
+ import { classifyCriticChangedPaths } from "../lib/critic-skip-decision.mjs";
++import { rulesetIdFromObservation } from "../lib/critic-packet-checkout.mjs";
+ import { AGENT_TYPES, ANTIGRAVITY_NATIVE_MODELS, BLOCK_CLOSE, BLOCK_OPEN, CANCEL_CLASSES, CANCEL_CLASS_HELP, COMMAND_CHECK_PREFIX, CONFIGURED_VERIFY_CHECK, CRITERION_ID_FORMS, CRITERION_SHAPES, DEFAULT_AGENTS_DIR, DISPATCH_BINDING_SCHEMA, DOCUMENT_CHECK_FILE, DOCUMENT_CHECK_PREFIX, DUTY_ROUTE_OF_AGENT, EFFORT_ESCALATION_ACTS, EFFORT_RANK, INTERFACE_VIEW_MAX_CONTRACTS, INTERFACE_VIEW_MAX_DEPENDENCIES, INTERFACE_VIEW_MAX_RESPONSIBILITY, ITEM_ID, MAINTENANCE_BINDING_SCHEMA, MAX_ALLOWED_PATHS, MAX_CRITERION_BYTES, NATIVE_GOLDFISH_HOST_DIRECTIVE, NATIVE_GOLDFISH_ITEM_BRIEFING_SCHEMA, OID, OTHER_PROVIDER_MODEL, RECON_NOTE_PREFIXES, REGISTRY_LOCK_WAIT_MS, RUNNERS, SHA, STOP_FAILURE_DIR, STOP_FAILURE_LEGACY_DIR, STOP_FAILURE_SCHEMA, VERIFY_COMMAND_ID, acceptedFamilyForms, activeFeatureIdFromState, budgetEnforcementFor, continuityAuthorityDriftRefusalText, continuityAuthorityDriftSources, defaultAntigravityRoute, defaultAntigravityRouteModel, defaultClaudeRoute, defaultCodexRoute, defaultGit, defaultIntegratedSliceIds, defaultQueueRow, defaultQueueRows, defaultRegistryLock, defaultRetireRegistryLock, defaultRunningDispatches, defaultSpecPathFromState, defaultStartedOwners, defaultStopFailures, evaluateCorrectionWavePolicy, evaluateDispatchModel, findCriterionOccurrences, findCriterionRows, hasDeliveredSliceOfItem, isCriterionId, isReconNotePath, listDirectoryFiles, loadMapBundle, maintenanceReadiness, maintenanceScopeRefusal, modelBelongsToFamily, observeContinuityAuthorityDrift, observePipelineStartPreflight, owningModules, parseAgentFrontmatter, parseDispatchSlice, parseMaintenanceCheckSpelling, parseNativeGoldfishBriefing, preflightInputFor, protectedBaselineRuleFor, readConsumerVerifyConfiguration, readRepoFile, refuse, requireAcceptedCriterion, resolveAgentModel, resolveAuthorityArtifactPath, resolveProtectedBaseline, scopesOverlap, sha256, sleepMs, snapshotPhysicalPluginRoot, stopFailureCauseText, toolBudgetFor, validRepoPath, validateItemDeliveryBriefing, validateParallelCorrectionScope, generatedPathCovers, isGeneratedPathList } from "./dispatch-briefing-support-1.mjs";
+ 
+ // C66 TM: the bound comes from the host-commit finalizer, loaded only when a build reaches the registry-lock wait: the public --help path reads no
+@@ -579,21 +580,17 @@ export function generateDispatchBinding(options, deps = {}) {
+       if (observationFault === "SDC-LOCK-HELD") refuse("DBG-RULESET-LOCK-HELD", `the session-authority registry lock was still contended when the ruleset identity was read again, so no fallback identity is taken; repair: retry this command`);
+     }
+   }
+-  if (identityStatus === "available" && typeof identity?.value === "string" && SHA.test(identity.value)) rulesetSha = identity.value;
++  // C72 W3-K3 (C55): the order itself (loaded, installed, content hash) is written once, in lib/critic-packet-checkout.mjs; the lock wait above and the refusals below stay here.
++  const resolvedRuleset = rulesetIdFromObservation(observation, { snapshot: snapshotPluginRoot });
++  if (resolvedRuleset.source === "loaded") rulesetSha = resolvedRuleset.id;
+   else {
+-    const installed = observation?.rulesetSource?.installedIdentity;
+-    if (installed?.status === "available" && typeof installed.value === "string" && SHA.test(installed.value)) {
+-      rulesetSha = installed.value;
++    if (resolvedRuleset.source === "installed") {
++      rulesetSha = resolvedRuleset.id;
+       rulesetFallback = "installedIdentity.value of the preflight ruleset source";
+       rulesetFallbackIsWarning = true; // a recorded identity, not proven to be the loaded plugin's own
+-    } else if (typeof observation?.pluginRoot === "string" && observation.pluginRoot !== "") {
+-      try {
+-        const snapshot = snapshotPluginRoot(observation.pluginRoot);
+-        if (typeof snapshot?.contentSha256 === "string" && SHA.test(snapshot.contentSha256)) {
+-          rulesetSha = snapshot.contentSha256;
+-          rulesetFallback = "content hash of the loaded plugin root (snapshotPhysicalPluginRoot, lib/public-core-observation.mjs)";
+-        }
+-      } catch { /* no source exists: refused below */ }
++    } else if (resolvedRuleset.source === "content-hash") {
++      rulesetSha = resolvedRuleset.id;
++      rulesetFallback = "content hash of the loaded plugin root (snapshotPhysicalPluginRoot, lib/public-core-observation.mjs)";
+     }
+     // The content hash of the loaded plugin root is a deterministic identity of that plugin (the only one a local-development
+     // install has): informational via `rulesetIdentitySource`, no warning. Only the lesser installed identity still warns.
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+index 5eef4ea2e..de9f61a46 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+@@ -43,7 +43,7 @@ export const PREPARE_DISPATCH_HELP = `Usage:
+        [--task-id <id>] [--prior-critic <path>] [--delta-request <path>] [--correction-input-bindings <file>] [--registration-commit <full commit id>] [--successor-of <feature-id>] [--model-id <model id>] [--critic-model <m> --critic-effort <e>] [--label <name> -- <check command> <args>]
+   node <plugin-root>/scripts/prepare-dispatch.mjs critic-round prepare --root <root> --spec <path> --base <ref> --candidate <full commit id> --model-id <id> --effort <effort>
+        [--route-id <id> --adapter <id> --provider <id> | --agent-type <type> on Codex] [--session-label <label>] [other critic flags, --label <name> -- <check command>]
+-  node <plugin-root>/scripts/prepare-dispatch.mjs critic-round close --root <root> --folder <folder> [--message-file <path>] [--allow-caller-authored-fallback] [--stage]
++  node <plugin-root>/scripts/prepare-dispatch.mjs critic-round close --root <root> --folder <folder> [--message-file <path>] [--allow-caller-authored-fallback] [--stage] [--release]
+   node <plugin-root>/scripts/prepare-dispatch.mjs critic-fill --root <root> --briefing <path> --fill NAME=value [--fill NAME=value]...
+   node <plugin-root>/scripts/prepare-dispatch.mjs critic-pointer --root <root> --briefing <final path>
+   node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <root> --feature <id> --prd <path> --spec <path> [--companion <path>]... [--previous <receipt>] [--previous-commit <sha>] [--out scratch/<file>.md]
+@@ -72,6 +72,7 @@ critic-round prepare: the whole round preparation in one run. It reuses the crit
+   scratch/critic-briefing/<folder>/round.json (a re-run reuses its packet id, so nothing is admitted twice) and prints one spawn instruction per briefing entry plus the close command.
+ critic-round close: collects the Critic's verdict (the verdict kept beside its Source return; --message-file only for a Codex round without one, then labelled caller-authored), writes it where the request names it and
+   finalizes through the finalizer; --allow-caller-authored-fallback stays the explicit opt-in and --stage stages exactly the printed paths. It prints the lineage commitPaths and never commits; a finished round answers with its recorded outcome.
++  --release (CGB-CONFLICT) releases this round's own stuck packet when it holds no Critic output (an output is recovered by the identical close, never discarded), so the prepare command can admit a fresh packet; it finalizes nothing.
+ critic-fill: the Claude route to hand a Critic its briefing as a verified pointer instead of retyping the ~12k-token file. --briefing is a draft the critic verb wrote
+   (scratch/critic-briefing/<folder>/critic[-<part>].briefing.md); every <FILL ...> slot needs one --fill NAME=value: MODEL_ID takes the concrete model id (one token, never
+   inherit) and EFFORT one of low, medium, high, xhigh, max. A value for no slot, an open slot, a value outside that vocabulary and a draft with a Codex slot are
+@@ -727,6 +728,7 @@ export function parsePrepareDispatchArgv(argv) {
+     if (verb === "goldfish" && flag === "--no-goldfish-running") { options.noGoldfishRunning = true; continue; }
+     if (flagKey === "critic-round close" && flag === "--allow-caller-authored-fallback") { options.allowCallerAuthoredFallback = true; continue; }
+     if (flagKey === "critic-round close" && flag === "--stage") { options.stage = true; continue; }
++    if (flagKey === "critic-round close" && flag === "--release") { options.release = true; continue; }
+     if (flag === "--print-template") { options.printTemplate = true; continue; }
+     const value = flags[index + 1];
+     if (value === undefined || value.startsWith("--")) return { error: `${flag} needs a value` };
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+index d27e4ddb6..ff3848a6a 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+@@ -1309,6 +1309,25 @@ test("C70-K the verbs are in the help and the argument parser: usage lines for p
+   assert.ok(bytes(repair) < REPAIR_LIMIT);
+ });
+ 
++// --- C72 W3-K3 (AC-264 closest accepted criterion; intake row B21/CGB-CONFLICT): `critic-round close --release` is a flag of the close verb and reaches closeCriticRound's typed release. ---
++
++test("C72 W3-K3: critic-round close takes --release (the typed release of a stuck packet), no other verb does, and the help names it", () => {
++  const parsed = parsePrepareDispatchArgv(["critic-round", "close", "--root", ROOT, "--folder", "f1", "--release"]);
++  assert.equal(parsed.error, undefined, "--release is a known flag of the close verb");
++  assert.equal(parsed.options.release, true);
++  assert.equal(parsePrepareDispatchArgv(["critic-round", "close", "--root", ROOT, "--folder", "f1"]).options.release, undefined, "never on by default");
++  assert.ok(parsePrepareDispatchArgv(["critic-round", "prepare", "--root", ROOT, "--release"]).error, "prepare takes no --release");
++  assert.ok(parsePrepareDispatchArgv(["goldfish", "--root", ROOT, "--release"]).error, "goldfish takes no --release");
++  assert.match(PREPARE_DISPATCH_HELP, /critic-round close --root <root> --folder <folder>[^\n]*\[--release\]/u);
++  const k = kClose({ runner: "claude" });
++  try {
++    const released = k.run(["--release"]);
++    assert.equal(released.stop?.code === "PREP-ARGUMENT", false, "the flag is parsed, not refused as an argument");
++    assert.equal(released.stop?.step, "release", "the close reached the release step (this fixture holds no packet, so the release itself refuses)");
++    assert.deepEqual(k.finalized, [], "a release never finalizes");
++  } finally { k.cleanup(); }
++});
++
+ // --- C72 W1-B (AC-264 closest accepted criterion; intake rows B5, C43): the preparation refusals name the valid values, the printed rerun carries the resolved task id, every printed Agent call carries its model. ---
+ 
+ test("C72 W1-B: a PREP-ARGUMENT refusal names the valid values of each flag it names (route, adapter, provider, effort, model), not only the flag names", () => {
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
+index d8bbcdad7..3c476d740 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
+@@ -28,6 +28,7 @@ import { SESSION_CRITIC_ASSURANCE, PACKET_ID, SHA256, OID, SAFE_ID, SessionCriti
+ import { criticPoExceptionDisplay, criticPoExceptionResultFields, runCriticPoExceptionVerb } from "../lib/critic-po-exception.mjs";
+ import { criticPoExceptionHostPorts, criticPoExceptionSignBlock, criticPoExceptionSignaturePurpose } from "../lib/critic-po-exception-host.mjs";
+ import { SESSION_CRITIC_RESULT_SCHEMA, assertVerdict, validateResult, receiptFor } from "../lib/critic-session-result.mjs";
++import { loadedRulesetId } from "../lib/critic-briefing-build.mjs";
+ import { CLI_HELP, EVENT_KEYS, GENERIC_BATCH_CORRECTION_REQUEST_SCHEMA, GENERIC_BATCH_REGISTRATION_REQUEST_SCHEMA, REQUEST_KEYS, REVIEW_KEYS, ROUTE_KEYS, SCF_REQUEST_SHAPE, SESSION_CRITIC_ADMISSION_RESULT_SCHEMA, SESSION_CRITIC_BATCH_RECOVERY_REQUEST_SCHEMA, SESSION_CRITIC_CLI_ERROR_SCHEMA, SESSION_CRITIC_EVIDENCE_INDEX_SCHEMA, SESSION_CRITIC_EXPORT_REQUEST_SCHEMA, SESSION_CRITIC_EXPORT_RESULT_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V2_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V3_SCHEMA, SESSION_CRITIC_FINALIZE_RESULT_SCHEMA, SESSION_CRITIC_RELEASE_REQUEST_SCHEMA, SESSION_CRITIC_TAKEOVER_INSPECT_REQUEST_SCHEMA, SESSION_CRITIC_TAKEOVER_SUPERSEDE_REQUEST_SCHEMA, SIGNED_IMPORT_REVIEW_ANCHOR_SCHEMA, SUCCESSOR_FEATURE_ID, actionIdentity, candidateFor, controlRootFor, featureReservationFor, genericBatchFor, genericCourseFor, originGate, readBoundedJson, readPhysicalRequest, rebindStaleRoute, repoPath, routeBindingMessage, routeDifferences, routeFor, selectedSessionCriticModelRole, sessionId, takeoverRequestRepair, takeoverTarget, takeoverVerbHelp } from "./session-critic-finalizer-cli-support.mjs";
+ 
+ export { GENERIC_BATCH_CORRECTION_REQUEST_SCHEMA, GENERIC_BATCH_REGISTRATION_REQUEST_SCHEMA, SESSION_CRITIC_ADMISSION_RESULT_SCHEMA, SESSION_CRITIC_BATCH_RECOVERY_REQUEST_SCHEMA, SESSION_CRITIC_CLI_ERROR_SCHEMA, SESSION_CRITIC_EVIDENCE_INDEX_SCHEMA, SESSION_CRITIC_EXPORT_REQUEST_SCHEMA, SESSION_CRITIC_EXPORT_RESULT_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V2_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V3_SCHEMA, SESSION_CRITIC_FINALIZE_RESULT_SCHEMA, SESSION_CRITIC_RELEASE_REQUEST_SCHEMA, SESSION_CRITIC_TAKEOVER_INSPECT_REQUEST_SCHEMA, SESSION_CRITIC_TAKEOVER_SUPERSEDE_REQUEST_SCHEMA, SIGNED_IMPORT_REVIEW_ANCHOR_SCHEMA, featureCourseInputFor, splitChildMissingMessage, takeoverIdentityDetail, takeoverVerbHelp } from "./session-critic-finalizer-cli-support.mjs";
+@@ -285,6 +286,8 @@ export function admitSessionCriticReview(options, deps = {}) {
+     baseCommit: candidateFor(preflight).base,
+     candidateCommit: preflight.candidate.commit,
+     rulesetOid: preflight.dispatch.reviewerInput.rulesetSha,
++    // C72 W3-K3 (C55): the loaded ruleset id (the one the Critic's briefing names), its own packet field next to the object id; none when it cannot be resolved (never a failure).
++    ...(() => { const rulesetId = (deps.rulesetIdFn ?? loadedRulesetId)(root); return typeof rulesetId === "string" ? { rulesetId } : {}; })(),
+     trigger: options.trigger ?? "T1",
+     route,
+     references: referencesFor(preflight, options.taskId, signedImportAnchor),
+@@ -340,6 +343,7 @@ function buildResult({ packet, packetDigest, session, verdict, independence, spl
+     candidate: { base: packet.candidate.base, commit: packet.candidate.commit, tree: packet.candidate.tree },
+     reviewRange: { base: packet.diff.base, commit: packet.diff.commit, diffSha256: packet.diff.sha256 },
+     rulesetSha: packet.ruleset.oid,
++    ...(packet.ruleset.id === undefined ? {} : { rulesetId: packet.ruleset.id }),
+     assurance: SESSION_CRITIC_ASSURANCE,
+     // C33A: a round-scope PO exception has no verdict; the fragment says what it is (lib/critic-po-exception.mjs).
+     ...(poException === undefined ? {} : { poException: poException.poException }),
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+index 26d9f1b3e..c3c4f8d2d 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+@@ -22,6 +22,7 @@ import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
+ import { readReservedGenericCriticBatchAdmission, registerGenericCriticBatch } from "../lib/critic-generic-batch.mjs";
+ import * as CGB from "../lib/critic-generic-batch.mjs";
+ import * as CCA from "../lib/critic-course-admission.mjs";
++import { criticAddendumBindingFinding } from "../lib/review-admission-read.mjs";
+ import { readBoundConsumedCriticReceipt, readConsumedCriticCourseResult } from "../lib/critic-verify-lifecycle.mjs";
+ import { preflightCriticDispatch, preflightCriticDispatchWithAdmitRequest } from "./critic-dispatch-preflight.mjs";
+ import { admitRequestPlaceholderPaths } from "../lib/session-critic-finalizer-read.mjs";
+@@ -324,6 +325,32 @@ test("prelaunch admission creates one claimed, digest-bound packet before the ve
+   } finally { cleanup(fx); }
+ });
+ 
++// C72 W3-K3 (C55 receipt half, AC-264 closest accepted criterion): the loaded ruleset id is its own packet and result field next to the object id.
++test("C72 W3-K3 admit puts the loaded ruleset id into the packet as ruleset.id (the object id stays the candidate's) and the finalized result carries it; without an id nothing changes", () => {
++  const fx = fixture();
++  try {
++    const id = "7".repeat(64);
++    const withId = registered(fx, { packetId: "8".repeat(32) });
++    admitSessionCriticReview(withId, { rulesetIdFn: () => id });
++    const controlRoot = controlRootOf(fx);
++    const packet = inspectClaimedSessionAdmission({ controlRoot, packetId: withId.packetId }).packet;
++    assert.deepEqual(packet.ruleset, { oid: fx.candidate, objectFormat: packet.ruleset.objectFormat, id }, "the loaded id is a field of its own; the object id is still the candidate");
++    assert.equal(finalizeSessionCriticReview(withId).status, "completed");
++    const consumed = readConsumedCandidateResult({ controlRoot, packetId: withId.packetId });
++    assert.equal(consumed.result.rulesetId, id, "the durable result names the loaded ruleset");
++    assert.equal(consumed.result.rulesetSha, fx.candidate, "rulesetSha keeps meaning the object id the packet binds");
++  } finally { cleanup(fx); }
++  const fy = fixture();
++  try {
++    const plain = registered(fy, { packetId: "6".repeat(32) });
++    admitSessionCriticReview(plain, { rulesetIdFn: () => null });
++    const plainPacket = inspectClaimedSessionAdmission({ controlRoot: controlRootOf(fy), packetId: plain.packetId }).packet;
++    assert.deepEqual(Object.keys(plainPacket.ruleset), ["oid", "objectFormat"], "no resolvable id: the packet shape is the old one");
++    assert.equal(finalizeSessionCriticReview(plain).status, "completed");
++    assert.equal(Object.hasOwn(readConsumedCandidateResult({ controlRoot: controlRootOf(fy), packetId: plain.packetId }).result, "rulesetId"), false);
++  } finally { cleanup(fy); }
++});
++
+ test("D60 (a) a first admit that fails after the claim is completed by the second admit without manual deletion", () => {
+   const fx = fixture();
+   try {
+@@ -4055,3 +4082,63 @@ test("C72-K1 chain B21: a request whose route differs from the admitted one is r
+     assert.deepEqual(closed.recovery.reboundRoute, [{ field: "modelTier", requested: "another-tier", admitted: options(fx).route.modelTier }]);
+   } finally { cleanup(fx); }
+ });
++
++// C72 W3-K3 (B22, AC-264 closest accepted criterion): a dispatch covered by a split round finalized under ANOTHER task id binds through the round's receipt, and a refusal names the receipt that does bind.
++test("C72 W3-K3 B22: criticAddendumBindingFinding binds a slice dispatch through a split round's receipt of another task id, and an unbound addendum is refused naming that receipt's packet and digest", () => {
++  const root = mkdtempSync(join(tmpdir(), "b22-split-"));
++  try {
++    const run = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
++    const taskId = "SLICE-A";
++    mkdirSync(join(root, "evidence"), { recursive: true });
++    writeFileSync(join(root, ".gitignore"), "/evidence/\n");
++    writeFileSync(join(root, "a.txt"), "base\n");
++    run("init", "-q");
++    run("add", ".gitignore", "a.txt");
++    run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "base");
++    const base = run("rev-parse", "HEAD");
++    writeFileSync(join(root, "slice.txt"), "slice\n");
++    run("add", "slice.txt");
++    run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "slice a");
++    const sliceCommit = run("rev-parse", "HEAD");
++    writeFileSync(join(root, "slice-b.txt"), "slice b\n");
++    run("add", "slice-b.txt");
++    run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "slice b");
++    const reviewCommit = run("rev-parse", "HEAD");
++    const trigger = { schema: CRITIC_TRIGGER_INPUT_SCHEMA, rigorLevel: 2, riskClass: "low", riskFlag: false, diff: { mechanical: false, architecture: false, guardrails: false, security: false } };
++    const record = { schema: "pipeline.dispatch-record.v3", taskId, agentType: "goldfish-implementor", model: "claude-sonnet-5", effort: "medium",
++      rulesetSha: "0.6.2+local", dispatcher: "Elephant", candidateCommit: sliceCommit, resultSha256: sha("Done."), outcome: "completed", commits: [sliceCommit],
++      log: [], report: { text: "Private prose.", changedFiles: ["slice.txt"] }, criticRequired: { schema: CRITIC_REQUIRED_SCHEMA, trigger, appliedRow: "T3" } };
++    const recordBytes = Buffer.from(`${JSON.stringify(record, null, 2)}\n`);
++    const criticBytes = "Disposition of the split round.\n";
++    writeFileSync(join(root, `evidence/dispatch-record-${taskId}.json`), recordBytes);
++    writeFileSync(join(root, `evidence/critic-${taskId}.md`), criticBytes);
++    const receiptSha256 = "c".repeat(64), packetId = "d".repeat(32);
++    const addendum = (over = {}) => ({ schema: CRITIC_DISPOSITION_ADDENDUM_SCHEMA, recordPath: `evidence/dispatch-record-${taskId}.json`, recordSha256: sha(recordBytes), taskId, candidateCommit: sliceCommit,
++      reviewCandidateCommit: reviewCommit, criticPacketId: packetId, criticReceiptSha256: receiptSha256,
++      criticEvidence: { schema: "pipeline.critic-evidence-reference.v1", taskId, candidateCommit: sliceCommit, path: `evidence/critic-${taskId}.md`, sha256: sha(criticBytes) }, ...over });
++    const bound = { packet: { request: { taskId: "SPLIT-ROUND" }, candidate: { commit: reviewCommit }, references: [] },
++      critic: { reviewPass: true, candidate: { commit: reviewCommit }, reviewRange: { base, commit: reviewCommit, diffSha256: "e".repeat(64) } }, criticReceiptSha256: receiptSha256 };
++    const options = { gitRead: (args) => run(...args), readBoundCriticReceipt: () => bound, readCourseHistory: () => null };
++    assert.equal(criticAddendumBindingFinding({ root, addendum: addendum(), record, recordBytes, options }), null, "the slice commit lies inside the split round's reviewed range: bound");
++    const unbound = criticAddendumBindingFinding({ root, addendum: addendum({ criticReceiptSha256: "f".repeat(64) }), record, recordBytes, options });
++    assert.match(unbound, /does not match a passed, consumed, task-bound Critic receipt/u, "the refusal itself is unchanged");
++    assert.ok(unbound.includes(packetId) && unbound.includes(receiptSha256) && unbound.includes(reviewCommit), `the refusal names the consumed receipt that binds: ${unbound}`);
++    // Variant 1: the round's packet carries its private local dispatch evidence (the current form, assurance null): the course binding still holds.
++    const local = { schema: "pipeline.critic-local-dispatch-evidence.v1", taskId: "SPLIT-ROUND", recordPath: "evidence/dispatch-record-SPLIT-ROUND.json", recordSha256: "a".repeat(64), sourceCandidateCommit: reviewCommit, reviewCandidateCommit: reviewCommit, assurance: null, snapshotId: "b".repeat(64) };
++    const withLocal = { ...bound, packet: { ...bound.packet, coordinatorOnly: { localDispatchEvidence: local } } };
++    assert.equal(criticAddendumBindingFinding({ root, addendum: addendum(), record, recordBytes, options: { ...options, readBoundCriticReceipt: () => withLocal } }), null, "with local dispatch evidence on the round's packet");
++    // Variant 2: the dispatch's commit IS the review candidate (the end of the range, not strictly inside it).
++    const recordB = { ...record, taskId: "SLICE-B", candidateCommit: reviewCommit, commits: [reviewCommit] };
++    const bytesB = Buffer.from(`${JSON.stringify(recordB, null, 2)}\n`);
++    writeFileSync(join(root, "evidence/dispatch-record-SLICE-B.json"), bytesB);
++    writeFileSync(join(root, "evidence/critic-SLICE-B.md"), criticBytes);
++    const addendumB = { ...addendum(), recordPath: "evidence/dispatch-record-SLICE-B.json", recordSha256: sha(bytesB), taskId: "SLICE-B", candidateCommit: reviewCommit,
++      criticEvidence: { schema: "pipeline.critic-evidence-reference.v1", taskId: "SLICE-B", candidateCommit: reviewCommit, path: "evidence/critic-SLICE-B.md", sha256: sha(criticBytes) } };
++    assert.equal(criticAddendumBindingFinding({ root, addendum: addendumB, record: recordB, recordBytes: bytesB, options }), null, "a dispatch at the review candidate itself");
++    // The hint is added for the receipt-identity mismatch only: another refusal (a commit outside the range) carries none and reads no receipt.
++    let receiptReads = 0;
++    const outside = criticAddendumBindingFinding({ root, addendum: addendum({ candidateCommit: base, criticEvidence: { ...addendum().criticEvidence, candidateCommit: base } }), record: { ...record, candidateCommit: base }, recordBytes, options: { ...options, readBoundCriticReceipt: () => { receiptReads += 1; return bound; } } });
++    assert.equal(typeof outside, "string");
++    assert.equal(outside.includes("consumed receipt of packet"), false, "no hint on a refusal that is not the receipt identity");
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
