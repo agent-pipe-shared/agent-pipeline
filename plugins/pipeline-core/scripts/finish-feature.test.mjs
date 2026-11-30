@@ -4061,3 +4061,171 @@ test("W3-CL2 C70: every open minor of every Critic round of the feature becomes 
     for (const name of items) assert.ok(result.commit.paths.includes(`backlog/items/${name}`), `${name} travels in the one close commit`);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
+
+// ---- C73 S5a (Claude and AGY greenfield 2026-11-30; AC-264 closest accepted criterion, PRD and Spec unchanged) -------------------------------------------------------------------
+// The report-only quality gaps are named where the human decides, the acceptance limit of the triage receipts is named before the first receipt, and the Pipeline's own transient run files never stop the close.
+const README_SKELETON_TEXT = "# Shop\n\nHow to start: Not filled yet.\n";
+const commitReadme = (f, text) => { writeFileSync(join(f.root, "README.md"), text); f.git("add", "--", "README.md"); f.git("commit", "-q", "-m", "docs: readme"); };
+
+test("C73 S5a (1): the signature stop names the report-only quality gaps in one line of the poNow sentence, the stop reason and a qualityGaps key; no gap, no line; nothing is refused", () => {
+  const f = signatureFixture();
+  try {
+    commitReadme(f, README_SKELETON_TEXT);
+    const asked = oneShotClose(f.input, { runCommand: withScanEvidence(f, []) });
+    assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(asked).slice(0, 400));
+    assert.deepEqual(asked.qualityGaps, ["README skeleton"]);
+    const poNow = asked.awaitSignature.poNow;
+    assert.match(poNow, /signing accepts: README skeleton/u);
+    assert.ok(poNow.indexOf("signing accepts") < poNow.indexOf("sign-intent"), "the gap line comes before the one signing command, which stays last");
+    assert.match(asked.stop.reason, /signing accepts: README skeleton/u);
+    assert.match(w2clCompact(asked).poNow, /signing accepts: README skeleton/u, "the compact stdout carries it as well");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+  const clean = signatureFixture();
+  try {
+    commitReadme(clean, "# Shop\n\nStart with `npm start`, test with `npm test`.\n");
+    const asked = oneShotClose(clean.input, { runCommand: withScanEvidence(clean, []) });
+    assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(asked).slice(0, 300));
+    assert.equal(asked.qualityGaps, undefined); assert.doesNotMatch(asked.awaitSignature.poNow, /signing accepts/u); assert.doesNotMatch(asked.stop.reason, /signing accepts/u);
+  } finally { rmSync(clean.root, { recursive: true, force: true }); }
+});
+
+test("C73 S5a (1): the merged-signature stop and the chat-mode question carry the same gap line; a filled README leaves both unchanged", () => {
+  const merged = mergedFixture();
+  try {
+    commitReadme(merged, README_SKELETON_TEXT);
+    const asked = oneShotClose(mergedInput(merged), mergedDeps(merged));
+    assert.ok(mergedRequestPathOf(asked.stop), `a merged request is offered: ${JSON.stringify(asked).slice(0, 300)}`);
+    assert.deepEqual(asked.qualityGaps, ["README skeleton"]);
+    assert.match(asked.awaitSignature.poNow, /signing accepts: README skeleton/u); assert.match(asked.stop.reason, /signing accepts: README skeleton/u);
+  } finally { rmSync(merged.root, { recursive: true, force: true }); }
+  const chat = oneShotFixture({ acceptance: false });
+  try {
+    commitReadme(chat, README_SKELETON_TEXT);
+    const asked = oneShotClose(chat.input, { runCommand: chat.runner });
+    assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-REQUIRED", JSON.stringify(asked).slice(0, 300));
+    assert.deepEqual(asked.qualityGaps, ["README skeleton"]);
+    assert.match(asked.stop.repair, /name the report-only quality gaps this acceptance accepts: README skeleton\./u);
+    assert.equal(existsSync(join(chat.root, ACCEPTANCE_FILE)), false, "asking records nothing");
+  } finally { rmSync(chat.root, { recursive: true, force: true }); }
+  const filled = oneShotFixture({ acceptance: false });
+  try {
+    commitReadme(filled, "# Shop\n\nStart with `npm start`.\n");
+    const asked = oneShotClose(filled.input, { runCommand: filled.runner });
+    assert.equal(asked.qualityGaps, undefined); assert.doesNotMatch(asked.stop.repair, /quality gaps/u);
+  } finally { rmSync(filled.root, { recursive: true, force: true }); }
+});
+
+test("C73 S5a (1): a signature request with a gap is still signable: the gap changes the sentence, never the signed request or the code", () => {
+  const f = signatureFixture();
+  const g = signatureFixture();
+  try {
+    commitReadme(f, README_SKELETON_TEXT);
+    const gap = oneShotClose(f.input, { runCommand: withScanEvidence(f, []) });
+    const none = oneShotClose(g.input, { runCommand: withScanEvidence(g, []) });
+    assert.equal(gap.stop.code, none.stop.code);
+    const signed = signAcceptance(f, requestPathOf(gap.stop));
+    const passed = oneShotClose({ ...f.input, acceptanceProof: signed.proofPath }, { runCommand: withScanEvidence(f, []) });
+    assert.equal(passed.status, "commit-required", JSON.stringify(passed).slice(0, 400));
+  } finally { rmSync(f.root, { recursive: true, force: true }); rmSync(g.root, { recursive: true, force: true }); }
+});
+
+test("C73 S5a (1): the closed-local summary lists the quality gaps FIRST, as a report-only line, and the three signals stay report-only", async () => {
+  const { f } = await closedLocalBundleFixture({ bundle: false });
+  try {
+    const plain = oneShotClose(f.resumed, { runCommand: f.runner });
+    assert.equal(plain.status, "closed-local"); assert.equal(plain.qualityGaps, undefined); assert.match(plain.message, /^The feature is closed locally\./u);
+    writeFileSync(join(f.root, "README.md"), README_SKELETON_TEXT);
+    const gap = oneShotClose(f.resumed, { runCommand: f.runner });
+    assert.equal(gap.status, "closed-local", "a gap never blocks the close");
+    assert.deepEqual(gap.qualityGaps, ["README skeleton"]);
+    assert.match(gap.message, /^Open quality gaps \(report-only, nothing is refused\): README skeleton\. The feature is closed locally\./u);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C73 S5a (2): the security triage stop states the acceptance limit and the count before the first receipt; a count within the limit adds nothing", () => {
+  const eleven = Array.from({ length: 11 }, (_, index) => ({ ...H2_FINDING, line: index + 1 }));
+  const f = signatureFixture();
+  try {
+    const stopped = oneShotClose(f.input, { runCommand: withScanEvidence(f, eleven) });
+    assert.equal(stopped.stop.code, "ONESHOT-SECURITY-TRIAGE-PENDING", JSON.stringify(stopped).slice(0, 300));
+    const limit = stopped.stop.repair.indexOf("11 findings need triage; acceptance admits at most 8 accepted-with-reason entries: fix at least 3");
+    assert.ok(limit >= 0, stopped.stop.repair.slice(0, 600));
+    assert.ok(limit < stopped.stop.repair.indexOf("--record-triage"), "the limit comes before the first recording command");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+  const g = signatureFixture();
+  try {
+    const stopped = oneShotClose(g.input, { runCommand: withScanEvidence(g, [H2_FINDING]) });
+    assert.equal(stopped.stop.code, "ONESHOT-SECURITY-TRIAGE-PENDING");
+    assert.doesNotMatch(stopped.stop.repair, /acceptance admits at most/u);
+  } finally { rmSync(g.root, { recursive: true, force: true }); }
+});
+
+test("C73 S5a (2): the overflow stop and the triage limit read the same constant, not two literals", async () => {
+  const { MAX_ACCEPTED_TRIAGE_ENTRIES } = await import("../lib/security-triage-receipt.mjs");
+  assert.equal(MAX_ACCEPTED_TRIAGE_ENTRIES, 8);
+  const source = readFileSync(fileURLToPath(new URL("./finish-feature.mjs", import.meta.url)), "utf8");
+  assert.match(source, /dismissals\.length \+ others\.length <= MAX_ACCEPTED_TRIAGE_ENTRIES/u);
+  assert.ok(source.split("\n").length <= 1000, "finish-feature.mjs stays within its file-length bound");
+});
+
+test("C73 S5a (3): the Pipeline's own transient run files are recognised in one place, and a lookalike, a tracked change or another file is not", async () => {
+  const messages = await import("../lib/finish-feature-close-messages.mjs");
+  const support = await import("./finish-feature-support.mjs");
+  assert.equal(typeof messages.isPipelineTransientRunFile, "function", "isPipelineTransientRunFile is exported");
+  for (const own of [".agent-pipeline/.proof-wait-stop-codex-3f9a.json", ".claude/.proof-wait-stop-0a1b2c.json", "evidence/verify-candidate.json"]) {
+    assert.equal(messages.isPipelineTransientRunFile(own), true, own);
+    assert.equal(support.isCloseHeldOutput(own, "specs/feature-abc/evidence"), true, `${own} is held out of the Verify's tree and given back`);
+  }
+  for (const foreign of [".agent-pipeline/notes.json", ".agent-pipeline/.proof-wait-stop-codex-3f9a.json.bak", ".agent-pipeline/sub/.proof-wait-stop-x.json", "evidence/verify-candidate.json.bak", "src/evidence/verify-candidate.json", "evidence/other.json"]) {
+    assert.equal(messages.isPipelineTransientRunFile(foreign), false, foreign);
+    assert.equal(support.isCloseHeldOutput(foreign, "specs/feature-abc/evidence"), false, foreign);
+  }
+});
+
+test("C73 S5a (3): a clean-tree route names the transient run files and their exact cleanup apart from foreign paths, and sends nothing of them to the owned-output commit", async () => {
+  const { cleanTreeRouteOf } = await import("../lib/finish-feature-close-messages.mjs");
+  const runnerOf = (...lines) => () => ({ status: 0, stdout: `${lines.join("\n")}\n` });
+  const base = { root: "/work", stateWriter: "/plugin/scripts/pipeline-state.mjs", refuses: "the candidate Verify", then: "rerun the identical command" };
+  const own = ["?? .agent-pipeline/.proof-wait-stop-codex-3f9a.json", "?? evidence/verify-candidate.json"];
+  const only = cleanTreeRouteOf({ ...base, runner: runnerOf(...own) });
+  assert.match(only, /Pipeline's own run files/u); assert.match(only, /\.agent-pipeline\/\.proof-wait-stop-codex-3f9a\.json/u); assert.match(only, /evidence\/verify-candidate\.json/u);
+  assert.doesNotMatch(only, /commit-pipeline-owned/u, "run files are not committed");
+  const mixed = cleanTreeRouteOf({ ...base, runner: runnerOf(...own, "?? src/new.js") });
+  assert.match(mixed, /Pipeline's own run files/u); assert.match(mixed, /src\/new\.js/u); assert.match(mixed, /commit-pipeline-owned/u);
+  for (const foreign of ["?? .agent-pipeline/notes.json", " M evidence/verify-candidate.json"]) {
+    const route = cleanTreeRouteOf({ ...base, runner: runnerOf(foreign) });
+    assert.doesNotMatch(route, /Pipeline's own run files/u, `${foreign} is not a transient run file`);
+    assert.match(route, /uncommitted path/u);
+  }
+  assert.equal(cleanTreeRouteOf({ ...base, runner: runnerOf() }), null, "a clean tree has no route");
+});
+
+test("C73 S5a (3): the frozen-candidate Verify that reports status dirty names the clean-tree route with the transient run file, never 'commit the fix'; a red suite keeps its old text", () => {
+  const f = oneShotFixture({ closed: true, startPhase: "tracked-close-finalized" });
+  try {
+    mkdirSync(join(f.root, ".agent-pipeline"), { recursive: true }); writeFileSync(join(f.root, ".agent-pipeline/.proof-wait-stop-codex-3f9a.json"), '{"proof":"p"}\n');
+    const producerReports = (report) => (executable, argv) => (argv[0].split("/").at(-1) === "verify-evidence-producer.mjs" ? { status: 1, stdout: JSON.stringify(report), stderr: "" } : f.runner(executable, argv));
+    const dirty = oneShotClose({ ...f.input, resumeLifecycleId: "lc-1" }, { runCommand: producerReports({ status: "dirty" }) });
+    assert.deepEqual({ status: dirty.status, stage: dirty.stage, code: dirty.stop?.code }, { status: "stopped", stage: "verify-candidate-frozen", code: "ONESHOT-VERIFY-RED" }, JSON.stringify(dirty).slice(0, 400));
+    assert.match(dirty.stop.repair, /Pipeline's own run files \.agent-pipeline\/\.proof-wait-stop-codex-3f9a\.json/u);
+    assert.doesNotMatch(dirty.stop.repair, /commit the fix/u, "a run file is never committed");
+    const red = oneShotClose({ ...f.input, resumeLifecycleId: "lc-1" }, { runCommand: producerReports({ status: "red" }) });
+    assert.match(red.stop.repair, /fix what the Verify output names and commit the fix/u, "a red suite keeps its text");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C73 S5a (3): an untracked proof-wait stop marker and an earlier verify-candidate.json no longer make the rerun refuse as foreign dirt: they are held out of the tree and given back", () => {
+  const f = signatureFixture();
+  try {
+    const { passed } = signedClose(f);
+    assert.equal(passed.status, "commit-required", JSON.stringify(passed).slice(0, 300));
+    rewindClose(f, { onlyOwn: true });
+    const marker = ".agent-pipeline/.proof-wait-stop-codex-3f9a.json";
+    mkdirSync(join(f.root, ".agent-pipeline"), { recursive: true }); mkdirSync(join(f.root, "evidence"), { recursive: true });
+    writeFileSync(join(f.root, marker), '{"proof":"p"}\n'); writeFileSync(join(f.root, "evidence/verify-candidate.json"), "{}\n");
+    const rerun = oneShotClose(f.input, { runCommand: f.runner });
+    assert.equal(rerun.status, "commit-required", JSON.stringify(rerun).slice(0, 500));
+    assert.ok(rerun.stages.includes("discard-own-leftovers"), `the run files did not count as foreign dirt: ${JSON.stringify(rerun.stages)}`);
+    assert.equal(readFileSync(join(f.root, marker), "utf8"), '{"proof":"p"}\n', "the marker is given back byte for byte");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});

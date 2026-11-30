@@ -2415,6 +2415,61 @@ security:
   assertEqual("C71 H: after two receipts five findings are still open", triage.untriagedFindings(rootDir).length, 5);
 }
 
+// ---- C73 S5a (AGY greenfield 2026-11-30; AC-264 closest, PRD and Spec unchanged): one batch call records many receipts; the acceptance limit is named before the first receipt ---------
+// The writer's own suite (lib/security-triage-receipt.mjs has no suite of its own): its cases are reached through the CLI and the lib import here.
+{
+  const triage = await import("../lib/security-triage-receipt.mjs");
+  const findingsOf = (count) => Array.from({ length: count }, (_, index) => ({ tool: "semgrep", severity: "medium", rule: "pipeline-default-dom-injection-sink", path: `src/view${index}.js`, line: index + 1, msg: "innerHTML sink" }));
+  const rootWith = (name, findings) => {
+    const dir = makeRootDir(name);
+    mkdirSync(join(dir, "evidence"), { recursive: true });
+    writeFileSync(join(dir, "evidence", "security-latest.json"), `${JSON.stringify({ schema: "pipeline.security-evidence.v1", findings, scanners: [] })}\n`);
+    return dir;
+  };
+  const cliIn = (dir) => (args) => spawnSync(process.execPath, [SCRIPT, "--root", dir, ...args], { encoding: "utf8", shell: false });
+  const receiptsOf = (dir) => { try { return JSON.parse(readFileSync(join(dir, "project", "security-triage-receipts.json"), "utf8")).receipts; } catch { return null; } };
+  const REASON = "the value is a constant of our own bundle";
+
+  // (1) the batch form: several ids, ONE decision and reason, each finding its own receipt row
+  const batchFindings = findingsOf(3);
+  const batchRoot = rootWith("triage-batch-root", batchFindings);
+  const ids = batchFindings.map(triage.securityFindingId);
+  const batch = cliIn(batchRoot)(["--record-triage", ...ids, "--decision", "accepted-with-reason", "--reason", REASON]);
+  assertEqual("C73 S5a: --record-triage <id> <id> <id> records all three with one decision and reason (exit 0)", batch.status, 0);
+  assertEqual("C73 S5a: the batch prints one receipt line per finding, exactly the single-id line shape", batch.stdout.trim().split("\n").map((line) => { try { return JSON.parse(line).findingId; } catch { return null; } }), ids);
+  assertEqual("C73 S5a: each finding has its own receipt row with the shared decision and reason", (receiptsOf(batchRoot) ?? []).map((row) => [row.findingId, row.decision, row.reason]), ids.map((id) => [id, "accepted-with-reason", REASON]));
+  assertEqual("C73 S5a: after the batch no finding is open", triage.untriagedFindings(batchRoot).length, 0);
+
+  // (2) the repeated flag spells the same batch
+  const repeatRoot = rootWith("triage-repeat-root", batchFindings);
+  const repeated = cliIn(repeatRoot)(["--record-triage", ids[0], "--record-triage", ids[1], "--decision", "fixed", "--reason", "replaced by textContent"]);
+  assertEqual("C73 S5a: a repeated --record-triage flag records both findings (exit 0)", [repeated.status, (receiptsOf(repeatRoot) ?? []).map((row) => row.findingId)], [0, [ids[0], ids[1]]]);
+
+  // (3) one unknown id refuses the WHOLE batch, names it, and writes nothing
+  const refuseRoot = rootWith("triage-refuse-root", batchFindings);
+  const stranger = "sf-0000000000000000";
+  const refused = cliIn(refuseRoot)(["--record-triage", ids[0], stranger, ids[1], "--decision", "accepted-with-reason", "--reason", REASON]);
+  assertEqual("C73 S5a: a batch with an unknown id is refused whole (exit 2, TRIAGE-UNKNOWN-FINDING, the id named, no receipt file)", [refused.status, /TRIAGE-UNKNOWN-FINDING/u.test(refused.stderr), refused.stderr.includes(stranger), receiptsOf(refuseRoot)], [2, true, true, null]);
+  const malformed = cliIn(refuseRoot)(["--record-triage", ids[0], "not-an-id", "--decision", "fixed", "--reason", "x"]);
+  assertEqual("C73 S5a: a malformed id in a batch is refused whole as well, and named", [malformed.status, /TRIAGE-FINDING-ID/u.test(malformed.stderr), malformed.stderr.includes("not-an-id"), receiptsOf(refuseRoot)], [2, true, true, null]);
+
+  // (4) the limit is named UP FRONT (the pending-triage lines of every scan) and again when a receipt would exceed it
+  assertEqual("C73 S5a: the acceptance limit is the one constant of 8 accepted-with-reason entries", triage.MAX_ACCEPTED_TRIAGE_ENTRIES, 8);
+  const manyFindings = findingsOf(11);
+  const manyRoot = rootWith("triage-limit-root", manyFindings);
+  const pendingLines = scanModule.formatPendingTriageLines(manyRoot).join("\n");
+  assertTrue("C73 S5a: eleven pending findings: the lines state the count, the limit and how many to fix, before any record-triage", pendingLines.includes("11 findings need triage; acceptance admits at most 8 accepted-with-reason entries: fix at least 3"), pendingLines);
+  const fewRoot = rootWith("triage-few-root", findingsOf(3));
+  assertTrue("C73 S5a: three pending findings fit the limit: no limit sentence", !scanModule.formatPendingTriageLines(fewRoot).join("\n").includes("acceptance admits at most"), scanModule.formatPendingTriageLines(fewRoot).join("\n"));
+  const manyIds = manyFindings.map(triage.securityFindingId);
+  const underLimit = cliIn(manyRoot)(["--record-triage", ...manyIds.slice(0, 8), "--decision", "accepted-with-reason", "--reason", REASON]);
+  assertEqual("C73 S5a: eight accepted entries are within the limit: no warning (exit 0)", [underLimit.status, underLimit.stderr.includes("at most 8")], [0, false]);
+  const overLimit = cliIn(manyRoot)(["--record-triage", manyIds[8], "--decision", "accepted-with-reason", "--reason", REASON]);
+  assertEqual("C73 S5a: the ninth accepted receipt still records (exit 0) and warns that the acceptance admits at most 8", [overLimit.status, /at most 8/u.test(overLimit.stderr), /warning/iu.test(overLimit.stderr)], [0, true, true]);
+  const fixedOne = cliIn(manyRoot)(["--record-triage", manyIds[9], "--decision", "fixed", "--reason", "replaced by textContent"]);
+  assertEqual("C73 S5a: a receipt that is `fixed` is no dismissal and never warns", [fixedOne.status, fixedOne.stderr.includes("at most 8")], [0, false]);
+}
+
 // ---- Summary -------------------------------------------------------------------------------------
 try {
   rmSync(FIXTURE_ROOT, { recursive: true, force: true });

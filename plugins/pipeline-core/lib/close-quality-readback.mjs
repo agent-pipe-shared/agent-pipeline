@@ -234,6 +234,22 @@ function readmeRow(readers) {
   return README_SKELETON.test(Buffer.from(bytes.value).toString("utf8")) ? row(id, "missing", README_PATH, README_REPAIR) : row(id, "present", README_PATH);
 }
 
+/** C73 S5a: true only while the README still carries the onboarding skeleton; no README, an unreadable one or a filled one is false (an unknown signal is never reported as a gap). */
+export const readmeSkeletonOpen = (readers = {}) => readmeRow(readers).status === "missing";
+
+/**
+ * C73 S5a (Claude greenfield 2026-11-30, 070_15): the report-only gaps (a dispatch briefed test-first without attested RED evidence, a stage-0 commit without a test, the README skeleton) stay a hint, never a gate,
+ * but the human who signs the acceptance must see them where they decide. ONE line, each open gap once: `signing accepts: 2 slices without RED (a, b); README skeleton`. Null when no gap is open.
+ */
+export function acceptanceQualityGaps({ missingRed = [], stageZeroWithoutTest = [], readmeSkeleton = false } = {}) {
+  const named = (list) => `${list.slice(0, 3).join(", ")}${list.length > 3 ? ", ..." : ""}`;
+  const items = [];
+  if (missingRed.length > 0) items.push(`${missingRed.length} ${missingRed.length === 1 ? "slice" : "slices"} without RED (${named(missingRed)})`);
+  if (stageZeroWithoutTest.length > 0) items.push(`${stageZeroWithoutTest.length} stage-0 ${stageZeroWithoutTest.length === 1 ? "commit" : "commits"} without a test (${named(stageZeroWithoutTest)})`);
+  if (readmeSkeleton === true) items.push("README skeleton");
+  return items.length === 0 ? null : { items, line: `signing accepts: ${items.join("; ")}` };
+}
+
 function handoverRow(readers, handoverPath) {
   const id = "handover-freshness";
   const updated = call(readers.handoverUpdatedMs);

@@ -317,6 +317,34 @@ test("AC-239: a row is never present when its signal cannot be read, and the rea
   for (const id of QUALITY_ROW_IDS) assert.equal(all[id].status, "unknown", id);
 });
 
+// C73 S5a (Claude greenfield 2026-11-30, 070_15; AC-264 closest, PRD and Spec unchanged): the three report-only gaps (briefed test-first without attested RED, a stage-0 commit without a test, the README skeleton) stay
+// report-only, and the acceptance names them in one line where the human decides.
+test("C73 S5a: the report-only quality gaps become ONE 'signing accepts' line, each named once; no gap, no line", async () => {
+  const mod = await import("./close-quality-readback.mjs");
+  assert.equal(typeof mod.acceptanceQualityGaps, "function", "acceptanceQualityGaps is exported");
+  assert.equal(mod.acceptanceQualityGaps({}), null);
+  assert.equal(mod.acceptanceQualityGaps({ missingRed: [], stageZeroWithoutTest: [], readmeSkeleton: false }), null);
+  const two = mod.acceptanceQualityGaps({ missingRed: ["slice-essen", "vertical-einkauf"], readmeSkeleton: true });
+  assert.equal(two.line, "signing accepts: 2 slices without RED (slice-essen, vertical-einkauf); README skeleton");
+  assert.deepEqual(two.items, ["2 slices without RED (slice-essen, vertical-einkauf)", "README skeleton"]);
+  const all = mod.acceptanceQualityGaps({ missingRed: ["slice-essen"], stageZeroWithoutTest: ["abc123456789", "def123456789"], readmeSkeleton: true });
+  assert.equal(all.line, "signing accepts: 1 slice without RED (slice-essen); 2 stage-0 commits without a test (abc123456789, def123456789); README skeleton");
+  const long = mod.acceptanceQualityGaps({ missingRed: ["a", "b", "c", "d", "e"] });
+  assert.equal(long.line, "signing accepts: 5 slices without RED (a, b, c, ...)", "a long list is cut after three names, never the count");
+});
+
+test("C73 S5a: readmeSkeletonOpen is true only while the README still carries the onboarding skeleton; no README or an unreadable one says nothing", async () => {
+  const mod = await import("./close-quality-readback.mjs");
+  assert.equal(typeof mod.readmeSkeletonOpen, "function", "readmeSkeletonOpen is exported");
+  const readers = (text) => ({ exists: (path) => path === "README.md" && text !== null, readBytes: () => { if (text === undefined) throw new Error("unreadable"); return Buffer.from(text ?? ""); } });
+  assert.equal(mod.readmeSkeletonOpen(readers("# App\n\nNot filled yet.\n")), true);
+  assert.equal(mod.readmeSkeletonOpen(readers("# App\n\nRun `npm start`; test with `npm test`.\n")), false);
+  assert.equal(mod.readmeSkeletonOpen(readers(null)), false, "no README: not applicable, no gap");
+  assert.equal(mod.readmeSkeletonOpen(readers(undefined)), false, "unreadable: unknown is never reported as a gap");
+  assert.equal(rows(full())["readme-filled"].status, "not-applicable", "the readback row itself is unchanged (full() has no README)");
+  assert.equal(rows(full({ exists: (path) => path === "README.md", readBytes: () => Buffer.from("Not filled yet.") }))["readme-filled"].status, "missing", "and still says missing for the skeleton");
+});
+
 test("AC-239 audit index: paths with sha256 only where the file exists", () => {
   const bytes = { "specs/feature/prd.md": "p", [SEC]: "s" };
   const index = buildAuditIndex({

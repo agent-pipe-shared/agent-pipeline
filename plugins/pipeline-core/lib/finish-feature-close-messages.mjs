@@ -10,17 +10,29 @@ import { armWriterCommitCapability, writerCommitSteps } from "./writer-commit-ca
 import { featureStatusVocabulary, readAcceptanceRecord } from "./close-acceptance-record.mjs";
 import { prepareCloseAuditFollowUp } from "./audit-proof-collection.mjs";
 import { featureRangeBase, isEvidencePath } from "./close-commit-split.mjs";
+import { acceptanceQualityGaps, readmeSkeletonOpen } from "./close-quality-readback.mjs";
+
+// C73 S5a (AGY greenfield 2026-11-30): the run files the Pipeline writes ITSELF and writes again, measured: the proof-wait Stop check's once-per-proof marker (hooks/proof-wait-stop-check.mjs, under .agent-pipeline/ on Codex and
+// Antigravity, under .claude/ on Claude) and the Verify result an earlier step of the close wrote (evidence/verify-candidate.json). Untracked, they stopped the close as foreign dirt and the agent moved them by hand. ONE place names them:
+// the clean-tree route below tells the exact cleanup, and the close's rerun holds them out of the Verify's tree and gives them back (isCloseHeldOutput). Anything else, a lookalike included, stays foreign.
+const TRANSIENT_RUN_FILE = /^(?:\.agent-pipeline|\.claude)\/\.proof-wait-stop-[A-Za-z0-9._-]+\.json$|^evidence\/verify-candidate\.json$/u;
+export const isPipelineTransientRunFile = (path) => typeof path === "string" && TRANSIENT_RUN_FILE.test(path);
 
 // C30G-D2 (AC-108): ONE ordered route for every stop whose repair needs a CLEAN tree (a PO signature, an owned commit, a Verify of the committed candidate).
 // A person who followed the old text ("commit them or move them") was sent into a hand edit of evidence. Null on a clean tree, so the plain repair stays as it was.
 export function cleanTreeRouteOf({ runner, root, stateWriter, refuses, sign = null, then }) {
   const porcelain = runner("git", ["status", "--porcelain=v1", "--untracked-files=all"]);
-  const dirty = porcelain?.status === 0 ? String(porcelain.stdout ?? "").split("\n").filter((line) => line !== "").map((line) => line.slice(3)) : [];
-  if (dirty.length === 0) return null;
-  const steps = [`(1) the Pipeline's own outputs go in with node ${join(dirname(stateWriter), "commit-pipeline-owned.mjs")} --root ${root} --agent (when it refuses with CPO-MANIFEST-EVIDENCE or CPO-FOREIGN-CHANGES, its result carries the repair to follow, git restore for a deleted or modified tracked file), everything else is moved out of the work tree, never deleted`];
+  const entries = porcelain?.status === 0 ? String(porcelain.stdout ?? "").split("\n").filter((line) => line !== "").map((line) => ({ untracked: line.startsWith("??"), path: line.slice(3) })) : [];
+  const transient = entries.filter(({ untracked, path }) => untracked && isPipelineTransientRunFile(path)).map(({ path }) => path);
+  const dirty = entries.map(({ path }) => path).filter((path) => !transient.includes(path));
+  if (dirty.length === 0 && transient.length === 0) return null;
+  const steps = [];
+  if (transient.length > 0) steps.push(`(${steps.length + 1}) the Pipeline's own run files ${transient.join(", ")} are untracked records it writes itself and writes again (a proof-wait stop marker, an earlier Verify result): move exactly these out of the work tree (into scratch/, for example), never commit them`);
+  if (dirty.length > 0) steps.push(`(${steps.length + 1}) the Pipeline's own outputs go in with node ${join(dirname(stateWriter), "commit-pipeline-owned.mjs")} --root ${root} --agent (when it refuses with CPO-MANIFEST-EVIDENCE or CPO-FOREIGN-CHANGES, its result carries the repair to follow, git restore for a deleted or modified tracked file), everything else is moved out of the work tree, never deleted`);
   if (sign !== null) steps.push(`(${steps.length + 1}) ${sign} (the signature is made on the clean tree at the current HEAD: commit nothing between the signature and its command)`);
   steps.push(`(${steps.length + 1}) ${then}`);
-  return `the work tree has ${dirty.length} uncommitted path(s) (${dirty.slice(0, 8).join(", ")}${dirty.length > 8 ? ", ..." : ""}) and ${refuses} refuses a dirty tree, so in this order: ${steps.join("; ")}`;
+  const all = [...transient, ...dirty];
+  return `the work tree has ${all.length} uncommitted path(s) (${all.slice(0, 8).join(", ")}${all.length > 8 ? ", ..." : ""}) and ${refuses} refuses a dirty tree, so in this order: ${steps.join("; ")}`;
 }
 
 // The uncommitted paths under `pathspecs`, and the one commit that publishes them (armed for the protected ones). Not rawGit: its trim() would eat the leading space of the first " M" status entry.
@@ -132,6 +144,15 @@ export function testFirstBriefedWithoutEvidence({ root, featureId, readInputs })
     return { status: "listed", dispatches, notice: `Warning: ${dispatches.length} dispatch(es) of this feature were briefed test-first and carry no attested RED evidence: ${dispatches.slice(0, 8).join("; ")}${dispatches.length > 8 ? "; ..." : ""}. Nothing is refused; the Critic rubric names the point.` };
   } catch { return null; }
 }
+
+// C73 S5a (Claude greenfield 2026-11-30): the three report-only gaps above and the README skeleton as ONE value for the acceptance stop and the closed-local summary (`acceptanceQualityGaps`: items and the `signing accepts:` line, or
+// null). Report-only by decision (C32, C67-TD T11, C68 D13: a hint, never a gate): this only makes them visible where the human decides; nothing here refuses, and an unreadable source is no gap.
+export function qualityGapsOf({ root, stageZero, testFirst }) {
+  let readmeSkeleton = false;
+  try { readmeSkeleton = readmeSkeletonOpen({ exists: (path) => existsSync(resolve(root, path)), readBytes: (path) => readFileSync(resolve(root, path)) }); } catch { readmeSkeleton = false; }
+  return acceptanceQualityGaps({ missingRed: testFirst?.dispatches ?? [], stageZeroWithoutTest: (stageZero?.commits ?? []).map((entry) => entry.commit), readmeSkeleton });
+}
+export const closeQualityGaps = ({ root, featureId, runner }) => qualityGapsOf({ root, stageZero: stageZeroCommitsWithoutTest({ root, featureId, runner }), testFirst: testFirstBriefedWithoutEvidence({ root, featureId }) });
 
 // C28 (AC-108, WSL run): the tracked, redacted projection of the feature's dispatches (briefing texts with digests, dispatch records) goes into the feature's evidence directory, so it travels in the
 // one close commit and the bundle carries it. Nothing to project, or a source that cannot be read, writes nothing and never stops the close. Returns the written path or null.

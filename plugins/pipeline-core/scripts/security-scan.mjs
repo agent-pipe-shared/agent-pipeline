@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { loadManifestSafe } from "../lib/manifest.mjs";
 import { buildScannerDiagnostics, observeLocalRules } from "../lib/security-scanner-diagnostics.mjs";
 import { publishScannerDiagnostics } from "../lib/security-scanner-diagnostics-publication.mjs";
-import { recordTriageReceipt, untriagedFindings } from "../lib/security-triage-receipt.mjs";
+import { recordTriageReceipts, triageLimitExceededSentence, triageLimitSentence, untriagedFindings } from "../lib/security-triage-receipt.mjs";
 import { resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
 import { resolveSecurityGateMode } from "../lib/security-completeness-gate.mjs";
 import { deriveReportStatus, elementsOfCompletedScan, formatSecurityCloseStatus, isCriticalStakes, markNotRunScans, readCalibrationStakes, readScannerExceptions, securityCloseWarnings } from "../lib/security-close-status.mjs";
@@ -840,10 +840,12 @@ export function formatPendingTriageLines(root) {
   let pending = [];
   try { pending = untriagedFindings(root); } catch { return []; }
   if (pending.length === 0) return [];
+  const limit = triageLimitSentence(root); // C73 S5a: the acceptance limit is named before the first receipt, not when the close hits it
   return [`Security triage pending: ${pending.length} finding(s) at medium or above need a receipt before the close (otherwise the close stops with ONESHOT-SECURITY-TRIAGE-PENDING):`,
+    ...(limit === null ? [] : [`  ${limit}`]),
     ...pending.slice(0, 20).map((entry) => `  ${entry.id} ${entry.tool} ${entry.severity} ${entry.rule} ${entry.path ?? "?"}${entry.line ? `:${entry.line}` : ""}`),
     ...(pending.length > 20 ? [`  ... and ${pending.length - 20} more`] : []),
-    "  record each with: node <plugin-root>/scripts/security-scan.mjs --record-triage <id> --decision accepted-with-reason|fixed --reason <text>"];
+    "  record each with: node <plugin-root>/scripts/security-scan.mjs --record-triage <id> [<id> ...] --decision accepted-with-reason|fixed --reason <text> (several ids share one decision and reason)"];
 }
 
 function parseArgs(argv) {
@@ -868,15 +870,19 @@ function parseArgs(argv) {
     } else if (a === "--remote") {
       opts.remoteName = argv[++i];
       if (!opts.remoteName || opts.remoteName.startsWith("-")) throw new Error("--remote requires a configured remote name");
-    } else if (a === "--record-triage" || a === "--decision" || a === "--reason") {
-      // C68 D6 (A14/X7): the sanctioned writer of a triage receipt (lib/security-triage-receipt.mjs); the value check is the writer's own, typed.
-      opts[a === "--record-triage" ? "recordTriage" : a.slice(2)] = argv[++i] ?? "";
+    } else if (a === "--record-triage") {
+      // C68 D6 (A14/X7): the sanctioned writer of a triage receipt (lib/security-triage-receipt.mjs); the value check is the writer's own, typed. C73 S5a: one or more ids (the flag may repeat), one decision and reason.
+      const ids = []; while (i + 1 < argv.length && !argv[i + 1].startsWith("--")) ids.push(argv[++i]);
+      if (ids.length === 0) throw new Error("--record-triage needs at least one finding id");
+      opts.recordTriage = [...(opts.recordTriage ?? []), ...ids];
+    } else if (a === "--decision" || a === "--reason") {
+      opts[a.slice(2)] = argv[++i] ?? "";
     } else {
       throw new Error(`unknown argument: ${a}`);
     }
   }
   if ((opts.recordTriage !== undefined) !== (opts.decision !== undefined) || (opts.recordTriage !== undefined) !== (opts.reason !== undefined)) {
-    throw new Error("--record-triage <finding-id> needs --decision accepted-with-reason|fixed and --reason <text>, all three together");
+    throw new Error("--record-triage <finding-id> [<finding-id> ...] needs --decision accepted-with-reason|fixed and --reason <text>, all three together");
   }
   if (!Number.isFinite(opts.timeoutMs) || opts.timeoutMs <= 0) {
     throw new Error(`--timeout-ms must be a positive number, got: ${opts.timeoutMs}`);
@@ -886,7 +892,7 @@ function parseArgs(argv) {
 
 export const SECURITY_SCAN_HELP = `Usage: security-scan.mjs [--root <dir>] [--timeout-ms <ms>] [--scan-mode snapshot|shared-tree] [--out-dir scratch/<dir>] [--remote <name>]
        security-scan.mjs --close-postimages <feature-id> [--root <dir>] [--timeout-ms <ms>]
-       security-scan.mjs --record-triage <finding-id> --decision accepted-with-reason|fixed --reason <text> [--root <dir>]
+       security-scan.mjs --record-triage <finding-id> [<finding-id> ...] --decision accepted-with-reason|fixed --reason <text> [--root <dir>]
        security-scan.mjs --help | -h
 
 Runs the configured security scanners (gitleaks, osv-scanner, semgrep, license-check, trivy) against a clean candidate snapshot
@@ -919,7 +925,9 @@ export async function main(argv = process.argv.slice(2)) {
   if (opts.recordTriage !== undefined) {
     // C68 D6 (A14/X7): records the triage receipt of one medium finding named by the current evidence; runs no scan and writes no evidence.
     try {
-      process.stdout.write(`${JSON.stringify(recordTriageReceipt({ root: rootDir, findingId: opts.recordTriage, decision: opts.decision, reason: opts.reason }))}\n`);
+      for (const receipt of recordTriageReceipts({ root: rootDir, findingIds: opts.recordTriage, decision: opts.decision, reason: opts.reason })) process.stdout.write(`${JSON.stringify(receipt)}\n`);
+      const limit = opts.decision === "accepted-with-reason" ? triageLimitExceededSentence(rootDir) : null; // C73 S5a: a receipt past the acceptance limit is recorded, and the limit is named at once
+      if (limit !== null) process.stderr.write(`warning: ${limit}\n`);
       process.exitCode = 0;
     } catch (error) {
       process.stderr.write(`error: ${error?.code ?? "TRIAGE-ERROR"}: ${error?.message ?? error}\n`);

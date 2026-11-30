@@ -110,21 +110,52 @@ export function dismissalCheckLines(root) {
 }
 
 /**
- * The sanctioned writer. Refuses (typed, nothing written) an unknown decision, an empty or oversized reason, a malformed id, or an id that is not
- * a finding of the current scan evidence that needs a receipt. Appends to the project's receipt file by an atomic replace.
+ * C73 S5a (AGY greenfield 2026-11-30): the acceptance request the PO signs lists every dismissal as one line of its open checks and holds at most this many lines besides the standing check
+ * (`openChecksOf` of lib/close-acceptance-record.mjs cuts at the same number; the one-shot close's overflow stop reads this constant). The close stopped on it only AFTER eleven receipts had been recorded.
  */
-export function recordTriageReceipt({ root, findingId, decision, reason, now = new Date() }) {
+export const MAX_ACCEPTED_TRIAGE_ENTRIES = 8;
+
+/**
+ * C73 S5a: the limit sentence, stated BEFORE the first receipt: null while the findings still open plus the dismissals already standing fit the limit, otherwise the count, the limit and how many findings must
+ * be fixed (a finding that left the scan is no dismissal) so that at most the limit are accepted. The same text serves the scan's pending lines, the close's triage stop and the recording warning.
+ */
+export function triageLimitSentence(root) {
+  const open = untriagedFindings(root).length;
+  const standing = dismissalCheckLines(root).length;
+  if (open + standing <= MAX_ACCEPTED_TRIAGE_ENTRIES) return null;
+  return `${open} findings need triage; acceptance admits at most ${MAX_ACCEPTED_TRIAGE_ENTRIES} accepted-with-reason entries${standing > 0 ? ` (${standing} already recorded)` : ""}: fix at least ${open + standing - MAX_ACCEPTED_TRIAGE_ENTRIES} of them, or the acceptance cannot list every dismissal`;
+}
+
+/** C73 S5a: the sentence for a receipt that has just been recorded past the limit (null while the dismissals standing in the current scan fit): the receipt stays recorded, the acceptance cannot list it. */
+export function triageLimitExceededSentence(root) {
+  const standing = dismissalCheckLines(root).length;
+  if (standing <= MAX_ACCEPTED_TRIAGE_ENTRIES) return null;
+  return `${standing} accepted-with-reason entries are recorded, but acceptance admits at most ${MAX_ACCEPTED_TRIAGE_ENTRIES}: fix at least ${standing - MAX_ACCEPTED_TRIAGE_ENTRIES} of those findings (a finding that left the scan is no dismissal), or the close stops with ONESHOT-TRIAGE-RECEIPTS-OVERFLOW`;
+}
+
+/**
+ * The sanctioned writer for one or several findings (C73 S5a: ONE decision and reason for the batch, each finding its own receipt row, written by one atomic replace). Refuses (typed, nothing written) an unknown decision,
+ * an empty or oversized reason, no id, a malformed id, or an id that is not a finding of the current scan evidence that needs a receipt: one bad id refuses the whole batch and is named. Appends to the project's receipt file.
+ */
+export function recordTriageReceipts({ root, findingIds, decision, reason, now = new Date() }) {
   if (!TRIAGE_DECISIONS.includes(decision)) throw new TriageError("TRIAGE-DECISION", `The decision must be one of ${TRIAGE_DECISIONS.join(" or ")}, got: ${String(decision)}.`);
   if (typeof reason !== "string" || reason.trim() === "" || reason.length > MAX_REASON) throw new TriageError("TRIAGE-REASON", `The reason text must be 1 to ${MAX_REASON} characters and not blank.`);
-  if (!ID_RE.test(findingId ?? "")) throw new TriageError("TRIAGE-FINDING-ID", "The finding id must look like sf-<16 hex digits>, as printed by the open item.");
+  const ids = [...new Set(Array.isArray(findingIds) ? findingIds : [findingIds])];
+  if (ids.length === 0) throw new TriageError("TRIAGE-FINDING-ID", "At least one finding id is needed, as printed by the open item.");
+  for (const findingId of ids) if (!ID_RE.test(findingId ?? "")) throw new TriageError("TRIAGE-FINDING-ID", `The finding id must look like sf-<16 hex digits>, as printed by the open item (got: ${String(findingId).slice(0, 40)}).`);
   const known = requiredInEvidence(root).map(securityFindingId);
-  if (!known.includes(findingId)) throw new TriageError("TRIAGE-UNKNOWN-FINDING", `${findingId} is not a finding of ${EVIDENCE_PATH} that needs a receipt (${known.length === 0 ? "none does" : `known: ${known.join(", ")}`}).`);
-  const receipt = { findingId, decision, reason: reason.trim(), recordedAt: now.toISOString() };
+  for (const findingId of ids) if (!known.includes(findingId)) throw new TriageError("TRIAGE-UNKNOWN-FINDING", `${findingId} is not a finding of ${EVIDENCE_PATH} that needs a receipt (${known.length === 0 ? "none does" : `known: ${known.join(", ")}`}); nothing was recorded.`);
+  const receipts = ids.map((findingId) => ({ findingId, decision, reason: reason.trim(), recordedAt: now.toISOString() }));
   const path = join(root, SECURITY_TRIAGE_RECEIPTS_PATH);
   mkdirSync(dirname(path), { recursive: true });
-  const document = { schema: SECURITY_TRIAGE_RECEIPT_SCHEMA, receipts: [...readTriageReceipts(root).receipts, receipt] };
+  const document = { schema: SECURITY_TRIAGE_RECEIPT_SCHEMA, receipts: [...readTriageReceipts(root).receipts, ...receipts] };
   const staged = `${path}.pending`;
   writeFileSync(staged, `${JSON.stringify(document, null, 2)}\n`);
   renameSync(staged, path);
-  return receipt;
+  return receipts;
+}
+
+/** The sanctioned writer for one finding: the batch writer with one id (same checks, same row, same file). */
+export function recordTriageReceipt({ root, findingId, decision, reason, now = new Date() }) {
+  return recordTriageReceipts({ root, findingIds: [findingId], decision, reason, now })[0];
 }

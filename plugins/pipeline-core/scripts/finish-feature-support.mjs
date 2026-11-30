@@ -11,6 +11,7 @@ import { spawnSyncClosed as spawnSync } from "../lib/sync-process.mjs";
 import { fileURLToPath } from "node:url";
 import { renderPoTerminalCommand } from "../lib/copy-safe-command.mjs";
 import { awaitSignatureFields } from "../lib/signed-proof-wait.mjs";
+import { isPipelineTransientRunFile } from "../lib/finish-feature-close-messages.mjs";
 import { LEGACY_STATE, NEUTRAL_STATE, resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
 import { readHumanApprovalMode } from "../lib/critical-human-proof-policy-read.mjs";
 import { readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy.mjs";
@@ -49,7 +50,11 @@ export const PO_HUMAN_APPROVAL = fileURLToPath(new URL("./po-human-approval.mjs"
 export const poSignBlock = (label, root, requestPath) => renderPoTerminalCommand({ label, executable: process.execPath, argv: [PO_HUMAN_APPROVAL, "sign-intent", "--repo-root", root, "--request", requestPath] }).text;
 
 // C35: uniform bounded proof-wait readback for feature acceptance and SBOM override scratch proofs (subjectSha256 null because their proof filenames already bind intentSha256.slice(0, 16) and their request schemas are feature-acceptance / sbom-override rather than critical-action).
-export const closeSignatureWait = (root, proofPath, poCommand) => awaitSignatureFields({ root, proofPath, subjectSha256: null, signCommand: poCommand });
+// C73 S5a: `gapLine` (the report-only quality gaps the signature accepts, lib/close-quality-readback.mjs) leads the poNow sentence, so the signing command stays its last lines; the details-only copy (signAndWaitPair) is unchanged.
+export const closeSignatureWait = (root, proofPath, poCommand, gapLine = null) => {
+  const wait = awaitSignatureFields({ root, proofPath, subjectSha256: null, signCommand: poCommand });
+  return gapLine === null ? wait : { ...wait, poNow: `Report-only quality gaps, ${gapLine}.\n${wait.poNow}` };
+};
 
 // P3: the same five dispositions the coordinator accepts (the driver used to know only three and refused the rest before the coordinator spoke).
 export const IMPACT = new Set(["architecture-conforms", "architecture-changed", "architecture-decision-added", "architecture-decision-superseded", "architecture-summary-updated", "no-architecture-impact"]);
@@ -361,7 +366,8 @@ export function telemetryInputFacts(root) {
  * leftovers when the call stopped after writing them. The leftover rollback keeps their bytes and puts them back once the candidate Verify has run; it never deletes what the audit request, the bundle and the one
  * close commit read. `isCloseHeldOutput` names them; `holdOutputs` reads, `putBackOutputs` writes the same bytes again.
  */
-export const isCloseHeldOutput = (path, evidenceDir) => path === `${evidenceDir}/gate-changes.json` || path.startsWith(`${evidenceDir}/critic/`);
+// C73 S5a: the Pipeline's own transient run files (a proof-wait stop marker, an earlier Verify result; lib/finish-feature-close-messages.mjs names them once) are held and given back the same way, so they never count as foreign dirt.
+export const isCloseHeldOutput = (path, evidenceDir) => path === `${evidenceDir}/gate-changes.json` || path.startsWith(`${evidenceDir}/critic/`) || isPipelineTransientRunFile(path);
 export const holdOutputs = (root, paths) => paths.map((path) => ({ path, bytes: readFileSync(resolve(root, path)) }));
 export function putBackOutputs(root, held) { for (const { path, bytes } of held) { mkdirSync(dirname(resolve(root, path)), { recursive: true }); writeFileSync(resolve(root, path), bytes); } }
 // W5: the Verify security record (the v2 envelope the security completeness gate reads, and its verdict) the audit request names for the bundle.
