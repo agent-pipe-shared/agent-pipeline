@@ -1,0 +1,35 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c73-g8 --test-timeout=120000 plugins/pipeline-core/lib/critic-round.test.mjs
+label: red
+exitCode: 0
+head: 1ba67f9a5b1eb47798e4908c5e347936697d4dab
+tree: a865d4ee70852aefc54f7c27a075c44e80b88afb
+dirty: false
+--- stdout ---
+✖ C73-G8 (1) CRR-NO-RECORD names the exact close command of the round state it read, the grant line with its project root, and no command when no round state names the packet (4.905927ms)
+✖ C73-G8 (2) journey CRR-NO-RECORD: the printed close command, run once, replays the captured final message and the packet holds its Source return (5.221746ms)
+✖ C73-G8 (3) journey CSM-PACKET-NO-RECORDS: the merge refusal prints the same exact close command; running it replays the captured child return and the merge then waits for the other entry (9.655296ms)
+✖ C73-G8 (4) the budget refusal of a message to a Critic with no recorded grant prints the exact grant line when the hook hands it over, and the prose route only without it (0.262319ms)
+✖ failing tests:
+✖ C73-G8 (1) CRR-NO-RECORD names the exact close command of the round state it read, the grant line with its project root, and no command when no round state names the packet (4.905927ms)
+✖ C73-G8 (2) journey CRR-NO-RECORD: the printed close command, run once, replays the captured final message and the packet holds its Source return (5.221746ms)
+✖ C73-G8 (3) journey CSM-PACKET-NO-RECORDS: the merge refusal prints the same exact close command; running it replays the captured child return and the merge then waits for the other entry (9.655296ms)
+✖ C73-G8 (4) the budget refusal of a message to a Critic with no recorded grant prints the exact grant line when the hook hands it over, and the prose route only without it (0.262319ms)
+  AssertionError [ERR_ASSERTION]: it says why no exact command is printed
+    actual: `the packet holds no Source return; repair: Recovery, in this order: (1) run the identical critic-round close command again: its recovery mode replays the final message the Critic's own stop captured (never a file anyone wrote) and finalizes; (2) when no capture exists, run node "<repo-root>/scratch/agent-out/c73-g8/plugins/pipeline-core/scripts/dispatch-budget-grant.mjs" --agent-id <agent id of that Critic> --extra 3 --reason "CSM-CHILD-MISSING" and send the generated text it prints to that Critic with SendMessage (shape: Grant digest <digest the grant prints> is recorded as a repair resume (code CSM-CHILD-MISSING): your final message did not end in a fenced JSON verdict object of the required verdict schema, so no verdict was recorded from it. When you receive this message, make exactly one read-only tool call first; continue only after the budget hook's DISPATCH-BUDGET-GRANT notice in that call's result names this digest, otherwise do not act and report that no grant was found. Then do no new review work: reply with the same review conclusion as ONE final message that ends in the fenced JSON verdict object of the required verdict schema and nothing after it.); (3) a new dispatch is the last resort, only when no usable Critic output exists at all.`,
+    expected: /no round state/u,
+  AssertionError [ERR_ASSERTION]: the packet holds no Source return; repair: Recovery, in this order: (1) run the identical critic-round close command again: its recovery mode replays the final message the Critic's own stop captured (never a file anyone wrote) and finalizes; (2) when no capture exists, run node "<repo-root>/scratch/agent-out/c73-g8/plugins/pipeline-core/scripts/dispatch-budget-grant.mjs" --agent-id <agent id of that Critic> --extra 3 --reason "CSM-CHILD-MISSING" and send the generated text it prints to that Critic with SendMessage (shape: Grant digest <digest the grant prints> is recorded as a repair resume (code CSM-CHILD-MISSING): your final message did not end in a fenced JSON verdict object of the required verdict schema, so no verdict was recorded from it. When you receive this message, make exactly one read-only tool call first; continue only after the budget hook's DISPATCH-BUDGET-GRANT notice in that call's result names this digest, otherwise do not act and report that no grant was found. Then do no new review work: reply with the same review conclusion as ONE final message that ends in the fenced JSON verdict object of the required verdict schema and nothing after it.); (3) a new dispatch is the last resort, only when no usable Critic output exists at all.
+    actual: null,
+    expected: null,
+  AssertionError [ERR_ASSERTION]: packet "55555555555555555555555555555555" holds no Critic Source return; The stop hook recorded no Critic subagent stop in this repository: it did not fire for the Critic, or the Critic ran under an agent type it does not recognise and returned no verdict. repair: Recovery, in this order: (1) run the identical critic-round close command again: its recovery mode replays the final message the Critic's own stop captured (never a file anyone wrote) and finalizes; (2) when no capture exists, run node "<repo-root>/scratch/agent-out/c73-g8/plugins/pipeline-core/scripts/dispatch-budget-grant.mjs" --agent-id <agent id of that Critic> --extra 3 --reason "CSM-CHILD-MISSING" --root "/tmp/tin-c73-g8-qQuKUe/critic-round-KWsnkQ" and send the generated text it prints to that Critic with SendMessage (shape: Grant digest <digest the grant prints> is recorded as a repair resume (code CSM-CHILD-MISSING): your final message did not end in a fenced JSON verdict object of the required verdict schema, so no verdict was recorded from it. When you receive this message, make exactly one read-only tool call first; continue only after the budget hook's DISPATCH-BUDGET-GRANT notice in that call's result names this digest, otherwise do not act and report that no grant was found. Then do no new review work: reply with the same review conclusion as ONE final message that ends in the fenced JSON verdict object of the required verdict schema and nothing after it.); (3) a new dispatch is the last resort, only when no usable Critic output exists at all. The hand-fed form (--split <split file> and one --child <entryId>=<verdict file> per entry) labels the verdict caller-authored
+    actual: null,
+    expected: null,
+  AssertionError [ERR_ASSERTION]: DISPATCH-BUDGET-CRITIC-RESUME-NOT-GENERATED: the message to the running Critic ae4b9c is not the generated resume text of its recorded grant. A Critic is resumed only with that text, which carries the grant digest and nothing about findings, verdicts or earlier rounds. No grant is recorded for this Critic. If it stopped at its budget checkpoint, record a grant first (the grant line of its checkpoint notice), then send the generated text. If it stopped for any other reason (an API or infrastructure error, a cancelled or duplicate dispatch), do not resume it: an aborted Critic left no verdict, so dispatch the same round again from the Critic template as a fresh agent.
+    actual: false,
+    expected: true,
+ℹ tests 15
+ℹ pass 11
+ℹ fail 4
+ℹ skipped 0
+exit 1
+
+--- stderr ---
