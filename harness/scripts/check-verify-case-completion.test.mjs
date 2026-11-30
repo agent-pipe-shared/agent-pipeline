@@ -192,6 +192,7 @@ check("VCR01", "the repository registry covers all arrays and pins the observed 
     ["audit-pack-tests","plugins/pipeline-core/scripts/audit-pack.test.mjs","top-level-assertions",66], // cand. 60 (QG-04: extension only, measured with the unchanged classifier): 51->66, SBOM close-record cases AUDPK006/AUDPK007
     ["bootstrap-acknowledgement-mode-tests","plugins/pipeline-core/scripts/bootstrap-acknowledgement-mode.test.mjs","top-level-assertions",15],
     ["bound-design-line-endings-tests","plugins/pipeline-core/lib/bound-design-line-endings.test.mjs","top-level-assertions",22],
+    ["c73-guard-follow-ups-tests","plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs","top-level-assertions",67], // C73 G7 (QG-04: extension only): new suite, measured with the unchanged classifier
     ["claude-intake-prompt-capture-tests","plugins/pipeline-core/lib/claude-intake-prompt-capture.test.mjs","top-level-assertions",70], // C72b R1 (QG-04: extension only, measured with the unchanged classifier): 69->70
     ["claude-intake-prompt-hook-tests","plugins/pipeline-core/hooks/claude-intake-prompt-capture.test.mjs","top-level-assertions",25],
     ["claude-intake-reference-admission-tests","plugins/pipeline-core/hooks/claude-intake-reference-admission.test.mjs","top-level-assertions",6],
@@ -204,8 +205,8 @@ check("VCR01", "the repository registry covers all arrays and pins the observed 
     ["codex-critic-baseline-tests","plugins/pipeline-core/scripts/codex-critic-baseline.test.mjs","top-level-assertions",4],
     ["commit-message-policy-administrative-refusal-tests","plugins/pipeline-core/lib/commit-message-policy-administrative-refusal.test.mjs","node-test-single",3],
     ["critic-course-admission-tests","plugins/pipeline-core/lib/critic-course-admission.test.mjs","top-level-assertions",502], // C72b R1 (QG-04: extension only, measured with the unchanged classifier): 494->502; before: C68B (QG-04: extension only, measured with the unchanged classifier): 482->494, outgrown by the C68 integration base 2ee49fdcc and bac2c7c5a (R1 intake, D4/D5/D6 cases); before: cand. 31 (QG-04: extension only, measured with the unchanged classifier): 455->482, the delta-round preparation and registered-invariant cases; before: cand. 30k (QG-04: extension only, measured with the unchanged classifier): 353->455, outgrown since cand. 28
-    ["critic-dispatch-preflight-tests","plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs","top-level-assertions",787], // C72b R1 (QG-04: extension only, measured with the unchanged classifier): 735->787; before: C68B (QG-04: extension only, measured with the unchanged classifier): 732->735, outgrown by the C68 integration base bac2c7c5a (D4/D5/D6); before: C67C S3 (QG-04: extension only, measured): 718->732 (CCI 2f dispatch records and pipeline state excluded); before: C67C S2 (QG-04: extension only, measured): 662->718, outgrown in C66/C67; before: cand. 60 (QG-04: extension only, measured): 656->662 (CDPF127 V4 neutral manifest); before: cand. 31: 654->656; cand. 30k: 616->654; cand. 28: 563->587
-    ["critic-generic-batch-tests","plugins/pipeline-core/lib/critic-generic-batch.test.mjs","top-level-assertions",171], // C67C S2 (QG-04: extension only, measured): 163->171; before: cand. 30k (QG-04: extension only, measured with the unchanged classifier): 157->163; before: cand. 20 w252 (QG-04: extension only), measured
+    ["critic-dispatch-preflight-tests","plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs","top-level-assertions",802], // C73 (QG-04: extension only, measured with the unchanged classifier): 787->802; before: C72b R1 (QG-04: extension only, measured with the unchanged classifier): 735->787; before: C68B (QG-04: extension only, measured with the unchanged classifier): 732->735, outgrown by the C68 integration base bac2c7c5a (D4/D5/D6); before: C67C S3 (QG-04: extension only, measured): 718->732 (CCI 2f dispatch records and pipeline state excluded); before: C67C S2 (QG-04: extension only, measured): 662->718, outgrown in C66/C67; before: cand. 60 (QG-04: extension only, measured): 656->662 (CDPF127 V4 neutral manifest); before: cand. 31: 654->656; cand. 30k: 616->654; cand. 28: 563->587
+    ["critic-generic-batch-tests","plugins/pipeline-core/lib/critic-generic-batch.test.mjs","top-level-assertions",174], // C73 (QG-04: extension only, measured): 171->174; before: C67C S2 (QG-04: extension only, measured): 163->171; before: cand. 30k (QG-04: extension only, measured with the unchanged classifier): 157->163; before: cand. 20 w252 (QG-04: extension only), measured
     // C67C S2 (QG-04): critic-packet-release-tests left this list, not a lost case: C66 CD1 (8f21027a3) added node:test cases to it, so the
     // classifier no longer reports it vulnerable (its 21 pinned sites row is removed; the registry row and the suite stay).
     ["critic-packet-release-tests","plugins/pipeline-core/lib/critic-packet-release.test.mjs","node-test-single",31], // C70 Y1B (2026-11-29, QG-04: measured with the corrected classifier): null -> node-test-single 31. The suite imports `test as nodeTest` and registers its cases through registerTestCaseCompletion; its regex /["':]\/[a-z]|.../u opened a string state in the unflagged mask and hid the one nodeTest call. The registry row stays `required` (it already uses the completion protocol).
@@ -223,13 +224,13 @@ check("VCR01", "the repository registry covers all arrays and pins the observed 
     ["design-workflow-candidate-binding-tests","plugins/pipeline-core/lib/design-workflow-candidate-binding.test.mjs","top-level-assertions",13],
     ["design-workflow-package-builder-tests","plugins/pipeline-core/lib/design-workflow-package-builder.test.mjs","top-level-assertions",28],
     ["devplan-shell-lane-recovery-tests","plugins/pipeline-core/lib/guard/devplan-shell-lane-recovery.test.mjs","top-level-assertions",16], // C68B (QG-04: extension only, measured with the unchanged classifier): 14->16, outgrown by the C68 integration base 5f60cec15 (D1/D2/D3)
-    ["devplan-shell-sanctioned-recovery-tests","plugins/pipeline-core/lib/guard/devplan-shell-sanctioned-recovery.test.mjs","top-level-assertions",51], // cand. 60 (QG-04: extension only, measured): 47->51
+    ["devplan-shell-sanctioned-recovery-tests","plugins/pipeline-core/lib/guard/devplan-shell-sanctioned-recovery.test.mjs","top-level-assertions",78], // C73 (QG-04: extension only, measured): 51->78; before: cand. 60 (QG-04: extension only, measured): 47->51
     ["doc-reader-course-budget-tests","harness/scripts/doc-reader-course-budget.test.mjs","top-level-assertions",14], // cand. 60 (QG-04: extension only, measured): 8->14
     ["fanout-governor-tests","plugins/pipeline-core/lib/fanout-governor.test.mjs","top-level-assertions",274], // cand. 60 (QG-04: extension only, measured): 273->274
     ["fanout-ledger-tests","plugins/pipeline-core/lib/fanout-ledger.test.mjs","top-level-assertions",62],
     ["g17-publication-observation-tests","plugins/pipeline-core/lib/g17-publication-observation.test.mjs","top-level-assertions",31],
     ["g23-quoted-pipeline-reads-tests","plugins/pipeline-core/lib/guard/g23-quoted-pipeline-reads.test.mjs","top-level-assertions",30], // cand. 28 (QG-04: extension only, measured): 19->30
-    ["g23-read-help-tests","plugins/pipeline-core/lib/guard/g23-read-help.test.mjs","top-level-assertions",90], // C72b R1 (QG-04: extension only, measured with the unchanged classifier): 51->90
+    ["g23-read-help-tests","plugins/pipeline-core/lib/guard/g23-read-help.test.mjs","top-level-assertions",96], // C73 (QG-04: extension only, measured): 90->96; before: C72b R1 (QG-04: extension only, measured with the unchanged classifier): 51->90
     ["g29-public-handover-admission-tests","plugins/pipeline-core/lib/guard/g29-public-handover-admission.test.mjs","top-level-assertions",3],
     ["g6-aggregate-native-boundaries-tests","plugins/pipeline-core/hooks/g6-aggregate-native-boundaries.test.mjs","top-level-assertions",6],
     ["git-hook-runtime-snapshot-fast-verify-tests","plugins/pipeline-core/lib/git-hook-runtime-snapshot-fast-verify.test.mjs","top-level-assertions",57],
@@ -251,8 +252,9 @@ check("VCR01", "the repository registry covers all arrays and pins the observed 
     ["mid-session-hook-refresh-tests","plugins/pipeline-core/scripts/mid-session-hook-refresh.test.mjs","top-level-assertions",30], // cand. 30j/30k (QG-04: extension only, measured with the unchanged classifier): 21->30, MSH003 (which tree the refresh rebinds to) and the pre-existing growth
     ["model-family-approval-request-tests","plugins/pipeline-core/scripts/model-family-approval-request.test.mjs","top-level-assertions",49],
     ["native-goldfish-host-parallel-admission-tests","plugins/pipeline-core/lib/native-goldfish-host-parallel-admission.test.mjs","top-level-assertions",29], // cand. 19i w236/w240 (QG-04: extension only): new suite, measured with the unchanged classifier
+    ["native-goldfish-host-parallel-stops-tests","plugins/pipeline-core/lib/native-goldfish-host-parallel-stops.test.mjs","top-level-assertions",54], // C73 G12a (QG-04: extension only): new suite, measured with the unchanged classifier
     ["native-goldfish-host-state-fanout-tests","plugins/pipeline-core/lib/native-goldfish-host-state-fanout.test.mjs","top-level-assertions",97], // C72b R1 (QG-04: extension only, measured with the unchanged classifier): 89->97; before: C67C S2 (QG-04: extension only, measured): 82->89; before: cand. 21 (QG-04: extension only): NGFO01 gained the bounded Windows race retry; cand. 20 w252 G20-4 release retry cases (QG-04: extension only), measured; cand. 19l w250 (QG-04: extension only): NGFO01 gained the binding-change retry and terminal-round cases, measured with the unchanged classifier
-    ["native-goldfish-host-stop-pair-tests","plugins/pipeline-core/lib/native-goldfish-host-stop-pair.test.mjs","top-level-assertions",163], // C72b R1 (QG-04: extension only, measured with the unchanged classifier): 115->163, outgrown by C72 and the C72b F1 cases; before: cand. 30k (QG-04: extension only, measured with the unchanged classifier): 111->115, NGSPK14A (an unsettled sibling keeps refusing by name); before: cand. 28 (QG-04: extension only, measured): 71->99, NGSP2R and NGSP9C2-NGSP9C4 (the recovery route and the mixed history); before: cand. 19j w242/w244, 19k w245/w246 (QG-04: extension only): new suite, measured with the unchanged classifier; 19k added NGSP6-NGSP9D
+    ["native-goldfish-host-stop-pair-tests","plugins/pipeline-core/lib/native-goldfish-host-stop-pair.test.mjs","top-level-assertions",166], // C73 (QG-04: extension only, measured): 163->166; before: C72b R1 (QG-04: extension only, measured with the unchanged classifier): 115->163, outgrown by C72 and the C72b F1 cases; before: cand. 30k (QG-04: extension only, measured with the unchanged classifier): 111->115, NGSPK14A (an unsettled sibling keeps refusing by name); before: cand. 28 (QG-04: extension only, measured): 71->99, NGSP2R and NGSP9C2-NGSP9C4 (the recovery route and the mixed history); before: cand. 19j w242/w244, 19k w245/w246 (QG-04: extension only): new suite, measured with the unchanged classifier; 19k added NGSP6-NGSP9D
     ["native-goldfish-host-stop-read-scope-tests","plugins/pipeline-core/lib/native-goldfish-host-stop-read-scope.test.mjs","top-level-assertions",46], // cand. 19i w237/w240 (QG-04: extension only): new suite, measured with the unchanged classifier
     ["native-platform-process-observer-tests","plugins/pipeline-core/lib/native-platform-process-observer.test.mjs","top-level-assertions",20],
     ["onboarding-greenfield-walk-tests","plugins/pipeline-core/lib/onboarding-greenfield-walk.test.mjs","top-level-assertions",16],
@@ -322,7 +324,7 @@ check("VCR01", "the repository registry covers all arrays and pins the observed 
   assert.equal(result.vulnerableCount, baselineVulnerableCount + newlyCounted.length - convertedSinceR8.length);
   assert.equal(classified.length, result.vulnerableCount,
     "all classified Verify registrations must have a completion-registry row");
-  assert.equal(result.registryCount, 393); // cand. 19i w240 (QG-04: extension only): 389 -> 391, the two new required rows of w236 and w237; cand. 19j w244: 391 -> 392, the new required row of w242; cand. 20b: 392 -> 393, the legacy-process-only row close-path-e2e-tests of candidate 20 step 54
+  assert.equal(result.registryCount, 395); // C73 FB (QG-04: extension only): 393 -> 395, the required rows c73-guard-follow-ups-tests and native-goldfish-host-parallel-stops-tests; before: cand. 19i w240 (QG-04: extension only): 389 -> 391, the two new required rows of w236 and w237; cand. 19j w244: 391 -> 392, the new required row of w242; cand. 20b: 392 -> 393, the legacy-process-only row close-path-e2e-tests of candidate 20 step 54
   // Restated 2026-10-22 (QG-04, own commit): the R5 identity set (284, digest below) is unchanged. Suites registered
   // after R5 are excluded by name, and the R5 members that have since adopted the full completion protocol (no longer
   // classified vulnerable; each is asserted `required` below) are re-added from their registry rows, so the digest
@@ -335,6 +337,7 @@ check("VCR01", "the repository registry covers all arrays and pins the observed 
     "architecture-prospective-companion-tests",
     "architecture-prospective-materialization-tests",
     "bootstrap-acknowledgement-mode-tests",
+    "c73-guard-follow-ups-tests", // C73: new required row
     "clone-hook-readiness-rollback-tests",
     "close-path-e2e-tests", // cand. 20b: registered in candidate 20 step 54
     "commit-message-policy-administrative-refusal-tests",
@@ -368,6 +371,7 @@ check("VCR01", "the repository registry covers all arrays and pins the observed 
     "installed-bootstrap-import-closure-tests",
     "installed-plugin-attestation-inline-action-tests",
     "native-goldfish-host-parallel-admission-tests",
+    "native-goldfish-host-parallel-stops-tests", // C73: new required row
     "native-goldfish-host-state-fanout-tests",
     "native-goldfish-host-stop-pair-tests",
     "native-goldfish-host-stop-read-scope-tests",
@@ -517,6 +521,15 @@ test("one", () => assert.match("must name the project's own test command", /must
 test("two", () => assert.equal(2, 2));
 `;
   assert.equal(classifyVulnerableSuite(regexApostrophe), null, "a regex literal with an apostrophe must not hide the second node:test call");
+  // C73 (AC-264): a pin that wraps its node:test import with gatedTestFunction registers its cases through the wrapper binding.
+  const gatedPin = `import rawTest from "node:test";
+import assert from "node:assert/strict";
+const test = gatedTestFunction(sourceCheckoutGate(root, ["roles/goldfish.md"]), rawTest);
+test("one", () => assert.equal(1, 1));
+test("two", () => assert.equal(2, 2));
+rawTest("ungated mirror", () => { assert.equal(3, 3); assert.equal(4, 4); });
+`;
+  assert.equal(classifyVulnerableSuite(gatedPin), null, "cases registered through a gatedTestFunction binding count as node:test calls");
   assert.equal(
     classifyVulnerableSuite(readFileSync(join(REPO_ROOT, "harness/scripts/print-verify-failures.test.mjs"), "utf8"))?.classification,
     "throwing-check-wrapper",

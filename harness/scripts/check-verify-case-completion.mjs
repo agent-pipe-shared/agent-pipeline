@@ -456,6 +456,8 @@ export function classifyVulnerableSuite(source) {
       if (defaultName !== undefined && defaultName !== "{" && defaultName !== "*") aliases.add(defaultName);
       for (const named of clause.matchAll(/\btest\s*(?:as\s+(\w+))?/gu)) aliases.add(named[1] ?? "test");
     }
+    // C73 (AC-264): a source-checkout-gated pin registers its cases through the binding gatedTestFunction returns.
+    for (const gated of masked.matchAll(/\b(?:const|let|var)\s+(\w+)\s*=\s*gatedTestFunction\s*\(/gu)) aliases.add(gated[1]);
     let tests = 0;
     for (const alias of aliases) {
       const callPattern = new RegExp(`(?<![\\w$.])${alias}\\s*\\(`, "gu");
