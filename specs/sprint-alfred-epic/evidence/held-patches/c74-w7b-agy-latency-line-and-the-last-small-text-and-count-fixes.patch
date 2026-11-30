@@ -1,0 +1,370 @@
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+index db5a953a9..a0350e791 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+@@ -948,6 +948,19 @@ export async function runAntigravityPreToolGuard(rawInput) {
+ 
+ if (isDirectInvocation(import.meta.url)) {
+   let rawInput;
++  let chainStarted = performance.now(); // moved to after the stdin read below: the chain is the guards only
++  // C74 W7b (B13): the opt-in latency line of the dispatcher (PIPELINE_HOOK_LATENCY_FILE, case LAT-2), written by the same exported writer with runner antigravity. Only with the variable is the dispatcher module loaded and only then
++  // is anything written; the line is appended when the process ends, whatever the verdict (allow() and deny() exit the process), and never changes a verdict.
++  const latencyFile = process.env.PIPELINE_HOOK_LATENCY_FILE;
++  if (typeof latencyFile === "string" && latencyFile !== "") {
++    let reportLatency = null;
++    try { ({ reportLatency } = await import("./pretool-dispatch.mjs")); } catch { /* an opt-in diagnostic never decides a verdict: without the writer nothing is measured */ }
++    if (reportLatency !== null) process.on("exit", (exitCode) => {
++      let tool = null;
++      try { const parsed = JSON.parse(rawInput); tool = typeof parsed?.toolCall?.name === "string" ? parsed.toolCall.name : (typeof parsed?.tool_name === "string" ? parsed.tool_name : null); } catch { /* an unparsable payload has no tool */ }
++      reportLatency(process.env, { hook: "antigravity-pretool-guard", runner: "antigravity", tool, exitCode, totalMs: performance.now(), chainMs: performance.now() - chainStarted });
++    });
++  }
+   try { rawInput = await readStdinBounded(); }
+   catch (error) {
+     // A transport failure has no parsed workspace or tool action. It cannot
+@@ -959,5 +972,6 @@ if (isDirectInvocation(import.meta.url)) {
+     });
+   }
+ 
++  chainStarted = performance.now();
+   await runAntigravityPreToolGuard(rawInput);
+ }
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
+index e68b8afab..16fb6f221 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
+@@ -2519,4 +2519,34 @@ check("C72-G2 C6: an Antigravity parse error and a read refusal print no adapter
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
+ 
++// C74 W7b (B13, AC-264 closest accepted criterion): the Antigravity entry does not go through pretool-dispatch.mjs, so the opt-in latency line (case LAT-2 there) was never written for it. Same line, same
++// writer, runner "antigravity"; nothing is written without the variable, and a refused call is measured too.
++check("C74-W7b B13: with PIPELINE_HOOK_LATENCY_FILE set the Antigravity hook appends one pipeline.hook-latency.v1 line per call, and writes nothing without it", () => {
++  const unenrolled = unregisteredFixture();
++  const governed = readyLifecycleFixture(); // an invalid payload is refused only where the guard governs (the case "rejects invalid JSON" above)
++  const work = mkdtempSync(join(tmpdir(), "agy-latency-"));
++  const file = join(work, "latency.jsonl");
++  try {
++    const call = (stdin, latency, cwd = unenrolled) => spawnSync(process.execPath, [adapter], {
++      cwd, input: stdin, encoding: "utf8", timeout: 60_000,
++      env: { ...process.env, CLAUDE_PROJECT_DIR: cwd, ...(latency === undefined ? {} : { PIPELINE_HOOK_LATENCY_FILE: latency }) },
++    });
++    const read = JSON.stringify({ workspacePaths: [unenrolled], toolCall: { name: "view_file", args: { AbsolutePath: join(unenrolled, "README.md") } } });
++    assert.equal(call(read).status, 0);
++    assert.equal(call(read, "").status, 0);
++    assert.equal(existsSync(file), false, "no variable and an empty variable write nothing");
++    assert.equal(call(read, file).status, 0);
++    assert.equal(call("{ not json", file, governed).status, 2, "a refused call");
++    const lines = readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
++    assert.equal(lines.length, 2, "one line per call");
++    assert.deepEqual(lines.map((line) => [line.tool, line.runner, line.exitCode]), [["view_file", "antigravity", 0], [null, "antigravity", 2]]);
++    for (const line of lines) {
++      assert.equal(line.schema, "pipeline.hook-latency.v1");
++      assert.equal(line.hook, "antigravity-pretool-guard");
++      assert.ok(Number.isFinite(line.totalMs) && line.totalMs > 0, "totalMs: from process start to the verdict");
++      assert.ok(Number.isFinite(line.chainMs) && line.chainMs >= 0 && line.chainMs <= line.totalMs, "chainMs: the guard chain only, never more than the total");
++    }
++  } finally { rmSync(unenrolled, { recursive: true, force: true }); rmSync(governed, { recursive: true, force: true }); rmSync(work, { recursive: true, force: true }); }
++});
++
+ console.log(`\nAll ${passed} antigravity-pretool-guard tests passed.`);
+diff --git a/plugins/pipeline-core/hooks/pretool-dispatch.mjs b/plugins/pipeline-core/hooks/pretool-dispatch.mjs
+index b3e1e0baf..dbf44c103 100644
+--- a/plugins/pipeline-core/hooks/pretool-dispatch.mjs
++++ b/plugins/pipeline-core/hooks/pretool-dispatch.mjs
+@@ -141,7 +141,7 @@ export async function runPreToolUseChain({ raw, runner = null, table, env, cwd,
+ }
+ 
+ /** C73 G9b (B13): opt-in, one line per call: how long this hook process took and how much of it the guard chain was. Never changes a verdict. */
+-function reportLatency(env, line) {
++export function reportLatency(env, line) { // C74 W7b: exported so the Antigravity entry (hooks/antigravity-pretool-guard.mjs) writes the same line; its own `hook` field overrides the default
+   const file = env.PIPELINE_HOOK_LATENCY_FILE;
+   if (typeof file !== "string" || file === "") return;
+   const tenth = (ms) => Math.round(ms * 10) / 10;
+diff --git a/plugins/pipeline-core/lib/close-acceptance-record.mjs b/plugins/pipeline-core/lib/close-acceptance-record.mjs
+index 98b88794d..d01248e5e 100644
+--- a/plugins/pipeline-core/lib/close-acceptance-record.mjs
++++ b/plugins/pipeline-core/lib/close-acceptance-record.mjs
+@@ -43,6 +43,8 @@ export function openChecksOf(named) {
+  * ("Full Verify pending and a real-device check") and every other text stay, so no manual check is ever lost.
+  */
+ const VERIFY_QUALIFIER = "(?:(?:final|full|candidate|whole[- ]project|product)\\s+)*verify(?:\\s+(?:run|suite))?";
++// C74 W7b (CX9): the producer wordings were enumerated (the Codex report, the C73 G3 notes, templates/prompts/goldfish-task.md `verify: pending`): `Full Verify pending`, `final verify: not yet run`, `pending: verify`, `verify: pending`, "the Verify is still pending".
++// This expression already recognises every one of them (pinned by lib/close-acceptance-record.test.mjs); no other producer wording was found, and a line a human signs is never dropped on a guessed spelling.
+ const VERIFY_STATE = "(?:(?:is|still)\\s+)*(?:pending|outstanding|open|not\\s+(?:yet\\s+)?run|to\\s+be\\s+run)";
+ const STALE_VERIFY_CHECK = new RegExp(`^(?:the\\s+)?${VERIFY_QUALIFIER}\\s*[:,-]?\\s*${VERIFY_STATE}\\.?$|^(?:pending|open|outstanding)\\s*[:,-]?\\s*(?:the\\s+)?${VERIFY_QUALIFIER}\\.?$`, "iu");
+ export function refreshOpenChecks(named) {
+diff --git a/plugins/pipeline-core/lib/close-acceptance-record.test.mjs b/plugins/pipeline-core/lib/close-acceptance-record.test.mjs
+new file mode 100644
+index 000000000..844854be0
+--- /dev/null
++++ b/plugins/pipeline-core/lib/close-acceptance-record.test.mjs
+@@ -0,0 +1,36 @@
++// SPDX-License-Identifier: SUL-1.0
++// C74 W7b CX9 (AC-264 is the closest existing accepted criterion; PRD and Spec unchanged): the close drops a named open check that says nothing but "the Verify is still pending" because its own candidate Verify has passed.
++// The audit said the drop recognised only one wording shape. The producer wordings were enumerated from their sources, one case per shape (the source is named on each); every one of them is already dropped, and no other wording
++// was found, so the expression is unchanged: a line a human signs is never dropped on a guessed spelling. A mixed check and every manual check stays.
++import assert from "node:assert/strict";
++import { test } from "node:test";
++
++import { refreshOpenChecks } from "./close-acceptance-record.mjs";
++
++// [wording, where a producer emits it]
++const PRODUCER_WORDINGS = [
++  ["Full Verify pending", "Codex greenfield report 2026-11-30 (CX9): the check an agent named with --open-check"],
++  ["final verify: not yet run", "C73 G3 notes (item 1)"],
++  ["pending: verify", "C73 G3 notes (item 1)"],
++  ["verify: pending", "templates/prompts/goldfish-task.md: the category wording an agent reports an open Verify with"],
++  ["the Verify is still pending", "lib/close-acceptance-record.mjs doc comment (the shape the drop was written for)"],
++];
++const KEPT = [
++  "Full Verify pending and a real-device check", "real device check", "the PO has not run the product on a phone", "Verify the login flow by hand", "Full Verify passed",
++  "Awaiting the PO's reply", "Verify pending on the staging server", "browser verification pending", "not yet run on Safari",
++];
++
++test("C74 W7b CX9: every producer wording of a bare 'the Verify is pending' check is dropped, whole checks only", () => {
++  for (const [check, source] of PRODUCER_WORDINGS) {
++    for (const spelled of [check, check.toUpperCase(), `${check}.`, `  ${check}  `]) {
++      const refreshed = refreshOpenChecks([spelled, "real device check"]);
++      assert.deepEqual(refreshed, { checks: ["real device check"], dropped: [spelled] }, `${spelled} (${source})`);
++    }
++  }
++});
++
++test("C74 W7b CX9: a check that says anything else, or is another kind of check, stays; nothing is ever dropped by similarity", () => {
++  for (const check of KEPT) assert.deepEqual(refreshOpenChecks([check]), { checks: [check], dropped: [] }, check);
++  assert.deepEqual(refreshOpenChecks(null), { checks: null, dropped: [] });
++  assert.deepEqual(refreshOpenChecks([]), { checks: [], dropped: [] });
++});
+diff --git a/plugins/pipeline-core/lib/copy-safe-command.test.mjs b/plugins/pipeline-core/lib/copy-safe-command.test.mjs
+index c193aeebf..7897b959d 100644
+--- a/plugins/pipeline-core/lib/copy-safe-command.test.mjs
++++ b/plugins/pipeline-core/lib/copy-safe-command.test.mjs
+@@ -14,7 +14,7 @@
+  */
+ import assert from "node:assert/strict";
+ import { execFileSync, spawnSync } from "node:child_process";
+-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
++import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import test from "node:test";
+@@ -842,3 +842,23 @@ test("C73-G6 AG1b: inSessionShellPlatform names PowerShell for a Windows host's
+   const footer = renderHumanCopySafeCommand({ label: "plan", executable: "node", argv, platform: inSessionShellPlatform({ toolName: "run_command", hostPlatform: "win32" }) }).text;
+   assert.match(footer, /PowerShell:/u); assert.doesNotMatch(footer, /eval "\$CMD"|POSIX:/u, "a Windows PowerShell host never gets the POSIX eval form");
+ });
++
++// C74 W7b AG6a (AC-264 closest accepted criterion): the Antigravity report saw `& "<node>" ...` in a PowerShell form of the push-init / signing commands, a spelling that host's own guard refuses. The three producers must never print it again for the interpreter:
++// scripts/push-init.mjs, lib/copy-safe-command.mjs (`& '<exe>'`, single-quoted) and lib/signed-proof-wait.mjs (commandText names `node`).
++test("C74-W7b AG6a: no PowerShell form of the push-init and signing commands starts with `& \"`", async () => {
++  const { commandText, proofWaitCommand, signCommandForProof } = await import("./signed-proof-wait.mjs");
++  const root = process.cwd();
++  const forms = [
++    commandText({ executable: process.execPath, argv: ["--root", "C:\\Program Files\\proj", "--by", "x"] }, "win32"),
++    commandText(proofWaitCommand(root, "scratch/proof-a.json"), "win32"),
++    commandText(signCommandForProof(root, "scratch/proof-a.json"), "win32"),
++    ...["node", process.execPath, "C:\\Program Files\\nodejs\\node.exe"].map((executable) => boundedCopySafeCommand({ executable, argv: ["--root", "C:\\Program Files\\proj", "--by", "x", "--remote", "origin", "--destination", "refs/heads/main"], forceCopyCommand: true }).copyCommand.powershell),
++  ];
++  for (const form of forms) {
++    assert.equal(typeof form, "string");
++    assert.ok(!form.replace(/^\s+/u, "").startsWith('& "'), form);
++  }
++  for (const file of ["../scripts/push-init.mjs", "./copy-safe-command.mjs", "./signed-proof-wait.mjs"]) {
++    assert.ok(!/& "|& \\"/u.test(readFileSync(new URL(file, import.meta.url), "utf8").replace(/\/\/.*$/gmu, "")), `${file}: no literal \`& "\` template outside comments`);
++  }
++});
+diff --git a/plugins/pipeline-core/lib/feature-package-registration-support.mjs b/plugins/pipeline-core/lib/feature-package-registration-support.mjs
+index 79d28f14f..968b438dd 100644
+--- a/plugins/pipeline-core/lib/feature-package-registration-support.mjs
++++ b/plugins/pipeline-core/lib/feature-package-registration-support.mjs
+@@ -301,7 +301,8 @@ export function registeredCourseInvariants(root, manifest) {
+ // the registered request unchanged and has no effect: it never makes a round full and never needs --confirm-full-round.
+ export const LEGACY_DELTA_INPUT_KEY = "trustBoundaryChanged";
+ 
+-// The three fields (and the invariant lists) below are the Coordinator's judgment: no tool fills, defaults or infers them (PO decision D223).
++// C74 W7b (comment only; the S4b comment said "three fields ... and the invariant lists"): the TWO fields below are the Coordinator's judgment: no tool fills, defaults or infers them (PO decision D223). The invariant-id lists of the
++// path skeleton are not that judgment since C73 S4b: they are PREFILLED (an earlier round's ids, else `module-<id>` of the owning architecture-map module) and named with their provenance, and the Coordinator completes or replaces them.
+ export const DELTA_JUDGMENT_FIELDS = ["coordinatorImpactConfirmed", "impactAmbiguous"];
+ 
+ /** Writes the path skeleton ({"pathInvariantMap": {"<changed path>": [registered ids, or empty]}}) at the missing input path and refuses; wx: never overwrites. */
+diff --git a/plugins/pipeline-core/lib/grammar-denials-core.mjs b/plugins/pipeline-core/lib/grammar-denials-core.mjs
+index a2fda3e7f..8620f6239 100644
+--- a/plugins/pipeline-core/lib/grammar-denials-core.mjs
++++ b/plugins/pipeline-core/lib/grammar-denials-core.mjs
+@@ -158,8 +158,17 @@ export const ADMITTED_GRAMMAR_SHAPES = [
+   },
+ ];
+ 
+-function grammarShapeLines() {
+-  return ADMITTED_GRAMMAR_SHAPES.map((shape) => `- ${shape.spelling} (e.g. "${shape.example}").`);
++/**
++ * C74 W7b (AG1): the same host test lib/guard/shell-grammar.mjs names for the PowerShell-5.1 refusal of an `&&` chain (win32 and the antigravity runner, as `--runner antigravity` or as the in-process adapter entry), here for the
++ * list the refusal prints: a list that offered the chain on the very host that just refused it contradicted itself. Pinned equal to shell-grammar.mjs's own answer by grammar-denials-core.test.mjs.
++ */
++export function hostRefusesAndChainShape({ platform = process.platform, argv = process.argv } = {}) {
++  const runner = argv.includes("--runner") ? argv[argv.indexOf("--runner") + 1] : /(?:^|[\\/])antigravity-pretool-guard(?:-[a-z0-9-]+)?\.mjs$/u.test(String(argv[1] ?? "")) ? "antigravity" : undefined;
++  return platform === "win32" && runner === "antigravity";
++}
++
++function grammarShapeLines({ andChain = true } = {}) {
++  return ADMITTED_GRAMMAR_SHAPES.filter((shape) => andChain || !/"&&"-chained/u.test(shape.spelling)).map((shape) => `- ${shape.spelling} (e.g. "${shape.example}").`);
+ }
+ 
+ // C18-8 (AC-239): the shape `cd <dir> && node --test <file> | tail -N` cost a consumer run several retries because the refusal named no working
+@@ -206,14 +215,16 @@ export const READ_TARGET_EXACT_FILE_ADVICE = "Name one exact file path, without
+ 
+ // The lines every grammar denial prints. Kept in one table so all three grammar codes stay
+ // byte-identical apart from their typed reason.
+-export const GRAMMAR_DENIAL_REMEDY = [
++export const grammarDenialRemedy = ({ andChain = true } = {}) => [
+   "Use one simple shell command per tool call; issue independent read-only commands as separate parallel tool calls.",
+   `A shape such as "cd <dir> && node --test <file> | tail -N" is not admitted (a directory change and a piped test run); run the test as its own tool call from the project root, the path relative to it, e.g. "${GRAMMAR_CD_TEST_ALTERNATIVE_EXAMPLE}".`,
+   "Do not construct a new composed command with ;, pipelines, redirects, or line continuation outside the admitted shapes below.",
+   "If typed retryActions are present, run only those exact read-only actions as separate tool calls.",
+   "The complete admitted grammar, with bounds and exact spellings:",
+-  ...grammarShapeLines(),
++  ...grammarShapeLines({ andChain }),
+ ];
++// C74 W7b (AG1): in a process that is an Antigravity Windows host (PowerShell 5.1: `&&` is a parser error) the list leaves the `&&` chain out; every other process prints it as before.
++export const GRAMMAR_DENIAL_REMEDY = grammarDenialRemedy({ andChain: !hostRefusesAndChainShape() });
+ 
+ // Restored by NVA-B-READCONTAIN-1 (pipeline.read-scope-single-command-root-check). Every line
+ // here is executable advice that actually clears THIS refusal: a single, un-piped read
+diff --git a/plugins/pipeline-core/lib/grammar-denials-core.test.mjs b/plugins/pipeline-core/lib/grammar-denials-core.test.mjs
+new file mode 100644
+index 000000000..788fd8e57
+--- /dev/null
++++ b/plugins/pipeline-core/lib/grammar-denials-core.test.mjs
+@@ -0,0 +1,39 @@
++// SPDX-License-Identifier: SUL-1.0
++// C74 W7b AG1 (AC-264 is the closest existing accepted criterion; PRD and Spec unchanged): on an Antigravity Windows host (PowerShell 5.1, where `a && b` is a parser error) the refusal of an `&&` chain
++// used to print the complete admitted-shapes list, which still offered the `&&`-chained form just refused. The list printed in that process leaves the form out; every other host keeps it.
++import assert from "node:assert/strict";
++import { test } from "node:test";
++
++import { ADMITTED_GRAMMAR_SHAPES, GRAMMAR_DENIAL_REMEDY, grammarDenialRemedy, hostRefusesAndChainShape } from "./grammar-denials-core.mjs";
++import { rejectedGrammarElement } from "./guard/shell-grammar.mjs";
++
++const AND_CHAIN_LINE = /^- up to \d+ "&&"-chained segments/u;
++const shapeLines = (lines) => lines.filter((line) => line.startsWith("- "));
++
++test("C74 W7b AG1: the admitted-shapes list of a refusal leaves the `&&` chain out when the host refuses it, and only that line", () => {
++  const full = grammarDenialRemedy();
++  const without = grammarDenialRemedy({ andChain: false });
++  assert.ok(shapeLines(full).some((line) => AND_CHAIN_LINE.test(line)), "the default list still names the chain");
++  assert.ok(!shapeLines(without).some((line) => /&&/u.test(line)), "no shape line of the refused-host list offers `&&`");
++  assert.equal(without.length, full.length - 1, "exactly the one line is gone");
++  assert.deepEqual(full.filter((line) => !AND_CHAIN_LINE.test(line)), without, "every other line is unchanged, in order");
++  assert.equal(shapeLines(without).length, ADMITTED_GRAMMAR_SHAPES.length - 1);
++  assert.ok(without.some((line) => /rg -n needle probe\.txt/u.test(line)), "the working shapes stay");
++});
++
++test("C74 W7b AG1: the process-level host test agrees with the one rejectedGrammarElement names, for every platform and runner", () => {
++  for (const platform of ["win32", "linux", "darwin"]) {
++    for (const runner of ["antigravity", "claude", "codex", undefined]) {
++      const argv = ["node", "guard-lifecycle-ready.mjs", ...(runner === undefined ? [] : ["--runner", runner])];
++      const named = /PowerShell 5\.1/u.test(rejectedGrammarElement("GUARD-PARSE-UNSUPPORTED", "git status && echo probe", null, process.cwd(), { platform, argv }) ?? "");
++      assert.equal(hostRefusesAndChainShape({ platform, argv }), named, `${platform} ${runner}`);
++    }
++  }
++  assert.equal(hostRefusesAndChainShape({ platform: "win32", argv: ["node", "C:\\p\\hooks\\antigravity-pretool-guard.mjs"] }), true, "the in-process adapter entry");
++  assert.equal(hostRefusesAndChainShape({ platform: "linux", argv: ["node", "/p/hooks/antigravity-pretool-guard.mjs"] }), false);
++});
++
++test("C74 W7b AG1: the exported list of this process is the full one on a host that admits the chain", () => {
++  assert.equal(hostRefusesAndChainShape(), false, "this test host is not an Antigravity Windows host");
++  assert.deepEqual(GRAMMAR_DENIAL_REMEDY, grammarDenialRemedy());
++});
+diff --git a/plugins/pipeline-core/lib/security-triage-receipt.mjs b/plugins/pipeline-core/lib/security-triage-receipt.mjs
+index 0a0c8d77f..6d0eaef35 100644
+--- a/plugins/pipeline-core/lib/security-triage-receipt.mjs
++++ b/plugins/pipeline-core/lib/security-triage-receipt.mjs
+@@ -180,15 +180,18 @@ export const MAX_ACCEPTED_TRIAGE_ENTRIES = 8;
+  * C73 S5a: the limit sentence, stated BEFORE the first receipt: null while the findings still open plus the dismissals already standing fit the limit, otherwise the count, the limit and how many findings must
+  * be fixed (a finding that left the scan is no dismissal) so that at most the limit are accepted. The same text serves the scan's pending lines, the close's triage stop and the recording warning.
+  */
+-export function triageLimitSentence(root, now = new Date()) {
++export function triageLimitSentence(root, now = new Date(), otherEntries = 0) {
+   // C73 G13: the limit bounds acceptance LINES, which are one per rule and file, so the open findings are counted by the group they would join or open.
+   const open = untriagedFindings(root, now);
+   const groups = dismissalGroups(root, now);
+   const standing = [...groups.values()].reduce((sum, group) => sum + group.members.length, 0);
+-  const lines = new Set([...groups.keys(), ...open.map(groupKeyOf)]).size;
++  // C74 W7b (c73-s5a notes:36): the other `--open-check` entries and the earlier-accepted Critic lines hold lines of the same list; the caller names their number, anything but a non-negative integer counts as none.
++  const others = Number.isInteger(otherEntries) && otherEntries > 0 ? otherEntries : 0;
++  const lines = new Set([...groups.keys(), ...open.map(groupKeyOf)]).size + others;
+   if (lines <= MAX_ACCEPTED_TRIAGE_ENTRIES) return null;
+-  const shared = lines === open.length + standing ? "" : `; dismissals of one rule in one file share one acceptance line, so ${lines} lines would result and fixing every finding of a rule-and-file group removes its line`;
+-  return `${open.length} findings need triage; acceptance admits at most ${MAX_ACCEPTED_TRIAGE_ENTRIES} accepted-with-reason entries${standing > 0 ? ` (${standing} already recorded)` : ""}: fix at least ${lines - MAX_ACCEPTED_TRIAGE_ENTRIES} of them, or the acceptance cannot list every dismissal${shared}`;
++  const shared = lines === open.length + standing + others ? "" : `; dismissals of one rule in one file share one acceptance line, so ${lines} lines would result and fixing every finding of a rule-and-file group removes its line`;
++  const alongside = others > 0 ? `, besides ${others} other open check${others === 1 ? "" : "s"}` : "";
++  return `${open.length} findings need triage; acceptance admits at most ${MAX_ACCEPTED_TRIAGE_ENTRIES} accepted-with-reason entries${standing > 0 ? ` (${standing} already recorded)` : ""}${alongside}: fix at least ${lines - MAX_ACCEPTED_TRIAGE_ENTRIES} of them, or the acceptance cannot list every dismissal${shared}`;
+ }
+ 
+ /** C73 S5a: the sentence for a receipt that has just been recorded past the limit (null while the dismissals standing in the current scan fit): the receipt stays recorded, the acceptance cannot list it. C73 G13: it counts aggregated lines. */
+diff --git a/plugins/pipeline-core/lib/security-triage-receipt.test.mjs b/plugins/pipeline-core/lib/security-triage-receipt.test.mjs
+index 95009bf3e..ef0443ec2 100644
+--- a/plugins/pipeline-core/lib/security-triage-receipt.test.mjs
++++ b/plugins/pipeline-core/lib/security-triage-receipt.test.mjs
+@@ -160,4 +160,12 @@ test("C73 G13 (2): the early limit sentence counts aggregated lines: eleven open
+   const room = projectOf(t, [...ELEVEN.slice(0, 4), ...ELEVEN.map((finding, index) => domFinding(`src/other${index}.js`, index + 1)).slice(0, 7)]);
+   writeRows(room, idsOf(ELEVEN.slice(0, 4)).map((findingId) => row(findingId, "accepted-with-reason")));
+   assert.equal(lib.triageLimitSentence(room, T0), null, "one standing line plus seven open files is eight lines: it fits");
++  // C74 W7b (c73-s5a notes:36, AC-264 closest accepted criterion): the other `--open-check` entries and earlier-accepted Critic lines hold lines of the same acceptance list, so the caller hands their number in and they are counted too.
++  assert.equal(lib.triageLimitSentence(room, T0, 0), null, "no other entries: unchanged");
++  const crowded = lib.triageLimitSentence(room, T0, 2) ?? "";
++  assert.match(crowded, /fix at least 2\b/u, `eight finding lines plus two other open checks are ten: ${crowded}`);
++  assert.match(crowded, /2 other open checks/u, crowded);
++  assert.equal(lib.triageLimitSentence(grouped, T0, 5), null, "three lines plus five others are eight: it fits");
++  assert.match(lib.triageLimitSentence(grouped, T0, 6) ?? "", /fix at least 1\b/u, "three lines plus six others are nine");
++  assert.equal(lib.triageLimitSentence(room, T0, -1), null, "a count that is not a non-negative integer counts as none");
+ });
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+index c398a24e9..c35497004 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+@@ -163,18 +163,21 @@ function resolveRunner(pkg, env) {
+ // C73 G5 (AG6c): these two warnings of a build repeat for every slice of a wave; one call shows each once and names the repeats. Keyed by what makes them differ (the runner of the budget notice, the route text of the effort notice).
+ const ONCE_PER_CALL_WARNINGS = new Set(["DBG-BUDGET-UNENFORCED", "DBG-EFFORT-ROUTE-DIFFERS"]);
+ // C74 W1 (AG6c): and once per SESSION. The marker is one flat private file under the repository's control directory (the pattern of lib/runbook-link.mjs), created exclusively on the first sighting; every uncertainty
+-// (no session id, no repository, an unwritable control directory) fails toward showing the warning.
++// (no repository, an unwritable control directory) fails toward showing the warning; no session id is keyed by the day (below).
+ const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+ function firstSessionSighting(key, { root, env }) {
+   const sessionId = [env?.CLAUDE_CODE_SESSION_ID, env?.CODEX_SESSION_ID, env?.CODEX_THREAD_ID].find((value) => typeof value === "string" && SESSION_ID.test(value));
+-  if (sessionId === undefined || typeof root !== "string") return true;
++  // C74 W7b (AG6c): the Antigravity CLI hands a script no session id, so the warning repeated on every call there. Without one the marker is keyed by the UTC day (`day-YYYY-MM-DD`): a stable, per-repository value the
++  // code already has (the clock), no process id (every call is a new process), nothing new to store. The cost is bounded and visible: one showing per repository and day for a host without a session id.
++  const sessionKey = sessionId ?? `day-${new Date().toISOString().slice(0, 10)}`;
++  if (typeof root !== "string") return true;
+   try {
+     const common = resolveGitCommonDir(root);
+     if (common === null) return true;
+     const directory = join(common, "agent-pipeline");
+     mkdirSync(directory, { recursive: true, mode: 0o700 });
+     const digest = (text) => createHash("sha256").update(text).digest("hex");
+-    closeSync(openSync(join(directory, `prepare-warning-shown-${digest(sessionId).slice(0, 32)}-${digest(key).slice(0, 16)}`), "wx", 0o600));
++    closeSync(openSync(join(directory, `prepare-warning-shown-${digest(sessionKey).slice(0, 32)}-${digest(key).slice(0, 16)}`), "wx", 0o600));
+     return true;
+   } catch (error) { return error?.code !== "EEXIST"; }
+ }
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+index ddd3955ba..d25acbc3d 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+@@ -1571,8 +1571,13 @@ test("C74 W1 AG6c: a warning shown to a session in one call is not shown again t
+     assert.deepEqual(second.warnings, [{ code: "W" }], "the same session does not see them again");
+     assert.deepEqual(second.warningsRepeated, ["DBG-BUDGET-UNENFORCED", "DBG-EFFORT-ROUTE-DIFFERS"], "nothing is dropped silently");
+     assert.equal(call({ CLAUDE_CODE_SESSION_ID: "session-two" }).warnings.length, 3, "another session is shown them");
+-    assert.equal(call({}).warnings.length, 3, "no session id: fails toward showing");
+-    assert.equal(call({}).warnings.length, 3, "and stays so");
++    // C74 W7b (AG6c, the Antigravity CLI has no session id): the two lines this replaces said "no session id: fails toward showing" twice; that is the behaviour the item changes (the warning repeated on every call there).
++    // Without a session id the marker is keyed by a day-bounded fallback: the first call of the day shows, the next is silent and names the repeat.
++    assert.equal(call({}).warnings.length, 3, "no session id: the first sighting of the day shows them");
++    const again = call({});
++    assert.deepEqual(again.warnings, [{ code: "W" }], "no session id: the second call is silent");
++    assert.deepEqual(again.warningsRepeated, ["DBG-BUDGET-UNENFORCED", "DBG-EFFORT-ROUTE-DIFFERS"], "and names what it did not repeat");
++    assert.equal(call({ CLAUDE_CODE_SESSION_ID: "session-three" }).warnings.length, 3, "a session id keeps its own marker next to the fallback");
+   } finally { rmSync(repo, { recursive: true, force: true }); }
+ });
+ 

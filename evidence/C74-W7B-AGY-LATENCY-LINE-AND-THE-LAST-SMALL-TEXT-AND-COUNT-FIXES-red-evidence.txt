@@ -1,0 +1,26 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c74-w7b plugins/pipeline-core/lib/close-acceptance-record.test.mjs
+label: c74-w7b-red
+exitCode: 0
+head: 8f5dd59ff5af017839b3bd0a316b1d5936665d20
+tree: d27caa580bc8ef809ccb77fd3a24eaaa5b518101
+dirty: true
+--- stdout ---
+✖ C74 W7b CX9: every wording of a bare 'the Verify has not run yet' check is dropped, whole checks only (1.816029ms)
+✖ failing tests:
+✖ C74 W7b CX9: every wording of a bare 'the Verify has not run yet' check is dropped, whole checks only (1.816029ms)
+  AssertionError [ERR_ASSERTION]: Full Verify has not been run
+  + actual - expected
+  +     'Full Verify has not been run',
+  +   dropped: []
+  -   dropped: [
+  -     'Full Verify has not been run'
+  -   ]
+    actual: { checks: [ 'Full Verify has not been run', 'real device check' ], dropped: [] },
+    expected: { checks: [ 'real device check' ], dropped: [ 'Full Verify has not been run' ] },
+ℹ tests 2
+ℹ pass 1
+ℹ fail 1
+ℹ skipped 0
+exit 1
+
+--- stderr ---
