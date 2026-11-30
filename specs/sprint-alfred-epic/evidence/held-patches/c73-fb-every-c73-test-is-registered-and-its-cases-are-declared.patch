@@ -1,0 +1,336 @@
+diff --git a/harness/config/verify-case-completion-augmentations.v1.json b/harness/config/verify-case-completion-augmentations.v1.json
+index 61a3aff27..083d5a6e7 100644
+--- a/harness/config/verify-case-completion-augmentations.v1.json
++++ b/harness/config/verify-case-completion-augmentations.v1.json
+@@ -318,6 +318,8 @@
+         "schema": "pipeline.verify-case-completion-policy.v1",
+         "caseIds": [
+           "C27-readiness-lock-is-not-a-held-dependency",
++          "C73-G2-a-cx2-sandbox-blind-state-is-named",
++          "C73-G2-b-b16-requalify-is-named",
+           "D177-a-memo-per-admission",
+           "D177-b-member-records-once-per-admission",
+           "D177-c-batch-member-records-equal-single",
+@@ -711,7 +713,9 @@
+           "CDPF147",
+           "CDPF148",
+           "CDPF149",
+-          "CDPF150"
++          "CDPF150",
++          "CDPF151",
++          "CDPF152"
+         ],
+         "maxBytes": 65536
+       }
+@@ -829,7 +833,12 @@
+           "NGHF73",
+           "NGHF74",
+           "NGHF75",
+-          "NGHF76"
++          "NGHF76",
++          "NGHF77",
++          "NGHF78",
++          "NGHF79",
++          "NGHF80",
++          "NGHF81"
+         ],
+         "maxBytes": 65536
+       }
+@@ -1079,7 +1088,20 @@
+           "DLR054",
+           "DLR055",
+           "DLR056",
+-          "DLR057"
++          "DLR057",
++          "DLR058",
++          "DLR059",
++          "DLR060",
++          "DLR061",
++          "DLR062",
++          "DLR063",
++          "DLR064",
++          "DLR065",
++          "DLR066",
++          "DLR067",
++          "DLR068",
++          "DLR069",
++          "DLR070"
+         ],
+         "maxBytes": 65536
+       }
+@@ -3406,7 +3428,8 @@
+           "G23C007",
+           "G23C008",
+           "G23C009",
+-          "G23C010"
++          "G23C010",
++          "G23C011"
+         ],
+         "maxBytes": 65536
+       }
+@@ -3431,7 +3454,8 @@
+           "GDW11",
+           "GDW12",
+           "GDW13",
+-          "GDW14"
++          "GDW14",
++          "GDW15"
+         ],
+         "maxBytes": 65536
+       }
+@@ -3525,7 +3549,8 @@
+           "W4RT3-3C",
+           "W4RT3-3D",
+           "W4RT3-4",
+-          "W6RC2-HEAL"
++          "W6RC2-HEAL",
++          "WG1-HEAL"
+         ],
+         "maxBytes": 65536
+       }
+@@ -3817,7 +3842,12 @@
+           "MRB18",
+           "MRB19",
+           "MRB20",
+-          "MRB21"
++          "MRB21",
++          "MRB22",
++          "MRB23",
++          "MRB24",
++          "MRB25",
++          "MRB26"
+         ],
+         "maxBytes": 131072
+       },
+@@ -3981,7 +4011,9 @@
+           "RC20C006",
+           "RC20C007",
+           "RC20C008",
+-          "RC20C009"
++          "RC20C009",
++          "RC20C010",
++          "RC20C011"
+         ],
+         "maxBytes": 65536
+       },
+@@ -4041,6 +4073,100 @@
+         "maxBytes": 65536
+       },
+       "previousPolicySha256": "de24964105292268f19fde5b74ae5edbd33f5f5629c4468a8be347a6fdc6edc2"
++    },
++    {
++      "name": "c73-guard-follow-ups-tests",
++      "file": "plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs",
++      "caseCompletion": {
++        "schema": "pipeline.verify-case-completion-policy.v1",
++        "caseIds": [
++          "C73GF001",
++          "C73GF002",
++          "C73GF003",
++          "C73GF004",
++          "C73GF005",
++          "C73GF006",
++          "C73GF007",
++          "C73GF008",
++          "C73GF009",
++          "C73GF010",
++          "C73GF011",
++          "C73GF012",
++          "C73GF013",
++          "C73GF014",
++          "C73GF015"
++        ],
++        "maxBytes": 65536
++      }
++    },
++    {
++      "name": "native-goldfish-host-parallel-stops-tests",
++      "file": "plugins/pipeline-core/lib/native-goldfish-host-parallel-stops.test.mjs",
++      "caseCompletion": {
++        "schema": "pipeline.verify-case-completion-policy.v1",
++        "caseIds": [
++          "NGPS0",
++          "NGPS1",
++          "NGPS1B",
++          "NGPS2",
++          "NGPS3",
++          "NGPS4"
++        ],
++        "maxBytes": 65536
++      }
++    },
++    {
++      "name": "read-option-operands-tests",
++      "file": "plugins/pipeline-core/lib/guard/read-option-operands.test.mjs",
++      "caseCompletion": {
++        "schema": "pipeline.verify-case-completion-policy.v1",
++        "caseIds": [
++          "ROPT001",
++          "ROPT002",
++          "ROPT003",
++          "ROPT004",
++          "ROPT005",
++          "ROPT006",
++          "ROPT007",
++          "ROPT008",
++          "ROPT009",
++          "ROPT010",
++          "ROPT011",
++          "ROPT012",
++          "ROPT013",
++          "ROPT014",
++          "ROPT015",
++          "ROPT016",
++          "ROPT017",
++          "ROPT018",
++          "ROPT019",
++          "ROPT020",
++          "ROPT021",
++          "ROPT022"
++        ],
++        "maxBytes": 65536
++      }
++    },
++    {
++      "name": "codex-session-start-hint-tests",
++      "file": "plugins/pipeline-core/hooks/codex-session-start-hint.test.mjs",
++      "caseCompletion": {
++        "schema": "pipeline.verify-case-completion-policy.v1",
++        "caseIds": [
++          "SSH001",
++          "SSH002",
++          "SSH003",
++          "SSH004",
++          "SSH005",
++          "SSH006",
++          "SSH007",
++          "SSH008",
++          "SSH009",
++          "SSH010"
++        ],
++        "maxBytes": 65536
++      },
++      "previousPolicySha256": "3d226e04c24e3029eba53b53069cac84d4dd0bcc0f4c49ab6f055e9a358f6c8d"
+     }
+   ]
+ }
+diff --git a/harness/config/verify-case-completion.v1.json b/harness/config/verify-case-completion.v1.json
+index 50e3d6fcc..a8ed66e5e 100644
+--- a/harness/config/verify-case-completion.v1.json
++++ b/harness/config/verify-case-completion.v1.json
+@@ -143,6 +143,11 @@
+       "path": "plugins/pipeline-core/scripts/browser-evidence-preflight.test.mjs",
+       "disposition": "required"
+     },
++    {
++      "name": "c73-guard-follow-ups-tests",
++      "path": "plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs",
++      "disposition": "required"
++    },
+     {
+       "name": "check-adr-consistency-tests",
+       "path": "harness/scripts/check-adr-consistency.test.mjs",
+@@ -1180,6 +1185,11 @@
+       "path": "plugins/pipeline-core/lib/native-goldfish-host-parallel-admission.test.mjs",
+       "disposition": "required"
+     },
++    {
++      "name": "native-goldfish-host-parallel-stops-tests",
++      "path": "plugins/pipeline-core/lib/native-goldfish-host-parallel-stops.test.mjs",
++      "disposition": "required"
++    },
+     {
+       "name": "native-goldfish-host-return-regression-tests",
+       "path": "plugins/pipeline-core/lib/native-goldfish-host-return-regression.test.mjs",
+diff --git a/harness/verify-suites.json b/harness/verify-suites.json
+index 4a2c15665..7d4b47e0b 100644
+--- a/harness/verify-suites.json
++++ b/harness/verify-suites.json
+@@ -5437,6 +5437,54 @@
+       "file": "plugins/pipeline-core/scripts/runner-transcript-recovery-hosts.test.mjs",
+       "invariantPinned": "The runner-transcript-recovery child sessions of an export and the Antigravity export with its single-use handoff (C73 S7b split of the oversized recovery suite, AC-264)",
+       "nonOverlapNote": "Unique cases: the host-specific export paths of scripts/runner-transcript-recovery.mjs; the other two recovery suites keep the remaining verbs"
++    },
++    {
++      "name": "antigravity-pretool-guard-parallel-tests",
++      "file": "plugins/pipeline-core/hooks/antigravity-pretool-guard-parallel.test.mjs",
++      "invariantPinned": "Several Antigravity PreToolUse hook processes started at once on one workspace give the same verdicts as the same calls in series and leave no torn state file (C73 G12b, AC-264)",
++      "nonOverlapNote": "Unique cases: concurrent Antigravity PreToolUse processes on one workspace; the other Antigravity pretool suites pin the single-process verdicts"
++    },
++    {
++      "name": "pretool-dispatch-latency-tests",
++      "file": "plugins/pipeline-core/hooks/pretool-dispatch-latency.test.mjs",
++      "invariantPinned": "The PreToolUse dispatcher loads only the guards of its own tool, reports its own latency per runner only when PIPELINE_HOOK_LATENCY_FILE is set, and stays within a loose wall-time regression bound (C73 G9b, AC-264)",
++      "nonOverlapNote": "Unique cases: dispatcher module loading and latency reporting; the guard suites pin the verdicts of each guard"
++    },
++    {
++      "name": "c73-wiring-follow-ups-tests",
++      "file": "plugins/pipeline-core/lib/c73-wiring-follow-ups.test.mjs",
++      "invariantPinned": "Helpers that earlier C73 slices landed are wired into the readbacks that need them: Codex prepare prints the host-commit wait command, the transcript audit keeps child refusals, the audit-bundle doc states the override proof, DBG-DEEP-TIER-UNJUSTIFIED (C73 G7c, AC-264)",
++      "nonOverlapNote": "Unique cases: the C73 G7c wiring follow-ups; the helper suites pin the helpers themselves"
++    },
++    {
++      "name": "c73-guard-follow-ups-tests",
++      "file": "plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs",
++      "invariantPinned": "The closed shell grammar admits the verbs C73 added by their exact argv, refuses && on an Antigravity Windows host, and the refusal and PO-command texts fit the runner (C73 G7a, AC-264)",
++      "nonOverlapNote": "Unique cases: the C73 G7a grammar and denial-text follow-ups; the command-catalogue and denial-route suites pin the general behaviour"
++    },
++    {
++      "name": "native-goldfish-host-parallel-stops-tests",
++      "file": "plugins/pipeline-core/lib/native-goldfish-host-parallel-stops.test.mjs",
++      "invariantPinned": "Parallel native Goldfish stops survive a registry lock held past one stop's wait budget: a lost terminal release is finished by the next reader, a CAS miss of the terminal prepare is re-read, and the heal texts name the targeted repair first (C73 G12a, AC-264)",
++      "nonOverlapNote": "Unique cases: real parallel stops under a held registry lock; native-goldfish-host-stop-pair-tests pins the disjoint-scope pair"
++    },
++    {
++      "name": "source-checkout-gate-pin-tests",
++      "file": "plugins/pipeline-core/lib/pins/source-checkout-gate.test.mjs",
++      "invariantPinned": "A pin that reads repository-root files only a source checkout has skips with a stated reason naming the missing path in an installed plugin copy, and runs unchanged when the files exist (C73 G11, AC-264)",
++      "nonOverlapNote": "Unique cases: the source-checkout gate helper for pins; the individual pins use it"
++    },
++    {
++      "name": "security-triage-receipt-tests",
++      "file": "plugins/pipeline-core/lib/security-triage-receipt.test.mjs",
++      "invariantPinned": "A security-triage dismissal (accepted-with-reason) carries a per-row expiresAt lifetime bound and an expired one is re-shown; a row without it keeps today's behaviour (C73 G10a, AC-264)",
++      "nonOverlapNote": "Unique cases: the dismissal lifetime of the security-triage receipt; the Critic evidence-carry suites pin the closed document shape"
++    },
++    {
++      "name": "pipeline-state-approve-push-proof-path-tests",
++      "file": "plugins/pipeline-core/scripts/pipeline-state-approve-push-proof-path.test.mjs",
++      "invariantPinned": "approve-push names which proof flag does not match the printed scratch-mirror path instead of the false cause inside-repository, carries flag names only and admits nothing refused before (C73 G10a, AC-264)",
++      "nonOverlapNote": "Unique cases: the cause of a proof-path refusal; pipeline-state tests pin the approval itself"
+     }
+   ]
+ }
+diff --git a/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs b/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
+index cc0b31884..cb21d64f4 100644
+--- a/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
++++ b/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
+@@ -902,9 +902,13 @@ test("RCD41 (C73 R1): the lifecycle refusal of a bare `git config <key>` names `
+     assert.match(String(refused.stderr), new RegExp(`git config --get ${key.replace(".", "\\.")}`, "u"), `${command}: the refusal names the admitted read`);
+     assert.equal((await guardUnbound(project, "Bash", { command: `git config --get ${key}` })).exitCode, 0, `git config --get ${key} is the admitted read`);
+   }
+-  for (const command of ["git config user.name Someone", "git config --unset user.name", "git config core.hooksPath x", "git config", "git config a b c"]) {
++  for (const command of ["git config user.name Someone", "git config --unset user.name", "git config core.hooksPath x", "git config a b c"]) {
+     const refused = await guardUnbound(project, "Bash", { command });
+     assert.equal(refused.exitCode, 2, command);
+     assert.doesNotMatch(String(refused.stderr), /git config --get/u, `${command}: no read hint for a write or an unnamed key`);
+   }
++  // C73 G7b follows: `git config` with no key at all names the SHAPE of the admitted read (git config --get <key>), never a listing and never a write.
++  const unnamed = await guardUnbound(project, "Bash", { command: "git config" });
++  assert.equal(unnamed.exitCode, 2, "git config");
++  assert.match(String(unnamed.stderr), /git config --get <key>/u, "git config: the refusal names the shape of the admitted read");
+ });
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+index 10883f9c7..296857688 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+@@ -453,7 +453,8 @@ test("C42-SHARED-FANIN: architectureContextLines emits one bounded fan-in line o
+ 
+ test("the happy path names the project's line bound, not a bare 1000 (C33 change 10, neutral part)", () => {
+   const guide = readFileSync(join(HERE, "../skills/pipeline-start/references/happy-path.md"), "utf8");
+-  assert.ok(guide.includes("line bound: the project's line bound (default 1000)"), "the bound is the project's, with its default named");
++  // C73 FA trimmed the wording (happy-path.md budget); the meaning is unchanged: the bound is the project's, with its default named.
++  assert.ok(guide.includes("line bound: the project's line bound (default 1000)") || guide.includes("line bound: the project's, default 1000"), "the bound is the project's, with its default named");
+   assert.ok(!/\b1000 lines\b/u.test(guide), "a bare 1000 is not stated as the rule");
+ });
+ 
