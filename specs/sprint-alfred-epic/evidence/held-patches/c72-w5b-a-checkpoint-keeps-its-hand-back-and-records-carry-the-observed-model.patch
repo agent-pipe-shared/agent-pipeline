@@ -1,0 +1,529 @@
+diff --git a/plugins/pipeline-core/hooks/native-goldfish-host.mjs b/plugins/pipeline-core/hooks/native-goldfish-host.mjs
+index 1e688dc5b..206c269bb 100644
+--- a/plugins/pipeline-core/hooks/native-goldfish-host.mjs
++++ b/plugins/pipeline-core/hooks/native-goldfish-host.mjs
+@@ -118,6 +118,18 @@ export function nativeGoldfishCheckpointBlock({ commonDir, input, runner, result
+  * the Elephant runs the prepare command first. Returns the text, or null when the notice does not apply (not a Codex worker, not governed,
+  * no feature in implementation). Never throws.
+  */
++/**
++ * C72 W5-B (item 7a, checkpoint half): the candidate hand-back texts of a checkpoint stop for its stop-outcome record, which validates them (contract naming the dispatch, bounded). The
++ * text is in the last assistant message or, for a SubagentHandback child, in the child's own transcript. Empty for any other stop, so nothing else reads the transcript here.
++ */
++export function checkpointHandbackTexts(input, result) {
++  if (result?.status !== "checkpoint-recorded") return [];
++  const texts = [];
++  if (typeof input?.last_assistant_message === "string") texts.push(input.last_assistant_message);
++  try { const handback = readSubagentHandbackMessage(input); if (handback.ok) texts.push(handback.message); } catch { /* none */ }
++  return texts;
++}
++
+ export function codexUnpreparedStartNotice({ root, input } = {}) {
+   try {
+     if (input?.hook_event_name !== "SubagentStart" || input?.agent_type !== "worker") return null;
+@@ -426,7 +438,7 @@ if (isDirectInvocation(import.meta.url)) {
+   const message = nativeGoldfishHookMessage(result, { stopFailure, waitCommand, root: projectRoot });
+   // Last step of a Goldfish stop: the commit, the record and the integration are done, so whoever waits for this may start the next step.
+   if (input.hook_event_name === "SubagentStop" && typeof result?.stopDispatchId === "string") {
+-    try { writeNativeGoldfishStopOutcome({ commonDir: commonDirOnce(projectRoot), dispatchId: result.stopDispatchId, result, message }); }
++    try { writeNativeGoldfishStopOutcome({ commonDir: commonDirOnce(projectRoot), dispatchId: result.stopDispatchId, result, message, handback: checkpointHandbackTexts(input, result) }); }
+     catch { /* a stop never depends on this record */ }
+   }
+   // C23: the effective effort of the stopped Claude Goldfish, observed or unobserved; stderr only, never a decision.
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
+index 184b297bf..be3a564d9 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
+@@ -31,6 +31,7 @@ import { initializeSessionAuthorityRegistry } from "./session-authority-registry
+ import { createSessionAuthorityParticipantPorts } from "./session-authority-observers.mjs";
+ import { commitAdmittedNativeGoldfishReturn } from "./agy-host-commit-execution.mjs";
+ import { writeNativeGoldfishStopOutcome } from "./native-goldfish-stop-outcome.mjs";
++import * as stopOutcomeExports from "./native-goldfish-stop-outcome.mjs";
+ import { waitForHostCommit } from "../scripts/wait-host-commit.mjs";
+ 
+ // Controlled METHOD fixture: genuine Source requester/member custody, not provider-host proof.
+@@ -1539,6 +1540,41 @@ const cases = [
+     assert.equal(git("ls-files", "evidence"), own, "no other ignored file was staged");
+     assert.deepEqual(facts.publishedRecord.report.changedFiles, ["src/change.mjs"], "the record covers only the claimed path");
+   }) },
++  // NGHF76 -- C72 W5-B item 7a, the checkpoint half (AC-264 closest accepted criterion): a checkpoint writes no stop-failure record (NGHF17/17b/18/64), so its bounded hand-back rides in the
++  // EXISTING stop-outcome record; the general reader never returns the text, a dedicated reader is bound to the dispatch and the attempt.
++  { id: "NGHF76", name: "C72 W5-B 7a: through the real SubagentStop hook a checkpoint keeps its hand-back in its existing stop-outcome record (private, no new file, no stop-failure record, no commit); only a contract naming the dispatch, within the bound, of a checkpoint is stored", run: () => fixture((ctx) => {
++    const { root, commonDir, binding, facts } = ctx;
++    const run = spawnStopHook(ctx, { grants: 0 });
++    assert.equal(run.status, 0, run.stderr);
++    assert.match(run.stderr, /NGHF-CHECKPOINT-RESERVATION-LIVE/u);
++    const entries = diagEntries(commonDir);
++    assert.deepEqual(entries.filter((name) => name.startsWith("stop-failure-")), [], "a checkpoint still writes no stop-failure record");
++    const outcomes = entries.filter((name) => name.startsWith("stop-outcome-"));
++    assert.equal(outcomes.length, 1, "the hand-back rides in the existing record: one file");
++    const expected = finalText(binding, { outcome: "checkpoint", report: "Budget reached; continuation card follows." });
++    const stored = JSON.parse(readFileSync(join(diagDir(commonDir), outcomes[0]), "utf8"));
++    assert.equal(stored.handback, expected);
++    assert.equal(stored.status, "checkpoint-recorded");
++    if (process.platform !== "win32") assert.equal(statSync(join(diagDir(commonDir), outcomes[0])).mode & 0o777, 0o600, "private-state assurance is unchanged");
++    assert.equal(facts.commits, 0, "a checkpoint commits nothing");
++    const epoch = new Date(0).toISOString();
++    assert.equal("handback" in stopOutcomeExports.readNativeGoldfishStopOutcome({ commonDir, dispatchId: binding.dispatchId, after: epoch }), false, "the general reader never hands the text to its other consumers");
++    assert.equal(stopOutcomeExports.readNativeGoldfishStopOutcomeHandback({ commonDir, dispatchId: binding.dispatchId, after: epoch }), expected);
++    assert.equal(stopOutcomeExports.readNativeGoldfishStopOutcomeHandback({ commonDir, dispatchId: "NGHF-OTHER", after: epoch }), null, "another dispatch never answers");
++    assert.equal(stopOutcomeExports.readNativeGoldfishStopOutcomeHandback({ commonDir, dispatchId: binding.dispatchId, after: new Date(Date.now() + 3_600_000).toISOString() }), null, "an earlier attempt never answers a later one");
++    // The writer's own bounds, each on its own dispatch id so the files are separate.
++    const checkpoint = { status: "checkpoint-recorded", code: "NGHF-CHECKPOINT-RESERVATION-LIVE" };
++    const write = (dispatchId, handback, result = checkpoint) => {
++      writeNativeGoldfishStopOutcome({ commonDir, dispatchId, result, message: "fixture", handback });
++      return stopOutcomeExports.readNativeGoldfishStopOutcomeHandback({ commonDir, dispatchId, after: epoch });
++    };
++    assert.equal(write("NGHF76-A", finalText({ ...binding, dispatchId: "NGHF76-OTHER" })), null, "a contract naming another dispatch is not stored");
++    assert.equal(write("NGHF76-B", finalText({ ...binding, dispatchId: "NGHF76-B" }, { outcome: "checkpoint", report: "r".repeat(60_000) })), null, "a text above 16 KiB is not stored");
++    assert.equal(write("NGHF76-C", "not a contract"), null, "a text that is not the contract is not stored");
++    const own = finalText({ ...binding, dispatchId: "NGHF76-D" }, { outcome: "checkpoint" });
++    assert.equal(write("NGHF76-D", own, { status: "recovery-required", code: "NATIVE-HOST-COMMIT-PATH-MISMATCH" }), null, "only a checkpoint outcome keeps a hand-back (a failed stop has its stop-failure record)");
++    assert.equal(write("NGHF76-E", [42, own.replace("NGHF76-D", "NGHF76-E")]), own.replace("NGHF76-D", "NGHF76-E"), "the first valid candidate counts");
++  }, "claude", 1, "goldfish-implementor", { background: true }) },
+ ];
+ 
+ const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+diff --git a/plugins/pipeline-core/lib/native-goldfish-stop-outcome.mjs b/plugins/pipeline-core/lib/native-goldfish-stop-outcome.mjs
+index 26158ee91..7c29f81f4 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-stop-outcome.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-stop-outcome.mjs
+@@ -8,6 +8,8 @@ import { createHash } from "node:crypto";
+ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+ import { dirname, join } from "node:path";
+ import { fileURLToPath } from "node:url";
++import { parseStrictJson } from "./governance-event.mjs";
++import { NATIVE_GOLDFISH_RETURN_SCHEMA } from "./native-goldfish-host-return.mjs";
+ 
+ const SCHEMA = "pipeline.native-goldfish-stop-outcome.v1";
+ const MESSAGE_LIMIT = 2_000;
+@@ -34,16 +36,28 @@ export function cleanFollowUps(list) {
+   return list.filter((entry) => typeof entry === "string").map((entry) => entry.replace(/[\s\0]+/gu, " ").trim()).filter((entry) => entry !== "").slice(0, FOLLOW_UPS_MAX).map((entry) => entry.slice(0, FOLLOW_UP_MAX_CHARS));
+ }
+ 
+-/** Never throws: a record that cannot be written leaves the waiter on its timeout, and the stop itself is not affected. */
+-export function writeNativeGoldfishStopOutcome({ commonDir, dispatchId, result, message, now = () => new Date() } = {}) {
++/**
++ * C72 W5-B (item 7a, checkpoint half): a checkpoint writes no stop-failure record, so its hand-back (the child's return-contract text) rides in this record. Only a text that is within the
++ * bound, contains the return schema and parses as strict JSON naming THIS dispatch is stored (a cut-off contract would no longer be one); a checkpoint record is the only kind that keeps one.
++ */
++export const OUTCOME_HANDBACK_MAX_CHARS = 16_384;
++function contractNaming(dispatchId, text) {
++  if (typeof text !== "string" || text === "" || text.length > OUTCOME_HANDBACK_MAX_CHARS || !text.includes(NATIVE_GOLDFISH_RETURN_SCHEMA)) return false;
++  try { const value = parseStrictJson(text); return value?.schema === NATIVE_GOLDFISH_RETURN_SCHEMA && value.dispatchId === dispatchId; } catch { return false; }
++}
++
++/** Never throws: a record that cannot be written leaves the waiter on its timeout, and the stop itself is not affected. `handback` is one candidate text or a list of them (the first valid one counts). */
++export function writeNativeGoldfishStopOutcome({ commonDir, dispatchId, result, message, handback, now = () => new Date() } = {}) {
+   try {
+     if (typeof commonDir !== "string" || typeof dispatchId !== "string" || dispatchId === "") return false;
+     const path = pathOf(commonDir, dispatchId), temporary = `${path}.tmp`;
+     if (replayOfCommittedStop(path, result)) return true;
+     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+     const followUps = result?.status === "authored-commit-recorded" ? cleanFollowUps(result.followUps) : [];
++    const kept = result?.status === "checkpoint-recorded" ? [handback].flat().find((text) => contractNaming(dispatchId, text)) : undefined;
+     writeFileSync(temporary, `${JSON.stringify({ schema: SCHEMA, dispatchId, status: result?.status ?? null, code: result?.code ?? null, commit: typeof result?.commit === "string" ? result.commit : null,
+       ...(followUps.length > 0 ? { followUps } : {}),
++      ...(kept === undefined ? {} : { handback: kept }),
+       integration: result?.integration?.status ?? null,
+       // C29 K-38 (Glossover): a refused integration named no code, so the waiter could not say why or whether a step was needed.
+       integrationCode: typeof result?.integration?.code === "string" ? result.integration.code.slice(0, 120) : null,
+@@ -57,12 +71,21 @@ export function writeNativeGoldfishStopOutcome({ commonDir, dispatchId, result,
+ /** The record of this dispatch written at or after `after`, or null. `after` keeps the outcome of an earlier attempt under the same id from answering for this one. */
+ export function readNativeGoldfishStopOutcome({ commonDir, dispatchId, after } = {}) {
+   try {
+-    const record = JSON.parse(readFileSync(pathOf(commonDir, dispatchId), "utf8"));
++    const { handback, ...record } = JSON.parse(readFileSync(pathOf(commonDir, dispatchId), "utf8")); // the text is never handed to the general readers (C72 W5-B): readNativeGoldfishStopOutcomeHandback is its one reader
+     if (record?.schema !== SCHEMA || record.dispatchId !== dispatchId) return null;
+     return Date.parse(record.observedAt) >= Date.parse(after) ? record : null;
+   } catch { return null; }
+ }
+ 
++/** The hand-back text the checkpoint record of this dispatch (written at or after `after`) holds, validated again as on write, or null. Never throws. */
++export function readNativeGoldfishStopOutcomeHandback({ commonDir, dispatchId, after } = {}) {
++  try {
++    const record = JSON.parse(readFileSync(pathOf(commonDir, dispatchId), "utf8"));
++    if (record?.schema !== SCHEMA || record.dispatchId !== dispatchId || record.status !== "checkpoint-recorded" || !(Date.parse(record.observedAt) >= Date.parse(after))) return null;
++    return contractNaming(dispatchId, record.handback) ? record.handback : null;
++  } catch { return null; }
++}
++
+ /** The exact command for the launch notice, or null when a path cannot be quoted the one way both Bash and PowerShell read alike. */
+ export function hostCommitWaitCommand({ root, dispatchId, after, pluginRoot = dirname(dirname(fileURLToPath(import.meta.url))) } = {}) {
+   const script = join(pluginRoot, "scripts", "wait-host-commit.mjs");
+diff --git a/plugins/pipeline-core/scripts/close-coordinator.test.mjs b/plugins/pipeline-core/scripts/close-coordinator.test.mjs
+index 468c6eb50..fae3a139b 100644
+--- a/plugins/pipeline-core/scripts/close-coordinator.test.mjs
++++ b/plugins/pipeline-core/scripts/close-coordinator.test.mjs
+@@ -13,7 +13,7 @@ import {
+ } from "node:fs";
+ import { createHash } from "node:crypto";
+ import { tmpdir } from "node:os";
+-import { join } from "node:path";
++import { dirname, join } from "node:path";
+ import { spawnSync } from "node:child_process";
+ import { fileURLToPath } from "node:url";
+ import {
+@@ -1319,3 +1319,168 @@ test("C71-P: a close-coordinator argument refusal names every missing and invali
+   // a mutually exclusive pair keeps its own refusal, and a correct argument set is not refused by the argument check
+   assert.equal(invoke(["next", "candidate-frozen"]).phase, "candidate-frozen");
+ });
++
++// C72 W5-B item 4 (B22, AC-264 closest accepted criterion): the close coordinator's critic-addenda derivation on a repository where a slice is covered TWICE, by the first (passed) round's own reviewed range
++// and, through the registered course chain, by the course's last round. The binding rule accepts both receipts; W4-K4's preferOwnRangeCover picks the round whose own range holds the commit. The fixture is the
++// real chain (attested records, preflight, admission, finalizer, lineage), reduced from lib/pins/close-coordinator-refuses-a-required-critic-without-evidence.test.mjs, whose helpers are not importable.
++const B22_FEATURE = "held-feature", B22_SPEC = `specs/${B22_FEATURE}/spec.md`, B22_COURSE = "specs/feature/slice-queue.json";
++const B22_GUARDRAILS = [".claude/pipeline.yaml", "governance/guidelines/review.md", "governance/policies/checklist.md"];
++const b22Env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" }; delete b22Env.NODE_TEST_CONTEXT;
++const b22Git = (root, args) => { const r = spawnSync("git", ["-c", "user.name=pin", "-c", "user.email=pin@example.invalid", ...args], { cwd: root, encoding: "utf8", shell: false, env: b22Env }); assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`); return r.stdout.trim(); };
++const b22Put = (root, path, text) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); };
++const b22Commit = (root, paths, message) => { b22Git(root, ["add", "-f", "--", ...paths]); b22Git(root, ["commit", "-qm", message]); return b22Git(root, ["rev-parse", "HEAD"]); };
++const b22Cli = (script, args) => {
++  const r = spawnSync(process.execPath, [fileURLToPath(new URL(script, import.meta.url)), ...args], { encoding: "utf8", shell: false, env: b22Env });
++  const text = (r.stdout.trim() !== "" ? r.stdout : r.stderr).trim();
++  let body = null; try { body = JSON.parse(text.split("\n")[0]); } catch { /* a plain-text refusal */ }
++  return { status: r.status, body, text };
++};
++const b22Required = () => ({ schema: "pipeline.critic-required-decision.v1", trigger: { schema: "pipeline.critic-trigger-input.v1", rigorLevel: 2, riskClass: "high", riskFlag: true, diff: { mechanical: false, architecture: false, guardrails: true, security: false } }, appliedRow: "T1" });
++const b22Packet = (round) => `a${(round + 9).toString(16)}`.repeat(16);
++async function b22Course(label, slices) {
++  const { produceCriticDiagnostic } = await import("../lib/critic-diagnostic-producer.mjs");
++  const { addCriticDeltaRequest } = await import("../lib/feature-package-registration.mjs");
++  const { admitSessionCriticReview, finalizeSessionCriticReview } = await import("./session-critic-finalizer.mjs");
++  const { parseCriticDispatchPreflightArgs } = await import("./critic-dispatch-preflight.mjs");
++  const { SLICE_QUEUE_SCHEMA } = await import("../lib/slice-queue.mjs");
++  const root = mkdtempSync(join(tmpdir(), `b22-${label}-`));
++  b22Git(root, ["init", "-q", "-b", "main"]);
++  b22Put(root, ".claude/pipeline.yaml", "schema: pipeline.manifest.v0\ngovernance:\n  guidelines_path: governance/guidelines\n  policies_path: governance/policies\ngates:\n  push:\n    mode: blocking\n    type: human\n    approval: standing-approved\n");
++  b22Put(root, "governance/guidelines/review.md", "Review changed code.\n");
++  b22Put(root, "governance/policies/checklist.md", "- verify\n");
++  b22Put(root, ".gitignore", "/project/pipeline-state.json\n/.claude/pipeline-state.json\n/scratch/\n/evidence/*-targeted-*.log\n");
++  b22Put(root, "project/pipeline.json", JSON.stringify({ handover: "docs/state.md", criticFindingRecordPaths: ["docs/findings.md"] }, null, 2));
++  b22Put(root, "docs/state.md", "state v1\n"); b22Put(root, "docs/findings.md", "findings quoted here\n");
++  b22Put(root, "pipeline.user.yaml", "gates:\n  human_approval: chat\n");
++  b22Put(root, "evidence/close.txt", "closed resources\n"); // the dispatch-record writer needs the folder
++  // The closing feature's State (gitignored), as the existing close pins build it: critic-addenda reads the active feature and its delivery course.
++  const closing = { prd: "specs/feature/prd.md", spec: "specs/feature/spec.md", result: "specs/feature/result.md" };
++  for (const [key, path] of Object.entries(closing)) b22Put(root, path, `# ${key}\n`);
++  const prdSha256 = digest(readFileSync(join(root, closing.prd))), specSha256 = digest(readFileSync(join(root, closing.spec))), resultBound = { path: closing.result, sha256: digest(readFileSync(join(root, closing.result))) };
++  const planSubmission = { schema: PLAN_SUBMISSION_SCHEMA, featureId: "feature", planPath: closing.prd, planSha256: prdSha256, specPath: closing.spec, specSha256, profile: "mini", profileSha256: "a".repeat(64), submittedBy: "fixture", submittedAt: "2026-10-24T00:00:00.000Z" };
++  b22Put(root, ".claude/pipeline-state.json", `${JSON.stringify({ schema: "pipeline.state.v0", activeFeature: { id: "feature", planPath: closing.prd, phase: "implementation" }, planSubmission, planApproved: true,
++    planApproval: { schema: CURRENT_APPROVAL_SCHEMA, approvedBy: "fixture", approvedAt: "2026-10-24T00:01:00.000Z", submissionSha256: sha256CanonicalJson(planSubmission), profileSha256: "a".repeat(64),
++      poGateAuthority: { schema: "pipeline.po-gate-authority.v2", humanFacing: "en", sourceSha256: "b".repeat(64), runtimeSha256: "c".repeat(64), receiptSha256: "d".repeat(64), repositoryFingerprint: "e".repeat(64), planPath: closing.prd, planSha256: prdSha256, specPath: closing.spec, specSha256 },
++      priorInvalidationSha256: null, designApprovalBinding: null, designApproval: null },
++    continuity: { revision: 7, authority: { prd: { path: closing.prd, sha256: prdSha256 }, spec: { path: closing.spec, sha256: specSha256 }, result: resultBound }, queueHead: { nextAction: "close", dispatch: null }, blocker: null, decisionTxn: null } }, null, 2)}\n`);
++  b22Put(root, B22_COURSE, `${JSON.stringify({ schema: SLICE_QUEUE_SCHEMA, feature: "feature", slices: slices.map((id) => ({ id, title: `slice ${id}`, state: "ready", dependsOn: [], writeScope: [`src/${id}.mjs`], readScope: [], tier: "implementor", commitMode: "host-commit", loadClass: "light" })) }, null, 2)}\n`);
++  b22Commit(root, ["."], "base");
++  const prefix = `specs/${B22_FEATURE}`, manifestPath = `${prefix}/lifecycle.json`, unitPath = `${prefix}/design/critic-review-unit.json`;
++  b22Put(root, B22_SPEC, "# Complete behavior\nAC-1: deliver complete behavior\n");
++  b22Put(root, unitPath, JSON.stringify({ schema: "pipeline.critic-review-unit.v1", kind: "feature-section", purpose: "Deliver one complete behavior", specPath: B22_SPEC, logicalWorkIds: ["scope-one", "scope-two"], criterionIds: ["AC-1"], deliveryBoundary: { mainRef: b22Git(root, ["symbolic-ref", "HEAD"]) }, singletonRationale: null }));
++  const sha = (path) => digest(readFileSync(join(root, path)));
++  const topo = [["prd", "prd.md", true, "mutable", "active"], ["acceptance", "acceptance.md", false, "mutable", "active"], ["result", "result.md", false, "mutable", "active"], ["candidate-evidence", "evidence/seed.json", false, "immutable", "retain"]].map(([klass, rel, authority, mutability, retention]) => {
++    const path = `${prefix}/${rel}`; b22Put(root, path, `${klass}\n`); return { class: klass, path, sha256: sha(path), authority, mutability, retention };
++  });
++  const manifest = { schema: "pipeline.feature-package.v1", feature: { id: B22_FEATURE, rigor: 2 }, state: "approved", candidate: null, supersedes: null, artifacts: [
++    { class: "spec", path: B22_SPEC, sha256: sha(B22_SPEC), authority: true, mutability: "mutable", retention: "active" },
++    { class: "design", path: unitPath, sha256: sha(unitPath), authority: false, mutability: "immutable", retention: "retain" }, ...topo] };
++  b22Put(root, manifestPath, JSON.stringify(manifest));
++  const genesis = b22Commit(root, [prefix], "declare feature review unit");
++  const sliceCommits = {};
++  for (const id of slices) {
++    b22Put(root, `src/${id}.mjs`, `export const ${id.replaceAll("-", "_")} = 1;\n`);
++    sliceCommits[id] = b22Commit(root, [`src/${id}.mjs`], `feat(x): ${id}\n\nAI-Assisted: true\nDispatch: ${id} (goldfish)`);
++    b22Put(root, `scratch/briefing-${id}.md`, `<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify({ schema: "pipeline.native-goldfish-host-briefing.v3", dispatchId: id, candidateCommit: b22Git(root, ["rev-parse", `${sliceCommits[id]}^`]), runner: "claude", role: "pipeline-core:goldfish-deep", agentType: "goldfish-deep", model: "sonnet", effort: "high", rulesetSha: "0.7.0+claude.20261031060558.62b553e", allowedPaths: [`src/${id}.mjs`], criticDecision: b22Required() })}\n-->\n`);
++    b22Put(root, `scratch/handback-${id}.txt`, `Slice ${id} delivered; host committed.\n`);
++    b22Put(root, `scratch/attested-${id}.json`, `${JSON.stringify({ schema: "pipeline.dispatch-attested-request.v1", briefingPath: `scratch/briefing-${id}.md`, handbackPath: `scratch/handback-${id}.txt`, commits: [sliceCommits[id]] }, null, 2)}\n`);
++    const written = b22Cli("./dispatch-record-write.mjs", ["--repo-root", root, "--attested-request", `scratch/attested-${id}.json`]);
++    assert.equal(written.status, 0, `attested record ${id}: ${written.text}`);
++  }
++  b22Put(root, B22_SPEC, "# Complete behavior\nAC-1: deliver complete behavior\nImplemented behavior.\n");
++  manifest.artifacts[0].sha256 = sha(B22_SPEC);
++  b22Put(root, manifestPath, JSON.stringify(manifest));
++  let head = b22Commit(root, [B22_SPEC, manifestPath, ...slices.map((id) => `evidence/dispatch-record-${id}.json`)], "integrate feature behavior and persist the slice records");
++  // Two passed rounds: round 1 is the full round whose own range holds every slice commit; round 2 is the delta round of the correction, the LAST round of the course chain.
++  const packets = [], candidates = [];
++  let previousCandidate = head;
++  for (const n of [1, 2]) {
++    const tag = `r${n}`, packetId = b22Packet(n);
++    let candidate = head;
++    if (n > 1) { b22Put(root, `src/fix${n}.mjs`, `export const fix${n} = ${n};\n`); b22Put(root, "docs/state.md", `state v${n}\n`); candidate = b22Commit(root, [`src/fix${n}.mjs`, "docs/state.md"], `fix: round ${n} correction`); }
++    const manifestFile = JSON.parse(readFileSync(join(root, manifestPath), "utf8"));
++    const logPath = `${prefix}/evidence/targeted-${tag}.log`, diagnosticPath = `${prefix}/evidence/diagnostic-${tag}.json`, capturedPath = `evidence/${B22_FEATURE}-targeted-${tag}.log`;
++    const produced = produceCriticDiagnostic({ root, candidate, specPath: B22_SPEC, guardrailPaths: B22_GUARDRAILS, command: [process.execPath, "-e", "process.exit(0)"], logPath: capturedPath });
++    b22Put(root, logPath, readFileSync(join(root, capturedPath))); produced.targeted.log.path = logPath; b22Put(root, diagnosticPath, JSON.stringify(produced));
++    for (const path of [logPath, diagnosticPath]) manifestFile.artifacts.push({ class: "candidate-evidence", path, sha256: sha(path), authority: false, mutability: "immutable", retention: "retain" });
++    writeFileSync(join(root, manifestPath), JSON.stringify(manifestFile));
++    let registration = b22Commit(root, [manifestPath, logPath, diagnosticPath], `register the ${tag} diagnostic`);
++    let deltaRequestPath = null;
++    if (n > 1) {
++      const base = { changedBehaviorClaims: ["fix-2"], coordinatorImpactConfirmed: true, trustBoundaryChanged: false, impactAmbiguous: false };
++      b22Put(root, "scratch/delta-input.json", JSON.stringify({ ...base, pathInvariantMap: { "placeholder.mjs": ["inv-one"] } }));
++      const first = addCriticDeltaRequest({ root, inputPath: "scratch/delta-input.json" });
++      assert.equal(first.code, "FPR-DELTA-MAP", JSON.stringify(first));
++      b22Put(root, "scratch/delta-input.json", JSON.stringify({ ...base, pathInvariantMap: Object.fromEntries(first.changedPaths.map((path) => [path, ["inv-one"]])) }));
++      const added = addCriticDeltaRequest({ root, inputPath: "scratch/delta-input.json" });
++      assert.equal(added.status, "delta-request-added", JSON.stringify(added));
++      registration = b22Commit(root, added.commitPaths, "register the delta request"); deltaRequestPath = added.deltaRequestPath;
++    }
++    const base = n === 1 ? genesis : previousCandidate;
++    let bindingsPath = null;
++    if (n > 1) { bindingsPath = `scratch/bindings-${tag}.json`; const derived = b22Cli("./critic-correction-input-bindings.mjs", ["derive", "--root", root, "--base", base, "--head", candidate, "--out", bindingsPath]); assert.equal(derived.status, 0, derived.text); }
++    const argv = ["--root", root, "--base", base, "--candidate", candidate, "--spec", B22_SPEC, "--evidence", diagnosticPath, "--registration-commit", registration,
++      ...(deltaRequestPath === null ? [] : ["--delta-request", deltaRequestPath]), ...(bindingsPath === null ? [] : ["--correction-input-bindings", bindingsPath])];
++    const preflight = b22Cli("./critic-dispatch-preflight.mjs", argv);
++    assert.equal(preflight.body?.status, "packet-ready", `preflight ${tag}: ${preflight.text}`);
++    const taskId = `critic-round-${n}`;
++    b22Put(root, `evidence/dispatch-record-${taskId}.json`, JSON.stringify({ schema: "pipeline.dispatch-record.v3", taskId, agentType: "default", model: "gpt-5.6-luna", effort: "medium", rulesetSha: "b7797309cf6abe175fd52b0a8749d82b43714ea0", dispatcher: "elephant", outcome: "completed", commits: [candidate], candidateCommit: candidate, resultSha256: "a".repeat(64), log: [{ phase: "implement", toolUseCount: 1 }], report: { text: "done", changedFiles: [B22_SPEC] }, criticRequired: b22Required() }));
++    const request = { preflightInput: parseCriticDispatchPreflightArgs(argv), taskId, projectId: "pipeline", sessionId: `session-${n}`, packetId,
++      route: { routeId: "session-critic", runner: "codex", adapter: "session-functional-equivalent", provider: "openai", modelTier: "higher-capability", effortTier: "xhigh" },
++      verdict: { deliberately_not_flagged: ["scope"], trajectory_verdict: "consistent", trajectory_evidence: "candidate evidence inspected", briefing_violations: [], findings: [], pass: true } };
++    admitSessionCriticReview(request, {});
++    const finalized = finalizeSessionCriticReview(request, { readOriginalSourceReturnFn: (q) => ({ schema: "pipeline.session-critic-source-return.v1", issuer: "source", packetId: q.packetId, packetDigest: q.packetDigest, claimant: q.claimant, sessionId: q.sessionId, verdictSha256: q.verdictSha256, issuedAtMs: Date.now() - 1000, expiresAtMs: Date.now() + 60000 }) });
++    assert.equal(finalized.status, "completed", `finalize ${tag}: ${JSON.stringify(finalized)}`);
++    head = b22Commit(root, finalized.lineage.commitPaths, `register lineage of round ${n}`);
++    previousCandidate = candidate; packets.push(packetId); candidates.push(candidate);
++  }
++  return { root, packets, candidates, sliceCommits };
++}
++
++test("C72 W5-B B22: a slice covered by the first round's own range AND by the course's last round gets its addendum bound to the first round; an addendum whose receipt is not consumed and task-bound is refused", async () => {
++  const fx = await b22Course("split", ["TASK-ONE", "TASK-TWO"]);
++  try {
++    const { root, packets, candidates } = fx;
++    const head = b22Git(root, ["rev-parse", "HEAD"]);
++    // The premise, asked of the same binding rule the derivation asks (close-coordinator.mjs, deriveCriticAddenda): the first round binds TASK-ONE by its own range, and the last round binds it too through the registered course chain.
++    const { criticAddendumBindingFinding } = await import("./check-critic-skip-coverage.mjs");
++    const { canonicalJson, readConsumedCandidateReceipt } = await import("./critic-packet-preflight.mjs");
++    const { CRITIC_DISPOSITION_ADDENDUM_SCHEMA } = await import("../lib/critic-disposition-addendum.mjs");
++    const { CRITIC_EVIDENCE_SCHEMA } = await import("../lib/critic-skip-decision.mjs");
++    const controlRoot = join(root, b22Git(root, ["rev-parse", "--git-common-dir"]), "agent-pipeline", "critic-packets");
++    const recordPath = "evidence/dispatch-record-TASK-ONE.json", recordBytes = readFileSync(join(root, recordPath)), record = JSON.parse(recordBytes.toString("utf8"));
++    const draftFor = (index) => ({ schema: CRITIC_DISPOSITION_ADDENDUM_SCHEMA, recordPath, recordSha256: digest(recordBytes), taskId: "TASK-ONE", candidateCommit: record.candidateCommit, reviewCandidateCommit: candidates[index],
++      criticPacketId: packets[index], criticReceiptSha256: digest(canonicalJson(readConsumedCandidateReceipt({ controlRoot, packetId: packets[index] }).receipt)),
++      criticEvidence: { schema: CRITIC_EVIDENCE_SCHEMA, taskId: "TASK-ONE", candidateCommit: record.candidateCommit, path: recordPath, sha256: digest(recordBytes) } });
++    const finding = (index, options) => criticAddendumBindingFinding({ root, addendum: draftFor(index), record, recordBytes, ...(options === undefined ? {} : { options }) });
++    assert.equal(finding(0), null, "the first round binds the slice");
++    assert.equal(finding(1), null, "the last round binds it too, through the course chain: two covers");
++    assert.equal(finding(0, { readCourseHistory: () => null }), null, "the first round holds the commit in its own reviewed range");
++    assert.equal(typeof finding(1, { readCourseHistory: () => null }), "string", "the last round does not: only the first round decides");
++    const first = b22Cli("./close-coordinator.mjs", ["critic-addenda", "--root", root]);
++    assert.equal(first.status, 0, first.text);
++    assert.equal(first.body.status, "written", `the double cover is not ambiguous: ${first.text}`);
++    assert.equal(b22Git(root, ["rev-parse", "HEAD"]), head, "the verb commits nothing");
++    const addenda = first.body.commitPaths.filter((path) => /^evidence\/dispatch-critic-addendum-/u.test(path));
++    assert.deepEqual(addenda, ["evidence/dispatch-critic-addendum-TASK-ONE.json", "evidence/dispatch-critic-addendum-TASK-TWO.json"], first.text);
++    for (const path of addenda) {
++      const addendum = JSON.parse(readFileSync(join(root, path), "utf8"));
++      assert.equal(addendum.criticPacketId, packets[0], `${addendum.taskId}: bound to the round whose own range holds the slice, not to the last round (${packets[1]})`);
++      assert.equal(addendum.candidateCommit, fx.sliceCommits[addendum.taskId]);
++    }
++    // The writer verifies the binding again: a hand-authored addendum naming a receipt that is not consumed (an unknown packet, or the right packet with another receipt digest) is refused and writes nothing.
++    const original = JSON.parse(readFileSync(join(root, addenda[0]), "utf8"));
++    for (const [label, change] of [["a packet that was never consumed", { criticPacketId: "f".repeat(32) }], ["another receipt digest", { criticReceiptSha256: "0".repeat(64) }]]) {
++      rmSync(join(root, addenda[0]), { force: true }); b22Put(root, "scratch/addendum-request.json", `${JSON.stringify({ ...original, ...change }, null, 2)}\n`);
++      const refused = b22Cli("./dispatch-record-write.mjs", ["--repo-root", root, "--critic-addendum", "scratch/addendum-request.json"]);
++      assert.notEqual(refused.status, 0, `${label}: ${refused.text}`);
++      assert.match(refused.text, /addendum-unbound|not bound by a consumed/u, `${label}: refused for its binding: ${refused.text}`);
++      assert.equal(existsSync(join(root, addenda[0])), false, `${label}: nothing was written`);
++    }
++    // Positive control: the unchanged request is accepted by the same verb, so the refusals above are about the binding and nothing else.
++    b22Put(root, "scratch/addendum-request.json", `${JSON.stringify(original, null, 2)}\n`);
++    const accepted = b22Cli("./dispatch-record-write.mjs", ["--repo-root", root, "--critic-addendum", "scratch/addendum-request.json"]);
++    assert.equal(accepted.status, 0, accepted.text);
++    assert.equal(existsSync(join(root, addenda[0])), true, "the bound addendum is written");
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs b/plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs
+index d2515c7b2..2a36b8625 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs
+@@ -307,6 +307,15 @@ export function defaultAntigravityRouteModel(taskRoute, root) {
+   } catch { return null; }
+ }
+ 
++/** The effort the registry entry of an Antigravity duty names (C72 W5-B: the one reader of that field; the model id's last segment is no source), or null when the entry names none. */
++export function defaultAntigravityRouteEffort(taskRoute, root) {
++  try {
++    const scoped = functionalTaskRoutesForRunner(projectFunctionalTaskRoutes(root), "antigravity");
++    const value = scoped.ok ? scoped.taskRoutes.find((entry) => entry.taskRoute === taskRoute)?.effort : null;
++    return typeof value === "string" && value !== "" ? value : null;
++  } catch { return null; }
++}
++
+ /** The Claude task route of a duty (read-only projection of the project's routing), or null when it yields none. */
+ export function defaultClaudeRoute(taskRoute, root) {
+   try {
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs b/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
+index d81e5b734..b84c4ef2f 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
+@@ -10,7 +10,7 @@ import { createRequire } from "node:module";
+ import { readSpecAddenda } from "../lib/spec-addendum.mjs";
+ import { classifyCriticChangedPaths } from "../lib/critic-skip-decision.mjs";
+ import { rulesetIdFromObservation } from "../lib/critic-packet-checkout.mjs";
+-import { AGENT_TYPES, ANTIGRAVITY_NATIVE_MODELS, BLOCK_CLOSE, BLOCK_OPEN, CANCEL_CLASSES, CANCEL_CLASS_HELP, COMMAND_CHECK_PREFIX, CONFIGURED_VERIFY_CHECK, CRITERION_ID_FORMS, CRITERION_SHAPES, DEFAULT_AGENTS_DIR, DISPATCH_BINDING_SCHEMA, DOCUMENT_CHECK_FILE, DOCUMENT_CHECK_PREFIX, DUTY_ROUTE_OF_AGENT, EFFORT_ESCALATION_ACTS, EFFORT_RANK, INTERFACE_VIEW_MAX_CONTRACTS, INTERFACE_VIEW_MAX_DEPENDENCIES, INTERFACE_VIEW_MAX_RESPONSIBILITY, ITEM_ID, MAINTENANCE_BINDING_SCHEMA, MAX_ALLOWED_PATHS, MAX_CRITERION_BYTES, NATIVE_GOLDFISH_HOST_DIRECTIVE, NATIVE_GOLDFISH_ITEM_BRIEFING_SCHEMA, OID, OTHER_PROVIDER_MODEL, RECON_NOTE_PREFIXES, REGISTRY_LOCK_WAIT_MS, RUNNERS, SHA, STOP_FAILURE_DIR, STOP_FAILURE_LEGACY_DIR, STOP_FAILURE_SCHEMA, VERIFY_COMMAND_ID, acceptedFamilyForms, activeFeatureIdFromState, budgetEnforcementFor, continuityAuthorityDriftRefusalText, continuityAuthorityDriftSources, defaultAntigravityRoute, defaultAntigravityRouteModel, defaultClaudeRoute, defaultCodexRoute, defaultGit, defaultIntegratedSliceIds, defaultQueueRow, defaultQueueRows, defaultRegistryLock, defaultRetireRegistryLock, defaultRunningDispatches, defaultSpecPathFromState, defaultStartedOwners, defaultStopFailures, evaluateCorrectionWavePolicy, evaluateDispatchModel, findCriterionOccurrences, findCriterionRows, hasDeliveredSliceOfItem, isCriterionId, isReconNotePath, listDirectoryFiles, loadMapBundle, maintenanceReadiness, maintenanceScopeRefusal, modelBelongsToFamily, observeContinuityAuthorityDrift, observePipelineStartPreflight, owningModules, parseAgentFrontmatter, parseDispatchSlice, parseMaintenanceCheckSpelling, parseNativeGoldfishBriefing, preflightInputFor, protectedBaselineRuleFor, readConsumerVerifyConfiguration, readRepoFile, refuse, requireAcceptedCriterion, resolveAgentModel, resolveAuthorityArtifactPath, resolveProtectedBaseline, scopesOverlap, sha256, sleepMs, snapshotPhysicalPluginRoot, stopFailureCauseText, toolBudgetFor, validRepoPath, validateItemDeliveryBriefing, validateParallelCorrectionScope, generatedPathCovers, isGeneratedPathList } from "./dispatch-briefing-support-1.mjs";
++import { AGENT_TYPES, ANTIGRAVITY_NATIVE_MODELS, BLOCK_CLOSE, BLOCK_OPEN, CANCEL_CLASSES, CANCEL_CLASS_HELP, COMMAND_CHECK_PREFIX, CONFIGURED_VERIFY_CHECK, CRITERION_ID_FORMS, CRITERION_SHAPES, DEFAULT_AGENTS_DIR, DISPATCH_BINDING_SCHEMA, DOCUMENT_CHECK_FILE, DOCUMENT_CHECK_PREFIX, DUTY_ROUTE_OF_AGENT, EFFORT_ESCALATION_ACTS, EFFORT_RANK, INTERFACE_VIEW_MAX_CONTRACTS, INTERFACE_VIEW_MAX_DEPENDENCIES, INTERFACE_VIEW_MAX_RESPONSIBILITY, ITEM_ID, MAINTENANCE_BINDING_SCHEMA, MAX_ALLOWED_PATHS, MAX_CRITERION_BYTES, NATIVE_GOLDFISH_HOST_DIRECTIVE, NATIVE_GOLDFISH_ITEM_BRIEFING_SCHEMA, OID, OTHER_PROVIDER_MODEL, RECON_NOTE_PREFIXES, REGISTRY_LOCK_WAIT_MS, RUNNERS, SHA, STOP_FAILURE_DIR, STOP_FAILURE_LEGACY_DIR, STOP_FAILURE_SCHEMA, VERIFY_COMMAND_ID, acceptedFamilyForms, activeFeatureIdFromState, budgetEnforcementFor, continuityAuthorityDriftRefusalText, continuityAuthorityDriftSources, defaultAntigravityRoute, defaultAntigravityRouteEffort, defaultAntigravityRouteModel, defaultClaudeRoute, defaultCodexRoute, defaultGit, defaultIntegratedSliceIds, defaultQueueRow, defaultQueueRows, defaultRegistryLock, defaultRetireRegistryLock, defaultRunningDispatches, defaultSpecPathFromState, defaultStartedOwners, defaultStopFailures, evaluateCorrectionWavePolicy, evaluateDispatchModel, findCriterionOccurrences, findCriterionRows, hasDeliveredSliceOfItem, isCriterionId, isReconNotePath, listDirectoryFiles, loadMapBundle, maintenanceReadiness, maintenanceScopeRefusal, modelBelongsToFamily, observeContinuityAuthorityDrift, observePipelineStartPreflight, owningModules, parseAgentFrontmatter, parseDispatchSlice, parseMaintenanceCheckSpelling, parseNativeGoldfishBriefing, preflightInputFor, protectedBaselineRuleFor, readConsumerVerifyConfiguration, readRepoFile, refuse, requireAcceptedCriterion, resolveAgentModel, resolveAuthorityArtifactPath, resolveProtectedBaseline, scopesOverlap, sha256, sleepMs, snapshotPhysicalPluginRoot, stopFailureCauseText, toolBudgetFor, validRepoPath, validateItemDeliveryBriefing, validateParallelCorrectionScope, generatedPathCovers, isGeneratedPathList } from "./dispatch-briefing-support-1.mjs";
+ 
+ // C66 TM: the bound comes from the host-commit finalizer, loaded only when a build reaches the registry-lock wait: the public --help path reads no
+ // private state and must not load that module graph (the audit in dispatch-briefing.test.mjs pins it). An unloadable module means the short wait, as before.
+@@ -497,12 +497,12 @@ export function generateDispatchBinding(options, deps = {}) {
+   if (runner === "antigravity") {
+     const taskRoute = DUTY_ROUTE_OF_AGENT[agentType];
+     const routeModel = (deps.antigravityRouteModel ?? defaultAntigravityRouteModel)(taskRoute, root);
+-    const tail = typeof routeModel === "string" ? routeModel.split("-").at(-1) : null;
+-    if (tail !== null && Object.hasOwn(EFFORT_RANK, tail)) {
+-      if (tail !== effort) warnings.push({ code: "DBG-EFFORT-ROUTE-DIFFERS", message: `agent definition ${agentType} pins effort ${resolved.effort} (a Claude setting) but the configured Antigravity route ${taskRoute} names ${routeModel}; the binding records the route's effort ${tail}. The host selects no effort: the record labels model and effort as declared, not observed` });
+-      effort = tail;
++    const routeEffort = (deps.antigravityRouteEffort ?? defaultAntigravityRouteEffort)(taskRoute, root);
++    if (routeEffort !== null && Object.hasOwn(EFFORT_RANK, routeEffort)) {
++      if (routeEffort !== effort) warnings.push({ code: "DBG-EFFORT-ROUTE-DIFFERS", message: `agent definition ${agentType} pins effort ${resolved.effort} (a Claude setting) but the configured Antigravity route ${taskRoute} names effort ${routeEffort} (route model ${JSON.stringify(routeModel ?? null)}); the binding records the route's effort ${routeEffort}. The host selects no effort: the record labels model and effort as declared, not observed` });
++      effort = routeEffort;
+     } else {
+-      warnings.push({ code: "DBG-EFFORT-ROUTE-UNKNOWN", message: `the Antigravity route ${taskRoute} for ${agentType} names no model id that ends in an effort (${JSON.stringify(routeModel ?? null)}), so the effort ${resolved.effort} of the agent definition (a Claude setting) is recorded as declared, not observed` });
++      warnings.push({ code: "DBG-EFFORT-ROUTE-UNKNOWN", message: `the registry entry of the Antigravity route ${taskRoute} for ${agentType} names no effort (${JSON.stringify(routeEffort ?? null)}), so the effort ${resolved.effort} of the agent definition (a Claude setting) is recorded as declared, not observed` });
+     }
+   }
+   if (runner === "claude") {
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+index 3377faf6c..e091faff1 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+@@ -2996,6 +2996,30 @@ test("C72 W4-K4 C54: an Antigravity briefing carries the effort of the Antigravi
+   assert.notEqual(claude.binding.runner, "antigravity", "the Claude path is unchanged");
+ });
+ 
++// C72 W5-B item 3 (AC-264 closest accepted criterion): the interim of W4-K4 parsed the last segment of the route model id; the registry entry names its effort, and that reader is the one shared source.
++test("C72 W5-B effort reader: an Antigravity briefing takes the effort from the registry entry, not from the last segment of the model id, and an entry without effort keeps the warning", async () => {
++  const { runDispatchBriefing } = await lib();
++  const fx = makeFixture();
++  const route = await agyRouteOf("duty.implement");
++  const run = (deps) => runDispatchBriefing(argvOf(fx, { "--model-id": route.nativeTier }, AGY), depsOf(fx, deps));
++  const entry = run({ antigravityRouteModel: () => "gemini-4-hydrogen-high", antigravityRouteEffort: () => "low" });
++  assert.equal(entry.ok, true, JSON.stringify(entry).slice(0, 300));
++  assert.equal(entry.binding.effort, "low", "the entry's effort wins over the model id's last segment");
++  assert.ok(entry.warnings.some((w) => w.code === "DBG-EFFORT-ROUTE-DIFFERS" && w.message.includes("low")), JSON.stringify(entry.warnings));
++  const untailed = run({ antigravityRouteModel: () => "gemini-4-hydrogen", antigravityRouteEffort: () => "high" });
++  assert.equal(untailed.ok, true);
++  assert.equal(untailed.binding.effort, "high", "a model id that ends in no effort still gets the entry's effort");
++  assert.equal(untailed.warnings.some((w) => w.code === "DBG-EFFORT-ROUTE-UNKNOWN"), false, "the entry names its effort, so nothing is unknown");
++  const none = run({ antigravityRouteModel: () => "gemini-4-hydrogen-high", antigravityRouteEffort: () => null });
++  assert.equal(none.ok, true);
++  assert.equal(none.binding.effort, "medium", "no effort on the entry keeps the agent definition's declared effort");
++  assert.ok(none.warnings.some((w) => w.code === "DBG-EFFORT-ROUTE-UNKNOWN"), JSON.stringify(none.warnings));
++  const support = await import("./dispatch-briefing-support-1.mjs");
++  assert.equal(typeof support.defaultAntigravityRouteEffort, "function", "the registry-entry effort reader is exported");
++  assert.equal(support.defaultAntigravityRouteEffort("duty.implement", fx.root), route.effort);
++  assert.equal(support.defaultAntigravityRouteEffort("duty.nowhere", fx.root), null);
++});
++
+ test("A18-M1B --runner antigravity refuses a Claude or Codex model id with the accepted aliases and the repair", async () => {
+   const { runDispatchBriefing } = await lib();
+   const fx = makeFixture();
+diff --git a/plugins/pipeline-core/scripts/land-wave.mjs b/plugins/pipeline-core/scripts/land-wave.mjs
+index e93492802..11765b82a 100644
+--- a/plugins/pipeline-core/scripts/land-wave.mjs
++++ b/plugins/pipeline-core/scripts/land-wave.mjs
+@@ -35,7 +35,7 @@ import { fileURLToPath } from "node:url";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+ import { readNativeGoldfishStopHandback } from "../lib/native-goldfish-host-finalizer.mjs";
+-import { hostCommitWaitCommand, readNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
++import { hostCommitWaitCommand, readNativeGoldfishStopOutcome, readNativeGoldfishStopOutcomeHandback } from "../lib/native-goldfish-stop-outcome.mjs";
+ import { runningGoldfishDispatches, scopesTouch } from "../lib/running-goldfish-scope.mjs";
+ import { runRoutineRepair } from "../lib/routine-repair.mjs";
+ import { attestedInputPath, readAttestedBriefingBlock, runAttestedRequest } from "./dispatch-record-write.mjs";
+@@ -168,8 +168,10 @@ function classify({ root, commonDir, member, running }) {
+   const recover = (verb) => command(RECOVER, verb, "--root", root, "--dispatch-id", id, ...(handbackRel === null ? [] : ["--briefing", briefing.rel, "--handback", handbackRel]));
+   const stop = stopOutcome(root, commonDir, id, block.candidateCommit);
+   // C72 W4-S3 (item 7a): no hand-back path in the manifest, and the stop did not commit: the hand-back text the stop kept in its own stop-failure record stands in for the file (apply writes it; plan writes nothing).
+-  const recorded = member.handback === undefined && stop !== null && stop.status !== "authored-commit-recorded" && stop.status !== "checkpoint-recorded"
+-    ? readNativeGoldfishStopHandback({ commonDir, dispatchId: id, after: pendingAfter(commonDir, id) }) : null;
++  // C72 W5-B: a checkpoint writes no stop-failure record; its hand-back rides in the stop-outcome record itself (the same digest binding, the same file at apply).
++  const recorded = member.handback !== undefined || stop === null || stop.status === "authored-commit-recorded" ? null
++    : stop.status === "checkpoint-recorded" ? readNativeGoldfishStopOutcomeHandback({ commonDir, dispatchId: id, after: pendingAfter(commonDir, id) })
++      : readNativeGoldfishStopHandback({ commonDir, dispatchId: id, after: pendingAfter(commonDir, id) });
+   if (recorded !== null) { handbackRel = `scratch/handback-${id}.txt`; Object.assign(facts, { handbackSha256: sha(recorded), handback: handbackRel, handbackText: recorded }); }
+   const landed = findLandedCommit(root, id, block.candidateCommit);
+   const record = attestedRecord(root, id);
+@@ -177,7 +179,7 @@ function classify({ root, commonDir, member, running }) {
+   const done = (cls, next) => ({ dispatchId: id, class: cls, evidence, next, refusals, facts });
+   if (stop?.status === "authored-commit-recorded") return done("host-committed", `none: host commit ${stop.commit.slice(0, 12)} is in`);
+   if (landed !== null) return done("already-landed", `none: landed in ${landed.slice(0, 12)}${record.present || handbackRel === null ? "" : `; write the missing record with ${recover("plan")}`}`);
+-  if (stop?.status === "checkpoint-recorded") return done("checkpoint", `budget checkpoint, nothing committed: continue the child, cancel it, or land its diff with ${recover("plan")}`);
++  if (stop?.status === "checkpoint-recorded") return done("checkpoint", `budget checkpoint, nothing committed: continue the child, cancel it, or land its diff with ${recorded === null ? "" : `(apply writes the hand-back the checkpoint recorded to ${handbackRel}) `}${recover("plan")}`);
+   if (stop !== null) return done("stop-failed", `${stop.code}: ${recorded === null ? "" : `apply writes the hand-back the stop recorded to ${handbackRel}, then `}${recover("plan")}`);
+   if (running.some((entry) => entry.dispatchId === id)) return done("still-running", hostCommitWaitCommand({ root, dispatchId: id, after: new Date().toISOString() }) ?? `wait for ${id} to stop (wait-host-commit.mjs)`);
+   if (member.branch !== undefined) {
+diff --git a/plugins/pipeline-core/scripts/land-wave.test.mjs b/plugins/pipeline-core/scripts/land-wave.test.mjs
+index 2919bdc9c..c96843b61 100644
+--- a/plugins/pipeline-core/scripts/land-wave.test.mjs
++++ b/plugins/pipeline-core/scripts/land-wave.test.mjs
+@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
+ import test from "node:test";
+ 
+ import { writeNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
++import { NATIVE_GOLDFISH_RETURN_SCHEMA } from "../lib/native-goldfish-host-return.mjs";
+ 
+ const here = dirname(fileURLToPath(import.meta.url));
+ const script = join(here, "land-wave.mjs");
+@@ -588,3 +589,60 @@ test("C72 W4-S3 7a: apply lands that member through the record route from the re
+     assert.equal(readFileSync(join(other.root, "scratch/handback-RH.txt"), "utf8"), "some other text\n", "the file is never overwritten");
+   } finally { cleanup(other.root); }
+ });
++
++// C72 W5-B item 7a, the checkpoint half (AC-264 closest accepted criterion): a checkpoint writes no stop-failure record, so its hand-back is read from the existing stop-outcome record, exactly as W4-S3 reads the stop-failure record.
++const contract = (id, report = "Budget reached; the change is in the working tree.") => JSON.stringify({ schema: NATIVE_GOLDFISH_RETURN_SCHEMA, dispatchId: id, candidateCommit: "c".repeat(40), outcome: "checkpoint", report, changedPaths: [`allowed/${id}.txt`] });
++const checkpointOutcome = (root, id, handback) => writeNativeGoldfishStopOutcome({ commonDir: commonDir(root), dispatchId: id, result: { status: "checkpoint-recorded", code: "NGHF-CHECKPOINT-RESERVATION-LIVE" }, message: "fixture", handback });
++function checkpointHandbackWave() {
++  const f = fixture(["CH"]);
++  briefing(f.root, f.base, "CH");
++  rmSync(join(f.root, "scratch/handback-CH.txt"));
++  write(f.root, "allowed/CH.txt", "result of CH\n");
++  manifest(f.root, [{ dispatchId: "CH", briefing: "scratch/briefing-CH.md" }]);
++  return { ...f, text: contract("CH") };
++}
++
++test("C72 W5-B 7a: plan reads the hand-back a checkpoint kept in its stop-outcome record (digest-bound, nothing written); without one the checkpoint line is byte-identical", () => {
++  const { root, text } = checkpointHandbackWave();
++  try {
++    checkpointOutcome(root, "CH", undefined);
++    const bare = plan(root);
++    assert.equal(bare.json.status, "ready", bare.stdout);
++    assert.equal(byId(bare.json, "CH").class, "checkpoint");
++    assert.doesNotMatch(byId(bare.json, "CH").next, /--handback/u, "no recorded hand-back: the plan is as before");
++    checkpointOutcome(root, "CH", contract("SOMEONE-ELSE"));
++    assert.equal(plan(root).json.waveSha256, bare.json.waveSha256, "a contract naming another dispatch is never stored, so nothing changes");
++    checkpointOutcome(root, "CH", text);
++    const before = snapshot(root);
++    const read = plan(root);
++    assert.equal(snapshot(root), before, "plan writes nothing, not even the hand-back file");
++    assert.equal(byId(read.json, "CH").class, "checkpoint");
++    assert.match(byId(read.json, "CH").next, /--briefing scratch\/briefing-CH\.md --handback scratch\/handback-CH\.txt/u);
++    assert.notEqual(read.json.waveSha256, bare.json.waveSha256, "the recorded text is bound by the wave digest");
++    checkpointOutcome(root, "CH", contract("CH", "Another checkpoint text."));
++    assert.notEqual(plan(root).json.waveSha256, read.json.waveSha256, "another text, another digest");
++  } finally { cleanup(root); }
++});
++
++test("C72 W5-B 7a: apply lands a checkpoint member through the record route from the recorded hand-back and writes the file the recovery route reads; a file with other bytes is refused and kept", () => {
++  const { root, base, text } = checkpointHandbackWave();
++  try {
++    checkpointOutcome(root, "CH", text);
++    const r = applyWave(root);
++    assert.equal(r.status, 0, r.stdout + r.stderr);
++    assert.deepEqual(r.json.members.map((m) => [m.dispatchId, m.class, m.result]), [["CH", "checkpoint", "landed"]], r.stdout);
++    assert.equal(readFileSync(join(root, "scratch/handback-CH.txt"), "utf8"), text);
++    assert.equal(commitsSince(root, base), 1);
++    assert.equal(record(root, "CH").attestation.assurance, "orchestrator-attested");
++  } finally { cleanup(root); }
++  const other = checkpointHandbackWave();
++  try {
++    checkpointOutcome(other.root, "CH", other.text);
++    write(other.root, "scratch/handback-CH.txt", "some other text\n");
++    const r = applyWave(other.root);
++    assert.equal(r.status, 2, r.stdout);
++    assert.equal(r.json.members[0].code, "LW-HANDBACK-FILE-DIFFERS");
++    assert.equal(commitsSince(other.root, other.base), 0, "nothing landed");
++    assert.equal(readFileSync(join(other.root, "scratch/handback-CH.txt"), "utf8"), "some other text\n", "the file is never overwritten");
++  } finally { cleanup(other.root); }
++});
