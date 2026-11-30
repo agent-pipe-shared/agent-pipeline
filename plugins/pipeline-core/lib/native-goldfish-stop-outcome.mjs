@@ -5,7 +5,7 @@
  * is written after the host commit, the dispatch record and the integration, so a reader that sees it can start the next step without meeting the stop hook.
  */
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseStrictJson } from "./governance-event.mjs";
@@ -84,6 +84,57 @@ export function readNativeGoldfishStopOutcomeHandback({ commonDir, dispatchId, a
     if (record?.schema !== SCHEMA || record.dispatchId !== dispatchId || record.status !== "checkpoint-recorded" || !(Date.parse(record.observedAt) >= Date.parse(after))) return null;
     return contractNaming(dispatchId, record.handback) ? record.handback : null;
   } catch { return null; }
+}
+
+/**
+ * C73 G12a (1): the durable release-pending marker. The host commit of a stop has landed, but its terminal release (the registry writes after it) can still be lost: a lock held past the
+ * stop's wait budget, the hook's time spent, a hook ended by the host. Until that release is written the stop's own post-commit receipt sits in the native namespace while its registry
+ * member is armed, so the registry reports namespace drift to every sibling stop and every new dispatch. The marker names exactly what a later process needs to finish that release (the
+ * public references the terminal inspection re-reads and verifies); it lives BESIDE the native namespace (a file inside it would itself be drift), is written before the release is
+ * attempted and removed when it completed. It proves nothing by itself: the finisher still requires the landed commit and re-verifies every reference.
+ */
+/** The finisher of a lost release, registered by the finalizer (which owns the terminal handles) and called by the terminal prepare and the concurrent commit; null until that module is loaded. This module is a leaf, so every user may import it. */
+export const lostReleaseHooks = { finish: null };
+const RELEASE_PENDING_SCHEMA = "pipeline.native-goldfish-release-pending.v1";
+const SHA_HEX = /^[0-9a-f]{64}$/u, TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u, PUBLIC_TARGET = /^evidence\/[A-Za-z0-9._:-]+\.json$/u;
+const releasePendingDirectory = (commonDir) => join(commonDir, "agent-pipeline", "run", "native-goldfish-release-pending");
+const publicRef = (ref) => ref !== null && typeof ref === "object" && PUBLIC_TARGET.test(ref.target ?? "") && SHA_HEX.test(ref.sha256 ?? "");
+function validReleasePending(value) {
+  return value?.schema === RELEASE_PENDING_SCHEMA && SHA_HEX.test(value.pendingSha256 ?? "") && SHA_HEX.test(value.observationSha256 ?? "") && TOKEN.test(value.dispatchId ?? "")
+    && typeof value.commit === "string" && /^[0-9a-f]{40,64}$/u.test(value.commit) && ["claude", "codex"].includes(value.runner) && TOKEN.test(value.sessionId ?? "") && TOKEN.test(value.toolUseId ?? "")
+    && publicRef(value.published) && publicRef(value.terminalAssociation) && ["releasing", "lost"].includes(value.state) && Number.isSafeInteger(value.pid) && value.pid > 0;
+}
+/**
+ * A marker is `releasing` while the stop that wrote it is still making its release (written before the first registry write, so a hook ended by the host leaves it) and `lost` once that
+ * release raised. A finisher may act on `lost`, and on `releasing` only when its stop process is gone: acting on a live release would race it for the same terminal record.
+ */
+export function releasePendingIsFinishable(marker, { alive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error?.code === "EPERM"; } } } = {}) {
+  return marker?.state === "lost" || (marker?.state === "releasing" && !alive(marker.pid));
+}
+/** Never throws; false when the marker could not be written (the stop then behaves as before this marker existed). */
+export function writeNativeGoldfishReleasePending({ commonDir, marker, now = () => new Date() } = {}) {
+  try {
+    const value = { schema: RELEASE_PENDING_SCHEMA, ...marker, recordedAt: now().toISOString() };
+    if (typeof commonDir !== "string" || !validReleasePending(value)) return false;
+    const directory = releasePendingDirectory(commonDir), path = join(directory, `release-pending-${value.pendingSha256}.json`), temporary = `${path}.tmp`;
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    writeFileSync(temporary, `${JSON.stringify(value)}\n`, { mode: 0o600 });
+    renameSync(temporary, path);
+    return true;
+  } catch { return false; }
+}
+/** The valid markers (at most 16, oldest first); a damaged or foreign file is skipped. Never throws. */
+export function listNativeGoldfishReleasePending({ commonDir } = {}) {
+  try {
+    const directory = releasePendingDirectory(commonDir), rows = [];
+    for (const name of readdirSync(directory).filter((entry) => /^release-pending-[0-9a-f]{64}\.json$/u.test(entry)).sort().slice(0, 16)) {
+      try { const value = JSON.parse(readFileSync(join(directory, name), "utf8")); if (validReleasePending(value) && name === `release-pending-${value.pendingSha256}.json`) rows.push(value); } catch { /* skipped */ }
+    }
+    return rows.sort((a, b) => String(a.recordedAt).localeCompare(String(b.recordedAt)));
+  } catch { return []; }
+}
+export function clearNativeGoldfishReleasePending({ commonDir, pendingSha256 } = {}) {
+  try { if (SHA_HEX.test(pendingSha256 ?? "")) rmSync(join(releasePendingDirectory(commonDir), `release-pending-${pendingSha256}.json`), { force: true }); return true; } catch { return false; }
 }
 
 /** The exact command for the launch notice, or null when a path cannot be quoted the one way both Bash and PowerShell read alike. */

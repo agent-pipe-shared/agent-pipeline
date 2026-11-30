@@ -27,11 +27,12 @@ import { ITEM_QUEUE_SCHEMA, SLICE_QUEUE_MAX_BYTES, validateSliceQueue, normalize
 import { fileURLToPath } from "node:url";
 import { ID, MAINTENANCE_RED_CHECK_SCRIPT, NATIVE_GOLDFISH_CONFIGURED_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_ITEM_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_SUBAGENT_STOP_COMPLETION_ROUTE, QUEUE_ROW_RETAINED_NOTICE, SHA, SLICE_QUEUE_SCRIPT, admissionDeadlineWindows, admissionMemos, cancelClassArg, cancelClassTeaching, changedItemDependencies, codexBindWindowMs, configuredNativeCodexRoute, continuationPredecessorRefusal, createNativeGoldfishAuthorityProducerPort, deliveryBinding, digest, effectiveNativePendingState, exact, fail, findUnclaimedCodexPending, git, heldDependencyReason, itemNotReadyReason, key, nativeAuthorityOperations, nativeAuthorityOwner, nativeAuthorityScan, nativeConcurrentAuthorities, nativeItemTerminals, nativeStopTimeBudgetFault, nativeStopWaitBudgetMs, recoverNativeAuthorityOperation, resolveGovernedItemQueue, restoreWrittenQueueRows, retainedIntegratedAside, retryWhileSessionAuthorityLockHeld, safeCorrelation, safeRunner, toolFields, validItemCheckpoint, writeExclusive } from "./native-goldfish-host-state-part-1.mjs";
 import { NATIVE_BOUNDARY_REBIND_LIMIT, NATIVE_INTEGRATION_RETRY_BUDGET_MS, REPAIR_SCRIPT, candidateAdvancedDisjointly, createAdmissionCheckpoint, governedCheckHandles, itemCheckSnapshot, lockHeldStartRepair, memoPerAdmission, mintNativeConcurrentAuthority, nativeAuthorityScanCurrent, nativeBoundaryRounds, nativeItemQualifications, orderAndCoverAdmittedSlice, ownerFault, queueMovedBySiblingOnly, readNativeIntegratedSlices, readOrchestratorCommitIntegratedSlices, readSettledItemSliceIds, reservationFault, rollbackOwnQueueRow, scanOrchestratorCommitIntegration, sessionAuthorityRegistryAbsent, staleApprovalRepair, withCurrentRepositoryBoundary, writeGovernedQueue } from "./native-goldfish-host-state-part-2.mjs";
-import { inspectGovernedItemDeliveryChecks, integrationRefusalRetryClass, retireIntegratedNativePending } from "./native-goldfish-host-state-part-3.mjs";
+import { lostReleaseHooks } from "./native-goldfish-stop-outcome.mjs";
+import { inFlightSiblingOwningPath, inspectGovernedItemDeliveryChecks, integrationRefusalRetryClass, retireIntegratedNativePending } from "./native-goldfish-host-state-part-3.mjs";
 
-export { HOST_STOP_RESERVE_MS, NATIVE_GOLDFISH_CODEX_PREPARED_START_BINDING_TTL_MS, NATIVE_GOLDFISH_CODEX_START_BINDING_TTL_MS, NATIVE_GOLDFISH_CONFIGURED_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_ITEM_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_PREPARE_FAILURE_SCHEMA, NATIVE_GOLDFISH_STOP_LOCK_WAIT_MS, NATIVE_GOLDFISH_STOP_WAIT_CEILING_MS, NATIVE_GOLDFISH_SUBAGENT_STOP_COMPLETION_ROUTE, NATIVE_TERMINAL_SIBLING_RACES, admissionDeadlineWindows, bindNativeCodexStart, continuationPredecessorRefusal, declaredStopTimeoutMs, createNativeGoldfishAuthorityProducerPort, findUnclaimedCodexPending, heldDependencyReason, nativeGoldfishHostStateInternals, nativePendingBindingSha256, nativeStopWaitBudgetMs, readNativeGoldfishPrepareFailure, recordNativeGoldfishPrepareFailure, resolveGovernedItemQueue, restoreWrittenQueueRows, retryWhileSessionAuthorityLockHeld, sessionAuthorityLockFacts, withNativeStopReadMemo } from "./native-goldfish-host-state-part-1.mjs";
+export { HOST_STOP_RESERVE_MS, NATIVE_GOLDFISH_CODEX_PREPARED_START_BINDING_TTL_MS, NATIVE_GOLDFISH_CODEX_START_BINDING_TTL_MS, NATIVE_GOLDFISH_CONFIGURED_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_ITEM_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_PREPARE_FAILURE_SCHEMA, NATIVE_GOLDFISH_STOP_LOCK_WAIT_MS, NATIVE_GOLDFISH_STOP_WAIT_CEILING_MS, NATIVE_GOLDFISH_SUBAGENT_STOP_COMPLETION_ROUTE, NATIVE_TERMINAL_SIBLING_RACES, admissionDeadlineWindows, bindNativeCodexStart, continuationPredecessorRefusal, declaredStopTimeoutMs, createNativeGoldfishAuthorityProducerPort, findUnclaimedCodexPending, heldDependencyReason, hostCommitLanded, nativeGoldfishHostStateInternals, nativePendingBindingSha256, nativeStopWaitBudgetMs, readNativeGoldfishPrepareFailure, recordNativeGoldfishPrepareFailure, resolveGovernedItemQueue, restoreWrittenQueueRows, retryWhileSessionAuthorityLockHeld, sessionAuthorityLockFacts, withNativeStopReadMemo } from "./native-goldfish-host-state-part-1.mjs";
 export { NATIVE_INTEGRATION_RETRY_BUDGET_MS, candidateAdvancedDisjointly, createAdmissionCheckpoint, importGovernedHandoverQueue, inspectNativeGoldfishItemDelivery, inspectNativeMemberRecords, inspectSourceOwnedNativeConcurrentAuthority, inspectSourceOwnedNativeConfiguredObservation, inspectSourceOwnedNativeConfiguredRoute, isOwnedNativeGoldfishAuthorityProducerPort, itemDeliveryUnobservedLine, itemReservationRepair, memoPerAdmission, nativeBoundaryRounds, orderAndCoverAdmittedSlice, prepareNativeGoldfishAuthorityTerminal, readNativeCodexPending, readNativeGoldfishPending, readNativeIntegratedSlices, readNativeReleasedItemReservations, readNativeReservedItemScopes, readOrchestratorCommitIntegratedSlices, readSettledItemSliceIds, sessionAuthorityRegistryAbsent, settledItemSlices, staleApprovalRepair, withSourceOwnedNativeConcurrentCommit } from "./native-goldfish-host-state-part-2.mjs";
-export { NATIVE_INTEGRATION_RACE_REFUSALS, amendNativeGoldfishItemWriteScope, cancelUnstartedGovernedItemSlice, inspectGovernedItemDeliveryChecks, integrationRefusalRetryClass } from "./native-goldfish-host-state-part-3.mjs";
+export { NATIVE_INTEGRATION_RACE_REFUSALS, amendNativeGoldfishItemWriteScope, cancelUnstartedGovernedItemSlice, inFlightSiblingOwningPath, inspectGovernedItemDeliveryChecks, integrationRefusalRetryClass } from "./native-goldfish-host-state-part-3.mjs";
 
 // Names each held dependency with the cause that actually holds it (Critic F1): only a deliverable,
 // non-cancelled slice can be released by a "Dispatch: <slice> (goldfish)" commit.
@@ -133,6 +134,10 @@ export function inspectGovernedItemAdmission({ root, itemDelivery, candidate, wr
 export function integrationReadinessRefusal(readiness) {
   // C29 K-37 follow-up: the readiness read compares an integrated dependency's check sources in the working tree with the commit. A change there
   // (an in-flight edit, or a weakened checker) is no registry fault, so it never gets the inspect/heal/move-aside route.
+  // C73 G12a (5): the differing file is inside the write scope of a dispatch that is still running: name it and wait for it (it is not a changed checker, and nothing needs repair).
+  if (readiness.reason === "item-check-source-not-candidate" && typeof readiness.sibling?.dispatchId === "string") return { ...fail("NGHS-ITEM-INTEGRATION-SIBLING-IN-FLIGHT"),
+    reason: `integration readiness waits for the dispatch ${readiness.sibling.dispatchId} (slice ${readiness.sibling.sliceId}): a check file of an integrated dependency differs from the commit inside that dispatch's write scope, which is its own uncommitted edit`,
+    repair: `wait for ${readiness.sibling.dispatchId} to land its host commit (node <plugin-root>/scripts/wait-host-commit.mjs --root <root> --dispatch ${readiness.sibling.dispatchId} --after <launch time>), then dispatch this one again; no checker was changed and the session registry needs no repair` };
   if (readiness.reason === "item-check-source-not-candidate") return { ...fail("NGHS-ITEM-INTEGRATION-CHECKER-CHANGED"),
     reason: "integration readiness refused: a check source of an integrated dependency differs between the working tree and the commit",
     repair: "a dependency's check file was edited and not committed (git status names it). Wait for the dispatch that edits it to land its host commit, or commit or restore that change, then dispatch this one again; the session registry needs no repair" };
@@ -330,6 +335,9 @@ function publishNativeAuthorityState(commonDir,name,state,admissionDeadline=null
     if(initialized.status==='unavailable'&&initialized.reason==='SDC-LOCK-HELD: registry-lock-held')throw Object.assign(new Error('registry-lock-held'),{code:'SDC-LOCK-HELD',reason:'registry-lock-held'});
     if(!['initialized','already-initialized'].includes(initialized.status)||!nativeManagedRegistryPresent(repository))throw nativeManagedFault(`item-delivery-registry-initialization-failed (${initialized.reason??initialized.status})`);
   }
+  // C73 G12a (1): a stop that landed its host commit and lost its registry release leaves HEAD with no owner and the namespace drifted, so every new admission was refused; it is finished here, before this admission
+  // looks at HEAD (a no-op unless a release-pending marker exists; never throws, and a refusal it cannot clear is reported by the admission as before).
+  if(typeof lostReleaseHooks.finish==='function')try{lostReleaseHooks.finish({repository,lockWait:null,exceptPendingSha256:null});}catch{/* the admission reports what is still wrong */}
   checkpoint('owner');
   const owner=nativeAuthorityOwner(repository),current=nativeManagedCurrentOwner(repository),port=createNativeGoldfishAuthorityProducerPort({repository});
   const handle=Object.freeze({}),operation={handle,name,association:current.association,
@@ -419,7 +427,8 @@ function publishNativeAuthorityState(commonDir,name,state,admissionDeadline=null
   });
 }
 
-export function completeNativeGoldfishAuthority({repository:given,terminalHandle,lockWait=null}){
+// C73 G12a (1): `skipChecks` is the finisher of a lost release (another stop's prepare, which must not run this slice's item checks for it): it stops after the registry writes.
+export function completeNativeGoldfishAuthority({repository:given,terminalHandle,lockWait=null,skipChecks=false}){
   // C19J-W242: a sibling stop of the same reply may commit while this one waits for a lock or runs its checks, so the repository this call was handed is not
   // the one it can use for long. Every boundary below is opened on a freshly inspected repository (withCurrentRepositoryBoundary), and the item checks run against
   // this stop's own delivery commit, which stays an ancestor of HEAD after the sibling's commit lands on top of it.
@@ -456,7 +465,7 @@ export function completeNativeGoldfishAuthority({repository:given,terminalHandle
       return {status:'integration-pending',code:'NGHS-ITEM-RESERVATION-HELD',memberRef:operation.memberRef};
     return reread(()=>releaseSessionAuthorityMember({boundary,producerPort:port,memberHandle:operation.memberHandle,expectedMemberRef:operation.memberRef,terminalHandle}));
   }),()=>nativeAuthorityScan(owner),{budgetMs:waitBudgetMs()});
-  if(completed.status!=='integration-pending')return completed;
+  if(completed.status!=='integration-pending'||skipChecks)return completed;
   const inventory=nativeAuthorityScanCurrent(repository.primaryRoot).read,pending=inventory.entries.find(row=>row.sourceFact.sha256===terminal.pendingSha256)?.value;
   if(!pending?.binding.itemDelivery)return completed;
   const deliveryTree=terminal.commit?git(repository.primaryRoot,['rev-parse','--verify',`${terminal.commit}^{tree}`]):null;
@@ -836,7 +845,10 @@ export function observeGovernedItemIntegrationReadiness({root,admissionDeadline=
     const integrated=[...new Set([...native,...readOrchestratorCommitIntegratedSlices({root:repository.primaryRoot,candidateCommit:repository.candidate.commit,slices:governed.normalized.slices})])];
     const handle=Object.freeze({});itemReadinessHandles.set(handle,{queueSha256:nativeManagedDigest(governed.queue),integrated,observedAt:Date.now()});
     return {status:'observed',code:'SQ-ITEM-INTEGRATION-READBACK',handle,integrated:[...integrated],nativeRegistry};
-  }catch(error){return {status:'refused',code:error.code??'SQ-ITEM-INTEGRATION-READBACK-UNAVAILABLE',reason:error.reason??error.message,...(typeof error.repair==='string'?{repair:error.repair}:{})};}
+  }catch(error){
+    // C73 G12a (5): a check file that differs from the commit inside the write scope of a dispatch that is still running is that dispatch's own edit, not a weakened checker: name the sibling.
+    const sibling=error?.reason==='item-check-source-not-candidate'&&typeof error.checkPath==='string'?inFlightSiblingOwningPath(root,error.checkPath):null;
+    return {status:'refused',code:error.code??'SQ-ITEM-INTEGRATION-READBACK-UNAVAILABLE',reason:error.reason??error.message,...(sibling!==null?{sibling}:{}),...(typeof error.repair==='string'?{repair:error.repair}:{})};}
 }
 
 /** The integrating commit per slice that the same scan found by direct evidence (a superseded stopped attempt has none). */

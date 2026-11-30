@@ -20,6 +20,7 @@
  * dispatch again only if it is hung), never a kill: a child in a legitimate long foreground run is silent too. A dispatch the ledger does not know cannot be called stalled and answers `still-waiting`.
  * Output: ONE JSON line. Exit 0 committed, checkpoint, still-waiting or stalled; 1 stop-failed or refused; 2 usage. It reads private records and changes nothing.
  */
+import { spawnSync } from "node:child_process";
 import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -95,6 +96,36 @@ function recordedFollowUps(root, dispatch) {
     if (record?.taskId !== dispatch || !Array.isArray(record.log)) return [];
     return record.log.filter((entry) => entry?.phase === "host-follow-up" && typeof entry.note === "string" && entry.note !== "").slice(0, FOLLOW_UPS_MAX).map((entry) => entry.note.slice(0, FOLLOW_UP_MAX_CHARS));
   } catch { return []; }
+}
+
+/**
+ * C73 G12a (4) (F-W1, seen three times: G3, G10a and a third): the stop outcome is the LAST thing a stop writes, so a stop whose host commit landed but that never wrote it (a lost post-commit
+ * release, a hook ended at its timeout) answered still-waiting although the commit was on HEAD. The commit itself is the evidence the stop outcome only reports: a commit on HEAD's first-parent
+ * history, committed at or after --after, whose message carries the exact line `Dispatch: <id> (goldfish)` (the whole value, so `C73-G1` never answers for `C73-G12A`). Read-only; any fault reads as none.
+ */
+function hostCommitOnHead(root, dispatch, after) {
+  try {
+    const afterSeconds = Math.floor(Date.parse(after) / 1_000);
+    if (typeof root !== "string" || root === "" || !DISPATCH.test(dispatch ?? "") || !Number.isFinite(afterSeconds)) return null;
+    const wanted = `Dispatch: ${dispatch} (goldfish)`;
+    // Git narrows the log to the commits that carry the line (a plain substring match), so a long history never overflows the bounded read; the exact-line match below decides.
+    const run = spawnSync("git", ["-C", root, "log", "HEAD", "--first-parent", "--fixed-strings", `--grep=${wanted}`, "--max-count=100", "--format=%H%x1f%ct%x1f%B%x1e"], { encoding: "utf8", timeout: 10_000, maxBuffer: 8 * 1024 * 1024 });
+    if (run.error || run.status !== 0) return null;
+    for (const entry of run.stdout.split("\x1e")) {
+      const [commit, seconds, ...body] = entry.replace(/^\s+/u, "").split("\x1f");
+      if (!/^[0-9a-f]{40,64}$/u.test(commit ?? "") || !(Number(seconds) >= afterSeconds)) continue;
+      if (body.join("\x1f").split("\n").some((line) => line.trimEnd() === wanted)) return commit;
+    }
+    return null;
+  } catch { return null; }
+}
+
+/** The `committed` answer of a host commit that Git proves and no stop outcome reports (see hostCommitOnHead); the dispatch record, when readable, supplies the follow-ups. */
+function committedFromGit(commit, root, dispatch, waitedSeconds) {
+  const followUps = recordedFollowUps(root, dispatch);
+  const followUpNote = followUps.length === 0 ? "" : ` The task reported ${followUps.length} follow-up${followUps.length === 1 ? "" : "s"} outside its write scope (followUps): brief ${followUps.length === 1 ? "it" : "them"} separately; nothing needs a recovery.`;
+  return { exitCode: 0, result: { schema: RESULT_SCHEMA, status: "committed", code: "WHC-COMMITTED-FROM-GIT", dispatch, waitedSeconds, commit, integration: null, ...(followUps.length > 0 ? { followUps } : {}),
+    message: `The host commit is in (read from Git: ${commit.slice(0, 12)} carries "Dispatch: ${dispatch} (goldfish)" on HEAD after --after). The stop wrote no stop outcome, so its post-commit steps (the dispatch record, the registry release, the integration) are not confirmed here: read slice-queue next, and if the registry or a dependent refuses, the targeted repair is goldfish-host-commit-recover.mjs plan, then session-authority-repair.mjs retire-settled-members --dispatch-id ${dispatch}.${followUpNote} ${CONTINUE}` } };
 }
 
 function fromOutcome(outcome, waitedSeconds, root, record = null) {
@@ -213,6 +244,9 @@ export function waitForHostCommit({ root, dispatch, after, timeoutSeconds = DEFA
       // C73 G1 (CX14a): the stop that left a failure record of this attempt but no outcome is "not committed", never "still waiting".
       const record = failureOf(commonDir, dispatch, after);
       if (record !== null) return fromFailureRecord(record, root, dispatch, Math.round(elapsed / 1_000));
+      // C73 G12a (4): the stop outcome is written last; a host commit of this dispatch on HEAD after --after is the evidence it would have reported.
+      const onHead = hostCommitOnHead(root, dispatch, after);
+      if (onHead !== null) return committedFromGit(onHead, root, dispatch, Math.round(elapsed / 1_000));
       const stalled = stalledAnswer({ commonDir, root, dispatch, after, nowMs: (deps.wallNow ?? Date.now)(), waitedSeconds: Math.round(elapsed / 1_000) });
       if (stalled !== null) return stalled;
       // C33-FR1 (T17 (5)): the host's own reading (the commit guard's reader) says whether the child is still recorded as running; either way the recovery is printed.

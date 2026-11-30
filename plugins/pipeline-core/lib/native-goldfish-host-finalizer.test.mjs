@@ -1635,6 +1635,23 @@ const cases = [
     const hook = readFileSync(hookScript, "utf8"), branch = hook.slice(hook.indexOf("if (changedBriefing)"), hook.indexOf("else try {"));
     assert.match(branch, /recordUnresolvedNativeGoldfishStop\(/u, "the hook's changed-briefing branch records the stop");
   }, "codex", 2) },
+  // NGHF81 -- C73 G12a (AC-264 closest accepted criterion; G3): the registry's own reason `<producer>:namespace-drift` carries a colon, and the slug filter cut it to null,
+  // so the stop-failure record of a drifted namespace named no cause. A colon is part of the slug alphabet; a path, a space or an upper-case message still is not.
+  { id: "NGHF81", name: "C73 G12a (3): a refusal whose reason is `native-goldfish:namespace-drift` keeps its reason in the stop result and in the stop-failure record; a message-shaped reason is still dropped", run: () => fixture(({ root, commonDir, binding, dependencies, facts, writeMeta, stopInput }) => {
+    writeMeta("agent-bg", { spawnDepth: 1, agentType: "goldfish-implementor", toolUseId: "tool-claude" });
+    const drifted = { ...dependencies, prepareTerminal: () => { throw Object.assign(new Error("native-goldfish:namespace-drift"), { code: "SDC-AUTHORITY-CAS", reason: "native-goldfish:namespace-drift" }); } };
+    const failed = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input: stopInput(binding, finalText(binding)) }, drifted);
+    assert.equal(failed.code, "SDC-AUTHORITY-CAS", JSON.stringify(failed));
+    assert.equal(failed.stage, "authority-terminal-prepare");
+    assert.equal(failed.causeReason, "native-goldfish:namespace-drift", "the colon stays in the reason");
+    assert.equal(facts.commits, 0);
+    const recorded = JSON.parse(readFileSync(join(diagDir(commonDir), diagEntries(commonDir).find((name) => name.startsWith("stop-failure-"))), "utf8"));
+    assert.equal(recorded.reason, "native-goldfish:namespace-drift", "the stop-failure record names the cause");
+    const messy = { ...dependencies, prepareTerminal: () => { throw Object.assign(new Error("x"), { code: "SDC-AUTHORITY-CAS", reason: "Not A Slug: a message with spaces" }); } };
+    const dropped = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input: stopInput(binding, finalText(binding)) }, messy);
+    assert.equal(dropped.code, "SDC-AUTHORITY-CAS", JSON.stringify(dropped));
+    assert.equal(dropped.causeReason, null, "a message-shaped reason is still dropped");
+  }, "claude", 1, "goldfish-implementor", { background: true }) },
 ];
 
 const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined

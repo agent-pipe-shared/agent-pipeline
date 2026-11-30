@@ -18,7 +18,7 @@ import { SLICE_QUEUE_MAX_BYTES, checkCancelClass, validateSliceQueue, normalizeS
 import { isSafeTaskId } from "./dispatch-record.mjs";
 import { fileURLToPath } from "node:url";
 import { ID, INTEGRATED_ASIDE_SUFFIX, NATIVE_TERMINAL_SIBLING_RACES, SHA, SLICE_QUEUE_SCRIPT, cancelClassArg, cancelClassTeaching, createNativeGoldfishAuthorityProducerPort, deliveryBinding, digest, effectiveNativePendingState, exact, integratedAsideDirectory, nativeAuthorityOwner, nativeAuthorityScan, nativeScopeAmendments, orphanReservationRepair, recoverNativeAuthorityOperation, resolveGovernedItemQueue, retryWhileSessionAuthorityLockHeld, writeExclusive } from "./native-goldfish-host-state-part-1.mjs";
-import { agyReservationNamesSlice, governedCheckHandles, itemCheckSnapshot, ownerFault, readNativeReservedItemScopes, readOrchestratorCommitIntegratedSlices, readSettledItemSliceIds, reservationFault, sessionAuthorityRegistryAbsent, writeGovernedQueue } from "./native-goldfish-host-state-part-2.mjs";
+import { agyReservationNamesSlice, governedCheckHandles, itemCheckSnapshot, nativeAuthorityScanCurrent, ownerFault, readNativeReservedItemScopes, readOrchestratorCommitIntegratedSlices, readSettledItemSliceIds, reservationFault, sessionAuthorityRegistryAbsent, writeGovernedQueue } from "./native-goldfish-host-state-part-2.mjs";
 
 /** PF-45: cancels a never-started slice of the governed item queue and releases the slices that wait on it.
  * Never started means no native dispatch state and no unreleased AGY reservation names the slice, and no
@@ -188,6 +188,21 @@ export function integrationRefusalRetryClass(result){
   if(result?.status!=='refused')return null;
   if((NATIVE_INTEGRATION_RACE_REFUSALS[result.code]??[]).includes(result.reason)||NATIVE_TERMINAL_SIBLING_RACES.includes(result.reason))return 'race';
   return result.code==='SDC-AUTHORITY-CAS'?'unclassified-cas':null;
+}
+
+/** C73 G12a (5): the in-flight sibling dispatch (a pending state with an item delivery and no terminal record yet) whose write scope holds `path`, or null. The dependency-readiness read compares
+ * an integrated item's check files in the working tree with the commit; a difference inside the scope of a dispatch that is still running is that dispatch's own uncommitted edit, not a weakened checker.
+ * A lock-free read of the private files; any fault, and a path no running sibling owns, answer null (the checker-changed refusal then stays as it was). */
+export function inFlightSiblingOwningPath(root,path){
+  try{
+    const {read}=nativeAuthorityScanCurrent(root);
+    for(const entry of read.entries.filter(row=>row.relativePath.startsWith('pending-')&&row.value.delivery)){
+      if(read.entries.some(row=>row.relativePath===`authority-terminal-${entry.sourceFact.sha256}.json`))continue;
+      const scope=effectiveNativePendingState(read,entry).delivery.writeScope;
+      if(Array.isArray(scope)&&scopesOverlap(scope,[path]))return {sliceId:entry.value.delivery.sliceId,dispatchId:entry.value.binding.dispatchId};
+    }
+  }catch{/* unknown: no sibling is named */}
+  return null;
 }
 
 /** Retires the integrated pending state with its authority records and agent association (moved aside and retained, never deleted) and moves the

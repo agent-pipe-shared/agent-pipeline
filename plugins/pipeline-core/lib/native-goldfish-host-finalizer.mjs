@@ -3,7 +3,7 @@ import { withSourceOwnedNativeConcurrentCommit, NATIVE_GOLDFISH_SUBAGENT_STOP_CO
 import { validateNativeGoldfishFinal, NATIVE_GOLDFISH_RETURN_SCHEMA } from "./native-goldfish-host-return.mjs";
 import { nativeManagedDigest, nativeManagedFault, nativeManagedRepository, nativeManagedCurrentOwner, nativeManagedSourceRef, readNativeManagedSource, readNativeManagedInventory, nativeManagedRegistryPresent, nativeManagedAssociation } from './native-managed-authority-support.mjs';
 import { inspectSignedDescriptorCustodyRepository } from './worktree-lifecycle.mjs';
-import { HOST_STOP_RESERVE_MS, declaredStopTimeoutMs, completeNativeGoldfishAuthority, prepareNativeGoldfishAuthorityTerminal, retryWhileSessionAuthorityLockHeld, nativeStopWaitBudgetMs, sessionAuthorityLockFacts, withNativeStopReadMemo } from './native-goldfish-host-state.mjs';
+import { HOST_STOP_RESERVE_MS, declaredStopTimeoutMs, hostCommitLanded, completeNativeGoldfishAuthority, prepareNativeGoldfishAuthorityTerminal, retryWhileSessionAuthorityLockHeld, nativeStopWaitBudgetMs, sessionAuthorityLockFacts, withNativeStopReadMemo } from './native-goldfish-host-state.mjs';
 import { admissionProgress } from './admission-progress.mjs';
 import { readNativeGoldfishHostObservation } from './native-goldfish-host-observation.mjs';
 import { constants, lstatSync, openSync, fstatSync, readFileSync, closeSync, writeSync, fsyncSync, readdirSync } from 'node:fs';
@@ -25,13 +25,14 @@ import { bindNativeCodexStart, readNativeCodexPending, readNativeGoldfishPending
 import { draftNativeGoldfishHostObservation, nativeAuthoredRecordBytes,
   persistNativeGoldfishHostObservation } from "./native-goldfish-host-observation.mjs";
 import { observeClaudeGoldfishReturn, observeCodexGoldfishReturn } from "./native-goldfish-host-return.mjs";
-import { readNativeGoldfishStopOutcome } from "./native-goldfish-stop-outcome.mjs";
+import { clearNativeGoldfishReleasePending, listNativeGoldfishReleasePending, lostReleaseHooks, readNativeGoldfishStopOutcome, releasePendingIsFinishable, writeNativeGoldfishReleasePending } from "./native-goldfish-stop-outcome.mjs";
 import { resolveGitCommonDir } from "./po-key-directory.mjs";
 import { inspectNativeGoldfishDispatchAttempt, bindNativeGoldfishDispatchAttempt, writeNativeGoldfishAttemptTerminalAssociation, writeHostObservedNativeGoldfishDispatchRecord } from "./dispatch-record-write-core.mjs";
 
 function fail(code, status = "recovery-required") { return { status, code, commit: null, record: null }; }
 // PF-70: a thrown refusal carries its slug reason (e.g. selected-state-invalid-json); only that bounded slug travels, never a message or path.
-function causeReason(error) { return typeof error?.reason === "string" && /^[a-z0-9][a-z0-9.-]{0,95}$/u.test(error.reason) ? error.reason : null; }
+// C73 G12a (3): the registry's own reason is `<producer>:namespace-drift`, so the colon belongs to the slug alphabet (the record readers, `detailSlug`, already admit it).
+function causeReason(error) { return typeof error?.reason === "string" && /^[a-z0-9][a-z0-9.:-]{0,95}$/u.test(error.reason) ? error.reason : null; }
 // E5: when the cause is a held registry lock, the bounded holder facts travel with the failure (and into the stop-failure record).
 function failAt(stage, error, fallback, waitedMs = null) {
   const lock = sessionAuthorityLockFacts(error, { waitedMs: waitedMs ?? error?.lock?.waitedMs ?? null });
@@ -857,7 +858,15 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
     postCommitStage = "attempt-terminal-association";
     const terminalAssociation = writeNativeGoldfishAttemptTerminalAssociation({ repoRoot: physical, record: drafted.record, attempt });
     postCommitStage = "authority-terminal-release";
-    const delivery=publishNativeAuthorityTerminal({physical,commonDir,pending,state,stored,published,terminalAssociation,record:drafted.record,lockWait:postCommitLockWait()});
+    // C73 G12a (1): the host commit has landed; whatever stops the registry writes below (a lock held past the wait, the time budget, a hook ended by the host) must not leave the
+    // namespace drifted for every sibling. The marker names what a later process needs to finish them; it is removed once they completed.
+    const releaseMarker = { pendingSha256: pending.sha256, observationSha256: stored.sha256, dispatchId: state.binding.dispatchId, commit: committed.commit, runner: state.runner, sessionId: state.sessionId, toolUseId: state.toolUseId,
+      published: { target: published.target, sha256: published.sha256 }, terminalAssociation: { target: terminalAssociation.target, sha256: terminalAssociation.sha256 } };
+    writeNativeGoldfishReleasePending({ commonDir, marker: { ...releaseMarker, state: "releasing", pid: process.pid } });
+    let delivery;
+    try { delivery=publishNativeAuthorityTerminal({physical,commonDir,pending,state,stored,published,terminalAssociation,record:drafted.record,lockWait:postCommitLockWait()}); }
+    catch (error) { writeNativeGoldfishReleasePending({ commonDir, marker: { ...releaseMarker, state: "lost", pid: process.pid } }); throw error; }
+    clearNativeGoldfishReleasePending({ commonDir, pendingSha256: pending.sha256 });
     // C29 K-38: the briefed slice id rides along, so the stop outcome states which slice the commit evidence releases instead of assuming it.
     const deliveryResult = state.delivery?{...delivery,pendingSha256:pending.sha256,...(typeof state.delivery.sliceId==='string'?{sliceId:state.delivery.sliceId}:{})}:null;
     let checks = null;
@@ -931,3 +940,28 @@ export function inspectNativeGoldfishAuthorityTerminal({repository,terminalHandl
   return Object.freeze({pendingSha256:entry.pendingSha256,terminalAssociationSha256:entry.terminalAssociation.sha256,observationSha256:observed.sha256,recordSha256:entry.published.sha256,
     commit:Array.isArray(record.commits)&&record.commits.length===1&&typeof record.commits[0]==='string'?record.commits[0]:null});
 }
+
+// C73 G12a (1)/(2): finishes the post-commit registry writes of a stop that landed its host commit and lost them (see writeNativeGoldfishReleasePending). Called by the next stop's terminal prepare
+// and by a commit that meets the drift this leaves; never throws, and a marker it cannot finish stays for the next reader. The same inspection and the same writes as the stop's own release run, on a
+// terminal handle rebuilt from the marker's public references (re-read and re-verified there); only a dispatch whose host commit is on HEAD is finished, and the item checks are left to their owner.
+export function finishLostNativeAuthorityReleases({repository,lockWait=null,exceptPendingSha256=null}){
+  const finished=[];
+  for(const marker of listNativeGoldfishReleasePending({commonDir:repository.commonDir})){
+    if(marker.pendingSha256===exceptPendingSha256)continue;
+    try{
+      if(!releasePendingIsFinishable(marker)||!hostCommitLanded(repository.primaryRoot,marker.dispatchId,marker.commit))continue;
+      const internals=nativeGoldfishHostStateInternals;
+      let pending=null;try{pending=internals.readPrivate(repository.commonDir,internals.key('pending',marker.runner,`${marker.sessionId}\0${marker.toolUseId}`));}catch{pending=null;}
+      const [inventory]=readNativeManagedInventory(repository,'native-goldfish');
+      if(pending===null||pending.sha256!==marker.pendingSha256||inventory.entries.some(row=>row.relativePath===`authority-terminal-${marker.pendingSha256}.json`)){clearNativeGoldfishReleasePending({commonDir:repository.commonDir,pendingSha256:marker.pendingSha256});continue;}
+      const terminalHandle=Object.freeze({});
+      nativeAuthorityTerminals.set(terminalHandle,{repository,pendingSha256:marker.pendingSha256,state:pending.value,stored:{sha256:marker.observationSha256},published:marker.published,terminalAssociation:marker.terminalAssociation});
+      prepareNativeGoldfishAuthorityTerminal({repository,pendingSha256:marker.pendingSha256,lockWait,finishLost:false});
+      completeNativeGoldfishAuthority({repository,terminalHandle,lockWait,skipChecks:true});
+      clearNativeGoldfishReleasePending({commonDir:repository.commonDir,pendingSha256:marker.pendingSha256});
+      finished.push(marker.dispatchId);
+    }catch{/* the marker stays for the next reader */}
+  }
+  return finished;
+}
+lostReleaseHooks.finish=finishLostNativeAuthorityReleases;

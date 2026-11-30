@@ -506,3 +506,65 @@ test("C73 G1 CX14a: the stop-failed answer of a recorded stop outcome carries th
   assert.equal(result.status, "stop-failed");
   assert.match(result.recovery, /goldfish-host-commit-recover\.mjs' plan --root .* --dispatch-id fix-1/u);
 }));
+
+// C73 G12a (4) (AC-264 closest accepted criterion; F-W1, seen three times: G3, G10a and another): the stop outcome is the LAST thing a stop writes, so a stop whose host commit landed but whose
+// outcome was never written (or not yet) answered still-waiting although `Dispatch: <id> (goldfish)` was on HEAD. At the end of the window, and only after the failure-record check,
+// the wait reads Git: a host commit of exactly this dispatch id on HEAD's first-parent history after --after is answered committed (the dispatch record supplies the follow-ups).
+function inRepo(body) {
+  const root = mkdtempSync(join(tmpdir(), "whc-git-")), commonDir = join(root, ".git");
+  const run = (args, env = {}) => { const out = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", env: { ...process.env, ...env } }); assert.equal(out.status, 0, out.stderr); return out.stdout.trim(); };
+  try {
+    run(["init", "-q"]); for (const [k, v] of [["user.name", "Fixture"], ["user.email", "fixture@example.invalid"], ["commit.gpgsign", "false"]]) run(["config", k, v]);
+    run(["commit", "--allow-empty", "-q", "-m", "fixture base"], { GIT_COMMITTER_DATE: "2026-11-01T00:00:00Z", GIT_AUTHOR_DATE: "2026-11-01T00:00:00Z" });
+    const land = (id, { date = "2026-11-10T08:05:00Z", trailer = `Dispatch: ${id} (goldfish)`, subject = `feat: ${id}` } = {}) => {
+      run(["commit", "--allow-empty", "-q", "-m", subject, "-m", "AI-Assisted: true", "-m", trailer], { GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date });
+      return run(["rev-parse", "HEAD"]);
+    };
+    return body({ root, commonDir, run, land });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}
+const waitGit = (root, commonDir, over = {}) => waitForHostCommit({ root, dispatch: "fix-1", after: AFTER, timeoutSeconds: 2, ...over }, { commonDir, ...clock() });
+test("C73 G12a (4): no stop outcome but the host commit of this dispatch on HEAD after --after answers committed with that commit, never still-waiting", () => inRepo(({ root, commonDir, land }) => {
+  const commit = land("fix-1");
+  const { exitCode, result } = waitGit(root, commonDir);
+  assert.equal(exitCode, 0, JSON.stringify(result));
+  assert.equal(result.status, "committed", JSON.stringify(result));
+  assert.equal(result.commit, commit);
+  assert.equal(result.dispatch, "fix-1");
+  assert.match(result.message, /host commit is in/iu);
+  assert.match(result.message, /read from Git/u, "the answer says its source: no stop outcome was written");
+}));
+test("C73 G12a (4): the dispatch record of the committed work supplies the follow-ups", () => inRepo(({ root, commonDir, land }) => {
+  land("fix-1");
+  mkdirSync(join(root, "evidence"), { recursive: true });
+  writeFileSync(join(root, "evidence", "dispatch-record-fix-1.json"), JSON.stringify({ taskId: "fix-1", log: [{ phase: "host-follow-up", note: "brief the docs separately" }] }));
+  const { result } = waitGit(root, commonDir);
+  assert.equal(result.status, "committed", JSON.stringify(result));
+  assert.deepEqual(result.followUps, ["brief the docs separately"]);
+}));
+test("C73 G12a (4): a trailer of another dispatch (a prefix or a longer id), a commit before --after, or a trailer that is not a Dispatch (goldfish) line never answers for this one", () => inRepo(({ root, commonDir, land }) => {
+  land("fix-12"); land("fix-1-extra"); land("fix-10");
+  land("fix-1", { trailer: "Dispatch: fix-1 (critic)" });
+  land("fix-1", { subject: "docs: mentions Dispatch: fix-1 (goldfish) in the subject only", trailer: "Reviewed-by: nobody" });
+  land("fix-1", { date: "2026-11-09T08:05:00Z" });
+  assert.equal(waitGit(root, commonDir).result.status, "still-waiting");
+  land("fix-1");
+  assert.equal(waitGit(root, commonDir).result.status, "committed", "the exact trailer after --after answers");
+}));
+test("C73 G12a (4): the stop outcome and the stop-failure record keep answering first; the Git fallback reads only what HEAD contains", ()=> inRepo(({ root, commonDir, run, land }) => {
+  land("fix-1");
+  stopFailureRecord(commonDir, { observedAt: "2026-11-10T08:06:00.000Z" });
+  assert.equal(waitGit(root, commonDir).result.status, "stop-failed", "a recorded failure of this attempt is answered before Git is read");
+  rmSync(join(commonDir, "agent-pipeline"), { recursive: true, force: true });
+  writeWith(commonDir, { status: "recovery-required", code: "NATIVE-HOST-COMMIT-PATH-MISMATCH", commit: null });
+  assert.equal(waitGit(root, commonDir).result.status, "stop-failed", "an outcome is answered as recorded");
+  rmSync(join(commonDir, "agent-pipeline"), { recursive: true, force: true });
+  // A commit that HEAD does not contain (another branch) does not count.
+  const base = run(["rev-parse", "HEAD~1"]);
+  run(["checkout", "-q", "--detach", base]);
+  const side = land("fix-1", { date: "2026-11-10T09:00:00Z" });
+  run(["checkout", "-q", "-B", "main2", "HEAD"]);
+  assert.equal(run(["rev-parse", "HEAD"]), side);
+  run(["checkout", "-q", "--detach", base]);
+  assert.equal(waitGit(root, commonDir).result.status, "still-waiting", "a commit that HEAD does not contain never answers");
+}));

@@ -2,6 +2,7 @@
 // Guard module "native-goldfish-host-state-part-2" (layer 1), split out of native-goldfish-host-state.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { nativeManagedDigest, nativeManagedFault, nativeManagedCurrentOwner, readNativeManagedInventory, nativeManagedRegistryPresent } from "./native-managed-authority-support.mjs";
+import { lostReleaseHooks } from "./native-goldfish-stop-outcome.mjs";
 import { admissionProgress } from "./admission-progress.mjs";
 import { withSessionAuthorityBoundary, inspectSourceOwnedSessionAuthorityProducerRecord, inspectSourceOwnedSessionAuthorityMemberRecord, inspectSourceOwnedSessionAuthorityMemberRecords, inspectSourceOwnedNativeDispatchPendingRecord } from "./session-authority-registry.mjs";
 import { inspectSignedDescriptorCustodyRepository } from "./worktree-lifecycle.mjs";
@@ -302,8 +303,11 @@ export function withSourceOwnedNativeConcurrentCommit({root,pendingSha256,settle
       try{return callback(authority);}finally{nativeConcurrentAuthorities.delete(authority);}
     });}catch(error){
       // Only a refusal raised before the callback ran is looked at again; once it ran, Git may have changed and nothing is repeated.
-      const settling=!entered&&(error?.reason==='native-concurrent-unowned-head'&&siblingInFlight||error?.code==='SDC-AUTHORITY-CAS'&&/:namespace-drift$/u.test(String(error?.reason??'')));
+      const settling=!entered&&(error?.reason==='native-concurrent-unowned-head'&&siblingInFlight||error?.code==='SDC-AUTHORITY-CAS'&&/:namespace-drift$/u.test(String(error?.reason??''))
+        ||error?.code==='SDC-AUTHORITY-UNAVAILABLE'&&error?.reason==='domain-membership-race');
       if(!settling||settleNow()+settleDelay>settleDeadline)throw error;
+      // C73 G12a (1): a sibling that landed its host commit and lost its registry release is the one cause no wait clears; it is finished here, then the commit looks again.
+      if(typeof lostReleaseHooks.finish==='function')try{lostReleaseHooks.finish({repository:inspectSignedDescriptorCustodyRepository(root),lockWait:null,exceptPendingSha256:pendingSha256});}catch{/* the settle loop goes on */}
       settleSleep(settleDelay);settleDelay=Math.min(settleDelay*2,1000);
     }
   }
@@ -398,11 +402,29 @@ export function queueMovedBySiblingOnly(governed,state,admittedSlices){
 // C19K-W246: a sibling stop's host commit can move HEAD between the repository this call was handed and its first read of it (the second stop of a pair starts
 // while its sibling is inside the commit). Nothing has been written then, so it is looked at again on a fresh inspection, unless the advance touches this
 // slice's write scope, check or dependency paths: that is refused by name, as at the commit.
+//
+// C73 G12a (2): a CAS miss is looked at again on a fresh read as well (a sibling's write moved the catalogue generation or the producer namespace between this stop's read and its recovery),
+// bounded by the stop's wait budget and by NATIVE_CAS_RETRY_LIMIT rounds; before each repeat, and once before the first attempt, a post-commit release a sibling lost is finished
+// (lostReleaseHooks), because that lost release is the one cause of a namespace drift that no wait clears. Only a namespace or read-generation CAS reason is repeated: an integrity
+// fault (producer-source-binding, a record preimage) is never looked at again. `attemptOnce`, `freshRepository` and `casRetry` ({sleep, now, budgetMs}) are test seams.
+export const NATIVE_CAS_RETRY_LIMIT=64;
+const nativeCasMiss=error=>error?.code==='SDC-AUTHORITY-CAS'&&(/:namespace-drift$/u.test(String(error.reason??''))||['read-generation-drift','recovery-namespace-drift'].includes(error.reason));
 export function prepareNativeGoldfishAuthorityTerminal(input){
   let {repository}=input;
+  const once=typeof input.attemptOnce==='function'?input.attemptOnce:prepareNativeGoldfishAuthorityTerminalOnce;
+  const retry=input.casRetry??{},now=typeof retry.now==='function'?retry.now:()=>Date.now(),sleep=typeof retry.sleep==='function'?retry.sleep:ms=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms);
+  const deadline=now()+(Number.isSafeInteger(retry.budgetMs)?retry.budgetMs:nativeStopWaitBudgetMs());let casRounds=0,delay=25;
+  const finishLost=()=>{if(input.finishLost===false||typeof lostReleaseHooks.finish!=='function')return;try{lostReleaseHooks.finish({repository,lockWait:input.lockWait??null,exceptPendingSha256:input.pendingSha256});}catch{/* a refused finish leaves the original refusal */}};
+  finishLost();
   for(let attempt=1;;attempt+=1){
-    try{return prepareNativeGoldfishAuthorityTerminalOnce({...input,repository});}
+    try{return once({...input,repository});}
     catch(error){
+      if(nativeCasMiss(error)&&casRounds<NATIVE_CAS_RETRY_LIMIT&&now()+delay<=deadline){
+        casRounds+=1;attempt-=1;
+        finishLost();sleep(delay);delay=Math.min(delay*2,1000);
+        try{repository=(input.freshRepository??(()=>inspectSignedDescriptorCustodyRepository(repository.primaryRoot)))(repository);}catch{/* the next attempt reports what is wrong */}
+        continue;
+      }
       if(error?.reason!=='native-managed-repository-drift'||attempt>=NATIVE_BOUNDARY_REBIND_LIMIT)throw error;
       const root=repository.primaryRoot,fresh=inspectSignedDescriptorCustodyRepository(root),read=nativeAuthorityScan(nativeAuthorityOwner(fresh));
       const entry=read.entries.find(row=>row.sourceFact.sha256===input.pendingSha256&&row.relativePath.startsWith('pending-'));
@@ -678,7 +700,7 @@ export function itemCheckSnapshot(root,itemDelivery,candidate) {
       const opened=fstatSync(fd),bytes=readFileSync(fd),after=fstatSync(fd),now=lstatSync(absolute);
       for(const key of ['dev','ino','mode','size','mtimeMs','ctimeMs'])if(opened[key]!==before[key]||after[key]!==opened[key]||now[key]!==opened[key])throw nativeManagedFault('item-check-source-cas');
       const committed=spawnSync('git',['-C',physical,'show',`${candidate.commit}:${path}`],{env:agyHostGitEnvironment(),shell:false,timeout:10000,maxBuffer:4*1024*1024});
-      if(committed.error||committed.status!==0||!Buffer.from(committed.stdout).equals(bytes))throw nativeManagedFault('item-check-source-not-candidate');
+      if(committed.error||committed.status!==0||!Buffer.from(committed.stdout).equals(bytes))throw Object.assign(nativeManagedFault('item-check-source-not-candidate'),{checkPath:path});
       return {path,sha256:digest(bytes),size:bytes.length};
     }finally{closeSync(fd);}
   });

@@ -4,6 +4,7 @@
 import { nativeManagedDigest, nativeManagedFault, nativeManagedRepository, readNativeManagedInventory, nativeManagedRegistryPresent, nativeManagedAssociation } from "./native-managed-authority-support.mjs";
 import { setAdmissionDeadline, clearAdmissionDeadline } from "./admission-deadline.mjs";
 import { admissionProgress } from "./admission-progress.mjs";
+import { listNativeGoldfishReleasePending, releasePendingIsFinishable } from "./native-goldfish-stop-outcome.mjs";
 import { withSessionAuthorityBoundary, withSessionAuthorityReadScope, readSessionAuthorityGeneration, advanceSessionAuthorityMember, recoverSessionAuthorityMember, inspectSourceOwnedSessionAuthorityProducerRecord, inspectSourceOwnedSessionAuthorityMemberRecords, inspectSourceOwnedNativeDispatchPendingRecord, inspectSessionAuthorityLock } from "./session-authority-registry.mjs";
 import { inspectSignedDescriptorCustodyRepository } from "./worktree-lifecycle.mjs";
 import { inspectNativeGoldfishAuthorityTerminal } from "./native-goldfish-host-finalizer.mjs";
@@ -479,7 +480,14 @@ export function nativePendingBindingSha256({repository,state,retainedOwner=null}
 }
 
 export function nativeAuthorityScan(owner) {
-  const [read] = readNativeManagedInventory(owner.repository,'native-goldfish');
+  // C73 G12a: a sibling stop's exclusive-create temp file (`.name.tmp`, written then linked) is visible in the namespace directory for a moment: a read that lists it is refused as an unknown
+  // entry, and one that listed it and meets the rename is refused ENOENT. With three or more stops in parallel that surfaced in the commit of an innocent stop (NGHF-COMMIT-EXCEPTION,
+  // native-managed-unknown-native-entry / ENOENT). The read changes nothing, so it is read again a few times (about 0.2 s in all) before the refusal is reported.
+  let read;
+  for(let attempt=1;;attempt+=1){
+    try{[read]=readNativeManagedInventory(owner.repository,'native-goldfish');break;}
+    catch(error){if(!(error?.code==='ENOENT'||error?.reason==='native-managed-unknown-native-entry')||attempt>=6)throw error;Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,15*attempt);}
+  }
   const byName = new Map(read.entries.map(entry=>[entry.relativePath,entry]));
   const pending = read.entries.filter(entry=>entry.relativePath.startsWith('pending-'));
   for (const entry of pending) {
@@ -730,7 +738,43 @@ export function createNativeGoldfishAuthorityProducerPort({repository}={}){
           ||nativeManagedDigest(member.sourceFacts)!==nativeManagedDigest(observed.sourceFacts))throw nativeManagedFault('native-authority-member-drift');
       }return [read.membership];},
     readAssurance:()=>owner.assurance,
+    // C73 G12a (2): the registry's drift heal asks whether a namespace that grew is explained ONLY by the post-commit files of dispatches whose host commit has landed (see nativeDriftSettledOnly).
+    driftExplainedBySettledDispatches:({baseline,current})=>nativeDriftSettledOnly(owner,baseline,current),
   });nativeAuthorityPorts.set(port,owner);owner.port=port;return port;
+}
+
+/** True when a host commit of exactly this dispatch (the whole `Dispatch: <id> (goldfish)` trailer line, and `commit` when given) is on HEAD's first-parent history. Read-only; any fault reads as false. */
+export function hostCommitLanded(root,dispatchId,commit=null){
+  try{
+    if(typeof dispatchId!=='string'||dispatchId==='')return false;
+    const wanted=`Dispatch: ${dispatchId} (goldfish)`;
+    // Git narrows the log to the commits that carry the line (a plain substring match), so a long history never overflows the bounded read; the exact-line match below decides.
+    const log=git(root,['log','HEAD','--first-parent','--fixed-strings',`--grep=${wanted}`,'--max-count=50','--format=%H%x1f%B%x1e']);
+    if(typeof log!=='string')return false;
+    return log.split('\x1e').some(record=>{const [hash,...body]=record.replace(/^\s+/u,'').split('\x1f');return OID.test(hash??'')&&(commit===null||hash===commit)&&body.join('\x1f').split('\n').some(line=>line.trimEnd()===wanted);});
+  }catch{return false;}
+}
+
+/** C73 G12a (2): the drift of a producer namespace is explained by settled dispatches only when nothing left it and every entry that joined it is the post-commit receipt (or terminal) of a
+ * dispatch whose host commit has landed. Any doubt (a removed entry, an entry of another kind, a dispatch without its commit, a scan that refuses) is false: the strict refusal stays. */
+function nativeDriftSettledOnly(owner,baseline,current){
+  try{
+    const facts=list=>new Map((Array.isArray(list)?list:[]).flatMap(row=>Array.isArray(row?.sourceFacts)?row.sourceFacts:[]).map(fact=>[`${fact.pathSha256}:${fact.sha256}`,fact]));
+    const before=facts(baseline),after=facts(current);
+    if([...before.keys()].some(id=>!after.has(id)))return false;
+    const added=[...after.keys()].filter(id=>!before.has(id));
+    if(!added.length)return false;
+    const read=nativeAuthorityScan(owner),root=owner.repository.primaryRoot;
+    // A healthy sibling between its host commit and its release also has a landed commit and a new receipt; only a stop that LOST its release (a finishable marker) explains a drift.
+    const markers=listNativeGoldfishReleasePending({commonDir:owner.repository.commonDir}).filter(marker=>releasePendingIsFinishable(marker));
+    return added.every(id=>{
+      const entry=read.entries.find(row=>`${row.sourceFact.pathSha256}:${row.sourceFact.sha256}`===id);
+      if(!entry)return false;
+      if(entry.relativePath.startsWith('observation-')){const marker=markers.find(row=>row.observationSha256===entry.sourceFact.sha256&&row.dispatchId===entry.value.dispatchId);return marker!==undefined&&hostCommitLanded(root,marker.dispatchId,marker.commit);}
+      if(entry.relativePath.startsWith('authority-terminal-')){const marker=markers.find(row=>row.pendingSha256===entry.value.pendingSha256);return marker!==undefined&&hostCommitLanded(root,marker.dispatchId,marker.commit);}
+      return false;
+    });
+  }catch{return false;}
 }
 
 export function configuredNativeCodexRoute(state) {

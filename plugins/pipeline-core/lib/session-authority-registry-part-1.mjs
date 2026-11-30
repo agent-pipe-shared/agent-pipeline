@@ -419,7 +419,14 @@ export function registryLockRepairText(observed,root){
   const head=observed.owner==='live'
     ?`the registry lock is held by a running Pipeline process (${who}, for ${observed.ageSeconds}s)${waitedMs>0?` and did not clear within the ${waitedMs}ms bounded wait; retry the operation, or wait longer`:''}. Wait for it: node ${REPAIR_SCRIPT} wait --root ${root} --timeout 120`
     :`the registry lock is held by ${who} for ${observed.ageSeconds}s, and that owner cannot be confirmed alive or gone. If no Pipeline process runs for this repository: node ${REPAIR_SCRIPT} release-lock --root ${root} --no-pipeline-running --reason "<why>"`;
-  return `${head}. If it stays held although its owner has finished (for example the repair run that was just started): node ${REPAIR_SCRIPT} inspect --root ${root}, then node ${routine} run heal --root ${root} --reason "<why>", and as the last resort when no Goldfish runs node ${REPAIR_SCRIPT} move-aside --no-goldfish-running --root ${root} --reason "<why>"`;
+  return `${head}. If it stays held although its owner has finished (for example the repair run that was just started): node ${REPAIR_SCRIPT} inspect --root ${root}, then ${targetedRepairText(root)}; only then the registry-wide repair node ${routine} run heal --root ${root} --reason "<why>", and as the last resort when no Goldfish runs node ${REPAIR_SCRIPT} move-aside --no-goldfish-running --root ${root} --reason "<why>"`;
+}
+
+/** C73 G12a (6) (B11): a stop whose host commit landed but whose registry release was lost is the usual cause of a refusal that a wait does not clear; the repair that touches only that dispatch comes
+ * before any registry-wide repair: release just its member (`retire-settled-members`, which refuses a dispatch that is not settled) or land its lost record (the recovery plan). */
+function targetedRepairText(root){
+  const recover=fileURLToPath(new URL('../scripts/goldfish-host-commit-recover.mjs',import.meta.url));
+  return `when the refusal follows a stop whose host commit already landed (its registry release was lost), repair just that dispatch first: node ${REPAIR_SCRIPT} retire-settled-members --root ${root} --reason "<why>" --dispatch-id <dispatch id> (only members of settled dispatches; the next stop also finishes such a release by itself), or for a commit whose record is missing node ${recover} plan --root ${root} --dispatch-id <dispatch id> --briefing <briefing file>`;
 }
 
 /** C30G-D3: the one recovery a registry refusal names, so a reload never leaves a dead end. Covered: the two reasons heal repairs
@@ -432,7 +439,7 @@ export function sessionAuthorityRefusalRepair(code,reason,root){
   const at=typeof root==='string'&&root!==''?root:'<repository root>';
   const verb=name=>`node ${REPAIR_SCRIPT} ${name} --root ${at}`;
   if(code==='SDC-AUTHORITY-CAS'&&reason==='windows-native-identity-drift')
-    return `a registry record changed while this operation was reading it (another process, or the previous plugin version still running after a reload, replaced it). Once no Goldfish or other authority operation runs, run ${verb('heal')}: it re-enters the registry once with fresh readings and heals only a producer that has no armed or running member; then repeat the refused command. If it refuses again, ${verb('inspect')} names the exact next command`;
+    return `a registry record changed while this operation was reading it (another process, or the previous plugin version still running after a reload, replaced it). First the targeted repair, ${targetedRepairText(at)}. Then, once no Goldfish or other authority operation runs, run ${verb('heal')}: it re-enters the registry once with fresh readings and heals only a producer that has no armed or running member; then repeat the refused command. If it refuses again, ${verb('inspect')} names the exact next command`;
   if(code==='SDC-AUTHORITY-UNAVAILABLE'&&reason==='catalogue-source-closure')
     return `the registry catalogue was written by another plugin version (typical right after a plugin reload or update). Once no Goldfish or other authority operation runs, run ${verb('heal')}: it migrates the catalogue and retains the previous registry aside; then repeat the refused command. If it refuses again, ${verb('inspect')} names the exact next command`;
   if(code!=='SDC-AUTHORITY-HELD')return null;
@@ -649,7 +656,13 @@ export function healDrift(repo,state,cause='a producer namespace changed outside
     let current;
     try{current=memberships(row.port.reconcile({producerRecord:freeze(structuredClone(row.record.value)),memberRecords:freeze(row.members.map(m=>m.value)),releaseRecords:freeze(row.members.filter(m=>m.release).map(m=>m.release.value))}),row.participant);}catch{return;}
     if(equal(current,row.record.value.baseline))return;
-    if(row.members.some(m=>m.value.association.state==='bound'&&HEAL_IN_FLIGHT.has(m.value.phase)))return;
+    // C73 G12a (2): a bound armed or running member keeps the strict refusal, EXCEPT when the producer itself proves that the drift is explained only by dispatches that have landed their commit (the
+    // port answers from the live namespace and Git; its in-flight siblings are still verified member by member by the reconcile above). Without that method, or on any doubt, nothing changes.
+    if(row.members.some(m=>m.value.association.state==='bound'&&HEAL_IN_FLIGHT.has(m.value.phase))){
+      let explained=false;
+      try{explained=typeof row.port.driftExplainedBySettledDispatches==='function'&&row.port.driftExplainedBySettledDispatches({baseline:row.record.value.baseline,current})===true;}catch{explained=false;}
+      if(!explained)return;
+    }
     const namespaces=[...new Set(current.filter(n=>!row.record.value.baseline.some(b=>equal(b,n))).map(n=>n.namespaceId))];
     plans.push({index:i,current,namespaces,prior:row.record.value});
   });
@@ -675,7 +688,7 @@ function driftRepair(repo,producerId,members,refusal=null){
   const held=inFlight.length?` while ${inFlight.join(', ')} ${inFlight.length===1?'is':'are'} in flight`:'';
   const cause=refusal!==null?`${producerId}'s reconcile refuses its records (${refusal})${held}`
     :`${producerId}'s namespace changed outside the registry${held?`${held}, so it is not healed`:', and no heal took it (a heal that cannot retain its marker heals nothing; heal reports why)'}`;
-  return `${cause}. Run node ${REPAIR_SCRIPT} inspect --root ${repo.primaryRoot}: it names the slice that holds each reservation and the command that releases it (cancel --started once its Goldfish no longer runs), then heal`;
+  return `${cause}. Run node ${REPAIR_SCRIPT} inspect --root ${repo.primaryRoot}: it names the slice that holds each reservation and the command that releases it (cancel --started once its Goldfish no longer runs); ${targetedRepairText(repo.primaryRoot)}; then the registry-wide heal`;
 }
 
 /** C19I-W238 O8: the heal every boundary entry used to run (a full stateRead and closure walk, then the callback's own) runs once per process for a
