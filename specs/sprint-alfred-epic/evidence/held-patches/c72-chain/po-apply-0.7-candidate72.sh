@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PO apply script for candidate 72: 48 held patches exported from the build clone chain 76c3679a0..9b1e442c0
+# PO apply script for candidate 72: 49 held patches exported from the build clone chain 76c3679a0..5d9dd3d5e
 # by scripts/export-held-chain.mjs, each applied as one commit with its original subject, then the derived files in ONE follow-up commit.
 # Run from the repository root with a clean tree: bash <this script>
 # Idempotent: a patch whose exact subject is already in the history of HEAD is skipped. `git apply --index` stages exactly the
@@ -62,6 +62,7 @@ step 45-8cd8313da 'chore(c72): the kernel closure table matches the chain, C72 s
 step 46-130adf233 'docs(c72): the lib map declares the chain'"'"'s entry-point modules as public contracts (W6-CB)'
 step 47-ead5b5187 'refactor(c72): every new chain import goes through a public contract; the bypass ratchet is lowered by its record route (W6-CB2)'
 step 48-9b1e442c0 'test(c72): the preflight closure exceptions are a documented-intent rule and GST33b pins their read entry points (W6-GS)'
+step 49-5d9dd3d5e 'chore(c72): register the 22 new suites and 4 held-patch checks, and the guard runner starts guards through the closed spawn (PO tiles 2026-11-30)'
 
 node scripts/refresh-derived-files.mjs || { echo "the derived-files refresh failed once (an intermittent suite; nothing was moved): running it once more"; node scripts/refresh-derived-files.mjs; }
 git add -A -- docs plugins/pipeline-core backlog harness/config

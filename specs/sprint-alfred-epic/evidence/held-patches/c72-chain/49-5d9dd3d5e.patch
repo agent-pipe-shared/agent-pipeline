@@ -1,0 +1,204 @@
+diff --git a/docs/product-capability-inventory.json b/docs/product-capability-inventory.json
+index 3dcac31a1cfebb0619096a109583483ac0843a79..f544f9549e3544d5cdcbb9371669de42c8110e4d 100644
+--- a/docs/product-capability-inventory.json
++++ b/docs/product-capability-inventory.json
+@@ -599,6 +599,10 @@
+         "verify-phase:harness/scripts/verify.mjs:hardened-private-directory-tests",
+         "verify-phase:harness/scripts/verify.mjs:harness-lib-plan-spec-state-v2-tests",
+         "verify-phase:harness/scripts/verify.mjs:held-git-author-tests",
++        "verify-phase:harness/scripts/verify.mjs:held-patch-c72-w6cb-check-tests",
++        "verify-phase:harness/scripts/verify.mjs:held-patch-c72-w6cb2-check-tests",
++        "verify-phase:harness/scripts/verify.mjs:held-patch-c72-w6gs-check-tests",
++        "verify-phase:harness/scripts/verify.mjs:held-patch-c72-w6rc2-check-tests",
+         "verify-phase:harness/scripts/verify.mjs:hook-governance-scope-tests",
+         "verify-phase:harness/scripts/verify.mjs:hook-phase-cost-tests",
+         "verify-phase:harness/scripts/verify.mjs:hook-refresh-detection-tests",
+diff --git a/harness/verify-suites.json b/harness/verify-suites.json
+index d07bc41f1b95d4477e815df563ed808b40a99175..eaaf73d58ace977a0cfdc6f1f73be1752cdc9167 100644
+--- a/harness/verify-suites.json
++++ b/harness/verify-suites.json
+@@ -5161,6 +5161,162 @@
+       "file": "plugins/pipeline-core/lib/verdict-receipt.test.mjs",
+       "invariantPinned": "The verdict receipt is bound to path, file id and ctime (content: size and mtime), is plain JSON in the private tree, lives at most four hours and is refused to an agent's Edit, Write and shell (ADR-0127 Decision 3, addendum 2026-11-29); the DACL variant is on since the Windows ctime bench of 2026-11-29 moved on every ACL, owner and inherited-ACE change, and an ACL write misses its old entry in every process through the moved ctime",
+       "nonOverlapNote": "Unique cases: lib/verdict-receipt.mjs; the gate-strength and private-state-write suites pin their own guards, this one the receipt record, lookup and purge"
++    },
++    {
++      "name": "critic-verdict-stop-check-tests",
++      "file": "plugins/pipeline-core/hooks/critic-verdict-stop-check.test.mjs",
++      "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/hooks/critic-verdict-stop-check.test.mjs",
++      "nonOverlapNote": "Unique test suite for plugins/pipeline-core/hooks/critic-verdict-stop-check.test.mjs"
++    },
++    {
++      "name": "proof-wait-stop-check-tests",
++      "file": "plugins/pipeline-core/hooks/proof-wait-stop-check.test.mjs",
++      "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/hooks/proof-wait-stop-check.test.mjs",
++      "nonOverlapNote": "Unique test suite for plugins/pipeline-core/hooks/proof-wait-stop-check.test.mjs"
++    },
++    {
++      "name": "signed-proof-wait-tests",
++      "file": "plugins/pipeline-core/lib/signed-proof-wait.test.mjs",
++      "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/lib/signed-proof-wait.test.mjs",
++      "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/signed-proof-wait.test.mjs"
++    },
++    {
++      "name": "agy-native-integrate-tests",
++      "file": "plugins/pipeline-core/scripts/agy-native-integrate.test.mjs",
++      "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/scripts/agy-native-integrate.test.mjs",
++      "nonOverlapNote": "Unique test suite for plugins/pipeline-core/scripts/agy-native-integrate.test.mjs"
++    },
++    {
++      "name": "pin-a-critic-writes-only-its-own-verdict-path-tests",
++      "file": "plugins/pipeline-core/lib/pins/a-critic-writes-only-its-own-verdict-path.test.mjs",
++      "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/lib/pins/a-critic-writes-only-its-own-verdict-path.test.mjs",
++      "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/pins/a-critic-writes-only-its-own-verdict-path.test.mjs"
++    },
++    {
++      "name": "pin-a-designed-dependency-is-admitted-by-module-tests",
++      "file": "plugins/pipeline-core/lib/pins/a-designed-dependency-is-admitted-by-module.test.mjs",
++      "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/lib/pins/a-designed-dependency-is-admitted-by-module.test.mjs",
++      "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/pins/a-designed-dependency-is-admitted-by-module.test.mjs"
++    },
++    {
++      "name": "pin-a-host-commit-carries-only-its-own-red-evidence-tests",
++      "file": "plugins/pipeline-core/lib/pins/a-host-commit-carries-only-its-own-red-evidence.test.mjs",
++      "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/lib/pins/a-host-commit-carries-only-its-own-red-evidence.test.mjs",
++      "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/pins/a-host-commit-carries-only-its-own-red-evidence.test.mjs"
++    },
++    {
++      "name": "pin-a-proof-path-compares-by-meaning-on-windows-tests",
++      "file": "plugins/pipeline-core/lib/pins/a-proof-path-compares-by-meaning-on-windows.test.mjs",
++      "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/lib/pins/a-proof-path-compares-by-meaning-on-windows.test.mjs",
++      "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/pins/a-proof-path-compares-by-meaning-on-windows.test.mjs"
++    },
++    {
++      "name": "pin-an-accepted-residual-carries-along-its-finding-lineage-tests",
++      "file": "plugins/pipeline-core/lib/pins/an-accepted-residual-carries-along-its-finding-lineage.test.mjs",
++      "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/lib/pins/an-accepted-residual-carries-along-its-finding-lineage.test.mjs",
++      "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/pins/an-accepted-residual-carries-along-its-finding-lineage.test.mjs"
++    },
++    {
++      "name": "pin-antigravity-branch-start-ignores-the-pipeline-state-file-tests",
++      "file": "plugins/pipeline-core/lib/pins/antigravity-branch-start-ignores-the-pipeline-state-file.test.mjs",
++      "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/lib/pins/antigravity-branch-start-ignores-the-pipeline-state-file.test.mjs",
++      "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/pins/antigravity-branch-start-ignores-the-pipeline-state-file.test.mjs"
++    },
++    {
++      "name": "pin-approve-plan-materializes-the-chosen-adrs-tests",
++      "file": "plugins/pipeline-core/lib/pins/approve-plan-materializes-the-chosen-adrs.test.mjs",
++      "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/lib/pins/approve-plan-materializes-the-chosen-adrs.test.mjs",
++      "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/pins/approve-plan-materializes-the-chosen-adrs.test.mjs"
++    },
++    {
++      "name": "pin-batch-dispatch-preparation-prepares-every-package-tests",
++      "file": "plugins/pipeline-core/lib/pins/batch-dispatch-preparation-prepares-every-package.test.mjs",
++      "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/lib/pins/batch-dispatch-preparation-prepares-every-package.test.mjs",
++      "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/pins/batch-dispatch-preparation-prepares-every-package.test.mjs"
++    },
++    {
++      "name": "pin-critic-briefing-commands-are-admitted-tests",
++      "file": "plugins/pipeline-core/lib/pins/critic-briefing-commands-are-admitted.test.mjs",
++      "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/lib/pins/critic-briefing-commands-are-admitted.test.mjs",
++      "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/pins/critic-briefing-commands-are-admitted.test.mjs"
++    },
++    {
++      "name": "pin-critic-receipt-carries-the-loaded-ruleset-id-tests",
++      "file": "plugins/pipeline-core/lib/pins/critic-receipt-carries-the-loaded-ruleset-id.test.mjs",
++      "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/lib/pins/critic-receipt-carries-the-loaded-ruleset-id.test.mjs",
++      "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/pins/critic-receipt-carries-the-loaded-ruleset-id.test.mjs"
++    },
++    {
++      "name": "pin-critic-round-recovery-walks-the-real-chain-tests",
++      "file": "plugins/pipeline-core/lib/pins/critic-round-recovery-walks-the-real-chain.test.mjs",
++      "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/lib/pins/critic-round-recovery-walks-the-real-chain.test.mjs",
++      "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/pins/critic-round-recovery-walks-the-real-chain.test.mjs"
++    },
++    {
++      "name": "pin-hidden-push-shapes-are-refused-on-every-runner-tests",
++      "file": "plugins/pipeline-core/lib/pins/hidden-push-shapes-are-refused-on-every-runner.test.mjs",
++      "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/lib/pins/hidden-push-shapes-are-refused-on-every-runner.test.mjs",
++      "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/pins/hidden-push-shapes-are-refused-on-every-runner.test.mjs"
++    },
++    {
++      "name": "pin-in-project-searches-with-file-filters-are-admitted-tests",
++      "file": "plugins/pipeline-core/lib/pins/in-project-searches-with-file-filters-are-admitted.test.mjs",
++      "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/lib/pins/in-project-searches-with-file-filters-are-admitted.test.mjs",
++      "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/pins/in-project-searches-with-file-filters-are-admitted.test.mjs"
++    },
++    {
++      "name": "pin-parallel-host-commits-carry-their-own-red-evidence-tests",
++      "file": "plugins/pipeline-core/lib/pins/parallel-host-commits-carry-their-own-red-evidence.test.mjs",
++      "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/lib/pins/parallel-host-commits-carry-their-own-red-evidence.test.mjs",
++      "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/pins/parallel-host-commits-carry-their-own-red-evidence.test.mjs"
++    },
++    {
++      "name": "pin-powershell-cmdlets-follow-the-posix-lanes-tests",
++      "file": "plugins/pipeline-core/lib/pins/powershell-cmdlets-follow-the-posix-lanes.test.mjs",
++      "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/lib/pins/powershell-cmdlets-follow-the-posix-lanes.test.mjs",
++      "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/pins/powershell-cmdlets-follow-the-posix-lanes.test.mjs"
++    },
++    {
++      "name": "pin-runtime-repairs-print-compact-plans-tests",
++      "file": "plugins/pipeline-core/lib/pins/runtime-repairs-print-compact-plans.test.mjs",
++      "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/lib/pins/runtime-repairs-print-compact-plans.test.mjs",
++      "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/pins/runtime-repairs-print-compact-plans.test.mjs"
++    },
++    {
++      "name": "pin-security-evidence-is-path-free-and-ids-are-stable-tests",
++      "file": "plugins/pipeline-core/lib/pins/security-evidence-is-path-free-and-ids-are-stable.test.mjs",
++      "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/lib/pins/security-evidence-is-path-free-and-ids-are-stable.test.mjs",
++      "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/pins/security-evidence-is-path-free-and-ids-are-stable.test.mjs"
++    },
++    {
++      "name": "pin-the-close-runs-once-on-windows-tests",
++      "file": "plugins/pipeline-core/lib/pins/the-close-runs-once-on-windows.test.mjs",
++      "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/lib/pins/the-close-runs-once-on-windows.test.mjs",
++      "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/pins/the-close-runs-once-on-windows.test.mjs"
++    },
++    {
++      "name": "held-patch-c72-w6rc2-check-tests",
++      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72-w6rc2-the-kernel-closure-and-sync-spawn-ratchet-are-green-on-the-chain.check.test.mjs",
++      "invariantPinned": "The C72 W6-RC2 held patch keeps its shape: only its briefed files, no raised sync-spawn baseline entry, the closure table and closed spawns present, the heal sentence pinned",
++      "nonOverlapNote": "Unique test suite for the W6-RC2 held patch file; the product suites pin the behaviour"
++    },
++    {
++      "name": "held-patch-c72-w6cb-check-tests",
++      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72-w6cb-the-chain-adds-no-contract-bypass-import.check.test.mjs",
++      "invariantPinned": "The C72 W6-CB held patch keeps its shape: only the briefed map files, never architecture/baseline.json, exactly the four promoted contracts and no test file in a map list",
++      "nonOverlapNote": "Unique test suite for the W6-CB held patch file; the boundary-check suite pins the behaviour"
++    },
++    {
++      "name": "held-patch-c72-w6cb2-check-tests",
++      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72-w6cb2-every-new-chain-import-goes-through-a-contract.check.test.mjs",
++      "invariantPinned": "The C72 W6-CB2 held patch keeps its shape: only briefed files, the named retarget points at a public contract, the blocked retarget stays out and its interim contract is declared",
++      "nonOverlapNote": "Unique test suite for the W6-CB2 held patch file; the boundary-check suite pins the behaviour"
++    },
++    {
++      "name": "held-patch-c72-w6gs-check-tests",
++      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72-w6gs-the-preflight-closure-exceptions-are-a-documented-intent-rule.check.test.mjs",
++      "invariantPinned": "The C72 W6-GS held patch keeps its shape: only the gate-strength test, the due dates removed, decision and intended write added, the read entry-point allow-list present, no third exception",
++      "nonOverlapNote": "Unique test suite for the W6-GS held patch file; the gate-strength suite pins the behaviour"
+     }
+   ]
+ }
+diff --git a/plugins/pipeline-core/lib/guard-run.mjs b/plugins/pipeline-core/lib/guard-run.mjs
+index 769a394da06d5abf82c1b7d9b80321a31d78dc87..79f2da89782d6ee3b0cb7dcf8bb23b0929997db5 100644
+--- a/plugins/pipeline-core/lib/guard-run.mjs
++++ b/plugins/pipeline-core/lib/guard-run.mjs
+@@ -22,7 +22,7 @@
+  * SPAWN. A guard that has no evaluator yet is started exactly as the host starts it: `node <guard file>` with the same stdin,
+  * env and cwd and its declared timeout. Exit codes other than 0 and 2 are a non-blocking error to the host (exit 1 semantics).
+  */
+-import { spawnSync } from "node:child_process";
++import { spawnSyncClosed } from "./sync-process.mjs";
+ 
+ /** The reads a per-call cache may hold (design 2.3). A verdict, a counter or a ledger is never among them. */
+ export const CACHEABLE_KINDS = Object.freeze(["governance-scope", "git-rev-parse", "json-file", "path-stat"]);
+@@ -89,7 +89,7 @@ export async function runGuardBody(fn, input, ctx) {
+ /** Start `scriptPath` as its own process. A timeout, a failed start or a kill is a visible exit 1, never an allow in silence. */
+ export function spawnGuardScript(scriptPath, { id, raw, cwd, env, timeoutSec = null, args = [] }) {
+   const spawnArgs = [scriptPath, ...args]; // not an inline array literal: the guard scripts are not kernel files (the host registers them today as well)
+-  const run = spawnSync(process.execPath, spawnArgs, {
++  const run = spawnSyncClosed(process.execPath, spawnArgs, { outputThroughFiles: true,
+     cwd, env, input: raw, encoding: "utf8", maxBuffer: 1 << 26, ...(timeoutSec === null ? {} : { timeout: timeoutSec * 1000 }),
+   });
+   if (run.error?.code === "ETIMEDOUT") return { exitCode: 1, stdout: "", stderr: `pretool-dispatch: guard ${id} timed out after ${timeoutSec}s; treated as exit 1 (allow with a warning).\n` };
