@@ -1,0 +1,156 @@
+diff --git a/plugins/pipeline-core/lib/adapter-guard-evaluate.mjs b/plugins/pipeline-core/lib/adapter-guard-evaluate.mjs
+index e481d46afb6af6eaa260b19f3f6b6e59f25d4303..6944365f50820f2ab78ca048b7c427f540805753 100644
+--- a/plugins/pipeline-core/lib/adapter-guard-evaluate.mjs
++++ b/plugins/pipeline-core/lib/adapter-guard-evaluate.mjs
+@@ -11,7 +11,8 @@
+  * RESULT. The shape the adapters read from `spawnSync` today: `{ status, stdout, stderr, error, signal }` (plus `route`). A throw, or a
+  * run that outlasts its budget, is a FAILED CHILD (`status: null` with an `error`: the adapters fail closed on it) -- never an exit 1,
+  * which the adapters would read as a warning. A synchronous guard cannot be interrupted: its budget is checked once it returns; an
+- * asynchronous one is raced against the timer.
++ * asynchronous one is raced against the timer and, once the budget runs out, aborted through the `ctx.signal` it was given (a body that checks that signal at
++ * its await points writes nothing afterwards; the in-process guards that do not check it yet are a follow-up outside this module).
+  *
+  * WHICH GUARDS RUN IN-PROCESS. Only the guards in IN_PROCESS, each proven equal to its spawned twin under the adapters' env
+  * (adapter-guard-evaluate.test.mjs): the guard gets the adapter's env as `ctx.env` and the project root as `ctx.cwd` / `rootDir` /
+@@ -39,21 +40,21 @@ function parseStrict(text) {
+ }
+ 
+ /** A guard whose direct entry stands down (exit 0) in a repository that does not require enforcement, then calls `evaluatePreToolUse`. */
+-export function evaluatorGuard(mod, { raw, env, projectRoot, runner }) {
++export function evaluatorGuard(mod, { raw, env, projectRoot, runner, signal }) {
+   const parsed = parseStrict(raw);
+   if (!parsed.ok) return ALLOW;
+   if (!observeGovernanceScope({ rootDir: env.CLAUDE_PROJECT_DIR ?? projectRoot }).requiresEnforcement) return ALLOW;
+-  return mod.evaluatePreToolUse(parsed.value, { raw, env, cwd: projectRoot, runner });
++  return mod.evaluatePreToolUse(parsed.value, { raw, env, cwd: projectRoot, runner, signal });
+ }
+ 
+ /**
+  * A guard whose direct entry judges without a stand-down of its own at the top of the file (guard-git blocks the dangerous union in an unenrolled repository,
+  * guard-gate-strength protects the live plugin root there): parse, then call `evaluatePreToolUse`; the scope decisions are inside the rule body.
+  */
+-export function evaluatorGuardOwnScope(mod, { raw, env, projectRoot, runner }) {
++export function evaluatorGuardOwnScope(mod, { raw, env, projectRoot, runner, signal }) {
+   const parsed = parseStrict(raw);
+   if (!parsed.ok) return ALLOW;
+-  return mod.evaluatePreToolUse(parsed.value, { raw, env, cwd: projectRoot, runner });
++  return mod.evaluatePreToolUse(parsed.value, { raw, env, cwd: projectRoot, runner, signal });
+ }
+ 
+ const exportsEvaluator = { call: evaluatorGuard, needsExport: true };
+@@ -130,12 +131,17 @@ export async function runAdapterGuard({ guardFile, raw, projectRoot, env, runner
+   // adapter writes its own verdict through those streams, so a body that outlasts the budget must not leave its collector installed: the adapter's refusal would be lost.
+   const streams = ["stdout", "stderr"].map((name) => ({ stream: process[name], own: Object.hasOwn(process[name], "write"), write: process[name].write }));
+   const restoreStreams = () => { for (const { stream, own, write } of streams) { if (own) stream.write = write; else delete stream.write; } };
++  // The body is handed this signal and is aborted, with the ETIMEDOUT error as its reason, the moment the budget runs out: a body that checks it at its await points
++  // stops there and writes nothing after the adapter has already answered. A synchronous body cannot be interrupted and runs to its end.
++  const controller = new AbortController();
++  let overrunChild;
++  const overrun = () => { overrunChild ??= timedOutChild(timeoutMs); controller.abort(overrunChild.error); return overrunChild; };
+   try {
+     const verdict = await Promise.race([
+-      Promise.resolve().then(async () => entry.call(await import(pathToFileURL(guardPath).href), { raw, env, projectRoot, runner })),
+-      new Promise((_resolve, reject) => { timer = setTimeout(() => reject(BUDGET), timeoutMs); }),
++      Promise.resolve().then(async () => entry.call(await import(pathToFileURL(guardPath).href), { raw, env, projectRoot, runner, signal: controller.signal })),
++      new Promise((_resolve, reject) => { timer = setTimeout(() => { overrun(); reject(BUDGET); }, timeoutMs); }),
+     ]);
+-    if (Date.now() - started > timeoutMs) return timedOutChild(timeoutMs);
++    if (Date.now() - started > timeoutMs) return overrun();
+     const code = verdict?.exitCode ?? 0;
+     if (!Number.isInteger(code)) return failedChild(new TypeError(`guard ${guardFile} returned a non-integer exit code`));
+     return {
+@@ -143,7 +149,7 @@ export async function runAdapterGuard({ guardFile, raw, projectRoot, env, runner
+       stdout: typeof verdict?.stdout === "string" ? verdict.stdout : "", stderr: typeof verdict?.stderr === "string" ? verdict.stderr : "", route: "in-process",
+     };
+   } catch (error) {
+-    if (error === BUDGET) { restoreStreams(); return timedOutChild(timeoutMs); }
++    if (error === BUDGET) { restoreStreams(); return overrun(); }
+     return failedChild(error);
+   } finally {
+     clearTimeout(timer);
+diff --git a/plugins/pipeline-core/lib/adapter-guard-evaluate.test.mjs b/plugins/pipeline-core/lib/adapter-guard-evaluate.test.mjs
+index ad24ca9ddcea925593ac23991a354c53068add55..3ad357431c1e466fb904d295a223ef99511c2540 100644
+--- a/plugins/pipeline-core/lib/adapter-guard-evaluate.test.mjs
++++ b/plugins/pipeline-core/lib/adapter-guard-evaluate.test.mjs
+@@ -407,6 +407,63 @@ test("R4-STREAMS an in-process guard that outlasts its budget does not leave a c
+   assert.equal(result.error?.code, "ETIMEDOUT");
+ });
+ 
++// ---------------------------------------------------------------- C72b V1: the budget stops the body, it does not only stop waiting for it
++
++const lateWriteGuard = (waitCall) => [
++  "import { writeFileSync } from \"node:fs\";",
++  "import { setTimeout as sleep } from \"node:timers/promises\";",
++  "export async function evaluatePreToolUse(_input, ctx) {",
++  `  ${waitCall}`,
++  "  if (ctx.signal?.aborted) return { exitCode: 0 };",
++  "  writeFileSync(ctx.env.BUDGET_MARKER, \"late write\");",
++  "  return { exitCode: 0 };",
++  "}",
++  "",
++].join("\n");
++const settle = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
++
++for (const [label, evaluator] of [["evaluatorGuard", "evaluatorGuard"], ["evaluatorGuardOwnScope", "evaluatorGuardOwnScope"]]) {
++  for (const [style, waitCall] of [
++    ["a guard that checks the signal after its await", "await sleep(150);"],
++    ["a guard that hands the signal to its awaited timer", "await sleep(150, undefined, { signal: ctx.signal });"],
++  ]) {
++    test(`C72B-BUDGET ${label}: ${style} writes nothing after the budget (ETIMEDOUT stays the verdict)`, async () => {
++      const hooksDir = mkdtempSync(join(tmpdir(), "adapter-guard-eval-hooks-"));
++      cleanup.push(hooksDir);
++      writeFileSync(join(hooksDir, "guard-fixture-late-write.mjs"), lateWriteGuard(waitCall));
++      const root = enrolledProject();
++      const marker = join(root, "late-write.txt");
++      const result = await runAdapterGuard({
++        guardFile: "guard-fixture-late-write.mjs", raw: "{}", projectRoot: root, env: { CLAUDE_PROJECT_DIR: root, BUDGET_MARKER: marker }, hooksDir, timeoutMs: 40, spawnGuard: noSpawn,
++        guards: { "guard-fixture-late-write.mjs": { call: loaded[evaluator], needsExport: true } },
++      });
++      assert.equal(result.status, null);
++      assert.equal(result.error?.code, "ETIMEDOUT");
++      await settle(400);
++      assert.throws(() => readFileSync(marker, "utf8"), { code: "ENOENT" }, "the body must not write after its budget ran out");
++    });
++  }
++}
++
++test("C72B-BUDGET the signal a guard receives is live inside the budget and aborted with the ETIMEDOUT error once the budget runs out", async () => {
++  const hooksDir = mkdtempSync(join(tmpdir(), "adapter-guard-eval-hooks-"));
++  cleanup.push(hooksDir);
++  writeFileSync(join(hooksDir, "guard-fixture-signal.mjs"), "export function evaluatePreToolUse() { return { exitCode: 0 }; }\n");
++  const root = enrolledProject();
++  const seen = [];
++  const guards = { "guard-fixture-signal.mjs": { call: (_mod, ctx) => { seen.push(ctx.signal); return seen.length === 2 ? new Promise(() => {}) : { exitCode: 0 }; } } };
++  const base = { guardFile: "guard-fixture-signal.mjs", raw: "{}", projectRoot: root, env: { CLAUDE_PROJECT_DIR: root }, hooksDir, spawnGuard: noSpawn, guards };
++  const inTime = await runAdapterGuard({ ...base, timeoutMs: 5_000 });
++  assert.equal(inTime.status, 0);
++  assert.ok(seen[0] instanceof AbortSignal, "the guard receives an AbortSignal");
++  assert.equal(seen[0].aborted, false, "a run inside its budget is not aborted afterwards");
++  const overrun = await runAdapterGuard({ ...base, timeoutMs: 40 });
++  assert.equal(overrun.error?.code, "ETIMEDOUT");
++  assert.ok(seen[1] instanceof AbortSignal);
++  assert.equal(seen[1].aborted, true, "the signal is aborted when the budget runs out");
++  assert.equal(seen[1].reason?.code, "ETIMEDOUT");
++});
++
+ // ---- helpers of the dispatch cases (the fixtures of hooks/guard-evaluate-equality-s5.test.mjs)
+ 
+ const sha256Of = (text) => createHash("sha256").update(text, "utf8").digest("hex");
+@@ -475,9 +532,16 @@ function anonymousGatedProject() {
+   mkdirSync(bin, { recursive: true });
+   writeFileSync(join(bin, "ssh"), "#!/bin/sh\necho \"Hi agent-pipe-shared! You've successfully authenticated, but GitHub does not provide shell access.\"\nexit 1\n");
+   chmodSync(join(bin, "ssh"), 0o755);
++  // Windows does not run a POSIX shebang file: the account probe is started through the shell there (guard-push-part-1 `authenticatedSshAccount`), which finds this command shim.
++  writeFileSync(join(bin, "ssh.cmd"), "@echo off\r\necho Hi agent-pipe-shared! You've successfully authenticated, but GitHub does not provide shell access.\r\nexit /b 1\r\n");
+   return { root, command: `git push origin HEAD:refs/heads/${GP_BRANCH}`, pathWithFakeSsh: `${bin}${delimiter}${process.env.PATH}` };
+ }
+-const gpEnv = (adapterName, fixture, extra = {}) => ({ ...ADAPTERS[adapterName](fixture.root), PATH: fixture.pathWithFakeSsh, ...extra });
++// On Windows the process env spells the variable `Path`: a second `PATH` key beside it would leave the child's lookup order undefined, so the one key is replaced, whatever its case.
++const gpEnv = (adapterName, fixture, extra = {}) => {
++  const env = { ...ADAPTERS[adapterName](fixture.root), ...extra };
++  for (const key of Object.keys(env)) if (key.toUpperCase() === "PATH") delete env[key];
++  return { ...env, PATH: extra.PATH ?? fixture.pathWithFakeSsh };
++};
+ const GUARD_PUSH_URL = pathToFileURL(join(HOOKS_DIR, "guard-push.mjs")).href;
+ 
+ test("GP-SSH-ENV guard-push reads GIT_SSH_COMMAND from ctx.env only, never from process.env", async () => {

@@ -1,0 +1,24 @@
+diff --git a/docs/guard-maintenance-window-threat-model.md b/docs/guard-maintenance-window-threat-model.md
+index 57f7bac66f44a619778200ca43ca40c9b57aacfa..3391af7ed5cf0a58cf81098f5c1cc0db71b7c1f0 100644
+--- a/docs/guard-maintenance-window-threat-model.md
++++ b/docs/guard-maintenance-window-threat-model.md
+@@ -816,6 +816,7 @@ kernel authority, so a maintenance window cannot lift them:
+ `plugins/pipeline-core/scripts/dispatch-record-write.mjs`,
+ `plugins/pipeline-core/lib/pipeline-actor-assignment.mjs`,
+ `plugins/pipeline-core/scripts/onboarding-init.mjs`,
++`plugins/pipeline-core/scripts/onboarding-consent-mark.mjs`,
+ `plugins/pipeline-core/scripts/osv-deadline-disconnect-controls.mjs`,
+ `plugins/pipeline-core/scripts/osv-guard-refusal-controls.mjs`,
+ `plugins/pipeline-core/scripts/osv-owned-file-controls.mjs`,
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs
+index 0a6d64d8ac43dce17119a5b195b95e3c22cd9c15..005deb146978eaf9b1882896d49bfd39265729ee 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs
+@@ -418,6 +418,7 @@ export const KERNEL_PATHS_B = Object.freeze([
+   "plugins/pipeline-core/scripts/dispatch-record-write.mjs",
+   "plugins/pipeline-core/lib/pipeline-actor-assignment.mjs",
+   "plugins/pipeline-core/scripts/onboarding-init.mjs",
++  "plugins/pipeline-core/scripts/onboarding-consent-mark.mjs",
+   "plugins/pipeline-core/scripts/owning-verification-controller.mjs",
+   "plugins/pipeline-core/scripts/report-interruptions.mjs",
+   "plugins/pipeline-core/scripts/session-power-controller.mjs",

@@ -1,0 +1,116 @@
+diff --git a/plugins/pipeline-core/lib/project-onboarding-v3-answers-file.test.mjs b/plugins/pipeline-core/lib/project-onboarding-v3-answers-file.test.mjs
+index 8e1d887a790d99ba791bdbc8028a8fb7edfff786..8a30e9ee99d5f35b561edb3611e6fa325bf59b86 100644
+--- a/plugins/pipeline-core/lib/project-onboarding-v3-answers-file.test.mjs
++++ b/plugins/pipeline-core/lib/project-onboarding-v3-answers-file.test.mjs
+@@ -31,6 +31,7 @@
+ // with the registry's fake dependency set: never the real repository State, home or git state.
+ 
+ import assert from "node:assert/strict";
++import { spawnSync } from "node:child_process";
+ import { readFileSync, writeFileSync } from "node:fs";
+ import { join } from "node:path";
+ import test, { after, before } from "node:test";
+@@ -49,6 +50,7 @@ import { dispose, fakeDeps, fakeGit, root } from "./project-onboarding-v3.test.m
+ import { main as onboardingCli } from "../scripts/project-onboarding-v3.mjs";
+ 
+ const ONBOARDING_SCRIPT = fileURLToPath(new URL("../scripts/project-onboarding-v3.mjs", import.meta.url));
++const CREATE_ADR_SCRIPT = fileURLToPath(new URL("../scripts/create-adr.mjs", import.meta.url));
+ const RUNNER = "claude";
+ const CONSENT_LANGUAGE = "de";
+ const ANSWERS_PLACEHOLDER = "<PO_INTAKE_DESIGN_ANSWERS_JSON>";
+@@ -130,6 +132,8 @@ function buildIntakeLifecycle() {
+     const prdPath = generated.targets.prd.path;
+     return {
+       path,
++      cli,
++      specPath: generated.targets.spec.path,
+       collecting,
+       pending,
+       ready,
+@@ -230,3 +234,29 @@ test("R5-15 once consent holds a language, no intake-path nextAction asks for on
+     assert.deepEqual(surface.argvs, [], `${state}: no returned argv may ask for a language (a --language value other than the confirmed one) after consent`);
+   }
+ });
++
++// C72b O2 (AC-264): the verbs hash their own input file; the printed next step must not make the agent run sha256sum.
++test("C72B-O2-1 the Claude text-file capture action and its guidance need no hand-computed digest", () => {
++  const action = fixture.collecting.nextAction;
++  assert.ok(action.textFileApplyAction, "the text-file apply action is offered");
++  assert.equal(action.textFileApplyAction.argv.includes("--text-file-sha256"), false, "no digest flag in the printed text-file action");
++  assert.equal(action.textFileApplyAction.argv.some((part) => /sha256/u.test(part)), false, "no digest placeholder either");
++  assert.doesNotMatch(action.guidance, /sha256sum/u, "the guidance does not send the agent to sha256sum");
++});
++
++test("C72B-O2-2 a stale technical-spec-sha256 pin makes bootstrap-bind-plan name the re-pin verb", () => {
++  writeFileSync(join(fixture.path, fixture.specPath), `${readFileSync(join(fixture.path, fixture.specPath), "utf8")}\nA later design elaboration.\n`);
++  const planned = fixture.cli(["bootstrap-bind-plan", "--root", fixture.path, "--runner", RUNNER]);
++  assert.notEqual(planned.code, 0, "the stale pin is refused");
++  assert.match(planned.stderr, /technical-spec-sha256/u, planned.stderr);
++  assert.match(planned.stderr, /intake-spec-marker-plan/u, `the refusal names the re-pin verb: ${planned.stderr}`);
++});
++
++test("C72B-O2-3 create-adr prints the bind step before the draft edit step", () => {
++  const run = spawnSync(process.execPath, [CREATE_ADR_SCRIPT, "--root", fixture.path, "--slug", "o2-order", "--title", "Order check"], { encoding: "utf8", shell: false });
++  assert.equal(run.status, 0, run.stderr);
++  const { next } = JSON.parse(run.stdout);
++  const bind = next.indexOf("bootstrap-bind-plan"), edit = next.indexOf("replace each REPLACE");
++  assert.ok(bind !== -1, "the next text names the bind verb");
++  assert.ok(edit !== -1 && bind < edit, "the bind step comes before the edit step");
++});
+diff --git a/plugins/pipeline-core/lib/project-onboarding-v3-c34-4.mjs b/plugins/pipeline-core/lib/project-onboarding-v3-c34-4.mjs
+index 952ad7f976770fd2942f1e360293f1c254e5f69f..9437ab886338b918f41d7088459d3bad4fc9ee21 100644
+--- a/plugins/pipeline-core/lib/project-onboarding-v3-c34-4.mjs
++++ b/plugins/pipeline-core/lib/project-onboarding-v3-c34-4.mjs
+@@ -332,11 +332,9 @@ const INTAKE_MATERIAL_TEXT_MAX_BYTES = 1_000_000;
+ // multi-line prose (a PO message), so singleLine is false here -- no
+ // consumer in this file validates that flag; it is descriptive metadata for
+ // the caller collecting the value.
+-const INTAKE_TEXT_FILE_SHA256_PLACEHOLDER = "<sha256-of-scratch-text-file>";
+-
+ // The working way out when the native turn reference is unusable: the PO's first material message,
+ // verbatim, in a scratch file plus its digest. Shared by the Claude capture guidance and the refusal text.
+-const INTAKE_WORKING_TEXT_FILE_POINTER = `If the native reference is unusable, write the PO's first material message verbatim, once, to ${INTAKE_TEXT_FILE}, compute its digest with the command sha256sum ${INTAKE_TEXT_FILE}, and run textFileApplyAction (--text-file ${INTAKE_TEXT_FILE} --text-file-sha256 <digest>); the PO does not give the material twice.`;
++const INTAKE_WORKING_TEXT_FILE_POINTER = `If the native reference is unusable, write the PO's first material message verbatim, once, to ${INTAKE_TEXT_FILE} and run textFileApplyAction (--text-file ${INTAKE_TEXT_FILE}; the command computes the digest itself, and an explicit --text-file-sha256 <digest> is still checked when given); the PO does not give the material twice.`;
+ 
+ export function intakeCaptureAction(root, runner) {
+   if (runner === "claude") return {
+@@ -351,8 +349,7 @@ export function intakeCaptureAction(root, runner) {
+       true, true, INTAKE_CAPTURE_APPLY_SCHEMA, ["applied"],
+     ),
+     textFileApplyAction: commandAction(
+-      [ONBOARDING_SCRIPT, "intake-capture-apply", "--root", root, "--text-file", INTAKE_TEXT_FILE,
+-        "--text-file-sha256", INTAKE_TEXT_FILE_SHA256_PLACEHOLDER, "--activate", "--runner", runner],
++      [ONBOARDING_SCRIPT, "intake-capture-apply", "--root", root, "--text-file", INTAKE_TEXT_FILE, "--activate", "--runner", runner],
+       true, true, INTAKE_CAPTURE_APPLY_SCHEMA, ["applied"],
+     ),
+     existingFileApplyAction: commandAction(
+diff --git a/plugins/pipeline-core/scripts/create-adr.mjs b/plugins/pipeline-core/scripts/create-adr.mjs
+index 934e22f4e9492d7e8b87f66e15d7756e4c8f9819..0faacfcf0151fcc06eb1a582dbbfbe20764aa33f 100644
+--- a/plugins/pipeline-core/scripts/create-adr.mjs
++++ b/plugins/pipeline-core/scripts/create-adr.mjs
+@@ -199,7 +199,7 @@ function createProposal(root, values) {
+   }
+   return { ok: true, id, schema: record.schema, status: "proposed", digest: record.digest, markdown: `docs/adr/${id}.md`, sidecar: `docs/adr/${id}.json`,
+     nextFreeNumber: free, acceptedIdAfterApproval: `${free}-${slug}`,
+-    next: "Finish the bootstrap binding first: while readiness is bootstrap-binding-required an edit of this draft is refused (GUARD-LIFECYCLE-NOT-READY). Then replace each REPLACE: line in the Markdown, run this script again with --refresh (without --slug it updates every draft) to recompute the digest once after the last edit, then bind the proposal in the design package; it becomes `accepted` only through the PO's design approval and `pipeline-state.mjs materialize-architecture`. The number is a preview: bind-adr-proposals.mjs assigns the final numbers in --draft order." };
++    next: "Step 1, before any edit of this draft: finish the bootstrap binding (node plugins/pipeline-core/scripts/project-onboarding-v3.mjs bootstrap-bind-plan --root <project-dir>, then the bootstrap-bind-apply action it prints; skip when the project is already bound). While readiness is bootstrap-binding-required an edit of this draft is refused (GUARD-LIFECYCLE-NOT-READY). Step 2: replace each REPLACE: line in the Markdown, run this script again with --refresh (without --slug it updates every draft) to recompute the digest once after the last edit, then bind the proposal in the design package; it becomes `accepted` only through the PO's design approval and `pipeline-state.mjs materialize-architecture`. The number is a preview: bind-adr-proposals.mjs assigns the final numbers in --draft order." };
+ }
+ 
+ /** The file at a repository-relative path inside the root, never a link; null when it is absent. */
+diff --git a/plugins/pipeline-core/scripts/project-onboarding-v3.mjs b/plugins/pipeline-core/scripts/project-onboarding-v3.mjs
+index 339447bbcae7e3692b00d733d21d651cb80a7d2e..8b5c87ece889681dc07e439338b1022c500b7d7c 100644
+--- a/plugins/pipeline-core/scripts/project-onboarding-v3.mjs
++++ b/plugins/pipeline-core/scripts/project-onboarding-v3.mjs
+@@ -760,7 +760,11 @@ export function main(args = process.argv.slice(2), {
+     if (postPromotionAction !== null) output = { ...output, postPromotionAction };
+   } catch (error) {
+     const code = typeof error?.code === "string" ? error.code : "ONBOARDING-ERROR";
+-    const message = String(error?.message ?? "onboarding command failed").replace(/[\r\n]+/gu, " ");
++    let message = String(error?.message ?? "onboarding command failed").replace(/[\r\n]+/gu, " ");
++    // C72b O2: a spec edit leaves the PRD's technical-spec-sha256 pin stale; one existing verb pair re-pins it mechanically.
++    if (code === "KICKOFF-PROMOTION-PRD-SPEC-MARKER-MISMATCH" && ["bootstrap-bind-plan", "bootstrap-bind-apply"].includes(options.command)) {
++      message += ` After a spec edit, re-pin it mechanically: node plugins/pipeline-core/scripts/project-onboarding-v3.mjs intake-spec-marker-plan --root <project-dir>, then run the intake-spec-marker-apply action it prints.`;
++    }
+     writeError(`${code}: ${message}\n`);
+     return 2;
+   }

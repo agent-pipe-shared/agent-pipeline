@@ -1,0 +1,461 @@
+diff --git a/plugins/pipeline-core/lib/guard/command-catalogue.mjs b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+index 72c03234e718353458e52f5da12d02426408a4fd..1a7fed4081d5a66b30b8c80781a6372809e7c102 100644
+--- a/plugins/pipeline-core/lib/guard/command-catalogue.mjs
++++ b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+@@ -264,6 +264,26 @@ function sanctionedPrepareDispatchDesignReviewArgs(args, root) {
+   return seen.has("--root") && seen.has("--feature") && seen.has("--prd") && seen.has("--spec");
+ }
+ 
++// C72b G1: the browser-evidence capability check is read-only by its own header (it probes an installed Playwright package and its Chromium launch; it installs and downloads nothing).
++// Exactly unique `--root <this root>`, `--required-evidence <class>` and `--fallback-evidence <class>` pairs, in any order, none required: the script's own parser (parseBrowserEvidencePreflightArgs).
++const BROWSER_EVIDENCE_PREFLIGHT_SCRIPT = fileURLToPath(new URL("../../scripts/browser-evidence-preflight.mjs", import.meta.url));
++const BROWSER_EVIDENCE_CLASS = /^(?:static|offline-behaviour|browser-e2e)$/u; // the script's BROWSER_EVIDENCE_CLASSES; the pin lifecycle-refusals-admit-pipeline-reads.test.mjs compares both
++function sanctionedBrowserEvidencePreflightArgs(args, root) {
++  if (args.length % 2 !== 0) return false;
++  const seen = new Set();
++  for (let index = 0; index < args.length; index += 2) {
++    const [flag, value] = [args[index], args[index + 1]];
++    if (seen.has(flag) || !(flag === "--root" ? value === root : (flag === "--required-evidence" || flag === "--fallback-evidence") && BROWSER_EVIDENCE_CLASS.test(value ?? ""))) return false;
++    seen.add(flag);
++  }
++  return true;
++}
++
++// C72b G1: `pipeline-state.mjs <verb> --help|-h` prints the usage and never runs the verb (pipeline-state.mjs, runPipelineState: verbs of PIPELINE_STATE_COMMANDS and configure-verify, except rebind-approval).
++// Closed to the verbs the lifecycle guidance sends an agent to in draft; the pin compares this list with the script's own and runs each `--help` against an empty directory.
++export const PIPELINE_STATE_HELP_VERBS = new Set(["configure-verify", "set-feature", "submit-plan", "cancel-submitted-plan", "present-plan", "approve-plan", "bind-plan-spec", "prepare-seal", "seal-plan-approval", "recapture-design-input",
++  "set-phase", "set-gate-estimate", "revoke-plan", "close-feature", "approve-push", "prepare-push-subject", "render-signing-request", "materialize-architecture", "materialize-push-threat-model", "update-public-handover"]);
++
+ function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
+   // Every shape below compares its root argument byte for byte. `D:/x` and `D:\x` name one folder on Windows, so the check sees the canonical spelling; Linux keeps its one spelling.
+   const args = typedArgs.map((arg) => (typeof arg === "string" && arg !== root && sameNativePath(arg, root, { platform: options.platform, lstatFn: options.lstatFn }) ? root : arg));
+@@ -303,6 +323,7 @@ function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
+   // C68 D18: the design size budget, read-only; the budget form takes the counts in a fixed order, the measure form repo-relative .md paths only (no --root).
+   if (script === DESIGN_SIZE_BUDGET_SCRIPT) return sanctionedDesignSizeBudgetArgs(args);
+   if (script === CHECK_PRIVATE_IDENTIFIERS_SCRIPT || script === CHECK_PO_GATE_AUTHORITY_SCRIPT) return args.length === 2 && exactRoot(args, root, 0);
++  if (script === BROWSER_EVIDENCE_PREFLIGHT_SCRIPT) return sanctionedBrowserEvidencePreflightArgs(args, root);
+   if (script === DESIGN_REVIEW_RECEIPT_SCRIPT) return sanctionedDesignReviewReceiptArgsWithStage(args, root);
+   if (script === PREPARE_DISPATCH_SCRIPT) return sanctionedPrepareDispatchDesignReviewArgs(args, root);
+   if (script === REGISTER_FEATURE_PACKAGE_SCRIPT) return sanctionedRegisterFeaturePackageArgs(args, root);
+@@ -395,8 +416,9 @@ function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
+   if (script === PIPELINE_STATE_SCRIPT) {
+     // Explicit public prose publication; exact no-argument form only. This
+     // remains subject to READY and all outer command/write policies.
+-    if (args[0] === "update-public-handover") return args.length === 1;
+-    return sanctionedPipelineStateArgs(args, root);
++    if (args[0] === "update-public-handover" && args.length === 1) return true;
++    if (args.length === 2 && PIPELINE_STATE_HELP_VERBS.has(args[0]) && (args[1] === "--help" || args[1] === "-h")) return true;
++    return args[0] === "update-public-handover" ? false : sanctionedPipelineStateArgs(args, root);
+   }
+   if (script === PO_PROFILE_REPAIR_SCRIPT) return sanctionedPoProfileRepairArgs(args, root);
+   if (script === PROJECT_AUTHORITY_MIGRATION_SCRIPT) {
+@@ -705,7 +727,9 @@ export function isExactObservedOnboardingNextAction(command, root, dependencies
+  * the one the onboarding itself applies to the answer (AUTHOR_IDENTITY_FIELD_MAX_BYTES). The caller gates this on the status.
+  */
+ export function isAuthorIdentityConfigCommand(command, root) {
+-  const words = simpleWords(command, root);
++  const parsed = simpleWords(command, root);
++  // C72b G1: `git -C <this root> config ...` is the same command as `git config ...` run from the root (070_15: the plain spelling was admitted and this one was refused); only the exact root, once, in front.
++  const words = parsed && parsed[1] === "-C" && parsed[2] === root ? [parsed[0], ...parsed.slice(3)] : parsed;
+   if (!words || words.length !== 4 || words[0] !== "git" || words[1] !== "config") return false;
+   if (words[2] !== "user.name" && words[2] !== "user.email") return false;
+   const value = words[3];
+diff --git a/plugins/pipeline-core/lib/guard/denial-route.mjs b/plugins/pipeline-core/lib/guard/denial-route.mjs
+index 62e2a36a47a9e02d045f994762f63906c4ec1367..b22a9420c20e3ce8a146f8eb61d158ba9345511d 100644
+--- a/plugins/pipeline-core/lib/guard/denial-route.mjs
++++ b/plugins/pipeline-core/lib/guard/denial-route.mjs
+@@ -127,10 +127,8 @@ export function blocked(
+   // denial passes no hint and this stays a no-op.
+   if (nearMissHint) guidance.push(nearMissHint);
+   // Codex and Claude greenfields 2026-11-08: "intent session" was named but no agent could spell the command.
+-  // C72 W3-G2 (C16): the two untyped texts above ("... session inspection ...") named the inspection and not its command.
+-  if (guidance.some((line) => line.includes("inspection with intent session") || line.includes("project-onboarding-v3 session inspection"))) {
+-    guidance.push("Exact form: node <plugin-root>/scripts/project-onboarding-v3.mjs inspect --root <project root> --intent session");
+-  }
++  // C72 W3-G2 (C16), C72b G1: every branch above names the inspection; the LAST line of every branch is the command itself, the one the transports print unchanged.
++  guidance.push("Exact form: node <plugin-root>/scripts/project-onboarding-v3.mjs inspect --root <project root> --intent session");
+   return verdict(
+     2,
+     "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): "
+diff --git a/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs b/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
+index bf665883ff2c555aa54220d75beb5879f23f2b8f..7e991a86fca5e17cc88efabc801293699f55a9e8 100644
+--- a/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
++++ b/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
+@@ -11,7 +11,7 @@ import { DOC_READER_COURSE_SCRIPT } from './constants.mjs';
+ import { DEVPLAN_SHELL_DENIAL_CODE, NO_ACTIVE_FEATURE_ADVISORY_CODE, devPlanGateVerdict, hooksDisableSettingsWriteFinding } from "../guard-devplan-policy.mjs";
+ import { extractShellWriteTargets } from "../protected-test-paths.mjs";
+ import { classifyPowerShellCmdlets, parseGuardCommand } from "../guard-command-grammar-core.mjs";
+-import { PIPELINE_STATE_SCRIPT, SETTINGS_ALLOWLIST_MERGE_SCRIPT } from "./constants.mjs";
++import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, PIPELINE_STATE_SCRIPT, PLUGIN_ROOT, SETTINGS_ALLOWLIST_MERGE_SCRIPT } from "./constants.mjs";
+ import { isReadOnlyDiagnosticCommand, simpleWords } from "./shell-grammar.mjs";
+ import { verdict } from "./verdict.mjs";
+ import { SCRATCH_SCRIPT_PRODUCT_WRITE_CODE, SCRATCH_SCRIPT_WRITE_LANE, scratchScriptReadRefusal, scratchScriptWriteOutcome } from "./scratch-script-write-scan.mjs";
+@@ -212,8 +212,13 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
+         const inlineFlag = toolName === "Bash" && flagLikeCandidate && opaqueLane ? inlineInterpreterFlag(command, root, { composed: true }) : null;
+         const optionAsFile = toolName === "Bash" && opaqueLane && String(candidate).startsWith("-");
+         const programSubject = inlineFlag !== null ? `the inline program of \`${basename(String(command).trim().split(/\s+/u)[0] ?? "")} ${inlineFlag}\`` : "the program this command runs";
++        // C72b G1 (070_15, Codex): a script of the loaded Pipeline plugin was called "an inline script outside the project", which sent the agent hunting for the wrong cause. Name the script instead.
++        const pipelineScript = lane === "opaque-script-execution" && words !== null && words.length >= 2 && isNodeInterpreterWord(words[0]) ? pipelineScriptName(words[1]) : null;
++        const noFile = pipelineScript === null
++          ? "File: none (the command runs inline code or a script outside this project, which this gate cannot inspect)"
++          : `File: none (the command runs the Pipeline script ${pipelineScript}, which this gate admits in draft only in its read-only forms: --help where the script answers it, \`pipeline-state.mjs <verb> --help\`, and the closed argument shapes of the read-only scripts; this form is not one of them)`;
+         const named = typeof result.reason === "string"
+-          ? result.reason.replace(inlineFlag === null && !optionAsFile ? "File: .pipeline-opaque-execution" : `File: ${candidate}`, "File: none (the command runs inline code or a script outside this project, which this gate cannot inspect)")
++          ? result.reason.replace(inlineFlag === null && !optionAsFile ? "File: .pipeline-opaque-execution" : `File: ${candidate}`, noFile)
+             .replace(flagLikeCandidate && opaqueLane ? `"${candidate}" is a product path` : "\0", () => `${programSubject} is treated as a product path (the gate cannot inspect it)`)
+           : result.reason;
+         const inlineRoute = inlineFlag !== null && typeof named === "string" ? `\nInline interpreter program: ${opaqueInterpreterHint(command, inlineFlag, root, { composed: true })}.` : "";
+@@ -234,6 +239,16 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
+   }
+ }
+ 
++// The script's path relative to the loaded plugin root (`scripts/<name>.mjs`), or null for anything that is not a file inside it.
++function pipelineScriptName(word) {
++  if (typeof word !== "string" || !isAbsolute(word)) return null;
++  for (const pluginRoot of [PLUGIN_ROOT, ...BOUNDED_PIPELINE_ADDITIONAL_ROOTS]) {
++    const rel = relative(pluginRoot, resolve(word));
++    if (rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)) return rel.split(sep).join("/");
++  }
++  return null;
++}
++
+ function isNodeInterpreterWord(word) {
+   if (word === "node") return true;
+   return typeof word === "string" && isAbsolute(word) && ["node", "node.exe"].includes(basename(word).toLowerCase());
+diff --git a/plugins/pipeline-core/lib/guard/diagnostic-toil-cross-runner.test.mjs b/plugins/pipeline-core/lib/guard/diagnostic-toil-cross-runner.test.mjs
+index 2cfe67407e33856432b5e886143e4a653b9195fc..867a9cb00d81b41c016de8f5cd2362fdf24eb922 100644
+--- a/plugins/pipeline-core/lib/guard/diagnostic-toil-cross-runner.test.mjs
++++ b/plugins/pipeline-core/lib/guard/diagnostic-toil-cross-runner.test.mjs
+@@ -170,6 +170,9 @@ test('DTC008', 'literal browser inline-code request stays denied and scratch fil
+     // active but partial consumer must return its real lifecycle cause.
+     assert.equal(result.allowed, false);
+     assert.match(result.text, /GUARD-LIFECYCLE-NOT-READY/u);
++    // C72b G1 (C16): Claude and Codex show the exact form of the inspection (Codex prints the transported guidance). Antigravity's hook (hooks/antigravity-pretool-guard.mjs, the
++    // `non-liftable-recovery-required` deny) does not spread `recoveryGuidance` yet and hooks/antigravity-pretool-guard.test.mjs pins its absence (line 2324): a follow-up outside this slice.
++    if (route !== 'antigravity') assert.match(result.text, /Exact form: node <plugin-root>\/scripts\/project-onboarding-v3\.mjs inspect --root <project root> --intent session/u, `${route}: ${result.text}`);
+   }
+   const consumed = launch(join(root, 'scratch/browser-probe.mjs'));
+   assert.equal(consumed.status, 0, consumed.stderr);
+diff --git a/plugins/pipeline-core/lib/guard/lifecycle-gate.mjs b/plugins/pipeline-core/lib/guard/lifecycle-gate.mjs
+index 85b56aeab51ecb08cca359686c4c0d31319d43e2..8ed177146e71f4a582de01afe8d40a8631a29ff4 100644
+--- a/plugins/pipeline-core/lib/guard/lifecycle-gate.mjs
++++ b/plugins/pipeline-core/lib/guard/lifecycle-gate.mjs
+@@ -18,6 +18,25 @@ import { LIFECYCLE_NEXT_ACTION_LINE_PREFIX } from "../human-guard-override.mjs";
+ import { isAuthorIdentityConfigCommand, observedRuntimeInitializationCommand, isSourceOwnedOwningVerificationControllerCommand, isSourceOwnedContinuityVerificationCommand, isExactObservedInstalledPluginAttestationAction, isExactObservedOnboardingNextAction, isExactObservedRunnerPermissionsPlannerAction, isExactObservedRunnerPermissionsRepairAction, isSanctionedGhReadOnlyDiagnostic, isSanctionedLifecycleCommand, scriptHelpRefusalHint } from "./command-catalogue.mjs";
+ import { isSanctionedGovernanceScopeDiagnosticInvocation } from "./sanctioned-args-scripts.mjs";
+ import { activeRebaseAuthority, lifecycleRebaseAdmissionNotice } from "./rebase-lane.mjs";
++import { simpleWords } from "./shell-grammar.mjs";
++
++// C72b G1 (070_15 greenfield): before the bootstrap bind a session asks which tools exist (`which sha256sum`) and which packages the project has (`npm ls`, `npm view`).
++// Both only read. Admitted by exact shape in every not-ready session state, like the sanctioned read-only `gh` diagnostics: plain tool names for `which`, and for npm the
++// three query verbs with a closed flag list and plain package or field operands (no path, no registry or prefix option, no verb that installs, runs or writes).
++const WHICH_TOOL = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/u;
++const NPM_QUERY_FLAG = /^(?:--json|--all|-a|--long|-l|--parseable|-p|--production|--prod|--dev|--link|--depth=\d{1,2})$/u;
++const NPM_QUERY_OPERAND = /^(?:@[A-Za-z0-9][A-Za-z0-9._-]*\/)?[A-Za-z0-9][A-Za-z0-9._-]*(?:@[A-Za-z0-9._^~*-]{1,64})?$/u;
++const NPM_WRITE_WORDS = new Set(["install", "add", "remove", "uninstall", "update", "upgrade", "exec", "init", "run", "i", "rm", "ci"]);
++export function isPreBindReadOnlyQuery(command, root) {
++  const words = simpleWords(command, root);
++  if (!words || words.length < 2 || words.length > 9) return false;
++  const [executable, ...args] = words;
++  if (executable === "which") return args.every((arg) => WHICH_TOOL.test(arg));
++  if (!["npm", "npm.cmd", "npm.exe"].includes(executable) || !["ls", "list", "view"].includes(args[0])) return false;
++  const rest = args.slice(1);
++  return (args[0] !== "view" || rest.some((arg) => !arg.startsWith("-")))
++    && rest.every((arg) => (arg.startsWith("-") ? NPM_QUERY_FLAG.test(arg) : NPM_QUERY_OPERAND.test(arg) && !NPM_WRITE_WORDS.has(arg)));
++}
+ 
+ // ALF-C-PARWORK-M3 (backlog: 2026-10-04-parallel-work-in-one-checkout-is-unsafe, failure mode 3 -- transient not-ready):
+ // session readiness is re-derived LIVE on every governed tool call, so a second agent's ordinary Write could be refused as
+@@ -382,7 +401,8 @@ export function evaluateAfterGrammarAdmission(input, root, toolName, dependencie
+     const nextActionLine = runtimeInitializationCommand === null ? bootstrapInspectLine : `${LIFECYCLE_NEXT_ACTION_LINE_PREFIX}${runtimeInitializationCommand}`;
+     return toolName === "Bash"
+       && (isSanctionedLifecycleCommand((input.tool_input.command ?? input.tool_input.CommandLine), root)
+-        || isSanctionedGhReadOnlyDiagnostic((input.tool_input.command ?? input.tool_input.CommandLine), root))
++        || isSanctionedGhReadOnlyDiagnostic((input.tool_input.command ?? input.tool_input.CommandLine), root)
++        || isPreBindReadOnlyQuery((input.tool_input.command ?? input.tool_input.CommandLine), root))
+       ? verdict(0)
+       : blocked(
+         "GUARD-LIFECYCLE-NOT-READY",
+diff --git a/plugins/pipeline-core/lib/human-guard-override-c34-3-core.mjs b/plugins/pipeline-core/lib/human-guard-override-c34-3-core.mjs
+index 69cfc49b4ff8573d2c5f2259a49fe7d7367df708..51cc5aeab06bf2aff0b5a7d534b0e2154d94919c 100644
+--- a/plugins/pipeline-core/lib/human-guard-override-c34-3-core.mjs
++++ b/plugins/pipeline-core/lib/human-guard-override-c34-3-core.mjs
+@@ -34,7 +34,8 @@ function lifecycleRecoveryGuidance(denial) {
+   const prefix = "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-LIFECYCLE-NOT-READY: ";
+   if (!header.startsWith(prefix)) return [];
+   const status = header.slice(prefix.length).match(/^Pipeline session readiness is ([a-z-]+)\.$/u)?.[1] ?? null;
+-  const allowed = new Set(["Re-run the typed project-onboarding-v3 session inspection and use only its returned nextAction.","Re-run the typed project-onboarding-v3 inspection and use only its returned nextAction.","Re-run the typed project-onboarding-v3 inspection with intent session and use only its returned nextAction."]);
++  // C72b G1 (C16): the last line of every not-ready text is this one fixed command; Codex and Antigravity print this guidance instead of the guard's text, so it travels too (the three runners show the same next command).
++  const allowed = new Set(["Re-run the typed project-onboarding-v3 session inspection and use only its returned nextAction.","Re-run the typed project-onboarding-v3 inspection and use only its returned nextAction.","Re-run the typed project-onboarding-v3 inspection with intent session and use only its returned nextAction.","Exact form: node <plugin-root>/scripts/project-onboarding-v3.mjs inspect --root <project root> --intent session"]);
+   if (status === "intake-required" || status === "intake-design-questions-required") allowed.add("A scratch write stays admitted during intake: creating the repository's own scratch directory (mkdir or mkdir -p, including a nested path inside it) and any Edit/Write/NotebookEdit write whose resolved path is inside it.");
+   const guidance = [];
+   let bytes = 0;
+diff --git a/plugins/pipeline-core/lib/pins/lifecycle-refusals-admit-pipeline-reads.test.mjs b/plugins/pipeline-core/lib/pins/lifecycle-refusals-admit-pipeline-reads.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..334d46f067cdb29dd0ca89fbd91af3abda50bae1
+--- /dev/null
++++ b/plugins/pipeline-core/lib/pins/lifecycle-refusals-admit-pipeline-reads.test.mjs
+@@ -0,0 +1,263 @@
++// SPDX-License-Identifier: SUL-1.0
++// Pin: C72b G1 (AC-264 is the closest existing accepted criterion; PRD and Spec unchanged). The 070_15 greenfield runs showed three groups of toil:
++//  (1) a GUARD-LIFECYCLE-NOT-READY refusal that named the inspection but not the command, and a transport (Codex, Antigravity) that dropped the one line naming it;
++//  (2) read-only Pipeline work refused before the bootstrap bind (`npm ls`, `which`, `git -C <root> config user.name`);
++//  (3) a read-only Pipeline script refused in draft as "an inline script outside the project" (`browser-evidence-preflight.mjs`, `pipeline-state.mjs <verb> --help`).
++// Every case admits by exact shape; every neighbour (write, other root, other script, non-help form of a writing script) stays refused.
++import assert from "node:assert/strict";
++import { spawnSync } from "node:child_process";
++import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
++import { dirname, join } from "node:path";
++import { fileURLToPath } from "node:url";
++import nodeTest from "node:test";
++import { registerTestCaseCompletion } from "../test-case-completion.mjs";
++import { blocked } from "../guard/denial-route.mjs";
++import { CONTROLLING_NON_READY_STATUSES, PLUGIN_ROOT } from "../guard/constants.mjs";
++import { evaluateLifecycleReadyGuard } from "../guard/evaluate.mjs";
++import { PIPELINE_STATE_HELP_VERBS, isSanctionedLifecycleCommand } from "../guard/command-catalogue.mjs";
++import { BROWSER_EVIDENCE_CLASSES } from "../../scripts/browser-evidence-preflight.mjs";
++import { PIPELINE_STATE_COMMANDS } from "../../scripts/pipeline-state-c34-1.mjs";
++import { ProjectOnboardingReadyError } from "../project-onboarding-ready-gate.mjs";
++import { lifecycleNotReadyRecovery } from "../human-guard-override-c34-3-core.mjs";
++import { SESSION_CAPABILITY_FAILURE_PHASES } from "../codex-onboarding-capabilities.mjs";
++
++const here = dirname(fileURLToPath(import.meta.url));
++const scripts = join(here, "..", "..", "scripts");
++const owned = join(here, "..", "..", "..", "..", "scratch", "agent-out", "c72b-g1-pins");
++const references = join(PLUGIN_ROOT, "skills", "pipeline-start", "references");
++const EXACT = "Exact form: node <plugin-root>/scripts/project-onboarding-v3.mjs inspect --root <project root> --intent session";
++const cases = [];
++function test(name, run) { cases.push({ id: `G1C${String(cases.length + 1).padStart(3, "0")}`, name, run }); }
++
++// The project fixture is the synthetic one the K152/G7 pins use: a draft feature with an unapproved plan, and readiness stubbed to a typed non-ready status.
++function fixture(status) {
++  mkdirSync(owned, { recursive: true });
++  const base = mkdtempSync(join(owned, "fixture-"));
++  const project = join(base, "project"), home = join(base, "home"), common = join(base, "common");
++  for (const dir of [join(project, ".claude"), join(project, "specs", "g1"), home, common]) mkdirSync(dir, { recursive: true });
++  writeFileSync(join(project, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\ngates:\n  dev-plan:\n    mode: blocking\n    type: human\n");
++  writeFileSync(join(project, ".claude", "pipeline-state.json"), JSON.stringify({ schema: "pipeline.state.v0", activeFeature: { id: "g1", planPath: "specs/g1/prd.md", phase: "design" }, planApproved: false }));
++  writeFileSync(join(project, "specs", "g1", "prd.md"), "synthetic fixture input\n");
++  writeFileSync(join(project, "package.json"), "{}\n");
++  const dependencies = {
++    projectDir: project, homedirFn: () => home, resolveGitCommonDirFn: () => common,
++    observeGovernanceScopeFn: () => ({ requiresEnforcement: true }),
++    resolveRebaseAuthorityFn: () => null,
++    inspectProjectOnboardingV3Fn: () => ({ status: "ready", lifecycleStatus: status }),
++    requireProjectOnboardingReadyFn: () => { throw new ProjectOnboardingReadyError("PORG-NOT-READY", "synthetic", { intent: "session", lifecycleStatus: status }); },
++    consumeHumanGuardOverrideFn: () => ({ status: "absent" }),
++    recordHumanGuardDenialFn: () => ({ status: "unavailable" }),
++    readHumanApprovalModeFn: () => ({ mode: "signature" }),
++  };
++  return {
++    project,
++    run(command) { return evaluateLifecycleReadyGuard({ tool_name: "Bash", cwd: project, tool_input: { command } }, dependencies); },
++    cleanup() { rmSync(base, { recursive: true, force: true }); },
++  };
++}
++function withFixture(status, body) {
++  const fx = fixture(status);
++  try { return body(fx); } finally { fx.cleanup(); }
++}
++const admits = (fx, command) => assert.deepEqual(fx.run(command), { exitCode: 0, stderr: "" }, command);
++const refuses = (fx, command, code) => {
++  const result = fx.run(command);
++  assert.equal(result.exitCode, 2, command);
++  if (code) assert.match(result.stderr, code, command);
++  return result;
++};
++
++// ---- (1) the next command (C16) ----------------------------------------------------------------------------------------------------------------------------------
++const lastLine = (stderr) => stderr.trimEnd().split("\n").at(-1);
++const lifecycleTexts = () => [
++  ...[...CONTROLLING_NON_READY_STATUSES].map((status) => [status, blocked("GUARD-LIFECYCLE-NOT-READY", status)]),
++  ["no typed status", blocked("GUARD-LIFECYCLE-NOT-READY", null)],
++  ["invalid observation", blocked("GUARD-LIFECYCLE-NOT-READY", null, [], "", null, null, null, true)],
++  ...SESSION_CAPABILITY_FAILURE_PHASES.map((phase) => [`session-capability-unavailable/${phase}`, blocked("GUARD-LIFECYCLE-NOT-READY", "session-capability-unavailable", [], "", null, null, null, false, true, phase)]),
++  ["runtime-initialization-required with its observed action", blocked("GUARD-LIFECYCLE-NOT-READY", "runtime-initialization-required", [], "", null, null, "Next onboarding action (run exactly this): node /x/project-onboarding-v3.mjs plan-runtime --root /p")],
++  ["bootstrap-binding-required with its next command", blocked("GUARD-LIFECYCLE-NOT-READY", "bootstrap-binding-required", [], "", null, null, "Next command (read-only, run exactly this, from the project root): node /x/project-onboarding-v3.mjs inspect --root \"$PWD\" --intent session")],
++  ["restart-required with a near-miss hint", blocked("GUARD-LIFECYCLE-NOT-READY", "restart-required", [], "", null, null, "This write's basename matches the one resume-hint input this gate admits during a restart.")],
++];
++
++test("C16: every GUARD-LIFECYCLE-NOT-READY branch ends with the exact form of the next command", () => {
++  const texts = lifecycleTexts();
++  assert.ok(texts.length >= 20, "the corpus covers every controlling status and every untyped branch");
++  for (const [label, verdictOfBranch] of texts) {
++    assert.equal(verdictOfBranch.exitCode, 2, label);
++    assert.match(verdictOfBranch.stderr, /GUARD-LIFECYCLE-NOT-READY/u, label);
++    assert.equal(lastLine(verdictOfBranch.stderr), EXACT, `${label}: ${verdictOfBranch.stderr}`);
++    assert.equal(verdictOfBranch.stderr.split(EXACT).length - 1, 1, `${label}: the line is printed once`);
++  }
++});
++
++test("C16: the transport to Codex and Antigravity carries the same exact form line for every branch, within its bounds", () => {
++  for (const [label, verdictOfBranch] of lifecycleTexts()) {
++    const recovery = lifecycleNotReadyRecovery([{ guard: "guard-lifecycle-ready.mjs", reason: verdictOfBranch.stderr }]);
++    assert.ok(recovery !== null, label);
++    assert.ok(recovery.recoveryGuidance.includes(EXACT), `${label}: ${JSON.stringify(recovery.recoveryGuidance)}`);
++    assert.ok(recovery.recoveryGuidance.length <= 4, label);
++    assert.ok(Buffer.byteLength(recovery.recoveryGuidance.join("\n"), "utf8") <= 2048, label);
++  }
++  // The dynamic runtime-initialization action stays carried next to it; a hint that is not fixed guidance is still not transported.
++  const runtime = lifecycleTexts().find(([label]) => label === "runtime-initialization-required with its observed action")[1];
++  const carried = lifecycleNotReadyRecovery([{ guard: "guard-lifecycle-ready.mjs", reason: runtime.stderr }]).recoveryGuidance;
++  assert.ok(carried.some((line) => line.startsWith("Next onboarding action (run exactly this): ")), JSON.stringify(carried));
++  const nearMiss = lifecycleTexts().find(([label]) => label === "restart-required with a near-miss hint")[1];
++  assert.ok(!lifecycleNotReadyRecovery([{ guard: "guard-lifecycle-ready.mjs", reason: nearMiss.stderr }]).recoveryGuidance.some((line) => line.includes("near")), "no free text is transported");
++  assert.ok(!lifecycleNotReadyRecovery([{ guard: "guard-lifecycle-ready.mjs", reason: "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-LIFECYCLE-NOT-READY: Pipeline session readiness is partial.\nExact form: rm -rf /\n" }]).recoveryGuidance.includes("Exact form: rm -rf /"), "an exact form line other than the fixed one is never transported");
++});
++
++// ---- (2) read-only work before the bind ---------------------------------------------------------------------------------------------------------------------------
++const PRE_BIND = ["bootstrap-binding-required", "intake-required", "draft"];
++
++test("npm ls, npm list and npm view are admitted before the bind in their read-only forms", () => {
++  for (const status of PRE_BIND) {
++    withFixture(status, (fx) => {
++      for (const command of ["npm ls", "npm list", "npm ls --json", "npm ls --depth=0", "npm ls --all", "npm list --depth=1 --json", "npm view left-pad version", "npm view @scope/pkg@1.2.3 dist.tarball", "npm view left-pad --json"]) admits(fx, command);
++    });
++  }
++});
++
++test("npm stays refused before the bind for every write, install, other flag, path executable and composed form", () => {
++  withFixture("bootstrap-binding-required", (fx) => {
++    for (const command of ["npm install", "npm i left-pad", "npm ls install", "npm ls --prefix /tmp", "npm ls --userconfig scratch/x", "npm ls --registry http://x.example", "npm view left-pad --registry http://x.example",
++      "npm exec left-pad", "npm view left-pad exec", "npm init -y", "npm run build", "npm ls $(id)", "npm ls `id`", "npm ls ../x", "npm ls -g", "./node_modules/.bin/npm ls", "node_modules/.bin/npm ls", "npx left-pad", "npm", "npm view", "npm ls > scratch/out", "npm ls; npm install"]) {
++      refuses(fx, command);
++    }
++  });
++});
++
++test("which is admitted before the bind for plain tool names, and for nothing else", () => {
++  for (const status of PRE_BIND) {
++    withFixture(status, (fx) => {
++      for (const command of ["which node", "which sha256sum", "which git rg", "which python3"]) admits(fx, command);
++    });
++  }
++  withFixture("bootstrap-binding-required", (fx) => {
++    for (const command of ["which", "which -a node", "which ./node", "which ../node", "which /usr/bin/node", "which $(id)", "which node > scratch/out", "which a b c d e f g h i j k l m n o p q"]) refuses(fx, command);
++  });
++});
++
++test("sha256sum of a project file is admitted before the bind in the plain and the absolute spelling; a file outside the root or a flag is not", () => {
++  withFixture("bootstrap-binding-required", (fx) => {
++    admits(fx, "sha256sum package.json");
++    admits(fx, `sha256sum ${join(fx.project, "package.json")}`);
++    for (const command of ["sha256sum ../outside.txt", "sha256sum /etc/hostname", "sha256sum -c package.json", "sha256sum package.json > scratch/out"]) refuses(fx, command);
++  });
++});
++
++test("git -C <project root> config user.name|user.email is admitted exactly like the plain form, at the bootstrap binding status only", () => {
++  withFixture("bootstrap-binding-required", (fx) => {
++    for (const key of ["user.name", "user.email"]) {
++      admits(fx, `git config ${key} "Pipeline Author"`);
++      admits(fx, `git -C ${fx.project} config ${key} "Pipeline Author"`);
++      admits(fx, `git -C ${fx.project} config ${key} 'Pipeline Author'`);
++      admits(fx, `git -C ${fx.project} config ${key} author@example.invalid`);
++      // The read-back `--get` spelling is a read every status admits, with or without -C; the bare key without a value stays refused in both spellings (guard-lifecycle-ready.test.mjs pins the plain one).
++      admits(fx, `git config --get ${key}`);
++      admits(fx, `git -C ${fx.project} config --get ${key}`);
++      refuses(fx, `git config ${key}`, /GUARD-LIFECYCLE-NOT-READY/u);
++      refuses(fx, `git -C ${fx.project} config ${key}`, /GUARD-LIFECYCLE-NOT-READY/u);
++    }
++    for (const command of [`git -C ${fx.project}/specs config user.name "A"`, "git -C /tmp config user.name \"A\"", "git -C . config user.name \"A\"", `git -C ${fx.project} config user.signingkey abc`, `git -C ${fx.project} config --global user.name "A"`,
++      `git -C ${fx.project} config user.name "A" "B"`, `git -C ${fx.project} config user.name "$(id)"`, `git -C ${fx.project} config --unset user.name`,`git -C ${fx.project} commit -m x`, `git -C ${fx.project} -C /tmp config user.name "A"`, `git -c core.hooksPath=/x -C ${fx.project} config user.name "A"`]) {
++      refuses(fx, command, /GUARD-/u);
++    }
++  });
++  for (const status of ["restart-required", "draft", "intake-required"]) {
++    withFixture(status, (fx) => {
++      refuses(fx, `git config user.name "A"`, /GUARD-LIFECYCLE-NOT-READY/u);
++      refuses(fx, `git -C ${fx.project} config user.name "A"`, /GUARD-/u);
++    });
++  }
++});
++
++test("a read of the Pipeline's own skill and reference files stays admitted before the bind, in the spellings an agent uses", () => {
++  const ref = join(references, "happy-path.md"), other = join(references, "kickoff-design.md");
++  for (const status of PRE_BIND) {
++    withFixture(status, (fx) => {
++      for (const command of [`cat ${ref}`, `cat ${ref} ${other}`, `head -n 40 ${ref}`, `cat ${ref} | head -50`, `cat ${join(PLUGIN_ROOT, "skills", "pipeline-start", "SKILL.md")}`, `ls ${references}`, `rg -n bootstrap ${references}`, `sed -n 1,40p ${ref}`]) admits(fx, command);
++    });
++  }
++});
++
++// ---- (3) read-only Pipeline scripts in draft ---------------------------------------------------------------------------------------------------------------------
++const preflight = join(scripts, "browser-evidence-preflight.mjs");
++const pipelineState = join(scripts, "pipeline-state.mjs");
++
++test("browser-evidence-preflight is admitted in draft in exactly its read-only argv shapes", () => {
++  withFixture("draft", (fx) => {
++    for (const tail of [`--root ${fx.project}`, `--root ${fx.project} --required-evidence browser-e2e`, `--root ${fx.project} --required-evidence offline-behaviour --fallback-evidence static`, "--required-evidence static", ""]) {
++      admits(fx, `node ${preflight} ${tail}`.trim());
++      assert.equal(isSanctionedLifecycleCommand(`node ${preflight} ${tail}`.trim(), fx.project), true, tail);
++    }
++    for (const tail of [`--root ${fx.project}/other`, "--root /tmp", `--root ${fx.project} --root ${fx.project}`, `--root ${fx.project} --required-evidence`, `--root ${fx.project} --required-evidence bogus`,
++      `--root ${fx.project} --fallback-evidence browser-e2e-ish`, `--root ${fx.project} --out scratch/x`, `--root ${fx.project} extra`, `--root=${fx.project}`, `--root ${fx.project} --required-evidence static --required-evidence static`, "--root"]) {
++      refuses(fx, `node ${preflight} ${tail}`.trim(), /GUARD-DEVPLAN-SHELL/u);
++      assert.equal(isSanctionedLifecycleCommand(`node ${preflight} ${tail}`.trim(), fx.project), false, tail);
++    }
++    refuses(fx, `node ${join(owned, "browser-evidence-preflight.mjs")} --root ${fx.project}`, /GUARD-DEVPLAN-SHELL/u);
++    refuses(fx, `node ${join(scripts, "browser-evidence-preflight-extra.mjs")} --root ${fx.project}`, /GUARD-DEVPLAN-SHELL/u);
++  });
++});
++
++test("pipeline-state.mjs <verb> --help is admitted in draft (it prints usage and never runs the verb); every other shape is not", () => {
++  withFixture("draft", (fx) => {
++    for (const verb of ["configure-verify", "approve-push", "set-phase", "set-feature", "prepare-seal"]) {
++      admits(fx, `node ${pipelineState} ${verb} --help`);
++      admits(fx, `node ${pipelineState} ${verb} -h`);
++    }
++    for (const tail of ["rebind-approval --help", "configure-verify --help --apply", "configure-verify --apply --help", "configure-verify", "configure-verify --root /tmp", "--help configure-verify", "Configure-Verify --help", "configure-verify;--help",
++      "../x --help", "configure-verify --help=1", "configure-verify -h --help", "configure-verify --helpx"]) {
++      refuses(fx, `node ${pipelineState} ${tail}`, /GUARD-/u);
++    }
++  });
++});
++
++test("the two closed lists the catalogue restates equal what the scripts themselves accept (no drift, no verb that runs)", () => {
++  mkdirSync(owned, { recursive: true });
++  for (const evidenceClass of BROWSER_EVIDENCE_CLASSES) assert.equal(isSanctionedLifecycleCommand(`node ${preflight} --required-evidence ${evidenceClass}`, owned), true, evidenceClass);
++  assert.equal(BROWSER_EVIDENCE_CLASSES.length, 3, "a class added to the script must be added to the catalogue's closed class list on purpose");
++  const known = new Set([...PIPELINE_STATE_COMMANDS, "configure-verify"]);
++  mkdirSync(owned, { recursive: true });
++  const empty = mkdtempSync(join(owned, "help-"));
++  try {
++    for (const verb of PIPELINE_STATE_HELP_VERBS) {
++      assert.ok(known.has(verb) && verb !== "rebind-approval", `${verb} is a verb the script's help branch answers`);
++      const run = spawnSync(process.execPath, [pipelineState, verb, "--help"], { cwd: empty, encoding: "utf8", timeout: 30000, env: { ...process.env, CLAUDE_PROJECT_DIR: empty } });
++      assert.equal(run.status, 0, `${verb}: ${run.stderr}`);
++      assert.match(run.stdout, /never runs the command/u, verb);
++      assert.deepEqual(readdirSync(empty), [], `${verb}: --help wrote nothing`);
++    }
++  } finally { rmSync(empty, { recursive: true, force: true }); }
++  // The same in a real repository, where configure-verify and the writing verbs would meet their session-authority and continuity boundaries if the usage branch did not return first: nothing in the work tree or .git changes.
++  const repo = mkdtempSync(join(owned, "help-git-"));
++  try {
++    assert.equal(spawnSync("git", ["init", "-q", repo], { encoding: "utf8" }).status, 0);
++    const snapshot = () => `${spawnSync("git", ["-C", repo, "status", "--porcelain", "--ignored", "-uall"], { encoding: "utf8" }).stdout}\n${JSON.stringify(readdirSync(join(repo, ".git"), { recursive: true }).sort())}`;
++    const before = snapshot();
++    for (const verb of ["configure-verify", "approve-push", "close-feature", "set-phase", "present-plan", "prepare-seal"]) {
++      const run = spawnSync(process.execPath, [pipelineState, verb, "-h"], { cwd: repo, encoding: "utf8", timeout: 30000, env: { ...process.env, CLAUDE_PROJECT_DIR: repo } });
++      assert.equal(run.status, 0, `${verb}: ${run.stderr}`);
++      assert.match(run.stdout, /never runs the command/u, verb);
++    }
++    assert.equal(snapshot(), before, "--help in a git repository changed neither the work tree nor .git");
++  } finally { rmSync(repo, { recursive: true, force: true }); }
++});
++
++test("a script that remains refused in draft is named as the cause, not called an inline script outside the project", () => {
++  withFixture("draft", (fx) => {
++    const unlisted = refuses(fx, `node ${join(scripts, "configure-verify.mjs")} --help`, /GUARD-DEVPLAN-SHELL/u);
++    assert.match(unlisted.stderr, /configure-verify\.mjs/u, unlisted.stderr);
++    assert.doesNotMatch(unlisted.stderr, /inline code or a script outside this project/u, unlisted.stderr);
++    const writing = refuses(fx, `node ${pipelineState} configure-verify --apply`, /GUARD-DEVPLAN-SHELL/u);
++    assert.match(writing.stderr, /pipeline-state\.mjs/u, writing.stderr);
++    assert.doesNotMatch(writing.stderr, /inline code or a script outside this project/u, writing.stderr);
++    // A script that is not the Pipeline's keeps the old wording.
++    const foreign = refuses(fx, `node ${join(owned, "elsewhere.mjs")}`, /GUARD-DEVPLAN-SHELL/u);
++    assert.match(foreign.stderr, /inline code or a script outside this project/u, foreign.stderr);
++  });
++});
++
++nodeTest.after(() => rmSync(owned, { recursive: true, force: true }));
++registerTestCaseCompletion({ cases, fd: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD ?? "3"), maxBytes: 65536 });

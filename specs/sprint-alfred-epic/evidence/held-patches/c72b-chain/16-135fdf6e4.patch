@@ -1,0 +1,77 @@
+diff --git a/docs/product-capability-inventory.json b/docs/product-capability-inventory.json
+index c6b2607c1bb4e6efb8d031ef4c9c7d5490edeba4..f710e1952335221514cf9fbaccbec83bbaed9199 100644
+--- a/docs/product-capability-inventory.json
++++ b/docs/product-capability-inventory.json
+@@ -603,6 +603,22 @@
+         "verify-phase:harness/scripts/verify.mjs:held-patch-c72-w6cb2-check-tests",
+         "verify-phase:harness/scripts/verify.mjs:held-patch-c72-w6gs-check-tests",
+         "verify-phase:harness/scripts/verify.mjs:held-patch-c72-w6rc2-check-tests",
++        "verify-phase:harness/scripts/verify.mjs:held-patch-c72b-c1-check-tests",
++        "verify-phase:harness/scripts/verify.mjs:held-patch-c72b-d1-check-tests",
++        "verify-phase:harness/scripts/verify.mjs:held-patch-c72b-f1-check-tests",
++        "verify-phase:harness/scripts/verify.mjs:held-patch-c72b-g1-check-tests",
++        "verify-phase:harness/scripts/verify.mjs:held-patch-c72b-g2-check-tests",
++        "verify-phase:harness/scripts/verify.mjs:held-patch-c72b-g2b-check-tests",
++        "verify-phase:harness/scripts/verify.mjs:held-patch-c72b-o1-check-tests",
++        "verify-phase:harness/scripts/verify.mjs:held-patch-c72b-o2-check-tests",
++        "verify-phase:harness/scripts/verify.mjs:held-patch-c72b-r1-check-tests",
++        "verify-phase:harness/scripts/verify.mjs:held-patch-c72b-r2-check-tests",
++        "verify-phase:harness/scripts/verify.mjs:held-patch-c72b-r3-check-tests",
++        "verify-phase:harness/scripts/verify.mjs:held-patch-c72b-r4-check-tests",
++        "verify-phase:harness/scripts/verify.mjs:held-patch-c72b-r5-check-tests",
++        "verify-phase:harness/scripts/verify.mjs:held-patch-c72b-v1-check-tests",
++        "verify-phase:harness/scripts/verify.mjs:held-patch-c72b-x1-check-tests",
++        "verify-phase:harness/scripts/verify.mjs:held-patch-c72b-x2-check-tests",
+         "verify-phase:harness/scripts/verify.mjs:hook-governance-scope-tests",
+         "verify-phase:harness/scripts/verify.mjs:hook-phase-cost-tests",
+         "verify-phase:harness/scripts/verify.mjs:hook-refresh-detection-tests",
+@@ -891,6 +907,7 @@
+         "verify-phase:harness/scripts/verify.mjs:pin-lifecycle-coordination-commands-refused-as-implementation-writes-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-lifecycle-inspect-omits-current-plan-spec-digests-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-lifecycle-read-scope-blocks-host-declared-system-skill-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-lifecycle-refusals-admit-pipeline-reads-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-mandatory-hook-readiness-returned-refusal-skips-rollback-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-merge-commit-message-skips-conventional-type-check-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-missing-canon-pointer-names-the-plugin-copy-tests",
+@@ -948,6 +965,7 @@
+         "verify-phase:harness/scripts/verify.mjs:pin-session-readiness-drops-to-partial-after-bootstrap-ready-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-shell-classifier-faults-on-heredoc-body-text-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-shell-grammar-file-is-a-kernel-path-without-capability-placement-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-shell-reads-and-refusals-fit-the-shell-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-sign-intent-bare-openssl-spawn-searches-the-working-directory-on-windows-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-sign-intent-disclosure-scan-blocks-for-minutes-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-signature-ceremony-requires-operator-work-and-breaks-tests",
+diff --git a/harness/verify-suites.json b/harness/verify-suites.json
+index 2ef6994ca9f0f61fc82c16f8fe1bce2a27a3b234..5ef33995a1f1645d5dd1c64d2a44522806cb731c 100644
+--- a/harness/verify-suites.json
++++ b/harness/verify-suites.json
+@@ -5402,11 +5402,29 @@
+       "invariantPinned": "The C72b R4 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
+       "nonOverlapNote": "Unique test suite for the C72b R4 held patch file; the product suites pin the behaviour"
+     },
++    {
++      "name": "held-patch-c72b-r5-check-tests",
++      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-r5-kernel-closure-push-prepare-and-the-foreign-observation-heal-follow-the-shared-rules.check.test.mjs",
++      "invariantPinned": "The C72b R5 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
++      "nonOverlapNote": "Unique test suite for the C72b R5 held patch file; the product suites pin the behaviour"
++    },
+     {
+       "name": "held-patch-c72b-v1-check-tests",
+       "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-v1-adapter-guards-stop-at-their-budget-and-the-c71-leftovers-close.check.test.mjs",
+       "invariantPinned": "The C72b V1 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
+       "nonOverlapNote": "Unique test suite for the C72b V1 held patch file; the product suites pin the behaviour"
++    },
++    {
++      "name": "held-patch-c72b-x1-check-tests",
++      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-x1-a-codex-native-child-binds-its-thread-identity-and-a-stopped-slice-names-its-one-repair.check.test.mjs",
++      "invariantPinned": "The C72b X1 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
++      "nonOverlapNote": "Unique test suite for the C72b X1 held patch file; the product suites pin the behaviour"
++    },
++    {
++      "name": "held-patch-c72b-x2-check-tests",
++      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-x2-a-closed-feature-residual-acceptance-binds-its-own-feature-and-its-consumption-time.check.test.mjs",
++      "invariantPinned": "The C72b X2 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
++      "nonOverlapNote": "Unique test suite for the C72b X2 held patch file; the product suites pin the behaviour"
+     }
+   ]
+ }

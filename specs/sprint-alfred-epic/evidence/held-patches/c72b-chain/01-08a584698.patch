@@ -1,0 +1,16 @@
+diff --git a/plugins/pipeline-core/lib/guard-run.mjs b/plugins/pipeline-core/lib/guard-run.mjs
+index 79f2da89782d6ee3b0cb7dcf8bb23b0929997db5..b7e0ebba7c3d99aa1dd5d43126edc94effd14ef8 100644
+--- a/plugins/pipeline-core/lib/guard-run.mjs
++++ b/plugins/pipeline-core/lib/guard-run.mjs
+@@ -89,8 +89,9 @@ export async function runGuardBody(fn, input, ctx) {
+ /** Start `scriptPath` as its own process. A timeout, a failed start or a kill is a visible exit 1, never an allow in silence. */
+ export function spawnGuardScript(scriptPath, { id, raw, cwd, env, timeoutSec = null, args = [] }) {
+   const spawnArgs = [scriptPath, ...args]; // not an inline array literal: the guard scripts are not kernel files (the host registers them today as well)
+-  const run = spawnSyncClosed(process.execPath, spawnArgs, { outputThroughFiles: true,
+-    cwd, env, input: raw, encoding: "utf8", maxBuffer: 1 << 26, ...(timeoutSec === null ? {} : { timeout: timeoutSec * 1000 }),
++  // No spread in the options: the sync-spawn ratchet reads them literally (an undefined timeout is spawnSync's default, no limit).
++  const run = spawnSyncClosed(process.execPath, spawnArgs, {
++    outputThroughFiles: true, cwd, env, input: raw, encoding: "utf8", maxBuffer: 1 << 26, timeout: timeoutSec === null ? undefined : timeoutSec * 1000,
+   });
+   if (run.error?.code === "ETIMEDOUT") return { exitCode: 1, stdout: "", stderr: `pretool-dispatch: guard ${id} timed out after ${timeoutSec}s; treated as exit 1 (allow with a warning).\n` };
+   if (run.error || run.status === null) {

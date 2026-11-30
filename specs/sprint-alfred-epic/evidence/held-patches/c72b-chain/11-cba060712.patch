@@ -1,0 +1,167 @@
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+index 3a77749a3b741f2d3016333cd76eb2d855a06ffa..002e5c38cea1eee11014cee39f481b918032a7e5 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+@@ -755,7 +755,7 @@ export async function runAntigravityPreToolGuard(rawInput) {
+       return;
+     }
+     if (consumed.status === "non-liftable-recovery-required") {
+-      deny([consumed.cause, consumed.coDenialSummary, consumed.nextAction.reason].filter(Boolean).join("\n"));
++      deny([consumed.cause, ...(consumed.recoveryGuidance ?? []), consumed.coDenialSummary, consumed.nextAction.reason].filter(Boolean).join("\n"));
+     }
+ 
+     let overrideGuidance = "";
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
+index 6ea72ca833a14c7db45face27031934953b6c561..9a6e3aca022413a74c76790c7065fc723e8e668c 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
+@@ -2321,7 +2321,10 @@ check("lifecycle-not-ready denial does not advertise a human override ceremony",
+       assert.equal(denied.decision, "deny");
+       assert.match(denied.reason, /GUARD-LIFECYCLE-NOT-READY/u);
+       assert.match(denied.reason, /Technical repair is required before retrying/u);
+-      assert.doesNotMatch(denied.reason, /Re-run the typed project-onboarding-v3 inspection/u);
++      // C72b R2 (restated): Antigravity transports the fixed recovery guidance like Claude and Codex (codex-pretool-guard.test.mjs expects the same lines), so the
++      // Re-run sentence and the one Exact form line reach it. This is guidance, not an override ceremony: the doesNotMatch below still forbids that.
++      assert.match(denied.reason, /Re-run the typed project-onboarding-v3 (?:session )?inspection(?: with intent session)? and use only its returned nextAction\./u);
++      assert.match(denied.reason, /Exact form: node <plugin-root>\/scripts\/project-onboarding-v3\.mjs inspect --root <project root> --intent session/u);
+       assert.doesNotMatch(
+         denied.reason,
+         /Human override available|sign-intent|human-held Ed25519 key|authorize-by-signature|verify-audit/u,
+diff --git a/plugins/pipeline-core/lib/commit-message-policy.mjs b/plugins/pipeline-core/lib/commit-message-policy.mjs
+index 935c24e10a22eb1e9f7f06f16733a16b0225c534..aa4e20bcbc36471de8b26e7250ed5667af5f9e93 100644
+--- a/plugins/pipeline-core/lib/commit-message-policy.mjs
++++ b/plugins/pipeline-core/lib/commit-message-policy.mjs
+@@ -257,7 +257,7 @@ export function finishedCommitMessageFindings(message, {
+       findings.push({
+         code: markers.length === 0 ? "GIT-03-MARKER-MISSING" : "GIT-03-MARKER-AMBIGUOUS",
+         detail: markers.length === 0
+-          ? "no exact `AI-Assisted: true` entry in the final Git trailer block"
++          ? `no exact \`AI-Assisted: true\` entry in the final Git trailer block; end the message with \`AI-Assisted: true\` and one \`Dispatch:\` line (\`Dispatch: ${dispatchForm("goldfish").replace("<TASK_ID>", "<task-id>")}\` or \`Dispatch: ${dispatchForm("stage-0")}\`) as the last lines, written with \`${ONE_COMMAND_TRAILER_FORM}\` (or, for a long or multi-paragraph body, \`${MESSAGE_FILE_FORM}\`)`
+           : "more than one `AI-Assisted: true` entry in the final Git trailer block",
+       });
+     }
+diff --git a/plugins/pipeline-core/lib/commit-message-policy.test.mjs b/plugins/pipeline-core/lib/commit-message-policy.test.mjs
+index a56bfce0f7c28905c9f2538c08dfeb3442394f8f..810be72115e5fc0f952e29d48e85428c91f6ca35 100644
+--- a/plugins/pipeline-core/lib/commit-message-policy.test.mjs
++++ b/plugins/pipeline-core/lib/commit-message-policy.test.mjs
+@@ -508,6 +508,18 @@ check("CMP049 (C68 D2, AC-239) hasStage0Dispatch reads only the final trailer bl
+   assert.equal(hasStage0Dispatch(""), false);
+ });
+ 
++check("CMP050 (C72b R2) the marker-missing refusal prints the one-command form with both Dispatch spellings, the message file as the fallback, and keeps its code", () => {
++  const finding = finishedCommitMessageFindings("feat(x): x\n\nDispatch: stage-0 (elephant)\n", STRICT).findings.find((entry) => entry.code === "GIT-03-MARKER-MISSING");
++  assert.ok(finding, "the code is unchanged");
++  assert.match(finding.detail, /^no exact `AI-Assisted: true` entry in the final Git trailer block/u);
++  const oneCommand = finding.detail.indexOf('git commit -m <subject> [-m <body>] --trailer "AI-Assisted: true" --trailer "Dispatch: <id>"');
++  const fileRoute = finding.detail.indexOf("git commit -F scratch/<message-file>");
++  assert.ok(oneCommand >= 0 && fileRoute > oneCommand, finding.detail);
++  assert.ok(finding.detail.includes("Dispatch: <task-id> (goldfish)") && finding.detail.includes("Dispatch: stage-0 (elephant)"), finding.detail);
++  const ambiguous = finishedCommitMessageFindings("feat(x): x\n\nAI-Assisted: true\nAI-Assisted: true\nDispatch: stage-0 (elephant)\n", STRICT).findings.find((entry) => entry.code === "GIT-03-MARKER-AMBIGUOUS");
++  assert.equal(ambiguous?.detail, "more than one `AI-Assisted: true` entry in the final Git trailer block", "the ambiguous refusal is unchanged");
++});
++
+ afterTests(() => {
+ process.stdout.write(`\n${checks}/${checks} commit-message policy checks passed\n`);
+ });
+diff --git a/plugins/pipeline-core/lib/guard/grammar-denials.mjs b/plugins/pipeline-core/lib/guard/grammar-denials.mjs
+index d451b8ca295850761d5a9ca6cfa7d0c2f4cc4a02..256a96ef16b983a6c623d10641ba0173d295063f 100644
+--- a/plugins/pipeline-core/lib/guard/grammar-denials.mjs
++++ b/plugins/pipeline-core/lib/guard/grammar-denials.mjs
+@@ -27,7 +27,7 @@ import { POWERSHELL_ADMITTED_SHAPES as CORE_POWERSHELL_ADMITTED_SHAPES } from ".
+ 
+ // C72b G2 (C10): the PowerShell tool lists with `Get-ChildItem -Force`, searches ONE literal file with `Select-String`, and `rg` is not on the PATH of every Windows machine, so the
+ // table the PowerShell refusals print follows. The table lives in the core module; this facade (the one the PowerShell dialect and its tests import) adds the two rows before the
+-// row that names `rg` and says where `rg` may be assumed. Every example is submitted to the dialect by lib/pins/reads-stay-in-the-root-and-refusals-fit-the-shell.test.mjs.
++// row that names `rg` and says where `rg` may be assumed. Every example is submitted to the dialect by lib/pins/shell-reads-and-refusals-fit-the-shell.test.mjs.
+ const RG_ROW = /^the version probes/u;
+ export const POWERSHELL_ADMITTED_SHAPES = CORE_POWERSHELL_ADMITTED_SHAPES.flatMap((entry) => (RG_ROW.test(entry.spelling)
+   ? [
+diff --git a/plugins/pipeline-core/lib/guard/powershell-dialect.mjs b/plugins/pipeline-core/lib/guard/powershell-dialect.mjs
+index 922cd8332896669196e508385bae13fc60e3211f..80c489f8e66ae603f1364d90df9850e38b5b3c4a 100644
+--- a/plugins/pipeline-core/lib/guard/powershell-dialect.mjs
++++ b/plugins/pipeline-core/lib/guard/powershell-dialect.mjs
+@@ -239,7 +239,7 @@ function powerShellScopeVerdictFull(input, root, dependencies) {
+         + `Name one exact file or directory path without a wildcard, for example "${POWERSHELL_GRAMMAR_EXAMPLES.read}".\n`
+         + `${readTargetProtectedRootsAdvice()}\n${powerShellRetryEnvelope(POWERSHELL_GRAMMAR_EXAMPLES.read)}`);
+   }
+-  // C72b G2 (C10): `rg` is not on the PATH of every Windows machine, so a search has a PowerShell spelling of its own: ONE literal, contained file (Select-String of a directory or a
++  // C72b G2 (C10): `rg` is not on the PATH of every Windows machine, so a search has a PowerShell spelling of its own: ONE literal file (the same D96 read rule as Get-Content: an ordinary file outside the root is admitted, credentials are not) (Select-String of a directory or a
+   // wildcard is an error in PowerShell as well) and one pattern, with the two switches that keep the meaning of `grep -F` and a case-sensitive `grep`. The pattern is data (no
+   // quote-sensitive character survives the checks above); no other parameter is admitted.
+   if (name === "select-string") {
+diff --git a/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs b/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
+index 81adce123d7573950c966161c05f5a2e331311f9..e188a7fad106f97749f0ec3a0addaf772a12ba3c 100644
+--- a/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
++++ b/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
+@@ -676,3 +676,27 @@ test("RCD32 (C72 W6-RC): the glob-form hint names the bounded stem glob and no l
+   assert.equal(firstUnadmittedGlobValue("rg --files docs -g '0*.md'", root), null, "a stem glob is not named as unadmitted");
+   assert.equal(firstUnadmittedGlobValue("rg --files docs -g 'w130*'", root), "w130*", "a stem without an extension stays named");
+ });
++
++// C72b R2 (G1 follow-up): a glob operand under the plugin root stays refused, but the text must not claim the file is missing.
++test("RCD33 (C72b R2): a glob read under the plugin root says globs are not expanded and names the admitted listing form, and stays refused", async (t) => {
++  const project = governedProject(t, { "README.md": "x\n" });
++  const pluginRoot = realpathSync(join(dirname(fileURLToPath(import.meta.url)), "..", ".."));
++  for (const command of [`ls ${pluginRoot}/scripts/*.mjs`, `cat ${pluginRoot}/scripts/*.mjs`, `cat ${pluginRoot}/scripts/pipeline-?.mjs`]) {
++    const refused = await guardVerdict(project, "Bash", command);
++    const text = String(refused.stderr);
++    assert.equal(refused.exitCode, 2, `${command}: stays refused`);
++    assert.match(text, /GUARD-READ-TARGET-MISSING/u, `${command}: same code`);
++    assert.match(text, /globs are not expanded/u, command);
++    assert.match(text, /rg --files /u, command);
++    assert.match(text, /ls /u, command);
++    assert.match(text, /\| rg <name>/u, command);
++    assert.doesNotMatch(text, /file does not exist/u, `${command}: the file is not claimed missing`);
++  }
++  const guessed = await guardVerdict(project, "Bash", `cat ${pluginRoot}/scripts/absent-guessed.mjs`);
++  assert.match(String(guessed.stderr), /the file does not exist in the Pipeline plugin/u, "a plain missing file keeps its text");
++  assert.doesNotMatch(String(guessed.stderr), /globs are not expanded/u);
++  assert.equal((await guardVerdict(project, "Bash", `ls ${pluginRoot}/scripts`)).exitCode, 0, "the listing the refusal names is admitted");
++  for (const listing of [`rg --files ${pluginRoot}/scripts`, `rg --files ${pluginRoot}/scripts | rg pipeline-state`]) {
++    assert.equal((await guardVerdict(project, "Bash", listing)).exitCode, 0, `${listing}: the other named listing form is admitted`);
++  }
++});
+diff --git a/plugins/pipeline-core/lib/guard/read-scope.mjs b/plugins/pipeline-core/lib/guard/read-scope.mjs
+index 500d2c2410c188e715bcd70886b597dfdc34d56b..e891f5c6f576b5a75b59d03b56ced707df12a973 100644
+--- a/plugins/pipeline-core/lib/guard/read-scope.mjs
++++ b/plugins/pipeline-core/lib/guard/read-scope.mjs
+@@ -775,6 +775,12 @@ export function missingPluginFileShellDenialText(parsed, root, pluginRoots = BOU
+     if (missing === null) return null;
+     first ??= missing;
+   }
++  if (first !== null && /[*?[\]{}]/u.test(first.relative)) {
++    // C72b R2: a glob operand is not a missing file; the guard does not expand globs, so name the admitted listing form instead (still refused).
++    return "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-READ-TARGET-MISSING: the operand "
++      + `(${first.relative}) contains a glob character and globs are not expanded here, so no file matched it. List the directory with `
++      + `\`rg --files ${first.listDirectory}\` or \`ls ${first.listDirectory}\`, then narrow the listing with \`| rg <name>\`, and read an exact file it shows.\n`;
++  }
+   return first === null ? null : missingPluginFileDenialText(first, `with \`ls ${first.listDirectory}\``);
+ }
+ 
+diff --git a/plugins/pipeline-core/lib/pins/powershell-cmdlets-follow-the-posix-lanes.test.mjs b/plugins/pipeline-core/lib/pins/powershell-cmdlets-follow-the-posix-lanes.test.mjs
+index 3cd6bd44d6e01295915bbbeed08273ec2b56afc8..155db0a0cd5882615967b28700affdd6516619b1 100644
+--- a/plugins/pipeline-core/lib/pins/powershell-cmdlets-follow-the-posix-lanes.test.mjs
++++ b/plugins/pipeline-core/lib/pins/powershell-cmdlets-follow-the-posix-lanes.test.mjs
+@@ -270,7 +270,7 @@ describe("a cmdlet inside the admitted scope keeps its verdict", () => {
+     }
+     // QG-04 restated (C72b G2, C10; intent kept: the PowerShell tool's grammar stays closed and no other cmdlet shape is widened): `rg` is not on every Windows PATH, so the tool admits the
+     // ONE search it can prove (one literal, contained file, -Path or -LiteralPath, -Pattern, two switches); every other Select-String spelling is still refused, pinned in
+-    // lib/pins/reads-stay-in-the-root-and-refusals-fit-the-shell.test.mjs.
++    // lib/pins/shell-reads-and-refusals-fit-the-shell.test.mjs.
+     assert.equal(run(POWERSHELL_TOOL("Select-String -Path app/a.txt -Pattern x")).exitCode, 0, "one literal contained file and one pattern is admitted");
+     assert.equal(run(POWERSHELL_TOOL("Select-String x app\\a.txt")).exitCode, 2, "the positional spelling stays outside the PowerShell tool's closed grammar (unchanged)");
+     assert.equal(run(POWERSHELL_TOOL("Select-String -Path app/a.txt -Pattern x -Include *.txt")).exitCode, 2, "any other parameter is refused");
+diff --git a/plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs b/plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs
+index fcb1c8a95a99163c124b58d1f61d190f5077de44..c2f970a6a431da72efcad2c757daaf8898ad738e 100644
+--- a/plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs
++++ b/plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs
+@@ -173,6 +173,9 @@ test("installed hook blocks an unprovenanced commit in a Pipeline-managed reposi
+   assert.notEqual(result.status, 0);
+   assert.match(result.stderr, /GIT-03-MARKER-MISSING/);
+   assert.match(result.stderr, /GIT-03-DISPATCH-MISSING/);
++  // C72b R2: the marker refusal names the one-command form too (the same text the guard-git refusal prints).
++  assert.match(result.stderr, /GIT-03-MARKER-MISSING: no exact `AI-Assisted: true` entry[^\n]*--trailer "AI-Assisted: true" --trailer "Dispatch: <id>"/);
++  assert.match(result.stderr, /GIT-03-MARKER-MISSING: [^\n]*Dispatch: stage-0 \(elephant\)/);
+ });
+ 
+ test("installed hook blocks a shell-script-wrapped commit without Pipeline provenance", () => {
