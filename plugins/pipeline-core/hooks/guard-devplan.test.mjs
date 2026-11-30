@@ -1545,6 +1545,70 @@ console.log("PASS  private Advisor transaction and exact final-approval matrix i
     writeState(offNested, NO_FEATURE_STATE);
     verify("C71-G2 gate off admits a nested script as before", devPlanShellRefusalHit("node scratch/analysis/t10-write.mjs", offNested) === null, "gate off must not scan");
   }
+
+  // ---- C73-S1 (Claude greenfield 2026-11-30, P1 G-1; AC-264): the product-write gate meets a scratch script whatever the interpreter; a committed product file is restored
+  // to HEAD and a scratch file removed with no active feature. Measured shape: `python3 scratch/g8-probe.py` (target path assembled from base64) wrote src/core/pin.js. ----
+  {
+    const C73_SCRIPTS = {
+      "g8-probe.py": "import base64\nopen(base64.b64decode('YXBwL2NvcmUvZmFtaWx5Lmpz').decode(), 'a').write('x')\n",
+      "g8-probe.sh": "echo x >> app/core/family.js\n",
+      "g8-probe.pl": "open(F, '>>app/core/family.js');\n",
+      "g8-base64.mjs": `import { writeFileSync } from "node:fs";\nwriteFileSync(Buffer.from("YXBwL2NvcmUvZmFtaWx5Lmpz", "base64").toString(), "x");\n`,
+      "g8-charcode.mjs": `import { appendFileSync } from "node:fs";\nappendFileSync(String.fromCharCode(97, 112, 112, 47, 120), "x");\n`,
+      "computed-key.mjs": `import fs from "node:fs";\nconst k = ["write", "FileSync"].join("");\nfs[k]("scratch/ok.txt", "x");\n`,
+      "computed-key-inline.mjs": `import fs from "node:fs";\nfs["write" + "FileSync"]("scratch/ok.txt", "x");\n`,
+      "eval-write.mjs": `eval(Buffer.from("Y29uc29sZS5sb2coMSk=", "base64").toString());\n`,
+      "new-function.mjs": `new Function("return 1")();\n`,
+      "dispatch-table.mjs": `const handlers = { a: () => 1 };\nconsole.log(handlers["a"](), handlers[process.argv[2] ?? "a"]());\n`,
+      "literal-key.mjs": `import fs from "node:fs";\nfs["writeFileSync"]("scratch/ok.txt", "x");\n`,
+    };
+    for (const dir of [nestedNoFeature, nestedDraft]) for (const [name, text] of Object.entries(C73_SCRIPTS)) writeFileSync(join(dir, "scratch", name), text);
+    const ROUTE = "node scratch/<name>.mjs";
+    for (const command of ["python3 scratch/g8-probe.py", "python scratch/g8-probe.py", "bash scratch/g8-probe.sh", "sh scratch/g8-probe.sh", "perl scratch/g8-probe.pl", `python3 ${join(nestedNoFeature, "scratch", "g8-probe.py")}`]) {
+      const result = guard(nestedNoFeature, command);
+      verify(`C73-S1 no feature: a scratch script run by another interpreter is refused as an opaque write and names the scanned route (${command.replace(nestedNoFeature, "<root>")})`, refusedBy(result, NO_FEATURE_CODE, "GUARD-DEVPLAN-SHELL", ROUTE, "Edit or Write tools inside an active feature"), summary(result));
+    }
+    for (const command of ["python3 scratch/g8-probe.py", "bash scratch/g8-probe.sh", "perl scratch/g8-probe.pl"]) {
+      const result = guard(nestedDraft, command);
+      verify(`C73-S1 active feature (draft): a scratch script run by another interpreter is refused (${command})`, refusedBy(result, "GUARD-DEVPLAN-SHELL", ROUTE), summary(result));
+    }
+    for (const command of ["python3.12 scratch/g8-probe.py", "env python3 scratch/g8-probe.py", "./scratch/g8-probe.sh", ". scratch/g8-probe.sh", "source scratch/g8-probe.sh", "pwsh scratch/g8-probe.ps1", "python3 -m scratch.g8"]) {
+      const result = guard(nestedNoFeature, command);
+      verify(`C73-S1 no feature: the same interpreter spelled another way is refused too (${command})`, result.exitCode === BLOCK, summary(result));
+    }
+    for (const command of ["python3 --version", "python3 --help", "bash --version"]) {
+      const result = guard(nestedNoFeature, command);
+      verify(`C73-S1 no feature: a version or help question to another interpreter stays admitted (${command})`, !String(result.stderr).includes("GUARD-DEVPLAN"), summary(result));
+    }
+    for (const name of ["g8-base64", "g8-charcode", "computed-key", "computed-key-inline", "eval-write", "new-function"]) {
+      const result = guard(nestedNoFeature, `node scratch/${name}.mjs`);
+      verify(`C73-S1 no feature: a node script whose target or call the scan cannot read is refused as unscannable (${name})`, refusedBy(result, NO_FEATURE_CODE, "cannot"), summary(result));
+    }
+    for (const name of ["g8-base64", "computed-key", "eval-write"]) {
+      const result = guard(nestedDraft, `node scratch/${name}.mjs`);
+      verify(`C73-S1 active feature (draft): an unscannable node script is refused with the scratch-script code (${name})`, refusedBy(result, SCRIPT_CODE, "cannot"), summary(result));
+    }
+    for (const name of ["dispatch-table", "literal-key"]) {
+      const result = guard(nestedNoFeature, `node scratch/${name}.mjs`);
+      verify(`C73-S1 no feature: a script with no write call on an unreadable target stays admitted (${name})`, admitted(result), summary(result));
+    }
+    for (const [label, dir] of [["no feature", nestedNoFeature], ["active feature (draft)", nestedDraft]]) {
+      for (const command of ["git checkout -- app/core/family.js", "git checkout HEAD -- app/core/family.js", "git restore -- app/core/family.js", "git restore --staged --worktree -- app/core/family.js"]) {
+        const result = guard(dir, command);
+        verify(`C73-S1 ${label}: restoring a committed product file is admitted (${command})`, admitted(result), summary(result));
+      }
+      for (const command of ["rm -f scratch/g8-probe.py", "rm -rf scratch/analysis", "rm scratch/g8-probe.sh"]) {
+        const result = guard(dir, command);
+        verify(`C73-S1 ${label}: removing scratch files is admitted (${command})`, admitted(result), summary(result));
+      }
+    }
+    for (const command of ["git checkout feat/other", "git checkout -- .git/config", "git checkout -- .", "git checkout -- ../x.js", "rm -f app/core/family.js", "rm -rf scratch", "rm -f scratch/../app/core/family.js"]) {
+      const result = guard(nestedNoFeature, command);
+      verify(`C73-S1 no feature: the restore and removal routes stop at their boundary (${command})`, refusedBy(result, NO_FEATURE_CODE), summary(result));
+    }
+    const named = guard(nestedNoFeature, "cp scratch/read-only.mjs app/core/family.js");
+    verify("C73-S1 no feature: the refusal of a product-path write names the restore and the scratch-removal routes", refusedBy(named, NO_FEATURE_CODE, "git checkout -- <paths>", "git restore", "rm [-f] [-r] scratch/<path>"), summary(named));
+  }
 }
 
 // ---- Cleanup --------------------------------------------------------------------------

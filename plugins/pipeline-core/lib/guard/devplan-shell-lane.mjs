@@ -2,8 +2,8 @@
 // Guard module "devplan-shell-lane" (layer 5), split out of guard-lifecycle-ready.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { spawnSync } from "node:child_process";
-import { lstatSync } from "node:fs";
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { lstatSync, realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { loadDeclarativeVerifySuites } from "../verify-suite-registration.mjs";
 import { observeReaderPlanScope } from '../doc-reader-plan-scope.mjs';
 import { physicalBytes, jsonBytes, hash, requireFact } from '../doc-reader-documentation-snapshot.mjs';
@@ -14,7 +14,7 @@ import { classifyPowerShellCmdlets, parseGuardCommand } from "../guard-command-g
 import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, PIPELINE_STATE_SCRIPT, PLUGIN_ROOT, SETTINGS_ALLOWLIST_MERGE_SCRIPT } from "./constants.mjs";
 import { isReadOnlyDiagnosticCommand, simpleWords } from "./shell-grammar.mjs";
 import { verdict } from "./verdict.mjs";
-import { SCRATCH_SCRIPT_PRODUCT_WRITE_CODE, SCRATCH_SCRIPT_WRITE_LANE, scratchScriptReadRefusal, scratchScriptWriteOutcome } from "./scratch-script-write-scan.mjs";
+import { SCRATCH_SCRIPT_PRODUCT_WRITE_CODE, SCRATCH_SCRIPT_WRITE_LANE, UNRESOLVED_WRITE_PLACEHOLDER, scratchScriptReadRefusal, scratchScriptWriteOutcome } from "./scratch-script-write-scan.mjs";
 import { resolveSanctionedScriptInvocation } from "./sanctioned-args-scripts.mjs";
 import { inlineInterpreterFlag, opaqueInterpreterHint } from "./read-command-diagnosis.mjs";
 import { isSourceOwnedOwningVerificationControllerCommand, isSourceOwnedContinuityVerificationCommand, isExactObservedRunnerPermissionsPlannerAction, isExactObservedRunnerPermissionsRepairAction, isSanctionedLifecycleCommand, observedOnboardingCommandMatch, resolveBoundArtifactPublicationInvocation, sameNodeInterpreter, scriptHelpRefusalHint } from "./command-catalogue.mjs";
@@ -72,6 +72,8 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
       ? powerShellDevPlanWriteTargets(command, root, extracted)
       : extracted)];
     const words = toolName === "Bash" ? simpleWords(command, root) : null;
+    // C73 S1: restoring committed bytes and removing scratch files write no product code the repository does not already hold; both are admitted in every lifecycle state.
+    if (words !== null && (isRestoreToCommittedBytes(words, root) || isScratchRemoval(words, root))) return null;
     const observedOnboarding = toolName === "Bash"
       ? observedOnboardingCommandMatch(command, root, dependencies)
       : null;
@@ -149,7 +151,11 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
       && artifactPublication === null
       && !observedReadOnlyOnboardingPlanner
       && !canonicalSettingsWriter && !canonicalSettingsPlanner) {
-      targets.push({ candidate: opaqueScript, lane: "opaque-script-execution", forceLifecycleGate: true });
+      const interpreterNote = opaqueScript === OPAQUE_EXECUTION_MARKER ? otherInterpreterScratchNote(words, root) : null;
+      targets.push({ candidate: opaqueScript, lane: "opaque-script-execution", forceLifecycleGate: true, ...(interpreterNote === null ? {} : { note: interpreterNote }) });
+      // The forced lifecycle decision admits an opaque run with no active feature (ADR-0119 Decision 4), which is the measured hole: with no feature the unreadable scratch script is
+      // treated as a write to an unresolved product path, the placeholder the node scan uses, so it meets the same refusal (GUARD-DEVPLAN-NO-ACTIVE-FEATURE) the Edit tool meets.
+      if (interpreterNote !== null) targets.push({ candidate: UNRESOLVED_WRITE_PLACEHOLDER, lane: "opaque-script-execution", note: interpreterNote });
     }
     const npmInit = words !== null
       && ["npm", "npm.cmd", "npm.exe"].includes(basename(words[0]).toLowerCase())
@@ -322,7 +328,101 @@ function isCommittedProjectCheck(operand, root, dependencies = {}) {
   return gitStatus(["ls-files", "--error-unmatch", "--", rel]) === 0 && gitStatus(["diff", "--quiet", "HEAD", "--", rel]) === 0;
 }
 
+// C73 S1 (Claude greenfield 2026-11-30, P1 G-1; AC-264): a script run by an interpreter other than node is never read by this gate, so the scratch/ exemption of its own PATH
+// must not stand for what it writes (`python3 scratch/g8-probe.py` wrote src/core/pin.js). Only `node scratch/<name>.mjs` is scanned (scratch-script-write-scan.mjs).
+const OPAQUE_EXECUTION_MARKER = ".pipeline-opaque-execution";
+const OTHER_SCRIPT_INTERPRETERS = new Set(["python", "python3", "bash", "sh", "dash", "zsh", "perl", "ruby", "php", "lua", "awk", "gawk", "mawk", "nawk", "pwsh", "powershell"]);
+function otherInterpreterName(word) {
+  const name = basename(String(word ?? "")).toLowerCase().replace(/\.exe$/u, "");
+  if (/^python[\d.]*$/u.test(name)) return "python";
+  return OTHER_SCRIPT_INTERPRETERS.has(name) ? name : null;
+}
+function isInsideScratch(word, root) {
+  if (typeof word !== "string" || word === "") return false;
+  const rel = relative(resolve(root, "scratch"), resolve(root, word));
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+// The scratch script a command runs through something other than node: another interpreter (also behind `env`, with a version suffix, as `python -m scratch.x`), the shell's
+// `.`/`source`, or the script executed directly. `--version`/`--help` name no scratch file and stay out. @returns {{runner:string,script:string}|null}
+function scratchScriptRun(words, root) {
+  if (!Array.isArray(words) || words.length === 0) return null;
+  let at = 0;
+  if (basename(String(words[0])) === "env") {
+    at = 1;
+    while (at < words.length && /^[A-Za-z_][\w]*=/u.test(words[at])) at += 1;
+  }
+  const exe = words[at];
+  if (typeof exe !== "string") return null;
+  if (isInsideScratch(exe, root)) return { runner: "a direct execution", script: exe };
+  const runner = otherInterpreterName(exe) ?? ([".", "source"].includes(exe) ? "the shell" : null);
+  if (runner === null) return null;
+  const rest = words.slice(at + 1);
+  const module = runner === "python" && rest[0] === "-m" && /^scratch(?:\.[A-Za-z0-9_]+)+$/u.test(rest[1] ?? "") ? `${rest[1].replaceAll(".", "/")}.py` : null;
+  const script = module ?? rest.find((word) => !word.startsWith("-") && isInsideScratch(word, root));
+  return script === undefined ? null : { runner, script };
+}
+// The refusal text for such a run: the candidate rule below turned it into the opaque marker, and the text says which route is admitted.
+function otherInterpreterScratchNote(words, root) {
+  const run = scratchScriptRun(words, root);
+  return run === null ? null : `The scratch script "${run.script}" is run by ${run.runner}, whose script this gate cannot read, so it is refused like any opaque implementation write. `
+    + "A scratch script is admitted only as `node scratch/<name>.mjs` (read before it runs, for writes outside scratch/); otherwise write the file with the Edit or Write tools inside an active feature.";
+}
+
+// C73 S1: restoring COMMITTED bytes writes nothing the repository does not already hold, so it needs no feature: `git checkout -- <paths>`, `git checkout HEAD -- <paths>`,
+// `git restore [--staged] [--worktree] -- <paths>`. Only plain paths strictly inside the root and clear of .git/ and Pipeline-owned state; a branch, a revision, a pathspec
+// magic, a glob, `.` or any form without `--` keeps the refusal it has today.
+const RESTORE_PROTECTED_FIRST_SEGMENTS = new Set([".git", ".agent-pipeline", ".claude", "project"]);
+const RESTORE_PROTECTED_FILES = new Set(["pipeline.yaml", "pipeline.user.yaml", "pipeline.json"]);
+const UNPLAIN_PATH = /[*?[\]{}$`~\\!:\n\r]/u;
+function isPlainInRootPath(word, root) {
+  // A `..` segment is refused outright: a path is read lexically here and by the kernel through any symlink it walks first.
+  if (typeof word !== "string" || word === "" || word.startsWith("-") || UNPLAIN_PATH.test(word) || word.split(/[\\/]/u).includes("..")) return null;
+  const rel = relative(resolve(root), resolve(root, word));
+  if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return null;
+  return rel.split(sep);
+}
+function isRestoreToCommittedBytes(words, root) {
+  if (!Array.isArray(words) || !["git", "git.exe"].includes(basename(String(words[0])).toLowerCase())) return false;
+  let rest = words.slice(2);
+  if (words[1] === "checkout") {
+    if (rest[0] === "HEAD") rest = rest.slice(1);
+  } else if (words[1] === "restore") {
+    const dashDash = rest.indexOf("--");
+    if (dashDash === -1 || !rest.slice(0, dashDash).every((option) => ["--staged", "--worktree", "-S", "-W"].includes(option))) return false;
+    rest = rest.slice(dashDash);
+  } else return false;
+  if (rest[0] !== "--" || rest.length < 2) return false;
+  return rest.slice(1).every((word) => {
+    const segments = isPlainInRootPath(word, root);
+    if (segments === null) return false;
+    const lower = segments.map((segment) => segment.toLowerCase());
+    return !lower.includes(".git") && !RESTORE_PROTECTED_FIRST_SEGMENTS.has(lower[0]) && !RESTORE_PROTECTED_FILES.has(lower.at(-1));
+  });
+}
+
+// C73 S1: `rm`, `rm -f`, `rm -r` of paths strictly inside <root>/scratch/ (the directory itself is not one), through no symlinked directory that leaves it.
+function isScratchRemoval(words, root) {
+  if (!Array.isArray(words) || words[0] !== "rm") return false;
+  let paths = words.slice(1);
+  const flagCount = paths.findIndex((word) => !/^-[frR]+$/u.test(word));
+  paths = flagCount === -1 ? [] : paths.slice(flagCount);
+  if (paths[0] === "--") paths = paths.slice(1);
+  if (paths.length === 0) return false;
+  try {
+    const scratchReal = realpathSync(join(root, "scratch"));
+    return paths.every((word) => {
+      // A trailing slash would follow a symlinked directory and empty its target.
+      if (isPlainInRootPath(word, root) === null || word.endsWith("/") || !isInsideScratch(word, root)) return false;
+      const parent = realpathSync(dirname(resolve(root, word)));
+      const rel = relative(scratchReal, parent);
+      return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+    });
+  } catch { return false; }
+}
+
 function opaqueScriptExecutionCandidate(words, root) {
+  // C73 S1: the exemption of scratch/ is for what a script's own PATH stands for, and only node's script is read; a scratch script run any other way is the opaque marker.
+  if (scratchScriptRun(words, root) !== null) return OPAQUE_EXECUTION_MARKER;
   if (!Array.isArray(words) || words.length < 2) return null;
   const executable = basename(words[0]).toLowerCase();
   const args = words.slice(1);
@@ -339,7 +439,7 @@ function opaqueScriptExecutionCandidate(words, root) {
     if (!first.startsWith("-") && isCommittedProjectCheck(first, root)) return null;
     if (!first.startsWith("-")) script = first;
     else return ".pipeline-opaque-execution";
-  } else if (["python", "python3", "python.exe", "python3.exe"].includes(executable)) {
+  } else if (/^python[\d.]*(?:\.exe)?$/u.test(executable)) {
     const first = args[0] ?? "";
     if (["--version", "-V", "--help", "-h"].includes(first)) return null;
     script = first.startsWith("-") ? ".pipeline-opaque-execution" : first;
@@ -352,12 +452,21 @@ function opaqueScriptExecutionCandidate(words, root) {
     const first = args[0] ?? "";
     if (["--version", "-v", "-V", "--help", "-h"].includes(first)) return null;
     script = first.startsWith("-") ? ".pipeline-opaque-execution" : first;
+  } else if (["awk", "gawk", "mawk", "nawk"].includes(executable.replace(/\.exe$/u, ""))) {
+    // C73 S1: only the script-file form is seen here (`awk -f <file>`); an inline program is not a script path.
+    const file = args[0] === "-f" || args[0] === "--file" ? args[1] : undefined;
+    if (file === undefined) return null;
+    script = file;
+  } else if (["pwsh", "powershell"].includes(executable.replace(/\.exe$/u, ""))) {
+    const at = args.findIndex((arg) => ["-file", "-f"].includes(arg.toLowerCase()));
+    if (at === -1 || args[at + 1] === undefined) return null;
+    script = args[at + 1];
   }
   if (script === null || script === "") return null;
   const absolute = resolve(root, script);
   const rel = relative(root, absolute);
   const contained = rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
-  return contained ? script : ".pipeline-opaque-execution";
+  return contained ? script : OPAQUE_EXECUTION_MARKER;
 }
 
 function opaquePackageManagerCandidate(words) {
@@ -420,6 +529,9 @@ function powerShellDevPlanWriteTargets(command, root, extracted) {
  * wording for a decision the Edit|Write lane already states authoritatively -- the same
  * one-owner discipline `lib/guard-devplan-policy.mjs`'s own header describes.
  */
+const RESTORE_AND_CLEANUP_ROUTE = "Restoring a committed product file needs no feature: `git checkout -- <paths>`, `git checkout HEAD -- <paths>` or `git restore [--staged] [--worktree] -- <paths>` "
+  + "(paths inside the project, never .git/ or Pipeline state); a scratch file is removed with `rm [-f] [-r] scratch/<path>`.\n";
+
 export function devPlanShellBlocked(hit, overrideGuidance) {
   if (typeof hit.helpHint === "string") {
     return verdict(2, `BLOCKED (guard-lifecycle-ready, plugin pipeline-core): ${DEVPLAN_SHELL_DENIAL_CODE}: ${hit.helpHint}\n${overrideGuidance ?? ""}`);
@@ -435,6 +547,7 @@ export function devPlanShellBlocked(hit, overrideGuidance) {
       "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): "
         + `${DEVPLAN_SHELL_DENIAL_CODE}: ${hit.reason}\n`
         + `Detected as a shell write to a product path (lane: ${hit.lane}).\n`
+        + RESTORE_AND_CLEANUP_ROUTE
         + (overrideGuidance ?? ""),
     );
   }
@@ -450,6 +563,7 @@ export function devPlanShellBlocked(hit, overrideGuidance) {
       + "A genuine draft-phase write belongs under docs/, specs/, .claude/, backlog/ or scratch/, "
       + "or the active feature's own plan path while still in draft -- or wait for the sanctioned "
       + "lifecycle transition named in the Why line above.\n"
+      + RESTORE_AND_CLEANUP_ROUTE
       + (overrideGuidance ?? ""),
   );
 }

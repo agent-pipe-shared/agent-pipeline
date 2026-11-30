@@ -3,8 +3,12 @@
 // The shell guard cannot see what a script does; it can read the script text. A script that holds a write API (file system write, remove,
 // rename, copy, mkdir, stream, `open` with a write flag, a `child_process` call) aimed at a path outside `scratch/` -- or at a path this scan
 // cannot resolve to `scratch/` -- is treated as a write to that path by the same dev-plan decision the Edit tool meets. The scan is static and
-// bounded: a path built at run time through another module, a computed property name or an interpreter other than node is NOT covered; the
-// real boundary for those is host sandboxing (the same stated limit as control-plane-script-scan.mjs, whose bounded read this file reuses).
+// bounded. C73 S1 rule (AC-264): a write the scan sees but cannot resolve is REFUSED, not admitted. A write API aimed at a path that is not a literal (built from base64,
+// `String.fromCharCode`, a call or an argument), a call hidden behind a computed key on a script that can reach `fs`, and code built from a string (`eval`,
+// `new Function`, a vm compile) are refused as unscannable; so is a script the reader cannot read. A script run by an interpreter other than node never reaches this
+// scan at all: the lane refuses it as an opaque execution (devplan-shell-lane.mjs). REMAINING LIMITS, left to host sandboxing (the same stated limit as
+// control-plane-script-scan.mjs, whose bounded read this file reuses): the scan reads only the entry file, so a write made in a module it imports (`import "./b.mjs"`) and a module
+// named by an expression (`import("node:f" + "s")`) are not seen unless the entry file also holds a write call, a child_process call or one of the constructs above.
 import { homedir } from "node:os";
 import { isAbsolute, posix, relative, resolve, sep } from "node:path";
 import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS } from "./constants.mjs";
@@ -280,13 +284,50 @@ export function scanScratchScriptText(text, root, scriptRel = "scratch/x.mjs") {
     for (const position of WRITE_APIS[api]) {
       const expression = args?.[position];
       const value = expression === undefined ? null : resolveExpression(expression, context);
-      if (value === null) { add(UNRESOLVED_WRITE_PLACEHOLDER, `${api}(${snippet(expression ?? text.slice(open, open + 40))}) names a path the scan cannot resolve to scratch/`); continue; }
+      if (value === null) { add(UNRESOLVED_WRITE_PLACEHOLDER, `${api}(${snippet(expression ?? text.slice(open, open + 40))}) names a path the scan cannot resolve to scratch/ (unscannable)`); continue; }
       const landed = classifyPath(value, root);
       if (landed.kind === "product") add(landed.rel, `${api} writes "${landed.rel}", outside scratch/`);
     }
   }
   if (CHILD_PROCESS.test(text)) add(UNRESOLVED_WRITE_PLACEHOLDER, "it runs a child_process command, whose effect the scan cannot see");
+  const hidden = unscannableCallSurface(text);
+  if (hidden !== null) add(UNRESOLVED_WRITE_PLACEHOLDER, `${hidden}, so the scan cannot read what it writes (unscannable)`);
   return { candidates, notes };
+}
+
+// C73 S1 (Claude greenfield 2026-11-30, P1 G-1; AC-264): the rule for what the scan cannot see. A write API aimed at a path that is not a literal (assembled from base64,
+// `String.fromCharCode`, a call, an argument) is already an unresolved write above. The same holds for a script that HIDES the call itself: code built from a string
+// (`eval`, `new Function`, `vm` compile/run) or a member called through a computed key on a script that can reach `fs` (`fs["write" + "FileSync"](...)`). Such a script is
+// refused as unscannable, whatever it writes; a literal key (`fs["writeFileSync"](...)`) is read as the call it names. A computed-key call in a script that cannot reach `fs`
+// (a dispatch table) is not touched. The scan stays static and bounded: it does not run the script.
+const DYNAMIC_CODE = /(?<![\w$.])eval\s*\(|(?<![\w$])new\s+Function\s*\(|(?<![\w$.])Function\s*\(|(?<![\w$])(?:runInThisContext|runInNewContext|runInContext|compileFunction)\s*\(/u;
+const FS_REACHABLE = /['"`](?:node:)?fs(?:\/promises)?['"`]|(?<![\w$])(?:import|require)\s*\(\s*(?!['"`])|(?<![\w$])process\s*\.\s*(?:binding|getBuiltinModule)\s*\(/u;
+const COMPUTED_KEY_OPEN = /(?<![\w$])[A-Za-z_$][\w$.]*\s*\[/gu;
+function computedKeyCall(text) {
+  for (const match of text.matchAll(COMPUTED_KEY_OPEN)) {
+    const open = match.index + match[0].length - 1;
+    let depth = 0;
+    for (let at = open; at < text.length && at - open < MAX_ARG_SPAN; at += 1) {
+      const ch = text[at];
+      if (ch === '"' || ch === "'") { at = skipQuoted(text, at); if (at < 0) return true; }
+      else if (ch === "`") { at = skipTemplate(text, at); if (at < 0) return true; }
+      else if (ch === "[") depth += 1;
+      else if (ch === "]") {
+        depth -= 1;
+        if (depth > 0) continue;
+        const key = text.slice(open + 1, at).trim();
+        const literal = /^(?:(["'`])[^"'`\\$]*\1|\d+)$/u.test(key);
+        if (!literal && /^\s*\(/u.test(text.slice(at + 1, at + 40))) return true;
+        break;
+      }
+    }
+  }
+  return false;
+}
+function unscannableCallSurface(text) {
+  if (DYNAMIC_CODE.test(text)) return "it builds code from a string (eval, Function or a vm compile)";
+  if (FS_REACHABLE.test(text) && computedKeyCall(text)) return "it calls a member through a computed key";
+  return null;
 }
 
 /** @returns {string|null} the path as the script names it when it lies outside the project root (and outside the Pipeline plugin's own files), else null. */
@@ -397,7 +438,7 @@ export function scratchScriptWriteOutcome(scriptRel, root) {
         reason: [
           `${SCRATCH_SCRIPT_PRODUCT_WRITE_CODE}: ${note}`,
           `Feature "${gateState.feature}" is active, and \`node scratch/<name>.mjs\` is admitted for scratch/ output only (ADR-0119 addendum 2026-11-29). Product code is written by a dispatched Goldfish, not by a script the orchestrator runs.`,
-          "Route: build the briefing with `node <plugin-root>/scripts/prepare-dispatch.mjs goldfish --root <repo> --package <package.json>` and dispatch it, or make the script write only literal paths under scratch/.",
+          "Route: build the briefing with `node <plugin-root>/scripts/prepare-dispatch.mjs goldfish --root <repo> --package <package.json>` and dispatch it, or make the script write only literal paths under scratch/ (a target or call the scan cannot read, such as a path built from base64 or a computed key, is refused as unscannable).",
         ].join("\n"),
         feature: gateState.feature,
         candidate: product[0],

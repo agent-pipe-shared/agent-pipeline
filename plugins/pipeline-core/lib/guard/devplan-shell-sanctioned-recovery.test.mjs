@@ -239,4 +239,80 @@ check('attested writer admission leaves the finalizer and reopen-design dry-run 
   assert.equal(attestedAdmitted([script, 'reopen-design', '--by', 'fixture-actor', '--dry-run', '--attested-request', 'scratch/attested.json']), false);
 });
 
+// C73 S1 (Claude greenfield 2026-11-30, P1 G-1; AC-264): the verdict seam above blocks every candidate, so each assertion below is about WHICH candidate the lane
+// hands to the gate (or that it hands none), never about the gate's own decision.
+const OPAQUE_MARKER = '.pipeline-opaque-execution';
+const refused = hit => hit?.verdict === 'block' || hit?.fault === true;
+check('a scratch script run by another interpreter is an opaque execution, not a scratch write', () => {
+  for (const command of [
+    'python3 scratch/g8-probe.py', 'python scratch/p.py arg', 'python3 -u scratch/p.py', 'python3 ./scratch/p.py', `python3 ${join(root, 'scratch/p.py')}`, 'python3 scratch/sub/p.py',
+    'bash scratch/p.sh', 'sh scratch/p.sh', 'dash scratch/p.sh', 'zsh scratch/p.sh', 'perl scratch/p.pl', 'ruby scratch/p.rb', 'php scratch/p.php', 'lua scratch/p.lua',
+    'awk -f scratch/p.awk', 'pwsh -File scratch/p.ps1', 'powershell -File scratch/p.ps1',
+    // the same interpreter spelled another way: a version suffix, an `env` prefix, a direct execution, the shell's `.` and `source`, a positional PowerShell file, a Python module
+    'python3.12 scratch/p.py', 'python3.12.exe scratch/p.py', 'env python3 scratch/p.py', 'env PYTHONPATH=x python3 scratch/p.py', './scratch/p.sh', 'scratch/p.sh', `${join(root, 'scratch/p.sh')}`,
+    '. scratch/p.sh', 'source scratch/p.sh', 'pwsh scratch/p.ps1', 'python3 -m scratch.g8',
+  ]) {
+    const hit = devPlanShellRefusalHit(command, root, dependencies());
+    assert.equal(hit?.verdict, 'block', command);
+    assert.equal(hit.candidate, OPAQUE_MARKER, `${command}: the candidate is the opaque-execution marker, never the scratch path the gate exempts`);
+    assert.equal(hit.lane, 'opaque-script-execution', command);
+    assert.match(hit.reason, /node scratch\/<name>\.mjs/u, `${command}: the refusal names the scanned route`);
+    assert.match(hit.reason, /Edit or Write tools inside an active feature/u, `${command}: and the feature route`);
+  }
+});
+check('another interpreter keeps its help and version questions, and a product-path script keeps its own path as the candidate', () => {
+  for (const command of ['python3 --version', 'python3 --help', 'bash --version', 'perl --version', 'ruby --version']) {
+    assert.equal(devPlanShellRefusalHit(command, root, dependencies()), null, command);
+  }
+  const product = devPlanShellRefusalHit('python3 src/x.py', root, dependencies());
+  assert.equal(product?.candidate, 'src/x.py');
+  assert.doesNotMatch(product?.reason ?? '', /node scratch\/<name>\.mjs/u);
+});
+check('node keeps the scratch-script route: the interpreter change does not widen or narrow node', () => {
+  const hit = devPlanShellRefusalHit('node scratch/p.mjs extra', root, dependencies());
+  assert.equal(hit?.candidate, 'scratch/p.mjs');
+});
+
+const RESTORE_ROUTE = /git checkout -- <paths>.*git restore .*rm .*scratch\//su;
+check('restoring committed bytes of a product path needs no feature', () => {
+  for (const command of [
+    'git checkout -- src/core/pin.js', 'git checkout HEAD -- src/core/pin.js', 'git restore -- src/core/pin.js', 'git restore --staged -- src/core/pin.js',
+    'git restore --worktree -- src/core/pin.js', 'git restore --staged --worktree -- src/core/pin.js', 'git checkout -- src/a.js src/b/c.js', `git checkout -- ${join(root, 'src/a.js')}`,
+  ]) assert.equal(devPlanShellRefusalHit(command, root, dependencies()), null, command);
+});
+check('a restore-shaped command outside the committed-bytes route stays refused', () => {
+  for (const command of [
+    'git checkout feat/x', 'git checkout -b feat/x origin/main', 'git checkout src/a.js', 'git checkout HEAD~1 -- src/a.js', 'git restore src/a.js', 'git restore --source=HEAD~1 -- src/a.js',
+    'git checkout -- .git/config', 'git checkout -- .git', 'git checkout -- sub/.git/HEAD', 'git checkout -- .agent-pipeline/state.json', 'git checkout -- .claude/settings.json', 'git checkout -- project/pipeline.json',
+    'git checkout -- pipeline.user.yaml', 'git checkout -- ../outside.js', 'git checkout -- .', 'git restore -- src/*.js', 'git checkout -- :/src/a.js', 'git checkout -- src/a.js ../b.js',
+    `git checkout -- ${join(root, '..', 'outside.js')}`, 'git -C sub checkout -- src/a.js', 'git restore --patch -- src/a.js',
+  ]) assert.ok(refused(devPlanShellRefusalHit(command, root, dependencies())), command);
+});
+check('the refusal of a product-path write names the restore route and the scratch cleanup', () => {
+  const hit = devPlanShellRefusalHit('cp scratch/a.txt src/a.js', root, dependencies());
+  assert.equal(hit?.verdict, 'block');
+  assert.match(devPlanShellBlocked(hit, '').stderr, RESTORE_ROUTE);
+  const noFeature = { ...hit, reason: 'GUARD-DEVPLAN-NO-ACTIVE-FEATURE: nothing active' };
+  assert.match(devPlanShellBlocked(noFeature, '').stderr, RESTORE_ROUTE);
+});
+
+mkdirSync(join(root, 'real-outside'), { recursive: true });
+mkdirSync(join(root, 'scratch/b'), { recursive: true });
+try { symlinkSync(join(root, 'real-outside'), join(root, 'scratch/outlink')); } catch (error) { if (error?.code !== 'EEXIST') throw error; }
+check('removing a path inside scratch/ is admitted in every lifecycle state', () => {
+  for (const command of [
+    'rm scratch/a.txt', 'rm -f scratch/a.txt', 'rm -r scratch/out', 'rm -rf scratch/out', 'rm -fr scratch/out', 'rm -R scratch/out', 'rm -f scratch/a scratch/b/c.py',
+    'rm -f -- scratch/a.txt', `rm -f ${join(root, 'scratch/a.txt')}`, 'rm -f ./scratch/a.txt', 'rm -f scratch/outlink',
+  ]) assert.equal(devPlanShellRefusalHit(command, root, dependencies()), null, command);
+});
+check('removal outside scratch/ stays as before', () => {
+  for (const command of [
+    'rm -f src/a.js', 'rm -f scratch', 'rm -rf scratch', 'rm -rf scratch/', 'rm -f scratch/../src/a.js', 'rm -f scratch/a src/b', 'rm -f scratch/*', 'rm -f scratch/a?', 'rm -rf .',
+    'rm -f scratch/outlink/x', `rm -f ${join(root, 'src/a.js')}`, 'rm --recursive scratch/out', 'rm -i scratch/a', 'rm -f $HOME/scratch/a', 'rm -f ~/scratch/a', 'rm -f scratch/{a,b}',
+    'rm -f scratch/a/../../src/a.js',
+    // the kernel walks a symlink before it reads a `..` segment, and a trailing slash follows a symlinked directory: neither is a path inside scratch/
+    'rm -rf scratch/outlink/../src', 'rm -rf scratch/outlink/', 'rm -rf scratch/b/', 'rm -f scratch/b/../a.txt',
+  ]) assert.ok(refused(devPlanShellRefusalHit(command, root, dependencies())), command);
+});
+
 registerTestCaseCompletion({ cases, fd: 3, maxBytes: 16384 });
