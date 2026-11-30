@@ -232,7 +232,9 @@ export function structuralRows({ rootDir, pluginRoot }) {
       command: [continuityRepairPlanner],
       reason: "the general lifecycle override remains unavailable (non-liftable-recovery-required/HGO-NONOVERRIDABLE-LIFECYCLE-NOT-READY); "
         + "the read-only continuity planner may diagnose one shared close-evidence path and return the only "
-        + "digest-bound apply-repair command the guard admits. An agent in this session can execute that returned action.",
+        + "digest-bound apply-repair command the guard admits. An agent in this session can execute that returned action. "
+        + "A session that is not ready yet (before the bootstrap bind) starts with the read-only inspection whose returned nextAction names the exact step: "
+        + `node ${join(pluginRoot, "scripts", "project-onboarding-v3.mjs")} inspect --root ${rootDir} --intent session`,
     },
     {
       code: "GS-6-NEVER-LIFTABLE-KERNEL-PATH",

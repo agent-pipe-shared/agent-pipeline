@@ -6,6 +6,9 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { homedir } from "node:os";
+import { devPlanShellBlocked, devPlanShellRefusalHit } from "./devplan-shell-lane.mjs";
+import * as scan_ from "./scratch-script-write-scan.mjs";
 import {
   SCRATCH_SCRIPT_PRODUCT_WRITE_CODE,
   SCRATCH_SCRIPT_WRITE_LANE,
@@ -14,6 +17,9 @@ import {
   scratchScriptProductWrite,
   scratchScriptWriteOutcome,
 } from "./scratch-script-write-scan.mjs";
+
+// The read-scan names come in through the namespace so that a missing export fails the B31 cases on their assertions, not the whole file at load.
+const { SCRATCH_SCRIPT_READ_OUTSIDE_CODE, scanScratchScriptReads, scratchScriptReadOutsideRoot } = scan_;
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "scratch-write-scan-")));
 test.after(() => rmSync(root, { recursive: true, force: true }));
@@ -222,4 +228,97 @@ test("lane use: an unreadable script under an armed gate is refused through the 
   const outcome = scratchScriptWriteOutcome("scratch/big.mjs", dir);
   assert.deepEqual(outcome.targets.map((target) => target.candidate), [UNRESOLVED_WRITE_PLACEHOLDER]);
   assert.match(outcome.targets[0].note, /fail-closed/u);
+});
+
+// ---- C72 W1-G (B31, AC-264 closest, Spec unchanged): the admitted scratch script may not READ a literal path outside the project root either ----
+const readsOf = (text, scriptRel = "scratch/x.mjs") => scanScratchScriptReads(text, root, scriptRel).reads.map((read) => `${read.api} ${read.path}`);
+const HOME = homedir().replace(/\\/gu, "/");
+
+test("B31: a read API aimed at a literal path outside the project root is named with its call and path", () => {
+  assert.deepEqual(readsOf(`import { readdirSync } from "node:fs";\nconsole.log(readdirSync("/etc"));`), ["readdir /etc"]);
+  for (const [text, expected] of [
+    [`readFileSync("/etc/passwd", "utf8");`, "readFile /etc/passwd"],
+    [`fs.readdirSync('../neighbour');`, "readdir ../neighbour"],
+    [`await fsp.readFile("../../x.txt");`, "readFile ../../x.txt"],
+    [`opendirSync("/var/log");`, "opendir /var/log"],
+    [`createReadStream("/var/log/syslog");`, "createReadStream /var/log/syslog"],
+    [`statSync("/");`, "stat /"],
+    [`lstatSync("/etc");`, "lstat /etc"],
+    [`readlinkSync("/etc/localtime");`, "readlink /etc/localtime"],
+    [`realpathSync("/proc/self");`, "realpath /proc/self"],
+    [`openSync("/etc/hosts");`, "open /etc/hosts"],
+    [`copyFileSync("/etc/hosts", "scratch/hosts");`, "copyFile /etc/hosts"],
+    [`cpSync("/etc/ssl", "scratch/ssl", { recursive: true });`, "cp /etc/ssl"],
+    [`fs["readFileSync"]("/etc/passwd");`, "readFile /etc/passwd"],
+  ]) assert.deepEqual(readsOf(text), [expected], text);
+});
+
+test("B31: the home directory, a binding, a join and a traversal out of scratch/ are followed", () => {
+  assert.deepEqual(readsOf(`opendirSync(join(homedir(), ".ssh"));`), [`opendir ${HOME}/.ssh`]);
+  assert.deepEqual(readsOf(`readdirSync(os.homedir());`), [`readdir ${HOME}`]);
+  assert.deepEqual(readsOf(`readFileSync(os.homedir() + "/.ssh/id_rsa");`), [`readFile ${HOME}/.ssh/id_rsa`]);
+  assert.deepEqual(readsOf(`readFileSync(path.join(process.env.HOME, ".bashrc"));`), [`readFile ${HOME}/.bashrc`]);
+  assert.deepEqual(readsOf(`const target = "/etc";\nreaddirSync(target);`), ["readdir /etc"]);
+  assert.deepEqual(readsOf(`readFileSync(join(__dirname, "..", "..", "secret.txt"));`), ["readFile ../secret.txt"]);
+  assert.deepEqual(readsOf(`readFileSync(join(__dirname, "..", "docs", "a.md"));`), []);
+  assert.deepEqual(readsOf(`readFileSync("/etc/hosts"); readFileSync("/etc/passwd");`), ["readFile /etc/hosts", "readFile /etc/passwd"]);
+});
+
+test("B31: a script reading only inside the project root, a path it cannot resolve, or the plugin's own files stays admitted", () => {
+  assert.deepEqual(readsOf(`readFileSync("docs/a.md"); readdirSync("app"); statSync("src"); readFileSync("./scratch/a.json");`), []);
+  assert.deepEqual(readsOf(`readFileSync(${JSON.stringify(join(root, "docs", "a.md"))}); readdirSync(${JSON.stringify(root)});`), []);
+  assert.deepEqual(readsOf(`readFileSync(process.argv[2]); readdirSync(dir); readFileSync(getTarget()); readFileSync();`), []);
+  assert.deepEqual(readsOf(`readFileSync(join(process.cwd(), "docs", "a.md"));`), []);
+  assert.deepEqual(readsOf(`writeFileSync("/etc/x", "y"); rmSync("/tmp/x");`), [], "a write is the write scan's business, not a read");
+  assert.deepEqual(readsOf(`myreadFileSync("/etc"); unreadFile("/etc"); console.log(readdir);`), []);
+  assert.deepEqual(readsOf(`readFileSync(join(root, "docs", "a.md"));`), [], "an unbound name is not resolved");
+  const pluginRoot = new URL("../..", import.meta.url).pathname.replace(/\/$/u, "");
+  assert.deepEqual(readsOf(`readFileSync(${JSON.stringify(`${pluginRoot}/scripts/repair-map.mjs`)});`), [], "the Pipeline plugin's own files are readable, as they are for a shell read");
+});
+
+test("B31: resolving the home directory for a READ does not loosen the WRITE scan, where such a path stays unresolved and refused", () => {
+  for (const text of [`writeFileSync(join(homedir(), "x.txt"), "x");`, `writeFileSync(os.homedir() + "/x.txt", "x");`, `rmSync(path.join(process.env.HOME, "x"));`]) {
+    assert.deepEqual(scan(text), [UNRESOLVED_WRITE_PLACEHOLDER], text);
+  }
+});
+
+test("B31: the notes name the call and the path, and are bounded", () => {
+  const found = scanScratchScriptReads(`readdirSync("/etc");\nreadFileSync(${JSON.stringify(`${HOME}/.ssh/id_rsa`)});`, root, "scratch/x.mjs");
+  assert.match(found.notes[0], /readdir\("\/etc"\) reads "\/etc", outside the project root/u);
+  assert.match(found.notes[1], /readFile\(/u);
+  const many = scanScratchScriptReads(Array.from({ length: 40 }, (_, i) => `readFileSync("/etc/f${i}");`).join("\n"), root, "scratch/x.mjs");
+  assert.ok(many.reads.length <= 12 && many.notes.length <= 4);
+});
+
+test("B31: the bounded reader answers for a script that reads outside the root, and not for a clean, missing or unreadable one", () => {
+  const dir = project("b31-reader");
+  writeFileSync(join(dir, "scratch", "big.mjs"), `// ${"x".repeat(256 * 1024 + 1)}\n`);
+  writeFileSync(join(dir, "scratch", "ls.mjs"), `import { readdirSync } from "node:fs";\nconsole.log(readdirSync("/etc"));\n`);
+  writeFileSync(join(dir, "scratch", "ok.mjs"), `import { readdirSync } from "node:fs";\nconsole.log(readdirSync("docs"));\n`);
+  const found = scratchScriptReadOutsideRoot("scratch/ls.mjs", dir);
+  assert.equal(found.script, "scratch/ls.mjs");
+  assert.deepEqual(found.reads.map((read) => `${read.api} ${read.path}`), ["readdir /etc"]);
+  assert.equal(scratchScriptReadOutsideRoot("scratch/ok.mjs", dir), null);
+  assert.equal(scratchScriptReadOutsideRoot("scratch/not-there.mjs", dir), null);
+  assert.equal(scratchScriptReadOutsideRoot("scratch/big.mjs", dir), null, "an unreadable script is the write scan's fail-closed case, not a read finding");
+});
+
+test("B31 lane: `node scratch/<name>.mjs` that lists a directory outside the root is refused with its own code and no override, in every gate state", () => {
+  for (const [name, options] of [["b31-gate-on", {}], ["b31-gate-off", { mode: "off" }], ["b31-no-manifest", { manifest: false }], ["b31-feature", { state: FEATURE_STATE }]]) {
+    const dir = project(name, options);
+    writeFileSync(join(dir, "scratch", "ls.mjs"), `import { readdirSync } from "node:fs";\nconsole.log(readdirSync("/etc"));\n`);
+    writeFileSync(join(dir, "scratch", "ok.mjs"), `import { readdirSync } from "node:fs";\nconsole.log(readdirSync("docs"));\n`);
+    const hit = devPlanShellRefusalHit("node scratch/ls.mjs", dir);
+    assert.equal(hit?.verdict, "block", name);
+    assert.equal(typeof hit?.helpHint, "string", `${name}: carried as a read refusal, so no signature route is offered`);
+    assert.match(String(hit?.helpHint), new RegExp(`^${SCRATCH_SCRIPT_READ_OUTSIDE_CODE}: `, "u"), name);
+    assert.match(String(hit?.helpHint), /readdir\("\/etc"\) reads "\/etc", outside the project root/u, name);
+    assert.match(String(hit?.helpHint), /scratch\/ls\.mjs/u, name);
+    assert.match(String(hit?.helpHint), /native Read tool/u, `${name}: names the admitted route`);
+    const blocked = devPlanShellBlocked(hit ?? {}, "");
+    assert.equal(blocked.exitCode, 2, name);
+    assert.match(blocked.stderr, new RegExp(SCRATCH_SCRIPT_READ_OUTSIDE_CODE, "u"), name);
+    assert.equal(devPlanShellRefusalHit("node scratch/ok.mjs", dir), null, `${name}: a script reading only inside the root stays admitted`);
+    assert.equal(devPlanShellRefusalHit(`node ${join(dir, "scratch", "ls.mjs")}`, dir)?.verdict, "block", `${name}: the absolute spelling is read too`);
+  }
 });

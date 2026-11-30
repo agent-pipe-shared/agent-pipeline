@@ -14036,6 +14036,26 @@ test("C33b S8 + S9: ls admits a simple glob under scratch/ while refusing globs 
   } finally { rmSync(path, { recursive: true, force: true }); }
 });
 
+// C72 W1-G (AC-264 closest, Spec unchanged; intake row C16): before the bootstrap bind the refusal printed `<plugin-root>` and `<project root>` placeholders and no command to run.
+test("C72 W1-G (C16): before the bootstrap bind the refusal names the exact next command with the real paths, and the guard admits that command", () => {
+  const path = c28DraftFixture();
+  try {
+    const pluginRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
+    const expected = `node ${join(pluginRoot, "scripts", "project-onboarding-v3.mjs")} inspect --root "$PWD" --intent session`;
+    const deps = { projectDir: path, requireProjectOnboardingReadyFn() { deny("bootstrap-binding-required"); } };
+    const notReady = evaluateLifecycleReadyGuard({ tool_name: "Write", tool_input: { file_path: join(path, "src", "app.js"), content: "x\n" } }, deps);
+    assert.equal(notReady.exitCode, 2);
+    assert.ok(notReady.stderr.includes(`Next command (read-only, run exactly this, from the project root): ${expected}\n`), notReady.stderr);
+    assert.equal(notReady.stderr.includes(path), false, "the project path stays out of the denial text (the typed-status pin)");
+    assert.equal(isSanctionedLifecycleCommand(expected, path), true, "the printed command is admitted");
+    assert.equal(evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command: expected } }, deps).exitCode, 0, "and runs in the not-ready session");
+    for (const status of ["partial", "restart-required", "intake-required"]) {
+      const other = evaluateLifecycleReadyGuard({ tool_name: "Write", tool_input: { file_path: join(path, "src", "app.js"), content: "x\n" } }, { projectDir: path, requireProjectOnboardingReadyFn() { deny(status); } });
+      assert.ok(!other.stderr.includes("Next command (read-only, run exactly this"), `${status}: unchanged`);
+    }
+  } finally { rmSync(path, { recursive: true, force: true }); }
+});
+
 // C70 Z (T1 S3; ADR-0056 addendum 2026-11-28, AC-264 closest, Spec unchanged): the merged acceptance-and-push signature is a product acceptance first. Before its proof wait may start, a visible message must show the signing
 // command AND the test list (the README start path, every acceptance-criterion id and the purpose sentence of the request's language), on Claude, Codex and Antigravity alike. The record shapes of Codex and Antigravity
 // are the documented ones (not measured on a live ceremony); the other ceremonies keep their old rule (Claude only) and the foreground rule stays Claude-only.

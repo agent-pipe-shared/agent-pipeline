@@ -7,7 +7,8 @@ import { isBootstrapAcknowledgementMarkerMutation, isBootstrapBindingStagingAuth
 import { hasCodexExistingGitControlMount, readCodexHostRepositoryInitAdmission } from "../codex-host-layout.mjs";
 import { rebaseAuthorityPermitsCommand, rebaseAuthorityPermitsPath } from "../rebase-authority.mjs";
 import { writeTargetPath } from "../tool-write-target.mjs";
-import { HOST_INIT_CROSS_VIEW_STATUSES, INTAKE_LIFECYCLE_STATUSES, LAUNCH_SCRIPT, REBASE_READINESS_LIFECYCLE_STATUSES, RESTART_RESUME_HINT_INPUT_PATH, SCRATCH_LIFECYCLE_STATUSES, WRITE_TOOLS } from "./constants.mjs";
+import { HOST_INIT_CROSS_VIEW_STATUSES, INTAKE_LIFECYCLE_STATUSES, LAUNCH_SCRIPT, PLUGIN_ROOT, REBASE_READINESS_LIFECYCLE_STATUSES, RESTART_RESUME_HINT_INPUT_PATH, SCRATCH_LIFECYCLE_STATUSES, WRITE_TOOLS } from "./constants.mjs";
+import { join } from "node:path";
 import { exactReadyReceipt, verdict } from "./verdict.mjs";
 import { blocked, externalRestartOnly } from "./denial-route.mjs";
 import { isBootstrapBindingScratchWrite, isIntakeLifecycleScratchMkdir, isIntakeLifecycleScratchWrite, isPartialLifecycleIncidentReportWrite, isPartialLifecycleScratchDirCreate, isRestartResumeHintCapture, isRestartResumeHintInputWrite, isRestartResumeHintInspect, restartResumeHintNearMissWrite, isHalfMovedRepairCommand, w04IsNonAuthorityRecordWrite } from "./write-scope.mjs";
@@ -370,7 +371,15 @@ export function evaluateAfterGrammarAdmission(input, root, toolName, dependencie
       && error.lifecycleStatus === "runtime-initialization-required"
       ? observedRuntimeInitializationCommand(root, dependencies)
       : null;
-    const nextActionLine = runtimeInitializationCommand === null ? null : `${LIFECYCLE_NEXT_ACTION_LINE_PREFIX}${runtimeInitializationCommand}`;
+    // C72 W1-G (C16): before the bootstrap bind the text named `<plugin-root>` and `<project root>` placeholders and no command to run. The read-only inspection that returns the next
+    // step is spelled out with this plugin's path and `"$PWD"` for the project root (the guard reads `$PWD` as the root; the project path itself stays out of a denial text, which the
+    // pin "non-ready write denials surface only the typed lifecycle status and recovery route" requires). Text only: it is the command bootstrap prints, which the guard already admits.
+    const inspectWord = (word) => (/^[A-Za-z0-9_@%+=:,./-]+$/u.test(word) ? word : `'${word.replace(/'/gu, "'\\''")}'`);
+    const bootstrapInspectLine = error instanceof ProjectOnboardingReadyError
+      && error.code === "PORG-NOT-READY" && error.intent === "session" && error.lifecycleStatus === "bootstrap-binding-required"
+      ? `Next command (read-only, run exactly this, from the project root): node ${inspectWord(join(PLUGIN_ROOT, "scripts", "project-onboarding-v3.mjs"))} inspect --root "$PWD" --intent session`
+      : null;
+    const nextActionLine = runtimeInitializationCommand === null ? bootstrapInspectLine : `${LIFECYCLE_NEXT_ACTION_LINE_PREFIX}${runtimeInitializationCommand}`;
     return toolName === "Bash"
       && (isSanctionedLifecycleCommand((input.tool_input.command ?? input.tool_input.CommandLine), root)
         || isSanctionedGhReadOnlyDiagnostic((input.tool_input.command ?? input.tool_input.CommandLine), root))

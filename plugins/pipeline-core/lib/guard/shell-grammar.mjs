@@ -63,6 +63,89 @@ export function rejectedGrammarElement(code, command, parsed, root) {
     if (/\n/u.test(command)) return "a newline character inside the command text";
     if (/\r/u.test(command)) return "a carriage-return character inside the command text";
     if (/\0/u.test(command)) return "a NUL character inside the command text";
+    return deniedParseElement(command, root);
+  }
+  return null;
+}
+
+const FAULT_WORD_LIMIT = 60;
+const faultWord = (text) => (text.length > FAULT_WORD_LIMIT ? `${text.slice(0, FAULT_WORD_LIMIT)}...` : text);
+
+/**
+ * C72 W1-G (C23, intake row): a command the parser denied outright (`GUARD-PARSE-UNSUPPORTED`) named nothing but the generic text, so a `|` inside a quoted alternation looked like the
+ * fault when the fault was the `$` beside it. This walks the text once, in the order the tokenizer of guard-command-grammar-core.mjs scans it, and names the FIRST token at which that
+ * tokenizer gives up. It is prose only: it runs after the parse has already been denied, admits nothing, echoes at most FAULT_WORD_LIMIT characters of one word, and answers null
+ * (the generic text stands) when it finds no such token, so a doubt never becomes a wrong claim. Only the double-quote case carries a working form, and only one the grammar admits.
+ * @returns {string|null}
+ */
+function deniedParseElement(command, root) {
+  const text = command.trim();
+  const wordAround = (index) => {
+    let from = index;
+    let to = index;
+    while (from > 0 && !/\s/u.test(text[from - 1])) from -= 1;
+    while (to < text.length && !/\s/u.test(text[to])) to += 1;
+    return text.slice(from, to);
+  };
+  let quote = null;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (quote !== null) {
+      if (char === quote) { quote = null; continue; }
+      if (quote === "\"" && char === "\\") { index += 1; continue; }
+      if (quote === "\"" && (char === "$" || char === "`")) {
+        const word = wordAround(index);
+        if (word === "\"$PWD\"" || word === "\"${PWD}\"") continue;
+        const open = text.lastIndexOf("\"", index - 1);
+        const close = text.indexOf("\"", index);
+        if (close === -1) return `an unterminated double quote starting at "${faultWord(text.slice(open))}"`;
+        const inner = text.slice(open + 1, close);
+        const single = !/['\\]/u.test(inner) ? `${text.slice(0, open)}'${inner}'${text.slice(close + 1)}` : null;
+        const form = single !== null && root !== undefined && isReadOnlyDiagnosticCommand(single, root) ? `: ${single}` : "";
+        return `a "${char}" inside the double-quoted word "${faultWord(inner)}" (the shell would expand it; a pattern holding a dollar sign or a backtick stands in single quotes${form})`;
+      }
+      continue;
+    }
+    if (char === "'" || char === "\"") {
+      if (text.indexOf(char, index + 1) === -1) return `an unterminated ${char === "'" ? "single" : "double"} quote starting at "${faultWord(text.slice(index))}"`;
+      quote = char;
+      continue;
+    }
+    if (char === "\\") {
+      if (index + 1 >= text.length) return "a trailing backslash";
+      index += 1;
+      continue;
+    }
+    if (char === "`") return "an unquoted backtick (command substitution is not admitted)";
+    if (char === "$") {
+      if (text[index + 1] === "'") return "the ANSI-C quoted word $'...' (only a git commit message may use it)";
+      const variable = /^\$(?:\{[^}\s]*\}|[A-Za-z_]\w*|[@*#?!$0-9-])/u.exec(text.slice(index))?.[0];
+      if (variable === "$PWD" || variable === "${PWD}") continue;
+      return `the variable expansion "${variable ?? "$"}" (the shell would expand it; write the value out)`;
+    }
+    if (char === "(" || char === ")") return `the unquoted "${char}" (a parenthesis outside quotes starts a sub-shell; quote the word that holds it)`;
+    if (char === "&" || char === ";" || (char === "|" && text[index + 1] === "|")) {
+      const operator = char === "&" && text[index + 1] === "&" ? "&&" : char === "|" ? "||" : char;
+      return `the operator "${operator}" (not admitted; give each command its own tool call)`;
+    }
+    if (char === "|") {
+      if (/^\s*$/u.test(text.slice(index + 1))) return "the operator \"|\" with no command after it";
+      if (/^\s*$/u.test(text.slice(0, index))) return "the operator \"|\" with no command before it";
+      continue;
+    }
+    if (char === ">" || char === "<" || (char === "2" && text[index + 1] === ">" && (index === 0 || /\s/u.test(text[index - 1])))) {
+      const fd = char === "2" ? 2 : null;
+      const at = fd === 2 ? index + 1 : index;
+      const direction = text[at];
+      if (text[at + 1] === direction) return direction === "<" ? "the here-document operator \"<<\"" : "the redirect operator \">>\" (output redirection is not admitted)";
+      const target = /^\s*([^\s|;&<>()]*)/u.exec(text.slice(at + 1))?.[1] ?? "";
+      if (target === "") {
+        const duplication = /^\s*&\d*/u.exec(text.slice(at + 1))?.[0].trim();
+        return duplication ? `the redirect "${fd === 2 ? "2" : ""}${direction}${duplication}" (file-descriptor duplication is not admitted)` : `a redirect operator "${direction}" with no file name after it`;
+      }
+      const rest = text.slice(at + 1);
+      index = at + (rest.length - rest.trimStart().length) + target.length;
+    }
   }
   return null;
 }

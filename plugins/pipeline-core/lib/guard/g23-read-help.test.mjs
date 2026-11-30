@@ -11,6 +11,7 @@ import { isMissingSingleReadTarget, readToolScopeVerdict } from "./read-scope.mj
 import { isReadOnlyDiagnosticCommand } from "./shell-grammar.mjs";
 import * as denials from "./grammar-denials.mjs";
 import { evaluateLifecycleReadyGuard } from "./evaluate.mjs";
+import { blocked } from "./denial-route.mjs";
 
 const script = fileURLToPath(new URL("../../scripts/po-human-approval.mjs", import.meta.url));
 const fixtureBase = resolve("scratch");
@@ -210,5 +211,127 @@ test("C18-8 refusal texts carry one working example per refused shape, each admi
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-if (cases.length !== 5) throw new Error("G23 read/help case count drift");
+// C72 W1-G (AC-264 closest, Spec unchanged; intake rows C23, C38, C15, B31): a refusal names the token that caused it and the real target, a repeated listing refusal is short,
+// and the admitted scratch script cannot read outside the project root. One governed fixture with the dev-plan gate on, with or without an active feature.
+const W1G_READY = { requireProjectOnboardingReadyFn: () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }) };
+function w1gFixture({ feature = true, gate = true } = {}) {
+  mkdirSync(fixtureBase, { recursive: true });
+  const root = mkdtempSync(join(fixtureBase, "c72-w1g-"));
+  for (const dir of ["docs", ".claude", ".agent-pipeline", "scratch"]) mkdirSync(join(root, dir));
+  writeFileSync(join(root, "docs", "a.md"), "alpha beta\n");
+  writeFileSync(join(root, ".agent-pipeline", "onboarding-consent.json"), JSON.stringify({ schema: "pipeline.onboarding-consent-marker.v1", status: "consent-given-onboarding-incomplete", consentGivenAt: "2026-09-29T00:00:00.000Z" }));
+  if (gate) writeFileSync(join(root, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\ngates:\n  dev-plan:\n    mode: blocking\n    type: human\n");
+  if (gate) writeFileSync(join(root, ".claude", "pipeline-state.json"), JSON.stringify(feature
+    ? { schema: "pipeline.state.v0", activeFeature: { id: "f", planPath: ".claude/plans/f.md", phase: "design" }, planApproved: false }
+    : { schema: "pipeline.state.v0" }));
+  const run = (command, extra = {}, dependencies = {}) => evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command }, ...extra }, { projectDir: root, ...W1G_READY, ...dependencies });
+  return { root, run };
+}
+
+test("C72 W1-G (C23): a command the parser denies names the token at which it gave up, under the same code", () => {
+  const { root, run } = w1gFixture({ gate: false }); // the dev-plan lane would speak first on a redirect, which is a write
+  try {
+    for (const [command, element] of [
+      ['rg -n "alpha|beta$" docs/a.md', /Rejected element: a "\$" inside the double-quoted word "alpha\|beta\$"/u],
+      ['rg -n "alpha|`beta`" docs/a.md', /Rejected element: a "`" inside the double-quoted word "alpha\|`beta`"/u],
+      ["rg -n (alpha|beta) docs/a.md", /Rejected element: the unquoted "\("/u],
+      ["rg -n 'alpha|beta docs/a.md", /Rejected element: an unterminated single quote starting at "'alpha\|beta docs\/a\.md"/u],
+      ["rg -n alpha docs/a.md &", /Rejected element: the operator "&"/u],
+      ["rg -n alpha docs/a.md || echo no", /Rejected element: the operator "\|\|"/u],
+      ["rg -n alpha docs/a.md; rg -n beta docs/a.md", /Rejected element: the operator ";"/u],
+      ["rg -n alpha $HOME", /Rejected element: the variable expansion "\$HOME"/u],
+      ["rg -n alpha docs/a.md | ", /Rejected element: the operator "\|" with no command after it/u],
+      ["| rg -n alpha docs/a.md", /Rejected element: the operator "\|" with no command before it/u],
+      ["cat <<EOF", /Rejected element: the here-document operator "<<"/u],
+      ["rg -n alpha docs/a.md >> out.txt", /Rejected element: the redirect operator ">>"/u],
+      ["rg -n alpha docs/a.md >", /Rejected element: a redirect operator ">" with no file name after it/u],
+      ["rg -n alpha docs/a.md 2>&1", /Rejected element: the redirect "2>&1"/u],
+      ["rg -n alpha `echo docs`", /Rejected element: an unquoted backtick/u],
+      ["rg -n alpha docs/a.md \\", /Rejected element: a trailing backslash/u],
+      ["rg -n $'alpha' docs/a.md", /Rejected element: the ANSI-C quoted word/u],
+    ]) {
+      const refused = run(command);
+      assert.equal(refused.exitCode, 2, command);
+      assert.match(refused.stderr, /GUARD-PARSE-UNSUPPORTED/u, command);
+      assert.match(refused.stderr, element, command);
+    }
+    const quoted = run('rg -n "alpha|beta$" docs/a.md');
+    assert.ok(quoted.stderr.includes(": rg -n 'alpha|beta$' docs/a.md)"), "the single-quoted spelling of the same search rides along");
+    assert.equal(run("rg -n 'alpha|beta$' docs/a.md").exitCode, 0, "and that spelling is admitted");
+    assert.equal(run('rg -n "alpha|beta" docs/a.md').exitCode, 0, "a quoted alternation holding no dollar sign was never refused");
+    assert.equal(run('rg -n "alpha|beta" docs/a.md 2>/dev/null').exitCode, 0, "the admitted stderr suppressor was never refused");
+    // A long word is echoed bounded, and a command the tokenizer takes (`$PWD`) is not blamed for a token it accepts.
+    assert.match(run(`rg -n "${"x".repeat(200)}$" docs/a.md`).stderr, /double-quoted word "x{60}\.\.\."/u);
+    assert.doesNotMatch(run('rg -n "$PWD" docs/a.md ;').stderr, /"\$" inside the double-quoted word/u);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C72 W1-G (C38): the refusal of an inline interpreter program names the program, never an option as the file or as the product path", () => {
+  for (const feature of [true, false]) {
+    const { root, run } = w1gFixture({ feature });
+    try {
+      for (const command of ["python3 -c 'print(1)'", "python3 -W ignore -c 'print(1)'", "python3 -X dev -c 'print(1)'", "python3 -c 'print(1)' | head -3", "python -u -c 'print(1)'"]) {
+        const refused = run(command);
+        const where = `${command} (${feature ? "active feature" : "no feature"})`;
+        assert.equal(refused.exitCode, 2, where);
+        assert.doesNotMatch(refused.stderr, /File: -[A-Za-z]/u, `${where}: an option is never the file`);
+        assert.doesNotMatch(refused.stderr, /"-[A-Za-z]" is a product path/u, `${where}: an option is never the product path`);
+        assert.match(refused.stderr, /Inline interpreter program: this starts an inline interpreter program/u, where);
+        assert.match(refused.stderr, feature ? /File: none \(the command runs inline code/u : /the inline program of `python3? -c` is treated as a product path/u, where);
+      }
+      assert.equal(run("python3 -c 'print(1)' > out.txt").exitCode, 2, "a real redirect target is still the named path");
+      assert.match(run("python3 -c 'print(1)' > out.txt").stderr, /out\.txt/u);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+});
+
+test("C72 W1-G (C15): after the first grammar refusal in a scope every listing code answers with its rejected element, the one-line rule and the pointer", () => {
+  const { root, run } = w1gFixture({ gate: false });
+  const commonDir = mkdtempSync(join(fixtureBase, "c72-w1g-common-"));
+  try {
+    const dependencies = { resolveGitCommonDirFn: () => commonDir };
+    for (const [command, code] of [
+      ["rg -n alpha docs/a.md || echo no", "GUARD-PARSE-UNSUPPORTED"],
+      ["rg -n alpha|beta docs/a.md", "GUARD-OPERATOR-UNAPPROVED"],
+      ["cat docs/a.md > out.txt", "GUARD-REDIRECT-UNAPPROVED"],
+      ["rg --hidden alpha docs/a.md", denials.READ_COMMAND_UNSUPPORTED_CODE],
+    ]) {
+      const session = { session_id: `c72-w1g-${process.pid}-${code}` };
+      const first = run(command, session, dependencies);
+      const repeat = run(command, session, dependencies);
+      assert.equal(first.exitCode, 2, command);
+      assert.equal(repeat.exitCode, 2, command);
+      assert.match(repeat.stderr, new RegExp(code, "u"), command);
+      assert.ok(first.stderr.includes("The complete admitted grammar, with bounds and exact spellings:"), `${command}: the first refusal carries the whole list`);
+      assert.ok(!repeat.stderr.includes("bounded rg-to-rg, rg-to-head"), `${command}: the repeat does not print the list again`);
+      assert.match(repeat.stderr, /Admitted shapes most often needed: "rg -n needle probe\.txt"/u, `${command}: and still names a working form`);
+      assert.match(repeat.stderr, /already printed on an earlier grammar refusal/u, `${command}: and the pointer`);
+      assert.ok(repeat.stderr.length < first.stderr.length / 2, `${command}: ${repeat.stderr.length} bytes against ${first.stderr.length}`);
+      assert.equal(/Rejected element:/u.test(first.stderr), /Rejected element:/u.test(repeat.stderr), `${command}: the rejected element is kept`);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); rmSync(commonDir, { recursive: true, force: true }); }
+});
+
+test("C72 W1-G (B31): through the guard, `node scratch/<name>.mjs` that lists a directory outside the root is refused as a read, and one that reads inside the root is admitted", () => {
+  for (const feature of [true, false]) {
+    const { root, run } = w1gFixture({ feature });
+    try {
+      writeFileSync(join(root, "scratch", "ls.mjs"), "import { readdirSync } from \"node:fs\";\nconsole.log(readdirSync(\"/etc\"));\n");
+      writeFileSync(join(root, "scratch", "home.mjs"), "import { readdirSync } from \"node:fs\";\nimport { homedir } from \"node:os\";\nimport { join } from \"node:path\";\nconsole.log(readdirSync(join(homedir(), \".ssh\")));\n");
+      writeFileSync(join(root, "scratch", "ok.mjs"), "import { readdirSync } from \"node:fs\";\nconsole.log(readdirSync(\"docs\"));\n");
+      for (const name of ["ls", "home"]) {
+        const refused = run(`node scratch/${name}.mjs`);
+        assert.equal(refused.exitCode, 2, `${name} (${feature ? "active feature" : "no feature"})`);
+        assert.match(refused.stderr, /GUARD-DEVPLAN-SCRATCH-SCRIPT-READ-OUTSIDE-ROOT/u, name);
+        assert.match(refused.stderr, /outside the project root/u, name);
+        assert.match(refused.stderr, /native Read tool/u, name);
+        assert.doesNotMatch(refused.stderr, /sign-intent|human-guard-override|planned/u, `${name}: no signature route is offered for a read`);
+      }
+      assert.match(run("node scratch/ls.mjs").stderr, /readdir\("\/etc"\)/u);
+      assert.equal(run("node scratch/ok.mjs").exitCode, 0, "a script reading only inside the root stays admitted");
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+});
+
+if (cases.length !== 9) throw new Error("G23 read/help case count drift");
 registerTestCaseCompletion({ cases, fd: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD ?? "3"), maxBytes: 65536 });

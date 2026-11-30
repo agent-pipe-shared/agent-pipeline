@@ -109,6 +109,14 @@ test("AC-7 (contract): the two structural rows match a fresh drive of their real
   assert.match(readyRow.reason, /returned action/u);
 });
 
+// C72 W1-G (AC-264 closest, Spec unchanged; intake row C16): the lifecycle row also names the first command of a session that is not ready yet, with the real paths.
+test("C72 W1-G (C16): the lifecycle-not-ready row names the exact inspection command that returns the next step", () => {
+  const readyRow = buildRepairMap({ rootDir: ROOT }).rows.find((row) => row.code === "GUARD-LIFECYCLE-NOT-READY");
+  const inspection = `node ${join(PLUGIN_ROOT, "scripts", "project-onboarding-v3.mjs")} inspect --root ${ROOT} --intent session`;
+  assert.ok(readyRow.reason.includes(inspection), readyRow.reason);
+  assert.equal(readyRow.command.length, 1, "the typed command list is unchanged");
+});
+
 test("AC-2/AC-3: kernel and author boundaries remain distinct while lifecycle names its narrow repair", () => {
   const map = buildRepairMap({ rootDir: ROOT });
   const neverOrAuthor = map.rows.filter((row) => row.liftable === "never" || row.liftable === "author-repair-required");

@@ -14,7 +14,7 @@ import { parseGuardCommand } from "../guard-command-grammar-core.mjs";
 import { PIPELINE_STATE_SCRIPT, SETTINGS_ALLOWLIST_MERGE_SCRIPT } from "./constants.mjs";
 import { isReadOnlyDiagnosticCommand, simpleWords } from "./shell-grammar.mjs";
 import { verdict } from "./verdict.mjs";
-import { SCRATCH_SCRIPT_PRODUCT_WRITE_CODE, SCRATCH_SCRIPT_WRITE_LANE, scratchScriptWriteOutcome } from "./scratch-script-write-scan.mjs";
+import { SCRATCH_SCRIPT_PRODUCT_WRITE_CODE, SCRATCH_SCRIPT_WRITE_LANE, scratchScriptReadRefusal, scratchScriptWriteOutcome } from "./scratch-script-write-scan.mjs";
 import { resolveSanctionedScriptInvocation } from "./sanctioned-args-scripts.mjs";
 import { inlineInterpreterFlag, opaqueInterpreterHint } from "./read-command-diagnosis.mjs";
 import { isSourceOwnedOwningVerificationControllerCommand, isSourceOwnedContinuityVerificationCommand, isExactObservedRunnerPermissionsPlannerAction, isExactObservedRunnerPermissionsRepairAction, isSanctionedLifecycleCommand, observedOnboardingCommandMatch, resolveBoundArtifactPublicationInvocation, sameNodeInterpreter, scriptHelpRefusalHint } from "./command-catalogue.mjs";
@@ -130,6 +130,9 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
       : (toolName === "PowerShell" ? powerShellScratchScript(command, root)
         : (words !== null && words.length >= 2 && sameNodeInterpreter(words[0], "node", root, dependencies) ? scratchScriptRelative(words[1], root, true) : null));
     if (scratchScript !== null) {
+      // C72 W1-G (B31): a script that reads a literal path outside the project root is refused as a READ (no override), whatever the dev-plan gate says; it narrows admission only.
+      const scratchRead = scratchScriptReadRefusal(scratchScript, root);
+      if (scratchRead !== null) return { ...scratchRead, planPath: null, lifecycleStatus: null };
       const scratchWrite = scratchScriptWriteOutcome(scratchScript, root);
       if (scratchWrite.block !== null) return { ...scratchWrite.block, planPath: null, lifecycleStatus: null };
       targets.push(...scratchWrite.targets);
@@ -198,11 +201,17 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
         // own candidate for it, such as `-p`, read like a file name), and name no PO override: reading needs none. Only a candidate that is the flag itself or the placeholder is
         // rewritten: a candidate that is a real path the program names (`src/foo.ts`) stays the File line.
         const flagLikeCandidate = candidate === ".pipeline-opaque-execution" || String(candidate).startsWith("-");
-        const inlineFlag = toolName === "Bash" && flagLikeCandidate && (lane === "opaque-script-execution" || lane === "opaque-interpreter-code") ? inlineInterpreterFlag(command, root) : null;
+        const opaqueLane = lane === "opaque-script-execution" || lane === "opaque-interpreter-code";
+        // C72 W1-G (C38): a composed command (`python3 -c ... | head`) and an option with a value in front of `-c` (`python3 -W ignore -c ...`) are inline programs too, and an option
+        // is never named as the file or as the product path: the refusal names the program the interpreter runs.
+        const inlineFlag = toolName === "Bash" && flagLikeCandidate && opaqueLane ? inlineInterpreterFlag(command, root, { composed: true }) : null;
+        const optionAsFile = toolName === "Bash" && opaqueLane && String(candidate).startsWith("-");
+        const programSubject = inlineFlag !== null ? `the inline program of \`${basename(String(command).trim().split(/\s+/u)[0] ?? "")} ${inlineFlag}\`` : "the program this command runs";
         const named = typeof result.reason === "string"
-          ? result.reason.replace(inlineFlag === null ? "File: .pipeline-opaque-execution" : `File: ${candidate}`, "File: none (the command runs inline code or a script outside this project, which this gate cannot inspect)")
+          ? result.reason.replace(inlineFlag === null && !optionAsFile ? "File: .pipeline-opaque-execution" : `File: ${candidate}`, "File: none (the command runs inline code or a script outside this project, which this gate cannot inspect)")
+            .replace(flagLikeCandidate && opaqueLane ? `"${candidate}" is a product path` : "\0", () => `${programSubject} is treated as a product path (the gate cannot inspect it)`)
           : result.reason;
-        const inlineRoute = inlineFlag !== null && typeof named === "string" ? `\nInline interpreter program: ${opaqueInterpreterHint(command, inlineFlag, root)}.` : "";
+        const inlineRoute = inlineFlag !== null && typeof named === "string" ? `\nInline interpreter program: ${opaqueInterpreterHint(command, inlineFlag, root, { composed: true })}.` : "";
         const reason = typeof named === "string"
           ? `${named}${note === null ? "" : `\n${note}`}${inlineRoute}${absoluteNode ? "\nUse the bare `node` (not an absolute path to it): `node scratch/<name>.mjs` is the admitted draft-phase scratch-script shape." : ""}${isDispatchBriefingDraftCall ? "\nDo NOT request a PO override for `dispatch-briefing.mjs` in draft: for a design review (`readiness-reviewer`), run `node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <repo> --feature <id> --prd <prd> --spec <spec>` (admitted in draft without an override; auto-fills `Ruleset-SHA`) or use the 7-character suffix of the preflight `version` as `Ruleset-SHA:`." : ""}`
           : named;

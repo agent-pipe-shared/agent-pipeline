@@ -5,7 +5,9 @@
 // cannot resolve to `scratch/` -- is treated as a write to that path by the same dev-plan decision the Edit tool meets. The scan is static and
 // bounded: a path built at run time through another module, a computed property name or an interpreter other than node is NOT covered; the
 // real boundary for those is host sandboxing (the same stated limit as control-plane-script-scan.mjs, whose bounded read this file reuses).
+import { homedir } from "node:os";
 import { isAbsolute, posix, relative, resolve, sep } from "node:path";
+import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS } from "./constants.mjs";
 import { gateConfig, loadManifest } from "../manifest.mjs";
 import { noActiveFeatureProductEditAdvisory } from "../guard-devplan-policy.mjs";
 import { readState } from "../pipeline-state-core.mjs";
@@ -13,6 +15,9 @@ import { readScriptForScan } from "./control-plane-script-scan.mjs";
 
 export const SCRATCH_SCRIPT_PRODUCT_WRITE_CODE = "GUARD-DEVPLAN-SCRATCH-SCRIPT-PRODUCT-WRITE";
 export const SCRATCH_SCRIPT_WRITE_LANE = "scratch-script-product-write";
+// C72 W1-G (B31): the same scan also reads the script for READ calls aimed at a literal path outside the project root.
+export const SCRATCH_SCRIPT_READ_OUTSIDE_CODE = "GUARD-DEVPLAN-SCRATCH-SCRIPT-READ-OUTSIDE-ROOT";
+export const SCRATCH_SCRIPT_READ_LANE = "scratch-script-read-outside-root";
 // A product path (not under any exempt prefix) standing for "a path the scan cannot resolve" in the shared dev-plan decision.
 export const UNRESOLVED_WRITE_PLACEHOLDER = "src/.pipeline-opaque-script-write";
 
@@ -24,6 +29,10 @@ const WRITE_APIS = {
 const NAMES = Object.keys(WRITE_APIS).join("|");
 const CALL = new RegExp(`(?<![\\w$])(${NAMES})(?:Sync)?\\s*\\(`, "gu");
 const BRACKET_CALL = new RegExp(`\\[\\s*['"\`](${NAMES})(?:Sync)?['"\`]\\s*\\]\\s*\\(`, "gu");
+// B31: API name (without the Sync suffix) -> the argument position that names a path the call READS. Only the first argument; `open` counts only without a write flag.
+const READ_NAMES = ["readFile", "readdir", "opendir", "createReadStream", "stat", "lstat", "readlink", "realpath", "access", "exists", "copyFile", "cp", "open"].join("|");
+const READ_CALL = new RegExp(`(?<![\\w$])(${READ_NAMES})(?:Sync)?\\s*\\(`, "gu");
+const READ_BRACKET_CALL = new RegExp(`\\[\\s*['"\`](${READ_NAMES})(?:Sync)?['"\`]\\s*\\]\\s*\\(`, "gu");
 const IDENT = "[A-Za-z_$][\\w$]*";
 const CHILD_PROCESS = /(?<![\w$])(?:node:)?child_process(?![\w$])|(?<![\w$])(?:execSync|execFileSync|spawnSync)\s*\(/u;
 const MAX_CANDIDATES = 12;
@@ -130,13 +139,13 @@ function collectBindings(text) {
   return bindings;
 }
 /** Local names that stand for a write API: `import { writeFileSync as put }`, `{ rm: remove }`, `const put = fs.writeFileSync`. */
-function collectAliases(text) {
+function collectAliases(text, names = NAMES) {
   const aliases = new Map();
   for (const pattern of [
-    new RegExp(`(?<![\\w$])(${NAMES})(?:Sync)?\\s+as\\s+(${IDENT})`, "gu"),
-    new RegExp(`(?<![\\w$])(${NAMES})(?:Sync)?\\s*:\\s*(${IDENT})\\s*[,}]`, "gu"),
+    new RegExp(`(?<![\\w$])(${names})(?:Sync)?\\s+as\\s+(${IDENT})`, "gu"),
+    new RegExp(`(?<![\\w$])(${names})(?:Sync)?\\s*:\\s*(${IDENT})\\s*[,}]`, "gu"),
   ]) for (const match of text.matchAll(pattern)) aliases.set(match[2], match[1]);
-  for (const match of text.matchAll(new RegExp(`(?:const|let|var)\\s+(${IDENT})\\s*=\\s*(?:[\\w$]+\\s*\\.\\s*)*(${NAMES})(?:Sync)?\\s*(?:;|\\r?\\n|$)`, "gu"))) aliases.set(match[1], match[2]);
+  for (const match of text.matchAll(new RegExp(`(?:const|let|var)\\s+(${IDENT})\\s*=\\s*(?:[\\w$]+\\s*\\.\\s*)*(${names})(?:Sync)?\\s*(?:;|\\r?\\n|$)`, "gu"))) aliases.set(match[1], match[2]);
   return aliases;
 }
 
@@ -165,6 +174,8 @@ function resolveExpression(expression, context, depth = 0) {
   if (template) return unescapeLiteral(template[1]);
   if (text === "process.cwd()") return ".";
   if (text === "__dirname" || text === "import.meta.dirname") return context.scriptDir;
+  // B31: the home directory is a known literal for a READ. It is deliberately not resolved for a write, where it stays unresolved and is refused as before.
+  if (context.readMode && /^(?:(?:os\s*\.\s*)?homedir\s*\(\s*\)|process\s*\.\s*env\s*\.\s*(?:HOME|USERPROFILE))$/u.test(text)) return homedir().replace(/\\/gu, "/");
   if (new RegExp(`^${IDENT}$`, "u").test(text)) {
     const bound = context.bindings.get(text);
     return bound === undefined ? null : resolveExpression(bound, context, depth + 1);
@@ -242,6 +253,69 @@ export function scanScratchScriptText(text, root, scriptRel = "scratch/x.mjs") {
   }
   if (CHILD_PROCESS.test(text)) add(UNRESOLVED_WRITE_PLACEHOLDER, "it runs a child_process command, whose effect the scan cannot see");
   return { candidates, notes };
+}
+
+/** @returns {string|null} the path as the script names it when it lies outside the project root (and outside the Pipeline plugin's own files), else null. */
+function outsideRootReadPath(value, root) {
+  const slashed = value.replace(/\\/gu, "/");
+  if (isAbsolute(value) || slashed.startsWith("/") || /^[A-Za-z]:\//u.test(slashed)) {
+    const absolute = resolve(value);
+    const within = (base) => { const rel = relative(resolve(base), absolute); return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)); };
+    return within(root) || BOUNDED_PIPELINE_ADDITIONAL_ROOTS.some(within) ? null : posix.normalize(slashed);
+  }
+  const normal = posix.normalize(slashed === "" ? "." : slashed);
+  return normal === ".." || normal.startsWith("../") ? normal : null;
+}
+
+/**
+ * C72 W1-G (B31): the read side of the same bounded static scan. A shell read outside the project root is refused (GUARD-READ-SCOPE-OUTSIDE-ROOT), so the admitted
+ * `node scratch/<name>.mjs` must not be the way around it. Only a path the scan can resolve statically counts (a literal, a once-bound name, `join`/`resolve` of those,
+ * the script's own directory, the home directory); a path taken from an argument or computed at run time is not covered, the same stated limit as the write scan.
+ * @returns {{reads:{api:string,path:string}[], notes:string[]}} one entry per distinct call and path (bounded), with one short note per finding.
+ */
+export function scanScratchScriptReads(text, root, scriptRel = "scratch/x.mjs") {
+  const reads = [];
+  const notes = [];
+  const context = { bindings: collectBindings(text), scriptDir: posix.dirname(scriptRel), readMode: true };
+  const sites = [];
+  for (const match of text.matchAll(READ_CALL)) sites.push({ api: match[1], open: match.index + match[0].length - 1 });
+  for (const match of text.matchAll(READ_BRACKET_CALL)) sites.push({ api: match[1], open: match.index + match[0].length - 1 });
+  const aliases = collectAliases(text, READ_NAMES);
+  if (aliases.size > 0) {
+    const names = [...aliases.keys()].map((name) => name.replace(/\$/gu, "\\$")).join("|");
+    for (const match of text.matchAll(new RegExp(`(?<![\\w$.])(${names})\\s*\\(`, "gu"))) sites.push({ api: aliases.get(match[1]), open: match.index + match[0].length - 1 });
+  }
+  for (const { api, open } of sites) {
+    const args = splitCallArgs(text, open)?.args;
+    if (!args || args[0] === undefined || (api === "open" && opensForWriting(args[1], context))) continue;
+    const value = resolveExpression(args[0], context);
+    const path = value === null ? null : outsideRootReadPath(value, root);
+    if (path === null || reads.some((read) => read.api === api && read.path === path) || reads.length >= MAX_CANDIDATES) continue;
+    reads.push({ api, path });
+    if (notes.length < 4) notes.push(`${api}(${JSON.stringify(path)}) reads "${path}", outside the project root`);
+  }
+  return { reads, notes };
+}
+
+/** Reads the script through the bounded shared reader and scans it for reads outside the root. @returns {null|{script:string,reads:object[],notes:string[]}} null when there is none (an unreadable script is the write scan's case). */
+export function scratchScriptReadOutsideRoot(scriptRel, root) {
+  const script = readScriptForScan(scriptRel, root);
+  if (script.status !== "ok") return null;
+  const found = scanScratchScriptReads(script.text, root, scriptRel);
+  return found.reads.length === 0 ? null : { script: scriptRel, ...found };
+}
+
+/**
+ * The lane's use of the read scan: a block verdict carried as a READ refusal (`helpHint`, so no signature route is planned or offered), whatever the dev-plan gate says,
+ * or null. It never admits anything the lane refuses today.
+ */
+export function scratchScriptReadRefusal(scriptRel, root) {
+  const found = scratchScriptReadOutsideRoot(scriptRel, root);
+  if (found === null) return null;
+  const text = `${SCRATCH_SCRIPT_READ_OUTSIDE_CODE}: The admitted scratch script "${found.script}" ${found.notes.join("; ")}. `
+    + "A script run as `node scratch/<name>.mjs` reads inside the project root only, the boundary a shell read has (GUARD-READ-SCOPE-OUTSIDE-ROOT). "
+    + "Read one exact file outside it with the native Read tool, or have a copy placed under docs/ or scratch/ and read that; a read needs no human override and none is offered.";
+  return { verdict: "block", reason: text, helpHint: text, feature: null, candidate: found.reads[0].path, lane: SCRATCH_SCRIPT_READ_LANE };
 }
 
 /** Reads the script through the bounded shared reader and scans it. @returns {null|{script:string,candidates:string[],notes:string[]}} null when nothing is to refuse. */

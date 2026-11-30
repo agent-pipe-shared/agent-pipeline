@@ -108,18 +108,21 @@ const POWERSHELL_INLINE_FLAG = /^-(?:command|c|encodedcommand|ec|e)$/iu;
  * redirect, else null. It only reads the command: it grants nothing, and the refusal it explains stays a refusal.
  * @returns {string|null}
  */
-export function inlineInterpreterFlag(command, root) {
+export function inlineInterpreterFlag(command, root, { composed = false } = {}) {
   if (typeof command !== "string" || command.trim() === "") return null;
   let parsed;
   try { parsed = parseGuardCommand(command, root, { platform: "linux" }); } catch { return null; }
-  if (parsed?.parseStatus !== "accepted" || parsed.segments.length !== 1
-    || parsed.operators.length !== 0 || parsed.redirects.length !== 0) return null;
+  // C72 W1-G (C38): `composed` also names the program of a command with a pipeline or a redirect (its first segment); the refusal it explains is a different lane's, so the read lane keeps the strict form.
+  if (parsed?.parseStatus !== "accepted" || (!composed && (parsed.segments.length !== 1
+    || parsed.operators.length !== 0 || parsed.redirects.length !== 0))) return null;
   const { executable, argv } = parsed.segments[0];
   const name = basename(String(executable).replaceAll("\\", "/")).toLowerCase().replace(/\.exe$/u, "");
   if (name === "node") return NODE_INLINE_FLAG.exec(argv[0] ?? "")?.[1] ?? null;
   if (name === "python" || name === "python3") {
-    for (const word of argv) {
+    for (let at = 0; at < argv.length; at += 1) {
+      const word = argv[at];
       if (word === "-c") return word;
+      if (word === "-W" || word === "-X") { at += 1; continue; } // python options that take the next word as their value
       if (!word.startsWith("-")) return null;
     }
     return null;
@@ -141,8 +144,8 @@ export const OPAQUE_INTERPRETER_HINT = "this starts an inline interpreter progra
  * C71 W14: the cause and the working routes of an inline interpreter program refusal, only for the flag `inlineInterpreterFlag` named for this command. Prose only; it grants nothing.
  * @returns {string|null}
  */
-export function opaqueInterpreterHint(command, flag, root) {
-  return typeof flag === "string" && inlineInterpreterFlag(command, root) === flag ? OPAQUE_INTERPRETER_HINT : null;
+export function opaqueInterpreterHint(command, flag, root, options = {}) {
+  return typeof flag === "string" && inlineInterpreterFlag(command, root, options) === flag ? OPAQUE_INTERPRETER_HINT : null;
 }
 
 /**
