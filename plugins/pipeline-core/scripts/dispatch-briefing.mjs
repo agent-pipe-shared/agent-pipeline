@@ -300,6 +300,14 @@ function claudeCallWarnings(pkg) {
   return [{ code: "DBG-MODEL-ALIAS-ONLY", message: `the configured model ${id} reaches the tool layer only as its family alias ${family}: the Agent tool's model parameter carries no full model id (MP-29), so the host runs the model that alias currently names` }];
 }
 
+// PO standing rule 2026-11-30: the deep tier is reserved for design latitude, authoring a new test suite or the verify, authoring guardrail / hook / canon text, and class-high risk.
+const DEEP_TIER_RESERVED_CLASSES = /design[ -]latitude|test[ -]suite|verify[ -]authorship|authors? (?:a |the )?(?:new )?(?:test|verify)|(?:guardrail|hook|canon)s?[ /,-]*(?:\w+[ /,-]+){0,3}authorship|class[ -]high|high[ -]risk/iu;
+/** Warning only, never a refusal: a goldfish-deep package whose model rationale (`modelWhy`) names none of the reserved classes. */
+export function deepTierWarnings(pkg) {
+  if (pkg?.agentType !== "goldfish-deep" || DEEP_TIER_RESERVED_CLASSES.test(String(pkg.modelWhy ?? ""))) return [];
+  return [{ code: "DBG-DEEP-TIER-UNJUSTIFIED", message: "the package asks for goldfish-deep and its modelWhy names none of the reserved classes (design latitude, authoring a new test suite or the verify, authoring guardrail / hook / canon text, class-high risk); the default is goldfish-implementor; repair: switch agentType to goldfish-implementor, or name the reserved class in modelWhy" }];
+}
+
 /** The D196 (R4) estimate warnings of build, as a pure function of the package and the binding's tool budget. */
 function estimateWarningsOf(pkg, budget) {
   const estimateWarnings = [];
@@ -374,7 +382,7 @@ export function buildDispatchBriefing(options, deps = {}) {
   };
   return {
     schema: BRIEFING_BUILD_SCHEMA, ok: true, dispatchId: pkg.id, path: options.out ?? null,
-    sha256: rendered.sha256, pipelineVersion: generated.pipelineVersion ?? null, rulesetIdentitySource: generated.rulesetIdentitySource ?? null, warnings: [...moduleScope.warnings, ...generated.warnings, ...packageAdvisories(pkg), ...estimateWarnings, ...(base === null ? [] : claudeCallWarnings(pkg))], dispatchCall, ...(generated.preDispatch === undefined ? {} : { preDispatch: generated.preDispatch }), ...(options.out === undefined ? { text: rendered.text } : {}),
+    sha256: rendered.sha256, pipelineVersion: generated.pipelineVersion ?? null, rulesetIdentitySource: generated.rulesetIdentitySource ?? null, warnings: [...moduleScope.warnings, ...generated.warnings, ...packageAdvisories(pkg), ...deepTierWarnings(pkg), ...estimateWarnings, ...(base === null ? [] : claudeCallWarnings(pkg))], dispatchCall, ...(generated.preDispatch === undefined ? {} : { preDispatch: generated.preDispatch }), ...(options.out === undefined ? { text: rendered.text } : {}),
   };
 }
 
@@ -467,7 +475,7 @@ export function probeDispatchReadiness(options, deps = {}) {
     else {
       const budget = skeletonToolBudget(generated.skeleton);
       try { decision = budgetDecision(pkg, budget); } catch (error) { failWith("tool-budget", error); }
-      warnings = [...moduleWarnings, ...generated.warnings, ...packageAdvisories(pkg), ...estimateWarningsOf(pkg, budget), ...(typeof generated.binding?.agentType === "string" ? claudeCallWarnings(pkg) : [])];
+      warnings = [...moduleWarnings, ...generated.warnings, ...packageAdvisories(pkg), ...deepTierWarnings(pkg), ...estimateWarningsOf(pkg, budget), ...(typeof generated.binding?.agentType === "string" ? claudeCallWarnings(pkg) : [])];
       if (decision !== null && calibration !== null && findings.length === 0) {
         try { renderGoldfishBriefing(pkg, generated, calibration, decision); } catch (error) { failWith("render", error); }
       } else if (findings.length > 0 || decision === null || calibration === null) skipped.push("render");

@@ -4,7 +4,7 @@
 import {lstatSync,realpathSync} from 'node:fs';
 import {isAbsolute,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {observeGovernanceScope,governanceScopeFailureDiagnostic} from '../lib/governance-scope.mjs';
+import {observeGovernanceScope,governanceScopeFailureDiagnostic,governanceScopeStatusText} from '../lib/governance-scope.mjs';
 import {isDirectInvocation} from '../lib/entrypoint.mjs';
 import {normalizeRootArgument} from '../lib/root-argument.mjs';
 const exact=(v,keys)=>v!==null&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).sort().join('|')===[...keys].sort().join('|');
@@ -43,7 +43,7 @@ export function diagnoseGovernanceScope({rootDir},{observeGovernanceScopeFn=obse
   const base={schema:'pipeline.governance-scope-diagnosis.v1',status:'unavailable',root:rootDir,governanceScope:null,cause:null,topologyDiagnostic:null,authority:false,mutation:false,pipelineWorkPerformed:false};
   try{const scope=observeGovernanceScopeFn({rootDir});if(!validScope(scope))return base;
     const diagnostic=governanceScopeFailureDiagnosticFn(scope);
-    return {...base,status:'observed',governanceScope:scope,...(validDiagnostic(diagnostic)?diagnostic:{})};
+    return {...base,status:'observed',governanceScope:scope,statusText:governanceScopeStatusText(scope).text,...(validDiagnostic(diagnostic)?diagnostic:{})};
   }catch{return base;}
 }
 export function run(argv=process.argv.slice(2),deps={}){

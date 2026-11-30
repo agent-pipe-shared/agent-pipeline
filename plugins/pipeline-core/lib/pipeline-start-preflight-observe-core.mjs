@@ -22,7 +22,7 @@ import { inspectArchitectureDecisionContinuity } from "./architecture-decision-c
 import { ProjectOnboardingReadyError, requireProjectOnboardingReady } from "./project-onboarding-ready-gate.mjs";
 import { observeCodexPublicCoreIdentity, observePublicCoreIdentity } from "./public-core-observation.mjs";
 import { RULESET_SOURCE_SCHEMA } from "./ruleset-source.mjs";
-import { observeGovernanceScope, governanceScopeFailureDiagnostic, governanceScopeDiagnosticAction, readGovernanceEnrollmentRetirement } from "./governance-scope.mjs";
+import { observeGovernanceScope, governanceScopeFailureDiagnostic, governanceScopeDiagnosticAction, governanceScopeStatusText, readGovernanceEnrollmentRetirement } from "./governance-scope.mjs";
 import { deps as onboardingDeps, observeUninstalledState } from "./project-onboarding-v3-core.mjs";
 import { observeAntigravityLoadedTopologyWithWiring as observeAntigravityLoadedTopology } from "./antigravity-topology-refresh-host.mjs";
 import { assessWindowsAuthorityReadiness } from "./windows-authority-readiness.mjs";
@@ -194,6 +194,8 @@ export function observePipelineStartPreflight(rawOptions = {}) {
       schema: SCHEMA, statusScope: "pipeline-governance-activation",
       status: state === "inactive" ? "pipeline-governance-inactive" : state === "declined" ? "pipeline-governance-declined" : "pipeline-governance-unverifiable",
       governanceScope: validScope ? governanceScope : null,
+      // C73 G7c (G10a): the one typed sentence per scope state; an invalid observation reads as unverifiable-active, never as active.
+      statusText: governanceScopeStatusText(validScope ? governanceScope : null).text,
       ...(diagnostic ? { cause: diagnostic.cause, topologyDiagnostic: diagnostic.topologyDiagnostic } : {}),
       // G20-45: the question the agent relays verbatim, naming every step the user's yes covers (and what it does not), plus the
       // action that records the answer with its verbatim quote. Only for the inactive project the hint is allowed for.

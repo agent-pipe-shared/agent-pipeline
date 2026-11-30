@@ -406,11 +406,14 @@ function childTranscriptSummary(runner, chunks) {
 }
 
 function childEntry(childId, agentType, spawnDepth, span, summary) {
-  return {
+  const entry = {
     childId, agentType, spawnDepth,
     startTurnIndex: span.start, endTurnIndex: span.end,
     transcript: summary.transcript, usage: summary.usage,
   };
+  // C73 G7c (G9a follow-up): the parsed records travel non-enumerable, so the audit can count the child's refusals and tool calls while no export or JSON.stringify of the entry ever carries them.
+  Object.defineProperty(entry, "records", { value: summary.records, enumerable: false });
+  return entry;
 }
 
 function sortedChildren(children) {
@@ -754,9 +757,10 @@ export function auditRunnerTranscripts({ sessionId, fromLine = 1, maxLines = AUD
     const stamps = records.map(recordTimestampMs).filter((ms) => ms !== null);
     return { records, firstMs: stamps.length > 0 ? stamps[0] : null, mtimeMs: snapshot.identity.mtimeMs, filePath: snapshot.segment.filePath };
   }).sort(compareSegments);
-  const digest = auditDigest(runner, segments.flatMap((segment) => segment.records), { fromLine, maxLines });
+  const digest = auditDigest(runner, segments.flatMap((segment) => segment.records), { fromLine, maxLines },
+    Array.isArray(described.childSessions) ? described.childSessions.map((child) => child.records) : []);
   const children = Array.isArray(described.childSessions) ? described.childSessions.slice(0, AUDIT_LIST_CAP)
-    .map((child) => ({ childId: child.childId, agentType: child.agentType, recordCount: child.transcript.recordCount, firstTimestamp: child.transcript.firstTimestamp, lastTimestamp: child.transcript.lastTimestamp })) : described.childSessions;
+    .map((child) => ({ childId: child.childId, agentType: child.agentType, recordCount: child.transcript.recordCount, firstTimestamp: child.transcript.firstTimestamp, lastTimestamp: child.transcript.lastTimestamp, usage: child.usage })) : described.childSessions;
   return {
     schema: SCHEMA, status: "available", runner, sessionId, current: markCurrent(sessionId),
     summary: { ...digest.summary, segmentCount: described.segmentCount, turnCount: described.turns.count, firstTimestamp: described.firstTimestamp, lastTimestamp: described.lastTimestamp,

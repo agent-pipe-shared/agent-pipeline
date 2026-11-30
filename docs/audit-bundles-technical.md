@@ -100,8 +100,11 @@ entries, each turned into an `approval-proofs:<kind>` gap item (item shape
 `{item, status, code, bundlePath}`, `status` `gap`, a null `bundlePath`). The
 close takes them from `collectAuditProofs` through `auditApprovalGaps`
 (`lib/audit-proof-collection.mjs`): a chat-mode plan approval
-(`CHAT-ATTRIBUTION-ONLY`), a human-guard override capability (`CHAT-ATTRIBUTION-ONLY` when
-every capability is a chat attribution, otherwise `PROOF-NOT-RETAINED-IN-CAPABILITY`)
+(`CHAT-ATTRIBUTION-ONLY`), a human-guard override capability that kept no proof in the
+override ledger (`CHAT-ATTRIBUTION-ONLY` when every capability is a chat attribution,
+otherwise `PROOF-NOT-RETAINED-IN-CAPABILITY`; a signed override keeps its verified public proof, the five public fields only, in the
+`authorized` event of the override ledger, whichever runner armed it, and is carried under
+`proofs/`, not named as a gap)
 and a proof that is not carriable (`PROOF-NOT-CARRIABLE`). Only the name of an
 absence is carried, never a record of the private store; nothing blocks, no
 status is stored, and the verifier is unchanged, so a bundle built before this
@@ -122,8 +125,9 @@ proof exists whose signed digest equals that binding, it verifies against the
 project's key directory and trust anchor with a registered human key, and it was
 consumed once. Verdicts: `traced`; `attribution-only` (a chat-mode approval, an
 attribution record and not proof); `untraceable` with the exact break (exit 1).
-It never signs, never consumes a proof and never approves anything. Records that
-the stores do not retain a proof for are reported as untraceable with their
+It never signs, never consumes a proof and never approves anything. A signed override
+keeps its verified public proof in the override ledger and traces; only a record
+the stores retain no proof for is reported as untraceable with its
 reason code (`PROOF-NOT-RETAINED-IN-CAPABILITY`, `PLAN-PROOF-NOT-RETAINED`,
 `DESIGN-INTENT-NOT-RECONSTRUCTIBLE`); publication, release-preflight and briefed
 test authorizations are named as not enumerated in every result.
