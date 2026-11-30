@@ -50,6 +50,8 @@ const SHAPE_DISPOSITION = [
   // same row (rg --files, rg -C N) are admitted by the dialect like Bash (E7); the C21 case below asserts both halves.
   { bashOnly: "grep and ls are not PowerShell commands (the rg forms of the row are admitted by the dialect, E7)" },
   { bashOnly: "a dollar sign is refused outright in the dialect, quoted or not, because PowerShell expands it" },
+  // C73 G7a (9th row, blob-hash pipeline from C73 R1/S7c): a pipe, and git cat-file | sha256sum is a Bash pipeline of text.
+  { bashOnly: "a PowerShell pipeline passes objects, not text; the dialect admits no pipe at all" },
 ];
 
 test("every shape of the Bash grammar table has a disposition, and a Bash-only shape is refused by the PowerShell dialect", () => withRoot(({ root, ps }) => {
@@ -125,16 +127,18 @@ test("sanctioned scripts: --help and the plan, inspect and binding verbs are adm
     state("continuity-authority-revision-plan", "--proposal-file", "scratch/p.json"),
     `node ${scripts("dispatch-briefing.mjs")} binding --dispatch-id C19C-X --item some-item --agent-type goldfish-deep --model-id claude-sonnet-5-5 --check lib/x.test.mjs`,
     `node ${scripts("dispatch-briefing.mjs")} --help`, `node ${HUMAN_OVERRIDE_SCRIPT} --help`,
+    state("approve-plan", "--help"), // C73 G7a: admitted on purpose since C72b G1 (PIPELINE_STATE_HELP_VERBS); it prints the usage and never runs the verb
   ];
   for (const command of admittedWhenReady) assert.equal(ps(command).exitCode, 0, command);
   // readiness is what differs: the Bash grammar table admits `pipeline-state inspect` and `pipeline-state --help` before readiness too (and so does the
   // dialect, through the same isSanctionedLifecycleCommand); every other route above exists only in a ready session
   // QG-04 restated (PO 2026-11-09): a sanctioned script's --help is admitted before onboarding too; a verb's own --help stays ready-only.
-  const beforeReadiness = [state("inspect"), state("--help"), `node ${scripts("dispatch-briefing.mjs")} --help`, `node ${HUMAN_OVERRIDE_SCRIPT} --help`];
+  // C73 G7a: the C72b G1 admission of a pipeline-state verb's own --help (PIPELINE_STATE_HELP_VERBS) holds in every lifecycle state, so approve-plan --help is admitted before readiness as well.
+  const beforeReadiness = [state("inspect"), state("--help"), `node ${scripts("dispatch-briefing.mjs")} --help`, `node ${HUMAN_OVERRIDE_SCRIPT} --help`, state("approve-plan", "--help")];
   for (const command of beforeReadiness) assert.equal(ps(command, NOT_READY).exitCode, 0, `not ready: ${command}`);
   for (const command of admittedWhenReady.filter((entry) => !beforeReadiness.includes(entry))) assert.equal(ps(command, NOT_READY).exitCode, 2, `not ready: ${command}`);
   for (const refused of [
-    state("configure-verify", "--verify-command", "\"node --test\""), state("approve-push", "--commit", "abc"), state("approve-plan", "--help"),
+    state("configure-verify", "--verify-command", "\"node --test\""), state("approve-push", "--commit", "abc"), state("approve-plan"),
     state("continuity-authority-revision-apply"), state("continuity-result-bootstrap-apply"),
     `node ${scripts("foreign.mjs")} --help`, `node ${join("docs", "a.md")} --help`, `node ${scripts("dispatch-briefing.mjs")} build --dispatch-id x`,
     `node ${PIPELINE_STATE_SCRIPT} inspect | Out-String`, `node ${PIPELINE_STATE_SCRIPT} --help $env:HOME`,

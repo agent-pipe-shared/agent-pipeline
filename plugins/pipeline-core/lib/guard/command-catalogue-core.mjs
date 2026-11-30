@@ -644,3 +644,61 @@ export function sanctionedRoutineRepairArgs(args, root) {
   if (kind === "heal") return positional.length === 0 && values.size === 2 && !booleans.has("--started");
   return positional.length === 0 && values.size === 2 && booleans.size === 0;
 }
+
+// C73 G7a (AC-264): the verbs C73 added, each admitted by the exact flags of its own parser (scripts/prepare-dispatch.mjs, scripts/usage-ledger.mjs) and nothing wider.
+// readFlagsStrict reads `--flag value` pairs and bare switches in any order; a repeated flag, an unknown flag, a bare word or a missing value refuses the whole command.
+function readFlagsStrict(args, from, { valued, switches }) {
+  const values = new Map(), seenSwitches = new Set();
+  for (let index = from; index < args.length; index += 1) {
+    const token = args[index];
+    if (switches.includes(token)) { if (seenSwitches.has(token)) return null; seenSwitches.add(token); continue; }
+    const value = args[index + 1];
+    if (!valued.includes(token) || values.has(token) || typeof value !== "string" || value === "" || value.startsWith("--")) return null;
+    values.set(token, value);
+    index += 1;
+  }
+  return { values, switches: seenSwitches };
+}
+const C73_REL_PATH = (value) => typeof value === "string" && value.length > 0 && value.length <= 300 && !value.startsWith("-") && !value.startsWith("/") && !/^[A-Za-z]:/u.test(value)
+  && !/[\u0000-\u001f\u007f\\]/u.test(value) && !value.split("/").some((part) => part === "" || part === "." || part === "..");
+const C73_IDENT = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/u;
+const C73_LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+
+/** `usage-ledger.mjs --run --root <root> [--runner claude|codex|antigravity] [--json]` (G9a run mode, read-only). */
+export function sanctionedUsageLedgerRunArgs(args, root) {
+  const flags = readFlagsStrict(args, 0, { valued: ["--root", "--runner"], switches: ["--run", "--json"] });
+  return flags !== null && flags.switches.has("--run") && flags.values.get("--root") === root && (!flags.values.has("--runner") || VALID_RUNNERS.has(flags.values.get("--runner")));
+}
+
+/**
+ * `prepare-dispatch.mjs wave --root <root> --dir scratch/<dir> [--no-goldfish-running]` and
+ * `prepare-dispatch.mjs critic-round prepare ... --delta --delta-input <path> [--commit] [--confirm-full-round] --label <name> -- <check>`.
+ * Returns false for every other verb, so the caller falls through to the design-review shape.
+ */
+export function sanctionedPrepareDispatchRoundArgs(args, root) {
+  if (args[0] === "wave") {
+    const flags = readFlagsStrict(args, 1, { valued: ["--root", "--dir"], switches: ["--no-goldfish-running"] });
+    return flags !== null && flags.values.get("--root") === root && C73_REL_PATH(flags.values.get("--dir")) && flags.values.get("--dir").startsWith("scratch/");
+  }
+  if (args[0] !== "critic-round" || args[1] !== "prepare") return false;
+  const split = args.indexOf("--");
+  if (split < 0) return false;
+  const check = args.slice(split + 1);
+  // The check is run by the delta driver: `node` and plain repository-relative words only (no inline code, no absolute or parent path, no shell metacharacter).
+  if (check.length < 2 || check.length > 16 || check[0] !== "node" || ["-e", "-p", "--eval", "--print"].includes(check[1])) return false;
+  if (!check.slice(1).every((word) => /^[A-Za-z0-9._=:@/-]+$/u.test(word) && !word.startsWith("/") && !word.split("/").includes(".."))) return false;
+  // A test run (`node --test ...`) or a script of the repository; a script the caller just wrote under scratch/ or .claude/ is not a check this lane runs and commits behind.
+  if (!check[1].startsWith("--test") && (!check[1].endsWith(".mjs") || check[1].startsWith("scratch/") || check[1].startsWith(".claude/"))) return false;
+  if (check.slice(1).some((word) => word.startsWith("scratch/") || word.startsWith(".claude/")) && !check[1].startsWith("--test")) return false;
+  const flags = readFlagsStrict(args.slice(0, split), 2, {
+    valued: ["--root", "--spec", "--base", "--candidate", "--model-id", "--effort", "--label", "--delta-input", "--session-label", "--agent-type", "--route-id", "--adapter", "--provider"],
+    switches: ["--delta", "--commit", "--confirm-full-round"],
+  });
+  if (flags === null || !flags.switches.has("--delta") || flags.values.get("--root") !== root) return false;
+  const { values } = flags;
+  return ["--spec", "--base", "--candidate", "--delta-input", "--label"].every((flag) => values.has(flag))
+    && C73_REL_PATH(values.get("--spec")) && C73_REL_PATH(values.get("--delta-input")) && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/u.test(values.get("--base")) && !values.get("--base").includes("..")
+    && /^[a-f0-9]{40,64}$/u.test(values.get("--candidate")) && C73_LABEL.test(values.get("--label"))
+    && ["--model-id", "--session-label", "--agent-type", "--route-id", "--adapter", "--provider"].every((flag) => !values.has(flag) || C73_IDENT.test(values.get(flag)))
+    && (!values.has("--effort") || ["low", "medium", "high", "xhigh", "max"].includes(values.get("--effort")));
+}

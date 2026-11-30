@@ -40,7 +40,19 @@ export { PASSIVE_READ_CREDENTIAL_ROOTS };
  * a command matching this test. Reading that off is not a second parser: no tokenization, no
  * admission decision, no possible drift from what the real parser already concluded.
  */
-export function rejectedGrammarElement(code, command, parsed, root) {
+/**
+ * C73 G7a (AG1): Antigravity on Windows runs its shell tool in PowerShell 5.1, where `a && b` is a parser error in the host shell itself (only PowerShell 7 has the operator), so an
+ * admitted `&&` chain would fail there after the guard let it through. The hook process of that host is `guard-lifecycle-ready.mjs --runner antigravity` on win32; the
+ * test seam is `options.platform` / `options.runner`. Every other host keeps the chain.
+ */
+function hostRefusesAndChain(options = {}) {
+  const argv = options.argv ?? process.argv;
+  // The guard runs either as its own process (`guard-lifecycle-ready.mjs --runner antigravity`) or in the adapter's process (`antigravity-pretool-guard.mjs`, ADR-0127 in-process evaluation).
+  const runner = options.runner ?? (argv.includes("--runner") ? argv[argv.indexOf("--runner") + 1] : /(?:^|[\\/])antigravity-pretool-guard(?:-[a-z0-9-]+)?\.mjs$/u.test(String(argv[1] ?? "")) ? "antigravity" : undefined);
+  return (options.platform ?? process.platform) === "win32" && runner === "antigravity";
+}
+
+export function rejectedGrammarElement(code, command, parsed, root, options = {}) {
   if (code === "GUARD-REDIRECT-UNAPPROVED" && parsed.redirects.length > 0) {
     const redirect = parsed.redirects[0];
     const token = redirect.fd === 2 ? "2>" : redirect.direction;
@@ -54,6 +66,9 @@ export function rejectedGrammarElement(code, command, parsed, root) {
     // one segment is not independently admitted gets a specific, actionable reason instead of
     // falling through to the generic messages below (which would say nothing at all: none of
     // \n/\r/\0 need be present for this shape).
+    if (hostRefusesAndChain(options) && splitTopLevelAndChain(command) !== null) {
+      return "an \"&&\" chain: this Antigravity host runs PowerShell 5.1, where \"&&\" is a parser error; send each segment as its own tool call (separate calls)";
+    }
     const chainFault = typeof root === "string" ? rejectedAndChainSegment(command, root) : null;
     if (chainFault) {
       return `"&&"-chain segment ${chainFault.position} of ${chainFault.total} `
@@ -179,9 +194,10 @@ function deniedParseElement(command, root) {
  * (guard-command-grammar.mjs, out of this dispatch's scope) -- GUARD-PARSE-UNSUPPORTED, with
  * rejectedAndChainSegment() (below) naming which exact segment failed and why.
  */
-export function isBoundedReadOnlyAndChain(command, root, extraRoots = []) {
+export function isBoundedReadOnlyAndChain(command, root, extraRoots = [], options = {}) {
   const parts = splitTopLevelAndChain(command);
   if (!parts) return false;
+  if (hostRefusesAndChain(options)) return false;
   return parts.every((part) => isChainSegmentAdmitted(part, root, extraRoots));
 }
 

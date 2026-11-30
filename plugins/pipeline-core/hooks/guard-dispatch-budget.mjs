@@ -494,7 +494,7 @@ function recordOrchestratorObservation(commonDir, record, dependencies) {
  * the refusal. The recipient is a Critic only when its own counter says so; an unknown id is untouched. It runs BEFORE the orchestrator exemption, because a resume is sent by the
  * orchestrator. Claude fires this only where hooks.json matches the SendMessage tool name (the payload shape tool_input.to and message is assumed, not proven live).
  */
-function criticResumeRefusal(input, commonDir, dependencies) {
+function criticResumeRefusal(input, commonDir, dependencies, rootDir) {
   const toolInput = input?.tool_input;
   const target = [toolInput?.to, toolInput?.agent_id, toolInput?.agentId, toolInput?.recipient].find((value) => typeof value === "string" && value !== "");
   if (!isValidGrantAgentId(target)) return null;
@@ -515,7 +515,10 @@ function criticResumeRefusal(input, commonDir, dependencies) {
       : repairSpent ? null : criticRepairText({ digest: grant.summary.digest, code: repairCode });
   const message = toolInput.message ?? toolInput.content ?? toolInput.text;
   if (expected !== null && message === expected) return null;
-  return verdict(2, `BLOCKED (guard-dispatch-budget, plugin pipeline-core): ${criticResumeRefusalText({ agentId: target, expected, repairSpent })}\n`);
+  // C73 G7a: the refusal prints the exact grant line (script, root, agent id, the headroom that is really left); the counter holds the cap the headroom is computed from. A counter without both caps prints none.
+  const headroom = Number.isSafeInteger(counter.baseCalls) && Number.isSafeInteger(counter.maxTurns) ? Math.max(0, dispatchGrantHeadroom(counter.baseCalls, counter.maxTurns) - grant.calls) : 0;
+  const grantLine = grantCommandLine({ scriptPath: join(resolveAgentPluginRoot(rootDir, dependencies), "scripts", "dispatch-budget-grant.mjs"), rootDir, agentId: target, headroom });
+  return verdict(2, `BLOCKED (guard-dispatch-budget, plugin pipeline-core): ${criticResumeRefusalText({ agentId: target, expected, repairSpent, grantLine })}\n`);
 }
 
 /** C33-CRR1: whether the repair grant of this digest was already announced to the Critic (it acted on the repair), read from the `.announced` marker the grant notice writes. An unreadable marker means not spent. */
@@ -578,7 +581,7 @@ export function evaluateDispatchBudgetGuard(input, options = {}) {
   }
 
   if (String(input?.tool_name ?? "") === "SendMessage") {
-    const resumeRefusal = criticResumeRefusal(input, commonDir, options);
+    const resumeRefusal = criticResumeRefusal(input, commonDir, options, rootDir);
     if (resumeRefusal !== null) return resumeRefusal;
   }
 

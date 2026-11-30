@@ -15,7 +15,7 @@ import { exactRoot, simpleWords } from "./shell-grammar.mjs";
 import { isNodeInterpreterWord, relativeUnderRoot, sameNativePath, samePathSpelling } from "../path-spelling.mjs";
 import { resolveSanctionedScriptInvocation, sanctionedDispatchRecordAttestedWriterArgs, sanctionedDocReaderCourseArgs, sanctionedDriverArgs, sanctionedHumanOverrideArgs, sanctionedMigrationArgs, sanctionedOnboardingConsentMarkArgs, sanctionedPipelineStateArgs, sanctionedPoProfileRepairArgs, sanctionedProjectAuthorityMigrationArgs, sanctionedPushInitArgs, sanctionedScratchSweepRemoveArgs, sanctionedSessionCleanupArgs, sanctionedSessionCriticFinalizerArgs, sanctionedTranscriptRecoveryArgs } from "./sanctioned-args-scripts.mjs";
 import { sanctionedOnboardingArgs } from "./sanctioned-args-onboarding.mjs";
-import { auditPackRequest, humanApprovalTraceArgs, sanctionedAnalysisRunArgs, sanctionedAntigravityNativeDispatchPrepareArgs, sanctionedArchitectureAdoptionToolArgs, sanctionedArchitectureBaselineArgs, sanctionedBindAdrProposalsArgs, sanctionedCodexNativeDispatchPrepareArgs, sanctionedCreateAdrArgs, sanctionedDesignCourseArgs, sanctionedDesignReviewReceiptArgs, sanctionedDispatchRecoveryArgs, sanctionedModelRoleBootstrapArgs, sanctionedModelRoleDispatchSelectArgs, sanctionedPhoenixRevisionArgs, sanctionedRegisterFeaturePackageArgs, sanctionedRoutineRepairArgs } from "./command-catalogue-core.mjs";
+import { auditPackRequest, humanApprovalTraceArgs, sanctionedAnalysisRunArgs, sanctionedAntigravityNativeDispatchPrepareArgs, sanctionedArchitectureAdoptionToolArgs, sanctionedArchitectureBaselineArgs, sanctionedBindAdrProposalsArgs, sanctionedCodexNativeDispatchPrepareArgs, sanctionedCreateAdrArgs, sanctionedDesignCourseArgs, sanctionedDesignReviewReceiptArgs, sanctionedDispatchRecoveryArgs, sanctionedModelRoleBootstrapArgs, sanctionedModelRoleDispatchSelectArgs, sanctionedPhoenixRevisionArgs, sanctionedPrepareDispatchRoundArgs, sanctionedRegisterFeaturePackageArgs, sanctionedRoutineRepairArgs, sanctionedUsageLedgerRunArgs } from "./command-catalogue-core.mjs";
 
 export { FITNESS_EVALUATION_MODES, auditPackRequestPath } from "./command-catalogue-core.mjs";
 
@@ -130,7 +130,7 @@ const BOTH_HELP_FLAGS = ["--help", "-h"], LONG_HELP_FLAG = ["--help"];
 export const SCRIPTS_ANSWERING_HELP = new Map([
   // Candidate 33: audit-bundle, critic-split-merge, finish-feature and usage-ledger gained a help branch of their own (commit 48ca10b0a: --help and -h print the usage and exit zero),
   // so they are listed here; audit-bundle and finish-feature leave the list below (a script is on one list only).
-  ...["antigravity-native-dispatch-prepare", "architecture-adoption", "architecture-baseline", "architecture-fitness", "architecture-measure", "audit-bundle", "audit-index", "audit-proof-followup", "bind-adr-proposals", "check-evidence-drift", "codex-native-dispatch-prepare", "commit-pipeline-owned", "create-adr", "critic-bare", "critic-dispatch-preflight", "critic-split-merge", "design-review-receipt", "dispatch-briefing", "dispatch-budget-grant", "dispatch-model-exception", "finish-feature", "land-wave", "maintenance-red-check", "module-slice-proposal", "onboarding-init",
+  ...["antigravity-native-dispatch-prepare", "architecture-adoption", "architecture-baseline", "architecture-fitness", "architecture-measure", "audit-bundle", "audit-index", "audit-proof-followup", "bind-adr-proposals", "check-evidence-drift", "codex-native-dispatch-prepare", "commit-pipeline-owned", "create-adr", "critic-bare", "critic-delta-round", "critic-dispatch-preflight", "critic-split-merge", "design-review-receipt", "dispatch-briefing", "dispatch-budget-grant", "dispatch-model-exception", "finish-feature", "land-wave", "maintenance-red-check", "module-slice-proposal", "onboarding-init",
     "pipeline-state", "prepare-dispatch", "plan-runtime-projection-v2", "plan-runtime-projection-v3", "po-human-approval", "project-authority-migration", "project-onboarding-v3", "project-uninstall", "proof-wait",
     "publication-readback", "push-init", "report-interruptions", "runner-profile-migration-v2", "runner-profile-migration-v3", "runner-switch", "scratch-sweep", "security-scan", "settings-allowlist-merge", "slice-queue", "toolchain-defer", "usage-ledger", "v3-bootstrap-authority",
     "validate-runner-profiles-v2", "wait-host-commit"].map((name) => [`${name}.mjs`, BOTH_HELP_FLAGS]),
@@ -268,7 +268,8 @@ function sanctionedPrepareDispatchDesignReviewArgs(args, root) {
 
 // C72b G1: the browser-evidence capability check is read-only by its own header (it probes an installed Playwright package and its Chromium launch; it installs and downloads nothing).
 // Exactly unique `--root <this root>`, `--required-evidence <class>` and `--fallback-evidence <class>` pairs, in any order, none required: the script's own parser (parseBrowserEvidencePreflightArgs).
-const BROWSER_EVIDENCE_PREFLIGHT_SCRIPT = fileURLToPath(new URL("../../scripts/browser-evidence-preflight.mjs", import.meta.url));
+const USAGE_LEDGER_SCRIPT = fileURLToPath(new URL("../../scripts/usage-ledger.mjs", import.meta.url));
+const BROWSER_EVIDENCE_PREFLIGHT_SCRIPT =fileURLToPath(new URL("../../scripts/browser-evidence-preflight.mjs", import.meta.url));
 const BROWSER_EVIDENCE_CLASS = /^(?:static|offline-behaviour|browser-e2e)$/u; // the script's BROWSER_EVIDENCE_CLASSES; the pin lifecycle-refusals-admit-pipeline-reads.test.mjs compares both
 function sanctionedBrowserEvidencePreflightArgs(args, root) {
   if (args.length % 2 !== 0) return false;
@@ -327,7 +328,8 @@ function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
   if (script === CHECK_PRIVATE_IDENTIFIERS_SCRIPT || script === CHECK_PO_GATE_AUTHORITY_SCRIPT) return args.length === 2 && exactRoot(args, root, 0);
   if (script === BROWSER_EVIDENCE_PREFLIGHT_SCRIPT) return sanctionedBrowserEvidencePreflightArgs(args, root);
   if (script === DESIGN_REVIEW_RECEIPT_SCRIPT) return sanctionedDesignReviewReceiptArgsWithStage(args, root);
-  if (script === PREPARE_DISPATCH_SCRIPT) return sanctionedPrepareDispatchDesignReviewArgs(args, root);
+  if (script === PREPARE_DISPATCH_SCRIPT) return sanctionedPrepareDispatchRoundArgs(args, root) || sanctionedPrepareDispatchDesignReviewArgs(args, root);
+  if (script === USAGE_LEDGER_SCRIPT) return sanctionedUsageLedgerRunArgs(args, root); // C73 G7a: the run mode only; the other usage-ledger forms stay refused (--help is answered above)
   if (script === REGISTER_FEATURE_PACKAGE_SCRIPT) return sanctionedRegisterFeaturePackageArgs(args, root);
   if (script === ARCHITECTURE_BASELINE_SCRIPT) return sanctionedArchitectureBaselineArgs(args, root);
   if (script === CREATE_ADR_SCRIPT) return sanctionedCreateAdrArgs(args, root);

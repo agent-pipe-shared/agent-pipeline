@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { writeTargetPath } from "../tool-write-target.mjs";
 import { isProjectWritePath } from "./path-containment.mjs";
 import { isSessionCapabilityFailurePhase } from "../codex-onboarding-capabilities.mjs";
-import { placeholder, renderHumanCopySafeCommand } from "../copy-safe-command.mjs";
+import { inSessionShellPlatform, placeholder, renderHumanCopySafeCommand } from "../copy-safe-command.mjs";
 import { consumeHumanGuardOverride, humanGuardRouteUnavailableReason, recordHumanGuardDenial } from "../human-guard-override.mjs";
 import { denialsDeclareNoOverride } from "../human-guard-override-c34-2-core.mjs";
 import { readHumanApprovalMode } from "../critical-human-proof-policy.mjs";
@@ -228,7 +228,8 @@ function overrideRoute(code, reason, subject, root, toolName, toolInput, depende
         // Render only the request-bound plan action here. Its JSON supplies a
         // mode-specific nextAction; the signature preparation result supplies
         // the attended external sign-intent action and the in-session proof step.
-        const inSessionPlatform = toolName === "PowerShell" ? "powershell" : "posix";
+        // C73 G7a: a Windows host never gets the POSIX form, whatever its shell tool is called (Antigravity run_command, Codex shell); `dependencies.hostPlatform` is the test seam.
+        const inSessionPlatform = inSessionShellPlatform({ toolName, hostPlatform: dependencies.hostPlatform });
         const planCommand = renderHumanCopySafeCommand({
           label: "plan",
           executable: process.execPath,

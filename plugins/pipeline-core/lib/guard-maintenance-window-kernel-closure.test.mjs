@@ -211,6 +211,8 @@ const DYNAMIC_IMPORT_EDGES = {
       "./guard-gate-strength.mjs", "./guard-worktree-isolation.mjs", "./guard-git.mjs", "./guard-push.mjs", "./guard-dispatch.mjs",
     ],
   }, "../lib/governance-scope.mjs", "../lib/authority-trace-hook.mjs"],
+  // C73 G9b (GMWKC01): the onboarding consent marker loads the governance scope lazily (one literal dynamic import, line ~106), so the module is no longer a static edge of this kernel file.
+  "plugins/pipeline-core/scripts/onboarding-consent-mark.mjs": ["../lib/governance-scope.mjs"],
   // C72 W6-RC2: the host-observed model store, the worktree lifecycle and the Windows worktree hardening are loaded on demand by the Antigravity native Goldfish
   // helper (static imports would put write-capable modules into the closure of the guard); each literal dynamic import is one site.
   "plugins/pipeline-core/lib/agy-native-goldfish.mjs": ["./agy-host-observed-store.mjs", "./worktree-lifecycle.mjs", "./windows-worktree-hardening.mjs"],

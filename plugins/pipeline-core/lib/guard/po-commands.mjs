@@ -295,6 +295,13 @@ function transcriptShowsSigningCommandAfterReread(transcriptPath, proofPath, run
   return { shown: false, callFlushed: toolUseId === null ? null : false, waitedMs: delays.reduce((sum, delayMs) => sum + delayMs, 0) };
 }
 
+/** C73 G7a: how the awaited proof-wait call is started in the background, in the words of each runner's own tool (Claude: run_in_background; Codex: a background session; Antigravity: a background command). */
+export function proofWaitBackgroundWording(runner) {
+  if (runner === "codex") return "this exact proof-wait.mjs call as a background session (a command session that keeps running while you write your reply, never a foreground call that blocks the turn)";
+  if (runner === "antigravity") return "this exact proof-wait.mjs call as a background command (never a foreground command that blocks the turn)";
+  return "this exact proof-wait.mjs call with run_in_background: true";
+}
+
 /**
  * C47 (Claude live run): prose instructions alone repeatedly failed to keep Claude from entering `proof-wait.mjs`
  * without first printing the PO's copy-safe signing command in visible chat text, or from launching the wait in the
@@ -349,7 +356,7 @@ export function claudeProofWaitVisibilityRefusal({ input, command, root, toolNam
         + `Looked for (and ${lookedFor}): ${signingTokenLookedFor(target.proofPath)}${tokens === null ? "" : `, together with the test list of this acceptance in the same message: ${tokens.start === null ? "the how-to-start path" : `the start path ${tokens.start}`}, every acceptance-criterion id (${tokens.ids.join(", ")}) and the purpose line "${tokens.purpose === null ? "Signing means ..." : tokens.purpose.source.replace(/\\/gu, "")}"`}.\n`
         + "The PO sees only your own chat message text, never tool outputs, JSON fields, thinking blocks, or background jobs.\n"
         // C72 W1-E1 (B10, D1): this refusal used to lead to an end of turn without a running wait ("type 'signed'"); it now ends in the wait, issued again at once.
-        + "Repair: put the exact signing command in your reply text now: the complete poNow sentence INCLUDING the full copy-safe po-human-approval.mjs signing command block verbatim in your visible chat reply (never say 'run the command above'), then issue the IDENTICAL wait command again at once, in the same turn, before ending it (this exact proof-wait.mjs call with run_in_background: true; do not change it), then write the same poNow sentence, including its command lines, once more as the final text of the message with no tool call after it (that second copy is the only permitted repeat); never end the turn without a running wait, because the PO must not have to say 'done'.\n",
+        + `Repair: put the exact signing command in your reply text now: the complete poNow sentence INCLUDING the full copy-safe po-human-approval.mjs signing command block verbatim in your visible chat reply (never say 'run the command above'), then issue the IDENTICAL wait command again at once, in the same turn, before ending it (${proofWaitBackgroundWording(runner)}; do not change it), then write the same poNow sentence, including its command lines, once more as the final text of the message with no tool call after it (that second copy is the only permitted repeat); never end the turn without a running wait, because the PO must not have to say 'done'.\n`,
     );
   }
   if (runner === "claude" && toolName === "Bash" && input?.tool_input?.run_in_background !== true) {
