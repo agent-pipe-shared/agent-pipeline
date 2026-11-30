@@ -1,0 +1,38 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c73-g12b plugins/pipeline-core/lib/critic-round.test.mjs
+label: red-critic-round
+exitCode: 0
+head: 04959599518ca7b739a205ec494215cffa20002d
+tree: cd9d985ac780cb1f6fd0ad9901c6cc482c337a01
+dirty: false
+--- stdout ---
+✖ C73-G12b writeRoundState replaces the state atomically: the bytes go to a temp file and are renamed onto round.json, so a reader never sees a half-written file (4.109173ms)
+✖ C73-G12b the round lock: a second holder of the same folder waits its bounded time and is refused with CRR-ROUND-BUSY naming the running one; another folder is not blocked; a stale lock is taken over (0.438287ms)
+✖ C73-G12b two processes writing and reading one round state at once: no reader ever meets a torn state (1600.152154ms)
+✖ failing tests:
+✖ C73-G12b writeRoundState replaces the state atomically: the bytes go to a temp file and are renamed onto round.json, so a reader never sees a half-written file (4.109173ms)
+✖ C73-G12b the round lock: a second holder of the same folder waits its bounded time and is refused with CRR-ROUND-BUSY naming the running one; another folder is not blocked; a stale lock is taken over (0.438287ms)
+✖ C73-G12b two processes writing and reading one round state at once: no reader ever meets a torn state (1600.152154ms)
+  AssertionError [ERR_ASSERTION]: no direct write onto round.json: [["write","/tmp/tin-c73-g12b-Vyloua/critic-round-y8yVDQ/scratch/critic-briefing/f1/round.json"]]
+    actual: false,
+    expected: true,
+  AssertionError [ERR_ASSERTION]: acquireRoundLock is exported
+  + actual - expected
+  + 'undefined'
+  - 'function'
+    actual: 'undefined',
+    expected: 'function',
+  AssertionError [ERR_ASSERTION]: [{"mode":"write","bad":0,"reads":0},{"mode":"read","bad":26632,"reads":39299},{"mode":"read","bad":26638,"reads":39499},{"mode":"write","bad":0,"reads":0}]
+  + actual - expected
+  +   26632,
+  +   26638
+  -   0,
+  -   0
+    actual: [ 26632, 26638 ],
+    expected: [ 0, 0 ],
+ℹ tests 19
+ℹ pass 16
+ℹ fail 3
+ℹ skipped 0
+exit 1
+
+--- stderr ---

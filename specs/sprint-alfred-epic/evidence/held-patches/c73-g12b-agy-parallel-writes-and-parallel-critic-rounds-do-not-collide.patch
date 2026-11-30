@@ -1,0 +1,464 @@
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard-core.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard-core.mjs
+index 53abea0bc..b2e0cb9b4 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard-core.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard-core.mjs
+@@ -1,8 +1,8 @@
+ // SPDX-License-Identifier: SUL-1.0
+ // Guard module "antigravity-pretool-guard-core" (layer 0), split out of antigravity-pretool-guard.mjs; declarations moved verbatim (s2-guard-split-plan.md).
+ 
+-import { read, readFileSync, realpathSync } from "node:fs";
+-import { isAbsolute, join, relative, resolve, sep } from "node:path";
++import { closeSync, existsSync, mkdirSync, openSync, read, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
++import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { humanGuardOverrideInternals } from "../lib/human-guard-override.mjs";
+ import { placeholder, renderHumanCopySafeCommand } from "../lib/copy-safe-command.mjs";
+@@ -95,6 +95,28 @@ export function timedOutSpawnResult() {
+   return { status: null, signal: "SIGTERM", error, stdout: "", stderr: "" };
+ }
+ 
++/**
++ * C73 G12b (AC-264 closest, Antigravity report 5.2 item 3): the first calls of ONE governed child run in parallel hook processes, and each of them reaches the worktree recording
++ * (evidence only). Without this the losers of the race failed with AGY-CHILD-WORKTREE-OPERATION-BOUND and repeated the heavy binding path. Exactly one process records; a call that finds the
++ * recording in progress returns `record-in-progress` at once (observation never waits, never refuses), and the next call finds the finished record. A lock older than `staleMs` is taken over.
++ */
++export async function withChildRecordLock({ commonDir, childId, fn, staleMs = 30_000, fs = { openSync, closeSync, rmSync, statSync, mkdirSync } } = {}) {
++  if (typeof childId !== "string" || !/^[A-Za-z0-9_.-]{1,160}$/u.test(childId)) return fn();
++  const dir = join(commonDir, "agent-pipeline", "run", "agy-child-record-locks");
++  const lock = join(dir, `${childId}.lock`);
++  if (existsSync(join(commonDir, "agent-pipeline", "run", "agy-child-worktrees", `${childId}.json`))) return fn();
++  const take = () => { fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); fs.closeSync(fs.openSync(lock, "wx", 0o600)); };
++  try { take(); }
++  catch (error) {
++    if (error?.code !== "EEXIST") return fn();
++    let age = 0;
++    try { age = Date.now() - fs.statSync(lock).mtimeMs; } catch { age = 0; }
++    if (age <= staleMs) return { status: "record-in-progress" };
++    try { fs.rmSync(lock, { force: true }); take(); } catch { return { status: "record-in-progress" }; }
++  }
++  try { return await fn(); } finally { try { fs.rmSync(lock, { force: true }); } catch { /* a lock that is already gone is released */ } }
++}
++
+ export function readStdinBounded(timeoutMs = STDIN_TIMEOUT_MS) {
+   return new Promise((resolveInput, rejectInput) => {
+     const chunks = [];
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard-parallel.test.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard-parallel.test.mjs
+new file mode 100644
+index 000000000..5d74193e4
+--- /dev/null
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard-parallel.test.mjs
+@@ -0,0 +1,135 @@
++#!/usr/bin/env node
++// SPDX-License-Identifier: SUL-1.0
++// C73 G12b (AC-264 closest): several Antigravity PreToolUse hook processes started at once on one workspace
++// give the same verdicts as the same calls in series, and leave no torn state file behind.
++import assert from "node:assert/strict";
++import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { dirname, join } from "node:path";
++import { spawn, execFileSync } from "node:child_process";
++import { fileURLToPath } from "node:url";
++import { test } from "node:test";
++
++const hookDir = dirname(fileURLToPath(import.meta.url));
++const adapter = join(hookDir, "antigravity-pretool-guard.mjs");
++const PARALLEL = 8;
++
++function workspace() {
++  const root = mkdtempSync(join(tmpdir(), "agy-parallel-"));
++  const put = (path, value) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), typeof value === "string" ? value : JSON.stringify(value)); };
++  put(".agent-pipeline/onboarding-consent.json", { schema: "pipeline.onboarding-consent-marker.v1", status: "consent-given-onboarding-incomplete", consentGivenAt: "2026-10-02T00:00:00.000Z" });
++  put(".claude/pipeline.json", { project: "test", verify: "node verify.mjs" });
++  put(".claude/guard-config.json", { protectedTestPaths: [{ id: "TP-PAR", pattern: "protected-[0-9]+\\.test\\.mjs$", reason: "fixture examiner" }] });
++  put("input.txt", "input\n");
++  for (const args of [["init", "-q"], ["config", "user.name", "Fixture"], ["config", "user.email", "fixture@example.invalid"], ["add", "."], ["commit", "-q", "-m", "fixture"]]) execFileSync("git", args, { cwd: root, encoding: "utf8" });
++  return root;
++}
++
++function call(root, path) {
++  const input = JSON.stringify({ workspacePaths: [root], conversationId: "par-conv", toolCall: { name: "write_file", args: { Path: path, Content: "x" } } });
++  return new Promise((resolve) => {
++    const child = spawn(process.execPath, [adapter], { cwd: root, env: { ...process.env, CLAUDE_PROJECT_DIR: root }, stdio: ["pipe", "pipe", "pipe"] });
++    let stdout = "", stderr = "";
++    child.stdout.on("data", (d) => { stdout += d; });
++    child.stderr.on("data", (d) => { stderr += d; });
++    child.on("close", (status) => resolve({ status, stdout, stderr }));
++    child.stdin.end(input);
++  });
++}
++
++// The verdict with everything that legitimately differs per call (plan digests, request ids) masked.
++function verdict(result) {
++  const text = result.status === 2 ? result.stderr : result.stdout;
++  const decision = result.status === 2 ? "deny" : JSON.parse(result.stdout.trim()).decision;
++  return { decision, status: result.status, code: /TP-PAR|GUARD-[A-Z0-9-]+/u.exec(text)?.[0] ?? null };
++}
++
++function* files(dir) {
++  for (const name of readdirSync(dir, { withFileTypes: true })) {
++    if (name.name === "objects" || name.name === "node_modules") continue;
++    const full = join(dir, name.name);
++    if (name.isDirectory()) yield* files(full);
++    else if (name.isFile() && name.name.endsWith(".json")) yield full;
++  }
++}
++
++function assertNoTornState(root) {
++  for (const dir of [join(root, ".agent-pipeline"), join(root, ".git", "agent-pipeline")]) {
++    try { statSync(dir); } catch { continue; }
++    for (const file of files(dir)) JSON.parse(readFileSync(file, "utf8"));
++  }
++}
++
++function callEnvelope(root, envelope) {
++  return new Promise((resolve) => {
++    const child = spawn(process.execPath, [adapter], { cwd: root, env: { ...process.env, CLAUDE_PROJECT_DIR: root }, stdio: ["pipe", "pipe", "pipe"] });
++    let stdout = "", stderr = "";
++    child.stdout.on("data", (d) => { stdout += d; });
++    child.stderr.on("data", (d) => { stderr += d; });
++    child.on("close", (status) => resolve({ status, stdout, stderr }));
++    child.stdin.end(JSON.stringify(envelope));
++  });
++}
++
++// The case of the Antigravity report (section 5.2 item 3): ONE governed Goldfish child issues its first write_file calls together. Every call of an unrecorded child reaches
++// recordNativeChildWorktree (evidence only, never a refusal): exactly one process may record, the others must neither fail nor record twice, and no verdict changes.
++test("one governed Goldfish child issues its first write_file calls at once: one worktree record, no recording failure, the serial verdicts", async () => {
++  const root = workspace();
++  const base = mkdtempSync(join(tmpdir(), "agy-parallel-wt-"));
++  const brain = mkdtempSync(join(tmpdir(), "agy-parallel-brain-"));
++  const worktree = join(base, "child-worktree");
++  try {
++    execFileSync("git", ["worktree", "add", "-q", "-b", "par-child-branch", worktree], { cwd: root });
++    const parent = "par-parent", child = "par-child";
++    mkdirSync(join(brain, parent, ".system_generated", "subagents"), { recursive: true });
++    writeFileSync(join(brain, parent, ".system_generated", "subagents", `${child}.json`), JSON.stringify({ conversationId: child, subagentDescriptor: { typeName: "goldfish-deep", role: "Goldfish" }, state: "SUBAGENT_STATE_ALIVE", spawnStepIndex: 4 }));
++    const commonDir = join(root, ".git");
++    const journal = join(commonDir, "agent-pipeline", "run", "agy-authority-contexts");
++    mkdirSync(journal, { mode: 0o700, recursive: true });
++    writeFileSync(join(journal, `op.${"a".repeat(32)}.1.1.json`), `${JSON.stringify({ operationId: "a".repeat(32), phase: "armed", revision: 1, bindingSha256: "a".repeat(64), basis: { purpose: "family-dispatch", association: { state: "bound", target: { sessionId: parent, descriptorSha256: "d".repeat(64), ownerNonceSha256: "e".repeat(64) } }, itemDelivery: { sliceId: "slice-1" } } })}\n`, { mode: 0o600 });
++    const envelope = (i) => ({ workspacePaths: [worktree, root], conversationId: child, artifactDirectoryPath: join(brain, child), toolCall: { name: "write_file", args: { Path: join(worktree, `src/c-${i}.mjs`), Content: "x" } } });
++    const unrelated = verdict(await callEnvelope(root, { ...envelope(0), conversationId: "par-unrelated", artifactDirectoryPath: join(brain, "par-unrelated") }));
++    const results = await Promise.all(Array.from({ length: PARALLEL }, (_, i) => callEnvelope(root, envelope(i))));
++    assert.deepEqual(results.map(verdict), results.map(() => unrelated), "every call has the verdict of an unrelated call");
++    const recorded = results.filter((r) => /code=agy-child-worktree status="recorded"/u.test(r.stderr)).length;
++    const failed = results.filter((r) => /code=agy-child-worktree-failed/u.test(r.stderr)).length;
++    assert.equal(failed, 0, `no call fails to record: ${results.map((r) => r.stderr).join("\n---\n")}`);
++    assert.equal(recorded, 1, "exactly one call records the worktree");
++    JSON.parse(readFileSync(join(commonDir, "agent-pipeline", "run", "agy-child-worktrees", `${child}.json`), "utf8"));
++    assertNoTornState(root);
++  } finally { for (const path of [root, base, brain]) rmSync(path, { recursive: true, force: true }); }
++});
++
++test("parallel allowed writes give the serial verdicts", async () => {
++  const root = workspace();
++  try {
++    const paths = Array.from({ length: PARALLEL }, (_, i) => `src/a-${i}.mjs`);
++    const serial = [];
++    for (const path of paths) serial.push(verdict(await call(root, path)));
++    const parallel = (await Promise.all(paths.map((path) => call(root, path)))).map(verdict);
++    assert.deepEqual(parallel, serial);
++    assertNoTornState(root);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("parallel denied writes give the serial verdicts and leave readable state", async () => {
++  const root = workspace();
++  try {
++    const paths = Array.from({ length: PARALLEL }, (_, i) => `protected-${i % 3}.test.mjs`);
++    const serial = [];
++    for (const path of paths) serial.push(verdict(await call(root, path)));
++    const parallel = (await Promise.all(paths.map((path) => call(root, path)))).map(verdict);
++    assert.deepEqual(parallel, serial);
++    assert.ok(parallel.every((v) => v.decision === "deny"), JSON.stringify(parallel));
++    assertNoTornState(root);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("the same denied write started at once N times is denied N times", async () => {
++  const root = workspace();
++  try {
++    const results = (await Promise.all(Array.from({ length: PARALLEL }, () => call(root, "protected-1.test.mjs")))).map(verdict);
++    assert.ok(results.every((v) => v.decision === "deny" && v.code === results[0].code), JSON.stringify(results));
++    assertNoTornState(root);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+index 002e5c38c..db5a953a9 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+@@ -4,7 +4,7 @@
+ import { createHash } from "node:crypto";
+ import { spawnSync } from "node:child_process";
+ import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+-import { basename, join, resolve } from "node:path";
++import { basename, dirname, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { readTargetProtectedRootsAdvice, readToolScopeVerdict } from "../lib/guard/read-scope.mjs";
+@@ -31,7 +31,7 @@ import { evaluateSlicingGuard } from "./guard-slicing.mjs";
+ import { runAdapterGuard } from "../lib/adapter-guard-evaluate.mjs";
+ import { crossRepositoryDenialReason } from "../lib/current-session-artifact-export.mjs";
+ import { normalizeWin32DriveLetter } from "../lib/path-spelling.mjs";
+-import { HOOK_STARTED_AT, PLUGIN_ROOT, allow, antigravityGuardPayload, bootstrapBarrierDenialReason, commandDisclosureFields, deny, diagnostic, foreignAntigravityExportReason, handOffAntigravityHostContext, humanOverrideFailureFields, inspectScratchShellScript, isBootstrapReadCommand, isBootstrapSkillReadTarget, nativeDispatchPreparationGuidance, nativeReadTargets, normalizeAntigravityToolInput, readStdinBounded, recordAntigravityCloseConversation, timedOutSpawnResult } from "./antigravity-pretool-guard-core.mjs";
++import { HOOK_STARTED_AT, PLUGIN_ROOT, allow, antigravityGuardPayload, bootstrapBarrierDenialReason, commandDisclosureFields, deny, diagnostic, foreignAntigravityExportReason, handOffAntigravityHostContext, humanOverrideFailureFields, inspectScratchShellScript, isBootstrapReadCommand, isBootstrapSkillReadTarget, nativeDispatchPreparationGuidance, nativeReadTargets, normalizeAntigravityToolInput, readStdinBounded, recordAntigravityCloseConversation, timedOutSpawnResult, withChildRecordLock } from "./antigravity-pretool-guard-core.mjs";
+ 
+ export { allow, antigravityGuardPayload, bootstrapBarrierConsumeCommand, bootstrapBarrierDenialReason, deny, foreignAntigravityExportReason, inspectScratchShellScript, isBootstrapReadCommand, isBootstrapSkillReadTarget, nativeReadTargets, normalizeAntigravityToolInput, recordAntigravityCloseConversation } from "./antigravity-pretool-guard-core.mjs";
+ 
+@@ -269,8 +269,9 @@ export async function runAntigravityPreToolGuard(rawInput) {
+   // C68 D13 (F2 a): a governed code-writing child's worktree is recorded against the one armed dispatch of its parent, then offered to the Windows hardening predicate. Observation only: never a refusal.
+   if (childWorktree.status === "governed" && nativeChild.attributed) {
+     try {
+-      const recorded = await recordNativeChildWorktree({ attributed: nativeChild.attributed, governed: childWorktree, modelCheck: nativeChild.modelCheck });
+-      if (!["not-applicable", "already-recorded"].includes(recorded.status)) diagnostic("agy-child-worktree", { status: recorded.status, reason: recorded.reason, operationIds: recorded.operationIds, hardening: recorded.hardening?.status, failed: recorded.hardening?.failed, effect: "evidence only, this refuses nothing" });
++      const recorded = await withChildRecordLock({ commonDir: dirname(dirname(childWorktree.adminDir)), childId: nativeChild.attributed.childConversationId,
++        fn: () => recordNativeChildWorktree({ attributed: nativeChild.attributed, governed: childWorktree, modelCheck: nativeChild.modelCheck }) });
++      if (!["not-applicable", "already-recorded", "record-in-progress"].includes(recorded.status)) diagnostic("agy-child-worktree", { status: recorded.status, reason: recorded.reason, operationIds: recorded.operationIds, hardening: recorded.hardening?.status, failed: recorded.hardening?.failed, effect: "evidence only, this refuses nothing" });
+     } catch (error) { diagnostic("agy-child-worktree-failed", { name: error?.name, code: error?.code, effect: "evidence only, this refuses nothing" }); }
+   }
+   // G20-43: a resolved model that differs from the registry cell is recorded in the verdict and noticed here (one stderr line), never denied.
+diff --git a/plugins/pipeline-core/lib/critic-round.mjs b/plugins/pipeline-core/lib/critic-round.mjs
+index 752fa9780..40351676b 100644
+--- a/plugins/pipeline-core/lib/critic-round.mjs
++++ b/plugins/pipeline-core/lib/critic-round.mjs
+@@ -57,10 +57,57 @@ export function writeRoundState(root, folder, state, { fs = nodeFs } = {}) {
+   const path = statePath(root, folder);
+   checkState(state);
+   fs.mkdirSync(join(root, "scratch", "critic-briefing", folder), { recursive: true });
+-  fs.writeFileSync(path, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
++  const body = `${JSON.stringify(state, null, 2)}\n`;
++  // C73 G12b: a reader of a round that another prepare is rewriting never meets a half-written file (that read was CRR-ROUND-INVALID or, in prepare, a silent fresh packet id): temp file, then rename.
++  if (typeof fs.renameSync !== "function") { fs.writeFileSync(path, body, { mode: 0o600 }); return path; }
++  const temp = `${path}.${process.pid}.${Date.now().toString(36)}.tmp`;
++  try { fs.writeFileSync(temp, body, { mode: 0o600 }); fs.renameSync(temp, path); }
++  catch (error) { try { nodeFs.rmSync(temp, { force: true }); } catch { /* the temp file may never have been created */ } throw error; }
+   return path;
+ }
+ 
++const LOCK_WAIT_MS = 20_000;
++const LOCK_STALE_MS = 120_000;
++const pidAlive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error?.code === "EPERM"; } };
++const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
++
++/**
++ * C73 G12b: the one-holder lock of a round folder (`scratch/critic-briefing/<folder>/round.lock`, created exclusively). A second holder waits at most `waitMs`, then is refused with CRR-ROUND-BUSY naming the running holder
++ * (pid, label, age) and the wait, never a corrupt round. A lock whose process is gone, or older than `staleMs`, is taken over. @returns {{ release: () => void }}
++ */
++export function acquireRoundLock({ root, folder, holder = "critic-round prepare", waitMs = LOCK_WAIT_MS, staleMs = LOCK_STALE_MS, now = Date.now, fs = nodeFs } = {}) {
++  const dir = join(root, "scratch", "critic-briefing", folder);
++  statePath(root, folder);
++  fs.mkdirSync(dir, { recursive: true });
++  const lock = join(dir, "round.lock");
++  const started = Date.now();
++  const mine = JSON.stringify({ pid: process.pid, holder, since: now() });
++  for (;;) {
++    try { fs.writeFileSync(lock, mine, { flag: "wx", mode: 0o600 }); return { release() { try { if (fs.readFileSync(lock, "utf8") === mine) fs.rmSync(lock, { force: true }); } catch { /* already released */ } } }; }
++    catch (error) { if (error?.code !== "EEXIST") throw error; }
++    let raw = null, held = null;
++    try { raw = fs.readFileSync(lock, "utf8"); held = JSON.parse(raw); } catch { held = null; }
++    const age = typeof held?.since === "number" ? now() - held.since : 0;
++    // A lock is taken over only when its holder is provably gone (its process is dead), or it is unreadable for longer than `staleMs` (never the lock of a live holder, however old).
++    let mtimeAge = 0;
++    try { mtimeAge = Date.now() - fs.statSync(lock).mtimeMs; } catch { mtimeAge = 0; }
++    const gone = held !== null && Number.isInteger(held.pid) && held.pid !== process.pid && !pidAlive(held.pid);
++    const unreadable = (held === null || !Number.isInteger(held.pid)) && mtimeAge > Math.min(staleMs, 5_000);
++    if (gone || unreadable) {
++      // Claim the stale lock by renaming it to a name of its own first, so two waiters never both delete: only one rename succeeds, and a lock that is not the stale one just read is put back.
++      const claimed = `${lock}.stale.${process.pid}.${Date.now().toString(36)}`;
++      try { fs.renameSync(lock, claimed); } catch { continue; }
++      try { if (raw !== null && fs.readFileSync(claimed, "utf8") !== raw) { try { fs.renameSync(claimed, lock); continue; } catch { /* a newer lock exists: drop the claimed copy */ } } } catch { /* the claimed copy is dropped below */ }
++      try { fs.rmSync(claimed, { force: true }); } catch { /* nothing left to remove */ }
++      continue;
++    }
++    if (Date.now() - started >= waitMs) {
++      throw new RoundError("CRR-ROUND-BUSY", `another prepare of the round folder ${folder} is running (pid ${held.pid}, ${String(held.holder).slice(0, 80)}, started ${Math.round(age / 1000)} s ago); waited ${Math.round((Date.now() - started) / 1000)} s; repair: run the identical command again once it has finished (it then reuses that round's packet id); a lock of a dead process is taken over by itself`);
++    }
++    sleepMs(100);
++  }
++}
++
+ const refuse = (code, message) => ({ ok: false, code, message });
+ const accept = (verdict, origin, callerAuthored, extra = {}) => ({ ok: true, verdict, verdictSha256: sha256(canonicalJson(verdict)), origin, callerAuthored, ...extra });
+ 
+diff --git a/plugins/pipeline-core/lib/critic-round.test.mjs b/plugins/pipeline-core/lib/critic-round.test.mjs
+index 75960f0f8..976f65ce0 100644
+--- a/plugins/pipeline-core/lib/critic-round.test.mjs
++++ b/plugins/pipeline-core/lib/critic-round.test.mjs
+@@ -365,3 +365,100 @@ test("C73-G8 (4) the budget refusal of a message to a Critic with no recorded gr
+   assert.match(exact, /do not resume it: an aborted Critic left no verdict/u, "the other-cause route is unchanged");
+   assert.match(criticResumeRefusalText({ agentId: "ae4b9c", expected: null }), /the grant line of its checkpoint notice/u, "without a line the earlier text stays");
+ });
++
++// ---- C73 G12b (AC-264 closest): two prepares of one round folder at once never read a torn state and never both own it ----------------------------------------------------------------
++test("C73-G12b writeRoundState replaces the state atomically: the bytes go to a temp file and are renamed onto round.json, so a reader never sees a half-written file", async () => {
++  const { readRoundState, writeRoundState } = await lib();
++  const fx = fixture();
++  const fsMod = await import("node:fs");
++  try {
++    const calls = [];
++    const spy = { ...fsMod, writeFileSync: (path, ...rest) => { calls.push(["write", String(path)]); return fsMod.writeFileSync(path, ...rest); }, renameSync: (from, to) => { calls.push(["rename", String(from), String(to)]); return fsMod.renameSync(from, to); } };
++    writeRoundState(fx.root, "f1", round(), { fs: spy });
++    const target = join(fx.root, "scratch", "critic-briefing", "f1", "round.json");
++    assert.ok(calls.every(([kind, path]) => kind !== "write" || path !== target), `no direct write onto round.json: ${JSON.stringify(calls)}`);
++    assert.ok(calls.some(([kind, , to]) => kind === "rename" && to === target), `a rename onto round.json: ${JSON.stringify(calls)}`);
++    assert.deepEqual(readRoundState(fx.root, "f1"), round());
++    assert.deepEqual(readdirSyncOf(join(fx.root, "scratch", "critic-briefing", "f1")), ["round.json"], "no temp file is left behind");
++  } finally { cleanup(fx); }
++});
++
++test("C73-G12b the round lock: a second holder of the same folder waits its bounded time and is refused with CRR-ROUND-BUSY naming the running one; another folder is not blocked; a stale lock is taken over", async () => {
++  const mod = await lib();
++  assert.equal(typeof mod.acquireRoundLock, "function", "acquireRoundLock is exported");
++  const fx = fixture();
++  try {
++    const first = mod.acquireRoundLock({ root: fx.root, folder: "f1", holder: "prepare label-a", waitMs: 0 });
++    assert.throws(() => mod.acquireRoundLock({ root: fx.root, folder: "f1", holder: "prepare label-b", waitMs: 150 }),
++      (error) => error.code === "CRR-ROUND-BUSY" && /prepare label-a/u.test(error.message) && new RegExp(`pid ${process.pid}\\b`, "u").test(error.message) && /waited/u.test(error.message) && /repair:/u.test(error.message));
++    const other = mod.acquireRoundLock({ root: fx.root, folder: "f2", holder: "prepare label-c", waitMs: 0 });
++    other.release();
++    first.release();
++    mod.acquireRoundLock({ root: fx.root, folder: "f1", holder: "prepare label-b", waitMs: 0 }).release();
++    // a live holder is never evicted, however old its lock is
++    const old = mod.acquireRoundLock({ root: fx.root, folder: "f3", holder: "old but alive", waitMs: 0, now: () => Date.now() - 10 * 60_000 });
++    assert.throws(() => mod.acquireRoundLock({ root: fx.root, folder: "f3", holder: "fresh", waitMs: 0, staleMs: 60_000 }), (error) => error.code === "CRR-ROUND-BUSY" && /old but alive/u.test(error.message));
++    old.release();
++    // the lock of a process that is gone is taken over
++    const gone = spawnSync(process.execPath, ["-e", "0"]);
++    assert.equal(gone.status, 0);
++    const lockFile = join(fx.root, "scratch", "critic-briefing", "f4", "round.lock");
++    mkdirSync(join(fx.root, "scratch", "critic-briefing", "f4"), { recursive: true });
++    writeFileSync(lockFile, JSON.stringify({ pid: gone.pid, holder: "dead", since: Date.now() }));
++    const taken = mod.acquireRoundLock({ root: fx.root, folder: "f4", holder: "fresh", waitMs: 0 });
++    assert.match(readFileSync(lockFile, "utf8"), /"holder":"fresh"/u);
++    taken.release();
++    assert.equal(existsSync(lockFile), false, "release removes the lock");
++    assert.deepEqual(readdirSyncOf(join(fx.root, "scratch", "critic-briefing", "f4")), [], "no claimed copy is left behind");
++  } finally { cleanup(fx); }
++});
++
++test("C73-G12b a prepare while another prepare of the repository runs is refused CRR-ROUND-BUSY naming it and writes nothing; a close whose shared request another round replaced is refused CRR-REQUEST-REPLACED", async () => {
++  const mod = await lib();
++  const { prepareCriticRound } = await import("../scripts/critic-round-cli.mjs");
++  const fx = fixture();
++  try {
++    const OTHER = "6".repeat(32);
++    mkdirSync(join(fx.root, "scratch"), { recursive: true });
++    writeFileSync(join(fx.root, "scratch", "req.json"), JSON.stringify({ packetId: OTHER }));
++    const host = { usageRepair: () => "usage", stopped: (_verb, step, info) => ({ status: "stopped", step, code: info.code, reason: info.reason }),
++      prepareCriticDispatch: () => ({ status: "ready", candidate: "c", next: { requestPath: "scratch/req.json", briefings: [{ path: "scratch/critic-briefing/f9/briefing.md", entryId: "e1" }] } }) };
++    const options = { root: fx.root, modelId: "claude-sonnet-5-5", effort: "high", routeId: "r", adapter: "a", provider: "p", sessionLabel: "label-b" };
++    const deps = { env: { CLAUDECODE: "1" }, roundLockWaitMs: 120 };
++    const held = mod.acquireRoundLock({ root: fx.root, folder: "prepare-lock", holder: "critic-round prepare --session-label label-a", waitMs: 0 });
++    const busy = prepareCriticRound(options, deps, host);
++    assert.equal(busy.code, "CRR-ROUND-BUSY");
++    assert.match(busy.reason, /label-a/u);
++    assert.equal(existsSync(join(fx.root, "scratch", "critic-briefing", "f9")), false, "the refused prepare wrote nothing");
++    held.release();
++    // the close of a round whose shared request was replaced by a later prepare of another round is refused, not finalized against the other round
++    const { closeCriticRound } = await import("../scripts/critic-round-cli.mjs");
++    mod.writeRoundState(fx.root, "f9", round({ packetId: PACKET_ID, requestPath: "scratch/req.json" }));
++    const replaced = closeCriticRound({ root: fx.root, folder: "f9" }, { recordedOutcome: () => null }, host);
++    assert.equal(replaced.code, "CRR-REQUEST-REPLACED");
++    assert.match(replaced.reason, new RegExp(OTHER, "u"));
++    writeFileSync(join(fx.root, "scratch", "req.json"), JSON.stringify({ packetId: PACKET_ID }));
++    assert.notEqual(closeCriticRound({ root: fx.root, folder: "f9" }, { recordedOutcome: () => null }, host).code, "CRR-REQUEST-REPLACED", "the request of the round itself passes this check");
++    mod.acquireRoundLock({ root: fx.root, folder: "prepare-lock", holder: "again", waitMs: 0 }).release();
++  } finally { cleanup(fx); }
++});
++
++test("C73-G12b two processes writing and reading one round state at once: no reader ever meets a torn state", async () => {
++  const fx = fixture();
++  try {
++    const script = join(fx.root, "hammer.mjs");
++    const libUrl = new URL("./critic-round.mjs", import.meta.url).href;
++    writeFileSync(script, `import { readRoundState, writeRoundState } from ${JSON.stringify(libUrl)};
++const [root, mode] = process.argv.slice(2); const end = Date.now() + 1500; let bad = 0, reads = 0;
++const state = { schema: "pipeline.critic-round.v1", packetId: "${PACKET_ID}", requestPath: "scratch/r.json", briefings: Array.from({ length: 400 }, (_, i) => "scratch/critic-briefing/f1/briefing-" + i + ".md"), runner: "codex", createdAt: "2026-11-28T10:00:00.000Z" };
++while (Date.now() < end) { if (mode === "write") writeRoundState(root, "f1", state); else { try { readRoundState(root, "f1"); reads++; } catch { bad++; } } }
++console.log(JSON.stringify({ mode, bad, reads }));
++`);
++    const { writeRoundState } = await lib();
++    writeRoundState(fx.root, "f1", round());
++    const { spawn } = await import("node:child_process");
++    const start = (mode) => new Promise((resolve) => { let out = ""; const child = spawn(process.execPath, [script, fx.root, mode], { stdio: ["ignore", "pipe", "inherit"] }); child.stdout.on("data", (d) => { out += d; }); child.on("close", () => resolve(JSON.parse(out))); });
++    const results = await Promise.all([start("write"), start("read"), start("read"), start("write")]);
++    assert.deepEqual(results.filter((r) => r.mode === "read").map((r) => r.bad), [0, 0], JSON.stringify(results));
++  } finally { cleanup(fx); }
++});
+diff --git a/plugins/pipeline-core/scripts/critic-round-cli.mjs b/plugins/pipeline-core/scripts/critic-round-cli.mjs
+index 99f9976bc..dca39bc8d 100644
+--- a/plugins/pipeline-core/scripts/critic-round-cli.mjs
++++ b/plugins/pipeline-core/scripts/critic-round-cli.mjs
+@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
+ import { CODEX_T1_ASSURANCE_BY_ADAPTER, CRITIC_FILL_VOCABULARY, fillCriticBriefing } from "../lib/critic-briefing-build.mjs";
+ import { criticRunnerFromEnv } from "../lib/critic-route-assurance.mjs";
+ import { addCriticReviewLineage } from "../lib/feature-package-registration.mjs";
+-import { admitOutcome, collectRoundVerdict, CRITIC_ROUND_SCHEMA, readRoundState, reboundRequestRoute, releaseRoundPacket, roundCloseCommand, salvageCapturedReturn, writeRoundState } from "../lib/critic-round.mjs";
++import { acquireRoundLock, admitOutcome, collectRoundVerdict, CRITIC_ROUND_SCHEMA, readRoundState, reboundRequestRoute, releaseRoundPacket, roundCloseCommand, salvageCapturedReturn, writeRoundState } from "../lib/critic-round.mjs";
+ import { SAFE_ID, admitRequestPlaceholderPaths } from "../lib/session-critic-finalizer-read.mjs";
+ import { runCriticSplitMergeForRound } from "./critic-split-merge.mjs";
+ import { recordedRoundOutcome, runSessionCriticFinalizerCli } from "./session-critic-finalizer.mjs";
+@@ -24,12 +24,13 @@ const HERE = dirname(fileURLToPath(import.meta.url));
+ const VERB = "critic-round";
+ const AGENT_TYPES = ["critic", "critic-high-risk", "default"];
+ const LABEL = /^[a-z0-9][a-z0-9._-]{0,40}$/u;
+-const CODE_PREFIX = /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+: /u;
++const PREPARE_LOCK_FOLDER = "prepare-lock";
++const CODE_PREFIX =/^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+: /u;
+ /** C72 W2-K1: the refusals of the collect step whose cause is a Source return that was never issued; the recovery mode of close replays the Critic's captured final message for exactly these. */
+ const RECOVERABLE_COLLECT = new Set(["CRR-NO-RECORD", "CSM-PACKET-NO-RECORDS", "CSM-CHILD-MISSING", "CSM-CHILD-PENDING"]);
+ 
+ /** The file functions of the injected `deps` (tests keep the round in memory); the real ones otherwise. */
+-const fsOf = (deps) => ({ existsSync: deps.exists ?? nodeFs.existsSync, readFileSync: deps.readFile ?? nodeFs.readFileSync, mkdirSync: deps.mkdir ?? nodeFs.mkdirSync, writeFileSync: deps.writeFile ?? nodeFs.writeFileSync });
++const fsOf = (deps) => ({ existsSync: deps.exists ?? nodeFs.existsSync, readFileSync: deps.readFile ?? nodeFs.readFileSync, mkdirSync: deps.mkdir ?? nodeFs.mkdirSync, writeFileSync: deps.writeFile ?? nodeFs.writeFileSync, ...(deps.writeFile === undefined && deps.mkdir === undefined ? { renameSync: nodeFs.renameSync } : {}) });
+ const refuse = (host, step, sub, code, reason, repair = host.usageRepair(`${VERB} ${sub}`)) => host.stopped(VERB, step, { code, reason, repair }, code);
+ const argumentRefusal = (host, sub, reason) => refuse(host, "arguments", sub, "PREP-ARGUMENT", reason);
+ 
+@@ -110,7 +111,7 @@ function deltaRound(options, deps, host) {
+   const log = `${evidenceDir}/${options.label}.log`, out = `${evidenceDir}/${options.label}.json`;
+   const argv = [join(HERE, "critic-delta-round.mjs"), "--root", options.root, "--spec", options.spec, "--base", options.base, "--candidate", options.candidate, "--log", log, "--out", out, "--input", options.deltaInput,
+     ...(options.commit === true ? ["--commit"] : []), ...(options.confirmFullRound === true ? ["--confirm-full-round"] : []), "--", ...options.command];
+-  const ran = (deps.runCommand ?? ((exe, args) => nodeSpawn(exe, args, { cwd: options.root, encoding: "utf8", shell: false, env: { ...process.env, CLAUDE_PROJECT_DIR: options.root } })))(process.execPath, argv);
++  const ran = (deps.runCommand ?? ((exe, args) => nodeSpawn(exe, args, { cwd: options.root, encoding: "utf8", shell: false, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, CLAUDE_PROJECT_DIR: options.root } })))(process.execPath, argv);
+   const answer = host.lastJson(ran.stdout);
+   if (answer === null || typeof answer !== "object") return { refusal: refuse(host, "delta-round", "prepare", "PREP-DELTA-ROUND-FAILED", `the delta round driver printed no result (exit ${ran.status ?? 1}): ${String(`${ran.stdout ?? ""}${ran.stderr ?? ""}`).trim().slice(0, 600)}`, "read the output above, fix the cause and run the identical command again") };
+   if (answer.status !== "complete") {
+@@ -126,7 +127,24 @@ function deltaRound(options, deps, host) {
+     registrationCommit: carried["registration-commit"] ?? options.registrationCommit, deltaRequest: carried["delta-request"] ?? options.deltaRequest, taskId: carried["task-id"] ?? options.taskId } };
+ }
+ 
++/**
++ * C73 G12b (AC-264, section G12 item 7): every prepare writes the ONE shared admit request `scratch/session-critic-finalization-request.json` (critic-dispatch-preflight.mjs:529) and then admits it, so two prepares at once
++ * (two ranges, or two labels of one range) overwrite each other's request between the write and the admit. One prepare at a time per repository: a second one waits a bounded time and is then refused with CRR-ROUND-BUSY naming
++ * the running one (pid, label, age, wait), never a corrupt round. Real file system only: the in-memory test deps (`deps.mkdir`, `deps.writeFile`) take no lock.
++ */
+ export function prepareCriticRound(options, deps, host) {
++  let lock = null;
++  if (deps.mkdir === undefined && deps.writeFile === undefined && typeof options.root === "string") {
++    try { lock = acquireRoundLock({ root: options.root, folder: PREPARE_LOCK_FOLDER, holder: `critic-round prepare${options.sessionLabel === undefined ? "" : ` --session-label ${options.sessionLabel}`}`, ...(deps.roundLockWaitMs === undefined ? {} : { waitMs: deps.roundLockWaitMs }) }); }
++    catch (error) {
++      // Only a running prepare refuses; a lock that cannot be created at all (unwritable or missing root) leaves the prepare to fail at its own first write, as before.
++      if (error?.code === "CRR-ROUND-BUSY") return refuse(host, "lock", "prepare", "CRR-ROUND-BUSY", String(error.message), "run the identical command again once the running prepare has finished (it then reuses the packet id of its round)");
++    }
++  }
++  try { return prepareCriticRoundUnlocked(options, deps, host); } finally { lock?.release(); }
++}
++
++function prepareCriticRoundUnlocked(options, deps, host) {
+   const root = options.root;
+   const runner = criticRunnerFromEnv(deps.env ?? process.env);
+   const invalid = validatePrepareFlags(options, runner, host);
+@@ -253,6 +271,13 @@ export function closeCriticRound(options, deps, host) {
+     return refuse(host, "lineage", "close", "PREP-ROUND-LINEAGE-OPEN", `this round was finalized but its lineage is not registered yet${retry?.code === undefined ? "" : ` (cause ${retry.code}: ${String(retry.message ?? "").slice(0, 1200)})`}`,
+       `the Critic output is kept and the round is finalized: this is a typed retry, never a new dispatch. Fix the named cause and run the identical close command again, or run register-feature-package.mjs --root ${root} --add-review-lineage --packet ${state.packetId}, then commit the paths it prints`);
+   }
++  // C73 G12b: the admit request is ONE shared file; a later prepare of another round replaces it. Finalizing would then act on that other round's request, so the close says so and repairs it by preparing this folder again (it reuses its packet id).
++  let requestOwner = null;
++  try { requestOwner = JSON.parse(String(fsOf(deps).readFileSync(resolve(root, state.requestPath), "utf8")))?.packetId ?? null; } catch { requestOwner = null; }
++  if (typeof requestOwner === "string" && requestOwner !== state.packetId) {
++    return refuse(host, "request", "close", "CRR-REQUEST-REPLACED", `the shared request ${state.requestPath} now belongs to packet ${requestOwner}, a later prepare of another round, not to this round's packet ${state.packetId}; nothing was written`,
++      "run the prepare command of this round again (it reuses this round's packet id and writes its request back), then this close command; prepare rounds one after another, closing each before the next");
++  }
+   let collected = collectRoundVerdict({ root, round: state, messageFile: options.messageFile, mergeFn: runCriticSplitMergeForRound, folder: options.folder });
+   // C72 W2-K1 (PO requirement 2026-11-29, B17): the recovery mode of this close. It is entered by the close itself, never by a file the caller writes: when the packet holds no usable Source return, the final
+   // message the Critic's own stop captured (lib/critic-round.mjs, written by hooks/critic-verdict-stop-check.mjs into the private packet directory) is replayed through the Source-return issuer and collected again.
