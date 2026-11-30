@@ -1,0 +1,693 @@
+diff --git a/plugins/pipeline-core/lib/agy-host-commit-admission.mjs b/plugins/pipeline-core/lib/agy-host-commit-admission.mjs
+index ad4993c0f..1336186ba 100644
+--- a/plugins/pipeline-core/lib/agy-host-commit-admission.mjs
++++ b/plugins/pipeline-core/lib/agy-host-commit-admission.mjs
+@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
+ import { resolveGitCommonDir } from "./po-key-directory.mjs";
+ import { CONSENT_LOCK_GIT_PATH, CONSENT_LOCK_SCHEMA } from "./onboarding-consent-marker.mjs";
+ import { runningGoldfishDispatches, scopesTouch } from "./running-goldfish-scope.mjs";
++import { isOwnRedEvidencePath } from "./dispatch-briefing-build.mjs";
+ 
+ export const NATIVE_CONCURRENT_HOST_COMMIT_BASELINE_SCHEMA="pipeline.native-goldfish-host-commit-baseline.v2";
+ export const AGY_HOST_COMMIT_BASELINE_SCHEMA = "pipeline.agy-host-commit-baseline.v1";
+@@ -103,6 +104,25 @@ function siblingRedEvidence(root, dispatchId) {
+   } catch { /* unreadable: nothing is derived */ }
+   return [];
+ }
++/**
++ * C72 W4-S3 (item 1): root `evidence/` is git-ignored, so the Goldfish's own RED evidence file never appears in the untracked listing (`--exclude-standard`) and never rode into the host
++ * commit. The ONE ignored path this dispatch may carry is the literal `evidence/<its id>-red-evidence.txt` (the shared `isOwnRedEvidencePath`), taken from the host-derived
++ * `evidencePaths` of the stored binding, never from the child's return: returned only while it is an ignored, untracked, regular, non-linked file of bounded size. No glob, no other file.
++ */
++const ROOT_RED_EVIDENCE = /^evidence\/([A-Za-z0-9._-]+)-red-evidence\.txt$/u;
++function ignoredOwnRedEvidence(root, evidencePaths) {
++  const own = evidencePaths.find((path) => { const id = ROOT_RED_EVIDENCE.exec(path)?.[1]; return id !== undefined && isOwnRedEvidencePath(path, id); });
++  if (own === undefined) return null;
++  try {
++    const file = resolve(root, own);
++    const stat = lstatSync(file);
++    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_BASELINE_FILE_BYTES || realpathSync(file) !== file) return null;
++  } catch { return null; }
++  // The id charset holds no glob character, so the path is literal as it stands (`check-ignore` does not accept the literal-pathspecs magic).
++  if (git(root, ["check-ignore", "-q", "--", own]) === null) return null;
++  const tracked = git(root, ["--literal-pathspecs", "ls-files", "-z", "--", own]);
++  return tracked === "" ? own : null;
++}
+ function paths(output) { return output === null ? null : output.split("\0").filter(Boolean).sort(); }
+ function same(left, right) { return JSON.stringify([...left].sort()) === JSON.stringify([...right].sort()); }
+ function physicalRoot(root) {
+@@ -264,7 +284,10 @@ function assessHostCommit({ baseline, final, allowedPaths, evidencePaths = [] }
+   const preserved = untrackedDigests(baseline.root, kept.map((entry) => entry.path));
+   if (preserved === null || !same(preserved.map((entry) => `${entry.path}:${entry.sha256}`), kept.map((entry) => `${entry.path}:${entry.sha256}`))) return fail("AGY-HOST-COMMIT-BASELINE-CHANGED");
+   const newUntracked = untracked.filter((path) => (reclaimed.includes(path) || !baseline.untracked.some((entry) => entry.path === path)) && path !== baseline.resultPath && !unclaimedEvidence(path));
+-  const actual = [...new Set([...tracked, ...newUntracked])].filter(path=>!concurrent?.foreignPaths.includes(path)&&!ownedBySibling(path)).sort();
++  // C72 W4-S3: the ignored own RED evidence file. Claimed (and then consent-bound like any claim) or not, it is staged with `add -f`; unclaimed it joins the admitted set only after the consent check.
++  const ignoredOwn = ignoredOwnRedEvidence(baseline.root, evidencePaths);
++  const claimedIgnored = ignoredOwn !== null && final.changedPaths.includes(ignoredOwn);
++  const actual = [...new Set([...tracked, ...newUntracked, ...(claimedIgnored ? [ignoredOwn] : [])])].filter(path=>!concurrent?.foreignPaths.includes(path)&&!ownedBySibling(path)).sort();
+   // C71 B2: what this host commit left alone because a running sibling owns it (never staged, never committed), each with its owner.
+   const left = [...new Set([...tracked, ...untracked])].filter(ownedBySibling).sort().map((path) => ({ path, dispatchId: siblingOwner(path) }));
+   const leftShown = left.filter((entry) => normalizedPath(entry.path)).slice(0, 5);
+@@ -284,8 +307,9 @@ function assessHostCommit({ baseline, final, allowedPaths, evidencePaths = [] }
+   if (actual.length === 0 || !actual.every((path) => allowedPaths.includes(path))) {
+     return { ...fail("AGY-HOST-COMMIT-CONSENT-PATH"), detail: { outsideAllowed: boundedPaths(actual.filter((path) => !allowedPaths.includes(path))), ...leftDetail } };
+   }
++  const admittedPaths = ignoredOwn === null ? actual : [...new Set([...actual, ignoredOwn])].sort();
+   const admittedBlobs = [];
+-  for (const path of actual) {
++  for (const path of admittedPaths) {
+     try {
+       const stat = lstatSync(resolve(baseline.root, path));
+       if (stat.isSymbolicLink() || !stat.isFile()) return fail("AGY-HOST-COMMIT-PATH-UNSAFE");
+@@ -299,7 +323,7 @@ function assessHostCommit({ baseline, final, allowedPaths, evidencePaths = [] }
+       admittedBlobs.push({ path, oid: null });
+     }
+   }
+-  return { ok: true, code: "AGY-HOST-COMMIT-ADMITTED", root: baseline.root, candidateCommit: admittedAgainst, paths: actual, admittedBlobs, ...(left.length > 0 ? { siblingOwnedPaths: left.slice(0, 20) } : {}), ...(tolerated ? { headMoved: true, baselineCommit: baseline.candidateCommit } : {}) };
++  return { ok: true, code: "AGY-HOST-COMMIT-ADMITTED", root: baseline.root, candidateCommit: admittedAgainst, paths: admittedPaths, admittedBlobs, ...(ignoredOwn === null ? {} : { ignoredPaths: [ignoredOwn] }), ...(left.length > 0 ? { siblingOwnedPaths: left.slice(0, 20) } : {}), ...(tolerated ? { headMoved: true, baselineCommit: baseline.candidateCommit } : {}) };
+ }
+ /** True only when `from` is an ancestor of `head` and no path changed between them equals one of `watched`. Any git failure is false. */
+ function siblingMovedHeadIsDisjoint(root, from, head, watched) {
+diff --git a/plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs b/plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs
+index 6e164f2a9..6c6ce2bb4 100644
+--- a/plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs
++++ b/plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs
+@@ -7,6 +7,7 @@ import { tmpdir, devNull } from "node:os";
+ import { join } from "node:path";
+ import * as admission from "./agy-host-commit-admission.mjs";
+ import { captureAgyHostCommitBaseline, assessAgyHostCommit, observeAgyHostHead } from "./agy-host-commit-admission.mjs";
++import { commitAdmittedAgyReturn } from "./agy-host-commit-execution.mjs";
+ import { nativeGoldfishHookMessage } from "../hooks/native-goldfish-host.mjs";
+ import { sanitizeStopFailureDetail } from "./native-goldfish-host-finalizer.mjs";
+ import { redEvidencePath } from "./dispatch-briefing-build.mjs";
+@@ -664,7 +665,61 @@ test("AHC34 C71 B2 W6: the sibling's RED path is the only addition: a path no LI
+   assert.deepEqual(strictRefused.detail.extraPaths, ["evidence/B2-B-red-evidence.txt"]);
+ }));
+ 
+-assert.equal(cases.length, 34,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
++// C72 W4-S3 (item 1, AC-264 fresh bounded attempt): root `evidence/` is git-ignored, so the Goldfish's own RED evidence file never showed up in the comparison and never rode
++// into the host commit. The admission now finds exactly the literal `evidence/<this dispatch id>-red-evidence.txt` as an ignored regular file; the execution stages that one literal with `add -f`.
++const OWN_ID = "HC-ONE-4", ownRed = `evidence/${OWN_ID}-red-evidence.txt`;
++const ignoreRootEvidence = (context) => writeFileSync(join(context.root, ".git", "info", "exclude"), "/evidence/*\n");
++function writeEvidence(context, files) {
++  mkdirSync(join(context.root, "evidence"), { recursive: true });
++  for (const name of files) writeFileSync(join(context.root, "evidence", name), `${name}\n`);
++}
++const strayIgnored = ["OTHER-1-red-evidence.txt", `${OWN_ID}-red-evidence.txt.bak`, `${OWN_ID}-notes.txt`, `dispatch-record-${OWN_ID}.json`, `${OWN_ID.toLowerCase()}-red-evidence.txt`];
++test("AHC35 C72 W4-S3: the ignored RED evidence file of THIS dispatch is admitted without being claimed and is named for the forced stage; no other ignored path is, and a missing file is no error", () => fixture((context) => {
++  ignoreRootEvidence(context);
++  const baseline = capture(context);
++  writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
++  const input = { baseline, final: { changedPaths: ["src/one.mjs"] }, allowedPaths: ["src/one.mjs"], evidencePaths: [ownRed, `specs/feat/evidence/${OWN_ID}-red-evidence.txt`] };
++  const missing = assessAgyHostCommit(input);
++  assert.equal(missing.code, "AGY-HOST-COMMIT-ADMITTED", JSON.stringify(missing));
++  assert.deepEqual(missing.paths, ["src/one.mjs"]);
++  assert.equal(missing.ignoredPaths, undefined, "no file, nothing to force");
++  writeEvidence(context, [`${OWN_ID}-red-evidence.txt`, ...strayIgnored]);
++  const admitted = assessAgyHostCommit(input);
++  assert.equal(admitted.code, "AGY-HOST-COMMIT-ADMITTED", JSON.stringify(admitted));
++  assert.deepEqual(admitted.paths, [ownRed, "src/one.mjs"], "the own file joins the admitted set, sorted; no stray ignored file does");
++  assert.deepEqual(admitted.ignoredPaths, [ownRed]);
++  assert.ok(/^[a-f0-9]{40,64}$/u.test(admitted.admittedBlobs.find((blob) => blob.path === ownRed)?.oid ?? ""), "its blob is pinned like any admitted path");
++  // The literal is derived from the stored binding only: without the root literal in evidencePaths nothing is admitted.
++  assert.deepEqual(assessAgyHostCommit({ ...input, evidencePaths: [] }).paths, ["src/one.mjs"]);
++  assert.deepEqual(assessAgyHostCommit({ ...input, evidencePaths: [`specs/feat/evidence/${OWN_ID}-red-evidence.txt`] }).paths, ["src/one.mjs"]);
++  // A symlink, a directory or a tracked file of that name is never forced in.
++  rmSync(join(context.root, ownRed));
++  symlinkSync("../src/one.mjs", join(context.root, ownRed));
++  assert.deepEqual(assessAgyHostCommit(input).paths, ["src/one.mjs"]);
++}));
++
++test("AHC36 C72 W4-S3: the host commit stages exactly that one ignored literal with add -f, commits it with the claimed diff, and leaves every other ignored file alone; the literal belongs to the dispatch that is committing", () => fixture((context) => {
++  ignoreRootEvidence(context);
++  const baseline = capture(context);
++  writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
++  writeEvidence(context, [`${OWN_ID}-red-evidence.txt`, ...strayIgnored]);
++  const input = { baseline, final: { outcome: "succeeded", changedPaths: ["src/one.mjs"] }, allowedPaths: ["src/one.mjs"], evidencePaths: [ownRed], taskId: OWN_ID };
++  const prior = assessAgyHostCommit(input);
++  const head = context.git("rev-parse", "HEAD");
++  const foreign = commitAdmittedAgyReturn({ ...input, taskId: "HC-OTHER-9", priorAdmission: prior });
++  assert.equal(foreign.code, "AGY-HOST-COMMIT-INPUT", "another dispatch's id never stages this literal");
++  assert.equal(context.git("rev-parse", "HEAD"), head);
++  assert.equal(context.git("diff", "--cached", "--name-only"), "");
++  const done = commitAdmittedAgyReturn({ ...input, priorAdmission: prior });
++  assert.equal(done.ok, true, JSON.stringify(done));
++  assert.deepEqual(done.paths, [ownRed, "src/one.mjs"]);
++  assert.deepEqual(context.git("show", "--name-only", "--format=", "HEAD").split("\n").sort(), [ownRed, "src/one.mjs"]);
++  assert.equal(context.git("ls-files", "evidence"), ownRed, "no other file under evidence/ was ever staged");
++  const ignored = context.git("status", "--porcelain", "--ignored", "--", "evidence").split("\n").map((entry) => entry.slice(3)).sort();
++  assert.deepEqual(ignored, strayIgnored.map((name) => `evidence/${name}`).sort(), "the strays stay ignored and untracked");
++}));
++
++assert.equal(cases.length, 36,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/lib/agy-host-commit-execution.mjs b/plugins/pipeline-core/lib/agy-host-commit-execution.mjs
+index 6e231b94c..b4a49881c 100644
+--- a/plugins/pipeline-core/lib/agy-host-commit-execution.mjs
++++ b/plugins/pipeline-core/lib/agy-host-commit-execution.mjs
+@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
+ import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from "node:fs";
+ import { dirname, isAbsolute, join } from "node:path";
+ import { isSafeTaskId } from "./dispatch-record.mjs";
++import { isOwnRedEvidencePath } from "./dispatch-briefing-build.mjs";
+ import { AGY_HOST_OBSERVED_TRAILER, AGY_FAMILY_HOST_OBSERVED_TRAILER } from "./agy-host-observed-receipt.mjs";
+ import { commitTypeFindings, finishedCommitMessageFindings } from "./commit-message-policy.mjs";
+ import { agyHostGitEnvironment, assessAgyHostCommit, declaredGenerated, assessSourceOwnedNativeHostCommit, inspectSourceOwnedNativeConcurrentAdmission } from "./agy-host-commit-admission.mjs";
+@@ -157,7 +158,13 @@ function commitAdmittedReturn({ baseline, final, allowedPaths, evidencePaths, ta
+     || finishedCommitMessageFindings(message, { requireMarker: true, requireDispatch: true }).findings.length > 0) {
+     return fail(code("HOST-COMMIT-MESSAGE"));
+   }
+-  if (git(root, ["--literal-pathspecs", "add", "-A", "--", ...admitted.paths], spawn) === null) return fail(code("HOST-COMMIT-STAGE-FAILED"));
++  // C72 W4-S3 (item 1): the ignored own RED evidence file is the one path staged with `add -f`, and only the literal of THIS dispatch (the id the commit is made for);
++  // every other path keeps the plain `add -A`, which refuses an ignored path.
++  const forced = admitted.ignoredPaths ?? [];
++  if (forced.length > 1 || forced.some((path) => !isOwnRedEvidencePath(path, taskId) || !admitted.paths.includes(path))) return fail(code("HOST-COMMIT-INPUT"));
++  const plain = admitted.paths.filter((path) => !forced.includes(path));
++  if (plain.length > 0 && git(root, ["--literal-pathspecs", "add", "-A", "--", ...plain], spawn) === null) return fail(code("HOST-COMMIT-STAGE-FAILED"));
++  if (forced.length > 0 && git(root, ["--literal-pathspecs", "add", "-f", "--", ...forced], spawn) === null) return fail(code("HOST-COMMIT-STAGE-FAILED"));
+   const staged = paths(git(root, ["diff", "--cached", "--name-only", "-z"], spawn));
+   const unstaged = paths(git(root, ["diff", "--name-only", "-z"], spawn));
+   if (staged === null || unstaged === null || !same(staged, admitted.paths) || unstaged.some(path=>!nativePlan?.foreignPaths.includes(path)&&!declaredGenerated(path,baseline.generatedPaths??[],allowedPaths))) { // C67 TC2W: a declared generated path is never drift (and never staged: it is not in admitted.paths)
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+index 2ef949fc2..1114f8387 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+@@ -302,7 +302,38 @@ export function clearNativeGoldfishStopFailures({ commonDir, dispatchId } = {})
+ // recorded for that dispatch (whatever tool use id or route wrote it). Diagnostic only:
+ // any fault here is swallowed, the hook stays non-blocking.
+ const SUBAGENT_STOP_FAILURE_SCHEMA = "pipeline.native-goldfish-host-stop-failure.v1";
+-function recordSubagentStopOutcome({ stop, dispatch, unresolved }, result) {
++// C72 W4-S3 (item 7a): a stop that did not commit keeps the child's hand-back (its return contract text, bounded) in this same private record, so `land-wave.mjs` can land from it. No new file;
++// a text over the bound is not stored (a cut-off contract would no longer be one), and the stop hint reader never shows the text.
++const STOP_HANDBACK_MAX_CHARS = 16_384;
++function stopHandbackText(input, dispatchId) {
++  const texts = [];
++  if (typeof input?.last_assistant_message === "string") texts.push(input.last_assistant_message);
++  try { const handback = readSubagentHandbackMessage(input); if (handback.ok) texts.push(handback.message); } catch { /* none */ }
++  for (const text of texts) {
++    if (text.length === 0 || text.length > STOP_HANDBACK_MAX_CHARS || !text.includes(NATIVE_GOLDFISH_RETURN_SCHEMA)) continue;
++    try { if (parseStrictJson(text)?.dispatchId === dispatchId) return text; } catch { /* not the contract */ }
++  }
++  return null;
++}
++/** The hand-back text the newest stop-failure record of `dispatchId` (written at or after `after`) holds, or null. Never throws. */
++export function readNativeGoldfishStopHandback({ commonDir, dispatchId, after } = {}) {
++  try {
++    if (typeof commonDir !== "string" || typeof dispatchId !== "string" || dispatchId === "") return null;
++    const floor = Date.parse(after);
++    const directory = stopDiagnosticsDirectory(commonDir);
++    let chosen = null;
++    for (const name of readdirSync(directory)) {
++      if (!/^stop-failure-[A-Za-z0-9_-]+\.json$/u.test(name)) continue;
++      let entry;
++      try { entry = JSON.parse(readFileSync(join(directory, name), "utf8")); } catch { continue; }
++      if (entry?.schema !== SUBAGENT_STOP_FAILURE_SCHEMA || entry.dispatchId !== dispatchId || typeof entry.handback !== "string" || entry.handback === "" || entry.handback.length > STOP_HANDBACK_MAX_CHARS) continue;
++      const at = Date.parse(entry.observedAt);
++      if (Number.isFinite(at) && at >= floor && (chosen === null || at > chosen.at)) chosen = { at, text: entry.handback };
++    }
++    return chosen === null ? null : chosen.text;
++  } catch { return null; }
++}
++function recordSubagentStopOutcome({ stop, dispatch, unresolved }, result, input = null) {
+   if (!stop && !dispatch && !unresolved) return;
+   try {
+     // D180b: a sibling no authority scan inventories; inside native-goldfish-host-commit the file drifts the registry namespace.
+@@ -330,12 +361,13 @@ function recordSubagentStopOutcome({ stop, dispatch, unresolved }, result) {
+     // last_assistant_message and no handback was read). It is written only in the diagnostics directory, so a stop refusal
+     // still consumes and changes nothing in the host-commit private state (NGHF08 pins that directory).
+     const detail = sanitizeStopFailureDetail(result?.detail);
++    const handback = stopHandbackText(input, stop.state.binding.dispatchId);
+     stopMkdir(directory, { recursive: true, mode: 0o700 });
+     stopWrite(join(directory, name), `${JSON.stringify({ schema: SUBAGENT_STOP_FAILURE_SCHEMA,
+       dispatchId: stop.state.binding.dispatchId, toolUseId: stop.state.toolUseId, status: result?.status ?? null,
+       code: result?.code ?? null, stage: typeof result?.stage === "string" ? result.stage : null,
+       reason: typeof result?.causeReason === "string" ? result.causeReason : null, commit: result?.commit ?? null,
+-      ...(detail ? { detail } : {}), ...(sanitizeStopFailureLock(result?.lock) ? { lock: sanitizeStopFailureLock(result.lock) } : {}),
++      ...(detail ? { detail } : {}), ...(sanitizeStopFailureLock(result?.lock) ? { lock: sanitizeStopFailureLock(result.lock) } : {}), ...(handback === null ? {} : { handback }),
+       observedAt: new Date().toISOString() })}\n`, { mode: 0o600 });
+   } catch { /* diagnostic only */ }
+ }
+@@ -465,10 +497,10 @@ export function finalizeNativeGoldfishHostReturn(args = {}, dependencies = {}) {
+     result = stopRoute ? withNativeStopReadMemo(() => finalizeNativeGoldfishHostReturnInner(args, dependencies, diagnostic), { timeoutMs: stopDeclaredTimeoutMs(args.runner, args.input, dependencies) }) : finalizeNativeGoldfishHostReturnInner(args, dependencies, diagnostic);
+   }
+   catch (error) {
+-    recordSubagentStopOutcome(diagnostic, { status: "recovery-required", code: "NGHF-HOOK-EXCEPTION", commit: null, detail: exceptionDetail(error) });
++    recordSubagentStopOutcome(diagnostic, { status: "recovery-required", code: "NGHF-HOOK-EXCEPTION", commit: null, detail: exceptionDetail(error) }, args?.input);
+     throw error;
+   }
+-  recordSubagentStopOutcome(diagnostic, result);
++  recordSubagentStopOutcome(diagnostic, result, args?.input);
+   // C19L-W250: a marked stop whose pending state could not be resolved returns not-applicable (the hook stays non-blocking) but has just left a
+   // stop-failure record; the hook names that record at this very stop instead of only at a later PostToolUse that a background pair never has.
+   if (diagnostic.unresolved && result?.status === "not-applicable" && typeof diagnostic.unresolved.dispatchId === "string")
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
+index 19ad2ed82..184b297bf 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
+@@ -6,7 +6,9 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
+ import { hostname } from "node:os";
+ import { observeLinuxProcess } from "./native-platform-process-observer.mjs";
+ import { appendGrant } from "./dispatch-budget-core.mjs";
+-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
++import { appendFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
++import * as finalizerExports from "./native-goldfish-host-finalizer.mjs";
++const readNativeGoldfishStopHandback = (input) => finalizerExports.readNativeGoldfishStopHandback(input);
+ import { tmpdir, devNull } from "node:os";
+ import { join } from "node:path";
+ import { registerTestCaseCompletion } from "./test-case-completion.mjs";
+@@ -1496,6 +1498,47 @@ const cases = [
+     // a return without the key leaves the record exactly as before
+     assert.equal(facts.publishedRecord.log.slice(0, 2).map((entry) => entry.phase).join(), "host-dispatch-prepared,host-return-observed");
+   }) },
++  // NGHF73-NGHF74 -- C72 W4-S3 item 7a (AC-264 fresh bounded attempt): a stop that does not commit keeps its hand-back in the dispatch's existing stop-failure record, so land-wave can read it.
++  { id: "NGHF73", name: "C72 W4-S3 7a: a refused stop records the hand-back text in its existing stop-failure record (private file, bounded), the hint reader never shows it, and the recorded-hand-back reader is bound to the dispatch and the attempt", run: () => fixture(({ root, commonDir, binding, dependencies, writeMeta, stopInput }) => {
++    writeMeta("agent-bg", { spawnDepth: 1, agentType: "goldfish-implementor", toolUseId: "tool-claude" });
++    writeFileSync(join(root, "src/extra.mjs"), "export const extra=1;\n");
++    const text = finalText(binding);
++    const failed = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input: stopInput(binding, text) }, dependencies);
++    assert.equal(failed.code, "NATIVE-HOST-COMMIT-PATH-MISMATCH", JSON.stringify(failed));
++    const entries = diagEntries(commonDir);
++    assert.equal(entries.length, 1, "the hand-back rides in the existing record: no new file");
++    const recorded = JSON.parse(readFileSync(join(diagDir(commonDir), entries[0]), "utf8"));
++    assert.equal(recorded.handback, text);
++    assert.equal(recorded.schema, "pipeline.native-goldfish-host-stop-failure.v1", "the record keeps its schema");
++    if (process.platform !== "win32") assert.equal(statSync(join(diagDir(commonDir), entries[0])).mode & 0o777, 0o600, "private-state assurance is unchanged");
++    assert.equal(readNativeGoldfishStopFailure({ commonDir }).handback, undefined, "the stop hint never carries the text");
++    const epoch = new Date(0).toISOString();
++    assert.equal(readNativeGoldfishStopHandback({ commonDir, dispatchId: binding.dispatchId, after: epoch }), text);
++    assert.equal(readNativeGoldfishStopHandback({ commonDir, dispatchId: "NGHF-OTHER", after: epoch }), null, "another dispatch's record never answers");
++    assert.equal(readNativeGoldfishStopHandback({ commonDir, dispatchId: binding.dispatchId, after: new Date(Date.now() + 3_600_000).toISOString() }), null, "an earlier attempt's record never answers a later one");
++    assert.equal(readNativeGoldfishStopHandback({ commonDir: join(root, "nowhere"), dispatchId: binding.dispatchId, after: epoch }), null);
++  }, "claude", 1, "goldfish-implementor", { background: true }) },
++  { id: "NGHF74", name: "C72 W4-S3 7a: a hand-back above the bound is not stored (the record keeps its code and reads as before; a checkpoint writes no record at all, NGHF17)", run: () => fixture(({ root, commonDir, binding, dependencies, writeMeta, stopInput }) => {
++    writeMeta("agent-bg", { spawnDepth: 1, agentType: "goldfish-implementor", toolUseId: "tool-claude" });
++    writeFileSync(join(root, "src/extra.mjs"), "export const extra=1;\n");
++    const failed = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input: stopInput(binding, finalText(binding, { report: "r".repeat(60_000) })) }, dependencies);
++    assert.equal(failed.status === "recovery-required" || failed.status === "refused" || failed.status === "failed" || typeof failed.code === "string", true, JSON.stringify(failed));
++    for (const entry of diagEntries(commonDir)) assert.equal("handback" in JSON.parse(readFileSync(join(diagDir(commonDir), entry), "utf8")), false, "an oversize text is never stored");
++    assert.equal(readNativeGoldfishStopHandback({ commonDir, dispatchId: binding.dispatchId, after: new Date(0).toISOString() }), null);
++  }, "claude", 1, "goldfish-implementor", { background: true }) },
++  { id: "NGHF75", name: "C72 W4-S3 item 1: through the real finalizer a succeeded return commits its own ignored RED evidence file with the claimed change, the record stays claim-only, and another dispatch's ignored file is left alone", run: () => fixture(({ root, binding, dependencies, facts, git }) => {
++    const own = `evidence/${binding.dispatchId}-red-evidence.txt`;
++    mkdirSync(join(root, "evidence"), { recursive: true });
++    writeFileSync(join(root, own), "RED output of this dispatch\n");
++    writeFileSync(join(root, "evidence", "NGHF-OTHER-red-evidence.txt"), "RED output of another dispatch\n");
++    const input = { hook_event_name: "PostToolUse", tool_name: "Agent", session_id: "session-claude", tool_use_id: "tool-claude", tool_input: { subagent_type: binding.role, prompt: "marked" },
++      tool_response: { status: "completed", resolvedModel: binding.model, modelsUsed: [binding.model], content: [{ type: "text", text: finalText(binding) }] } };
++    const result = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input }, dependencies);
++    assert.equal(result.status, "authored-commit-recorded", JSON.stringify(result));
++    assert.deepEqual(git("show", "--name-only", "--format=", facts.lastCommit).split("\n").filter(Boolean).sort(), [own, "src/change.mjs"].sort(), "the claimed path and the own evidence file, nothing else");
++    assert.equal(git("ls-files", "evidence"), own, "no other ignored file was staged");
++    assert.deepEqual(facts.publishedRecord.report.changedFiles, ["src/change.mjs"], "the record covers only the claimed path");
++  }) },
+ ];
+ 
+ const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+diff --git a/plugins/pipeline-core/lib/pins/a-host-commit-carries-only-its-own-red-evidence.test.mjs b/plugins/pipeline-core/lib/pins/a-host-commit-carries-only-its-own-red-evidence.test.mjs
+index e6e5924f2..b2a0904ce 100644
+--- a/plugins/pipeline-core/lib/pins/a-host-commit-carries-only-its-own-red-evidence.test.mjs
++++ b/plugins/pipeline-core/lib/pins/a-host-commit-carries-only-its-own-red-evidence.test.mjs
+@@ -186,6 +186,57 @@ test("HC07 B4: materialize-push-threat-model prints the exact commit steps with
+   } finally { console.log = log; rmSync(root, { recursive: true, force: true }); }
+ });
+ 
++// C72 W4-S3 (AC-264 fresh bounded attempt, Spec and PRD unchanged): the INCLUSION. Root `evidence/` is git-ignored, so the own RED evidence file is found as an ignored regular file and staged by
++// the host commit with `add -f`; the one shared predicate decides which literal that is. Item 7a (the hand-back of a stop that did not commit is kept) and C25 (writer output under the ignored evidence folder).
++test("HC08 W4-S3 item 1: the host commit admits and stages exactly the ignored own RED evidence literal (the shared predicate), never another ignored path", async () => {
++  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
++  const { execFileSync } = await import("node:child_process");
++  const { join } = await import("node:path");
++  const { tmpdir } = await import("node:os");
++  const { captureAgyHostCommitBaseline, assessAgyHostCommit } = await import("../agy-host-commit-admission.mjs");
++  const { commitAdmittedNativeGoldfishReturn } = await import("../agy-host-commit-execution.mjs");
++  const { isOwnRedEvidencePath } = await observation();
++  const root = mkdtempSync(join(tmpdir(), "hc-w4s3-"));
++  const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
++  try {
++    git("init", "-q"); git("config", "user.name", "F"); git("config", "user.email", "f@example.invalid"); git("config", "commit.gpgsign", "false");
++    mkdirSync(join(root, "src")); writeFileSync(join(root, "src", "native.mjs"), "export const a = 1;\n"); git("add", "--", "src/native.mjs"); git("commit", "-qm", "base");
++    writeFileSync(join(root, ".git", "info", "exclude"), "/evidence/*\n");
++    const base = git("rev-parse", "HEAD");
++    const captured = captureAgyHostCommitBaseline({ root, candidateCommit: base, resultPath: "scratch/r.json" });
++    assert.equal(captured.ok, true, captured.code);
++    writeFileSync(join(root, "src", "native.mjs"), "export const a = 2;\n");
++    mkdirSync(join(root, "evidence"));
++    for (const name of [`${ID}-red-evidence.txt`, "OTHER-red-evidence.txt", `${ID}-notes.txt`]) writeFileSync(join(root, "evidence", name), `${name}\n`);
++    const input = { baseline: captured.baseline, final: { outcome: "succeeded", changedPaths: ["src/native.mjs"] }, allowedPaths: ["src/native.mjs"], evidencePaths: [OWN], taskId: ID };
++    const prior = assessAgyHostCommit(input);
++    assert.equal(prior.code, "AGY-HOST-COMMIT-ADMITTED", JSON.stringify(prior));
++    assert.deepEqual(prior.ignoredPaths, [OWN]);
++    assert.ok(prior.ignoredPaths.every((path) => isOwnRedEvidencePath(path, ID)));
++    const done = commitAdmittedNativeGoldfishReturn({ runner: "claude", ...input, priorAdmission: prior });
++    assert.equal(done.ok, true, JSON.stringify(done));
++    assert.deepEqual(git("show", "--name-only", "--format=", "HEAD").split("\n").sort(), [OWN, "src/native.mjs"]);
++    assert.equal(git("ls-files", "evidence"), OWN);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("HC09 W4-S3 C25: writer output under the ignored evidence folder has one closed entry, the exact Critic addendum literal, and nothing else", async () => {
++  const capability = await import("../writer-commit-capability.mjs");
++  assert.equal(typeof capability.isIgnoredWriterOutputPath, "function", "the closed predicate is exported");
++  assert.equal(capability.IGNORED_WRITER_OUTPUTS.length, 1, "one writer, one entry");
++  assert.equal(capability.isIgnoredWriterOutputPath("evidence/dispatch-critic-addendum-ADD-1.json"), true);
++  for (const path of ["evidence/dispatch-critic-addendum-ADD-1.json.bak", "evidence/dispatch-record-ADD-1.json", "evidence/sub/dispatch-critic-addendum-ADD-1.json", "evidence/dispatch-critic-addendum-.json",
++    "specs/f/evidence/dispatch-critic-addendum-ADD-1.json", "./evidence/dispatch-critic-addendum-ADD-1.json", "evidence/dispatch-critic-addendum-../x.json", "evidence/*", "", undefined, 5]) {
++    assert.equal(capability.isIgnoredWriterOutputPath(path), false, String(path));
++  }
++});
++
++test("HC10 W4-S3 item 7a: the stop-failure record's hand-back is read by one exported reader of the finalizer", async () => {
++  const finalizer = await import("../native-goldfish-host-finalizer.mjs");
++  assert.equal(typeof finalizer.readNativeGoldfishStopHandback, "function");
++  assert.equal(finalizer.readNativeGoldfishStopHandback({ commonDir: "/nowhere-at-all", dispatchId: ID, after: new Date(0).toISOString() }), null, "no record reads as none, never as an error");
++});
++
+ test("HC05 item 8: the briefing prints exactly the evidence path the predicate recognises, in the scope, the test-first paragraph and the capture line", async () => {
+   const { redEvidencePath, boundedCaptureLine } = await briefing();
+   const { ownRedEvidencePath } = await observation();
+diff --git a/plugins/pipeline-core/lib/writer-commit-capability.mjs b/plugins/pipeline-core/lib/writer-commit-capability.mjs
+index b5b3794c0..c2abfaaf4 100644
+--- a/plugins/pipeline-core/lib/writer-commit-capability.mjs
++++ b/plugins/pipeline-core/lib/writer-commit-capability.mjs
+@@ -20,8 +20,9 @@
+  */
+ import { spawnSync } from "node:child_process";
+ import { createHash, randomBytes } from "node:crypto";
+-import { existsSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
++import { existsSync, lstatSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+ import { isAbsolute, join, relative, resolve } from "node:path";
++import { criticDispositionAddendumPath } from "./critic-disposition-addendum.mjs";
+ import { gateStrengthRuleFor } from "./guard-gate-strength-core.mjs";
+ import { ensureHardenedPrivateDirectory } from "./hardened-private-directory.mjs";
+ import { loadShippedProtectedBaseline } from "./protected-baseline.mjs";
+@@ -44,6 +45,39 @@ function writerCommitError(code, message, heal) {
+ const quoted = (path) => (/^[\w./@+=-]+$/u.test(path) ? path : JSON.stringify(path));
+ const commitSubject = (writer) => `chore(pipeline): commit the ${String(writer).split(/\s+/u).filter(Boolean).pop()?.replace(/\.mjs$/u, "") ?? "writer"} output`;
+ 
++/**
++ * C72 W4-S3 (C25, AC-264 fresh bounded attempt): the closed list of writer output that lies under the git-IGNORED root `evidence/` folder. No status listing shows such a file, so the plain
++ * `git add` of a commit route never saw it and every one needed a hand commit with `add -f`. Each entry names the writer and the exact path shape; `commit-pipeline-owned.mjs` stages exactly
++ * the files this list recognises with `add -f`, and every other ignored path stays refused. One writer today: `dispatch-record-write.mjs --critic-addendum`
++ * (`criticDispositionAddendumPath`: `evidence/dispatch-critic-addendum-<task id>.json`).
++ */
++const MAX_IGNORED_OUTPUT_BYTES = 1024 * 1024;
++export const IGNORED_WRITER_OUTPUTS = Object.freeze([Object.freeze({
++  writer: "dispatch-record-write.mjs --critic-addendum", pathShape: "evidence/dispatch-critic-addendum-<task id>.json", schema: "pipeline.critic-disposition-addendum.v1",
++  idOf(path) {
++    const id = /^evidence\/dispatch-critic-addendum-([^/]+)\.json$/u.exec(path)?.[1];
++    if (id === undefined) return null;
++    try { return criticDispositionAddendumPath(id) === path ? id : null; } catch { return null; }
++  },
++})]);
++export function isIgnoredWriterOutputPath(path) { return typeof path === "string" && IGNORED_WRITER_OUTPUTS.some((entry) => entry.idOf(path) !== null); }
++/** Of `listed` (repository-relative, ignored, untracked), the files the closed list recognises that are regular, unlinked, bounded and carry the writer's own object for that path. Sorted. */
++export function ignoredWriterOutputs(root, listed) {
++  const found = [];
++  for (const path of [...new Set(listed)].sort()) {
++    const entry = IGNORED_WRITER_OUTPUTS.find((candidate) => candidate.idOf(path) !== null);
++    if (entry === undefined) continue;
++    try {
++      const file = resolve(root, path);
++      const stat = lstatSync(file);
++      if (!stat.isFile() || stat.isSymbolicLink() || stat.size === 0 || stat.size > MAX_IGNORED_OUTPUT_BYTES) continue;
++      const value = JSON.parse(readFileSync(file, "utf8"));
++      if (value?.schema === entry.schema && value.taskId === entry.idOf(path)) found.push(path);
++    } catch { /* unreadable or not the writer's object: left alone */ }
++  }
++  return found;
++}
++
+ /** The exact commit that publishes `paths`, as the next step a writer prints. */
+ export function writerCommitSteps(paths, message) {
+   const list = paths.map(quoted).join(" ");
+diff --git a/plugins/pipeline-core/scripts/commit-pipeline-owned.mjs b/plugins/pipeline-core/scripts/commit-pipeline-owned.mjs
+index db068a8e1..355b4ed25 100644
+--- a/plugins/pipeline-core/scripts/commit-pipeline-owned.mjs
++++ b/plugins/pipeline-core/scripts/commit-pipeline-owned.mjs
+@@ -23,6 +23,7 @@ import { argumentFindings } from "../lib/argument-findings.mjs";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { courseEvidenceGapText } from "../lib/critic-course-admission.mjs";
+ import { classifyDirtyTree, porcelainPaths } from "../lib/pipeline-owned-files.mjs";
++import { ignoredWriterOutputs } from "../lib/writer-commit-capability.mjs";
+ import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
+ import { ACKNOWLEDGE_TRAILER, runningGoldfishCommitNotice } from "../lib/running-goldfish-scope.mjs";
+ 
+@@ -36,8 +37,12 @@ const AGENT_TRAILERS = "\nAI-Assisted: true\nDispatch: stage-0 (elephant)\n";
+ const CARRIED_NOTE = "\nThe feature manifest in this commit lists candidate evidence that was not committed yet;\n"
+   + "those files, with exactly the listed bytes, are committed with it.\n";
+ 
+-export function commitPipelineOwnedMessage({ agent, carried = false, acknowledged = [] }) {
+-  const body = carried ? BODY + CARRIED_NOTE : BODY;
++// C72 W4-S3 (C25): the closed list of writer output under the git-ignored `evidence/` folder (lib/writer-commit-capability.mjs IGNORED_WRITER_OUTPUTS).
++const ADDENDA_NOTE = "\nThe Critic disposition addenda in this commit were written by dispatch-record-write.mjs under the git-ignored evidence/ folder;\n"
++  + "exactly those files, recognised by their closed path shape, are added with the force flag.\n";
++
++export function commitPipelineOwnedMessage({ agent, carried = false, acknowledged = [], addenda = false }) {
++  const body = BODY + (carried ? CARRIED_NOTE : "") + (addenda ? ADDENDA_NOTE : "");
+   const trailers = acknowledged.map((id) => `${ACKNOWLEDGE_TRAILER}: ${id}\n`).join("");
+   return (agent ? body + AGENT_TRAILERS : body) + (agent ? "" : trailers ? "\n" : "") + trailers;
+ }
+@@ -146,9 +151,13 @@ export function commitPipelineOwned(argv,{ spawn = spawnSync } = {}) {
+   }
+   const carried = evidence.carried;
+   const rest = untouched.filter((path) => !carried.includes(path));
+-  const left = { ...(rest.length ? { untouched: rest } : {}), ...(carried.length ? { carried } : {}) };
+-  if (!owned.length) return { status: "nothing-to-commit", owned: [], ...left };
+-  const paths = [...owned, ...carried];
++  // C72 W4-S3 (C25): the ignored files of the closed writer-output list (Critic addenda), which no status listing shows; only the closed shapes are listed, and only they are forced in.
++  const ignored = git(["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", "evidence"]);
++  const addenda = isSuccessfulSpawn(ignored) && typeof ignored.stdout === "string" ? ignoredWriterOutputs(root, ignored.stdout.split("\0").filter(Boolean)) : [];
++  const left = { ...(rest.length ? { untouched: rest } : {}), ...(carried.length ? { carried } : {}), ...(addenda.length ? { addenda } : {}) };
++  if (!owned.length && !addenda.length) return { status: "nothing-to-commit", owned: [], ...left };
++  const staged = [...owned, ...carried];
++  const paths = [...staged, ...addenda];
+   // C28 RGC: the same running-Goldfish check the commit guard makes; this command runs git from Node, so no Bash guard sees it as a commit.
+   const running = runningGoldfishCommitNotice({ root, paths, acknowledged: parsed.acknowledge });
+   if (running.block) {
+@@ -158,9 +167,11 @@ export function commitPipelineOwned(argv,{ spawn = spawnSync } = {}) {
+   const warnings = running.warnings.length ? { warnings: running.warnings } : {};
+   if (parsed.dryRun) return { status: "dry-run", owned, ...left, ...warnings };
+   const acknowledged = running.dispatches.filter((entry) => entry.touched.length > 0 && parsed.acknowledge.includes(entry.dispatchId)).map((entry) => entry.dispatchId);
+-  const add = git(["add", "--", ...paths]);
++  const add = staged.length === 0 ? { status: 0 } : git(["add", "--", ...staged]);
+   if (!isSuccessfulSpawn(add)) return { status: "refused", code: "CPO-GIT", reason: "git add failed", owned };
+-  const commit = git(["commit", "-m", commitPipelineOwnedMessage({ agent: parsed.agent, carried: carried.length > 0, acknowledged }), "--", ...paths]);
++  const forced = addenda.length === 0 ? { status: 0 } : git(["add", "-f", "--", ...addenda]);
++  if (!isSuccessfulSpawn(forced)) return { status: "refused", code: "CPO-GIT", reason: "git add -f of the Critic addenda failed", owned };
++  const commit = git(["commit", "-m", commitPipelineOwnedMessage({ agent: parsed.agent, carried: carried.length > 0, acknowledged, addenda: addenda.length > 0 }), "--", ...paths]);
+   if (!isSuccessfulSpawn(commit)) return { status: "refused", code: "CPO-GIT", reason: `git commit failed: ${String(commit.stderr ?? "").trim().slice(0, 300)}`, owned };
+   const head = git(["rev-parse", "HEAD"]);
+   return { status: "committed", owned, commit: isSuccessfulSpawn(head) ? head.stdout.trim() : null, ...left, ...warnings };
+diff --git a/plugins/pipeline-core/scripts/commit-pipeline-owned.test.mjs b/plugins/pipeline-core/scripts/commit-pipeline-owned.test.mjs
+index 4bba437de..ad074a481 100644
+--- a/plugins/pipeline-core/scripts/commit-pipeline-owned.test.mjs
++++ b/plugins/pipeline-core/scripts/commit-pipeline-owned.test.mjs
+@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
+ import { execFileSync } from "node:child_process";
+ import { createHash } from "node:crypto";
+ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";import { tmpdir } from "node:os";
++import { symlinkSync } from "node:fs";
+ import { dirname, join } from "node:path";
+ import test from "node:test";
+ import { courseEvidenceGapText, criticCourseRepair, locateCourseEvidenceGap, resolveRegisteredCriticCourseHistory } from "../lib/critic-course-admission.mjs";
+@@ -429,3 +430,60 @@ test("C70-A: the discard never widens: another dirty file next to a consumed hin
+     assert.doesNotMatch(cleanTreeRemedy("?? other.txt\n?? project/resume-hint.json\n", f.root), /not been consumed/u);
+   } finally { rmSync(f.root, { recursive: true, force: true }); }
+ });
++
++// C72 W4-S3 (item 3 / intake C25, AC-264 fresh bounded attempt): a Critic addendum is written under the git-ignored root `evidence/`, so no status listing showed it and every one
++// needed a hand commit with `git add -f`. The writer's output now has one closed route: exactly `evidence/dispatch-critic-addendum-<task id>.json`, forced in by this command.
++function addendumRepo() {
++  const root = realpathSync(mkdtempSync(join(tmpdir(), "cpo-addendum-")));
++  const run = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" });
++  run("init", "-q"); run("config", "user.name", "Test"); run("config", "user.email", "test@example.invalid"); run("config", "commit.gpgsign", "false");
++  const put = (rel, text) => { mkdirSync(dirname(join(root, rel)), { recursive: true }); writeFileSync(join(root, rel), text); };
++  writeFileSync(join(root, ".git", "info", "exclude"), "/evidence/*\n");
++  put("specs/feat/slice-queue.json", "{}\n"); put("other.txt", "x\n");
++  run("add", "-A"); run("commit", "-q", "-m", "base");
++  const addendum = (id, over = {}) => `${JSON.stringify({ schema: "pipeline.critic-disposition-addendum.v1", taskId: id, ...over })}\n`;
++  return { root, run, put, addendum, ignoredNow: () => run("status", "--porcelain", "--ignored", "--", "evidence").split("\n").filter(Boolean).map((entry) => entry.slice(3)).sort() };
++}
++
++test("C72 W4-S3 C25: an ignored Critic addendum is committed by this command with add -f, alone or beside the owned queue; the dry-run stages nothing", () => {
++  const f = addendumRepo();
++  try {
++    f.put("evidence/dispatch-critic-addendum-ADD-1.json", f.addendum("ADD-1"));
++    const dry = commitPipelineOwned(["--root", f.root, "--agent", "--dry-run"]);
++    assert.equal(dry.status, "dry-run", JSON.stringify(dry));
++    assert.deepEqual(dry.addenda, ["evidence/dispatch-critic-addendum-ADD-1.json"]);
++    assert.equal(f.run("diff", "--cached", "--name-only").trim(), "", "the dry-run stages nothing");
++    const alone = commitPipelineOwned(["--root", f.root, "--agent"]);
++    assert.equal(alone.status, "committed", JSON.stringify(alone));
++    assert.deepEqual(alone.addenda, ["evidence/dispatch-critic-addendum-ADD-1.json"]);
++    assert.deepEqual(f.run("show", "--name-only", "--format=", "HEAD").trim().split("\n"), ["evidence/dispatch-critic-addendum-ADD-1.json"]);
++    assert.match(f.run("show", "-s", "--format=%B", "HEAD"), /AI-Assisted: true\nDispatch: stage-0 \(elephant\)/u);
++    f.put("evidence/dispatch-critic-addendum-ADD-2.json", f.addendum("ADD-2")); f.put("specs/feat/slice-queue.json", "{\"a\":1}\n");
++    const both = commitPipelineOwned(["--root", f.root, "--agent"]);
++    assert.equal(both.status, "committed", JSON.stringify(both));
++    assert.deepEqual(both.owned, ["specs/feat/slice-queue.json"]);
++    assert.deepEqual(f.run("show", "--name-only", "--format=", "HEAD").trim().split("\n").sort(), ["evidence/dispatch-critic-addendum-ADD-2.json", "specs/feat/slice-queue.json"]);
++    assert.equal(commitPipelineOwned(["--root", f.root, "--agent"]).status, "nothing-to-commit", "nothing is left to commit, and the committed addendum is not committed twice");
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
++test("C72 W4-S3 C25: any other ignored path stays refused: look-alike names, other writers' files, a nested copy, an unreadable or foreign body, a symlink; the owned commit beside them carries none", () => {
++  const f = addendumRepo();
++  try {
++    const strays = ["evidence/dispatch-critic-addendum-ADD-1.json.bak", "evidence/dispatch-record-ADD-1.json", "evidence/sub/dispatch-critic-addendum-ADD-1.json", "evidence/dispatch-critic-addendum-.json",
++      "evidence/Dispatch-critic-addendum-ADD-1.json", "evidence/notes.txt"];
++    for (const stray of strays) f.put(stray, f.addendum("ADD-1"));
++    f.put("evidence/dispatch-critic-addendum-BAD-1.json", "{ not json");
++    f.put("evidence/dispatch-critic-addendum-BAD-2.json", f.addendum("BAD-2", { schema: "pipeline.other.v1" }));
++    f.put("evidence/dispatch-critic-addendum-BAD-3.json", f.addendum("SOMEONE-ELSE"));
++    symlinkSync("../other.txt", join(f.root, "evidence", "dispatch-critic-addendum-LINK-1.json"));
++    const before = f.ignoredNow();
++    assert.deepEqual(commitPipelineOwned(["--root", f.root, "--agent"]).status, "nothing-to-commit");
++    f.put("specs/feat/slice-queue.json", "{\"a\":2}\n");
++    const done = commitPipelineOwned(["--root", f.root, "--agent"]);
++    assert.equal(done.status, "committed", JSON.stringify(done));
++    assert.equal(done.addenda, undefined);
++    assert.deepEqual(f.run("show", "--name-only", "--format=", "HEAD").trim().split("\n"), ["specs/feat/slice-queue.json"]);
++    assert.deepEqual(f.ignoredNow(), before, "every ignored file is still ignored and untracked");
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/scripts/land-wave.mjs b/plugins/pipeline-core/scripts/land-wave.mjs
+index 0feea317a..e93492802 100644
+--- a/plugins/pipeline-core/scripts/land-wave.mjs
++++ b/plugins/pipeline-core/scripts/land-wave.mjs
+@@ -34,6 +34,7 @@ import { join, resolve, sep } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
++import { readNativeGoldfishStopHandback } from "../lib/native-goldfish-host-finalizer.mjs";
+ import { hostCommitWaitCommand, readNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
+ import { runningGoldfishDispatches, scopesTouch } from "../lib/running-goldfish-scope.mjs";
+ import { runRoutineRepair } from "../lib/routine-repair.mjs";
+@@ -136,9 +137,12 @@ const attestedRecord = (root, id) => {
+ };
+ 
+ /** The stop outcome of the newest attempt: not older than the pending state of this id, and a recorded commit must lie in candidate..HEAD (a reused id never earns host-observed). */
+-function stopOutcome(root, commonDir, id, candidate) {
++function pendingAfter(commonDir, id) {
+   const created = Math.max(0, ...readPendingBindings(commonDir).filter((p) => p.dispatchId === id).map((p) => p.createdAtMs));
+-  const stop = readNativeGoldfishStopOutcome({ commonDir, dispatchId: id, after: created > 0 ? new Date(created).toISOString() : EPOCH });
++  return created > 0 ? new Date(created).toISOString() : EPOCH;
++}
++function stopOutcome(root, commonDir, id, candidate) {
++  const stop = readNativeGoldfishStopOutcome({ commonDir, dispatchId: id, after: pendingAfter(commonDir, id) });
+   if (stop?.status !== "authored-commit-recorded") return stop;
+   return OID.test(stop.commit ?? "") && stop.commit !== candidate && isAncestor(root, candidate, stop.commit) && isAncestor(root, stop.commit, "HEAD") ? stop : null;
+ }
+@@ -163,6 +167,10 @@ function classify({ root, commonDir, member, running }) {
+   if (member.branch !== undefined && BRANCH.test(member.branch)) { const tip = git(root, ["rev-parse", "--verify", "--quiet", `refs/heads/${member.branch}^{commit}`]); facts.tip = tip.ok ? tip.out.trim() : null; }
+   const recover = (verb) => command(RECOVER, verb, "--root", root, "--dispatch-id", id, ...(handbackRel === null ? [] : ["--briefing", briefing.rel, "--handback", handbackRel]));
+   const stop = stopOutcome(root, commonDir, id, block.candidateCommit);
++  // C72 W4-S3 (item 7a): no hand-back path in the manifest, and the stop did not commit: the hand-back text the stop kept in its own stop-failure record stands in for the file (apply writes it; plan writes nothing).
++  const recorded = member.handback === undefined && stop !== null && stop.status !== "authored-commit-recorded" && stop.status !== "checkpoint-recorded"
++    ? readNativeGoldfishStopHandback({ commonDir, dispatchId: id, after: pendingAfter(commonDir, id) }) : null;
++  if (recorded !== null) { handbackRel = `scratch/handback-${id}.txt`; Object.assign(facts, { handbackSha256: sha(recorded), handback: handbackRel, handbackText: recorded }); }
+   const landed = findLandedCommit(root, id, block.candidateCommit);
+   const record = attestedRecord(root, id);
+   const evidence = stop?.status === "authored-commit-recorded" ? "host-observed" : record.attested ? "attested" : "none";
+@@ -170,7 +178,7 @@ function classify({ root, commonDir, member, running }) {
+   if (stop?.status === "authored-commit-recorded") return done("host-committed", `none: host commit ${stop.commit.slice(0, 12)} is in`);
+   if (landed !== null) return done("already-landed", `none: landed in ${landed.slice(0, 12)}${record.present || handbackRel === null ? "" : `; write the missing record with ${recover("plan")}`}`);
+   if (stop?.status === "checkpoint-recorded") return done("checkpoint", `budget checkpoint, nothing committed: continue the child, cancel it, or land its diff with ${recover("plan")}`);
+-  if (stop !== null) return done("stop-failed", `${stop.code}: ${recover("plan")}`);
++  if (stop !== null) return done("stop-failed", `${stop.code}: ${recorded === null ? "" : `apply writes the hand-back the stop recorded to ${handbackRel}, then `}${recover("plan")}`);
+   if (running.some((entry) => entry.dispatchId === id)) return done("still-running", hostCommitWaitCommand({ root, dispatchId: id, after: new Date().toISOString() }) ?? `wait for ${id} to stop (wait-host-commit.mjs)`);
+   if (member.branch !== undefined) {
+     const planned = integratePlan({ root, branch: member.branch, allowed: block.allowedPaths, expect: null });
+@@ -236,7 +244,16 @@ const attestedIn = (value) => value?.record?.kind === "orchestrator-attested" &&
+ 
+ /** checkpoint / stop-failed with a diff: the recovery route's own plan, then its apply with the digest that plan printed (the record route when a hand-back is named). */
+ function landByRecover(root, d) {
+-  const f = d.facts, options = { root, dispatchId: d.dispatchId, allowed: f.handback === null ? f.allowedPaths : [], paths: [], expect: null,
++  const f = d.facts;
++  if (typeof f.handbackText === "string") {
++    // The hand-back came from the stop's own record: the recovery route reads a file, so write exactly those bytes once; a file already there with other bytes is never overwritten.
++    try {
++      const target = join(root, f.handback);
++      if (!existsSync(target)) { mkdirSync(join(root, "scratch"), { recursive: true }); writeFileSync(target, f.handbackText, "utf8"); }
++      else if (readFileSync(target, "utf8") !== f.handbackText) return failed("LW-HANDBACK-FILE-DIFFERS", `${f.handback} holds other bytes than the hand-back the stop recorded; move it away or name it in the manifest`);
++    } catch (error) { return failed("LW-INPUT-UNREADABLE", `${f.handback}: ${String(error?.message ?? error).split("\n")[0].slice(0, 160)}`); }
++  }
++  const options = { root, dispatchId: d.dispatchId, allowed: f.handback === null ? f.allowedPaths : [], paths: [], expect: null,
+     briefing: f.handback === null ? null : f.briefing, handback: f.handback };
+   const planned = recoverPlan(options);
+   if (planned.status === "already-recovered") return { result: "already-landed", commit: planned.commit };
+diff --git a/plugins/pipeline-core/scripts/land-wave.test.mjs b/plugins/pipeline-core/scripts/land-wave.test.mjs
+index 7c0207dc1..2919bdc9c 100644
+--- a/plugins/pipeline-core/scripts/land-wave.test.mjs
++++ b/plugins/pipeline-core/scripts/land-wave.test.mjs
+@@ -523,3 +523,68 @@ test("C72 W1-B: --manifest is refused naming --wave <manifest file>, and the mis
+   assert.ok(parsed.errors.some((error) => /--manifest/u.test(error) && /--wave <manifest file>/u.test(error)), parsed.errors.join("; "));
+   assert.equal(parseArgs(["plan", "--root", "r", "--wave", "scratch/w.json"]).wave, "scratch/w.json", "the working spelling is unchanged");
+ });
++
++// C72 W4-S3 item 7a (AC-264 fresh bounded attempt): a stop that did not commit keeps the child's hand-back in its stop-failure record; a member the manifest gives no hand-back path
++// lands through the record route from that text. Nothing new is stored: the text comes from the record the stop already wrote.
++const diagnosticsDir = (root) => join(commonDir(root), "agent-pipeline", "run", "native-goldfish-host-diagnostics");
++const stopFailureRecord = (root, id, extra = {}, name = `stop-failure-${"a".repeat(32)}.json`) => {
++  mkdirSync(diagnosticsDir(root), { recursive: true });
++  writeFileSync(join(diagnosticsDir(root), name), `${JSON.stringify({ schema: "pipeline.native-goldfish-host-stop-failure.v1", dispatchId: id, toolUseId: "t", status: "recovery-required",
++    code: "NATIVE-HOST-COMMIT-PATH-MISMATCH", stage: null, reason: null, commit: null, observedAt: new Date().toISOString(), ...extra })}\n`);
++};
++function recordedHandbackWave() {
++  const f = fixture(["RH"]);
++  briefing(f.root, f.base, "RH");
++  const text = readFileSync(join(f.root, "scratch/handback-RH.txt"), "utf8");
++  rmSync(join(f.root, "scratch/handback-RH.txt"));
++  outcome(f.root, "RH", "recovery-required", "NGHF-FIXTURE-CODE");
++  write(f.root, "allowed/RH.txt", "result of RH\n");
++  manifest(f.root, [{ dispatchId: "RH", briefing: "scratch/briefing-RH.md" }]);
++  return { ...f, text };
++}
++
++test("C72 W4-S3 7a: plan reads the recorded hand-back of a stop-failed member with no manifest path (digest-bound, nothing written); a record of another dispatch, a non-text value or no record changes nothing", () => {
++  const { root, text } = recordedHandbackWave();
++  try {
++    const bare = plan(root);
++    assert.equal(bare.json.status, "ready", bare.stdout);
++    assert.doesNotMatch(byId(bare.json, "RH").next, /--handback/u, "no recorded hand-back: the plan is as before");
++    stopFailureRecord(root, "SOMEONE-ELSE", { handback: text });
++    stopFailureRecord(root, "RH", { handback: 42 }, `stop-failure-${"b".repeat(32)}.json`);
++    assert.equal(plan(root).json.waveSha256, bare.json.waveSha256, "a foreign or non-text record changes nothing");
++    stopFailureRecord(root, "RH", { handback: text }, `stop-failure-${"c".repeat(32)}.json`);
++    const before = snapshot(root);
++    const read = plan(root);
++    assert.equal(snapshot(root), before, "plan writes nothing, not even the hand-back file");
++    assert.equal(read.json.status, "ready", read.stdout);
++    assert.equal(byId(read.json, "RH").class, "stop-failed");
++    assert.match(byId(read.json, "RH").next, /--briefing scratch\/briefing-RH\.md --handback scratch\/handback-RH\.txt/u);
++    assert.notEqual(read.json.waveSha256, bare.json.waveSha256, "the recorded text is bound by the wave digest");
++    stopFailureRecord(root, "RH", { handback: `${text}more\n` }, `stop-failure-${"c".repeat(32)}.json`);
++    assert.notEqual(plan(root).json.waveSha256, read.json.waveSha256, "another text, another digest");
++  } finally { cleanup(root); }
++});
++
++test("C72 W4-S3 7a: apply lands that member through the record route from the recorded hand-back and writes the file the recovery route reads; an existing file with other bytes is refused", () => {
++  const { root, base, text } = recordedHandbackWave();
++  try {
++    stopFailureRecord(root, "RH", { handback: text });
++    const r = applyWave(root);
++    assert.equal(r.status, 0, r.stdout + r.stderr);
++    assert.deepEqual(r.json.members.map((m) => [m.dispatchId, m.class, m.result, m.evidence]), [["RH", "stop-failed", "landed", "attested"]], r.stdout);
++    assert.equal(readFileSync(join(root, "scratch/handback-RH.txt"), "utf8"), text);
++    assert.equal(commitsSince(root, base), 1);
++    assert.equal(record(root, "RH").attestation.assurance, "orchestrator-attested");
++  } finally { cleanup(root); }
++  const other = recordedHandbackWave();
++  try {
++    stopFailureRecord(other.root, "RH", { handback: other.text });
++    write(other.root, "scratch/handback-RH.txt", "some other text\n");
++    const r = applyWave(other.root);
++    assert.equal(r.status, 2, r.stdout);
++    assert.equal(r.json.members[0].result, "refused");
++    assert.equal(r.json.members[0].code, "LW-HANDBACK-FILE-DIFFERS");
++    assert.equal(commitsSince(other.root, other.base), 0, "nothing landed");
++    assert.equal(readFileSync(join(other.root, "scratch/handback-RH.txt"), "utf8"), "some other text\n", "the file is never overwritten");
++  } finally { cleanup(other.root); }
++});
