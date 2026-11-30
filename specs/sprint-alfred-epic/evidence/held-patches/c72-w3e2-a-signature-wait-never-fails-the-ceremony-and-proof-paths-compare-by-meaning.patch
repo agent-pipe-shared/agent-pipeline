@@ -1,0 +1,159 @@
+diff --git a/plugins/pipeline-core/hooks/hook-governance-scope.test.mjs b/plugins/pipeline-core/hooks/hook-governance-scope.test.mjs
+index c460485f2..d1b71e421 100644
+--- a/plugins/pipeline-core/hooks/hook-governance-scope.test.mjs
++++ b/plugins/pipeline-core/hooks/hook-governance-scope.test.mjs
+@@ -80,6 +80,10 @@ test('all current runner hook commands are automatically enumerated into the sou
+  const table=await import(pathToFileURL(join(hookRoot,'pretool-guard-table.mjs')).href),viaTable=new Set(Object.values(table.GUARDS).flatMap(row=>[row.file,row.module].filter(Boolean)));
+  assert.ok(wired.has('pretool-dispatch.mjs')&&viaTable.size>=14,'the dispatcher is wired and the table names the guards');for(const name of viaTable)assert.ok(runtime.includes(name),'unadmitted table guard: '+name);
+  for(const name of['pretool-dispatch.mjs','pretool-guard-table.mjs'])assert.ok(runtime.includes(name),'dispatcher file missing from the runtime inventory: '+name);
++ // C72 W3-E2 (B10): the shared stop check is wired on the Codex Stop event for the codex runner (W2-E), and it is in the runtime inventory the inert-repository case above runs.
++ const codexCommands=[];(function collect(v){if(Array.isArray(v))v.forEach(collect);else if(v&&typeof v==='object')for(const[k,x]of Object.entries(v)){if(['command','commandWindows'].includes(k)&&typeof x==='string')codexCommands.push(x);else collect(x);}})(JSON.parse(readFileSync(join(repoRoot,'plugins/pipeline-core/hooks/codex-hooks.json'),'utf8')));
++ assert.ok(runtime.includes('proof-wait-stop-check.mjs'),'the proof-wait stop check is in the runtime inventory');
++ assert.ok(codexCommands.some(command=>/hooks\/proof-wait-stop-check\.mjs"? --runner codex$/u.test(command)),'codex-hooks.json registers proof-wait-stop-check.mjs with --runner codex');
+ });
+ 
+ test('Antigravity slicing observes the active consumer workspace from inactive host cwd before native private state effects',t=>{
+diff --git a/plugins/pipeline-core/lib/signed-proof-wait.mjs b/plugins/pipeline-core/lib/signed-proof-wait.mjs
+index 08a6c558f..0eb6b83cb 100644
+--- a/plugins/pipeline-core/lib/signed-proof-wait.mjs
++++ b/plugins/pipeline-core/lib/signed-proof-wait.mjs
+@@ -303,7 +303,8 @@ export function waitForSignedProof({ root, proof: rawProof, timeoutSeconds = PRO
+     // C29 (C9): a timeout is not news. The signing command was handed over once before the wait; repeating it or posting a status
+     // message on every timeout is the toil the run showed (570 s of active waiting with repeated messages).
+     const handed = isCriticalMirrorProof(proof) ? CRITICAL_SIGNING_STEP : (sign === null ? "the signing step" : text(sign));
+-    return { status: "refused", code: "PROOF-WAIT-TIMEOUT", proofPath: proof, ...waited(), reason: `no signed proof appeared at ${proof} within ${timeoutSeconds}s; signing is a human step and the time waited is PO wait`,
++    // C72 W3-E2 (B10): a timed-out wait is the expected state of a human step, not a refusal: status awaiting-signature (the script exits 0), the typed code stays.
++    return { status: "awaiting-signature", code: "PROOF-WAIT-TIMEOUT", proofPath: proof, ...waited(), reason: `no signed proof appeared at ${proof} within ${timeoutSeconds}s; signing is a human step and the time waited is PO wait`,
+       repair: `the PO already has the one signing command (${handed}); do not repeat it and post no status message; wait silently again, started the same way as the first wait: ${again} ${PROOF_WAIT_GIVE_UP}` };
+   }
+   if (last.state === "stale") {
+diff --git a/plugins/pipeline-core/lib/signed-proof-wait.test.mjs b/plugins/pipeline-core/lib/signed-proof-wait.test.mjs
+index cacbe3172..ff82483b7 100644
+--- a/plugins/pipeline-core/lib/signed-proof-wait.test.mjs
++++ b/plugins/pipeline-core/lib/signed-proof-wait.test.mjs
+@@ -108,3 +108,61 @@ test("C72 W1-E1 (5) C33: a design approval request is reported as open only whil
+   assert.deepEqual(readOpenDecisionsForPo(stateRoot({ activeFeature: { id: "f", phase: "design" }, planPresentation: presentation(C33_SUBMISSION) })), [], "no submission at all: nothing current");
+   assert.deepEqual(readOpenDecisionsForPo(stateRoot({ activeFeature: { id: "f", phase: "design" }, planSubmission: C33_SUBMISSION, planPresentation: presentation(C33_SUBMISSION), planApproval: { designApprovalBinding: { sources: [] } } })), [], "an approval already bound stays unlisted");
+ });
++
++// C72 W3-E2 (B10 rest; AC-264 is the closest existing accepted criterion, Spec unchanged): a wait that ran out is the expected state of a human step, not a failure.
++import * as proofWaitScript from "../scripts/proof-wait.mjs";
++import * as signedProofWait from "./signed-proof-wait.mjs";
++
++function runWaitCli(root, observe, extra = []) {
++  let tick = 1_700_000_000_000;
++  let text = "";
++  const code = proofWaitScript.runProofWait(["--root", root, "--proof", "scratch/x-proof-1.json", "--timeout", "1", ...extra], (line) => { text += line; },
++    { now: () => { tick += 600; return tick - 600; }, pause: () => {}, observe });
++  return { code, out: JSON.parse(text) };
++}
++
++test("C72 W3-E2 (1): a wait that timed out reports awaiting-signature with exit 0 and prints the identical wait command to run again", () => {
++  const root = freshRoot();
++  const { code, out } = runWaitCli(root, () => ({ state: "absent" }));
++  assert.equal(code, 0, "no signature yet is not a failure of the wait");
++  assert.equal(out.status, "awaiting-signature");
++  assert.equal(out.code, "PROOF-WAIT-TIMEOUT", "the typed code stays, readers of it keep working");
++  assert.equal(out.waitClass, "po-wait");
++  assert.ok(out.repair.includes(commandText(signedProofWait.proofWaitCommand(root, "scratch/x-proof-1.json", 1))), "the identical wait command is printed");
++  const direct = waitForSignedProof({ root, proof: "scratch/x-proof-1.json", timeoutSeconds: 0, observe: () => ({ state: "absent" }) });
++  assert.equal(direct.status, "awaiting-signature");
++});
++
++test("C72 W3-E2 (1): a real refusal keeps its non-zero exit: a foreign proof (stale), a file that is no proof (invalid), bad arguments and a missing root", () => {
++  const root = freshRoot();
++  const subject = ["--subject", "a".repeat(64)];
++  const stale = runWaitCli(root, () => ({ state: "stale", reason: "its request does not carry the expected subject" }), subject);
++  assert.equal(stale.code, 2); assert.equal(stale.out.status, "refused"); assert.equal(stale.out.code, "PROOF-WAIT-STALE");
++  const invalid = runWaitCli(root, () => ({ state: "invalid", reason: "not JSON" }));
++  assert.equal(invalid.code, 2); assert.equal(invalid.out.status, "refused"); assert.equal(invalid.out.code, "PROOF-WAIT-INVALID");
++  const badSubject = runWaitCli(root, () => ({ state: "absent" }), ["--subject", "not-hex"]);
++  assert.equal(badSubject.code, 2); assert.equal(badSubject.out.code, "PROOF-WAIT-ARGS");
++  const missingRoot = runWaitCli(join(root, "no-such-directory"), () => ({ state: "absent" }));
++  assert.equal(missingRoot.code, 2); assert.equal(missingRoot.out.code, "PROOF-WAIT-ROOT");
++  const present = runWaitCli(root, () => ({ state: "present" }));
++  assert.equal(present.code, 0); assert.equal(present.out.status, "proof-present");
++});
++
++import { readFileSync } from "node:fs";
++import { fileURLToPath } from "node:url";
++import { proofReferenceProblem } from "./signed-proof-wait.mjs";
++
++// The three printers that still printed a bare signing command (the design-workflow package approval and its bootstrap-receipt guidance in pipeline-state-c34-6) now pair it with its wait.
++// The branch needs a whole design package to be reached through inspect, so the pin reads the source of the printer: every sign-intent it prints sits in an awaitSignatureFields call's reach.
++test("C72 W3-E2 (2): every sign-intent printer of pipeline-state-c34-6 prints its signing command with its wait (awaitSignatureFields), on a well-formed proof path", () => {
++  const source = readFileSync(fileURLToPath(new URL("../scripts/pipeline-state-c34-6.mjs", import.meta.url)), "utf8");
++  const at = [...source.matchAll(/"sign-intent"|\} sign-intent --repo-root/gu)].map((match) => match.index);
++  assert.ok(at.length >= 4, `the four sign-intent printers are found (${at.length})`);
++  for (const index of at) assert.ok(source.slice(Math.max(0, index - 800), index + 1800).includes("awaitSignatureFields("), `the sign-intent printer at offset ${index} prints the pair`);
++  const requestPath = `scratch/design-workflow-approval-request-${"c".repeat(64)}.json`;
++  const proofPath = requestPath.replace("request-", "proof-");
++  assert.equal(proofReferenceProblem(proofPath), null, "the proof path derived from the request path is a well-formed proof reference");
++  const root = freshRoot();
++  const fields = awaitSignatureFields({ root, proofPath, signCommand: "node sign.mjs sign-intent --request x" });
++  assert.ok(fields.signAndWaitPair.includes(commandText(fields.waitAction)));
++});
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-6.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-6.mjs
+index fd8fc65cd..c93500845 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-6.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-6.mjs
+@@ -290,6 +290,8 @@ export function buildInspectNextAction(dir, state, lifecycle, deps = {}) {
+         return { kind: "command", ...rendered, invocation: "user-copy-only",
+           executionBoundary: "human-terminal", mutation: true, requiresConfirmation: true, signaturePurpose: signatureHandoverPurpose({ kind: "design-approval", language: state?.continuity?.runtime?.humanFacingLanguage }),
+           guidance: `The final complete package requires its exact PO signature (${signed.code}). Relay signaturePurpose to the PO first, review the bound package and use the returned copyCommand in your attended terminal. This one approval includes any proposed Advisor-only exception. Then inspect again.`,
++          // C72 W3-E2 (B10): the signing command and its exact wait for the same proof, as one pair (the proof sits beside the request under the proof- name).
++          ...awaitSignatureFields({ root: resolve(dir), proofPath: state.planPresentation.designWorkflowApprovalRequestPath.replace("request-", "proof-"), signCommand: rendered }),
+           expected: { schema: INSPECT_SCHEMA, statuses: ["awaiting-approval"] } };
+       }
+       return { kind: "command", executable: process.execPath,
+@@ -332,6 +334,9 @@ export function buildInspectNextAction(dir, state, lifecycle, deps = {}) {
+             return {
+               kind: "collect-input", mutation: false, requiresConfirmation: false,
+               guidance: `The complete package is presented and the bootstrap receipt is intact, but its exact final approval proof is ${signed.code}. In the PO terminal, sign exactly: ${process.execPath} ${fileURLToPath(new URL("./po-human-approval.mjs", import.meta.url))} sign-intent --repo-root <absolute-repo> --request ${state.planPresentation.designWorkflowApprovalRequestPath}. Then inspect again; never substitute the earlier bootstrap signature for this package signature.`,
++              // C72 W3-E2 (B10): the same pair as above, with the signing command rendered for this repository.
++              ...awaitSignatureFields({ root: resolve(dir), proofPath: state.planPresentation.designWorkflowApprovalRequestPath.replace("request-", "proof-"),
++                signCommand: boundedCopySafeCommand({ executable: process.execPath, argv: [fileURLToPath(new URL("./po-human-approval.mjs", import.meta.url)), "sign-intent", "--repo-root", resolve(dir), "--request", state.planPresentation.designWorkflowApprovalRequestPath], forceCopyCommand: true }) }),
+               expected: { schema: INSPECT_SCHEMA, statuses: ["awaiting-approval"] },
+             };
+           }
+diff --git a/plugins/pipeline-core/scripts/po-human-approval.test.mjs b/plugins/pipeline-core/scripts/po-human-approval.test.mjs
+index 442670827..d1f43151a 100644
+--- a/plugins/pipeline-core/scripts/po-human-approval.test.mjs
++++ b/plugins/pipeline-core/scripts/po-human-approval.test.mjs
+@@ -1223,8 +1223,10 @@ test("C66TI-PW3: proof-wait prints the same summary in its one JSON line, read-o
+   let tick = 1_700_000_000_000;
+   let text = "";
+   const code = c66tiRunProofWait(["--root", tmpdir(), "--proof", "scratch/x-proof-1.json", "--timeout", "1"], (line) => { text += line; }, { now: () => { tick += 600; return tick - 600; }, pause: () => {}, observe: () => ({ state: "absent" }) });
+-  assert.equal(code, 2);
++  // C72 W3-E2 (B10, AC-264 closest criterion): a wait that ran out is awaiting-signature with exit 0 (the PO has not signed yet), the typed code stays.
++  assert.equal(code, 0);
+   const printed = JSON.parse(text);
++  assert.equal(printed.status, "awaiting-signature");
+   assert.equal(printed.code, "PROOF-WAIT-TIMEOUT");
+   assert.match(printed.openForPo.summary, /no other pending decision is read here/u);
+ });
+diff --git a/plugins/pipeline-core/scripts/proof-wait.mjs b/plugins/pipeline-core/scripts/proof-wait.mjs
+index 9065d7a57..2a7f4b8db 100644
+--- a/plugins/pipeline-core/scripts/proof-wait.mjs
++++ b/plugins/pipeline-core/scripts/proof-wait.mjs
+@@ -9,8 +9,8 @@
+ // C20 G20-30 (AC-108): the agent's own bounded wait for the PO's signature. A signing step names the exact proof path; after the PO
+ // runs the one signing command the agent runs this, and it returns as soon as that file exists as a well-formed signed proof, so the
+ // PO is never asked to "tell me when you have signed". Read-only: it observes one file, never verifies a signature (the import step
+-// does that), never prints the file. Every result carries `openForPo` (C66-TI T10): one summary line, this wait's own deadline in local time first, then (C67-TI2, read-only, no lock, at most 5) a pending push challenge and a presented unsigned design approval request from the State; an unreadable State keeps the one-deadline sentence. Prints one JSON `pipeline.signed-proof-wait.v1`. Exit 0: proof-present. Exit 2: refused, with a
+-// typed code (PROOF-WAIT-ARGS | PROOF-WAIT-ROOT | PROOF-WAIT-TIMEOUT | PROOF-WAIT-INVALID | PROOF-WAIT-STALE) and the one recovery in `repair`.
++// does that), never prints the file. Every result carries `openForPo` (C66-TI T10): one summary line, this wait's own deadline in local time first, then (C67-TI2, read-only, no lock, at most 5) a pending push challenge and a presented unsigned design approval request from the State; an unreadable State keeps the one-deadline sentence. Prints one JSON `pipeline.signed-proof-wait.v1`. Exit 0: proof-present, or awaiting-signature (code PROOF-WAIT-TIMEOUT: the PO has not signed yet, `repair` carries the identical wait to run again). Exit 2: refused, with a
++// typed code (PROOF-WAIT-ARGS | PROOF-WAIT-ROOT | PROOF-WAIT-INVALID | PROOF-WAIT-STALE) and the one recovery in `repair`.
+ import { realpathSync, statSync } from "node:fs";
+ import { resolve } from "node:path";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+@@ -47,7 +47,8 @@ export function runProofWait(argv, out = (line) => process.stdout.write(line), d
+   try { root = realpathSync(resolve(parsed.flags.root)); if (!statSync(root).isDirectory()) throw new Error("not a directory"); }
+   catch { return emit({ status: "refused", code: "PROOF-WAIT-ROOT", reason: "--root is not a directory", repair: "pass the project root the signing step printed" }, 2); }
+   const result = waitForSignedProof({ root, proof: parsed.flags.proof, timeoutSeconds: parsed.flags.timeout, subjectSha256: parsed.flags.subject ?? null, ...deps });
+-  return emit(result, result.status === "proof-present" ? 0 : 2);
++  // C72 W3-E2 (B10): a timeout is no failure, the PO has not signed yet; only a real refusal (stale, invalid, bad arguments, bad root) exits 2.
++  return emit(result, result.status === "proof-present" || result.status === "awaiting-signature" ? 0 : 2);
+ }
+ 
+ if (isDirectInvocation(import.meta.url)) process.exitCode = runProofWait(process.argv.slice(2));
