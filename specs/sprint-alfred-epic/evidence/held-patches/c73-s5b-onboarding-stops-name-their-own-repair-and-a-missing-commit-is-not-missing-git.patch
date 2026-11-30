@@ -1,0 +1,503 @@
+diff --git a/plugins/pipeline-core/lib/design-consistency-check.test.mjs b/plugins/pipeline-core/lib/design-consistency-check.test.mjs
+index 8051423f7..ef71b8f25 100644
+--- a/plugins/pipeline-core/lib/design-consistency-check.test.mjs
++++ b/plugins/pipeline-core/lib/design-consistency-check.test.mjs
+@@ -20,6 +20,7 @@ import {
+   registerFromRequirementTraceability,
+   reviewChainInconsistencies,
+ } from "./design-consistency-check.mjs";
++import { entryGateRepair } from "./implementation-entry-gate.mjs";
+ import { canonical } from "./po-approval-proof.mjs";
+ import { TECHNICAL_SPEC_MARKER } from "./po-gate-authority.mjs";
+ import {
+@@ -1165,3 +1166,19 @@ test("U1-22: (vii) a delta chain with only one receipt moved yields DCC-REVIEW-D
+   const [initial, delta] = input.reviewReceipts;
+   assert.deepEqual(directChain(input), [entry("DCC-REVIEW-DELTA-CHAIN", { path: delta.path, expected: initial.sha256, observed: initial.sha256 })]);
+ });
++
++// C73 S5b (AC-264; greenfield 2026-11-29/30: about four steps per spec edit to recompute and hand-edit the PRD marker): a stale pin is re-pinned by the
++// verb that is admitted in the state the entry gate runs in (a submitted draft plan): submit-plan seals the Spec digest into the PRD itself. Never a hand edit.
++test("C73 S5b: the stale-pin repairs name the re-pin that is admitted in a submitted draft plan, never a hand edit of the marker", () => {
++  for (const code of ["DCC-SPEC-DIGEST-DRIFT", "DCC-PRD-MARKER-STALE"]) {
++    const repair = entryGateRepair(code);
++    assert.match(repair, /submit-plan --by <name> --profile <epic\|feature\|mini>/u, code);
++    assert.match(repair, /writes (?:that|the expected|the Spec's current) digest into the PRD itself/u, code);
++    assert.match(repair, /cancel-submitted-plan --by <name> --submission-sha256 <SUBMISSION_SHA256>/u, `${code}: the sanctioned way back when the commit is refused`);
++    assert.doesNotMatch(repair, /Update the marker line in the PRD|Set the <!-- technical-spec-sha256: \.\.\. --> line in the PRD/u, `${code}: the hand edit is gone`);
++    assert.match(repair, /no reopen-design and no PO step/u, `${code}: a draft needs no PO step`);
++  }
++  // A missing or duplicate marker has no re-pin verb: those two texts stay the hand edit of a draft PRD, unchanged.
++  assert.match(entryGateRepair("DCC-PRD-MARKER-MISSING"), /^Add one line <!-- technical-spec-sha256: <sha256 of spec\.md> --> to the PRD, commit/u);
++  assert.match(entryGateRepair("DCC-PRD-MARKER-DUPLICATE"), /^Keep exactly one <!-- technical-spec-sha256: \.\.\. --> line/u);
++});
+diff --git a/plugins/pipeline-core/lib/implementation-entry-gate.mjs b/plugins/pipeline-core/lib/implementation-entry-gate.mjs
+index 902581460..0aea85bc9 100644
+--- a/plugins/pipeline-core/lib/implementation-entry-gate.mjs
++++ b/plugins/pipeline-core/lib/implementation-entry-gate.mjs
+@@ -53,6 +53,9 @@ export function runImplementationEntryGate({ stage, checks } = {}) {
+ const COMMIT_THEN_REPEAT = "Commit it, then run this command again. If the commit is refused because the plan is already submitted, run cancel-submitted-plan --by <name> --submission-sha256 <SUBMISSION_SHA256>, commit, and run submit-plan again (agent work, no reopen-design and no PO step). A reviewed file that changed needs a new review receipt for the committed bytes.";
+ const REPEAT_REVIEW = "Run the design review for the current committed bytes (a delta round passes --previous <receipt>), then pass the new receipt with --review-receipt. Never re-stamp an old report over changed files.";
+ 
++// C73 S5b: the re-pin of a stale Spec digest in a submitted draft plan. submit-plan seals it (a draft only; an approved or promotion-bound PRD is never rewritten), so no digest is computed or typed.
++const RE_PIN = "Do not compute or hand-edit the digest: run submit-plan --by <name> --profile <epic|feature|mini> again; for a draft plan it writes the Spec's current digest into the PRD itself and tells you to commit the PRD, then run submit-plan once more. If the commit of the PRD or Spec is refused because the plan is already submitted, run cancel-submitted-plan --by <name> --submission-sha256 <SUBMISSION_SHA256> first (agent work, no reopen-design and no PO step).";
++
+ /** The repair for a known code. Agent work, repository-relative, and never a reopen-design for something a draft can still fix. */
+ const REPAIRS = new Map([
+   ["DCC-REVIEW-RECEIPT-MISSING", "Pass every receipt of the review chain, initial first: present-plan --by <name> --review-receipt <repo-relative-json-path> (repeat the flag per receipt). A receipt comes from design-review-receipt.mjs create, never by hand."],
+@@ -67,10 +70,10 @@ const REPAIRS = new Map([
+   ["DCC-PATH-UNTRACKED", `Stage this file. ${COMMIT_THEN_REPEAT}`],
+   ["DCC-PATH-MODIFIED", COMMIT_THEN_REPEAT],
+   ["DCC-PRD-DIGEST-DRIFT", "The PRD changed after submit-plan. Commit it and run submit-plan again."],
+-  ["DCC-SPEC-DIGEST-DRIFT", "The Spec changed after submit-plan. Update the marker line in the PRD, commit both, and run submit-plan again."],
++  ["DCC-SPEC-DIGEST-DRIFT", `The Spec changed after submit-plan. ${RE_PIN}`],
+   ["DCC-PRD-MARKER-MISSING", "Add one line <!-- technical-spec-sha256: <sha256 of spec.md> --> to the PRD, commit, and run submit-plan again."],
+   ["DCC-PRD-MARKER-DUPLICATE", "Keep exactly one <!-- technical-spec-sha256: ... --> line in the PRD, commit, and run submit-plan again."],
+-  ["DCC-PRD-MARKER-STALE", "Set the <!-- technical-spec-sha256: ... --> line in the PRD to the expected digest, commit, and run submit-plan again."],
++  ["DCC-PRD-MARKER-STALE", `The technical-spec-sha256 line in the PRD is not the Spec's digest. ${RE_PIN}`],
+   ["DCC-COMPANION-UNBOUND", "Create the review receipt again with --companion <this path>."],
+   ["DCC-REGISTER-INVALID", "Repair the requirement map or traceability file named here, commit it, and review the result."],
+   ["DCC-ID-DUPLICATE", "Give each requirement id one row, commit, and review the result."],
+diff --git a/plugins/pipeline-core/lib/pipeline-owned-files.mjs b/plugins/pipeline-core/lib/pipeline-owned-files.mjs
+index d0590f9cb..881de803b 100644
+--- a/plugins/pipeline-core/lib/pipeline-owned-files.mjs
++++ b/plugins/pipeline-core/lib/pipeline-owned-files.mjs
+@@ -111,7 +111,7 @@ export function cleanTreeRemedy(status, root) {
+   const { owned: own, others } = classifyDirtyTree(status, root);
+   if (!others.length) return null;
+   if (others.length === 1 && !own.length && String(status).split("\n").some((line) => line.trim() === `?? ${RESUME_HINT_PATH}`)) {
+-    return `the only uncommitted file is ${RESUME_HINT_PATH}, a resume hint that has not been consumed yet: read it with \`node ${RESUME_HINT_SCRIPT} inspect --root ${root}\`, then consume it with \`node ${RESUME_HINT_SCRIPT} consume --session-id <id> --root ${root}\` (a consumed, untracked hint is removed by the check itself) or discard it with \`node ${RESUME_HINT_SCRIPT} discard --root ${root}\``;
++    return `the only uncommitted file is ${RESUME_HINT_PATH}, a resume hint that has not been consumed yet: read it with \`node ${RESUME_HINT_SCRIPT} inspect --root ${root}\`, then consume it with \`node ${RESUME_HINT_SCRIPT} consume --session-id onboarding --root ${root}\` (any fixed id works; a later query with the same --session-id onboarding reads the receipt; a consumed, untracked hint is removed by the check itself) or discard it with \`node ${RESUME_HINT_SCRIPT} discard --root ${root}\``;
+   }
+   return `these uncommitted files are not the Pipeline's own (${others.join(", ")}): list them with \`git status --short\`, then commit or stash them`
+     + (own.length ? `; afterwards commit the Pipeline's own files (${own.join(", ")}) with: node ${COMMIT_PIPELINE_OWNED_SCRIPT} --root ${root} --agent` : "");
+diff --git a/plugins/pipeline-core/lib/pipeline-start-preflight-core.mjs b/plugins/pipeline-core/lib/pipeline-start-preflight-core.mjs
+index d4d275ce8..db1dc13d1 100644
+--- a/plugins/pipeline-core/lib/pipeline-start-preflight-core.mjs
++++ b/plugins/pipeline-core/lib/pipeline-start-preflight-core.mjs
+@@ -217,10 +217,18 @@ const MODEL_ROLE_BOOTSTRAP_PASSTHROUGH_STATUSES = new Set(["ready", "confirmatio
+ /** The readback field: only the bootstrap's own `status` and `code`, folded to a closed shape. */
+ export function modelRoleBootstrapField(value) {
+   const code = typeof value?.code === "string" ? value.code : MODEL_ROLE_BOOTSTRAP_UNAVAILABLE_CODE;
++  // C73 S5b: a pending human confirmation is not a refusal. It leads with its status, says who confirms and which command shows the one attended command, and keeps the machine code last.
++  if (code === "MODEL-ROLE-BOOTSTRAP-HUMAN-CONFIRMATION-REQUIRED" && value?.status === "confirmation-required") {
++    return { status: "pending-confirmation", informational: true, confirmedBy: "human",
++      notice: "the human confirms the model mapping once per session in an attended terminal; this blocks nothing in a ready preflight and an agent cannot answer it. Run the command: it prints the one attended command, with this session's id, for the human to run",
++      command: "node <plugin-root>/scripts/model-role-bootstrap.mjs --repo-root <project-root> --runner <codex|claude>", code };
++  }
+   return {
+     status: MODEL_ROLE_BOOTSTRAP_PASSTHROUGH_STATUSES.has(value?.status) ? value.status : "unavailable",
+     code,
+     // W2: a policy-required refusal states how to fix it instead of leaving the session to guess.
++    // C73 S5b: a repository without its first commit is not a missing git; the bootstrap's own sentence travels with the code.
++    ...(code === "MODEL-ROLE-BOOTSTRAP-NO-COMMIT-YET" && typeof value?.notice === "string" ? { informational: true, notice: value.notice } : {}),
+     ...(code === "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED"
+       ? { nextAction: "Set the model and effort for this role in pipeline.user.yaml (model routing), or run node scripts/model-role-bootstrap.mjs in the plugin root to see the policy it requires, then rerun the preflight.",
+         // C72 W1-I (C13): an expected status where the route is configured in pipeline.user.yaml and the dispatch names its model: read it as information, not as a failure.
+diff --git a/plugins/pipeline-core/lib/po-gate-authority-read-support.mjs b/plugins/pipeline-core/lib/po-gate-authority-read-support.mjs
+index b77151e5f..7f6dc5268 100644
+--- a/plugins/pipeline-core/lib/po-gate-authority-read-support.mjs
++++ b/plugins/pipeline-core/lib/po-gate-authority-read-support.mjs
+@@ -109,7 +109,10 @@ export const SPEC_REPAIR = "The active PRD must bind the neighboring spec.md of
+   + " that spec.md must exist as a physical regular file, and the PRD must carry its digest exactly once,"
+   + " as <!-- technical-spec-sha256: <sha256-of-spec.md> --> on its own line."
+   + " Which remedy applies depends on this PRD's lifecycle state, and only one of the three below is correct for it:"
+-  + " if this PRD has not been bound by a kickoff promotion, edit the marker in the PRD to the neighboring spec.md's current digest;"
++  + " if this PRD has not been bound by a kickoff promotion, do not recompute or hand-edit the digest: in onboarding staging (no Pipeline State yet) run"
++  + " node <plugin-root>/scripts/project-onboarding-v3.mjs intake-spec-marker-plan --root <project-dir>, then the intake-spec-marker-apply action it prints"
++  + " (it rewrites only the 64-digit digest and refuses an acknowledged PRD); in a draft package that has a Pipeline State, pipeline-state.mjs submit-plan"
++  + " --by <name> --profile <epic|feature|mini> writes the current digest itself and tells you to commit the PRD;"
+   + " if a kickoff promotion has already bound this PRD and the plan is not yet approved, do not edit either document in place --"
+   + " the promotion already bound their exact bytes, so an in-place edit only breaks that binding and does not make this check pass;"
+   + " instead the design is reopened with the pipeline-core script pipeline-state.mjs reopen-design --by <attribution>, which is the PO's own step"
+diff --git a/plugins/pipeline-core/lib/po-gate-authority.test.mjs b/plugins/pipeline-core/lib/po-gate-authority.test.mjs
+index d2c7a1b9a..4e23057d1 100644
+--- a/plugins/pipeline-core/lib/po-gate-authority.test.mjs
++++ b/plugins/pipeline-core/lib/po-gate-authority.test.mjs
+@@ -1626,6 +1626,24 @@ check("a Spec-binding mismatch is signposted to spec.md and its marker, not to p
+   }
+ });
+ 
++// C73 S5b (AC-264): the not-yet-bound branch of the mismatch repair names the re-pin verbs that exist for that state; the bound and approved branches
++// keep their sanctioned routes and never tell an agent to hand-edit an approved or bound PRD.
++check("a Spec-digest mismatch names the re-pin verb of each state, not a hand edit of the marker", () => {
++  withFixture({}, (value) => {
++    write(join(value.primary, "specs", "feature", "spec.md"), spec("# Technical Spec\ndrifted\n"));
++    const result = value.validate();
++    assert.equal(result.code, "PO-GATE-PRD-SPEC-MISMATCH", JSON.stringify(result));
++    assert.match(result.repair, /project-onboarding-v3\.mjs intake-spec-marker-plan --root <project-dir>/u, JSON.stringify(result));
++    assert.match(result.repair, /intake-spec-marker-apply action it prints/u, JSON.stringify(result));
++    assert.match(result.repair, /pipeline-state\.mjs submit-plan --by <name> --profile <epic\|feature\|mini>/u, JSON.stringify(result));
++    assert.equal(result.repair.includes("edit the marker in the PRD"), false, JSON.stringify(result));
++    // The two bound states keep their sanctioned routes unchanged.
++    assert.match(result.repair, /pipeline-state\.mjs reopen-design --by <attribution>/u, JSON.stringify(result));
++    assert.match(result.repair, /po-authority-rebind-plan/u, JSON.stringify(result));
++    assert.match(result.repair, /do not change activeFeature\.planPath/u, JSON.stringify(result));
++  });
++});
++
+ // A1-PROMOGATE AC-13: the missing-marker remedy is honest that no automated
+ // route exists once a promotion has already bound the PRD -- it must not
+ // invent one and must not name the rebind, because the rebind refuses that
+diff --git a/plugins/pipeline-core/scripts/design-review-receipt.mjs b/plugins/pipeline-core/scripts/design-review-receipt.mjs
+index 49d922061..61f287d3d 100644
+--- a/plugins/pipeline-core/scripts/design-review-receipt.mjs
++++ b/plugins/pipeline-core/scripts/design-review-receipt.mjs
+@@ -153,13 +153,17 @@ const outputDirectory = (outPath) => {
+   return cut >= 0 ? outPath.slice(0, cut) : ".";
+ };
+ 
+-function missingParentMessage(outPath) {
++// C73 S5b: when the request names a Spec, the folder that holds it exists and is where a bound receipt belongs in every state (evidence/ is git-ignored, and a bound file cannot live in an ignored folder), so the refusal prints that folder as a ready --out value.
++function missingParentMessage(outPath, specPath = null) {
+   const directory = outputDirectory(outPath);
+-  return `the output directory does not exist: ${directory} (this command never creates one; create it by writing any file into it with the Write tool, or choose an existing directory such as the feature's own specs folder, then run the command again with --out ${outPath}; during draft place design review receipts inside specs/<feature>/ rather than evidence/)`;
++  const featureDirectory = typeof specPath === "string" ? outputDirectory(specPath) : ".";
++  const known = featureDirectory !== ".";
++  const ready = known && featureDirectory !== directory ? `; or run it again now with --out ${featureDirectory}/${outPath.slice(directory === "." ? 0 : directory.length + 1)}` : "";
++  return `the output directory does not exist: ${directory} (this command never creates one; create it by writing any file into it with the Write tool, or choose an existing directory such as the feature's own specs folder, then run the command again with --out ${outPath}${ready}; during draft place design review receipts inside ${known ? featureDirectory : "specs/<feature>"}/ rather than evidence/)`;
+ }
+ 
+ /** Resolve the output location: a new file in an existing directory inside the repository. */
+-function resolveOutput(repoReal, outPath) {
++function resolveOutput(repoReal, outPath, specPath = null) {
+   const absolute = join(repoReal, ...outPath.split("/"));
+   try {
+     lstatSync(absolute);
+@@ -172,7 +176,7 @@ function resolveOutput(repoReal, outPath) {
+   try {
+     if (!isInside(repoReal, realpathSync(dirname(absolute)))) return refuse("DRC-PATH-UNSAFE", `the output directory resolves outside the repository: ${outPath}`);
+   } catch {
+-    return refuse("DRC-OUT-PARENT-MISSING", missingParentMessage(outPath));
++    return refuse("DRC-OUT-PARENT-MISSING", missingParentMessage(outPath, specPath));
+   }
+   return { ok: true, absolute };
+ }
+@@ -270,7 +274,7 @@ export function createReceiptFromDisk(input, deps = {}) {
+     return refuse("DRC-REPO-INVALID", "the repository root is not an existing directory");
+   }
+ 
+-  const output = resolveOutput(repoReal, request.outPath);
++  const output = resolveOutput(repoReal, request.outPath, request.specPath);
+   if (!output.ok) return output;
+ 
+   // C31a: the PRD, Spec and companion bytes come from the working tree, or from the named commit when --sources-at is given.
+@@ -438,7 +442,7 @@ export function createReceiptFromDisk(input, deps = {}) {
+     writeFileSync(output.absolute, created.bytes, { flag: "wx" });
+   } catch (error) {
+     if (error?.code === "EEXIST") return refuse("DRC-OUT-EXISTS", `the output already exists and is never overwritten: ${request.outPath}; choose a new --out path (for example the same name with a -2 suffix) and run the command again`);
+-    if (error?.code === "ENOENT") return refuse("DRC-OUT-PARENT-MISSING", missingParentMessage(request.outPath));
++    if (error?.code === "ENOENT") return refuse("DRC-OUT-PARENT-MISSING", missingParentMessage(request.outPath, request.specPath));
+     return refuse("DRC-WRITE-FAILED", `the receipt could not be written: ${request.outPath}`);
+   }
+   return {
+diff --git a/plugins/pipeline-core/scripts/design-review-receipt.test.mjs b/plugins/pipeline-core/scripts/design-review-receipt.test.mjs
+index 07c692734..e88bbd156 100644
+--- a/plugins/pipeline-core/scripts/design-review-receipt.test.mjs
++++ b/plugins/pipeline-core/scripts/design-review-receipt.test.mjs
+@@ -363,6 +363,18 @@ test("an output whose directory does not exist is refused, never created", withR
+   assert.match(result.message, /create it by writing any file into it with the Write tool, or choose an existing directory/u);
+ }));
+ 
++// C73 S5b (AC-264; Claude greenfield 2026-11-29, about nine steps): in draft evidence/ does not exist yet and a bound receipt must not live in an ignored folder, so the refusal names the folder of the request's own Spec as the admitted place, as the ready --out value.
++test("C73 S5b: a missing evidence/ parent names the feature's own folder and the ready --out value, and still creates nothing", withRepo((repo) => {
++  const result = createReceiptFromDisk(request(repo, { outPath: "evidence/design-review-1.receipt.json" }), { env: CLAUDE, now });
++  assert.equal(result.code, "DRC-OUT-PARENT-MISSING");
++  assert.equal(existsSync(join(repo, "evidence")), false, "the folder is not created");
++  assert.match(result.message, /run it again now with --out specs\/feat-x\/design-review-1\.receipt\.json/u);
++  assert.match(result.message, /during draft place design review receipts inside specs\/feat-x\/ rather than evidence\//u);
++  // The ready value works as printed.
++  const again = createReceiptFromDisk(request(repo, { outPath: "specs/feat-x/design-review-1.receipt.json" }), { env: CLAUDE, now });
++  assert.equal(again.ok, true, JSON.stringify(again));
++}));
++
+ // C66 T24c: a non-ENOENT stat error used to print only "not usable" with the FILE path; it names the directory and the way out like the missing-directory refusal.
+ test("an output whose parent is a file is refused naming the directory and the repair, not only 'not usable'", withRepo((repo) => {
+   const result = createReceiptFromDisk(request(repo, { outPath: `${SPEC}/receipt.json` }), { env: CLAUDE, now });
+diff --git a/plugins/pipeline-core/scripts/model-role-bootstrap.mjs b/plugins/pipeline-core/scripts/model-role-bootstrap.mjs
+index 33939f388..af245d5dc 100644
+--- a/plugins/pipeline-core/scripts/model-role-bootstrap.mjs
++++ b/plugins/pipeline-core/scripts/model-role-bootstrap.mjs
+@@ -25,11 +25,22 @@ const OID = /^[a-f0-9]{40}$/u;
+ const AGY_SESSION = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+ const AGY_HOOK_WINDOW_MS = 30 * 60 * 1000;
+ const fail = (code) => ({ ok: false, code, status: "unavailable" });
+-/** Optional model-role admission cannot turn an otherwise-ready V3 lifecycle partial. */
++// C73 S5b: a repository whose first commit does not exist yet is not "git is missing"; it needs its own sentence.
++const NO_COMMIT_CODE = "MODEL-ROLE-BOOTSTRAP-NO-COMMIT-YET";
++const NO_COMMIT_NOTICE = "This repository has no commit yet: run this again after the first commit; nothing is degraded meanwhile (the existing V3 routing stays authoritative).";
++const NO_COMMIT_FAMILY_NOTICE = "This repository has no commit yet: run this again after the first commit; the model-family bootstrap cannot be prepared before it.";
++const gitStateFailure = (error, { family }) => (error?.code === NO_COMMIT_CODE
++  ? { ...fail(NO_COMMIT_CODE), notice: family ? NO_COMMIT_FAMILY_NOTICE : NO_COMMIT_NOTICE }
++  : fail("MODEL-ROLE-BOOTSTRAP-GIT-UNAVAILABLE"));
++/** Optional model-role admission cannot turn an otherwise-ready V3 lifecycle partial. A missing signed policy is expected where routes live in pipeline.user.yaml: it is information, and still exits 0. */
+ export function modelRoleBootstrapCliResult(result) {
+   if (result?.ok) return result;
+   if (result?.fallbackForbidden === true) return result;
+-  return { ...result, fallback: "legacy-v3", lifecycleImpact: "none" };
++  const shown = { ...result, fallback: "legacy-v3", lifecycleImpact: "none" };
++  return result?.code === "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED"
++    ? { ...shown, status: "informational", informational: true,
++      notice: "expected where the model route is configured in pipeline.user.yaml and each dispatch names its model; it blocks nothing and needs no action unless a role has no route there" }
++    : shown;
+ }
+ 
+ export function modelRoleBootstrapExitCode(result) {
+@@ -102,7 +113,9 @@ export async function runModelRoleBootstrapTransport({ rootDir, runner, env = pr
+     if (attendedAction) {
+       diagnostic.attendedAction = attendedAction;
+       diagnostic.retryGuidance = "Run the attended command again; READY means recorded, REUSED means already recorded. Only the current displayed digest can confirm a pending mapping.";
+-      write(`Human mapping confirmation requires an attended terminal for session ${identity.sessionId}.\n${diagnostic.retryGuidance}\n${attendedAction.text}\n`);
++      // C73 S5b: a stop that names its own repair also says who runs it.
++      diagnostic.confirmedBy = "human";
++      write(`Human mapping confirmation requires an attended terminal for session ${identity.sessionId}.\nWho runs it: the human, once, in their own terminal; an agent cannot answer the digest prompt, and nothing is recorded until the human does.\n${diagnostic.retryGuidance}\n${attendedAction.text}\n`);
+     }
+   } else if (result.ok && result.status === "ready") {
+     write(`Model mapping result: ${result.code}. If the terminal closes before you can read this result, rerun the same attended command; MODEL-ROLE-BOOTSTRAP-REUSED confirms the recorded mapping.\n`);
+@@ -141,9 +154,25 @@ export function observeAgyModelRoleHookSession({ rootDir, sessionId,
+   } catch { return fail("MODEL-ROLE-AGY-HOOK-UNAVAILABLE"); }
+ }
+ 
++/** HEAD names a branch that has no commit yet (git ran, the repository exists): a first-commit-pending repository. */
++function headIsUnborn(rootDir) {
++  try {
++    for (const args of [["rev-parse", "--git-dir"], ["symbolic-ref", "--quiet", "HEAD"]]) {
++      execFileSync("git", args, { cwd: rootDir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
++    }
++    return true;
++  } catch { return false; }
++}
++
+ function realGitState(rootDir) {
+-  const commit = execFileSync("git", ["rev-parse", "--verify", "HEAD^{commit}"],
+-    { cwd: rootDir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
++  let commit;
++  try {
++    commit = execFileSync("git", ["rev-parse", "--verify", "HEAD^{commit}"],
++      { cwd: rootDir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
++  } catch (error) {
++    if (error?.code !== "ENOENT" && headIsUnborn(rootDir)) throw Object.assign(new Error(NO_COMMIT_CODE), { code: NO_COMMIT_CODE });
++    throw error;
++  }
+   const common = execFileSync("git", ["rev-parse", "--git-common-dir"],
+     { cwd: rootDir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+   const tree = execFileSync("git", ["rev-parse", "--verify", "HEAD^{tree}"],
+@@ -202,7 +231,7 @@ export async function runModelRoleBootstrap({ rootDir, runner, env = process.env
+     if (!identity.ok) return { ...fail(identity.code), fallbackForbidden: true };
+     let gitState;
+     try { gitState = readGitState(rootDir); }
+-    catch { return { ...fail("MODEL-ROLE-BOOTSTRAP-GIT-UNAVAILABLE"), fallbackForbidden: true }; }
++    catch (error) { return { ...gitStateFailure(error, { family: true }), fallbackForbidden: true }; }
+     if (!OID.test(gitState?.candidateCommit ?? "") || !OID.test(gitState?.candidateTree ?? "")) {
+       return { ...fail("MODEL-ROLE-BOOTSTRAP-GIT-UNAVAILABLE"), fallbackForbidden: true };
+     }
+@@ -219,7 +248,7 @@ export async function runModelRoleBootstrap({ rootDir, runner, env = process.env
+   if (!runnerSource.ok) return fail(runnerSource.code);
+   let gitState;
+   try { gitState = readGitState(rootDir); }
+-  catch { return fail("MODEL-ROLE-BOOTSTRAP-GIT-UNAVAILABLE"); }
++  catch (error) { return gitStateFailure(error, { family: false }); }
+   if (!OID.test(gitState?.candidateCommit ?? "")
+     || typeof gitState?.commonDir !== "string" || !isAbsolute(gitState.commonDir)) {
+     return fail("MODEL-ROLE-BOOTSTRAP-GIT-UNAVAILABLE");
+@@ -309,7 +338,7 @@ async function main() {
+     && ["codex", "claude", "antigravity"].includes(args[3]) && args[4] === "--host-session-id";
+   const agy = transferred && args[3] === "antigravity";
+   if (!basic && !transferred) {
+-    throw new Error("Usage: model-role-bootstrap.mjs --repo-root <absolute-repo> --runner codex|claude|antigravity [--host-session-id <observed-session-id>; Codex/Claude transfer requires an attended terminal, Antigravity requires its native hook]");
++    throw new Error("Usage: model-role-bootstrap.mjs --repo-root <absolute-repo> --runner codex|claude|antigravity [--host-session-id <observed-session-id>; Codex/Claude transfer requires an attended terminal, Antigravity requires its native hook]. Exit codes: exit 0 = ready, already recorded, or informational (a stop that leaves the V3 routing authoritative: policy required, confirmation pending, no commit yet, an unavailable catalogue); exit 1 = a stop that forbids the legacy fallback (an active model-family bootstrap that failed), or this usage error");
+   }
+   if (agy) {
+     let source;
+diff --git a/plugins/pipeline-core/scripts/model-role-bootstrap.test.mjs b/plugins/pipeline-core/scripts/model-role-bootstrap.test.mjs
+index cea9c3498..fa8bd59c9 100644
+--- a/plugins/pipeline-core/scripts/model-role-bootstrap.test.mjs
++++ b/plugins/pipeline-core/scripts/model-role-bootstrap.test.mjs
+@@ -446,7 +446,91 @@ test("a Codex child role with a root session id and its own thread id binds the
+   }
+ });
+ 
+-assert.equal(cases.length, 21);
++// C73 S5b (AC-264, greenfield 2026-11-29/30): a repository whose first commit does not exist yet is not "git is missing".
++test("an unborn HEAD is its own stop with its own repair, while a git read failure keeps the git-unavailable code", async () => {
++  const base = mkdtempSync(join(tmpdir(), "mrb-unborn-"));
++  try {
++    const repo = join(base, "repo");
++    mkdirSync(repo);
++    execFileSync("git", ["init", "-q"], { cwd: repo });
++    // The default git reader (no stub) runs against a real repository that has no commit.
++    const f = fixture({ rootDir: repo, readGitState: undefined });
++    const unborn = await runModelRoleBootstrap(f.input);
++    assert.equal(unborn.code, "MODEL-ROLE-BOOTSTRAP-NO-COMMIT-YET");
++    assert.equal(unborn.ok, false);
++    assert.match(unborn.notice, /after the first commit/u);
++    assert.match(unborn.notice, /nothing is degraded/u);
++    assert.equal(f.modelCalls, 0, "no catalogue observation before the first commit");
++    const cli = modelRoleBootstrapCliResult(unborn);
++    assert.equal(modelRoleBootstrapExitCode(cli), 0, "the exit code of the legacy-routing path is unchanged");
++    // The family-active path keeps its hard stop (fallbackForbidden, exit 1) and does not claim that nothing is degraded.
++    const active = fixture({ rootDir: repo, readGitState: undefined,
++      familyInvocationEntry: { observeActivation: () => ({ ok: true, status: "active" }) } });
++    const family = await runModelRoleBootstrap(active.input);
++    assert.equal(family.code, "MODEL-ROLE-BOOTSTRAP-NO-COMMIT-YET");
++    assert.equal(family.fallbackForbidden, true);
++    assert.match(family.notice, /after the first commit/u);
++    assert.doesNotMatch(family.notice, /nothing is degraded/u);
++    assert.equal(modelRoleBootstrapExitCode(modelRoleBootstrapCliResult(family)), 1);
++    // A reader that cannot run git at all, and one whose answer is no commit id, keep the old code.
++    for (const readGitState of [() => { throw Object.assign(new Error("spawn git ENOENT"), { code: "ENOENT" }); },
++      () => ({ candidateCommit: "x", commonDir: "/repo/.git" })]) {
++      const missing = fixture({ readGitState });
++      const result = await runModelRoleBootstrap(missing.input);
++      assert.equal(result.code, "MODEL-ROLE-BOOTSTRAP-GIT-UNAVAILABLE");
++      assert.equal(result.notice, undefined);
++    }
++  } finally { rmSync(base, { recursive: true, force: true }); }
++});
++
++test("a policy-required readback is informational at the process boundary, and no other stop becomes informational", async () => {
++  const f = fixture({ readApprovedPolicy: () => ({ ok: false, code: "unsigned" }) });
++  const missingPolicy = await runModelRoleBootstrap(f.input);
++  assert.equal(missingPolicy.code, "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED");
++  const cli = modelRoleBootstrapCliResult(missingPolicy);
++  assert.equal(cli.status, "informational");
++  assert.equal(cli.informational, true);
++  assert.equal(cli.code, "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED", "the machine code stays");
++  assert.match(cli.notice, /pipeline\.user\.yaml/u);
++  assert.equal(modelRoleBootstrapExitCode(cli), 0);
++  for (const other of [{ ok: false, code: "MODEL-ROLE-BOOTSTRAP-SOURCE", status: "unavailable" },
++    { ok: false, code: "MODEL-ROLE-BOOTSTRAP-GIT-UNAVAILABLE", status: "unavailable", fallbackForbidden: true },
++    { ok: false, code: "MODEL-ROLE-BOOTSTRAP-HUMAN-CONFIRMATION-REQUIRED", status: "confirmation-required" }]) {
++    const shown = modelRoleBootstrapCliResult(other);
++    assert.equal(shown.status, other.status, other.code);
++    assert.equal(shown.informational, undefined, other.code);
++  }
++  assert.equal(modelRoleBootstrapExitCode(modelRoleBootstrapCliResult({ ok: false, code: "MODEL-ROLE-BOOTSTRAP-GIT-UNAVAILABLE",
++    status: "unavailable", fallbackForbidden: true })), 1, "a forbidden fallback still exits 1");
++});
++
++test("a pending human confirmation in a non-attended run stays a stop and names who runs the one attended command", async () => {
++  const f = fixture({ rootDir: "/repo", env: { CODEX_THREAD_ID: "observed-session-42" } });
++  const output = [];
++  const result = await runModelRoleBootstrapTransport({ ...f.input, bootstrapOptions: f.input,
++    interactive: false, write: (text) => output.push(text), question: async () => { throw Error("must not ask"); } });
++  assert.equal(result.code, "MODEL-ROLE-BOOTSTRAP-HUMAN-CONFIRMATION-REQUIRED");
++  assert.equal(result.ok, false);
++  assert.equal(result.status, "confirmation-required");
++  assert.equal(f.rows.size, 0, "nothing is recorded without the human");
++  assert.equal(result.confirmedBy, "human");
++  const text = output.join("");
++  assert.match(text, /who runs it: the human, once, in their own terminal/iu);
++  assert.match(text, /an agent cannot (?:answer|confirm)/iu);
++  assert.ok(text.includes(result.attendedAction.text), "the one attended command is printed with it");
++});
++
++test("the usage text states what each exit code of the bootstrap means", () => {
++  const scriptPath = fileURLToPath(new URL("./model-role-bootstrap.mjs", import.meta.url));
++  let stderr = "";
++  try { execFileSync(process.execPath, [scriptPath], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); }
++  catch (error) { stderr = String(error.stderr); assert.equal(error.status, 1); }
++  assert.match(stderr, /Usage: model-role-bootstrap\.mjs/u);
++  assert.match(stderr, /exit 0[^.]*ready[^.]*informational/iu);
++  assert.match(stderr, /exit 1[^.]*stop/iu);
++});
++
++assert.equal(cases.length, 25);
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs b/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
+index 7dc788445..7d110f4b3 100644
+--- a/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
+@@ -3181,6 +3181,28 @@ test("C72-W1I C13: a policy-required bootstrap status is an expected information
+   assert.equal(Object.hasOwn(preflightCoreW1i.modelRoleBootstrapField({ status: "ready", code: "X" }), "informational"), false);
+ });
+ 
++// C73 S5b (AC-264; Codex greenfield 2026-11-30: workers read the refusal-style code inside a READY envelope as a stop): a pending human confirmation is reported as
++// `pending-confirmation` with who confirms and the one command; the machine code stays, last. A human's rejection keeps its old closed shape.
++test("C73 S5b: a pending human confirmation reads as pending-confirmation, informational, with who confirms and the command, the machine code last", () => {
++  const code = "MODEL-ROLE-BOOTSTRAP-HUMAN-CONFIRMATION-REQUIRED";
++  const field = preflightCoreW1i.modelRoleBootstrapField({ ok: false, status: "confirmation-required", code });
++  assert.equal(field.status, "pending-confirmation");
++  assert.equal(field.informational, true);
++  assert.equal(field.confirmedBy, "human");
++  assert.match(field.notice, /blocks nothing/u);
++  assert.match(field.notice, /an agent cannot answer/u);
++  assert.match(field.command, /^node <plugin-root>\/scripts\/model-role-bootstrap\.mjs --repo-root <project-root> --runner <codex\|claude>$/u);
++  assert.equal(field.code, code, "the machine code stays in its own subfield");
++  assert.equal(Object.keys(field).at(-1), "code", "and is not the first thing a reader meets");
++  assert.equal(JSON.stringify(field).indexOf(code), JSON.stringify(field).lastIndexOf(code), "the code appears once");
++  assert.deepEqual(preflightCoreW1i.modelRoleBootstrapField({ ok: false, status: "confirmation-required", code: "MODEL-ROLE-BOOTSTRAP-NOT-CONFIRMED" }),
++    { status: "confirmation-required", code: "MODEL-ROLE-BOOTSTRAP-NOT-CONFIRMED" });
++  assert.equal(preflightCoreW1i.modelRoleBootstrapField({ ok: false, status: "admission-pending", code: "MODEL-ROLE-BOOTSTRAP-ADMISSION-PENDING" }).status, "admission-pending");
++  const noCommit = preflightCoreW1i.modelRoleBootstrapField({ ok: false, status: "unavailable", code: "MODEL-ROLE-BOOTSTRAP-NO-COMMIT-YET", notice: "run this again after the first commit" });
++  assert.deepEqual(noCommit, { status: "unavailable", code: "MODEL-ROLE-BOOTSTRAP-NO-COMMIT-YET", informational: true, notice: "run this again after the first commit" });
++  assert.deepEqual(preflightCoreW1i.modelRoleBootstrapField({ ok: false, status: "unavailable", code: "MODEL-ROLE-BOOTSTRAP-GIT-UNAVAILABLE" }), { status: "unavailable", code: "MODEL-ROLE-BOOTSTRAP-GIT-UNAVAILABLE" });
++});
++
+ test("C72-W1I C13: MODEL-ROLE-SELECT-ROUTE-UNAVAILABLE names the route that is available", () => {
+   const selected = selectModelRoleForTaskW1i({ rootDir: "/repo", runner: "codex", taskRoute: "duty.unknown", env: { CODEX_SESSION_ID: "session-w1i" },
+     routeSource: { ok: false, code: "MODEL-ROLE-ROUTE-SOURCE-INCOMPLETE" },
+diff --git a/plugins/pipeline-core/scripts/resume-hint.mjs b/plugins/pipeline-core/scripts/resume-hint.mjs
+index 64589ccee..ae109def7 100644
+--- a/plugins/pipeline-core/scripts/resume-hint.mjs
++++ b/plugins/pipeline-core/scripts/resume-hint.mjs
+@@ -71,7 +71,7 @@ function validValues(values) {
+ function main() {
+   const [command, ...args] = process.argv.slice(2); const root = value(args, "--root");
+   if (!root || !["inspect", "capture", "discard", "consume", "query"].includes(command)) {
+-    throw new Error("usage: resume-hint.mjs consume --session-id <id> --root <project> | query --session-id <id> --root <project> | <inspect|capture|discard> --root <project> [--card-file <json>] [--feature-id <id> --plan-sha256 <sha256> --spec-sha256 <sha256>]");
++    throw new Error("usage: resume-hint.mjs consume --session-id <id> --root <project> | query --session-id <id> --root <project> | <inspect|capture|discard> --root <project> [--card-file <json>] [--feature-id <id> --plan-sha256 <sha256> --spec-sha256 <sha256>] (the session id is any id you choose, for example --session-id onboarding; consume and query must use the same id)");
+   }
+   const rootDir = resolve(root); const observedBasis = basis(args);
+   // NVA-R4-RESUMERECEIPT: `consume`/`query` are the mechanical consumption-observability
+@@ -82,7 +82,7 @@ function main() {
+   if (command === "consume" || command === "query") {
+     const sessionId = value(args, "--session-id");
+     // C32 (Antigravity greenfield 2026-11-19, F19): the refusal named the flag and not where its value comes from. The id is the caller's own opaque identity (see recordResumeHintConsumption).
+-    if (!sessionId) throw new Error(`${command} requires --session-id <id>: any non-empty id of this session that you choose once and reuse, the same value for consume and query (the receipt is keyed by its hash); use the session id your runner shows when it shows one`);
++    if (!sessionId) throw new Error(`${command} requires --session-id <id>: any non-empty id of this session that you choose once and reuse, the same value for consume and query (the receipt is keyed by its hash); use the session id your runner shows when it shows one, otherwise any fixed word, for example --session-id onboarding; consume and query must use the same id`);
+     return command === "consume"
+       ? recordResumeHintConsumption({ rootDir, sessionId })
+       : queryResumeHintConsumption({ rootDir, sessionId });
+diff --git a/plugins/pipeline-core/scripts/resume-hint.test.mjs b/plugins/pipeline-core/scripts/resume-hint.test.mjs
+index 3c2616145..1eb99984b 100644
+--- a/plugins/pipeline-core/scripts/resume-hint.test.mjs
++++ b/plugins/pipeline-core/scripts/resume-hint.test.mjs
+@@ -22,6 +22,7 @@ import { createGovernanceScopeController } from "../lib/governance-scope.mjs";
+ import { persistRestartBarrier, prepareRuntimeRestartBinding } from "../lib/codex-onboarding-runtime.mjs";
+ import { loadRuntimeProjectionV3OwnedKeys } from "../lib/runtime-projection-v3.mjs";
+ import { restartAction } from "../lib/project-onboarding-v3-c34-4.mjs";
++import { cleanTreeRemedy } from "../lib/pipeline-owned-files.mjs";
+ 
+ const HERE = dirname(fileURLToPath(import.meta.url));
+ const SCRIPT = join(HERE, "resume-hint.mjs");
+@@ -353,6 +354,28 @@ test("C33b S1: usage leads consume and query with the required --session-id <id>
+   assert.match(missing.stderr, /query --session-id <id> --root <project>/u);
+ });
+ 
++// C73 S5b (AC-264; AGY greenfield 2026-11-29): an agent cannot know a session id the caller must choose, so every place that asks for one prints a concrete value to use.
++test("C73 S5b: the usage, the refusal and the clean-tree pointer name a concrete session id and say consume and query reuse it", () => {
++  const usage = run([]).stderr;
++  assert.match(usage, /for example --session-id onboarding/u);
++  assert.match(usage, /consume and query must use the same id/u);
++  const root = freshRoot("suggested-session-id");
++  for (const verb of ["consume", "query"]) {
++    const refused = run([verb, "--root", root]).stderr;
++    assert.match(refused, /for example --session-id onboarding/u, verb);
++    assert.match(refused, /consume and query must use the same id/u, verb);
++  }
++  const pointer = cleanTreeRemedy("?? project/resume-hint.json\n", "/project");
++  assert.match(pointer, /resume-hint\.mjs consume --session-id onboarding --root \/project/u);
++  assert.match(pointer, /query with the same --session-id onboarding/u);
++  // The suggested id is accepted: consume with it records, and query with the same id reads that record.
++  const cardFile = join(root, "card.json");
++  writeFileSync(cardFile, JSON.stringify(VALID_CARD), "utf8");
++  run(["capture", "--root", root, "--card-file", cardFile]);
++  assert.equal(JSON.parse(run(["consume", "--root", root, "--session-id", "onboarding"]).stdout).status, "recorded");
++  assert.equal(JSON.parse(run(["query", "--root", root, "--session-id", "onboarding"]).stdout).outcome, "consumed");
++});
++
+ // C66 TA1 (T9, Codex greenfield): after an ordinary resume the context was restored but the restart barrier stayed open. inspect is admitted
+ // in every lifecycle state, so it reports the open barrier and the one exact launcher command, read-only, and fails open.
+ function openRestartBarrier(root) {

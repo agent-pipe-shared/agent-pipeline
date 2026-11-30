@@ -1,0 +1,44 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c73-s5b plugins/pipeline-core/scripts/model-role-bootstrap.test.mjs
+label: red-model-role-bootstrap
+exitCode: 0
+head: 0d738cab38c6e798f7bcaffac3c9181c28afcc1d
+tree: 654c0cbab2050f7308bcb3517b63dd7711de5856
+dirty: false
+--- stdout ---
+✖ MRB22 an unborn HEAD is its own stop with its own repair, while a git read failure keeps the git-unavailable code (7.192005ms)
+✖ MRB23 a policy-required readback is informational at the process boundary, and no other stop becomes informational (1.228934ms)
+✖ MRB24 a pending human confirmation in a non-attended run stays a stop and names who runs the one attended command (2.222512ms)
+✖ MRB25 the usage text states what each exit code of the bootstrap means (258.33938ms)
+✖ failing tests:
+✖ MRB22 an unborn HEAD is its own stop with its own repair, while a git read failure keeps the git-unavailable code (7.192005ms)
+✖ MRB23 a policy-required readback is informational at the process boundary, and no other stop becomes informational (1.228934ms)
+✖ MRB24 a pending human confirmation in a non-attended run stays a stop and names who runs the one attended command (2.222512ms)
+✖ MRB25 the usage text states what each exit code of the bootstrap means (258.33938ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  + 'MODEL-ROLE-BOOTSTRAP-GIT-UNAVAILABLE'
+  - 'MODEL-ROLE-BOOTSTRAP-NO-COMMIT-YET'
+    actual: 'MODEL-ROLE-BOOTSTRAP-GIT-UNAVAILABLE',
+    expected: 'MODEL-ROLE-BOOTSTRAP-NO-COMMIT-YET',
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  + 'unavailable'
+  - 'informational'
+    actual: 'unavailable',
+    expected: 'informational',
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  + undefined
+  - 'human'
+    actual: undefined,
+    expected: 'human',
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /exit 0[^.]*ready[^.]*informational/iu. Input:
+    actual: 'Usage: model-role-bootstrap.mjs --repo-root <absolute-repo> --runner codex|claude|antigravity [--host-session-id <observed-session-id>; Codex/Claude transfer requires an attended terminal, Antigravity requires its native hook]\n',
+    expected: /exit 0[^.]*ready[^.]*informational/iu,
+ℹ tests 25
+ℹ pass 21
+ℹ fail 4
+ℹ skipped 0
+exit 1
+
+--- stderr ---
