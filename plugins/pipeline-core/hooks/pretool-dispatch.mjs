@@ -37,8 +37,6 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
-import { installHookAuthorityTrace } from "../lib/authority-trace-hook.mjs";
-import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { createCallCache, mergeStdout, runGuardBody, spawnGuardScript } from "../lib/guard-run.mjs";
 import { enableVerdictReceiptRecording } from "../lib/verdict-receipt-record.mjs";
 import * as PRETOOL_TABLE from "./pretool-guard-table.mjs";
@@ -92,7 +90,11 @@ export async function runPreToolUseChain({ raw, runner = null, table, env, cwd, 
     return extra === "" ? result : { ...result, stderr: result.stderr + extra };
   };
   const rootDir = env.CLAUDE_PROJECT_DIR ?? cwd;
-  const enforced = () => cache.memo("governance-scope", rootDir, () => observeGovernanceScope({ rootDir }).requiresEnforcement === true);
+  // C72 W2-RT1 (B13): the governance-scope module is loaded only by a call whose table has a row that can stand down; once, then memoised for the call.
+  const enforced = async () => {
+    const { observeGovernanceScope } = await import("../lib/governance-scope.mjs");
+    return cache.memo("governance-scope", rootDir, () => observeGovernanceScope({ rootDir }).requiresEnforcement === true);
+  };
   const started = now();
   const refusals = [];
   const warnings = [];
@@ -101,7 +103,7 @@ export async function runPreToolUseChain({ raw, runner = null, table, env, cwd, 
 
   for (const id of ids) {
     const row = table.GUARDS[id];
-    if (row.standDown === "exit0-unenrolled" && !enforced()) continue;
+    if (row.standDown === "exit0-unenrolled" && !(await enforced())) continue;
     if (refusals.length > 0 && row.mustRun !== true) continue; // the first refusal ended the chain; only observers still run
     if (deadlineMs !== null && now() - started > deadlineMs && row.mustRun !== true) { skipped.push(id); continue; }
     let verdict;
@@ -142,7 +144,7 @@ function argValue(argv, flag) {
 async function runFromProcess() {
   // ADR-0127 Decision 3 (C71 AB): this hook process, and only a hook process, records verdict receipts; every observer reads them.
   enableVerdictReceiptRecording();
-  if (process.env.PIPELINE_AUTHORITY_TRACE === "1") await installHookAuthorityTrace({ hook: "pretool-dispatch.mjs" });
+  if (process.env.PIPELINE_AUTHORITY_TRACE === "1") await (await import("../lib/authority-trace-hook.mjs")).installHookAuthorityTrace({ hook: "pretool-dispatch.mjs" });
   let raw = "";
   try { raw = readFileSync(0, "utf8"); } catch { /* an unreadable stdin is an unparsable payload: each guard decides */ }
   let toolName = null;

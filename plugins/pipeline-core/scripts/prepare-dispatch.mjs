@@ -182,15 +182,47 @@ export function prepareGoldfishDispatch({ root, packagePath, out = null, noGoldf
  * of them at once and is "ready" only when every one is.
  */
 export function prepareGoldfishBatch({ root, packages, noGoldfishRunning = false }, deps = {}) {
-  const batch = packages.map((packagePath) => {
+  // C72 W2-RT1 (B25): the registry lock is only ever read by a step. A stop that names it is met inside the batch: the lock of an owner that is provably gone is
+  // retired by the registry's own heal (a live owner is kept, never touched), and the package is tried again, a bounded number of times. One consolidated repair
+  // is printed for the one lock, and a progress line per package goes to stderr.
+  const progress = deps.progress ?? ((line) => process.stderr.write(`${line}\n`));
+  const pause = deps.pause ?? ((ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms));
+  const step = stepOf(deps.runCommand ?? defaultRunner(root));
+  let lockSeen = false;
+  const retireLock = () => step("session-authority-repair.mjs", ["heal", "--root", root]);
+  const prepareOne = (packagePath) => {
     const { schema: _schema, verb: _verb, ...entry } = prepareGoldfishDispatch({ root, packagePath, noGoldfishRunning }, deps);
     return { package: packagePath, ...entry };
-  });
+  };
+  const batch = [];
+  try {
+    for (const [index, packagePath] of packages.entries()) {
+      progress(`prepare-dispatch: package ${index + 1} of ${packages.length}: ${packagePath}`);
+      let entry = prepareOne(packagePath);
+      for (let attempt = 0; attempt < BATCH_LOCK_RETRIES && isLockStop(entry); attempt += 1) {
+        lockSeen = true;
+        progress(`prepare-dispatch: ${packagePath} met the registry lock (${entry.stop.code}); retiring a dead owner's lock and trying again (${attempt + 1} of ${BATCH_LOCK_RETRIES})`);
+        retireLock();
+        pause(500 * (attempt + 1));
+        entry = prepareOne(packagePath);
+      }
+      progress(`prepare-dispatch: ${packagePath}: ${entry.status}`);
+      batch.push(entry);
+    }
+  } finally {
+    if (lockSeen) retireLock();
+  }
   const refused = batch.filter((entry) => entry.status !== "ready");
   if (refused.length === 0) return outcome("goldfish", "ready", { batch });
+  const lockRepair = refused.find(isLockStop)?.stop.repair;
+  if (lockRepair !== undefined) for (const entry of refused) if (isLockStop(entry)) entry.stop.repair = lockRepair;
   return outcome("goldfish", "stopped", { stop: { step: "batch", code: "PREP-BATCH-PARTIAL", reason: `${refused.length} of ${batch.length} packages stopped (${refused.map((entry) => entry.package).join(", ")}); the others are prepared`,
-    repair: "fix the stopped packages named in batch[].stop and run the identical command again; a prepared briefing is rebuilt from its package and never edited" }, batch });
+    repair: `${lockRepair === undefined ? "" : `registry lock (one repair for every package that names it): ${lockRepair}; then `}fix the stopped packages named in batch[].stop and run the identical command again; a prepared briefing is rebuilt from its package and never edited` }, batch });
 }
+
+const BATCH_LOCK_RETRIES = 2;
+const LOCK_STOP_CODES = new Set(["DBG-PROBE-REGISTRY-LOCK-HELD", "DBG-RULESET-LOCK-HELD", "SDC-LOCK-HELD"]);
+const isLockStop = (entry) => entry.status === "stopped" && LOCK_STOP_CODES.has(entry.stop?.code);
 
 const gitOutput = (run, argv) => { const result = run("git", argv); return result.status === 0 ? String(result.stdout ?? "").trim() : ""; };
 const recordedDiagnosticCandidate = (path, read) => { try { return JSON.parse(read(path, "utf8"))?.candidate?.commit ?? null; } catch { return null; } };

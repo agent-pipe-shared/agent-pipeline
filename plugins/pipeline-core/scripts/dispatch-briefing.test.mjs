@@ -4170,6 +4170,28 @@ test("C72 C20: the settled-pending warning says the build did not heal and print
   assert.match(warning.message, /routine-repair\.mjs run heal --root /u);
 });
 
+test("C72 W2-RT1 C20: a build retires settled pending states itself when no other dispatch runs, and keeps the printed command when the heal fails or a dispatch runs", async () => {
+  const { runDispatchBriefing } = await lib();
+  const settled = () => ({ settledCount: 2, leavingDispatchIds: [] });
+  const { fx, argv } = packageFixture();
+  const commands = [];
+  const healed = runDispatchBriefing(argv, depsOf(fx, { settledPending: settled, healSettled: (command) => { commands.push(command); return { status: 0 }; } }));
+  assert.equal(healed.ok, true, JSON.stringify(healed).slice(0, 300));
+  assert.equal(commands.length, 1);
+  assert.match(commands[0][1], /routine-repair\.mjs$/u);
+  assert.deepEqual(commands[0].slice(2, 5), ["run", "heal", "--root"]);
+  assert.ok(healed.warnings.some((entry) => entry.code === "DBG-SETTLED-PENDING-HEALED"));
+  assert.ok(!healed.warnings.some((entry) => entry.code === "DBG-SETTLED-PENDING-HEAL"));
+  assert.equal("preDispatch" in healed, false);
+  const failed = runDispatchBriefing(argv, depsOf(fx, { settledPending: settled, healSettled: () => ({ status: 1 }) }));
+  assert.ok(failed.warnings.some((entry) => entry.code === "DBG-SETTLED-PENDING-HEAL"), "a failed heal keeps the printed command");
+  assert.equal(failed.preDispatch?.length, 1);
+  const running = [];
+  const busy = runDispatchBriefing(argv, depsOf(fx, { settledPending: settled, healSettled: (command) => { running.push(command); return { status: 0 }; }, runningDispatches: () => [{ dispatchId: "OTHER-1", writeScope: ["docs/other.md"] }] }));
+  assert.equal(running.length, 0, "no heal while another dispatch runs");
+  assert.ok(busy.warnings.some((entry) => entry.code === "DBG-SETTLED-PENDING-HEAL"));
+});
+
 test("C72 C26: the default per-test timeout of a generated briefing is 120000 ms", async () => {
   const { withTestTimeout } = await buildLib();
   assert.equal(withTestTimeout("node --test plugins/x/y.test.mjs"), "node --test --test-timeout=120000 plugins/x/y.test.mjs");

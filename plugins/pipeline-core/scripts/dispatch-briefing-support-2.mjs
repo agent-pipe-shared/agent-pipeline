@@ -2,6 +2,7 @@
 // Guard module "dispatch-briefing-support-2" (layer 1), split out of dispatch-briefing.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readSettledPendingPreview } from "../lib/routine-repair.mjs";
@@ -414,15 +415,24 @@ export function generateDispatchBinding(options, deps = {}) {
   const leavingIds = new Set(settledPreview?.leavingDispatchIds ?? []);
   const leavingEntries = stopEntries.filter((entry) => leavingIds.has(entry.dispatchId));
   let preDispatch = null;
+  let settledHealed = false;
   if (settledPreview !== null && (settledPreview.settledCount > 0 || leavingEntries.length > 0)) {
     const argv = ["node", fileURLToPath(new URL("./routine-repair.mjs", import.meta.url)), "run", "heal", "--root", root, "--reason", "retire settled pending states before dispatch"];
-    preDispatch = [{ kind: "routine-repair", argv, why: `${settledPreview.settledCount} settled pending states, ${leavingEntries.length} stop-failure records` }];
-    // C29 (Glossover K-26): the printed command is copied into a shell, so every argument that is not a plain word is single-quoted
-    // (the reason has spaces; a bare join split it and routine-repair refused with RR-ARGS).
-    const shellWord = (value) => (/^[A-Za-z0-9_./:=@%+,-]+$/u.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`);
-    warnings.push({ code: "DBG-SETTLED-PENDING-HEAL", message: `${settledPreview.settledCount} settled pending states and ${leavingEntries.length} stop-failure record(s) of settled dispatches remain; this build is read-only and did not heal them; run before dispatching: ${argv.map(shellWord).join(" ")}` });
+    // C72 W2-RT1 (C20): a build (never the read-only probe) retires settled pending states itself when no other dispatch runs; it was a manual pre-step before every worker.
+    const healer = deps.softRefusals === undefined && others.length === 0 ? (deps.healSettled ?? (deps.settledPending === undefined ? (command) => spawnSync(command[0] === "node" ? process.execPath : command[0], command.slice(1), { encoding: "utf8", shell: false, timeout: 170000 }) : null)) : null;
+    let healed = false;
+    if (healer !== null) { try { healed = healer(argv)?.status === 0; } catch { healed = false; } }
+    if (healed) warnings.push({ code: "DBG-SETTLED-PENDING-HEALED", message: `${settledPreview.settledCount} settled pending states and ${leavingEntries.length} stop-failure record(s) of settled dispatches were retired by this build (routine-repair run heal); nothing is left to run before dispatching` });
+    else {
+      preDispatch = [{ kind: "routine-repair", argv, why: `${settledPreview.settledCount} settled pending states, ${leavingEntries.length} stop-failure records` }];
+      // C29 (Glossover K-26): the printed command is copied into a shell, so every argument that is not a plain word is single-quoted
+      // (the reason has spaces; a bare join split it and routine-repair refused with RR-ARGS).
+      const shellWord = (value) => (/^[A-Za-z0-9_./:=@%+,-]+$/u.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`);
+      warnings.push({ code: "DBG-SETTLED-PENDING-HEAL", message: `${settledPreview.settledCount} settled pending states and ${leavingEntries.length} stop-failure record(s) of settled dispatches remain; this build is read-only and did not heal them; run before dispatching: ${argv.map(shellWord).join(" ")}` });
+    }
+    settledHealed = healed;
   }
-  for (const entry of stopEntries.filter((row) => !leavingIds.has(row.dispatchId) || preDispatch === null)) {
+  for (const entry of stopEntries.filter((row) => !leavingIds.has(row.dispatchId) || (preDispatch === null && !settledHealed))) {
     const name = typeof entry.file === "string" && entry.file !== "" ? entry.file : `stop-failure-${entry.dispatchId}.json`;
     warnings.push({ code: "DBG-HOST-COMMIT-STOP-FAILURE", dispatchId: entry.dispatchId, path: `${[STOP_FAILURE_DIR, STOP_FAILURE_LEGACY_DIR].map((parts) => parts.join("/")).find((rel) => rel === entry.directory) ?? STOP_FAILURE_DIR.join("/")}/${name}`, message: `background Goldfish ${entry.dispatchId} ended without a host commit (${entry.code}, status ${entry.status}, candidate ${entry.commit}, observed ${entry.observedAt}, ${stopFailureCauseText(entry)}); verify its diff, run the recovery plan command, apply with --expect-sha256, then rebuild (a hand commit draws a Critic warning); the diagnostic is removed by the next successful completion`, recovery: ["node", fileURLToPath(new URL("./goldfish-host-commit-recover.mjs", import.meta.url)), "plan", "--root", root, "--dispatch-id", entry.dispatchId] });
   }

@@ -167,6 +167,13 @@ export function scopePreflightToRole(envelope, { role }) {
     scoped.architectureOrientation = { ...orientation, nextAction: null };
     withheld.add("architectureOrientation.nextAction");
   }
+  // C72 W2-RT1 (C29): a child has no authority to act on an orientation block that is unavailable or names an unresolved continuity source; printing it cost every child
+  // tokens and read as a problem of its own. The status stays, the detail is withheld (a recorded or adopting orientation is kept whole).
+  const current = scoped.architectureOrientation;
+  if (current !== null && typeof current === "object" && (current.status === "unavailable" || current.status === "blocked" || JSON.stringify(current).includes("ARCH-CONTINUITY-SOURCE-UNRESOLVED"))) {
+    scoped.architectureOrientation = { status: current.status, withheldForRole: role };
+    withheld.add("architectureOrientation");
+  }
   if (scoped.cloneProvisioning !== null && typeof scoped.cloneProvisioning === "object") {
     const checks = withoutRepairActions(scoped.cloneProvisioning.checks);
     if (checks.removed) {

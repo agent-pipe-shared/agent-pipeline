@@ -12,3 +12,11 @@ A missing or defective optional model-role source, approval, host observation,
 identity, or receipt is reported as such. Retain the existing independently
 governed V3 route for that session, never silently promote a new model or
 turn the entire ready bootstrap into a partial lifecycle.
+
+`MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED` is an expected status where the model route is configured in
+`pipeline.user.yaml` and each dispatch names its model; it blocks nothing.
+
+To select the route of a dispatch run
+`node <plugin-root>/scripts/model-role-dispatch-select.mjs --repo-root <absolute-repo> --runner antigravity --task-route duty.implement`
+(`duty.deep` for deep work). A `MODEL-ROLE-SELECT-ROUTE-UNAVAILABLE` refusal lists
+`availableTaskRoutes` for this runner; `profile.<name>.<effort>` routes of the registry are admitted too.
