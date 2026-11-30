@@ -2321,7 +2321,10 @@ check("lifecycle-not-ready denial does not advertise a human override ceremony",
       assert.equal(denied.decision, "deny");
       assert.match(denied.reason, /GUARD-LIFECYCLE-NOT-READY/u);
       assert.match(denied.reason, /Technical repair is required before retrying/u);
-      assert.doesNotMatch(denied.reason, /Re-run the typed project-onboarding-v3 inspection/u);
+      // C72b R2 (restated): Antigravity transports the fixed recovery guidance like Claude and Codex (codex-pretool-guard.test.mjs expects the same lines), so the
+      // Re-run sentence and the one Exact form line reach it. This is guidance, not an override ceremony: the doesNotMatch below still forbids that.
+      assert.match(denied.reason, /Re-run the typed project-onboarding-v3 (?:session )?inspection(?: with intent session)? and use only its returned nextAction\./u);
+      assert.match(denied.reason, /Exact form: node <plugin-root>\/scripts\/project-onboarding-v3\.mjs inspect --root <project root> --intent session/u);
       assert.doesNotMatch(
         denied.reason,
         /Human override available|sign-intent|human-held Ed25519 key|authorize-by-signature|verify-audit/u,

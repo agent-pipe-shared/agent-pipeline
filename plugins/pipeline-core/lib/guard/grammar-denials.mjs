@@ -27,7 +27,7 @@ import { POWERSHELL_ADMITTED_SHAPES as CORE_POWERSHELL_ADMITTED_SHAPES } from ".
 
 // C72b G2 (C10): the PowerShell tool lists with `Get-ChildItem -Force`, searches ONE literal file with `Select-String`, and `rg` is not on the PATH of every Windows machine, so the
 // table the PowerShell refusals print follows. The table lives in the core module; this facade (the one the PowerShell dialect and its tests import) adds the two rows before the
-// row that names `rg` and says where `rg` may be assumed. Every example is submitted to the dialect by lib/pins/reads-stay-in-the-root-and-refusals-fit-the-shell.test.mjs.
+// row that names `rg` and says where `rg` may be assumed. Every example is submitted to the dialect by lib/pins/shell-reads-and-refusals-fit-the-shell.test.mjs.
 const RG_ROW = /^the version probes/u;
 export const POWERSHELL_ADMITTED_SHAPES = CORE_POWERSHELL_ADMITTED_SHAPES.flatMap((entry) => (RG_ROW.test(entry.spelling)
   ? [

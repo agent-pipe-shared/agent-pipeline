@@ -775,6 +775,12 @@ export function missingPluginFileShellDenialText(parsed, root, pluginRoots = BOU
     if (missing === null) return null;
     first ??= missing;
   }
+  if (first !== null && /[*?[\]{}]/u.test(first.relative)) {
+    // C72b R2: a glob operand is not a missing file; the guard does not expand globs, so name the admitted listing form instead (still refused).
+    return "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-READ-TARGET-MISSING: the operand "
+      + `(${first.relative}) contains a glob character and globs are not expanded here, so no file matched it. List the directory with `
+      + `\`rg --files ${first.listDirectory}\` or \`ls ${first.listDirectory}\`, then narrow the listing with \`| rg <name>\`, and read an exact file it shows.\n`;
+  }
   return first === null ? null : missingPluginFileDenialText(first, `with \`ls ${first.listDirectory}\``);
 }
 

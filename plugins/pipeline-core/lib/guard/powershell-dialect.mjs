@@ -239,7 +239,7 @@ function powerShellScopeVerdictFull(input, root, dependencies) {
         + `Name one exact file or directory path without a wildcard, for example "${POWERSHELL_GRAMMAR_EXAMPLES.read}".\n`
         + `${readTargetProtectedRootsAdvice()}\n${powerShellRetryEnvelope(POWERSHELL_GRAMMAR_EXAMPLES.read)}`);
   }
-  // C72b G2 (C10): `rg` is not on the PATH of every Windows machine, so a search has a PowerShell spelling of its own: ONE literal, contained file (Select-String of a directory or a
+  // C72b G2 (C10): `rg` is not on the PATH of every Windows machine, so a search has a PowerShell spelling of its own: ONE literal file (the same D96 read rule as Get-Content: an ordinary file outside the root is admitted, credentials are not) (Select-String of a directory or a
   // wildcard is an error in PowerShell as well) and one pattern, with the two switches that keep the meaning of `grep -F` and a case-sensitive `grep`. The pattern is data (no
   // quote-sensitive character survives the checks above); no other parameter is admitted.
   if (name === "select-string") {

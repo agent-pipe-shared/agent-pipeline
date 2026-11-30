@@ -173,6 +173,9 @@ test("installed hook blocks an unprovenanced commit in a Pipeline-managed reposi
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /GIT-03-MARKER-MISSING/);
   assert.match(result.stderr, /GIT-03-DISPATCH-MISSING/);
+  // C72b R2: the marker refusal names the one-command form too (the same text the guard-git refusal prints).
+  assert.match(result.stderr, /GIT-03-MARKER-MISSING: no exact `AI-Assisted: true` entry[^\n]*--trailer "AI-Assisted: true" --trailer "Dispatch: <id>"/);
+  assert.match(result.stderr, /GIT-03-MARKER-MISSING: [^\n]*Dispatch: stage-0 \(elephant\)/);
 });
 
 test("installed hook blocks a shell-script-wrapped commit without Pipeline provenance", () => {

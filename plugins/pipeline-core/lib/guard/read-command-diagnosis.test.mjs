@@ -676,3 +676,27 @@ test("RCD32 (C72 W6-RC): the glob-form hint names the bounded stem glob and no l
   assert.equal(firstUnadmittedGlobValue("rg --files docs -g '0*.md'", root), null, "a stem glob is not named as unadmitted");
   assert.equal(firstUnadmittedGlobValue("rg --files docs -g 'w130*'", root), "w130*", "a stem without an extension stays named");
 });
+
+// C72b R2 (G1 follow-up): a glob operand under the plugin root stays refused, but the text must not claim the file is missing.
+test("RCD33 (C72b R2): a glob read under the plugin root says globs are not expanded and names the admitted listing form, and stays refused", async (t) => {
+  const project = governedProject(t, { "README.md": "x\n" });
+  const pluginRoot = realpathSync(join(dirname(fileURLToPath(import.meta.url)), "..", ".."));
+  for (const command of [`ls ${pluginRoot}/scripts/*.mjs`, `cat ${pluginRoot}/scripts/*.mjs`, `cat ${pluginRoot}/scripts/pipeline-?.mjs`]) {
+    const refused = await guardVerdict(project, "Bash", command);
+    const text = String(refused.stderr);
+    assert.equal(refused.exitCode, 2, `${command}: stays refused`);
+    assert.match(text, /GUARD-READ-TARGET-MISSING/u, `${command}: same code`);
+    assert.match(text, /globs are not expanded/u, command);
+    assert.match(text, /rg --files /u, command);
+    assert.match(text, /ls /u, command);
+    assert.match(text, /\| rg <name>/u, command);
+    assert.doesNotMatch(text, /file does not exist/u, `${command}: the file is not claimed missing`);
+  }
+  const guessed = await guardVerdict(project, "Bash", `cat ${pluginRoot}/scripts/absent-guessed.mjs`);
+  assert.match(String(guessed.stderr), /the file does not exist in the Pipeline plugin/u, "a plain missing file keeps its text");
+  assert.doesNotMatch(String(guessed.stderr), /globs are not expanded/u);
+  assert.equal((await guardVerdict(project, "Bash", `ls ${pluginRoot}/scripts`)).exitCode, 0, "the listing the refusal names is admitted");
+  for (const listing of [`rg --files ${pluginRoot}/scripts`, `rg --files ${pluginRoot}/scripts | rg pipeline-state`]) {
+    assert.equal((await guardVerdict(project, "Bash", listing)).exitCode, 0, `${listing}: the other named listing form is admitted`);
+  }
+});

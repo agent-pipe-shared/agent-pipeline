@@ -257,7 +257,7 @@ export function finishedCommitMessageFindings(message, {
       findings.push({
         code: markers.length === 0 ? "GIT-03-MARKER-MISSING" : "GIT-03-MARKER-AMBIGUOUS",
         detail: markers.length === 0
-          ? "no exact `AI-Assisted: true` entry in the final Git trailer block"
+          ? `no exact \`AI-Assisted: true\` entry in the final Git trailer block; end the message with \`AI-Assisted: true\` and one \`Dispatch:\` line (\`Dispatch: ${dispatchForm("goldfish").replace("<TASK_ID>", "<task-id>")}\` or \`Dispatch: ${dispatchForm("stage-0")}\`) as the last lines, written with \`${ONE_COMMAND_TRAILER_FORM}\` (or, for a long or multi-paragraph body, \`${MESSAGE_FILE_FORM}\`)`
           : "more than one `AI-Assisted: true` entry in the final Git trailer block",
       });
     }

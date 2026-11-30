@@ -508,6 +508,18 @@ check("CMP049 (C68 D2, AC-239) hasStage0Dispatch reads only the final trailer bl
   assert.equal(hasStage0Dispatch(""), false);
 });
 
+check("CMP050 (C72b R2) the marker-missing refusal prints the one-command form with both Dispatch spellings, the message file as the fallback, and keeps its code", () => {
+  const finding = finishedCommitMessageFindings("feat(x): x\n\nDispatch: stage-0 (elephant)\n", STRICT).findings.find((entry) => entry.code === "GIT-03-MARKER-MISSING");
+  assert.ok(finding, "the code is unchanged");
+  assert.match(finding.detail, /^no exact `AI-Assisted: true` entry in the final Git trailer block/u);
+  const oneCommand = finding.detail.indexOf('git commit -m <subject> [-m <body>] --trailer "AI-Assisted: true" --trailer "Dispatch: <id>"');
+  const fileRoute = finding.detail.indexOf("git commit -F scratch/<message-file>");
+  assert.ok(oneCommand >= 0 && fileRoute > oneCommand, finding.detail);
+  assert.ok(finding.detail.includes("Dispatch: <task-id> (goldfish)") && finding.detail.includes("Dispatch: stage-0 (elephant)"), finding.detail);
+  const ambiguous = finishedCommitMessageFindings("feat(x): x\n\nAI-Assisted: true\nAI-Assisted: true\nDispatch: stage-0 (elephant)\n", STRICT).findings.find((entry) => entry.code === "GIT-03-MARKER-AMBIGUOUS");
+  assert.equal(ambiguous?.detail, "more than one `AI-Assisted: true` entry in the final Git trailer block", "the ambiguous refusal is unchanged");
+});
+
 afterTests(() => {
 process.stdout.write(`\n${checks}/${checks} commit-message policy checks passed\n`);
 });

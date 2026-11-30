@@ -755,7 +755,7 @@ export async function runAntigravityPreToolGuard(rawInput) {
       return;
     }
     if (consumed.status === "non-liftable-recovery-required") {
-      deny([consumed.cause, consumed.coDenialSummary, consumed.nextAction.reason].filter(Boolean).join("\n"));
+      deny([consumed.cause, ...(consumed.recoveryGuidance ?? []), consumed.coDenialSummary, consumed.nextAction.reason].filter(Boolean).join("\n"));
     }
 
     let overrideGuidance = "";
