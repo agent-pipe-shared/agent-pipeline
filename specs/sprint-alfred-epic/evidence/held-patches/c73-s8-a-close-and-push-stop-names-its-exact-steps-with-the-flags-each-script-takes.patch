@@ -1,0 +1,561 @@
+diff --git a/plugins/pipeline-core/lib/close-cleanup-receipt.mjs b/plugins/pipeline-core/lib/close-cleanup-receipt.mjs
+index da095ac9b..acecd5393 100644
+--- a/plugins/pipeline-core/lib/close-cleanup-receipt.mjs
++++ b/plugins/pipeline-core/lib/close-cleanup-receipt.mjs
+@@ -33,6 +33,37 @@ function refuse(message) {
+   throw error;
+ }
+ 
++/**
++ * C73 S8 (AC-264, greenfield E1): the CLOSE-CLEANUP stop as the exact ordered commands, with the plugin script path, the real root and lifecycle id and the flags
++ * each script takes (the stop used to name `<repository-root>` / `<id>` and a `status` verb with no flag). `listing` is the read-only orphan-archive plan
++ * (`candidates` with their digest, `refusals` with their typed code) or null when it could not be read. Only an orphan of THIS runner gets an archive line; a live
++ * session of another process is named and never archived; the closing session's own descriptor is left out. `<operator>` and `<reason>` stay placeholders
++ * (EL-36: --by is never filled in here). Nothing is archived and no receipt is written by this text.
++ */
++export function closeCleanupStopText({ scripts, root, lifecycle, status, runner, ownSessionId, listing, lead = null, then = "rerun the identical command that stopped here" }) {
++  const session = `node ${scripts}/session-cleanup.mjs`;
++  const statusCommand = `${session} status --repo ${root}`;
++  const entries = listing === null || listing === undefined ? null : [
++    ...listing.candidates.map((entry) => ({ ...entry, orphan: true })),
++    ...listing.refusals.map((entry) => ({ ...entry, orphan: false })),
++  ].filter((entry) => entry.sessionId !== ownSessionId && entry.code !== "WT-ORPHAN-ARCHIVE-OWN-SESSION").sort((left, right) => (left.sessionId < right.sessionId ? -1 : 1));
++  const lines = [];
++  if (entries === null) lines.push(`other session descriptors may remain, and the listing could not be read: list them with ${statusCommand}; an orphan of this runner is archived with ${session} plan-archive-orphan --repo ${root} and the archive-orphan line it prints (the operator and the reason are yours to state)`);
++  else if (entries.length > 0) {
++    lines.push("other session descriptors remain (read just now):");
++    for (const entry of entries.slice(0, 12)) {
++      if (entry.orphan && entry.sessionId.startsWith(`${runner}-`) && (ownSessionId ?? null) === null) lines.push(`   - ${entry.sessionId} (owner ${entry.ownerStatus}): this closing session's own descriptor could not be derived, so this may be its own and no archive line is offered; if it belongs to another session, check it with ${statusCommand} and archive it with ${session} plan-archive-orphan --repo ${root}`);
++      else if (entry.orphan && entry.sessionId.startsWith(`${runner}-`)) lines.push(`   - ${entry.sessionId} (orphan of this runner, owner ${entry.ownerStatus}): ${session} archive-orphan --repo ${root} --session-descriptor ${entry.sessionId} --expected-descriptor-sha256 ${entry.descriptorSha256} --by "<operator>" --reason "<reason>" (fill the two placeholders yourself; never a made-up name)`);
++      else if (entry.orphan) lines.push(`   - ${entry.sessionId} (orphan of another runner, owner ${entry.ownerStatus}): not archived from this session; name it to the person who owns that runner`);
++      else if (entry.ownerStatus === "live") lines.push(`   - ${entry.sessionId} (a live session of another process): end it where it runs; it is never archived`);
++      else lines.push(`   - ${entry.sessionId} (${entry.code ?? "not archivable here"}): not archivable here; check it with ${statusCommand}`);
++    }
++    if (entries.length > 12) lines.push(`   - and ${entries.length - 12} more: ${statusCommand}`);
++  }
++  const steps = [...(lines.length === 0 ? [] : [lines.join("\n")]), `node ${scripts}/close-coordinator.mjs write-cleanup-receipt --root ${root} --lifecycle ${lifecycle}`, then];
++  return `${lead ?? `a clean terminal/release transition requires confirmed cleanup; the cleanup status is "${status}"`}. Run these in order:\n${steps.map((step, index) => `${index + 1}. ${step}`).join("\n")}\nThe sessions that remain are listed with ${statusCommand}`;
++}
++
+ /**
+  * @param {{descriptors: Array<{sessionId: string, descriptorSha256: string, status: string}>,
+  *          ownSessionId: string|null, candidateOid: string, candidateTree: string}} input
+diff --git a/plugins/pipeline-core/lib/gh-cmd.mjs b/plugins/pipeline-core/lib/gh-cmd.mjs
+index 895f96ac4..823f0088a 100644
+--- a/plugins/pipeline-core/lib/gh-cmd.mjs
++++ b/plugins/pipeline-core/lib/gh-cmd.mjs
+@@ -592,11 +592,42 @@ function classifyUnderReading(command, reading) {
+   return result;
+ }
+ 
++// C73 S8 (AC-264, E3): `node <dir>/push-init.mjs ... --transport-reference "!gh auth git-credential"` hands a gh word to the script as the VALUE of its own
++// flag (a Git credential helper reference: data, never run here). The absolute-root spelling already classifies `none`; `--root "$PWD"` put a
++// substitution beside that word and was refused. The exemption is this one shape and nothing wider: one line, `node` plus a script named
++// push-init.mjs, plain words, single quotes and double-quoted spans holding only a plain `$NAME` / `${NAME}`, exactly one spaced
++// --transport-reference whose value has no `$` and no gh marker. The value is then replaced by a neutral word and the rest classified as always,
++// so any other gh word beside a substitution (and any second command) still refuses.
++const PUSH_INIT_HEAD = /^[ \t]*node(?:\.exe)?[ \t]+(?:"(?:[^"\\`$\s]*\/)?push-init\.mjs"|(?:[^\s"'`$\\;&|<>(){}]*\/)?push-init\.mjs)(?=[ \t])/u;
++const PUSH_INIT_ARG = /[ \t]+("(?:[^"\\`$]|\$[A-Za-z_]\w*|\$\{[A-Za-z_]\w*\})*"|'[^']*'|[^\s"'`$\\;&|<>(){}]+)/uy;
++function withoutPushInitTransportReference(command) {
++  const head = PUSH_INIT_HEAD.exec(command);
++  if (head === null) return command;
++  const args = [];
++  let end = head[0].length;
++  for (;;) {
++    PUSH_INIT_ARG.lastIndex = end;
++    const match = PUSH_INIT_ARG.exec(command);
++    if (match === null) break;
++    args.push(match[1]);
++    end = PUSH_INIT_ARG.lastIndex;
++  }
++  if (command.slice(end).trim() !== "" || /\n/u.test(command.trim())) return command;
++  const at = args.indexOf("--transport-reference");
++  if (at === -1 || args.indexOf("--transport-reference", at + 1) !== -1 || at + 1 >= args.length) return command;
++  const plain = args.map((word) => word.replace(/^(["'])(.*)\1$/su, "$2"));
++  const value = plain[at + 1];
++  // The marker rule runs over EVERY argument, so a gh word handed over by the value and a subcommand in the next word (`--transport-reference gh pr merge 1`) stays refused.
++  if (value.includes("$") || value.startsWith("-") || hasGhMarker(plain)) return command;
++  return `${head[0]} ${args.map((word, k) => (k === at + 1 ? "ref" : word)).join(" ")}`;
++}
++
+ /**
+  * classifyGhCommand(command) -- see the header. Total: any non-string or empty input is `none`.
+  */
+ export function classifyGhCommand(command) {
+   if (typeof command !== "string" || command === "") return NONE;
++  command = withoutPushInitTransportReference(command);
+   let result = NONE;
+   for (const reading of READINGS) result = moreSevere(result, classifyUnderReading(command, reading));
+   return result;
+diff --git a/plugins/pipeline-core/lib/gh-cmd.test.mjs b/plugins/pipeline-core/lib/gh-cmd.test.mjs
+index 8fb56a0d2..03e083c4e 100644
+--- a/plugins/pipeline-core/lib/gh-cmd.test.mjs
++++ b/plugins/pipeline-core/lib/gh-cmd.test.mjs
+@@ -413,3 +413,53 @@ test("D35-1: gh auth switch/login/logout fails closed with DELIVERY-GH-AUTH-HOST
+     assert.match(res.reason, /mutates the host-wide GitHub CLI account state.*attended terminal/u, cmd);
+   }
+ });
++
++// C73 S8 (AC-264, greenfield 2026-11-30 E3): push-init takes the gh word as the VALUE of its own --transport-reference flag (a Git credential helper
++// reference, data to the script). With the absolute root the command classified `none`; with `"$PWD"` the substitution marker beside the gh word
++// refused it DELIVERY-GH-UNCLASSIFIED. The exemption below is exactly that one shape; every other gh word beside a substitution stays refused.
++const PUSH_INIT = "node /p/scripts/push-init.mjs";
++const PUSH_INIT_TAIL = "--by APS --remote rune-test --destination refs/heads/x --transport-kind credential-helper";
++const E3_NONE = [
++  `${PUSH_INIT} --root /abs/root ${PUSH_INIT_TAIL} --transport-reference "!gh auth git-credential"`,
++  `${PUSH_INIT} --root "$PWD" ${PUSH_INIT_TAIL} --transport-reference "!gh auth git-credential"`,
++  `${PUSH_INIT} --root "\${PWD}" ${PUSH_INIT_TAIL} --transport-reference "!gh auth git-credential"`,
++  `node "/p/scripts/push-init.mjs" --root "$PWD" ${PUSH_INIT_TAIL} --transport-reference "!gh auth git-credential"`,
++  `${PUSH_INIT} --root "$PWD" ${PUSH_INIT_TAIL} --transport-reference gh`,
++  `${PUSH_INIT} --root "$PWD" --transport-reference 'gh' ${PUSH_INIT_TAIL}`,
++];
++const E3_STAYS_REFUSED = [
++  // the substitution is not a plain variable
++  `${PUSH_INIT} --root "$(pwd)" ${PUSH_INIT_TAIL} --transport-reference "!gh auth git-credential"`,
++  `${PUSH_INIT} --root "\`pwd\`" ${PUSH_INIT_TAIL} --transport-reference "!gh auth git-credential"`,
++  `${PUSH_INIT} --root "\${X:-gh pr merge 1}" ${PUSH_INIT_TAIL} --transport-reference "!gh auth git-credential"`,
++  `${PUSH_INIT} --root $(pwd) ${PUSH_INIT_TAIL} --transport-reference "!gh auth git-credential"`,
++  // the value itself reaches a gh subcommand or a substitution
++  `${PUSH_INIT} --root "$PWD" ${PUSH_INIT_TAIL} --transport-reference "!gh pr merge 1"`,
++  `${PUSH_INIT} --root /abs/root ${PUSH_INIT_TAIL} --transport-reference "!gh pr merge 1"`,
++  `${PUSH_INIT} --root "$PWD" ${PUSH_INIT_TAIL} --transport-reference "!gh $X"`,
++  // a gh word in the value with a subcommand in the NEXT word (the node-script marker rule refused these before the exemption too)
++  `${PUSH_INIT} --root /abs/root --transport-reference gh pr merge 1`,
++  `${PUSH_INIT} --root "$PWD" --transport-reference gh pr merge 1`,
++  `${PUSH_INIT} --root "$PWD" --transport-reference "gh" api x`,
++  // a gh word outside that one value, a second reference flag, another script, a different interpreter or a wrapper
++  `${PUSH_INIT} --root "$PWD" --note "gh auth" ${PUSH_INIT_TAIL} --transport-reference "!gh auth git-credential"`,
++  `${PUSH_INIT} --root "$PWD" ${PUSH_INIT_TAIL} --transport-reference "!gh auth git-credential" --transport-reference gh`,
++  `node /p/scripts/other.mjs --root "$PWD" ${PUSH_INIT_TAIL} --transport-reference "!gh auth git-credential"`,
++  `node -e x /p/scripts/push-init.mjs --root "$PWD" --transport-reference "!gh auth git-credential"`,
++  `bash -c 'node /p/scripts/push-init.mjs --root "$PWD" --transport-reference "!gh auth git-credential"'`,
++  // a second command, a here-document or a line break in the invocation
++  `${PUSH_INIT} --root "$PWD" ${PUSH_INIT_TAIL} --transport-reference "!gh auth git-credential" && gh pr merge 1`,
++  `${PUSH_INIT} --root "$PWD" ${PUSH_INIT_TAIL} --transport-reference "!gh auth git-credential" ; gh pr merge 1`,
++  `${PUSH_INIT} --root "$PWD" ${PUSH_INIT_TAIL}\ngh pr merge 1 --transport-reference "!gh auth git-credential"`,
++  `gh pr merge 1 "$PWD" --transport-reference "!gh auth git-credential"`,
++];
++test("C73 S8 E3: a gh word only inside push-init's own --transport-reference value classifies none, with a plain variable beside it too", () => {
++  for (const command of E3_NONE) assert.deepEqual(classifyGhCommand(command), { kind: "none" }, command);
++});
++test("C73 S8 E3: every other gh word beside a substitution, and every wider shape around push-init, stays refused DELIVERY-GH-UNCLASSIFIED", () => {
++  for (const command of E3_STAYS_REFUSED) {
++    const result = classifyGhCommand(command);
++    assert.equal(result.kind, "refused", command);
++    assert.equal(result.code, UNCLASSIFIED, command);
++  }
++});
+diff --git a/plugins/pipeline-core/lib/human-guard-override-c34-3-core.mjs b/plugins/pipeline-core/lib/human-guard-override-c34-3-core.mjs
+index 51cc5aeab..b0b040441 100644
+--- a/plugins/pipeline-core/lib/human-guard-override-c34-3-core.mjs
++++ b/plugins/pipeline-core/lib/human-guard-override-c34-3-core.mjs
+@@ -485,8 +485,11 @@ export function recoveryRoute(code, toolName, toolInput, paths = [], context = {
+     };
+   }
+   // C72 W2-E (C30): commandIsGitPush answers "could this be a push" and is fail-closed on shapes it cannot read (braces of `^{tree}`, quotes); a plain read-only git command is no push, and the push recovery route is never printed for it.
++  // C73 S8 (E3): commandIsGitPush is a fail-closed CANDIDATE test (a `$PWD` beside a git word, a prose heredoc that names push-init and guard-push). A candidate whose text holds no push verb
++  // even once quotes and escapes are read through is no push: it never gets the "restate the push as one plain `git push`" route and falls to the generic one below.
+   const deniedPushCommand = commandIsGitPush(command);
+-  if ((code === "HGO-PUBLICATION-REQUIRED" || deniedPushCommand) && !isPlainReadOnlyGit(command)) {
++  const pushVerbMissing = deniedPushCommand && !/(?:^|[^A-Za-z0-9_-])push(?:[^A-Za-z0-9_-]|$)/iu.test(command.replace(/[\\'"]/gu, ""));
++  if (!pushVerbMissing && (code === "HGO-PUBLICATION-REQUIRED" || deniedPushCommand) && !isPlainReadOnlyGit(command)) {
+     // Classify ONLY when the denied command is itself a push. A publication-authority
+     // denial whose command is not a push at all (a release alias) never named a
+     // destination, so there is nothing to read and the fixed publication route -- which
+diff --git a/plugins/pipeline-core/lib/human-guard-override.test.mjs b/plugins/pipeline-core/lib/human-guard-override.test.mjs
+index e0a8ae670..35bd722e9 100644
+--- a/plugins/pipeline-core/lib/human-guard-override.test.mjs
++++ b/plugins/pipeline-core/lib/human-guard-override.test.mjs
+@@ -2738,6 +2738,27 @@ test("C72 W2-E C30: a denied read-only git command never gets a push recovery ro
+   }
+ });
+ 
++// C73 S8 (AC-264 is the closest existing accepted criterion, Spec unchanged; greenfield 2026-11-30 E3): `commandIsGitPush` is a fail-closed CANDIDATE test, so a push-init invocation with `"$PWD"` and a
++// prose heredoc that merely names push-init and guard-push were handed "restate the push as one plain `git push ...`". The destination recovery belongs to a command that holds a push verb.
++test("C73 S8 E3: a denied command that holds no push verb never gets the push-destination recovery, and a command that does keeps it", () => {
++  const root = fixture();
++  try {
++    const pushInit = `node /p/plugins/pipeline-core/scripts/push-init.mjs --root "$PWD" --by APS --remote rune-test --destination refs/heads/feat/x --transport-kind credential-helper --transport-reference "!gh auth git-credential"`;
++    // The Elephant's own notes append (an unquoted here-document naming push-init and guard-push with a `$PWD`): the shell-shape classifier calls it a push candidate, the text holds no push verb.
++    const heredoc = "cat >> scratch/notes.md <<EOF\n- push-init with $PWD was refused by guard-push (git credential helper)\nEOF";
++    for (const [command, denials] of [[pushInit, PUSH_GUARD_DENIAL], [pushInit, denial], [heredoc, denial], [heredoc, PUSH_GUARD_DENIAL]]) {
++      const observed = pushDenial(root, command, denials);
++      assert.doesNotMatch(String(observed.code), /^HGO-NARROWER-(?:PUSH|BRANCH|PUBLICATION)/u, `${command}: ${observed.code}`);
++      assert.equal(JSON.stringify(observed).includes("refs/heads/<branch>"), false, command);
++    }
++    for (const command of ["git push $REMOTE HEAD:refs/heads/feature", "git p\\ush origin HEAD", "git -c alias.p=push p origin HEAD", "git push origin HEAD && cat <<'EOF'\nnote\nEOF"]) {
++      assert.equal(pushDenial(root, command, PUSH_GUARD_DENIAL).code, "HGO-NARROWER-PUSH-DESTINATION-REQUIRED", command);
++    }
++  } finally {
++    rmSync(root, { recursive: true, force: true });
++  }
++});
++
+ test("pipeline author repair binds one exact source root and action without State readiness", { skip: DIRECTORY_SYMLINK_SKIP }, () => {
+   const root = fixtureSignature();
+   try {
+diff --git a/plugins/pipeline-core/lib/signed-proof-wait.mjs b/plugins/pipeline-core/lib/signed-proof-wait.mjs
+index 9204f5ccc..3dd32d52f 100644
+--- a/plugins/pipeline-core/lib/signed-proof-wait.mjs
++++ b/plugins/pipeline-core/lib/signed-proof-wait.mjs
+@@ -108,8 +108,9 @@ export function observeProofFile(root, rawReference, subjectSha256 = null) {
+ 
+ const quote = (part) => (/^[A-Za-z0-9_@%+=:,./-]+$/u.test(part) ? part : JSON.stringify(part));
+ /** PowerShell runs a quoted executable only behind its call operator (Claude greenfield 2026-11-08: the repair text could not be pasted). */
++// C73 S8 (E4): the PRINTED text names `node` (every other step does) where the structured action keeps its absolute interpreter, which a runner spawning without a shell may need.
+ export const commandText = ({ executable, argv }, platform = process.platform) => {
+-  const rendered = [executable, ...argv].map(quote).join(" ");
++  const rendered = [executable === process.execPath ? "node" : executable, ...argv].map(quote).join(" ");
+   return platform === "win32" && rendered.startsWith('"') ? `& ${rendered}` : rendered;
+ };
+ const text = commandText;
+diff --git a/plugins/pipeline-core/scripts/close-coordinator-support.mjs b/plugins/pipeline-core/scripts/close-coordinator-support.mjs
+index 6a79d7ecd..404f29375 100644
+--- a/plugins/pipeline-core/scripts/close-coordinator-support.mjs
++++ b/plugins/pipeline-core/scripts/close-coordinator-support.mjs
+@@ -27,7 +27,8 @@ import { readPrivateApprovals } from "../lib/critical-action-authorization.mjs";
+ import { describeCriticStopNote, readCriticStopNote } from "../lib/critic-source-return.mjs";
+ import { assertPrivateRegularFile, ensurePrivateDirectory, writePrivateJsonAtomic } from "../lib/private-boundary.mjs";
+ import { assessWindowsPrivatePath } from "../lib/windows-private-state.mjs";
+-import { buildCleanupReceipt } from "../lib/close-cleanup-receipt.mjs";
++import { buildCleanupReceipt, closeCleanupStopText } from "../lib/close-cleanup-receipt.mjs";
++import { planOrphanDescriptorArchive } from "../lib/session-cleanup-recovery.mjs";
+ import { PUSH_THREAT_MODEL_FILE } from "../lib/close-chain-guide.mjs";
+ import { buildAuditIndex, closeQualityReadback } from "../lib/close-quality-readback.mjs";
+ import { loadMapBundle } from "./module-inventory.mjs";
+@@ -618,6 +619,17 @@ export function consumedCriticReceipts(root) {
+   return receipts;
+ }
+ 
++/**
++ * C73 S8 (E1): the CLOSE-CLEANUP stop text with the exact ordered commands. The descriptors are read in process with the same read-only plan the archive verb prints
++ * (planOrphanDescriptorArchive); nothing is archived, retired or written, and an unreadable listing degrades to the status command.
++ */
++export function cleanupStopText({ root, lifecycle, status, lead, then }, { env = process.env, plan = planOrphanDescriptorArchive } = {}) {
++  const own = resolveOwnSessionDescriptor({ runner: invokingRunnerFromEnv(env), env, commonDir: gitCommonDir(root) });
++  let listing = null;
++  try { const read = plan({ rootDir: root, requesterSessionId: own.descriptorSessionId }); if (read.observationCode === undefined) listing = read; } catch { listing = null; }
++  return closeCleanupStopText({ scripts: dirname(fileURLToPath(import.meta.url)), root, lifecycle, status, runner: own.runner, ownSessionId: own.descriptorSessionId, listing, ...(lead === undefined ? {} : { lead }), ...(then === undefined ? {} : { then }) });
++}
++
+ // Candidate 16d: the producer for `pipeline.close-cleanup-receipt.v1`. Read-only toward the repository and the descriptors; it writes
+ // exactly two private files into the lifecycle's own evidence directory. The closing session's own descriptor (derived from the runtime
+ // environment, never typed) is excluded and named; every other active descriptor counts (lib/close-cleanup-receipt.mjs).
+@@ -673,7 +685,7 @@ export function writeCleanupReceipt(values, { env = process.env, listDescriptors
+         ? `${built.ownSessionCode}: ${built.ownSessionHint} An uncertain receipt passes cleanup-complete but closed-local refuses it (CLOSE-CLEANUP).`
+       : built.ownSessionCode !== null
+         ? `${built.ownSessionCode}: this ${built.ownSession.runner} process could not tell which active session descriptor is its own (${built.ownSession.reason}), so it cannot exclude it and the receipt stays uncertain. Look at the listed descriptors (session-cleanup.mjs status): if the only remaining one is this closing session's own, the close needs the PO-accepted empty-input receipt convention (skills/close-feature, labelled operator-asserted); if another session is listed, end or clear it and write the receipt again. An uncertain receipt passes cleanup-complete but closed-local refuses it (CLOSE-CLEANUP).`
+-        : "other active session descriptors remain; end or clear those sessions (session-cleanup.mjs status lists them), then write the receipt again. An uncertain receipt passes cleanup-complete but closed-local refuses it (CLOSE-CLEANUP).",
++        : `${cleanupStopText({ root, lifecycle: values.lifecycle, status: built.receipt.status, lead: `other active session descriptors remain, so this receipt is "${built.receipt.status}"`, then: `node ${dirname(fileURLToPath(import.meta.url))}/close-coordinator.mjs plan-transition --root ${root} --lifecycle ${values.lifecycle} --actor <name> --phase cleanup-complete --evidence ${receiptPath}` }, { env })}\nAn uncertain receipt passes cleanup-complete but closed-local refuses it (CLOSE-CLEANUP).`,
+   };
+ }
+ 
+diff --git a/plugins/pipeline-core/scripts/close-coordinator.mjs b/plugins/pipeline-core/scripts/close-coordinator.mjs
+index 75766ce1e..6b62de492 100644
+--- a/plugins/pipeline-core/scripts/close-coordinator.mjs
++++ b/plugins/pipeline-core/scripts/close-coordinator.mjs
+@@ -30,7 +30,7 @@ import { attachRunbookLink } from "../lib/runbook-link.mjs";
+ import { pushThreatModelRefusalText, pushThreatModelVerdict } from "../lib/push-threat-model-gate.mjs";
+ import { advanceCloseCoordinator, coordinatorCompletion, coordinatorNextPhases, COORDINATOR_PHASES, lifecycleDigest, publicationClosePaths, readCloseCoordinator, storeCloseCoordinator } from "./publication-close-journal.mjs";
+ import { PUBLICATION_EXECUTOR_RESULT_SCHEMA, validatePublicationExecutorResult } from "./publication-executor.mjs";
+-import { ADDENDA_COMMIT_SUBJECT, ARCHITECTURE_IMPACTS, CLI_HELP, CLOSE_INTENTS, EMPTY_SHA256, ID, SHA256, action, activeFeature, applyStart, assertCriticIndependenceForClose, auditLifecycleReadback, auditPackageIndex, auditRequest, authorityFromState, canonical, closeAuditIndex, consumedCriticReceipts, continuityCloseRequest, criticDispositionEvidencePath, criticDispositionEvidenceText, emit, evidence, checkedArgs, fail, featureCloseAction, git, gitCandidate, gitCommonDir, hasTerminalRecord, physicalRoot, planDigest, preparedAuditReadback, readJsonFile, readPushThreatModelState, readQualityRows, sha256, startPlan, stateSnapshot, verifyBundleInFreshClone, approvalRequestPathsOf, writeCleanupReceipt } from "./close-coordinator-support.mjs";
++import { ADDENDA_COMMIT_SUBJECT, ARCHITECTURE_IMPACTS, CLI_HELP, CLOSE_INTENTS, EMPTY_SHA256, ID, SHA256, action, activeFeature, applyStart, assertCriticIndependenceForClose, auditLifecycleReadback, auditPackageIndex, auditRequest, authorityFromState, canonical, closeAuditIndex, consumedCriticReceipts, continuityCloseRequest, criticDispositionEvidencePath, criticDispositionEvidenceText, emit, evidence, checkedArgs, fail, featureCloseAction, git, gitCandidate, gitCommonDir, hasTerminalRecord, physicalRoot, planDigest, preparedAuditReadback, readJsonFile, readPushThreatModelState, readQualityRows, sha256, startPlan, stateSnapshot, verifyBundleInFreshClone, approvalRequestPathsOf, writeCleanupReceipt, cleanupStopText } from "./close-coordinator-support.mjs";
+ 
+ /**
+  * D223 (slice 2): for each uncovered record, write the byte-bound addendum when EXACTLY ONE consumed receipt binds it. The deciding rule is
+@@ -219,7 +219,7 @@ async function transitionPlan(values, { deriveCriticAddenda = false } = {}) {
+   }
+   if (["closed-local", "delivered", "release-eligible", "promoted"].includes(values.phase)
+     && stored.coordinator.cleanup.status !== "complete") {
+-    fail("CLOSE-CLEANUP", `a clean terminal/release transition requires confirmed cleanup; the cleanup status is "${stored.coordinator.cleanup.status}". Write the cleanup receipt first (close-coordinator.mjs write-cleanup-receipt --root <repository-root> --lifecycle <id>); when other session descriptors remain, end or clear those sessions (session-cleanup.mjs status lists them) and write the receipt again`);
++    fail("CLOSE-CLEANUP", cleanupStopText({ root, lifecycle: values.lifecycle, status: stored.coordinator.cleanup.status }));
+   }
+   if (values.phase === "delivered"
+     && !SHA256.test(stored.coordinator.publication?.readbackReceiptDigest ?? "")) {
+diff --git a/plugins/pipeline-core/scripts/close-coordinator.test.mjs b/plugins/pipeline-core/scripts/close-coordinator.test.mjs
+index fae3a139b..71b8abc17 100644
+--- a/plugins/pipeline-core/scripts/close-coordinator.test.mjs
++++ b/plugins/pipeline-core/scripts/close-coordinator.test.mjs
+@@ -26,7 +26,9 @@ import {
+   syncPublicationCloseDirectory,
+ } from "./publication-close-journal.mjs";
+ import { writePrivateJsonAtomic } from "../lib/private-boundary.mjs";
+-import { buildCleanupReceipt } from "../lib/close-cleanup-receipt.mjs";
++import { buildCleanupReceipt, closeCleanupStopText } from "../lib/close-cleanup-receipt.mjs";
++import { startSessionDescriptor } from "../lib/worktree-lifecycle.mjs";
++import { main as sessionCleanupMain } from "./session-cleanup.mjs";
+ import { invokingRunnerFromEnv, resolveOwnSessionDescriptor } from "../lib/own-session-descriptor.mjs";
+ import { CURRENT_APPROVAL_SCHEMA, PLAN_SUBMISSION_SCHEMA, sha256CanonicalJson } from "../lib/plan-spec-state-v2.mjs";
+ 
+@@ -661,7 +663,9 @@ test("process: local close is read-only planned, replay-safe, candidate-bound an
+   ], 2);
+   assert.equal(uncertainTerminal.code, "CLOSE-CLEANUP");
+   assert.match(uncertainTerminal.message, /cleanup status is "[a-z-]+"/u, "the refusal names the status it saw");
+-  assert.match(uncertainTerminal.message, /write-cleanup-receipt --root <repository-root> --lifecycle <id>/u, "and the verb that writes the receipt");
++  // C73 S8 (E1): the placeholders `<repository-root>` and `<id>` this line pinned are replaced by the real root and lifecycle id (a stricter pin: the verb with its real flags).
++  assert.match(uncertainTerminal.message, new RegExp(`write-cleanup-receipt --root \\S+ --lifecycle ${fixture.lifecycle}`, "u"), "and the verb that writes the receipt, with the real root and lifecycle id");
++  assert.doesNotMatch(uncertainTerminal.message, /<repository-root>|<id>/u);
+   assert.match(uncertainTerminal.message, /session-cleanup\.mjs status/u, "and the command that lists the remaining sessions");
+   writePrivateJsonAtomic(cleanupPath, {
+     schema: "pipeline.close-cleanup-receipt.v1",
+@@ -1484,3 +1488,105 @@ test("C72 W5-B B22: a slice covered by the first round's own range AND by the co
+     assert.equal(existsSync(join(root, addenda[0])), true, "the bound addendum is written");
+   } finally { rmSync(fx.root, { recursive: true, force: true }); }
+ });
++
++// C73 S8 (AC-264, greenfield 2026-11-30 E1): the CLOSE-CLEANUP stop names its exact ordered commands (plugin script path, real root and lifecycle id,
++// the flags each script takes) instead of `<repository-root>` / `<id>` placeholders; <operator> and <reason> stay placeholders (EL-36: never fill --by).
++const E1_SCRIPTS = "/plugin/scripts", E1_ROOT = "/work/project", E1_LIFECYCLE = "onboarding-abc-close", E1_SHA = "a".repeat(64);
++const e1Text = (listing, extra = {}) => closeCleanupStopText({ scripts: E1_SCRIPTS, root: E1_ROOT, lifecycle: E1_LIFECYCLE, status: "uncertain", runner: "codex", ownSessionId: "codex-own", listing, ...extra });
++test("C73 S8 E1: the stop names write-cleanup-receipt with the real root and lifecycle id and the rerun, in that order, with no placeholder left", () => {
++  const text = e1Text({ candidates: [], refusals: [] });
++  assert.match(text, /the cleanup status is "uncertain"/u);
++  const receipt = `node ${E1_SCRIPTS}/close-coordinator.mjs write-cleanup-receipt --root ${E1_ROOT} --lifecycle ${E1_LIFECYCLE}`;
++  assert.ok(text.includes(receipt), text);
++  assert.ok(text.indexOf(receipt) < text.search(/rerun the identical command/u), "the receipt comes before the rerun");
++  assert.doesNotMatch(text, /<repository-root>|<id>/u);
++  assert.doesNotMatch(text, /archive-orphan/u, "no descriptor remains, so nothing is archived");
++});
++test("C73 S8 E1: other descriptors are listed in the stop: an orphan of this runner gets its exact archive line, a live one and another runner's orphan never do, the closing session's own is left out", () => {
++  const archive = (id) => `node ${E1_SCRIPTS}/session-cleanup.mjs archive-orphan --repo ${E1_ROOT} --session-descriptor ${id} --expected-descriptor-sha256 ${E1_SHA} --by "<operator>" --reason "<reason>"`;
++  const text = e1Text({
++    candidates: [{ sessionId: "codex-orphan-1", descriptorSha256: E1_SHA, ownerStatus: "unavailable" }, { sessionId: "claude-orphan-2", descriptorSha256: E1_SHA, ownerStatus: "unavailable" }],
++    refusals: [{ sessionId: "codex-live-3", descriptorSha256: E1_SHA, ownerStatus: "live", code: "WT-ORPHAN-ARCHIVE-OWNER-OBSERVABLE" }, { sessionId: "codex-own", descriptorSha256: E1_SHA, code: "WT-ORPHAN-ARCHIVE-OWN-SESSION" }],
++  });
++  assert.ok(text.includes(archive("codex-orphan-1")), text);
++  assert.ok(text.indexOf(archive("codex-orphan-1")) < text.indexOf("write-cleanup-receipt"), "archive first, receipt second");
++  assert.ok(text.indexOf("write-cleanup-receipt") < text.search(/rerun the identical command/u), "rerun last");
++  assert.doesNotMatch(text, /archive-orphan[^\n]*claude-orphan-2/u, "another runner's orphan is named, not archived from here");
++  assert.match(text, /claude-orphan-2/u);
++  assert.match(text, /codex-live-3[^\n]*live[^\n]*(?:never|not) archive/u, "a live session is named as live and never archived");
++  assert.doesNotMatch(text, /archive-orphan[^\n]*codex-live-3/u);
++  assert.doesNotMatch(text, /codex-own/u, "the closing session's own descriptor is left out");
++  for (const by of text.matchAll(/--by (\S+)/gu)) assert.equal(by[1], '"<operator>"', "--by is never filled in");
++  for (const reason of text.matchAll(/--reason (\S+)/gu)) assert.equal(reason[1], '"<reason>"');
++});
++test("C73 S8 E1: when the closing session's own descriptor could not be derived, no archive line is offered for a descriptor of this runner (it may be the session itself)", () => {
++  const text = e1Text({ candidates: [{ sessionId: "codex-maybe-own", descriptorSha256: E1_SHA, ownerStatus: "unavailable" }], refusals: [] }, { ownSessionId: null });
++  assert.doesNotMatch(text, /session-cleanup\.mjs archive-orphan --repo/u, text);
++  assert.match(text, /codex-maybe-own[^\n]*may be its own/u);
++  assert.ok(text.includes(`write-cleanup-receipt --root ${E1_ROOT} --lifecycle ${E1_LIFECYCLE}`));
++});
++test("C73 S8 E1: an unreadable listing falls back to the status command with its real flag", () => {
++  const text = e1Text(null);
++  assert.ok(text.includes(`node ${E1_SCRIPTS}/session-cleanup.mjs status --repo ${E1_ROOT}`), text);
++  assert.ok(text.includes(`write-cleanup-receipt --root ${E1_ROOT} --lifecycle ${E1_LIFECYCLE}`));
++});
++test("C73 S8 E1: the process stop carries the real root, lifecycle id and plugin script path, and names a real orphan descriptor of this runner", () => {
++  const fixture = processFixture("e1-stop");
++  try {
++    startSessionDescriptor(fixture.root, { sessionId: "codex-e1-orphan-aaaa", ownerRuntime: null });
++    const cleanupPath = join(fixture.evidenceDirectory, "cleanup.json");
++    writePrivateJsonAtomic(cleanupPath, { schema: "pipeline.close-cleanup-receipt.v1", status: "uncertain", evidenceDigest: h("8"), candidateOid: fixture.candidateOid, candidateTree: fixture.candidateTree });
++    fixture.transition("cleanup-complete", ["--evidence", cleanupPath]);
++    const env = runnerEnv({ CODEX_THREAD_ID: "55555555-aaaa-bbbb-cccc-666666666666" });
++    const stopped = spawnSync(process.execPath, [CLI, "plan-transition", "--root", fixture.root, "--lifecycle", fixture.lifecycle, "--actor", "PO", "--phase", "closed-local"], { encoding: "utf8", shell: false, windowsHide: true, env });
++    assert.equal(stopped.status, 2, stopped.stderr || stopped.stdout);
++    const refusal = JSON.parse(stopped.stdout);
++    assert.equal(refusal.code, "CLOSE-CLEANUP");
++    const scripts = dirname(CLI);
++    assert.match(refusal.message, new RegExp(`node ${scripts.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}/close-coordinator\\.mjs write-cleanup-receipt --root \\S+ --lifecycle ${fixture.lifecycle}`, "u"), refusal.message);
++    assert.match(refusal.message, /session-cleanup\.mjs archive-orphan --repo \S+ --session-descriptor codex-e1-orphan-aaaa --expected-descriptor-sha256 [0-9a-f]{64} --by "<operator>" --reason "<reason>"/u, refusal.message);
++    assert.doesNotMatch(refusal.message, /<repository-root>|<id>/u);
++  } finally { rmSync(fixture.root, { recursive: true, force: true }); }
++});
++
++test("C73 S8 E1: the uncertain receipt's own next step is the same exact list, with the plan-transition continuation after it", () => {
++  const fixture = processFixture("e1-receipt");
++  try {
++    startSessionDescriptor(fixture.root, { sessionId: "codex-e1-receipt-bbbb", ownerRuntime: null });
++    const written = receiptAs(fixture, { CODEX_THREAD_ID: "77777777-aaaa-bbbb-cccc-888888888888" });
++    assert.equal(written.status, "uncertain");
++    assert.match(written.next, /session-cleanup\.mjs archive-orphan --repo \S+ --session-descriptor codex-e1-receipt-bbbb --expected-descriptor-sha256 [0-9a-f]{64} --by "<operator>" --reason "<reason>"/u, written.next);
++    assert.match(written.next, new RegExp(`write-cleanup-receipt --root \\S+ --lifecycle ${fixture.lifecycle}`, "u"));
++    assert.match(written.next, /plan-transition --root \S+ --lifecycle \S+ --actor <name> --phase cleanup-complete --evidence \S+cleanup-receipt\.json/u);
++    assert.ok(written.next.indexOf("archive-orphan") < written.next.indexOf("plan-transition"), "the archive comes before the continuation");
++  } finally { rmSync(fixture.root, { recursive: true, force: true }); }
++});
++
++// C73 S8 (AC-264, greenfield 2026-11-30 E2): session-cleanup.mjs took only --repo while every other Pipeline script takes --root. --root is an exact alias.
++function sessionCleanup(argv) {
++  const written = [];
++  try { sessionCleanupMain(argv, {}, { listActiveSessionDescriptorsFn: () => [], planOrphanDescriptorArchiveFn: (input) => ({ schema: "x", status: "none-eligible", root: input.rootDir, candidates: [], refusals: [] }), writeFn: (value) => written.push(value) }); }
++  catch (error) { return { threw: error.message, written }; }
++  return { threw: null, written };
++}
++test("C73 S8 E2: session-cleanup takes --root as an exact alias of --repo for every verb grammar, and refuses two different values naming both", () => {
++  for (const verb of ["status", "plan-archive-orphan"]) {
++    const viaRoot = sessionCleanup([verb, "--root", "/r"]);
++    const viaRepo = sessionCleanup([verb, "--repo", "/r"]);
++    assert.equal(viaRoot.threw, null, `${verb}: ${viaRoot.threw}`);
++    assert.deepEqual(viaRoot.written, viaRepo.written, `${verb}: --root reads exactly what --repo reads`);
++    assert.equal(sessionCleanup([verb, "--root", "/r", "--repo", "/r"]).threw, null, `${verb}: both naming the same path are one`);
++    const different = sessionCleanup([verb, "--root", "/a", "--repo", "/b"]);
++    assert.match(different.threw ?? "", /--root[\s\S]*--repo|--repo[\s\S]*--root/u, `${verb}: both different is refused naming both`);
++    assert.deepEqual(different.written, [], `${verb}: nothing is read when it is refused`);
++    assert.match(sessionCleanup([verb, "--root"]).threw ?? "", /Usage|Missing|--root/u, `${verb}: a --root without a value is a usage error`);
++  }
++  assert.match(sessionCleanup(["status", "--root", "/r", "--root", "/r"]).threw ?? "", /Duplicate|Unknown/u, "a repeated --root is still refused");
++  assert.match(sessionCleanup(["status"]).threw ?? "", /Missing --repo/u, "no path at all keeps the old refusal");
++});
++test("C73 S8 E2: the usage names --root once and session-cleanup.mjs stays within the file-length bound", () => {
++  const usage = sessionCleanup(["bogus"]).threw ?? "";
++  assert.match(usage, /--repo <checkout> \(or --root\)/u);
++  assert.equal(usage.split("(or --root)").length - 1, 1, "the alias is named once, in the first line that takes the flag");
++  assert.ok(readFileSync(fileURLToPath(new URL("./session-cleanup.mjs", import.meta.url)), "utf8").split("\n").length <= 1001, "session-cleanup.mjs stays at or below 1000 lines");
++});
+diff --git a/plugins/pipeline-core/scripts/finish-feature.test.mjs b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+index 9c7989f87..17688be62 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.test.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+@@ -284,7 +284,7 @@ const SIGNATURE_COMMAND = { executable: "node", argv: ["po-human-approval.mjs",
+ // C22 (CGR-06, restated in place, QG-04): the one-shot now asks the human once before its irreversible part, so every fixture input carries the
+ // human's recorded answer unless a case sets `acceptance: false` to examine the question itself. `handover` / `telemetry` seed the files the
+ // tracked-effects digest reads; with neither, no handover writer is called and the call lists of the existing cases stay as they were.
+-function oneShotFixture({ continuity = false, resultBound = true, verifyRed = false, securityBlocking = false, packetOnDisk = true, startPhase = null, closed = false, acknowledgementMissing = false, addendaWritten = false, acceptance = true, handover = false, telemetry = false, criticStanding = { status: "passed" }, residualOnRecord = false, language = null, postimageBlocking = false, gateChangesUnproven = false, bootstrap = "refused", ownerRoute = false, movedAside = false, correctionRound = false, acceptanceMode = "chat" } = {}) {
++function oneShotFixture({ continuity = false, resultBound = true, verifyRed = false, securityBlocking = false, packetOnDisk = true, startPhase = null, closed = false, acknowledgementMissing = false, addendaWritten = false, acceptance = true, handover = false, telemetry = false, criticStanding = { status: "passed" }, residualOnRecord = false, language = null, postimageBlocking = false, gateChangesUnproven = false, bootstrap = "refused", ownerRoute = false, movedAside = false, correctionRound = false, acceptanceMode = "chat", addendaPaths = null } = {}) {
+   // C33-ACC-S1 (ADR-0106 stage 1): every acceptance case runs on the chat path, so the fixture COMMITS `gates.human_approval: chat` (what the committed-bytes reader needs to return chat); `acceptanceMode: null` commits no pipeline.user.yaml at all
+   // (the reader's fail-closed default, signature), for the cases that write their own pipeline.user.yaml and for the cases of the signature route.
+   // C30D-G1: `bootstrap` names what the Result bootstrap stand-ins answer (a refused plan by default, so the cases written before the close ran the bootstrap itself keep their stop); `ownerRoute` gives the repository a session-authority catalogue.
+@@ -327,7 +327,7 @@ function oneShotFixture({ continuity = false, resultBound = true, verifyRed = fa
+     const script = argv[0].split("/").at(-1); const sub = argv[1];
+     if (script === "close-coordinator.mjs" && sub === "critic-standing") return json(criticStanding);
+     if (script === "close-coordinator.mjs" && sub === "critic-independence") { independenceChecks.push(flag(argv, "--packet")); return json(acknowledgementMissing ? { status: "acknowledgement-required", code: "CLOSE-CRITIC-CALLER-AUTHORED", message: "authored by the calling agent; record it with approve-critic-acknowledgement" } : { status: "satisfied" }); }
+-    if (script === "close-coordinator.mjs" && sub === "critic-addenda") return json(addendaPending ? { status: "written", commitPaths: ["specs/feature-abc/evidence/critic-addendum-r1.json"], subject: "chore(evidence): bind the Critic course to the delivery records", message: "written" } : { status: "none" });
++    if (script === "close-coordinator.mjs" && sub === "critic-addenda") return json(addendaPending ? { status: "written", commitPaths: addendaPaths ?? ["specs/feature-abc/evidence/critic-addendum-r1.json"], subject: "chore(evidence): bind the Critic course to the delivery records", message: "written" } : { status: "none" });
+     // ADR-0096: the read-only gate-change readback; a proven range carries its record, which the close writes into the evidence.
+     if (script === "close-coordinator.mjs" && sub === "gate-changes") { gateChangeChecks.push(flag(argv, "--root")); return json(gateChangesUnproven
+       ? { schema: "pipeline.close-gate-changes.v1", status: "unproven", unproven: ["GS-1 pipeline.user.yaml changed in 0123456789ab: no proof"], repair: "the PO acknowledges the unproven gate-definition changes once for this range: run node pipeline-state.mjs approve-gate-change-acknowledgement --by <the label the PO gives for this command>, which prints the PO's signing command" }
+@@ -1068,6 +1068,26 @@ test("C21E: the close writes the Critic addenda before Verify, asks for their co
+   } finally { rmSync(f.root, { recursive: true, force: true }); }
+ });
+ 
++// C73 S8 (AC-264 is the closest existing accepted criterion, Spec unchanged; greenfield 2026-11-30 E5, measured): the onboarding ignore seed ignores the root `/evidence/` directory, where the Critic
++// disposition evidence and the addenda are written, so a plain `git add` / `git commit` of them fails until they are force-added. The commit-required step of the addenda names `git add -f --` with exactly
++// the written paths (never a directory) before the commit line. Already delivered by 76acc9582 (C21E); this pins the evidence shape of the greenfield, with the paths measured as ignored in a real repository.
++test("C73 S8 E5: root evidence/ addenda paths that the ignore seed hides are staged with git add -f of exactly those paths before the commit line", () => {
++  const paths = Array.from({ length: 10 }, (_, index) => [`evidence/critic-disposition-evidence-TASK-${index}.md`, `evidence/dispatch-critic-addendum-TASK-${index}.json`]).flat().sort();
++  const f = oneShotFixture({ addendaWritten: true, addendaPaths: paths });
++  try {
++    writeFileSync(join(f.root, ".gitignore"), "/evidence/\n");
++    f.git("add", "--", ".gitignore"); f.git("commit", "-q", "-m", "ignore seed");
++    const ignored = execFileSync("git", ["-C", f.root, "check-ignore", "--", ...paths], { encoding: "utf8" }).split("\n").filter(Boolean).sort();
++    assert.deepEqual(ignored, paths, "every listed path is ignored at the root, so the commit would fail without a forced add");
++    const first = oneShotClose(f.input, { runCommand: f.runner });
++    assert.equal(first.status, "commit-required", JSON.stringify(first).slice(0, 300));
++    assert.deepEqual(first.commit.paths, paths);
++    assert.equal(first.commit.steps[0], `git add -f -- ${paths.join(" ")}`, "the staging step forces exactly the listed paths");
++    assert.match(first.commit.steps[2], new RegExp(`^git commit -F \\S+ -- ${paths.map((path) => path.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join(" ")}$`, "u"), "the commit line lists the same paths");
++    assert.doesNotMatch(first.commit.steps[0], /-- evidence\/?(?: |$)/u, "never widened to the directory");
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
+ // The real writer's session authority refuses a group or world accessible entry below the control directory; the stubs above create theirs with default modes.
+ function privateControlTree(path) {
+   if (!existsSync(path)) return;
+diff --git a/plugins/pipeline-core/scripts/push-init.test.mjs b/plugins/pipeline-core/scripts/push-init.test.mjs
+index 0a586cf07..5b94a7ca6 100644
+--- a/plugins/pipeline-core/scripts/push-init.test.mjs
++++ b/plugins/pipeline-core/scripts/push-init.test.mjs
+@@ -772,6 +772,34 @@ test("C68-D8 R14 the guard keeps a shown signing command across a readback that
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
+ 
++// C73 S8 (AC-264 is the closest existing accepted criterion, Spec unchanged; greenfield 2026-11-30 E4): the printed signing and wait commands named the absolute interpreter path (process.execPath) while every other step says `node`.
++// The printed text (signAndWaitPair, poNow) says `node`; the structured waitAction keeps the absolute executable because a runner that spawns an action without a shell may not resolve a bare `node` (the Codex sandbox EPERM
++// measured in the onboarding actions, pinned across the repository as "never a hardcoded node").
++test("C73 S8 E4: the printed signing and wait commands say node while the structured waitAction keeps the absolute interpreter, and the guard still reads the printed wait", async () => {
++  const { claudeProofWaitVisibilityRefusal } = await import("../lib/guard/po-commands.mjs");
++  const { awaitSignatureFields, commandText, proofWaitCommand } = await import("../lib/signed-proof-wait.mjs");
++  const root = realpathSync(mkdtempSync(join(tmpdir(), "push-init-node-text-")));
++  try {
++    mkdirSync(join(root, "scratch"), { recursive: true });
++    const proof = "scratch/push-proof-0123456789abcdef.json";
++    const fields = awaitSignatureFields({ root, proofPath: proof });
++    assert.equal(fields.waitAction.executable, process.execPath, "the structured action keeps the absolute interpreter");
++    assert.match(fields.signAndWaitPair, /^2\. Then[^\n]*\nnode \S*proof-wait\.mjs --root /mu, "the wait line of the pair names node");
++    assert.match(fields.signAndWaitPair, /\nnode \S*po-human-approval\.mjs sign-intent --repo-root /u, "the derived signing line names node");
++    assert.match(fields.poNow, /\nnode \S*po-human-approval\.mjs sign-intent --repo-root /u, "poNow names node");
++    if (process.execPath !== "node") for (const text of [fields.signAndWaitPair, fields.poNow, commandText(fields.waitAction)]) assert.equal(text.includes(process.execPath), false, "no absolute interpreter path in the printed text");
++    assert.equal(commandText({ executable: "git", argv: ["status"] }), "git status", "another executable is printed as it is");
++    const wait = commandText(fields.waitAction);
++    assert.ok(fields.signAndWaitPair.includes(wait), "the pair holds exactly the printed wait");
++    assert.ok(wait.startsWith("node "), wait);
++    assert.equal(wait, commandText(proofWaitCommand(root, proof, Number(fields.waitAction.argv[fields.waitAction.argv.indexOf("--timeout") + 1]))));
++    const transcriptPath = join(root, "claude-session.jsonl");
++    writeFileSync(transcriptPath, `${JSON.stringify({ type: "assistant", message: { role: "assistant", model: "claude-sonnet-4-6", content: [{ type: "text", text: fields.poNow }] } })}\n`);
++    const refusal = claudeProofWaitVisibilityRefusal({ input: { tool_name: "Bash", tool_input: { command: wait, run_in_background: true }, transcript_path: transcriptPath }, command: wait, root, toolName: "Bash", runner: "claude" });
++    assert.equal(refusal, null, "the printed wait with node is admitted once the signing command is in the visible text");
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
+ test("drivePushInit: chains all three steps (reconciliation, gate-satisfiability, push-prepare) in one call, reaches signature-required", () => {
+   const root = freshFixtureRoot();
+   try {
+diff --git a/plugins/pipeline-core/scripts/session-cleanup.mjs b/plugins/pipeline-core/scripts/session-cleanup.mjs
+index 5aba98d2b..576af013b 100644
+--- a/plugins/pipeline-core/scripts/session-cleanup.mjs
++++ b/plugins/pipeline-core/scripts/session-cleanup.mjs
+@@ -9,10 +9,7 @@ import { fileURLToPath } from "node:url";
+ import { assessWindowsPrivatePath } from "../lib/windows-private-state.mjs";
+ import { hasExpectedSpawnStatus, isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
+ 
+-import {
+-  ProjectOnboardingReadyError,
+-  requireProjectOnboardingReady,
+-} from "../lib/project-onboarding-ready-gate.mjs";
++import { ProjectOnboardingReadyError, requireProjectOnboardingReady } from "../lib/project-onboarding-ready-gate.mjs";
+ import {
+   KickoffError,
+   applyOnboardingKickoffPromotionCleanupRecovery,
+@@ -57,16 +54,12 @@ import {
+   sealTemporaryResource,
+   startSessionDescriptor,
+ } from "../lib/worktree-lifecycle.mjs";
+-import {
+-  LEGACY_STATE,
+-  NEUTRAL_STATE,
+-  resolveProjectAuthorityPaths,
+-} from "../lib/project-authority.mjs";
++import { LEGACY_STATE, NEUTRAL_STATE, resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { invokingRunnerFromEnv, resolveOwnSessionDescriptor } from "../lib/own-session-descriptor.mjs";
+ 
+ const USAGE = `Usage:
+-  session-cleanup.mjs start --repo <checkout> [--session <safe-id>]
++  session-cleanup.mjs start --repo <checkout> (or --root) [--session <safe-id>]
+   session-cleanup.mjs plan-archive-orphan --repo <checkout> [--owner-nonce-file <0600-file>]
+   session-cleanup.mjs archive-orphan --repo <checkout> --session-descriptor <id> --expected-descriptor-sha256 <sha256> --by <name> --reason <text> [--owner-nonce-file <0600-file>]
+   session-cleanup.mjs status --repo <checkout>
+@@ -300,10 +293,7 @@ function drainSessionPower(repo, session) {
+ // zero-authority session descriptor. These two verbs deliberately never consult
+ // onboarding readiness -- the session they unblock is, by definition, the one
+ // that is not ready -- and have their own closed flag grammar.
+-import {
+-  applyOrphanDescriptorArchive,
+-  planOrphanDescriptorArchive,
+-} from "../lib/session-cleanup-recovery.mjs";
++import { applyOrphanDescriptorArchive, planOrphanDescriptorArchive } from "../lib/session-cleanup-recovery.mjs";
+ import { inspectOrphanArchiveEligibility } from "../lib/worktree-lifecycle.mjs";
+ 
+ /**
+@@ -511,8 +501,18 @@ function sessionOwner(repo, flags, env, io) {
+   return { sessionId: required(flags, "session"), ownerNonce: ownerNonce(flags, env, io), descriptorSha256: null };
+ }
+ 
++// C73 S8 (E2): every other Pipeline script takes --root; here it is an exact alias of --repo, folded in before any of the grammars above sees the argv.
++function aliasRootFlag(argv) {
++  const at = argv.indexOf("--root", 1);
++  if (at === -1) return argv;
++  const repoAt = argv.indexOf("--repo", 1);
++  if (repoAt === -1) return argv.map((word, index) => (index === at ? "--repo" : word));
++  if (argv[repoAt + 1] !== argv[at + 1]) throw new Error(`--root and --repo name different paths (${argv[at + 1]} and ${argv[repoAt + 1]}); pass only one`);
++  return argv.filter((_, index) => index !== at && index !== at + 1);
++}
++
+ export function main(argv = process.argv.slice(2), env = process.env, dependencies = {}) {
+-  const { command, flags } = parseArgs(argv);
++  const { command, flags } = parseArgs(aliasRootFlag(argv));
+   const repo = required(flags, "repo");
+   const runner = resolveRunner(flags, env);
+   const requireReady = dependencies.requireProjectOnboardingReadyFn ?? requireProjectOnboardingReady;

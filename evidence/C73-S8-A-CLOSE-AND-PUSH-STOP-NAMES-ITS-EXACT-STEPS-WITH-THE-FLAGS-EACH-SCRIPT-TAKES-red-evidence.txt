@@ -1,0 +1,26 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c73-s8 --test-timeout=120000 plugins/pipeline-core/lib/gh-cmd.test.mjs
+label: red-gh-cmd
+exitCode: 0
+head: 576f26c0fee3fbd11c3c7bae06ecc27ab308db1e
+tree: 8ccec8938147baa4ae789fa058af50bc6fcac509
+dirty: true
+--- stdout ---
+✖ C73 S8 E3: a gh word only inside push-init's own --transport-reference value classifies none, with a plain variable beside it too (1.591035ms)
+✖ failing tests:
+✖ C73 S8 E3: a gh word only inside push-init's own --transport-reference value classifies none, with a plain variable beside it too (1.591035ms)
+✔ PR-S1-T2: (b) the marker rule refuses an unlisted wrapper: refused DELIVERY-GH-UNCLASSIFIED: op run -- gh pr merge 1 (0.100578ms)
+  AssertionError [ERR_ASSERTION]: node /p/scripts/push-init.mjs --root "$PWD" --by APS --remote rune-test --destination refs/heads/x --transport-kind credential-helper --transport-reference "!gh auth git-credential"
+  + actual - expected
+  +   code: 'DELIVERY-GH-UNCLASSIFIED',
+  +   kind: 'refused',
+  +   reason: 'a substitution inside a double-quoted span beside a gh word'
+  -   kind: 'none'
+    actual: { kind: 'refused', code: 'DELIVERY-GH-UNCLASSIFIED', reason: 'a substitution inside a double-quoted span beside a gh word' },
+    expected: { kind: 'none' },
+ℹ tests 113
+ℹ pass 112
+ℹ fail 1
+ℹ skipped 0
+exit 1
+
+--- stderr ---
