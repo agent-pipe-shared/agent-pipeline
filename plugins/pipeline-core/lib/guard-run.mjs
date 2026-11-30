@@ -22,7 +22,7 @@
  * SPAWN. A guard that has no evaluator yet is started exactly as the host starts it: `node <guard file>` with the same stdin,
  * env and cwd and its declared timeout. Exit codes other than 0 and 2 are a non-blocking error to the host (exit 1 semantics).
  */
-import { spawnSync } from "node:child_process";
+import { spawnSyncClosed } from "./sync-process.mjs";
 
 /** The reads a per-call cache may hold (design 2.3). A verdict, a counter or a ledger is never among them. */
 export const CACHEABLE_KINDS = Object.freeze(["governance-scope", "git-rev-parse", "json-file", "path-stat"]);
@@ -89,7 +89,7 @@ export async function runGuardBody(fn, input, ctx) {
 /** Start `scriptPath` as its own process. A timeout, a failed start or a kill is a visible exit 1, never an allow in silence. */
 export function spawnGuardScript(scriptPath, { id, raw, cwd, env, timeoutSec = null, args = [] }) {
   const spawnArgs = [scriptPath, ...args]; // not an inline array literal: the guard scripts are not kernel files (the host registers them today as well)
-  const run = spawnSync(process.execPath, spawnArgs, {
+  const run = spawnSyncClosed(process.execPath, spawnArgs, { outputThroughFiles: true,
     cwd, env, input: raw, encoding: "utf8", maxBuffer: 1 << 26, ...(timeoutSec === null ? {} : { timeout: timeoutSec * 1000 }),
   });
   if (run.error?.code === "ETIMEDOUT") return { exitCode: 1, stdout: "", stderr: `pretool-dispatch: guard ${id} timed out after ${timeoutSec}s; treated as exit 1 (allow with a warning).\n` };
