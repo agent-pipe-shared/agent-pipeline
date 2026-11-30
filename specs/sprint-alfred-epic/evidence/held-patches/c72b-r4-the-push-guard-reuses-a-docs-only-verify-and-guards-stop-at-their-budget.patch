@@ -1,0 +1,508 @@
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch.mjs b/plugins/pipeline-core/hooks/guard-dispatch.mjs
+index cb64ddd48..8d2088d1c 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch.mjs
+@@ -218,7 +218,7 @@ function criticZoneObservation({ toolInput, root, subagentType }) {
+ // never writes to the process streams: `exit(n)`, `err(text)` and `out(text)` (lib/guard-run.mjs) end the body and collect what it printed, and `onExit(hook)`
+ // registers what used to be a `process.once("exit")` listener (run with the final exit code once the verdict is known). `env` and `cwd` replace the process
+ // reads of the former script body. Nothing else changed: every rule, message, code, updatedInput and side effect is the former one, in the former order.
+-async function dispatchBody(callInput, { env, cwd, onExit }) {
++async function dispatchBody(callInput, { env, cwd, onExit, signal }) {
+   // The body expands a briefing pointer by assigning `tool_input.prompt` and later reads it back from `input`: it works on a copy, so the caller's object never changes.
+   const input = typeof callInput?.tool_input === "object" && callInput.tool_input !== null ? { ...callInput, tool_input: { ...callInput.tool_input } } : callInput;
+ 
+@@ -435,6 +435,9 @@ async function dispatchBody(callInput, { env, cwd, onExit }) {
+     { input: JSON.stringify(productive.map(({ dispatch }) => dispatchWriteScope(dispatch.prompt))), timeoutMs: 60000 }) : null;
+   if (livenessRun) {
+     const liveness = await livenessRun.done;
++    // C72b R4: a budget that ran out during the liveness check ends the body BEFORE any admission effect. Exit 1 (not 0): the exit hooks registered so far put back what
++    // this body admitted (a consumed model exception), and none of those that record on a successful exit runs.
++    if (signal?.aborted) exit(1);
+     err(liveness.stderr || (liveness.status === 0 ? "" : LIVENESS_UNJUDGED_TEXT));
+     if (liveness.status === 2) exit(2);
+   }
+@@ -755,7 +758,7 @@ export async function evaluatePreToolUse(input, ctx = {}) {
+   modelExceptionIdCache = undefined;
+   liveStderr = ctx.liveStreams === true;
+   const exitHooks = [];
+-  const frame = { env: ctx.env ?? process.env, cwd: ctx.cwd ?? process.cwd(), onExit: (hook) => { exitHooks.push(hook); } };
++  const frame = { env: ctx.env ?? process.env, cwd: ctx.cwd ?? process.cwd(), signal: ctx.signal, onExit: (hook) => { exitHooks.push(hook); } };
+   const runExitHooks = (code) => runGuardBody(() => { for (const hook of exitHooks) hook(code); }, input, ctx);
+   // The direct entry (`ctx.liveStreams`) lets the admission libraries write their phase marks to the process streams as they happen, as before C71 Z; the
+   // in-process route (the dispatcher) keeps collecting them.
+@@ -767,6 +770,12 @@ export async function evaluatePreToolUse(input, ctx = {}) {
+     await runExitHooks(1);
+     throw error;
+   }
++  // C72b R4: past the adapter's budget the verdict is discarded. The hooks run once with exit 1 (those that undo an admission put it back; those that record a launch do not run), never later
++  // with this body's own code, and no listener is handed to the dispatcher.
++  if (ctx.signal?.aborted) {
++    const after = await runExitHooks(1);
++    return { exitCode: verdict.exitCode === 0 ? 1 : verdict.exitCode, stdout: "", stderr: verdict.stderr + after.stderr };
++  }
+   // Called by the dispatcher (`ctx.onCallExit`), the listeners belong to the WHOLE call: a guard after this one may still refuse it, and what this
+   // guard admitted is then put back. The direct entry has no registrar and runs them here, with this guard's own exit code.
+   if (typeof ctx.onCallExit === "function") {
+diff --git a/plugins/pipeline-core/hooks/guard-gate-strength.mjs b/plugins/pipeline-core/hooks/guard-gate-strength.mjs
+index 88add1e83..e4964150d 100644
+--- a/plugins/pipeline-core/hooks/guard-gate-strength.mjs
++++ b/plugins/pipeline-core/hooks/guard-gate-strength.mjs
+@@ -248,12 +248,17 @@ export function gateStrengthCapturePolicyDigest(primaryRoot) {
+  * read, `expiresAtEpochMs` is the request's own TTL-bound expiry already computed by
+  * `recordHumanGuardDenial`/`planHumanGuardOverride`. DISCLOSED interpretation.
+  */
+-export async function appendOverrideDeniedLedgerEvent({ rootDir, pluginRoot, requestSha256, authorizationChannel, nowMs = Date.now() }) {
++export async function appendOverrideDeniedLedgerEvent({ rootDir, pluginRoot, requestSha256, authorizationChannel, nowMs = Date.now(), signal }) {
++  // C72b R4: `signal` is the adapter budget's (aborted when it runs out); a body past its budget appends nothing. No signal (the direct path) changes nothing.
++  const aborted = { appended: false, reason: "aborted" };
++  if (signal?.aborted) return aborted;
+   const scriptPath = join(pluginRoot, "scripts", "guard-human-override.mjs");
+   const plan = planHumanGuardOverride({ rootDir, pluginRoot, requestSha256, scriptPath });
+   const { repo, fingerprint } = await gateStrengthRepositoryFingerprint(rootDir);
++  if (signal?.aborted) return aborted;
+   const capturePolicyDigest = gateStrengthCapturePolicyDigest(repo.primaryRoot);
+   const { decisions: existing } = await queryHumanGovernanceDecisions({ repositoryRoot: repo.primaryRoot, repositoryFingerprint: fingerprint });
++  if (signal?.aborted) return aborted;
+   const requestId = requestDecisionId({ intentSha256: requestSha256, producer: "hgo" });
+   const generation = existing.filter((entry) => entry.event === "denied" && entry.links.requestDecisionId === requestId).length;
+   const built = buildOverrideDecisions({
+@@ -274,6 +279,7 @@ export async function appendOverrideDeniedLedgerEvent({ rootDir, pluginRoot, req
+       decision, repositoryFingerprint: fingerprint, occurredAtEpochMs: nowMs,
+       featureId: null, requestId: requestSha256, capturePolicyDigest,
+     });
++    if (signal?.aborted) return aborted;
+     receipts.push(await appendHumanGovernanceDecision({ repositoryRoot: repo.primaryRoot, repositoryFingerprint: fingerprint, intent }));
+   }
+   return { appended: true, receipts };
+@@ -305,10 +311,13 @@ function gateStrengthGenerationOf(decisionId) {
+  * that module's own `<producer>-<kind>-<i32>-<g>` convention exactly, computed here
+  * rather than there because that module is out of scope for this dispatch.
+  */
+-export async function appendOverrideConsumedLedgerEvent({ rootDir, pluginRoot, requestSha256, nowMs = Date.now() }) {
++export async function appendOverrideConsumedLedgerEvent({ rootDir, pluginRoot, requestSha256, nowMs = Date.now(), signal }) {
++  // C72b R4: as in appendOverrideDeniedLedgerEvent, a body past its adapter budget (`signal` aborted) appends nothing.
++  if (signal?.aborted) return { appended: false, reason: "aborted" };
+   const { repo, fingerprint } = await gateStrengthRepositoryFingerprint(rootDir);
+   const requestId = requestDecisionId({ intentSha256: requestSha256, producer: "hgo" });
+   const { decisions, events } = await queryHumanGovernanceDecisions({ repositoryRoot: repo.primaryRoot, repositoryFingerprint: fingerprint });
++  if (signal?.aborted) return { appended: false, reason: "aborted" };
+   const grant = decisions.find((entry) => entry.event === "granted" && entry.outcome === "granted"
+     && entry.links.requestDecisionId === requestId
+     && !decisions.some((other) => Object.values(other.links).includes(entry.decisionId)
+@@ -509,7 +518,7 @@ async function gateStrengthBody(input, ctx) {
+     }
+     if (consumed.status === "consumed") {
+       try {
+-        await appendOverrideConsumedLedgerEvent({ rootDir: projectDir, pluginRoot: PLUGIN_ROOT, requestSha256: consumed.requestSha256 });
++        await appendOverrideConsumedLedgerEvent({ rootDir: projectDir, pluginRoot: PLUGIN_ROOT, requestSha256: consumed.requestSha256, signal: ctx.signal });
+       } catch { /* fail-open (§8.1 narrowing): never changes this already-decided consumption */ }
+       err(
+         `[pipeline-human-override] guard-gate-strength ${matched.id}: exact one-time capability consumed; plan=${consumed.planSha256}.\n`,
+@@ -524,7 +533,7 @@ async function gateStrengthBody(input, ctx) {
+         if (planned.status === "planned") {
+           try {
+             await appendOverrideDeniedLedgerEvent({
+-              rootDir: projectDir, pluginRoot: PLUGIN_ROOT, requestSha256: planned.requestSha256, authorizationChannel: approvalMode,
++              rootDir: projectDir, pluginRoot: PLUGIN_ROOT, requestSha256: planned.requestSha256, authorizationChannel: approvalMode, signal: ctx.signal,
+             });
+           } catch { /* fail-open (§8.1 narrowing/informational): never changes this already-decided denial */ }
+           const script = join(PLUGIN_ROOT, "scripts", "guard-human-override.mjs");
+diff --git a/plugins/pipeline-core/hooks/guard-git-support.mjs b/plugins/pipeline-core/hooks/guard-git-support.mjs
+index 2ee894601..aa13c1ee9 100644
+--- a/plugins/pipeline-core/hooks/guard-git-support.mjs
++++ b/plugins/pipeline-core/hooks/guard-git-support.mjs
+@@ -303,6 +303,8 @@ export async function admitSignedPush(gCtx) {
+   // Loaded lazily: this module chain (policy reader, request digests, Ed25519 verifier) is
+   // needed by roughly no Bash call at all, and this hook runs on every one of them.
+   const { authorizeRecordedChatPush, authorizeRecordedPush } = await import("../lib/critical-action-authorization.mjs");
++  // C72b R4: past the adapter's budget nothing is authorized or appended (the caller returns without judging).
++  if (gCtx.signal?.aborted) return { admitted: false, note: "Signed-approval route: not applied — the guard's budget ran out." };
+   const chat = authorizeRecordedChatPush({
+     ...gCtx.dirPair,
+     state,
+diff --git a/plugins/pipeline-core/hooks/guard-git.mjs b/plugins/pipeline-core/hooks/guard-git.mjs
+index 7c30ef38c..ad926da3f 100644
+--- a/plugins/pipeline-core/hooks/guard-git.mjs
++++ b/plugins/pipeline-core/hooks/guard-git.mjs
+@@ -824,6 +824,8 @@ if (recursiveDelete) matched.push(recursiveDelete);
+ if (matched.length === 0 && /\bgit\s+commit\b/.test(normalizedC)) {
+   try {
+     const { applyHeldGitAuthor } = await import("../lib/held-git-author.mjs");
++    // C72b R4: an adapter that ran out of budget during the import has already answered; the body must not write the author afterwards.
++    if (ctx?.signal?.aborted) return;
+     applyHeldGitAuthor(projectDir);
+   } catch { /* fail-open like the rest of this guard: a commit is not stopped by the author step */ }
+ }
+@@ -841,11 +843,13 @@ if (matched.length > 0) {
+   let signed = null;
+   if (armingRaw === null && matched.every((r) => r.id === "GG-03")) {
+     try {
+-      signed = await admitSignedPush({ commandText: cmd, projDir: projectDir, dirPair: { projectDir, anchorDir: projectDir }, stateRel: guardStateRelPath, inArm: inlineArm, appendFn: appendLedger, labelFn: ledgerLabel, routeHint: SIGNED_ROUTE_HINT });
++      signed = await admitSignedPush({ commandText: cmd, projDir: projectDir, dirPair: { projectDir, anchorDir: projectDir }, stateRel: guardStateRelPath, inArm: inlineArm, appendFn: appendLedger, labelFn: ledgerLabel, routeHint: SIGNED_ROUTE_HINT, signal: ctx?.signal });
+     } catch {
+       signed = { admitted: false, note: "Signed-approval route: refused (PUSH-PROOF-ROUTE-ERROR) — the admission path threw, so the rule stands." };
+     }
+   }
++  // C72b R4: past the budget the body ends here, before its ledger appends and its refusal (the adapter has answered ETIMEDOUT already).
++  if (ctx?.signal?.aborted) return;
+   if (signed?.admitted) {
+     emit(0, [
+       `[git-guard] GG-03 lifted by a verified push approval (key ${signed.keyReference}) for candidate ${signed.forCommit} -> ${signed.destination}.`,
+diff --git a/plugins/pipeline-core/hooks/guard-push.test.mjs b/plugins/pipeline-core/hooks/guard-push.test.mjs
+index c49a6870d..2f1a08701 100644
+--- a/plugins/pipeline-core/hooks/guard-push.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-push.test.mjs
+@@ -2788,6 +2788,29 @@ function freshRepoIn(parentDir, name, { approvedMini = false } = {}) {
+   check("PG-N27-TAG-13 allow  a tag on a published commit that the release adapter does not trigger on still passes", `git push origin ${head}:refs/tags/checkpoint-2026-11-01`, dir, ALLOW);
+ }
+ 
++// ---- C72b R4 (AC-264 is the closest existing accepted criterion): the shared carry-forward reader accepts the documentation-only follower that
++// push preparation reports as fresh, so a push it calls ready is not refused PRODUCT-PATH-CHANGED after the PO signed. Every other follower stays refused.
++function docsFollowerRepo(prefix, files) {
++  const { dir, head } = freshRepo(prefix, { approvedMini: true });
++  writeManifest(dir, manifestPush({ approval: "standing-approved", security: "off" }));
++  writeEvidence(dir, "evidence/verify-latest.json", { exitCode: 0, commit: head });
++  for (const [path, content] of Object.entries(files)) {
++    mkdirSync(join(dir, path, ".."), { recursive: true });
++    writeFileSync(join(dir, path), content);
++    gitAt(dir, "add", "--", path);
++  }
++  gitAt(dir, "commit", "-q", "-m", "follower");
++  return dir;
++}
++{
++  const dir = docsFollowerRepo("r4-docs-follower", { "docs/guide.md": "guide\n", "README.md": "changed readme\n" });
++  check("PG-R4-DOCS-01 allow  a green Verify is reused over a documentation-only follower (not refused PRODUCT-PATH-CHANGED)", PUSH_CMD, dir, ALLOW, { stderrEmpty: true });
++}
++for (const [label, files] of [["a code follower", { "src/app.mjs": "export const a = 1;\n" }], ["CLAUDE.md", { "CLAUDE.md": "steer\n" }], ["a documentation file and a code file", { "docs/guide.md": "g\n", "src/app.mjs": "export const a = 2;\n" }], ["an image under docs", { "docs/img/x.png": "png\n" }]]) {
++  const dir = docsFollowerRepo(`r4-follower-${label.replaceAll(" ", "-")}`, files);
++  check(`PG-R4-DOCS-02 block  ${label} still leaves the Verify stale`, PUSH_CMD, dir, BLOCK, { stderrIncludes: ["is stale", "PRODUCT-PATH-CHANGED"] });
++}
++
+ // ---- Cleanup ----------------------------------------------------------------------------
+ for (const dir of ALL_DIRS) {
+   try {
+diff --git a/plugins/pipeline-core/lib/adapter-guard-evaluate.test.mjs b/plugins/pipeline-core/lib/adapter-guard-evaluate.test.mjs
+index 3ad357431..043c3edd0 100644
+--- a/plugins/pipeline-core/lib/adapter-guard-evaluate.test.mjs
++++ b/plugins/pipeline-core/lib/adapter-guard-evaluate.test.mjs
+@@ -22,6 +22,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
+ 
+ import { applyGovernanceScopeDecision, planGovernanceScopeDecision } from "./governance-scope.mjs";
+ import { recordConsentGiven } from "./onboarding-consent-marker.mjs";
++import { resolveInitialAnswersState } from "./onboarding-initial-answers-state.mjs";
++import { PROJECT_ONBOARDING_INITIAL_ANSWERS_RECEIPT_SCHEMA } from "./project-onboarding-v3-author-identity.mjs";
+ import { parseNativeGoldfishBriefing } from "./native-goldfish-host-return.mjs";
+ import { nativeContractFixtureParent, prepareApprovedItemCourseFixture } from "./test-item-approved-course-fixture.mjs";
+ import { runDispatchBriefing } from "../scripts/dispatch-briefing.mjs";
+@@ -464,6 +466,126 @@ test("C72B-BUDGET the signal a guard receives is live inside the budget and abor
+   assert.equal(seen[1].reason?.code, "ETIMEDOUT");
+ });
+ 
++// ---------------------------------------------------------------- C72b R4: the real guards read ctx.signal and stop writing once the budget has run out
++// (AC-264 is the closest existing accepted criterion). The fixture guards above pin the helper's side; these drive the real bodies with an already-aborted signal
++// and a live one on an identical fixture: the live run is the non-vacuity (it writes), the aborted run must not write what the live run wrote after its await points.
++
++const filesUnder = (root) => {
++  const found = [];
++  const walk = (dir) => {
++    for (const name of readdirSync(dir)) {
++      if (name === "objects") continue;
++      const path = join(dir, name);
++      if (lstatSync(path).isDirectory()) walk(path); else found.push(path.slice(root.length + 1).replace(/[0-9a-f]{16,}/gu, "<hex>"));
++    }
++  };
++  walk(root);
++  return found.sort();
++};
++/** Runs `run(root, signal)` on a fresh project and reports what it added (names with hex runs normalised, so a random id does not make two runs differ). */
++async function addedFiles(makeProject, run, aborted) {
++  const root = makeProject();
++  const before = new Set(filesUnder(root));
++  const result = await run(root, aborted ? AbortSignal.abort(new Error("budget")) : new AbortController().signal, aborted);
++  return { root, result, added: filesUnder(root).filter((file) => !before.has(file)) };
++}
++async function assertAbortedWritesLess(label, makeProject, run) {
++  const live = await addedFiles(makeProject, run, false);
++  const aborted = await addedFiles(makeProject, run, true);
++  const extra = live.added.filter((file) => !aborted.added.includes(file));
++  assert.ok(live.added.length > 0, `${label}: non-vacuity: the live run writes something`);
++  assert.ok(extra.length > 0, `${label}: the aborted run wrote everything the live run wrote (${JSON.stringify(aborted.added)})`);
++  for (const file of aborted.added) assert.ok(live.added.includes(file), `${label}: the aborted run wrote ${file}, which the live run did not`);
++  return { live, aborted, extra };
++}
++const localConfig = (root, key) => spawnSync("git", ["config", "--local", "--get", key], { cwd: root, encoding: "utf8" }).stdout.trim();
++const inProcessGuard = async (guardFile, root, raw, signal, extra = {}) => {
++  const mod = await import(pathToFileURL(join(HOOKS_DIR, guardFile)).href);
++  return loaded.IN_PROCESS[guardFile].call(mod, { raw, env: { ...ADAPTERS.codex(root), ...extra }, projectRoot: root, signal });
++};
++
++/** The real held-author fixture of lib/held-git-author.test.mjs: an enrolled repository whose onboarding receipt holds the answered author. */
++function heldAuthorProject() {
++  const root = realpathSync(mkdtempSync(join(tmpdir(), "adapter-guard-eval-held-")));
++  cleanup.push(root);
++  execFileSync("git", ["init", "-q"], { cwd: root });
++  mkdirSync(join(root, ".agent-pipeline"));
++  mkdirSync(join(root, ".claude"));
++  writeFileSync(join(root, ".claude", "guard-config.json"), JSON.stringify({ commitTrailerPolicy: "off" }));
++  writeFileSync(join(root, ".agent-pipeline", "onboarding-consent.json"), JSON.stringify({ schema: "pipeline.onboarding-consent-marker.v1", status: "consent-given-onboarding-incomplete", consentGivenAt: "2026-09-29T00:00:00.000Z" }));
++  const receipt = resolveInitialAnswersState(root, "local").receipt;
++  mkdirSync(dirname(receipt), { recursive: true });
++  writeFileSync(receipt, JSON.stringify({ schema: PROJECT_ONBOARDING_INITIAL_ANSWERS_RECEIPT_SCHEMA, root, pushApprovalPreference: "chat", gitAuthorName: "Receipt Author", gitAuthorEmail: "receipt@example.invalid" }));
++  return root;
++}
++
++test("C72B-ABORT guard-git: a budget that ran out during the held-author import stops the body before it writes the author into the local config", async () => {
++  const commit = (root) => bash(`git -C ${root} commit -m 'chore: first'`);
++  const live = heldAuthorProject();
++  const liveAnswer = await inProcessGuard("guard-git.mjs", live, commit(live), new AbortController().signal);
++  assert.equal(liveAnswer.exitCode, 0, `non-vacuity: the commit is admitted: ${liveAnswer.stderr}`);
++  assert.equal(localConfig(live, "user.name"), "Receipt Author", "non-vacuity: a live run writes the held author");
++  const aborted = heldAuthorProject();
++  await inProcessGuard("guard-git.mjs", aborted, commit(aborted), AbortSignal.abort(new Error("budget")));
++  assert.equal(localConfig(aborted, "user.name"), "", "the aborted body must not write the author");
++  assert.equal(localConfig(aborted, "user.email"), "");
++  // The direct path (no ctx at all) is unchanged: it never sees a signal.
++  const direct = heldAuthorProject();
++  const mod = await import(pathToFileURL(join(HOOKS_DIR, "guard-git.mjs")).href);
++  const answer = await mod.evaluatePreToolUse(JSON.parse(commit(direct)), { raw: commit(direct), env: ADAPTERS.codex(direct), cwd: direct });
++  assert.equal(answer.exitCode, 0, answer.stderr);
++  assert.equal(localConfig(direct, "user.name"), "Receipt Author");
++});
++
++test("C72B-ABORT guard-git: a budget that ran out during the signed-push admission ends the body without its refusal or any ledger write", async () => {
++  const push = bash("git push origin HEAD:main");
++  const live = await inProcessGuard("guard-git.mjs", gitProject(), push, new AbortController().signal);
++  assert.equal(live.exitCode, 2, `non-vacuity: a live run refuses the unapproved push to main: ${live.stderr.slice(0, 200)}`);
++  const root = gitProject();
++  const aborted = await inProcessGuard("guard-git.mjs", root, push, AbortSignal.abort(new Error("budget")));
++  assert.equal(aborted.exitCode, 0, "the aborted body returns without judging (the adapter already answered ETIMEDOUT)");
++  assert.equal(aborted.stderr, "");
++});
++
++test("C72B-ABORT guard-gate-strength: the denied-ledger append (it binds the repository and appends the event) is not made once the budget has run out", async () => {
++  const { aborted, extra } = await assertAbortedWritesLess("guard-gate-strength", gitProject, async (root, signal) => {
++    return inProcessGuard("guard-gate-strength.mjs", root, write(join(root, "pipeline.user.yaml"), "gates: {}\n"), signal);
++  });
++  assert.ok(extra.some((file) => file.includes("governance-events")), `the ledger store is what the aborted run leaves alone (${JSON.stringify(extra)})`);
++  assert.equal(aborted.result.exitCode, 2, "the refusal itself is the same: only the audit append is skipped");
++});
++
++test("C72B-ABORT guard-gate-strength: the ledger helpers return before they touch the ledger store once their signal is aborted", async () => {
++  const mod = await import(pathToFileURL(join(HOOKS_DIR, "guard-gate-strength.mjs")).href);
++  const root = gitProject();
++  const consumed = { rootDir: root, pluginRoot: join(HOOKS_DIR, ".."), requestSha256: "a".repeat(64) };
++  // Non-vacuity: in a project without a ledger store a live signal (or none at all, the direct path) reaches the store and fails there; an aborted one never does.
++  await assert.rejects(mod.appendOverrideConsumedLedgerEvent({ ...consumed, signal: new AbortController().signal }), { code: "GES-MISSING" });
++  await assert.rejects(mod.appendOverrideConsumedLedgerEvent(consumed), { code: "GES-MISSING" });
++  assert.deepEqual(await mod.appendOverrideConsumedLedgerEvent({ ...consumed, signal: AbortSignal.abort(new Error("budget")) }), { appended: false, reason: "aborted" });
++  const denied = { ...consumed, authorizationChannel: "signature" };
++  assert.deepEqual(await mod.appendOverrideDeniedLedgerEvent({ ...denied, signal: AbortSignal.abort(new Error("budget")) }), { appended: false, reason: "aborted" });
++});
++
++test("C72B-ABORT guard-dispatch: a budget that ran out during the liveness check admits nothing and registers no deferred exit hook that would record a launch", async () => {
++  const dispatchCall = (fixture) => JSON.stringify({ cwd: fixture.root, session_id: "r4-abort", tool_name: "Agent", tool_use_id: "toolu_r4_abort",
++    tool_input: { subagent_type: "pipeline-core:goldfish-implementor", model: "sonnet", prompt: fixture.pointer } });
++  const registered = { live: 0, aborted: 0 };
++  const fixtures = new Map();
++  const make = () => { const fixture = goldfishPointerFixture(); fixtures.set(fixture.root, fixture); return fixture.root; };
++  const run = async (root, signal, aborted) => {
++    const mod = await import(pathToFileURL(join(HOOKS_DIR, "guard-dispatch.mjs")).href);
++    const raw = dispatchCall(fixtures.get(root));
++    return mod.evaluatePreToolUse(JSON.parse(raw), { raw, env: cleanEnv(ADAPTERS.codex(root)), cwd: root, signal, onCallExit: () => { registered[aborted ? "aborted" : "live"] += 1; } });
++  };
++  const { live, aborted } = await assertAbortedWritesLess("guard-dispatch", make, run);
++  assert.equal(live.result.exitCode, 0, `non-vacuity: the live run admits the dispatch: ${live.result.stderr.slice(0, 300)}`);
++  assert.notEqual(aborted.result.exitCode, 0, "an aborted body ends with the non-blocking error, so no success recorder and no briefing expansion follow");
++  assert.equal(aborted.result.stdout, "", "the aborted body expands no briefing");
++  assert.equal(registered.live, 1, "the live run registers the exit hooks of the whole call");
++  assert.equal(registered.aborted, 0, "the aborted run registers none: its admissions were put back, nothing is left to record at a later exit");
++});
++
+ // ---- helpers of the dispatch cases (the fixtures of hooks/guard-evaluate-equality-s5.test.mjs)
+ 
+ const sha256Of = (text) => createHash("sha256").update(text, "utf8").digest("hex");
+diff --git a/plugins/pipeline-core/lib/evidence-carry-forward-reader.mjs b/plugins/pipeline-core/lib/evidence-carry-forward-reader.mjs
+index 6b5ac9d45..cdcc8f4fa 100644
+--- a/plugins/pipeline-core/lib/evidence-carry-forward-reader.mjs
++++ b/plugins/pipeline-core/lib/evidence-carry-forward-reader.mjs
+@@ -58,7 +58,7 @@ const decisions = new Map();
+  */
+ export function evidenceCarriedForward({ root, record, kind, candidateCommit, secretScan = gitleaksRangeSecretScan, evaluate = evaluateEvidenceCarryForward } = {}) {
+   const key = secretScan === gitleaksRangeSecretScan && evaluate === evaluateEvidenceCarryForward
+-    ? JSON.stringify([root, kind, record?.commit, candidateCommit]) : null;
++    ? JSON.stringify([root, kind, record?.commit, record?.exitCode === 0, candidateCommit]) : null;
+   if (key !== null && decisions.has(key)) return decisions.get(key);
+   const decision = decide({ root, record, kind, candidateCommit, secretScan, evaluate });
+   if (key !== null) decisions.set(key, decision);
+@@ -72,7 +72,8 @@ function decide({ root, record, kind, candidateCommit, secretScan, evaluate }) {
+     const declared = kind === "verify" ? readProductPaths(root, candidateCommit) : { status: "undeclared" };
+     const productPaths = declared.status === "declared" ? declared.paths : undefined;
+     const note = declared.status === "invalid" ? { productPathsRefusal: declared.code } : {};
+-    const decision = evaluate({ root, evidenceCommit: record?.commit, candidateCommit, kind, secretScan, productPaths });
++    // C72b R4: a documentation-only follower reuses a Verify only when the record itself is green (exitCode 0), the same condition push preparation applies.
++    const decision = evaluate({ root, evidenceCommit: record?.commit, candidateCommit, kind, secretScan, productPaths, recordGreen: record?.exitCode === 0 });
+     if (decision?.carried !== true) return { carried: false, reason: typeof decision?.reason === "string" ? decision.reason : "NOT-CARRIED", ...note };
+     const evidenceTree = execFileSync("git", ["-C", root, "rev-parse", `${record.commit}^{tree}`], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+     if (!/^[0-9a-f]{40}$/u.test(evidenceTree)) return { carried: false, reason: "CARRY-FORWARD-INPUT-INVALID" };
+diff --git a/plugins/pipeline-core/lib/evidence-carry-forward.mjs b/plugins/pipeline-core/lib/evidence-carry-forward.mjs
+index fcb7612f7..fc15f6f34 100644
+--- a/plugins/pipeline-core/lib/evidence-carry-forward.mjs
++++ b/plugins/pipeline-core/lib/evidence-carry-forward.mjs
+@@ -15,6 +15,7 @@
+  */
+ import { createHash } from "node:crypto";
+ import { execFileSync } from "node:child_process";
++import { DOCS_ONLY_PATH_PATTERNS, isDocsOnlyPath } from "./push-prepare-core.mjs";
+ 
+ export const CARRY_FORWARD_SCHEMA = "pipeline.evidence-carry-forward.v1";
+ 
+@@ -135,9 +136,10 @@ export function productSetSha256(root, commit, productPaths) {
+  * @param {"verify"|"security"} input.kind
+  * @param {(files: string[], context: {root: string, commit: string, evidenceCommit: string}) => {status: "clean"|"finding"|"unavailable"}} [input.secretScan] required for kind "security"
+  * @param {readonly string[]} [input.productPaths] the validated calibration product set; only a Verify record uses it
++ * @param {boolean} [input.recordGreen] the caller vouches that the Verify record has exitCode 0; without it a documentation-only follower is not carried (C72b R4)
+  * @returns {{carried: boolean, reason: string, ...}} `carried: true` only when every changed path lies in the evidence set (and, for security, the scan is clean), or (Verify, productPaths declared) the product set is byte-identical
+  */
+-export function evaluateEvidenceCarryForward({ root, evidenceCommit, candidateCommit, kind, secretScan, productPaths } = {}) {
++export function evaluateEvidenceCarryForward({ root, evidenceCommit, candidateCommit, kind, secretScan, productPaths, recordGreen } = {}) {
+   if (kind !== "verify" && kind !== "security") throw new Error('kind must be "verify" or "security"');
+   requireCommit("evidenceCommit", evidenceCommit);
+   requireCommit("candidateCommit", candidateCommit);
+@@ -150,6 +152,12 @@ export function evaluateEvidenceCarryForward({ root, evidenceCommit, candidateCo
+   const changedPaths = [...new Set(git(root, ["diff", "--name-only", "-z", "--no-renames", evidenceCommit, candidateCommit]).split("\0").filter(Boolean))].sort();
+   const productPath = changedPaths.find((path) => !isEvidencePath(path));
+   if (productPath !== undefined) {
++    // C72b R4: the documentation-only reuse push preparation reports (lib/push-prepare-core.mjs `isDocsOnlyPath`, the one classifier). A Verify only, a green record the
++    // caller vouches for, every changed path documentation, and a project that declares no product set: a declared set keeps its own verdict (it names what is product).
++    if (kind === "verify" && recordGreen === true && !(Array.isArray(productPaths) && productPaths.length > 0) && changedPaths.every(isDocsOnlyPath)) {
++      const provenance = { reuse: "the close's Verify: every path changed since it is documentation", verifiedCommit: evidenceCommit, verifiedTree: git(root, ["rev-parse", `${evidenceCommit}^{tree}`]).trim(), changedPaths, pathClasses: DOCS_ONLY_PATH_PATTERNS.map((pattern) => pattern.source) };
++      return result(true, "DOCS-ONLY", { passedOverCommits, changedPaths, provenance });
++    }
+     if (kind !== "verify" || !Array.isArray(productPaths) || productPaths.length === 0) return result(false, "PRODUCT-PATH-CHANGED", { path: productPath });
+     // A calibration change in ANY passed-over commit (even one reverted before the follower) can change what the product set means.
+     if (git(root, ["rev-list", "--full-history", `${evidenceCommit}..${candidateCommit}`, "--", ...CALIBRATION_PATHS]).trim() !== "") return result(false, "CALIBRATION-CHANGED");
+diff --git a/plugins/pipeline-core/lib/evidence-carry-forward.test.mjs b/plugins/pipeline-core/lib/evidence-carry-forward.test.mjs
+index 5bdb580db..eae0b863a 100644
+--- a/plugins/pipeline-core/lib/evidence-carry-forward.test.mjs
++++ b/plugins/pipeline-core/lib/evidence-carry-forward.test.mjs
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: SUL-1.0
+ import assert from "node:assert/strict";
+ import { execFileSync } from "node:child_process";
+-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
++import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { dirname, join } from "node:path";
+ import test from "node:test";
+@@ -11,6 +11,7 @@ import { randomBytes } from "node:crypto";
+ import { CARRY_FORWARD_SCHEMA, EVIDENCE_PATH_PATTERNS, evaluateEvidenceCarryForward, isEvidencePath, productTreeSha256 } from "./evidence-carry-forward.mjs";
+ import { evidenceCarriedForward, gitleaksRangeSecretScan } from "./evidence-carry-forward-reader.mjs";
+ import * as ecf from "./evidence-carry-forward.mjs";
++import { DOCS_ONLY_PATH_PATTERNS } from "./push-prepare-core.mjs";
+ import { isInstalled as isGitleaksInstalled } from "../scripts/security-adapters/gitleaks.mjs";
+ 
+ const scratchRoots = [];
+@@ -343,17 +344,18 @@ test("ECF18: declared productPaths + a calibration change in any passed-over com
+ 
+ test("ECF19: an undeclared key keeps the exact-commit binding; a malformed key is reported and behaves as undeclared", () => {
+   const undeclared = declaredRepo(NO_KEY);
+-  const head = commit(undeclared.root, { "docs/state.md": "d\n" }, "docs");
++  // C72b R4, restated: the follower is a code file. A documentation-only follower is now carried by its own class (ECF21); this case's subject (an undeclared key keeps the exact-commit binding) is pinned with a follower that is product.
++  const head = commit(undeclared.root, { "src/app.mjs": "export const a = 2;\n" }, "code");
+   const decision = evidenceCarriedForward({ root: undeclared.root, record: { commit: undeclared.base }, kind: "verify", candidateCommit: head });
+   assert.equal(decision.carried, false);
+   assert.equal(decision.reason, "PRODUCT-PATH-CHANGED");
+   assert.deepEqual(decision, { carried: false, reason: "PRODUCT-PATH-CHANGED" }, "an undeclared key keeps today's refusal shape byte for byte");
+   const empty = declaredRepo([]);
+-  const emptyHead = commit(empty.root, { "docs/state.md": "d\n" }, "docs");
++  const emptyHead = commit(empty.root, { "src/app.mjs": "export const a = 2;\n" }, "code");
+   assert.equal(evidenceCarriedForward({ root: empty.root, record: { commit: empty.base }, kind: "verify", candidateCommit: emptyHead }).carried, false);
+   for (const [value, code] of [["src/", ecf.PRODUCT_PATHS_REFUSALS.NOT_ARRAY], [["src/", "/etc/"], ecf.PRODUCT_PATHS_REFUSALS.ENTRY], [["src/", "../x"], ecf.PRODUCT_PATHS_REFUSALS.ENTRY]]) {
+     const malformed = declaredRepo(value);
+-    const malformedHead = commit(malformed.root, { "docs/state.md": "d\n" }, "docs");
++    const malformedHead = commit(malformed.root, { "src/app.mjs": "export const a = 2;\n" }, "code");
+     const refused = evidenceCarriedForward({ root: malformed.root, record: { commit: malformed.base }, kind: "verify", candidateCommit: malformedHead });
+     assert.equal(refused.carried, false, JSON.stringify(value));
+     assert.equal(refused.reason, "PRODUCT-PATH-CHANGED");
+@@ -373,3 +375,80 @@ test("ECF20: a declared set that matches nothing, and a Security record, never t
+   assert.equal(security.carried, false);
+   assert.equal(security.reason, "PRODUCT-PATH-CHANGED");
+ });
++
++// C72b R4 (AC-264 is the closest existing accepted criterion): push preparation reuses a green Verify when only documentation changed since it
++// (lib/push-prepare-core.mjs isDocsOnlyPath). The reader that guard-push and the pre-push hook call must accept exactly that class, or a push that
++// push preparation calls ready is refused after the PO signed.
++const GREEN = 0;
++test("ECF21: an undeclared product set carries a green Verify over a documentation-only follower, with the provenance push preparation stores", () => {
++  for (const make of [() => declaredRepo(NO_KEY), () => declaredRepo([]), () => baseRepo()]) {
++    const { root, base } = make();
++    const first = commit(root, { "docs/guide.md": "guide\n", "docs/a/b/deep.md": "deep\n" }, "docs");
++    const head = commit(root, { "README.md": "readme\n", "CHANGELOG.md": "changes\n" }, "root docs");
++    const decision = evidenceCarriedForward({ root, record: { commit: base, exitCode: GREEN }, kind: "verify", candidateCommit: head });
++    assert.equal(decision.carried, true);
++    assert.equal(decision.reason, "DOCS-ONLY");
++    assert.deepEqual(decision.passedOverCommits, [first, head]);
++    const verifiedTree = git(root, "rev-parse", `${base}^{tree}`);
++    assert.deepEqual(decision.provenance, {
++      reuse: "the close's Verify: every path changed since it is documentation",
++      verifiedCommit: base,
++      verifiedTree,
++      changedPaths: ["CHANGELOG.md", "README.md", "docs/a/b/deep.md", "docs/guide.md"],
++      pathClasses: DOCS_ONLY_PATH_PATTERNS.map((pattern) => pattern.source),
++    });
++    assert.equal(decision.evidenceTree, verifiedTree);
++    // The pure evaluator never decides this alone: the caller must vouch that the record is green.
++    assert.equal(evaluateEvidenceCarryForward({ root, evidenceCommit: base, candidateCommit: head, kind: "verify" }).carried, false);
++    assert.equal(evaluateEvidenceCarryForward({ root, evidenceCommit: base, candidateCommit: head, kind: "verify", recordGreen: true }).reason, "DOCS-ONLY");
++  }
++});
++
++test("ECF22: the documentation class stays closed: every other path, a red or unnamed record, a non-ancestor record and a Security record are refused", () => {
++  const followers = {
++    "CLAUDE.md": { "CLAUDE.md": "steer\n" },
++    "AGENTS.md": { "AGENTS.md": "steer\n" },
++    "project/pipeline.json": { "project/pipeline.json": `${JSON.stringify({ project: "other" })}\n` },
++    "docs/img/x.png": { "docs/img/x.png": "png\n" },
++    "docs/script.mjs": { "docs/script.mjs": "export {};\n" },
++    "specs/f/spec.md": { "specs/f/spec.md": "spec\n" },
++    "src/README.md": { "src/README.md": "nested\n" },
++    "src/app.mjs": { "src/app.mjs": "export const a = 2;\n" },
++    "docs and code": { "docs/guide.md": "guide\n", "src/app.mjs": "export const a = 3;\n" },
++    "docs and evidence": { "docs/guide.md": "guide\n", "specs/f/evidence/new.json": "{}\n" },
++  };
++  for (const [name, files] of Object.entries(followers)) {
++    const { root, base } = declaredRepo(NO_KEY);
++    const head = commit(root, files, "follower");
++    const decision = evidenceCarriedForward({ root, record: { commit: base, exitCode: GREEN }, kind: "verify", candidateCommit: head });
++    assert.equal(decision.carried, false, name);
++    assert.equal(decision.reason, "PRODUCT-PATH-CHANGED", name);
++  }
++  const { root, base } = declaredRepo(NO_KEY);
++  const head = commit(root, { "docs/guide.md": "guide\n" }, "docs");
++  for (const [record, label] of [[{ commit: base, exitCode: 1 }, "red"], [{ commit: base }, "no exit code"], [{ commit: base, exitCode: "0" }, "exit code is not the number 0"]]) {
++    const decision = evidenceCarriedForward({ root, record, kind: "verify", candidateCommit: head });
++    assert.equal(decision.carried, false, label);
++    assert.equal(decision.reason, "PRODUCT-PATH-CHANGED", label);
++  }
++  const security = evidenceCarriedForward({ root, record: { commit: base, exitCode: GREEN }, kind: "security", candidateCommit: head, secretScan: () => ({ status: "clean" }) });
++  assert.equal(security.carried, false);
++  assert.equal(security.reason, "PRODUCT-PATH-CHANGED");
++  git(root, "checkout", "-q", "-b", "side", base);
++  const sibling = commit(root, { "docs/other.md": "o\n" }, "sibling docs");
++  git(root, "checkout", "-q", head);
++  const unrelated = evidenceCarriedForward({ root, record: { commit: sibling, exitCode: GREEN }, kind: "verify", candidateCommit: head });
++  assert.equal(unrelated.carried, false);
++  assert.equal(unrelated.reason, "NOT-AN-ANCESTOR");
++});
++
++test("ECF23: a declared product set keeps its own verdict (a documentation path it names stays product), and there is one copy of the class list", () => {
++  const { root, base } = declaredRepo(["src/", "docs/"]);
++  const head = commit(root, { "docs/state.md": "changed\n" }, "docs the project declared as product");
++  const decision = evidenceCarriedForward({ root, record: { commit: base, exitCode: GREEN }, kind: "verify", candidateCommit: head });
++  assert.equal(decision.carried, false);
++  assert.equal(decision.reason, "PRODUCT-PATH-CHANGED");
++  const source = readFileSync(new URL("./evidence-carry-forward.mjs", import.meta.url), "utf8");
++  assert.match(source, /from "\.\/push-prepare-core\.mjs"/u, "the class is imported from its one owner");
++  assert.doesNotMatch(source, /\^docs|README\|CHANGELOG/u, "no second copy of the documentation patterns");
++});
