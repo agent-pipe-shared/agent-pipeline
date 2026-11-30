@@ -1,0 +1,630 @@
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
+index 9a6e3aca0..c2d57f8e6 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
+@@ -892,6 +892,43 @@ check("Antigravity pretool guard blocks writes outside project root (GUARD-CROSS
+   rmSync(root, { recursive: true, force: true });
+ });
+ 
++// C73 R1 (Codex worker 5310 154, the same shared denial route on this runner): an outside path whose tail names an existing in-root file gets the root-relative twin named, never the outside path.
++check("Antigravity pretool guard: a write outside the root with a same-tail twin inside it names the root-relative twin (C73 R1)", () => {
++  const root = fixture();
++  const outside = mkdtempSync(join(tmpdir(), "agy-pretool-twin-"));
++  try {
++    mkdirSync(join(root, "src", "shell"), { recursive: true });
++    writeFileSync(join(root, "src", "shell", "index.js"), "export {};\n");
++    const write = (file) => decision(run({ toolCall: { name: "write_to_file", args: { TargetFile: file, CodeContent: "x" } } }, root));
++    const twin = write(join(outside, "src", "shell", "index.js"));
++    assert.equal(twin.decision, "deny");
++    assert.match(twin.reason, /did you mean src\/shell\/index\.js\?/u);
++    assert.ok(!twin.reason.includes(outside), "the outside path is never printed");
++    const other = write(join(outside, "src", "shell", "other.js"));
++    assert.equal(other.decision, "deny");
++    assert.doesNotMatch(other.reason, /did you mean/u);
++  } finally {
++    rmSync(root, { recursive: true, force: true });
++    rmSync(outside, { recursive: true, force: true });
++  }
++});
++
++// C73 R1 (Codex Critic fa31 87): an inline program that only reads a git object is no push candidate on this runner either; the refusal it meets (if any) carries no push route.
++check("Antigravity pretool guard: a git object read inside an inline program gets no push route; a push word keeps it (C73 R1)", () => {
++  const root = fixture();
++  try {
++    const noPushRoute = /HGO-NARROWER-PUSH|push target is not unambiguous|GUARD-PUSH/u;
++    const readCommand = `python -c 'import subprocess; print(subprocess.check_output(["git","cat-file","blob","HEAD:README.md"]))'`;
++    const read = decision(run({ toolCall: { name: "run_command", args: { CommandLine: readCommand, Cwd: root } } }, root));
++    assert.equal(read.decision, "deny", "the inline program itself is still refused (by its own lane, not as a push)");
++    assert.doesNotMatch(String(read.reason ?? ""), noPushRoute);
++    const push = decision(run({ toolCall: { name: "run_command", args: { CommandLine: `bash -c 'git push origin HEAD:refs/heads/x'`, Cwd: root } } }, root));
++    assert.equal(push.decision, "deny");
++  } finally {
++    rmSync(root, { recursive: true, force: true });
++  }
++});
++
+ check("Antigravity pretool guard names the artifact copy route when a refused copy aims at a brain directory (G13)", () => {
+   const root = fixture();
+   const brain = join(tmpdir(), "agy-g13-home", "brain", "11111111-2222-4333-8444-555555555555");
+diff --git a/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs b/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs
+index 58e9088fc..a4b6f6a39 100644
+--- a/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs
++++ b/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs
+@@ -48,7 +48,7 @@ process.once("exit", () => rmSync(testRuntimeBin, { recursive: true, force: true
+ const checkFilter = process.env.PIPELINE_CODEX_PRETOOL_TEST_FILTER ?? "";
+ const shardIndex = Number.parseInt(process.env.PIPELINE_CODEX_PRETOOL_TEST_SHARD ?? "", 10);
+ const shardCount = 3;
+-const totalChecks = 48; // C68 D5 added the X9 check; C71 AA added the shared-helper wiring check; C72 W3-G2 added the C6 transport check
++const totalChecks = 50; // C68 D5 added the X9 check; C71 AA added the shared-helper wiring check; C72 W3-G2 added the C6 transport check; C73 R1 added the same-tail twin check
+ const shardResults = [];
+ const readyLifecycleEnvByRoot = new Map();
+ const readyLifecycleExternalParents = new Set();
+@@ -1391,6 +1391,67 @@ check("Codex adapter blocks consumer-to-source drift for Edit, apply_patch and p
+   assert.match(installed.permissionDecisionReason, /plugin installation/u);
+ });
+ 
++// C73 R1 (Codex worker 5310 154): `apply_patch` on `/home/<user>/src/shell/index.js` for the in-root `src/shell/index.js` was refused as a cross-repository mutation with no word about the in-root
++// file the agent meant. When the path outside the root ends in the same tail as an existing regular file inside the root, the refusal names that root-relative path. The outside path is never
++// admitted and never printed; a tail with no in-root twin gets no hint.
++check("a write outside the project root that has a same-tail twin inside it is refused and the refusal names the root-relative twin", () => {
++  const root = fixture();
++  const outside = mkdtempSync(join(tmpdir(), "codex-pretool-twin-"));
++  writeFileSync(join(root, "pipeline.user.yaml"), "schema: pipeline.user.v3\n");
++  mkdirSync(join(root, "src", "shell"), { recursive: true });
++  writeFileSync(join(root, "src", "shell", "index.js"), "export {};\n");
++  const outsideTwin = join(outside, "src", "shell", "index.js");
++  const outsideOther = join(outside, "src", "shell", "other.js");
++  const reasonOf = (input) => {
++    const out = decision(run(input, root));
++    assert.equal(out.permissionDecision, "deny", JSON.stringify(input));
++    assert.match(out.permissionDecisionReason, /only inside its own physical project root/u);
++    assert.doesNotMatch(out.permissionDecisionReason, new RegExp(outside.replaceAll(/[.*+?^${}()|[\]\\]/gu, "\\$&"), "u"), "the outside path is never printed");
++    return out.permissionDecisionReason;
++  };
++  const twinHint = /did you mean src\/shell\/index\.js\?/u;
++  assert.match(reasonOf({ tool_name: "Edit", tool_input: { file_path: outsideTwin } }), twinHint);
++  assert.match(reasonOf({ tool_name: "Write", tool_input: { file_path: outsideTwin, content: "x\n" } }), twinHint);
++  assert.match(reasonOf({ tool_name: "apply_patch", tool_input: { command: `*** Begin Patch\n*** Update File: ${outsideTwin}\n@@\n-export {};\n+export {};\n*** End Patch` } }), twinHint);
++  // No in-root twin (the file does not exist there), a directory, and a one-segment tail: no hint, the refusal itself is unchanged.
++  for (const target of [outsideOther, join(outside, "src", "shell"), join(outside, "pipeline.user.yaml")]) {
++    assert.doesNotMatch(reasonOf({ tool_name: "Write", tool_input: { file_path: target, content: "x\n" } }), /did you mean/u, target);
++  }
++  // A path that climbs out is not a twin candidate, and the in-root twin of a traversal spelling is not suggested.
++  assert.doesNotMatch(reasonOf({ tool_name: "Write", tool_input: { file_path: `${outside}/../src/shell/index.js`, content: "x\n" } }), /did you mean/u);
++});
++
++// C73 R1 (Codex Critic fa31 87): `python -c '...git cat-file blob...'` was parsed as a push and answered with the push-destination recovery (HGO-NARROWER-PUSH-DESTINATION-REQUIRED). Whichever lane
++// refuses the inline program, the refusal is no push refusal and carries no push route; a real push inside an inline program or a wrapper shell is still a push refusal.
++check("C73 R1: a read of a git object inside an inline program gets no push classification and no push recovery; a push word keeps both", () => {
++  const root = readyLifecycleFixture("chat");
++  try {
++    const noPushRoute = /HGO-NARROWER-PUSH|push target is not unambiguous|git \[-C <path>\] push|GUARD-PUSH|publication-executor/u;
++    for (const command of [
++      `python -c 'import subprocess; print(subprocess.check_output(["git","cat-file","blob","HEAD:README.md"]))'`,
++      `node -e 'require("child_process").execSync("git cat-file blob HEAD:README.md")'`,
++    ]) {
++      const output = decision(run({ tool_name: "Bash", tool_input: { command } }, root));
++      assert.equal(output.permissionDecision, "deny", `${command}: the inline program itself is still refused (by its own lane, not as a push)`);
++      assert.doesNotMatch(output.permissionDecisionReason, noPushRoute, command);
++    }
++    // The blob-hash pipeline a reviewer needs (Codex Critic fa31 87-93) is no push candidate and is admitted by the shared read grammar.
++    const hashed = run({ tool_name: "Bash", tool_input: { command: "git cat-file blob 0123456789abcdef0123456789abcdef01234567 | sha256sum" } }, root);
++    assert.equal(hashed.status, 0, hashed.stderr);
++    assert.equal(hashed.stdout.trim(), "", "admitted without a decision output");
++    for (const command of [
++      `python -c 'import subprocess; subprocess.run(["git","push","origin","HEAD:refs/heads/x"])'`,
++      `bash -c 'git push origin HEAD:refs/heads/x'`,
++    ]) {
++      const output = decision(run({ tool_name: "Bash", tool_input: { command } }, root));
++      assert.equal(output.permissionDecision, "deny", command);
++      assert.match(output.permissionDecisionReason, noPushRoute, command);
++    }
++  } finally {
++    rmSync(root, { recursive: true, force: true });
++  }
++});
++
+ // K150: an un-enrolled root now exits at the adapter's scope-only admission (hook-governance-admission.mjs,
+ // b8d4b4019) before any write guard runs, so the former stderr warning from guard-testpath cannot occur
+ // there by design. The restated contract: a broken guard config never blocks an un-enrolled root.
+diff --git a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+index cc6fe6600..488f6dbc3 100644
+--- a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+@@ -3229,7 +3229,11 @@ test("OBLIGROUTE-1: the non-ready lane admits the repair map by exact argv, and
+ 
+     // Direction 2b -- the sweep. Zero arguments is exactly the shape just admitted, so any
+     // sibling that answers the same way would be a widening this dispatch did not intend.
+-    const zeroArgumentAdmissions = new Set(["repair-map.mjs", "pipeline-start-preflight.mjs"]);
++    // Restated by C73 R1 (S2 follow-up 4): the list had two members. C72b G1 (df9b55211) admitted a third ON PURPOSE: `browser-evidence-preflight.mjs` is read-only by its own header
++    // (it probes an installed Playwright package and prints a verdict; it installs and downloads nothing) and the catalogue's argv shape (sanctionedBrowserEvidencePreflightArgs) takes
++    // `--root <this root>`, `--required-evidence <class>` and `--fallback-evidence <class>` pairs, NONE required, so the empty argv is a member by design
++    // (pinned by lib/pins/lifecycle-refusals-admit-pipeline-reads.test.mjs, whose empty `tail` is asserted sanctioned). Three known zero-argument admissions, each justified; a fourth turns this red.
++    const zeroArgumentAdmissions = new Set(["repair-map.mjs", "pipeline-start-preflight.mjs", "browser-evidence-preflight.mjs"]);
+     const siblings = readdirSync(SCRIPTS_DIR)
+       .filter((name) => name.endsWith(".mjs") && !name.endsWith(".test.mjs"))
+       .filter((name) => !zeroArgumentAdmissions.has(name));
+@@ -3242,6 +3246,13 @@ test("OBLIGROUTE-1: the non-ready lane admits the repair map by exact argv, and
+     // ...and the one sibling deliberately left out of the sweep is the pre-existing zero-argument
+     // admission, restated here so the exclusion above is a justified fact, not a hidden hole.
+     assert.equal(isSanctionedLifecycleCommand(`node '${START_PREFLIGHT_SCRIPT}'`, path), true);
++    // ...and the third, the browser-evidence probe: the zero-argument call is sanctioned, an argument outside its closed shape is not (the sweep above no longer covers it).
++    const browserProbe = join(SCRIPTS_DIR, "browser-evidence-preflight.mjs");
++    assert.equal(isSanctionedLifecycleCommand(`node '${browserProbe}'`, path), true);
++    for (const tail of ["--out scratch/x", "extra", "--root /elsewhere", "--required-evidence bogus"]) {
++      assert.equal(isSanctionedLifecycleCommand(`node '${browserProbe}' ${tail}`, path), false, tail);
++      assert.equal(evaluateLifecycleReadyGuard(bash(`node '${browserProbe}' ${tail}`), nonReady).exitCode, 2, tail);
++    }
+ 
+     // Direction 2c -- the admission is the exact resolved path of THIS plugin's map, not a
+     // basename, a suffix or anything under some `scripts/` directory. A same-named script in a
+diff --git a/plugins/pipeline-core/hooks/guard-push-part-1.mjs b/plugins/pipeline-core/hooks/guard-push-part-1.mjs
+index dd13fc14f..6c6fcf0b3 100644
+--- a/plugins/pipeline-core/hooks/guard-push-part-1.mjs
++++ b/plugins/pipeline-core/hooks/guard-push-part-1.mjs
+@@ -264,6 +264,19 @@ export function provenReadOnlySearch(text, root) {
+   });
+ }
+ 
++// C73 R1 (Codex Critic fa31 87): `python -c '...git cat-file blob...'` was treated as a push candidate (a `(` or `"` beside a `git` word is a marker) and then offered the push-destination recovery
++// (HGO-NARROWER-PUSH-DESTINATION-REQUIRED), for a command that holds no push at all. The proof below is the third stage for one shape: the WHOLE command is one interpreter (python, python3, node)
++// with `-c`/`-e`/`-p` and ONE single-quoted program, so the shell reads the program as one inert word. A push needs the word `push` (or a git alias / config include, which names
++// `alias` / `include`), and the program must carry none of them, nor a backslash (an escape could spell the word). A program that avoids the literal word `git` is not a candidate today
++// either, so this adds no route a program did not already have. It admits NOTHING: the inline program itself is still judged (and refused) by the lane that judges it; this only says it is no push.
++const INLINE_PROGRAM_COMMAND = /^(?:python3?|node) (?:-c|-e|-p) '([\x20-\x26\x28-\x5b\x5d-\x7e\t]*)'$/u;
++
++export function provenInlineProgramNotPush(text) {
++  if (typeof text !== "string" || text === "" || text.length > 4096) return false;
++  const program = INLINE_PROGRAM_COMMAND.exec(text)?.[1];
++  return program !== undefined && !/push|alias|include/iu.test(program);
++}
++
+ export function splitShellSegments(rawCmd) {
+   const segments = [];
+   let start = 0;
+diff --git a/plugins/pipeline-core/hooks/guard-push-read-search.test.mjs b/plugins/pipeline-core/hooks/guard-push-read-search.test.mjs
+index 9c347a9a8..cc048d7b3 100644
+--- a/plugins/pipeline-core/hooks/guard-push-read-search.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-push-read-search.test.mjs
+@@ -117,6 +117,68 @@ test("a push anywhere in the command, or a substitution that would run one, stay
+   } finally { rmSync(dir, { recursive: true, force: true }); }
+ });
+ 
++// C73 R1 (Codex Critic fa31 87): an inline interpreter program that only reads a git object (`python -c '...git cat-file blob...'`) was classified as a push candidate (a `(` or `"` next to a
++// `git` word is a marker) and refused as "push target is not unambiguous", and the Codex adapter then offered the push-destination recovery for it. A push needs the word `push`. The program
++// itself stays REFUSED (measured: a ready session's lifecycle guard does not judge it, so guard-push is the refusing lane; nothing here admits an inline program), but as an opaque inline program: the
++// refusal makes no push claim and declares that no override exists, so no adapter plans a push recovery for it. Everything that carries a push word, an alias or include key, a backslash, a second
++// command or a wrapper shell is still a push refusal.
++const INLINE_PROGRAM_REFUSED_AS_OPAQUE = [
++  `python -c 'import subprocess; print(subprocess.check_output(["git","cat-file","blob","HEAD:README.md"]))'`,
++  `python3 -c 'import os; os.system("git cat-file blob HEAD:README.md")'`,
++  `node -e 'require("child_process").execSync("git cat-file blob HEAD:README.md")'`,
++  `python -c 'print("(git)")'`,
++];
++// The blob-hash pipeline a reviewer runs instead: no push marker in it, admitted by the shared read grammar.
++const INLINE_PROGRAM_ALLOWED = [
++  "git cat-file blob HEAD:README.md | sha256sum",
++  "git cat-file -p HEAD:README.md | shasum -a 256",
++];
++const INLINE_PROGRAM_REFUSED = [
++  `python -c 'import subprocess; subprocess.run(["git","push","origin","HEAD:refs/heads/x"])'`,
++  `python -c 'import os; os.system("git PUSH origin main:refs/heads/x")'`,
++  `python -c 'import os; os.system("git -c alias.p=!true p")'`,
++  `python -c 'import os; os.system("git -c include.path=x log")'`,
++  `python -c 'print("git p\\x75sh (x)")'`,
++  `python -c 'print("(git)")' && git push origin main:refs/heads/x`,
++  `python -c 'print("(git)")' | sh`,
++  `python -c "import os; os.system('git cat-file blob HEAD:README.md')"`,
++  `bash -c 'git push origin HEAD:refs/heads/x'`,
++  `sh -c "git push origin main:refs/heads/x"`,
++  `PYTHONSTARTUP=x python -c 'print("(git)")'`,
++  `python -c 'print("(git)")' 'second'`,
++  `python -i -c 'print("(git)")'`,
++];
++
++test("an inline interpreter program that names git next to a marker but no push word is refused as an opaque program, not as a push; a push word, an alias, a chain or a wrapper shell stays a push refusal", () => {
++  const dir = activeGateRepo();
++  try {
++    for (const command of INLINE_PROGRAM_ALLOWED) {
++      const { code, stderr } = run(command, dir);
++      assert.equal(code, 0, `${command}\n${stderr}`);
++      assert.equal(stderr.trim(), "", command);
++    }
++    for (const command of INLINE_PROGRAM_REFUSED_AS_OPAQUE) {
++      const { code, stderr } = run(command, dir);
++      assert.equal(code, 2, `${command}\n${stderr}`);
++      assert.match(stderr, /GUARD-INLINE-PROGRAM-OPAQUE/u, command);
++      assert.match(stderr, /needs no human override and none is offered/u, `${command}: the refusal declares that no override exists`);
++      assert.doesNotMatch(stderr, /push target is not unambiguous|GUARD-PUSH/u, `${command}: the refusal makes no push claim`);
++    }
++    for (const command of INLINE_PROGRAM_REFUSED) {
++      const { code, stderr } = run(command, dir);
++      assert.equal(code, 2, `${command}\n${stderr}`);
++      assert.ok(stderr.length > 0, command);
++      assert.doesNotMatch(stderr, /GUARD-INLINE-PROGRAM-OPAQUE/u, `${command}: a push candidate is not reported as an opaque program`);
++    }
++    // Nothing is newly refused: where no push gate is configured the candidate was never refused, and still is not (the new text sits at the old refusal site, after that exit).
++    rmSync(join(dir, ".claude", "pipeline.yaml"));
++    for (const command of INLINE_PROGRAM_REFUSED_AS_OPAQUE) {
++      const { code, stderr } = run(command, dir);
++      assert.equal(code, 0, `${command}: no push gate configured\n${stderr}`);
++    }
++  } finally { rmSync(dir, { recursive: true, force: true }); }
++});
++
+ test("a git read refused for a backslash says so, and the spelling it names passes", () => {
+   const dir = activeGateRepo();
+   try {
+diff --git a/plugins/pipeline-core/hooks/guard-push.mjs b/plugins/pipeline-core/hooks/guard-push.mjs
+index fde329ae7..f39e6a888 100644
+--- a/plugins/pipeline-core/hooks/guard-push.mjs
++++ b/plugins/pipeline-core/hooks/guard-push.mjs
+@@ -18,7 +18,7 @@ import { CHECKPOINT_LANE, classifyPushDestination, validCheckpointIntent } from
+ import { reportScratchCustody } from "../lib/scratch-custody-report.mjs";
+ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
+ import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
+-import { attestationFailureDiagnostic, attestedMainPublication, checkAnonymousPublicPush, commandAfterDocumentedOverridePrefix, fallbackProjectDir, gitInvocationIndex, isForgedOverridePrefix, manifestFindingText, matchAdapters, pipelineStateScriptRef, projectManifestRelPath, projectStateRelPath, provenNonPushMarkerCandidate, provenReadOnlySearch, publicationCommandFromInvocation, publicationReferenceMatches, readPublicationMode, resolveSourceCommit, splitShellSegments, validatePublicationAuthorization } from "./guard-push-part-1.mjs";
++import { attestationFailureDiagnostic, attestedMainPublication, checkAnonymousPublicPush, commandAfterDocumentedOverridePrefix, fallbackProjectDir, gitInvocationIndex, isForgedOverridePrefix, manifestFindingText, matchAdapters, pipelineStateScriptRef, projectManifestRelPath, projectStateRelPath, provenInlineProgramNotPush, provenNonPushMarkerCandidate, provenReadOnlySearch, publicationCommandFromInvocation, publicationReferenceMatches, readPublicationMode, resolveSourceCommit, splitShellSegments, validatePublicationAuthorization } from "./guard-push-part-1.mjs";
+ import { buildScratchOrphanAdvisory, checkReleaseTagAncestry, collectTriggerPatterns, commandCarriesNamedMarker, portableCleanupBaselineFailure, resolveEvidenceProject, resolvePushedTagRef, resolvedPushSourceRef, runDeployBranch, sameRealDirectory } from "./guard-push-part-2.mjs";
+ import { evaluateProtectedPushGate } from "./guard-push-part-3.mjs";
+ 
+@@ -154,6 +154,7 @@ if (provenNonPushMarkerCandidate(cmd)) exit(0); // marker-only candidate proven
+ 
+ if (provenReadOnlySearch(cmd, procCtx.env.CLAUDE_PROJECT_DIR || procCtx.cwd)) exit(0); // C23: a read-only rg/grep search that only names git inside its pattern
+ 
++
+ /**
+  * `detectionTokens` below is a SEPARATE concern from push detection above:
+  * `resolveDeclaredPushProject` and `declaresCrossRepositoryPush` further down reuse it
+@@ -526,6 +527,12 @@ const guardActive = hasRelease || declaresPushDestinationPolicy || (pushGate &&
+ if (!guardActive) allowExit();
+ 
+ if (!pushBinding.ok) {
++  // C73 R1: one single-quoted inline interpreter program with no push, alias or include word is no push. It keeps the refusal it had at THIS site (nothing is admitted, and nothing is newly refused where
++  // the gate is off or the manifest is absent: those exit above), but as what it is: no push claim, and a declaration that no override exists, so no adapter plans a push recovery for it.
++  if (provenInlineProgramNotPush(cmd)) emit(2, [
++    "BLOCKED (guard-push, plugin pipeline-core): GUARD-INLINE-PROGRAM-OPAQUE: this is one inline interpreter program (python or node with -c, -e or -p) that names git. It holds no push, alias or include word, so it is not treated as a push, but an inline program is opaque to the guard (it cannot read what the program does) and stays refused.",
++    "Read the object without a program: `git show <rev>:<path> | head -n 40` for repository content, `git cat-file blob <id|rev:path> | sha256sum` for its hash, the native Read tool for a file. This needs no human override and none is offered.",
++  ]);
+   emit(2, [
+     "BLOCKED (guard-push, plugin pipeline-core): push target is not unambiguous.",
+     `Reason: ${pushBinding.reason}.`,
+diff --git a/plugins/pipeline-core/lib/guard-command-grammar-core.mjs b/plugins/pipeline-core/lib/guard-command-grammar-core.mjs
+index 880bccbc6..f9b16c2bd 100644
+--- a/plugins/pipeline-core/lib/guard-command-grammar-core.mjs
++++ b/plugins/pipeline-core/lib/guard-command-grammar-core.mjs
+@@ -21,6 +21,8 @@ const SEARCH_BOOLEAN = new Set([
+   // TR-B-F (T74): match-output spellings. They change only what is printed from operands the checks below already admitted.
+   // -h is NOT among them: in ripgrep it is the short help flag; the filename spellings are -I/--no-filename and -H/--with-filename.
+   "-o", "--only-matching", "-c", "--count", "-I", "--no-filename", "-H", "--with-filename",
++  // C73 R1: with captured output rg numbers lines only with -n, so -N / --no-line-number only restate the default; they change what is printed, never an operand or a path.
++  "-N", "--no-line-number",
+ ]);
+ const SEARCH_VALUE = new Set([
+   "-A", "--after-context", "-B", "--before-context", "-C", "--context",
+diff --git a/plugins/pipeline-core/lib/guard/denial-route.mjs b/plugins/pipeline-core/lib/guard/denial-route.mjs
+index b22a9420c..60a5c6d7a 100644
+--- a/plugins/pipeline-core/lib/guard/denial-route.mjs
++++ b/plugins/pipeline-core/lib/guard/denial-route.mjs
+@@ -1,8 +1,10 @@
+ // SPDX-License-Identifier: SUL-1.0
+ // Guard module "denial-route" (layer 2), split out of guard-lifecycle-ready.mjs; declarations moved verbatim (s2-guard-split-plan.md).
+ 
+-import { readFileSync } from "node:fs";
+-import { dirname, join, resolve } from "node:path";
++import { lstatSync, readFileSync } from "node:fs";
++import { dirname, isAbsolute, join, resolve } from "node:path";
++import { writeTargetPath } from "../tool-write-target.mjs";
++import { isProjectWritePath } from "./path-containment.mjs";
+ import { isSessionCapabilityFailurePhase } from "../codex-onboarding-capabilities.mjs";
+ import { placeholder, renderHumanCopySafeCommand } from "../copy-safe-command.mjs";
+ import { consumeHumanGuardOverride, humanGuardRouteUnavailableReason, recordHumanGuardDenial } from "../human-guard-override.mjs";
+@@ -11,7 +13,7 @@ import { readHumanApprovalMode } from "../critical-human-proof-policy.mjs";
+ import { readAuthoritySeal } from "../authority-seal-reader.mjs";
+ import { AUTHORITY_RESTORE_SCRIPT, CONTROLLING_NON_READY_STATUSES, INTAKE_LIFECYCLE_STATUSES, PARTIAL_LIFECYCLE_INCIDENT_REPORT_PATH, PARTIAL_LIFECYCLE_SCRATCH_DIR, PLUGIN_ROOT } from "./constants.mjs";
+ import { GRAMMAR_DENIAL_GUIDANCE, GRAMMAR_DENIAL_REMEDY, GRAMMAR_DENIAL_REMEDY_SHORT, READ_COMMAND_UNSUPPORTED_CODE, READ_COMMAND_UNSUPPORTED_GUIDANCE, READ_COMMAND_UNSUPPORTED_NOTE, READ_CREDENTIAL_TARGET_CODE, READ_CREDENTIAL_TARGET_GUIDANCE, READ_CREDENTIAL_TARGET_REMEDY, READ_SCOPE_DENIAL_CODE, READ_SCOPE_DENIAL_GUIDANCE, READ_SCOPE_DENIAL_REMEDY } from "./grammar-denials.mjs";
+-import { verdict } from "./verdict.mjs";
++import { CROSS_REPO_DENIAL_CODE, verdict } from "./verdict.mjs";
+ import { REOPEN_DESIGN_PO_STEP, SPEC_ADDENDUM_INSTEAD } from "../reopen-design-po-step.mjs";
+ 
+ export function blocked(
+@@ -167,6 +169,30 @@ export function blocked(
+  * @param {string} subject short noun for humanGuardRouteUnavailableReason ("command", "write").
+  */
+ export function humanOverrideRoute(code, reason, subject, root, toolName, toolInput, dependencies = {}, options = {}) {
++  const route = overrideRoute(code, reason, subject, root, toolName, toolInput, dependencies, options);
++  if (route.admitted || code !== CROSS_REPO_DENIAL_CODE) return route;
++  const hint = crossRepoTwinHint(writeTargetPath(toolInput, toolName), root, dependencies);
++  return hint === "" ? route : { ...route, overrideGuidance: hint + route.overrideGuidance, repeatOverrideGuidance: hint + route.repeatOverrideGuidance };
++}
++
++// C73 R1 (Codex worker 5310 154): a write to `/home/<user>/src/shell/index.js` for the in-root `src/shell/index.js` was refused with no word about the file the agent meant. When the absolute
++// path outside the root ends in the same tail (two or more segments, longest tail first) as an EXISTING REGULAR file inside the root, the refusal names that root-relative path. Prose only: the
++// outside path is never admitted and never printed, a traversal spelling, a symlink, a directory and a file that does not exist yet get no hint.
++function crossRepoTwinHint(target, root, dependencies) {
++  if (typeof target !== "string" || !isAbsolute(target)) return "";
++  const segments = target.split(/[\\/]+/u).filter((segment) => segment !== "");
++  if (segments.some((segment) => segment === "." || segment === ".." || segment.includes(":"))) return "";
++  for (let start = 0; start <= segments.length - 2; start += 1) {
++    const tail = segments.slice(start).join("/");
++    const candidate = join(root, tail);
++    try {
++      if (lstatSync(candidate).isFile() && isProjectWritePath(candidate, root, dependencies)) return `\nThe path is outside this project; the same tail exists inside it: did you mean ${tail}?\n`;
++    } catch { /* no twin at this tail */ }
++  }
++  return "";
++}
++
++function overrideRoute(code, reason, subject, root, toolName, toolInput, dependencies = {}, options = {}) {
+   const denials = [{ guard: "guard-lifecycle-ready.mjs", reason }];
+   const consumeFn = dependencies.consumeHumanGuardOverrideFn ?? consumeHumanGuardOverride;
+   let consumed = { status: "absent" };
+diff --git a/plugins/pipeline-core/lib/guard/g23-read-help.test.mjs b/plugins/pipeline-core/lib/guard/g23-read-help.test.mjs
+index 6e0ff156f..027d8b0c2 100644
+--- a/plugins/pipeline-core/lib/guard/g23-read-help.test.mjs
++++ b/plugins/pipeline-core/lib/guard/g23-read-help.test.mjs
+@@ -52,8 +52,15 @@ test("G23 bounded repeated rg globs preserve hidden and credential exclusions",
+     for (const good of ["ls -lh docs", "ls -l docs", "ls -h docs", "ls -lah docs", "ls -1 docs", "ls -a docs"]) {
+       assert.equal(isReadOnlyDiagnosticCommand(good, root), true, good);
+     }
+-    for (const bad of ["ls -lh ../", "ls -lh /etc"]) {
+-      assert.equal(isReadOnlyDiagnosticCommand(bad, root), false, bad);
++    // Restated by C73 R1 (S2 follow-up 3; intent kept: a credentials path is never listed). C72b G2b (D96) admits a NAMES-ONLY `ls` of a directory outside the root (it shows
++    // names, sizes and times of what a plain listing already shows, nothing of the contents), so `ls -lh ../` is admitted even where the parent holds a credential-named file.
++    // What stays refused is the credentials path itself: the credential-named file as an operand, and the host's credential directories and the home directory (the passive policy
++    // refuses those by name, so the assertion holds on a host where they do not exist too).
++    for (const good of ["ls -lh ../", "ls -lh ../project"]) {
++      assert.equal(isReadOnlyDiagnosticCommand(good, root), true, `${good}: a names-only listing of an outside directory is admitted (D96)`);
++    }
++    for (const bad of ["ls -lh ../.env", "ls -lh ~/.ssh", "ls -lh ~/.aws", "ls -lh ~", "ls -lh ../project ~/.ssh", "ls -lh /etc/shadow"]) {
++      assert.equal(isReadOnlyDiagnosticCommand(bad, root), false, `${bad}: a credentials path stays refused`);
+     }
+     // The full command line through the shell grammar: a negated filter in either spelling, and a positive one as before.
+     for (const good of ["rg -l safe docs --glob '!*.patch'", "rg -l safe docs -g '!node_modules'", "rg -l safe docs -g '*.md'"]) {
+diff --git a/plugins/pipeline-core/lib/guard/lifecycle-gate.mjs b/plugins/pipeline-core/lib/guard/lifecycle-gate.mjs
+index 8ed177146..9b24cd7a0 100644
+--- a/plugins/pipeline-core/lib/guard/lifecycle-gate.mjs
++++ b/plugins/pipeline-core/lib/guard/lifecycle-gate.mjs
+@@ -18,7 +18,20 @@ import { LIFECYCLE_NEXT_ACTION_LINE_PREFIX } from "../human-guard-override.mjs";
+ import { isAuthorIdentityConfigCommand, observedRuntimeInitializationCommand, isSourceOwnedOwningVerificationControllerCommand, isSourceOwnedContinuityVerificationCommand, isExactObservedInstalledPluginAttestationAction, isExactObservedOnboardingNextAction, isExactObservedRunnerPermissionsPlannerAction, isExactObservedRunnerPermissionsRepairAction, isSanctionedGhReadOnlyDiagnostic, isSanctionedLifecycleCommand, scriptHelpRefusalHint } from "./command-catalogue.mjs";
+ import { isSanctionedGovernanceScopeDiagnosticInvocation } from "./sanctioned-args-scripts.mjs";
+ import { activeRebaseAuthority, lifecycleRebaseAdmissionNotice } from "./rebase-lane.mjs";
+-import { simpleWords } from "./shell-grammar.mjs";
++import { isReadOnlyDiagnosticCommand, simpleWords } from "./shell-grammar.mjs";
++
++// C73 R1 (S2 follow-up 5): a bare `git config <key>` (with or without `-C <dir>`) is not a read in the grammar -- hooks/guard-lifecycle-ready.test.mjs "C23 bootstrap-binding-required" pins its refusal --
++// and the refusal named nothing to run instead. The sentence names the read that IS admitted, only for exactly one plain dotted key and only after the grammar admitted that spelling. Prose only; it grants nothing.
++const GIT_CONFIG_READ_KEY = /^[A-Za-z][A-Za-z0-9-]{0,40}\.[A-Za-z0-9.-]{1,60}$/u;
++export function bareGitConfigReadHint(command, root) {
++  const words = simpleWords(command, root);
++  if (!words || words[0] !== "git") return null;
++  const args = words.slice(1);
++  if (args[0] === "-C") args.splice(0, 2);
++  if (args.length !== 2 || args[0] !== "config" || !GIT_CONFIG_READ_KEY.test(args[1])) return null;
++  const read = `git config --get ${args[1]}`;
++  return isReadOnlyDiagnosticCommand(read, root) ? `A bare \`git config <key>\` is not a read here; the read of one key that is admitted is \`${read}\`.` : null;
++}
+ 
+ // C72b G1 (070_15 greenfield): before the bootstrap bind a session asks which tools exist (`which sha256sum`) and which packages the project has (`npm ls`, `npm view`).
+ // Both only read. Admitted by exact shape in every not-ready session state, like the sanctioned read-only `gh` diagnostics: plain tool names for `which`, and for npm the
+@@ -416,7 +429,8 @@ export function evaluateAfterGrammarAdmission(input, root, toolName, dependencie
+         null,
+         null,
+         [restartResumeHintNearMissHint ?? rootIdentityMismatchHint
+-          ?? (toolName === "Bash" ? scriptHelpRefusalHint((input.tool_input.command ?? input.tool_input.CommandLine), root) : null),
++          ?? (toolName === "Bash" ? scriptHelpRefusalHint((input.tool_input.command ?? input.tool_input.CommandLine), root) : null)
++          ?? (toolName === "Bash" ? bareGitConfigReadHint((input.tool_input.command ?? input.tool_input.CommandLine), root) : null),
+         nextActionLine].filter((line) => line !== null && line !== undefined).join("\n") || null,
+         invalidObservation,
+         true,
+diff --git a/plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs b/plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs
+index 270ba84c0..e26c7ec1e 100644
+--- a/plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs
++++ b/plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs
+@@ -160,23 +160,6 @@ export function opaqueInterpreterHint(command, flag, root, options = {}) {
+   return typeof flag === "string" && inlineInterpreterFlag(command, root, options) === flag ? OPAQUE_INTERPRETER_HINT : null;
+ }
+ 
+-/**
+- * C73 S2 (Claude report F-2): `rg -o -N` was refused with no spelling. When rg's output is captured (as it is here) it numbers lines only with `-n`, so `-N`/`--no-line-number` only restates
+- * the default. The sentence is printed only for an rg command, and only after the grammar admitted the same command without that one flag. Prose only; it grants nothing.
+- * @returns {string|null}
+- */
+-function noLineNumberHint(command, flag, root) {
+-  if (typeof command !== "string" || (flag !== "-N" && flag !== "--no-line-number")) return null;
+-  let parsed;
+-  try { parsed = parseGuardCommand(command, root, { platform: "linux" }); } catch { return null; }
+-  if (parsed?.parseStatus !== "accepted" || parsed.segments.length !== 1 || parsed.operators.length !== 0 || parsed.redirects.length !== 0) return null;
+-  const { executable, argv } = parsed.segments[0];
+-  if (basename(String(executable)) !== "rg" || !argv.includes(flag)) return null;
+-  const bare = argv.filter((word) => word !== flag);
+-  if (!isReadOnlyDiagnosticCommand([executable, ...bare.map(quote)].join(" "), root)) return null;
+-  return `with captured output rg numbers lines only with -n, so ${flag} only restates the default: drop this flag, the same read without it is admitted`;
+-}
+-
+ /**
+  * F9 (candidate 19): a short-flag cluster is refused where the same flags given one by one are admitted. C22B (2026-11-09): a cluster of boolean flags
+  * (`rg -ln`) is now admitted by the grammar itself, so this hint fires only for a cluster that holds a flag taking a value (`rg -nA 5`, split `-n -A 5`).
+@@ -188,8 +171,6 @@ export function clusterSpellingHint(command, flag, root) {
+   // interpreter program has no spelling that is admitted, so it is answered here first, with its cause and route, before the split-spelling probe below.
+   const inline = opaqueInterpreterHint(command, flag, root);
+   if (inline !== null) return inline;
+-  const noLineNumber = noLineNumberHint(command, flag, root);
+-  if (noLineNumber !== null) return noLineNumber;
+   if (typeof command !== "string" || typeof flag !== "string" || !/^-[A-Za-z]{2,}$/u.test(flag)) return null;
+   let parsed;
+   try { parsed = parseGuardCommand(command, root, { platform: "linux" }); } catch { return null; }
+diff --git a/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs b/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
+index 3ef85ec67..bc1d8922c 100644
+--- a/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
++++ b/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
+@@ -747,20 +747,21 @@ test("RCD35 (C73 S2): an rg filename filter over a directory outside the project
+   }
+ });
+ 
+-test("RCD36 (C73 S2): rg -N is refused with the one admitted spelling (the same read without it), and that read is admitted", async (t) => {
++// C73 R1 (S2 follow-up 1): restated from "refused with a drop-this-flag sentence" to the admitted verdict, because the rg flag table (guard-command-grammar-core.mjs SEARCH_BOOLEAN) now carries -N / --no-line-number;
++// the same restatement flips ROPT021 in read-option-operands.test.mjs. The sentence that told an agent to drop the flag is removed with the refusal it explained.
++test("RCD36 (C73 S2, restated by C73 R1): rg -N / --no-line-number are admitted before and after the bind and carry no hint; grep -N stays refused", async (t) => {
+   const project = governedProject(t, C73_FILES);
+-  assert.match(clusterSpellingHint("rg -o -N needle README.md", "-N", project) ?? "", /drop this flag/u);
+-  assert.match(clusterSpellingHint("rg --no-line-number needle README.md", "--no-line-number", project) ?? "", /drop this flag/u);
+-  assert.equal(clusterSpellingHint("ls -N docs", "-N", project), null, "the sentence is about rg only: another command's -N gets none");
+-  assert.doesNotMatch(String((await guardVerdict(project, "Bash", "ls -N docs")).stderr), /rg prints a line number/u);
++  assert.equal(clusterSpellingHint("rg -o -N needle README.md", "-N", project), null, "an admitted flag gets no hint");
++  assert.equal(clusterSpellingHint("ls -N docs", "-N", project), null, "another command's -N gets none");
++  assert.doesNotMatch(String((await guardVerdict(project, "Bash", "ls -N docs")).stderr), /drop this flag/u);
+   assert.equal(clusterSpellingHint("rg -n needle README.md", "-n", project), null, "an admitted flag gets no hint");
+-  for (const [command, bare] of [["rg -o -N needle README.md", "rg -o needle README.md"], ["rg -N needle docs", "rg needle docs"], ["rg --no-line-number needle README.md", "rg needle README.md"]]) {
++  for (const command of ["rg -o -N needle README.md", "rg -N needle docs", "rg --no-line-number needle README.md", "rg -n -N needle docs | head -5"]) {
+     for (const [state, result] of await guardBoth(project, command)) {
+-      assert.equal(result.exitCode, 2, `${state}: ${command} stays refused`);
+-      assert.match(String(result.stderr), /drop this flag/u, `${state}: ${command}`);
++      assert.equal(result.exitCode, 0, `${state}: ${command}\n${result.stderr}`);
++      assert.equal(String(result.stderr ?? ""), "", `${state}: ${command}`);
+     }
+-    for (const [state, result] of await guardBoth(project, bare)) assert.equal(result.exitCode, 0, `${state}: ${bare}`);
+   }
++  for (const [state, result] of await guardBoth(project, "grep -N needle README.md")) assert.equal(result.exitCode, 2, `${state}: grep has no -N, it stays refused`);
+ });
+ 
+ // Measured: the read of one configured key is admitted as `git config --get <key>`, with or without `-C <this root>`, before the bind too. The bare `git config <key>` (and its -C form) is NOT a
+@@ -836,3 +837,67 @@ test("RCD38 (C73 S2, P-A): the directory of the host-supplied transcript_path is
+   }
+   assert.equal((await verdict("Read", { file_path: join(home, ".claude", ".credentials.json") }, withPath)).exitCode, 2, "a credential file is never admitted");
+ });
++
++// C73 R1 (Codex Critic children, greenfield 2026-11-30): a pattern that starts with dashes needs the end-of-options separator. Measured through the real guard in both lifecycle states: the separator
++// directly before the pattern is already admitted for rg and for grep, so this is a pin ("not reproduced in this clone"), not a behaviour change.
++test("RCD39 (C73 R1): `--` directly before a dash-led pattern is admitted for rg and grep before and after the bind; without it the flag-looking pattern stays refused; the paths keep the read-scope rule", async (t) => {
++  const project = governedProject(t, { ...C73_FILES, "docs/b.md": "--verify-command\n" });
++  for (const command of ['rg -ln -- "--verify-command" docs src lib', "rg -ln -- '--verify-command' docs", 'rg -n -- "--verify-command" docs/b.md | head -5', 'grep -n -- "--verify-command" docs/b.md', 'grep -rn -- "--verify-command" docs src']) {
++    for (const [state, result] of await guardBoth(project, command)) {
++      assert.equal(result.exitCode, 0, `${state}: ${command}\n${result.stderr}`);
++      assert.equal(String(result.stderr ?? ""), "", `${state}: ${command}`);
++    }
++  }
++  for (const command of ['rg -ln "--verify-command" docs', 'grep -n "--verify-command" docs/b.md', 'rg -n -- "--verify-command" ../outside/.env']) {
++    for (const [state, result] of await guardBoth(project, command)) assert.equal(result.exitCode, 2, `${state}: ${command} stays refused`);
++  }
++});
++
++// C73 R1 (Codex Critic fa31 87-93): a reviewer compares the hash of a blob with a receipt. `sha256sum <path>` hashes the checked-out file, never an older revision or an arbitrary blob id.
++const C73_BLOB = "0123456789abcdef0123456789abcdef01234567";
++test("RCD40 (C73 R1): `git cat-file (blob|-p) <rev:path|id> | sha256sum[ -]` and `| shasum -a 256` are admitted before and after the bind; every other composition of the shape stays refused", async (t) => {
++  const project = governedProject(t, C73_FILES);
++  for (const command of ["git cat-file blob HEAD:README.md | sha256sum", `git cat-file blob ${C73_BLOB} | sha256sum`, "git cat-file -p HEAD:README.md | sha256sum -", `git cat-file blob ${C73_BLOB.slice(0, 7)} | shasum -a 256`,
++    "git --no-pager cat-file blob HEAD:docs/a.md | sha256sum", `git cat-file -p ${C73_BLOB} | shasum -a 256 -`]) {
++    for (const [state, result] of await guardBoth(project, command)) {
++      assert.equal(result.exitCode, 0, `${state}: ${command}\n${result.stderr}`);
++      assert.equal(String(result.stderr ?? ""), "", `${state}: ${command}`);
++    }
++  }
++  const refused = ["git cat-file blob HEAD:.env | sha256sum", "git cat-file blob HEAD:../x | sha256sum", "git cat-file blob HEAD:README.md | sha256sum -c", "git cat-file blob HEAD:README.md | sha256sum --check", "git cat-file blob HEAD:README.md | sha256sum README.md",
++    "git cat-file blob HEAD:README.md | shasum -a 1", "git cat-file blob HEAD:README.md | shasum -a 256 -c", "git cat-file blob HEAD:README.md | shasum", "git cat-file --batch | sha256sum", "git cat-file -e HEAD:README.md | sha256sum", "git cat-file -t HEAD:README.md | sha256sum",
++    "git cat-file blob HEAD:README.md README.md | sha256sum", "git cat-file blob | sha256sum", "git cat-file blob HEAD:README.md | sha256sum | head -3", "git cat-file blob HEAD:README.md | sha256sum > out.txt", "git cat-file blob HEAD:README.md | sha256sum 2>/dev/null",
++    "git -c core.pager=x cat-file blob HEAD:README.md | sha256sum", "git log | sha256sum", "cat README.md | sha256sum", "rg -n needle README.md | sha256sum", "git cat-file blob HEAD:README.md | md5sum", "git cat-file blob HEAD:README.md | tee x"];
++  for (const command of refused) {
++    for (const [state, result] of await guardBoth(project, command)) assert.equal(result.exitCode, 2, `${state}: ${command} stays refused`);
++  }
++  assert.equal(isReadOnlyDiagnosticCommand("sha256sum README.md", project), true, "the narrow hash form of a checked-out file is unchanged");
++});
++
++// C73 R1 (Codex Critic fa31 87): the inline program is NOT admitted by the push change in hooks/guard-push.mjs. Measured: before the bind the lifecycle guard refuses it by its own lane; after the bind the
++// lifecycle guard (a read-lane guard) does not judge it and the refusing lane is guard-push (pinned in hooks/guard-push-read-search.test.mjs, which keeps the refusal and drops the push claim).
++test("RCD42 (C73 R1): before the bind an inline interpreter program that reads a git object is refused by the lifecycle guard, and the refusal is no push refusal", async (t) => {
++  const project = governedProject(t, C73_FILES);
++  for (const command of [`python -c 'import subprocess; print(subprocess.check_output(["git","cat-file","blob","HEAD:README.md"]))'`, `node -e 'require("child_process").execSync("git cat-file blob HEAD:README.md")'`]) {
++    const result = await guardUnbound(project, "Bash", { command });
++    assert.equal(result.exitCode, 2, `unbound: ${command} stays refused\n${result.stderr}`);
++    assert.doesNotMatch(String(result.stderr), /HGO-NARROWER-PUSH|push target is not unambiguous|GUARD-PUSH/u, command);
++  }
++});
++
++// S2 follow-up 5: the refusal of a bare `git config <key>` names the admitted read; the C23 pin that the bare key stays refused is unchanged (hooks/guard-lifecycle-ready.test.mjs "C23 bootstrap-binding-required").
++test("RCD41 (C73 R1): the lifecycle refusal of a bare `git config <key>` names `git config --get <key>`, which is admitted; a write or another shape gets no such line", async (t) => {
++  const project = governedProject(t, C73_FILES);
++  for (const command of ["git config user.name", "git config user.email", `git -C ${project} config user.name`]) {
++    const refused = await guardUnbound(project, "Bash", { command });
++    assert.equal(refused.exitCode, 2, command);
++    const key = command.split(" ").at(-1);
++    assert.match(String(refused.stderr), new RegExp(`git config --get ${key.replace(".", "\\.")}`, "u"), `${command}: the refusal names the admitted read`);
++    assert.equal((await guardUnbound(project, "Bash", { command: `git config --get ${key}` })).exitCode, 0, `git config --get ${key} is the admitted read`);
++  }
++  for (const command of ["git config user.name Someone", "git config --unset user.name", "git config core.hooksPath x", "git config", "git config a b c"]) {
++    const refused = await guardUnbound(project, "Bash", { command });
++    assert.equal(refused.exitCode, 2, command);
++    assert.doesNotMatch(String(refused.stderr), /git config --get/u, `${command}: no read hint for a write or an unnamed key`);
++  }
++});
+diff --git a/plugins/pipeline-core/lib/guard/read-option-operands.test.mjs b/plugins/pipeline-core/lib/guard/read-option-operands.test.mjs
+index 59a62cf98..e36305911 100644
+--- a/plugins/pipeline-core/lib/guard/read-option-operands.test.mjs
++++ b/plugins/pipeline-core/lib/guard/read-option-operands.test.mjs
+@@ -87,12 +87,30 @@ add('ordinary exact in-root diagnostic remains admitted',()=>{
+  assert.equal(parse(command).parseStatus,'accepted');assert.equal(outsideLabel(command),false);
+  assert.equal(isReadOnlyDiagnosticCommand(command,project),true);
+ });
+-add('C73 S2: rg -N is a dash-led flag the shared rg option table does not carry, so it is no outside operand and stays unadmitted; the same read without it is admitted',()=>{
++add('C73 R1: rg -N / --no-line-number only restate the default line numbering, so they are admitted flags of rg (and only of rg); the same read without them stays admitted',()=>{
+  for(const flag of ['-N','--no-line-number']){
+   const command='rg -o '+flag+' needle scan.txt';
+   assert.equal(parse(command).parseStatus,'accepted');assert.equal(outsideLabel(command),false);
+-  assert.equal(isReadOnlyDiagnosticCommand(command,project),false,'the flag is refused by lib/guard-command-grammar-core.mjs SEARCH_BOOLEAN (follow-up), never admitted here');
++  assert.equal(isReadOnlyDiagnosticCommand(command,project),true,flag+' is in the rg flag table (lib/guard-command-grammar-core.mjs SEARCH_BOOLEAN)');
++  assert.equal(isReadOnlyDiagnosticCommand('rg '+flag+' needle scan.txt | head -3',project),true,flag+' in the rg-to-head pipeline');
++  assert.equal(isReadOnlyDiagnosticCommand('rg '+flag+' '+flag+' needle scan.txt',project),false,'a repeated flag stays refused like any repeated rg flag');
++  assert.equal(isReadOnlyDiagnosticCommand('rg '+flag+' needle ../outside/options.txt',project),true,'the outside file is judged by the read-scope rule, not by the flag (D96 admits an ordinary outside file)');
++  assert.equal(isReadOnlyDiagnosticCommand('rg '+flag+' needle ../outside/.env',project),false,'a credentials path stays refused with the flag');
+  }
+  assert.equal(isReadOnlyDiagnosticCommand('rg -o needle scan.txt',project),true);
++ for(const command of ['grep -N needle scan.txt','grep --no-line-number needle scan.txt'])assert.equal(isReadOnlyDiagnosticCommand(command,project),false,command+': the flag belongs to rg, grep does not carry it');
++});
++add('C73 R1: the end-of-options separator directly before a pattern that starts with dashes is admitted for rg and grep; the operand after it is the pattern, never a flag, and the paths after it keep the read-scope rule',()=>{
++ for(const command of ['rg -ln -- "--needle" scan.txt','rg -n -- "--needle" scan.txt options.txt','rg -n -- --needle scan.txt','rg -n -- "--needle" scan.txt | head -3','grep -n -- "--needle" scan.txt','grep -rn -- "--needle" .','grep -ln -- "--needle" scan.txt'])
++  assert.equal(isReadOnlyDiagnosticCommand(command,project),true,command);
++ // the pattern is data: a flag-looking pattern never turns into an option, so --pre / --hidden / --ignore-file after the separator are a pattern, not a flag
++ for(const pattern of ['--pre','--hidden','--ignore-file'])assert.equal(isReadOnlyDiagnosticCommand('rg -n -- '+pattern+' scan.txt',project),true,pattern+' after the separator is the pattern');
++ // ... and it is the ONLY operand the separator turns into a pattern: a second pattern or a path-less call is still refused
++ for(const command of ['rg --pre cat -- "--needle" scan.txt','rg --hidden -- "--needle" scan.txt','grep -n -- "--needle"','grep -n -- scan.txt'])
++  assert.equal(isReadOnlyDiagnosticCommand(command,project),false,command);
++ // the paths after the separator are judged exactly as before (an outside file is the D96 rule; credentials stay refused)
++ assert.equal(isReadOnlyDiagnosticCommand('rg -n -- "--needle" ../outside/.env',project),false);
++ assert.equal(isReadOnlyDiagnosticCommand('grep -n -- "--needle" ../outside/.env',project),false);
++ assert.equal(isReadOnlyDiagnosticCommand('rg -n -- "--needle" ../outside/options.txt',project),true);
+ });
+ registerTestCaseCompletion({cases,fd:process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD===undefined?3:Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD),maxBytes:65536});
+diff --git a/plugins/pipeline-core/lib/guard/shell-grammar-core-1.mjs b/plugins/pipeline-core/lib/guard/shell-grammar-core-1.mjs
+index c3cdb6eb0..78859a3e4 100644
+--- a/plugins/pipeline-core/lib/guard/shell-grammar-core-1.mjs
++++ b/plugins/pipeline-core/lib/guard/shell-grammar-core-1.mjs
+@@ -340,7 +340,29 @@ export function isBoundedCatPipeline(parsed, root, extraRoots = []) {
+  * (no grep sink for git -- out of this dispatch's scope), same canonical 1..500 bound, same
+  * optional trailing `2>/dev/null`.
+  */
++// C73 R1 (Codex Critic fa31 87-93): a reviewer compares the hash of one blob with a receipt. `sha256sum <path>` hashes only the checked-out file, never an older revision or a blob id, so the one
++// bounded shape `git [--no-pager] cat-file (blob|-p) <object> | sha256sum [-]` / `| shasum -a 256 [-]` is a read: the source prints one object the repository already holds (a 7..40 digit id, or
++// `<rev>:<path>` through the SAME contained-object checks as the git-show lane, so a hidden, dash-led or escaping path stays refused) and the sink prints a digest of that stdout. Exactly two
++// segments, no redirect (not even 2>/dev/null), no other cat-file mode (--batch, -e, -t, --textconv ...), no git option but --no-pager, no hash flag but `-a 256` and the stdin dash (so -c / --check
++// never reads a file), and exact executable names, never a project script of the same basename.
++const GIT_BLOB_ID = /^[0-9a-fA-F]{7,40}$/u;
++function isGitBlobHashSink({ executable, argv }) {
++  if (executable === "sha256sum") return argv.length === 0 || (argv.length === 1 && argv[0] === "-");
++  return executable === "shasum" && (argv.length === 2 || (argv.length === 3 && argv[2] === "-")) && argv[0] === "-a" && argv[1] === "256";
++}
++
++function isGitBlobHashPipeline(parsed, root) {
++  if (parsed.dialect === "windows-readonly-pipeline" || parsed.redirects.length !== 0) return false;
++  const [source, sink] = parsed.segments;
++  if (source.executable !== "git" || !isGitBlobHashSink(sink)) return false;
++  const args = source.argv[0] === "--no-pager" ? source.argv.slice(1) : source.argv;
++  return args.length === 3 && args[0] === "cat-file" && (args[1] === "blob" || args[1] === "-p")
++    && (GIT_BLOB_ID.test(args[2]) || isContainedGitObjectSpec(args[2], root));
++}
++
+ export function isBoundedGitPipeline(parsed, root, extraRoots = BOUNDED_PIPELINE_ADDITIONAL_ROOTS) {
++  if (parsed?.parseStatus === "accepted" && parsed.segments.length === 2 && parsed.operators.length === 1
++    && parsed.operators[0].operator === "|" && isGitBlobHashPipeline(parsed, root)) return true;
+   if (!parsed || parsed.parseStatus !== "accepted"
+     || parsed.segments.length !== 2
+     || parsed.operators.length !== 1

@@ -1,0 +1,20 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c73-r1 plugins/pipeline-core/lib/guard/read-option-operands.test.mjs
+label: red-read-option-operands
+exitCode: 0
+head: 0d738cab38c6e798f7bcaffac3c9181c28afcc1d
+tree: 654c0cbab2050f7308bcb3517b63dd7711de5856
+dirty: true
+--- stdout ---
+✖ ROPT021 C73 R1: rg -N / --no-line-number only restate the default line numbering, so they are admitted flags of rg (and only of rg); the same read without them stays admitted (0.834702ms)
+✖ failing tests:
+✖ ROPT021 C73 R1: rg -N / --no-line-number only restate the default line numbering, so they are admitted flags of rg (and only of rg); the same read without them stays admitted (0.834702ms)
+  AssertionError [ERR_ASSERTION]: -N is in the rg flag table (lib/guard-command-grammar-core.mjs SEARCH_BOOLEAN)
+    actual: false,
+    expected: true,
+ℹ tests 22
+ℹ pass 21
+ℹ fail 1
+ℹ skipped 0
+exit 1
+
+--- stderr ---
