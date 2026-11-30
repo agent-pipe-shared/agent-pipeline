@@ -793,6 +793,9 @@ try {
     .filter((name) => name !== "createWriteStream")
     .map((name) => name.replace(/Sync$/u, ""));
 
+  const HARDENED_READ_ONLY_FD = "lib/hardened-read-only-fd.mjs";
+  const OPEN_WORD = /\bopenSync\b/gu;
+
   function importsFsPromises(source) {
     return /from\s+["']node:fs\/promises["']/u.test(source) || /from\s+["']fs\/promises["']/u.test(source);
   }
@@ -847,7 +850,8 @@ try {
       const visited = walkPluginLocalSource(entryPath, PLUGIN_ROOT);
       assert.ok(visited.length > 0, `no source found for ${entry.path}`);
       for (const { path: filePath, source } of visited) {
-        for (const api of FORBIDDEN_WRITE_APIS) {
+        // C72 W6-DC2: the one hardened read-only open file is admitted for the open-call word only while GST33c's proof holds for its bytes.
+        for (const api of forbiddenApisFor(relative(PLUGIN_ROOT, filePath).replaceAll("\\", "/"), source)) {
           assert.doesNotMatch(source, new RegExp(`\\b${api}\\b`, "u"), `${filePath} calls forbidden write API ${api}`);
         }
         if (importsFsPromises(source)) {
@@ -867,6 +871,67 @@ try {
       assert.match(entry.due, /^\d{4}-\d{2}-\d{2}$/u, `${relPath} needs an ISO due date`);
       assert.ok(Date.now() < Date.parse(`${entry.due}T00:00:00Z`), `${relPath}: the accepted exception expired on ${entry.due}; finish the decoupling cascade or take a new PO decision`);
     }
+  });
+
+  // C72 W6-DC2: the one hardened read-only file open is machine-proven, not excepted. `lib/hardened-read-only-fd.mjs` is the only file
+  // the GST33 walk lets hold the open-call word, and only while this proof holds: exactly one open call (plus its import), exactly two
+  // arguments, the flag built only from O_RDONLY and O_NOFOLLOW, and no other forbidden write API.
+  function hardenedReadOnlyOpenProblems(source) {
+    const problems = [];
+    for (const api of FORBIDDEN_WRITE_APIS) {
+      if (api !== "openSync" && new RegExp(`\\b${api}\\b`, "u").test(source)) problems.push(`calls forbidden write API ${api}`);
+    }
+    if (importsFsPromises(source)) problems.push("imports node:fs/promises");
+    const code = source.split("\n").filter((line) => !/^\s*(?:\/\/|\/\*|\*)/u.test(line)).join("\n");
+    const mentions = source.match(OPEN_WORD) ?? [];
+    const imports = code.match(/\bimport\s*\{[^}]*\bopenSync\b[^}]*\}\s*from\s*["']node:fs["']/gu) ?? [];
+    const calls = [...code.matchAll(/\bopenSync\s*\(/gu)];
+    if (calls.length !== 1) { problems.push(`holds ${calls.length} open calls, not exactly one`); return problems; }
+    if (imports.length !== 1 || mentions.length !== 2) problems.push("the open-call word appears outside its one import and its one call");
+    let depth = 0, index = calls[0].index + calls[0][0].length - 1, start = index + 1, end = -1;
+    const args = [];
+    for (; index < code.length; index += 1) {
+      const char = code[index];
+      if (char === "(") depth += 1;
+      else if (char === ")") { depth -= 1; if (depth === 0) { end = index; break; } }
+      else if (char === "," && depth === 1) { args.push(code.slice(start, index)); start = index + 1; }
+    }
+    if (end === -1) { problems.push("the open call is not closed"); return problems; }
+    args.push(code.slice(start, end));
+    if (args.length !== 2) { problems.push(`the open call has ${args.length} arguments, not exactly path and flag`); return problems; }
+    const flag = args[1];
+    if (!/\bconstants\.O_RDONLY\b/u.test(flag)) problems.push("the open flag does not contain O_RDONLY");
+    const rest = flag.replace(/\bconstants\.O_RDONLY\b/gu, "").replace(/\bconstants\.O_NOFOLLOW\b/gu, "").replace(/\?\?|[|()0\s]/gu, "");
+    if (rest !== "") problems.push(`the open flag holds more than O_RDONLY and O_NOFOLLOW: ${rest}`);
+    return problems;
+  }
+  function forbiddenApisFor(relPath, source) {
+    const proven = relPath === HARDENED_READ_ONLY_FD && hardenedReadOnlyOpenProblems(source).length === 0;
+    return proven ? FORBIDDEN_WRITE_APIS.filter((api) => api !== "openSync") : FORBIDDEN_WRITE_APIS;
+  }
+
+  check("GST33c lib/hardened-read-only-fd.mjs holds exactly one open call, built from O_RDONLY and O_NOFOLLOW only, and no other write API; a wider flag fails", () => {
+    const file = join(PLUGIN_ROOT, HARDENED_READ_ONLY_FD);
+    assert.ok(existsSync(file), `${HARDENED_READ_ONLY_FD} must exist: it is the one module that holds the read-only no-follow open`);
+    const source = readFileSync(file, "utf8");
+    assert.deepEqual(hardenedReadOnlyOpenProblems(source), [], `${HARDENED_READ_ONLY_FD} breaks the read-only open proof`);
+    assert.match(source, /constants\.O_RDONLY\s*\|\s*\(constants\.O_NOFOLLOW \?\? 0\)/u, "the real flag must stay O_RDONLY | (O_NOFOLLOW ?? 0)");
+    for (const flag of ["O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC", "O_APPEND"]) {
+      for (const [label, variant] of [
+        ["added to the flag", source.replace("constants.O_RDONLY | ", `constants.O_RDONLY | constants.${flag} | `)],
+        ["replacing O_RDONLY", source.replace("constants.O_RDONLY", `constants.${flag}`)],
+        ["replacing O_NOFOLLOW", source.replace("constants.O_NOFOLLOW", `constants.${flag}`)],
+      ]) {
+        assert.notEqual(variant, source, `fixture ${flag} ${label} must change the source`);
+        assert.notDeepEqual(hardenedReadOnlyOpenProblems(variant), [], `a flag holding ${flag} (${label}) must fail the proof`);
+      }
+    }
+    assert.notDeepEqual(hardenedReadOnlyOpenProblems(source.replace(/openSync\(path, [^\n]*\);/u, "openSync(path, flag, 0o600);")), [], "a variable flag with a mode must fail the proof");
+    assert.notDeepEqual(hardenedReadOnlyOpenProblems(`${source}\nexport const again = () => openSync(path, constants.O_RDONLY);\n`), [], "a second open call must fail the proof");
+    assert.notDeepEqual(hardenedReadOnlyOpenProblems(`${source}\nwriteFileSync(path, "x");\n`), [], "another write API must fail the proof");
+    assert.deepEqual(forbiddenApisFor("lib/other.mjs", source), FORBIDDEN_WRITE_APIS, "no other file is ever admitted to hold the open call");
+    assert.ok(!forbiddenApisFor(HARDENED_READ_ONLY_FD, source).includes("openSync"), "the proven file alone is admitted");
+    assert.ok(forbiddenApisFor(HARDENED_READ_ONLY_FD, source.replace("constants.O_RDONLY", "constants.O_RDWR")).includes("openSync"), "an unproven copy of the file is not admitted");
   });
 
   check("GST34 the exact preflight command is admitted for every declared gate-strength path", () => {

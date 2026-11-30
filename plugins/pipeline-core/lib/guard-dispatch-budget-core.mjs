@@ -3,12 +3,15 @@
 // authenticated launch-observation bridge needs (git common dir, parent dispatch tool-use id, caller identity, the owner registry and its
 // snapshot reads). The hook imports from here and re-exports every name it exported before; lib code imports THIS file, never the hook.
 // Only a leading `export ` was added where the hook's residue (createControlledDispatchBudgetLaunchOwner, the evaluator) uses a name.
-import { constants, closeSync, existsSync, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { isAbsolute, join, parse, resolve, sep } from "node:path";
-import { readAgentMaxTurns } from "./dispatch-budget-binding.mjs";
+import { isAbsolute, join } from "node:path";
+import { readAgentMaxTurns } from "./dispatch-budget-binding-read.mjs";
 import { classifyDispatchBudgetCaller, decideDispatchBudgetCall, dispatchWorkingCap, effectiveDispatchWorkingCap, validateGrantRecord } from "./dispatch-budget-core.mjs";
+// C72 W6-DC2: the hardened read-only open and its three helpers live in one proven module; every name stays exported from here.
+import { launchCanonical, launchError, launchPhysical, launchRead } from "./hardened-read-only-fd.mjs";
+export { launchCanonical, launchError, launchPhysical, launchRead };
 
 /** `git rev-parse --path-format=absolute --git-common-dir`, or null if it cannot be resolved. */
 export function resolveGitCommonDir(rootDir, dependencies = {}) {
@@ -121,51 +124,15 @@ export function resolveParentDispatchToolUseId(input, identity, dependencies = {
 export const launchOwners = new WeakMap();
 let activeUnitLaunchOwner = null;
 
-export function launchError(code) { const error = new Error(code); error.code = code; return error; }
 export function launchFailure(code, status = "refused") { return { ok: false, status, code }; }
 export function launchHash(bytes) { return createHash("sha256").update(bytes).digest("hex"); }
-export function launchCanonical(value) {
-  if (Array.isArray(value)) return `[${value.map(launchCanonical).join(",")}]`;
-  if (value !== null && typeof value === "object") return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${launchCanonical(value[key])}`).join(",")}}`;
-  return JSON.stringify(value);
-}
 export function launchExact(value, keys) {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     && Object.keys(value).sort().join(",") === [...keys].sort().join(",");
 }
-export function launchPhysical(path, directory = false) {
-  if (typeof path !== "string" || !isAbsolute(path) || resolve(path) !== path) throw launchError("DBLO-ROOT-BINDING");
-  let cursor = parse(path).root;
-  for (const name of path.slice(cursor.length).split(sep).filter(Boolean)) {
-    cursor = join(cursor, name);
-    const stat = lstatSync(cursor);
-    if (stat.isSymbolicLink() || (cursor !== path && !stat.isDirectory())) throw launchError("DBLO-ROOT-BINDING");
-  }
-  const stat = lstatSync(path);
-  if (directory ? !stat.isDirectory() : !stat.isFile()) throw launchError("DBLO-ROOT-BINDING");
-  return stat;
-}
-function launchIdentity(stat) {
-  return { dev: stat.dev, ino: stat.ino, mode: stat.mode, size: stat.size, nlink: stat.nlink, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs };
-}
 export function launchDirectoryIdentity(stat) { return { dev: stat.dev, ino: stat.ino, mode: stat.mode }; }
 export function launchSame(a, b) {
   return a === null || b === null ? a === b : launchCanonical(a.identity) === launchCanonical(b.identity) && a.bytes.equals(b.bytes);
-}
-export function launchRead(path, limit = 65536) {
-  let before;
-  try { before = launchPhysical(path); }
-  catch (error) { if (error?.code === "ENOENT") return null; throw error; }
-  if (before.nlink !== 1 || before.size > limit || before.size < 0) throw launchError("DBLO-SNAPSHOT-DRIFT");
-  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-  try {
-    const opened = fstatSync(fd);
-    if (!opened.isFile() || launchCanonical(launchIdentity(before)) !== launchCanonical(launchIdentity(opened))) throw launchError("DBLO-SNAPSHOT-DRIFT");
-    const bytes = readFileSync(fd);
-    const after = launchPhysical(path);
-    if (bytes.length !== before.size || launchCanonical(launchIdentity(before)) !== launchCanonical(launchIdentity(after))) throw launchError("DBLO-SNAPSHOT-DRIFT");
-    return { bytes, identity: launchIdentity(after) };
-  } finally { closeSync(fd); }
 }
 export function launchLockAbsent(owner) {
   for (const path of [`${owner.paths.counter}.binding.lock`, `${owner.paths.counter}.binding.lock.recovery`, `${owner.paths.pending}.lock`]) {
