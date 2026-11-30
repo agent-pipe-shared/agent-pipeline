@@ -523,3 +523,68 @@ test("C72 W1-B: --manifest is refused naming --wave <manifest file>, and the mis
   assert.ok(parsed.errors.some((error) => /--manifest/u.test(error) && /--wave <manifest file>/u.test(error)), parsed.errors.join("; "));
   assert.equal(parseArgs(["plan", "--root", "r", "--wave", "scratch/w.json"]).wave, "scratch/w.json", "the working spelling is unchanged");
 });
+
+// C72 W4-S3 item 7a (AC-264 fresh bounded attempt): a stop that did not commit keeps the child's hand-back in its stop-failure record; a member the manifest gives no hand-back path
+// lands through the record route from that text. Nothing new is stored: the text comes from the record the stop already wrote.
+const diagnosticsDir = (root) => join(commonDir(root), "agent-pipeline", "run", "native-goldfish-host-diagnostics");
+const stopFailureRecord = (root, id, extra = {}, name = `stop-failure-${"a".repeat(32)}.json`) => {
+  mkdirSync(diagnosticsDir(root), { recursive: true });
+  writeFileSync(join(diagnosticsDir(root), name), `${JSON.stringify({ schema: "pipeline.native-goldfish-host-stop-failure.v1", dispatchId: id, toolUseId: "t", status: "recovery-required",
+    code: "NATIVE-HOST-COMMIT-PATH-MISMATCH", stage: null, reason: null, commit: null, observedAt: new Date().toISOString(), ...extra })}\n`);
+};
+function recordedHandbackWave() {
+  const f = fixture(["RH"]);
+  briefing(f.root, f.base, "RH");
+  const text = readFileSync(join(f.root, "scratch/handback-RH.txt"), "utf8");
+  rmSync(join(f.root, "scratch/handback-RH.txt"));
+  outcome(f.root, "RH", "recovery-required", "NGHF-FIXTURE-CODE");
+  write(f.root, "allowed/RH.txt", "result of RH\n");
+  manifest(f.root, [{ dispatchId: "RH", briefing: "scratch/briefing-RH.md" }]);
+  return { ...f, text };
+}
+
+test("C72 W4-S3 7a: plan reads the recorded hand-back of a stop-failed member with no manifest path (digest-bound, nothing written); a record of another dispatch, a non-text value or no record changes nothing", () => {
+  const { root, text } = recordedHandbackWave();
+  try {
+    const bare = plan(root);
+    assert.equal(bare.json.status, "ready", bare.stdout);
+    assert.doesNotMatch(byId(bare.json, "RH").next, /--handback/u, "no recorded hand-back: the plan is as before");
+    stopFailureRecord(root, "SOMEONE-ELSE", { handback: text });
+    stopFailureRecord(root, "RH", { handback: 42 }, `stop-failure-${"b".repeat(32)}.json`);
+    assert.equal(plan(root).json.waveSha256, bare.json.waveSha256, "a foreign or non-text record changes nothing");
+    stopFailureRecord(root, "RH", { handback: text }, `stop-failure-${"c".repeat(32)}.json`);
+    const before = snapshot(root);
+    const read = plan(root);
+    assert.equal(snapshot(root), before, "plan writes nothing, not even the hand-back file");
+    assert.equal(read.json.status, "ready", read.stdout);
+    assert.equal(byId(read.json, "RH").class, "stop-failed");
+    assert.match(byId(read.json, "RH").next, /--briefing scratch\/briefing-RH\.md --handback scratch\/handback-RH\.txt/u);
+    assert.notEqual(read.json.waveSha256, bare.json.waveSha256, "the recorded text is bound by the wave digest");
+    stopFailureRecord(root, "RH", { handback: `${text}more\n` }, `stop-failure-${"c".repeat(32)}.json`);
+    assert.notEqual(plan(root).json.waveSha256, read.json.waveSha256, "another text, another digest");
+  } finally { cleanup(root); }
+});
+
+test("C72 W4-S3 7a: apply lands that member through the record route from the recorded hand-back and writes the file the recovery route reads; an existing file with other bytes is refused", () => {
+  const { root, base, text } = recordedHandbackWave();
+  try {
+    stopFailureRecord(root, "RH", { handback: text });
+    const r = applyWave(root);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.deepEqual(r.json.members.map((m) => [m.dispatchId, m.class, m.result, m.evidence]), [["RH", "stop-failed", "landed", "attested"]], r.stdout);
+    assert.equal(readFileSync(join(root, "scratch/handback-RH.txt"), "utf8"), text);
+    assert.equal(commitsSince(root, base), 1);
+    assert.equal(record(root, "RH").attestation.assurance, "orchestrator-attested");
+  } finally { cleanup(root); }
+  const other = recordedHandbackWave();
+  try {
+    stopFailureRecord(other.root, "RH", { handback: other.text });
+    write(other.root, "scratch/handback-RH.txt", "some other text\n");
+    const r = applyWave(other.root);
+    assert.equal(r.status, 2, r.stdout);
+    assert.equal(r.json.members[0].result, "refused");
+    assert.equal(r.json.members[0].code, "LW-HANDBACK-FILE-DIFFERS");
+    assert.equal(commitsSince(other.root, other.base), 0, "nothing landed");
+    assert.equal(readFileSync(join(other.root, "scratch/handback-RH.txt"), "utf8"), "some other text\n", "the file is never overwritten");
+  } finally { cleanup(other.root); }
+});

@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { isSafeTaskId } from "./dispatch-record.mjs";
+import { isOwnRedEvidencePath } from "./dispatch-briefing-build.mjs";
 import { AGY_HOST_OBSERVED_TRAILER, AGY_FAMILY_HOST_OBSERVED_TRAILER } from "./agy-host-observed-receipt.mjs";
 import { commitTypeFindings, finishedCommitMessageFindings } from "./commit-message-policy.mjs";
 import { agyHostGitEnvironment, assessAgyHostCommit, declaredGenerated, assessSourceOwnedNativeHostCommit, inspectSourceOwnedNativeConcurrentAdmission } from "./agy-host-commit-admission.mjs";
@@ -157,7 +158,13 @@ function commitAdmittedReturn({ baseline, final, allowedPaths, evidencePaths, ta
     || finishedCommitMessageFindings(message, { requireMarker: true, requireDispatch: true }).findings.length > 0) {
     return fail(code("HOST-COMMIT-MESSAGE"));
   }
-  if (git(root, ["--literal-pathspecs", "add", "-A", "--", ...admitted.paths], spawn) === null) return fail(code("HOST-COMMIT-STAGE-FAILED"));
+  // C72 W4-S3 (item 1): the ignored own RED evidence file is the one path staged with `add -f`, and only the literal of THIS dispatch (the id the commit is made for);
+  // every other path keeps the plain `add -A`, which refuses an ignored path.
+  const forced = admitted.ignoredPaths ?? [];
+  if (forced.length > 1 || forced.some((path) => !isOwnRedEvidencePath(path, taskId) || !admitted.paths.includes(path))) return fail(code("HOST-COMMIT-INPUT"));
+  const plain = admitted.paths.filter((path) => !forced.includes(path));
+  if (plain.length > 0 && git(root, ["--literal-pathspecs", "add", "-A", "--", ...plain], spawn) === null) return fail(code("HOST-COMMIT-STAGE-FAILED"));
+  if (forced.length > 0 && git(root, ["--literal-pathspecs", "add", "-f", "--", ...forced], spawn) === null) return fail(code("HOST-COMMIT-STAGE-FAILED"));
   const staged = paths(git(root, ["diff", "--cached", "--name-only", "-z"], spawn));
   const unstaged = paths(git(root, ["diff", "--name-only", "-z"], spawn));
   if (staged === null || unstaged === null || !same(staged, admitted.paths) || unstaged.some(path=>!nativePlan?.foreignPaths.includes(path)&&!declaredGenerated(path,baseline.generatedPaths??[],allowedPaths))) { // C67 TC2W: a declared generated path is never drift (and never staged: it is not in admitted.paths)

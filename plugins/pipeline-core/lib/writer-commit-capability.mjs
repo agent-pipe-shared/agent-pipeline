@@ -20,8 +20,9 @@
  */
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
+import { criticDispositionAddendumPath } from "./critic-disposition-addendum.mjs";
 import { gateStrengthRuleFor } from "./guard-gate-strength-core.mjs";
 import { ensureHardenedPrivateDirectory } from "./hardened-private-directory.mjs";
 import { loadShippedProtectedBaseline } from "./protected-baseline.mjs";
@@ -43,6 +44,39 @@ function writerCommitError(code, message, heal) {
 
 const quoted = (path) => (/^[\w./@+=-]+$/u.test(path) ? path : JSON.stringify(path));
 const commitSubject = (writer) => `chore(pipeline): commit the ${String(writer).split(/\s+/u).filter(Boolean).pop()?.replace(/\.mjs$/u, "") ?? "writer"} output`;
+
+/**
+ * C72 W4-S3 (C25, AC-264 fresh bounded attempt): the closed list of writer output that lies under the git-IGNORED root `evidence/` folder. No status listing shows such a file, so the plain
+ * `git add` of a commit route never saw it and every one needed a hand commit with `add -f`. Each entry names the writer and the exact path shape; `commit-pipeline-owned.mjs` stages exactly
+ * the files this list recognises with `add -f`, and every other ignored path stays refused. One writer today: `dispatch-record-write.mjs --critic-addendum`
+ * (`criticDispositionAddendumPath`: `evidence/dispatch-critic-addendum-<task id>.json`).
+ */
+const MAX_IGNORED_OUTPUT_BYTES = 1024 * 1024;
+export const IGNORED_WRITER_OUTPUTS = Object.freeze([Object.freeze({
+  writer: "dispatch-record-write.mjs --critic-addendum", pathShape: "evidence/dispatch-critic-addendum-<task id>.json", schema: "pipeline.critic-disposition-addendum.v1",
+  idOf(path) {
+    const id = /^evidence\/dispatch-critic-addendum-([^/]+)\.json$/u.exec(path)?.[1];
+    if (id === undefined) return null;
+    try { return criticDispositionAddendumPath(id) === path ? id : null; } catch { return null; }
+  },
+})]);
+export function isIgnoredWriterOutputPath(path) { return typeof path === "string" && IGNORED_WRITER_OUTPUTS.some((entry) => entry.idOf(path) !== null); }
+/** Of `listed` (repository-relative, ignored, untracked), the files the closed list recognises that are regular, unlinked, bounded and carry the writer's own object for that path. Sorted. */
+export function ignoredWriterOutputs(root, listed) {
+  const found = [];
+  for (const path of [...new Set(listed)].sort()) {
+    const entry = IGNORED_WRITER_OUTPUTS.find((candidate) => candidate.idOf(path) !== null);
+    if (entry === undefined) continue;
+    try {
+      const file = resolve(root, path);
+      const stat = lstatSync(file);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size === 0 || stat.size > MAX_IGNORED_OUTPUT_BYTES) continue;
+      const value = JSON.parse(readFileSync(file, "utf8"));
+      if (value?.schema === entry.schema && value.taskId === entry.idOf(path)) found.push(path);
+    } catch { /* unreadable or not the writer's object: left alone */ }
+  }
+  return found;
+}
 
 /** The exact commit that publishes `paths`, as the next step a writer prints. */
 export function writerCommitSteps(paths, message) {

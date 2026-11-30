@@ -34,6 +34,7 @@ import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+import { readNativeGoldfishStopHandback } from "../lib/native-goldfish-host-finalizer.mjs";
 import { hostCommitWaitCommand, readNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
 import { runningGoldfishDispatches, scopesTouch } from "../lib/running-goldfish-scope.mjs";
 import { runRoutineRepair } from "../lib/routine-repair.mjs";
@@ -136,9 +137,12 @@ const attestedRecord = (root, id) => {
 };
 
 /** The stop outcome of the newest attempt: not older than the pending state of this id, and a recorded commit must lie in candidate..HEAD (a reused id never earns host-observed). */
-function stopOutcome(root, commonDir, id, candidate) {
+function pendingAfter(commonDir, id) {
   const created = Math.max(0, ...readPendingBindings(commonDir).filter((p) => p.dispatchId === id).map((p) => p.createdAtMs));
-  const stop = readNativeGoldfishStopOutcome({ commonDir, dispatchId: id, after: created > 0 ? new Date(created).toISOString() : EPOCH });
+  return created > 0 ? new Date(created).toISOString() : EPOCH;
+}
+function stopOutcome(root, commonDir, id, candidate) {
+  const stop = readNativeGoldfishStopOutcome({ commonDir, dispatchId: id, after: pendingAfter(commonDir, id) });
   if (stop?.status !== "authored-commit-recorded") return stop;
   return OID.test(stop.commit ?? "") && stop.commit !== candidate && isAncestor(root, candidate, stop.commit) && isAncestor(root, stop.commit, "HEAD") ? stop : null;
 }
@@ -163,6 +167,10 @@ function classify({ root, commonDir, member, running }) {
   if (member.branch !== undefined && BRANCH.test(member.branch)) { const tip = git(root, ["rev-parse", "--verify", "--quiet", `refs/heads/${member.branch}^{commit}`]); facts.tip = tip.ok ? tip.out.trim() : null; }
   const recover = (verb) => command(RECOVER, verb, "--root", root, "--dispatch-id", id, ...(handbackRel === null ? [] : ["--briefing", briefing.rel, "--handback", handbackRel]));
   const stop = stopOutcome(root, commonDir, id, block.candidateCommit);
+  // C72 W4-S3 (item 7a): no hand-back path in the manifest, and the stop did not commit: the hand-back text the stop kept in its own stop-failure record stands in for the file (apply writes it; plan writes nothing).
+  const recorded = member.handback === undefined && stop !== null && stop.status !== "authored-commit-recorded" && stop.status !== "checkpoint-recorded"
+    ? readNativeGoldfishStopHandback({ commonDir, dispatchId: id, after: pendingAfter(commonDir, id) }) : null;
+  if (recorded !== null) { handbackRel = `scratch/handback-${id}.txt`; Object.assign(facts, { handbackSha256: sha(recorded), handback: handbackRel, handbackText: recorded }); }
   const landed = findLandedCommit(root, id, block.candidateCommit);
   const record = attestedRecord(root, id);
   const evidence = stop?.status === "authored-commit-recorded" ? "host-observed" : record.attested ? "attested" : "none";
@@ -170,7 +178,7 @@ function classify({ root, commonDir, member, running }) {
   if (stop?.status === "authored-commit-recorded") return done("host-committed", `none: host commit ${stop.commit.slice(0, 12)} is in`);
   if (landed !== null) return done("already-landed", `none: landed in ${landed.slice(0, 12)}${record.present || handbackRel === null ? "" : `; write the missing record with ${recover("plan")}`}`);
   if (stop?.status === "checkpoint-recorded") return done("checkpoint", `budget checkpoint, nothing committed: continue the child, cancel it, or land its diff with ${recover("plan")}`);
-  if (stop !== null) return done("stop-failed", `${stop.code}: ${recover("plan")}`);
+  if (stop !== null) return done("stop-failed", `${stop.code}: ${recorded === null ? "" : `apply writes the hand-back the stop recorded to ${handbackRel}, then `}${recover("plan")}`);
   if (running.some((entry) => entry.dispatchId === id)) return done("still-running", hostCommitWaitCommand({ root, dispatchId: id, after: new Date().toISOString() }) ?? `wait for ${id} to stop (wait-host-commit.mjs)`);
   if (member.branch !== undefined) {
     const planned = integratePlan({ root, branch: member.branch, allowed: block.allowedPaths, expect: null });
@@ -236,7 +244,16 @@ const attestedIn = (value) => value?.record?.kind === "orchestrator-attested" &&
 
 /** checkpoint / stop-failed with a diff: the recovery route's own plan, then its apply with the digest that plan printed (the record route when a hand-back is named). */
 function landByRecover(root, d) {
-  const f = d.facts, options = { root, dispatchId: d.dispatchId, allowed: f.handback === null ? f.allowedPaths : [], paths: [], expect: null,
+  const f = d.facts;
+  if (typeof f.handbackText === "string") {
+    // The hand-back came from the stop's own record: the recovery route reads a file, so write exactly those bytes once; a file already there with other bytes is never overwritten.
+    try {
+      const target = join(root, f.handback);
+      if (!existsSync(target)) { mkdirSync(join(root, "scratch"), { recursive: true }); writeFileSync(target, f.handbackText, "utf8"); }
+      else if (readFileSync(target, "utf8") !== f.handbackText) return failed("LW-HANDBACK-FILE-DIFFERS", `${f.handback} holds other bytes than the hand-back the stop recorded; move it away or name it in the manifest`);
+    } catch (error) { return failed("LW-INPUT-UNREADABLE", `${f.handback}: ${String(error?.message ?? error).split("\n")[0].slice(0, 160)}`); }
+  }
+  const options = { root, dispatchId: d.dispatchId, allowed: f.handback === null ? f.allowedPaths : [], paths: [], expect: null,
     briefing: f.handback === null ? null : f.briefing, handback: f.handback };
   const planned = recoverPlan(options);
   if (planned.status === "already-recovered") return { result: "already-landed", commit: planned.commit };

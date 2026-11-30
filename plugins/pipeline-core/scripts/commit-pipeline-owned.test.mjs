@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";import { tmpdir } from "node:os";
+import { symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { courseEvidenceGapText, criticCourseRepair, locateCourseEvidenceGap, resolveRegisteredCriticCourseHistory } from "../lib/critic-course-admission.mjs";
@@ -427,5 +428,62 @@ test("C70-A: the discard never widens: another dirty file next to a consumed hin
     writeFileSync(join(f.root, "other.txt"), "y\n");
     assert.throws(() => observeCleanCandidate(f.root, consumed), /other\.txt/u);
     assert.doesNotMatch(cleanTreeRemedy("?? other.txt\n?? project/resume-hint.json\n", f.root), /not been consumed/u);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+// C72 W4-S3 (item 3 / intake C25, AC-264 fresh bounded attempt): a Critic addendum is written under the git-ignored root `evidence/`, so no status listing showed it and every one
+// needed a hand commit with `git add -f`. The writer's output now has one closed route: exactly `evidence/dispatch-critic-addendum-<task id>.json`, forced in by this command.
+function addendumRepo() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cpo-addendum-")));
+  const run = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" });
+  run("init", "-q"); run("config", "user.name", "Test"); run("config", "user.email", "test@example.invalid"); run("config", "commit.gpgsign", "false");
+  const put = (rel, text) => { mkdirSync(dirname(join(root, rel)), { recursive: true }); writeFileSync(join(root, rel), text); };
+  writeFileSync(join(root, ".git", "info", "exclude"), "/evidence/*\n");
+  put("specs/feat/slice-queue.json", "{}\n"); put("other.txt", "x\n");
+  run("add", "-A"); run("commit", "-q", "-m", "base");
+  const addendum = (id, over = {}) => `${JSON.stringify({ schema: "pipeline.critic-disposition-addendum.v1", taskId: id, ...over })}\n`;
+  return { root, run, put, addendum, ignoredNow: () => run("status", "--porcelain", "--ignored", "--", "evidence").split("\n").filter(Boolean).map((entry) => entry.slice(3)).sort() };
+}
+
+test("C72 W4-S3 C25: an ignored Critic addendum is committed by this command with add -f, alone or beside the owned queue; the dry-run stages nothing", () => {
+  const f = addendumRepo();
+  try {
+    f.put("evidence/dispatch-critic-addendum-ADD-1.json", f.addendum("ADD-1"));
+    const dry = commitPipelineOwned(["--root", f.root, "--agent", "--dry-run"]);
+    assert.equal(dry.status, "dry-run", JSON.stringify(dry));
+    assert.deepEqual(dry.addenda, ["evidence/dispatch-critic-addendum-ADD-1.json"]);
+    assert.equal(f.run("diff", "--cached", "--name-only").trim(), "", "the dry-run stages nothing");
+    const alone = commitPipelineOwned(["--root", f.root, "--agent"]);
+    assert.equal(alone.status, "committed", JSON.stringify(alone));
+    assert.deepEqual(alone.addenda, ["evidence/dispatch-critic-addendum-ADD-1.json"]);
+    assert.deepEqual(f.run("show", "--name-only", "--format=", "HEAD").trim().split("\n"), ["evidence/dispatch-critic-addendum-ADD-1.json"]);
+    assert.match(f.run("show", "-s", "--format=%B", "HEAD"), /AI-Assisted: true\nDispatch: stage-0 \(elephant\)/u);
+    f.put("evidence/dispatch-critic-addendum-ADD-2.json", f.addendum("ADD-2")); f.put("specs/feat/slice-queue.json", "{\"a\":1}\n");
+    const both = commitPipelineOwned(["--root", f.root, "--agent"]);
+    assert.equal(both.status, "committed", JSON.stringify(both));
+    assert.deepEqual(both.owned, ["specs/feat/slice-queue.json"]);
+    assert.deepEqual(f.run("show", "--name-only", "--format=", "HEAD").trim().split("\n").sort(), ["evidence/dispatch-critic-addendum-ADD-2.json", "specs/feat/slice-queue.json"]);
+    assert.equal(commitPipelineOwned(["--root", f.root, "--agent"]).status, "nothing-to-commit", "nothing is left to commit, and the committed addendum is not committed twice");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C72 W4-S3 C25: any other ignored path stays refused: look-alike names, other writers' files, a nested copy, an unreadable or foreign body, a symlink; the owned commit beside them carries none", () => {
+  const f = addendumRepo();
+  try {
+    const strays = ["evidence/dispatch-critic-addendum-ADD-1.json.bak", "evidence/dispatch-record-ADD-1.json", "evidence/sub/dispatch-critic-addendum-ADD-1.json", "evidence/dispatch-critic-addendum-.json",
+      "evidence/Dispatch-critic-addendum-ADD-1.json", "evidence/notes.txt"];
+    for (const stray of strays) f.put(stray, f.addendum("ADD-1"));
+    f.put("evidence/dispatch-critic-addendum-BAD-1.json", "{ not json");
+    f.put("evidence/dispatch-critic-addendum-BAD-2.json", f.addendum("BAD-2", { schema: "pipeline.other.v1" }));
+    f.put("evidence/dispatch-critic-addendum-BAD-3.json", f.addendum("SOMEONE-ELSE"));
+    symlinkSync("../other.txt", join(f.root, "evidence", "dispatch-critic-addendum-LINK-1.json"));
+    const before = f.ignoredNow();
+    assert.deepEqual(commitPipelineOwned(["--root", f.root, "--agent"]).status, "nothing-to-commit");
+    f.put("specs/feat/slice-queue.json", "{\"a\":2}\n");
+    const done = commitPipelineOwned(["--root", f.root, "--agent"]);
+    assert.equal(done.status, "committed", JSON.stringify(done));
+    assert.equal(done.addenda, undefined);
+    assert.deepEqual(f.run("show", "--name-only", "--format=", "HEAD").trim().split("\n"), ["specs/feat/slice-queue.json"]);
+    assert.deepEqual(f.ignoredNow(), before, "every ignored file is still ignored and untracked");
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });

@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { resolveGitCommonDir } from "./po-key-directory.mjs";
 import { CONSENT_LOCK_GIT_PATH, CONSENT_LOCK_SCHEMA } from "./onboarding-consent-marker.mjs";
 import { runningGoldfishDispatches, scopesTouch } from "./running-goldfish-scope.mjs";
+import { isOwnRedEvidencePath } from "./dispatch-briefing-build.mjs";
 
 export const NATIVE_CONCURRENT_HOST_COMMIT_BASELINE_SCHEMA="pipeline.native-goldfish-host-commit-baseline.v2";
 export const AGY_HOST_COMMIT_BASELINE_SCHEMA = "pipeline.agy-host-commit-baseline.v1";
@@ -102,6 +103,25 @@ function siblingRedEvidence(root, dispatchId) {
     }
   } catch { /* unreadable: nothing is derived */ }
   return [];
+}
+/**
+ * C72 W4-S3 (item 1): root `evidence/` is git-ignored, so the Goldfish's own RED evidence file never appears in the untracked listing (`--exclude-standard`) and never rode into the host
+ * commit. The ONE ignored path this dispatch may carry is the literal `evidence/<its id>-red-evidence.txt` (the shared `isOwnRedEvidencePath`), taken from the host-derived
+ * `evidencePaths` of the stored binding, never from the child's return: returned only while it is an ignored, untracked, regular, non-linked file of bounded size. No glob, no other file.
+ */
+const ROOT_RED_EVIDENCE = /^evidence\/([A-Za-z0-9._-]+)-red-evidence\.txt$/u;
+function ignoredOwnRedEvidence(root, evidencePaths) {
+  const own = evidencePaths.find((path) => { const id = ROOT_RED_EVIDENCE.exec(path)?.[1]; return id !== undefined && isOwnRedEvidencePath(path, id); });
+  if (own === undefined) return null;
+  try {
+    const file = resolve(root, own);
+    const stat = lstatSync(file);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_BASELINE_FILE_BYTES || realpathSync(file) !== file) return null;
+  } catch { return null; }
+  // The id charset holds no glob character, so the path is literal as it stands (`check-ignore` does not accept the literal-pathspecs magic).
+  if (git(root, ["check-ignore", "-q", "--", own]) === null) return null;
+  const tracked = git(root, ["--literal-pathspecs", "ls-files", "-z", "--", own]);
+  return tracked === "" ? own : null;
 }
 function paths(output) { return output === null ? null : output.split("\0").filter(Boolean).sort(); }
 function same(left, right) { return JSON.stringify([...left].sort()) === JSON.stringify([...right].sort()); }
@@ -264,7 +284,10 @@ function assessHostCommit({ baseline, final, allowedPaths, evidencePaths = [] } 
   const preserved = untrackedDigests(baseline.root, kept.map((entry) => entry.path));
   if (preserved === null || !same(preserved.map((entry) => `${entry.path}:${entry.sha256}`), kept.map((entry) => `${entry.path}:${entry.sha256}`))) return fail("AGY-HOST-COMMIT-BASELINE-CHANGED");
   const newUntracked = untracked.filter((path) => (reclaimed.includes(path) || !baseline.untracked.some((entry) => entry.path === path)) && path !== baseline.resultPath && !unclaimedEvidence(path));
-  const actual = [...new Set([...tracked, ...newUntracked])].filter(path=>!concurrent?.foreignPaths.includes(path)&&!ownedBySibling(path)).sort();
+  // C72 W4-S3: the ignored own RED evidence file. Claimed (and then consent-bound like any claim) or not, it is staged with `add -f`; unclaimed it joins the admitted set only after the consent check.
+  const ignoredOwn = ignoredOwnRedEvidence(baseline.root, evidencePaths);
+  const claimedIgnored = ignoredOwn !== null && final.changedPaths.includes(ignoredOwn);
+  const actual = [...new Set([...tracked, ...newUntracked, ...(claimedIgnored ? [ignoredOwn] : [])])].filter(path=>!concurrent?.foreignPaths.includes(path)&&!ownedBySibling(path)).sort();
   // C71 B2: what this host commit left alone because a running sibling owns it (never staged, never committed), each with its owner.
   const left = [...new Set([...tracked, ...untracked])].filter(ownedBySibling).sort().map((path) => ({ path, dispatchId: siblingOwner(path) }));
   const leftShown = left.filter((entry) => normalizedPath(entry.path)).slice(0, 5);
@@ -284,8 +307,9 @@ function assessHostCommit({ baseline, final, allowedPaths, evidencePaths = [] } 
   if (actual.length === 0 || !actual.every((path) => allowedPaths.includes(path))) {
     return { ...fail("AGY-HOST-COMMIT-CONSENT-PATH"), detail: { outsideAllowed: boundedPaths(actual.filter((path) => !allowedPaths.includes(path))), ...leftDetail } };
   }
+  const admittedPaths = ignoredOwn === null ? actual : [...new Set([...actual, ignoredOwn])].sort();
   const admittedBlobs = [];
-  for (const path of actual) {
+  for (const path of admittedPaths) {
     try {
       const stat = lstatSync(resolve(baseline.root, path));
       if (stat.isSymbolicLink() || !stat.isFile()) return fail("AGY-HOST-COMMIT-PATH-UNSAFE");
@@ -299,7 +323,7 @@ function assessHostCommit({ baseline, final, allowedPaths, evidencePaths = [] } 
       admittedBlobs.push({ path, oid: null });
     }
   }
-  return { ok: true, code: "AGY-HOST-COMMIT-ADMITTED", root: baseline.root, candidateCommit: admittedAgainst, paths: actual, admittedBlobs, ...(left.length > 0 ? { siblingOwnedPaths: left.slice(0, 20) } : {}), ...(tolerated ? { headMoved: true, baselineCommit: baseline.candidateCommit } : {}) };
+  return { ok: true, code: "AGY-HOST-COMMIT-ADMITTED", root: baseline.root, candidateCommit: admittedAgainst, paths: admittedPaths, admittedBlobs, ...(ignoredOwn === null ? {} : { ignoredPaths: [ignoredOwn] }), ...(left.length > 0 ? { siblingOwnedPaths: left.slice(0, 20) } : {}), ...(tolerated ? { headMoved: true, baselineCommit: baseline.candidateCommit } : {}) };
 }
 /** True only when `from` is an ancestor of `head` and no path changed between them equals one of `watched`. Any git failure is false. */
 function siblingMovedHeadIsDisjoint(root, from, head, watched) {

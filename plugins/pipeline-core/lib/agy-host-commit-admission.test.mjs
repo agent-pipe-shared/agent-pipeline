@@ -7,6 +7,7 @@ import { tmpdir, devNull } from "node:os";
 import { join } from "node:path";
 import * as admission from "./agy-host-commit-admission.mjs";
 import { captureAgyHostCommitBaseline, assessAgyHostCommit, observeAgyHostHead } from "./agy-host-commit-admission.mjs";
+import { commitAdmittedAgyReturn } from "./agy-host-commit-execution.mjs";
 import { nativeGoldfishHookMessage } from "../hooks/native-goldfish-host.mjs";
 import { sanitizeStopFailureDetail } from "./native-goldfish-host-finalizer.mjs";
 import { redEvidencePath } from "./dispatch-briefing-build.mjs";
@@ -664,7 +665,61 @@ test("AHC34 C71 B2 W6: the sibling's RED path is the only addition: a path no LI
   assert.deepEqual(strictRefused.detail.extraPaths, ["evidence/B2-B-red-evidence.txt"]);
 }));
 
-assert.equal(cases.length, 34,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
+// C72 W4-S3 (item 1, AC-264 fresh bounded attempt): root `evidence/` is git-ignored, so the Goldfish's own RED evidence file never showed up in the comparison and never rode
+// into the host commit. The admission now finds exactly the literal `evidence/<this dispatch id>-red-evidence.txt` as an ignored regular file; the execution stages that one literal with `add -f`.
+const OWN_ID = "HC-ONE-4", ownRed = `evidence/${OWN_ID}-red-evidence.txt`;
+const ignoreRootEvidence = (context) => writeFileSync(join(context.root, ".git", "info", "exclude"), "/evidence/*\n");
+function writeEvidence(context, files) {
+  mkdirSync(join(context.root, "evidence"), { recursive: true });
+  for (const name of files) writeFileSync(join(context.root, "evidence", name), `${name}\n`);
+}
+const strayIgnored = ["OTHER-1-red-evidence.txt", `${OWN_ID}-red-evidence.txt.bak`, `${OWN_ID}-notes.txt`, `dispatch-record-${OWN_ID}.json`, `${OWN_ID.toLowerCase()}-red-evidence.txt`];
+test("AHC35 C72 W4-S3: the ignored RED evidence file of THIS dispatch is admitted without being claimed and is named for the forced stage; no other ignored path is, and a missing file is no error", () => fixture((context) => {
+  ignoreRootEvidence(context);
+  const baseline = capture(context);
+  writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
+  const input = { baseline, final: { changedPaths: ["src/one.mjs"] }, allowedPaths: ["src/one.mjs"], evidencePaths: [ownRed, `specs/feat/evidence/${OWN_ID}-red-evidence.txt`] };
+  const missing = assessAgyHostCommit(input);
+  assert.equal(missing.code, "AGY-HOST-COMMIT-ADMITTED", JSON.stringify(missing));
+  assert.deepEqual(missing.paths, ["src/one.mjs"]);
+  assert.equal(missing.ignoredPaths, undefined, "no file, nothing to force");
+  writeEvidence(context, [`${OWN_ID}-red-evidence.txt`, ...strayIgnored]);
+  const admitted = assessAgyHostCommit(input);
+  assert.equal(admitted.code, "AGY-HOST-COMMIT-ADMITTED", JSON.stringify(admitted));
+  assert.deepEqual(admitted.paths, [ownRed, "src/one.mjs"], "the own file joins the admitted set, sorted; no stray ignored file does");
+  assert.deepEqual(admitted.ignoredPaths, [ownRed]);
+  assert.ok(/^[a-f0-9]{40,64}$/u.test(admitted.admittedBlobs.find((blob) => blob.path === ownRed)?.oid ?? ""), "its blob is pinned like any admitted path");
+  // The literal is derived from the stored binding only: without the root literal in evidencePaths nothing is admitted.
+  assert.deepEqual(assessAgyHostCommit({ ...input, evidencePaths: [] }).paths, ["src/one.mjs"]);
+  assert.deepEqual(assessAgyHostCommit({ ...input, evidencePaths: [`specs/feat/evidence/${OWN_ID}-red-evidence.txt`] }).paths, ["src/one.mjs"]);
+  // A symlink, a directory or a tracked file of that name is never forced in.
+  rmSync(join(context.root, ownRed));
+  symlinkSync("../src/one.mjs", join(context.root, ownRed));
+  assert.deepEqual(assessAgyHostCommit(input).paths, ["src/one.mjs"]);
+}));
+
+test("AHC36 C72 W4-S3: the host commit stages exactly that one ignored literal with add -f, commits it with the claimed diff, and leaves every other ignored file alone; the literal belongs to the dispatch that is committing", () => fixture((context) => {
+  ignoreRootEvidence(context);
+  const baseline = capture(context);
+  writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
+  writeEvidence(context, [`${OWN_ID}-red-evidence.txt`, ...strayIgnored]);
+  const input = { baseline, final: { outcome: "succeeded", changedPaths: ["src/one.mjs"] }, allowedPaths: ["src/one.mjs"], evidencePaths: [ownRed], taskId: OWN_ID };
+  const prior = assessAgyHostCommit(input);
+  const head = context.git("rev-parse", "HEAD");
+  const foreign = commitAdmittedAgyReturn({ ...input, taskId: "HC-OTHER-9", priorAdmission: prior });
+  assert.equal(foreign.code, "AGY-HOST-COMMIT-INPUT", "another dispatch's id never stages this literal");
+  assert.equal(context.git("rev-parse", "HEAD"), head);
+  assert.equal(context.git("diff", "--cached", "--name-only"), "");
+  const done = commitAdmittedAgyReturn({ ...input, priorAdmission: prior });
+  assert.equal(done.ok, true, JSON.stringify(done));
+  assert.deepEqual(done.paths, [ownRed, "src/one.mjs"]);
+  assert.deepEqual(context.git("show", "--name-only", "--format=", "HEAD").split("\n").sort(), [ownRed, "src/one.mjs"]);
+  assert.equal(context.git("ls-files", "evidence"), ownRed, "no other file under evidence/ was ever staged");
+  const ignored = context.git("status", "--porcelain", "--ignored", "--", "evidence").split("\n").map((entry) => entry.slice(3)).sort();
+  assert.deepEqual(ignored, strayIgnored.map((name) => `evidence/${name}`).sort(), "the strays stay ignored and untracked");
+}));
+
+assert.equal(cases.length, 36,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

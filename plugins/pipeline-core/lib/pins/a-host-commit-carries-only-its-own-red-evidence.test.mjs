@@ -186,6 +186,57 @@ test("HC07 B4: materialize-push-threat-model prints the exact commit steps with 
   } finally { console.log = log; rmSync(root, { recursive: true, force: true }); }
 });
 
+// C72 W4-S3 (AC-264 fresh bounded attempt, Spec and PRD unchanged): the INCLUSION. Root `evidence/` is git-ignored, so the own RED evidence file is found as an ignored regular file and staged by
+// the host commit with `add -f`; the one shared predicate decides which literal that is. Item 7a (the hand-back of a stop that did not commit is kept) and C25 (writer output under the ignored evidence folder).
+test("HC08 W4-S3 item 1: the host commit admits and stages exactly the ignored own RED evidence literal (the shared predicate), never another ignored path", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { execFileSync } = await import("node:child_process");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { captureAgyHostCommitBaseline, assessAgyHostCommit } = await import("../agy-host-commit-admission.mjs");
+  const { commitAdmittedNativeGoldfishReturn } = await import("../agy-host-commit-execution.mjs");
+  const { isOwnRedEvidencePath } = await observation();
+  const root = mkdtempSync(join(tmpdir(), "hc-w4s3-"));
+  const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
+  try {
+    git("init", "-q"); git("config", "user.name", "F"); git("config", "user.email", "f@example.invalid"); git("config", "commit.gpgsign", "false");
+    mkdirSync(join(root, "src")); writeFileSync(join(root, "src", "native.mjs"), "export const a = 1;\n"); git("add", "--", "src/native.mjs"); git("commit", "-qm", "base");
+    writeFileSync(join(root, ".git", "info", "exclude"), "/evidence/*\n");
+    const base = git("rev-parse", "HEAD");
+    const captured = captureAgyHostCommitBaseline({ root, candidateCommit: base, resultPath: "scratch/r.json" });
+    assert.equal(captured.ok, true, captured.code);
+    writeFileSync(join(root, "src", "native.mjs"), "export const a = 2;\n");
+    mkdirSync(join(root, "evidence"));
+    for (const name of [`${ID}-red-evidence.txt`, "OTHER-red-evidence.txt", `${ID}-notes.txt`]) writeFileSync(join(root, "evidence", name), `${name}\n`);
+    const input = { baseline: captured.baseline, final: { outcome: "succeeded", changedPaths: ["src/native.mjs"] }, allowedPaths: ["src/native.mjs"], evidencePaths: [OWN], taskId: ID };
+    const prior = assessAgyHostCommit(input);
+    assert.equal(prior.code, "AGY-HOST-COMMIT-ADMITTED", JSON.stringify(prior));
+    assert.deepEqual(prior.ignoredPaths, [OWN]);
+    assert.ok(prior.ignoredPaths.every((path) => isOwnRedEvidencePath(path, ID)));
+    const done = commitAdmittedNativeGoldfishReturn({ runner: "claude", ...input, priorAdmission: prior });
+    assert.equal(done.ok, true, JSON.stringify(done));
+    assert.deepEqual(git("show", "--name-only", "--format=", "HEAD").split("\n").sort(), [OWN, "src/native.mjs"]);
+    assert.equal(git("ls-files", "evidence"), OWN);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("HC09 W4-S3 C25: writer output under the ignored evidence folder has one closed entry, the exact Critic addendum literal, and nothing else", async () => {
+  const capability = await import("../writer-commit-capability.mjs");
+  assert.equal(typeof capability.isIgnoredWriterOutputPath, "function", "the closed predicate is exported");
+  assert.equal(capability.IGNORED_WRITER_OUTPUTS.length, 1, "one writer, one entry");
+  assert.equal(capability.isIgnoredWriterOutputPath("evidence/dispatch-critic-addendum-ADD-1.json"), true);
+  for (const path of ["evidence/dispatch-critic-addendum-ADD-1.json.bak", "evidence/dispatch-record-ADD-1.json", "evidence/sub/dispatch-critic-addendum-ADD-1.json", "evidence/dispatch-critic-addendum-.json",
+    "specs/f/evidence/dispatch-critic-addendum-ADD-1.json", "./evidence/dispatch-critic-addendum-ADD-1.json", "evidence/dispatch-critic-addendum-../x.json", "evidence/*", "", undefined, 5]) {
+    assert.equal(capability.isIgnoredWriterOutputPath(path), false, String(path));
+  }
+});
+
+test("HC10 W4-S3 item 7a: the stop-failure record's hand-back is read by one exported reader of the finalizer", async () => {
+  const finalizer = await import("../native-goldfish-host-finalizer.mjs");
+  assert.equal(typeof finalizer.readNativeGoldfishStopHandback, "function");
+  assert.equal(finalizer.readNativeGoldfishStopHandback({ commonDir: "/nowhere-at-all", dispatchId: ID, after: new Date(0).toISOString() }), null, "no record reads as none, never as an error");
+});
+
 test("HC05 item 8: the briefing prints exactly the evidence path the predicate recognises, in the scope, the test-first paragraph and the capture line", async () => {
   const { redEvidencePath, boundedCaptureLine } = await briefing();
   const { ownRedEvidencePath } = await observation();

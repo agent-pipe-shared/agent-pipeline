@@ -302,7 +302,38 @@ export function clearNativeGoldfishStopFailures({ commonDir, dispatchId } = {}) 
 // recorded for that dispatch (whatever tool use id or route wrote it). Diagnostic only:
 // any fault here is swallowed, the hook stays non-blocking.
 const SUBAGENT_STOP_FAILURE_SCHEMA = "pipeline.native-goldfish-host-stop-failure.v1";
-function recordSubagentStopOutcome({ stop, dispatch, unresolved }, result) {
+// C72 W4-S3 (item 7a): a stop that did not commit keeps the child's hand-back (its return contract text, bounded) in this same private record, so `land-wave.mjs` can land from it. No new file;
+// a text over the bound is not stored (a cut-off contract would no longer be one), and the stop hint reader never shows the text.
+const STOP_HANDBACK_MAX_CHARS = 16_384;
+function stopHandbackText(input, dispatchId) {
+  const texts = [];
+  if (typeof input?.last_assistant_message === "string") texts.push(input.last_assistant_message);
+  try { const handback = readSubagentHandbackMessage(input); if (handback.ok) texts.push(handback.message); } catch { /* none */ }
+  for (const text of texts) {
+    if (text.length === 0 || text.length > STOP_HANDBACK_MAX_CHARS || !text.includes(NATIVE_GOLDFISH_RETURN_SCHEMA)) continue;
+    try { if (parseStrictJson(text)?.dispatchId === dispatchId) return text; } catch { /* not the contract */ }
+  }
+  return null;
+}
+/** The hand-back text the newest stop-failure record of `dispatchId` (written at or after `after`) holds, or null. Never throws. */
+export function readNativeGoldfishStopHandback({ commonDir, dispatchId, after } = {}) {
+  try {
+    if (typeof commonDir !== "string" || typeof dispatchId !== "string" || dispatchId === "") return null;
+    const floor = Date.parse(after);
+    const directory = stopDiagnosticsDirectory(commonDir);
+    let chosen = null;
+    for (const name of readdirSync(directory)) {
+      if (!/^stop-failure-[A-Za-z0-9_-]+\.json$/u.test(name)) continue;
+      let entry;
+      try { entry = JSON.parse(readFileSync(join(directory, name), "utf8")); } catch { continue; }
+      if (entry?.schema !== SUBAGENT_STOP_FAILURE_SCHEMA || entry.dispatchId !== dispatchId || typeof entry.handback !== "string" || entry.handback === "" || entry.handback.length > STOP_HANDBACK_MAX_CHARS) continue;
+      const at = Date.parse(entry.observedAt);
+      if (Number.isFinite(at) && at >= floor && (chosen === null || at > chosen.at)) chosen = { at, text: entry.handback };
+    }
+    return chosen === null ? null : chosen.text;
+  } catch { return null; }
+}
+function recordSubagentStopOutcome({ stop, dispatch, unresolved }, result, input = null) {
   if (!stop && !dispatch && !unresolved) return;
   try {
     // D180b: a sibling no authority scan inventories; inside native-goldfish-host-commit the file drifts the registry namespace.
@@ -330,12 +361,13 @@ function recordSubagentStopOutcome({ stop, dispatch, unresolved }, result) {
     // last_assistant_message and no handback was read). It is written only in the diagnostics directory, so a stop refusal
     // still consumes and changes nothing in the host-commit private state (NGHF08 pins that directory).
     const detail = sanitizeStopFailureDetail(result?.detail);
+    const handback = stopHandbackText(input, stop.state.binding.dispatchId);
     stopMkdir(directory, { recursive: true, mode: 0o700 });
     stopWrite(join(directory, name), `${JSON.stringify({ schema: SUBAGENT_STOP_FAILURE_SCHEMA,
       dispatchId: stop.state.binding.dispatchId, toolUseId: stop.state.toolUseId, status: result?.status ?? null,
       code: result?.code ?? null, stage: typeof result?.stage === "string" ? result.stage : null,
       reason: typeof result?.causeReason === "string" ? result.causeReason : null, commit: result?.commit ?? null,
-      ...(detail ? { detail } : {}), ...(sanitizeStopFailureLock(result?.lock) ? { lock: sanitizeStopFailureLock(result.lock) } : {}),
+      ...(detail ? { detail } : {}), ...(sanitizeStopFailureLock(result?.lock) ? { lock: sanitizeStopFailureLock(result.lock) } : {}), ...(handback === null ? {} : { handback }),
       observedAt: new Date().toISOString() })}\n`, { mode: 0o600 });
   } catch { /* diagnostic only */ }
 }
@@ -465,10 +497,10 @@ export function finalizeNativeGoldfishHostReturn(args = {}, dependencies = {}) {
     result = stopRoute ? withNativeStopReadMemo(() => finalizeNativeGoldfishHostReturnInner(args, dependencies, diagnostic), { timeoutMs: stopDeclaredTimeoutMs(args.runner, args.input, dependencies) }) : finalizeNativeGoldfishHostReturnInner(args, dependencies, diagnostic);
   }
   catch (error) {
-    recordSubagentStopOutcome(diagnostic, { status: "recovery-required", code: "NGHF-HOOK-EXCEPTION", commit: null, detail: exceptionDetail(error) });
+    recordSubagentStopOutcome(diagnostic, { status: "recovery-required", code: "NGHF-HOOK-EXCEPTION", commit: null, detail: exceptionDetail(error) }, args?.input);
     throw error;
   }
-  recordSubagentStopOutcome(diagnostic, result);
+  recordSubagentStopOutcome(diagnostic, result, args?.input);
   // C19L-W250: a marked stop whose pending state could not be resolved returns not-applicable (the hook stays non-blocking) but has just left a
   // stop-failure record; the hook names that record at this very stop instead of only at a later PostToolUse that a background pair never has.
   if (diagnostic.unresolved && result?.status === "not-applicable" && typeof diagnostic.unresolved.dispatchId === "string")

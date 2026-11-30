@@ -23,6 +23,7 @@ import { argumentFindings } from "../lib/argument-findings.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { courseEvidenceGapText } from "../lib/critic-course-admission.mjs";
 import { classifyDirtyTree, porcelainPaths } from "../lib/pipeline-owned-files.mjs";
+import { ignoredWriterOutputs } from "../lib/writer-commit-capability.mjs";
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 import { ACKNOWLEDGE_TRAILER, runningGoldfishCommitNotice } from "../lib/running-goldfish-scope.mjs";
 
@@ -36,8 +37,12 @@ const AGENT_TRAILERS = "\nAI-Assisted: true\nDispatch: stage-0 (elephant)\n";
 const CARRIED_NOTE = "\nThe feature manifest in this commit lists candidate evidence that was not committed yet;\n"
   + "those files, with exactly the listed bytes, are committed with it.\n";
 
-export function commitPipelineOwnedMessage({ agent, carried = false, acknowledged = [] }) {
-  const body = carried ? BODY + CARRIED_NOTE : BODY;
+// C72 W4-S3 (C25): the closed list of writer output under the git-ignored `evidence/` folder (lib/writer-commit-capability.mjs IGNORED_WRITER_OUTPUTS).
+const ADDENDA_NOTE = "\nThe Critic disposition addenda in this commit were written by dispatch-record-write.mjs under the git-ignored evidence/ folder;\n"
+  + "exactly those files, recognised by their closed path shape, are added with the force flag.\n";
+
+export function commitPipelineOwnedMessage({ agent, carried = false, acknowledged = [], addenda = false }) {
+  const body = BODY + (carried ? CARRIED_NOTE : "") + (addenda ? ADDENDA_NOTE : "");
   const trailers = acknowledged.map((id) => `${ACKNOWLEDGE_TRAILER}: ${id}\n`).join("");
   return (agent ? body + AGENT_TRAILERS : body) + (agent ? "" : trailers ? "\n" : "") + trailers;
 }
@@ -146,9 +151,13 @@ export function commitPipelineOwned(argv,{ spawn = spawnSync } = {}) {
   }
   const carried = evidence.carried;
   const rest = untouched.filter((path) => !carried.includes(path));
-  const left = { ...(rest.length ? { untouched: rest } : {}), ...(carried.length ? { carried } : {}) };
-  if (!owned.length) return { status: "nothing-to-commit", owned: [], ...left };
-  const paths = [...owned, ...carried];
+  // C72 W4-S3 (C25): the ignored files of the closed writer-output list (Critic addenda), which no status listing shows; only the closed shapes are listed, and only they are forced in.
+  const ignored = git(["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", "evidence"]);
+  const addenda = isSuccessfulSpawn(ignored) && typeof ignored.stdout === "string" ? ignoredWriterOutputs(root, ignored.stdout.split("\0").filter(Boolean)) : [];
+  const left = { ...(rest.length ? { untouched: rest } : {}), ...(carried.length ? { carried } : {}), ...(addenda.length ? { addenda } : {}) };
+  if (!owned.length && !addenda.length) return { status: "nothing-to-commit", owned: [], ...left };
+  const staged = [...owned, ...carried];
+  const paths = [...staged, ...addenda];
   // C28 RGC: the same running-Goldfish check the commit guard makes; this command runs git from Node, so no Bash guard sees it as a commit.
   const running = runningGoldfishCommitNotice({ root, paths, acknowledged: parsed.acknowledge });
   if (running.block) {
@@ -158,9 +167,11 @@ export function commitPipelineOwned(argv,{ spawn = spawnSync } = {}) {
   const warnings = running.warnings.length ? { warnings: running.warnings } : {};
   if (parsed.dryRun) return { status: "dry-run", owned, ...left, ...warnings };
   const acknowledged = running.dispatches.filter((entry) => entry.touched.length > 0 && parsed.acknowledge.includes(entry.dispatchId)).map((entry) => entry.dispatchId);
-  const add = git(["add", "--", ...paths]);
+  const add = staged.length === 0 ? { status: 0 } : git(["add", "--", ...staged]);
   if (!isSuccessfulSpawn(add)) return { status: "refused", code: "CPO-GIT", reason: "git add failed", owned };
-  const commit = git(["commit", "-m", commitPipelineOwnedMessage({ agent: parsed.agent, carried: carried.length > 0, acknowledged }), "--", ...paths]);
+  const forced = addenda.length === 0 ? { status: 0 } : git(["add", "-f", "--", ...addenda]);
+  if (!isSuccessfulSpawn(forced)) return { status: "refused", code: "CPO-GIT", reason: "git add -f of the Critic addenda failed", owned };
+  const commit = git(["commit", "-m", commitPipelineOwnedMessage({ agent: parsed.agent, carried: carried.length > 0, acknowledged, addenda: addenda.length > 0 }), "--", ...paths]);
   if (!isSuccessfulSpawn(commit)) return { status: "refused", code: "CPO-GIT", reason: `git commit failed: ${String(commit.stderr ?? "").trim().slice(0, 300)}`, owned };
   const head = git(["rev-parse", "HEAD"]);
   return { status: "committed", owned, commit: isSuccessfulSpawn(head) ? head.stdout.trim() : null, ...left, ...warnings };

@@ -6,7 +6,9 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { hostname } from "node:os";
 import { observeLinuxProcess } from "./native-platform-process-observer.mjs";
 import { appendGrant } from "./dispatch-budget-core.mjs";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import * as finalizerExports from "./native-goldfish-host-finalizer.mjs";
+const readNativeGoldfishStopHandback = (input) => finalizerExports.readNativeGoldfishStopHandback(input);
 import { tmpdir, devNull } from "node:os";
 import { join } from "node:path";
 import { registerTestCaseCompletion } from "./test-case-completion.mjs";
@@ -1495,6 +1497,47 @@ const cases = [
     assert.deepEqual(Object.keys(facts.publishedRecord).filter((key) => /follow/iu.test(key)), [], "no new record key: the follow-ups ride in the log");
     // a return without the key leaves the record exactly as before
     assert.equal(facts.publishedRecord.log.slice(0, 2).map((entry) => entry.phase).join(), "host-dispatch-prepared,host-return-observed");
+  }) },
+  // NGHF73-NGHF74 -- C72 W4-S3 item 7a (AC-264 fresh bounded attempt): a stop that does not commit keeps its hand-back in the dispatch's existing stop-failure record, so land-wave can read it.
+  { id: "NGHF73", name: "C72 W4-S3 7a: a refused stop records the hand-back text in its existing stop-failure record (private file, bounded), the hint reader never shows it, and the recorded-hand-back reader is bound to the dispatch and the attempt", run: () => fixture(({ root, commonDir, binding, dependencies, writeMeta, stopInput }) => {
+    writeMeta("agent-bg", { spawnDepth: 1, agentType: "goldfish-implementor", toolUseId: "tool-claude" });
+    writeFileSync(join(root, "src/extra.mjs"), "export const extra=1;\n");
+    const text = finalText(binding);
+    const failed = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input: stopInput(binding, text) }, dependencies);
+    assert.equal(failed.code, "NATIVE-HOST-COMMIT-PATH-MISMATCH", JSON.stringify(failed));
+    const entries = diagEntries(commonDir);
+    assert.equal(entries.length, 1, "the hand-back rides in the existing record: no new file");
+    const recorded = JSON.parse(readFileSync(join(diagDir(commonDir), entries[0]), "utf8"));
+    assert.equal(recorded.handback, text);
+    assert.equal(recorded.schema, "pipeline.native-goldfish-host-stop-failure.v1", "the record keeps its schema");
+    if (process.platform !== "win32") assert.equal(statSync(join(diagDir(commonDir), entries[0])).mode & 0o777, 0o600, "private-state assurance is unchanged");
+    assert.equal(readNativeGoldfishStopFailure({ commonDir }).handback, undefined, "the stop hint never carries the text");
+    const epoch = new Date(0).toISOString();
+    assert.equal(readNativeGoldfishStopHandback({ commonDir, dispatchId: binding.dispatchId, after: epoch }), text);
+    assert.equal(readNativeGoldfishStopHandback({ commonDir, dispatchId: "NGHF-OTHER", after: epoch }), null, "another dispatch's record never answers");
+    assert.equal(readNativeGoldfishStopHandback({ commonDir, dispatchId: binding.dispatchId, after: new Date(Date.now() + 3_600_000).toISOString() }), null, "an earlier attempt's record never answers a later one");
+    assert.equal(readNativeGoldfishStopHandback({ commonDir: join(root, "nowhere"), dispatchId: binding.dispatchId, after: epoch }), null);
+  }, "claude", 1, "goldfish-implementor", { background: true }) },
+  { id: "NGHF74", name: "C72 W4-S3 7a: a hand-back above the bound is not stored (the record keeps its code and reads as before; a checkpoint writes no record at all, NGHF17)", run: () => fixture(({ root, commonDir, binding, dependencies, writeMeta, stopInput }) => {
+    writeMeta("agent-bg", { spawnDepth: 1, agentType: "goldfish-implementor", toolUseId: "tool-claude" });
+    writeFileSync(join(root, "src/extra.mjs"), "export const extra=1;\n");
+    const failed = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input: stopInput(binding, finalText(binding, { report: "r".repeat(60_000) })) }, dependencies);
+    assert.equal(failed.status === "recovery-required" || failed.status === "refused" || failed.status === "failed" || typeof failed.code === "string", true, JSON.stringify(failed));
+    for (const entry of diagEntries(commonDir)) assert.equal("handback" in JSON.parse(readFileSync(join(diagDir(commonDir), entry), "utf8")), false, "an oversize text is never stored");
+    assert.equal(readNativeGoldfishStopHandback({ commonDir, dispatchId: binding.dispatchId, after: new Date(0).toISOString() }), null);
+  }, "claude", 1, "goldfish-implementor", { background: true }) },
+  { id: "NGHF75", name: "C72 W4-S3 item 1: through the real finalizer a succeeded return commits its own ignored RED evidence file with the claimed change, the record stays claim-only, and another dispatch's ignored file is left alone", run: () => fixture(({ root, binding, dependencies, facts, git }) => {
+    const own = `evidence/${binding.dispatchId}-red-evidence.txt`;
+    mkdirSync(join(root, "evidence"), { recursive: true });
+    writeFileSync(join(root, own), "RED output of this dispatch\n");
+    writeFileSync(join(root, "evidence", "NGHF-OTHER-red-evidence.txt"), "RED output of another dispatch\n");
+    const input = { hook_event_name: "PostToolUse", tool_name: "Agent", session_id: "session-claude", tool_use_id: "tool-claude", tool_input: { subagent_type: binding.role, prompt: "marked" },
+      tool_response: { status: "completed", resolvedModel: binding.model, modelsUsed: [binding.model], content: [{ type: "text", text: finalText(binding) }] } };
+    const result = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input }, dependencies);
+    assert.equal(result.status, "authored-commit-recorded", JSON.stringify(result));
+    assert.deepEqual(git("show", "--name-only", "--format=", facts.lastCommit).split("\n").filter(Boolean).sort(), [own, "src/change.mjs"].sort(), "the claimed path and the own evidence file, nothing else");
+    assert.equal(git("ls-files", "evidence"), own, "no other ignored file was staged");
+    assert.deepEqual(facts.publishedRecord.report.changedFiles, ["src/change.mjs"], "the record covers only the claimed path");
   }) },
 ];
 
