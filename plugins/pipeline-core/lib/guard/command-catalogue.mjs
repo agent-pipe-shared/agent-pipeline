@@ -328,7 +328,8 @@ function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
   if (script === CHECK_PRIVATE_IDENTIFIERS_SCRIPT || script === CHECK_PO_GATE_AUTHORITY_SCRIPT) return args.length === 2 && exactRoot(args, root, 0);
   if (script === BROWSER_EVIDENCE_PREFLIGHT_SCRIPT) return sanctionedBrowserEvidencePreflightArgs(args, root);
   if (script === DESIGN_REVIEW_RECEIPT_SCRIPT) return sanctionedDesignReviewReceiptArgsWithStage(args, root);
-  if (script === PREPARE_DISPATCH_SCRIPT) return sanctionedPrepareDispatchRoundArgs(args, root) || sanctionedPrepareDispatchDesignReviewArgs(args, root);
+  // C73 G7b: `wave` and `critic-round prepare --delta` write briefings and a round, so a session that is not ready (options.notReady) is not offered them.
+  if (script === PREPARE_DISPATCH_SCRIPT) return (options.notReady !== true && sanctionedPrepareDispatchRoundArgs(args, root)) || sanctionedPrepareDispatchDesignReviewArgs(args, root);
   if (script === USAGE_LEDGER_SCRIPT) return sanctionedUsageLedgerRunArgs(args, root); // C73 G7a: the run mode only; the other usage-ledger forms stay refused (--help is answered above)
   if (script === REGISTER_FEATURE_PACKAGE_SCRIPT) return sanctionedRegisterFeaturePackageArgs(args, root);
   if (script === ARCHITECTURE_BASELINE_SCRIPT) return sanctionedArchitectureBaselineArgs(args, root);

@@ -24,6 +24,16 @@ const cases = [];
 function test(name, run) { cases.push({ id: `C73GF${String(cases.length + 1).padStart(3, "0")}`, name, run }); }
 const node = (script, args) => `node ${PLUGIN}scripts/${script} ${args}`;
 const SHA = "a".repeat(40);
+// A folder the guard governs: a git repository enrolled and active, with a project calibration file (an unenrolled folder is admitted whole, which proves nothing).
+function governedFixture(prefix) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  execFileSync("git", ["init", "--quiet"], { cwd: dir });
+  const plan = planGovernanceScopeDecision({ rootDir: dir, decision: "enroll", by: "G7b fixture" });
+  applyGovernanceScopeDecision(plan, { activate: true, planSha256: plan.planSha256 });
+  mkdirSync(join(dir, "project"));
+  writeFileSync(join(dir, "project", "pipeline.json"), "{}\n");
+  return dir;
+}
 
 test("usage-ledger --run is admitted by its exact flags only", () => {
   for (const args of [`--run --root ${root}`, `--run --root ${root} --json`, `--run --root ${root} --runner codex --json`, `--root ${root} --runner antigravity --run`]) {
@@ -121,10 +131,8 @@ test("the Critic resume refusal prints the exact grant line with the headroom le
 });
 
 test("through the real lifecycle guard the new verbs are admitted in a ready session", () => {
-  const dir = mkdtempSync(join(tmpdir(), "c73gf-lane-"));
+  const dir = governedFixture("c73gf-lane-");
   try {
-    mkdirSync(join(dir, "project"));
-    writeFileSync(join(dir, "project", "pipeline.json"), "{}\n");
     const READY = () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" });
     const NOT_READY = () => { throw new ProjectOnboardingReadyError("PORG-NOT-READY", "not ready", { intent: "session", lifecycleStatus: "partial" }); };
     const exitOf = (command, ready) => evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command } }, { projectDir: dir, requireProjectOnboardingReadyFn: ready }).exitCode;
@@ -132,8 +140,22 @@ test("through the real lifecycle guard the new verbs are admitted in a ready ses
     const delta = node("prepare-dispatch.mjs", `critic-round prepare --root ${dir} --spec specs/f/spec.md --base main --candidate ${SHA} --delta --delta-input scratch/delta.json --label l1 -- node --test x.test.mjs`);
     const ledger = node("usage-ledger.mjs", `--run --root ${dir}`);
     for (const command of [wave, delta, ledger]) assert.equal(exitOf(command, READY), 0, `ready: ${command}`);
-    // Measured, not asserted: the catalogue admits these forms before readiness too (isSanctionedLifecycleCommand is the lane of every sanctioned script); narrowing wave and delta to ready sessions is an open item of G7a.
-    assert.equal(typeof NOT_READY, "function");
+    // C73 G7b: wave and delta write briefings and a round under the repository, so a session that is not ready may not start them; the read-only ledger run keeps its admission.
+    for (const command of [wave, delta]) assert.equal(exitOf(command, NOT_READY), 2, `not ready: ${command}`);
+    assert.equal(exitOf(ledger, NOT_READY), 0, "the read-only usage-ledger run is still admitted before readiness");
+    // the design-review shape of the same script keeps its not-ready admission
+    assert.equal(exitOf(node("prepare-dispatch.mjs", `design-review --root ${dir} --feature f --prd docs/p.md --spec specs/f/spec.md`), NOT_READY), 0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a bare `git config` refusal names the admitted read of one key", () => {
+  const dir = governedFixture("c73gf-gitconfig-");
+  try {
+    const NOT_READY = () => { throw new ProjectOnboardingReadyError("PORG-NOT-READY", "not ready", { intent: "session", lifecycleStatus: "partial" }); };
+    const stderrOf = (command) => String(evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command } }, { projectDir: dir, requireProjectOnboardingReadyFn: NOT_READY }).stderr);
+    assert.match(stderrOf("git config"), /git config --get <key>/u, "no key at all");
+    assert.match(stderrOf("git config user.name"), /git config --get user\.name/u, "one key keeps its exact hint");
+    assert.doesNotMatch(stderrOf("git config user.name x y"), /git config --get/u, "a write-shaped form gets no read hint");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

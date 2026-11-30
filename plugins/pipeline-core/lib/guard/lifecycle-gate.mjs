@@ -28,6 +28,8 @@ export function bareGitConfigReadHint(command, root) {
   if (!words || words[0] !== "git") return null;
   const args = words.slice(1);
   if (args[0] === "-C") args.splice(0, 2);
+  // C73 G7b: `git config` with no key at all names the shape of the read that is admitted (nothing is admitted for a listing).
+  if (args.length === 1 && args[0] === "config") return !isReadOnlyDiagnosticCommand("git config --get user.name", root) ? null : "A bare `git config` is not a read here; the read of one key that is admitted is `git config --get <key>`, for example `git config --get user.name`.";
   if (args.length !== 2 || args[0] !== "config" || !GIT_CONFIG_READ_KEY.test(args[1])) return null;
   const read = `git config --get ${args[1]}`;
   return isReadOnlyDiagnosticCommand(read, root) ? `A bare \`git config <key>\` is not a read here; the read of one key that is admitted is \`${read}\`.` : null;
@@ -413,7 +415,7 @@ export function evaluateAfterGrammarAdmission(input, root, toolName, dependencie
       : null;
     const nextActionLine = runtimeInitializationCommand === null ? bootstrapInspectLine : `${LIFECYCLE_NEXT_ACTION_LINE_PREFIX}${runtimeInitializationCommand}`;
     return toolName === "Bash"
-      && (isSanctionedLifecycleCommand((input.tool_input.command ?? input.tool_input.CommandLine), root)
+      && (isSanctionedLifecycleCommand((input.tool_input.command ?? input.tool_input.CommandLine), root, { notReady: true })
         || isSanctionedGhReadOnlyDiagnostic((input.tool_input.command ?? input.tool_input.CommandLine), root)
         || isPreBindReadOnlyQuery((input.tool_input.command ?? input.tool_input.CommandLine), root))
       ? verdict(0)
