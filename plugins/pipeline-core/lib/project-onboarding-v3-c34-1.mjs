@@ -130,6 +130,7 @@ export const PROJECT_IGNORE_SEED = [
   "/.claude/.stop-suggest-*.json",
   "/.claude/.pipeline-install-consent-*.json",
   "/.claude/.main-session-model-identity-*.json",
+  "/.claude/.proof-wait-stop-*.json",
   "",
 ].join("\n");
 

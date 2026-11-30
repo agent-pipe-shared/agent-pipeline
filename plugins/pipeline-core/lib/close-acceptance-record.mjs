@@ -17,6 +17,7 @@ import { criticalActionSha256, criticalActionSubjectSha256 } from "./critical-ac
 import { criticDispositionLines, criticDispositionSentence, isCriticDisposition, orderedCriticDisposition } from "./close-critic-disposition.mjs";
 import { readHumanApprovalMode } from "./critical-human-proof-policy-read.mjs";
 import { readCriticalHumanProofPolicy } from "./critical-human-proof-policy.mjs";
+import { MAX_ACCEPTED_TRIAGE_ENTRIES } from "./security-triage-receipt.mjs"; // C73 S5a follow-up: the signed open-check list and the triage limit are one number
 import { ACCEPTANCE_BEGIN, ACCEPTANCE_END, CHAT_RECORD_TYPE, SIGNED_RECORD_TYPE, parseAcceptanceRecord } from "./close-acceptance-record-read.mjs";
 
 // C70 U: the section markers and the parser live in the read-only module (a kernel path reads the record without importing this writer); re-exported unchanged, so no caller changes.
@@ -32,7 +33,7 @@ const lines = (text) => String(text).split(/\r?\n/u);
 
 /** The checks the human is told are still open: the ones the caller named, then the standing one. */
 export function openChecksOf(named) {
-  const own = (Array.isArray(named) ? named : []).map((value) => String(value).replace(/\s+/gu, " ").trim().slice(0, 200)).filter((value) => value !== "").slice(0, 8);
+  const own = (Array.isArray(named) ? named : []).map((value) => String(value).replace(/\s+/gu, " ").trim().slice(0, 200)).filter((value) => value !== "").slice(0, MAX_ACCEPTED_TRIAGE_ENTRIES);
   return [...own, STANDING_OPEN_CHECK];
 }
 

@@ -6554,7 +6554,7 @@ test("onboarding seeds ignore rules for the paths it writes into, and never touc
     // gets no ask at all -- the check is content-based, not byte-identity.
     const complete = root();
     try {
-      const completeBytes = "# mine\nnode_modules/\n/scratch/\n/evidence/\n/project/pipeline-state.json\n/.claude/worktrees/\n/.claude/settings.local.json\n/.claude/.usage-*.json\n/.claude/.stop-suggest-*.json\n/.claude/.pipeline-install-consent-*.json\n/.claude/.main-session-model-identity-*.json\n";
+      const completeBytes = "# mine\nnode_modules/\n/scratch/\n/evidence/\n/project/pipeline-state.json\n/.claude/worktrees/\n/.claude/settings.local.json\n/.claude/.usage-*.json\n/.claude/.stop-suggest-*.json\n/.claude/.pipeline-install-consent-*.json\n/.claude/.main-session-model-identity-*.json\n/.claude/.proof-wait-stop-*.json\n";
       writeFileSync(join(complete, ".gitignore"), completeBytes);
       const completeApplied = applyProjectOnboardingV3(
         planProjectOnboardingV3({ runner: "codex", rootDir: complete, deps: fakeDeps }),
@@ -6795,7 +6795,7 @@ test("once an owned .gitignore's ask is fulfilled with ordinary tools, the evide
     // above) -- never a rewrite, an append onto the project's own bytes.
     const gitignorePath = join(path, ".gitignore");
     const beforeAppend = readFileSync(gitignorePath, "utf8");
-    writeFileSync(gitignorePath, `${beforeAppend}\n/scratch/\n/evidence/\n/project/pipeline-state.json\n/.claude/worktrees/\n/.claude/settings.local.json\n/.claude/.usage-*.json\n/.claude/.stop-suggest-*.json\n/.claude/.pipeline-install-consent-*.json\n/.claude/.main-session-model-identity-*.json\n`);
+    writeFileSync(gitignorePath, `${beforeAppend}\n/scratch/\n/evidence/\n/project/pipeline-state.json\n/.claude/worktrees/\n/.claude/settings.local.json\n/.claude/.usage-*.json\n/.claude/.stop-suggest-*.json\n/.claude/.pipeline-install-consent-*.json\n/.claude/.main-session-model-identity-*.json\n/.claude/.proof-wait-stop-*.json\n`);
 
     // A first commit -- the onboarding scaffold plus the now-repaired
     // .gitignore -- stands in for the candidate a push signature would bind.
