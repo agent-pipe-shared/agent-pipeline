@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PO apply script for candidate 73: 52 held patches exported from the build clone chain ad02876ef..f24b16e37
+# PO apply script for candidate 73: 54 held patches exported from the build clone chain ad02876ef..5dfc6288b
 # by scripts/export-held-chain.mjs, each applied as one commit with its original subject, then the derived files in ONE follow-up commit.
 # Run from the repository root with a clean tree: bash <this script>
 # Idempotent: a patch whose exact subject is already in the history of HEAD is skipped. `git apply --index` stages exactly the
@@ -66,6 +66,8 @@ step 49-dbeacb728 'docs: C73 inventory lists the eight new verify surfaces'
 step 50-992d5113c 'fix: C73 case-completion classifier counts gated pin cases, VCR01 counts follow the C73 suites, new verify surfaces sorted'
 step 51-7c5c16a6a 'fix: C73 inventory keeps the parallel-stops surface in byte order'
 step 52-f24b16e37 'fix: C73 FC the six pre-export reds follow the C73 code'
+step 53-1ac2dee76 'fix: C73 FD the architecture ratchet does not grow, twelve lib entry points named as public contracts'
+step 54-5dfc6288b 'fix: consumer-safe-paths is green, the gate comment names no source-only prefix and the push-init presence probe is allowlisted'
 
 cp "$H/verify-case-completion-augmentations.v1.json" harness/config/verify-case-completion-augmentations.v1.json
 git add -- harness/config/verify-case-completion-augmentations.v1.json
