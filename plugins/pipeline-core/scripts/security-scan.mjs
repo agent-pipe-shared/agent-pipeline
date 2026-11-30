@@ -199,8 +199,8 @@ function controlRunOutcome(entry, { required, candidateUncertain, raw }) {
  * `{ emitted, envelope?, verdict?, valid?, validationErrors?, reason? }`. Pure w.r.t. the
  * process (no exit/exitCode access); the only IO is reading the repo catalog (via
  * sourceCapabilityPlan). Emits nothing when there is no Git candidate identity (the v2 `input`
- * identity fields would be absent) or no capability-kind scanner ran (a valid envelope needs
- * >= 1 capability record).
+ * identity fields would be absent); with no capability-kind scanner attempted it returns the decided verdict
+ * but no envelope (a valid envelope needs >= 1 capability record).
  */
 function buildSecurityEvidenceV2({ rootDir, evidence, v1ExitCode, exitCode, scanners, findings, manifest, candidateUncertain, platform, rawByTool }) {
   const candidate = evidence.candidate ?? {};
@@ -220,10 +220,8 @@ function buildSecurityEvidenceV2({ rootDir, evidence, v1ExitCode, exitCode, scan
     if (contract.kind === "capability") capabilityDefs.push({ key, entry, contract });
     else if (contract.kind === "control") controlDefs.push({ key, entry, contract });
   }
-  if (capabilityDefs.length === 0) {
-    return { emitted: false, reason: "no capability-kind scanner attempted; a valid v2 envelope requires >= 1 capability record" };
-  }
-
+  // C72 W3-SEC2 (C46 open gap): with no capability scanner attempted the verdict is still decided from the plan (every required capability is
+  // missing); only the envelope cannot exist, because a valid one needs >= 1 capability record.
   const snapshotAt = evidence.finishedAt;
   const { plan, source: planSource, resolvedPolicyDigest } = sourceCapabilityPlan(
     rootDir,
@@ -263,7 +261,7 @@ function buildSecurityEvidenceV2({ rootDir, evidence, v1ExitCode, exitCode, scan
     capabilities: capabilityDefs.map(({ key, entry, contract }) =>
       v2CapabilityRecord(entry, contract.capabilityId, rulePackRefFor(key, manifest), findings, snapshotAt)),
   };
-  const validation = validateSecurityEvidenceV2(envelope);
+  const validation = capabilityDefs.length === 0 ? null : validateSecurityEvidenceV2(envelope);
 
   // Control lane (license-check): run-outcome -> control-result projection. `required` is
   // derived from whether the adapter's contract binds a catalog control (controlRef); today
@@ -333,6 +331,9 @@ function buildSecurityEvidenceV2({ rootDir, evidence, v1ExitCode, exitCode, scan
     controls,
   };
 
+  if (validation === null) {
+    return { emitted: false, reason: "no capability-kind scanner attempted; the verdict is decided from the plan but a valid v2 envelope requires >= 1 capability record", verdict: verdictDoc };
+  }
   return { emitted: true, envelope, verdict: verdictDoc, valid: validation.valid, validationErrors: validation.errors ?? null };
 }
 
@@ -554,7 +555,7 @@ export async function runSecurityScan({
   let v2Blocking = false;
   try {
     const decided = buildSecurityEvidenceV2({ rootDir, evidence: { candidate, finishedAt: new Date().toISOString() }, v1ExitCode, exitCode: v1ExitCode, scanners, findings, manifest, candidateUncertain, platform, rawByTool });
-    v2Blocking = decided.emitted && (decided.verdict.verdict.blocking === true || decided.verdict.planFault === true);
+    v2Blocking = decided.verdict != null && (decided.verdict.verdict.blocking === true || decided.verdict.planFault === true);
   } catch (err) {
     v2Blocking = true; // fail closed: a verdict that could not be decided never reads as green
     process.stderr.write(`security-scan: v2 verdict could not be decided, treated as blocking: ${err?.message ?? err}\n`);
@@ -622,6 +623,8 @@ export async function runSecurityScan({
       writeFileSync(join(evidenceDir, "security-latest.v2.verdict.json"), JSON.stringify(v2.verdict, null, 2) + "\n");
     } else if (v2.emitted && !v2.valid) {
       process.stderr.write(`security-scan: v2 envelope failed self-validation, not written: ${JSON.stringify(v2.validationErrors)}\n`);
+    } else if (!v2.emitted && v2.verdict) {
+      verdictV2 = v2.verdict; // decided and printed, but nothing is written without an envelope
     }
   } catch (err) {
     process.stderr.write(`security-scan: v2 evidence emission skipped (non-fatal, exit code unchanged): ${err?.message ?? err}\n`);
@@ -950,8 +953,8 @@ export async function main(argv = process.argv.slice(2)) {
   printSummary(evidence, critical, critical ? readScannerExceptions(rootDir) : null);
   const evidenceBase = outDir ?? rootDir;
   console.log(`Evidence written: ${join(evidenceBase, "evidence", "security-latest.json")}`);
-  if (evidenceV2) {
-    console.log(`v2 evidence written: ${join(evidenceBase, "evidence", "security-latest.v2.json")}`);
+  if (evidenceV2) console.log(`v2 evidence written: ${join(evidenceBase, "evidence", "security-latest.v2.json")}`);
+  if (verdictV2) {
     const b = verdictV2?.verdict;
     console.log(`v2 plan source: ${verdictV2?.plan?.source} -- ${verdictV2?.plan?.sourceNote}`);
     for (const line of formatV2CoverageLines(verdictV2)) console.log(line);

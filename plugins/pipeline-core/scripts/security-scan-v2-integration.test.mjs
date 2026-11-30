@@ -25,7 +25,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 
-import { runSecurityScan } from "./security-scan.mjs";
+import { formatV2CoverageLines, runSecurityScan } from "./security-scan.mjs";
 import {
   validateSecurityEvidenceV2,
   evaluateCapability,
@@ -421,4 +421,56 @@ test("C46 (e): a project catalogue that is present but malformed does not read a
   assert.equal(verdictV2.planFault, true, "the plan could not be built");
   assert.equal(verdictV2.verdict.blocking, false, "the aggregate verdict block stays what the completeness gate recomputes from the plan");
   assert.equal(exitCode, 2, "yet the scan stops: a plan that could not be built is never a green scan");
+});
+
+// C72 W3-SEC2 (C46 open gap, same PO decision; AC-264, PRD and Spec unchanged): the v2 verdict is computed from the capability plan even when no
+// capability-kind scanner ran, so a scan with every scanner disabled never reads as green while its plan requires secrets, SCA and SAST.
+const scannerManifest = (disabled, gateMode = "blocking") => `schema: pipeline.manifest.v0\n\ngates:\n  security:\n    mode: ${gateMode}\n    type: automated\n\nsecurity:\n  scanners:\n${disabled.map((key) => `    ${key}:\n      enabled: false\n`).join("")}`;
+const ALL_SCANNERS = ["gitleaks", "osv-scanner", "semgrep", "license-check", "trivy"];
+function makeManifestFixture(label, disabled, { gateMode = "blocking", catalog = false } = {}) {
+  const rootDir = makeGitFixture(label, { catalog });
+  mkdirSync(join(rootDir, ".claude"), { recursive: true });
+  writeFileSync(join(rootDir, ".claude", "pipeline.yaml"), scannerManifest(disabled, gateMode));
+  writeFileSync(join(rootDir, ".claude", "pipeline.json"), JSON.stringify({ project: "v2-fixture" }));
+  git(rootDir, "add", "-A"); git(rootDir, "commit", "-qm", "scanner manifest");
+  return rootDir;
+}
+
+test("C46 open gap (a): with every scanner disabled the scan exits 2 and names each missing required capability, tool-less, with why it is required", async () => {
+  for (const catalog of [false, true]) {
+    const rootDir = makeManifestFixture(`c46-all-disabled-${catalog}`, ALL_SCANNERS, { catalog });
+    const { exitCode, evidence, evidenceV2, verdictV2 } = await scanFixture(rootDir, CLEAN_ENV);
+    assert.equal(evidence.scanners.length, 0, "no scanner was attempted");
+    assert.equal(evidenceV2, null, "no capability record exists, so no v2 envelope can be valid");
+    assert.ok(verdictV2, "the verdict is still decided from the plan and returned");
+    assert.equal(verdictV2.plan.source, catalog ? "repo-catalog" : "plugin-default-catalog");
+    assert.deepEqual(verdictV2.plan.required, ["cap.sca", "cap.secrets"], "the universal controls require secrets and SCA whatever scanner ran");
+    assert.equal(verdictV2.v1ExitCode, 0, "the v1 rules alone see nothing wrong");
+    assert.equal(exitCode, 2, "the v2 verdict is the exit authority");
+    assert.equal(evidence.exitCode, 2, "the written v1 evidence carries the final exit code");
+    assert.equal(verdictV2.verdict.blocking, true);
+    const missing = verdictV2.coverage.requiredCapabilityMissing;
+    assert.deepEqual(missing.map((m) => m.capabilityId), ["cap.sca", "cap.secrets"]);
+    for (const item of missing) {
+      assert.equal(item.tool, null, "no scanner ran, so no tool is named");
+      assert.match(item.reason, /disabled in the manifest/u);
+      assert.match(item.why, /required by the security control catalogue plan/u);
+    }
+    assert.deepEqual(verdictV2.coverage.passed, []);
+  }
+});
+
+test("C46 open gap (b): the gate mode shapes the all-disabled stop like any other (warn 1, off 0)", async () => {
+  assert.equal((await scanFixture(makeManifestFixture("c46-all-disabled-warn", ALL_SCANNERS, { gateMode: "warn" }), CLEAN_ENV)).exitCode, 1);
+  assert.equal((await scanFixture(makeManifestFixture("c46-all-disabled-off", ALL_SCANNERS, { gateMode: "off" }), CLEAN_ENV)).exitCode, 0);
+});
+
+test("C46 open gap (c): a required capability whose scanner is disabled is named missing next to the one that passed, and the printed lines name it", async () => {
+  const rootDir = makeManifestFixture("c46-only-gitleaks", ["osv-scanner", "semgrep", "license-check", "trivy"]);
+  const { exitCode, verdictV2 } = await scanFixture(rootDir, CLEAN_ENV);
+  assert.equal(exitCode, 2);
+  assert.deepEqual(verdictV2.coverage.passed, ["cap.secrets"]);
+  assert.deepEqual(verdictV2.coverage.requiredCapabilityMissing.map((m) => m.capabilityId), ["cap.sca"]);
+  const lines = formatV2CoverageLines(verdictV2).join("\n");
+  assert.match(lines, /required-capability-missing: cap\.sca/u);
 });

@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: SUL-1.0
 // C29e T8b (ADR-0103): a Trivy finding blocks only when the feature introduced it; an unavailable baseline exempts nothing.
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { blockingTrivyFindingFilter, existingTrivyFindings, formatTrivyBaselineLines, trivyFindingKey } from "./trivy-baseline.mjs";
 import { blockingFindings } from "./semgrep-baseline.mjs";
 import { runSecurityScan } from "../scripts/security-scan.mjs";
+import { assessTrustedExecutablePath } from "../scripts/tool-identity.mjs";
 
 const f = (rule, path, line, severity = "high", tool = "trivy") => ({ tool, rule, path, line, severity, msg: rule });
 
@@ -59,7 +60,21 @@ function commitAll(root, message) {
 }
 
 const trivyAvailable = spawnSync("trivy", ["--version"], { encoding: "utf8", shell: false, timeout: 60000 }).status === 0;
-const MANIFEST = "schema: pipeline.manifest.v0\n\ngates:\n  security:\n    mode: blocking\n    type: automated\n\nsecurity:\n  scanners:\n    gitleaks:\n      enabled: false\n    osv-scanner:\n      enabled: false\n    semgrep:\n      enabled: false\n    license-check:\n      enabled: false\n";
+// C72 W3-SEC2 (C46): the v2 verdict decides the exit, so a scan that disables secrets and SCA stops on the missing required capabilities, whatever Trivy found.
+// The case below is about Trivy's baseline, so those capabilities run clean fake scanners instead of being disabled (the real Trivy still runs).
+const FAKE_BIN = mkdtempSync(join(tmpdir(), "trivy-baseline-bin-"));
+after(() => { try { rmSync(FAKE_BIN, { recursive: true, force: true }); } catch { /* best effort */ } });
+function fakeScanner(name, body) {
+  const path = join(FAKE_BIN, process.platform === "win32" ? `${name}.cmd` : name);
+  if (process.platform === "win32") { writeFileSync(join(FAKE_BIN, `${name}.mjs`), body); writeFileSync(path, `@echo off\r\nnode "${join(FAKE_BIN, `${name}.mjs`)}" %*\r\n`); } else { writeFileSync(path, `#!/usr/bin/env node\n${body}`); chmodSync(path, 0o755); }
+  return path;
+}
+const FAKE_ENV = {
+  PIPELINE_GITLEAKS_PATH: fakeScanner("gitleaks-clean", `import { writeFileSync } from "node:fs"; const a = process.argv.slice(2); writeFileSync(a[a.indexOf("--report-path") + 1], "[]");\n`),
+  PIPELINE_OSV_SCANNER_PATH: fakeScanner("osv-clean", `if (process.argv.includes("--version")) { process.stdout.write("osv-scanner version: 2.0.3\\n"); process.exit(0); }\nprocess.stdout.write(JSON.stringify({ results: [] }));\n`),
+};
+const trustFakesElseDefault = (path, ...rest) => (typeof path === "string" && path.startsWith(FAKE_BIN) ? { ok: true, path } : assessTrustedExecutablePath(path, ...rest));
+const MANIFEST = "schema: pipeline.manifest.v0\n\ngates:\n  security:\n    mode: blocking\n    type: automated\n\nsecurity:\n  scanners:\n    gitleaks:\n      enabled: true\n    osv-scanner:\n      enabled: true\n    semgrep:\n      enabled: false\n    license-check:\n      enabled: false\n";
 
 test("the real chain: no trigger file is not applicable; an older Trivy finding is listed and does not block; a new one blocks; no feature means all block", { skip: trivyAvailable ? false : "trivy is not installed" }, async () => {
   const root = mkdtempSync(join(tmpdir(), "trivy-baseline-"));
@@ -75,7 +90,7 @@ test("the real chain: no trigger file is not applicable; an older Trivy finding 
     writeFileSync(join(root, ".claude", "pipeline-state.json"), `${JSON.stringify({ activeFeature: { id: "probe-feature" } })}\n`);
     writeFileSync(join(root, "README.md"), "# fixture\n");
     commitAll(root, "no infrastructure yet");
-    const scanOnce = async () => runSecurityScan({ rootDir: root, env: process.env, timeoutMs: 120000, evidenceOutDir: evidenceDir });
+    const scanOnce = async () => runSecurityScan({ rootDir: root, env: { ...process.env, ...FAKE_ENV }, timeoutMs: 120000, assessTrustedExecutablePath: trustFakesElseDefault, evidenceOutDir: evidenceDir });
 
     let { evidence, exitCode } = await scanOnce();
     let trivy = evidence.scanners.find((s) => s.tool === "trivy");

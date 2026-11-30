@@ -59,9 +59,9 @@ function makeRoot(label) {
 security:
   scanners:
     gitleaks:
-      enabled: false
+      enabled: true
     osv-scanner:
-      enabled: false
+      enabled: true
     semgrep:
       enabled: true
     license-check:
@@ -79,9 +79,15 @@ security:
   git(root, "commit", "-qm", "fixture");
   return root;
 }
+// C72 W3-SEC2 (C46): the v2 verdict decides the exit, so "partial parsing alone does not block" needs the other required capabilities (secrets, SCA) present:
+// they run clean fake scanners here instead of being disabled, and the case still asserts only what Semgrep's partial parsing does to the exit and the console line.
+const FAKE_ENV = {
+  PIPELINE_GITLEAKS_PATH: writeFixtureBinary("gitleaks-clean", `import { writeFileSync } from "node:fs"; const a = process.argv.slice(2); writeFileSync(a[a.indexOf("--report-path") + 1], "[]");\n`),
+  PIPELINE_OSV_SCANNER_PATH: writeFixtureBinary("osv-clean", `if (process.argv.includes("--version")) { process.stdout.write("osv-scanner version: 2.0.3\\n"); process.exit(0); }\nprocess.stdout.write(JSON.stringify({ results: [] }));\n`),
+};
 const scan = (root, binary) =>
   runSecurityScan({
-    rootDir: root, env: { PIPELINE_SEMGREP_PATH: binary }, spawnFn: fixtureSpawnFn,
+    rootDir: root, env: { PIPELINE_SEMGREP_PATH: binary, ...FAKE_ENV }, spawnFn: fixtureSpawnFn,
     timeoutMs: 30000, assessTrustedExecutablePath: trustFixtureBinary,
   });
 

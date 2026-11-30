@@ -16,7 +16,7 @@
 // adapter and must report each mutant as broken.
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -217,12 +217,26 @@ test("P2 diagnostics are verdict-independent: the record is diagnostic-only and 
 });
 
 // ---- Public producer (runSecurityScan) and public CLI, synthetic child responses only ----
-function producerFixture(tag) {
+// C72 W3-SEC2 (C46): the v2 verdict decides the exit, so a scan that disables secrets and SCA stops on those missing required capabilities. A case about
+// Semgrep's provenance that expects the clean exit gives the other required capabilities clean fake scanners (`cleanOthers`) instead of disabling them.
+const FAKE_BIN = join(work, "fake-bin");
+mkdirSync(FAKE_BIN, { recursive: true });
+function fakeScanner(name, body) {
+  const path = join(FAKE_BIN, process.platform === "win32" ? `${name}.cmd` : name);
+  if (process.platform === "win32") { writeFileSync(join(FAKE_BIN, `${name}.mjs`), body); writeFileSync(path, `@echo off\r\nnode "${join(FAKE_BIN, `${name}.mjs`)}" %*\r\n`); } else { writeFileSync(path, `#!/usr/bin/env node\n${body}`); chmodSync(path, 0o755); }
+  return path;
+}
+const FAKE_ENV = {
+  PIPELINE_GITLEAKS_PATH: fakeScanner("gitleaks-clean", `import { writeFileSync } from "node:fs"; const a = process.argv.slice(2); writeFileSync(a[a.indexOf("--report-path") + 1], "[]");\n`),
+  PIPELINE_OSV_SCANNER_PATH: fakeScanner("osv-clean", `if (process.argv.includes("--version")) { process.stdout.write("osv-scanner version: 2.0.3\\n"); process.exit(0); }\nprocess.stdout.write(JSON.stringify({ results: [] }));\n`),
+};
+const isFake = (path) => Object.values(FAKE_ENV).includes(path);
+function producerFixture(tag, { cleanOthers = false } = {}) {
   const base = mkdtempSync(join(work, `${tag}-`));
   const root = join(base, "project");
   mkdirSync(join(root, ".claude"), { recursive: true });
   writeFileSync(join(root, ".gitignore"), "evidence/\n");
-  writeFileSync(join(root, ".claude/pipeline.yaml"), "schema: pipeline.manifest.v0\ngates:\n  security:\n    mode: blocking\n    type: automated\nsecurity:\n  scanners:\n    gitleaks:\n      enabled: false\n    osv-scanner:\n      enabled: false\n    semgrep:\n      enabled: true\n    license-check:\n      enabled: false\n    trivy:\n      enabled: false\n");
+  writeFileSync(join(root, ".claude/pipeline.yaml"), `schema: pipeline.manifest.v0\ngates:\n  security:\n    mode: blocking\n    type: automated\nsecurity:\n  scanners:\n    gitleaks:\n      enabled: ${cleanOthers}\n    osv-scanner:\n      enabled: ${cleanOthers}\n    semgrep:\n      enabled: true\n    license-check:\n      enabled: false\n    trivy:\n      enabled: false\n`);
   const git = (args) => { const r = spawnSync("git", args, { cwd: root, encoding: "utf8", shell: false }); assert.equal(r.status, 0, r.stderr); };
   git(["init", "-q"]); git(["config", "user.name", "SFP Pin Fixture"]); git(["config", "user.email", "sfp@example.invalid"]);
   // Restated to the decided contract of 537d5c85d (G32-SECURITY-REMOTE): the candidate snapshot is bound to the effective push
@@ -234,16 +248,17 @@ function producerFixture(tag) {
   writeFileSync(binary, "synthetic selected child, never executed\n");
   return { base, root, binary };
 }
-async function produce(f, response, { trusted = true } = {}) {
+async function produce(f, response, { trusted = true, cleanOthers = false } = {}) {
   let selected = 0;
-  const env = { ...process.env, PIPELINE_SEMGREP_PATH: f.binary };
+  const env = { ...process.env, PIPELINE_SEMGREP_PATH: f.binary, ...(cleanOthers ? FAKE_ENV : {}) };
   // An untrusted override must not fall back to a real host-installed scanner via HOME.
   if (!trusted) delete env.HOME;
   const result = await runSecurityScan({
     rootDir: f.root, env, timeoutMs: 4321,
-    assessTrustedExecutablePath: (path) => (trusted && path === f.binary ? { ok: true, path } : { ok: false, status: "untrusted_path" }),
+    assessTrustedExecutablePath: (path) => ((trusted && path === f.binary) || (cleanOthers && isFake(path)) ? { ok: true, path } : { ok: false, status: "untrusted_path" }),
     spawnFn: (command, args, options) => {
       if (command === process.execPath && args.length === 2 && args[0] === "-e" && args[1] === "process.exit(0)") return spawnSync(command, args, options);
+      if (cleanOthers && isFake(command)) return spawnSync(command, args, { ...options, shell: process.platform === "win32" });
       assert.equal(command, f.binary);
       selected++;
       assert.equal(options.timeout, 4321);
@@ -258,18 +273,18 @@ const sha = (path) => createHash("sha256").update(readFileSync(path)).digest("he
 
 test("P1/P2/P3 public producer: five cases map to distinct entries and exit codes; failures keep exit 2; executable digest retained", async () => {
   const cases = {};
-  const f1 = producerFixture("completed");
-  cases.completed = (await produce(f1, { status: 0, stdout: CLEAN, stderr: "" })).result;
-  const f2 = producerFixture("timeout");
-  cases.timedOut = (await produce(f2, { status: null, error: { code: "ETIMEDOUT", message: "G13_SECRET" }, signal: "SIGTERM", stdout: CLEAN, stderr: "G13_SECRET" })).result;
-  const f3 = producerFixture("refused");
-  cases.refused = (await produce(f3, { status: null, error: { code: "EPERM", message: "G13_SECRET" }, stdout: "", stderr: "G13_SECRET" })).result;
-  const f4 = producerFixture("untrusted");
-  const untrusted = await produce(f4, { status: 0, stdout: CLEAN, stderr: "" }, { trusted: false });
+  const f1 = producerFixture("completed", { cleanOthers: true });
+  cases.completed = (await produce(f1, { status: 0, stdout: CLEAN, stderr: "" }, { cleanOthers: true })).result;
+  const f2 = producerFixture("timeout", { cleanOthers: true });
+  cases.timedOut = (await produce(f2, { status: null, error: { code: "ETIMEDOUT", message: "G13_SECRET" }, signal: "SIGTERM", stdout: CLEAN, stderr: "G13_SECRET" }, { cleanOthers: true })).result;
+  const f3 = producerFixture("refused", { cleanOthers: true });
+  cases.refused = (await produce(f3, { status: null, error: { code: "EPERM", message: "G13_SECRET" }, stdout: "", stderr: "G13_SECRET" }, { cleanOthers: true })).result;
+  const f4 = producerFixture("untrusted", { cleanOthers: true });
+  const untrusted = await produce(f4, { status: 0, stdout: CLEAN, stderr: "" }, { trusted: false, cleanOthers: true });
   assert.equal(untrusted.selected, 0, "an untrusted executable is never spawned");
   cases.untrusted = untrusted.result;
 
-  const entry = (r) => r.evidence.scanners[0];
+  const entry = (r) => r.evidence.scanners.find((s) => s.tool === "semgrep"); // the clean fake scanners come first in the list
   assert.equal(`${entry(cases.completed).status}/${entry(cases.completed).classification}`, "PASS/success");
   assert.equal(cases.completed.exitCode, 0);
   assert.equal(`${entry(cases.timedOut).status}/${entry(cases.timedOut).classification}`, "ERROR/scanner_error");
@@ -289,13 +304,16 @@ test("P1/P2/P3 public producer: five cases map to distinct entries and exit code
   assert.equal(tuples.size, 4);
 });
 
-test("P1 public CLI genuine missing-tool is SKIPPED binary_missing (not PASS) and exits 0 without native execution", () => {
+test("P1 public CLI genuine missing-tool is SKIPPED binary_missing (not PASS), never executes natively, and C72 W3-SEC2 (C46) stops the scan with exit 2 naming the missing required capability", () => {
   const f = producerFixture("cli-missing");
   const env = { ...process.env, PIPELINE_SEMGREP_PATH: join(f.base, "missing-semgrep") };
   delete env.HOME; // an explicit absent binary still permits the HOME trusted-tool fallback; omit it
   const cli = fileURLToPath(new URL("../../scripts/security-scan.mjs", import.meta.url));
   const r = spawnSync(process.execPath, [cli, "--root", f.root, "--timeout-ms", "4321"], { env, encoding: "utf8", shell: false, timeout: 30000 });
-  assert.equal(r.status, 0, JSON.stringify({ stderr: r.stderr, stdout: r.stdout, error: r.error?.code }));
+  // The case is about a missing required capability: semgrep (cap.sast) is required and absent, so the v2 verdict stops the scan (exit 2) and names it.
+  assert.equal(r.status, 2, JSON.stringify({ stderr: r.stderr, stdout: r.stdout, error: r.error?.code }));
+  assert.match(r.stdout, /cap\.sast \(semgrep\): PIPELINE_SEMGREP_PATH set but path not found/u);
+  assert.match(r.stdout, /required-capability-missing: .*cap\.sast/u);
   const e = JSON.parse(readFileSync(join(f.root, "evidence/security-latest.json"), "utf8"));
   assert.equal(e.scanners.length, 1);
   assert.equal(e.scanners[0].status, "SKIPPED");
