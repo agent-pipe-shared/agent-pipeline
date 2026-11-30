@@ -89,6 +89,23 @@ export function triageReceiptRows(root) {
 }
 
 /**
+ * C72 W1-F1 (PO tile B30): every finding a receipt DISMISSES (`accepted-with-reason`; a `fixed` finding is no dismissal) as one line of the acceptance request's open checks, which the PO signs, so the one acceptance
+ * signature covers each dismissal with its id, decision and reason. A line is at most 200 characters (the bound of an open check; a longer reason ends in "..."; the full text stays in the committed receipt file, which
+ * the signed candidate tree binds), one line, whitespace-normalised. The prefix lets the close keep these lines out of the open-check backlog items.
+ */
+export const TRIAGE_DISMISSAL_PREFIX = "dismissed security finding";
+const MAX_CHECK_LINE = 200;
+export function dismissalCheckLines(root) {
+  const latest = new Map(); // the file only appends, so the LAST receipt of a finding is its standing decision: a later `fixed` retires an earlier dismissal
+  for (const entry of readTriageReceipts(root).receipts) latest.set(entry.findingId, entry);
+  const lines = [...latest.values()].filter((entry) => entry.decision === "accepted-with-reason").map((entry) => {
+    const line = `${TRIAGE_DISMISSAL_PREFIX} ${entry.findingId} (${entry.decision}): ${entry.reason.replace(/[\u0000-\u001f\u007f\s]+/gu, " ").trim()}`;
+    return line.length > MAX_CHECK_LINE ? `${line.slice(0, MAX_CHECK_LINE - 3).trimEnd()}...` : line;
+  });
+  return [...new Set(lines)];
+}
+
+/**
  * The sanctioned writer. Refuses (typed, nothing written) an unknown decision, an empty or oversized reason, a malformed id, or an id that is not
  * a finding of the current scan evidence that needs a receipt. Appends to the project's receipt file by an atomic replace.
  */

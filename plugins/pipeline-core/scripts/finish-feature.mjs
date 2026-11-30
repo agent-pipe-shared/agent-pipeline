@@ -22,7 +22,7 @@ import { minorsFromOpenChecks, minorsFromVerdictFindings, openMinorsCloseLine, r
 import { closeSecurityScope, closeSecurityCoverage, describeCloseSecurityScope, closeFollowUpSentence } from "../lib/security-close-status.mjs";
 import { projectEvidenceIgnoreFinding } from "../lib/project-onboarding-v3-c34-1.mjs";
 import { securityTriageOpenItems, securityTriageVerdict } from "../lib/security-completeness-gate.mjs";
-import { triageReceiptRows } from "../lib/security-triage-receipt.mjs";
+import { TRIAGE_DISMISSAL_PREFIX, dismissalCheckLines, triageReceiptRows } from "../lib/security-triage-receipt.mjs";
 import { declaredRepositoryMode } from "./repository-freshness.mjs";
 import { exportCriticRoundFromJournal } from "./session-critic-finalizer.mjs";
 import { FOLLOWUP_EVIDENCE } from "../lib/critical-action-authorization.mjs";
@@ -32,7 +32,7 @@ import { readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy
 import { loadResidualAcceptanceDepsForPacket } from "../lib/critic-verify-readiness.mjs";
 import { gateChangeWayOutText, gateDefinitionRuleFor } from "../lib/gate-definition-changes.mjs";
 import { diagnoseResultCloseBinding } from "./pipeline-state.mjs";
-import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_RECORD_FILES, SECURITY_RECORD_PATH, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, buildMergedOffer, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectMissingProjectAdrs, detectOpenAdrDrafts, detectUncoveredDispatchChecks, discardConsumedUntrackedResumeHint, fail, flagPairs, holdOutputs, isCloseHeldOutput, mergedAcceptanceFacts, parse, parseOneShot, poSignBlock, putBackOutputs, readFeatureState, readJsonFile, sha256Hex, stageOneShotCommit, statePathFor, trustAnchorsOf, uncoveredChecksSummary, withEntryRefusalText, withStageProgress, writeRepoJson } from "./finish-feature-support.mjs";
+import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_RECORD_FILES, SECURITY_RECORD_PATH, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, binderEvidenceOf, buildMergedOffer, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectMissingProjectAdrs, detectOpenAdrDrafts, detectUncoveredDispatchChecks, discardConsumedUntrackedResumeHint, fail, flagPairs, holdOutputs, ignoredLockfileWarningsOf, isCloseHeldOutput, mergedAcceptanceFacts, oneShotStdout, parse, parseOneShot, poSignBlock, putBackOutputs, readFeatureState, readJsonFile, sha256Hex, stageOneShotCommit, statePathFor, trustAnchorsOf, uncoveredChecksSummary, withEntryRefusalText, withStageProgress, writeRepoJson } from "./finish-feature-support.mjs";
 
 import { RERUN_KEEPS_VERIFY, collectCriticReports, decideVerifyReuse, lifecycleFileOf as lifecycleFileFor, packetOfAuditRequestIn, pushEvidenceStepOf, readHeldVerify, verifyStatementOf } from "../lib/finish-feature-verify-reuse.mjs";
 import { cleanTreeRouteOf, closeFollowUpOf, commitPaths, readCloseStatus, readRepositoryModeFacts, stageZeroCommitsWithoutTest, testFirstBriefedWithoutEvidence, writeDispatchProjection, writeGateChangesRecord, writeReleasedRoundsRecord } from "../lib/finish-feature-close-messages.mjs";
@@ -173,7 +173,14 @@ export function finishFeature({ rootDir = process.cwd(), by, architectureImpact,
 const failedWithTransientWindowsOpen = (out) => out?.status !== 0 && /\bWIN-AUTH-OPEN\b/u.test(`${out?.stderr ?? ""}\n${out?.stdout ?? ""}`);
 function stopResult(stage, code, reason, repair, extra = {}) { return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "stopped", stage, stop: Object.freeze({ code, reason: String(reason).slice(0, 1200), repair }), ...extra }); }
 
-export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact, criticPacketId = null, resumeLifecycleId = null, humanAcceptance = null, humanDecline = null, openChecks = null, sbomOverrideProof = null, acceptanceProof = null, startedNote = null } = {}, deps = {}) {
+// C72 W1-F1 (B20/B23): the early warning runs once at the entry of every close call, whatever stage the call stops at, and is part of the result only when there is something to say.
+export function oneShotClose(options = {}, deps = {}) {
+  const warnings = ignoredLockfileWarningsOf(options?.rootDir ?? process.cwd());
+  const result = oneShotCloseStages(options, deps);
+  return warnings.length === 0 || result?.warnings !== undefined ? result : Object.freeze({ ...result, warnings });
+}
+
+function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, criticPacketId = null, resumeLifecycleId = null, humanAcceptance = null, humanDecline = null, openChecks = null, sbomOverrideProof = null, acceptanceProof = null, startedNote = null } = {}, deps = {}) {
   const root = (deps.realpathSyncFn ?? realpathSync)(resolve(rootDir));
   if (typeof by !== "string" || by.trim() === "") fail("FINISH-BY", "Feature close requires a non-empty --by.");
   if (!IMPACT.has(architectureImpact)) fail("FINISH-IMPACT", `Feature close requires a known architecture impact; allowed --architecture-impact values: ${[...IMPACT].join(", ")}.`);
@@ -508,7 +515,13 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact, 
       const recorded = readAcceptanceRecord(root, featureId);
       // C29 (L1): an earlier major the PO accepted as uncorrectable stays uncorrected; the question names it, so the human accepts knowing it.
       const earlierAccepted = (Array.isArray(standing?.settled) ? standing.settled : []).map((finding) => `earlier Critic ${finding.severity} ${finding.findingId}${finding.originPacketId ? ` (round ${finding.originPacketId})` : ""} is not corrected; the PO accepted it as uncorrectable`);
-      const askedChecks = openChecksOf([...earlierAccepted, ...(openChecks ?? [])]);
+      // C72 W1-F1 (PO tile B30): every finding a triage receipt dismisses is one line of the open checks, which the acceptance request binds and the PO signs, so the one signature covers each dismissal with its id, decision and reason.
+      // They come first and are never cut: the list holds at most 8 lines besides the standing check, so more than fits is a typed stop before any write (a decline needs no signature and is not stopped).
+      const dismissals = humanDecline === null ? dismissalCheckLines(root) : [];
+      const dismissalOverflow = (others) => (dismissals.length === 0 || dismissals.length + others.length <= 8 ? null : stopResult("acceptance", "ONESHOT-TRIAGE-RECEIPTS-OVERFLOW", `${dismissals.length} security findings are dismissed by triage receipts and ${others.length} other open checks are named; the signed acceptance list holds at most 8 lines besides the standing check, so the acceptance cannot list every dismissal.`,
+        `nothing was written; the signed acceptance lists every dismissal and never cuts one: fix the findings that can be fixed and, while the scan evidence still lists them, record a later receipt as fixed with security-scan --record-triage (the last receipt of a finding decides, a fixed finding is no dismissal), and trim the other open checks, so that dismissals and open checks together are at most 8, then rerun the identical command: ${rerun(again)}${named}`));
+      const overflowNow = dismissalOverflow([...earlierAccepted, ...(openChecks ?? [])]); if (overflowNow !== null) return overflowNow;
+      const askedChecks = openChecksOf([...dismissals, ...earlierAccepted, ...(openChecks ?? [])]);
       // C68 D1 (two signatures at the end): the Critic disposition of the bound round (null for a full native Critic) is named in the question or the signing card and bound into the signed request; the close admits a caller-authored Critic only on exactly it.
       const criticDisposition = (deps.criticDispositionFn ?? ((id) => criticDispositionForPacket({ common: common(), packetId: id })))(packet) ?? null;
       // C33-ACC-S3: a recorded acceptance of this candidate with basis signature counts only while its two evidence files still verify against the trust anchors and the recorded candidate (commit and tree). They are read HERE, with
@@ -520,7 +533,7 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact, 
       if (signatureMode && headTree !== null && humanDecline === null) {
         let repositoryModeNow = null; try { repositoryModeNow = (deps.declaredRepositoryModeFn ?? declaredRepositoryMode)(root)?.mode ?? null; } catch { repositoryModeNow = null; }
         mergedFacts = mergedAcceptanceFacts({ root, candidate: { commit: candidateHead, tree: headTree }, planPath: state.activeFeature?.planPath, repositoryMode: repositoryModeNow, runGit: (args) => runner("git", args) });
-        if (mergedFacts !== null) { let coverage = null; try { coverage = detectUncoveredDispatchChecks(root, { runGit: (args) => runner("git", args) }); } catch { coverage = null; } const summary = uncoveredChecksSummary(coverage); mergedChecks = openChecksOf([...earlierAccepted, ...(openChecks ?? []), ...(summary === null ? [] : [summary])]); }
+        if (mergedFacts !== null) { let coverage = null; try { coverage = detectUncoveredDispatchChecks(root, { runGit: (args) => runner("git", args) }); } catch { coverage = null; } const summary = uncoveredChecksSummary(coverage); const mergedOthers = [...earlierAccepted, ...(openChecks ?? []), ...(summary === null ? [] : [summary])]; const overflowMerged = dismissalOverflow(mergedOthers); if (overflowMerged !== null) return overflowMerged; mergedChecks = openChecksOf([...dismissals, ...mergedOthers]); }
       }
       let recordedSigned = null;
       if (humanDecline === null && recorded !== null && recorded.candidate === candidateHead && recorded.basis === "signature" && recorded.signature !== null && headTree !== null) {
@@ -620,7 +633,8 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact, 
       // C30G-E1: the answer given on this call, or an acceptance recorded for this very candidate (read above, before the rollback removed its uncommitted file). The QUESTION is asked below, after the Verify.
       // C33-ACC-S3: in signature mode only a verified signed record is reused (an attribution record, or a signed one whose evidence no longer verifies, asks again) and an answer in words records nothing.
       const withDisposition = criticDisposition === null ? {} : { criticDisposition };
-      if (recorded !== null && recorded.candidate === candidateHead && recordedSigned !== null) accepted = { candidate: candidateHead, answer: recorded.answer, openChecks: recorded.openChecks, basis: "signature", authority: recordedSigned.authority, signed: recordedSigned, ...withDisposition };
+      // C72 W1-F1: a recorded signature counts only while it covers every dismissal now on record (a dismissal added after the signature asks again).
+      if (recorded !== null && recorded.candidate === candidateHead && recordedSigned !== null && dismissals.every((line) => recorded.openChecks.includes(line))) accepted = { candidate: candidateHead, answer: recorded.answer, openChecks: recorded.openChecks, basis: "signature", authority: recordedSigned.authority, signed: recordedSigned, ...withDisposition };
       else if (recorded !== null && recorded.candidate === candidateHead && !signatureMode && sameCriticDisposition(recorded.criticDisposition ?? null, criticDisposition)) accepted = { candidate: candidateHead, answer: recorded.answer, openChecks: recorded.openChecks, ...withDisposition };
       else if (!signatureMode && humanAcceptance !== null) accepted = { candidate: candidateHead, answer: humanAcceptance, openChecks: askedChecks, ...withDisposition };
       // The request the PO signs binds the feature, the candidate commit and tree, the exact open checks the PO is shown and the note. The Critic course key is NOT bound: `resolveRegisteredCriticCourseIdentity` needs a base commit, a
@@ -737,7 +751,7 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact, 
       const gateChangesRecordPath = writeGateChangesRecord({ root, evidenceDir, listGateChanges: () => command(runner, process.execPath, [COORDINATOR, "gate-changes", "--root", root], "ONESHOT-GATE-CHANGES") });
       if (gateChangesRecordPath !== null) stages.push("gate-changes");
       stages.push("audit-request");
-      writeRepoJson(root, auditRequestPath, { schema: "pipeline.feature-close-audit-request.v1", manifestPath: manifest, coreVersion, packs: ["pipeline-core-baseline"], criticVerifyLifecycleId: criticVerifyLifecycle, evidence: { criticReports, ...(releasedRoundsPath === null ? {} : { releasedRoundsPath }), ...(dispatchProjectionPath === null ? {} : { dispatchProjectionPath }), sbomRecordPath, ...(gateChangesRecordPath === null ? {} : { gateChangesRecordPath }), securityRecordPath: SECURITY_RECORD_PATH } }); // C71 A (W5): always named like the SBOM record: a Verify that left none is then a typed gap in the bundle, never a silent absence
+      writeRepoJson(root, auditRequestPath, { schema: "pipeline.feature-close-audit-request.v1", manifestPath: manifest, coreVersion, packs: ["pipeline-core-baseline"], criticVerifyLifecycleId: criticVerifyLifecycle, evidence: { criticReports, ...(releasedRoundsPath === null ? {} : { releasedRoundsPath }), ...(dispatchProjectionPath === null ? {} : { dispatchProjectionPath }), sbomRecordPath, ...(gateChangesRecordPath === null ? {} : { gateChangesRecordPath }), securityRecordPath: SECURITY_RECORD_PATH, ...binderEvidenceOf(root) } }); // C71 A (W5): always named like the SBOM record: a Verify that left none is then a typed gap in the bundle, never a silent absence
       if (state.continuity !== null && typeof state.continuity === "object") {
         let current = state;
         if (state.continuity.queueHead?.nextAction !== "close") {
@@ -837,7 +851,7 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact, 
       } catch { /* the close line below reports only what the handover really lists */ }
       // C67-TD T29: the pending manual checks of the recorded acceptance (the standing check every close names is left out) are tracked the same way, so they survive the close as items.
       try {
-        const checkEntries = minorsFromOpenChecks({ featureId: closedFeatureId, checks: (readAcceptanceRecord(root, closedFeatureId)?.openChecks ?? []).filter((check) => check !== STANDING_OPEN_CHECK) });
+        const checkEntries = minorsFromOpenChecks({ featureId: closedFeatureId, checks: (readAcceptanceRecord(root, closedFeatureId)?.openChecks ?? []).filter((check) => check !== STANDING_OPEN_CHECK && !check.startsWith(TRIAGE_DISMISSAL_PREFIX)) }); // C72 W1-F1: a dismissal line is signed content of the acceptance, not a pending manual check
         if (checkEntries.length > 0) { recordOpenMinors({ root, handoverPath, entries: checkEntries }); writeMinorBacklogItems({ root, entries: checkEntries, reportPath: null }); }
       } catch { /* the close line below reports only what the handover really lists */ }
       openMinors = openMinorsCloseLine(summarizeOpenMinors({ root, handoverPath }), handoverPath);
@@ -933,10 +947,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv.length ==
   // P3: the one agent command. JSON on stdout; the commit steps or the stop with its repair on stderr; exit 2 when stopped.
   try {
     if (process.argv.slice(2).filter((entry) => entry === "--one-shot").length !== 1) fail("FINISH-USAGE", "--one-shot may be given once");
-    const parsed = parseOneShot(process.argv.slice(2));
+    // C72 W1-F1 (C36): `--full-output` (any position, like --stage) keeps the whole object on stdout; by default stdout is the compact object and the whole result goes to the details file.
+    const fullOutput = process.argv.slice(2).includes("--full-output");
+    const parsed = parseOneShot(process.argv.slice(2).filter((entry) => entry !== "--full-output"));
     const closed = oneShotClose(parsed);
-    const result = parsed.stage ? stageOneShotCommit(realpathSync(resolve(parsed.rootDir)), closed) : closed;
-    process.stdout.write(`${JSON.stringify(result)}\n`);
+    const rootReal = realpathSync(resolve(parsed.rootDir));
+    const result = parsed.stage ? stageOneShotCommit(rootReal, closed) : closed;
+    for (const warning of result.warnings ?? []) process.stderr.write(`finish-feature --one-shot: warning ${warning.code}: ${warning.reason}\n`); // C72 W1-F1 (B20/B23): before anything asks for a signature
+    process.stdout.write(`${JSON.stringify(oneShotStdout(rootReal, result, fullOutput))}\n`);
     if (result.status === "stopped") { process.stderr.write(`finish-feature --one-shot: stopped at ${result.stage}: ${result.stop.code}: ${result.stop.reason}\nrepair: ${result.stop.repair}\n${typeof result.poCommand === "string" ? `${result.poCommand}\n` : ""}`); process.exitCode = 2; }
     else if (result.status === "commit-required") process.stderr.write(`finish-feature --one-shot: run the commit, then the next command.\n${(result.commit.steps ?? []).join("\n")}\nnext: ${result.next}\n`);
     else if (result.status === "declined") process.stderr.write(`finish-feature --one-shot: the acceptance was declined; the feature returns to a correction round. Next, in order:\n${result.next.map((line, index) => `${index + 1}. ${line}`).join("\n")}\n`);

@@ -22,7 +22,7 @@ function evidenceSection(manifest) {
   if (!Object.hasOwn(manifest, "evidence")) return "";
   const line = (entry) => `- ${entry.item}: ${entry.status}${entry.code ? ` (${entry.code})` : ""}${entry.bundlePath ? ` at \`${entry.bundlePath}\`` : ""}`;
   // C22 (CGR-12): the Critic round reports are their own section; a round without a report names what is missing instead of being left out.
-  const approval = manifest.evidence.items.filter((entry) => !entry.item.startsWith("critic-report:") && entry.item !== "critic-released-rounds" && entry.item !== "dispatch-projection" && !entry.item.startsWith("sbom") && !entry.item.startsWith("security-record") && entry.item !== "gate-changes"); const reports = manifest.evidence.items.filter((entry) => entry.item.startsWith("critic-report:") || entry.item === "critic-released-rounds");
+  const approval = manifest.evidence.items.filter((entry) => !entry.item.startsWith("critic-report:") && !entry.item.startsWith("critic-addendum:") && entry.item !== "critic-released-rounds" && entry.item !== "dispatch-projection" && !entry.item.startsWith("sbom") && !entry.item.startsWith("security-record") && entry.item !== "gate-changes"); const reports = manifest.evidence.items.filter((entry) => entry.item.startsWith("critic-report:") || entry.item.startsWith("critic-addendum:") || entry.item === "critic-released-rounds");
   // C28: the dispatch projection is its own section, printed after the reports.
   const projections = manifest.evidence.items.filter((entry) => entry.item === "dispatch-projection");
   const projectionText = projections.length === 0 ? "" : `\n## Dispatch projection\n\nThe tracked, redacted projection of the feature's dispatches: each briefing's digest and each completed dispatch record. \`redacted\` means an absolute host path was masked (the digest of the original bytes is kept next to the digest of the text carried); a \`gap\` names why a text is not carried (a typed gap with the original digest, never an omission). In the local checkout, the git-ignored \`local-raw/\` subdirectory carries the raw \`evidence/dispatch-record-*.json\` and \`evidence/*-red-evidence.txt\` files so \`audit-bundle.mjs verify\` checks the redacted projection against them; only the redacted projection is pushed, so no host path or private key reaches the remote.\n\n${projections.map(line).join("\n")}\n`;
@@ -67,6 +67,7 @@ const INDEX_KINDS = Object.freeze({
   "security-scan": ["Security scan", "Security scan", "Verify"], "security-record": ["Security record", "Security scan", "Verify"], "critic-report": ["Critic round report", "Critic", "Critic"], "critic-released-rounds": ["Released Critic rounds", "Critic", "Critic"],
   "dispatch-projection": ["Dispatch projection", "Close (dispatch records)", "implementation"], sbom: ["Software bill of materials record", "Close (SBOM)", "implementation"], "sbom-document": ["Software bill of materials document", "Close (SBOM)", "implementation"],
   "sbom-override": ["Software bill of materials override", "PO (signer)", "implementation"], "gate-changes": ["Gate-definition changes", "Close (gate changes)", "implementation"],
+  "critic-addendum": ["Critic disposition addendum", "Close (Critic addenda)", "Critic"], "verify-latest": ["Push-side Verify result", "Verify gate", "push"], "approval-record": ["Mirrored approval reference", "PO (signer)", "push"],
 });
 const proofPhase = (kind) => (kind === "plan-approval" ? "design" : kind === "push" || kind === "release" ? "push" : "acceptance");
 const proofFingerprint = (proof) => (exact(proof, PROOF_FIELDS) && typeof proof.publicKey === "string" ? digest(Buffer.from(proof.publicKey, "utf8")).slice(0, 16) : null);
@@ -261,8 +262,8 @@ function followUpFindings(root, manifest) {
   return findings;
 }
 function optionalKeys(value) { return value !== null && typeof value === "object" && !Array.isArray(value) ? OPTIONAL_KEYS.filter((key) => Object.hasOwn(value, key)) : []; }
-const EVIDENCE_ITEMS = new Set(["approval-trace", "approval-proofs", "verify-record", "security-scan", "security-record", "critic-report", "dispatch-projection", "sbom", "sbom-document", "sbom-override", "gate-changes", "critic-released-rounds"]);
-const EVIDENCE_CLASSES = Object.freeze({ trace: "approval-trace", proof: "approval-proof", verify: "verify-record", security: "security-scan", securityRecord: "security-record", securityVerdict: "security-verdict", critic: "critic-report", dispatch: "dispatch-projection", sbom: "sbom-record", sbomDocument: "sbom-document", sbomOverride: "sbom-override", gateChanges: "gate-changes", releasedRounds: "critic-released-rounds" });
+const EVIDENCE_ITEMS = new Set(["approval-trace", "approval-proofs", "verify-record", "security-scan", "security-record", "critic-report", "dispatch-projection", "sbom", "sbom-document", "sbom-override", "gate-changes", "critic-released-rounds", "critic-addendum", "verify-latest", "approval-record"]);
+const EVIDENCE_CLASSES = Object.freeze({ trace: "approval-trace", proof: "approval-proof", verify: "verify-record", security: "security-scan", securityRecord: "security-record", securityVerdict: "security-verdict", critic: "critic-report", dispatch: "dispatch-projection", sbom: "sbom-record", sbomDocument: "sbom-document", sbomOverride: "sbom-override", gateChanges: "gate-changes", releasedRounds: "critic-released-rounds", addendum: "critic-addendum", verifyLatest: "verify-latest", approvalRecord: "approval-record" });
 // ADR-0096: the close's list of every gate-definition change of the feature range with the proof that admitted it (lib/gate-definition-changes.mjs).
 const GATE_CHANGES_SCHEMA = "pipeline.gate-definition-changes.v1";
 const GATE_PROOF_KINDS = new Set(["first-appearance", "trust-anchor-bootstrap", "materialization", "configure-verify", "verify-replacement", "human-guard-override", "po-acknowledgement"]);
@@ -394,7 +395,7 @@ const TRACE_SCHEMA = "pipeline.human-approval-trace.v1"; const TRACE_STATUSES = 
 const PROOF_SCHEMA = "pipeline.po-approval-proof.v1";
 function evidenceShape(value) {
   return exact(value, ["schema", "candidateBound", "traceStatus", "items"]) && value.schema === "pipeline.audit-bundle-evidence.v1" && value.candidateBound === true
-    && (value.traceStatus === null || TRACE_STATUSES.has(value.traceStatus)) && Array.isArray(value.items) && value.items.length <= 64
+    && (value.traceStatus === null || TRACE_STATUSES.has(value.traceStatus)) && Array.isArray(value.items) && value.items.length <= 160
     && value.items.every((entry) => exact(entry, ["item", "status", "code", "bundlePath"]) && /^[a-z-]+(?::[a-z0-9-]{1,40})?$/u.test(entry.item) && EVIDENCE_ITEMS.has(entry.item.split(":")[0])
       && (entry.status === "carried" || entry.status === "gap") && (entry.code === null || /^[A-Z0-9-]{3,48}$/u.test(entry.code))
       && (entry.bundlePath === null || /^artifacts\/[0-9]{3}-[a-z-]+$/u.test(entry.bundlePath)) && (entry.status === "gap" ? entry.code !== null && entry.bundlePath === null : entry.bundlePath !== null));
@@ -416,7 +417,12 @@ const sameCandidate = (value, candidate) => value !== null && typeof value === "
  */
 function collectEvidence(root, candidate, evidence, firstIndex) {
   if (evidence === null || typeof evidence !== "object" || Array.isArray(evidence)) fail("AB-EVIDENCE-INPUT");
-  const known = new Set(["traceReportPath", "proofPaths", "verifyRecordPath", "securityScanPath", "criticReports", "dispatchProjectionPath", "sbomRecordPath", "gateChangesRecordPath", "releasedRoundsPath", "securityRecordPath", "approvalGaps"]);
+  const known = new Set(["traceReportPath", "proofPaths", "verifyRecordPath", "securityScanPath", "criticReports", "dispatchProjectionPath", "sbomRecordPath", "gateChangesRecordPath", "releasedRoundsPath", "securityRecordPath", "approvalGaps", "criticAddendumPaths", "verifyLatestPath", "approvalRecordPaths"]);
+  // C72 W1-F1 (B28): the records that bind the acceptance. Three NAMED keys, each closed in its own shape (a bounded list of fixed-pattern paths, one fixed path, a bounded list of { kind, audit path }); an unknown key still refuses.
+  const addenda = evidence.criticAddendumPaths; const approvalRecords = evidence.approvalRecordPaths;
+  if (addenda !== undefined && (!Array.isArray(addenda) || addenda.length > 64 || !addenda.every((path) => typeof path === "string" && /^evidence\/dispatch-critic-addendum-[A-Za-z0-9._-]+\.json$/u.test(path)) || new Set(addenda).size !== addenda.length)) fail("AB-EVIDENCE-INPUT");
+  if (evidence.verifyLatestPath !== undefined && evidence.verifyLatestPath !== "evidence/verify-latest.json") fail("AB-EVIDENCE-INPUT");
+  if (approvalRecords !== undefined && (!Array.isArray(approvalRecords) || approvalRecords.length > 16 || !approvalRecords.every((entry) => exact(entry, ["kind", "path"]) && /^[a-z-]{1,30}$/u.test(entry.kind) && typeof entry.path === "string" && /^audit\/[A-Za-z0-9._-]+\.json$/u.test(entry.path)) || new Set(approvalRecords.map((entry) => entry.path)).size !== approvalRecords.length)) fail("AB-EVIDENCE-INPUT");
   if (Object.keys(evidence).some((key) => !known.has(key)) || (evidence.proofPaths !== undefined && (!Array.isArray(evidence.proofPaths) || evidence.proofPaths.length > 16))) fail("AB-EVIDENCE-INPUT");
   // C30K-K15: the approval gaps a close already computed (lib/audit-proof-collection.mjs `auditApprovalGaps`): at most 16 `{ kind, code }`, each an absence NAMED under an admitted item name, never a record.
   const approvalGaps = evidence.approvalGaps;
@@ -439,7 +445,7 @@ function collectEvidence(root, candidate, evidence, firstIndex) {
   if (evidence.releasedRoundsPath !== undefined && typeof evidence.releasedRoundsPath !== "string") fail("AB-EVIDENCE-INPUT");
   // C71 A (W5): the Verify security record the close names; a request naming only this invents no approval item either.
   if (evidence.securityRecordPath !== undefined && typeof evidence.securityRecordPath !== "string") fail("AB-EVIDENCE-INPUT");
-  if (approvalNamed || (reports === undefined && evidence.dispatchProjectionPath === undefined && evidence.sbomRecordPath === undefined && evidence.gateChangesRecordPath === undefined && evidence.releasedRoundsPath === undefined && evidence.securityRecordPath === undefined && approvalGaps === undefined)) {
+  if (approvalNamed || (reports === undefined && evidence.dispatchProjectionPath === undefined && evidence.sbomRecordPath === undefined && evidence.gateChangesRecordPath === undefined && evidence.releasedRoundsPath === undefined && evidence.securityRecordPath === undefined && approvalGaps === undefined && addenda === undefined && evidence.verifyLatestPath === undefined && approvalRecords === undefined)) {
   if (evidence.traceReportPath === undefined) gap("approval-trace", "NOT-REFERENCED");
   else {
     const file = readEvidenceFile(root, evidence.traceReportPath); const report = file && jsonOrNull(file.bytes);
@@ -532,6 +538,23 @@ function collectEvidence(root, candidate, evidence, firstIndex) {
     if (file === null || !gateChangesRecordHolds(record)) gap("gate-changes", "UNREADABLE");
     else if (record.head !== candidate.commit) gap("gate-changes", "OTHER-CANDIDATE");
     else items.push({ item: "gate-changes", status: "carried", code: gateChangesCode(record), bundlePath: carry(EVIDENCE_CLASSES.gateChanges, evidence.gateChangesRecordPath, file.sha256) });
+  }
+  // C72 W1-F1 (B28): the Critic addenda, the push-side Verify result and the mirrored approval references. A missing or unreadable one is a typed gap; the Verify result of a later commit than the close candidate (the push-side
+  // Verify runs after the close) is carried and labelled, so the reader sees that it is not bound to this candidate. Nothing here signs or approves, and no approval item is invented for a request naming only these.
+  for (const [index, path] of (addenda ?? []).entries()) {
+    const item = `critic-addendum:${index + 1}`; const file = readEvidenceFile(root, path); const record = file && jsonOrNull(file.bytes);
+    if (file === null || record === null || typeof record !== "object" || Array.isArray(record)) gap(item, "UNREADABLE");
+    else items.push({ item, status: "carried", code: null, bundlePath: carry(EVIDENCE_CLASSES.addendum, path, file.sha256) });
+  }
+  if (evidence.verifyLatestPath !== undefined) {
+    const file = readEvidenceFile(root, evidence.verifyLatestPath); const record = file && jsonOrNull(file.bytes);
+    if (file === null || record?.schema !== "pipeline.verify-evidence.v0") gap("verify-latest", "UNREADABLE");
+    else items.push({ item: "verify-latest", status: "carried", code: sameCandidate(record.candidate, candidate) && record.commit === candidate.commit && record.tree === candidate.tree ? null : "NOT-CANDIDATE-BOUND", bundlePath: carry(EVIDENCE_CLASSES.verifyLatest, evidence.verifyLatestPath, file.sha256) });
+  }
+  for (const [index, entry] of (approvalRecords ?? []).entries()) {
+    const item = `approval-record:${entry.kind}-${index + 1}`; const file = readEvidenceFile(root, entry.path); const record = file && jsonOrNull(file.bytes);
+    if (file === null || record?.schema !== "pipeline.durable-approval-reference.v1") gap(item, "UNREADABLE");
+    else items.push({ item, status: "carried", code: null, bundlePath: carry(EVIDENCE_CLASSES.approvalRecord, entry.path, file.sha256) });
   }
   return { artifacts, evidence: Object.freeze({ schema: "pipeline.audit-bundle-evidence.v1", candidateBound: true, traceStatus, items: Object.freeze(items.map((entry) => Object.freeze(entry))) }) };
 }

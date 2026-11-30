@@ -914,6 +914,33 @@ test("C71 A W5: a security record of another candidate, a missing envelope and a
   assert.throws(() => planWith(fixture(), { candidate: CANDIDATE, evidence: { securityRecordPath: 7 } }), (error) => error.code === "AB-EVIDENCE-INPUT");
 });
 
+// C72 W1-F1 (B28; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged): the records that bind the acceptance (the Critic addenda, the push-side Verify result and the mirrored approval references)
+// live under the ignored /evidence/ and the private approval store, so the pushed branch held none of them. The closed key set grows by exactly three named keys, never by an arbitrary one.
+const ADDENDUM_PATH = "evidence/dispatch-critic-addendum-D-ONE.json"; const VERIFY_LATEST = "evidence/verify-latest.json"; const APPROVAL_REFERENCE = "audit/approval-push-abc.json";
+function binderBundle(input, { addendum = true, verify = { schema: "pipeline.verify-evidence.v0", commit: CANDIDATE.commit, tree: CANDIDATE.tree, candidate: CANDIDATE }, approval = true, evidence = {} } = {}) {
+  mkdirSync(join(input.root, "evidence"), { recursive: true }); mkdirSync(join(input.root, "audit"), { recursive: true });
+  if (addendum) writeFileSync(join(input.root, ADDENDUM_PATH), `${JSON.stringify({ schema: "pipeline.dispatch-critic-addendum.v1", taskId: "D-ONE" })}\n`);
+  if (verify !== null) writeFileSync(join(input.root, VERIFY_LATEST), `${JSON.stringify(verify)}\n`);
+  if (approval) writeFileSync(join(input.root, APPROVAL_REFERENCE), `${JSON.stringify({ schema: "pipeline.durable-approval-reference.v1", kind: "push", intentSha256: "c".repeat(64) })}\n`);
+  return planWith(input, { candidate: CANDIDATE, evidence: { criticAddendumPaths: [ADDENDUM_PATH], verifyLatestPath: VERIFY_LATEST, approvalRecordPaths: [{ kind: "push", path: APPROVAL_REFERENCE }], ...evidence } });
+}
+test("C72 W1-F1 B28: the bundle carries the Critic addenda, verify-latest.json and the mirrored approval references as members with their digests, verifies offline, and invents no approval item", async () => {
+  const input = fixture(); const plan = binderBundle(input);
+  assert.deepEqual(itemLines(plan), ["critic-addendum:1:carried:null", "verify-latest:carried:null", "approval-record:push-1:carried:null"], "only the named items: no approval gap is invented");
+  await buildAuditBundle({ repositoryRoot: input.root, outputPath: "bundle", plan });
+  const manifest = JSON.parse(readFileSync(join(input.root, "bundle", "manifest.json"), "utf8"));
+  for (const [suffix, source] of [["-critic-addendum", ADDENDUM_PATH], ["-verify-latest", VERIFY_LATEST], ["-approval-record", APPROVAL_REFERENCE]]) assert.equal(manifest.artifacts.find((entry) => entry.path.endsWith(suffix))?.sha256, hash(readFileSync(join(input.root, source))), `${suffix} is a member with its digest`);
+  assert.equal((await verifyAuditBundle({ bundleRoot: join(input.root, "bundle") })).status, "verified");
+});
+test("C72 W1-F1 B28: a missing or foreign record is a typed gap or a labelled carry, never a refusal or a silent absence; the key set stays closed", () => {
+  assert.deepEqual(itemLines(binderBundle(fixture(), { addendum: false, verify: null, approval: false })), ["critic-addendum:1:gap:UNREADABLE", "verify-latest:gap:UNREADABLE", "approval-record:push-1:gap:UNREADABLE"]);
+  const foreign = { schema: "pipeline.verify-evidence.v0", commit: "9".repeat(40), tree: "8".repeat(40), candidate: { commit: "9".repeat(40), tree: "8".repeat(40) } };
+  assert.deepEqual(itemLines(binderBundle(fixture(), { verify: foreign })).filter((line) => line.startsWith("verify-latest")), ["verify-latest:carried:NOT-CANDIDATE-BOUND"], "the push-side Verify is bound to a later commit than the close candidate: carried and labelled");
+  for (const evidence of [{ criticAddendumPaths: ["evidence/other.json"] }, { criticAddendumPaths: "x" }, { verifyLatestPath: 7 }, { approvalRecordPaths: [{ kind: "push", path: "scratch/x.json" }] }, { approvalRecordPaths: [{ kind: "Push", path: APPROVAL_REFERENCE }] }, { somethingElse: "x" }]) {
+    assert.throws(() => planWith(fixture(), { candidate: CANDIDATE, evidence }), (error) => error.code === "AB-EVIDENCE-INPUT", JSON.stringify(evidence));
+  }
+});
+
 // C71 A (W16): the commits of the feature range whose message carries none of the evidence the installed commit-msg hook requires (the AI-Assisted marker and one Dispatch entry in the final trailer block)
 // are named in the README by sha and subject. A commit made with --no-verify, or while the hook was not installed, shows there. Listed, never refused; no manifest field.
 const SPLIT = { schema: "pipeline.close-commit-split.v1", status: "counted", base: null, rangeSource: "first-commit-touching-feature-directory", product: 2, evidence: 1, total: 3 };

@@ -185,3 +185,20 @@ test("only a proof of a trusted key over exactly this feature, these findings an
   assert.equal(ask({ proof: { ...proof, extra: 1 } }).code, SBOM_OVERRIDE_CODES.invalid, "a proof of another shape");
   assert.equal(ask({ proof: null }).code, SBOM_OVERRIDE_CODES.invalid);
 });
+
+// C72 W1-F1 (B20/B23; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged): the close names an ignored lockfile EARLY, before any signature, instead of at the SBOM stage.
+const PACKAGE_WITH_DEPENDENCIES = JSON.stringify({ name: "app", dependencies: { "left-pad": "^1.3.0" } });
+test("C72 W1-F1 B20: a lockfile the .gitignore ignores while package.json declares dependencies is named with the file, the ignore cause and the repair; every other state names nothing", async () => {
+  const { ignoredLockfileWarnings } = await import("./sbom-close.mjs");
+  const warn = (files, ignored) => ignoredLockfileWarnings({ tracked: Object.keys(files), read: (path) => (Object.hasOwn(files, path) ? files[path] : null), isIgnored: (path) => ignored.includes(path) });
+  const found = warn({ "package.json": PACKAGE_WITH_DEPENDENCIES }, ["package-lock.json"]);
+  assert.equal(found.length, 1);
+  assert.deepEqual({ code: found[0].code, path: found[0].path, lockfile: found[0].lockfile }, { code: "SBOM-LOCKFILE-IGNORED", path: "package.json", lockfile: "package-lock.json" });
+  assert.match(found[0].reason, /package-lock\.json is ignored by \.gitignore while package\.json declares dependencies/u);
+  assert.match(found[0].reason, /remove the ignore line/u);
+  assert.equal(warn({ "app/package.json": PACKAGE_WITH_DEPENDENCIES }, ["app/package-lock.json"])[0].lockfile, "app/package-lock.json", "a nested project names its own lockfile path");
+  assert.deepEqual(warn({ "package.json": PACKAGE_WITH_DEPENDENCIES }, []), [], "not ignored: the plain partial finding of the SBOM stage stays the only message");
+  assert.deepEqual(warn({ "package.json": PACKAGE_WITH_DEPENDENCIES, "package-lock.json": NPM_LOCK }, ["package-lock.json"]), [], "a tracked lockfile pins the dependencies");
+  assert.deepEqual(warn({ "package.json": JSON.stringify({ name: "app" }) }, ["package-lock.json"]), [], "no dependencies declared: nothing to pin");
+  assert.deepEqual(warn({}, ["package-lock.json"]), []);
+});

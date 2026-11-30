@@ -2,7 +2,9 @@
 // Guard module "finish-feature-support" (layer 0), split out of finish-feature.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { ignoredLockfileWarnings } from "../lib/sbom-close.mjs";
+import { durableApprovalReferences } from "../lib/durable-evidence.mjs";
 import { dirname, isAbsolute, resolve } from "node:path";
 // C70: the synchronous git reads and writes here go through the helper, which never gives the child a stdin pipe.
 import { spawnSyncClosed as spawnSync } from "../lib/sync-process.mjs";
@@ -335,6 +337,45 @@ export const isCloseHeldOutput = (path, evidenceDir) => path === `${evidenceDir}
 export const holdOutputs = (root, paths) => paths.map((path) => ({ path, bytes: readFileSync(resolve(root, path)) }));
 export function putBackOutputs(root, held) { for (const { path, bytes } of held) { mkdirSync(dirname(resolve(root, path)), { recursive: true }); writeFileSync(resolve(root, path), bytes); } }
 // W5: the Verify security record (the v2 envelope the security completeness gate reads, and its verdict) the audit request names for the bundle.
+// C72 W1-F1 (B20/B23): the read-only lockfile warning of the close. A fault in reading never blocks: no repository, no git, no manifest all mean no warning. It runs its own git reads (never the close's injected runner), so the close's stage calls stay exactly what they were.
+export function ignoredLockfileWarningsOf(rootDir) {
+  try {
+    const root = realpathSync(resolve(rootDir));
+    const git = (args) => spawnSync("git", args, { cwd: root, encoding: "utf8", shell: false });
+    const tracked = git(["ls-files", "-z"]);
+    if (tracked?.status !== 0) return [];
+    const read = (path) => { try { return readFileSync(resolve(root, path), "utf8"); } catch { return null; } };
+    return ignoredLockfileWarnings({ tracked: String(tracked.stdout ?? "").split("\0").filter((path) => path !== ""), read, isIgnored: (path) => git(["check-ignore", "-q", "--", path])?.status === 0 });
+  } catch { return []; }
+}
+
+// C72 W1-F1 (B28): the records that bind the acceptance and that the audit bundle did not carry: the Critic addenda, the push-side Verify result and the mirrored approval references, each named only when it exists.
+export function binderEvidenceOf(root) {
+  const addenda = (() => { try { return readdirSync(resolve(root, "evidence")).filter((name) => /^dispatch-critic-addendum-[A-Za-z0-9._-]+\.json$/u.test(name)).sort().map((name) => `evidence/${name}`); } catch { return []; } })();
+  const verifyLatest = (() => { try { return lstatSync(resolve(root, "evidence/verify-latest.json")).isFile(); } catch { return false; } })();
+  const approvals = durableApprovalReferences(root);
+  return { ...(addenda.length === 0 ? {} : { criticAddendumPaths: addenda }), ...(verifyLatest ? { verifyLatestPath: "evidence/verify-latest.json" } : {}), ...(approvals.length === 0 ? {} : { approvalRecordPaths: approvals }) };
+}
+
+// C72 W1-F1 (C36): the default stdout of `--one-shot` is compact: every key a caller reads stays (status, stop, next, commit.paths and message, stages, lifecycle ids, pushEvidence, followUp, message), the report parts that only a
+// reader of details needs move to ONE details file, and the commit steps (which repeat every path of commit.paths twice) are printed once, on stderr, where the close already prints them. `--full-output` restores the whole object on stdout.
+export const ONE_SHOT_DETAILS_PATH = "scratch/finish-feature-details.json";
+const COMPACT_MOVED_KEYS = Object.freeze(["closeStatus", "securityScope", "commits", "dispatchCheckCoverage", "adrCoverage", "adrDrafts", "stageZeroWithoutTest", "testFirstOpen"]);
+export function compactOneShotResult(result) {
+  const moved = COMPACT_MOVED_KEYS.filter((key) => Object.hasOwn(result, key));
+  const out = Object.fromEntries(Object.entries(result).filter(([key]) => !moved.includes(key)));
+  const steps = out.commit?.steps;
+  if (Array.isArray(steps) && steps.length > 0 && (["commit-required", "declined"].includes(out.status) || (out.status === "stopped" && String(out.stop?.repair ?? "").includes(steps[0])))) {
+    const { steps: printed, ...rest } = out.commit; out.commit = { ...rest, stepCount: printed.length, stepsOn: "stderr" };
+  }
+  return { ...out, details: ONE_SHOT_DETAILS_PATH, ...(moved.length === 0 ? {} : { detailsHold: moved }) };
+}
+/** The object the CLI prints: the whole result when asked (or when the details file cannot be written, so nothing is ever lost), otherwise the compact one after the full result is written to the details file. */
+export function oneShotStdout(root, result, fullOutput) {
+  if (fullOutput) return result;
+  try { writeRepoJson(root, ONE_SHOT_DETAILS_PATH, result); return compactOneShotResult(result); } catch { return result; }
+}
+
 export const SECURITY_RECORD_PATH = "evidence/security-latest.v2.json";
 export const SECURITY_RECORD_FILES = Object.freeze([SECURITY_RECORD_PATH, "evidence/security-latest.v2.verdict.json"]);
 
@@ -391,4 +432,4 @@ export function parse(argv) {
 }
 
 // C32 (Codex greenfield report): a lone --help prints the usage and exits zero, like the other scripts of the close.
-export const FINISH_HELP = "Usage: finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--critic-packet-id <32-hex>] [--resume-lifecycle-id <id>] [--open-checks \"<check; check>\"] [--human-acceptance \"<the fixed yes form>\" | --human-decline \"<the human's literal answer>\"] [--sbom-override-proof scratch/sbom-override-proof-<16 hex>.json] [--acceptance-proof scratch/acceptance-proof-<16 hex>.json] [--started-note \"<one line: how you really started the result>\"] [--stage]\n       finish-feature.mjs --root <repo> --by <name> --architecture-impact <value> --audit-request <repo-relative-json> --critic-verify-lifecycle <receipt-id> [--continuity-close-request <repo-relative-json>] [--resume-lifecycle-id <id>]\nThe first form is the normal close on every runner: it collects the evidence itself and stops with the next step; the second takes every input already at hand. Each prints one JSON object on stdout; a stop prints its repair on stderr and exits 2.";
+export const FINISH_HELP = "Usage: finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--critic-packet-id <32-hex>] [--resume-lifecycle-id <id>] [--open-checks \"<check; check>\"] [--human-acceptance \"<the fixed yes form>\" | --human-decline \"<the human's literal answer>\"] [--sbom-override-proof scratch/sbom-override-proof-<16 hex>.json] [--acceptance-proof scratch/acceptance-proof-<16 hex>.json] [--started-note \"<one line: how you really started the result>\"] [--stage] [--full-output]\n       finish-feature.mjs --root <repo> --by <name> --architecture-impact <value> --audit-request <repo-relative-json> --critic-verify-lifecycle <receipt-id> [--continuity-close-request <repo-relative-json>] [--resume-lifecycle-id <id>]\nThe first form is the normal close on every runner: it collects the evidence itself and stops with the next step; the second takes every input already at hand. Each prints one JSON object on stdout; a stop prints its repair on stderr and exits 2. The first form prints a compact object (the report parts a reader of details needs are in scratch/finish-feature-details.json, named by its details key); --full-output prints the whole object.";

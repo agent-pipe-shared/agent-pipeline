@@ -3636,3 +3636,175 @@ test("C71 A W15: closed-local lists every ADR draft without an accepted record b
     assert.match(done.message, /docs\/adr\/draft-auth-model\.md/u); assert.match(done.message, /docs\/adr\/draft-storage-strategy\.md/u); assert.doesNotMatch(done.message, /draft-already-accepted|draft-not-wanted/u);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
+
+// ---- C72 W1-F1 (PO tile B30, B20/B23, B28, C35, C36; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged) ----
+// B30: every finding a triage receipt DISMISSES is listed with its id, decision and reason INSIDE the signed acceptance content (the request's open checks), so the one acceptance signature covers it.
+const DISMISSAL_PREFIX = "dismissed security finding";
+const writeReceipts = async (f, receipts, { commit = true } = {}) => {
+  const { SECURITY_TRIAGE_RECEIPTS_PATH, SECURITY_TRIAGE_RECEIPT_SCHEMA } = await import("../lib/security-triage-receipt.mjs");
+  mkdirSync(join(f.root, "project"), { recursive: true });
+  writeFileSync(join(f.root, SECURITY_TRIAGE_RECEIPTS_PATH), `${JSON.stringify({ schema: SECURITY_TRIAGE_RECEIPT_SCHEMA, receipts })}\n`);
+  if (commit) { f.git("add", "--", SECURITY_TRIAGE_RECEIPTS_PATH); f.git("commit", "-q", "-m", "chore(security): record the triage receipts"); }
+};
+const receiptOf = (findingId, extra = {}) => ({ findingId, decision: "accepted-with-reason", reason: "the query binds its parameters", recordedAt: "2026-11-29T00:00:00.000Z", ...extra });
+const fakeId = (n) => `sf-${String(n).padStart(16, "0")}`;
+test("C72 W1-F1 B30: the signed acceptance request lists each dismissed finding (id, decision, reason) in its open checks, and the signature then passes", async () => {
+  const { securityFindingId } = await import("../lib/security-triage-receipt.mjs");
+  const f = signatureFixture();
+  try {
+    const id = securityFindingId(H2_FINDING);
+    // the last receipt of a finding decides: fakeId(4) was dismissed, then fixed, so it is no dismissal any more
+    await writeReceipts(f, [receiptOf(id), receiptOf(fakeId(2), { decision: "fixed", reason: "replaced by textContent" }), receiptOf(fakeId(4)), receiptOf(fakeId(4), { decision: "fixed", reason: "fixed later" })]);
+    const deps = { runCommand: withScanEvidence(f, [H2_FINDING]) };
+    const asked = oneShotClose(f.input, deps);
+    assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(asked).slice(0, 400));
+    const requestPath = requestPathOf(asked.stop);
+    const request = JSON.parse(readFileSync(join(f.root, requestPath), "utf8"));
+    assert.deepEqual(request.openChecks, [`${DISMISSAL_PREFIX} ${id} (accepted-with-reason): the query binds its parameters`, STANDING_CHECK], "the dismissal is signed content; a fixed finding is no dismissal");
+    assert.ok(describeFeatureAcceptanceRequest(request, request.intentSha256).lines.some((line) => line.includes(`${DISMISSAL_PREFIX} ${id}`)), "the signing card the PO reads shows it");
+    const signed = signAcceptance(f, requestPath);
+    const passed = oneShotClose({ ...f.input, acceptanceProof: signed.proofPath }, deps);
+    assert.equal(passed.status, "commit-required", JSON.stringify(passed).slice(0, 500));
+    assert.deepEqual(readAcceptanceRecord(f.root, "feature-abc").openChecks, request.openChecks, "the record keeps the signed list");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+test("C72 W1-F1 B30: a dismissal that is not in the signed list is refused at close, with nothing recorded; no receipt changes nothing", async () => {
+  const { securityFindingId } = await import("../lib/security-triage-receipt.mjs");
+  const f = signatureFixture();
+  try {
+    const id = securityFindingId(H2_FINDING);
+    await writeReceipts(f, [receiptOf(id)]);
+    const deps = { runCommand: withScanEvidence(f, [H2_FINDING]) };
+    const requestPath = requestPathOf(oneShotClose(f.input, deps).stop);
+    const signed = signAcceptance(f, requestPath);
+    await writeReceipts(f, [receiptOf(id), receiptOf(fakeId(3), { reason: "added after the signature" })], { commit: false }); // a second dismissal the PO never saw
+    const refused = oneShotClose({ ...f.input, acceptanceProof: signed.proofPath }, deps);
+    assert.equal(refused.status, "stopped", JSON.stringify(refused).slice(0, 400));
+    assert.equal(refused.stop.code, "ACCEPTANCE-PROOF-STALE", "the request changed (a dismissal joined its open checks), so the old proof does not belong to it");
+    assert.match(refused.stop.repair, /open checks/u);
+    nothingRecorded(f);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+  const plain = signatureFixture();
+  try {
+    const asked = oneShotClose(plain.input, { runCommand: withScanEvidence(plain, []) });
+    assert.deepEqual(JSON.parse(readFileSync(join(plain.root, requestPathOf(asked.stop)), "utf8")).openChecks, [STANDING_CHECK], "no receipt: the list is what it always was");
+  } finally { rmSync(plain.root, { recursive: true, force: true }); }
+});
+test("C72 W1-F1 B30: more dismissals than the signed list can hold is a typed stop before any signature, never a silent cut; a long reason is shortened with an ellipsis inside the bound", async () => {
+  const many = signatureFixture();
+  try {
+    await writeReceipts(many, Array.from({ length: 9 }, (_, n) => receiptOf(fakeId(n + 10))));
+    const stopped = oneShotClose(many.input, { runCommand: withScanEvidence(many, []) });
+    assert.deepEqual({ stage: stopped.stage, code: stopped.stop.code }, { stage: "acceptance", code: "ONESHOT-TRIAGE-RECEIPTS-OVERFLOW" }, JSON.stringify(stopped).slice(0, 400));
+    assert.match(stopped.stop.repair, /at most 8/u); assert.equal(requestPathOf(stopped.stop), undefined); nothingRecorded(many);
+    assert.equal(existsSync(join(many.root, "scratch")), false, "no request was written");
+  } finally { rmSync(many.root, { recursive: true, force: true }); }
+  const long = signatureFixture();
+  try {
+    await writeReceipts(long, [receiptOf(fakeId(20), { reason: `${"very long reason ".repeat(100)}` })]);
+    const request = JSON.parse(readFileSync(join(long.root, requestPathOf(oneShotClose(long.input, { runCommand: withScanEvidence(long, []) }).stop)), "utf8"));
+    assert.equal(request.openChecks.length, 2); assert.ok(request.openChecks[0].length <= 200 && request.openChecks[0].endsWith("..."), request.openChecks[0]);
+    assert.ok(request.openChecks[0].startsWith(`${DISMISSAL_PREFIX} ${fakeId(20)} (accepted-with-reason): very long reason`));
+  } finally { rmSync(long.root, { recursive: true, force: true }); }
+});
+test("C72 W1-F1 B30: on the chat path the dismissals are listed in the question and the record, and are never turned into open-check backlog items", async () => {
+  const f = oneShotFixture({ handover: true });
+  try {
+    await writeReceipts(f, [receiptOf(fakeId(30))]);
+    const result = oneShotClose({ ...f.input, openChecks: ["real-device check of the tile grid"] }, { runCommand: withScanEvidence(f, []) });
+    assert.equal(result.status, "commit-required", JSON.stringify(result).slice(0, 400));
+    assert.ok(readAcceptanceRecord(f.root, "feature-abc").openChecks.some((check) => check.startsWith(`${DISMISSAL_PREFIX} ${fakeId(30)}`)), "listed in the record");
+    const items = result.commit.paths.filter((path) => path.startsWith("backlog/items/"));
+    assert.equal(items.length, 1, `only the real manual check becomes an item: ${items}`);
+    assert.doesNotMatch(readFileSync(join(f.root, items[0]), "utf8"), /dismissed security finding/u);
+    assert.doesNotMatch(readFileSync(join(f.root, "docs/state.md"), "utf8"), /dismissed security finding/u);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+// C35: the title of a backlog item the close writes carries the kind and the id only; the finding's or check's own text (which may name a person) stays in the description.
+test("C72 W1-F1 C35: backlog items written at the close have a neutral title (kind and id); the summary text is kept in the description", async () => {
+  const { writeMinorBacklogItems } = await import("../lib/open-minors.mjs");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "neutral-title-")));
+  try {
+    const entries = [{ id: "OCHK-feature-abc-0a1b2c3d", status: "open", scope: "feature feature-abc open check", summary: "Alice Example tests the tile grid on a real device" }, { id: "CRF-0123456789abcdef0123456789abcdef-1", status: "open", scope: "feature feature-abc", summary: "Bob Example saw a gap in the retry path" }];
+    const written = writeMinorBacklogItems({ root, entries, reportPath: null, created: "2026-11-29" });
+    assert.equal(written.length, 2);
+    const titles = written.map((path) => /^# (.*)$/mu.exec(readFileSync(join(root, path), "utf8"))[1]);
+    assert.deepEqual(titles, ["Pending manual check OCHK-feature-abc-0a1b2c3d", "Open minor Critic finding CRF-0123456789abcdef0123456789abcdef-1"]);
+    for (const [index, path] of written.entries()) assert.ok(readFileSync(join(root, path), "utf8").includes(entries[index].summary), "the text is not lost");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// B20/B23: the close names an ignored lockfile before it asks for any signature.
+test("C72 W1-F1 B20: a lockfile ignored by .gitignore while package.json declares dependencies is reported as a warning on the close result, whatever stage it stops at; a plain repository carries no warning key", () => {
+  const plain = oneShotFixture();
+  try { assert.equal(Object.hasOwn(oneShotClose(plain.input, { runCommand: plain.runner }), "warnings"), false, "no manifest: no warning key"); } finally { rmSync(plain.root, { recursive: true, force: true }); }
+  const f = oneShotFixture();
+  try {
+    writeFileSync(join(f.root, "package.json"), `${JSON.stringify({ name: "app", dependencies: { "left-pad": "^1.3.0" } })}\n`); writeFileSync(join(f.root, ".gitignore"), "package-lock.json\n");
+    f.git("add", "-A"); f.git("commit", "-q", "-m", "app with an ignored lockfile");
+    const result = oneShotClose(f.input, { runCommand: f.runner });
+    assert.equal(result.warnings?.length, 1, JSON.stringify(result).slice(0, 500));
+    assert.deepEqual({ code: result.warnings[0].code, lockfile: result.warnings[0].lockfile }, { code: "SBOM-LOCKFILE-IGNORED", lockfile: "package-lock.json" });
+    assert.match(result.warnings[0].reason, /ignored by \.gitignore/u);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+// B28: the close names the records that bind the acceptance in its audit request.
+test("C72 W1-F1 B28: the audit request names the Critic addenda, verify-latest.json and the mirrored approval references that exist; none that does not", () => {
+  const f = oneShotFixture();
+  try {
+    mkdirSync(join(f.root, "evidence"), { recursive: true }); mkdirSync(join(f.root, "audit"), { recursive: true });
+    writeFileSync(join(f.root, "evidence/dispatch-critic-addendum-D-ONE.json"), "{}\n"); writeFileSync(join(f.root, "evidence/verify-latest.json"), "{}\n");
+    writeFileSync(join(f.root, "audit/approval-push-abc.json"), `${JSON.stringify({ schema: "pipeline.durable-approval-reference.v1", kind: "push" })}\n`); writeFileSync(join(f.root, "audit/verify-abc.json"), `${JSON.stringify({ schema: "pipeline.durable-verify-evidence.v1" })}\n`);
+    const result = oneShotClose(f.input, { runCommand: f.runner });
+    assert.equal(result.status, "commit-required", JSON.stringify(result).slice(0, 400));
+    const evidence = JSON.parse(readFileSync(join(f.root, "specs/feature-abc/evidence/audit-request.json"), "utf8")).evidence;
+    assert.deepEqual(evidence.criticAddendumPaths, ["evidence/dispatch-critic-addendum-D-ONE.json"]);
+    assert.equal(evidence.verifyLatestPath, "evidence/verify-latest.json");
+    assert.deepEqual(evidence.approvalRecordPaths, [{ kind: "push", path: "audit/approval-push-abc.json" }], "only approval references, never the Verify or dispatch mirrors");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+  const bare = oneShotFixture();
+  try {
+    assert.equal(oneShotClose(bare.input, { runCommand: bare.runner }).status, "commit-required");
+    const evidence = JSON.parse(readFileSync(join(bare.root, "specs/feature-abc/evidence/audit-request.json"), "utf8")).evidence;
+    assert.deepEqual(["criticAddendumPaths", "verifyLatestPath", "approvalRecordPaths"].filter((key) => Object.hasOwn(evidence, key)), [], "nothing on disk: no key");
+  } finally { rmSync(bare.root, { recursive: true, force: true }); }
+});
+
+// C36: the compact default output. Every key a caller reads (close-path-e2e: status, stop, next, commit.paths and message, stages, ids, pushEvidence, followUp, message) stays; each path list is printed once.
+test("C72 W1-F1 C36: the compact object keeps the caller keys, moves the report parts to the details file, prints each path list once and is far smaller; a result without them is only given the details key", async () => {
+  const { compactOneShotResult, ONE_SHOT_DETAILS_PATH } = await import("./finish-feature-support.mjs");
+  const paths = Array.from({ length: 60 }, (_, n) => `specs/feature-abc/evidence/file-${String(n).padStart(2, "0")}.json`);
+  const steps = [`git add -- ${paths.join(" ")}`, `git commit -F msg.txt -- ${paths.join(" ")}`];
+  const full = { schema: "pipeline.one-shot-close.v1", status: "commit-required", featureId: "feature-abc", lifecycleId: "lc", resumeLifecycleId: "lc", stages: ["verify-candidate"], commit: { paths, excluded: [], capability: null, message: "chore(close): close feature feature-abc", steps }, next: "rerun", message: "Run the commit.",
+    closeStatus: { statuses: { summary: "x".repeat(500) } }, securityScope: { a: "y".repeat(500) }, commits: { total: 3 }, dispatchCheckCoverage: { notice: "z".repeat(500) }, adrCoverage: { notice: "w" }, openMinors: "none" };
+  const compact = compactOneShotResult(full);
+  assert.equal(compact.details, ONE_SHOT_DETAILS_PATH);
+  for (const key of ["status", "featureId", "lifecycleId", "resumeLifecycleId", "stages", "next", "message", "openMinors"]) assert.deepEqual(compact[key], full[key], key);
+  assert.deepEqual({ paths: compact.commit.paths, message: compact.commit.message, stepCount: compact.commit.stepCount, stepsOn: compact.commit.stepsOn, steps: compact.commit.steps }, { paths, message: full.commit.message, stepCount: 2, stepsOn: "stderr", steps: undefined });
+  assert.deepEqual(compact.detailsHold, ["closeStatus", "securityScope", "commits", "dispatchCheckCoverage", "adrCoverage"]);
+  for (const key of compact.detailsHold) assert.equal(Object.hasOwn(compact, key), false, key);
+  assert.equal(JSON.stringify(compact).split(paths[7]).length - 1, 1, "each path appears once");
+  assert.ok(JSON.stringify(compact).length < JSON.stringify(full).length / 2, "far smaller");
+  const stop = { schema: "pipeline.one-shot-close.v1", status: "stopped", stage: "acceptance", stop: { code: "X", reason: "r", repair: "repair text" } };
+  assert.deepEqual(compactOneShotResult(stop), { ...stop, details: ONE_SHOT_DETAILS_PATH });
+  const pending = { ...stop, stop: { ...stop.stop, repair: `commit: ${steps.join(" && ")}` }, commit: { paths, steps } };
+  assert.equal(compactOneShotResult(pending).commit.steps, undefined, "a stop whose repair already prints the steps does not repeat them");
+  const kept = { ...stop, commit: { paths, steps } };
+  assert.deepEqual(compactOneShotResult(kept).commit.steps, steps, "steps no text prints are never dropped");
+});
+test("C72 W1-F1 C36: the real CLI prints the compact object and writes the whole result to the details file; --full-output prints the whole object", () => {
+  const f = oneShotFixture({ packetOnDisk: false }); // no consumed Critic packet: the real CLI stops at the packet check, before any producer runs
+  try {
+    const run = (extra) => spawnSync(process.execPath, [fileURLToPath(new URL("./finish-feature.mjs", import.meta.url)), "--one-shot", "--root", f.root, "--by", "PO", "--architecture-impact", "no-architecture-impact", ...extra], { encoding: "utf8" });
+    const compact = run([]); const shown = JSON.parse(compact.stdout);
+    assert.equal(shown.status, "stopped", compact.stdout.slice(0, 400)); assert.equal(shown.stop.code, "ONESHOT-CRITIC-PACKET-MISSING"); assert.equal(shown.details, "scratch/finish-feature-details.json");
+    const detail = JSON.parse(readFileSync(join(f.root, shown.details), "utf8"));
+    assert.equal(detail.status, shown.status);
+    assert.equal(detail.details, undefined, "the file holds the whole result, not the compact one");
+    assert.equal(detail.stop.code, shown.stop.code); assert.match(compact.stderr, /stopped at critic-packet: ONESHOT-CRITIC-PACKET-MISSING/u);
+    const whole = JSON.parse(run(["--full-output"]).stdout);
+    assert.equal(whole.details, undefined); assert.equal(whole.stop.code, "ONESHOT-CRITIC-PACKET-MISSING");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});

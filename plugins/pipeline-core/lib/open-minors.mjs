@@ -132,12 +132,14 @@ export function writeMinorBacklogItems({ root, entries, reportPath, created = ne
     const slug = entry.id.toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-|-$/gu, "");
     if (existing.some((name) => name.endsWith(`-open-minor-${slug}.md`))) continue;
     const name = `${created}-open-minor-${slug}.md`;
-    const title = oneLine(entry.summary) || "(no text)";
+    const text0 = oneLine(entry.summary) || "(no text)";
     const report = typeof reportPath === "string" && reportPath !== "" ? reportPath : "the Critic report of the closed round";
     const isCheck = entry.id.startsWith("OCHK-"); // C67-TD T29: a pending manual check named at the close, not a Critic finding
+    // C72 W1-F1 (C35): the title is the kind and the id only; the finding's or check's own text (free text that may name a person) stays in the description.
+    const title = `${isCheck ? "Pending manual check" : "Open minor Critic finding"} ${entry.id}`;
     const text = `---\nschema: pipeline.backlog-item.v1\nid: pipeline.open-minor-${slug}\ntype: defect\nowner: pipeline\nstatus: open\ncreated: ${created}\n`
       + `source: "${isCheck ? `manual check ${entry.id} still pending at the close` : `minor Critic finding ${entry.id} left open by the close; report ${report}`}"\nsprint: none\ndone_when: manual\n---\n\n# ${title}\n\n`
-      + `## Description\n\n${title}\n\n## Triggering situation\n\n${isCheck ? `Manual check ${entry.id} (${entry.scope}) was named as still pending when the close ran.` : `Minor finding ${entry.id} (${entry.scope}) of the Critic round whose report is ${report}.`} The close left it open and also listed it under "${OPEN_MINORS_HEADING.slice(3)}" in the handover.\n\n`
+      + `## Description\n\n${text0}\n\n## Triggering situation\n\n${isCheck ? `Manual check ${entry.id} (${entry.scope}) was named as still pending when the close ran.` : `Minor finding ${entry.id} (${entry.scope}) of the Critic round whose report is ${report}.`} The close left it open and also listed it under "${OPEN_MINORS_HEADING.slice(3)}" in the handover.\n\n`
       + `## Affected artifact\n\n${isCheck ? "The delivered result of the closed feature." : `See the finding in ${report}.`}\n\n## Proposal\n\nNone yet.\n\n## Triage (filled in by the Elephant of the next Pipeline session)\n\n- **Decision:**\n- **Rationale:**\n- **Assignment (if accepted):**\n- **Date:**\n`;
     writeFileSync(join(dir, name), text, { encoding: "utf8", flag: "wx" });
     written.push(`backlog/items/${name}`);

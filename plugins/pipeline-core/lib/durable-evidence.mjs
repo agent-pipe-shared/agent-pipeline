@@ -120,6 +120,22 @@ function rowFor(path, value, bytes) {
 
 // ---- sources ---------------------------------------------------------------------------------------------------------------------
 
+/**
+ * C72 W1-F1 (B28): the mirrored approval references (`audit/<name>.json` of schema pipeline.durable-approval-reference.v1) as `{ kind, path }`, read from where `sync` wrote them, so the close can hand the audit bundle
+ * the records that bind the acceptance. Read-only; an unreadable file, another schema or a kind outside the admitted list is skipped (the bundle names an absence, it never invents a record). At most 16, sorted by path.
+ */
+export function durableApprovalReferences(root) {
+  const out = [];
+  for (const name of listNames(join(root, AUDIT_HOME), /^[A-Za-z0-9._-]+\.json$/u)) {
+    const path = `${AUDIT_HOME}/${name}`;
+    try {
+      const value = JSON.parse(readBounded(join(root, path)).toString("utf8"));
+      if (value?.schema === DURABLE_ENTRY_SCHEMAS.approval && APPROVAL_KINDS.has(value.kind) && ENTRY_PATH.test(path)) out.push({ kind: value.kind, path });
+    } catch { /* not an entry: skipped */ }
+  }
+  return out.slice(0, 16);
+}
+
 function readDispatchSources(root) {
   const completed = []; const skipped = [];
   for (const name of listNames(join(root, "evidence"), /^dispatch-record-[A-Za-z0-9._-]+\.json$/u)) {

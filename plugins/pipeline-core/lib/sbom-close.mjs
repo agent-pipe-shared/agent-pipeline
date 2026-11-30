@@ -234,6 +234,23 @@ export function observeSbomInputs({ tracked, read }) {
   return { inputs, ecosystems, components, findings };
 }
 
+/**
+ * C72 W1-F1 (B20/B23): the read-only early warning. A manifest that declares dependencies has no tracked lockfile (the `partial` finding of the SBOM stage) and a lockfile it could use is ignored by the
+ * repository's .gitignore: the cause is named at the first stage of the close instead of at the SBOM stage after the signature. `isIgnored(path)` is answered by the caller (git), so this stays pure.
+ */
+export function ignoredLockfileWarnings({ tracked, read, isIgnored }) {
+  const out = [];
+  for (const item of observeSbomInputs({ tracked, read }).findings) {
+    if (item.state !== "partial") continue;
+    const needs = manifestNeeds(baseName(item.path));
+    if (needs === undefined) continue;
+    const dir = dirOf(item.path);
+    const lockfile = needs.map((name) => (dir === "" ? name : `${dir}/${name}`)).find((candidate) => isIgnored(candidate) === true);
+    if (lockfile !== undefined) out.push({ code: "SBOM-LOCKFILE-IGNORED", path: item.path, lockfile, reason: `${lockfile} is ignored by .gitignore while ${baseName(item.path)} declares dependencies, so no lockfile can pin them and the close will stop at the SBOM stage (SBOM-PARTIAL): remove the ignore line for ${lockfile}, generate and commit the lockfile now, before the Critic round and the signature` });
+  }
+  return out;
+}
+
 /** What the person at the close is told for one finding: how to remove the cause, and how an adapter can be added. */
 export function sbomFindingHelp(item) {
   if (item.state === "unsupported") return `Add a reader: one function from the file's text to { ecosystem, name, version, purl, scope } components, registered by file name in SBOM_READERS (plugins/pipeline-core/lib/sbom-close.mjs), with a test in sbom-close.test.mjs. Until it exists, generate the SBOM with your own tool and have the PO sign the override.`;
