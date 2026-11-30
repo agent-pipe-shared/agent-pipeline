@@ -219,21 +219,23 @@ export function modelRoleBootstrapField(value) {
   const code = typeof value?.code === "string" ? value.code : MODEL_ROLE_BOOTSTRAP_UNAVAILABLE_CODE;
   // C73 S5b: a pending human confirmation is not a refusal. It leads with its status, says who confirms and which command shows the one attended command, and keeps the machine code last.
   if (code === "MODEL-ROLE-BOOTSTRAP-HUMAN-CONFIRMATION-REQUIRED" && value?.status === "confirmation-required") {
-    return { status: "pending-confirmation", informational: true, confirmedBy: "human",
-      notice: "the human confirms the model mapping once per session in an attended terminal; this blocks nothing in a ready preflight and an agent cannot answer it. Run the command: it prints the one attended command, with this session's id, for the human to run",
+    return { notice: "Notice, no action needed: the human confirms the model mapping once per session in an attended terminal; this blocks nothing in a ready preflight and an agent cannot answer it. Run the command: it prints the one attended command, with this session's id, for the human to run",
+      status: "pending-confirmation", informational: true, confirmedBy: "human",
       command: "node <plugin-root>/scripts/model-role-bootstrap.mjs --repo-root <project-root> --runner <codex|claude>", code };
   }
+  // C73 G1 (CX23): a policy-required field leads with its notice ("Notice, no action needed"), so a worker reading the printed line meets that before the -REQUIRED code. The code is kept: consumers key on it.
+  const policyRequired = code === "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED";
   return {
+    ...(policyRequired ? { notice: "Notice, no action needed: expected where the model route is configured in pipeline.user.yaml and each dispatch names its model; it blocks nothing and needs no action unless a role has no route there" } : {}),
     status: MODEL_ROLE_BOOTSTRAP_PASSTHROUGH_STATUSES.has(value?.status) ? value.status : "unavailable",
     code,
     // W2: a policy-required refusal states how to fix it instead of leaving the session to guess.
     // C73 S5b: a repository without its first commit is not a missing git; the bootstrap's own sentence travels with the code.
     ...(code === "MODEL-ROLE-BOOTSTRAP-NO-COMMIT-YET" && typeof value?.notice === "string" ? { informational: true, notice: value.notice } : {}),
-    ...(code === "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED"
+    ...(policyRequired
       ? { nextAction: "Set the model and effort for this role in pipeline.user.yaml (model routing), or run node scripts/model-role-bootstrap.mjs in the plugin root to see the policy it requires, then rerun the preflight.",
         // C72 W1-I (C13): an expected status where the route is configured in pipeline.user.yaml and the dispatch names its model: read it as information, not as a failure.
-        informational: true,
-        notice: "expected where the model route is configured in pipeline.user.yaml and each dispatch names its model; it blocks nothing and needs no action unless a role has no route there" }
+        informational: true }
       : {}),
   };
 }
@@ -252,7 +254,7 @@ function refuseUnboundChild(attached, args) {
   // Presence only, never the ids themselves.
   const seen = (key) => (args?.env?.[key] === undefined ? "absent" : "present");
   return { ...attached, status: "child-identity-unbound",
-    childIdentity: { code: "MODEL-ROLE-SESSION-IDENTITY-CONFLICT", nextAction: `This ${role} runs without a bound session identity (CODEX_SESSION_ID ${seen("CODEX_SESSION_ID")}, CODEX_THREAD_ID ${seen("CODEX_THREAD_ID")}): stop and do not write anything. A coordinator re-bootstrap cannot change a child's environment, so re-running the bootstrap or dispatching the same prepared slice again repairs nothing. The coordinator releases this slice (node <plugin-root>/scripts/slice-queue.mjs cancel <slice> --started --reason "<why>" --class wrong-premise) and prepares it again as <slice>-r2, which starts a new child with a fresh environment; if that child stops the same way, the coordinator reports this refusal to the PO.` } };
+    childIdentity: { code: "MODEL-ROLE-SESSION-IDENTITY-CONFLICT", nextAction: `This ${role} runs without a bound session identity (CODEX_SESSION_ID ${seen("CODEX_SESSION_ID")}, CODEX_THREAD_ID ${seen("CODEX_THREAD_ID")}): stop and do not write anything. A coordinator re-bootstrap cannot change a child's environment, so re-running the bootstrap or dispatching the same prepared slice again repairs nothing. The coordinator releases this slice (node <plugin-root>/scripts/slice-queue.mjs cancel <slice> --started --reason "<why>" --class wrong-premise) and prepares it again as <slice>-r2, which starts a new child with a fresh environment; if that child stops the same way, the coordinator reports this refusal to the PO. For the second identical identity stop of the same slice (the -r2 child, or any later one): stop repairing, because a new coordinator session does not help, there is no Goldfish exemption to ask for or grant, and dispatching again repairs nothing; report this refusal (code MODEL-ROLE-SESSION-IDENTITY-CONFLICT, the runner and the presence lines above) to the PO as a Pipeline defect report, then end cleanly.` } };
 }
 
 /**

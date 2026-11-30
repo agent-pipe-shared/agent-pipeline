@@ -635,6 +635,17 @@ const cases = [
     assert.match(message, /Recover that sibling first/u, message);
     assert.match(message, new RegExp(`host commit of ${siblingId} \\(host commit 0123456789abcdef\\)`, "u"), message);
   } },
+  // C73 G1 item 7 (B25 rest; AC-264 closest accepted criterion): the same order for native-concurrent-unowned-head: this dispatch's recovery plan, then the targeted retire, and the
+  // registry-wide heal last (and only as the last resort). Any other cause names no heal at all, so there is nothing to reorder there.
+  { id: "WG1-HEAL", name: "C73 G1: the heal sentence of native-concurrent-unowned-head names this dispatch's recovery plan and the targeted retire before the registry-wide heal; another cause names no heal", run: () => {
+    const message = nativeGoldfishHookMessage({ status: "failed", code: "NGHF-COMMIT-EXCEPTION", dispatchId: "C73-OWN", causeReason: "native-concurrent-unowned-head" }, { root: "/project" });
+    const recover = message.indexOf("goldfish-host-commit-recover.mjs plan --root <root> --dispatch-id C73-OWN ");
+    const retire = message.indexOf("session-authority-repair.mjs retire-settled-members --root <root> --reason \"<why>\" --dispatch-id <sibling dispatch id>");
+    const heal = message.indexOf("routine-repair.mjs run heal");
+    assert.ok(recover >= 0 && retire > recover && heal > retire, `recovery plan, then the targeted retire, then the registry-wide heal: ${message}`);
+    assert.match(message, /last resort/u, message);
+    assert.equal(nativeGoldfishHookMessage({ status: "failed", code: "NGHF-COMMIT-EXCEPTION", dispatchId: "C73-OWN", causeReason: "some-other-cause" }, { root: "/project" }).includes("routine-repair.mjs run heal"), false);
+  } },
 ];
 
 const fd =process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined

@@ -9,7 +9,7 @@ import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { createHash } from "node:crypto";
 import { CODEX_POINTER_RECORD_SUBDIRS } from "../lib/briefing-file-reference.mjs";
 import { integrateNativeGoldfishItemDelivery, nativeGoldfishHostStateInternals, resolveGovernedItemQueue } from "../lib/native-goldfish-host-state.mjs";
-import { checkSubagentHandbackBeforeStop, finalizeNativeGoldfishHostReturn, readNativeGoldfishStopFailure, readSubagentHandbackMessage, sanitizeStopFailureDetail, sanitizeStopFailureLock } from "../lib/native-goldfish-host-finalizer.mjs";
+import { checkSubagentHandbackBeforeStop, finalizeNativeGoldfishHostReturn, readNativeGoldfishStopFailure, readSubagentHandbackMessage, recordUnresolvedNativeGoldfishStop, sanitizeStopFailureDetail, sanitizeStopFailureLock } from "../lib/native-goldfish-host-finalizer.mjs";
 export { readNativeGoldfishStopFailure };
 import { issueCriticSourceReturn } from "../lib/critic-source-return.mjs";
 import { designReviewObservationNotice, recordDesignReviewObservation } from "../lib/design-review-observation.mjs";
@@ -243,9 +243,12 @@ function healSentence(reason, entry = null) {
     const what = named ? named[2] : "paths that are not its own";
     return ` The cause is native-concurrent-foreign-observation: the recorded host commit of sibling ${sibling} carries ${what}, which is neither that dispatch's write scope nor its own RED evidence file, so this stop cannot treat that commit as the sibling's own. Next step: wait for that sibling's stop to settle, read git show --stat of its host commit and its dispatch record to explain the path, then run the recovery below for this dispatch. Admit nothing by hand, and do not heal the registry for this cause.`;
   }
-  return reason === "native-concurrent-unowned-head"
-    ? ` The cause is native-concurrent-unowned-head: HEAD moved without a genuine return of this launch. Heal first: node <plugin-root>/scripts/routine-repair.mjs run heal --root <root> --reason "<why>" (only while no Goldfish is in flight).`
-    : "";
+  if (reason === "native-concurrent-unowned-head") {
+    // C73 G1 (B25 rest): the targeted repairs come before the registry-wide heal, as for the unrecorded sibling commit above.
+    const own = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/u.test(entry?.dispatchId ?? entry?.stopDispatchId ?? "") ? (entry.dispatchId ?? entry.stopDispatchId) : "<dispatch id>";
+    return ` The cause is native-concurrent-unowned-head: HEAD moved without a genuine return of this launch. Targeted repairs first: land this dispatch onto the advanced HEAD (the plan reads the hand-back this stop recorded): node <plugin-root>/scripts/goldfish-host-commit-recover.mjs plan --root <root> --dispatch-id ${own} --briefing <briefing file>. If a sibling's slice is already settled and only its registry member stayed armed, release just that member: node <plugin-root>/scripts/session-authority-repair.mjs retire-settled-members --root <root> --reason "<why>" --dispatch-id <sibling dispatch id>. Heal the whole registry only as the last resort, and only while no Goldfish is in flight: node <plugin-root>/scripts/routine-repair.mjs run heal --root <root> --reason "<why>".`;
+  }
+  return "";
 }
 
 /** Further unresolved stop-failure records, bounded, so a second failed dispatch is named rather than hidden behind the first. */
@@ -405,8 +408,12 @@ if (isDirectInvocation(import.meta.url)) {
   let result;
   const changedBriefing = runner === "codex" ? codexPointerBriefingCheck({ root: process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd(),
     commonDir: commonDirOnce(process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd()), input }) : null;
-  if (changedBriefing) result = { status: "recovery-required", code: changedBriefing.code, dispatchId: changedBriefing.dispatchId, stopDispatchId: changedBriefing.dispatchId, briefingPath: changedBriefing.path };
-  else try {
+  if (changedBriefing) {
+    result = { status: "recovery-required", code: changedBriefing.code, dispatchId: changedBriefing.dispatchId, stopDispatchId: changedBriefing.dispatchId, briefingPath: changedBriefing.path };
+    // C73 G1 (CX14d): this branch ends the stop before the finalizer runs, so it left only a stop outcome; the stop-failure record (cause, hand-back) the recover plan reads is written here.
+    try { recordUnresolvedNativeGoldfishStop({ commonDir: commonDirOnce(process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd()), input, dispatchId: changedBriefing.dispatchId, result, reason: "briefing-file-changed" }); }
+    catch { /* a stop never depends on this record */ }
+  } else try {
     result = finalizeNativeGoldfishHostReturn({ runner,
       root: process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd(), input });
   } catch { result = { status: "recovery-required", code: "NGHF-HOOK-EXCEPTION" }; }

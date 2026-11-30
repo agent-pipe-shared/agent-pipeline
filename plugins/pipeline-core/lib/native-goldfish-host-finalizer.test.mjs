@@ -116,6 +116,8 @@ function spawnHandbackHook(root, input, { raw = null, env = {} } = {}) {
     env: { ...process.env, CLAUDE_PROJECT_DIR: root, ...env }, encoding: "utf8" });
   return { status: run.status, stdout: run.stdout, stderr: run.stderr };
 }
+// C73 G1: a Codex worker's SubagentStop as the hook receives it (the worker bound at SubagentStart as session-codex / agent-1; the hand-back is its last message, no transcript).
+const codexStop = (text, over = {}) => ({ hook_event_name: "SubagentStop", session_id: "session-codex", agent_id: "agent-1", agent_type: "worker", model: "gpt-6-luna", last_assistant_message: text, ...over });
 const cutReturn = (binding, over = {}) => { const full = finalText(binding, over); return full.slice(0, full.indexOf(",\"changedPaths\"")); };
 const handbackWriteMeta = (ctx, agentType = "goldfish-implementor") => ctx.writeMeta("agent-bg", { spawnDepth: 1, agentType, toolUseId: "tool-claude" });
 const refusalFiles = (commonDir) => diagEntries(commonDir).filter((name) => name.startsWith("handback-refusals-"));
@@ -1577,6 +1579,62 @@ const cases = [
     assert.equal(write("NGHF76-D", own, { status: "recovery-required", code: "NATIVE-HOST-COMMIT-PATH-MISMATCH" }), null, "only a checkpoint outcome keeps a hand-back (a failed stop has its stop-failure record)");
     assert.equal(write("NGHF76-E", [42, own.replace("NGHF76-D", "NGHF76-E")]), own.replace("NGHF76-D", "NGHF76-E"), "the first valid candidate counts");
   }, "claude", 1, "goldfish-implementor", { background: true }) },
+  // NGHF77-NGHF80 -- C73 G1 (AC-264 closest accepted criterion; CX14b, CX14d, CX14a): a Codex stop that does not commit leaves a record with its cause and its hand-back, on EVERY branch.
+  // The Codex route set no `diagnostic.stop`, so no failure after a good pending read (invalid return, admission, commit exception) wrote a stop-failure record, and an unreadable
+  // pending state returned silently; the recover plan then said "the stop left no diagnostic". Journeys run through the real SubagentStop hook process with a Codex-shaped stop input.
+  { id: "NGHF77", name: "C73 G1 CX14b: through the real Codex hook a stop that does not commit leaves a stop-failure record (cause, hand-back) and a stop outcome, and the wait answers stop-failed with the one recovery line", run: () => fixture((ctx) => {
+    const { root, commonDir, binding } = ctx;
+    writeFileSync(join(root, "src/extra.mjs"), "export const extra=1;\n");
+    const text = finalText(binding), run = spawnStopHook(ctx, { runner: "codex", plant: false, over: codexStop(text) });
+    assert.equal(run.status, 0, run.stderr);
+    const records = diagEntries(commonDir).filter((name) => name.startsWith("stop-failure-"));
+    assert.equal(records.length, 1, `one record: ${diagEntries(commonDir)} / ${run.stderr}`);
+    const recorded = JSON.parse(readFileSync(join(diagDir(commonDir), records[0]), "utf8"));
+    assert.equal(recorded.dispatchId, binding.dispatchId);
+    assert.match(recorded.code, /PATH-MISMATCH/u);
+    assert.equal(recorded.handback, text, "the hand-back rides in the record (CX14c, B1)");
+    assert.match(run.stderr, /PATH-MISMATCH/u);
+    let t = 0;
+    const waited = waitForHostCommit({ root, dispatch: binding.dispatchId, after: new Date(0).toISOString(), timeoutSeconds: 1 }, { commonDir, now: () => t, pause: (ms) => { t += ms; } });
+    assert.equal(waited.result.status, "stop-failed", JSON.stringify(waited.result));
+    assert.match(waited.result.recovery, /goldfish-host-commit-recover\.mjs' plan --root /u);
+  }, "codex", 2) },
+  { id: "NGHF78", name: "C73 G1 CX14d: a marked Codex stop whose pending state cannot be read leaves a record with the read cause, the dispatch id and the hand-back (and a stop outcome); an unmarked stop leaves nothing", run: () => fixture((ctx) => {
+    const { commonDir, binding } = ctx, text = finalText(binding);
+    const run = spawnStopHook(ctx, { runner: "codex", plant: false, over: codexStop(text, { agent_id: "agent-unbound" }) });
+    assert.equal(run.status, 0, run.stderr);
+    const records = diagEntries(commonDir).filter((name) => name.startsWith("stop-failure-"));
+    assert.equal(records.length, 1, `${diagEntries(commonDir)} / ${run.stderr}`);
+    const recorded = JSON.parse(readFileSync(join(diagDir(commonDir), records[0]), "utf8"));
+    assert.deepEqual([recorded.code, recorded.dispatchId, recorded.handback], ["NGHF-PENDING-UNAVAILABLE", binding.dispatchId, text]);
+    assert.match(recorded.reason, /^NGHS-CODEX-/u, "the cause of the unreadable state is named");
+    assert.equal(diagEntries(commonDir).filter((name) => name.startsWith("stop-outcome-")).length, 1, "the waiter finds the stop");
+    const before = diagEntries(commonDir).join();
+    assert.equal(spawnStopHook(ctx, { runner: "codex", plant: false, over: codexStop("Done, nothing to hand back.", { agent_id: "agent-other" }) }).status, 0);
+    assert.equal(diagEntries(commonDir).join(), before, "an unmarked worker stop leaves nothing");
+  }, "codex", 2) },
+  { id: "NGHF79", name: "C73 G1 CX14d: a replayed Codex stop after the committed one (its pending state is consumed) leaves no stop-failure record and does not change the committed stop outcome", run: () => fixture((ctx) => {
+    const { root, commonDir, binding, dependencies } = ctx, text = finalText(binding);
+    const done = finalizeNativeGoldfishHostReturn({ runner: "codex", root, input: codexStop(text) }, dependencies);
+    assert.equal(done.status, "authored-commit-recorded", JSON.stringify(done));
+    writeNativeGoldfishStopOutcome({ commonDir, dispatchId: binding.dispatchId, result: done, message: "committed" });
+    const outcome = () => stopOutcomeExports.readNativeGoldfishStopOutcome({ commonDir, dispatchId: binding.dispatchId, after: new Date(0).toISOString() });
+    const first = outcome();
+    assert.equal(spawnStopHook(ctx, { runner: "codex", plant: false, over: codexStop(text) }).status, 0);
+    assert.deepEqual(diagEntries(commonDir).filter((name) => name.startsWith("stop-failure-")), [], "a replay is no failure");
+    assert.deepEqual(outcome(), first);
+    assert.equal(first.status, "authored-commit-recorded");
+  }, "codex", 2) },
+  { id: "NGHF80", name: "C73 G1 CX14d: the pointer-briefing stop (NGHF-BRIEFING-FILE-CHANGED) leaves a stop-failure record through the one exported writer, and the hook calls it on that branch", run: () => fixture(({ commonDir, binding }) => {
+    assert.equal(typeof finalizerExports.recordUnresolvedNativeGoldfishStop, "function");
+    const text = finalText(binding);
+    finalizerExports.recordUnresolvedNativeGoldfishStop({ commonDir, input: codexStop(text), dispatchId: binding.dispatchId, result: { status: "recovery-required", code: "NGHF-BRIEFING-FILE-CHANGED" }, reason: "briefing-file-changed" });
+    const [name] = diagEntries(commonDir).filter((entry) => entry.startsWith("stop-failure-"));
+    const recorded = JSON.parse(readFileSync(join(diagDir(commonDir), name), "utf8"));
+    assert.deepEqual([recorded.code, recorded.dispatchId, recorded.reason, recorded.handback], ["NGHF-BRIEFING-FILE-CHANGED", binding.dispatchId, "briefing-file-changed", text]);
+    const hook = readFileSync(hookScript, "utf8"), branch = hook.slice(hook.indexOf("if (changedBriefing)"), hook.indexOf("else try {"));
+    assert.match(branch, /recordUnresolvedNativeGoldfishStop\(/u, "the hook's changed-briefing branch records the stop");
+  }, "codex", 2) },
 ];
 
 const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined

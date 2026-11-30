@@ -854,3 +854,57 @@ test("C73 S4b (5): a stop that came from a refused hand-back is named by plan, w
     try { assert.equal(run(other.root, "plan").json.handbackRefusal, undefined, "a stop that is no hand-back refusal is not labelled one"); } finally { cleanup(other.root); }
   } finally { cleanup(root); }
 });
+
+// C73 G1 (AC-264 closest accepted criterion; CX14c, B1 rest): without --handback the plan reads the hand-back the dispatch's own stop recorded (a stop-failure record, or the
+// checkpoint's stop-outcome record), says so, and writes nothing; apply writes that text where the record route reads it. Nothing recorded keeps the typed refusal.
+const RECORDED = JSON.stringify(RETURN);
+const briefingOnly = (root, head) => { recordRoute(root, head, "unused"); rmSync(join(root, "scratch", "handback.txt")); return ["--briefing", "scratch/briefing.md"]; };
+test("C73 G1 CX14c: a stop-failure record's hand-back stands in for --handback: plan names the source and writes nothing, apply writes the file the record route reads", () => {
+  const { root, head } = fixture({ stopOver: { code: "NGHF-COMMIT-EXCEPTION", handback: RECORDED } });
+  try {
+    const flags = briefingOnly(root, head), file = `scratch/handback-${DISPATCH}.txt`;
+    const plan = run(root, "plan", ...flags).json;
+    assert.equal(plan.status, "ready", JSON.stringify(plan));
+    assert.equal(plan.handback, file);
+    assert.equal(plan.handbackSource, "recorded-by-the-stop");
+    assert.equal(existsSync(join(root, file)), false, "plan is read-only");
+    assert.ok(plan.next.includes(file) && plan.next.includes("--handback"), "the printed apply names the file it will write");
+    // The printed command, run verbatim (it names the file before apply has written it), lands the work and writes the file.
+    const verbatim = () => { const r = spawnSync(process.execPath, plan.next.slice(1), { cwd: root, encoding: "utf8" }); return { status: r.status, json: JSON.parse(r.stdout) }; };
+    const applied = verbatim();
+    assert.equal(applied.json.status === "committed" || applied.json.status === "committed-record-failed", true, JSON.stringify(applied.json));
+    assert.equal(readFileSync(join(root, file), "utf8"), RECORDED, "apply wrote exactly the recorded text");
+    assert.equal(JSON.parse(readFileSync(join(root, "scratch", `attested-${DISPATCH}.json`), "utf8")).briefingPath, "scratch/briefing.md");
+    assert.equal(commitCount(root), 2);
+    const named = run(root, "plan", "--dispatch-id", DISPATCH, "--briefing", "scratch/briefing.md", "--handback", file).json;
+    assert.equal(named.handbackSource, undefined, "once the file exists it is read as the named file, the stop's record being cleared");
+    assert.equal(named.handback, file);
+  } finally { cleanup(root); }
+});
+test("C73 G1 CX14c: a checkpoint's recorded hand-back is read too; an explicit --handback wins; a stop with no recorded text still asks for it", () => {
+  const { root, head } = fixture({ stop: false });
+  try {
+    const flags = briefingOnly(root, head), common = join(root, ".git");
+    assert.equal(run(root, "plan", ...flags).json.code, "GHCR-HANDBACK-REQUIRED", "nothing recorded: the typed refusal");
+    writeNativeGoldfishStopOutcome({ commonDir: common, dispatchId: DISPATCH, result: { status: "checkpoint-recorded", code: "NGHF-CHECKPOINT-RESERVATION-LIVE" }, message: "cp", handback: RECORDED });
+    const plan = run(root, "plan", ...flags).json;
+    assert.equal(plan.status, "ready", JSON.stringify(plan));
+    assert.equal(plan.handbackSource, "recorded-by-the-stop");
+    const explicit = run(root, "plan", ...recordRoute(root, head, "typed by hand")).json;
+    assert.equal(explicit.handbackSource, undefined, "the file the caller names is read as before");
+    assert.equal(explicit.handback, "scratch/handback.txt");
+  } finally { cleanup(root); }
+});
+test("C73 G1 CX14c: a differing file already at the conventional hand-back path is never overwritten by the recorded text", () => {
+  const { root, head } = fixture({ stopOver: { code: "NGHF-COMMIT-EXCEPTION", handback: RECORDED } });
+  try {
+    const flags = briefingOnly(root, head), file = join(root, "scratch", `handback-${DISPATCH}.txt`);
+    const plan = run(root, "plan", ...flags).json;
+    writeFileSync(file, "someone's own text\n");
+    const applied = run(root, "apply", ...flags, "--expect-sha256", plan.planSha256).json;
+    assert.equal(applied.status, "refused", JSON.stringify(applied));
+    assert.equal(applied.code, "GHCR-HANDBACK-FILE-EXISTS");
+    assert.equal(readFileSync(file, "utf8"), "someone's own text\n");
+    assert.equal(commitCount(root), 1, "nothing was committed");
+  } finally { cleanup(root); }
+});

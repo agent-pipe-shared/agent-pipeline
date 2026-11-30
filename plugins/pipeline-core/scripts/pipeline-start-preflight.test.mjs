@@ -3286,3 +3286,39 @@ test("C72b O1 B2: the process entry prints that notice to stderr beside the othe
   assert.match(code, /agyRefreshNotice\(agyStartHint\)/u);
   assert.match(code, /process\.stderr\.write\(`\$\{agyNotice\}\\n`\)/u);
 });
+
+// C73 G1 (AC-264 closest accepted criterion; CX20, CX23, item 9): the second identical child-identity stop ends cleanly, the informational model-role fields lead with the notice, and a child's unresolved continuity
+// source stays one compact line.
+test("C73 G1 CX20: the child-identity stop names what the SECOND identical stop of the same slice means: a new coordinator session does not help, no Goldfish exemption, the defect report to the PO, then stop cleanly", () => {
+  for (const role of ["goldfish", "critic"]) {
+    const out = preflightCoreW1i.attachModelRoleBootstrap({ status: "ready", roleScope: { role } }, conflictX1, { rootDir: "/repo", runner: "codex", env: {}, readOnly: true });
+    const text = out.childIdentity.nextAction;
+    assert.match(text, /second identical (?:identity )?stop/iu, role);
+    assert.match(text, /a new coordinator session does not help/iu, role);
+    assert.match(text, /no Goldfish exemption/iu, role);
+    assert.match(text, /defect report/iu, role);
+    assert.match(text, /<slice>-r2/u, `${role}: the first repair stays named`);
+    assert.doesNotMatch(text, /ask (?:the PO )?for (?:a|an) (?:Goldfish )?exemption/iu, role);
+  }
+});
+test("C73 G1 CX23: the informational model-role fields lead with 'Notice, no action needed' (the notice is the first key of the printed field), and no code is renamed", () => {
+  const confirm = preflightCoreW1i.modelRoleBootstrapField({ ok: false, status: "confirmation-required", code: "MODEL-ROLE-BOOTSTRAP-HUMAN-CONFIRMATION-REQUIRED" });
+  const policy = preflightCoreW1i.modelRoleBootstrapField({ status: "refused", code: "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED" });
+  for (const field of [confirm, policy]) {
+    assert.equal(Object.keys(field)[0], "notice", JSON.stringify(field));
+    assert.match(field.notice, /^Notice, no action needed/u);
+    assert.ok(JSON.stringify(field).startsWith('{"notice":"Notice, no action needed'), "the printed line leads with it");
+  }
+  assert.equal(confirm.code, "MODEL-ROLE-BOOTSTRAP-HUMAN-CONFIRMATION-REQUIRED", "the machine code is kept: consumers key on it");
+  assert.equal(policy.code, "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED");
+  assert.match(confirm.notice, /an agent cannot answer/u, "the S5b sentences stay");
+  assert.match(policy.notice, /pipeline\.user\.yaml/u);
+});
+test("C73 G1 item 9: a child role's unresolved continuity source stays one compact status line", () => {
+  const orientation = { status: "blocked", architectureProjection: { findings: Array.from({ length: 40 }, (_, i) => ({ code: "ARCH-CONTINUITY-SOURCE-UNRESOLVED", i })) } };
+  for (const role of ["goldfish", "critic"]) {
+    const scoped = preflightCoreW1i.scopePreflightToRole({ status: "ready", architectureOrientation: orientation, executionBoundary: "default" }, { role });
+    assert.deepEqual(scoped.architectureOrientation, { status: "blocked", withheldForRole: role });
+    assert.ok(JSON.stringify(scoped).length < 700, `${role}: compact`);
+  }
+});

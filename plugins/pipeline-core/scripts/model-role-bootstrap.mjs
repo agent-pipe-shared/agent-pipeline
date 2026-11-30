@@ -37,9 +37,10 @@ export function modelRoleBootstrapCliResult(result) {
   if (result?.ok) return result;
   if (result?.fallbackForbidden === true) return result;
   const shown = { ...result, fallback: "legacy-v3", lifecycleImpact: "none" };
+  // C73 G1 (CX23): the printed line leads with the notice; the machine code stays (consumers key on it).
   return result?.code === "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED"
-    ? { ...shown, status: "informational", informational: true,
-      notice: "expected where the model route is configured in pipeline.user.yaml and each dispatch names its model; it blocks nothing and needs no action unless a role has no route there" }
+    ? { notice: "Notice, no action needed: expected where the model route is configured in pipeline.user.yaml and each dispatch names its model; it blocks nothing and needs no action unless a role has no route there",
+      ...shown, status: "informational", informational: true }
     : shown;
 }
 

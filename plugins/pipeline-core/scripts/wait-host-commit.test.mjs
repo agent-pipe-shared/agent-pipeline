@@ -470,3 +470,39 @@ test("C72b R5 (F1 follow-up): a stop that met a foreign observation names the si
   const unreadable = nativeGoldfishHookMessage(null, { stopFailure: { ...failure, detail: { reason: "native-concurrent-foreign-observation", errorMessage: "native-concurrent-foreign-observation sibling R9-SIBLING no readable observation record" } }, root: "/r" });
   assert.match(unreadable, /sibling R9-SIBLING no readable observation record/u);
 });
+
+// C73 G1 (AC-264 closest accepted criterion; CX14a): the wait is the runner-neutral readback of a hand-back's host commit. A Codex stop that left a stop-failure record but no
+// stop outcome (an unresolved stop) is still answered "not committed", with its cause and the ONE recovery line; a replayed or unrelated record never flips a committed answer.
+const stopFailureRecord = (commonDir, over = {}) => {
+  const dir = join(commonDir, "agent-pipeline", "run", "native-goldfish-host-diagnostics");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "stop-failure-aaaa1111.json"), `${JSON.stringify({ schema: "pipeline.native-goldfish-host-stop-failure.v1", dispatchId: "fix-1", toolUseId: null, status: "not-applicable",
+    code: "NGHF-PENDING-UNAVAILABLE", stage: null, reason: "NGHS-CODEX-PENDING-MISSING", commit: null, observedAt: "2026-11-10T08:00:30.000Z", ...over })}\n`);
+};
+const waitShort = (commonDir) => waitForHostCommit({ root: "unused", dispatch: "fix-1", after: AFTER, timeoutSeconds: 2 }, { commonDir, ...clock() });
+test("C73 G1 CX14a: a stop-failure record without a stop outcome answers stop-failed with the cause and one recovery line, never still-waiting", () => inside((commonDir) => {
+  stopFailureRecord(commonDir);
+  const { exitCode, result } = waitShort(commonDir);
+  assert.equal(exitCode, 1);
+  assert.equal(result.status, "stop-failed");
+  assert.equal(result.code, "NGHF-PENDING-UNAVAILABLE");
+  assert.equal(result.cause.reason, "NGHS-CODEX-PENDING-MISSING");
+  assert.match(result.recovery, /goldfish-host-commit-recover\.mjs' plan --root .* --dispatch-id fix-1 --briefing/u, "the one line: the plan, which finds the recorded hand-back itself");
+  assert.match(result.message, /not committed/u);
+  assert.match(result.message, /NGHS-CODEX-PENDING-MISSING/u);
+}));
+test("C73 G1 CX14a: a stop-failure record older than --after, another dispatch's, or one beside a committed outcome never answers stop-failed", () => inside((commonDir) => {
+  stopFailureRecord(commonDir, { observedAt: "2026-11-10T07:00:00.000Z" });
+  assert.equal(waitShort(commonDir).result.status, "still-waiting", "an earlier attempt");
+  stopFailureRecord(commonDir, { dispatchId: "fix-2" });
+  assert.equal(waitShort(commonDir).result.status, "still-waiting", "another dispatch");
+  stopFailureRecord(commonDir);
+  committedAt(commonDir);
+  assert.equal(waitShort(commonDir).result.status, "committed", "the committed outcome answers first");
+}));
+test("C73 G1 CX14a: the stop-failed answer of a recorded stop outcome carries the same one recovery line", () => inside((commonDir) => {
+  writeWith(commonDir, { status: "recovery-required", code: "NATIVE-HOST-COMMIT-PATH-MISMATCH", commit: null });
+  const { result } = waitFix(commonDir);
+  assert.equal(result.status, "stop-failed");
+  assert.match(result.recovery, /goldfish-host-commit-recover\.mjs' plan --root .* --dispatch-id fix-1/u);
+}));

@@ -108,6 +108,11 @@ function subagentStopAlreadyObserved({ commonDir, state }) {
   return false;
 }
 
+/** C73 G1: whether the stop outcome of this dispatch, written at or after `sinceMs`, already records a host commit (a replayed stop is then no second delivery). Any fault reads as "no". */
+function hostCommitRecordedFor(commonDir, dispatchId, sinceMs) {
+  try { return typeof dispatchId === "string" && readNativeGoldfishStopOutcome({ commonDir, dispatchId, after: new Date(sinceMs).toISOString() })?.status === "authored-commit-recorded"; } catch { return false; }
+}
+
 // Claude SubagentStop completion of an explicit background dispatch (completionRoute "subagent-stop"). The stop input
 // carries no tool_use_id, so the launching call is resolved from the child's own meta file, exactly as
 // resolveParentDispatchToolUseId does in hooks/guard-dispatch-budget.mjs (re-stated here: lib never imports hooks).
@@ -342,11 +347,13 @@ function recordSubagentStopOutcome({ stop, dispatch, unresolved }, result, input
     if (!stop && !dispatch) {
       // AC-164: a marked Goldfish stop whose pending state could not be resolved still leaves its code, keyed by session and agent.
       const key = stopHash("sha256").update(`${unresolved.sessionId}\0${unresolved.agentId}`).digest("hex").slice(0, 32);
+      // C73 G1 (item 8): the unresolved stop keeps the hand-back too (bounded, only a contract naming this dispatch), so the recovery needs no hand-copied file.
+      const handback = typeof unresolved.dispatchId === "string" ? stopHandbackText(input, unresolved.dispatchId) : null;
       stopMkdir(directory, { recursive: true, mode: 0o700 });
       stopWrite(join(directory, `stop-failure-${key}.json`), `${JSON.stringify({ schema: SUBAGENT_STOP_FAILURE_SCHEMA,
         dispatchId: unresolved.dispatchId, toolUseId: null, status: result?.status ?? null, code: result?.code ?? null, stage: null,
         reason: typeof unresolved.reason === "string" ? unresolved.reason : null, commit: null,
-        ...(sanitizeStopFailureLock(unresolved.lock) ? { lock: sanitizeStopFailureLock(unresolved.lock) } : {}), observedAt: new Date().toISOString() })}\n`, { mode: 0o600 });
+        ...(sanitizeStopFailureLock(unresolved.lock) ? { lock: sanitizeStopFailureLock(unresolved.lock) } : {}), ...(handback === null ? {} : { handback }), observedAt: new Date().toISOString() })}\n`, { mode: 0o600 });
       return;
     }
     if (result?.status === "authored-commit-recorded") {
@@ -370,6 +377,15 @@ function recordSubagentStopOutcome({ stop, dispatch, unresolved }, result, input
       ...(detail ? { detail } : {}), ...(sanitizeStopFailureLock(result?.lock) ? { lock: sanitizeStopFailureLock(result.lock) } : {}), ...(handback === null ? {} : { handback }),
       observedAt: new Date().toISOString() })}\n`, { mode: 0o600 });
   } catch { /* diagnostic only */ }
+}
+
+/**
+ * C73 G1 (CX14d): the one writer for a stop the hook ends before the finalizer runs (the by-reference Codex briefing whose file changed): the same code-only stop-failure record an
+ * unresolvable stop leaves, keyed by session and agent, with the cause as its reason and the hand-back the worker returned. Never throws.
+ */
+export function recordUnresolvedNativeGoldfishStop({ commonDir, input, dispatchId, result, reason } = {}) {
+  recordSubagentStopOutcome({ unresolved: { commonDir, sessionId: input?.session_id, agentId: input?.agent_id, dispatchId: typeof dispatchId === "string" ? dispatchId : null,
+    reason: typeof reason === "string" ? reason : null, lock: null } }, result, input);
 }
 
 // AC-164: the closed, bounded `detail` of a stop-failure result and record. Strings are short slugs (<= 200), path lists hold at
@@ -469,10 +485,11 @@ const withDetail = (result, detail) => { const clean = sanitizeStopFailureDetail
 
 // AC-164: a SubagentStop whose pending state cannot be resolved is a MARKED Goldfish's only when the child itself carries the
 // host-return contract (in its last message or in its own SubagentHandback); an unmarked child never leaves a record.
-function markedStopContract(input) {
+// C73 G1: a Codex worker has no SubagentHandback transcript, so its stop reads only the last message (`viaHandback: false`).
+function markedStopContract(input, { viaHandback = true } = {}) {
   const texts = [];
   if (typeof input.last_assistant_message === "string") texts.push(input.last_assistant_message);
-  try { const handback = readSubagentHandbackMessage(input); if (handback.ok) texts.push(handback.message); } catch { /* none */ }
+  if (viaHandback) try { const handback = readSubagentHandbackMessage(input); if (handback.ok) texts.push(handback.message); } catch { /* none */ }
   for (const text of texts) {
     if (!text.includes(NATIVE_GOLDFISH_RETURN_SCHEMA)) continue;
     let dispatchId = null;
@@ -716,7 +733,17 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
     observation = observeClaudeSubagentStop(input, pending, diagnostic.stop);
   } else if (runner === "codex" && input.hook_event_name === "SubagentStop") {
     pending = readNativeCodexPending({ commonDir, input });
-    if (!pending.ok) return fail("NGHF-PENDING-UNAVAILABLE", "not-applicable");
+    if (!pending.ok) {
+      // C73 G1 (CX14b/CX14d): the silent branch. A marked worker (its last message carries the return contract) whose pending state cannot be read leaves the same record a Claude stop
+      // leaves, with the read cause; an unmarked worker, and the replay of a stop that already committed (its pending state is consumed), leave nothing.
+      const marked = markedStopContract(input, { viaHandback: false });
+      if (marked && !hostCommitRecordedFor(commonDir, marked.dispatchId, 0)) diagnostic.unresolved = { commonDir, sessionId: input.session_id, agentId: input.agent_id, dispatchId: marked.dispatchId, reason: pendingReadReason(pending), lock: null };
+      return fail("NGHF-PENDING-UNAVAILABLE", "not-applicable");
+    }
+    // A replayed Codex stop (the Codex route keeps no observation receipt to scan) finds this dispatch's committed stop outcome: it is no second delivery and leaves no record.
+    if (hostCommitRecordedFor(commonDir, pending.state.binding?.dispatchId, Number(pending.state.createdAtMs) || 0)) return fail("NGHF-RECEIPT-EXISTS", "not-applicable");
+    // C73 G1 (CX14b): the Codex route never set `diagnostic.stop`, so no failure after a good pending read (invalid return, admission, commit exception) wrote a stop-failure record.
+    diagnostic.stop = { commonDir, state: pending.state, viaHandback: false };
     observation = observeCodexGoldfishReturn(input, pending.state);
   } else return fail("NGHF-NOT-APPLICABLE", "not-applicable");
 

@@ -530,7 +530,17 @@ test("the usage text states what each exit code of the bootstrap means", () => {
   assert.match(stderr, /exit 1[^.]*stop/iu);
 });
 
-assert.equal(cases.length, 25);
+// C73 G1 CX23 (AC-264 closest accepted criterion): the process boundary's informational line leads with the notice and keeps its machine code; this case is the 26th of the suite.
+test("a policy-required readback leads with 'Notice, no action needed' and keeps its code and exit 0", () => {
+  const cli = modelRoleBootstrapCliResult({ ok: false, status: "refused", code: "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED" });
+  assert.equal(Object.keys(cli)[0], "notice");
+  assert.match(cli.notice, /^Notice, no action needed/u);
+  assert.match(cli.notice, /pipeline\.user\.yaml/u);
+  assert.equal(cli.code, "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED");
+  assert.equal(modelRoleBootstrapExitCode(cli), 0);
+});
+
+assert.equal(cases.length, 26);
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

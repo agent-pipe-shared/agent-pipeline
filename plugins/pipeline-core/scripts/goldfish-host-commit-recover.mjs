@@ -23,16 +23,18 @@
  * and verified by the orchestrator, and labelled as NOT host-observed evidence (`record.hostObserved: false`); a v4
  * authored-commit record without host observation stays refused by the writer. Plan binds HEAD, the paths and both inputs
  * into `planSha256`, so a moved HEAD or a changed input makes `apply` refuse before any commit.
+ * C73 G1: with `--briefing` and no `--handback`, the hand-back the dispatch's own stop recorded (its stop-failure record, or the checkpoint's stop-outcome record) stands in:
+ * plan names `handbackSource: "recorded-by-the-stop"` and writes nothing, apply writes it to scratch/handback-<id>.txt (never over a differing file). Nothing recorded keeps GHCR-HANDBACK-REQUIRED.
  */
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
-import { clearNativeGoldfishStopFailures, readNativeGoldfishStopFailure } from "../lib/native-goldfish-host-finalizer.mjs";
+import { clearNativeGoldfishStopFailures, readNativeGoldfishStopFailure, readNativeGoldfishStopHandback } from "../lib/native-goldfish-host-finalizer.mjs";
 import { runningGoldfishDispatches, scopesTouch } from "../lib/running-goldfish-scope.mjs";
-import { hostCommitWaitCommand, readNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
+import { hostCommitWaitCommand, readNativeGoldfishStopOutcome, readNativeGoldfishStopOutcomeHandback } from "../lib/native-goldfish-stop-outcome.mjs";
 import { attestedInputPath, readAttestedBriefingBlock, runAttestedRequest } from "./dispatch-record-write.mjs";
 import { integratedResultCovers } from "./agy-native-integrate.mjs";
 import { retireDispatchMember } from "../lib/routine-repair.mjs";
@@ -234,10 +236,20 @@ function commandLine(verb, root, options, dispatchId, extra = []) {
 }
 
 /**
+ * C73 G1 (CX14c, B1 rest): the hand-back text the dispatch's own latest stop recorded: the checkpoint's stop-outcome record (a checkpoint writes no stop-failure record), else the newest
+ * stop-failure record, each bound to the dispatch and to this attempt (not older than the pending state). Null when none was recorded.
+ */
+function recordedHandback(commonDir, dispatchId) {
+  const created = Math.max(0, ...readPendingBindings(commonDir).filter((p) => p.dispatchId === dispatchId).map((p) => p.createdAtMs));
+  const after = new Date(created).toISOString();
+  return readNativeGoldfishStopOutcomeHandback({ commonDir, dispatchId, after }) ?? readNativeGoldfishStopHandback({ commonDir, dispatchId, after });
+}
+
+/**
  * The record route's inputs: the generated briefing (its host-commit block is the dispatch binding) and the Goldfish's returned
  * text. Both are read and digested here so that plan binds them; nothing is written. Returns null when neither flag is given.
  */
-function loadRecordInputs(root, options, refusals) {
+function loadRecordInputs(root, options, refusals, commonDir = null) {
   if (!options.briefing && !options.handback) return null;
   const read = (value, label, flag) => {
     let rel;
@@ -268,7 +280,21 @@ function loadRecordInputs(root, options, refusals) {
     return null;
   }
   if (!DISPATCH_ID.test(block.dispatchId)) { refusals.push(refuse("GHCR-DISPATCH-ID", "the briefing's dispatch id is not a safe token", "pass the briefing exactly as generated")); return null; }
-  if (!options.handback) {
+  // C73 G1: the command plan prints names the conventional file (`--handback scratch/handback-<id>.txt`) before apply has written it; that one missing name is the recorded route too.
+  const conventional = `scratch/handback-${block.dispatchId}.txt`;
+  const namesMissingConventional = typeof options.handback === "string" && options.handback.replaceAll("\\", "/") === conventional && !(() => { try { return statSync(join(root, conventional)).isFile(); } catch { return false; } })();
+  if (!options.handback || namesMissingConventional) {
+    // C73 G1 (CX14c, B1 rest): the hand-back the dispatch's own stop recorded stands in for the file; plan names the source and writes nothing (apply writes the file).
+    const rel = conventional, recorded = commonDir ? recordedHandback(commonDir, block.dispatchId) : null;
+    if (recorded !== null) {
+      let existing = null;
+      try { existing = readFileSync(join(root, rel)); } catch { existing = null; }
+      if (existing !== null && sha(existing) !== sha(recorded)) {
+        refusals.push(refuse("GHCR-HANDBACK-FILE-EXISTS", `${rel} already holds other text than the hand-back the stop recorded, and it is never overwritten`, `pass --handback ${rel} to use that file as it is, or move it away and plan again`));
+        return null;
+      }
+      return { block, briefing: { rel: briefing.rel, sha256: briefing.sha256 }, handback: { rel, sha256: sha(recorded), form: readHandbackForm(recorded).form, recorded: true } };
+    }
     refusals.push(refuse("GHCR-HANDBACK-REQUIRED", "the typed record binds the text the Goldfish returned",
       `write that text to scratch/handback-${block.dispatchId}.txt and add --handback scratch/handback-${block.dispatchId}.txt: ${commandLine("plan", root, { ...options, handback: `scratch/handback-${block.dispatchId}.txt` }, block.dispatchId)}`));
     return null;
@@ -288,7 +314,7 @@ export function plan(options) {
   const headSha = head.out.trim();
 
   // Source: the briefing (record route), else the pending binding while it exists, else the explicit flags.
-  const inputs = loadRecordInputs(root, options, refusals);
+  const inputs = loadRecordInputs(root, options, refusals, commonDir);
   const pendings = readPendingBindings(commonDir);
   let candidates = options.dispatchId ? pendings.filter((p) => p.dispatchId === options.dispatchId) : pendings;
   let stop = null;
@@ -447,6 +473,7 @@ export function plan(options) {
   if (inputs) {
     result.checkFiles = checkFiles;
     result.briefing = inputs.briefing.rel; result.handback = inputs.handback.rel; result.handbackForm = inputs.handback.form;
+    if (inputs.handback.recorded) result.handbackSource = "recorded-by-the-stop";
     result.briefedCandidate = inputs.block.candidateCommit;
     // hostObserved is the typed statement that no host observation backs this commit; the record carries the same label.
     result.record = { kind: "orchestrator-attested", hostObserved: false, target: recordTarget };
@@ -478,6 +505,18 @@ export function plan(options) {
   return result;
 }
 
+/** C73 G1: writes the recorded hand-back to the path plan named. Returns a refusal, or null when the file now holds exactly the recorded text. */
+function writeRecordedHandback(planned) {
+  const text = recordedHandback(resolveGitCommonDir(planned.root), planned.dispatchId), file = join(planned.root, planned.handback);
+  if (text === null) return refuse("GHCR-HANDBACK-REQUIRED", "the hand-back the stop recorded is gone", "plan again, or pass --handback <file>");
+  let existing = null;
+  try { existing = readFileSync(file); } catch { existing = null; }
+  if (existing !== null) return sha(existing) === sha(text) ? null : refuse("GHCR-HANDBACK-FILE-EXISTS", `${planned.handback} already holds other text than the recorded hand-back`, "plan again");
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, text, "utf8");
+  return null;
+}
+
 /** `deps.retireMember` (tests only): the one seam of the member retire; the default is the single-dispatch retire route of lib/routine-repair.mjs. */
 export function apply(options, deps = {}) {
   if (!options.expect || !/^[a-f0-9]{64}$/u.test(options.expect)) {
@@ -507,6 +546,11 @@ export function apply(options, deps = {}) {
     return { ...planned, status: "refused", code: "GHCR-PLAN-DIGEST-MISMATCH", paths: [],
       refusals: [refuse("GHCR-PLAN-DIGEST-MISMATCH", "HEAD, the paths, the stop-failure record or a briefing/hand-back input changed since plan",
         `run plan again and use its new planSha256: ${commandLine("plan", planned.root, options, planned.dispatchId)}`)] };
+  }
+  // C73 G1 (CX14c): the plan read the hand-back from the stop's own record; the file the record route reads is written here, never over a differing file.
+  if (planned.handbackSource) {
+    const problem = writeRecordedHandback(planned);
+    if (problem) return { ...planned, status: "refused", code: problem.code, paths: [], refusals: [problem] };
   }
   // C28: the dispatch's own commit exists and only the record after it was lost: no commit is made, the record is written for exactly that commit.
   if (planned.mode === "record-only") return landRecord(planned, planned.commit, { schema: PLAN_SCHEMA, status: "recorded", code: "GHCR-RECORDED", dispatchId: planned.dispatchId, commit: planned.commit,

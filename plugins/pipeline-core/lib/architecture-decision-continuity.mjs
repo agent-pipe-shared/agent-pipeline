@@ -90,6 +90,11 @@ export function composeArchitectureDecisionContinuity({ local, inherited, area,
 export function inspectArchitectureDecisionContinuity({ rootDir, area, now = new Date().toISOString(),
   gitCommonDir } = {}, dependencies = {}) {
   const local = (dependencies.inspectLocal ?? inspectEffectiveArchitectureDecisions)({ rootDir, area, now });
+  // C73 G1 (C62/C29/C50 preflight part): a blocked local source ends the composition as "unresolved" whatever the other sources say (its own findings stand before the generic code), so the
+  // organization feed and the waivers, the slow reads every child preflight paid for, are not read. The answer is byte-identical to the full composition's.
+  if (local?.status === "blocked" && local.area === area) {
+    return composeArchitectureDecisionContinuity({ local, inherited: { status: "ready", decisions: [], sourceBindings: [], findings: [] }, area });
+  }
   const inherited = (dependencies.inspectInherited ?? inspectConfiguredOrganizationArchitectureSources)({
     rootDir, now, gitCommonDir,
   });

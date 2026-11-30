@@ -10,8 +10,9 @@
  * default time limit; run it a second time on `still-waiting`. After a compaction the launch notice is gone: the dispatch id is in the hand-back, and any time before the child's
  * stop serves as --after, such as the time the hand-back arrived.
  *
- * Status: `committed`, `checkpoint` (a budget checkpoint, nothing committed), `stop-failed` (the stop ended without a commit; it carries `code`, and `extraPaths` / `missingPaths` when the stop's
- * failure diagnostic of this attempt names them), `still-waiting`, `stalled`, `refused`. A `committed` answer carries `followUps` (C71 O) when the return named items outside the write scope: they are read from the
+ * Runner-neutral (C73 G1): the answer reads the stop records the Claude and the Codex SubagentStop hooks both write, keyed by the dispatch id; run it after any hand-back, whichever runner returned it.
+ * Status: `committed`, `checkpoint` (a budget checkpoint, nothing committed), `stop-failed` (the stop ended without a commit; it carries `code`, `cause` (reason, stage) and `recovery` (the one recovery line), and
+ * `extraPaths` / `missingPaths` when the stop's failure diagnostic of this attempt names them; a stop that left a failure record but no outcome answers it too), `still-waiting`, `stalled`, `refused`. A `committed` answer carries `followUps` (C71 O) when the return named items outside the write scope: they are read from the
  * committed dispatch record's `host-follow-up` log entries; brief them separately, nothing needs a recovery. C71 O2: the stop outcome carries the same list, which is read first.
  * `stalled` (C66 WP-4, the one runner-neutral wait): the window ended and the ledger of a session knows this dispatch as launched and not finished, and neither its agent's heartbeat (the budget counter),
  * its launch, nor --after is newer than the fan-out ledger's stale threshold (DEFAULT_STALE_AFTER_MINUTES). No writer binds an agent counter to a launch today, so the basis is in practice the launch:
@@ -50,11 +51,28 @@ function landingSteps(root, id) {
     + `(3) ${scriptCommand("routine-repair.mjs", `run heal --no-goldfish-running --root ${quoted(root)} --reason "<why>"`)} (only when no Goldfish runs; the registry is retained aside, nothing is deleted)`;
 }
 
-const shownPaths = (paths, count) => `${paths.join(", ")}${Number.isSafeInteger(count) && count > paths.length ? ` (+${count - paths.length} more)` : ""}`;
-/** C66 S5 C: the paths a stop failure of THIS dispatch and THIS attempt names. The stop-outcome record carries none, so the stop-failure diagnostic is read (bound to the dispatch, and not older than --after). */
-function failureDifference(commonDir, dispatch, after) {
+/**
+ * C73 G1 (CX14a): the ONE recovery line of a stop that committed nothing, the same on every runner: the recover plan. It finds the hand-back the stop recorded itself (a Codex or Claude worker's
+ * final message), so no file is typed by hand; `--briefing` is the one input left, and with it apply also writes the typed dispatch record.
+ */
+const recoveryLine = (root, id) => scriptCommand("goldfish-host-commit-recover.mjs", `plan --root ${quoted(root)} --dispatch-id ${id} --briefing <the briefing file of this dispatch>`);
+
+/** The newest stop-failure record of THIS dispatch and THIS attempt (bound to the dispatch, not older than --after, and not followed by a recorded host commit), or null. */
+function failureOf(commonDir, dispatch, after) {
   const record = readNativeGoldfishStopFailure({ commonDir, dispatchId: dispatch, strict: true });
-  if (record === null || !(Date.parse(record.observedAt) >= Date.parse(after))) return null;
+  return record !== null && Date.parse(record.observedAt) >= Date.parse(after) ? record : null;
+}
+/** The reason and stage a stop failure recorded, or null when it recorded neither. */
+function failureCause(record) {
+  const reason = record?.reason ?? record?.detail?.reason ?? null, stage = record?.stage ?? null;
+  return reason === null && stage === null ? null : { ...(reason === null ? {} : { reason }), ...(stage === null ? {} : { stage }) };
+}
+const causeText = (cause) => (cause === null ? "" : ` Cause: ${[cause.stage ? `stage ${cause.stage}` : null, cause.reason ? `reason ${cause.reason}` : null].filter(Boolean).join(", ")}.`);
+
+const shownPaths = (paths, count) => `${paths.join(", ")}${Number.isSafeInteger(count) && count > paths.length ? ` (+${count - paths.length} more)` : ""}`;
+/** C66 S5 C: the paths a stop failure of THIS dispatch and THIS attempt names. The stop-outcome record carries none, so the stop-failure diagnostic is read. */
+function failureDifference(record) {
+  if (record === null) return null;
   const { extraPaths, missingPaths, extraCount, missingCount } = record.detail ?? {};
   if (extraPaths === undefined && missingPaths === undefined) return null;
   const said = [];
@@ -79,7 +97,7 @@ function recordedFollowUps(root, dispatch) {
   } catch { return []; }
 }
 
-function fromOutcome(outcome, waitedSeconds, root, difference = null) {
+function fromOutcome(outcome, waitedSeconds, root, record = null) {
   const common = { schema: RESULT_SCHEMA, dispatch: outcome.dispatchId, code: outcome.code, waitedSeconds };
   if (outcome.status === "authored-commit-recorded") {
     // C71 O2: the stop outcome carries the committed return's list itself; a record written before that (or one that carries none) falls back to the dispatch record.
@@ -114,11 +132,21 @@ function fromOutcome(outcome, waitedSeconds, root, difference = null) {
       + `Landing a complete result, in this order: ${landingSteps(root, id)}. Apply refuses with GHCR-OTHER-GOLDFISH-RUNNING while another write dispatch with an overlapping write scope runs: wait for that dispatch to stop first. A running dispatch with a disjoint write scope does not block the landing.`;
     return { exitCode: 0, result: { ...common, status: "checkpoint", nextAfter, message: `The child stopped at a budget checkpoint and nothing was committed. Follow the checkpoint route of its hand-back, in this same turn. If you continue this same child, wait for its next stop with --after ${nextAfter}. ${routes} ${outcome.message}`.trim() } };
   }
+  // C73 G1 (CX14a): every not-committed answer names its cause (from the stop-failure record) and the one recovery line.
+  const cause = failureCause(record), recovery = recoveryLine(root, outcome.dispatchId), extra = { ...(cause === null ? {} : { cause }), recovery };
+  const difference = failureDifference(record);
   if (difference !== null) {
     const { said, ...paths } = difference;
-    return { exitCode: 1, result: { ...common, status: "stop-failed", commit: outcome.commit, ...paths, message: `The stop finished without a recorded host commit (${outcome.code}): ${said}. Follow this recovery before committing anything by hand: ${outcome.message} Recovery, in this order: ${landingSteps(root, outcome.dispatchId)}.`.trim() } };
+    return { exitCode: 1, result: { ...common, status: "stop-failed", commit: outcome.commit, ...paths, ...extra, message: `The stop finished without a recorded host commit (${outcome.code}): ${said}. Follow this recovery before committing anything by hand: ${outcome.message} Recovery, in this order: ${landingSteps(root, outcome.dispatchId)}.`.trim() } };
   }
-  return { exitCode: 1, result: { ...common, status: "stop-failed", commit: outcome.commit, message: `The stop finished without a recorded host commit. Follow this recovery before committing anything by hand: ${outcome.message}`.trim() } };
+  return { exitCode: 1, result: { ...common, status: "stop-failed", commit: outcome.commit, ...extra, message: `The stop finished without a recorded host commit.${causeText(cause)} Follow this recovery before committing anything by hand: ${outcome.message} Recovery line: ${recovery}`.trim() } };
+}
+
+/** C73 G1 (CX14a): a stop that left a failure record but no stop outcome (a stop the hook could not name by dispatch) still answers "not committed", with its cause and the one recovery line. */
+function fromFailureRecord(record, root, dispatch, waitedSeconds) {
+  const cause = failureCause(record), recovery = recoveryLine(root, dispatch);
+  return { exitCode: 1, result: { schema: RESULT_SCHEMA, status: "stop-failed", code: record.code, dispatch, waitedSeconds, commit: record.commit, ...(cause === null ? {} : { cause }), recovery,
+    message: `The stop ended and the work is not committed (${record.code}).${causeText(cause)} The stop recorded no outcome, but it left its failure record, and the hand-back when the worker returned one. Recovery line: ${recovery} -- the plan reads the recorded hand-back itself; then apply with the digest it prints. Full order: ${landingSteps(root, dispatch)}.` } };
 }
 
 // C66 S1 B: how the repair reaches the child on each runner (the runner is the prefix of the session ledger's file name).
@@ -179,9 +207,12 @@ export function waitForHostCommit({ root, dispatch, after, timeoutSeconds = DEFA
     const outcome = readNativeGoldfishStopOutcome({ commonDir, dispatchId: dispatch, after });
     if (outcome !== null) {
       const failed = !["authored-commit-recorded", "checkpoint-recorded"].includes(outcome.status);
-      return fromOutcome(outcome, Math.round(elapsed / 1_000), root, failed ? failureDifference(commonDir, dispatch, after) : null);
+      return fromOutcome(outcome, Math.round(elapsed / 1_000), root, failed ? failureOf(commonDir, dispatch, after) : null);
     }
     if (elapsed >= timeoutSeconds * 1_000) {
+      // C73 G1 (CX14a): the stop that left a failure record of this attempt but no outcome is "not committed", never "still waiting".
+      const record = failureOf(commonDir, dispatch, after);
+      if (record !== null) return fromFailureRecord(record, root, dispatch, Math.round(elapsed / 1_000));
       const stalled = stalledAnswer({ commonDir, root, dispatch, after, nowMs: (deps.wallNow ?? Date.now)(), waitedSeconds: Math.round(elapsed / 1_000) });
       if (stalled !== null) return stalled;
       // C33-FR1 (T17 (5)): the host's own reading (the commit guard's reader) says whether the child is still recorded as running; either way the recovery is printed.

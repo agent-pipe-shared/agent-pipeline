@@ -164,3 +164,17 @@ test("C63: blocked composition surfaces blocking findings ahead of legacy/adviso
   assert.equal(blocked.findings.at(-1).code, "source-unresolved");
   assert.equal(blocked.findings.length, 7, "6 local findings + trailing source-unresolved");
 });
+
+// C73 G1 item 9 (C62/C29/C50 preflight part; AC-264 closest accepted criterion): every child preflight paid the whole read for an answer a blocked local source had already decided.
+test("C73 G1: a blocked local source ends in the unresolved composition without reading the organization feed or the waivers; any other local still reads both", () => {
+  const reads = { inherited: 0, waivers: 0 };
+  const dependencies = (localView) => ({ inspectLocal: () => localView, inspectInherited: () => { reads.inherited += 1; return inherited; },
+    inspectWaivers: () => { reads.waivers += 1; return { status: "ready", waivers: [], findings: [] }; } });
+  const blockedLocal = { ...local, status: "blocked", projectionSha256: null, findings: [{ code: "DDB-REFERENCE-DRIFT", path: "docs/adr/0007.json" }] };
+  const answer = inspectArchitectureDecisionContinuity({ rootDir: "/nowhere", area: "pipeline-core" }, dependencies(blockedLocal));
+  assert.deepEqual(reads, { inherited: 0, waivers: 0 }, "the slow sources are not read");
+  assert.deepEqual(answer, composeArchitectureDecisionContinuity({ local: blockedLocal, inherited, area: "pipeline-core" }), "the answer is byte-identical to the full composition's");
+  assert.equal(answer.code, "ARCH-CONTINUITY-SOURCE-UNRESOLVED");
+  assert.equal(inspectArchitectureDecisionContinuity({ rootDir: "/nowhere", area: "pipeline-core" }, dependencies(local)).status, "ready");
+  assert.deepEqual(reads, { inherited: 1, waivers: 1 });
+});
