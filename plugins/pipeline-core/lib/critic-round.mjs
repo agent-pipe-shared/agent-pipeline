@@ -21,6 +21,7 @@ import { PACKET_ID, canonicalJson, currentState, packetContext, readJson, sha256
 import { CRITIC_SOURCE_RETURN_VERDICT_FILE, extractCriticVerdict, issueCriticSourceReturn, readCriticSourceReturn, readCriticSplitSourceReturns } from "./critic-source-return.mjs";
 import { criticNoRecordRoute } from "./dispatch-budget-notice.mjs";
 import { releaseCriticPacket } from "./critic-packet-release.mjs";
+import { moveFile } from "./session-authority-registry-part-1.mjs";
 
 export const CRITIC_ROUND_SCHEMA = "pipeline.critic-round.v1";
 const RUNNERS = new Set(["claude", "codex", "antigravity"]);
@@ -61,7 +62,8 @@ export function writeRoundState(root, folder, state, { fs = nodeFs } = {}) {
   // C73 G12b: a reader of a round that another prepare is rewriting never meets a half-written file (that read was CRR-ROUND-INVALID or, in prepare, a silent fresh packet id): temp file, then rename.
   if (typeof fs.renameSync !== "function") { fs.writeFileSync(path, body, { mode: 0o600 }); return path; }
   const temp = `${path}.${process.pid}.${Date.now().toString(36)}.tmp`;
-  try { fs.writeFileSync(temp, body, { mode: 0o600 }); fs.renameSync(temp, path); }
+  // C73 FE1: on the real file system the rename goes through the registry's bounded EPERM/EBUSY/EACCES retry (a Windows reader or scanner holding round.json open is transient); an injected `fs` keeps its own rename.
+  try { fs.writeFileSync(temp, body, { mode: 0o600 }); (fs === nodeFs ? moveFile : fs.renameSync.bind(fs))(temp, path); }
   catch (error) { try { nodeFs.rmSync(temp, { force: true }); } catch { /* the temp file may never have been created */ } throw error; }
   return path;
 }

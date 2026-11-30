@@ -132,16 +132,32 @@ function deltaRound(options, deps, host) {
  * (two ranges, or two labels of one range) overwrite each other's request between the write and the admit. One prepare at a time per repository: a second one waits a bounded time and is then refused with CRR-ROUND-BUSY naming
  * the running one (pid, label, age, wait), never a corrupt round. Real file system only: the in-memory test deps (`deps.mkdir`, `deps.writeFile`) take no lock.
  */
+const FULL_COMMIT = /^[0-9a-f]{40}$/u;
+/** C73 FE1: the briefing folder a plain range prepare will use (`<base12>-<candidate12>`, as prepare-dispatch.mjs names it), or null when it cannot be told before the preflight (symbolic base, a diagnostic label, a delta round). */
+const predictedFolder = (options) => (options.delta !== true && (options.label === undefined || options.label === null) && FULL_COMMIT.test(String(options.base)) && FULL_COMMIT.test(String(options.candidate)) ? `${options.base.slice(0, 12)}-${options.candidate.slice(0, 12)}` : null);
+
+/**
+ * C73 FE1 (narrowing of the G12b lock): a prepare whose folder is known up front holds only that folder's lock through its preflight and briefing work, so rounds on different folders prepare side by side; the repository-wide lock is taken
+ * only at the point the shared admit request is about to be written (the packet-id hook runs right before it) and held through the admit. Every other prepare (folder unknown, diagnostic label, delta) keeps the repository-wide lock for the whole run.
+ */
 export function prepareCriticRound(options, deps, host) {
-  let lock = null;
-  if (deps.mkdir === undefined && deps.writeFile === undefined && typeof options.root === "string") {
-    try { lock = acquireRoundLock({ root: options.root, folder: PREPARE_LOCK_FOLDER, holder: `critic-round prepare${options.sessionLabel === undefined ? "" : ` --session-label ${options.sessionLabel}`}`, ...(deps.roundLockWaitMs === undefined ? {} : { waitMs: deps.roundLockWaitMs }) }); }
-    catch (error) {
-      // Only a running prepare refuses; a lock that cannot be created at all (unwritable or missing root) leaves the prepare to fail at its own first write, as before.
-      if (error?.code === "CRR-ROUND-BUSY") return refuse(host, "lock", "prepare", "CRR-ROUND-BUSY", String(error.message), "run the identical command again once the running prepare has finished (it then reuses the packet id of its round)");
-    }
-  }
-  try { return prepareCriticRoundUnlocked(options, deps, host); } finally { lock?.release(); }
+  if (!(deps.mkdir === undefined && deps.writeFile === undefined && typeof options.root === "string")) return prepareCriticRoundUnlocked(options, deps, host);
+  const holder = `critic-round prepare${options.sessionLabel === undefined ? "" : ` --session-label ${options.sessionLabel}`}`;
+  const held = [];
+  const take = (folder) => {
+    try { held.push(acquireRoundLock({ root: options.root, folder, holder, ...(deps.roundLockWaitMs === undefined ? {} : { waitMs: deps.roundLockWaitMs }) })); }
+    catch (error) { if (error?.code === "CRR-ROUND-BUSY") throw error; /* a lock that cannot be created at all (unwritable or missing root) leaves the prepare to fail at its own first write, as before */ }
+  };
+  const folder = predictedFolder(options);
+  try {
+    take(folder ?? PREPARE_LOCK_FOLDER);
+    let shared = folder === null;
+    return prepareCriticRoundUnlocked(options, folder === null ? deps : { ...deps, beforeSharedWrite: () => { if (!shared) { shared = true; take(PREPARE_LOCK_FOLDER); } } }, host);
+  } catch (error) {
+    // Only a running prepare refuses.
+    if (error?.code === "CRR-ROUND-BUSY") return refuse(host, "lock", "prepare", "CRR-ROUND-BUSY", String(error.message), "run the identical command again once the running prepare has finished (it then reuses the packet id of its round)");
+    throw error;
+  } finally { for (const lock of held.reverse()) lock.release(); }
 }
 
 function prepareCriticRoundUnlocked(options, deps, host) {
@@ -158,7 +174,7 @@ function prepareCriticRoundUnlocked(options, deps, host) {
   const fs = fsOf(deps);
   const earlier = (folder) => { try { return readRoundState(root, folder, { fs }); } catch { return null; } };
   // The `critic` preparation is reused as it is; the one addition is the hook that hands it the packet id of this folder's earlier round (no fresh packet on a re-run).
-  const prepared = host.prepareCriticDispatch(options, { ...deps, reusePacketId: (folderPath) => earlier(posix.basename(folderPath))?.packetId ?? null });
+  const prepared = host.prepareCriticDispatch(options, { ...deps, reusePacketId: (folderPath) => { deps.beforeSharedWrite?.(); return earlier(posix.basename(folderPath))?.packetId ?? null; } });
   if (prepared.status === "commit-required") {
     const asRound = rerunAsRound(prepared, options, host);
     return { ...asRound, nextActions: commitNextActions(prepared, commandLine(asRound.rerun.argv)) };

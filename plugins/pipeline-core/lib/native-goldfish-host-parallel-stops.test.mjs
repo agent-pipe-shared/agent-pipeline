@@ -110,7 +110,9 @@ function stopChild({ root, tag, others, dir, launchPath, returnedPath, lose = fa
     + `const admitted=runtime.run(()=>prepareNativeGoldfishHostState({root,runner:'claude',input:launch}));if(admitted.ok!==true)throw new Error('admission '+JSON.stringify(admitted));`
     + `writeFileSync(join(dir,'admitted-'+tag),'1');wait(join(dir,'go'),120000);`
     // The stop's own waits keep a long budget; only the wait of the terminal release (read after the record is written) is the short one a busy sibling outlasts.
-    + `const lockWait=lose?{get budgetMs(){return recorded?2500:60000;},get plantHolderAtTerminalRelease(){if(recorded&&!planted){planted=true;plant();}return undefined;}}:undefined;`
+    // C73 FE1: a stop that does not lose its release gets an explicit generous budget too. Without one every wait of the stop uses a share of the registered stop timeout, a wall-clock bound that three processes contending for the
+    // registry lock can outlast on a loaded machine (the NGPS1 flake); the journey asserts what the stops DO, never how fast, so only the lost release keeps a short wait.
+    + `const lockWait=lose?{get budgetMs(){return recorded?2500:60000;},get plantHolderAtTerminalRelease(){if(recorded&&!planted){planted=true;plant();}return undefined;}}:{budgetMs:60000};`
     + `result=runtime.run(()=>finalizeNativeGoldfishHostReturn({root,runner:'claude',input:returned},{`
     + `prepareTerminal:args=>{const done=prepareNativeGoldfishAuthorityTerminal(args);writeFileSync(join(dir,'prepared-'+tag),'1');${waitOthers}${waitForLoss ? "wait(join(dir,'lost-done'),60000);" : ""}return done;},`
     // With a lost release in the round the siblings commit only after the loss happened: that is what the live run did (the siblings met the drifted namespace afterwards).

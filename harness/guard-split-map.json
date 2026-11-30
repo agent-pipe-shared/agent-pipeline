@@ -371,7 +371,6 @@
     "isIntakeLifecycleScratchWrite": "write-scope",
     "isBootstrapBindingScratchWrite": "write-scope",
     "isIntakeLifecycleScratchMkdir": "write-scope",
-    "onboardingConsentMarkerPath": "write-scope",
     "bootstrapReceiptDir": "bootstrap-receipt",
     "lifecycleSubagentIdentity": "bootstrap-receipt",
     "bootstrapReceiptPath": "bootstrap-receipt",

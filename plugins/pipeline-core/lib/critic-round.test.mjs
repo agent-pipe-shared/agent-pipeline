@@ -462,3 +462,66 @@ console.log(JSON.stringify({ mode, bad, reads }));
     assert.deepEqual(results.filter((r) => r.mode === "read").map((r) => r.bad), [0, 0], JSON.stringify(results));
   } finally { cleanup(fx); }
 });
+
+// ---- C73 FE1 (AC-264 closest): the repository-wide prepare lock narrows to the round's own folder; the shared admit request window keeps the repository-wide lock; the round.json rename survives a transient EPERM ----
+const HEX_A = "a".repeat(40), HEX_B = "b".repeat(40), HEX_C = "c".repeat(40);
+const prepareFixture = (fx) => {
+  const options = (base, candidate) => ({ root: fx.root, spec: "docs/x.md", base, candidate, modelId: "claude-sonnet-5-5", effort: "high", routeId: "r", adapter: "a", provider: "p", sessionLabel: "label" });
+  // The preflight of the mock runs `during()` first (the slow, folder-private part), then reaches the point just before the shared admit request is written (the packet-id hook), then stops.
+  const host = (during, reached) => ({ usageRepair: () => "usage", stopped: (_verb, step, info) => ({ status: "stopped", step, code: info.code, reason: info.reason }),
+    prepareCriticDispatch: (_options, deps) => { during?.(); deps.reusePacketId("scratch/critic-briefing/x"); reached?.(); return { status: "stopped", stop: { code: "FE1-STOP" } }; } });
+  return { options, host };
+};
+
+test("C73-FE1 two prepares of DIFFERENT round folders do not wait on each other while the first is still in its preflight; two prepares of the SAME folder still serialize", async () => {
+  const { prepareCriticRound } = await import("../scripts/critic-round-cli.mjs");
+  const fx = fixture();
+  try {
+    const { options, host } = prepareFixture(fx);
+    const deps = { env: { CLAUDECODE: "1" }, roundLockWaitMs: 150 };
+    // A (folder A-B) is in its preflight; B (folder A-C) runs completely meanwhile: not refused, it reaches its own shared-window point.
+    let other = null;
+    const outer = prepareCriticRound(options(HEX_A, HEX_B), deps, host(() => { other = prepareCriticRound(options(HEX_A, HEX_C), deps, host()); }));
+    assert.equal(other.code ?? other.stop?.code, "FE1-STOP", `a prepare of another folder is not refused while the first runs its preflight: ${JSON.stringify(other)}`);
+    assert.equal(outer.stop?.code, "FE1-STOP");
+    // the SAME folder at the same time is refused, naming the running prepare
+    let same = null;
+    prepareCriticRound(options(HEX_A, HEX_B), deps, host(() => { same = prepareCriticRound(options(HEX_A, HEX_B), deps, host()); }));
+    assert.equal(same.code, "CRR-ROUND-BUSY", JSON.stringify(same));
+    assert.match(same.reason, /label/u);
+    assert.deepEqual(readdirSyncOf(join(fx.root, "scratch", "critic-briefing")).filter((name) => existsSync(join(fx.root, "scratch", "critic-briefing", name, "round.lock"))), [], "every lock is released");
+  } finally { cleanup(fx); }
+});
+
+test("C73-FE1 the repository-wide lock stays around the write of the shared admit request: a second prepare of another folder that reaches that point while the first holds it is refused CRR-ROUND-BUSY", async () => {
+  const { prepareCriticRound } = await import("../scripts/critic-round-cli.mjs");
+  const fx = fixture();
+  try {
+    const { options, host } = prepareFixture(fx);
+    const deps = { env: { CLAUDECODE: "1" }, roundLockWaitMs: 150 };
+    let other = null;
+    prepareCriticRound(options(HEX_A, HEX_B), deps, host(undefined, () => { other = prepareCriticRound(options(HEX_A, HEX_C), deps, host()); }));
+    assert.equal(other.code, "CRR-ROUND-BUSY", JSON.stringify(other));
+    assert.match(other.reason, /label/u);
+    // released after the first prepare: the next one passes
+    assert.equal(prepareCriticRound(options(HEX_A, HEX_C), deps, host()).stop?.code, "FE1-STOP");
+  } finally { cleanup(fx); }
+});
+
+test("C73-FE1 writeRoundState retries ONE transient EPERM on the rename onto round.json (the shared retry of the registry), and still fails on a code that is not transient", async () => {
+  const { readRoundState, writeRoundState } = await lib();
+  const { setSessionAuthorityRegistryTestSeam } = await import("./session-authority-registry-part-1.mjs");
+  const { renameSync } = await import("node:fs");
+  const fx = fixture();
+  try {
+    let calls = 0;
+    setSessionAuthorityRegistryTestSeam({ rename: (from, to) => { calls += 1; if (calls === 1) throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" }); return renameSync(from, to); } });
+    writeRoundState(fx.root, "f1", round());
+    assert.equal(calls, 2, "one failed and one successful rename");
+    assert.deepEqual(readRoundState(fx.root, "f1"), round());
+    assert.deepEqual(readdirSyncOf(join(fx.root, "scratch", "critic-briefing", "f1")), ["round.json"], "no temp file is left behind");
+    setSessionAuthorityRegistryTestSeam({ rename: () => { throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }); } });
+    assert.throws(() => writeRoundState(fx.root, "f2", round()), (error) => error.code === "ENOENT");
+    assert.deepEqual(readdirSyncOf(join(fx.root, "scratch", "critic-briefing", "f2")), [], "the temp file of a failed rename is removed");
+  } finally { setSessionAuthorityRegistryTestSeam(undefined); cleanup(fx); }
+});

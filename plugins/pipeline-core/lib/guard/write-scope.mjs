@@ -571,7 +571,3 @@ export function isIntakeLifecycleScratchMkdir(command, root, dependencies = {}) 
  * full shape/rationale. The caller (evaluateAfterGrammarAdmission() below) is
  * the one that gates this on `lifecycleStatus === "bootstrap-binding-required"`.
  */
-
-function onboardingConsentMarkerPath(root, sessionId) {
-  return join(root, ".claude", `.pipeline-install-consent-${sessionId}.json`);
-}
