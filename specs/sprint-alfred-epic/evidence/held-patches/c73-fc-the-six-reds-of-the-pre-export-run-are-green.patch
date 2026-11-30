@@ -1,0 +1,110 @@
+diff --git a/plugins/pipeline-core/config/runner-capabilities.json b/plugins/pipeline-core/config/runner-capabilities.json
+index 0ebee56d8..76161e23b 100644
+--- a/plugins/pipeline-core/config/runner-capabilities.json
++++ b/plugins/pipeline-core/config/runner-capabilities.json
+@@ -6,7 +6,7 @@
+     {
+       "topic": "Dispatch carrier",
+       "claude": "`Agent` / `Task`, functional `agentType`",
+-      "codex": "`spawn_agent`, `nativeAgentType: \"worker\"`, after `codex-native-dispatch-prepare.mjs` (Codex runs no PreToolUse hook for `spawn_agent`); after the child returns the Codex Elephant runs exactly the answer's `hostCommitWaitCommand`",
++      "codex": "`spawn_agent`, `nativeAgentType: \"worker\"`, after `codex-native-dispatch-prepare.mjs`; after the child returns the Codex Elephant runs exactly the answer's `hostCommitWaitCommand`",
+       "antigravity": "`invoke_subagent` (flat args); read-only roles after `antigravity-native-dispatch-prepare.mjs`, Goldfish roles from the generated briefing, no consent",
+       "owner": "skills/pipeline-start/references/implementation-continuation.md; references/antigravity-native-dispatch.md"
+     },
+diff --git a/plugins/pipeline-core/lib/guard/analysis-run-command-admission.test.mjs b/plugins/pipeline-core/lib/guard/analysis-run-command-admission.test.mjs
+index 3a1dbcdfc..aa5dba0c1 100644
+--- a/plugins/pipeline-core/lib/guard/analysis-run-command-admission.test.mjs
++++ b/plugins/pipeline-core/lib/guard/analysis-run-command-admission.test.mjs
+@@ -57,10 +57,16 @@ test("the Dev-Plan lane exempts only the admitted shape from the opaque-script c
+   };
+   assert.deepEqual(candidates(run("--root .")), []);
+   assert.deepEqual(candidates(run(`--root ${root} --commit HEAD --timeout-seconds 900`)), []);
+-  assert.deepEqual(candidates(run("--root . --extra")), [{ filePath: script, forceLifecycleGate: true }]);
+-  assert.deepEqual(candidates(run("--root . --commit ../x")), [{ filePath: script, forceLifecycleGate: true }]);
+-  assert.deepEqual(candidates(run("--root .", "plugins/pipeline-core/scripts/other.mjs")),
+-    [{ filePath: "plugins/pipeline-core/scripts/other.mjs", forceLifecycleGate: true }]);
++  // C73 S1/S1b: every interpreter run of a project script meets the product-write gate, so a run outside the admitted shape also
++  // carries the opaque-execution and opaque-script-write candidates; the forced script candidate stays, the admitted shape stays exempt.
++  const opaqueRun = (path) => [
++    { filePath: path, forceLifecycleGate: false }, { filePath: ".pipeline-opaque-execution", forceLifecycleGate: true },
++    { filePath: path, forceLifecycleGate: false }, { filePath: "src/.pipeline-opaque-script-write", forceLifecycleGate: false },
++    { filePath: path, forceLifecycleGate: true },
++  ];
++  assert.deepEqual(candidates(run("--root . --extra")), opaqueRun(script));
++  assert.deepEqual(candidates(run("--root . --commit ../x")), opaqueRun(script));
++  assert.deepEqual(candidates(run("--root .", "plugins/pipeline-core/scripts/other.mjs")), opaqueRun("plugins/pipeline-core/scripts/other.mjs"));
+   assert.deepEqual(candidates(run("--root .", "scratch/analysis-run.mjs")),
+     [{ filePath: "scratch/analysis-run.mjs", forceLifecycleGate: true }]);
+   assert.deepEqual(candidates("node --test x.test.mjs"), [{ filePath: "x.test.mjs", forceLifecycleGate: true }]);
+diff --git a/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs b/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
+index 54e3c2237..1f02c1f79 100644
+--- a/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
++++ b/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
+@@ -374,7 +374,7 @@ function otherInterpreterScratchNote(words, root) {
+   const run = scratchScriptRun(words, root);
+   return run === null ? null : `The scratch script "${run.script}" is run by ${run.runner}, whose script this gate cannot read, so it is refused like any opaque implementation write. ${ADMITTED_SCRIPT_ROUTE}`;
+ }
+-// C73 S1b (P1 G-1, sibling spellings): an interpreter that runs a script inside the project but outside scratch/ (docs/x.py, tools/x.sh, docs/x.mjs) reads it no more than a scratch script;
++// C73 S1b (P1 G-1, sibling spellings): an interpreter that runs a script inside the project but outside scratch/ (a Python, shell or Node script under docs/ or tools/) reads it no more than a scratch script;
+ // the path of such a script is exempt (docs/, specs/, ...) or a product path the no-feature decision lets an opaque run through. `--test` runs and inline code name no such file.
+ function outsideScriptNote(run, script, root) {
+   if (String(script).startsWith("-") || run[1] === "--test" || !run.includes(script) || isInsideScratch(script, root)) return null;
+@@ -383,7 +383,7 @@ function outsideScriptNote(run, script, root) {
+ function projectScriptNote(run, script) {
+   return `The script "${script}" is run by ${basename(String(run[0]))}, whose script this gate cannot read, so it is refused like any opaque implementation write. ${ADMITTED_SCRIPT_ROUTE}`;
+ }
+-// The other spellings of S1's scratch forms for a script inside the project and outside scratch/: direct execution (`./docs/x.sh`, `docs/x.sh`), the shell's `.` and `source`, `python -m docs.x`.
++// The other spellings of S1's scratch forms for a script inside the project and outside scratch/: direct execution (a `./`-prefixed or bare shell-script path), the shell's `.` and `source`, `python -m` with a dotted module name.
+ function projectScriptRun(words, root) {
+   const exe = String(words[0] ?? "");
+   let script = null;
+diff --git a/plugins/pipeline-core/lib/pins/antigravity-design-phase-scripts-refused-in-draft.test.mjs b/plugins/pipeline-core/lib/pins/antigravity-design-phase-scripts-refused-in-draft.test.mjs
+index 06828e7a4..468d86c8c 100644
+--- a/plugins/pipeline-core/lib/pins/antigravity-design-phase-scripts-refused-in-draft.test.mjs
++++ b/plugins/pipeline-core/lib/pins/antigravity-design-phase-scripts-refused-in-draft.test.mjs
+@@ -214,12 +214,13 @@ test("C29-R7: resume-hint consume and query pass the actual draft lifecycle admi
+   try {
+     for (const verb of ["consume", "query"]) {
+       assert.deepEqual(fx.run(`node ${resumeHint} ${verb} --root ${fx.project} --session-id sess-1234`), { exitCode: 0, stderr: "" }, verb);
++      assert.deepEqual(fx.run(`node ${resumeHint} ${verb} --root ${fx.project}`), { exitCode: 0, stderr: "" }, `${verb} without a session id (C73 G7e)`);
+     }
+   } finally { fx.cleanup(); }
+ });
+ test("C29-R7: resume-hint consume stays refused for any other argv shape", () => {
+   for (const tail of [
+-    `consume --root ${root}`,                                        // no session id
++    // `consume --root <root>` without a session id is admitted since C73 G7e (the script derives the id or refuses naming the repair); pinned above.
+     `consume --root ${root}/foreign --session-id s1`,                // a different root
+     `consume --root ${root} --session-id $(id)`,                     // an unsafe session id
+     `consume --root ${root} --session-id s1 --extra`,                // an extra argument
+diff --git a/plugins/pipeline-core/lib/pins/resume-hint-inspect-is-admitted-in-every-lifecycle-state.test.mjs b/plugins/pipeline-core/lib/pins/resume-hint-inspect-is-admitted-in-every-lifecycle-state.test.mjs
+index fd37a7e57..e9c07930a 100644
+--- a/plugins/pipeline-core/lib/pins/resume-hint-inspect-is-admitted-in-every-lifecycle-state.test.mjs
++++ b/plugins/pipeline-core/lib/pins/resume-hint-inspect-is-admitted-in-every-lifecycle-state.test.mjs
+@@ -38,10 +38,12 @@ test("only exactly `inspect --root <root>` is admitted; every other shape keeps
+   // Candidate 29 (AGY run 3, R7, commit ad059b943): `consume` and `query` in exactly `<verb> --root <root> --session-id <id>` record
+   // or read only whether this session received the card, and are admitted; every wider shape of them stays refused.
+   for (const verb of ["consume", "query"]) assert.equal(isSanctionedLifecycleCommand(`node ${resumeHint} ${verb} --root ${root} --session-id s1`, root), true, verb);
++  // C73 G7e: without --session-id the script derives the id from the runner's own environment or refuses naming the repair, so that shape is admitted too.
++  for (const verb of ["consume", "query"]) assert.equal(isSanctionedLifecycleCommand(`node ${resumeHint} ${verb} --root ${root}`, root), true, `${verb} without a session`);
+   const refused = {
+     "capture": `node ${resumeHint} capture --root ${root} --card-file scratch/card.json`,
+     "discard": `node ${resumeHint} discard --root ${root}`,
+-    "consume without a session": `node ${resumeHint} consume --root ${root}`,
++    "consume with a stray word": `node ${resumeHint} consume --root ${root} stray`,
+     "query with an extra flag": `node ${resumeHint} query --root ${root} --session-id s1 --feature-id f`,
+     "extra flag": `node ${resumeHint} inspect --root ${root} --feature-id f`,
+     "trailing word": `node ${resumeHint} inspect --root ${root} extra`,
+diff --git a/plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.v1.json b/plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.v1.json
+index be47a130a..a4148b4b8 100644
+--- a/plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.v1.json
++++ b/plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.v1.json
+@@ -40,7 +40,7 @@
+     },
+     {
+       "path": "templates/prompts/critic-review.md",
+-      "rawSha256": "0d8dd8887be59055bb70faea16deea5c576200cd290a024d5a4948a5840a1447"
++      "rawSha256": "2a1d5ef2f24aae9825c158d24abd45e35f5a10719ee140f8b6981ca3f537b3f4"
+     }
+   ]
+ }
