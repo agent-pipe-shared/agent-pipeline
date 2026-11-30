@@ -1,0 +1,93 @@
+diff --git a/harness/scripts/check-verify-case-completion.test.mjs b/harness/scripts/check-verify-case-completion.test.mjs
+index 4d21e81b838f8f05f08eb428c066c6f6e1e518de..5b6e84a99820ac7ff3b68563c4491887238049e4 100644
+--- a/harness/scripts/check-verify-case-completion.test.mjs
++++ b/harness/scripts/check-verify-case-completion.test.mjs
+@@ -289,7 +289,7 @@ check("VCR01", "the repository registry covers all arrays and pins the observed
+     ["shell-grammar-capability-placement-tests","harness/scripts/shell-grammar-capability-placement.test.mjs","top-level-assertions",22], // cand. 33 (QG-04: extension only, measured with the unchanged classifier, C33-FV-RED-B1): 21->22
+     ["signed-quality-package-single-link-tests","plugins/pipeline-core/lib/signed-quality-package-single-link.test.mjs","top-level-assertions",28],
+     ["signed-spec-descriptor-tests","plugins/pipeline-core/lib/signed-spec-descriptor.test.mjs","top-level-assertions",28], // C72b R1 (QG-04: extension only, measured with the unchanged classifier): 26->28
+-    ["slice-queue-cli-tests","plugins/pipeline-core/scripts/slice-queue.test.mjs","top-level-assertions",329], // C72b R1 (QG-04: extension only, measured with the unchanged classifier): 270->329; before: C70 V (QG-04: extension only, measured): 250->270, the verb-naming and absent-queue repair cases SC35 and SC36; before: C69 I1 (QG-04: extension only, measured with the unchanged classifier): 241->250, the serial-depth case for done slices (SC34); before: C68B (QG-04: extension only, measured with the unchanged classifier): 207->241, outgrown by the C67 T27 slice-queue dependency hand-out (f5cd88112) and the C68 integration base c20789b27; before: C67C S2 (QG-04: extension only, measured): 197->207; before: cand. 33 (QG-04: extension only, measured with the unchanged classifier): 132->197, the `wave` verb cases
++    ["slice-queue-cli-tests","plugins/pipeline-core/scripts/slice-queue.test.mjs","top-level-assertions",332], // C74 W4b (QG-04: extension only, measured with the unchanged classifier): 329->332, the progress readback case SC47; before: C72b R1 (QG-04: extension only, measured with the unchanged classifier): 270->329; before: C70 V (QG-04: extension only, measured): 250->270, the verb-naming and absent-queue repair cases SC35 and SC36; before: C69 I1 (QG-04: extension only, measured with the unchanged classifier): 241->250, the serial-depth case for done slices (SC34); before: C68B (QG-04: extension only, measured with the unchanged classifier): 207->241, outgrown by the C67 T27 slice-queue dependency hand-out (f5cd88112) and the C68 integration base c20789b27; before: C67C S2 (QG-04: extension only, measured): 197->207; before: cand. 33 (QG-04: extension only, measured with the unchanged classifier): 132->197, the `wave` verb cases
+     ["slice-queue-tests","plugins/pipeline-core/lib/slice-queue.test.mjs","top-level-assertions",380], // C72b R1 (QG-04: extension only, measured with the unchanged classifier): 356->380; before: C68B (QG-04: extension only, measured with the unchanged classifier): 330->356, outgrown by the C68 integration base c20789b27 (D17/D18)
+     ["stop-fanout-tests","plugins/pipeline-core/hooks/stop-fanout.test.mjs","top-level-assertions",96], // cand. 60 (QG-04: extension only, measured): 94->96
+     ["verify-case-completion-augmentation-policy-tests","harness/scripts/check-verify-case-completion-augmentation-policy.test.mjs","top-level-assertions",8],
+diff --git a/plugins/pipeline-core/lib/finish-feature-close-messages.mjs b/plugins/pipeline-core/lib/finish-feature-close-messages.mjs
+index bcb79712d5d3be33505d0897b9318beca899dc8d..3d23805095c4c02920f373da967555b0abe7194a 100644
+--- a/plugins/pipeline-core/lib/finish-feature-close-messages.mjs
++++ b/plugins/pipeline-core/lib/finish-feature-close-messages.mjs
+@@ -94,24 +94,8 @@ export function readRepositoryModeFacts({ root, rawGit, declaredRepositoryModeFn
+   return { remotes, repositoryMode, remoteSetup };
+ }
+ 
+-/**
+- * C74 W4b (F:127): the configured push target and the exact push-chain command, read from the repository's own git configuration only (the current branch, its configured upstream remote and merge ref, else the one remote
+- * there is). A Codex close used to probe the target (push-init --help, a repository view, ls-remote) before the push chain; this answers it with local reads. `rawGit` answers a trimmed string or null, as the close's own reader does.
+- * Answers `{ status: "configured", remote, destination, command, probes }` or `{ status: "unconfigured", reason, remotes }`; never throws.
+- */
+-export function readPushTargetFacts({ root, rawGit, by = null }) {
+-  try {
+-    const remotes = String(rawGit(["remote"]) ?? "").split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
+-    const branch = rawGit(["symbolic-ref", "--short", "-q", "HEAD"]);
+-    if (typeof branch !== "string" || branch === "") return { status: "unconfigured", reason: "HEAD is not on a branch, so no push destination is configured", remotes };
+-    const upstream = rawGit(["config", "--get", `branch.${branch}.remote`]);
+-    const remote = typeof upstream === "string" && remotes.includes(upstream) ? upstream : remotes.length === 1 ? remotes[0] : null;
+-    if (remote === null) return { status: "unconfigured", reason: remotes.length === 0 ? "no remote is configured" : "several remotes and no upstream configured for the branch: name the remote", remotes };
+-    const merge = rawGit(["config", "--get", `branch.${branch}.merge`]);
+-    const destination = typeof merge === "string" && merge.startsWith("refs/heads/") && remote === upstream ? merge : `refs/heads/${branch}`;
+-    return { status: "configured", remote, destination, command: `node <plugin-root>/scripts/push-init.mjs --root ${root} --by ${by ?? "<name>"} --remote ${remote} --destination ${destination}`, probes: "none: read from the repository's own git configuration" };
+-  } catch { return { status: "unconfigured", reason: "the git configuration could not be read", remotes: [] }; }
+-}
++// C74 W4b (F:127): the push target reader lives in the import-free lib/push-destination-policy.mjs (push-init.mjs is a kernel file); the close reads it from here.
++export { readPushTargetFacts } from "./push-destination-policy.mjs";
+ 
+ // C42 (Bank-Audit trail): export a sanitized index of released/superseded Critic packets for this feature so auditors see discarded rounds in the bundle's evidenceIndex.
+ // C67-TD T22: returns the written path (the audit request names it so the bundle carries it) or null.
+diff --git a/plugins/pipeline-core/lib/push-destination-policy.mjs b/plugins/pipeline-core/lib/push-destination-policy.mjs
+index 0175547abd0c520f5229cd19c076b7e36a056502..4fc7062b66b908c90cdf076ab3f47de9fa7eaaee 100644
+--- a/plugins/pipeline-core/lib/push-destination-policy.mjs
++++ b/plugins/pipeline-core/lib/push-destination-policy.mjs
+@@ -91,3 +91,23 @@ export function validCheckpointIntent(value) {
+     && value.length <= 280
+     && /^[\x20-\x7e]+$/u.test(value);
+ }
++
++/**
++ * C74 W4b (F:127): the configured push target and the exact push-chain command, read from the repository's own git configuration only (the current branch, its configured upstream remote and merge ref, else the one remote
++ * there is). A Codex close used to probe the target (push-init --help, a repository view, ls-remote) before the push chain; this answers it with local reads. `rawGit` answers a trimmed string or null, as the close's own reader does.
++ * Answers `{ status: "configured", remote, destination, command, probes }` or `{ status: "unconfigured", reason, remotes }`; never throws.
++ * It lives in this import-free module because push-init.mjs is a never-liftable kernel file (guard-maintenance-window-kernel-closure GMWKC01): the close messages re-export it.
++ */
++export function readPushTargetFacts({ root, rawGit, by = null }) {
++  try {
++    const remotes = String(rawGit(["remote"]) ?? "").split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
++    const branch = rawGit(["symbolic-ref", "--short", "-q", "HEAD"]);
++    if (typeof branch !== "string" || branch === "") return { status: "unconfigured", reason: "HEAD is not on a branch, so no push destination is configured", remotes };
++    const upstream = rawGit(["config", "--get", `branch.${branch}.remote`]);
++    const remote = typeof upstream === "string" && remotes.includes(upstream) ? upstream : remotes.length === 1 ? remotes[0] : null;
++    if (remote === null) return { status: "unconfigured", reason: remotes.length === 0 ? "no remote is configured" : "several remotes and no upstream configured for the branch: name the remote", remotes };
++    const merge = rawGit(["config", "--get", `branch.${branch}.merge`]);
++    const destination = typeof merge === "string" && merge.startsWith("refs/heads/") && remote === upstream ? merge : `refs/heads/${branch}`;
++    return { status: "configured", remote, destination, command: `node <plugin-root>/scripts/push-init.mjs --root ${root} --by ${by ?? "<name>"} --remote ${remote} --destination ${destination}`, probes: "none: read from the repository's own git configuration" };
++  } catch { return { status: "unconfigured", reason: "the git configuration could not be read", remotes: [] }; }
++}
+diff --git a/plugins/pipeline-core/scripts/push-init.mjs b/plugins/pipeline-core/scripts/push-init.mjs
+index 8778520e50188d0c71943b7e25eca9b825b57eda..bd465718f9a0d74ab5ccadc63d39b1901bd717ad 100644
+--- a/plugins/pipeline-core/scripts/push-init.mjs
++++ b/plugins/pipeline-core/scripts/push-init.mjs
+@@ -107,7 +107,6 @@
+ 
+ import { spawnSync } from "node:child_process";
+ import { existsSync, readFileSync, realpathSync } from "node:fs";
+-import { readPushTargetFacts } from "../lib/finish-feature-close-messages.mjs";
+ import { homedir } from "node:os";
+ import { isAbsolute, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+@@ -121,7 +120,7 @@ import { LEGACY_STATE, NEUTRAL_STATE, resolveAuthorityArtifactPath, resolveProje
+ import { VERIFY_EVIDENCE_DEFAULT_PATH } from "../lib/verify-evidence-path.mjs";
+ import { boundedCopySafeCommand } from "../lib/copy-safe-command.mjs";
+ import { gateConfig, loadManifest } from "../lib/manifest.mjs";
+-import { classifyPushDestination, validCheckpointIntent } from "../lib/push-destination-policy.mjs";
++import { classifyPushDestination, readPushTargetFacts, validCheckpointIntent } from "../lib/push-destination-policy.mjs";
+ import { pipelineOwnedRemedy } from "../lib/pipeline-owned-files.mjs";
+ import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
+ import { PROOF_WAIT_GIVE_UP } from "../lib/signed-proof-wait.mjs";
