@@ -1319,7 +1319,7 @@ test("C22 CGR-06: the one-shot stops once, after the candidate Verify (C30G-E1),
     assert.equal(stopped.status, "stopped", JSON.stringify(stopped).slice(0, 400));
     assert.equal(stopped.stage, "acceptance"); assert.equal(stopped.stop.code, "ONESHOT-ACCEPTANCE-REQUIRED");
     assert.match(stopped.stop.reason, /counts as the human acceptance of this feature package/u); assert.match(stopped.stop.reason, /real device check/u); assert.ok(stopped.stop.reason.includes("feature-abc"));
-    assert.match(stopped.stop.repair, /--human-acceptance/u); assert.match(stopped.stop.repair, /--open-checks/u);
+    assert.match(stopped.stop.repair, /--human-acceptance/u); assert.match(stopped.stop.repair, /--open-check\b/u);
     assert.match(stopped.stop.repair, /how you really started or opened the delivered result[\s\S]*or say plainly that you could not and why/u, "the human decides knowing whether the result was really run");
     assert.deepEqual(f.calls, BEFORE_THE_QUESTION, "the Verify, its registration and the package moves ran; no close stage did"); assert.equal(existsSync(join(f.root, ACCEPTANCE_FILE)), false);
     assert.equal(f.git("status", "--porcelain", "--untracked-files=all").trim(), `?? ${VERIFY_PATH}`, "only the Verify evidence is on disk (the fixture's package stand-ins write nothing)");
@@ -1424,7 +1424,7 @@ test("C33-ACC-S1: the stops of the existing flow keep their code, stage and exac
     assert.deepEqual({ status: asked.status, stage: asked.stage, code: asked.stop.code }, { status: "stopped", stage: "acceptance", code: "ONESHOT-ACCEPTANCE-REQUIRED" }, JSON.stringify(asked).slice(0, 400));
     assert.equal(asked.stop.reason, `Do you accept the feature package feature-abc at candidate ${head}? The candidate Verify has passed for this candidate. The performed close counts as the human acceptance of this feature package. Checks still open: any manual or real-device check of the product, which this close does not run. To accept, answer with one of these forms: ${CHAT_YES_TEXT}; when one of them is the first sentence, your next request may follow it (it is recorded, not read as part of the acceptance); any other answer is not an acceptance.`);
     // C66 WP-9 (QG-04, restated in place: the stop text is the briefed S7 correction, it no longer promises a second Verify run; the rest of the text is byte-identical): the first call says its Verify ran, and the rerun text says what it keeps.
-    assert.equal(asked.stop.repair, `The candidate Verify ran: no-earlier-verify-evidence. The evidence is written but not committed (${VERIFY_PATH}; the feature package manifest moved to completed): do not commit it. The rerun below discards those uncommitted outputs (stage discard-own-leftovers) and keeps this passing Verify while the candidate commit, the tree, the Critic packet and the private Critic/Verify receipt are unchanged; any change runs the Verify again and names the reason (the producer may also reuse the suite receipts of the same candidate), so leave the tree as it is. In the same message, say in one line how you really started or opened the delivered result and what it showed, whatever kind of result it is, or say plainly that you could not and why, and then also name it with --open-checks. Ask the human exactly this one sentence in the chat (reason above), then ${bothWays} If a check you know about is missing from the sentence (for example a real device check), first rerun with --open-checks "<check; check>" so the sentence names it, then ask. The answer is recorded in the feature's acceptance record as an attribution record; nothing is signed.`);
+    assert.equal(asked.stop.repair, `The candidate Verify ran: no-earlier-verify-evidence. The evidence is written but not committed (${VERIFY_PATH}; the feature package manifest moved to completed): do not commit it. The rerun below discards those uncommitted outputs (stage discard-own-leftovers) and keeps this passing Verify while the candidate commit, the tree, the Critic packet and the private Critic/Verify receipt are unchanged; any change runs the Verify again and names the reason (the producer may also reuse the suite receipts of the same candidate), so leave the tree as it is. In the same message, say in one line how you really started or opened the delivered result and what it showed, whatever kind of result it is, or say plainly that you could not and why, and then also name it with --open-check. Ask the human exactly this one sentence in the chat (reason above), then ${bothWays} If a check you know about is missing from the sentence (for example a real device check), first rerun with --open-check "<check>" so the sentence names it, then ask. The answer is recorded in the feature's acceptance record as an attribution record; nothing is signed.`);
     assert.deepEqual(f.calls, BEFORE_THE_QUESTION); assert.equal(existsSync(join(f.root, ACCEPTANCE_FILE)), false); assert.equal(f.git("status", "--porcelain", "--untracked-files=all").trim(), `?? ${VERIFY_PATH}`);
     const callsAfterQuestion = f.calls.length;
     const notYes = oneShotClose({ ...f.input, humanAcceptance: "no, it crashes" }, { runCommand: f.runner });
@@ -1597,7 +1597,7 @@ test("C33-ACC-S3: signature mode: a proof for another candidate, other open chec
     const asked = oneShotClose(f.input, { runCommand: f.runner }); const oldPath = requestPathOf(asked.stop); const old = signAcceptance(f, oldPath);
     const otherChecks = oneShotClose({ ...f.input, openChecks: ["real device check"], acceptanceProof: old.proofPath }, { runCommand: f.runner });
     assert.equal(otherChecks.stop.code, "ACCEPTANCE-PROOF-STALE"); assert.notEqual(requestPathOf(otherChecks.stop), oldPath, "the fresh request is another file"); nothingRecorded(f);
-    assert.ok(otherChecks.stop.repair.includes("--open-checks \"real device check\"") && otherChecks.stop.repair.includes(`--acceptance-proof ${requestPathOf(otherChecks.stop).replace("request", "proof")}`));
+    assert.ok(otherChecks.stop.repair.includes("--open-check \"real device check\"") && otherChecks.stop.repair.includes(`--acceptance-proof ${requestPathOf(otherChecks.stop).replace("request", "proof")}`));
     writeFileSync(join(f.root, "note.txt"), "a later commit\n"); f.git("add", "--", "note.txt"); f.git("commit", "-q", "-m", "later");
     const moved = oneShotClose({ ...f.input, acceptanceProof: old.proofPath }, { runCommand: f.runner });
     assert.equal(moved.stop.code, "ACCEPTANCE-PROOF-STALE"); const freshPath = requestPathOf(moved.stop); assert.notEqual(freshPath, oldPath);
@@ -3788,7 +3788,7 @@ test("C72 W1-F1 C36: the compact object keeps the caller keys, moves the report 
   assert.equal(JSON.stringify(compact).split(paths[7]).length - 1, 1, "each path appears once");
   assert.ok(JSON.stringify(compact).length < JSON.stringify(full).length / 2, "far smaller");
   const stop = { schema: "pipeline.one-shot-close.v1", status: "stopped", stage: "acceptance", stop: { code: "X", reason: "r", repair: "repair text" } };
-  assert.deepEqual(compactOneShotResult(stop), { ...stop, details: ONE_SHOT_DETAILS_PATH });
+  assert.deepEqual(compactOneShotResult(stop), { ...stop, stop: { code: "X", reason: "r", repairOn: "stderr" }, details: ONE_SHOT_DETAILS_PATH }); // C72 W2-CL (C36): the repair is on stderr and in the details file, not a third time on stdout
   const pending = { ...stop, stop: { ...stop.stop, repair: `commit: ${steps.join(" && ")}` }, commit: { paths, steps } };
   assert.equal(compactOneShotResult(pending).commit.steps, undefined, "a stop whose repair already prints the steps does not repeat them");
   const kept = { ...stop, commit: { paths, steps } };
@@ -3807,4 +3807,53 @@ test("C72 W1-F1 C36: the real CLI prints the compact object and writes the whole
     const whole = JSON.parse(run(["--full-output"]).stdout);
     assert.equal(whole.details, undefined); assert.equal(whole.stop.code, "ONESHOT-CRITIC-PACKET-MISSING");
   } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+import { parseOneShot as w2clParseOneShot, telemetryInputFacts as w2clTelemetryFacts, chosenUnmaterializedAdrDrafts as w2clChosenDrafts, compactOneShotResult as w2clCompact, ONE_SHOT_DETAILS_PATH as w2clDetails } from "./finish-feature-support.mjs";
+test("C72 W2-CL B29: a draft ADR the PO chose (a prospective chat selection) and that is still a draft is named; an unchosen, a materialized and a discarded one are not", () => {
+  const root = mkdtempSync(join(tmpdir(), "w2cl-adr-"));
+  try {
+    const adr = join(root, "docs/adr"); mkdirSync(adr, { recursive: true });
+    for (const slug of ["chosen-one", "never-chosen", "chosen-and-done"]) {
+      const markdown = `# ${slug}\n`; writeFileSync(join(adr, `draft-${slug}.md`), markdown);
+      writeFileSync(join(adr, `draft-${slug}.json`), `${JSON.stringify({ schema: "pipeline.architecture-decision.v1", id: `draft-${slug}`, title: slug, status: "proposed", digest: createHash("sha256").update(markdown).digest("hex"), scope: "project", date: "2026-11-29" })}\n`);
+    }
+    writeFileSync(join(adr, "0001-chosen-and-done.md"), "# 0001\n"); writeFileSync(join(adr, "0001-chosen-and-done.json"), `${JSON.stringify({ status: "accepted" })}\n`);
+    assert.deepEqual(w2clChosenDrafts(root), [], "no selection record, nothing chosen");
+    mkdirSync(join(root, "specs/feature-abc"), { recursive: true });
+    for (const slug of ["chosen-one", "chosen-and-done"]) writeFileSync(join(root, `specs/feature-abc/prospective-chat-selection-${slug}.json`), `${JSON.stringify({ schema: "pipeline.architecture-prospective-chat-selection.v1", id: `draft-${slug}`, decision: "selected" })}\n`);
+    assert.deepEqual(w2clChosenDrafts(root).map((entry) => entry.path), ["docs/adr/draft-chosen-one.md"]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+test("C72 W2-CL C36: a stop prints its repair once (stderr); the compact stdout names where it is and keeps the code and reason", () => {
+  const stop = { schema: "pipeline.one-shot-close.v1", status: "stopped", stage: "acceptance", stop: { code: "X", reason: "r", repair: "repair text" } };
+  assert.deepEqual(w2clCompact(stop), { schema: stop.schema, status: "stopped", stage: "acceptance", stop: { code: "X", reason: "r", repairOn: "stderr" }, details: w2clDetails });
+});
+test("C72 W2-CL C47: an absent telemetry ledger is named with its reason and the command that fills it; a present one is hashed with no reason", () => {
+  const root = mkdtempSync(join(tmpdir(), "w2cl-tel-"));
+  try {
+    const absent = w2clTelemetryFacts(root);
+    assert.equal(absent.empty, true);
+    assert.match(absent.reason, /telemetry\/costs\.md/u); assert.match(absent.reason, /usage-ledger\.mjs [^.]*--row/u);
+    mkdirSync(join(root, "telemetry")); writeFileSync(join(root, "telemetry", "costs.md"), "| row |\n");
+    const present = w2clTelemetryFacts(root);
+    assert.equal(present.empty, false); assert.equal(present.reason, null);
+    assert.equal(present.sha256, createHash("sha256").update("| row |\n").digest("hex"));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+const W2CL_BASE = ["--by", "APS", "--architecture-impact", "none"];
+test("C72 W2-CL C56: repeated --open-check values keep a semicolon inside one check", () => {
+  const parsed = w2clParseOneShot([...W2CL_BASE, "--open-check", "run a; b on a real device", "--open-check", "second check"]);
+  assert.deepEqual(parsed.openChecks, ["run a; b on a real device", "second check"]);
+});
+test("C72 W2-CL C56: the old --open-checks list still works (still split at a semicolon) and warns on stderr", () => {
+  const written = []; const original = process.stderr.write;
+  process.stderr.write = (chunk) => { written.push(String(chunk)); return true; };
+  let parsed; let legacy; try { parsed = w2clParseOneShot([...W2CL_BASE, "--open-checks", "one check"]); legacy = w2clParseOneShot([...W2CL_BASE, "--open-checks", "a; b"]); } finally { process.stderr.write = original; }
+  assert.deepEqual(parsed.openChecks, ["one check"]);
+  assert.deepEqual(legacy.openChecks, ["a", " b"]);
+  assert.match(written.join(""), /--open-check\b/u);
+});
+test("C72 W2-CL C56: --open-check and --open-checks together are refused", () => {
+  assert.throws(() => w2clParseOneShot([...W2CL_BASE, "--open-check", "a", "--open-checks", "b"]));
 });

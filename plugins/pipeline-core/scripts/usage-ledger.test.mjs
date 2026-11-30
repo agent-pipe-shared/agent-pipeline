@@ -1177,6 +1177,30 @@ test("C68 D6 (antigravity) a refused proof-wait and a background wait that never
   }
 });
 
+test("C72 W2-CL C51 (codex) a background proof-wait (a session id) counts its interval to the poll that reports the exit, once", () => {
+  const rec = (timestamp, type, payload) => ({ timestamp, type, payload });
+  const call = (at, id, name, args) => rec(at, "response_item", { type: "function_call", name, call_id: id, arguments: JSON.stringify(args) });
+  const out = (at, id, output) => rec(at, "response_item", { type: "function_call_output", call_id: id, output });
+  const payload = JSON.stringify({ schema: "pipeline.signed-proof-wait.v1", status: "proof-present", proofPath: "scratch/p.json", waitedSeconds: 600, waitClass: "po-wait" });
+  const { dir, file } = timelineFile([
+    rec("2026-08-19T10:00:00.000Z", "event_msg", { type: "user_message", message: "go" }),
+    call("2026-08-19T10:00:10.000Z", "c1", "exec_command", { cmd: PW_CMD, yield_time_ms: 1000 }),
+    out("2026-08-19T10:00:11.000Z", "c1", "Chunk ID: a1\nWall time: 1.0 seconds\nProcess running with session ID 777\nOriginal token count: 0\nOutput:\n"),
+    rec("2026-08-19T10:00:12.000Z", "response_item", { type: "message", role: "assistant", content: [] }),
+    call("2026-08-19T10:10:12.000Z", "c2", "write_stdin", { session_id: 777, chars: "" }),
+    out("2026-08-19T10:10:12.500Z", "c2", `Chunk ID: a2\nWall time: 0.5 seconds\nProcess exited with code 0\nOutput:\n${payload}\n`),
+    rec("2026-08-19T10:10:20.000Z", "response_item", { type: "message", role: "assistant", content: [] }),
+    rec("2026-08-19T10:11:20.000Z", "event_msg", { type: "user_message", message: "thanks" }),
+    rec("2026-08-19T10:11:30.000Z", "response_item", { type: "message", role: "assistant", content: [] }),
+  ]);
+  try {
+    const data = timelineJson(file);
+    assert.equal(data.totals.signatureWaitMs, 602500, "from the start call to the poll result that reports the exit, not 1 s and not twice");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("C66-WP1 (codex) a polled proof-wait with only the last payload counts from the first call to the last result", () => {
   const rec = (timestamp, type, payload) => ({ timestamp, type, payload });
   const call = (at, id) => rec(at, "response_item", { type: "function_call", name: "shell", call_id: id, arguments: JSON.stringify({ cmd: PW_CMD }) });

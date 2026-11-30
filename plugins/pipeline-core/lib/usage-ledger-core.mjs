@@ -296,6 +296,8 @@ function codexTimelineEvents(records) {
   const events = [];
   const calls = new Map(); // call_id -> group of the call that the output answers
   const waitCalls = new Map(); // call_id of a proof-wait call -> its start ms
+  const pollSessions = new Map(); // call_id of a write_stdin poll -> the session id it polls (C72 W2-CL, C51)
+  const openSessions = new Map(); // session id of a background proof-wait -> start ms, until a poll reports it ended
   let previousCumulativeTotal = null;
   const provenanceForm = records.some((record) => isTimelineObject(record) && record.type === "response_item" && isTimelineObject(record.payload) && codexHumanChars(record.payload) !== null);
   for (const record of records) {
@@ -325,12 +327,20 @@ function codexTimelineEvents(records) {
           const command = codexCallCommand(payload);
           calls.set(payload.call_id, timelineToolGroup(payload.name ?? (payload.type === "local_shell_call" ? "shell" : undefined), command));
           if (typeof command === "string" && PROOF_WAIT_RE.test(command) && ms !== null && !waitCalls.has(payload.call_id)) waitCalls.set(payload.call_id, ms);
+          if (payload.name === "write_stdin" && typeof payload.arguments === "string") { try { const id = JSON.parse(payload.arguments)?.session_id; if (id !== undefined && id !== null) pollSessions.set(payload.call_id, String(id)); } catch { /* not a poll */ } }
         }
       } else if (payload.type === "function_call_output" || payload.type === "custom_tool_call_output") {
-        const waitedMs = timelineProofWaitMs(timelineResultText(payload.output));
+        const outputText = timelineResultText(payload.output);
+        const waitedMs = timelineProofWaitMs(outputText);
         const from = waitCalls.get(payload.call_id);
         const windowed = from !== undefined && ms !== null && ms >= from;
-        if (windowed) events.push({ kind: "sig-window", from, to: ms });
+        // C72 W2-CL (C51): a proof-wait started in the background answers "Process running with session ID <n>"; the wait ends at the later write_stdin poll of that session that no longer says it runs.
+        const running = /Process running with session ID (\d+)/u.exec(outputText)?.[1];
+        const polled = pollSessions.get(payload.call_id);
+        if (windowed && running !== undefined) openSessions.set(running, from);
+        else if (polled !== undefined && openSessions.has(polled)) {
+          if (running === undefined) { if (ms !== null && ms >= openSessions.get(polled)) events.push({ kind: "sig-window", from: openSessions.get(polled), to: ms }); openSessions.delete(polled); }
+        } else if (windowed) events.push({ kind: "sig-window", from, to: ms });
         else if (waitedMs !== null) events.push({ kind: "po-wait", ms: waitedMs });
         const bytes = timelineResultBytes(payload.output);
         events.push({ kind: "tool-result", group: calls.get(payload.call_id) ?? "tool:unknown", bytes });

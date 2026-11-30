@@ -846,6 +846,13 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
       ],
       approvePush: approveCommand.text.split("\n"),
       gitPush: gitPushCommand.text,
+      // C72 W2-CL (C28): the preparation ends with the signing command and its exact wait as one pair (the same copy-safe renderings, within the 72-column bound).
+      signAndWait: awaitFields === null ? null : [
+        "Signing command and its exact wait, as one pair:",
+        ...authorizeCommand.text.split("\n"),
+        "then, in the same turn, as a background shell call:",
+        ...renderHumanCopySafeCommand({ label: "agent wait for the proof", executable: awaitFields.waitAction.executable, argv: awaitFields.waitAction.argv }).text.split("\n"),
+      ].join("\n"),
     }),
   };
 }
@@ -859,6 +866,7 @@ export function printReport(result, io = {}) {
     if (result.lines.awaitProof) writeError(`${result.lines.awaitProof}\n\n`);
     writeError(`${result.lines.approvePush.join("\n")}\n\n`);
     writeError(`${result.lines.gitPush}\n`);
+    if (result.lines.signAndWait) writeError(`\n${result.lines.signAndWait}\n`);
     if (result.lines.profileNote) writeError(`${result.lines.profileNote}\n`);
   }
 }

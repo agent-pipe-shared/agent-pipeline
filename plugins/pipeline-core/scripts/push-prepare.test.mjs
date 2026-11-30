@@ -1153,6 +1153,18 @@ test("printReport keeps stdout machine-readable and sends the bounded human comm
   assert.doesNotMatch(stdout, /Step:|POSIX:|PowerShell:/u);
 });
 
+test("C72 W2-CL C28: the printed push preparation ends with the signing command and the exact wait together", () => {
+  const result = pushPrepareReport(["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"], readyDeps());
+  let stderr = "";
+  printReport(result, { write: () => {}, writeError: (text) => { stderr += text; } });
+  const pairAt = stderr.indexOf("Signing command and its exact wait, as one pair:");
+  assert.ok(pairAt > stderr.indexOf("Step: agent push"), "the pair comes last, after the approve-push and push lines");
+  const pair = stderr.slice(pairAt);
+  assert.match(pair, /Step: human authorize-critical/u, "the signing command is in the pair");
+  assert.match(pair, /then, in the same turn, as a background shell call:[\s\S]*Step: agent wait for the proof[\s\S]*proof-wait\.mjs/u);
+  assert.equal(pair.trimEnd().split(/\r?\n/u).every((line) => line.length <= 72), true, pair);
+});
+
 test("pushPrepareReport: v1/v2 trust-on-first-use uses the registered machine key directory without exposing it in command rendering", () => {
   const machine = machinePlaneFixture();
   const result = pushPrepareReport(

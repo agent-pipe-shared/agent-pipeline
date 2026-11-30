@@ -329,6 +329,34 @@ export function detectOpenAdrDrafts(root) {
 }
 
 /**
+ * C72 W2-CL (B29, closest accepted criterion AC-264): the drafts the PO CHOSE an option for (a `prospective-chat-selection-<slug>.json` of schema pipeline.architecture-prospective-chat-selection.v1 with decision
+ * `selected` in a feature directory below specs/) that are still drafts (no accepted record, not discarded). The close refuses these (a chosen decision stays unrecorded otherwise); an unchosen draft stays a listing.
+ */
+export function chosenUnmaterializedAdrDrafts(root) {
+  let drafts;
+  try { drafts = inspectAdrDraftBindings({ rootDir: root }).filter((entry) => entry.state !== "materialized" && entry.state !== "discarded"); } catch { return []; }
+  if (drafts.length === 0) return [];
+  const chosen = new Set();
+  try {
+    for (const feature of readdirSync(resolve(root, "specs"))) {
+      let names; try { names = readdirSync(resolve(root, "specs", feature)); } catch { continue; }
+      for (const name of names) {
+        const slug = /^prospective-chat-selection-(.+)\.json$/u.exec(name)?.[1]; if (slug === undefined) continue;
+        let value; try { value = JSON.parse(readFileSync(resolve(root, "specs", feature, name), "utf8")); } catch { continue; }
+        if (value?.schema === "pipeline.architecture-prospective-chat-selection.v1" && value.decision === "selected" && value.id === `draft-${slug}`) chosen.add(slug);
+      }
+    }
+  } catch { return []; }
+  return drafts.filter((entry) => chosen.has(entry.slug)).map(({ slug, path, state }) => ({ slug, path, state }));
+}
+
+// C72 W2-CL (C47): the close's telemetry input is the project's telemetry ledger (telemetry/costs.md); when it is absent the digest is the marked empty one and the result says why and which command fills it.
+export function telemetryInputFacts(root) {
+  try { return { empty: false, sha256: sha256Hex(readFileSync(resolve(root, "telemetry/costs.md"))), reason: null }; } catch { /* absent */ }
+  return { empty: true, sha256: EMPTY_SHA256, reason: "telemetry/costs.md does not exist, so the close hashed no telemetry ledger: run node <plugin-root>/scripts/usage-ledger.mjs <transcripts-root> --latest --row and append the row to telemetry/costs.md, then the next close hashes it." };
+}
+
+/**
  * C71 A (W7): the outputs of an earlier call of the close that a reader reads (the Critic exports and released-rounds record under the feature's critic/ directory, gate-changes.json) are untracked
  * leftovers when the call stopped after writing them. The leftover rollback keeps their bytes and puts them back once the candidate Verify has run; it never deletes what the audit request, the bundle and the one
  * close commit read. `isCloseHeldOutput` names them; `holdOutputs` reads, `putBackOutputs` writes the same bytes again.
@@ -368,6 +396,8 @@ export function compactOneShotResult(result) {
   if (Array.isArray(steps) && steps.length > 0 && (["commit-required", "declined"].includes(out.status) || (out.status === "stopped" && String(out.stop?.repair ?? "").includes(steps[0])))) {
     const { steps: printed, ...rest } = out.commit; out.commit = { ...rest, stepCount: printed.length, stepsOn: "stderr" };
   }
+  // C72 W2-CL (C36): the repair of a stop is printed on stderr by the CLI, and the whole result is in the details file: stdout carries it no third time (a path list in it was printed three times).
+  if (out.status === "stopped" && typeof out.stop?.repair === "string") { const { repair: _repair, ...stop } = out.stop; out.stop = { ...stop, repairOn: "stderr" }; }
   return { ...out, details: ONE_SHOT_DETAILS_PATH, ...(moved.length === 0 ? {} : { detailsHold: moved }) };
 }
 /** The object the CLI prints: the whole result when asked (or when the details file cannot be written, so nothing is ever lost), otherwise the compact one after the full result is written to the details file. */
@@ -412,13 +442,16 @@ export function parseOneShot(argvWithStage) {
   const split = splitOneShotArgv(["--one-shot", ...argvWithStage.filter((entry) => entry !== "--one-shot")]);
   const stage = split.stage;
   const argv = split.rest;
-  const allowed = ["--root", "--by", "--architecture-impact", "--critic-packet-id", "--resume-lifecycle-id", "--human-acceptance", "--human-decline", "--open-checks", "--sbom-override-proof", "--acceptance-proof", "--started-note"]; const value = {};
+  const allowed = ["--root", "--by", "--architecture-impact", "--critic-packet-id", "--resume-lifecycle-id", "--human-acceptance", "--human-decline", "--open-checks", "--open-check", "--sbom-override-proof", "--acceptance-proof", "--started-note"]; const value = {}; const openCheck = [];
   for (let i = 0; i < argv.length; i += 2) {
     const flag = argv[i]; const next = argv[i + 1];
-    if (!allowed.includes(flag) || next === undefined || next.startsWith("--") || Object.hasOwn(value, flag)) fail("FINISH-USAGE", "Usage: finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--critic-packet-id <32-hex>] [--resume-lifecycle-id <id>] [--open-checks \"<check; check>\"] [--human-acceptance \"<exactly the fixed yes form>\" | --human-decline \"<the human's literal answer>\"] [--sbom-override-proof scratch/sbom-override-proof-<16 hex>.json] [--acceptance-proof scratch/acceptance-proof-<16 hex>.json] [--started-note \"<one line: how you really started the result>\"] [--stage] (the first call runs the candidate Verify and, only when it passed, stops once with the acceptance question for the human; a SBOM finding that blocks the close is named with its repair, and only the PO's signed override, written by the signing command next to the request the stop prints, passes it; in signature mode, the default unless a committed gates.human_approval (or, without it, gates.push_approval) says chat, the acceptance is the PO's signature too: the stop ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED prints the request and the one signing command, and the rerun carries --acceptance-proof; --stage, last, stages exactly the paths of the commit the result asks for and never commits)");
+    if (flag === "--open-check" && typeof next === "string" && !next.startsWith("--")) { openCheck.push(next); continue; } // C72 W2-CL (C56): repeatable; a semicolon stays inside the one check
+    if (!allowed.includes(flag) || next === undefined || next.startsWith("--") || Object.hasOwn(value, flag)) fail("FINISH-USAGE", "Usage: finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--critic-packet-id <32-hex>] [--resume-lifecycle-id <id>] [--open-check \"<check>\" ...] [--human-acceptance \"<exactly the fixed yes form>\" | --human-decline \"<the human's literal answer>\"] [--sbom-override-proof scratch/sbom-override-proof-<16 hex>.json] [--acceptance-proof scratch/acceptance-proof-<16 hex>.json] [--started-note \"<one line: how you really started the result>\"] [--stage] (the first call runs the candidate Verify and, only when it passed, stops once with the acceptance question for the human; a SBOM finding that blocks the close is named with its repair, and only the PO's signed override, written by the signing command next to the request the stop prints, passes it; in signature mode, the default unless a committed gates.human_approval (or, without it, gates.push_approval) says chat, the acceptance is the PO's signature too: the stop ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED prints the request and the one signing command, and the rerun carries --acceptance-proof; --stage, last, stages exactly the paths of the commit the result asks for and never commits)");
     value[flag] = next;
   }
-  return { rootDir: value["--root"] ?? process.cwd(), by: value["--by"], architectureImpact: value["--architecture-impact"], criticPacketId: value["--critic-packet-id"] ?? null, resumeLifecycleId: value["--resume-lifecycle-id"] ?? null, humanAcceptance: value["--human-acceptance"] ?? null, humanDecline: value["--human-decline"] ?? null, openChecks: value["--open-checks"] === undefined ? null : value["--open-checks"].split(";"), sbomOverrideProof: value["--sbom-override-proof"] ?? null, acceptanceProof: value["--acceptance-proof"] ?? null, startedNote: value["--started-note"] ?? null, stage };
+  if (openCheck.length > 0 && value["--open-checks"] !== undefined) fail("FINISH-USAGE", "--open-check (repeatable, one check each) and the older --open-checks \"<check; check>\" are exclusive: use --open-check for every check.");
+  if (value["--open-checks"] !== undefined) process.stderr.write("finish-feature --one-shot: warning: --open-checks \"<check; check>\" is deprecated and splits every check at a semicolon; give each check as its own --open-check \"<check>\".\n");
+  return { rootDir: value["--root"] ?? process.cwd(), by: value["--by"], architectureImpact: value["--architecture-impact"], criticPacketId: value["--critic-packet-id"] ?? null, resumeLifecycleId: value["--resume-lifecycle-id"] ?? null, humanAcceptance: value["--human-acceptance"] ?? null, humanDecline: value["--human-decline"] ?? null, openChecks: openCheck.length > 0 ? openCheck : value["--open-checks"] === undefined ? null : value["--open-checks"].split(";"), sbomOverrideProof: value["--sbom-override-proof"] ?? null, acceptanceProof: value["--acceptance-proof"] ?? null, startedNote: value["--started-note"] ?? null, stage };
 }
 
 export function parse(argv) {
@@ -432,4 +465,4 @@ export function parse(argv) {
 }
 
 // C32 (Codex greenfield report): a lone --help prints the usage and exits zero, like the other scripts of the close.
-export const FINISH_HELP = "Usage: finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--critic-packet-id <32-hex>] [--resume-lifecycle-id <id>] [--open-checks \"<check; check>\"] [--human-acceptance \"<the fixed yes form>\" | --human-decline \"<the human's literal answer>\"] [--sbom-override-proof scratch/sbom-override-proof-<16 hex>.json] [--acceptance-proof scratch/acceptance-proof-<16 hex>.json] [--started-note \"<one line: how you really started the result>\"] [--stage] [--full-output]\n       finish-feature.mjs --root <repo> --by <name> --architecture-impact <value> --audit-request <repo-relative-json> --critic-verify-lifecycle <receipt-id> [--continuity-close-request <repo-relative-json>] [--resume-lifecycle-id <id>]\nThe first form is the normal close on every runner: it collects the evidence itself and stops with the next step; the second takes every input already at hand. Each prints one JSON object on stdout; a stop prints its repair on stderr and exits 2. The first form prints a compact object (the report parts a reader of details needs are in scratch/finish-feature-details.json, named by its details key); --full-output prints the whole object.";
+export const FINISH_HELP = "Usage: finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--critic-packet-id <32-hex>] [--resume-lifecycle-id <id>] [--open-check \"<check>\" ...] [--human-acceptance \"<the fixed yes form>\" | --human-decline \"<the human's literal answer>\"] [--sbom-override-proof scratch/sbom-override-proof-<16 hex>.json] [--acceptance-proof scratch/acceptance-proof-<16 hex>.json] [--started-note \"<one line: how you really started the result>\"] [--stage] [--full-output]\n       finish-feature.mjs --root <repo> --by <name> --architecture-impact <value> --audit-request <repo-relative-json> --critic-verify-lifecycle <receipt-id> [--continuity-close-request <repo-relative-json>] [--resume-lifecycle-id <id>]\nThe first form is the normal close on every runner: it collects the evidence itself and stops with the next step; the second takes every input already at hand. Each prints one JSON object on stdout; a stop prints its repair on stderr and exits 2. The first form prints a compact object (the report parts a reader of details needs are in scratch/finish-feature-details.json, named by its details key); --full-output prints the whole object.";

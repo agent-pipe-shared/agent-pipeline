@@ -512,7 +512,7 @@ async function walkTheClosePath({ identity, criticReturn, catalogue, oneShot = f
           const bug = "Man kann die raeder in level 2 nicht drehen. sonst gut"; // the answer the Codex greenfield human gave, in German
           const question = oneShotCli();
           assert.equal(question.code, "ONESHOT-ACCEPTANCE-REQUIRED", JSON.stringify(question.result).slice(0, 600));
-          assert.match(question.result.stop.reason, /"yes, I accept"/u); assert.match(question.result.stop.repair, /--human-decline/u);
+          assert.match(question.result.stop.reason, /"yes, I accept"/u); assert.equal(question.result.stop.repairOn, "stderr", "C72 W2-CL (C36): stdout names where the repair is instead of repeating it"); assert.match(JSON.parse(readFileSync(join(fx.root, question.result.details), "utf8")).stop.repair, /--human-decline/u);
           const boundResult = stateJson().continuity.authority.result;
           assert.ok(boundResult !== null, "the Result is bound at the acceptance question: every decline happens with a bound Result");
           // a non-yes answer through --human-acceptance stops and records nothing
