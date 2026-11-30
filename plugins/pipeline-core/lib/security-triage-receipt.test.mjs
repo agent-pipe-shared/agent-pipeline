@@ -81,3 +81,83 @@ test("C73 G10a: the expiry bounds only the dismissal count of the acceptance lim
   assert.equal(lib.dismissalCheckLines(root, new Date(T0.getTime() + 2 * DAY)).length, 0);
   assert.equal(lib.triageLimitExceededSentence(root, new Date(T0.getTime() + 2 * DAY)), null);
 });
+
+// C73 G13 (AG4; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged): the acceptance list carries dismissals AGGREGATED per rule and file, so the cap of 8 bounds lines, never single findings.
+const RULE = "pipeline-default-dom-sink";
+const domFinding = (path, line) => ({ tool: "semgrep", rule: RULE, severity: "medium", path, line });
+// eleven findings of ONE rule in three files (4 + 4 + 3)
+const ELEVEN = [...[1, 2, 3, 4].map((n) => domFinding("src/a.js", n)), ...[1, 2, 3, 4].map((n) => domFinding("src/b.js", n)), ...[1, 2, 3].map((n) => domFinding("src/c.js", n))];
+function projectOf(t, findings) {
+  const root = mkdtempSync(join(tmpdir(), "triage-aggregate-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "evidence"), { recursive: true });
+  writeFileSync(join(root, "evidence", "security-latest.json"), JSON.stringify({ findings, execution: null }));
+  return root;
+}
+const idsOf = (findings) => findings.map((finding) => lib.securityFindingId(finding));
+
+test("C73 G13 (2): eleven dismissals of one rule in three files are three acceptance lines; each line names the count, rule and file and stays inside the line bound; every finding id stays in the receipt file", (t) => {
+  const root = projectOf(t, ELEVEN);
+  writeRows(root, idsOf(ELEVEN).map((findingId) => row(findingId, "accepted-with-reason")));
+  const lines = lib.dismissalCheckLines(root, T0);
+  assert.equal(lines.length, 3, lines.join("\n"));
+  for (const [line, path, count] of [[lines.find((entry) => entry.includes("src/a.js")), "src/a.js", 4], [lines.find((entry) => entry.includes("src/b.js")), "src/b.js", 4], [lines.find((entry) => entry.includes("src/c.js")), "src/c.js", 3]]) {
+    assert.ok(typeof line === "string", `a line for ${path}`);
+    assert.ok(line.startsWith(lib.TRIAGE_DISMISSAL_PREFIX), "the prefix the close filters on stays");
+    assert.ok(line.includes(RULE) && line.includes("accepted-with-reason") && new RegExp(`\\b${count}\\b`, "u").test(line), line);
+    assert.ok(line.length <= 200, `${line.length} characters`);
+  }
+  assert.equal(lib.readTriageReceipts(root).receipts.length, 11, "no dismissal is dropped from the receipt file");
+  assert.equal(lib.triageLimitExceededSentence(root, T0), null, "three lines fit the cap of 8");
+});
+
+test("C73 G13 (2): the aggregated line binds the exact id set: the same count with one other finding is another line, and a group of one keeps today's single-finding line", (t) => {
+  const root = projectOf(t, ELEVEN);
+  const ids = idsOf(ELEVEN);
+  writeRows(root, [ids[0], ids[1]].map((findingId) => row(findingId, "accepted-with-reason")));
+  const first = lib.dismissalCheckLines(root, T0);
+  writeRows(root, [ids[0], ids[2]].map((findingId) => row(findingId, "accepted-with-reason")));
+  const second = lib.dismissalCheckLines(root, T0);
+  assert.equal(first.length, 1); assert.equal(second.length, 1);
+  assert.notEqual(first[0], second[0], "swapping one finding for another of the same rule and file changes the signed line");
+  writeRows(root, [row(ids[0], "accepted-with-reason")]);
+  assert.deepEqual(lib.dismissalCheckLines(root, T0), [`${lib.TRIAGE_DISMISSAL_PREFIX} ${ids[0]} (accepted-with-reason): reviewed`], "one finding: the exact line of before");
+});
+
+test("C73 G13 (2): a later fixed receipt leaves the group; different reasons of one group are all named; two rules in one file are two lines; no scan evidence means no grouping", (t) => {
+  const root = projectOf(t, [...ELEVEN.slice(0, 3), { ...domFinding("src/a.js", 9), rule: "pipeline-default-sql-string-build" }]);
+  const ids = idsOf([...ELEVEN.slice(0, 3), { ...domFinding("src/a.js", 9), rule: "pipeline-default-sql-string-build" }]);
+  writeRows(root, [row(ids[0], "accepted-with-reason", { reason: "output is escaped by the template" }), row(ids[1], "accepted-with-reason", { reason: "the value is a constant" }), row(ids[2], "accepted-with-reason"), row(ids[2], "fixed"), row(ids[3], "accepted-with-reason")]);
+  const lines = lib.dismissalCheckLines(root, T0);
+  assert.equal(lines.length, 2, lines.join("\n"));
+  const group = lines.find((entry) => entry.includes(RULE));
+  assert.ok(group.includes("output is escaped by the template") && group.includes("the value is a constant"), group);
+  assert.ok(/\b2\b/u.test(group), "the fixed finding is no member of the group");
+  const bare = mkdtempSync(join(tmpdir(), "triage-aggregate-bare-")); t.after(() => rmSync(bare, { recursive: true, force: true }));
+  writeRows(bare, [row(ids[0], "accepted-with-reason"), row(ids[1], "accepted-with-reason")]);
+  assert.equal(lib.dismissalCheckLines(bare, T0).length, 2, "without scan evidence the rule and file are unknown: nothing is grouped");
+});
+
+test("C73 G13 (2): the recording warning counts aggregated lines: eleven dismissals in nine files exceed the cap by one and say how the lines come about", (t) => {
+  const findings = ELEVEN.map((finding, index) => domFinding(`src/file${Math.min(index, 8)}.js`, index + 1)); // 8 files of one finding and a ninth file of three
+  const root = projectOf(t, findings);
+  writeRows(root, idsOf(findings).map((findingId) => row(findingId, "accepted-with-reason")));
+  const sentence = lib.triageLimitExceededSentence(root, T0) ?? "";
+  assert.match(sentence, /^9 accepted-with-reason entries are recorded, but acceptance admits at most 8/u, sentence);
+  assert.match(sentence, /11 dismissed findings make 9 acceptance lines/u, sentence);
+  assert.match(sentence, /fix at least 1 of those findings/u, sentence);
+});
+
+test("C73 G13 (2): the early limit sentence counts aggregated lines: eleven open findings in three files fit; eleven in eleven files name the count; open findings join the standing group of their rule and file", (t) => {
+  const grouped = projectOf(t, ELEVEN);
+  assert.equal(lib.triageLimitSentence(grouped, T0), null, "three rule-and-file lines would result");
+  const spread = projectOf(t, ELEVEN.map((finding, index) => domFinding(`src/view${index}.js`, index + 1)));
+  assert.match(lib.triageLimitSentence(spread, T0) ?? "", /^11 findings need triage; acceptance admits at most 8 accepted-with-reason entries: fix at least 3/u);
+  const joined = projectOf(t, [...ELEVEN.slice(0, 4), ...ELEVEN.map((finding, index) => domFinding(`src/other${index}.js`, index + 1)).slice(0, 8)]);
+  writeRows(joined, idsOf(ELEVEN.slice(0, 4)).map((findingId) => row(findingId, "accepted-with-reason")));
+  assert.match(lib.triageLimitSentence(joined, T0) ?? "", /fix at least 1\b/u, "four standing dismissals of one file are ONE line; with eight open files that is nine lines, one over the cap");
+  writeRows(joined, idsOf(ELEVEN.slice(0, 4)).map((findingId) => row(findingId, "accepted-with-reason")));
+  const room = projectOf(t, [...ELEVEN.slice(0, 4), ...ELEVEN.map((finding, index) => domFinding(`src/other${index}.js`, index + 1)).slice(0, 7)]);
+  writeRows(room, idsOf(ELEVEN.slice(0, 4)).map((findingId) => row(findingId, "accepted-with-reason")));
+  assert.equal(lib.triageLimitSentence(room, T0), null, "one standing line plus seven open files is eight lines: it fits");
+});

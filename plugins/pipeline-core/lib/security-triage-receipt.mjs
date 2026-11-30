@@ -109,16 +109,47 @@ export function triageReceiptRows(root, now = new Date()) {
 export const TRIAGE_DISMISSAL_PREFIX = "dismissed security finding";
 const MAX_CHECK_LINE = 200;
 export function dismissalCheckLines(root, now = new Date()) {
+  return [...new Set([...dismissalGroups(root, now).values()].map(groupLine))];
+}
+
+/**
+ * C73 G13 (AG4, AGY greenfield 2026-11-30): eleven accepted dismissals of one rule hit the cap of 8 as eleven lines. The acceptance now lists dismissals AGGREGATED per rule and file: the cap bounds lines, never findings.
+ * The standing dismissals of the current scan are grouped by tool, rule and path. A group of one finding is the single-finding line of before; a larger group is ONE line that names the count, the rule, the file, the reasons and
+ * a digest of the sorted finding ids (the signed list binds the exact id set: another finding of the same rule and file is another line), with as many ids as fit the line bound. Every id stays in the committed receipt file.
+ * Without readable scan evidence the rule and file are unknown, so each dismissal is its own group.
+ */
+function dismissalGroups(root, now) {
   const latest = latestReceipts(root); // the file only appends, so the LAST receipt of a finding is its standing decision: a later `fixed` retires an earlier dismissal; C73 G10a: an expired dismissal is no standing dismissal
   // C72 W3-CL2 (W1-F1 follow-up): a receipt whose finding left the CURRENT scan is retired, so the list (and its bound of 8) counts this close's dismissals, not every one ever recorded.
   // Without readable scan evidence nothing can be said to have left it, so nothing is retired.
-  let current = null;
-  try { const document = JSON.parse(readFileSync(join(root, EVIDENCE_PATH), "utf8")); if (Array.isArray(document?.findings)) current = new Set(document.findings.map(securityFindingId)); } catch { current = null; }
-  const lines = [...latest.values()].filter((entry) => entry.decision === "accepted-with-reason" && !dismissalExpired(entry, now) && (current === null || current.has(entry.findingId))).map((entry) => {
-    const line = `${TRIAGE_DISMISSAL_PREFIX} ${entry.findingId} (${entry.decision}): ${entry.reason.replace(/[\u0000-\u001f\u007f\s]+/gu, " ").trim()}`;
-    return line.length > MAX_CHECK_LINE ? `${line.slice(0, MAX_CHECK_LINE - 3).trimEnd()}...` : line;
-  });
-  return [...new Set(lines)];
+  let byId = null;
+  try { const document = JSON.parse(readFileSync(join(root, EVIDENCE_PATH), "utf8")); if (Array.isArray(document?.findings)) byId = new Map(document.findings.map((finding) => [securityFindingId(finding), finding])); } catch { byId = null; }
+  const groups = new Map();
+  for (const entry of latest.values()) {
+    if (entry.decision !== "accepted-with-reason" || dismissalExpired(entry, now) || (byId !== null && !byId.has(entry.findingId))) continue;
+    const finding = byId?.get(entry.findingId) ?? null;
+    const key = finding === null ? entry.findingId : groupKeyOf(finding);
+    if (!groups.has(key)) groups.set(key, { finding, members: [] });
+    groups.get(key).members.push(entry);
+  }
+  return groups;
+}
+/** The rule-and-file key of an acceptance line (tool, rule, root-relative path). */
+const groupKeyOf = (finding) => [finding?.tool, finding?.rule, String(finding?.path ?? "").replaceAll("\\", "/")].map(String).join("\0");
+const oneLine = (text) => String(text).replace(/[\u0000-\u001f\u007f\s]+/gu, " ").trim();
+const clipLine = (line) => (line.length > MAX_CHECK_LINE ? `${line.slice(0, MAX_CHECK_LINE - 3).trimEnd()}...` : line);
+function groupLine({ finding, members }) {
+  if (members.length === 1) return clipLine(`${TRIAGE_DISMISSAL_PREFIX} ${members[0].findingId} (${members[0].decision}): ${oneLine(members[0].reason)}`);
+  const ids = members.map((entry) => entry.findingId).sort();
+  const digest = createHash("sha256").update(ids.join("\n")).digest("hex").slice(0, 12);
+  const path = oneLine(String(finding?.path ?? "an unknown file").replaceAll("\\", "/"));
+  const where = path.length > 60 ? `...${path.slice(-57)}` : path;
+  const head = clipLine([`${TRIAGE_DISMISSAL_PREFIX}s (${ids.length} accepted-with-reason)`, oneLine(finding?.rule ?? "unknown rule").slice(0, 60), "in", where, `[ids ${digest}]`].join(" "));
+  const reasons = [...new Set(members.map((entry) => oneLine(entry.reason)))].join(" | ");
+  const withReasons = clipLine(`${head}: ${reasons.length > 70 ? `${reasons.slice(0, 67).trimEnd()}...` : reasons}`);
+  const room = MAX_CHECK_LINE - withReasons.length - 8;
+  const fit = Math.max(0, Math.min(ids.length, Math.floor((room - 12) / 20)));
+  return fit === 0 ? withReasons : clipLine(`${withReasons} (${ids.slice(0, fit).join(" ")}${fit < ids.length ? ` +${ids.length - fit} more` : ""})`);
 }
 
 /**
@@ -132,17 +163,24 @@ export const MAX_ACCEPTED_TRIAGE_ENTRIES = 8;
  * be fixed (a finding that left the scan is no dismissal) so that at most the limit are accepted. The same text serves the scan's pending lines, the close's triage stop and the recording warning.
  */
 export function triageLimitSentence(root, now = new Date()) {
-  const open = untriagedFindings(root, now).length;
-  const standing = dismissalCheckLines(root, now).length;
-  if (open + standing <= MAX_ACCEPTED_TRIAGE_ENTRIES) return null;
-  return `${open} findings need triage; acceptance admits at most ${MAX_ACCEPTED_TRIAGE_ENTRIES} accepted-with-reason entries${standing > 0 ? ` (${standing} already recorded)` : ""}: fix at least ${open + standing - MAX_ACCEPTED_TRIAGE_ENTRIES} of them, or the acceptance cannot list every dismissal`;
+  // C73 G13: the limit bounds acceptance LINES, which are one per rule and file, so the open findings are counted by the group they would join or open.
+  const open = untriagedFindings(root, now);
+  const groups = dismissalGroups(root, now);
+  const standing = [...groups.values()].reduce((sum, group) => sum + group.members.length, 0);
+  const lines = new Set([...groups.keys(), ...open.map(groupKeyOf)]).size;
+  if (lines <= MAX_ACCEPTED_TRIAGE_ENTRIES) return null;
+  const shared = lines === open.length + standing ? "" : `; dismissals of one rule in one file share one acceptance line, so ${lines} lines would result and fixing every finding of a rule-and-file group removes its line`;
+  return `${open.length} findings need triage; acceptance admits at most ${MAX_ACCEPTED_TRIAGE_ENTRIES} accepted-with-reason entries${standing > 0 ? ` (${standing} already recorded)` : ""}: fix at least ${lines - MAX_ACCEPTED_TRIAGE_ENTRIES} of them, or the acceptance cannot list every dismissal${shared}`;
 }
 
-/** C73 S5a: the sentence for a receipt that has just been recorded past the limit (null while the dismissals standing in the current scan fit): the receipt stays recorded, the acceptance cannot list it. */
+/** C73 S5a: the sentence for a receipt that has just been recorded past the limit (null while the dismissals standing in the current scan fit): the receipt stays recorded, the acceptance cannot list it. C73 G13: it counts aggregated lines. */
 export function triageLimitExceededSentence(root, now = new Date()) {
-  const standing = dismissalCheckLines(root, now).length;
-  if (standing <= MAX_ACCEPTED_TRIAGE_ENTRIES) return null;
-  return `${standing} accepted-with-reason entries are recorded, but acceptance admits at most ${MAX_ACCEPTED_TRIAGE_ENTRIES}: fix at least ${standing - MAX_ACCEPTED_TRIAGE_ENTRIES} of those findings (a finding that left the scan is no dismissal), or the close stops with ONESHOT-TRIAGE-RECEIPTS-OVERFLOW`;
+  const groups = dismissalGroups(root, now);
+  const standing = [...groups.values()].reduce((sum, group) => sum + group.members.length, 0);
+  const lines = groups.size;
+  if (lines <= MAX_ACCEPTED_TRIAGE_ENTRIES) return null;
+  const shared = lines === standing ? "" : ` (${standing} dismissed findings make ${lines} acceptance lines, one per rule and file; fixing every finding of a rule-and-file group removes its line)`;
+  return `${lines} accepted-with-reason entries are recorded, but acceptance admits at most ${MAX_ACCEPTED_TRIAGE_ENTRIES}${shared}: fix at least ${lines - MAX_ACCEPTED_TRIAGE_ENTRIES} of those findings (a finding that left the scan is no dismissal), or the close stops with ONESHOT-TRIAGE-RECEIPTS-OVERFLOW`;
 }
 
 /**

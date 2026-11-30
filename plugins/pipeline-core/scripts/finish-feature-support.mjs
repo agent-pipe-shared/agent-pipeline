@@ -489,5 +489,24 @@ export function parse(argv) {
   return { rootDir: value["--root"] ?? process.cwd(), by: value["--by"], architectureImpact: value["--architecture-impact"], auditRequest: value["--audit-request"], criticVerifyLifecycle: value["--critic-verify-lifecycle"], continuityCloseRequest: value["--continuity-close-request"] ?? null, resumeLifecycleId: value["--resume-lifecycle-id"] ?? null };
 }
 
+/**
+ * C73 G13 (AG4, AGY greenfield 2026-11-30): a stop BEFORE the acceptance is asked leaves no uncommitted tracked change of the close's own writing. The candidate Verify stages move the package manifest to `completed`; a stop
+ * after them (the pending triage, a refused register or package move) and the typed overflow stop of a rerun (it comes before the rerun's own discard of an earlier call's leftovers) used to leave
+ * that tracked change behind, and the next native Goldfish dispatch refused it as uncommitted. The tracked own outputs are restored to the committed bytes, and only when EVERY tracked dirty path is one of them (a
+ * person's tracked change in the tree means the stop cannot tell what is whose, so nothing is touched). Untracked evidence stays: the scan evidence is what a `fixed` receipt is recorded against, and untracked
+ * files never block a dispatch. The stops that ask for the acceptance (the question, the signature request and its refusals) keep their evidence on purpose: the rerun with the answer or the proof reuses it.
+ */
+const STOP_RESTORES = new Set(["security-triage", "register-verify-evidence", "critic-verify-lifecycle", "critic-standing", "critic-acknowledgement", "gate-changes"]);
+export function restoreBeforeAcceptanceStop({ runner, featureId, stage, code }) {
+  if (!STOP_RESTORES.has(stage) && !String(stage).startsWith("feature-package-") && code !== "ONESHOT-TRIAGE-RECEIPTS-OVERFLOW") return [];
+  const own = new Set([`specs/${featureId}/lifecycle.json`, `specs/${featureId}/evidence/verify-candidate.json`, `specs/${featureId}/evidence/audit-request.json`, `specs/${featureId}/evidence/close-request.json`]);
+  const status = runner("git", ["status", "--porcelain=v1", "--untracked-files=no"]);
+  if (status?.status !== 0) return [];
+  const dirty = String(status.stdout ?? "").split("\n").filter((line) => line !== "").map((line) => line.slice(3));
+  if (dirty.length === 0 || !dirty.every((path) => own.has(path))) return [];
+  for (const path of dirty) runner("git", ["checkout", "--", path]);
+  return dirty;
+}
+
 // C32 (Codex greenfield report): a lone --help prints the usage and exits zero, like the other scripts of the close.
 export const FINISH_HELP = "Usage: finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--critic-packet-id <32-hex>] [--resume-lifecycle-id <id>] [--open-check \"<check>\" ...] [--human-acceptance \"<the fixed yes form>\" | --human-decline \"<the human's literal answer>\"] [--sbom-override-proof scratch/sbom-override-proof-<16 hex>.json] [--acceptance-proof scratch/acceptance-proof-<16 hex>.json] [--started-note \"<one line: how you really started the result>\"] [--stage] [--full-output]\n       finish-feature.mjs --root <repo> --by <name> --architecture-impact <value> --audit-request <repo-relative-json> --critic-verify-lifecycle <receipt-id> [--continuity-close-request <repo-relative-json>] [--resume-lifecycle-id <id>]\nThe first form is the normal close on every runner: it collects the evidence itself and stops with the next step; the second takes every input already at hand. Each prints one JSON object on stdout; a stop prints its repair on stderr and exits 2. The first form prints a compact object (the report parts a reader of details needs are in scratch/finish-feature-details.json, named by its details key); --full-output prints the whole object.";

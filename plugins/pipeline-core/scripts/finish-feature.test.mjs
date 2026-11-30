@@ -4163,7 +4163,7 @@ test("C73 S5a (1): the closed-local summary lists the quality gaps FIRST, as a r
 });
 
 test("C73 S5a (2): the security triage stop states the acceptance limit and the count before the first receipt; a count within the limit adds nothing", () => {
-  const eleven = Array.from({ length: 11 }, (_, index) => ({ ...H2_FINDING, line: index + 1 }));
+  const eleven = Array.from({ length: 11 }, (_, index) => ({ ...H2_FINDING, path: `src/db${index}.js`, line: index + 1 })); // C73 G13: the acceptance lists dismissals per rule AND file, so eleven findings are eleven lines only in eleven files
   const f = signatureFixture();
   try {
     const stopped = oneShotClose(f.input, { runCommand: withScanEvidence(f, eleven) });
@@ -4295,6 +4295,114 @@ test("C73 S5c (1): the file-length bound holds and the new line lives in the mes
   const source = readFileSync(fileURLToPath(new URL("./finish-feature.mjs", import.meta.url)), "utf8");
   assert.ok(source.split("\n").length <= 1000, "finish-feature.mjs stays within its file-length bound");
   assert.doesNotMatch(source, /to fix code instead:/u, "the sentence is built in lib/finish-feature-close-messages.mjs");
+});
+
+// ---- C73 G13 (AG4, AGY greenfield 2026-11-30; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged) -----------------------------------------------------------------
+// A close that stops BEFORE the acceptance signature leaves no uncommitted tracked change (the package manifest the stages moved to `completed`), so the next dispatch is admitted; and the acceptance lists dismissals
+// aggregated per rule and file, so eleven dismissals fit the cap of 8 lines. The fixture commits a real manifest and its package-apply stand-in really rewrites it (the plain stand-in writes nothing).
+const LIFECYCLE_FILE = "specs/feature-abc/lifecycle.json";
+function commitManifest(f) { writeFileSync(join(f.root, LIFECYCLE_FILE), `${JSON.stringify({ state: "draft" })}\n`); f.git("add", "--", LIFECYCLE_FILE); f.git("commit", "-q", "-m", "baseline package manifest"); }
+const manifestRunner = (f, base, { failApplyTo = null, failRegister = false } = {}) => (executable, argv) => {
+  const script = Array.isArray(argv) ? String(argv[0]).split("/").at(-1) : "";
+  if (script === "register-feature-package.mjs" && failRegister) { writeFileSync(join(f.root, LIFECYCLE_FILE), `${JSON.stringify({ state: "draft", registered: true })}\n`); return { status: 2, stdout: "", stderr: "register refused\n" }; }
+  if (script === "pipeline-state.mjs" && argv[1] === "feature-package-apply") {
+    const next = argv[argv.indexOf("--next-state") + 1];
+    if (failApplyTo === next) return { status: 2, stdout: "", stderr: "Error: package move refused\n" };
+    writeFileSync(join(f.root, LIFECYCLE_FILE), `${JSON.stringify({ state: next, candidate: { commit: f.git("rev-parse", "HEAD").trim() } })}\n`);
+  }
+  return base(executable, argv);
+};
+const trackedChanges = (f) => f.git("status", "--porcelain", "--untracked-files=no").trim();
+async function assertNextDispatchAdmitted(f) {
+  const { evaluateNativeGoldfishParentCall } = await import("../lib/agy-native-goldfish.mjs");
+  assert.equal(trackedChanges(f), "", "no tracked path is uncommitted");
+  assert.equal(readFileSync(join(f.root, LIFECYCLE_FILE), "utf8"), `${JSON.stringify({ state: "draft" })}\n`, "the manifest is what HEAD holds");
+  const verdict = evaluateNativeGoldfishParentCall({ workspacePaths: [f.root] }, [{ TypeName: "goldfish-implementor", Workspace: "branch" }]);
+  assert.deepEqual({ ok: verdict.ok, codeWriter: verdict.codeWriter }, { ok: true, codeWriter: true }, JSON.stringify(verdict).slice(0, 300));
+}
+const mediumIn = (count, pathOf = (index) => `src/view${index}.js`) => Array.from({ length: count }, (_, index) => ({ ...H2_FINDING, rule: "pipeline-default-dom-sink", path: pathOf(index), line: index + 1 }));
+
+test("C73 G13 (1) journey: a close that stops on the pending triage and then on the receipts overflow leaves no uncommitted tracked change, keeps the scan evidence the fixed receipts need, and the next dispatch is admitted; fixing three findings lets the rerun reach the signature", async () => {
+  const f = signatureFixture(); commitManifest(f);
+  try {
+    const findings = mediumIn(11);
+    const run = manifestRunner(f, withScanEvidence(f, findings));
+    const pending = oneShotClose(f.input, { runCommand: run });
+    assert.equal(pending.stop.code, "ONESHOT-SECURITY-TRIAGE-PENDING", JSON.stringify(pending).slice(0, 300));
+    await assertNextDispatchAdmitted(f);
+    assert.equal(existsSync(join(f.root, "evidence/security-latest.json")), true, "the scan evidence the receipts are recorded against stays");
+    await writeReceipts(f, findings.map((finding) => receiptOf(w3SecurityFindingId(finding))));
+    const overflow = oneShotClose(f.input, { runCommand: run });
+    assert.equal(overflow.stop.code, "ONESHOT-TRIAGE-RECEIPTS-OVERFLOW", JSON.stringify(overflow).slice(0, 300));
+    await assertNextDispatchAdmitted(f);
+    assert.equal(existsSync(join(f.root, "evidence/security-latest.json")), true, "the scan evidence stays: a fixed receipt is recorded against it");
+    await writeReceipts(f, [...findings.map((finding) => receiptOf(w3SecurityFindingId(finding))), ...findings.slice(0, 3).map((finding) => receiptOf(w3SecurityFindingId(finding), { decision: "fixed", reason: "replaced by textContent" }))]);
+    const asked = oneShotClose(f.input, { runCommand: run });
+    assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(asked).slice(0, 400));
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C73 G13 (1): an overflow stop restores the manifest an EARLIER call left at completed (the acceptance-ask stop leaves it by design), and the acceptance-ask stop itself keeps it", async () => {
+  const f = signatureFixture(); commitManifest(f);
+  try {
+    const findings = [...mediumIn(8), fakeFinding(99)]; // the ninth is low: it needs no receipt of its own, a receipt for it is a ninth dismissal
+    const run = manifestRunner(f, withScanEvidence(f, findings));
+    await writeReceipts(f, findings.slice(0, 8).map((finding) => receiptOf(w3SecurityFindingId(finding)))); // eight lines fit the cap, so the first call reaches the signature stop
+    const asked = oneShotClose(f.input, { runCommand: run });
+    assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(asked).slice(0, 300));
+    assert.equal(JSON.parse(readFileSync(join(f.root, LIFECYCLE_FILE), "utf8")).state, "completed", "the signature stop keeps its evidence for the signed rerun (the PO's step)");
+    await writeReceipts(f, findings.map((finding) => receiptOf(w3SecurityFindingId(finding))));
+    const overflow = oneShotClose(f.input, { runCommand: run });
+    assert.equal(overflow.stop.code, "ONESHOT-TRIAGE-RECEIPTS-OVERFLOW", JSON.stringify(overflow).slice(0, 300));
+    await assertNextDispatchAdmitted(f);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C73 G13 (1): every other stop between the first write and the acceptance ask restores the manifest: a refused register, a refused move to completed", async () => {
+  for (const options of [{ failRegister: true }, { failApplyTo: "completed" }]) {
+    const f = signatureFixture(); commitManifest(f);
+    try {
+      const stopped = oneShotClose(f.input, { runCommand: manifestRunner(f, withScanEvidence(f, []), options) });
+      assert.equal(stopped.status, "stopped", JSON.stringify(stopped).slice(0, 300));
+      assert.notEqual(stopped.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(options));
+      await assertNextDispatchAdmitted(f);
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
+  }
+});
+
+test("C73 G13 (1): a tracked path that is not the close's own output keeps the stop from restoring anything (a person's work is never overwritten)", async () => {
+  const f = signatureFixture(); commitManifest(f);
+  try {
+    const findings = mediumIn(11);
+    writeFileSync(join(f.root, "README.md"), "# a person's edit\n"); f.git("add", "--", "README.md"); f.git("commit", "-q", "-m", "readme"); writeFileSync(join(f.root, "README.md"), "# a person's newer edit\n");
+    const pending = oneShotClose(f.input, { runCommand: manifestRunner(f, withScanEvidence(f, findings)) });
+    assert.equal(pending.stop.code, "ONESHOT-SECURITY-TRIAGE-PENDING", JSON.stringify(pending).slice(0, 300));
+    assert.equal(readFileSync(join(f.root, "README.md"), "utf8"), "# a person's newer edit\n", "the foreign edit is untouched");
+    assert.equal(JSON.parse(readFileSync(join(f.root, LIFECYCLE_FILE), "utf8")).state, "completed", "with a foreign tracked change in the tree nothing is restored: the stop cannot tell what is whose");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C73 G13 (2) journey: eleven accepted dismissals of one rule in three files are three lines of the signed acceptance; the signature passes, the record keeps the list, and every finding id stays in the receipt file", async () => {
+  const f = signatureFixture();
+  try {
+    const findings = mediumIn(11, (index) => (index < 4 ? "src/a.js" : index < 8 ? "src/b.js" : "src/c.js"));
+    const deps = { runCommand: withScanEvidence(f, findings) };
+    assert.equal(oneShotClose(f.input, deps).stop.code, "ONESHOT-SECURITY-TRIAGE-PENDING", "the first call writes the scan evidence and stops on the pending triage"); // the real order: scan evidence, then the receipts, then the acceptance
+    await writeReceipts(f, findings.map((finding) => receiptOf(w3SecurityFindingId(finding))));
+    const asked = oneShotClose(f.input, deps);
+    assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(asked).slice(0, 400));
+    const requestPath = requestPathOf(asked.stop);
+    const request = JSON.parse(readFileSync(join(f.root, requestPath), "utf8"));
+    assert.equal(request.openChecks.length, 4, request.openChecks.join("\n"));
+    assert.equal(request.openChecks.filter((check) => check.startsWith(DISMISSAL_PREFIX)).length, 3);
+    assert.equal(request.openChecks.at(-1), STANDING_CHECK);
+    const signed = signAcceptance(f, requestPath);
+    const passed = oneShotClose({ ...f.input, acceptanceProof: signed.proofPath }, deps);
+    assert.equal(passed.status, "commit-required", JSON.stringify(passed).slice(0, 500));
+    assert.deepEqual(readAcceptanceRecord(f.root, "feature-abc").openChecks, request.openChecks, "the record keeps the signed list");
+    const stored = JSON.parse(readFileSync(join(f.root, "project/security-triage-receipts.json"), "utf8"));
+    assert.deepEqual(stored.receipts.map((entry) => entry.findingId).sort(), findings.map((finding) => w3SecurityFindingId(finding)).sort(), "no dismissal is dropped");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
 // ---- C73 G3 (AC-264 is the closest existing accepted criterion, PRD and Spec unchanged): the close and the acceptance re-derive their open lists from current evidence ----------------------
