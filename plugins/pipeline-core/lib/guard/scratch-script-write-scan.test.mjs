@@ -91,6 +91,18 @@ test("a name bound once to a literal is followed; a reassigned or twice-declared
   assert.deepEqual(scan(`const out = "scratch/r.json";\nfunction f() { const out = "app/a.js"; }\nwriteFileSync(out, "x");`), [UNRESOLVED_WRITE_PLACEHOLDER]);
 });
 
+// C72 W3-G2 (C7): `${folder}/...` under scratch/ is a scratch path when `folder` is a known path; a piece taken from an argument or a call keeps the refusal.
+test("a template literal whose every piece is a known path is that path", () => {
+  assert.deepEqual(scan("const folder = \"scratch/r\";\nwriteFileSync(`${folder}/a.json`, \"x\");"), []);
+  assert.deepEqual(scan("const base = \"scratch\";\nconst folder = `${base}/r`;\nwriteFileSync(`${folder}/${\"a\"}.json`, \"x\");"), []);
+  assert.deepEqual(scan("const folder = join(\"scratch\", \"r\");\nmkdirSync(`${folder}/sub`, { recursive: true });\nwriteFileSync(`${folder}/sub/a.json`, \"x\");"), []);
+  assert.deepEqual(scan("const folder = \"app/r\";\nwriteFileSync(`${folder}/a.json`, \"x\");"), ["app/r/a.json"]);
+  assert.deepEqual(scan("const folder = \"scratch/../app\";\nwriteFileSync(`${folder}/a.json`, \"x\");"), ["app/a.json"]);
+  assert.deepEqual(scan("const folder = process.argv[2];\nwriteFileSync(`${folder}/a.json`, \"x\");"), [UNRESOLVED_WRITE_PLACEHOLDER]);
+  assert.deepEqual(scan("const folder = \"scratch/r\";\nwriteFileSync(`${folder}/${name}.json`, \"x\");"), [UNRESOLVED_WRITE_PLACEHOLDER]);
+  assert.deepEqual(scan("writeFileSync(`${getTarget()}/a.json`, \"x\");"), [UNRESOLVED_WRITE_PLACEHOLDER]);
+});
+
 test("path.join and path.resolve of literals, the working directory and the script's own directory are resolved", () => {
   assert.deepEqual(scan(`writeFileSync(join(process.cwd(), "scratch", "r.json"), "x");`), []);
   assert.deepEqual(scan(`writeFileSync(path.join(__dirname, "r.json"), "x");`), []);

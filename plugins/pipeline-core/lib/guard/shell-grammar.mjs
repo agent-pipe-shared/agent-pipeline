@@ -7,7 +7,7 @@ import { isAllowedPassiveReadTarget, isCredentialReadTarget, isSafeScratchLsGlob
 import { isBoundedReadOnlyPipeline, isBoundedSingleRg, parseGuardCommand } from "../guard-command-grammar-core.mjs";
 import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, CLAUDE_BASH_SHELL_DIALECT_PLATFORM } from "./constants.mjs";
 import { isRealpathedWithinBoundary, pathInside, rawReadCandidatePath } from "./path-containment.mjs";
-import { areGitReadOperandsInsideRoot, isApprovedSingleCommandReadArg, isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isBoundedSystemDiagnosticPipeline, isNumberedFileReadArgs, isReadOnlyGitSubcommand, isSafeExactGrepArgs, isSystemDiagnosticName, isSystemDiagnosticPart, isSystemDiagnosticSource, passiveCandidate, simpleWords, splitTopLevelAndChain } from "./shell-grammar-core-1.mjs";
+import { areGitReadOperandsInsideRoot, isApprovedSingleCommandReadArg, isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isBoundedSystemDiagnosticPipeline, isNumberedFileReadArgs, isReadOnlyGitSubcommand, isReadOnlyGitVerbCommand, isSafeExactGrepArgs, isSystemDiagnosticName, isSystemDiagnosticPart, isSystemDiagnosticSource, passiveCandidate, simpleWords, splitTopLevelAndChain } from "./shell-grammar-core-1.mjs";
 import { STAT_METADATA_FORMATS, isChainEligibleSegment, isProjectRootOperand, isResourceHeadroomReadOnlyInvocation, isStatFormatBearingArg, simpleWordsAllowingTrailingStderrDevNullRedirect, splitTopLevelReadOnlyNewlineChain } from "./shell-grammar-core-2.mjs";
 
 export { exactRoot, isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isReaderOnlyPipeline, isSafeExactPassiveFile, matchFlagSpec, passiveCandidate, simpleWords, splitTopLevelAndChain } from "./shell-grammar-core-1.mjs";
@@ -306,7 +306,11 @@ function isStandaloneHeadTailReadArgs(args, root, extraRoots) {
 // word glued to other text, a backslash next to a dollar sign, backtick, backslash or quote. Targets, containment and the secret-tree screen stay
 // the grammar's, unchanged: the rewritten command is judged by exactly the same predicate as its forward-slash spelling.
 export function win32QuotedDrivePathCommand(command, platform = process.platform) {
-  if (platform !== "win32" || typeof command !== "string" || !command.includes("\\") || command.includes("'") || /\\"/u.test(command)) return command;
+  if (platform !== "win32" || typeof command !== "string") return command;
+  // C72 W3-G2 (C10): Git-Bash writes the drive of a path as `/d/Dev/x`; the grammar reads it as a POSIX path outside the project. A whole word (or quoted word) that starts with
+  // `/<letter>/` is shown as `<LETTER>:/...`, the same file on Windows, before the scope check. A word that merely contains it (`a/d/b`, `/dev/null`) is left alone.
+  command = command.replace(/(^|[\s"'])\/([A-Za-z])\/(?=[A-Za-z0-9._ -])/gu, (_match, lead, drive) => `${lead}${drive.toUpperCase()}:/`);
+  if (!command.includes("\\") || command.includes("'") || /\\"/u.test(command)) return command;
   const parts = command.split('"');
   if (parts.length % 2 === 0) return command;
   for (let index = 1; index < parts.length; index += 2) {
@@ -682,6 +686,14 @@ export function isRejectedReadFamilyCommand(command, root) {
       if (typeof token !== "string" || token === "" || token.includes("\0") || /[$`*?\[\]{}]/u.test(token)) return false;
       try { return !isAllowedPassiveReadTarget(token, { rootDir: root, recursive: true }); } catch { return false; }
     });
+  }
+  // C72 W3-G2 (C30): a read-only git verb aimed at ANOTHER repository (`-C <outside>`) that the read grammar did not admit is a rejected READ, decided by the read-scope
+  // lane; without this it fell through to the lifecycle tail. A `-C` target inside the project keeps the lanes that decide it today.
+  if (name === "git") {
+    const cIndex = argv.indexOf("-C");
+    const target = cIndex >= 0 ? argv[cIndex + 1] : undefined;
+    const candidate = typeof target === "string" ? rawReadCandidatePath(target, root) : null;
+    if (candidate !== null && !pathInside(resolve(root), resolve(candidate)) && isReadOnlyGitVerbCommand(argv, cIndex)) return true;
   }
   if (name === "git" && argv[0] === "diff"
     && argv.some((arg) => arg === "--output" || arg.startsWith("--output=")

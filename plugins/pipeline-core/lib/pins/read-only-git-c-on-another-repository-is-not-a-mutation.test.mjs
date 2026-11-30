@@ -99,3 +99,56 @@ test("G2034-5 a repository under a credential root is refused even for a read", 
     }
   }
 }));
+
+// C72 W3-G2 (intake finding C30, AC-264 binding): a read-only git subcommand is a READ. Outside the project root the read-scope lane decides it and says so
+// with its own code; the word "mutation" and the override route belong only to a command that writes. A READY session must refuse the same reads (never admit
+// them), so every case below also runs with the ready receipt injected.
+const READY = () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" });
+const runReady = (command, project, ready) => {
+  const r = evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command } }, ready ? { projectDir: project, requireProjectOnboardingReadyFn: READY } : { projectDir: project });
+  return { exitCode: r.exitCode, text: String(r.stderr ?? "") };
+};
+
+test("G2034-6 a read-only git subcommand the grammar does not admit, with -C on another repository, is a read-scope refusal and never a mutation", () => withFixture(({ project, other }) => {
+  for (const ready of [false, true]) {
+    for (const command of [
+      `git -C ${fwd(other)} grep -n a`,
+      `git -C ${fwd(other)} blame a.txt`,
+      `git -C ${fwd(other)} show-ref`,
+      `git -C ${fwd(other)} shortlog -s`,
+    ]) {
+      const result = runReady(command, project, ready);
+      assert.equal(result.exitCode, 2, `${command} (ready=${ready}) must stay refused`);
+      assert.match(result.text, /GUARD-READ-SCOPE-OUTSIDE-ROOT/u, `${command}\n${result.text}`);
+      assert.doesNotMatch(result.text, /GUARD-CROSS-REPO-MUTATION|mutation/iu, `${command}\n${result.text}`);
+      assert.doesNotMatch(result.text, /Human override available|guard-human-override/u, `${command}\n${result.text}`);
+    }
+  }
+}));
+
+test("G2034-7 a read-only git log that is refused for its target (not a repository, an escaping pathspec) is a read-scope refusal, never a mutation", () => withFixture(({ project, other, plain }) => {
+  for (const ready of [false, true]) {
+    for (const command of [`git -C ${fwd(plain)} log --oneline -3`, `git -C ${fwd(other)} log -- ../project/x`]) {
+      const result = runReady(command, project, ready);
+      assert.equal(result.exitCode, 2, `${command} (ready=${ready}) must stay refused`);
+      assert.match(result.text, /GUARD-READ-SCOPE-OUTSIDE-ROOT/u, `${command}\n${result.text}`);
+      assert.doesNotMatch(result.text, /GUARD-CROSS-REPO-MUTATION|mutation/iu, `${command}\n${result.text}`);
+    }
+  }
+}));
+
+test("G2034-8 a write dressed as a read, or a writing subcommand, with -C on another repository keeps the mutation refusal", () => withFixture(({ project, other }) => {
+  for (const ready of [false, true]) {
+    for (const command of [
+      `git -C ${fwd(other)} log --output=${fwd(other)}/x`,
+      `git -C ${fwd(other)} grep -O less a`,
+      `git -C ${fwd(other)} commit -m x`,
+      `git -C ${fwd(other)} push`,
+      `git -C ${fwd(other)} -c core.pager=less log`,
+    ]) {
+      const result = runReady(command, project, ready);
+      assert.equal(result.exitCode, 2, `${command} (ready=${ready}) must stay refused`);
+      assert.match(result.text, /GUARD-CROSS-REPO-MUTATION/u, `${command}\n${result.text}`);
+    }
+  }
+}));

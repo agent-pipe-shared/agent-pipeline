@@ -33,12 +33,16 @@ import { denialFirstOccurrences, isFirstDenialThisScope, withLifecycleReturnedAc
 import { devPlanShellBlocked, devPlanShellFaultBlocked, devPlanShellRefusalHit } from "./devplan-shell-lane.mjs";
 import { isSourceOwnedContinuityVerificationCommand, isFixedOwningVerificationControllerCandidate, acquireSourceOwnedOwningControllerCommandAdmission, releaseSourceOwnedOwningControllerCommandAdmission } from "./command-catalogue.mjs";
 import { evaluateAfterGrammarAdmission } from "./lifecycle-gate.mjs";
-import { powerShellCmdletReadRefusal, powerShellScopeVerdict, sanctionedPowerShellNodeCall } from "./powershell-dialect.mjs";
+import { powerShellCmdletReadRefusal, powerShellCmdletWriteOutsideRoot, powerShellScopeVerdict, sanctionedPowerShellNodeCall } from "./powershell-dialect.mjs";
 import { envDumpClassifierErrorRefusal, envDumpShellRefusal } from "./env-dump-lane.mjs";
 
 // C23-SHELL-READ-TOIL (AC-108): GUARD-READ-SCOPE-OUTSIDE-ROOT is printed only for a read-only command (the three isOutsideRoot* classifiers). A read
 // needs no human ceremony, so that refusal asks the override planner for nothing: it names what is admitted instead (READ_SCOPE_DENIAL_REMEDY) and
 // offers no plan command. Every other code of this file, a mutation among them, keeps its route.
+// C72 W3-G2 (C67): a read of a runner's own session transcript lies outside the project root and stays refused (no read authority is added); the refusal names the Pipeline's own routes for that data.
+const RUNNER_TRANSCRIPT_PATH = /(?:^|[\s"'=/])\.(?:claude\/(?:projects|sessions)|codex\/sessions|gemini\/(?:tmp|antigravity)|antigravity)\//u;
+const RUNNER_TRANSCRIPT_HINT = "a runner session transcript lies outside the project root, and a shell read of it stays refused; the Pipeline reads that data for you: "
+  + "`node <plugin-root>/scripts/runner-transcript-recovery.mjs` (the transcript-recovery route) and `node <plugin-root>/scripts/usage-ledger.mjs` (the usage-ledger route)";
 const NO_OVERRIDE_FOR_A_READ = Object.freeze({ admitted: null, overrideGuidance: "", repeatOverrideGuidance: "" });
 function overrideRouteUnlessRead(code, reason, root, toolName, toolInput, dependencies) {
   return code === READ_SCOPE_DENIAL_CODE
@@ -562,7 +566,8 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
   // level constant, unlike BOUNDED_PIPELINE_ADDITIONAL_ROOTS: both roots vary per invocation.
   if (toolName === "Bash"
     && !artifactExport
-    && isForbiddenCrossRepositoryMutation((input.tool_input.command ?? input.tool_input.CommandLine), root, dependencies)) {
+    && (isForbiddenCrossRepositoryMutation((input.tool_input.command ?? input.tool_input.CommandLine), root, dependencies)
+      || powerShellCmdletWriteOutsideRoot(input.tool_input.command ?? input.tool_input.CommandLine, root))) {
     const route = humanOverrideRoute(
       CROSS_REPO_DENIAL_CODE, crossRepoReason, "command", root, toolName, input.tool_input, dependencies,
     );
@@ -643,7 +648,8 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
         }
       }
       const spelling = flag === null ? null : (flagSpellingHint(flag) ?? listing);
-      const rejected = glob !== null ? `the glob value "${glob}" (${GLOB_FORM_HINT})`
+      const rejected = outsideRoot && RUNNER_TRANSCRIPT_PATH.test(String(input.tool_input.command ?? input.tool_input.CommandLine)) ? RUNNER_TRANSCRIPT_HINT
+        : glob !== null ? `the glob value "${glob}" (${GLOB_FORM_HINT})`
         : externalFilter !== null ? `the filter "${externalFilter}" (${EXTERNAL_DIRECTORY_FILTER_HINT})`
         : flag === null ? (recursiveSearch === null ? (readDiagnosis?.cause ?? null) : `the tree this recursive search reads (an admitted spelling of the same search: \`${recursiveSearch}\`)`)
           : `the flag "${flag}"${spelling === null ? "" : ` (${spelling})`}`;

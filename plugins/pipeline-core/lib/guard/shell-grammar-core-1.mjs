@@ -728,6 +728,25 @@ const GIT_DENIED_LONG_OPTIONS = Object.freeze(["--output", "--ext-diff", "--text
 
 const GIT_EXACT_HARMLESS_LONG_OPTIONS = Object.freeze(["--text"]);
 
+// C72 W3-G2 (C30): the git verbs that only read. A `git -C <another repository>` with one of them is a READ, even where the read lane does not admit it (a
+// target that is not a repository, an escaping pathspec, `grep`, `blame`): the read-scope lane then refuses it with its own code, and `GUARD-CROSS-REPO-MUTATION`
+// stays for a command that writes. A word that could write or run a program (`--output`, `--ext-diff`, `--textconv`, `-O`/`--open-files-in-pager`, a global
+// option such as `-c`) is no read: the judgement is closed, an unknown shape fails closed. Judges names and flags only; it admits nothing.
+const READ_ONLY_GIT_VERBS = new Set(["rev-parse", "cat-file", "log", "show", "diff", "diff-tree", "grep", "ls-tree", "ls-files", "status", "describe",
+  "rev-list", "merge-base", "show-ref", "for-each-ref", "blame", "name-rev", "shortlog"]);
+/** @param {string[]} args the words after `git`; `cIndex` is where its `-C` sits. */
+export function isReadOnlyGitVerbCommand(args, cIndex) {
+  let at = 0;
+  while (at < args.length && args[at].startsWith("-")) {
+    if (at === cIndex) { at += 2; continue; }
+    if (!["--no-pager", "-p", "--literal-pathspecs"].includes(args[at])) return false;
+    at += 1;
+  }
+  const verb = args[at];
+  if (!READ_ONLY_GIT_VERBS.has(verb)) return false;
+  return !args.slice(at + 1).some((arg) => isDeniedGitReadOption(arg) || (verb === "grep" && /^(?:-O|--o)/u.test(arg)));
+}
+
 function isDeniedGitReadOption(arg) {
   if (/^-o(?:$|[^-])/u.test(arg)) return true;
   if (!arg.startsWith("--")) return false;

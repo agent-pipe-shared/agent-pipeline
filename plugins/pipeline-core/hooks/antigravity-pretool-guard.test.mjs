@@ -2414,4 +2414,21 @@ check("C71-AA: the nested guards and the lifecycle call go through the shared in
   assert.doesNotMatch(source, /boundedSpawn\(process\.execPath, \[guard\]|boundedSpawn\(process\.execPath, \[LIFECYCLE_GUARD/u, "no per-guard child is started directly any more");
 });
 
+// C72 W3-G2 (C6, AC-264 closest criterion): the same on the Antigravity transport. decision() returns the plain stderr text for a deny.
+check("C72-G2 C6: an Antigravity parse error and a read refusal print no adapter-level override route and no override-rejection text", () => {
+  const root = readyLifecycleFixture("chat");
+  try {
+    for (const [command, code] of [
+      ["rg -n lifecycle . ; rg -n lifecycle .", /GUARD-PARSE-UNSUPPORTED/u],
+      ["rg -n lifecycle ../outside-the-project.txt", /GUARD-READ-SCOPE-OUTSIDE-ROOT/u],
+    ]) {
+      const output = decision(run({ tool_name: "Bash", tool_input: { command } }, root));
+      const text = output.reason ?? output.permissionDecisionReason ?? JSON.stringify(output);
+      assert.match(text, code, command);
+      // The adapter's own route footer and rejection lines; the guard's own refusal text (pinned in guard-lifecycle-ready.test.mjs) is not this adapter's to remove.
+      assert.doesNotMatch(text, /Guard recovery route|Human override rejected|override admission is not operation success/u, `${command}\n${text}`);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 console.log(`\nAll ${passed} antigravity-pretool-guard tests passed.`);

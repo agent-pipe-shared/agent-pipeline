@@ -13,9 +13,10 @@
  */
 import { lstatSync, readdirSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
-import { parseGuardCommand } from "../guard-command-grammar-core.mjs";
+import { isBoundedFilenameFilter, parseGuardCommand } from "../guard-command-grammar-core.mjs";
+import { pathInside, rawReadCandidatePath } from "./path-containment.mjs";
 import { missingReadOperandIsOnlyFault, missingSingleReadTargetOperand, pluginCopyOfMissingProjectPath } from "./read-scope.mjs";
-import { isReadOnlyDiagnosticCommand } from "./shell-grammar.mjs";
+import { isReadOnlyDiagnosticCommand, qp4ReadTargetOperands } from "./shell-grammar.mjs";
 
 const quote = (word) => `'${String(word).replaceAll("'", "'\\''")}'`;
 
@@ -43,14 +44,17 @@ export function firstUnadmittedGlobValue(command, root) {
   if (isReadOnlyDiagnosticCommand(command, root)) return null;
   const endOfOptions = argv.indexOf("--");
   const limit = endOfOptions === -1 ? argv.length : endOfOptions;
+  // C72 W3-G2 (C49): every filter value the grammar does not admit is replaced at once, so a command with TWO such values (`--glob '0*.md' --glob '1*.md'`) is
+  // diagnosed too; the first of them is named. The command with only admitted values is never diagnosed here (the grammar is asked, not copied).
+  const unadmitted = new Set();
   for (let index = 0; index < limit - 1; index += 1) {
     if (argv[index] !== "-g" && argv[index] !== "--glob") continue;
     const value = argv[index + 1];
-    if (typeof value !== "string" || value === "") continue;
-    const swapped = argv.map((token, position) => (position === index + 1 ? "*.md" : token));
-    if (isReadOnlyDiagnosticCommand([executable, ...swapped.map(quote)].join(" "), root)) return value;
+    if (typeof value === "string" && value !== "" && !isBoundedFilenameFilter(value)) unadmitted.add(index + 1);
   }
-  return null;
+  if (unadmitted.size === 0) return null;
+  const swapped = argv.map((token, position) => (unadmitted.has(position) ? "*.md" : token));
+  return isReadOnlyDiagnosticCommand([executable, ...swapped.map(quote)].join(" "), root) ? argv[Math.min(...unadmitted)] : null;
 }
 
 export const EXTERNAL_DIRECTORY_FILTER_HINT = "a filename filter is admitted for a search inside the project, not for a directory outside it; "
@@ -81,6 +85,12 @@ export function filterRefusedOnExternalDirectory(command, root) {
   }
   if (flag === null) return null;
   const rest = argv.filter((_, position) => !dropped.has(position));
+  // C72 W3-G2 (C49): the text says "outside the project", so it is printed only when a read target really lies outside it.
+  const outside = qp4ReadTargetOperands("rg", rest).some((operand) => {
+    const candidate = rawReadCandidatePath(operand, root);
+    return candidate !== null && !pathInside(resolve(root), resolve(candidate));
+  });
+  if (!outside) return null;
   return isReadOnlyDiagnosticCommand([executable, ...rest.map(quote)].join(" "), root) ? flag : null;
 }
 

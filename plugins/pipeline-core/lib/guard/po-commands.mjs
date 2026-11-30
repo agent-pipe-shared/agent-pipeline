@@ -11,7 +11,7 @@ import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, CLAUDE_BASH_SHELL_DIALECT_PLATFORM, 
 import { isProofSubjectSha256, normalizeProofReference, observeProofFile, proofReferenceKind, proofReferenceProblem } from "../signed-proof-wait.mjs";
 import { commandPath, isShellExternalPathToken, pathInside, pipelineSourceRoot } from "./path-containment.mjs";
 import { isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isBoundedReadOnlyAndChain, isReadOnlyDiagnosticCommand, isReadOnlyDiagnosticCommandWithTrailingStderrRedirect, simpleWords } from "./shell-grammar.mjs";
-import { verdict } from "./verdict.mjs";
+import { isReadOnlyGitVerbCommand } from "./shell-grammar-core-1.mjs";import { verdict } from "./verdict.mjs";
 import { sameNativePath } from "../path-spelling.mjs";
 import { hasExternalOutputRedirect, isNullDeviceStderrRedirect } from "./read-scope.mjs";
 
@@ -617,7 +617,8 @@ export function isForbiddenCrossRepositoryMutation(command, root, dependencies =
     if (cIndex >= 0) {
       const target = commandPath(args[cIndex + 1], root);
       if (target !== null && !pathInside(root, target)
-        && !isReadOnlyDiagnosticCommand(command, root)) return true;
+        && !isReadOnlyDiagnosticCommand(command, root)
+        && !isReadOnlyGitVerbCommand(args, cIndex)) return true;
     }
   }
 

@@ -704,7 +704,8 @@ export async function runAntigravityPreToolGuard(rawInput) {
     }
   }
 
-  const GRAMMAR_DENIAL = /\bGUARD-(?:PARSE|OPERATOR|REDIRECT)-UNAPPROVED\b/u;
+  // C72 W3-G2 (C6): the parse refusal is GUARD-PARSE-UNSUPPORTED; this list named only the former -UNAPPROVED spelling, so a parse error was planned a second, competing route here.
+  const GRAMMAR_DENIAL = /\bGUARD-(?:PARSE-UNSUPPORTED|(?:PARSE|OPERATOR|REDIRECT)-UNAPPROVED)\b/u;
   const grammarOnlyDenial = denials.length > 0
     && denials.every((entry) => entry.guard === "guard-lifecycle-ready.mjs"
       && GRAMMAR_DENIAL.test(entry.reason));
@@ -909,7 +910,8 @@ export async function runAntigravityPreToolGuard(rawInput) {
             }),
         ].join("\n");
       }
-    } else {
+    } else if (consumed.status !== "absent" && consumed.status !== "replan") {
+      // C72 W3-G2 (C6): printed only for a capability that was really presented and rejected; a denial that declares no override (a read refusal) never had one.
       overrideGuidance = [
         "",
         "Human override rejected; override admission is not operation success.",

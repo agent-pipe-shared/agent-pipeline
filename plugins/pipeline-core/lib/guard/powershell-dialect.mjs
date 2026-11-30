@@ -159,6 +159,10 @@ export function powerShellScopeVerdict(input, root, dependencies) {
   if (sanctionedPowerShellNodeCall(command, root)) return verdict(0);
   // PowerShell interpolation and composition must never be interpreted as a literal path.
   if (/[\r\n;$`@|&<>]/u.test(command)) {
+    // C72 W3-G2 (C10): `&&` is bash; Windows PowerShell 5 has no such operator, so the refusal names the spelling PowerShell has.
+    if (command.includes("&&")) {
+      return verdict(2, powerShellGrammarDenial("`&&` is not a statement separator in Windows PowerShell 5; separate statements with `;` (or `-and` inside a condition), and this tool admits one literal command per call, so send each command as its own call.", "literal"));
+    }
     return verdict(2, powerShellGrammarDenial("use one literal command.", "literal"));
   }
   const parsed = parseGuardCommand(command, root, { platform: "win32" });
@@ -414,6 +418,16 @@ export function powerShellCmdletReadOutsideRoot(command, root, extraRoots = []) 
     }
   }
   return null;
+}
+
+/**
+ * C72 W3-G2 (W2-G1 follow-up): true when a PowerShell WRITE cmdlet run through the shell tool names a path outside the project root (`Set-Content -Path ../x`). Used by the
+ * cross-repository mutation check of the Bash lane (evaluate.mjs), which sits above this layer, so po-commands.mjs does not import it. A word that cannot be resolved here
+ * (`~`, a `$` variable) counts as outside: nothing can say it is inside.
+ */
+export function powerShellCmdletWriteOutsideRoot(command, root) {
+  return classifyPowerShellCmdlets(command, root).some((hit) => hit.kind === "write"
+    && hit.targets.some((target) => { const resolved = powerShellPathWord(target, root); return resolved === null || !pathInside(root, resolved); }));
 }
 
 /** The READ_SCOPE_DENIAL_CODE refusal (no override is offered for a read) for a cmdlet read outside the root, naming the cmdlet and the path; null when there is none. Shared by the Bash and PowerShell lanes. */

@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import {linkSync} from "node:fs";
+import { win32QuotedDrivePathCommand } from "../lib/guard/shell-grammar.mjs";
 import {PO_PLAN_ACKNOWLEDGEMENT_MARKER} from "../lib/onboarding-staging-authoring.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
@@ -929,13 +930,19 @@ test("consumer sessions cannot mutate Pipeline sources, cachebusters or plugin i
     // classification follows from e02c40247 together with po-commands.mjs:295: a git -C directory
     // outside the root that is not a read-only diagnostic is classified as a mutation (true).
     const outsideStatus = `git -C ${outside} status --short`;
-    assert.equal(isForbiddenCrossRepositoryMutation(outsideStatus, path), true);
+    // C72 W3-G2 (C30, AC-264 closest criterion), restated with this justification: `status` is a read-only git verb, so the outside-root command is no longer CLASSIFIED a
+    // mutation (the briefed decision: a read-only subcommand is a read, decided by the read-scope lane). What this examiner guards is unchanged and still asserted: the command
+    // is not admitted as a read (next line) and the guard refuses it (exit 2), now with the read-scope code instead of the mutation code; the mutation classification of
+    // every writing git -C form above (`commit`) is asserted unchanged.
+    assert.equal(isForbiddenCrossRepositoryMutation(outsideStatus, path), false);
     assert.equal(isReadOnlyDiagnosticCommand(outsideStatus, path), false, outsideStatus);
     const outsideStatusResult = evaluateLifecycleReadyGuard(bash(outsideStatus), {
       projectDir: path,
       requireProjectOnboardingReadyFn() { return { schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }; },
     });
     assert.equal(outsideStatusResult.exitCode, 2, outsideStatusResult.stderr);
+    assert.match(outsideStatusResult.stderr, /GUARD-READ-SCOPE-OUTSIDE-ROOT/u, outsideStatusResult.stderr);
+    assert.doesNotMatch(outsideStatusResult.stderr, /GUARD-CROSS-REPO-MUTATION/u, outsideStatusResult.stderr);
   } finally {
     rmSync(path, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });
@@ -14107,4 +14114,75 @@ test("C70-Z-G1: the merged acceptance wait is refused until a visible message sh
     assert.match(attempt("claude", [shape.claude(`${signatureHandoverPurpose({ kind: "feature-acceptance-push", language: "de" }).approves}\nREADME.md AC-1 AC-2\n${command}`)], { background: false })?.stderr ?? "", /GUARD-PROOF-WAIT-FOREGROUND/u);
     assert.match(attempt("claude", [shape.claude("nothing shown")], { command: criticalWait })?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "claude keeps the rule for every other ceremony");
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// C72 W3-G2 (AC-264 closest criterion). C16: a not-ready refusal with no typed status (an unknown failure, an observation that failed its shape check) named the
+// inspection but not the command; every NOT-READY text now ends in the exact form, which both transports print unchanged.
+test("C72-G2 C16: a not-ready refusal without a typed status names the exact next command", () => {
+  const path = root();
+  try {
+    markGovernedFixture(path);
+    const exact = /Exact form: node <plugin-root>\/scripts\/project-onboarding-v3\.mjs inspect --root <project root> --intent session/u;
+    const unknown = evaluateLifecycleReadyGuard(edit(), { projectDir: path, requireProjectOnboardingReadyFn() { throw new Error("unknown failure"); } });
+    assert.equal(unknown.exitCode, 2);
+    assert.match(unknown.stderr, /GUARD-LIFECYCLE-NOT-READY/u);
+    assert.match(unknown.stderr, exact, unknown.stderr);
+  } finally { rmSync(path, { recursive: true, force: true }); }
+});
+
+// C67: a read refused on a runner's own session transcript names the Pipeline's routes for that data. No read authority is added: the read stays refused.
+test("C72-G2 C67: a refused read of a runner transcript names the transcript-recovery and usage-ledger routes and stays refused", () => {
+  const path = root();
+  try {
+    markGovernedFixture(path);
+    for (const transcript of [".claude/projects/-some-project/0a1b2c.jsonl", ".codex/sessions/2026/11/30/rollout-x.jsonl"]) {
+      const refused = evaluateLifecycleReadyGuard(bash(`rg -n usage ${homedir().replaceAll("\\", "/")}/${transcript}`), { projectDir: path });
+      assert.equal(refused.exitCode, 2, transcript);
+      assert.match(refused.stderr, /runner-transcript-recovery\.mjs/u, refused.stderr);
+      assert.match(refused.stderr, /usage-ledger\.mjs/u, refused.stderr);
+    }
+    const ordinary = evaluateLifecycleReadyGuard(bash(`rg -n usage ${homedir().replaceAll("\\", "/")}/notes/elsewhere.txt`), { projectDir: path });
+    assert.equal(ordinary.exitCode, 2);
+    assert.doesNotMatch(ordinary.stderr, /runner-transcript-recovery\.mjs|usage-ledger\.mjs/u, "an ordinary outside read gets no transcript hint");
+  } finally { rmSync(path, { recursive: true, force: true }); }
+});
+
+// W2-G1 follow-up: a PowerShell cmdlet that WRITES outside the project root, run through the shell tool, is the cross-repository mutation refusal; inside the project it is not.
+test("C72-G2 W2-G1 follow-up: a PowerShell write cmdlet aimed outside the project root is a cross-repository mutation in the shell lane", () => {
+  const path = root();
+  try {
+    markGovernedFixture(path);
+    for (const command of ["Set-Content -Path ../outside.txt -Value x", "Out-File ../outside.txt", "Remove-Item -Path ../outside.txt", "Copy-Item -Path a.txt -Destination ../outside.txt"]) {
+      const refused = evaluateLifecycleReadyGuard(bash(command), { projectDir: path });
+      assert.equal(refused.exitCode, 2, command);
+      assert.match(refused.stderr, /GUARD-CROSS-REPO-MUTATION/u, `${command}\n${refused.stderr}`);
+    }
+    const inside = evaluateLifecycleReadyGuard(bash("Set-Content -Path scratch/note.txt -Value x"), { projectDir: path });
+    assert.doesNotMatch(inside.stderr, /GUARD-CROSS-REPO-MUTATION/u, inside.stderr);
+  } finally { rmSync(path, { recursive: true, force: true }); }
+});
+
+// C10: Windows PowerShell 5 has no `&&`; the refusal names the PowerShell spelling. A git-bash drive path `/d/Dev/x` is shown to the grammar as `D:/Dev/x` (win32 only,
+// before the scope check, so containment and the secret screen judge the real path); a POSIX path is never rewritten.
+test("C72-G2 C10: a PowerShell && is named with its PowerShell spelling, and a git-bash drive path is normalized on win32 only", () => {
+  const path = root();
+  try {
+    markGovernedFixture(path);
+    const refused = evaluateLifecycleReadyGuard({ tool_name: "PowerShell", tool_input: { command: "git status && git log" } }, { projectDir: path });
+    assert.equal(refused.exitCode, 2);
+    assert.match(refused.stderr, /GUARD-POWERSHELL-GRAMMAR/u);
+    assert.match(refused.stderr, /`&&` is not a statement separator in Windows PowerShell 5/u, refused.stderr);
+    assert.match(refused.stderr, /`;`/u);
+    assert.match(refused.stderr, /`-and`/u);
+    const plain = evaluateLifecycleReadyGuard({ tool_name: "PowerShell", tool_input: { command: "git status ; git log" } }, { projectDir: path });
+    assert.equal(plain.exitCode, 2);
+    assert.doesNotMatch(plain.stderr, /not a statement separator/u, "only a command that holds && gets the sentence");
+  } finally { rmSync(path, { recursive: true, force: true }); }
+  assert.equal(win32QuotedDrivePathCommand("rg -n x /d/Dev/proj/a.md", "win32"), "rg -n x D:/Dev/proj/a.md");
+  assert.equal(win32QuotedDrivePathCommand("cat \"/d/Dev/my dir/a.md\"", "win32"), "cat \"D:/Dev/my dir/a.md\"");
+  assert.equal(win32QuotedDrivePathCommand("git -C /c/work/repo log --oneline -3", "win32"), "git -C C:/work/repo log --oneline -3");
+  for (const same of ["rg -n x /d/Dev/proj/a.md", "rg -n x file.md 2>/dev/null", "rg -n x a/d/b.md", "cat /dev/null", "rg -n /d file.md"]) {
+    assert.equal(win32QuotedDrivePathCommand(same, "linux"), same, `${same}: a POSIX platform is never rewritten`);
+    if (same !== "rg -n x /d/Dev/proj/a.md") assert.equal(win32QuotedDrivePathCommand(same, "win32"), same, `${same}: not a git-bash drive path`);
+  }
 });

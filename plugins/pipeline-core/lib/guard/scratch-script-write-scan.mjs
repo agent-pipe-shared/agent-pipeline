@@ -68,6 +68,32 @@ function skipTemplate(text, index) {
   }
   return -1;
 }
+/** Splits a whole template literal into its literal pieces and its `${...}` expressions, in order; null when it is not one closed template. */
+function splitTemplate(text) {
+  if (skipTemplate(text, 0) !== text.length - 1) return null;
+  const pieces = [];
+  let literal = "";
+  for (let at = 1; at < text.length - 1; at += 1) {
+    if (text[at] === "\\") { literal += text.slice(at, at + 2); at += 1; continue; }
+    if (text[at] !== "$" || text[at + 1] !== "{") { literal += text[at]; continue; }
+    let depth = 1;
+    const start = at + 2;
+    let end = start;
+    for (; end < text.length - 1 && depth > 0; end += 1) {
+      const ch = text[end];
+      if (ch === '"' || ch === "'") { end = skipQuoted(text, end); if (end < 0) return null; }
+      else if (ch === "`") { end = skipTemplate(text, end); if (end < 0) return null; }
+      else if (ch === "{") depth += 1;
+      else if (ch === "}") depth -= 1;
+    }
+    if (depth > 0) return null;
+    pieces.push({ literal }, { expression: text.slice(start, end - 1).trim(), literal: "" });
+    literal = "";
+    at = end - 1;
+  }
+  pieces.push({ literal });
+  return pieces;
+}
 /** Splits the arguments of the call whose "(" sits at `open`: { args, end } (the first three arguments, `end` the index of the closing ")" or the cut), or null. */
 function splitCallArgs(text, open, limit = 3) {
   const args = [];
@@ -172,6 +198,14 @@ function resolveExpression(expression, context, depth = 0) {
   if (quoted) return unescapeLiteral(quoted[2]);
   const template = /^`((?:\\.|[^`\\$]|\$(?!\{))*)`$/u.exec(text);
   if (template) return unescapeLiteral(template[1]);
+  // C72 W3-G2 (C7): a template literal whose every `${...}` resolves to a known path (a name bound once to a literal, a join of literals, `${folder}/a.json` under scratch/) is that
+  // path. One piece that cannot be resolved (a name taken from an argument, a call) keeps the whole expression unresolved, which the scan refuses fail-closed.
+  if (text.startsWith("`") && text.endsWith("`")) {
+    const pieces = splitTemplate(text);
+    if (pieces === null) return null;
+    const values = pieces.map((piece) => (piece.expression === undefined ? unescapeLiteral(piece.literal) : resolveExpression(piece.expression, context, depth + 1)));
+    return values.every((value) => value !== null) ? values.join("") : null;
+  }
   if (text === "process.cwd()") return ".";
   if (text === "__dirname" || text === "import.meta.dirname") return context.scriptDir;
   // B31: the home directory is a known literal for a READ. It is deliberately not resolved for a write, where it stays unresolved and is refused as before.

@@ -48,7 +48,7 @@ process.once("exit", () => rmSync(testRuntimeBin, { recursive: true, force: true
 const checkFilter = process.env.PIPELINE_CODEX_PRETOOL_TEST_FILTER ?? "";
 const shardIndex = Number.parseInt(process.env.PIPELINE_CODEX_PRETOOL_TEST_SHARD ?? "", 10);
 const shardCount = 3;
-const totalChecks = 47; // C68 D5 added the X9 check; C71 AA added the shared-helper wiring check
+const totalChecks = 48; // C68 D5 added the X9 check; C71 AA added the shared-helper wiring check; C72 W3-G2 added the C6 transport check
 const shardResults = [];
 const readyLifecycleEnvByRoot = new Map();
 const readyLifecycleExternalParents = new Set();
@@ -1925,6 +1925,25 @@ check("C71-AA: the per-guard loop and the lifecycle call go through the shared i
   assert.match(source, /await runBoundedGuard\("guard-lifecycle-ready\.mjs", \["--runner", "codex"\], \{[\s\S]{0,300}?runner: "codex"/u);
   assert.match(source, /spawnGuard: \(\) => boundedSpawn\(process\.execPath, \[fileURLToPath\(new URL/u);
   assert.doesNotMatch(source, /boundedSpawn\(process\.execPath, \[guard\]|boundedSpawn\(process\.execPath, \[LIFECYCLE_GUARD/u, "no per-guard child is started directly any more");
+});
+
+// C72 W3-G2 (C6, AC-264 closest criterion): a refusal that can be lifted by no one on this transport, and a shell parse error whose own guard already carries its
+// route, are not followed by a second, competing recovery route or by an override-rejection line.
+check("C72-G2 C6: a Codex parse error and a read refusal print no adapter-level override route and no override-rejection text", () => {
+  const root = readyLifecycleFixture("chat");
+  try {
+    for (const [command, code] of [
+      ["rg -n lifecycle . ; rg -n lifecycle .", /GUARD-PARSE-UNSUPPORTED/u],
+      ["rg -n lifecycle ../outside-the-project.txt", /GUARD-READ-SCOPE-OUTSIDE-ROOT/u],
+    ]) {
+      const output = decision(run({ tool_name: "Bash", tool_input: { command } }, root));
+      assert.equal(output.permissionDecision, "deny", command);
+      assert.match(output.permissionDecisionReason, code, `${command}\n${output.permissionDecisionReason}`);
+      // The adapter's own route footer ("Guard recovery route:" with a typed JSON) and its rejection lines. The refusal text of the guard itself, which carries its own
+      // single route or "no route" line (pinned in guard-lifecycle-ready.test.mjs), is not this adapter's to remove.
+      assert.doesNotMatch(output.permissionDecisionReason, /Guard recovery route|Human override rejected|override admission is not operation success/u, `${command}\n${output.permissionDecisionReason}`);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 if (Number.isInteger(shardIndex)) {
