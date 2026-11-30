@@ -1,0 +1,708 @@
+diff --git a/plugins/pipeline-core/hooks/native-goldfish-host.mjs b/plugins/pipeline-core/hooks/native-goldfish-host.mjs
+index a03915f18..40b39ee72 100644
+--- a/plugins/pipeline-core/hooks/native-goldfish-host.mjs
++++ b/plugins/pipeline-core/hooks/native-goldfish-host.mjs
+@@ -9,7 +9,7 @@ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { createHash } from "node:crypto";
+ import { CODEX_POINTER_RECORD_SUBDIRS } from "../lib/briefing-file-reference.mjs";
+ import { integrateNativeGoldfishItemDelivery, nativeGoldfishHostStateInternals, resolveGovernedItemQueue } from "../lib/native-goldfish-host-state.mjs";
+-import { checkSubagentHandbackBeforeStop, finalizeNativeGoldfishHostReturn, readNativeGoldfishStopFailure, readSubagentHandbackMessage, sanitizeStopFailureDetail, sanitizeStopFailureLock } from "../lib/native-goldfish-host-finalizer.mjs";
++import { checkSubagentHandbackBeforeStop, finalizeNativeGoldfishHostReturn, readNativeGoldfishStopFailure, readSubagentHandbackMessage, recordUnresolvedNativeGoldfishStop, sanitizeStopFailureDetail, sanitizeStopFailureLock } from "../lib/native-goldfish-host-finalizer.mjs";
+ export { readNativeGoldfishStopFailure };
+ import { issueCriticSourceReturn } from "../lib/critic-source-return.mjs";
+ import { designReviewObservationNotice, recordDesignReviewObservation } from "../lib/design-review-observation.mjs";
+@@ -243,9 +243,12 @@ function healSentence(reason, entry = null) {
+     const what = named ? named[2] : "paths that are not its own";
+     return ` The cause is native-concurrent-foreign-observation: the recorded host commit of sibling ${sibling} carries ${what}, which is neither that dispatch's write scope nor its own RED evidence file, so this stop cannot treat that commit as the sibling's own. Next step: wait for that sibling's stop to settle, read git show --stat of its host commit and its dispatch record to explain the path, then run the recovery below for this dispatch. Admit nothing by hand, and do not heal the registry for this cause.`;
+   }
+-  return reason === "native-concurrent-unowned-head"
+-    ? ` The cause is native-concurrent-unowned-head: HEAD moved without a genuine return of this launch. Heal first: node <plugin-root>/scripts/routine-repair.mjs run heal --root <root> --reason "<why>" (only while no Goldfish is in flight).`
+-    : "";
++  if (reason === "native-concurrent-unowned-head") {
++    // C73 G1 (B25 rest): the targeted repairs come before the registry-wide heal, as for the unrecorded sibling commit above.
++    const own = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/u.test(entry?.dispatchId ?? entry?.stopDispatchId ?? "") ? (entry.dispatchId ?? entry.stopDispatchId) : "<dispatch id>";
++    return ` The cause is native-concurrent-unowned-head: HEAD moved without a genuine return of this launch. Targeted repairs first: land this dispatch onto the advanced HEAD (the plan reads the hand-back this stop recorded): node <plugin-root>/scripts/goldfish-host-commit-recover.mjs plan --root <root> --dispatch-id ${own} --briefing <briefing file>. If a sibling's slice is already settled and only its registry member stayed armed, release just that member: node <plugin-root>/scripts/session-authority-repair.mjs retire-settled-members --root <root> --reason "<why>" --dispatch-id <sibling dispatch id>. Heal the whole registry only as the last resort, and only while no Goldfish is in flight: node <plugin-root>/scripts/routine-repair.mjs run heal --root <root> --reason "<why>".`;
++  }
++  return "";
+ }
+ 
+ /** Further unresolved stop-failure records, bounded, so a second failed dispatch is named rather than hidden behind the first. */
+@@ -405,8 +408,12 @@ if (isDirectInvocation(import.meta.url)) {
+   let result;
+   const changedBriefing = runner === "codex" ? codexPointerBriefingCheck({ root: process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd(),
+     commonDir: commonDirOnce(process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd()), input }) : null;
+-  if (changedBriefing) result = { status: "recovery-required", code: changedBriefing.code, dispatchId: changedBriefing.dispatchId, stopDispatchId: changedBriefing.dispatchId, briefingPath: changedBriefing.path };
+-  else try {
++  if (changedBriefing) {
++    result = { status: "recovery-required", code: changedBriefing.code, dispatchId: changedBriefing.dispatchId, stopDispatchId: changedBriefing.dispatchId, briefingPath: changedBriefing.path };
++    // C73 G1 (CX14d): this branch ends the stop before the finalizer runs, so it left only a stop outcome; the stop-failure record (cause, hand-back) the recover plan reads is written here.
++    try { recordUnresolvedNativeGoldfishStop({ commonDir: commonDirOnce(process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd()), input, dispatchId: changedBriefing.dispatchId, result, reason: "briefing-file-changed" }); }
++    catch { /* a stop never depends on this record */ }
++  } else try {
+     result = finalizeNativeGoldfishHostReturn({ runner,
+       root: process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd(), input });
+   } catch { result = { status: "recovery-required", code: "NGHF-HOOK-EXCEPTION" }; }
+diff --git a/plugins/pipeline-core/lib/architecture-decision-continuity.mjs b/plugins/pipeline-core/lib/architecture-decision-continuity.mjs
+index 519be4e9b..37df0de2d 100644
+--- a/plugins/pipeline-core/lib/architecture-decision-continuity.mjs
++++ b/plugins/pipeline-core/lib/architecture-decision-continuity.mjs
+@@ -90,6 +90,11 @@ export function composeArchitectureDecisionContinuity({ local, inherited, area,
+ export function inspectArchitectureDecisionContinuity({ rootDir, area, now = new Date().toISOString(),
+   gitCommonDir } = {}, dependencies = {}) {
+   const local = (dependencies.inspectLocal ?? inspectEffectiveArchitectureDecisions)({ rootDir, area, now });
++  // C73 G1 (C62/C29/C50 preflight part): a blocked local source ends the composition as "unresolved" whatever the other sources say (its own findings stand before the generic code), so the
++  // organization feed and the waivers, the slow reads every child preflight paid for, are not read. The answer is byte-identical to the full composition's.
++  if (local?.status === "blocked" && local.area === area) {
++    return composeArchitectureDecisionContinuity({ local, inherited: { status: "ready", decisions: [], sourceBindings: [], findings: [] }, area });
++  }
+   const inherited = (dependencies.inspectInherited ?? inspectConfiguredOrganizationArchitectureSources)({
+     rootDir, now, gitCommonDir,
+   });
+diff --git a/plugins/pipeline-core/lib/architecture-decision-continuity.test.mjs b/plugins/pipeline-core/lib/architecture-decision-continuity.test.mjs
+index 035e776e4..ca28a0b58 100644
+--- a/plugins/pipeline-core/lib/architecture-decision-continuity.test.mjs
++++ b/plugins/pipeline-core/lib/architecture-decision-continuity.test.mjs
+@@ -164,3 +164,17 @@ test("C63: blocked composition surfaces blocking findings ahead of legacy/adviso
+   assert.equal(blocked.findings.at(-1).code, "source-unresolved");
+   assert.equal(blocked.findings.length, 7, "6 local findings + trailing source-unresolved");
+ });
++
++// C73 G1 item 9 (C62/C29/C50 preflight part; AC-264 closest accepted criterion): every child preflight paid the whole read for an answer a blocked local source had already decided.
++test("C73 G1: a blocked local source ends in the unresolved composition without reading the organization feed or the waivers; any other local still reads both", () => {
++  const reads = { inherited: 0, waivers: 0 };
++  const dependencies = (localView) => ({ inspectLocal: () => localView, inspectInherited: () => { reads.inherited += 1; return inherited; },
++    inspectWaivers: () => { reads.waivers += 1; return { status: "ready", waivers: [], findings: [] }; } });
++  const blockedLocal = { ...local, status: "blocked", projectionSha256: null, findings: [{ code: "DDB-REFERENCE-DRIFT", path: "docs/adr/0007.json" }] };
++  const answer = inspectArchitectureDecisionContinuity({ rootDir: "/nowhere", area: "pipeline-core" }, dependencies(blockedLocal));
++  assert.deepEqual(reads, { inherited: 0, waivers: 0 }, "the slow sources are not read");
++  assert.deepEqual(answer, composeArchitectureDecisionContinuity({ local: blockedLocal, inherited, area: "pipeline-core" }), "the answer is byte-identical to the full composition's");
++  assert.equal(answer.code, "ARCH-CONTINUITY-SOURCE-UNRESOLVED");
++  assert.equal(inspectArchitectureDecisionContinuity({ rootDir: "/nowhere", area: "pipeline-core" }, dependencies(local)).status, "ready");
++  assert.deepEqual(reads, { inherited: 1, waivers: 1 });
++});
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+index 1114f8387..d0df7dd2f 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+@@ -108,6 +108,11 @@ function subagentStopAlreadyObserved({ commonDir, state }) {
+   return false;
+ }
+ 
++/** C73 G1: whether the stop outcome of this dispatch, written at or after `sinceMs`, already records a host commit (a replayed stop is then no second delivery). Any fault reads as "no". */
++function hostCommitRecordedFor(commonDir, dispatchId, sinceMs) {
++  try { return typeof dispatchId === "string" && readNativeGoldfishStopOutcome({ commonDir, dispatchId, after: new Date(sinceMs).toISOString() })?.status === "authored-commit-recorded"; } catch { return false; }
++}
++
+ // Claude SubagentStop completion of an explicit background dispatch (completionRoute "subagent-stop"). The stop input
+ // carries no tool_use_id, so the launching call is resolved from the child's own meta file, exactly as
+ // resolveParentDispatchToolUseId does in hooks/guard-dispatch-budget.mjs (re-stated here: lib never imports hooks).
+@@ -342,11 +347,13 @@ function recordSubagentStopOutcome({ stop, dispatch, unresolved }, result, input
+     if (!stop && !dispatch) {
+       // AC-164: a marked Goldfish stop whose pending state could not be resolved still leaves its code, keyed by session and agent.
+       const key = stopHash("sha256").update(`${unresolved.sessionId}\0${unresolved.agentId}`).digest("hex").slice(0, 32);
++      // C73 G1 (item 8): the unresolved stop keeps the hand-back too (bounded, only a contract naming this dispatch), so the recovery needs no hand-copied file.
++      const handback = typeof unresolved.dispatchId === "string" ? stopHandbackText(input, unresolved.dispatchId) : null;
+       stopMkdir(directory, { recursive: true, mode: 0o700 });
+       stopWrite(join(directory, `stop-failure-${key}.json`), `${JSON.stringify({ schema: SUBAGENT_STOP_FAILURE_SCHEMA,
+         dispatchId: unresolved.dispatchId, toolUseId: null, status: result?.status ?? null, code: result?.code ?? null, stage: null,
+         reason: typeof unresolved.reason === "string" ? unresolved.reason : null, commit: null,
+-        ...(sanitizeStopFailureLock(unresolved.lock) ? { lock: sanitizeStopFailureLock(unresolved.lock) } : {}), observedAt: new Date().toISOString() })}\n`, { mode: 0o600 });
++        ...(sanitizeStopFailureLock(unresolved.lock) ? { lock: sanitizeStopFailureLock(unresolved.lock) } : {}), ...(handback === null ? {} : { handback }), observedAt: new Date().toISOString() })}\n`, { mode: 0o600 });
+       return;
+     }
+     if (result?.status === "authored-commit-recorded") {
+@@ -372,6 +379,15 @@ function recordSubagentStopOutcome({ stop, dispatch, unresolved }, result, input
+   } catch { /* diagnostic only */ }
+ }
+ 
++/**
++ * C73 G1 (CX14d): the one writer for a stop the hook ends before the finalizer runs (the by-reference Codex briefing whose file changed): the same code-only stop-failure record an
++ * unresolvable stop leaves, keyed by session and agent, with the cause as its reason and the hand-back the worker returned. Never throws.
++ */
++export function recordUnresolvedNativeGoldfishStop({ commonDir, input, dispatchId, result, reason } = {}) {
++  recordSubagentStopOutcome({ unresolved: { commonDir, sessionId: input?.session_id, agentId: input?.agent_id, dispatchId: typeof dispatchId === "string" ? dispatchId : null,
++    reason: typeof reason === "string" ? reason : null, lock: null } }, result, input);
++}
++
+ // AC-164: the closed, bounded `detail` of a stop-failure result and record. Strings are short slugs (<= 200), path lists hold at
+ // most 5 repository-relative paths, counts are small integers; anything else is dropped, so no host path and no raw exception
+ // text can travel. Exported for the hook reader, which sanitizes again on read.
+@@ -469,10 +485,11 @@ const withDetail = (result, detail) => { const clean = sanitizeStopFailureDetail
+ 
+ // AC-164: a SubagentStop whose pending state cannot be resolved is a MARKED Goldfish's only when the child itself carries the
+ // host-return contract (in its last message or in its own SubagentHandback); an unmarked child never leaves a record.
+-function markedStopContract(input) {
++// C73 G1: a Codex worker has no SubagentHandback transcript, so its stop reads only the last message (`viaHandback: false`).
++function markedStopContract(input, { viaHandback = true } = {}) {
+   const texts = [];
+   if (typeof input.last_assistant_message === "string") texts.push(input.last_assistant_message);
+-  try { const handback = readSubagentHandbackMessage(input); if (handback.ok) texts.push(handback.message); } catch { /* none */ }
++  if (viaHandback) try { const handback = readSubagentHandbackMessage(input); if (handback.ok) texts.push(handback.message); } catch { /* none */ }
+   for (const text of texts) {
+     if (!text.includes(NATIVE_GOLDFISH_RETURN_SCHEMA)) continue;
+     let dispatchId = null;
+@@ -716,7 +733,17 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
+     observation = observeClaudeSubagentStop(input, pending, diagnostic.stop);
+   } else if (runner === "codex" && input.hook_event_name === "SubagentStop") {
+     pending = readNativeCodexPending({ commonDir, input });
+-    if (!pending.ok) return fail("NGHF-PENDING-UNAVAILABLE", "not-applicable");
++    if (!pending.ok) {
++      // C73 G1 (CX14b/CX14d): the silent branch. A marked worker (its last message carries the return contract) whose pending state cannot be read leaves the same record a Claude stop
++      // leaves, with the read cause; an unmarked worker, and the replay of a stop that already committed (its pending state is consumed), leave nothing.
++      const marked = markedStopContract(input, { viaHandback: false });
++      if (marked && !hostCommitRecordedFor(commonDir, marked.dispatchId, 0)) diagnostic.unresolved = { commonDir, sessionId: input.session_id, agentId: input.agent_id, dispatchId: marked.dispatchId, reason: pendingReadReason(pending), lock: null };
++      return fail("NGHF-PENDING-UNAVAILABLE", "not-applicable");
++    }
++    // A replayed Codex stop (the Codex route keeps no observation receipt to scan) finds this dispatch's committed stop outcome: it is no second delivery and leaves no record.
++    if (hostCommitRecordedFor(commonDir, pending.state.binding?.dispatchId, Number(pending.state.createdAtMs) || 0)) return fail("NGHF-RECEIPT-EXISTS", "not-applicable");
++    // C73 G1 (CX14b): the Codex route never set `diagnostic.stop`, so no failure after a good pending read (invalid return, admission, commit exception) wrote a stop-failure record.
++    diagnostic.stop = { commonDir, state: pending.state, viaHandback: false };
+     observation = observeCodexGoldfishReturn(input, pending.state);
+   } else return fail("NGHF-NOT-APPLICABLE", "not-applicable");
+ 
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
+index 4c31938ae..7399b666c 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
+@@ -116,6 +116,8 @@ function spawnHandbackHook(root, input, { raw = null, env = {} } = {}) {
+     env: { ...process.env, CLAUDE_PROJECT_DIR: root, ...env }, encoding: "utf8" });
+   return { status: run.status, stdout: run.stdout, stderr: run.stderr };
+ }
++// C73 G1: a Codex worker's SubagentStop as the hook receives it (the worker bound at SubagentStart as session-codex / agent-1; the hand-back is its last message, no transcript).
++const codexStop = (text, over = {}) => ({ hook_event_name: "SubagentStop", session_id: "session-codex", agent_id: "agent-1", agent_type: "worker", model: "gpt-6-luna", last_assistant_message: text, ...over });
+ const cutReturn = (binding, over = {}) => { const full = finalText(binding, over); return full.slice(0, full.indexOf(",\"changedPaths\"")); };
+ const handbackWriteMeta = (ctx, agentType = "goldfish-implementor") => ctx.writeMeta("agent-bg", { spawnDepth: 1, agentType, toolUseId: "tool-claude" });
+ const refusalFiles = (commonDir) => diagEntries(commonDir).filter((name) => name.startsWith("handback-refusals-"));
+@@ -1577,6 +1579,62 @@ const cases = [
+     assert.equal(write("NGHF76-D", own, { status: "recovery-required", code: "NATIVE-HOST-COMMIT-PATH-MISMATCH" }), null, "only a checkpoint outcome keeps a hand-back (a failed stop has its stop-failure record)");
+     assert.equal(write("NGHF76-E", [42, own.replace("NGHF76-D", "NGHF76-E")]), own.replace("NGHF76-D", "NGHF76-E"), "the first valid candidate counts");
+   }, "claude", 1, "goldfish-implementor", { background: true }) },
++  // NGHF77-NGHF80 -- C73 G1 (AC-264 closest accepted criterion; CX14b, CX14d, CX14a): a Codex stop that does not commit leaves a record with its cause and its hand-back, on EVERY branch.
++  // The Codex route set no `diagnostic.stop`, so no failure after a good pending read (invalid return, admission, commit exception) wrote a stop-failure record, and an unreadable
++  // pending state returned silently; the recover plan then said "the stop left no diagnostic". Journeys run through the real SubagentStop hook process with a Codex-shaped stop input.
++  { id: "NGHF77", name: "C73 G1 CX14b: through the real Codex hook a stop that does not commit leaves a stop-failure record (cause, hand-back) and a stop outcome, and the wait answers stop-failed with the one recovery line", run: () => fixture((ctx) => {
++    const { root, commonDir, binding } = ctx;
++    writeFileSync(join(root, "src/extra.mjs"), "export const extra=1;\n");
++    const text = finalText(binding), run = spawnStopHook(ctx, { runner: "codex", plant: false, over: codexStop(text) });
++    assert.equal(run.status, 0, run.stderr);
++    const records = diagEntries(commonDir).filter((name) => name.startsWith("stop-failure-"));
++    assert.equal(records.length, 1, `one record: ${diagEntries(commonDir)} / ${run.stderr}`);
++    const recorded = JSON.parse(readFileSync(join(diagDir(commonDir), records[0]), "utf8"));
++    assert.equal(recorded.dispatchId, binding.dispatchId);
++    assert.match(recorded.code, /PATH-MISMATCH/u);
++    assert.equal(recorded.handback, text, "the hand-back rides in the record (CX14c, B1)");
++    assert.match(run.stderr, /PATH-MISMATCH/u);
++    let t = 0;
++    const waited = waitForHostCommit({ root, dispatch: binding.dispatchId, after: new Date(0).toISOString(), timeoutSeconds: 1 }, { commonDir, now: () => t, pause: (ms) => { t += ms; } });
++    assert.equal(waited.result.status, "stop-failed", JSON.stringify(waited.result));
++    assert.match(waited.result.recovery, /goldfish-host-commit-recover\.mjs' plan --root /u);
++  }, "codex", 2) },
++  { id: "NGHF78", name: "C73 G1 CX14d: a marked Codex stop whose pending state cannot be read leaves a record with the read cause, the dispatch id and the hand-back (and a stop outcome); an unmarked stop leaves nothing", run: () => fixture((ctx) => {
++    const { commonDir, binding } = ctx, text = finalText(binding);
++    const run = spawnStopHook(ctx, { runner: "codex", plant: false, over: codexStop(text, { agent_id: "agent-unbound" }) });
++    assert.equal(run.status, 0, run.stderr);
++    const records = diagEntries(commonDir).filter((name) => name.startsWith("stop-failure-"));
++    assert.equal(records.length, 1, `${diagEntries(commonDir)} / ${run.stderr}`);
++    const recorded = JSON.parse(readFileSync(join(diagDir(commonDir), records[0]), "utf8"));
++    assert.deepEqual([recorded.code, recorded.dispatchId, recorded.handback], ["NGHF-PENDING-UNAVAILABLE", binding.dispatchId, text]);
++    assert.match(recorded.reason, /^NGHS-CODEX-/u, "the cause of the unreadable state is named");
++    assert.equal(diagEntries(commonDir).filter((name) => name.startsWith("stop-outcome-")).length, 1, "the waiter finds the stop");
++    const before = diagEntries(commonDir).join();
++    assert.equal(spawnStopHook(ctx, { runner: "codex", plant: false, over: codexStop("Done, nothing to hand back.", { agent_id: "agent-other" }) }).status, 0);
++    assert.equal(diagEntries(commonDir).join(), before, "an unmarked worker stop leaves nothing");
++  }, "codex", 2) },
++  { id: "NGHF79", name: "C73 G1 CX14d: a replayed Codex stop after the committed one (its pending state is consumed) leaves no stop-failure record and does not change the committed stop outcome", run: () => fixture((ctx) => {
++    const { root, commonDir, binding, dependencies } = ctx, text = finalText(binding);
++    const done = finalizeNativeGoldfishHostReturn({ runner: "codex", root, input: codexStop(text) }, dependencies);
++    assert.equal(done.status, "authored-commit-recorded", JSON.stringify(done));
++    writeNativeGoldfishStopOutcome({ commonDir, dispatchId: binding.dispatchId, result: done, message: "committed" });
++    const outcome = () => stopOutcomeExports.readNativeGoldfishStopOutcome({ commonDir, dispatchId: binding.dispatchId, after: new Date(0).toISOString() });
++    const first = outcome();
++    assert.equal(spawnStopHook(ctx, { runner: "codex", plant: false, over: codexStop(text) }).status, 0);
++    assert.deepEqual(diagEntries(commonDir).filter((name) => name.startsWith("stop-failure-")), [], "a replay is no failure");
++    assert.deepEqual(outcome(), first);
++    assert.equal(first.status, "authored-commit-recorded");
++  }, "codex", 2) },
++  { id: "NGHF80", name: "C73 G1 CX14d: the pointer-briefing stop (NGHF-BRIEFING-FILE-CHANGED) leaves a stop-failure record through the one exported writer, and the hook calls it on that branch", run: () => fixture(({ commonDir, binding }) => {
++    assert.equal(typeof finalizerExports.recordUnresolvedNativeGoldfishStop, "function");
++    const text = finalText(binding);
++    finalizerExports.recordUnresolvedNativeGoldfishStop({ commonDir, input: codexStop(text), dispatchId: binding.dispatchId, result: { status: "recovery-required", code: "NGHF-BRIEFING-FILE-CHANGED" }, reason: "briefing-file-changed" });
++    const [name] = diagEntries(commonDir).filter((entry) => entry.startsWith("stop-failure-"));
++    const recorded = JSON.parse(readFileSync(join(diagDir(commonDir), name), "utf8"));
++    assert.deepEqual([recorded.code, recorded.dispatchId, recorded.reason, recorded.handback], ["NGHF-BRIEFING-FILE-CHANGED", binding.dispatchId, "briefing-file-changed", text]);
++    const hook = readFileSync(hookScript, "utf8"), branch = hook.slice(hook.indexOf("if (changedBriefing)"), hook.indexOf("else try {"));
++    assert.match(branch, /recordUnresolvedNativeGoldfishStop\(/u, "the hook's changed-briefing branch records the stop");
++  }, "codex", 2) },
+ ];
+ 
+ const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-stop-pair.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-stop-pair.test.mjs
+index 1d33975cf..795125947 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-stop-pair.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-stop-pair.test.mjs
+@@ -635,6 +635,17 @@ const cases = [
+     assert.match(message, /Recover that sibling first/u, message);
+     assert.match(message, new RegExp(`host commit of ${siblingId} \\(host commit 0123456789abcdef\\)`, "u"), message);
+   } },
++  // C73 G1 item 7 (B25 rest; AC-264 closest accepted criterion): the same order for native-concurrent-unowned-head: this dispatch's recovery plan, then the targeted retire, and the
++  // registry-wide heal last (and only as the last resort). Any other cause names no heal at all, so there is nothing to reorder there.
++  { id: "WG1-HEAL", name: "C73 G1: the heal sentence of native-concurrent-unowned-head names this dispatch's recovery plan and the targeted retire before the registry-wide heal; another cause names no heal", run: () => {
++    const message = nativeGoldfishHookMessage({ status: "failed", code: "NGHF-COMMIT-EXCEPTION", dispatchId: "C73-OWN", causeReason: "native-concurrent-unowned-head" }, { root: "/project" });
++    const recover = message.indexOf("goldfish-host-commit-recover.mjs plan --root <root> --dispatch-id C73-OWN ");
++    const retire = message.indexOf("session-authority-repair.mjs retire-settled-members --root <root> --reason \"<why>\" --dispatch-id <sibling dispatch id>");
++    const heal = message.indexOf("routine-repair.mjs run heal");
++    assert.ok(recover >= 0 && retire > recover && heal > retire, `recovery plan, then the targeted retire, then the registry-wide heal: ${message}`);
++    assert.match(message, /last resort/u, message);
++    assert.equal(nativeGoldfishHookMessage({ status: "failed", code: "NGHF-COMMIT-EXCEPTION", dispatchId: "C73-OWN", causeReason: "some-other-cause" }, { root: "/project" }).includes("routine-repair.mjs run heal"), false);
++  } },
+ ];
+ 
+ const fd =process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+diff --git a/plugins/pipeline-core/lib/pipeline-start-preflight-core.mjs b/plugins/pipeline-core/lib/pipeline-start-preflight-core.mjs
+index db1dc13d1..da0234a82 100644
+--- a/plugins/pipeline-core/lib/pipeline-start-preflight-core.mjs
++++ b/plugins/pipeline-core/lib/pipeline-start-preflight-core.mjs
+@@ -219,21 +219,23 @@ export function modelRoleBootstrapField(value) {
+   const code = typeof value?.code === "string" ? value.code : MODEL_ROLE_BOOTSTRAP_UNAVAILABLE_CODE;
+   // C73 S5b: a pending human confirmation is not a refusal. It leads with its status, says who confirms and which command shows the one attended command, and keeps the machine code last.
+   if (code === "MODEL-ROLE-BOOTSTRAP-HUMAN-CONFIRMATION-REQUIRED" && value?.status === "confirmation-required") {
+-    return { status: "pending-confirmation", informational: true, confirmedBy: "human",
+-      notice: "the human confirms the model mapping once per session in an attended terminal; this blocks nothing in a ready preflight and an agent cannot answer it. Run the command: it prints the one attended command, with this session's id, for the human to run",
++    return { notice: "Notice, no action needed: the human confirms the model mapping once per session in an attended terminal; this blocks nothing in a ready preflight and an agent cannot answer it. Run the command: it prints the one attended command, with this session's id, for the human to run",
++      status: "pending-confirmation", informational: true, confirmedBy: "human",
+       command: "node <plugin-root>/scripts/model-role-bootstrap.mjs --repo-root <project-root> --runner <codex|claude>", code };
+   }
++  // C73 G1 (CX23): a policy-required field leads with its notice ("Notice, no action needed"), so a worker reading the printed line meets that before the -REQUIRED code. The code is kept: consumers key on it.
++  const policyRequired = code === "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED";
+   return {
++    ...(policyRequired ? { notice: "Notice, no action needed: expected where the model route is configured in pipeline.user.yaml and each dispatch names its model; it blocks nothing and needs no action unless a role has no route there" } : {}),
+     status: MODEL_ROLE_BOOTSTRAP_PASSTHROUGH_STATUSES.has(value?.status) ? value.status : "unavailable",
+     code,
+     // W2: a policy-required refusal states how to fix it instead of leaving the session to guess.
+     // C73 S5b: a repository without its first commit is not a missing git; the bootstrap's own sentence travels with the code.
+     ...(code === "MODEL-ROLE-BOOTSTRAP-NO-COMMIT-YET" && typeof value?.notice === "string" ? { informational: true, notice: value.notice } : {}),
+-    ...(code === "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED"
++    ...(policyRequired
+       ? { nextAction: "Set the model and effort for this role in pipeline.user.yaml (model routing), or run node scripts/model-role-bootstrap.mjs in the plugin root to see the policy it requires, then rerun the preflight.",
+         // C72 W1-I (C13): an expected status where the route is configured in pipeline.user.yaml and the dispatch names its model: read it as information, not as a failure.
+-        informational: true,
+-        notice: "expected where the model route is configured in pipeline.user.yaml and each dispatch names its model; it blocks nothing and needs no action unless a role has no route there" }
++        informational: true }
+       : {}),
+   };
+ }
+@@ -252,7 +254,7 @@ function refuseUnboundChild(attached, args) {
+   // Presence only, never the ids themselves.
+   const seen = (key) => (args?.env?.[key] === undefined ? "absent" : "present");
+   return { ...attached, status: "child-identity-unbound",
+-    childIdentity: { code: "MODEL-ROLE-SESSION-IDENTITY-CONFLICT", nextAction: `This ${role} runs without a bound session identity (CODEX_SESSION_ID ${seen("CODEX_SESSION_ID")}, CODEX_THREAD_ID ${seen("CODEX_THREAD_ID")}): stop and do not write anything. A coordinator re-bootstrap cannot change a child's environment, so re-running the bootstrap or dispatching the same prepared slice again repairs nothing. The coordinator releases this slice (node <plugin-root>/scripts/slice-queue.mjs cancel <slice> --started --reason "<why>" --class wrong-premise) and prepares it again as <slice>-r2, which starts a new child with a fresh environment; if that child stops the same way, the coordinator reports this refusal to the PO.` } };
++    childIdentity: { code: "MODEL-ROLE-SESSION-IDENTITY-CONFLICT", nextAction: `This ${role} runs without a bound session identity (CODEX_SESSION_ID ${seen("CODEX_SESSION_ID")}, CODEX_THREAD_ID ${seen("CODEX_THREAD_ID")}): stop and do not write anything. A coordinator re-bootstrap cannot change a child's environment, so re-running the bootstrap or dispatching the same prepared slice again repairs nothing. The coordinator releases this slice (node <plugin-root>/scripts/slice-queue.mjs cancel <slice> --started --reason "<why>" --class wrong-premise) and prepares it again as <slice>-r2, which starts a new child with a fresh environment; if that child stops the same way, the coordinator reports this refusal to the PO. For the second identical identity stop of the same slice (the -r2 child, or any later one): stop repairing, because a new coordinator session does not help, there is no Goldfish exemption to ask for or grant, and dispatching again repairs nothing; report this refusal (code MODEL-ROLE-SESSION-IDENTITY-CONFLICT, the runner and the presence lines above) to the PO as a Pipeline defect report, then end cleanly.` } };
+ }
+ 
+ /**
+diff --git a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs
+index e98734705..a11e100e7 100644
+--- a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs
++++ b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs
+@@ -23,16 +23,18 @@
+  * and verified by the orchestrator, and labelled as NOT host-observed evidence (`record.hostObserved: false`); a v4
+  * authored-commit record without host observation stays refused by the writer. Plan binds HEAD, the paths and both inputs
+  * into `planSha256`, so a moved HEAD or a changed input makes `apply` refuse before any commit.
++ * C73 G1: with `--briefing` and no `--handback`, the hand-back the dispatch's own stop recorded (its stop-failure record, or the checkpoint's stop-outcome record) stands in:
++ * plan names `handbackSource: "recorded-by-the-stop"` and writes nothing, apply writes it to scratch/handback-<id>.txt (never over a differing file). Nothing recorded keeps GHCR-HANDBACK-REQUIRED.
+  */
+ import { createHash } from "node:crypto";
+ import { spawnSync } from "node:child_process";
+ import { mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+-import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
++import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+-import { clearNativeGoldfishStopFailures, readNativeGoldfishStopFailure } from "../lib/native-goldfish-host-finalizer.mjs";
++import { clearNativeGoldfishStopFailures, readNativeGoldfishStopFailure, readNativeGoldfishStopHandback } from "../lib/native-goldfish-host-finalizer.mjs";
+ import { runningGoldfishDispatches, scopesTouch } from "../lib/running-goldfish-scope.mjs";
+-import { hostCommitWaitCommand, readNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
++import { hostCommitWaitCommand, readNativeGoldfishStopOutcome, readNativeGoldfishStopOutcomeHandback } from "../lib/native-goldfish-stop-outcome.mjs";
+ import { attestedInputPath, readAttestedBriefingBlock, runAttestedRequest } from "./dispatch-record-write.mjs";
+ import { integratedResultCovers } from "./agy-native-integrate.mjs";
+ import { retireDispatchMember } from "../lib/routine-repair.mjs";
+@@ -233,11 +235,21 @@ function commandLine(verb, root, options, dispatchId, extra = []) {
+   return ["node", SELF, verb, "--root", root, ...flags].map(shellWord).join(" ");
+ }
+ 
++/**
++ * C73 G1 (CX14c, B1 rest): the hand-back text the dispatch's own latest stop recorded: the checkpoint's stop-outcome record (a checkpoint writes no stop-failure record), else the newest
++ * stop-failure record, each bound to the dispatch and to this attempt (not older than the pending state). Null when none was recorded.
++ */
++function recordedHandback(commonDir, dispatchId) {
++  const created = Math.max(0, ...readPendingBindings(commonDir).filter((p) => p.dispatchId === dispatchId).map((p) => p.createdAtMs));
++  const after = new Date(created).toISOString();
++  return readNativeGoldfishStopOutcomeHandback({ commonDir, dispatchId, after }) ?? readNativeGoldfishStopHandback({ commonDir, dispatchId, after });
++}
++
+ /**
+  * The record route's inputs: the generated briefing (its host-commit block is the dispatch binding) and the Goldfish's returned
+  * text. Both are read and digested here so that plan binds them; nothing is written. Returns null when neither flag is given.
+  */
+-function loadRecordInputs(root, options, refusals) {
++function loadRecordInputs(root, options, refusals, commonDir = null) {
+   if (!options.briefing && !options.handback) return null;
+   const read = (value, label, flag) => {
+     let rel;
+@@ -268,7 +280,21 @@ function loadRecordInputs(root, options, refusals) {
+     return null;
+   }
+   if (!DISPATCH_ID.test(block.dispatchId)) { refusals.push(refuse("GHCR-DISPATCH-ID", "the briefing's dispatch id is not a safe token", "pass the briefing exactly as generated")); return null; }
+-  if (!options.handback) {
++  // C73 G1: the command plan prints names the conventional file (`--handback scratch/handback-<id>.txt`) before apply has written it; that one missing name is the recorded route too.
++  const conventional = `scratch/handback-${block.dispatchId}.txt`;
++  const namesMissingConventional = typeof options.handback === "string" && options.handback.replaceAll("\\", "/") === conventional && !(() => { try { return statSync(join(root, conventional)).isFile(); } catch { return false; } })();
++  if (!options.handback || namesMissingConventional) {
++    // C73 G1 (CX14c, B1 rest): the hand-back the dispatch's own stop recorded stands in for the file; plan names the source and writes nothing (apply writes the file).
++    const rel = conventional, recorded = commonDir ? recordedHandback(commonDir, block.dispatchId) : null;
++    if (recorded !== null) {
++      let existing = null;
++      try { existing = readFileSync(join(root, rel)); } catch { existing = null; }
++      if (existing !== null && sha(existing) !== sha(recorded)) {
++        refusals.push(refuse("GHCR-HANDBACK-FILE-EXISTS", `${rel} already holds other text than the hand-back the stop recorded, and it is never overwritten`, `pass --handback ${rel} to use that file as it is, or move it away and plan again`));
++        return null;
++      }
++      return { block, briefing: { rel: briefing.rel, sha256: briefing.sha256 }, handback: { rel, sha256: sha(recorded), form: readHandbackForm(recorded).form, recorded: true } };
++    }
+     refusals.push(refuse("GHCR-HANDBACK-REQUIRED", "the typed record binds the text the Goldfish returned",
+       `write that text to scratch/handback-${block.dispatchId}.txt and add --handback scratch/handback-${block.dispatchId}.txt: ${commandLine("plan", root, { ...options, handback: `scratch/handback-${block.dispatchId}.txt` }, block.dispatchId)}`));
+     return null;
+@@ -288,7 +314,7 @@ export function plan(options) {
+   const headSha = head.out.trim();
+ 
+   // Source: the briefing (record route), else the pending binding while it exists, else the explicit flags.
+-  const inputs = loadRecordInputs(root, options, refusals);
++  const inputs = loadRecordInputs(root, options, refusals, commonDir);
+   const pendings = readPendingBindings(commonDir);
+   let candidates = options.dispatchId ? pendings.filter((p) => p.dispatchId === options.dispatchId) : pendings;
+   let stop = null;
+@@ -447,6 +473,7 @@ export function plan(options) {
+   if (inputs) {
+     result.checkFiles = checkFiles;
+     result.briefing = inputs.briefing.rel; result.handback = inputs.handback.rel; result.handbackForm = inputs.handback.form;
++    if (inputs.handback.recorded) result.handbackSource = "recorded-by-the-stop";
+     result.briefedCandidate = inputs.block.candidateCommit;
+     // hostObserved is the typed statement that no host observation backs this commit; the record carries the same label.
+     result.record = { kind: "orchestrator-attested", hostObserved: false, target: recordTarget };
+@@ -478,6 +505,18 @@ export function plan(options) {
+   return result;
+ }
+ 
++/** C73 G1: writes the recorded hand-back to the path plan named. Returns a refusal, or null when the file now holds exactly the recorded text. */
++function writeRecordedHandback(planned) {
++  const text = recordedHandback(resolveGitCommonDir(planned.root), planned.dispatchId), file = join(planned.root, planned.handback);
++  if (text === null) return refuse("GHCR-HANDBACK-REQUIRED", "the hand-back the stop recorded is gone", "plan again, or pass --handback <file>");
++  let existing = null;
++  try { existing = readFileSync(file); } catch { existing = null; }
++  if (existing !== null) return sha(existing) === sha(text) ? null : refuse("GHCR-HANDBACK-FILE-EXISTS", `${planned.handback} already holds other text than the recorded hand-back`, "plan again");
++  mkdirSync(dirname(file), { recursive: true });
++  writeFileSync(file, text, "utf8");
++  return null;
++}
++
+ /** `deps.retireMember` (tests only): the one seam of the member retire; the default is the single-dispatch retire route of lib/routine-repair.mjs. */
+ export function apply(options, deps = {}) {
+   if (!options.expect || !/^[a-f0-9]{64}$/u.test(options.expect)) {
+@@ -508,6 +547,11 @@ export function apply(options, deps = {}) {
+       refusals: [refuse("GHCR-PLAN-DIGEST-MISMATCH", "HEAD, the paths, the stop-failure record or a briefing/hand-back input changed since plan",
+         `run plan again and use its new planSha256: ${commandLine("plan", planned.root, options, planned.dispatchId)}`)] };
+   }
++  // C73 G1 (CX14c): the plan read the hand-back from the stop's own record; the file the record route reads is written here, never over a differing file.
++  if (planned.handbackSource) {
++    const problem = writeRecordedHandback(planned);
++    if (problem) return { ...planned, status: "refused", code: problem.code, paths: [], refusals: [problem] };
++  }
+   // C28: the dispatch's own commit exists and only the record after it was lost: no commit is made, the record is written for exactly that commit.
+   if (planned.mode === "record-only") return landRecord(planned, planned.commit, { schema: PLAN_SCHEMA, status: "recorded", code: "GHCR-RECORDED", dispatchId: planned.dispatchId, commit: planned.commit,
+     paths: [], stopFailure: planned.stopFailure, messagePath: null, refusals: [] }, deps);
+diff --git a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs
+index f6f3928e2..cb285c1aa 100644
+--- a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs
++++ b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs
+@@ -854,3 +854,57 @@ test("C73 S4b (5): a stop that came from a refused hand-back is named by plan, w
+     try { assert.equal(run(other.root, "plan").json.handbackRefusal, undefined, "a stop that is no hand-back refusal is not labelled one"); } finally { cleanup(other.root); }
+   } finally { cleanup(root); }
+ });
++
++// C73 G1 (AC-264 closest accepted criterion; CX14c, B1 rest): without --handback the plan reads the hand-back the dispatch's own stop recorded (a stop-failure record, or the
++// checkpoint's stop-outcome record), says so, and writes nothing; apply writes that text where the record route reads it. Nothing recorded keeps the typed refusal.
++const RECORDED = JSON.stringify(RETURN);
++const briefingOnly = (root, head) => { recordRoute(root, head, "unused"); rmSync(join(root, "scratch", "handback.txt")); return ["--briefing", "scratch/briefing.md"]; };
++test("C73 G1 CX14c: a stop-failure record's hand-back stands in for --handback: plan names the source and writes nothing, apply writes the file the record route reads", () => {
++  const { root, head } = fixture({ stopOver: { code: "NGHF-COMMIT-EXCEPTION", handback: RECORDED } });
++  try {
++    const flags = briefingOnly(root, head), file = `scratch/handback-${DISPATCH}.txt`;
++    const plan = run(root, "plan", ...flags).json;
++    assert.equal(plan.status, "ready", JSON.stringify(plan));
++    assert.equal(plan.handback, file);
++    assert.equal(plan.handbackSource, "recorded-by-the-stop");
++    assert.equal(existsSync(join(root, file)), false, "plan is read-only");
++    assert.ok(plan.next.includes(file) && plan.next.includes("--handback"), "the printed apply names the file it will write");
++    // The printed command, run verbatim (it names the file before apply has written it), lands the work and writes the file.
++    const verbatim = () => { const r = spawnSync(process.execPath, plan.next.slice(1), { cwd: root, encoding: "utf8" }); return { status: r.status, json: JSON.parse(r.stdout) }; };
++    const applied = verbatim();
++    assert.equal(applied.json.status === "committed" || applied.json.status === "committed-record-failed", true, JSON.stringify(applied.json));
++    assert.equal(readFileSync(join(root, file), "utf8"), RECORDED, "apply wrote exactly the recorded text");
++    assert.equal(JSON.parse(readFileSync(join(root, "scratch", `attested-${DISPATCH}.json`), "utf8")).briefingPath, "scratch/briefing.md");
++    assert.equal(commitCount(root), 2);
++    const named = run(root, "plan", "--dispatch-id", DISPATCH, "--briefing", "scratch/briefing.md", "--handback", file).json;
++    assert.equal(named.handbackSource, undefined, "once the file exists it is read as the named file, the stop's record being cleared");
++    assert.equal(named.handback, file);
++  } finally { cleanup(root); }
++});
++test("C73 G1 CX14c: a checkpoint's recorded hand-back is read too; an explicit --handback wins; a stop with no recorded text still asks for it", () => {
++  const { root, head } = fixture({ stop: false });
++  try {
++    const flags = briefingOnly(root, head), common = join(root, ".git");
++    assert.equal(run(root, "plan", ...flags).json.code, "GHCR-HANDBACK-REQUIRED", "nothing recorded: the typed refusal");
++    writeNativeGoldfishStopOutcome({ commonDir: common, dispatchId: DISPATCH, result: { status: "checkpoint-recorded", code: "NGHF-CHECKPOINT-RESERVATION-LIVE" }, message: "cp", handback: RECORDED });
++    const plan = run(root, "plan", ...flags).json;
++    assert.equal(plan.status, "ready", JSON.stringify(plan));
++    assert.equal(plan.handbackSource, "recorded-by-the-stop");
++    const explicit = run(root, "plan", ...recordRoute(root, head, "typed by hand")).json;
++    assert.equal(explicit.handbackSource, undefined, "the file the caller names is read as before");
++    assert.equal(explicit.handback, "scratch/handback.txt");
++  } finally { cleanup(root); }
++});
++test("C73 G1 CX14c: a differing file already at the conventional hand-back path is never overwritten by the recorded text", () => {
++  const { root, head } = fixture({ stopOver: { code: "NGHF-COMMIT-EXCEPTION", handback: RECORDED } });
++  try {
++    const flags = briefingOnly(root, head), file = join(root, "scratch", `handback-${DISPATCH}.txt`);
++    const plan = run(root, "plan", ...flags).json;
++    writeFileSync(file, "someone's own text\n");
++    const applied = run(root, "apply", ...flags, "--expect-sha256", plan.planSha256).json;
++    assert.equal(applied.status, "refused", JSON.stringify(applied));
++    assert.equal(applied.code, "GHCR-HANDBACK-FILE-EXISTS");
++    assert.equal(readFileSync(file, "utf8"), "someone's own text\n");
++    assert.equal(commitCount(root), 1, "nothing was committed");
++  } finally { cleanup(root); }
++});
+diff --git a/plugins/pipeline-core/scripts/model-role-bootstrap.mjs b/plugins/pipeline-core/scripts/model-role-bootstrap.mjs
+index af245d5dc..cfa2b0863 100644
+--- a/plugins/pipeline-core/scripts/model-role-bootstrap.mjs
++++ b/plugins/pipeline-core/scripts/model-role-bootstrap.mjs
+@@ -37,9 +37,10 @@ export function modelRoleBootstrapCliResult(result) {
+   if (result?.ok) return result;
+   if (result?.fallbackForbidden === true) return result;
+   const shown = { ...result, fallback: "legacy-v3", lifecycleImpact: "none" };
++  // C73 G1 (CX23): the printed line leads with the notice; the machine code stays (consumers key on it).
+   return result?.code === "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED"
+-    ? { ...shown, status: "informational", informational: true,
+-      notice: "expected where the model route is configured in pipeline.user.yaml and each dispatch names its model; it blocks nothing and needs no action unless a role has no route there" }
++    ? { notice: "Notice, no action needed: expected where the model route is configured in pipeline.user.yaml and each dispatch names its model; it blocks nothing and needs no action unless a role has no route there",
++      ...shown, status: "informational", informational: true }
+     : shown;
+ }
+ 
+diff --git a/plugins/pipeline-core/scripts/model-role-bootstrap.test.mjs b/plugins/pipeline-core/scripts/model-role-bootstrap.test.mjs
+index fa8bd59c9..ed7431824 100644
+--- a/plugins/pipeline-core/scripts/model-role-bootstrap.test.mjs
++++ b/plugins/pipeline-core/scripts/model-role-bootstrap.test.mjs
+@@ -530,7 +530,17 @@ test("the usage text states what each exit code of the bootstrap means", () => {
+   assert.match(stderr, /exit 1[^.]*stop/iu);
+ });
+ 
+-assert.equal(cases.length, 25);
++// C73 G1 CX23 (AC-264 closest accepted criterion): the process boundary's informational line leads with the notice and keeps its machine code; this case is the 26th of the suite.
++test("a policy-required readback leads with 'Notice, no action needed' and keeps its code and exit 0", () => {
++  const cli = modelRoleBootstrapCliResult({ ok: false, status: "refused", code: "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED" });
++  assert.equal(Object.keys(cli)[0], "notice");
++  assert.match(cli.notice, /^Notice, no action needed/u);
++  assert.match(cli.notice, /pipeline\.user\.yaml/u);
++  assert.equal(cli.code, "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED");
++  assert.equal(modelRoleBootstrapExitCode(cli), 0);
++});
++
++assert.equal(cases.length, 26);
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs b/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
+index 1ef0d3ad3..dea222989 100644
+--- a/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
+@@ -3286,3 +3286,39 @@ test("C72b O1 B2: the process entry prints that notice to stderr beside the othe
+   assert.match(code, /agyRefreshNotice\(agyStartHint\)/u);
+   assert.match(code, /process\.stderr\.write\(`\$\{agyNotice\}\\n`\)/u);
+ });
++
++// C73 G1 (AC-264 closest accepted criterion; CX20, CX23, item 9): the second identical child-identity stop ends cleanly, the informational model-role fields lead with the notice, and a child's unresolved continuity
++// source stays one compact line.
++test("C73 G1 CX20: the child-identity stop names what the SECOND identical stop of the same slice means: a new coordinator session does not help, no Goldfish exemption, the defect report to the PO, then stop cleanly", () => {
++  for (const role of ["goldfish", "critic"]) {
++    const out = preflightCoreW1i.attachModelRoleBootstrap({ status: "ready", roleScope: { role } }, conflictX1, { rootDir: "/repo", runner: "codex", env: {}, readOnly: true });
++    const text = out.childIdentity.nextAction;
++    assert.match(text, /second identical (?:identity )?stop/iu, role);
++    assert.match(text, /a new coordinator session does not help/iu, role);
++    assert.match(text, /no Goldfish exemption/iu, role);
++    assert.match(text, /defect report/iu, role);
++    assert.match(text, /<slice>-r2/u, `${role}: the first repair stays named`);
++    assert.doesNotMatch(text, /ask (?:the PO )?for (?:a|an) (?:Goldfish )?exemption/iu, role);
++  }
++});
++test("C73 G1 CX23: the informational model-role fields lead with 'Notice, no action needed' (the notice is the first key of the printed field), and no code is renamed", () => {
++  const confirm = preflightCoreW1i.modelRoleBootstrapField({ ok: false, status: "confirmation-required", code: "MODEL-ROLE-BOOTSTRAP-HUMAN-CONFIRMATION-REQUIRED" });
++  const policy = preflightCoreW1i.modelRoleBootstrapField({ status: "refused", code: "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED" });
++  for (const field of [confirm, policy]) {
++    assert.equal(Object.keys(field)[0], "notice", JSON.stringify(field));
++    assert.match(field.notice, /^Notice, no action needed/u);
++    assert.ok(JSON.stringify(field).startsWith('{"notice":"Notice, no action needed'), "the printed line leads with it");
++  }
++  assert.equal(confirm.code, "MODEL-ROLE-BOOTSTRAP-HUMAN-CONFIRMATION-REQUIRED", "the machine code is kept: consumers key on it");
++  assert.equal(policy.code, "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED");
++  assert.match(confirm.notice, /an agent cannot answer/u, "the S5b sentences stay");
++  assert.match(policy.notice, /pipeline\.user\.yaml/u);
++});
++test("C73 G1 item 9: a child role's unresolved continuity source stays one compact status line", () => {
++  const orientation = { status: "blocked", architectureProjection: { findings: Array.from({ length: 40 }, (_, i) => ({ code: "ARCH-CONTINUITY-SOURCE-UNRESOLVED", i })) } };
++  for (const role of ["goldfish", "critic"]) {
++    const scoped = preflightCoreW1i.scopePreflightToRole({ status: "ready", architectureOrientation: orientation, executionBoundary: "default" }, { role });
++    assert.deepEqual(scoped.architectureOrientation, { status: "blocked", withheldForRole: role });
++    assert.ok(JSON.stringify(scoped).length < 700, `${role}: compact`);
++  }
++});
+diff --git a/plugins/pipeline-core/scripts/wait-host-commit.mjs b/plugins/pipeline-core/scripts/wait-host-commit.mjs
+index fe6b387fd..218076841 100644
+--- a/plugins/pipeline-core/scripts/wait-host-commit.mjs
++++ b/plugins/pipeline-core/scripts/wait-host-commit.mjs
+@@ -10,8 +10,9 @@
+  * default time limit; run it a second time on `still-waiting`. After a compaction the launch notice is gone: the dispatch id is in the hand-back, and any time before the child's
+  * stop serves as --after, such as the time the hand-back arrived.
+  *
+- * Status: `committed`, `checkpoint` (a budget checkpoint, nothing committed), `stop-failed` (the stop ended without a commit; it carries `code`, and `extraPaths` / `missingPaths` when the stop's
+- * failure diagnostic of this attempt names them), `still-waiting`, `stalled`, `refused`. A `committed` answer carries `followUps` (C71 O) when the return named items outside the write scope: they are read from the
++ * Runner-neutral (C73 G1): the answer reads the stop records the Claude and the Codex SubagentStop hooks both write, keyed by the dispatch id; run it after any hand-back, whichever runner returned it.
++ * Status: `committed`, `checkpoint` (a budget checkpoint, nothing committed), `stop-failed` (the stop ended without a commit; it carries `code`, `cause` (reason, stage) and `recovery` (the one recovery line), and
++ * `extraPaths` / `missingPaths` when the stop's failure diagnostic of this attempt names them; a stop that left a failure record but no outcome answers it too), `still-waiting`, `stalled`, `refused`. A `committed` answer carries `followUps` (C71 O) when the return named items outside the write scope: they are read from the
+  * committed dispatch record's `host-follow-up` log entries; brief them separately, nothing needs a recovery. C71 O2: the stop outcome carries the same list, which is read first.
+  * `stalled` (C66 WP-4, the one runner-neutral wait): the window ended and the ledger of a session knows this dispatch as launched and not finished, and neither its agent's heartbeat (the budget counter),
+  * its launch, nor --after is newer than the fan-out ledger's stale threshold (DEFAULT_STALE_AFTER_MINUTES). No writer binds an agent counter to a launch today, so the basis is in practice the launch:
+@@ -50,11 +51,28 @@ function landingSteps(root, id) {
+     + `(3) ${scriptCommand("routine-repair.mjs", `run heal --no-goldfish-running --root ${quoted(root)} --reason "<why>"`)} (only when no Goldfish runs; the registry is retained aside, nothing is deleted)`;
+ }
+ 
+-const shownPaths = (paths, count) => `${paths.join(", ")}${Number.isSafeInteger(count) && count > paths.length ? ` (+${count - paths.length} more)` : ""}`;
+-/** C66 S5 C: the paths a stop failure of THIS dispatch and THIS attempt names. The stop-outcome record carries none, so the stop-failure diagnostic is read (bound to the dispatch, and not older than --after). */
+-function failureDifference(commonDir, dispatch, after) {
++/**
++ * C73 G1 (CX14a): the ONE recovery line of a stop that committed nothing, the same on every runner: the recover plan. It finds the hand-back the stop recorded itself (a Codex or Claude worker's
++ * final message), so no file is typed by hand; `--briefing` is the one input left, and with it apply also writes the typed dispatch record.
++ */
++const recoveryLine = (root, id) => scriptCommand("goldfish-host-commit-recover.mjs", `plan --root ${quoted(root)} --dispatch-id ${id} --briefing <the briefing file of this dispatch>`);
++
++/** The newest stop-failure record of THIS dispatch and THIS attempt (bound to the dispatch, not older than --after, and not followed by a recorded host commit), or null. */
++function failureOf(commonDir, dispatch, after) {
+   const record = readNativeGoldfishStopFailure({ commonDir, dispatchId: dispatch, strict: true });
+-  if (record === null || !(Date.parse(record.observedAt) >= Date.parse(after))) return null;
++  return record !== null && Date.parse(record.observedAt) >= Date.parse(after) ? record : null;
++}
++/** The reason and stage a stop failure recorded, or null when it recorded neither. */
++function failureCause(record) {
++  const reason = record?.reason ?? record?.detail?.reason ?? null, stage = record?.stage ?? null;
++  return reason === null && stage === null ? null : { ...(reason === null ? {} : { reason }), ...(stage === null ? {} : { stage }) };
++}
++const causeText = (cause) => (cause === null ? "" : ` Cause: ${[cause.stage ? `stage ${cause.stage}` : null, cause.reason ? `reason ${cause.reason}` : null].filter(Boolean).join(", ")}.`);
++
++const shownPaths = (paths, count) => `${paths.join(", ")}${Number.isSafeInteger(count) && count > paths.length ? ` (+${count - paths.length} more)` : ""}`;
++/** C66 S5 C: the paths a stop failure of THIS dispatch and THIS attempt names. The stop-outcome record carries none, so the stop-failure diagnostic is read. */
++function failureDifference(record) {
++  if (record === null) return null;
+   const { extraPaths, missingPaths, extraCount, missingCount } = record.detail ?? {};
+   if (extraPaths === undefined && missingPaths === undefined) return null;
+   const said = [];
+@@ -79,7 +97,7 @@ function recordedFollowUps(root, dispatch) {
+   } catch { return []; }
+ }
+ 
+-function fromOutcome(outcome, waitedSeconds, root, difference = null) {
++function fromOutcome(outcome, waitedSeconds, root, record = null) {
+   const common = { schema: RESULT_SCHEMA, dispatch: outcome.dispatchId, code: outcome.code, waitedSeconds };
+   if (outcome.status === "authored-commit-recorded") {
+     // C71 O2: the stop outcome carries the committed return's list itself; a record written before that (or one that carries none) falls back to the dispatch record.
+@@ -114,11 +132,21 @@ function fromOutcome(outcome, waitedSeconds, root, difference = null) {
+       + `Landing a complete result, in this order: ${landingSteps(root, id)}. Apply refuses with GHCR-OTHER-GOLDFISH-RUNNING while another write dispatch with an overlapping write scope runs: wait for that dispatch to stop first. A running dispatch with a disjoint write scope does not block the landing.`;
+     return { exitCode: 0, result: { ...common, status: "checkpoint", nextAfter, message: `The child stopped at a budget checkpoint and nothing was committed. Follow the checkpoint route of its hand-back, in this same turn. If you continue this same child, wait for its next stop with --after ${nextAfter}. ${routes} ${outcome.message}`.trim() } };
+   }
++  // C73 G1 (CX14a): every not-committed answer names its cause (from the stop-failure record) and the one recovery line.
++  const cause = failureCause(record), recovery = recoveryLine(root, outcome.dispatchId), extra = { ...(cause === null ? {} : { cause }), recovery };
++  const difference = failureDifference(record);
+   if (difference !== null) {
+     const { said, ...paths } = difference;
+-    return { exitCode: 1, result: { ...common, status: "stop-failed", commit: outcome.commit, ...paths, message: `The stop finished without a recorded host commit (${outcome.code}): ${said}. Follow this recovery before committing anything by hand: ${outcome.message} Recovery, in this order: ${landingSteps(root, outcome.dispatchId)}.`.trim() } };
++    return { exitCode: 1, result: { ...common, status: "stop-failed", commit: outcome.commit, ...paths, ...extra, message: `The stop finished without a recorded host commit (${outcome.code}): ${said}. Follow this recovery before committing anything by hand: ${outcome.message} Recovery, in this order: ${landingSteps(root, outcome.dispatchId)}.`.trim() } };
+   }
+-  return { exitCode: 1, result: { ...common, status: "stop-failed", commit: outcome.commit, message: `The stop finished without a recorded host commit. Follow this recovery before committing anything by hand: ${outcome.message}`.trim() } };
++  return { exitCode: 1, result: { ...common, status: "stop-failed", commit: outcome.commit, ...extra, message: `The stop finished without a recorded host commit.${causeText(cause)} Follow this recovery before committing anything by hand: ${outcome.message} Recovery line: ${recovery}`.trim() } };
++}
++
++/** C73 G1 (CX14a): a stop that left a failure record but no stop outcome (a stop the hook could not name by dispatch) still answers "not committed", with its cause and the one recovery line. */
++function fromFailureRecord(record, root, dispatch, waitedSeconds) {
++  const cause = failureCause(record), recovery = recoveryLine(root, dispatch);
++  return { exitCode: 1, result: { schema: RESULT_SCHEMA, status: "stop-failed", code: record.code, dispatch, waitedSeconds, commit: record.commit, ...(cause === null ? {} : { cause }), recovery,
++    message: `The stop ended and the work is not committed (${record.code}).${causeText(cause)} The stop recorded no outcome, but it left its failure record, and the hand-back when the worker returned one. Recovery line: ${recovery} -- the plan reads the recorded hand-back itself; then apply with the digest it prints. Full order: ${landingSteps(root, dispatch)}.` } };
+ }
+ 
+ // C66 S1 B: how the repair reaches the child on each runner (the runner is the prefix of the session ledger's file name).
+@@ -179,9 +207,12 @@ export function waitForHostCommit({ root, dispatch, after, timeoutSeconds = DEFA
+     const outcome = readNativeGoldfishStopOutcome({ commonDir, dispatchId: dispatch, after });
+     if (outcome !== null) {
+       const failed = !["authored-commit-recorded", "checkpoint-recorded"].includes(outcome.status);
+-      return fromOutcome(outcome, Math.round(elapsed / 1_000), root, failed ? failureDifference(commonDir, dispatch, after) : null);
++      return fromOutcome(outcome, Math.round(elapsed / 1_000), root, failed ? failureOf(commonDir, dispatch, after) : null);
+     }
+     if (elapsed >= timeoutSeconds * 1_000) {
++      // C73 G1 (CX14a): the stop that left a failure record of this attempt but no outcome is "not committed", never "still waiting".
++      const record = failureOf(commonDir, dispatch, after);
++      if (record !== null) return fromFailureRecord(record, root, dispatch, Math.round(elapsed / 1_000));
+       const stalled = stalledAnswer({ commonDir, root, dispatch, after, nowMs: (deps.wallNow ?? Date.now)(), waitedSeconds: Math.round(elapsed / 1_000) });
+       if (stalled !== null) return stalled;
+       // C33-FR1 (T17 (5)): the host's own reading (the commit guard's reader) says whether the child is still recorded as running; either way the recovery is printed.
+diff --git a/plugins/pipeline-core/scripts/wait-host-commit.test.mjs b/plugins/pipeline-core/scripts/wait-host-commit.test.mjs
+index 10950017f..d474d3554 100644
+--- a/plugins/pipeline-core/scripts/wait-host-commit.test.mjs
++++ b/plugins/pipeline-core/scripts/wait-host-commit.test.mjs
+@@ -470,3 +470,39 @@ test("C72b R5 (F1 follow-up): a stop that met a foreign observation names the si
+   const unreadable = nativeGoldfishHookMessage(null, { stopFailure: { ...failure, detail: { reason: "native-concurrent-foreign-observation", errorMessage: "native-concurrent-foreign-observation sibling R9-SIBLING no readable observation record" } }, root: "/r" });
+   assert.match(unreadable, /sibling R9-SIBLING no readable observation record/u);
+ });
++
++// C73 G1 (AC-264 closest accepted criterion; CX14a): the wait is the runner-neutral readback of a hand-back's host commit. A Codex stop that left a stop-failure record but no
++// stop outcome (an unresolved stop) is still answered "not committed", with its cause and the ONE recovery line; a replayed or unrelated record never flips a committed answer.
++const stopFailureRecord = (commonDir, over = {}) => {
++  const dir = join(commonDir, "agent-pipeline", "run", "native-goldfish-host-diagnostics");
++  mkdirSync(dir, { recursive: true });
++  writeFileSync(join(dir, "stop-failure-aaaa1111.json"), `${JSON.stringify({ schema: "pipeline.native-goldfish-host-stop-failure.v1", dispatchId: "fix-1", toolUseId: null, status: "not-applicable",
++    code: "NGHF-PENDING-UNAVAILABLE", stage: null, reason: "NGHS-CODEX-PENDING-MISSING", commit: null, observedAt: "2026-11-10T08:00:30.000Z", ...over })}\n`);
++};
++const waitShort = (commonDir) => waitForHostCommit({ root: "unused", dispatch: "fix-1", after: AFTER, timeoutSeconds: 2 }, { commonDir, ...clock() });
++test("C73 G1 CX14a: a stop-failure record without a stop outcome answers stop-failed with the cause and one recovery line, never still-waiting", () => inside((commonDir) => {
++  stopFailureRecord(commonDir);
++  const { exitCode, result } = waitShort(commonDir);
++  assert.equal(exitCode, 1);
++  assert.equal(result.status, "stop-failed");
++  assert.equal(result.code, "NGHF-PENDING-UNAVAILABLE");
++  assert.equal(result.cause.reason, "NGHS-CODEX-PENDING-MISSING");
++  assert.match(result.recovery, /goldfish-host-commit-recover\.mjs' plan --root .* --dispatch-id fix-1 --briefing/u, "the one line: the plan, which finds the recorded hand-back itself");
++  assert.match(result.message, /not committed/u);
++  assert.match(result.message, /NGHS-CODEX-PENDING-MISSING/u);
++}));
++test("C73 G1 CX14a: a stop-failure record older than --after, another dispatch's, or one beside a committed outcome never answers stop-failed", () => inside((commonDir) => {
++  stopFailureRecord(commonDir, { observedAt: "2026-11-10T07:00:00.000Z" });
++  assert.equal(waitShort(commonDir).result.status, "still-waiting", "an earlier attempt");
++  stopFailureRecord(commonDir, { dispatchId: "fix-2" });
++  assert.equal(waitShort(commonDir).result.status, "still-waiting", "another dispatch");
++  stopFailureRecord(commonDir);
++  committedAt(commonDir);
++  assert.equal(waitShort(commonDir).result.status, "committed", "the committed outcome answers first");
++}));
++test("C73 G1 CX14a: the stop-failed answer of a recorded stop outcome carries the same one recovery line", () => inside((commonDir) => {
++  writeWith(commonDir, { status: "recovery-required", code: "NATIVE-HOST-COMMIT-PATH-MISMATCH", commit: null });
++  const { result } = waitFix(commonDir);
++  assert.equal(result.status, "stop-failed");
++  assert.match(result.recovery, /goldfish-host-commit-recover\.mjs' plan --root .* --dispatch-id fix-1/u);
++}));
