@@ -1,0 +1,1000 @@
+diff --git a/plugins/pipeline-core/lib/close-own-output.mjs b/plugins/pipeline-core/lib/close-own-output.mjs
+new file mode 100644
+index 000000000..3384505fa
+--- /dev/null
++++ b/plugins/pipeline-core/lib/close-own-output.mjs
+@@ -0,0 +1,139 @@
++// SPDX-License-Identifier: SUL-1.0
++// C72 W3-CL2 (the close runs once on Windows and reconciles every open minor; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged).
++// The pieces of `finish-feature --one-shot` that keep one run from needing ten: the identity-drift heal inside the same run (C64a), the close's own output
++// that must never turn its Verify red (C64b), the stale Result digest rebound before the commit is offered (C64c), the checks that belong BEFORE the irreversible
++// close (B23, B29) and the open minors of every Critic round (C70). Pure functions over injected seams; the close keeps every decision of what a stop says.
++import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
++import { join, resolve } from "node:path";
++import { spawnSync } from "node:child_process";
++import { fileURLToPath } from "node:url";
++import { minorsFromVerdictFindings, recordOpenMinors, writeMinorBacklogItems } from "./open-minors.mjs";
++import { securityTriageVerdict } from "./security-completeness-gate.mjs";
++
++const HEX32 = /^[a-f0-9]{32}$/u;
++
++// ---- C64a: the session-authority identity drift is healed once inside the same run, bounded ----------------------------------------------------------
++export const DRIFT_REPAIR_TIMEOUT_MS = 120000;
++const REPAIR_SCRIPT = fileURLToPath(new URL("../scripts/session-authority-repair.mjs", import.meta.url));
++/** A refused step whose typed refusal is SDC-AUTHORITY-CAS with the reason windows-native-identity-drift (decided in session-authority-registry-part-1.mjs). */
++// The typed refusal the coordinator and the State writer print is one JSON object on stdout ({ code, message }, the message being the reason); the plain-text form `SDC-AUTHORITY-CAS: windows-native-identity-drift`
++// is read on stderr. A failed Verify whose output merely MENTIONS the code (a test title, a log line) is neither.
++export const identityDriftIn = (out) => {
++  if (out?.status === 0) return false;
++  let refusal = null; try { refusal = JSON.parse(String(out?.stdout ?? "")); } catch { refusal = null; }
++  if (refusal !== null && typeof refusal === "object") return refusal.code === "SDC-AUTHORITY-CAS" && `${refusal.message ?? ""} ${refusal.reason ?? ""}`.includes("windows-native-identity-drift");
++  return /^(?:Error: )?SDC-AUTHORITY-CAS:? windows-native-identity-drift\b/mu.test(String(out?.stderr ?? ""));
++};
++
++/**
++ * Wraps a command runner: the first step of the run that stops on the identity drift runs `session-authority-repair.mjs heal` once (killed past `timeoutMs`, so a hang is a typed
++ * refusal naming the repair, never a 300-450 s wait) and the step is retried once. A second drift, a refused repair and every other refusal come back as they are, so they stop as today.
++ */
++export function withIdentityDriftHeal(runner, { root, repairScript = REPAIR_SCRIPT, repairRun = null, timeoutMs = DRIFT_REPAIR_TIMEOUT_MS } = {}) {
++  let healed = false;
++  const run = repairRun ?? ((executable, argv, options) => spawnSync(executable, argv, { cwd: root, encoding: "utf8", shell: false, env: { ...process.env, CLAUDE_PROJECT_DIR: root }, ...options }));
++  return (executable, argv) => {
++    const out = runner(executable, argv);
++    if (healed || !identityDriftIn(out)) return out;
++    healed = true;
++    const repaired = run(process.execPath, [repairScript, "heal", "--root", root], { timeout: timeoutMs });
++    if (repaired?.error?.code === "ETIMEDOUT" || (repaired?.status === null && repaired?.signal)) {
++      const error = new Error(`The session-authority repair did not finish within ${Math.round(timeoutMs / 1000)} s (the registry did not settle), so the close stops here instead of waiting on: run node ${repairScript} heal --root ${root} yourself once no Goldfish or other authority operation runs, then rerun the identical command.`);
++      error.code = "ONESHOT-AUTHORITY-REPAIR-TIMEOUT";
++      throw error;
++    }
++    return repaired?.status === 0 ? runner(executable, argv) : out;
++  };
++}
++
++// ---- C64b: the close's own uncommitted output never turns its Verify red ---------------------------------------------------------------------------------
++/** The dirty paths of the work tree, tracked or not (empty when git cannot answer). */
++export function dirtyEntriesOf(runner) {
++  const out = runner("git", ["status", "--porcelain=v1", "--untracked-files=all"]);
++  return out?.status === 0 ? String(out.stdout ?? "").split("\n").filter((line) => line !== "").map((line) => ({ tracked: !line.startsWith("??"), path: line.slice(3) })) : [];
++}
++/** What THIS run wrote: a path dirty now and not at the start, under evidence/, project/ or the feature's result.md. `allOwn` is false while any other path is dirty (nothing is then touched). */
++export function closeOwnOutputPaths({ featureId, atStart, now }) {
++  const before = new Set(atStart.map(({ path }) => path));
++  const isOwnClass = (path) => path.startsWith("evidence/") || path.startsWith("project/") || path === `specs/${featureId}/result.md`;
++  const paths = now.filter(({ path }) => !before.has(path) && isOwnClass(path)).map(({ path }) => path).sort();
++  return { paths, allOwn: now.every(({ path }) => paths.includes(path)) };
++}
++/** Holds exactly the close's own output out of the tree for the Verify (bytes kept, the tracked ones restored to HEAD); `[]` when anything else is dirty. Give them back with putBackOutputs. */
++export function holdCloseOwnOutputs({ runner, root, featureId, atStart }) {
++  const now = dirtyEntriesOf(runner);
++  const { paths, allOwn } = closeOwnOutputPaths({ featureId, atStart, now });
++  if (paths.length === 0 || !allOwn || paths.some((path) => !existsSync(resolve(root, path)))) return [];
++  const held = paths.map((path) => ({ path, bytes: readFileSync(resolve(root, path)) }));
++  for (const { path } of held) { if (now.find((entry) => entry.path === path)?.tracked) runner("git", ["checkout", "--", path]); else rmSync(resolve(root, path), { force: true }); }
++  return held;
++}
++
++// ---- C64c: a stale result.md digest is rebound before the commit is offered -----------------------------------------------------------------------------
++const RECONCILE_PENDING_SCHEMA = "pipeline.continuity-result-reconcile-pending.v1";
++/**
++ * The Result bootstrap's commit. When `commit-pipeline-owned` refuses it (a foreign change is never this), the digest the reconcile was planned against may be stale: the bootstrap plan answers read-only with
++ * `pipeline.continuity-result-reconcile-pending.v1` and the CURRENT reconcile command (pipeline-state-c34-8.mjs, N31r: "its digest and commands can be taken again after a commit"). A different command that
++ * needs no proof input is run once and the commit is tried again; nothing pending, an unreadable answer or the same command leaves the refusal as it is.
++ */
++export function commitWithRebind({ runner, root, commitOwned, reconcile, stages, planArgv }) {
++  const attempt = () => { const committed = runner(process.execPath, [commitOwned, "--root", root, "--agent"]); let receipt = null; try { receipt = JSON.parse(String(committed?.stdout ?? "")); } catch { receipt = null; } return { committed, receipt }; };
++  const first = attempt();
++  if (first.committed?.status === 0 || first.receipt?.status !== "refused" || first.receipt.code === "CPO-FOREIGN-CHANGES") return first;
++  let pending = null; try { const read = runner(process.execPath, planArgv); pending = read?.status === 0 ? JSON.parse(String(read.stdout ?? "")) : null; } catch { pending = null; }
++  const fresh = pending?.schema === RECONCILE_PENDING_SCHEMA ? pending.reconcileCommand : null;
++  if (typeof fresh?.executable !== "string" || !Array.isArray(fresh.argv) || (Array.isArray(fresh.requiredInputs) && fresh.requiredInputs.length > 0) || JSON.stringify(fresh.argv) === JSON.stringify(reconcile?.argv ?? null)) return first;
++  stages.push("result-rebind");
++  const rebound = runner(fresh.executable, fresh.argv);
++  return rebound?.status === 0 ? attempt() : first;
++}
++
++// ---- B23 / B29: what belongs BEFORE the irreversible close --------------------------------------------------------------------------------------------------
++/** B29: the chosen ADR targets of the approved design that are still not materialized (`pendingFn` is pendingChosenAdrMaterialization); an unreadable answer never stops the close. */
++export function adrMaterializationStop({ root, pendingFn, rerun }) {
++  let answer = null; try { answer = pendingFn(root); } catch { answer = null; }
++  if (answer?.ok !== true || !Array.isArray(answer.pending) || answer.pending.length === 0) return null;
++  return { code: "ONESHOT-ADR-CHOSEN-NOT-MATERIALIZED", reason: `${answer.pending.length} ADR${answer.pending.length === 1 ? "" : "s"} the PO chose in the approved design ${answer.pending.length === 1 ? "is" : "are"} not materialized yet: ${answer.pending.join(", ")}.`,
++    repair: `nothing was written; materialize them first${typeof answer.command === "string" ? `: ${answer.command}` : ""}, then rerun the identical command: ${rerun}` };
++}
++/**
++ * B23: the stops that used to appear as the ninth one. A required security capability that cannot run (`planFn` is security-scan's capability plan facts) and a pending triage of the scan
++ * evidence of THIS candidate (the evidence names HEAD's tree; evidence of another candidate says nothing) are named before the Verify, with nothing written. The later checks stay.
++ */
++export function earlyCloseStop({ root, planFn, headTree, rerun }) {
++  let plan = null; try { plan = planFn(root); } catch { plan = null; }
++  if (plan?.active === true && Array.isArray(plan.missing) && plan.missing.length > 0) {
++    const named = plan.missing.map((item) => `${item.capabilityId} (${item.tool ?? "no scanner"}): ${item.reason ?? "it cannot run"}`).join("; ");
++    return { stage: "security-capabilities", code: "ONESHOT-SECURITY-CAPABILITY-MISSING", reason: `${plan.missing.length} required security capabilit${plan.missing.length === 1 ? "y" : "ies"} cannot run, so the security scan of this close would stop: ${named}.`,
++      repair: `nothing was written; install, configure or enable the scanner of each capability named (the security control catalogue requires it), then rerun the identical command: ${rerun}`, extra: { securityCapabilitiesMissing: plan.missing } };
++  }
++  let candidateTree = null; try { candidateTree = JSON.parse(readFileSync(join(root, "evidence/security-latest.json"), "utf8"))?.candidate?.tree ?? null; } catch { candidateTree = null; }
++  if (candidateTree === null || headTree === null || candidateTree !== headTree) return null;
++  let triage = null; try { const verdict = securityTriageVerdict({ projectDir: root }); if (verdict.verdict === "PASS-PENDING-TRIAGE") triage = verdict; } catch { triage = null; }
++  if (triage === null) return null;
++  return { stage: "security-triage", code: "ONESHOT-SECURITY-TRIAGE-PENDING", reason: triage.message.split("\n")[0],
++    repair: `nothing is signed or recorded and no Verify ran: the scan evidence of this very candidate already lists findings without a receipt. Record a receipt for each open finding (it never unblocks a blocking finding), commit only project/security-triage-receipts.json, and leave everything else uncommitted:\n${triage.items.join("\n")}\nthen rerun the identical command: ${rerun}`, extra: { securityTriageOpen: triage.items } };
++}
++
++// ---- C70: the open minors of every Critic round of the feature ------------------------------------------------------------------------------------------
++/** One entry per minor finding of every round of the feature (the round folders, the lineage files and the bound round); an unreadable round is skipped, never a stop. */
++export function openMinorEntriesOfEveryRound({ root, evidenceDir, featureId, bound = null, readResult, controlRoot }) {
++  const listed = (relative) => { try { return readdirSync(resolve(root, relative)); } catch { return []; } };
++  const rounds = new Set(listed(`${evidenceDir}/critic`).filter((name) => HEX32.test(name)));
++  for (const name of listed(evidenceDir).filter((entry) => /^critic-lineage-[a-f0-9]{64}\.json$/u.test(entry))) {
++    let text = ""; try { text = readFileSync(resolve(root, `${evidenceDir}/${name}`), "utf8"); } catch { text = ""; }
++    for (const match of text.matchAll(/"packetId"\s*:\s*"([a-f0-9]{32})"/gu)) rounds.add(match[1]);
++  }
++  if (typeof bound === "string" && HEX32.test(bound)) rounds.add(bound);
++  return [...rounds].sort().flatMap((packetId) => {
++    try {
++      const consumed = readResult({ controlRoot, packetId });
++      return minorsFromVerdictFindings({ featureId, packetId, findings: consumed.result.verdict.findings }).map((entry) => ({ ...entry, reportPath: `${evidenceDir}/critic/${packetId}/report.md` }));
++    } catch { return []; }
++  });
++}
++/** The handover entries and one backlog item per finding id (idempotent: an existing item is skipped by writeMinorBacklogItems). */
++export function recordEveryRoundMinors({ root, handoverPath, entries }) {
++  recordOpenMinors({ root, handoverPath, entries: entries.map(({ reportPath, ...entry }) => entry) });
++  for (const reportPath of [...new Set(entries.map((entry) => entry.reportPath))]) writeMinorBacklogItems({ root, entries: entries.filter((entry) => entry.reportPath === reportPath).map(({ reportPath: ignored, ...entry }) => entry), reportPath });
++}
+diff --git a/plugins/pipeline-core/lib/pins/the-close-runs-once-on-windows.test.mjs b/plugins/pipeline-core/lib/pins/the-close-runs-once-on-windows.test.mjs
+new file mode 100644
+index 000000000..f4f356c14
+--- /dev/null
++++ b/plugins/pipeline-core/lib/pins/the-close-runs-once-on-windows.test.mjs
+@@ -0,0 +1,92 @@
++// SPDX-License-Identifier: SUL-1.0
++// C72 W3-CL2 (AC-264 is the closest existing accepted criterion; PRD and Spec unchanged): lib-level pins of the close that runs once on Windows.
++// A module the change has not created yet is loaded dynamically, so a missing behaviour is an assertion failure, never a load error.
++import assert from "node:assert/strict";
++import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import test from "node:test";
++import { closeSecurityScope, describeCloseSecurityScope } from "../security-close-status.mjs";
++import { SECURITY_TRIAGE_RECEIPTS_PATH, SECURITY_TRIAGE_RECEIPT_SCHEMA, dismissalCheckLines, securityFindingId } from "../security-triage-receipt.mjs";
++
++const ownOutput = async () => { try { return await import("../close-own-output.mjs"); } catch { return {}; } };
++const scratch = () => mkdtempSync(join(tmpdir(), "w3cl2-pin-"));
++const FINDING = { tool: "semgrep", severity: "medium", rule: "pipeline-default-sql-string-build", path: "src/db.js", line: 7, msg: "string-built query" };
++const writeEvidence = (root, findings) => { mkdirSync(join(root, "evidence"), { recursive: true }); writeFileSync(join(root, "evidence/security-latest.json"), `${JSON.stringify({ schema: "pipeline.security-evidence.v1", findings, scanners: [] })}\n`); };
++const writeReceipts = (root, ids) => { mkdirSync(join(root, "project"), { recursive: true }); writeFileSync(join(root, SECURITY_TRIAGE_RECEIPTS_PATH), `${JSON.stringify({ schema: SECURITY_TRIAGE_RECEIPT_SCHEMA, receipts: ids.map((findingId) => ({ findingId, decision: "accepted-with-reason", reason: "the query binds its parameters", recordedAt: "2026-11-29T00:00:00.000Z" })) })}\n`); };
++
++test("W3-CL2 5: a triage receipt whose finding left the current scan is retired, so the dismissal list (and its bound of 8) counts this close only", () => {
++  const root = scratch();
++  try {
++    const kept = securityFindingId(FINDING); const gone = `sf-${"1".repeat(16)}`;
++    writeReceipts(root, [kept, gone]);
++    assert.equal(dismissalCheckLines(root).length, 2, "no scan evidence to compare with: nothing is retired");
++    writeEvidence(root, [FINDING]);
++    const lines = dismissalCheckLines(root);
++    assert.equal(lines.length, 1, "the receipt of the finding that left the scan is retired");
++    assert.ok(lines[0].includes(kept) && !lines.some((line) => line.includes(gone)));
++    writeEvidence(root, []);
++    assert.deepEqual(dismissalCheckLines(root), [], "a scan with no finding at all retires every receipt");
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("W3-CL2 4d: the close reads the v2 exit authority 'v2-security-verdict' as deciding the exit, and only the v1 string as reporting only", () => {
++  const verdict = (exitAuthority) => ({ schema: "pipeline.security-verdict.v2", exitAuthority, controls: [], capabilityOutcomes: { "cap.secrets": "pass" }, plan: { required: ["cap.secrets"], optional: [] }, verdict: { blocking: false } });
++  const v2 = closeSecurityScope(verdict("v2-security-verdict"));
++  assert.equal(v2.v2VerdictReportingOnly, false);
++  assert.match(describeCloseSecurityScope(v2), /the exit is decided by v2-security-verdict(?!, the v2 policy verdict is reporting only)/u);
++  const v1 = closeSecurityScope(verdict("v1-blocking-logic"));
++  assert.equal(v1.v2VerdictReportingOnly, true);
++  assert.match(describeCloseSecurityScope(v1), /reporting only/u);
++});
++
++test("W3-CL2 C64a: the identity-drift heal wraps the runner: one bounded repair, one retry of the step, a second drift stops as today, a repair past its bound is a typed refusal", async () => {
++  const lib = await ownOutput();
++  assert.equal(typeof lib.withIdentityDriftHeal, "function", "close-own-output.mjs exports withIdentityDriftHeal");
++  const drift = { status: 2, stdout: JSON.stringify({ code: "SDC-AUTHORITY-CAS", message: "windows-native-identity-drift" }), stderr: "" };
++  const ok = { status: 0, stdout: "{}", stderr: "" };
++  const make = (steps, repairRun) => lib.withIdentityDriftHeal(() => steps.shift() ?? ok, { root: "/project", repairScript: "/plugin/session-authority-repair.mjs", repairRun, timeoutMs: 5000 });
++  const repairs = [];
++  const healed = make([drift, ok], (exe, argv, options) => { repairs.push({ argv, timeout: options.timeout }); return ok; });
++  assert.equal(healed("node", ["x.mjs"]).status, 0, "the step is retried once after the repair");
++  assert.deepEqual(repairs, [{ argv: ["/plugin/session-authority-repair.mjs", "heal", "--root", "/project"], timeout: 5000 }]);
++  healed("node", ["y.mjs"]);
++  const twice = make([drift, drift, drift], () => ok);
++  assert.equal(twice("node", ["x.mjs"]).status, 2, "a second drift in the same step stops as today");
++  assert.equal(twice("node", ["z.mjs"]).status, 2, "the repair runs once per close, not once per step");
++  const timedOut = make([drift], () => ({ status: null, stdout: "", stderr: "", error: Object.assign(new Error("spawnSync ETIMEDOUT"), { code: "ETIMEDOUT" }) }));
++  assert.throws(() => timedOut("node", ["x.mjs"]), (error) => error.code === "ONESHOT-AUTHORITY-REPAIR-TIMEOUT" && /session-authority-repair\.mjs heal --root \/project/u.test(error.message));
++  const other = lib.withIdentityDriftHeal(() => ({ status: 2, stdout: JSON.stringify({ code: "SDC-AUTHORITY-HELD", message: "legacy-partial-registry" }), stderr: "" }), { root: "/project", repairScript: "/plugin/r.mjs", repairRun: () => { throw new Error("no repair for another cause"); }, timeoutMs: 5000 });
++  assert.equal(other("node", ["x.mjs"]).status, 2, "only the identity drift is healed");
++  const mention = lib.withIdentityDriftHeal(() => ({ status: 1, stdout: "✖ C30G-D3 A: SDC-AUTHORITY-CAS windows-native-identity-drift names heal in the script's own spelling", stderr: "" }), { root: "/project", repairScript: "/plugin/r.mjs", repairRun: () => { throw new Error("a red Verify that prints the code is no drift"); }, timeoutMs: 5000 });
++  assert.equal(mention("node", ["verify.mjs"]).status, 1, "a failed step that only mentions the code is not an identity drift");
++});
++
++test("W3-CL2 C70: the open minors of every Critic round of the feature are read, one entry per finding id, none twice", async () => {
++  const lib = await ownOutput();
++  assert.equal(typeof lib.openMinorEntriesOfEveryRound, "function", "close-own-output.mjs exports openMinorEntriesOfEveryRound");
++  const root = scratch();
++  try {
++    const round2 = "b".repeat(32); const round3 = "c".repeat(32);
++    mkdirSync(join(root, "specs/feature-abc/evidence/critic", round2), { recursive: true });
++    writeFileSync(join(root, "specs/feature-abc/evidence/critic-lineage-" + "1".repeat(64) + ".json"), `${JSON.stringify({ rounds: [{ packetId: round2 }, { packetId: round3 }] })}\n`);
++    const verdicts = { [round2]: [{ severity: "minor", gap: "round two gap" }, { severity: "major", gap: "not a minor" }], [round3]: [{ severity: "minor", gap: "round three gap" }] };
++    const entries = lib.openMinorEntriesOfEveryRound({ root, evidenceDir: "specs/feature-abc/evidence", featureId: "feature-abc", bound: round3, readResult: ({ packetId }) => ({ result: { verdict: { findings: verdicts[packetId] } } }) });
++    assert.deepEqual(entries.map((entry) => entry.id), [`CRF-${round2}-1`, `CRF-${round3}-1`]);
++    assert.deepEqual(entries.map((entry) => entry.reportPath), [`specs/feature-abc/evidence/critic/${round2}/report.md`, `specs/feature-abc/evidence/critic/${round3}/report.md`]);
++    assert.deepEqual(readdirSync(join(root, "specs/feature-abc/evidence")).length, 2, "reading writes nothing");
++    const lonely = lib.openMinorEntriesOfEveryRound({ root, evidenceDir: "specs/feature-abc/evidence", featureId: "feature-abc", bound: round3, readResult: ({ packetId }) => { if (packetId === round2) throw new Error("packet cleaned up"); return { result: { verdict: { findings: verdicts[packetId] } } }; } });
++    assert.deepEqual(lonely.map((entry) => entry.id), [`CRF-${round3}-1`], "an unreadable round is skipped, never a stop");
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("W3-CL2 C64b: only a path this run wrote under evidence/, project/ or the feature's result.md counts as the close's own output; a path dirty at the start or elsewhere never does", async () => {
++  const lib = await ownOutput();
++  assert.equal(typeof lib.closeOwnOutputPaths, "function", "close-own-output.mjs exports closeOwnOutputPaths");
++  const entry = (path, tracked = false) => ({ path, tracked });
++  const own = lib.closeOwnOutputPaths({ featureId: "feature-abc", atStart: [entry("notes.txt"), entry("evidence/old.json")], now: [entry("notes.txt"), entry("evidence/old.json"), entry("evidence/scan.json"), entry("project/receipt.json"), entry("specs/feature-abc/result.md", true), entry("src/app.js", true), entry("specs/other-feature/result.md", true)] });
++  assert.deepEqual(own.paths, ["evidence/scan.json", "project/receipt.json", "specs/feature-abc/result.md"]);
++  assert.equal(own.allOwn, false, "a foreign dirty path (src/app.js, notes.txt) means the close does not hold anything");
++  const clean = lib.closeOwnOutputPaths({ featureId: "feature-abc", atStart: [], now: [entry("evidence/scan.json"), entry("project/receipt.json")] });
++  assert.deepEqual({ paths: clean.paths, allOwn: clean.allOwn }, { paths: ["evidence/scan.json", "project/receipt.json"], allOwn: true });
++});
+diff --git a/plugins/pipeline-core/lib/security-triage-receipt.mjs b/plugins/pipeline-core/lib/security-triage-receipt.mjs
+index 5fed70c47..3b3fc561c 100644
+--- a/plugins/pipeline-core/lib/security-triage-receipt.mjs
++++ b/plugins/pipeline-core/lib/security-triage-receipt.mjs
+@@ -98,7 +98,11 @@ const MAX_CHECK_LINE = 200;
+ export function dismissalCheckLines(root) {
+   const latest = new Map(); // the file only appends, so the LAST receipt of a finding is its standing decision: a later `fixed` retires an earlier dismissal
+   for (const entry of readTriageReceipts(root).receipts) latest.set(entry.findingId, entry);
+-  const lines = [...latest.values()].filter((entry) => entry.decision === "accepted-with-reason").map((entry) => {
++  // C72 W3-CL2 (W1-F1 follow-up): a receipt whose finding left the CURRENT scan is retired, so the list (and its bound of 8) counts this close's dismissals, not every one ever recorded.
++  // Without readable scan evidence nothing can be said to have left it, so nothing is retired.
++  let current = null;
++  try { const document = JSON.parse(readFileSync(join(root, EVIDENCE_PATH), "utf8")); if (Array.isArray(document?.findings)) current = new Set(document.findings.map(securityFindingId)); } catch { current = null; }
++  const lines = [...latest.values()].filter((entry) => entry.decision === "accepted-with-reason" && (current === null || current.has(entry.findingId))).map((entry) => {
+     const line = `${TRIAGE_DISMISSAL_PREFIX} ${entry.findingId} (${entry.decision}): ${entry.reason.replace(/[\u0000-\u001f\u007f\s]+/gu, " ").trim()}`;
+     return line.length > MAX_CHECK_LINE ? `${line.slice(0, MAX_CHECK_LINE - 3).trimEnd()}...` : line;
+   });
+diff --git a/plugins/pipeline-core/scripts/finish-feature.mjs b/plugins/pipeline-core/scripts/finish-feature.mjs
+index e06241124..84f598c32 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.mjs
+@@ -18,7 +18,10 @@ import { readConsumedCandidateResult } from "../lib/critic-packet-preflight-read
+ import { residualAcceptanceVerifiedForPacket } from "../lib/critic-verify-readiness.mjs";
+ import { UNREVIEWED_ENTRY_STATE, describeLapsedFinding } from "../lib/critic-lapsed-findings.mjs";
+ import { CLOSE_COMMIT_SPLIT_SCHEMA, describeCommitSplit, featureRangeCommitSplit } from "../lib/close-commit-split.mjs";
+-import { minorsFromOpenChecks, minorsFromVerdictFindings, openMinorsCloseLine, recordOpenMinors, summarizeOpenMinors, writeMinorBacklogItems } from "../lib/open-minors.mjs";
++import { minorsFromOpenChecks, openMinorsCloseLine, recordOpenMinors, summarizeOpenMinors, writeMinorBacklogItems } from "../lib/open-minors.mjs";
++import { adrMaterializationStop, commitWithRebind, dirtyEntriesOf, earlyCloseStop, holdCloseOwnOutputs, openMinorEntriesOfEveryRound, recordEveryRoundMinors, withIdentityDriftHeal } from "../lib/close-own-output.mjs";
++import { pendingChosenAdrMaterialization } from "./pipeline-state-c34-14.mjs";
++import { securityCapabilityPlanFacts } from "./security-scan.mjs";
+ import { closeSecurityScope, closeSecurityCoverage, describeCloseSecurityScope, closeFollowUpSentence } from "../lib/security-close-status.mjs";
+ import { projectEvidenceIgnoreFinding } from "../lib/project-onboarding-v3-c34-1.mjs";
+ import { securityTriageOpenItems, securityTriageVerdict } from "../lib/security-completeness-gate.mjs";
+@@ -198,9 +201,11 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+   if (startedNote !== null && createFeatureAcceptanceRequest({ featureId: "feature-abc", candidate: { commit: "a".repeat(40), tree: "b".repeat(40) }, criticCourseKey: null, openChecks: ["check"], startedNote }) === null) fail("FINISH-STARTED-NOTE", "The started note must be one line of at most 500 characters, without a control character, leading or trailing space or a path: say how you really started the delivered result and what it showed.");
+   if (humanAcceptance !== null && humanDecline !== null) fail("FINISH-ACCEPTANCE", "--human-acceptance and --human-decline are exclusive: the human either accepted (exactly the fixed yes form) or did not.");
+   if (openChecks !== null && (!Array.isArray(openChecks) || openChecks.some((value) => typeof value !== "string"))) fail("FINISH-ACCEPTANCE", "The open checks must be a list of texts.");
+-  const runner = withStageProgress(deps.runCommand ?? ((executable, argv) => spawnSync(executable, argv, { cwd: root, encoding: "utf8", shell: false, env: { ...process.env, CLAUDE_PROJECT_DIR: root } })));
++  // C72 W3-CL2 (C64a): a session-authority identity drift is healed once inside this run (bounded) and its step retried once, so a Windows close never needs a second run for it.
++  const runner = withIdentityDriftHeal(withStageProgress(deps.runCommand ?? ((executable, argv) => spawnSync(executable, argv, { cwd: root, encoding: "utf8", shell: false, env: { ...process.env, CLAUDE_PROJECT_DIR: root } }))), { root, repairRun: deps.authorityRepairRun, timeoutMs: deps.authorityRepairTimeoutMs });
+   const actor = by.trim();
+   const rawGit = (args) => { const out = runner("git", args); return out?.status === 0 ? String(out.stdout ?? "").trim() : null; };
++  const dirtyAtStart = dirtyEntriesOf(runner); // C72 W3-CL2 (C64b): what is dirty before this run wrote anything is never the close's own output
+   const state = readFeatureState(root, deps);
+   const featureId = state.activeFeature?.id;
+   const statePath = statePathFor(root);
+@@ -228,6 +233,8 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+   }
+   // C72 W2-CL (B29): a draft ADR the PO chose an option for (a prospective chat selection exists) that is still a draft is a decision nobody recorded: the first call of a close refuses it before anything is written.
+   if (featureId !== undefined && resumeLifecycleId === null) {
++    const unmaterialized = adrMaterializationStop({ root, pendingFn: deps.pendingChosenAdrFn ?? pendingChosenAdrMaterialization, rerun: rerun(null) }); // C72 W3-CL2 (B29): the approved design's own chosen ADR targets
++    if (unmaterialized !== null) return stopResult("adr-drafts", unmaterialized.code, unmaterialized.reason, unmaterialized.repair);
+     const chosenDrafts = chosenUnmaterializedAdrDrafts(root);
+     if (chosenDrafts.length > 0) return stopResult("adr-drafts", "ONESHOT-ADR-CHOSEN-NOT-MATERIALIZED", `${chosenDrafts.length === 1 ? "An ADR draft" : `${chosenDrafts.length} ADR drafts`} the PO chose an option for ${chosenDrafts.length === 1 ? "is" : "are"} still ${chosenDrafts.length === 1 ? "a draft" : "drafts"}: ${chosenDrafts.map((entry) => entry.path).join(", ")}.`,
+       `nothing was written; materialize the chosen decisions (the approved design package carries them: run node ${STATE_WRITER} materialize-architecture, then the design approval flow if the draft is not bound yet) or discard a draft that was dropped with create-adr.mjs --discard --reason, then rerun the identical command: ${rerun(null)}`);
+@@ -332,6 +339,8 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+           `finish the Critic review (it records the packet), then run: ${rerunBase}${again === null ? "" : ` --resume-lifecycle-id ${again}`} --critic-packet-id <packet-id>`);
+       }
+       packetForRerun = packet;
++      const early = earlyCloseStop({ root, planFn: deps.securityPlanFn ?? securityCapabilityPlanFacts, headTree: rawGit(["rev-parse", "HEAD^{tree}"]), rerun: rerun(again) }); // C72 W3-CL2 (B23): a missing required capability and a pending triage are named before anything is written
++      if (early !== null) return stopResult(early.stage, early.code, early.reason, early.repair, early.extra);
+       // C28c (PO decision 2026-11-11): the SBOM is a standard part of the close. An existing record is checked, otherwise one is generated from the tracked lockfiles. A finding of any blocking state
+       // (stale, invalid, partial, unsupported) stops the close HERE, before the acceptance question or any write, so nothing half-closed is left; only a human's literal override, recorded in the record, lets it pass.
+       // Nothing is written yet: the files are written after the candidate Verify, with the other close evidence, from this same result.
+@@ -444,9 +453,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+           catch (error) { return stopResult("result-bootstrap", error.refusalCode ?? error.code, `The Result bootstrap was applied (the State and the Result are written, not committed), but its package reconcile was refused (${refusalText(error)}).`, `repair the refusal, run ${commandText(reconcile)} again, then ${commitCommand}, then ${rerun(lifecycle ?? again)}`); }
+         }
+         stages.push("result-commit");
+-        const committed = runner(process.execPath, [commitOwned, "--root", root, "--agent"]);
+-        let receipt = null;
+-        try { receipt = JSON.parse(String(committed?.stdout ?? "")); } catch { receipt = null; }
++        const { committed, receipt } = commitWithRebind({ runner, root, commitOwned, reconcile, stages, planArgv: route === null ? [STATE_WRITER, "continuity-result-bootstrap-plan"] : [...route, "continuity-result-bootstrap-plan"] }); // C72 W3-CL2 (C64c): a stale reconcile digest is rebound once (read-only re-plan, fresh command) before the commit is offered by hand
+         if (committed?.status !== 0 || (receipt?.status !== "committed" && receipt?.status !== "nothing-to-commit")) {
+           return stopResult("result-bootstrap", "ONESHOT-RESULT-BOOTSTRAP-COMMIT", `commit-pipeline-owned refused (${receipt?.code ? `${receipt.code}: ${String(receipt.reason ?? "").slice(0, 300)}` : failedText(committed)}), so the applied Result bootstrap is written but not committed.`,
+             `${typeof receipt?.repair === "string" && receipt.repair !== "" ? `the refusal carries its own repair, follow it: ${receipt.repair}; then` : "repair what the refusal names, then"} run ${commitCommand}, then ${rerun(lifecycle ?? again)}`);
+@@ -670,6 +677,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+       if (discardConsumedUntrackedResumeHint(root, { runGit: (args) => runner("git", args), ...(deps.anyConsumptionReceiptFn === undefined ? {} : { anyConsumptionReceiptFn: deps.anyConsumptionReceiptFn }) })) stages.push("discard-consumed-resume-hint");
+       // C66 WP-9 (S7 A/B, S6 B): ONE candidate Verify per candidate inside a close. The private Critic/Verify receipt of the packet is the anchor, never the file in the work tree; the earlier evidence is kept only when every check below holds,
+       // and any difference runs the producer as before and names the reason. A decline returned above; the push-side Verify (ADR-0090) is untouched. The producer call opts into the whole-project suite receipt (--reuse-product: same commit, tree, command).
++      const ownHeld = holdCloseOwnOutputs({ runner, root, featureId, atStart: dirtyAtStart }); // C72 W3-CL2 (C64b): only what this run wrote under evidence/, project/ or result.md, held out of the Verify's tree and given back after it
+       const lifecycleFileOf = () => lifecycleFileFor({ common, packet });
+       const verifyReuse = decideVerifyReuse({ heldVerify, stages, rawGit, candidateHead, verifyPath, packet, root, common, readLifecycleFn: deps.readCriticVerifyLifecycleFn });
+       const verifyStatement = verifyStatementOf(verifyReuse);
+@@ -679,7 +687,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+       let verify = verifyReuse.reused ? { status: 0 } : runner(process.execPath, verifyArgv);
+       // C68 D6 (A20): the transient Windows read code is told apart from a red suite: ONE bounded rerun, recorded; any other exit, or a second one, stays red at once.
+       if (!verifyReuse.reused && failedWithTransientWindowsOpen(verify)) { stages.push("verify-candidate-rerun"); verifyReport.rerun = "WIN-AUTH-OPEN"; verify = runner(process.execPath, verifyArgv); }
+-      putBackOutputs(root, heldOutputs); if (verifyReuse.reused) putBackOutputs(root, heldSecurity); // C71 A (W7, W5): after the Verify judged the clean tree, the kept outputs return; the security record only with the Verify it belongs to
++      putBackOutputs(root, heldOutputs); putBackOutputs(root, ownHeld); if (verifyReuse.reused) putBackOutputs(root, heldSecurity); // C71 A (W7, W5): after the Verify judged the clean tree, the kept outputs return; the security record only with the Verify it belongs to
+       if (verify?.status !== 0) {
+         // C30G-D2 (AC-108): the producer reports a dirty tree as status "dirty" (exit 1, no red suite). "Without committing" left a half-closed tree with no way on; the same ordered route as the signature stops names it.
+         let reportedDirty = false;
+@@ -846,14 +854,9 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+     if (existsSync(resolve(root, handoverPath))) {
+       try {
+         const bound = criticPacketId ?? packetOfAuditRequest(`specs/${closedFeatureId}/evidence/audit-request.json`);
+-        const readResult = deps.readConsumedCandidateResultFn ?? readConsumedCandidateResult;
+-        const consumed = bound === null ? null : readResult({ controlRoot: join(common() ?? root, "agent-pipeline", "critic-packets"), packetId: bound });
+-        const entries = consumed === null ? [] : minorsFromVerdictFindings({ featureId: closedFeatureId, packetId: bound, findings: consumed.result.verdict.findings });
+-        if (entries.length > 0) {
+-          recordOpenMinors({ root, handoverPath, entries });
+-          // C66-CM F28: the same minors also become one backlog item each, written before the close commit is read (the pathspec below carries them).
+-          writeMinorBacklogItems({ root, entries, reportPath: `specs/${closedFeatureId}/evidence/critic/${bound}/report.md` });
+-        }
++        // C72 W3-CL2 (C70): the minors of EVERY Critic round of the feature, not only the bound one; each also becomes one backlog item (C66-CM F28), written before the close commit is read (the pathspec below carries them).
++        const entries = openMinorEntriesOfEveryRound({ root, evidenceDir: `specs/${closedFeatureId}/evidence`, featureId: closedFeatureId, bound, readResult: deps.readConsumedCandidateResultFn ?? readConsumedCandidateResult, controlRoot: join(common() ?? root, "agent-pipeline", "critic-packets") });
++        if (entries.length > 0) recordEveryRoundMinors({ root, handoverPath, entries });
+       } catch { /* the close line below reports only what the handover really lists */ }
+       // C67-TD T29: the pending manual checks of the recorded acceptance (the standing check every close names is left out) are tracked the same way, so they survive the close as items.
+       try {
+diff --git a/plugins/pipeline-core/scripts/finish-feature.test.mjs b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+index 98c59871a..9a14970fb 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.test.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+@@ -3647,7 +3647,11 @@ const writeReceipts = async (f, receipts, { commit = true } = {}) => {
+   if (commit) { f.git("add", "--", SECURITY_TRIAGE_RECEIPTS_PATH); f.git("commit", "-q", "-m", "chore(security): record the triage receipts"); }
+ };
+ const receiptOf = (findingId, extra = {}) => ({ findingId, decision: "accepted-with-reason", reason: "the query binds its parameters", recordedAt: "2026-11-29T00:00:00.000Z", ...extra });
+-const fakeId = (n) => `sf-${String(n).padStart(16, "0")}`;
++// C72 W3-CL2 (W1-F1 follow-up): a receipt whose finding left the current scan is retired, so the dismissals these cases list must be findings of the scan evidence they run on: a LOW finding (it needs no receipt of its own, so no
++// triage stop precedes the signature) per number, with the id the evidence reader derives from it.
++import { securityFindingId as w3SecurityFindingId } from "../lib/security-triage-receipt.mjs";
++const fakeFinding = (n) => ({ tool: "semgrep", severity: "low", rule: `fixture-rule-${n}`, path: `src/fixture-${n}.js`, line: n, msg: "fixture finding" });
++const fakeId = (n) => w3SecurityFindingId(fakeFinding(n));
+ test("C72 W1-F1 B30: the signed acceptance request lists each dismissed finding (id, decision, reason) in its open checks, and the signature then passes", async () => {
+   const { securityFindingId } = await import("../lib/security-triage-receipt.mjs");
+   const f = signatureFixture();
+@@ -3655,7 +3659,7 @@ test("C72 W1-F1 B30: the signed acceptance request lists each dismissed finding
+     const id = securityFindingId(H2_FINDING);
+     // the last receipt of a finding decides: fakeId(4) was dismissed, then fixed, so it is no dismissal any more
+     await writeReceipts(f, [receiptOf(id), receiptOf(fakeId(2), { decision: "fixed", reason: "replaced by textContent" }), receiptOf(fakeId(4)), receiptOf(fakeId(4), { decision: "fixed", reason: "fixed later" })]);
+-    const deps = { runCommand: withScanEvidence(f, [H2_FINDING]) };
++    const deps = { runCommand: withScanEvidence(f, [H2_FINDING, fakeFinding(2), fakeFinding(4)]) };
+     const asked = oneShotClose(f.input, deps);
+     assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(asked).slice(0, 400));
+     const requestPath = requestPathOf(asked.stop);
+@@ -3674,7 +3678,7 @@ test("C72 W1-F1 B30: a dismissal that is not in the signed list is refused at cl
+   try {
+     const id = securityFindingId(H2_FINDING);
+     await writeReceipts(f, [receiptOf(id)]);
+-    const deps = { runCommand: withScanEvidence(f, [H2_FINDING]) };
++    const deps = { runCommand: withScanEvidence(f, [H2_FINDING, fakeFinding(3)]) };
+     const requestPath = requestPathOf(oneShotClose(f.input, deps).stop);
+     const signed = signAcceptance(f, requestPath);
+     await writeReceipts(f, [receiptOf(id), receiptOf(fakeId(3), { reason: "added after the signature" })], { commit: false }); // a second dismissal the PO never saw
+@@ -3694,7 +3698,7 @@ test("C72 W1-F1 B30: more dismissals than the signed list can hold is a typed st
+   const many = signatureFixture();
+   try {
+     await writeReceipts(many, Array.from({ length: 9 }, (_, n) => receiptOf(fakeId(n + 10))));
+-    const stopped = oneShotClose(many.input, { runCommand: withScanEvidence(many, []) });
++    const stopped = oneShotClose(many.input, { runCommand: withScanEvidence(many, Array.from({ length: 9 }, (_, n) => fakeFinding(n + 10))) });
+     assert.deepEqual({ stage: stopped.stage, code: stopped.stop.code }, { stage: "acceptance", code: "ONESHOT-TRIAGE-RECEIPTS-OVERFLOW" }, JSON.stringify(stopped).slice(0, 400));
+     assert.match(stopped.stop.repair, /at most 8/u); assert.equal(requestPathOf(stopped.stop), undefined); nothingRecorded(many);
+     assert.equal(existsSync(join(many.root, "scratch")), false, "no request was written");
+@@ -3702,7 +3706,7 @@ test("C72 W1-F1 B30: more dismissals than the signed list can hold is a typed st
+   const long = signatureFixture();
+   try {
+     await writeReceipts(long, [receiptOf(fakeId(20), { reason: `${"very long reason ".repeat(100)}` })]);
+-    const request = JSON.parse(readFileSync(join(long.root, requestPathOf(oneShotClose(long.input, { runCommand: withScanEvidence(long, []) }).stop)), "utf8"));
++    const request = JSON.parse(readFileSync(join(long.root, requestPathOf(oneShotClose(long.input, { runCommand: withScanEvidence(long, [fakeFinding(20)]) }).stop)), "utf8"));
+     assert.equal(request.openChecks.length, 2); assert.ok(request.openChecks[0].length <= 200 && request.openChecks[0].endsWith("..."), request.openChecks[0]);
+     assert.ok(request.openChecks[0].startsWith(`${DISMISSAL_PREFIX} ${fakeId(20)} (accepted-with-reason): very long reason`));
+   } finally { rmSync(long.root, { recursive: true, force: true }); }
+@@ -3711,7 +3715,7 @@ test("C72 W1-F1 B30: on the chat path the dismissals are listed in the question
+   const f = oneShotFixture({ handover: true });
+   try {
+     await writeReceipts(f, [receiptOf(fakeId(30))]);
+-    const result = oneShotClose({ ...f.input, openChecks: ["real-device check of the tile grid"] }, { runCommand: withScanEvidence(f, []) });
++    const result = oneShotClose({ ...f.input, openChecks: ["real-device check of the tile grid"] }, { runCommand: withScanEvidence(f, [fakeFinding(30)]) });
+     assert.equal(result.status, "commit-required", JSON.stringify(result).slice(0, 400));
+     assert.ok(readAcceptanceRecord(f.root, "feature-abc").openChecks.some((check) => check.startsWith(`${DISMISSAL_PREFIX} ${fakeId(30)}`)), "listed in the record");
+     const items = result.commit.paths.filter((path) => path.startsWith("backlog/items/"));
+@@ -3857,3 +3861,166 @@ test("C72 W2-CL C56: the old --open-checks list still works (still split at a se
+ test("C72 W2-CL C56: --open-check and --open-checks together are refused", () => {
+   assert.throws(() => w2clParseOneShot([...W2CL_BASE, "--open-check", "a", "--open-checks", "b"]));
+ });
++
++// ---- C72 W3-CL2 (the close runs once on Windows and reconciles every open minor; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged) ----
++const scriptOf = (argv) => argv[0].split("/").at(-1);
++const DRIFT_REFUSAL = { status: 2, stdout: JSON.stringify({ code: "SDC-AUTHORITY-CAS", message: "windows-native-identity-drift" }), stderr: "" };
++test("W3-CL2 C64a: an identity drift at a close step runs the session-authority repair once inside the same run (bounded) and retries the step once; a second drift stops as today", () => {
++  const f = oneShotFixture();
++  try {
++    let drifts = 1; const repairs = [];
++    const runner = (executable, argv) => (scriptOf(argv) === "close-coordinator.mjs" && argv[1] === "plan-start" && drifts-- > 0 ? DRIFT_REFUSAL : f.runner(executable, argv));
++    const authorityRepairRun = (executable, argv, options) => { repairs.push({ argv: argv.slice(1), timeout: options.timeout }); return { status: 0, stdout: "{}", stderr: "" }; };
++    const result = oneShotClose(f.input, { runCommand: runner, authorityRepairRun });
++    assert.equal(result.status, "commit-required", JSON.stringify(result).slice(0, 400));
++    assert.equal(repairs.length, 1, "one repair for one drift");
++    assert.deepEqual(repairs[0].argv, ["heal", "--root", f.root]);
++    assert.ok(Number.isInteger(repairs[0].timeout) && repairs[0].timeout > 0 && repairs[0].timeout <= 120000, `a bounded repair, never a 300 s hang: ${repairs[0].timeout}`);
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++  const g = oneShotFixture();
++  try {
++    const repairs = [];
++    const always = (executable, argv) => (scriptOf(argv) === "close-coordinator.mjs" && argv[1] === "plan-start" ? DRIFT_REFUSAL : g.runner(executable, argv));
++    const stopped = oneShotClose(g.input, { runCommand: always, authorityRepairRun: (executable, argv) => { repairs.push(argv); return { status: 0, stdout: "{}", stderr: "" }; } });
++    assert.equal(stopped.status, "stopped"); assert.equal(stopped.stop.code, "SDC-AUTHORITY-CAS", "the second drift stops as today");
++    assert.equal(repairs.length, 1, "the repair is not repeated");
++  } finally { rmSync(g.root, { recursive: true, force: true }); }
++  const h = oneShotFixture();
++  try {
++    const drifting = (executable, argv) => (scriptOf(argv) === "close-coordinator.mjs" && argv[1] === "plan-start" ? DRIFT_REFUSAL : h.runner(executable, argv));
++    const timedOut = oneShotClose(h.input, { runCommand: drifting, authorityRepairRun: () => ({ status: null, stdout: "", stderr: "", error: Object.assign(new Error("spawnSync ETIMEDOUT"), { code: "ETIMEDOUT" }) }) });
++    assert.equal(timedOut.status, "stopped"); assert.equal(timedOut.stop.code, "ONESHOT-AUTHORITY-REPAIR-TIMEOUT");
++    assert.match(`${timedOut.stop.reason} ${timedOut.stop.repair}`, /session-authority-repair\.mjs heal --root/u, "the refusal names the repair");
++  } finally { rmSync(h.root, { recursive: true, force: true }); }
++});
++
++const writeOwnOutputs = (f) => {
++  mkdirSync(join(f.root, "evidence"), { recursive: true }); mkdirSync(join(f.root, "project"), { recursive: true });
++  writeFileSync(join(f.root, "evidence/close-note.json"), "{\"own\":true}\n"); writeFileSync(join(f.root, "project/close-note.json"), "{\"own\":true}\n");
++  writeFileSync(join(f.root, "specs/feature-abc/result.md"), "# Result\nrebound by the close\n");
++};
++const dirtyAwareVerify = (f, ownWriter, seen) => (executable, argv) => {
++  const script = scriptOf(argv);
++  if (script === "close-coordinator.mjs" && argv[1] === "critic-independence") ownWriter();
++  if (script === "verify-evidence-producer.mjs") { const dirty = f.git("status", "--porcelain", "--untracked-files=all").trim(); seen.push(dirty); if (dirty !== "") return { status: 1, stdout: JSON.stringify({ status: "dirty" }), stderr: "" }; }
++  return f.runner(executable, argv);
++};
++test("W3-CL2 C64b: the close never turns its own uncommitted output (evidence/, project/, the feature's result.md) into a red Verify, and gives the bytes back after it", () => {
++  const f = oneShotFixture(); const seen = [];
++  try {
++    const result = oneShotClose(f.input, { runCommand: dirtyAwareVerify(f, () => writeOwnOutputs(f), seen) });
++    assert.equal(result.status, "commit-required", JSON.stringify(result).slice(0, 500));
++    assert.deepEqual(seen, [""], "the Verify judged a clean tree");
++    assert.equal(readFileSync(join(f.root, "evidence/close-note.json"), "utf8"), "{\"own\":true}\n");
++    assert.equal(readFileSync(join(f.root, "project/close-note.json"), "utf8"), "{\"own\":true}\n");
++    assert.equal(readFileSync(join(f.root, "specs/feature-abc/result.md"), "utf8"), "# Result\nrebound by the close\n", "the rebound Result is back for the one close commit");
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++test("W3-CL2 C64b: a dirty path the close did not write in this run still stops the Verify and is never held, committed or removed", () => {
++  const f = oneShotFixture(); const seen = [];
++  try {
++    writeFileSync(join(f.root, "notes.txt"), "foreign\n");
++    const result = oneShotClose(f.input, { runCommand: dirtyAwareVerify(f, () => writeOwnOutputs(f), seen) });
++    assert.equal(result.status, "stopped"); assert.equal(result.stop.code, "ONESHOT-VERIFY-RED");
++    assert.equal(readFileSync(join(f.root, "notes.txt"), "utf8"), "foreign\n");
++    assert.equal(existsSync(join(f.root, "evidence/close-note.json")), true, "nothing was held or removed while a foreign path is dirty");
++    assert.match(seen[0], /notes\.txt/u);
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
++test("W3-CL2 C64c: a Result commit refused while the reconcile digest is stale is rebound by the close (read-only re-plan, the fresh reconcile command, once) before it offers commit-pipeline-owned; a foreign change or nothing pending is not retried", () => {
++  const refusalOf = (code, reason) => ({ status: 2, stdout: JSON.stringify({ schema: "pipeline.commit-pipeline-owned.v1", status: "refused", code, reason, owned: [STATE_PATH] }), stderr: "" });
++  const labelOf = (argv) => ({ "continuity-result-bootstrap-plan": "plan", "continuity-result-bootstrap-apply": "apply", "feature-package-reconcile": "reconcile" }[argv[1]] ?? (scriptOf(argv) === "commit-pipeline-owned.mjs" ? "commit" : null));
++  // a fixture whose first commit is refused with `refusal`; after it, the read-only plan answers `afterwards` (null: the fixture's own bootstrap plan)
++  const run = (refusal, afterwards) => {
++    const f = oneShotFixture({ continuity: true, resultBound: false, bootstrap: "reconcile", acceptance: false }); const seen = []; let refused = false;
++    const runner = (executable, argv) => {
++      const label = labelOf(argv); if (label !== null) seen.push(label);
++      if (label === "commit" && !refused) { refused = true; return refusal; }
++      if (label === "plan" && refused && afterwards !== null) return afterwards(f);
++      return f.runner(executable, argv);
++    };
++    try { const result = oneShotClose(f.input, { runCommand: runner }); return { result, seen }; } finally { rmSync(f.root, { recursive: true, force: true }); }
++  };
++  const pending = (f) => ({ status: 0, stdout: JSON.stringify({ schema: "pipeline.continuity-result-reconcile-pending.v1", status: "pending", reconcileCommand: { executable: process.execPath, argv: [STATE_WRITER, "feature-package-reconcile", "--root", f.root, "--manifest", "specs/feature-abc/lifecycle.json", "--plan-sha256", "8".repeat(64)], requiredInputs: [] }, mutated: false }), stderr: "" });
++  const rebound = run(refusalOf("CPO-MANIFEST-EVIDENCE", "the manifest lists evidence whose digest changed"), pending);
++  assert.equal(rebound.result.stop?.code, "ONESHOT-ACCEPTANCE-REQUIRED", JSON.stringify(rebound.result).slice(0, 500));
++  assert.deepEqual(rebound.seen.slice(0, 7), ["plan", "apply", "reconcile", "commit", "plan", "reconcile", "commit"], "the digest is rebound from the fresh read-only plan, then the commit is tried again once");
++  const foreign = run(refusalOf("CPO-FOREIGN-CHANGES", "other files are uncommitted"), pending);
++  assert.equal(foreign.result.stop.code, "ONESHOT-RESULT-BOOTSTRAP-COMMIT");
++  assert.deepEqual(foreign.seen, ["plan", "apply", "reconcile", "commit"], "a foreign change is not a stale digest: no re-plan, no retry");
++  const nothing = run(refusalOf("CPO-MANIFEST-EVIDENCE", "the manifest lists evidence whose digest changed"), null);
++  assert.equal(nothing.result.stop.code, "ONESHOT-RESULT-BOOTSTRAP-COMMIT");
++  assert.deepEqual(nothing.seen, ["plan", "apply", "reconcile", "commit", "plan"], "nothing pending: the refusal stands after one read-only look");
++});
++
++test("W3-CL2 B23: a required security capability that cannot run is named before anything is written, never as a late stop; a plan with nothing missing changes nothing", () => {
++  const f = oneShotFixture();
++  try {
++    const securityPlanFn = () => ({ active: true, required: ["cap.sast", "cap.sca"], missing: [{ capabilityId: "cap.sast", tool: "semgrep", reason: "semgrep is not installed" }] });
++    const stopped = oneShotClose(f.input, { runCommand: f.runner, securityPlanFn });
++    assert.deepEqual({ stage: stopped.stage, code: stopped.stop.code }, { stage: "security-capabilities", code: "ONESHOT-SECURITY-CAPABILITY-MISSING" }, JSON.stringify(stopped).slice(0, 400));
++    assert.match(stopped.stop.reason, /cap\.sast/u); assert.match(stopped.stop.reason, /semgrep is not installed/u);
++    assert.match(stopped.stop.repair, /nothing was written/u);
++    assert.deepEqual(f.calls, [], "no Verify, no package move: the stop is early");
++    assert.equal(f.git("status", "--porcelain", "--untracked-files=all").trim(), "");
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++  const g = oneShotFixture();
++  try {
++    const nothing = oneShotClose(g.input, { runCommand: g.runner, securityPlanFn: () => ({ active: true, required: ["cap.sca"], missing: [] }) });
++    assert.equal(nothing.status, "commit-required", JSON.stringify(nothing).slice(0, 400));
++  } finally { rmSync(g.root, { recursive: true, force: true }); }
++});
++test("W3-CL2 B23: a pending triage of the current candidate's own scan evidence stops before the Verify, naming the findings; evidence of another candidate never stops it", () => {
++  const f = oneShotFixture();
++  try {
++    mkdirSync(join(f.root, "evidence"), { recursive: true });
++    writeFileSync(join(f.root, "evidence/security-latest.json"), `${JSON.stringify({ schema: "pipeline.security-evidence.v1", candidate: { commit: "e".repeat(40), tree: "f".repeat(40) }, findings: [H2_FINDING], scanners: [] })}\n`);
++    oneShotClose(f.input, { runCommand: f.runner });
++    assert.ok(f.calls.includes("verify-evidence-producer.mjs"), `evidence of another candidate is no early warning for this one, the Verify still runs: ${f.calls}`);
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++  const g = oneShotFixture();
++  try {
++    const head = g.git("rev-parse", "HEAD").trim(); const tree = g.git("rev-parse", "HEAD^{tree}").trim();
++    mkdirSync(join(g.root, "evidence"), { recursive: true });
++    writeFileSync(join(g.root, "evidence/security-latest.json"), `${JSON.stringify({ schema: "pipeline.security-evidence.v1", candidate: { commit: head, tree }, findings: [H2_FINDING], scanners: [] })}\n`);
++    const stopped = oneShotClose(g.input, { runCommand: g.runner });
++    assert.deepEqual({ stage: stopped.stage, code: stopped.stop.code }, { stage: "security-triage", code: "ONESHOT-SECURITY-TRIAGE-PENDING" }, JSON.stringify(stopped).slice(0, 400));
++    assert.ok(!g.calls.includes("verify-evidence-producer.mjs"), `no Verify ran: ${g.calls}`);
++  } finally { rmSync(g.root, { recursive: true, force: true }); }
++});
++
++test("W3-CL2 B29: an approved design whose chosen ADR is not materialized refuses the close before anything is written; an unreadable or empty answer never stops it", () => {
++  const f = oneShotFixture();
++  try {
++    const pendingChosenAdrFn = () => ({ ok: true, pending: ["docs/adr/0003-storage.md"], command: "node pipeline-state.mjs materialize-architecture" });
++    const stopped = oneShotClose(f.input, { runCommand: f.runner, pendingChosenAdrFn });
++    assert.equal(stopped.status, "stopped", JSON.stringify(stopped).slice(0, 400));
++    assert.equal(stopped.stop.code, "ONESHOT-ADR-CHOSEN-NOT-MATERIALIZED");
++    assert.match(stopped.stop.reason, /docs\/adr\/0003-storage\.md/u); assert.match(stopped.stop.repair, /materialize-architecture/u);
++    assert.deepEqual(f.calls, [], "refused before any stage ran");
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++  for (const answer of [{ ok: false, code: "DDB-SOURCE-UNAVAILABLE", pending: [] }, { ok: true, pending: [] }]) {
++    const g = oneShotFixture();
++    try { assert.equal(oneShotClose(g.input, { runCommand: g.runner, pendingChosenAdrFn: () => answer }).status, "commit-required"); } finally { rmSync(g.root, { recursive: true, force: true }); }
++  }
++});
++
++test("W3-CL2 C70: every open minor of every Critic round of the feature becomes one backlog item and one handover entry, not only the bound round's", () => {
++  const round2 = "b".repeat(32);
++  const f = oneShotFixture({ handover: true });
++  try {
++    mkdirSync(join(f.root, "specs/feature-abc/evidence"), { recursive: true });
++    writeFileSync(join(f.root, "specs/feature-abc/evidence", `critic-lineage-${"1".repeat(64)}.json`), `${JSON.stringify({ rounds: [{ packetId: round2 }, { packetId: f.packetId }] })}\n`);
++    const verdicts = { [round2]: [{ severity: "minor", gap: "an earlier round gap" }], [f.packetId]: [{ severity: "minor", gap: "the last round gap" }] };
++    const result = oneShotClose(f.input, { runCommand: f.runner, exportCriticRoundFn: () => { throw new Error("not exported here"); }, readConsumedCandidateResultFn: ({ packetId }) => ({ result: { verdict: { findings: verdicts[packetId] } } }) });
++    assert.equal(result.status, "commit-required", JSON.stringify(result).slice(0, 400));
++    const items = readdirSync(join(f.root, "backlog/items")).filter((name) => name.includes("-open-minor-"));
++    assert.equal(items.length, 2, `one item per finding id of both rounds: ${items}`);
++    assert.ok(items.some((name) => name.includes(`crf-${round2}-1`)) && items.some((name) => name.includes(`crf-${f.packetId}-1`)));
++    const handover = readFileSync(join(f.root, "docs/state.md"), "utf8");
++    assert.ok(handover.includes(`CRF-${round2}-1`) && handover.includes(`CRF-${f.packetId}-1`), handover);
++    assert.match(result.openMinors, /2 open/u);
++    for (const name of items) assert.ok(result.commit.paths.includes(`backlog/items/${name}`), `${name} travels in the one close commit`);
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/scripts/push-prepare.mjs b/plugins/pipeline-core/scripts/push-prepare.mjs
+index 713c73453..86df3bd8d 100644
+--- a/plugins/pipeline-core/scripts/push-prepare.mjs
++++ b/plugins/pipeline-core/scripts/push-prepare.mjs
+@@ -24,6 +24,7 @@ import { signaturePurposeForRepo } from "../lib/po-human-approval-core.mjs";
+ import { projectDir, readState, run as pipelineStateRun, statePath } from "./pipeline-state.mjs";
+ import { VERIFY_EVIDENCE_DEFAULT_PATH } from "../lib/verify-evidence-path.mjs";
+ import { checkCurrentCriticBoundVerify } from "./check-critic-bound-verify.mjs";
++import { evidenceCarriedForward } from "../lib/evidence-carry-forward-reader.mjs";
+ import { deriveRegisteredCourseBases } from "../lib/critic-course-admission.mjs";
+ import { describeCriticCarry, readCarriedForwardReadback } from "../lib/critic-evidence-carry.mjs";
+ import { requiresPublicationReview } from "../lib/publication-review-requirement.mjs";
+@@ -122,6 +123,9 @@ export function repositoryModeNotice(dir, { remote, destination }, deps = {}) {
+   const [neutralCalibration, legacyCalibration] = CALIBRATION_PATHS;
+   const file = existsSync(join(dir, neutralCalibration)) ? neutralCalibration : legacyCalibration;
+   const mirror = existsSync(join(dir, neutralCalibration)) && existsSync(join(dir, legacyCalibration)) ? ` and in its byte-equal mirror ${legacyCalibration}` : "";
++  // C72 W3-CL2 (C28): the exact stage and commit commands of the promotion, with the stage-0 trailers; this report prints them and never commits.
++  const promotedPaths = mirror === "" ? [file] : [neutralCalibration, legacyCalibration];
++  const commit = { paths: promotedPaths, steps: [`git add -- ${promotedPaths.join(" ")}`, `git commit -m "chore(calibration): promote repositoryMode to remote-tracked" --trailer "AI-Assisted: true" --trailer "Dispatch: stage-0 (elephant)" -- ${promotedPaths.join(" ")}`] };
+   return {
+     id: "repository-mode",
+     code: "PUSH-REPOSITORY-MODE-MISMATCH",
+@@ -139,6 +143,7 @@ export function repositoryModeNotice(dir, { remote, destination }, deps = {}) {
+       mutation: true, requiresConfirmation: false, requiresSignature: false, recordedAs: "its own commit", executionBoundary: "local-process",
+       expected: { schema: "pipeline.repository-mode-promotion.v1", statuses: ["promoted", "unchanged"] },
+     },
++    commit,
+     then: [
+       "stage exactly the paths the command prints (git add -- <paths>) and commit them as their own commit; the pre-commit hook admits the one-token change without a signature",
+       "run Verify again: its evidence is bound to the new HEAD",
+@@ -148,6 +153,22 @@ export function repositoryModeNotice(dir, { remote, destination }, deps = {}) {
+   };
+ }
+ 
++/**
++ * C72 W3-CL2 (C28; ADR-0122): the close's Verify is reused, not run again, when HEAD's tree is the tree the passing record verified (another commit over the same bytes). The reuse names both
++ * sides as the record's provenance; any other record falls through to the existing carry-forward. Read-only.
++ */
++function withVerifyTreeReuse(dir, deps) {
++  const inner = deps.evidenceCarriedForward ?? evidenceCarriedForward;
++  return { ...deps, evidenceCarriedForward: (input) => {
++    const headTree = gitOutput(dir, ["rev-parse", "--verify", "HEAD^{tree}"], deps)?.trim();
++    const recorded = input.record?.tree ?? input.record?.candidate?.tree;
++    if (input.kind === "verify" && input.record?.exitCode === 0 && typeof headTree === "string" && headTree !== "" && recorded === headTree) {
++      return { carried: true, reason: "PRODUCT-SET-IDENTICAL", passedOverCommits: [], provenance: { reuse: "the close's Verify: HEAD's tree equals the verified candidate tree (ADR-0122)", verifiedCommit: input.record.commit ?? null, verifiedTree: headTree } };
++    }
++    return inner(input);
++  } };
++}
++
+ /**
+  * D2(e): reports whether the critical-human-proof posture is an unrestricted
+  * set (any well-formed key may sign) or a pinned set, and -- when pinned --
+@@ -656,7 +677,7 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
+       checks.push({ id: "head-commit", ok: false, message: "HEAD commit could not be determined (git rev-parse HEAD failed).", remedy: "git rev-parse HEAD" });
+     }
+   } else if (headCommit) {
+-    checks.push(checkEvidenceFreshness("verify-evidence", VERIFY_EVIDENCE_DEFAULT_PATH, evidenceDir, headCommit, deps));
++    checks.push(checkEvidenceFreshness("verify-evidence", VERIFY_EVIDENCE_DEFAULT_PATH, evidenceDir, headCommit, withVerifyTreeReuse(dir, deps)));
+     const readSource = deps.readCandidateSource ?? (path => readCandidateSource(dir, headCommit, path));
+     const stateRead = deps.readState ? deps.readState(dir) : readCandidateState(dir, headCommit, readSource);
+     if ((deps.requiresPublicationReview ?? requiresPublicationReview)(stateRead?.status === "ok" ? stateRead.state : null,
+diff --git a/plugins/pipeline-core/scripts/push-prepare.test.mjs b/plugins/pipeline-core/scripts/push-prepare.test.mjs
+index daabbc646..c66b7743f 100644
+--- a/plugins/pipeline-core/scripts/push-prepare.test.mjs
++++ b/plugins/pipeline-core/scripts/push-prepare.test.mjs
+@@ -2154,3 +2154,40 @@ test("CGF-19: an unchanged threat-model template is named template-unchanged in
+     assert.equal(refused.report.checks.find((entry) => entry.id === "push-threat-model").code, "PUSH-THREAT-MODEL-TEMPLATE-UNCHANGED");
+   } finally { for (const root of roots) rmSync(root, { recursive: true, force: true }); }
+ });
++
++// C72 W3-CL2 (C28 rest; ADR-0122; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged): the close's Verify is reused when HEAD's tree is the verified candidate's tree,
++// and the repository-mode promotion prints the exact commit command with its stage-0 trailers (push-prepare never commits it).
++test("W3-CL2 C28: a Verify record bound to another commit but to HEAD's own tree is reused, with its provenance named; a different tree is still stale", () => {
++  const root = mkdtempSync(join(tmpdir(), "w3cl2-reuse-"));
++  try {
++    const git = (...args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
++    for (const args of [["init", "-q", "-b", "main"], ["config", "user.name", "Fixture"], ["config", "user.email", "fixture@example.invalid"]]) assert.equal(git(...args).status, 0);
++    writeFileSync(join(root, "a.txt"), "a\n"); git("add", "-A"); assert.equal(git("commit", "-q", "-m", "one").status, 0);
++    const head = git("rev-parse", "HEAD").stdout.trim(); const tree = git("rev-parse", "HEAD^{tree}").stdout.trim();
++    const earlier = "2b757618133eb27b62f1e427b2fb55895da42d86";
++    const base = readyDeps({ dir: root, gitHead: () => head });
++    const withEvidence = (extra) => ({ ...base, readFile: (path) => (path.endsWith("verify-latest.json") ? JSON.stringify({ ...pushVerifyEvidence(earlier), ...extra }) : base.readFile(path)) });
++    const verifyCheck = (deps) => pushPrepareReport(["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"], deps, { foldPendingApprovalWrite: false }).report.checks.find((entry) => entry.id === "verify-evidence");
++    const reused = verifyCheck(withEvidence({ tree }));
++    assert.equal(reused.ok, true, JSON.stringify(reused));
++    assert.equal(reused.provenance?.verifiedTree, tree, "the reuse names the tree both sides share");
++    const stale = verifyCheck(withEvidence({ tree: "0".repeat(40) }));
++    assert.equal(stale.ok, false, "another tree is not reused");
++    assert.equal(verifyCheck(withEvidence({ tree, exitCode: 1 })).ok, false, "a red record is never reused");
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++test("W3-CL2 C28: the repository-mode promotion prints the exact stage and commit commands with the stage-0 trailers, names the paths, and does not commit anything itself", () => {
++  const root = mkdtempSync(join(tmpdir(), "w3cl2-promote-"));
++  try {
++    for (const args of [["init", "-q", "-b", "main"], ["remote", "add", "origin", "https://example.invalid/project.git"]]) assert.equal(spawnSync("git", ["-C", root, ...args], { encoding: "utf8" }).status, 0);
++    mkdirSync(join(root, "project"), { recursive: true });
++    writeFileSync(join(root, "project", "pipeline.json"), `${JSON.stringify({ project: "p", repositoryMode: "local-only" }, null, 2)}\n`);
++    const report = pushPrepareReport(["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"], readyDeps({ dir: root }), { foldPendingApprovalWrite: false }).report;
++    const [notice] = report.notices;
++    assert.deepEqual(notice.commit?.paths, ["project/pipeline.json"]);
++    assert.equal(notice.commit?.steps?.length, 2);
++    assert.equal(notice.commit.steps[0], "git add -- project/pipeline.json");
++    assert.match(notice.commit.steps[1], /^git commit -m "[^"]+" --trailer "AI-Assisted: true" --trailer "Dispatch: stage-0 \(elephant\)" -- project\/pipeline\.json$/u);
++    assert.equal(spawnSync("git", ["-C", root, "log", "--oneline"], { encoding: "utf8" }).status !== 0, true, "push-prepare committed nothing (the repository still has no commit)");
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/scripts/security-scan-cli-support.mjs b/plugins/pipeline-core/scripts/security-scan-cli-support.mjs
+index 5d5a8cdb1..634982047 100644
+--- a/plugins/pipeline-core/scripts/security-scan-cli-support.mjs
++++ b/plugins/pipeline-core/scripts/security-scan-cli-support.mjs
+@@ -8,6 +8,12 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
+ import { spawnSync } from "node:child_process";
+ import { fileURLToPath } from "node:url";
+ import { formatRuleSetLine } from "../lib/security-close-status.mjs";
++import { loadManifestSafe } from "../lib/manifest.mjs";
++import { resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
++import { resolveSecurityGateMode } from "../lib/security-completeness-gate.mjs";
++import { buildCapabilityPlan } from "../lib/security-capability-plan-builder.mjs";
++import { resolveApplicableControls } from "../lib/security-policy-resolver.mjs";
++import { assessTrustedExecutablePath, resolveTrustedSystemExecutable } from "./tool-identity.mjs";
+ import { resolveSecurityRemoteIdentity } from "../lib/security-remote-identity.mjs";
+ import { existingInAddedFiles, existingSemgrepFindings, resolveSemgrepBaseline, SEMGREP_BASELINE_SCHEMA, unmatchedNewFindings } from "../lib/semgrep-baseline.mjs";
+ import * as gitleaksAdapter from "./security-adapters/gitleaks.mjs";
+@@ -705,3 +711,39 @@ export function scannerEntry(adapter, result, executableSha256 = null) {
+ export function isNonEmptyStr(value) {
+   return typeof value === "string" && value.trim().length > 0;
+ }
++
++/** C72 W3-CL2 (security 4a): every capability the scanner suite CAN provide, whichever scanners the manifest enables, so a disabled scanner never drops its capability from the plan. */
++export const suiteCapabilityIds = () => SCANNER_DEFS.map(({ adapter }) => adapter.CAPABILITY_CONTRACT_V2).filter((contract) => contract?.kind === "capability").map((contract) => contract.capabilityId);
++
++/** Trivy's applicability decided from the project's own files (its trigger files), for a scan that did not attempt Trivy; unknown (absent) when the files cannot be listed. */
++export function infrastructureInputFromFiles(rootDir) {
++  try { const triggers = trivyAdapter.trivyTriggerFiles(rootDir); return triggers?.error ? {} : { "repo.hasInfrastructureFiles": trivyAdapter.triggerCount(triggers) > 0 }; } catch { return {}; }
++}
++
++/**
++ * C72 W3-CL2 (B23): the required capabilities of the project's v2 plan and the ones that could not run, decided WITHOUT running a scanner (the manifest enables the scanner, its binary is installed and trusted),
++ * so the close names a missing capability before its irreversible step. Active only where a blocking security gate is configured in the manifest; anything else is `{ active: false }`. Never throws.
++ */
++export function capabilityPlanFacts(rootDir, { env = process.env, platform = process.platform, planFn } = {}) {
++  try {
++    const authority = resolveProjectAuthorityPaths({ rootDir });
++    if (new Set(["mixed", "invalid"]).has(authority.status)) return { active: false };
++    const manifest = loadManifestSafe(rootDir, authority.status === "ready" ? { manifestRelPath: authority.manifest } : undefined);
++    if (manifest === null || manifest?.gates?.security === undefined || resolveSecurityGateMode(manifest) !== "blocking") return { active: false };
++    const { plan, source } = planFn(rootDir, suiteCapabilityIds(), { "repo.gitHistory": true, ...infrastructureInputFromFiles(rootDir) });
++    const installed = (key, adapter) => {
++      let inst = adapter.isInstalled(env);
++      if (inst.installed && key !== "license-check") { const assessed = assessTrustedExecutablePath(inst.path, { platform }); inst = assessed.ok ? { installed: true } : { installed: false }; }
++      if (!inst.installed && key !== "license-check" && typeof env?.HOME === "string" && env.HOME.length > 0) inst = { installed: resolveTrustedSystemExecutable(key, { platform, homeDir: env.HOME }).ok === true };
++      return inst.installed === true;
++    };
++    const missing = [];
++    for (const capabilityId of plan.required) {
++      const def = SCANNER_DEFS.find(({ adapter }) => adapter.CAPABILITY_CONTRACT_V2?.capabilityId === capabilityId);
++      if (def === undefined) missing.push({ capabilityId, tool: null, reason: "no scanner of the suite provides it" });
++      else if (!isScannerEnabled(manifest, def.key)) missing.push({ capabilityId, tool: def.adapter.name, reason: `${def.adapter.name} is disabled in the manifest` });
++      else if (!installed(def.key, def.adapter)) missing.push({ capabilityId, tool: def.adapter.name, reason: `${def.adapter.name} is not installed or its path is not trusted` });
++    }
++    return { active: true, source, required: plan.required, missing };
++  } catch { return { active: false }; }
++}
+diff --git a/plugins/pipeline-core/scripts/security-scan-snapshot.test.mjs b/plugins/pipeline-core/scripts/security-scan-snapshot.test.mjs
+index 53c5f573d..1c46c8b31 100644
+--- a/plugins/pipeline-core/scripts/security-scan-snapshot.test.mjs
++++ b/plugins/pipeline-core/scripts/security-scan-snapshot.test.mjs
+@@ -42,14 +42,33 @@
+  * Run:   node --test plugins/pipeline-core/scripts/security-scan-snapshot.test.mjs
+  */
+ import assert from "node:assert/strict";
+-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
++import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import { spawnSync } from "node:child_process";
+-import test from "node:test";
++import test, { after } from "node:test";
+ 
+ import { runSecurityScan } from "./security-scan.mjs";
+ 
++// C72 W3-CL2 (security 4c): the v2 verdict is the exit authority and the plan requires secrets, SCA and SAST whichever scanners the manifest enables, so the two cases that expect exit 0
++// run CLEAN fake gitleaks, osv-scanner and Semgrep next to the real license check (what they assert about the license check and the candidate is unchanged). Pins 1b and 2 expect exit 2 and
++// a license-check-only scanner list, so they keep the disabled-scanner manifest.
++const BIN_DIR = mkdtempSync(join(tmpdir(), "security-scan-snapshot-bin-"));
++after(() => rmSync(BIN_DIR, { recursive: true, force: true }));
++function fakeBinary(name, body) {
++  const script = join(BIN_DIR, `${name}.mjs`);
++  writeFileSync(script, body);
++  if (process.platform === "win32") { const cmd = join(BIN_DIR, `${name}.cmd`); writeFileSync(cmd, `@echo off\r\nnode "${script}" %*\r\n`); return cmd; }
++  const path = join(BIN_DIR, name); writeFileSync(path, `#!/usr/bin/env node\n${body}`); chmodSync(path, 0o755); return path;
++}
++const CLEAN_ENV = {
++  PIPELINE_GITLEAKS_PATH: fakeBinary("gitleaks-clean", `import { writeFileSync } from "node:fs";\nconst args = process.argv.slice(2);\nwriteFileSync(args[args.indexOf("--report-path") + 1], "[]");\nprocess.exit(0);\n`),
++  PIPELINE_OSV_SCANNER_PATH: fakeBinary("osv-clean", `if (process.argv.includes("--version")) { process.stdout.write("osv-scanner version: 2.0.3\\n"); process.exit(0); }\nprocess.stdout.write(JSON.stringify({ results: [] }));\nprocess.exit(0);\n`),
++  PIPELINE_SEMGREP_PATH: fakeBinary("semgrep-clean", `process.stdout.write(JSON.stringify({ results: [] }));\nprocess.exit(0);\n`),
++};
++const cleanSpawn = (cmd, args, opts) => spawnSync(cmd, args, { ...opts, shell: process.platform === "win32" && cmd !== process.execPath });
++const cleanAssess = (path) => (typeof path === "string" && path.startsWith(BIN_DIR) ? { ok: true, path } : { ok: false, status: "untrusted_path" });
++
+ const MANIFEST = `schema: pipeline.manifest.v0
+ 
+ gates:
+@@ -70,6 +89,7 @@ security:
+     trivy:
+       enabled: false
+ `;
++const CLEAN_MANIFEST = MANIFEST.replace("    gitleaks:\n      enabled: false\n    osv-scanner:\n      enabled: false\n    semgrep:\n      enabled: false\n", "");
+ 
+ const MIT = { dependencies: [{ name: "fixture-dependency", license: "MIT" }] };
+ const GPL = { dependencies: [{ name: "fixture-dependency", license: "GPL-3.0" }] };
+@@ -89,10 +109,10 @@ function declaredPath(rootDir) {
+  * allows MIT and denies GPL-3.0. When `dirty` is given, the declared file is then rewritten in the
+  * working tree only (never staged), leaving a dirty shared tree whose bytes disagree with HEAD.
+  */
+-function makeFixture({ committed, dirty = null }) {
++function makeFixture({ committed, dirty = null, clean = false }) {
+   const rootDir = mkdtempSync(join(tmpdir(), "security-scan-snapshot-test-"));
+   mkdirSync(join(rootDir, ".claude"), { recursive: true });
+-  writeFileSync(join(rootDir, ".claude", "pipeline.yaml"), MANIFEST);
++  writeFileSync(join(rootDir, ".claude", "pipeline.yaml"), clean ? CLEAN_MANIFEST : MANIFEST);
+   writeFileSync(join(rootDir, ".claude", "pipeline.json"), JSON.stringify({ project: "security-fixture" }));
+   const policiesDir = join(rootDir, "governance", "examples", "policies");
+   mkdirSync(policiesDir, { recursive: true });
+@@ -115,24 +135,24 @@ function makeFixture({ committed, dirty = null }) {
+   };
+ }
+ 
+-function summarize({ evidence, exitCode }) {
++function summarize({ evidence, exitCode }, only = null) {
+   return {
+     exitCode,
+-    scanners: evidence.scanners.map((s) => ({ tool: s.tool, status: s.status, findingCount: s.findingCount })),
++    scanners: evidence.scanners.filter((s) => only === null || s.tool === only).map((s) => ({ tool: s.tool, status: s.status, findingCount: s.findingCount })),
+     commit: evidence.candidate.commit,
+     tree: evidence.candidate.tree,
+   };
+ }
+ 
+-async function scan(rootDir, extra = {}) {
+-  return runSecurityScan({ rootDir, env: {}, timeoutMs: 20000, ...extra });
++async function scan(rootDir, { clean = false, ...extra } = {}) {
++  return runSecurityScan({ rootDir, env: clean ? CLEAN_ENV : {}, timeoutMs: 20000, ...(clean ? { spawnFn: cleanSpawn, assessTrustedExecutablePath: cleanAssess } : {}), ...extra });
+ }
+ 
+ test("control: clean tree, default mode scans HEAD and passes (fixture validity, GREEN today)", async () => {
+-  const fx = makeFixture({ committed: MIT });
++  const fx = makeFixture({ committed: MIT, clean: true });
+   try {
+-    const result = await scan(fx.rootDir);
+-    assert.deepEqual(summarize(result), {
++    const result = await scan(fx.rootDir, { clean: true });
++    assert.deepEqual(summarize(result, "license-check"), {
+       exitCode: 0,
+       scanners: [{ tool: "license-check", status: "PASS", findingCount: 0 }],
+       commit: fx.headCommit,
+@@ -147,10 +167,10 @@ test("T32 pin 1a (RED): snapshot mode scans HEAD's committed bytes on a dirty tr
+   // HEAD declares MIT (allowed). The working tree is rewritten to GPL-3.0 (denied) and never
+   // committed. A scan of HEAD passes; a scan of the working tree would report a finding; today's
+   // refusal reports a scanner ERROR. Only the first matches the expectation below.
+-  const fx = makeFixture({ committed: MIT, dirty: GPL });
++  const fx = makeFixture({ committed: MIT, dirty: GPL, clean: true });
+   try {
+-    const result = await scan(fx.rootDir, { scanMode: "snapshot" });
+-    assert.deepEqual(summarize(result), {
++    const result = await scan(fx.rootDir, { scanMode: "snapshot", clean: true });
++    assert.deepEqual(summarize(result, "license-check"), {
+       exitCode: 0,
+       scanners: [{ tool: "license-check", status: "PASS", findingCount: 0 }],
+       commit: fx.headCommit,
+diff --git a/plugins/pipeline-core/scripts/security-scan-v2-integration.test.mjs b/plugins/pipeline-core/scripts/security-scan-v2-integration.test.mjs
+index f05560f9e..35dd7627c 100644
+--- a/plugins/pipeline-core/scripts/security-scan-v2-integration.test.mjs
++++ b/plugins/pipeline-core/scripts/security-scan-v2-integration.test.mjs
+@@ -444,13 +444,13 @@ test("C46 open gap (a): with every scanner disabled the scan exits 2 and names e
+     assert.equal(evidenceV2, null, "no capability record exists, so no v2 envelope can be valid");
+     assert.ok(verdictV2, "the verdict is still decided from the plan and returned");
+     assert.equal(verdictV2.plan.source, catalog ? "repo-catalog" : "plugin-default-catalog");
+-    assert.deepEqual(verdictV2.plan.required, ["cap.sca", "cap.secrets"], "the universal controls require secrets and SCA whatever scanner ran");
++    assert.deepEqual(verdictV2.plan.required, ["cap.sast", "cap.sca", "cap.secrets"], "restated by W3-CL2 (4a): the catalogue requires SAST too, the manifest-disabled Semgrep no longer drops it; secrets and SCA are required whatever scanner ran");
+     assert.equal(verdictV2.v1ExitCode, 0, "the v1 rules alone see nothing wrong");
+     assert.equal(exitCode, 2, "the v2 verdict is the exit authority");
+     assert.equal(evidence.exitCode, 2, "the written v1 evidence carries the final exit code");
+     assert.equal(verdictV2.verdict.blocking, true);
+     const missing = verdictV2.coverage.requiredCapabilityMissing;
+-    assert.deepEqual(missing.map((m) => m.capabilityId), ["cap.sca", "cap.secrets"]);
++    assert.deepEqual(missing.map((m) => m.capabilityId), ["cap.sast", "cap.sca", "cap.secrets"]);
+     for (const item of missing) {
+       assert.equal(item.tool, null, "no scanner ran, so no tool is named");
+       assert.match(item.reason, /disabled in the manifest/u);
+@@ -470,7 +470,57 @@ test("C46 open gap (c): a required capability whose scanner is disabled is named
+   const { exitCode, verdictV2 } = await scanFixture(rootDir, CLEAN_ENV);
+   assert.equal(exitCode, 2);
+   assert.deepEqual(verdictV2.coverage.passed, ["cap.secrets"]);
+-  assert.deepEqual(verdictV2.coverage.requiredCapabilityMissing.map((m) => m.capabilityId), ["cap.sca"]);
++  assert.deepEqual(verdictV2.coverage.requiredCapabilityMissing.map((m) => m.capabilityId), ["cap.sast", "cap.sca"], "restated by W3-CL2 (4a): the disabled Semgrep keeps cap.sast in the plan, so it is named missing beside cap.sca");
+   const lines = formatV2CoverageLines(verdictV2).join("\n");
+-  assert.match(lines, /required-capability-missing: cap\.sca/u);
++  assert.match(lines, /required-capability-missing: cap\.sast, cap\.sca/u, "restated by W3-CL2 (4a): the list names the disabled Semgrep's cap.sast beside cap.sca");
++});
++
++// C72 W3-CL2 (security follow-ups 4a, 4b; PO decision 2026-11-29: v2 decides with the catalogue; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged).
++// 4a: the required capabilities come from the catalogue controls that apply to the project's inputs, never from which scanners happen to be attempted: a scanner the manifest disables keeps its capability in the plan.
++test("W3-CL2 4a: a manifest-disabled Semgrep never drops cap.sast from the plan: it is required and named missing, the others pass", async () => {
++  const rootDir = makeManifestFixture("w3cl2-no-semgrep", ["semgrep", "license-check", "trivy"]);
++  const { exitCode, verdictV2 } = await scanFixture(rootDir, CLEAN_ENV);
++  assert.deepEqual(verdictV2.plan.required, ["cap.sast", "cap.sca", "cap.secrets"], "a disabled scanner keeps its capability in the plan");
++  assert.deepEqual(verdictV2.coverage.passed, ["cap.sca", "cap.secrets"]);
++  assert.deepEqual(verdictV2.coverage.requiredCapabilityMissing.map((m) => m.capabilityId), ["cap.sast"]);
++  assert.equal(verdictV2.coverage.requiredCapabilityMissing[0].tool, null);
++  assert.match(verdictV2.coverage.requiredCapabilityMissing[0].reason, /disabled in the manifest/u);
++  assert.equal(exitCode, 2, "a required capability nobody ran stops the scan");
++});
++test("W3-CL2 4a: a disabled Trivy requires cap.iac only when the project has infrastructure files; a project without them stays green", async () => {
++  const plain = makeManifestFixture("w3cl2-no-trivy-plain", ["license-check", "trivy"]);
++  const green = await scanFixture(plain, CLEAN_ENV);
++  assert.equal(green.exitCode, 0, JSON.stringify(green.verdictV2.coverage));
++  assert.equal(green.verdictV2.plan.required.includes("cap.iac"), false, "no infrastructure file: cap.iac is not applicable, whatever the manifest says about Trivy");
++  const infra = makeManifestFixture("w3cl2-no-trivy-infra", ["license-check", "trivy"]);
++  writeFileSync(join(infra, "Dockerfile"), "FROM scratch\n"); git(infra, "add", "-A"); git(infra, "commit", "-qm", "container file");
++  const red = await scanFixture(infra, CLEAN_ENV);
++  assert.equal(red.exitCode, 2);
++  assert.deepEqual(red.verdictV2.coverage.requiredCapabilityMissing.map((m) => m.capabilityId), ["cap.iac"]);
++});
++// B23: the close asks for the plan BEFORE its irreversible step, without running a scanner.
++test("W3-CL2 B23: the capability plan facts name a required capability that cannot run (disabled, untrusted or absent scanner) and are inactive without a blocking security gate", async () => {
++  const { securityCapabilityPlanFacts } = await import("./security-scan.mjs");
++  const absent = { PIPELINE_GITLEAKS_PATH: join(BIN_DIR, "absent-gitleaks"), PIPELINE_OSV_SCANNER_PATH: join(BIN_DIR, "absent-osv-scanner"), PIPELINE_SEMGREP_PATH: join(BIN_DIR, "absent-semgrep") };
++  const facts = securityCapabilityPlanFacts(makeManifestFixture("w3cl2-facts", ["semgrep", "license-check", "trivy"]), { env: absent });
++  assert.equal(facts.active, true);
++  assert.deepEqual(facts.required, ["cap.sast", "cap.sca", "cap.secrets"]);
++  const reasons = Object.fromEntries(facts.missing.map((item) => [item.capabilityId, item.reason]));
++  assert.match(reasons["cap.sast"], /semgrep is disabled in the manifest/u, "a disabled scanner is named with that reason");
++  assert.match(reasons["cap.secrets"], /gitleaks is not installed/u, "an absent binary cannot run");
++  assert.match(reasons["cap.sca"], /osv-scanner is not installed/u);
++  assert.equal(securityCapabilityPlanFacts(makeManifestFixture("w3cl2-facts-warn", ["semgrep"], { gateMode: "warn" }), { env: CLEAN_ENV }).active, false, "a warn gate never stops the close for a capability");
++  assert.equal(securityCapabilityPlanFacts(makeGitFixture("w3cl2-facts-bare", { catalog: false }), { env: CLEAN_ENV }).active, false, "a project that configures no security gate is not asked");
++});
++// 4b: a scan that writes no v2 file removes the older ones, so the close never reads a stale v2 verdict as green.
++test("W3-CL2 4b: a scan that writes no v2 evidence removes an older security-latest.v2*.json instead of leaving its green verdict behind", async () => {
++  const rootDir = makeManifestFixture("w3cl2-stale-v2", ["license-check", "trivy"]);
++  const first = await scanFixture(rootDir, CLEAN_ENV);
++  assert.equal(first.exitCode, 0);
++  for (const name of ["security-latest.v2.json", "security-latest.v2.verdict.json"]) assert.equal(existsSync(join(rootDir, "evidence", name)), true, `${name} written by the green scan`);
++  writeFileSync(join(rootDir, ".claude", "pipeline.yaml"), scannerManifest(ALL_SCANNERS)); git(rootDir, "add", "-A"); git(rootDir, "commit", "-qm", "every scanner off");
++  const second = await scanFixture(rootDir, CLEAN_ENV);
++  assert.equal(second.exitCode, 2);
++  assert.equal(second.evidenceV2, null, "no v2 envelope this time");
++  for (const name of ["security-latest.v2.json", "security-latest.v2.verdict.json"]) assert.equal(existsSync(join(rootDir, "evidence", name)), false, `${name} of the older scan is gone`);
+ });
+diff --git a/plugins/pipeline-core/scripts/security-scan.mjs b/plugins/pipeline-core/scripts/security-scan.mjs
+index 4eed2ed1e..d390f0ea5 100644
+--- a/plugins/pipeline-core/scripts/security-scan.mjs
++++ b/plugins/pipeline-core/scripts/security-scan.mjs
+@@ -21,11 +21,14 @@ import { blockingTrivyFindingFilter, formatTrivyBaselineLines, TRIVY_BASELINE_SC
+ import { evaluateAllCapabilities, aggregateVerdict, projectRunOutcomeToControlResult, validateSecurityEvidenceV2, SECURITY_EVIDENCE_V2_SCHEMA, FINDING_SEVERITIES } from "../lib/security-evidence-evaluator.mjs";
+ import { buildCapabilityPlan } from "../lib/security-capability-plan-builder.mjs";
+ import { resolveApplicableControls } from "../lib/security-policy-resolver.mjs";
+-import { DEFAULT_CONTROL_CATALOG_PATH, DEFAULT_TIMEOUT_MS, SCANNER_DEFS, buildAdapterConfig, canonicalJson, cleanupCandidateSnapshot, describePlanSource, describeRuleSet, fileSha256, formatRuleSetLines, isNonEmptyStr, isScannerEnabled, materializeCandidate, observeCandidate, relativizeEvidencePaths, resolveBlockOn, resolveCommit, resolveEvidenceRoot, resolveGovernancePoliciesPath, resolveProjectName, runChildProcessPreflight, sameCandidate, scannerEntry, securityPolicyBinding, semgrepBaselineStep, sha256, trivyBaselineStep } from "./security-scan-cli-support.mjs";
++import { DEFAULT_CONTROL_CATALOG_PATH, DEFAULT_TIMEOUT_MS, capabilityPlanFacts, SCANNER_DEFS, buildAdapterConfig, canonicalJson, cleanupCandidateSnapshot, describePlanSource, describeRuleSet, fileSha256, formatRuleSetLines, isNonEmptyStr, infrastructureInputFromFiles, isScannerEnabled, materializeCandidate, observeCandidate, relativizeEvidencePaths, resolveBlockOn, resolveCommit, resolveEvidenceRoot, resolveGovernancePoliciesPath, resolveProjectName, runChildProcessPreflight, sameCandidate, scannerEntry, securityPolicyBinding, semgrepBaselineStep, sha256, suiteCapabilityIds, trivyBaselineStep } from "./security-scan-cli-support.mjs";
+ 
+ export { describePlanSource, formatRuleSetLines, resolveEvidenceRoot, runChildProcessPreflight, sameCandidate } from "./security-scan-cli-support.mjs";
+ 
+-// CYB-1F §3 grammar: cap.<family> or cap.<family>.<technique>; the plan operates on roots.
++/** C72 W3-CL2 (B23): the required capabilities of the project's v2 plan and the ones that cannot run, decided without running a scanner. */
++export const securityCapabilityPlanFacts = (rootDir, options = {}) => capabilityPlanFacts(rootDir, { ...options, planFn: sourceCapabilityPlan });
++
++// CYB-1F §3 grammar: cap.<family> or cap.<family>.<technique>; the plan operates on roots. (Moved here verbatim from security-scan.mjs by C72 W3-CL2.)
+ function familyRoot(capabilityId) {
+   const dot = capabilityId.indexOf(".", "cap.".length);
+   return dot === -1 ? capabilityId : capabilityId.slice(0, dot);
+@@ -61,7 +64,7 @@ function rulePackRefFor(key, manifest) {
+  * Never throws: a catalogue that is unreadable, malformed or unresolvable yields an empty plan with a fault source, which the caller
+  * treats as blocking (a plan that could not be built is never a green scan).
+  */
+-function sourceCapabilityPlan(rootDir, suiteCapabilityIds, applicabilityInputs = { "repo.gitHistory": true }) {
++export function sourceCapabilityPlan(rootDir, suiteCapabilityIds, applicabilityInputs = { "repo.gitHistory": true }) {
+   const emptyPlan = (source) => ({ plan: { required: [], optional: [], planDigest: null }, source, resolvedPolicyDigest: null });
+   let catalog;
+   let source = "repo-catalog";
+@@ -102,13 +105,14 @@ function sourceCapabilityPlan(rootDir, suiteCapabilityIds, applicabilityInputs =
+   }
+ }
+ 
+-function observedApplicabilityInputs(capabilityDefs) {
++function observedApplicabilityInputs(capabilityDefs, rootDir = null) {
+   const inputs = { "repo.gitHistory": true };
+   // C29e (ADR-0103): only Trivy's own completed "no trigger file" signal says the candidate has no infrastructure files; anything
+   // else (missing binary, error) leaves the input absent, so an IaC control stays `unknown` rather than not applicable.
+   const iac = capabilityDefs.find(({ contract }) => contract.capabilityId === "cap.iac")?.entry;
+   if (iac?.status === "SKIPPED" && iac.classification === "success" && iac.reason === trivyAdapter.TRIVY_NOT_APPLICABLE_REASON) inputs["repo.hasInfrastructureFiles"] = false;
+   else if (iac?.status === "PASS" || iac?.status === "FINDINGS") inputs["repo.hasInfrastructureFiles"] = true;
++  else if (iac === undefined && rootDir !== null) Object.assign(inputs, infrastructureInputFromFiles(rootDir)); // C72 W3-CL2 (4a): Trivy was not attempted (disabled), the project's own files still say whether cap.iac applies
+   const sca = capabilityDefs.find(({ contract }) => contract.capabilityId === "cap.sca")?.entry;
+   if (!sca) return inputs;
+ 
+@@ -225,8 +229,8 @@ function buildSecurityEvidenceV2({ rootDir, evidence, v1ExitCode, exitCode, scan
+   const snapshotAt = evidence.finishedAt;
+   const { plan, source: planSource, resolvedPolicyDigest } = sourceCapabilityPlan(
+     rootDir,
+-    capabilityDefs.map((d) => d.contract.capabilityId),
+-    observedApplicabilityInputs(capabilityDefs),
++    suiteCapabilityIds(), // C72 W3-CL2 (4a): the whole suite, so a manifest-disabled scanner never drops its capability from the plan
++    observedApplicabilityInputs(capabilityDefs, rootDir),
+   );
+ 
+   // v1-shaped evaluator candidate -> per-capability L3 outcomes -> aggregate verdict.
+@@ -630,6 +634,9 @@ export async function runSecurityScan({
+     process.stderr.write(`security-scan: v2 evidence emission skipped (non-fatal, exit code unchanged): ${err?.message ?? err}\n`);
+   }
+ 
++  // C72 W3-CL2 (4b): a scan that wrote no v2 file leaves no older one behind, so the close never reads a stale v2 verdict as green.
++  if (evidenceV2 === null) for (const name of ["security-latest.v2.json", "security-latest.v2.verdict.json"]) rmSync(join(evidenceDir, name), { force: true });
++
+   // G13 proposal: separate diagnostic-only storage, never an admission input.
+   try {
+     const diagnostics = buildScannerDiagnostics(evidence, diagnosticRecords);
