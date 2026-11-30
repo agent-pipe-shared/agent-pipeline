@@ -851,3 +851,46 @@ test("C73-S4b CDI-GUARDRAILS names the required guardrails the diagnostic lacks 
     assert.deepEqual(stale.missingPaths, ["guard.md"], "a guardrail held with another digest is lacking too");
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
+
+// C73 S4c (item 4, AC-264; AGY 070_15 round 2): a re-run of the diagnostic without --base derived no required guardrails and the preflight refused it again (the CDP-EVIDENCE-MODE loop).
+// Without --base the required guardrails now come from the ACCEPTED earlier diagnostic of the same round: one that the feature manifest registers, that binds exactly this candidate commit and tree
+// and that validates. Add-only: a registered diagnostic of another candidate, an unregistered file and a registered file that no longer validates add nothing.
+test("C73-S4c a re-run without --base takes the required guardrails from the accepted earlier diagnostic of the same candidate and from nothing else", () => {
+  const f = derivedFixture();
+  try {
+    const script = resolve("plugins/pipeline-core/scripts/critic-diagnostic-evidence.mjs");
+    const cli = (name, extra = []) => spawnSync(process.execPath, [script, "--root", f.root, "--spec", "spec.md", "--log", `specs/feat/evidence/${name}.log`, "--out", `specs/feat/evidence/${name}.json`, ...extra, "--", process.execPath, "-e", "process.exit(0)"], { encoding: "utf8" });
+    const file = (name) => join(f.root, `specs/feat/evidence/${name}.json`);
+    const pathsOf = (name) => JSON.parse(readFileSync(file(name), "utf8")).guardrails.map((row) => row.path);
+    const register = (...names) => { mkdirSync(join(f.root, "specs", "feat"), { recursive: true }); writeFileSync(join(f.root, "specs", "feat", "lifecycle.json"), JSON.stringify({ artifacts: names.flatMap((name) => [`${name}.json`, `${name}.log`].map((leaf) => ({ class: "candidate-evidence", path: `specs/feat/evidence/${leaf}` }))) })); };
+    const first = cli("d1", ["--base", f.base]);
+    assert.equal(first.status, 0, first.stderr);
+    const required = pathsOf("d1");
+    assert.ok(required.includes(MANIFEST_JSON) && required.length > 1, JSON.stringify(required));
+    // an unregistered file is not accepted: the re-run behaves as it did (the explicit set only, here empty)
+    assert.equal(cli("d2").status, 0);
+    assert.deepEqual(pathsOf("d2"), []);
+    // registered, same candidate, valid: the re-run holds every required guardrail, and the output validates against them
+    register("d1");
+    const third = cli("d3");
+    assert.equal(third.status, 0, third.stderr);
+    assert.deepEqual(pathsOf("d3"), required);
+    const value = JSON.parse(readFileSync(file("d3"), "utf8"));
+    assert.doesNotThrow(() => validateCriticDiagnostic(value, { root: f.root, candidate: f.candidate, spec: value.spec, guardrails: JSON.parse(readFileSync(file("d1"), "utf8")).guardrails }));
+    // add-only: an explicit --guardrail joins the inherited set, deduplicated and sorted
+    assert.equal(cli("d4", ["--guardrail", "guard.md"]).status, 0);
+    assert.deepEqual(pathsOf("d4"), [...new Set([...required, "guard.md"])].sort());
+    // a registered file that no longer validates (its digest was altered) adds nothing
+    const original = readFileSync(file("d1"), "utf8");
+    const tampered = JSON.parse(original); tampered.guardrails[0].sha256 = "f".repeat(64);
+    writeFileSync(file("d1"), JSON.stringify(tampered, null, 2));
+    assert.equal(cli("d5").status, 0);
+    assert.deepEqual(pathsOf("d5"), []);
+    writeFileSync(file("d1"), original);
+    // a registered diagnostic of ANOTHER candidate is not this round's: after a new commit it is ignored
+    writeFileSync(join(f.root, "later.md"), "a later change\n");
+    commitAll(f.root, "a later candidate");
+    assert.equal(cli("d6").status, 0);
+    assert.deepEqual(pathsOf("d6"), []);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});

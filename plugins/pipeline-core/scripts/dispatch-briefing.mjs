@@ -6,7 +6,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { renderPointerPrompt } from "../lib/briefing-file-reference.mjs";
 import { ANTIGRAVITY_NATIVE_MODELS, BRIEFING_BUILD_SCHEMA, BriefingPackageRefusal, BriefingRefusal, COMMAND_CHECK_PREFIX, DISPATCH_REFUSAL_SCHEMA, DOCUMENT_CHECK_PREFIX, USAGE, assertPackagePathsExist, budgetDecision, cliArguments, cliHelp, defaultIntegratedSliceIds, defaultQueueRows, defaultRegistryLock, resolveProjectAuthorityPaths, deliversModuleSlice, directInvocation, inspectSpecJourneys, listDirectoryFiles, moduleDispatchScope, observeCurrentPlanApprovalForCalibration, collectBriefingPackageProblems, estimateFloor, packageAdvisories, parseBindingArgv, readPrdModules, readRepoFile, refuse, renderGoldfishBriefing, resolveBriefingCalibration, resolveBriefingLineBound, scopesOverlap, skeletonToolBudget, staleApprovalRepair, validRepoPath, validateBriefingPackage } from "./dispatch-briefing-support-1.mjs";
-import { generateDispatchBinding } from "./dispatch-briefing-support-2.mjs";
+import { generateDispatchBinding, packageAcceptanceFindings } from "./dispatch-briefing-support-2.mjs";
 
 export { BriefingRefusal, DISPATCH_BINDING_SCHEMA, DISPATCH_REFUSAL_SCHEMA, budgetEnforcementFor, defaultStartedOwners, parseBindingArgv } from "./dispatch-briefing-support-1.mjs";
 export { architectureContextLines, assertBindingInvariants, generateDispatchBinding, specAddendumContextLines } from "./dispatch-briefing-support-2.mjs";
@@ -97,13 +97,11 @@ function resolveModulePackage(root, pkg, deps) {
   const checkFile = pkg.check.startsWith(DOCUMENT_CHECK_PREFIX) ? pkg.check.slice(DOCUMENT_CHECK_PREFIX.length) : pkg.check;
   const declared = [...(pkg.paths ?? []), ...(pkg.newFiles ?? []), ...(pkg.check.startsWith(COMMAND_CHECK_PREFIX) ? [] : [checkFile])];
   const input = { modules: read.modules, moduleId: pkg.module, integratedSliceIds: integrated };
-  const checked = moduleDispatchScope({ ...input, check: pkg.check, ...(declared.length === 0 ? {} : { paths: declared }) });
+  // G20-59 / C73 S4c: the wave order tracks a module by its slice id, so moduleDispatchScope judges the dispatch id as well (DBG-MODULE-SLICE-ID, with the next free id; the ids the queue already holds are not offered again).
+  let used = [];
+  try { const rows = (deps.queueRows ?? defaultQueueRows)(root); if (Array.isArray(rows)) used = rows.map((row) => row?.id).filter((id) => typeof id === "string"); } catch { used = []; }
+  const checked = moduleDispatchScope({ ...input, id: pkg.id, usedSliceIds: used, check: pkg.check, ...(declared.length === 0 ? {} : { paths: declared }) });
   if (!checked.ok) throw new BriefingPackageRefusal(checked.code, checked.message);
-  // G20-59: the wave order tracks a module by its slice id; a dispatch under another id is delivered and integrated, but the
-  // modules waiting for it stay blocked, and the only way out was a second dispatch of the whole module.
-  if (!deliversModuleSlice(pkg.id, checked.sliceId, checked.planSliceIds)) {
-    throw new BriefingPackageRefusal("DBG-MODULE-SLICE-ID", `dispatch id ${JSON.stringify(String(pkg.id).slice(0, 64))} does not name the slice of module ${pkg.module}; the wave order tracks this module as ${checked.sliceId}, so a delivery under another id never releases the modules that wait for it; repair: set "id" to ${checked.sliceId} (a further attempt on the same module: ${checked.sliceId}-r2, -r3, ...), then build again`);
-  }
   // G20-65: the binding learns from the cut that the module is documentation-only (the generator itself cannot see the module).
   const withDocumentation = (value) => (checked.documentationOnly === true ? { ...value, documentationModule: pkg.module } : value);
   const specBytes = (() => { try { return readRepoFile(root, pkg.spec); } catch { return null; } })();
@@ -388,7 +386,8 @@ export function probeDispatchReadiness(options, deps = {}) {
   try { root = realpathSync(resolve(options.root ?? process.cwd())); } catch { refuse("DBG-ROOT-UNREADABLE", "--root cannot be resolved to a directory"); }
   const findings = [];
   const skipped = [];
-  const find = (check, code, message, repair, kind = "failure") => { findings.push({ code, check, message, repair, kind }); };
+  // C73 S4c: the same finding is listed once (a binding that stops after a finding it already recorded raises it again).
+  const find = (check, code, message, repair, kind = "failure") => { if (!findings.some((entry) => entry.check === check && entry.code === code && entry.message === message)) findings.push({ code, check, message, repair, kind }); };
   const failWith = (check, error) => {
     const known = error instanceof BriefingRefusal || error instanceof BriefingPackageRefusal;
     const message = String(error?.message ?? error);
@@ -405,6 +404,8 @@ export function probeDispatchReadiness(options, deps = {}) {
       const collected = collectBriefingPackageProblems(parsed, { exists: deps.pathExists ?? ((rel) => existsSync(resolve(root, rel))) });
       if (collected.problems.every((problem) => problem.check === "package-paths")) return validateBriefingPackage(parsed);
       for (const problem of collected.problems) find(problem.check, problem.code, problem.message, repairOf(problem.message));
+      // C73 S4c: the binding stage cannot run on a defective package, but its acceptance row needs only the item, the Spec path and the criterion: reported in the same run when those are usable.
+      for (const found of packageAcceptanceFindings(root, parsed, deps)) find("acceptance", found.code, found.message, repairOf(found.message));
       pathsChecked = collected.pathsChecked;
       return null;
     } catch (error) {

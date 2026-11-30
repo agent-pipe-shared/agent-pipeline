@@ -30,6 +30,7 @@ import { classifyEvidenceOnlyFollowers } from "../lib/critic-course-admission.mj
 import { criticDeltaCandidate, criticDeltaTail } from "../lib/feature-package-registration.mjs";
 import { DELTA_INPUT_SHAPE } from "../lib/feature-package-registration.mjs";
 import { commitEvidencePaths } from "../lib/critic-diagnostic-producer.mjs";
+import { LINEAGE_FILE } from "../lib/feature-package-registration-support.mjs";
 import { findReusableProductReceipt } from "./verify-evidence-producer.mjs";
 
 export const DELTA_ROUND_SCHEMA = "pipeline.critic-delta-round.v1";
@@ -77,6 +78,7 @@ export function defaultDeps(rootInput) {
   return {
     run: (script, args) => { const r = spawnSync(process.execPath, [join(HERE, script), ...args], { encoding: "utf8", timeout: 600000, maxBuffer: 16 * 1024 * 1024 }); return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" }; },
     exists: (path) => existsSync(join(root, path)),
+    priorRounds: (_root, featureId) => readPriorRounds(root, featureId),
     readText: (path) => readFileSync(join(root, path), "utf8"),
     writeText: (path, text) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); },
     commit: ({ paths, messagePath }) => commitEvidencePaths({ root, paths, messagePath }),
@@ -116,6 +118,45 @@ export function defaultDeps(rootInput) {
   };
 }
 
+/**
+ * C73 S4c (item 5, AC-264; Codex greenfield 070_15: the shell slice reached correction round 10 with no signal): the rounds the feature manifest registers, `[{ round, findings }]` in round order, read from the
+ * committed lineage records (`course.reviewRound`, `findings`). `findings` is null when a record holds no finding list. Never throws; no manifest or no readable record is an empty list.
+ */
+export function readPriorRounds(root, featureId) {
+  try {
+    if (typeof featureId !== "string" || !/^[a-z0-9-]+$/u.test(featureId)) return [];
+    const manifest = JSON.parse(readFileSync(join(root, "specs", featureId, "lifecycle.json"), "utf8"));
+    const rounds = [];
+    for (const entry of Array.isArray(manifest?.artifacts) ? manifest.artifacts : []) {
+      if (entry?.class !== "candidate-evidence" || typeof entry.path !== "string" || !LINEAGE_FILE.test(entry.path)) continue;
+      try {
+        const record = JSON.parse(readFileSync(join(root, entry.path), "utf8"));
+        const round = record?.course?.reviewRound;
+        if (Number.isSafeInteger(round) && round >= 1) rounds.push({ round, findings: Array.isArray(record.findings) ? record.findings.length : null });
+      } catch { /* an unreadable record is no round */ }
+    }
+    return rounds.sort((a, b) => a.round - b.round);
+  } catch { return []; }
+}
+
+const NOTICE_FROM_ROUND = 4;
+const NOTICE_OPTIONS = [
+  "split the slice: a loop that keeps finding something new in one slice is usually a slice that is too large for one round",
+  "a design review of the module: findings that move from one place to the next point at the module's design, not at its latest change",
+  "a PO tile: the decision to continue, to narrow the criterion or to stop belongs to the PO, not to a further round",
+];
+/** The one notice of a round that opens at round 4 or later; null below that. Report only: nothing here stops, blocks or changes a round. */
+function convergenceNotice(prior) {
+  const known = Array.isArray(prior) ? prior.filter((entry) => Number.isSafeInteger(entry?.round)) : [];
+  const round = Math.max(0, ...known.map((entry) => entry.round)) + 1;
+  if (round < NOTICE_FROM_ROUND) return null;
+  const findingsPerRound = known.map(({ round: number, findings }) => ({ round: number, findings: Number.isSafeInteger(findings) ? findings : null }));
+  const unknown = findingsPerRound.filter((entry) => entry.findings === null).map((entry) => entry.round);
+  const gap = unknown.length === 0 ? null : `no finding count is recorded for round ${unknown.join(", round ")}: its lineage record holds no finding list`;
+  const perRound = findingsPerRound.map((entry) => `round ${entry.round}: ${entry.findings === null ? "not recorded" : `${entry.findings} finding${entry.findings === 1 ? "" : "s"}`}`).join("; ");
+  return { round, findingsPerRound, gap, options: NOTICE_OPTIONS, message: `this opens round ${round} on the feature (earlier rounds: ${perRound}). A correction loop this long rarely converges by another round; admitted options: ${NOTICE_OPTIONS.join(" | ")}. This is a notice, not a stop` };
+}
+
 const lastJson = (text) => {
   for (const line of String(text ?? "").split("\n").map((entry) => entry.trim()).filter(Boolean).reverse()) {
     try { const value = JSON.parse(line); if (value !== null && typeof value === "object") return value; } catch { /* not the JSON line */ }
@@ -133,14 +174,16 @@ export async function runCriticDeltaRound(options = {}) {
 }
 
 async function driveCriticDeltaRound({ argv, deps } = {}) {
-  const result = (fields) => ({ schema: DELTA_ROUND_SCHEMA, ...fields });
+  let notice = null; // C73 S4c: set once the command line is valid; every later outcome of this driver carries it
+  const result = (fields) => ({ schema: DELTA_ROUND_SCHEMA, ...fields, ...(notice === null ? {} : { convergenceNotice: notice }) });
   // C73 S4b (4): a lone --help (or -h) prints the usage and runs nothing.
   if (Array.isArray(argv) && argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) return result({ status: "help", step: "arguments", exitCode: 0, detail: `usage: ${USAGE}`, next: [] });
   const args = parseArgv(argv ?? []);
   if (args.error) return result({ status: "refused", step: "arguments", exitCode: 2, detail: `${args.error}; usage: ${USAGE}`, problems: args.problems, next: [] });
   const { root, spec, log, out, input, candidate, base, feature, confirm, autoCommit, command } = args;
   const d = deps ?? defaultDeps(root);
-  const stop = (step, fields) => result({ status: "stopped", step, exitCode: 3, ...fields });
+  try { if (typeof d.priorRounds === "function") notice = convergenceNotice(d.priorRounds(root, feature ?? featureOfSpec(spec))); } catch { notice = null; }
+  const stop =(step, fields) => result({ status: "stopped", step, exitCode: 3, ...fields });
   // C31: the driver writes the message file itself (subject, blank line, trailers), so the printed command runs as it is and --commit needs nothing from the caller.
   const commitStep = (paths, message) => {
     if (typeof d.writeText === "function") d.writeText(MESSAGE_FILE, `${message}\n\n${TRAILERS.join("\n")}\n`);
@@ -310,6 +353,7 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
 
 if (isDirectInvocation(import.meta.url)) {
   const outcome = await runCriticDeltaRound({ argv: process.argv.slice(2) });
+  if (outcome.convergenceNotice) console.error(`NOTICE: ${outcome.convergenceNotice.message}`);
   for (const line of outcome.next ?? []) console.error(`NEXT: ${line}`);
   console.log(JSON.stringify(outcome));
   process.exitCode = outcome.exitCode;

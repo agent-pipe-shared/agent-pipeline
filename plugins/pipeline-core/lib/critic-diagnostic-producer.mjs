@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: SUL-1.0
 import { spawnSyncClosed } from "./sync-process.mjs";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { captureEvidence, findResidualHostPath, formatArtifact, redactResidualHostPaths, redactText } from "./capture-evidence-core.mjs";
 import { validateVerifySuiteReceipt } from "./verify-resume.mjs";
 import {
@@ -158,11 +158,35 @@ function writeDerivedLog({ root, logPath, command, label, bound, derived }) {
 }
 
 /**
+ * C73 S4c: the guardrail paths of the ACCEPTED earlier diagnostics of this round, for a re-run that gives no --base (the producer then derives nothing and the preflight refused the result again).
+ * Accepted means: registered in the manifest of the feature the log path belongs to, bound to exactly this candidate commit and tree, and passing the validator. Any other file adds nothing; never throws.
+ */
+export function acceptedEarlierGuardrailPaths({ root, bound, logPath }) {
+  try {
+    const featureId = diagnosticEvidenceLocation(logPath)?.featureId;
+    if (typeof featureId !== "string") return [];
+    const manifest = JSON.parse(readFileSync(join(root, "specs", featureId, "lifecycle.json"), "utf8"));
+    const paths = new Set();
+    for (const entry of Array.isArray(manifest?.artifacts) ? manifest.artifacts : []) {
+      const path = entry?.path;
+      if (typeof path !== "string" || !path.endsWith(".json") || diagnosticEvidenceLocation(path)?.featureId !== featureId) continue;
+      try {
+        const value = JSON.parse(readDiagnosticArtifact(root, path).toString("utf8"));
+        if (value?.schema !== CRITIC_DIAGNOSTIC_SCHEMA || value.candidate?.commit !== bound.commit || value.candidate?.tree !== bound.tree) continue;
+        validateCriticDiagnostic(value, { root, candidate: bound });
+        for (const row of value.guardrails) paths.add(row.path);
+      } catch { /* a file that does not read or validate is no accepted diagnostic */ }
+    }
+    return [...paths].sort();
+  } catch { return []; }
+}
+
+/**
  * Execute, capture and bind an actual targeted run. No caller-supplied success flag.
  * `derivedReceipt` ({ receipt, logBytes, receiptSha256 }, found by the Verify producer's `findReusableProductReceipt`) lets the result be derived from a Verify receipt of this exact candidate and command
  * instead of a second suite run; the assurance is then `verify-receipt-derived`. A receipt that does not pass `derivableReceipt`, or a HEAD that is neither the candidate nor the candidate plus evidence-only commits, runs the suite as before.
  */
-export function produceCriticDiagnostic({ root, candidate = "HEAD", baseRef = undefined, specPath, guardrailPaths = [], command, label = "targeted-check", logPath, fullVerifyPath = null, pending = [], derivedReceipt = null }) {
+export function produceCriticDiagnostic({ root, candidate = "HEAD", baseRef = undefined, specPath, guardrailPaths = [], command, label = "targeted-check", logPath, fullVerifyPath = null, pending = [], derivedReceipt = null, inheritEarlierGuardrails = false }) {
   const bound = candidateBinding(root, candidate);
   if (baseRef !== undefined) {
     let base;
@@ -170,7 +194,7 @@ export function produceCriticDiagnostic({ root, candidate = "HEAD", baseRef = un
     if (!OID.test(base)) fail("CDI-BASE");
     try { guardrailPaths = deriveRequiredCriticGuardrails({ root, candidate: bound.commit, base, explicitGuardrails: guardrailPaths }).paths; }
     catch (error) { fail(error?.code ?? "CDI-GUARDRAIL-DERIVATION"); }
-  }
+  } else if (inheritEarlierGuardrails) guardrailPaths = [...guardrailPaths, ...acceptedEarlierGuardrailPaths({ root, bound, logPath })]; // C73 S4c: add-only; the --base route is untouched
   const head = git(root, ["rev-parse", "HEAD"]).trim();
   const refused = followerRefusal(root, bound, head, specPath, [...new Set(guardrailPaths)]);
   if (refused !== null || git(root, ["diff", "--name-only", head, "--"]).trim() !== "") dirtyCandidateRefusal(root, bound, false, refused);

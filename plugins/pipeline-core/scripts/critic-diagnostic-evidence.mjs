@@ -39,7 +39,8 @@ export function runCriticDiagnosticCli(argv) {
   diagnosticPath(out);
   if (diagnosticEvidenceLocation(out) === null || out === options.logPath) throw new Error("Diagnostic output must be a separate evidence path");
   const target = newDiagnosticPath(options.root, out);
-  const evidence = produceCriticDiagnostic({ ...options, derivedReceipt: findDerivedReceipt(options) });
+  // C73 S4c: without --base nothing is derived, so the required guardrails of the accepted earlier diagnostic of this round (same candidate, registered, valid) are carried instead; add-only.
+  const evidence = produceCriticDiagnostic({ ...options, derivedReceipt: findDerivedReceipt(options), inheritEarlierGuardrails: options.baseRef === undefined });
   mkdirSync(dirname(target), { recursive: true });
   writeFileSync(target, JSON.stringify(evidence, null, 2) + "\n", { flag: "wx" });
   return { schema: "pipeline.critic-diagnostic-production.v1", path: out, fullVerify: evidence.fullVerify.status, targeted: evidence.targeted.status, releaseQualified: false };

@@ -3230,6 +3230,34 @@ test("G20-59: a module package under another dispatch id is refused before dispa
   assert.equal(runDispatchBriefing(retry.argv, depsOf(retry.fx)).ok, true, "a numbered further attempt on the same module is admitted");
 });
 
+// C73 S4c (S4a follow-up, AC-264): the build and the probe judge the dispatch id through moduleDispatchScope, so the refusal carries the rule and the next free id
+// (Claude greenfield report F-3: six refusals for `-fix1`-style ids, each naming only the plain slice id).
+test("C73 S4c: the build and the probe print the slice-id refusal with the rule and the next free id, also when the queue already holds the earlier attempts", async () => {
+  const { runDispatchBriefing } = await lib();
+  const plain = modulePackage({ id: "slice-core-fix1" });
+  const refused = runDispatchBriefing(plain.argv, depsOf(plain.fx));
+  assert.equal(refused.ok, false);
+  assert.equal(refused.code, "DBG-MODULE-SLICE-ID");
+  assert.match(refused.message, /the rule: the slice id, or a numbered further attempt on the same module \(slice-core-r2, slice-core-r3, \.\.\.\), nothing else/u, refused.message);
+  assert.match(refused.message, /repair: set "id" to slice-core, then build again/u, refused.message);
+  // the queue holds the first attempt and a cancelled -r2: the next free id is -r3 (never an id the queue already uses)
+  const rows = [{ id: "slice-core", state: "integrated" }, { id: "slice-core-r2", state: "cancelled" }];
+  const held = modulePackage({ id: "slice-core-fix1" });
+  const heldRefused = runDispatchBriefing(held.argv, depsOf(held.fx, { queueRows: () => rows }));
+  assert.equal(heldRefused.code, "DBG-MODULE-SLICE-ID");
+  assert.match(heldRefused.message, /repair: set "id" to slice-core-r3, then build again/u, heldRefused.message);
+  const probed = runDispatchBriefing(probeArgvOf(held.fx), probeDepsOf(held.fx, { queueRows: () => rows }));
+  const finding = probed.findings.find((entry) => entry.check === "module-scope");
+  assert.equal(finding?.code, "DBG-MODULE-SLICE-ID", JSON.stringify(probed.findings));
+  assert.match(finding.repair, /set "id" to slice-core-r3/u, finding.repair);
+  // a queue that cannot be read leaves the plain slice id; the id the refusal names is built under on the next call
+  const unreadable = modulePackage({ id: "slice-core-fix1" });
+  const fallback = runDispatchBriefing(unreadable.argv, depsOf(unreadable.fx, { queueRows: () => { throw new Error("queue unreadable"); } }));
+  assert.match(fallback.message, /repair: set "id" to slice-core, then build again/u, fallback.message);
+  const named = modulePackage({ id: "slice-core-r3" });
+  assert.equal(runDispatchBriefing(named.argv, depsOf(named.fx, { queueRows: () => rows })).ok, true, "the id the refusal named is admitted");
+});
+
 test("G20-59: a further attempt on a dependency releases the waiting module like the first delivery", async () => {
   const { runDispatchBriefing } = await lib();
   const { fx, argv } = modulePackage({ module: "api" });
@@ -4065,6 +4093,60 @@ test("C66 WP-3 (b): the probe lists every package defect as its own finding, the
   assert.deepEqual(own.map((finding) => finding.code).sort(), ["DBG-PACKAGE-FIELD-MISSING", "DBG-PACKAGE-KEY-UNKNOWN", "DBG-PACKAGE-PATH-MISSING"]);
   assert.equal(own.find((finding) => finding.code === "DBG-PACKAGE-PATH-MISSING").check, "package-paths");
   for (const finding of own) assert.match(finding.repair, /repair: /u);
+});
+
+// C73 S4c (item 2, AC-264; S4a follow-up 2): a missing acceptance row used to stop the binding stage at the first finding (a hard refusal), and a package field defect skipped the whole stage,
+// so a run saw one finding per call. In the probe the acceptance finding now stands beside the field, path and binding findings. The build refuses as before, with the first refusal only,
+// and a placeholder locator never leaves the probe: a probe that holds a finding is never ready and carries no dispatch call.
+const OVERLAP = { runningDispatches: () => [{ dispatchId: "OTHER-1", writeScope: [PATH_A], record: "dispatch-record-OTHER-1.json", verdict: "alive" }] };
+const probeCodes = (result) => result.findings.map((finding) => finding.code);
+test("C73-S4c probe: a missing acceptance row is reported next to the later binding refusals instead of ending the stage, and is reported once", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { fx } = packageFixture({ item: "fresh-fix-wave" });
+  const result = runDispatchBriefing(probeArgvOf(fx), probeDepsOf(fx, OVERLAP));
+  assert.equal(result.ready, false);
+  assert.deepEqual(probeCodes(result).filter((code) => code === "DBG-AC-ROW-MISSING" || code === "DBG-SCOPE-OVERLAP").sort(), ["DBG-AC-ROW-MISSING", "DBG-SCOPE-OVERLAP"], JSON.stringify(result.findings));
+  assert.equal(probeCodes(result).length, new Set(probeCodes(result)).size, "no finding twice");
+  assert.equal(Object.hasOwn(result, "dispatchCall"), false, "never a dispatch call over a placeholder locator");
+  assert.ok(result.skipped.includes("tool-budget") && result.skipped.includes("render"), JSON.stringify(result.skipped));
+  // the unknown item id never produces a false queue-row drift
+  const drift = runDispatchBriefing(probeArgvOf(fx), probeDepsOf(fx, { queueRow: () => ({ id: "ALF-T1", state: "ready", delivery: { itemId: "pipeline.other" }, writeScope: [CHECK, PATH_A] }) }));
+  assert.ok(probeCodes(drift).includes("DBG-AC-ROW-MISSING"));
+  assert.ok(!probeCodes(drift).includes("DBG-QUEUE-ROW-DRIFT"), JSON.stringify(drift.findings));
+});
+
+test("C73-S4c probe: a criterion the Spec does not state is reported next to the later binding refusals too", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { fx } = packageFixture({ criterion: "AC-99" });
+  const result = runDispatchBriefing(probeArgvOf(fx), probeDepsOf(fx, OVERLAP));
+  assert.ok(probeCodes(result).includes("DBG-CRITERION-MISSING"), JSON.stringify(result.findings));
+  assert.ok(probeCodes(result).includes("DBG-SCOPE-OVERLAP"), JSON.stringify(result.findings));
+  assert.equal(result.ready, false);
+});
+
+test("C73-S4c probe: a package field defect and a missing acceptance row come back together, and the build still refuses with the first one only", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { fx, argv } = packageFixture({ item: "fresh-fix-wave", goal: undefined });
+  const result = runDispatchBriefing(probeArgvOf(fx), probeDepsOf(fx));
+  assert.ok(probeCodes(result).includes("DBG-PACKAGE-FIELD-MISSING"), JSON.stringify(result.findings));
+  const row = result.findings.find((finding) => finding.code === "DBG-AC-ROW-MISSING");
+  assert.ok(row, JSON.stringify(result.findings));
+  assert.match(row.repair, /--criterion AC-<n>|criterion/u);
+  assert.equal(result.ready, false);
+  assert.equal(Object.hasOwn(result, "dispatchCall"), false);
+  // an unusable item or Spec field is no ground for a guess: that field defect stays the only finding of its field
+  const noSpec = packageFixture({ item: "fresh-fix-wave", spec: 7 });
+  const unspecified = runDispatchBriefing(probeArgvOf(noSpec.fx), probeDepsOf(noSpec.fx));
+  assert.ok(unspecified.findings.some((finding) => finding.check === "package-fields"), JSON.stringify(unspecified.findings));
+  assert.ok(!probeCodes(unspecified).includes("DBG-AC-ROW-MISSING"), JSON.stringify(unspecified.findings));
+  // build: unchanged, one refusal, never a binding
+  const built = runDispatchBriefing(argv, depsOf(fx, OVERLAP));
+  assert.equal(built.ok, false);
+  const clean = packageFixture({ item: "fresh-fix-wave" });
+  const refused = runDispatchBriefing(clean.argv, depsOf(clean.fx, OVERLAP));
+  assert.equal(refused.ok, false);
+  assert.equal(refused.code, "DBG-AC-ROW-MISSING", "the build refuses at the first refusal, not at a later one");
+  assert.equal(Object.hasOwn(refused, "binding"), false);
 });
 
 test("C66 WP-3 (c): the package skeleton derives what it can per source, marks the rest as fill slots, and refuses an unknown source with the list", async () => {

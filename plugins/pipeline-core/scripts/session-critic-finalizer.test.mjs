@@ -3229,6 +3229,14 @@ test("C33-FR3 the merge refusal of a missing child names the route that runs tod
   try {
     const admitted = g2072Admit(fx);
     for (const id of ["api", "shared"]) assert.match(g2072Hook(fx, criticReturn(g2072Child(id))).stderr, /Source return issued/u);
+    // C73 S4c (S4b follow-up): a child whose Critic has not returned yet is pending (exit 3, stdout, no verdict, so no PASS); the missing-child repair text below belongs to a Critic that returned without a usable record.
+    const waiting = runCriticSplitMergeCli(["--root", fx.root, "--packet", admitted.packetId]);
+    assert.equal(waiting.exitCode, 3, waiting.stdout);
+    assert.equal(waiting.stderr, "");
+    const waited = JSON.parse(waiting.stdout);
+    assert.deepEqual([waited.status, waited.code, waited.pendingEntries], ["pending", "CSM-CHILD-PENDING", ["core"]]);
+    assert.equal(Object.hasOwn(waited, "verdict"), false, "a pending merge carries no verdict");
+    g2072Hook(fx, criticReturn({ ...g2072Child("core"), severity: "extra" }), { agent_id: "agent-core" });
     const packet = JSON.parse(runCriticSplitMergeCli(["--root", fx.root, "--packet", admitted.packetId]).stderr);
     assert.equal(packet.code, "CSM-CHILD-MISSING");
     assert.match(packet.message, /no child verdict for entry core/u, packet.message);
@@ -3374,7 +3382,12 @@ test("C21B the merge reads the children from their Source returns, so no verdict
     const kids = ["api", "core", "shared"].map((id) => [id, g2072Child(id)]);
     assert.match(g2072Hook(fx, criticReturn(kids[0][1])).stderr, new RegExp(`critic-split-merge\\.mjs --packet ${admitted.packetId}`, "u"));
     const early = spawnSync(process.execPath, [MERGE_SCRIPT, "--root", fx.root, "--packet", admitted.packetId], { encoding: "utf8" });
-    assert.equal(JSON.parse(early.stderr).code, "CSM-CHILD-MISSING", early.stderr);
+    // C73 S4c (S4b follow-up): the two children that have not returned are pending (exit 3, stdout), never a verdict and never a rejection.
+    assert.equal(early.status, 3, early.stdout);
+    assert.equal(early.stderr, "");
+    const waiting = JSON.parse(early.stdout);
+    assert.deepEqual([waiting.status, waiting.code, [...waiting.pendingEntries].sort()], ["pending", "CSM-CHILD-PENDING", ["core", "shared"]]);
+    assert.equal(Object.hasOwn(waiting, "verdict"), false, "a pending merge carries no verdict");
     for (const [, value] of kids.slice(1)) g2072Hook(fx, criticReturn(value));
     const mixed = spawnSync(process.execPath, [MERGE_SCRIPT, "--root", fx.root, "--packet", admitted.packetId, "--split", "scratch/x.json"], { encoding: "utf8" });
     assert.equal(JSON.parse(mixed.stderr).code, "CSM-USAGE", mixed.stderr);
@@ -3516,7 +3529,12 @@ test("C33A scope entries: the exception is cleared first, the merge takes it for
     assert.equal(written.output.mode, "chat");
     const mergeArgs = [MERGE_SCRIPT, "--root", fx.root, "--packet", admitted.packetId];
     // Nothing is cleared yet: the plain merge and the exception merge both refuse, the missing entry still needs a return or a verified exception.
-    assert.match(spawnSync(process.execPath, mergeArgs, { encoding: "utf8" }).stderr, /CSM-CHILD-MISSING/u);
+    // C73 S4c (S4b follow-up): the missing entry has not returned, so the plain merge answers pending (exit 3, stdout, no verdict): there is no PASS and the entry stays open.
+    const plain = spawnSync(process.execPath, mergeArgs, { encoding: "utf8" });
+    assert.equal(plain.status, 3, plain.stdout);
+    const plainBody = JSON.parse(plain.stdout);
+    assert.deepEqual([plainBody.status, plainBody.code, plainBody.pendingEntries], ["pending", "CSM-CHILD-PENDING", ["shared"]]);
+    assert.equal(Object.hasOwn(plainBody, "verdict"), false);
     assert.match(spawnSync(process.execPath, [...mergeArgs, "--po-exception", written.output.requestPath], { encoding: "utf8" }).stderr, /CPE-APPROVAL-MISSING/u);
     // The first finalize clears and records the approval, then names the merge as the next step (there is no verdict file yet).
     const first = runSessionCriticFinalizerCli(["po-exception-finalize", "--root", fx.root, "--request", specPath], chat);

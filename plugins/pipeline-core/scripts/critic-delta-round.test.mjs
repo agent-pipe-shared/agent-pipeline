@@ -510,3 +510,61 @@ test("C73-S4b the input file is validated whole: a malformed map, an unexpected 
   for (const needle of ["pathInvariantMap", "foo", "coordinatorImpactConfirmed", "impactAmbiguous"]) assert.ok(text.includes(needle), `${needle} missing from: ${text}`);
   assert.ok(!calls.some((call) => call.args.includes("--add-delta-request")));
 });
+
+// C73 S4c (item 5, AC-264; Codex greenfield 070_15 passes 22-23: the shell slice reached correction round 10 with no signal from the Pipeline): opening round 4 or later prints ONE
+// convergence notice. Report only: the status, the exit code, the step and the next steps never change, and a reader that fails prints nothing.
+const NOTICE_VERBS = { "critic-diagnostic-evidence.mjs": json({}), "--add-diagnostic-evidence": registered() };
+const withRounds = (priorRounds, options = {}) => { const made = seam({ verbs: NOTICE_VERBS, ...options }); made.deps.priorRounds = priorRounds; return made; };
+const stripNotice = ({ convergenceNotice: _notice, ...rest }) => rest;
+
+test("C73-S4c a delta round that opens round 4 prints the convergence notice: the round, the findings of each earlier round and the three admitted options, and changes nothing else", async () => {
+  const plain = await runCriticDeltaRound({ argv: ARGV, deps: seam({ verbs: NOTICE_VERBS }).deps });
+  const { deps, calls } = withRounds((root, feature) => { assert.equal(feature, "f", "the feature of the spec path"); return [{ round: 1, findings: 5 }, { round: 2, findings: 3 }, { round: 3, findings: 2 }]; });
+  const result = await runCriticDeltaRound({ argv: ARGV, deps });
+  const notice = result.convergenceNotice;
+  assert.equal(notice?.round, 4, JSON.stringify(result));
+  assert.deepEqual(notice.findingsPerRound, [{ round: 1, findings: 5 }, { round: 2, findings: 3 }, { round: 3, findings: 2 }]);
+  assert.equal(notice.gap, null);
+  assert.equal(notice.options.length, 3);
+  const text = `${notice.message}\n${notice.options.join("\n")}`;
+  for (const needle of [/round 4/u, /round 1: 5 finding/u, /round 2: 3 finding/u, /round 3: 2 finding/u, /split the slice/u, /design review of the module/u, /PO tile/u]) assert.match(text, needle);
+  assert.deepEqual(stripNotice(result), stripNotice(plain), "report only: the outcome is the same with and without the notice");
+  assert.deepEqual(calls.map((call) => call.script), ["critic-diagnostic-evidence.mjs", "register-feature-package.mjs"], "the reader runs no verb");
+});
+
+test("C73-S4c the notice is silent below round 4, never throws, and names the gap when a round holds no finding count", async () => {
+  for (const prior of [[], [{ round: 1, findings: 4 }], [{ round: 1, findings: 4 }, { round: 2, findings: 1 }]]) {
+    const result = await runCriticDeltaRound({ argv: ARGV, deps: withRounds(() => prior).deps });
+    assert.equal(Object.hasOwn(result, "convergenceNotice"), false, `${prior.length} earlier rounds`);
+  }
+  const broken = await runCriticDeltaRound({ argv: ARGV, deps: withRounds(() => { throw new Error("manifest unreadable"); }).deps });
+  assert.equal(broken.step, "commit-diagnostic");
+  assert.equal(Object.hasOwn(broken, "convergenceNotice"), false, "an unreadable record prints no notice and stops nothing");
+  const gap = await runCriticDeltaRound({ argv: ARGV, deps: withRounds(() => [{ round: 1, findings: 5 }, { round: 2, findings: null }, { round: 3, findings: 2 }]).deps });
+  assert.equal(gap.convergenceNotice.round, 4);
+  assert.match(gap.convergenceNotice.gap, /round 2/u);
+  assert.match(gap.convergenceNotice.message, /round 2: not recorded/u);
+  const help = await runCriticDeltaRound({ argv: ["--help"], deps: withRounds(() => [{ round: 1, findings: 1 }, { round: 2, findings: 1 }, { round: 3, findings: 1 }]).deps });
+  assert.equal(Object.hasOwn(help, "convergenceNotice"), false, "help and a refused command line open no round");
+});
+
+test("C73-S4c the default reader takes the round and its finding count from the registered lineage records and skips what it cannot read", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { defaultDeps } = await import("./critic-delta-round.mjs");
+  const root = mkdtempSync(join(tmpdir(), "cdr-rounds-"));
+  try {
+    mkdirSync(join(root, "specs", "f", "evidence"), { recursive: true });
+    const name = (digit) => `specs/f/evidence/critic-lineage-${digit.repeat(64)}.json`;
+    const artifacts = [{ class: "candidate-evidence", path: name("1") }, { class: "candidate-evidence", path: name("2") }, { class: "candidate-evidence", path: name("3") }, { class: "candidate-evidence", path: name("4") }, { class: "candidate-evidence", path: "specs/f/evidence/critic-diagnostic.json" }];
+    writeFileSync(join(root, "specs", "f", "lifecycle.json"), JSON.stringify({ artifacts }));
+    writeFileSync(join(root, name("1")), JSON.stringify({ course: { reviewRound: 1 }, findings: [{}, {}, {}, {}, {}] }));
+    writeFileSync(join(root, name("2")), JSON.stringify({ course: { reviewRound: 2 }, findings: [{}, {}, {}] }));
+    writeFileSync(join(root, name("3")), JSON.stringify({ course: { reviewRound: 3 } }));
+    // name("4") is listed and absent; the diagnostic is no lineage record
+    const rounds = defaultDeps(root).priorRounds(root, "f");
+    assert.deepEqual(rounds, [{ round: 1, findings: 5 }, { round: 2, findings: 3 }, { round: 3, findings: null }]);
+    assert.deepEqual(defaultDeps(root).priorRounds(root, "no-such-feature"), [], "no manifest, no rounds, no throw");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

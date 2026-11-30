@@ -130,6 +130,98 @@ export function specAddendumContextLines(root, specPath) {
   return read.applied.map((addendum) => `- Spec addendum (ADR-0095, PO-approved, part of the Spec): \`${addendum.path}\` (sha256 \`${addendum.sha256}\`) corrects ${addendum.findingIds.map((id) => `\`${id}\``).join(", ")}; where it and \`${specPath}\` differ, the addendum wins.`);
 }
 
+/**
+ * The acceptance of a binding: the Spec path, the criterion locator (its byte span) and the item id. One function for the binding and for the readiness probe.
+ * `soft` is the caller's refusal: `refuse` (it throws, the first refusal ends the call) or the probe's collector. Under the collector a refusal that leaves no locator
+ * (no acceptance row, an ambiguous row or id, a criterion the Spec does not state) is recorded and returned as `unlocated` with `locator` and `itemId` null, so the
+ * probe goes on with the checks that need neither. A caller that sees `unlocated` must never build a binding: it holds no locator, and none is invented.
+ * @returns {{ specPath: string, specBytes: Buffer, locator: object|null, itemId: string|null, unlocated: {code: string, message: string}|null }}
+ */
+export function resolveAcceptance(root, { spec, criterion, item, maintenance = false }, { soft = refuse, warnings = [], defaultSpecPath = defaultSpecPathFromState } = {}) {
+  const specPath = spec ?? defaultSpecPath(root);
+  if (typeof specPath !== "string" || specPath === "") refuse("DBG-SPEC-UNRESOLVED", "no --spec was given and the project authority state names no plan spec; pass --spec");
+  if (!/^specs\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/[A-Za-z0-9_./-]+$/u.test(specPath) || specPath.split("/").some((part) => part === "." || part === ".." || part === "")) {
+    refuse("DBG-SPEC-PATH", `spec path ${JSON.stringify(specPath)} must be specs/<feature>/<file>`);
+  }
+  const specBytes = readRepoFile(root, specPath);
+  if (!specBytes || specBytes.byteLength < 1) refuse("DBG-SPEC-UNREADABLE", `spec ${specPath} is not a readable regular file under --root`);
+  let locator = null;
+  let itemId = null;
+  let unlocated = null;
+  const lacking = (code, message) => { soft(code, message); unlocated = { code, message }; };
+  if (maintenance) {
+    // No criterion: the item id is derived exactly as for a consumer criterion, <spec folder>.<item>.
+    itemId = `${specPath.split("/")[1]}.${item}`;
+    if (!ITEM_ID.test(itemId)) refuse("DBG-ITEM-ID", `derived item id ${JSON.stringify(itemId)} does not match ${ITEM_ID}`);
+  } else if (criterion !== undefined) {
+    // Generic route: a consumer's own `AC-<n>`; the item id is derived, no backlog item is involved.
+    let occurrences;
+    try { occurrences = findCriterionOccurrences(specBytes, criterion); } catch { refuse("DBG-SPEC-UNREADABLE", `spec ${specPath} is not valid UTF-8`); }
+    const [only] = occurrences;
+    if (occurrences.length === 0) lacking("DBG-CRITERION-MISSING", `${criterion} is not stated in ${specPath} in a supported shape: ${CRITERION_SHAPES}`);
+    else if (occurrences.length > 1) lacking("DBG-CRITERION-AMBIGUOUS", `${occurrences.length} places in ${specPath} state ${criterion} (${occurrences.map((entry) => entry.shape).join(", ")}); exactly one is required`);
+    else if (only.endByte - only.startByte > MAX_CRITERION_BYTES) lacking("DBG-CRITERION-TOO-LONG", `${criterion} is ${only.endByte - only.startByte} bytes in ${specPath}; the locator span is limited to ${MAX_CRITERION_BYTES}`);
+    else {
+      locator = {
+        schema: "pipeline.critic-criterion-locator.v1",
+        sourcePath: specPath,
+        sourceSha256: sha256(specBytes),
+        criterionId: criterion,
+        startByte: only.startByte,
+        endByte: only.endByte,
+        excerptSha256: sha256(specBytes.subarray(only.startByte, only.endByte)),
+      };
+      requireAcceptedCriterion(specBytes, specPath, locator, `${criterion} of item ${item}`, activeFeatureIdFromState(root) ?? undefined);
+      itemId = `${specPath.split("/")[1]}.${item}`;
+      if (!ITEM_ID.test(itemId)) refuse("DBG-ITEM-ID", `derived item id ${JSON.stringify(itemId)} does not match ${ITEM_ID}`);
+    }
+  } else {
+    const needle = `Original Alfred item ${item} is delivered`;
+    let rows;
+    try { rows = findCriterionRows(specBytes, needle); } catch { refuse("DBG-SPEC-UNREADABLE", `spec ${specPath} is not valid UTF-8`); }
+    if (rows.length === 0) lacking("DBG-AC-ROW-MISSING", `no 3-column acceptance row in ${specPath} names "${needle}" (item ${item}); repair: if this is a fresh fix-wave attempt covered by an existing accepted criterion, bind that actual criterion with --criterion AC-<n> and keep its approved Spec text unchanged; otherwise obtain the missing acceptance authority through the normal design route`);
+    else if (rows.length > 1) lacking("DBG-AC-ROW-AMBIGUOUS", `${rows.length} acceptance rows in ${specPath} name "${needle}" (item ${item})`);
+    else if (!isCriterionId(rows[0][0].value)) lacking("DBG-AC-ROW-ID", `the row naming item ${item} has id cell ${JSON.stringify(rows[0][0].value)}, not ${CRITERION_ID_FORMS}`);
+    else {
+      const [idCell, criterionCell, evidenceCell] = rows[0];
+      locator = {
+        schema: "pipeline.critic-criterion-locator.v1",
+        sourcePath: specPath,
+        sourceSha256: sha256(specBytes),
+        criterionId: idCell.value,
+        startByte: criterionCell.startByte,
+        endByte: criterionCell.endByte,
+        excerptSha256: sha256(specBytes.subarray(criterionCell.startByte, criterionCell.endByte)),
+      };
+      requireAcceptedCriterion(specBytes, specPath, locator, `${idCell.value} of item ${item}`, activeFeatureIdFromState(root) ?? undefined);
+      const itemPath = /backlog\/items\/[A-Za-z0-9][A-Za-z0-9._-]*\.md/u.exec(evidenceCell.value)?.[0];
+      if (!itemPath) refuse("DBG-ITEM-EVIDENCE-MISSING", `the Evidence cell of ${idCell.value} names no backlog/items/*.md file (item ${item}); repair: put the item's backlog/items/<file>.md path in that row's Evidence cell, or file the item first (backlog/README.md) and name it there`);
+      const itemBytes = readRepoFile(root, itemPath);
+      if (!itemBytes) refuse("DBG-ITEM-UNREADABLE", `backlog item ${itemPath} named by ${idCell.value} is not a readable regular file`);
+      const declaredId = parseAgentFrontmatter(itemBytes.toString("utf8")).id;
+      itemId = declaredId;
+      if (typeof declaredId !== "string" || !ITEM_ID.test(declaredId)) {
+        itemId = `pipeline.${item}`;
+        warnings.push({ code: "DBG-ITEM-ID-FALLBACK", path: itemPath, message: `${itemPath} has no usable id: frontmatter; fell back to ${itemId}` });
+      }
+    }
+  }
+  return { specPath, specBytes, locator, itemId, unlocated };
+}
+
+/**
+ * C73 S4c: the acceptance findings of a package that has other field defects, so the probe reports the acceptance row (or the criterion) in the same run. Only when the item slug,
+ * the Spec path and the criterion are themselves usable; nothing is guessed from a defective field. Never throws; reads the Spec and returns `[{ code, message }]`.
+ */
+export function packageAcceptanceFindings(root, parsed, deps = {}) {
+  const usable = (value) => typeof value === "string" && value !== "";
+  if (parsed === null || typeof parsed !== "object" || !usable(parsed.item) || !/^[a-z0-9][a-z0-9-]{0,127}$/u.test(parsed.item) || !usable(parsed.spec) || (parsed.criterion !== undefined && !usable(parsed.criterion))) return [];
+  const found = [];
+  try { resolveAcceptance(root, { spec: parsed.spec, criterion: parsed.criterion, item: parsed.item }, { soft: (code, message) => { found.push({ code, message }); }, defaultSpecPath: deps.defaultSpecPath }); }
+  catch (error) { found.push({ code: typeof error?.code === "string" ? error.code : "DBG-INTERNAL", message: String(error?.message ?? error) }); }
+  return found;
+}
+
 /** Build the binding, its block and the skeleton from parsed options. Throws BriefingRefusal. */
 export function generateDispatchBinding(options, deps = {}) {
   const git = deps.git ?? defaultGit;
@@ -250,72 +342,12 @@ export function generateDispatchBinding(options, deps = {}) {
   }
 
   // Original acceptance: the criterion, its byte span, and (Alfred route only) the backlog item it names.
-  const specPath = options.spec ?? defaultSpecPath(root);
-  if (typeof specPath !== "string" || specPath === "") refuse("DBG-SPEC-UNRESOLVED", "no --spec was given and the project authority state names no plan spec; pass --spec");
-  if (!/^specs\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/[A-Za-z0-9_./-]+$/u.test(specPath) || specPath.split("/").some((part) => part === "." || part === ".." || part === "")) {
-    refuse("DBG-SPEC-PATH", `spec path ${JSON.stringify(specPath)} must be specs/<feature>/<file>`);
-  }
-  const specBytes = readRepoFile(root, specPath);
-  if (!specBytes || specBytes.byteLength < 1) refuse("DBG-SPEC-UNREADABLE", `spec ${specPath} is not a readable regular file under --root`);
-  let locator;
-  let itemId;
-  if (maintenance) {
-    // No criterion: the item id is derived exactly as for a consumer criterion, <spec folder>.<item>.
-    itemId = `${specPath.split("/")[1]}.${item}`;
-    if (!ITEM_ID.test(itemId)) refuse("DBG-ITEM-ID", `derived item id ${JSON.stringify(itemId)} does not match ${ITEM_ID}`);
-  } else if (options.criterion !== undefined) {
-    // Generic route: a consumer's own `AC-<n>`; the item id is derived, no backlog item is involved.
-    let occurrences;
-    try { occurrences = findCriterionOccurrences(specBytes, options.criterion); } catch { refuse("DBG-SPEC-UNREADABLE", `spec ${specPath} is not valid UTF-8`); }
-    if (occurrences.length === 0) refuse("DBG-CRITERION-MISSING", `${options.criterion} is not stated in ${specPath} in a supported shape: ${CRITERION_SHAPES}`);
-    if (occurrences.length > 1) refuse("DBG-CRITERION-AMBIGUOUS", `${occurrences.length} places in ${specPath} state ${options.criterion} (${occurrences.map((entry) => entry.shape).join(", ")}); exactly one is required`);
-    const [only] = occurrences;
-    if (only.endByte - only.startByte > MAX_CRITERION_BYTES) refuse("DBG-CRITERION-TOO-LONG", `${options.criterion} is ${only.endByte - only.startByte} bytes in ${specPath}; the locator span is limited to ${MAX_CRITERION_BYTES}`);
-    locator = {
-      schema: "pipeline.critic-criterion-locator.v1",
-      sourcePath: specPath,
-      sourceSha256: sha256(specBytes),
-      criterionId: options.criterion,
-      startByte: only.startByte,
-      endByte: only.endByte,
-      excerptSha256: sha256(specBytes.subarray(only.startByte, only.endByte)),
-    };
-    requireAcceptedCriterion(specBytes, specPath, locator, `${options.criterion} of item ${item}`, activeFeatureIdFromState(root) ?? undefined);
-    itemId = `${specPath.split("/")[1]}.${item}`;
-    if (!ITEM_ID.test(itemId)) refuse("DBG-ITEM-ID", `derived item id ${JSON.stringify(itemId)} does not match ${ITEM_ID}`);
-  } else {
-    const needle = `Original Alfred item ${item} is delivered`;
-    let rows;
-    try { rows = findCriterionRows(specBytes, needle); } catch { refuse("DBG-SPEC-UNREADABLE", `spec ${specPath} is not valid UTF-8`); }
-    if (rows.length === 0) refuse("DBG-AC-ROW-MISSING", `no 3-column acceptance row in ${specPath} names "${needle}" (item ${item}); repair: if this is a fresh fix-wave attempt covered by an existing accepted criterion, bind that actual criterion with --criterion AC-<n> and keep its approved Spec text unchanged; otherwise obtain the missing acceptance authority through the normal design route`);
-    if (rows.length > 1) refuse("DBG-AC-ROW-AMBIGUOUS", `${rows.length} acceptance rows in ${specPath} name "${needle}" (item ${item})`);
-    const [idCell, criterionCell, evidenceCell] = rows[0];
-    if (!isCriterionId(idCell.value)) refuse("DBG-AC-ROW-ID", `the row naming item ${item} has id cell ${JSON.stringify(idCell.value)}, not ${CRITERION_ID_FORMS}`);
-    locator = {
-      schema: "pipeline.critic-criterion-locator.v1",
-      sourcePath: specPath,
-      sourceSha256: sha256(specBytes),
-      criterionId: idCell.value,
-      startByte: criterionCell.startByte,
-      endByte: criterionCell.endByte,
-      excerptSha256: sha256(specBytes.subarray(criterionCell.startByte, criterionCell.endByte)),
-    };
-    requireAcceptedCriterion(specBytes, specPath, locator, `${idCell.value} of item ${item}`, activeFeatureIdFromState(root) ?? undefined);
-    const itemPath = /backlog\/items\/[A-Za-z0-9][A-Za-z0-9._-]*\.md/u.exec(evidenceCell.value)?.[0];
-    if (!itemPath) refuse("DBG-ITEM-EVIDENCE-MISSING", `the Evidence cell of ${idCell.value} names no backlog/items/*.md file (item ${item}); repair: put the item's backlog/items/<file>.md path in that row's Evidence cell, or file the item first (backlog/README.md) and name it there`);
-    const itemBytes = readRepoFile(root, itemPath);
-    if (!itemBytes) refuse("DBG-ITEM-UNREADABLE", `backlog item ${itemPath} named by ${idCell.value} is not a readable regular file`);
-    const declaredId = parseAgentFrontmatter(itemBytes.toString("utf8")).id;
-    itemId = declaredId;
-    if (typeof declaredId !== "string" || !ITEM_ID.test(declaredId)) {
-      itemId = `pipeline.${item}`;
-      warnings.push({ code: "DBG-ITEM-ID-FALLBACK", path: itemPath, message: `${itemPath} has no usable id: frontmatter; fell back to ${itemId}` });
-    }
-  }
+  // C73 S4c: `unlocated` is set only under the probe's collector (a refusal after which no locator exists); every other caller refuses there, as before.
+  const { specPath, locator, itemId, unlocated } = resolveAcceptance(root, { spec: options.spec, criterion: options.criterion, item, maintenance }, { soft, warnings, defaultSpecPath });
 
   // PF-47: a dispatch id that already names a governed queue row must match it; the admission would refuse
   // the drift later under another name, so the binding refuses now and names the row's exact scope.
-  const row = (deps.queueRow ?? defaultQueueRow)(root, dispatchId);
+  const row = unlocated === null ? (deps.queueRow ?? defaultQueueRow)(root, dispatchId) : null;
   if (row && row.delivery?.status !== "unbound-legacy") {
     if (row.state !== "ready") soft("DBG-QUEUE-ROW-NOT-READY", `slice ${dispatchId} is ${row.state} in the governed queue and cannot be rebound; choose a new --dispatch-id`);
     if (row.delivery?.itemId !== itemId) soft("DBG-QUEUE-ROW-DRIFT", `slice ${dispatchId} belongs to item ${row.delivery?.itemId} in the governed queue, not ${itemId}; choose a new --dispatch-id`);
@@ -344,7 +376,7 @@ export function generateDispatchBinding(options, deps = {}) {
   // unless it carries a recon note that corrects the premise. Other classes, other items and a repository without a queue
   // are not touched, and nothing in the output changes unless a note is given.
   const queueRows = (deps.queueRows ?? defaultQueueRows)(root) ?? [];
-  const wrongPremise = queueRows
+  const wrongPremise = (unlocated !== null ? [] : queueRows)
     .filter((entry) => entry?.state === "cancelled" && entry.cancelClass === "wrong-premise" && entry.delivery?.itemId === itemId && entry.id !== dispatchId)
     .map((entry) => entry.id).sort();  // K106: the duty ends once a slice of the SAME item was delivered (integrated: the lib's only completed-delivery status).
   // The integration read runs only when a wrong-premise cancel exists; any fault leaves the duty in force.
@@ -360,7 +392,7 @@ export function generateDispatchBinding(options, deps = {}) {
   // D196 (R1): warn, never refuse, when another slice of this item is started and unfinished (a running or budget-checkpointed owner).
   // D205: a started slice whose write scope is known and disjoint from this one is a parallel slice, not the owner of this outcome, so it is no warning;
   // an unknown scope or any overlap keeps the warning (the overlap itself is still refused below).
-  const startedOwners = (() => { try { const found = (deps.startedOwners ?? defaultStartedOwners)(root); return Array.isArray(found) ? found : []; } catch { return []; } })()
+  const startedOwners = (() => { try { if (unlocated !== null) return []; const found = (deps.startedOwners ?? defaultStartedOwners)(root); return Array.isArray(found) ? found : []; } catch { return []; } })()
     .filter((entry) => entry && entry.itemId === itemId && entry.dispatchId !== dispatchId && typeof entry.dispatchId === "string")
     .filter((entry) => !(Array.isArray(entry.writeScope) && entry.writeScope.length > 0 && !scopesOverlap(allowedPaths, entry.writeScope)))
     .map((entry) => entry.dispatchId).sort();
@@ -398,6 +430,8 @@ export function generateDispatchBinding(options, deps = {}) {
     readPrd: deps.readPrdModules,
   });
   if (!wavePolicy.ok) soft(wavePolicy.code, wavePolicy.message);
+  // C73 S4c: a probe that holds no locator ends here, after the checks that need neither the locator nor the item id; it re-raises the refusal it already recorded (the probe lists it once), never a binding.
+  if (unlocated !== null) refuse(unlocated.code, unlocated.message);
 
   // PF-61: non-blocking stop-failure diagnostics of background Goldfish; removed on next successful completion.
   const stopFailures = (deps.stopFailures ?? defaultStopFailures)(root);
