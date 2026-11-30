@@ -1,0 +1,352 @@
+diff --git a/plugins/pipeline-core/lib/close-acceptance-record.mjs b/plugins/pipeline-core/lib/close-acceptance-record.mjs
+index d820dcf2e..98b88794d 100644
+--- a/plugins/pipeline-core/lib/close-acceptance-record.mjs
++++ b/plugins/pipeline-core/lib/close-acceptance-record.mjs
+@@ -37,6 +37,20 @@ export function openChecksOf(named) {
+   return [...own, STANDING_OPEN_CHECK];
+ }
+ 
++/**
++ * C73 G3 (CX9; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged): a check the caller named that says nothing but "the Verify is still pending" (`--open-check "Full Verify pending"`) goes stale the moment the close's own
++ * candidate Verify has passed: every acceptance is asked or signed after that Verify, so the line is dropped from the list the human sees and signs, and named in the result. ONLY a whole check of that one shape; a mixed check
++ * ("Full Verify pending and a real-device check") and every other text stay, so no manual check is ever lost.
++ */
++const VERIFY_QUALIFIER = "(?:(?:final|full|candidate|whole[- ]project|product)\\s+)*verify(?:\\s+(?:run|suite))?";
++const VERIFY_STATE = "(?:(?:is|still)\\s+)*(?:pending|outstanding|open|not\\s+(?:yet\\s+)?run|to\\s+be\\s+run)";
++const STALE_VERIFY_CHECK = new RegExp(`^(?:the\\s+)?${VERIFY_QUALIFIER}\\s*[:,-]?\\s*${VERIFY_STATE}\\.?$|^(?:pending|open|outstanding)\\s*[:,-]?\\s*(?:the\\s+)?${VERIFY_QUALIFIER}\\.?$`, "iu");
++export function refreshOpenChecks(named) {
++  if (!Array.isArray(named)) return { checks: named, dropped: [] };
++  const stale = (value) => STALE_VERIFY_CHECK.test(String(value).replace(/\s+/gu, " ").trim());
++  return { checks: named.filter((value) => !stale(value)), dropped: named.filter(stale) };
++}
++
+ /**
+  * C28 (AC-108): the printed answer form of a yes (C29 widens what counts to the closed list below). The words come from the project's human-facing language as Continuity records it
+  * (`continuity.runtime.humanFacingLanguage`), so a German-speaking human answers in German; every other language, and a project without a
+diff --git a/plugins/pipeline-core/lib/close-own-output.mjs b/plugins/pipeline-core/lib/close-own-output.mjs
+index 09331cfec..c7d1ffe8a 100644
+--- a/plugins/pipeline-core/lib/close-own-output.mjs
++++ b/plugins/pipeline-core/lib/close-own-output.mjs
+@@ -7,7 +7,8 @@ import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
+ import { join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { spawnSyncClosed } from "./sync-process.mjs";
+-import { minorsFromVerdictFindings, recordOpenMinors, writeMinorBacklogItems } from "./open-minors.mjs";
++import { minorsFromVerdictFindings, reconcileMinors, recordOpenMinors, resolvedMinorIdsOf, writeMinorBacklogItems } from "./open-minors.mjs";
++import { resolveRetainedCriticCourseRecords } from "./critic-course-admission.mjs";
+ import { securityTriageVerdict } from "./security-completeness-gate.mjs";
+ 
+ const HEX32 = /^[a-f0-9]{32}$/u;
+@@ -56,7 +57,10 @@ export function dirtyEntriesOf(runner) {
+ export function closeOwnOutputPaths({ featureId, atStart, now }) {
+   const before = new Set(atStart.map(({ path }) => path));
+   const isOwnClass = (path) => path.startsWith("evidence/") || path.startsWith("project/") || path === `specs/${featureId}/result.md`;
+-  const paths = now.filter(({ path }) => !before.has(path) && isOwnClass(path)).map(({ path }) => path).sort();
++  // C73 G3 (item 6): review evidence an EARLIER step left untracked under the feature's own evidence directory is exactly what the close commit's `specs/<feature>` pathspec carries; it is held out of the Verify's tree
++  // like the close's own output (bytes kept, given back after the Verify) instead of reading as foreign dirt and sending a person into a hand batch commit. A modified TRACKED file is a person's work and stays foreign.
++  const isEarlierReviewEvidence = ({ tracked, path }) => !tracked && path.startsWith(`specs/${featureId}/evidence/`);
++  const paths = now.filter((entry) => (!before.has(entry.path) && isOwnClass(entry.path)) || isEarlierReviewEvidence(entry)).map(({ path }) => path).sort();
+   return { paths, allOwn: now.every(({ path }) => paths.includes(path)) };
+ }
+ /** Holds exactly the close's own output out of the tree for the Verify (bytes kept, the tracked ones restored to HEAD); `[]` when anything else is dirty. Give them back with putBackOutputs. */
+@@ -132,6 +136,14 @@ export function openMinorEntriesOfEveryRound({ root, evidenceDir, featureId, bou
+     } catch { return []; }
+   });
+ }
++/**
++ * C73 G3 (AG3): the minors of every round, split by the retained Critic course (the validated lineage of the feature at the candidate): a minor a later REVIEWED round marked fixed is `resolved` and never exported as open
++ * (a later passing delta Critic fixed it; C70's "every round" over-reached). A course that cannot be read, a minor no passing round resolved or a missing candidate keeps every entry open: nothing is dropped on a guess.
++ */
++export function reconciledMinorsOfEveryRound({ candidateCommit, resolveFn = resolveRetainedCriticCourseRecords, ...round }) {
++  let history = []; try { history = resolveFn({ repoRoot: round.root, featureId: round.featureId, candidateCommit }).history; } catch { history = []; }
++  return reconcileMinors(openMinorEntriesOfEveryRound(round), resolvedMinorIdsOf(history));
++}
+ /** The handover entries and one backlog item per finding id (idempotent: an existing item is skipped by writeMinorBacklogItems). */
+ export function recordEveryRoundMinors({ root, handoverPath, entries }) {
+   recordOpenMinors({ root, handoverPath, entries: entries.map(({ reportPath, ...entry }) => entry) });
+diff --git a/plugins/pipeline-core/lib/finish-feature-close-messages.mjs b/plugins/pipeline-core/lib/finish-feature-close-messages.mjs
+index 97c07dad6..6de6c8fb4 100644
+--- a/plugins/pipeline-core/lib/finish-feature-close-messages.mjs
++++ b/plugins/pipeline-core/lib/finish-feature-close-messages.mjs
+@@ -20,19 +20,23 @@ export const isPipelineTransientRunFile = (path) => typeof path === "string" &&
+ 
+ // C30G-D2 (AC-108): ONE ordered route for every stop whose repair needs a CLEAN tree (a PO signature, an owned commit, a Verify of the committed candidate).
+ // A person who followed the old text ("commit them or move them") was sent into a hand edit of evidence. Null on a clean tree, so the plain repair stays as it was.
++// C73 G3 (item 4, F:125): every dirty path is named WITH its kind, so the one file that makes the tree dirty is found without a `git status`: `untracked docs/draft.md`, `modified src/a.js`, `deleted src/b.js`.
++const dirtyEntriesRead = (runner) => { const porcelain = runner("git", ["status", "--porcelain=v1", "--untracked-files=all"]); return porcelain?.status === 0 ? String(porcelain.stdout ?? "").split("\n").filter((line) => line !== "").map((line) => ({ untracked: line.startsWith("??"), kind: line.startsWith("??") ? "untracked" : line.slice(0, 2).includes("D") ? "deleted" : "modified", path: line.slice(3) })) : []; };
++const named = (entries) => entries.slice(0, 8).map(({ kind, path }) => `${kind} ${path}`).join(", ") + (entries.length > 8 ? ", ..." : "");
++/** The dirty paths with their kinds (at most 8), or null on a clean tree: the file a "status dirty" Verify stop names in its reason. */
++export const dirtyNamesOf = (runner) => { const entries = dirtyEntriesRead(runner); return entries.length === 0 ? null : named(entries); };
+ export function cleanTreeRouteOf({ runner, root, stateWriter, refuses, sign = null, then }) {
+-  const porcelain = runner("git", ["status", "--porcelain=v1", "--untracked-files=all"]);
+-  const entries = porcelain?.status === 0 ? String(porcelain.stdout ?? "").split("\n").filter((line) => line !== "").map((line) => ({ untracked: line.startsWith("??"), path: line.slice(3) })) : [];
+-  const transient = entries.filter(({ untracked, path }) => untracked && isPipelineTransientRunFile(path)).map(({ path }) => path);
+-  const dirty = entries.map(({ path }) => path).filter((path) => !transient.includes(path));
++  const entries = dirtyEntriesRead(runner);
++  const transientEntries = entries.filter(({ untracked, path }) => untracked && isPipelineTransientRunFile(path)); const transient = transientEntries.map(({ path }) => path);
++  const dirtyEntries = entries.filter(({ path }) => !transient.includes(path)); const dirty = dirtyEntries.map(({ path }) => path);
+   if (dirty.length === 0 && transient.length === 0) return null;
+   const steps = [];
+   if (transient.length > 0) steps.push(`(${steps.length + 1}) the Pipeline's own run files ${transient.join(", ")} are untracked records it writes itself and writes again (a proof-wait stop marker, an earlier Verify result): move exactly these out of the work tree (into scratch/, for example), never commit them`);
+   if (dirty.length > 0) steps.push(`(${steps.length + 1}) the Pipeline's own outputs go in with node ${join(dirname(stateWriter), "commit-pipeline-owned.mjs")} --root ${root} --agent (when it refuses with CPO-MANIFEST-EVIDENCE or CPO-FOREIGN-CHANGES, its result carries the repair to follow, git restore for a deleted or modified tracked file), everything else is moved out of the work tree, never deleted`);
+   if (sign !== null) steps.push(`(${steps.length + 1}) ${sign} (the signature is made on the clean tree at the current HEAD: commit nothing between the signature and its command)`);
+   steps.push(`(${steps.length + 1}) ${then}`);
+-  const all = [...transient, ...dirty];
+-  return `the work tree has ${all.length} uncommitted path(s) (${all.slice(0, 8).join(", ")}${all.length > 8 ? ", ..." : ""}) and ${refuses} refuses a dirty tree, so in this order: ${steps.join("; ")}`;
++  const all = [...transientEntries, ...dirtyEntries];
++  return `the work tree has ${all.length} uncommitted path(s) (${named(all)}) and ${refuses} refuses a dirty tree, so in this order: ${steps.join("; ")}`;
+ }
+ 
+ // The uncommitted paths under `pathspecs`, and the one commit that publishes them (armed for the protected ones). Not rawGit: its trim() would eat the leading space of the first " M" status entry.
+@@ -86,7 +90,7 @@ export function readRepositoryModeFacts({ root, rawGit, declaredRepositoryModeFn
+   const remotes = declaredMode === "local-only" ? String(rawGit(["remote"]) ?? "").split(/\r?\n/u).map((line) => line.trim()).filter(Boolean) : [];
+   const repositoryMode = remotes.length === 0 ? null : { declared: "local-only", remotes, status: "calibration-behind-the-remote", next: "Correct it before the push, in this same feature, as its own commit with repository-mode-promote.mjs --root <repo> --to remote-tracked (push-init names the step; no signature): the Critic carry admits exactly that one-token change, and Verify runs again on the new HEAD." };
+   // C66-CM F17: a local-only project with no remote at all is not an error; the close says so and names the way to a remote.
+-  const remoteSetup = declaredMode === "local-only" && remotes.length === 0 ? { declared: "local-only", status: "no-remote-yet", next: "add a remote (git remote add <name> <url>), then promote the calibration in its own commit with repository-mode-promote.mjs --root <repo> --to remote-tracked (no signature), then run the security scan with the remote present before the push." } : null;
++  const remoteSetup = declaredMode === "local-only" && remotes.length === 0 ? { declared: "local-only", status: "no-remote-yet", next: "in this order: (1) add a remote (git remote add <name> <url>); (2) promote the calibration with repository-mode-promote.mjs --root <repo> --to remote-tracked (no signature) and commit that one-token change in its own commit; (3) run the security scan with the remote present (security-scan.mjs); (4) run push-init, which prepares the push approval (it asks for the transport, so know whether you push over SSH or a credential helper first). The whole flow with the exact commands is docs/push-release-flow.md (the plugin's skills/pipeline-start/references/push-approval.md for the approval step); nothing here is signed or pushed." } : null; // C73 G3 (item 8): the chain in the order an agent otherwise assembled from five reads (AGY 1277-1319)
+   return { remotes, repositoryMode, remoteSetup };
+ }
+ 
+diff --git a/plugins/pipeline-core/lib/open-minors.mjs b/plugins/pipeline-core/lib/open-minors.mjs
+index b1033718f..d93a1f253 100644
+--- a/plugins/pipeline-core/lib/open-minors.mjs
++++ b/plugins/pipeline-core/lib/open-minors.mjs
+@@ -51,6 +51,24 @@ export function minorsFromOpenChecks({ featureId, checks }) {
+   return [...seen.values()];
+ }
+ 
++/**
++ * C73 G3 (AG3): the finding ids a REVIEWED round of the retained Critic course (oldest first; verdict `no-findings` or `findings`) marked `fixed`. The lineage marks a carried finding fixed only on a later round that passed,
++ * so this is the Critic's own resolution, not a guess; a failed or pending round, `withdrawn`, `open` and anything unreadable resolve nothing. A docs-only passing delta also marks findings fixed (the lineage does not tell).
++ */
++export function resolvedMinorIdsOf(history) {
++  const ids = new Set();
++  for (const record of Array.isArray(history) ? history : []) {
++    if (!["no-findings", "findings"].includes(record?.verdict?.status) || !Array.isArray(record?.findings)) continue;
++    for (const finding of record.findings) if (finding?.status === "fixed" && typeof finding.id === "string") ids.add(finding.id);
++  }
++  return ids;
++}
++/** Splits entries into those a passing later round resolved and the ones still open; an entry no passing round resolved is never dropped. */
++export function reconcileMinors(entries, resolvedIds) {
++  const resolved = entries.filter((entry) => resolvedIds.has(entry.id));
++  return { open: entries.filter((entry) => !resolvedIds.has(entry.id)), resolved };
++}
++
+ function parseBlock(text) {
+   const begin = text.indexOf(OPEN_MINORS_BEGIN);
+   const end = begin < 0 ? -1 : text.indexOf(OPEN_MINORS_END, begin);
+@@ -95,10 +113,11 @@ export function upsertOpenMinors(handoverText, entries) {
+ }
+ 
+ /** The close-summary line: how many minors are open, how many accepted, and where they are. */
+-export function openMinorsCloseLine({ open, accepted }, handoverPath) {
+-  return open === 0 && accepted === 0
++export function openMinorsCloseLine({ open, accepted }, handoverPath, resolved = 0) {
++  const line = open === 0 && accepted === 0
+     ? "Open minor findings: none recorded."
+     : `Open minor findings: ${open} open, ${accepted} accepted; listed in ${handoverPath} under "${OPEN_MINORS_HEADING.slice(3)}".`;
++  return resolved > 0 ? `${line} ${resolved} resolved by a later passing Critic round, not listed.` : line; // C73 G3 (AG3): said, so a reader knows why a round's minor is absent
+ }
+ 
+ function handoverFile(root, handoverPath) {
+diff --git a/plugins/pipeline-core/lib/open-minors.test.mjs b/plugins/pipeline-core/lib/open-minors.test.mjs
+index 817768c71..c18a77a94 100644
+--- a/plugins/pipeline-core/lib/open-minors.test.mjs
++++ b/plugins/pipeline-core/lib/open-minors.test.mjs
+@@ -127,3 +127,19 @@ test("C66-CM F28: every minor becomes one backlog item in the item shape; a proj
+     assert.deepEqual(writeMinorBacklogItems({ root, entries: [], reportPath, created: "2026-11-25" }), []);
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
++
++// C73 G3 (AG3; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged): only a minor that a passing later round marked fixed leaves the open list.
++test("resolvedMinorIdsOf reads only 'fixed' findings of reviewed rounds; reconcileMinors keeps every entry no passing round resolved", async () => {
++  const lib = await import("./open-minors.mjs");
++  assert.equal(typeof lib.resolvedMinorIdsOf, "function"); assert.equal(typeof lib.reconcileMinors, "function");
++  const row = (id, status) => ({ id, priorFindingId: null, severity: "low", status });
++  const history = [{ verdict: { status: "findings" }, findings: [row("CRF-a-1", "open"), row("CRF-a-2", "open"), row("CRF-a-3", "open")] },
++    { verdict: { status: "no-findings" }, findings: [row("CRF-a-1", "fixed"), row("CRF-a-2", "withdrawn"), row("CRF-a-3", "open")] },
++    { verdict: { status: "failed" }, findings: [row("CRF-a-3", "fixed")] }];
++  assert.deepEqual([...lib.resolvedMinorIdsOf(history)], ["CRF-a-1"], "a failed or pending round resolves nothing; withdrawn and open are no resolution");
++  for (const bad of [null, undefined, "x", [null], [{ verdict: { status: "no-findings" }, findings: "x" }]]) assert.equal(lib.resolvedMinorIdsOf(bad).size, 0);
++  const entries = ["CRF-a-1", "CRF-a-2", "CRF-b-1"].map((id) => ({ id, status: "open", scope: "s", summary: "t" }));
++  const { open, resolved } = lib.reconcileMinors(entries, new Set(["CRF-a-1", "CRF-zz-9"]));
++  assert.deepEqual({ open: open.map((entry) => entry.id), resolved: resolved.map((entry) => entry.id) }, { open: ["CRF-a-2", "CRF-b-1"], resolved: ["CRF-a-1"] });
++  assert.deepEqual(lib.reconcileMinors(entries, new Set()).open, entries, "no resolution known: everything stays open");
++});
+diff --git a/plugins/pipeline-core/scripts/finish-feature.mjs b/plugins/pipeline-core/scripts/finish-feature.mjs
+index 656d2f10a..d9c142f63 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.mjs
+@@ -13,13 +13,13 @@ import { ensurePrivateDirectory, writePrivateJsonAtomic } from "../lib/private-b
+ import { criticDispositionForPacket } from "../lib/critic-acknowledgement.mjs";
+ import { criticDispositionSentence, sameCriticDisposition } from "../lib/close-critic-disposition.mjs";
+ import { MERGED_ACCEPTANCE_REQUEST_SCHEMA, describeMergedAcceptanceRequest, verifyMergedAcceptanceProof } from "../lib/close-acceptance-record.mjs";
+-import { FEATURE_ACCEPTANCE_CODES, STANDING_OPEN_CHECK, acceptanceQuestion, acceptanceTarget, acceptanceYesAnswersText, acceptanceYesForm, createFeatureAcceptanceRequest, isAcceptanceYes, openChecksOf, readAcceptanceRecord, verifyFeatureAcceptanceProof, writeAcceptanceRecord, writeDeclineRecord } from "../lib/close-acceptance-record.mjs";
++import { FEATURE_ACCEPTANCE_CODES, STANDING_OPEN_CHECK, acceptanceQuestion, acceptanceTarget, acceptanceYesAnswersText, acceptanceYesForm, createFeatureAcceptanceRequest, isAcceptanceYes, openChecksOf, readAcceptanceRecord, refreshOpenChecks, verifyFeatureAcceptanceProof, writeAcceptanceRecord, writeDeclineRecord } from "../lib/close-acceptance-record.mjs";
+ import { readConsumedCandidateResult } from "../lib/critic-packet-preflight-read.mjs";
+ import { residualAcceptanceVerifiedForPacket } from "../lib/critic-verify-readiness.mjs";
+ import { UNREVIEWED_ENTRY_STATE, describeLapsedFinding } from "../lib/critic-lapsed-findings.mjs";
+ import { CLOSE_COMMIT_SPLIT_SCHEMA, describeCommitSplit, featureRangeCommitSplit } from "../lib/close-commit-split.mjs";
+ import { minorsFromOpenChecks, openMinorsCloseLine, recordOpenMinors, summarizeOpenMinors, writeMinorBacklogItems } from "../lib/open-minors.mjs";
+-import { adrMaterializationStop, commitWithRebind, dirtyEntriesOf, earlyCloseStop, holdCloseOwnOutputs, openMinorEntriesOfEveryRound, recordEveryRoundMinors, withIdentityDriftHeal } from "../lib/close-own-output.mjs";
++import { adrMaterializationStop, commitWithRebind, dirtyEntriesOf, earlyCloseStop, holdCloseOwnOutputs, reconciledMinorsOfEveryRound, recordEveryRoundMinors, withIdentityDriftHeal } from "../lib/close-own-output.mjs";
+ import { pendingChosenAdrMaterialization } from "./pipeline-state-c34-14.mjs";
+ import { securityCapabilityPlanFacts } from "./security-scan.mjs";
+ import { closeSecurityScope, closeSecurityCoverage, describeCloseSecurityScope, closeFollowUpSentence } from "../lib/security-close-status.mjs";
+@@ -38,7 +38,7 @@ import { diagnoseResultCloseBinding } from "./pipeline-state.mjs";
+ import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_RECORD_FILES, SECURITY_RECORD_PATH, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, binderEvidenceOf, buildMergedOffer, chosenUnmaterializedAdrDrafts, telemetryInputFacts, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectMissingProjectAdrs, detectOpenAdrDrafts, detectUncoveredDispatchChecks, discardConsumedUntrackedResumeHint, fail, flagPairs, holdOutputs, ignoredLockfileWarningsOf, isCloseHeldOutput, mergedAcceptanceFacts, oneShotStdout, parse, unmetPrerequisitesAfterTriage, parseOneShot, poSignBlock, putBackOutputs, readFeatureState, readJsonFile, sha256Hex, stageOneShotCommit, statePathFor, trustAnchorsOf, uncoveredChecksSummary, withEntryRefusalText, withStageProgress, writeRepoJson } from "./finish-feature-support.mjs";
+ 
+ import { RERUN_KEEPS_VERIFY, collectCriticReports, decideVerifyReuse, lifecycleFileOf as lifecycleFileFor, packetOfAuditRequestIn, pushEvidenceStepOf, readHeldVerify, verifyStatementOf } from "../lib/finish-feature-verify-reuse.mjs";
+-import { cleanTreeRouteOf, closeFollowUpOf, closeQualityGaps, commitPaths, fixCodeInsteadLine, qualityGapsOf, readCloseStatus, readRepositoryModeFacts, stageZeroCommitsWithoutTest, testFirstBriefedWithoutEvidence, writeDispatchProjection, writeGateChangesRecord, writeReleasedRoundsRecord } from "../lib/finish-feature-close-messages.mjs";
++import { cleanTreeRouteOf, closeFollowUpOf, closeQualityGaps, commitPaths, dirtyNamesOf, fixCodeInsteadLine, qualityGapsOf, readCloseStatus, readRepositoryModeFacts, stageZeroCommitsWithoutTest, testFirstBriefedWithoutEvidence, writeDispatchProjection, writeGateChangesRecord, writeReleasedRoundsRecord } from "../lib/finish-feature-close-messages.mjs";
+ export { closePostimageScanStop, closePostimageScanText, splitOneShotArgv, stageOneShotCommit } from "./finish-feature-support.mjs";
+ 
+ export function finishFeature({ rootDir = process.cwd(), by, architectureImpact, auditRequest, criticVerifyLifecycle, continuityCloseRequest = null, lifecycleId = null, resumeLifecycleId = null } = {}, deps = {}) {
+@@ -517,6 +517,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+       if (candidateHead === null) return stopResult("acceptance", "ONESHOT-HEAD-UNREADABLE", "The candidate commit (HEAD) could not be read, so the acceptance cannot be bound to it.", `diagnose the repository read-only with \`git rev-parse --verify HEAD^{tree}\` and \`git fsck --no-dangling\`, repair what they name, then rerun the identical command: ${rerun(again)}`);
+       // C28 (AC-108, PO decision 2026-11-10 'Ablehnung im Close'): one fixed yes form. An answer that is not exactly that form is never an acceptance and no keyword is searched in it; the way out is the decline.
+       const yesForm = acceptanceYesForm(state.continuity?.runtime?.humanFacingLanguage);
++      const refreshedChecks = refreshOpenChecks(openChecks); openChecks = refreshedChecks.checks; if (refreshedChecks.dropped.length > 0) stages.push("open-checks-refreshed"); // C73 G3 (CX9): every acceptance is asked or signed after the passed candidate Verify, so a named "Verify pending" is stale
+       const named = openChecks === null ? "" : openChecks.map((check) => ` --open-check ${JSON.stringify(check)}`).join(""); // C72 W2-CL (C56): one flag per check, a semicolon stays inside its check
+       const bothWays = `if the human answered with one of the clear yes forms (${acceptanceYesAnswersText(yesForm)}), rerun the identical command: ${rerun(again)}${named} --human-acceptance "<the human's literal answer>". Any other answer (a bug, a change request, a doubt, a question) is a decline, not an acceptance: rerun the identical command with ${rerun(again)}${named} --human-decline "<the human's literal answer>"; the feature then returns to a correction round without reopening the design.`;
+       // C30G-E1 (PO decision 2026-11-17): the answer is checked here, a pure check of the words given (this call writes nothing for it); the QUESTION itself is asked only after the candidate Verify has passed (below).
+@@ -682,7 +683,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+       const lifecycleFileOf = () => lifecycleFileFor({ common, packet });
+       const verifyReuse = decideVerifyReuse({ heldVerify, stages, rawGit, candidateHead, verifyPath, packet, root, common, readLifecycleFn: deps.readCriticVerifyLifecycleFn });
+       const verifyStatement = verifyStatementOf(verifyReuse);
+-      const verifyReport = { reused: verifyReuse.reused, reason: verifyReuse.reason, detail: verifyReuse.detail };
++      const verifyReport = { reused: verifyReuse.reused, reason: verifyReuse.reason, detail: verifyReuse.detail, ...(refreshedChecks.dropped.length === 0 ? {} : { staleOpenChecksDropped: refreshedChecks.dropped }) };
+       stages.push(verifyReuse.reused ? "verify-candidate-reused" : "verify-candidate"); if (verifyReuse.reused) writeFileSync(resolve(root, verifyPath), heldVerify.bytes);
+       const verifyArgv = [VERIFY_PRODUCER, "--root", root, "--mode", "candidate", "--critic-packet-id", packet, "--critic-evidence-feature-id", featureId, "--out", verifyPath, "--reuse-product"];
+       let verify = verifyReuse.reused ? { status: 0 } : runner(process.execPath, verifyArgv);
+@@ -694,7 +695,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+         let reportedDirty = false;
+         try { reportedDirty = JSON.parse(String(verify?.stdout ?? "")).status === "dirty"; } catch { reportedDirty = false; }
+         const route = reportedDirty ? cleanTreeRoute({ refuses: "the candidate Verify", then: `rerun the identical command: ${rerun(again)}` }) : null;
+-        if (route !== null) return stopResult("verify-candidate", "ONESHOT-VERIFY-RED", "The candidate Verify reported status dirty: it judges only a committed candidate, and the work tree holds uncommitted paths (no suite ran).", route);
++        if (route !== null) return stopResult("verify-candidate", "ONESHOT-VERIFY-RED", `The candidate Verify reported status dirty: it judges only a committed candidate, and the work tree holds uncommitted paths (${dirtyNamesOf(runner)}; no suite ran).`, route);
+         return stopResult("verify-candidate", "ONESHOT-VERIFY-RED", failedText(verify), `fix what the Verify output names without committing, then rerun the identical command: ${rerun(again)}`, verifyReport.rerun === undefined ? {} : { verify: verifyReport }); // C68 D6: a stop after the one bounded rerun says so
+       }
+       stages.push("register-verify-evidence");
+@@ -854,12 +855,14 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+     }
+     // C22 (CGR-22): the minors of the Critic round this close is bound to are what the close leaves open (a later round supersedes an earlier one: the lineage marks carried findings fixed on a pass).
+     // They go into the calibrated handover before its digest, so they travel in the one close commit. Never blocks: a packet that cannot be read adds nothing, and the line still reports what is listed.
+-    let openMinors = null;
++    let openMinors = null; let resolvedMinors = 0;
+     if (existsSync(resolve(root, handoverPath))) {
+       try {
+         const bound = criticPacketId ?? packetOfAuditRequest(`specs/${closedFeatureId}/evidence/audit-request.json`);
+         // C72 W3-CL2 (C70): the minors of EVERY Critic round of the feature, not only the bound one; each also becomes one backlog item (C66-CM F28), written before the close commit is read (the pathspec below carries them).
+-        const entries = openMinorEntriesOfEveryRound({ root, evidenceDir: `specs/${closedFeatureId}/evidence`, featureId: closedFeatureId, bound, readResult: deps.readConsumedCandidateResultFn ?? readConsumedCandidateResult, controlRoot: join(common() ?? root, "agent-pipeline", "critic-packets") });
++        // C73 G3 (AG3): those a later REVIEWED round of the retained Critic course marked fixed are reconciled away (named in the line below); a minor no passing round resolved stays open.
++        const { open: entries, resolved } = reconciledMinorsOfEveryRound({ root, evidenceDir: `specs/${closedFeatureId}/evidence`, featureId: closedFeatureId, bound, readResult: deps.readConsumedCandidateResultFn ?? readConsumedCandidateResult, controlRoot: join(common() ?? root, "agent-pipeline", "critic-packets"), candidateCommit: rawGit(["rev-parse", "HEAD"]), ...(deps.resolveCriticCourseFn === undefined ? {} : { resolveFn: deps.resolveCriticCourseFn }) });
++        resolvedMinors = resolved.length;
+         if (entries.length > 0) recordEveryRoundMinors({ root, handoverPath, entries });
+       } catch { /* the close line below reports only what the handover really lists */ }
+       // C67-TD T29: the pending manual checks of the recorded acceptance (the standing check every close names is left out) are tracked the same way, so they survive the close as items.
+@@ -867,7 +870,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+         const checkEntries = minorsFromOpenChecks({ featureId: closedFeatureId, checks: (readAcceptanceRecord(root, closedFeatureId)?.openChecks ?? []).filter((check) => check !== STANDING_OPEN_CHECK && !check.startsWith(TRIAGE_DISMISSAL_PREFIX)) }); // C72 W1-F1: a dismissal line is signed content of the acceptance, not a pending manual check
+         if (checkEntries.length > 0) { recordOpenMinors({ root, handoverPath, entries: checkEntries }); writeMinorBacklogItems({ root, entries: checkEntries, reportPath: null }); }
+       } catch { /* the close line below reports only what the handover really lists */ }
+-      openMinors = openMinorsCloseLine(summarizeOpenMinors({ root, handoverPath }), handoverPath);
++      openMinors = openMinorsCloseLine(summarizeOpenMinors({ root, handoverPath }), handoverPath, resolvedMinors);
+     }
+     // C22 (CGR-05): hash what exists. Measured, the project-defined files are the calibrated handover and the telemetry ledger the close-feature skill names (telemetry/costs.md); a project has no defined
+     // file for backlog, history or retrospective (the backlog is a directory), so those keep the marked empty digest (PO rule 2026-11-01). Only resultSha256 and pipelineStateSha256 are compared by the coordinator.
+@@ -893,7 +896,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+     if (failedWithTransientWindowsOpen(verify)) { stages.push("verify-candidate-frozen-rerun"); verify = runner(process.execPath, frozenArgv); } // C68 D6 (A20): one bounded rerun, recorded
+     let frozenDirty = false; try { frozenDirty = verify?.status !== 0 && JSON.parse(String(verify?.stdout ?? "")).status === "dirty"; } catch { frozenDirty = false; } // C73 S5a: a dirty tree (a run file the Pipeline wrote itself) is not a red suite: the clean-tree route, never "commit the fix"
+     const frozenRoute = frozenDirty ? cleanTreeRoute({ refuses: "the candidate Verify", then: `rerun the identical command: ${rerun(id)}` }) : null;
+-    if (frozenRoute !== null) return stopResult("verify-candidate-frozen", "ONESHOT-VERIFY-RED", "The candidate Verify reported status dirty: it judges only a committed candidate, and the work tree holds uncommitted paths (no suite ran).", frozenRoute, { resumeLifecycleId: id, next: rerun(id) });
++    if (frozenRoute !== null) return stopResult("verify-candidate-frozen", "ONESHOT-VERIFY-RED", `The candidate Verify reported status dirty: it judges only a committed candidate, and the work tree holds uncommitted paths (${dirtyNamesOf(runner)}; no suite ran).`, frozenRoute, { resumeLifecycleId: id, next: rerun(id) });
+     if (verify?.status !== 0) return stopResult("verify-candidate-frozen", "ONESHOT-VERIFY-RED", failedText(verify), `fix what the Verify output names and commit the fix (the freeze renews), then rerun the identical command: ${rerun(id)}`, { resumeLifecycleId: id, next: rerun(id) });
+     stages.push("security-scan");
+     // C71c (Antigravity existing-repository report): the subject is the frozen HEAD, so the scan reads its committed bytes. In the shared tree the
+diff --git a/plugins/pipeline-core/scripts/finish-feature.test.mjs b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+index 17688be62..10f74bda6 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.test.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+@@ -4296,3 +4296,81 @@ test("C73 S5c (1): the file-length bound holds and the new line lives in the mes
+   assert.ok(source.split("\n").length <= 1000, "finish-feature.mjs stays within its file-length bound");
+   assert.doesNotMatch(source, /to fix code instead:/u, "the sentence is built in lib/finish-feature-close-messages.mjs");
+ });
++
++// ---- C73 G3 (AC-264 is the closest existing accepted criterion, PRD and Spec unchanged): the close and the acceptance re-derive their open lists from current evidence ----------------------
++test("C73 G3 (CX9): a caller-named 'Verify pending' check is dropped once the close's own candidate Verify passed, named in the result; any other check, a mixed one included, stays", async () => {
++  const { refreshOpenChecks } = await import("../lib/close-acceptance-record.mjs");
++  assert.equal(typeof refreshOpenChecks, "function", "the refresh exists");
++  assert.deepEqual(refreshOpenChecks(["Full Verify pending", "real device check", "Full Verify pending and a real-device check", "final verify: not yet run"]),
++    { checks: ["real device check", "Full Verify pending and a real-device check"], dropped: ["Full Verify pending", "final verify: not yet run"] });
++  assert.deepEqual(refreshOpenChecks(null), { checks: null, dropped: [] });
++  const f = oneShotFixture({ acceptance: false });
++  try {
++    const stopped = oneShotClose({ ...f.input, openChecks: ["Full Verify pending", "real device check"] }, { runCommand: f.runner });
++    assert.equal(stopped.stop.code, "ONESHOT-ACCEPTANCE-REQUIRED", JSON.stringify(stopped).slice(0, 300));
++    assert.match(stopped.stop.reason, /real device check/u); assert.doesNotMatch(stopped.stop.reason, /Full Verify pending/u);
++    assert.doesNotMatch(stopped.stop.repair, /Full Verify pending/u, "the rerun command does not carry the stale check");
++    assert.deepEqual(stopped.verify.staleOpenChecksDropped, ["Full Verify pending"]);
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
++const G3_HISTORY = (round) => [{ verdict: { status: "findings" }, findings: [{ id: `CRF-${round}-1`, priorFindingId: null, severity: "low", status: "open" }] },
++  { verdict: { status: "no-findings" }, findings: [{ id: `CRF-${round}-1`, priorFindingId: `CRF-${round}-1`, severity: "low", status: "fixed" }] }];
++test("C73 G3 (AG3): a minor that a later passing round marked fixed is not exported as open; one no passing round resolved is; an unreadable course exports everything", () => {
++  const round2 = "b".repeat(32);
++  const run = (deps) => {
++    const f = oneShotFixture({ handover: true });
++    try {
++      mkdirSync(join(f.root, "specs/feature-abc/evidence"), { recursive: true });
++      writeFileSync(join(f.root, "specs/feature-abc/evidence", `critic-lineage-${"1".repeat(64)}.json`), `${JSON.stringify({ rounds: [{ packetId: round2 }, { packetId: f.packetId }] })}\n`);
++      const verdicts = { [round2]: [{ severity: "minor", gap: "fixed in a later round" }], [f.packetId]: [{ severity: "minor", gap: "still open" }] };
++      const result = oneShotClose(f.input, { runCommand: f.runner, readConsumedCandidateResultFn: ({ packetId }) => ({ result: { verdict: { findings: verdicts[packetId] } } }), ...deps });
++      assert.equal(result.status, "commit-required", JSON.stringify(result).slice(0, 300));
++      return { result, items: readdirSync(join(f.root, "backlog/items")).filter((name) => name.includes("-open-minor-")), handover: readFileSync(join(f.root, "docs/state.md"), "utf8"), packetId: f.packetId };
++    } finally { rmSync(f.root, { recursive: true, force: true }); }
++  };
++  const reconciled = run({ resolveCriticCourseFn: () => ({ history: G3_HISTORY(round2) }) });
++  assert.deepEqual(reconciled.items.map((name) => name.includes(`crf-${reconciled.packetId}-1`)), [true], reconciled.items.join());
++  assert.ok(!reconciled.handover.includes(`CRF-${round2}-1`) && reconciled.handover.includes(`CRF-${reconciled.packetId}-1`));
++  assert.match(reconciled.result.openMinors, /1 open/u); assert.match(reconciled.result.openMinors, /1 resolved by a later passing Critic round/u);
++  for (const resolveCriticCourseFn of [() => { throw new Error("unreadable"); }, () => ({ history: [] }), () => ({ history: [{ verdict: { status: "failed" }, findings: G3_HISTORY(round2)[1].findings }] })]) {
++    assert.equal(run({ resolveCriticCourseFn }).items.length, 2, "nothing a passing round resolved is dropped");
++  }
++});
++
++test("C73 G3 (item 6): review evidence an earlier step left untracked under the feature's evidence directory is held out of the Verify's tree (the close commit carries it); foreign dirt and modified tracked files are not touched", async () => {
++  const { holdCloseOwnOutputs } = await import("../lib/close-own-output.mjs");
++  const dir = mkdtempSync(join(tmpdir(), "g3-hold-"));
++  try {
++    const review = "specs/feature-abc/evidence/critic/0123456789abcdef0123456789abcdef/report.md";
++    mkdirSync(dirname(join(dir, review)), { recursive: true }); writeFileSync(join(dir, review), "review\n");
++    const at = (...lines) => ({ runner: () => ({ status: 0, stdout: `${lines.join("\n")}\n` }), atStart: lines.map((line) => ({ tracked: !line.startsWith("??"), path: line.slice(3) })) });
++    const run = (...lines) => holdCloseOwnOutputs({ ...at(...lines), root: dir, featureId: "feature-abc" });
++    assert.deepEqual(run(`?? ${review}`).map(({ path }) => path), [review]);
++    assert.equal(existsSync(join(dir, review)), false, "held out of the tree for the Verify");
++    writeFileSync(join(dir, review), "review\n");
++    assert.deepEqual(run(`?? ${review}`, "?? src/new.js"), [], "foreign dirt beside it: nothing is touched");
++    assert.deepEqual(run(` M ${review}`), [], "a modified tracked file is a person's work");
++    assert.equal(existsSync(join(dir, review)), true);
++  } finally { rmSync(dir, { recursive: true, force: true }); }
++});
++
++test("C73 G3 (item 4): the clean-tree route and the Verify-dirty stop name each dirty file with its kind (untracked, modified, deleted)", async () => {
++  const { cleanTreeRouteOf } = await import("../lib/finish-feature-close-messages.mjs");
++  const route = cleanTreeRouteOf({ runner: () => ({ status: 0, stdout: "?? docs/draft.md\n M src/a.js\n D src/b.js\n" }), root: "/work", stateWriter: "/plugin/scripts/pipeline-state.mjs", refuses: "the candidate Verify", then: "rerun" });
++  assert.match(route, /the work tree has 3 uncommitted path\(s\) \(untracked docs\/draft\.md, modified src\/a\.js, deleted src\/b\.js\)/u);
++  const f = oneShotFixture({ closed: true, startPhase: "tracked-close-finalized" });
++  try {
++    mkdirSync(join(f.root, "docs"), { recursive: true }); writeFileSync(join(f.root, "docs/draft.md"), "x\n");
++    const dirty = oneShotClose({ ...f.input, resumeLifecycleId: "lc-1" }, { runCommand: (executable, argv) => (argv[0].split("/").at(-1) === "verify-evidence-producer.mjs" ? { status: 1, stdout: JSON.stringify({ status: "dirty" }), stderr: "" } : f.runner(executable, argv)) });
++    assert.equal(dirty.stop.code, "ONESHOT-VERIFY-RED", JSON.stringify(dirty).slice(0, 300));
++    assert.match(dirty.stop.reason, /untracked docs\/draft\.md/u, "the REASON (the compact stdout keeps it, the repair moves to stderr) names the file");
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
++test("C73 G3 (item 8): the remoteSetup line names the whole push set-up chain in order: remote, promote (own commit), security scan, push-init, and the flow document", async () => {
++  const { readRepositoryModeFacts } = await import("../lib/finish-feature-close-messages.mjs");
++  const { remoteSetup } = readRepositoryModeFacts({ root: "/work", rawGit: () => "", declaredRepositoryModeFn: () => ({ mode: "local-only" }) });
++  assert.match(remoteSetup.next, /git remote add[\s\S]*repository-mode-promote\.mjs[\s\S]*own commit[\s\S]*security-scan[\s\S]*push-init[\s\S]*docs\/push-release-flow\.md/u, remoteSetup.next);
++});
++

@@ -1,0 +1,58 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c73-g3 plugins/pipeline-core/scripts/finish-feature.test.mjs plugins/pipeline-core/lib/open-minors.test.mjs --name "C73 G3|resolvedMinorIdsOf"
+label: red-g3
+exitCode: 0
+head: ac9eb8b8b2fdb97b1239cc2ca5fd0fb0f6e9560e
+tree: a13b32f3f7bcea6f6ca17b964758ebb84a011033
+dirty: true
+--- stdout ---
+✖ resolvedMinorIdsOf reads only 'fixed' findings of reviewed rounds; reconcileMinors keeps every entry no passing round resolved (1.229231ms)
+✖ C73 G3 (CX9): a caller-named 'Verify pending' check is dropped once the close's own candidate Verify passed, named in the result; any other check, a mixed one included, stays (1.908567ms)
+✖ C73 G3 (AG3): a minor that a later passing round marked fixed is not exported as open; one no passing round resolved is; an unreadable course exports everything (132.355202ms)
+✖ C73 G3 (item 6): review evidence an earlier step left untracked under the feature's evidence directory is held out of the Verify's tree (the close commit carries it); foreign dirt and modified tracked files are not touched (1.080263ms)
+✖ C73 G3 (item 4): the clean-tree route and the Verify-dirty stop name each dirty file with its kind (untracked, modified, deleted) (0.616795ms)
+✖ C73 G3 (item 8): the remoteSetup line names the whole push set-up chain in order: remote, promote (own commit), security scan, push-init, and the flow document (0.302508ms)
+✖ failing tests:
+✖ resolvedMinorIdsOf reads only 'fixed' findings of reviewed rounds; reconcileMinors keeps every entry no passing round resolved (1.229231ms)
+✖ C73 G3 (CX9): a caller-named 'Verify pending' check is dropped once the close's own candidate Verify passed, named in the result; any other check, a mixed one included, stays (1.908567ms)
+✖ C73 G3 (AG3): a minor that a later passing round marked fixed is not exported as open; one no passing round resolved is; an unreadable course exports everything (132.355202ms)
+✖ C73 G3 (item 6): review evidence an earlier step left untracked under the feature's evidence directory is held out of the Verify's tree (the close commit carries it); foreign dirt and modified tracked files are not touched (1.080263ms)
+✖ C73 G3 (item 4): the clean-tree route and the Verify-dirty stop name each dirty file with its kind (untracked, modified, deleted) (0.616795ms)
+✖ C73 G3 (item 8): the remoteSetup line names the whole push set-up chain in order: remote, promote (own commit), security scan, push-init, and the flow document (0.302508ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  + 'undefined'
+  - 'function'
+    actual: 'undefined',
+    expected: 'function',
+  AssertionError [ERR_ASSERTION]: the refresh exists
+  + actual - expected
+  + 'undefined'
+  - 'function'
+    actual: 'undefined',
+    expected: 'function',
+  AssertionError [ERR_ASSERTION]: 2026-11-30-open-minor-crf-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1.md,2026-11-30-open-minor-crf-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-1.md
+  + actual - expected
+  +   false
+    actual: [ true, false ],
+    expected: [ true ],
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  + []
+  - [
+  -   'specs/feature-abc/evidence/critic/0123456789abcdef0123456789abcdef/report.md'
+  - ]
+    actual: [],
+    expected: [ 'specs/feature-abc/evidence/critic/0123456789abcdef0123456789abcdef/report.md' ],
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /the work tree has 3 uncommitted path\(s\) \(untracked docs\/draft\.md, modified src\/a\.js, deleted src\/b\.js\)/u. Input:
+    actual: "the work tree has 3 uncommitted path(s) (docs/draft.md, src/a.js, src/b.js) and the candidate Verify refuses a dirty tree, so in this order: (1) the Pipeline's own outputs go in with node /plugin/scripts/commit-pipeline-owned.mjs --root /work --agent (when it refuses with CPO-MANIFEST-EVIDENCE or CPO-FOREIGN-CHANGES, its result carries the repair to follow, git restore for a deleted or modified tracked file), everything else is moved out of the work tree, never deleted; (2) rerun",
+    expected: /the work tree has 3 uncommitted path\(s\) \(untracked docs\/draft\.md, modified src\/a\.js, deleted src\/b\.js\)/u,
+  AssertionError [ERR_ASSERTION]: add a remote (git remote add <name> <url>), then promote the calibration in its own commit with repository-mode-promote.mjs --root <repo> --to remote-tracked (no signature), then run the security scan with the remote present before the push.
+    actual: 'add a remote (git remote add <name> <url>), then promote the calibration in its own commit with repository-mode-promote.mjs --root <repo> --to remote-tracked (no signature), then run the security scan with the remote present before the push.',
+    expected: /git remote add[\s\S]*repository-mode-promote\.mjs[\s\S]*own commit[\s\S]*security-scan[\s\S]*push-init[\s\S]*docs\/push-release-flow\.md/u,
+ℹ tests 6
+ℹ pass 0
+ℹ fail 6
+ℹ skipped 0
+exit 1
+
+--- stderr ---
