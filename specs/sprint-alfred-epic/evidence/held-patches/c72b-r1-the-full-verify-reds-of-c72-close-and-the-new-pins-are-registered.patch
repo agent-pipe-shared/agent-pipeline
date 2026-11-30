@@ -1,0 +1,728 @@
+diff --git a/.gitleaksignore b/.gitleaksignore
+index afb1b908c..5291e9b4a 100644
+--- a/.gitleaksignore
++++ b/.gitleaksignore
+@@ -89,7 +89,7 @@ content-v1:c876696e50e6161b403250790f19ea0d07c957fb279e721589725cf1cd6db309:back
+ content-v1:c8ebaf6daf4957777ff3388a98d41b3564b9822b1dd2a622ef975ac5f6bb96a7:backlog/transitions.ndjson:generic-api-key:73:869
+ content-v1:d70126230e844c446f92529399917fca3550484aeb0911d3cc1c6a14d9d0d59c:specs/sprint-nova-epic/evidence/backlog/event-40-delivery-intent.json:generic-api-key:1:86
+ content-v1:fb683a20b6f0ee22bc45f40008dfc818ad023f34a76929cdd6f05076dbb3c799:plugins/pipeline-core/hooks/guard-git.test.mjs:generic-api-key:1305:6
+-content-v1:f649c9d8bdda76021dcec5de6115669a38212c6e3ac295ca593f7cc8167d4b49:plugins/pipeline-core/lib/resume-hint.test.mjs:generic-api-key:164:7
++content-v1:11917f7287b798bba27c42aec5b4fe44fbd77b5e883ba585ed01326316023a90:plugins/pipeline-core/lib/resume-hint.test.mjs:generic-api-key:166:7
+ content-v1:f921867f82ea4583567f52d001f0ce9ec86eff14adb79e0975a888663f1045f5:plugins/pipeline-core/lib/resume-hint.test.mjs:generic-api-key:160:7
+ # FX5B-2 (2026-10-06): confirmed false positive, verified by direct content inspection of the
+ # source line (plugins/pipeline-core/lib/model-family-host-store.test.mjs:39), not by rule/pattern
+@@ -287,7 +287,7 @@ content-v1:6320da69c64e44097a83a2f168c7c6fe99f3040fa839c3827fe76bfbc97b4f49:spec
+ content-v1:652cf3b15b0f47398b1a4084055f84c85a78e52bd6abe63bcd3254163400e1cc:specs/sprint-alfred-epic/evidence/pc-runner-transfer-2026-10-25/dependencies/frozen-g8-postimages/plugins/pipeline-core/lib/model-family-host-store.test.mjs.txt:generic-api-key:49:26
+ content-v1:6560a503602a37c2392a676bad8a698c288a46a6e765256ee8eb852ff305e0d6:specs/sprint-alfred-epic/evidence/pc-transfer-workspace-inventory-2026-10-25/blobs/250cedc8ff5435d7521ed527e92186b55df9a0c889892b749b0219e179776961.patch.txt:generic-api-key:29398:646
+ content-v1:66073bf6920fdd0ad5699c8d87b354b7300a5e758b7e249ef099a6aab44b27b2:specs/sprint-alfred-epic/evidence/item-owned-egm-delivery-20261011/prepared-custody/objects/db7dc13cb7dd4f75c0e8ca02f2c3f30c0a7033f81ea455108d8c4316f15ad3a5.mode-0600.json:sourcegraph-access-token:1:8884
+-content-v1:4491cf1e84d45e345e19ee9b32b81c39fbb440c82f0554a7083e58a52a33f47f:plugins/pipeline-core/lib/security-scanner-diagnostics.test.mjs:github-pat:274:20
++content-v1:5baf672508a0a65669ee1bdc5064af31eeb07d7ad673cd092844c3a3152d8b77:plugins/pipeline-core/lib/security-scanner-diagnostics.test.mjs:github-pat:281:20
+ content-v1:6d07f036091bfdd85928d47421b62da962dbd5f31af64a699a066910723e4ac8:specs/sprint-alfred-epic/implementation/checkpoint-2026-10-12/live-main-composition/signing-review-material.json:generic-api-key:1:20631
+ content-v1:6d883193581b2c2b2a22cb4886bac629236ee3c168c14a5f62924007cfb4cc52:specs/sprint-alfred-epic/evidence/transfer-2026-10-08/bundle-evidence.json:generic-api-key:10:9827
+ content-v1:6f3a01a9e4c9f4e70e9ae7e19a3edd180c90f75fa93c330fc9f46716913e138e:specs/sprint-alfred-epic/evidence/transfer-2026-10-08/bundle-evidence.json:generic-api-key:10:26797
+@@ -342,7 +342,7 @@ content-v1:f0253f7933a011cd00779e685c88fbc0898083d683b75c86e5cedc906d19a6b0:spec
+ content-v1:f07b8f2fb44034e0216e78d99b37cc50d1c2816925e8344a808d1f04a7b0e45c:specs/sprint-alfred-epic/evidence/pc-transfer-workspace-inventory-2026-10-25/blobs/33e2599d6f9a33aa1726f7b5409b50f2a1040200d52157d4c9ff2897afeb4374.txt:private-key:1713:22
+ content-v1:f2ce402ad1903344ca63ce09dca27298e3cb7d6fd86cb1e401b44fff9bf000c5:specs/sprint-alfred-epic/evidence/pc-transfer-workspace-inventory-2026-10-25/blobs/250cedc8ff5435d7521ed527e92186b55df9a0c889892b749b0219e179776961.patch.txt:private-key:17926:27
+ content-v1:f6ada1b041a71bde1926738fa326d15f5993a811f2224473d16ac08ebcbd8363:specs/sprint-alfred-epic/evidence/transfer-2026-10-08/bundle-evidence.json:generic-api-key:10:22011
+-content-v1:b07ad3b163f90d3330b82d9cba814bfc52f2487b108c05605a998453087b0a9a:plugins/pipeline-core/scripts/po-human-approval.test.mjs:private-key:162:24
++content-v1:dd438d41934352bbaa46f8c42aee9930024068305b9a6549d6073da7441f4ec2:plugins/pipeline-core/scripts/po-human-approval.test.mjs:private-key:163:24
+ content-v1:f81753caa0776e70905bab52cd6f855c868d0258a59018b411e14c9c5ee241bd:specs/sprint-alfred-epic/implementation/checkpoint-2026-10-12/live-main-composition/quality-request.json:generic-api-key:13:20
+ content-v1:fba2baa1906599dd17af71cbc58036fa717d666c3df9de3f196427c8e3e3ae26:specs/sprint-alfred-epic/evidence/transfer-2026-10-08/bundle-evidence.json:generic-api-key:10:24073
+ content-v1:fd68173d99204df491c1d75aa610a1f08eea5f2fbed64d7df37b4a0a1fb8b4cb:specs/sprint-alfred-epic/evidence/pc-transfer-workspace-inventory-2026-10-25/blobs/250cedc8ff5435d7521ed527e92186b55df9a0c889892b749b0219e179776961.patch.txt:generic-api-key:29424:508
+diff --git a/docs/runner-platform-conformance.md b/docs/runner-platform-conformance.md
+index a7b1378c0..a906e8551 100644
+--- a/docs/runner-platform-conformance.md
++++ b/docs/runner-platform-conformance.md
+@@ -54,9 +54,9 @@ to its declared platform; a portable command rendered for one shell family
+ only is a defect.
+ 
+ Reference shape: `restartCopyCommands` in
+-`plugins/pipeline-core/lib/project-onboarding-v3.mjs`, which renders a POSIX and a
+-PowerShell form of the same bounded action, with the argv shape validated before
+-either is emitted.
++`plugins/pipeline-core/lib/project-onboarding-v3.mjs`, which renders a POSIX, a
++PowerShell and a cmd form of the same bounded action, one line each, with the argv
++shape validated before any is emitted.
+ 
+ ### R3 — Path and filesystem neutrality
+ 
+diff --git a/harness/scripts/check-verify-case-completion.test.mjs b/harness/scripts/check-verify-case-completion.test.mjs
+index 7656d2611..6ccf1c287 100644
+--- a/harness/scripts/check-verify-case-completion.test.mjs
++++ b/harness/scripts/check-verify-case-completion.test.mjs
+@@ -184,15 +184,15 @@ check("VCR01", "the repository registry covers all arrays and pins the observed
+     ["administrative-commit-policy-tests","plugins/pipeline-core/lib/administrative-commit-policy.test.mjs","top-level-assertions",45],
+     ["agy-item-delivery-tests","plugins/pipeline-core/lib/agy-item-delivery.test.mjs","top-level-assertions",36],
+     ["analysis-run-command-admission-tests","plugins/pipeline-core/lib/guard/analysis-run-command-admission.test.mjs","top-level-assertions",14],
+-    ["architecture-close-disposition-tests","plugins/pipeline-core/lib/architecture-close-disposition.test.mjs","top-level-assertions",16],
++    ["architecture-close-disposition-tests","plugins/pipeline-core/lib/architecture-close-disposition.test.mjs","top-level-assertions",25], // C72b R1 (QG-04: extension only, measured with the unchanged classifier): 16->25, outgrown by C72
+     ["architecture-entry-required-source-tests","harness/scripts/architecture-entry-required-source.test.mjs","top-level-assertions",13],
+-    ["architecture-prospective-companion-tests","plugins/pipeline-core/lib/architecture-prospective-companion.test.mjs","top-level-assertions",21],
+-    ["architecture-prospective-materialization-tests","plugins/pipeline-core/lib/architecture-prospective-materialization.test.mjs","top-level-assertions",69], // cand. 28 (QG-04: extension only, measured): 60->62, the cases the plan gates and the reopen route added; C31b: 62->69, the three-round review chain case (APM020) and its fixture setup
++    ["architecture-prospective-companion-tests","plugins/pipeline-core/lib/architecture-prospective-companion.test.mjs","top-level-assertions",22], // C72b R1 (QG-04: extension only, measured with the unchanged classifier): 21->22
++    ["architecture-prospective-materialization-tests","plugins/pipeline-core/lib/architecture-prospective-materialization.test.mjs","top-level-assertions",87], // C72b R1 (QG-04: extension only, measured with the unchanged classifier): 69->87 // cand. 28 (QG-04: extension only, measured): 60->62, the cases the plan gates and the reopen route added; C31b: 62->69, the three-round review chain case (APM020) and its fixture setup
+     ["audit-pack-command-admission-tests","plugins/pipeline-core/lib/guard/audit-pack-command-admission.test.mjs","top-level-assertions",30],
+     ["audit-pack-tests","plugins/pipeline-core/scripts/audit-pack.test.mjs","top-level-assertions",66], // cand. 60 (QG-04: extension only, measured with the unchanged classifier): 51->66, SBOM close-record cases AUDPK006/AUDPK007
+     ["bootstrap-acknowledgement-mode-tests","plugins/pipeline-core/scripts/bootstrap-acknowledgement-mode.test.mjs","top-level-assertions",15],
+     ["bound-design-line-endings-tests","plugins/pipeline-core/lib/bound-design-line-endings.test.mjs","top-level-assertions",22],
+-    ["claude-intake-prompt-capture-tests","plugins/pipeline-core/lib/claude-intake-prompt-capture.test.mjs","top-level-assertions",69],
++    ["claude-intake-prompt-capture-tests","plugins/pipeline-core/lib/claude-intake-prompt-capture.test.mjs","top-level-assertions",70], // C72b R1 (QG-04: extension only, measured with the unchanged classifier): 69->70
+     ["claude-intake-prompt-hook-tests","plugins/pipeline-core/hooks/claude-intake-prompt-capture.test.mjs","top-level-assertions",25],
+     ["claude-intake-reference-admission-tests","plugins/pipeline-core/hooks/claude-intake-reference-admission.test.mjs","top-level-assertions",6],
+     ["claude-native-capture-entry-tests","plugins/pipeline-core/hooks/claude-native-capture-entry.test.mjs","top-level-assertions",9],
+@@ -203,8 +203,8 @@ check("VCR01", "the repository registry covers all arrays and pins the observed
+     ["codex-critic-actual-baseline-tests","plugins/pipeline-core/scripts/codex-critic-actual-baseline.test.mjs","top-level-assertions",31],
+     ["codex-critic-baseline-tests","plugins/pipeline-core/scripts/codex-critic-baseline.test.mjs","top-level-assertions",4],
+     ["commit-message-policy-administrative-refusal-tests","plugins/pipeline-core/lib/commit-message-policy-administrative-refusal.test.mjs","node-test-single",3],
+-    ["critic-course-admission-tests","plugins/pipeline-core/lib/critic-course-admission.test.mjs","top-level-assertions",494], // C68B (QG-04: extension only, measured with the unchanged classifier): 482->494, outgrown by the C68 integration base 2ee49fdcc and bac2c7c5a (R1 intake, D4/D5/D6 cases); before: cand. 31 (QG-04: extension only, measured with the unchanged classifier): 455->482, the delta-round preparation and registered-invariant cases; before: cand. 30k (QG-04: extension only, measured with the unchanged classifier): 353->455, outgrown since cand. 28
+-    ["critic-dispatch-preflight-tests","plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs","top-level-assertions",735], // C68B (QG-04: extension only, measured with the unchanged classifier): 732->735, outgrown by the C68 integration base bac2c7c5a (D4/D5/D6); before: C67C S3 (QG-04: extension only, measured): 718->732 (CCI 2f dispatch records and pipeline state excluded); before: C67C S2 (QG-04: extension only, measured): 662->718, outgrown in C66/C67; before: cand. 60 (QG-04: extension only, measured): 656->662 (CDPF127 V4 neutral manifest); before: cand. 31: 654->656; cand. 30k: 616->654; cand. 28: 563->587
++    ["critic-course-admission-tests","plugins/pipeline-core/lib/critic-course-admission.test.mjs","top-level-assertions",502], // C72b R1 (QG-04: extension only, measured with the unchanged classifier): 494->502; before: C68B (QG-04: extension only, measured with the unchanged classifier): 482->494, outgrown by the C68 integration base 2ee49fdcc and bac2c7c5a (R1 intake, D4/D5/D6 cases); before: cand. 31 (QG-04: extension only, measured with the unchanged classifier): 455->482, the delta-round preparation and registered-invariant cases; before: cand. 30k (QG-04: extension only, measured with the unchanged classifier): 353->455, outgrown since cand. 28
++    ["critic-dispatch-preflight-tests","plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs","top-level-assertions",787], // C72b R1 (QG-04: extension only, measured with the unchanged classifier): 735->787; before: C68B (QG-04: extension only, measured with the unchanged classifier): 732->735, outgrown by the C68 integration base bac2c7c5a (D4/D5/D6); before: C67C S3 (QG-04: extension only, measured): 718->732 (CCI 2f dispatch records and pipeline state excluded); before: C67C S2 (QG-04: extension only, measured): 662->718, outgrown in C66/C67; before: cand. 60 (QG-04: extension only, measured): 656->662 (CDPF127 V4 neutral manifest); before: cand. 31: 654->656; cand. 30k: 616->654; cand. 28: 563->587
+     ["critic-generic-batch-tests","plugins/pipeline-core/lib/critic-generic-batch.test.mjs","top-level-assertions",171], // C67C S2 (QG-04: extension only, measured): 163->171; before: cand. 30k (QG-04: extension only, measured with the unchanged classifier): 157->163; before: cand. 20 w252 (QG-04: extension only), measured
+     // C67C S2 (QG-04): critic-packet-release-tests left this list, not a lost case: C66 CD1 (8f21027a3) added node:test cases to it, so the
+     // classifier no longer reports it vulnerable (its 21 pinned sites row is removed; the registry row and the suite stay).
+@@ -229,7 +229,7 @@ check("VCR01", "the repository registry covers all arrays and pins the observed
+     ["fanout-ledger-tests","plugins/pipeline-core/lib/fanout-ledger.test.mjs","top-level-assertions",62],
+     ["g17-publication-observation-tests","plugins/pipeline-core/lib/g17-publication-observation.test.mjs","top-level-assertions",31],
+     ["g23-quoted-pipeline-reads-tests","plugins/pipeline-core/lib/guard/g23-quoted-pipeline-reads.test.mjs","top-level-assertions",30], // cand. 28 (QG-04: extension only, measured): 19->30
+-    ["g23-read-help-tests","plugins/pipeline-core/lib/guard/g23-read-help.test.mjs","top-level-assertions",51],
++    ["g23-read-help-tests","plugins/pipeline-core/lib/guard/g23-read-help.test.mjs","top-level-assertions",90], // C72b R1 (QG-04: extension only, measured with the unchanged classifier): 51->90
+     ["g29-public-handover-admission-tests","plugins/pipeline-core/lib/guard/g29-public-handover-admission.test.mjs","top-level-assertions",3],
+     ["g6-aggregate-native-boundaries-tests","plugins/pipeline-core/hooks/g6-aggregate-native-boundaries.test.mjs","top-level-assertions",6],
+     ["git-hook-runtime-snapshot-fast-verify-tests","plugins/pipeline-core/lib/git-hook-runtime-snapshot-fast-verify.test.mjs","top-level-assertions",57],
+@@ -240,7 +240,7 @@ check("VCR01", "the repository registry covers all arrays and pins the observed
+     ["governance-scope-win32-acl-tests","plugins/pipeline-core/lib/governance-scope-win32-acl.test.mjs","top-level-assertions",7],
+     ["guard-devplan-design-approval-v7-tests","plugins/pipeline-core/hooks/guard-devplan-design-approval-v7.test.mjs","top-level-assertions",18],
+     ["guard-dispatch-budget-checkpoint-tests","plugins/pipeline-core/hooks/guard-dispatch-budget-checkpoint.test.mjs","top-level-assertions",271], // cand. 36 (QG-04: extension only, measured with the unchanged classifier): 260->271; before: cand. 33 (QG-04: extension only, measured with the unchanged classifier, C33-FV-RED-B1): 200->260; before: cand. 28 (QG-04: extension only, measured): 178->199, GDBC18 and GDBC19 and the grant text cases
+-    ["guard-dispatch-model-tests","plugins/pipeline-core/hooks/guard-dispatch-model.test.mjs","top-level-assertions",71], // C68B (QG-04: extension only, measured with the unchanged classifier): 57->71, outgrown by the C67 T35 web-fetch carrier cases (596efc2a6) and the C68 integration base ec6ca4754; before: C67C S2 (QG-04: extension only, measured): 42->57, outgrown in C66/C67; before: cand. 30k (QG-04: extension only, measured with the unchanged classifier): 25->42; before: W7-R7 (QG-04): 19->25, the restated GDM04/GDM05 (dc8204a28) carry more assertion sites; classifier unchanged
++    ["guard-dispatch-model-tests","plugins/pipeline-core/hooks/guard-dispatch-model.test.mjs","top-level-assertions",80], // C72b R1 (QG-04: extension only, measured with the unchanged classifier): 71->80; before: C68B (QG-04: extension only, measured with the unchanged classifier): 57->71, outgrown by the C67 T35 web-fetch carrier cases (596efc2a6) and the C68 integration base ec6ca4754; before: C67C S2 (QG-04: extension only, measured): 42->57, outgrown in C66/C67; before: cand. 30k (QG-04: extension only, measured with the unchanged classifier): 25->42; before: W7-R7 (QG-04): 19->25, the restated GDM04/GDM05 (dc8204a28) carry more assertion sites; classifier unchanged
+     // cand. 21 (QG-04, restated): guard-grep-max-count-read-tests gained the C21 context-flag case (two node:test cases), so the classifier no longer reports it `node-test-single`.
+     ["hardened-private-directory-install-tests","plugins/pipeline-core/lib/hardened-private-directory.install.test.mjs","top-level-assertions",6],
+     ["human-guard-override-disjoint-tests","plugins/pipeline-core/lib/human-guard-override-disjoint.test.mjs","top-level-assertions",58], // W7-R7 (QG-04): 57->58, the restated HGOD005/HGOD011 (c206f3370) assert the denial-drift code; classifier unchanged
+@@ -251,8 +251,8 @@ check("VCR01", "the repository registry covers all arrays and pins the observed
+     ["mid-session-hook-refresh-tests","plugins/pipeline-core/scripts/mid-session-hook-refresh.test.mjs","top-level-assertions",30], // cand. 30j/30k (QG-04: extension only, measured with the unchanged classifier): 21->30, MSH003 (which tree the refresh rebinds to) and the pre-existing growth
+     ["model-family-approval-request-tests","plugins/pipeline-core/scripts/model-family-approval-request.test.mjs","top-level-assertions",49],
+     ["native-goldfish-host-parallel-admission-tests","plugins/pipeline-core/lib/native-goldfish-host-parallel-admission.test.mjs","top-level-assertions",29], // cand. 19i w236/w240 (QG-04: extension only): new suite, measured with the unchanged classifier
+-    ["native-goldfish-host-state-fanout-tests","plugins/pipeline-core/lib/native-goldfish-host-state-fanout.test.mjs","top-level-assertions",89], // C67C S2 (QG-04: extension only, measured): 82->89; before: cand. 21 (QG-04: extension only): NGFO01 gained the bounded Windows race retry; cand. 20 w252 G20-4 release retry cases (QG-04: extension only), measured; cand. 19l w250 (QG-04: extension only): NGFO01 gained the binding-change retry and terminal-round cases, measured with the unchanged classifier
+-    ["native-goldfish-host-stop-pair-tests","plugins/pipeline-core/lib/native-goldfish-host-stop-pair.test.mjs","top-level-assertions",115], // cand. 30k (QG-04: extension only, measured with the unchanged classifier): 111->115, NGSPK14A (an unsettled sibling keeps refusing by name); before: cand. 28 (QG-04: extension only, measured): 71->99, NGSP2R and NGSP9C2-NGSP9C4 (the recovery route and the mixed history); before: cand. 19j w242/w244, 19k w245/w246 (QG-04: extension only): new suite, measured with the unchanged classifier; 19k added NGSP6-NGSP9D
++    ["native-goldfish-host-state-fanout-tests","plugins/pipeline-core/lib/native-goldfish-host-state-fanout.test.mjs","top-level-assertions",97], // C72b R1 (QG-04: extension only, measured with the unchanged classifier): 89->97; before: C67C S2 (QG-04: extension only, measured): 82->89; before: cand. 21 (QG-04: extension only): NGFO01 gained the bounded Windows race retry; cand. 20 w252 G20-4 release retry cases (QG-04: extension only), measured; cand. 19l w250 (QG-04: extension only): NGFO01 gained the binding-change retry and terminal-round cases, measured with the unchanged classifier
++    ["native-goldfish-host-stop-pair-tests","plugins/pipeline-core/lib/native-goldfish-host-stop-pair.test.mjs","top-level-assertions",163], // C72b R1 (QG-04: extension only, measured with the unchanged classifier): 115->163, outgrown by C72 and the C72b F1 cases; before: cand. 30k (QG-04: extension only, measured with the unchanged classifier): 111->115, NGSPK14A (an unsettled sibling keeps refusing by name); before: cand. 28 (QG-04: extension only, measured): 71->99, NGSP2R and NGSP9C2-NGSP9C4 (the recovery route and the mixed history); before: cand. 19j w242/w244, 19k w245/w246 (QG-04: extension only): new suite, measured with the unchanged classifier; 19k added NGSP6-NGSP9D
+     ["native-goldfish-host-stop-read-scope-tests","plugins/pipeline-core/lib/native-goldfish-host-stop-read-scope.test.mjs","top-level-assertions",46], // cand. 19i w237/w240 (QG-04: extension only): new suite, measured with the unchanged classifier
+     ["native-platform-process-observer-tests","plugins/pipeline-core/lib/native-platform-process-observer.test.mjs","top-level-assertions",20],
+     ["onboarding-greenfield-walk-tests","plugins/pipeline-core/lib/onboarding-greenfield-walk.test.mjs","top-level-assertions",16],
+@@ -281,14 +281,14 @@ check("VCR01", "the repository registry covers all arrays and pins the observed
+     ["schema-lite-alternatives-tests","plugins/pipeline-core/lib/schema-lite-alternatives.test.mjs","top-level-assertions",49],
+     ["scratch-package-staging-tests","plugins/pipeline-core/lib/scratch-package-staging.test.mjs","top-level-assertions",42],
+     ["security-scan-large-inventory-tests","plugins/pipeline-core/scripts/security-scan-large-inventory.test.mjs","node-test-single",4],
+-    ["session-authority-repair-tests","plugins/pipeline-core/scripts/session-authority-repair.test.mjs","top-level-assertions",415], // C67C S2 (QG-04: extension only, measured): 375->415; before: cand. 33 (QG-04: extension only, measured with the unchanged classifier, C33-FV-RED-B1): 345->375; before: cand. 30k (QG-04: extension only, measured with the unchanged classifier): 329->345, outgrown since cand. 28; before: cand. 28 (QG-04: extension only, measured): 326->329; before: cand. 21 (QG-04: restated, measured): 324->326, two cases added in 20j; cand. 19g (QG-04: extension only): 295->319, the four cross-process memo cases SAS21-SAS24; cand. 19h w235: 319->324, SAS25 (byte-less observations persisted)
++    // C72b R1 (QG-04: measured with the unchanged classifier): session-authority-repair-tests now registers its cases with the completion protocol and no longer classifies vulnerable, so it leaves this list (its registry row is `required`, asserted at the end). Former row, history: C67C S2 (QG-04: extension only, measured): 375->415; before: cand. 33 (QG-04: extension only, measured with the unchanged classifier, C33-FV-RED-B1): 345->375; before: cand. 30k (QG-04: extension only, measured with the unchanged classifier): 329->345, outgrown since cand. 28; before: cand. 28 (QG-04: extension only, measured): 326->329; before: cand. 21 (QG-04: restated, measured): 324->326, two cases added in 20j; cand. 19g (QG-04: extension only): 295->319, the four cross-process memo cases SAS21-SAS24; cand. 19h w235: 319->324, SAS25 (byte-less observations persisted)
+     ["shared-pool-bounds-tests","plugins/pipeline-core/lib/shared-pool-bounds.test.mjs","top-level-assertions",4],
+     ["shared-pool-occupancy-tests","plugins/pipeline-core/lib/shared-pool-occupancy.test.mjs","top-level-assertions",19],
+     ["shell-grammar-capability-placement-tests","harness/scripts/shell-grammar-capability-placement.test.mjs","top-level-assertions",22], // cand. 33 (QG-04: extension only, measured with the unchanged classifier, C33-FV-RED-B1): 21->22
+     ["signed-quality-package-single-link-tests","plugins/pipeline-core/lib/signed-quality-package-single-link.test.mjs","top-level-assertions",28],
+-    ["signed-spec-descriptor-tests","plugins/pipeline-core/lib/signed-spec-descriptor.test.mjs","top-level-assertions",26],
+-    ["slice-queue-cli-tests","plugins/pipeline-core/scripts/slice-queue.test.mjs","top-level-assertions",270], // C70 V (QG-04: extension only, measured): 250->270, the verb-naming and absent-queue repair cases SC35 and SC36; before: C69 I1 (QG-04: extension only, measured with the unchanged classifier): 241->250, the serial-depth case for done slices (SC34); before: C68B (QG-04: extension only, measured with the unchanged classifier): 207->241, outgrown by the C67 T27 slice-queue dependency hand-out (f5cd88112) and the C68 integration base c20789b27; before: C67C S2 (QG-04: extension only, measured): 197->207; before: cand. 33 (QG-04: extension only, measured with the unchanged classifier): 132->197, the `wave` verb cases
+-    ["slice-queue-tests","plugins/pipeline-core/lib/slice-queue.test.mjs","top-level-assertions",356], // C68B (QG-04: extension only, measured with the unchanged classifier): 330->356, outgrown by the C68 integration base c20789b27 (D17/D18)
++    ["signed-spec-descriptor-tests","plugins/pipeline-core/lib/signed-spec-descriptor.test.mjs","top-level-assertions",28], // C72b R1 (QG-04: extension only, measured with the unchanged classifier): 26->28
++    ["slice-queue-cli-tests","plugins/pipeline-core/scripts/slice-queue.test.mjs","top-level-assertions",329], // C72b R1 (QG-04: extension only, measured with the unchanged classifier): 270->329; before: C70 V (QG-04: extension only, measured): 250->270, the verb-naming and absent-queue repair cases SC35 and SC36; before: C69 I1 (QG-04: extension only, measured with the unchanged classifier): 241->250, the serial-depth case for done slices (SC34); before: C68B (QG-04: extension only, measured with the unchanged classifier): 207->241, outgrown by the C67 T27 slice-queue dependency hand-out (f5cd88112) and the C68 integration base c20789b27; before: C67C S2 (QG-04: extension only, measured): 197->207; before: cand. 33 (QG-04: extension only, measured with the unchanged classifier): 132->197, the `wave` verb cases
++    ["slice-queue-tests","plugins/pipeline-core/lib/slice-queue.test.mjs","top-level-assertions",380], // C72b R1 (QG-04: extension only, measured with the unchanged classifier): 356->380; before: C68B (QG-04: extension only, measured with the unchanged classifier): 330->356, outgrown by the C68 integration base c20789b27 (D17/D18)
+     ["stop-fanout-tests","plugins/pipeline-core/hooks/stop-fanout.test.mjs","top-level-assertions",96], // cand. 60 (QG-04: extension only, measured): 94->96
+     ["verify-case-completion-augmentation-policy-tests","harness/scripts/check-verify-case-completion-augmentation-policy.test.mjs","top-level-assertions",8],
+     ["verify-run-record-tests","plugins/pipeline-core/lib/verify-run-record.test.mjs","top-level-assertions",24],
+@@ -309,7 +309,7 @@ check("VCR01", "the repository registry covers all arrays and pins the observed
+   // C70 Y1B (2026-11-29, QG-04: measured with the corrected classifier): codex-isolated-critic-contract-tests no longer classifies vulnerable (node-test-single 92 -> null):
+   // an apostrophe inside a regex literal opened a string state in the unflagged mask and hid its node:test calls, so it showed one call; with regex literals masked it shows
+   // two or more. It is re-added from its registry row (legacy-process-only, unchanged) exactly like the three before it, so the pinned 266 and its digest stay unchanged.
+-  // Counts: 266 retained + newlyCounted (the pin-installed row leaves and the critic-packet-release row enters, so the length is unchanged) - 4 converted = 366 classified.
++  // Counts: 266 retained + newlyCounted (the pin-installed row leaves and the critic-packet-release row enters, so the length was unchanged; C72b R1: the session-authority-repair row leaves) - 4 converted = 365 classified.
+   const convertedSinceR8 = ["antigravity-topology-refresh-host-tests", "pipeline-state-approve-announce-tests", "onboarding-consent-mark-tests", "codex-isolated-critic-contract-tests"];
+   const retainedIdentities = [
+     ...classified.filter((entry) => !addedNames.has(entry[0])).map(([name, path]) => [name, path]),
+@@ -457,6 +457,7 @@ check("VCR01", "the repository registry covers all arrays and pins the observed
+     "human-guard-override-disjoint-tests",
+     "pin-denial-names-a-diagnosis-it-refuses-tests",
+     "pin-windows-authority-ancestors-above-repository-are-human-controlled-tests",
++    "session-authority-repair-tests", // C72b R1: converted to the completion protocol
+   ]) assert.equal(registry.entries.find((entry) => entry.name === name)?.disposition, "required", name);
+ });
+ 
+diff --git a/harness/scripts/check-verify-suite-append.mjs b/harness/scripts/check-verify-suite-append.mjs
+index 01fd15a04..a1f4ac280 100644
+--- a/harness/scripts/check-verify-suite-append.mjs
++++ b/harness/scripts/check-verify-suite-append.mjs
+@@ -314,9 +314,12 @@ function exactRecoveryShape(value) {
+   const keys = Object.keys(value);
+   if (!keys.includes("entries") || !keys.includes("schema")
+     || !keys.every((key) => ["duplicateRepairs", "entries", "invariantRewrites", "rewrites", "schema", "testFileMoves"].includes(key))) return false;
++  // C72b R1: a bounded list of recorded in-place invariant rewrites, each bound to its OWN commit, parent, registry digests and row name
++  // (distinct commits, never a pattern); a rewrite that is not recorded here stays refused by the history walk.
+   if (Object.hasOwn(value, "invariantRewrites")
+-    && !(Array.isArray(value.invariantRewrites) && value.invariantRewrites.length === 1
+-      && exactInvariantRewriteShape(value.invariantRewrites[0]))) return false;
++    && !(Array.isArray(value.invariantRewrites) && value.invariantRewrites.length >= 1 && value.invariantRewrites.length <= REWRITES_MAX
++      && value.invariantRewrites.every(exactInvariantRewriteShape)
++      && new Set(value.invariantRewrites.map((item) => item.commit)).size === value.invariantRewrites.length)) return false;
+   if (Object.hasOwn(value, "testFileMoves")
+     && !(Array.isArray(value.testFileMoves) && value.testFileMoves.length === 1 && exactMoveShape(value.testFileMoves[0]))) return false;
+   if (Object.hasOwn(value, "duplicateRepairs")
+@@ -618,8 +621,9 @@ export function checkVerifySuiteAppend({ rootDir, git = null, read = readFileSyn
+     const entry = readRecovery(root, read);
+     const rewrites = readRewrites(root, read).map((item) => bindRewrite({ root, run, read, entry: item })).filter(Boolean);
+     const moves = readMoves(root, read).map((item) => bindMove({ root, run, read, entry: item })).filter(Boolean);
+-    const invariantRewrites = readInvariantRewrites(root, read)
+-      .map((item) => bindInvariantRewrite({ root, run, read, entry: item })).filter(Boolean);
++    // All-or-nothing: one recorded entry that does not bind to its commit and bytes voids the whole list (a broken recording admits nothing).
++    const boundInvariantRewrites = readInvariantRewrites(root, read).map((item) => bindInvariantRewrite({ root, run, read, entry: item }));
++    const invariantRewrites = boundInvariantRewrites.every(Boolean) ? boundInvariantRewrites : [];
+     // The b7 restoration is proven against the registry state just before the FIRST (oldest) recorded in-place
+     // case-list extension when one is recorded; every commit after it is checked by the walk below.
+     const recovery = bindRecovery({ root, run, read, candidateBytes: rewrites.length > 0 ? rewrites[0].beforeBytes : worktree, entry });
+diff --git a/harness/scripts/check-verify-suite-append.test.mjs b/harness/scripts/check-verify-suite-append.test.mjs
+index ee6103760..e58b5c64e 100644
+--- a/harness/scripts/check-verify-suite-append.test.mjs
++++ b/harness/scripts/check-verify-suite-append.test.mjs
+@@ -681,7 +681,7 @@ test("evaluateInvariantRewrite refuses a wrong digest, commit or parent, a secon
+ });
+ 
+ /** Registry history with one commit that rewrites the invariant of row b in place and inserts a row. */
+-function invariantHistory(f, { second = false, commitRecovery = true, recordIt = true, mutateEntry = (e) => e, changeNote = false } = {}) {
++function invariantHistory(f, { second = false, recordSecond = null, commitRecovery = true, recordIt = true, mutateEntry = (e) => e, changeNote = false } = {}) {
+   const write = (rows) => writeFileSync(join(f.root, "harness", "verify-suites.json"), registryText(rows));
+   const sha = (rev) => f.git("rev-parse", rev).trim();
+   const bytes = (rev) => f.git("show", rev + ":harness/verify-suites.json");
+@@ -698,12 +698,21 @@ function invariantHistory(f, { second = false, commitRecovery = true, recordIt =
+     oldInvariantSha256: sha256(OLD_TEXT), newInvariantSha256: sha256(NEW_TEXT), owner: "Elephant", signed: false,
+     reason: "Historical, unsigned exception recorded by the Elephant (PO decision of 2026-11-28): one commit rewrote one invariant, bound to this commit.",
+   });
++  let secondRewrite = null;
+   if (second) {
+     write([keep, iRow("b", NEW_TEXT), iRow("x", "inserted"), iRow("c", "c pin rewritten")]);
+     f.commit("a second invariant rewrite, not recorded");
++    const secondCommit = sha("HEAD");
++    // The recording of the second rewrite (C72b R1: the recovery file is a list); `recordSecond` may amend it to build a wrong entry.
++    secondRewrite = {
++      ...rewrite, commit: secondCommit, parent: sha(secondCommit + "^"), preimageSha256: sha256(bytes(secondCommit + "^")),
++      postimageSha256: sha256(bytes(secondCommit)), name: "c", oldInvariantSha256: sha256("c pin"), newInvariantSha256: sha256("c pin rewritten"),
++      ...(recordSecond ?? {}),
++    };
+   }
+   writeFileSync(join(f.root, "harness", "verify-suite-history-recovery.json"), JSON.stringify({
+-    schema: "pipeline.verify-suite-history-recovery.v1", entries: [entry], ...(recordIt ? { invariantRewrites: [rewrite] } : {}),
++    schema: "pipeline.verify-suite-history-recovery.v1", entries: [entry],
++    ...(recordIt ? { invariantRewrites: recordSecond ? [rewrite, secondRewrite] : [rewrite] } : {}),
+   }, null, 2) + "\n");
+   if (commitRecovery) f.commit("record recovery");
+   return { rewrite, rewriteCommit };
+@@ -729,6 +738,35 @@ test("full history traversal admits the one recorded invariant rewrite and nothi
+   });
+ });
+ 
++test("the recording is a list: two recorded invariant rewrites are both admitted, a wrong or unrecorded one is refused and a broken entry admits nothing", () => {
++  fixture((f) => {
++    invariantHistory(f, { second: true, recordSecond: {} });
++    const result = checkVerifySuiteAppend({ rootDir: f.root });
++    assert.equal(result.ok, true, JSON.stringify(result));
++  });
++  fixture((f) => {
++    invariantHistory(f, { second: true });
++    assert.equal(checkVerifySuiteAppend({ rootDir: f.root }).code, "VSA-PRIOR-ENTRY-CHANGED", "the second rewrite is not recorded: refused although the first one is");
++  });
++  for (const wrong of [{ postimageSha256: "0".repeat(64) }, { name: "b" }, { newInvariantSha256: "0".repeat(64) }, { commit: "f".repeat(40) }]) fixture((f) => {
++    invariantHistory(f, { second: true, recordSecond: wrong });
++    assert.equal(checkVerifySuiteAppend({ rootDir: f.root }).code, "VSA-PRIOR-ENTRY-CHANGED", `a wrong second entry voids the list: ${JSON.stringify(wrong)}`);
++  });
++  fixture((f) => {
++    invariantHistory(f, { second: true, recordSecond: { commit: "b".repeat(40) } });
++    // (a distinct fabricated commit); a repeated commit is refused by shape
++    assert.equal(checkVerifySuiteAppend({ rootDir: f.root }).code, "VSA-PRIOR-ENTRY-CHANGED");
++  });
++  fixture((f) => {
++    const { rewrite } = invariantHistory(f, { second: true });
++    writeFileSync(join(f.root, "harness", "verify-suite-history-recovery.json"), JSON.stringify({
++      schema: "pipeline.verify-suite-history-recovery.v1", entries: [entry], invariantRewrites: [rewrite, { ...rewrite }],
++    }));
++    f.commit("the same commit recorded twice");
++    assert.equal(checkVerifySuiteAppend({ rootDir: f.root }).code, "VSA-PRIOR-ENTRY-CHANGED", "one commit recorded twice voids the file");
++  });
++});
++
+ test("a recorded invariant rewrite is refused when an entry value is wrong or the recording is uncommitted", () => {
+   fixture((f) => {
+     invariantHistory(f, { commitRecovery: false });
+@@ -763,14 +801,15 @@ test("a malformed invariant-rewrite list voids the recovery file (fail closed as
+   });
+ });
+ 
+-test("the recorded invariant rewrite is bound to the one real commit and the real repository passes the history check", () => {
++test("the recorded invariant rewrites are bound to their real commits and row names and the real repository passes the history check", () => {
+   const root = fileURLToPath(new URL("../..", import.meta.url));
+   const recovery = JSON.parse(execFileSync("git", ["-C", root, "show", "HEAD:harness/verify-suite-history-recovery.json"], { encoding: "utf8" }));
+-  assert.equal(recovery.invariantRewrites?.length, 1);
+-  const [item] = recovery.invariantRewrites;
+-  assert.equal(item.commit, "ba1ee7a33ced60a1d48772e595615a04af0c9340");
+-  assert.equal(item.name, "module-slice-proposal-tests");
+-  assert.equal(item.signed, false);
++  // C72b R1: the recording is a list; c763894ca (verdict-receipt-tests) joined ba1ee7a33 (module-slice-proposal-tests).
++  assert.deepEqual(recovery.invariantRewrites?.map((item) => [item.commit, item.name]), [
++    ["ba1ee7a33ced60a1d48772e595615a04af0c9340", "module-slice-proposal-tests"],
++    ["c763894ca59de9f4841b3358982f45e30b29a9f7", "verdict-receipt-tests"],
++  ]);
++  assert.ok(recovery.invariantRewrites.every((item) => item.signed === false));
+   const result = checkVerifySuiteAppend({ rootDir: root });
+   assert.equal(result.ok, true, JSON.stringify(result));
+ });
+diff --git a/harness/scripts/check-verify-suite-registration.test.mjs b/harness/scripts/check-verify-suite-registration.test.mjs
+index 702d0d4f3..a39e66e49 100644
+--- a/harness/scripts/check-verify-suite-registration.test.mjs
++++ b/harness/scripts/check-verify-suite-registration.test.mjs
+@@ -605,12 +605,15 @@ const FIXTURE_MODULES = Object.freeze([
+   "plugins/pipeline-core/lib/project-authority-vendor.mjs", // via project-authority.mjs (vendored-package sync part, candidate 33)
+   "plugins/pipeline-core/lib/worktree-lifecycle.mjs", // via project-authority.mjs
+   "plugins/pipeline-core/lib/worktree-lifecycle-support.mjs", // via worktree-lifecycle.mjs (candidate 33 split)
++  "plugins/pipeline-core/lib/worktree-discovery-read.mjs", // via worktree-lifecycle-support.mjs (C72 W6-DC2)
+   "plugins/pipeline-core/lib/worktree-lifecycle-custody.mjs", // via worktree-lifecycle.mjs (candidate 33 split)
+   "plugins/pipeline-core/lib/worktree-lifecycle-cleanup.mjs", // via worktree-lifecycle.mjs (candidate 33 split)
+   "plugins/pipeline-core/lib/git-null-device.mjs", // via worktree-lifecycle.mjs
+   "plugins/pipeline-core/lib/fs-durability.mjs", // via governance-action-artifact.mjs
+   "plugins/pipeline-core/lib/windows-private-state.mjs", // via worktree-lifecycle.mjs
+   "plugins/pipeline-core/lib/successful-spawn.mjs", // via windows-private-state.mjs
++  "plugins/pipeline-core/lib/verdict-receipt.mjs", // via windows-private-state.mjs (C72)
++  "plugins/pipeline-core/lib/private-state-write-guard.mjs", // via verdict-receipt.mjs (C72)
+   "plugins/pipeline-core/lib/nova-candidate-freeze.mjs",
+   "plugins/pipeline-core/lib/review-economy.mjs", // via nova-candidate-freeze.mjs
+   "plugins/pipeline-core/lib/review-economy-support.mjs", // via review-economy.mjs (candidate 34 split)
+diff --git a/harness/verify-suite-history-recovery.json b/harness/verify-suite-history-recovery.json
+index ca28387ec..1d48de359 100644
+--- a/harness/verify-suite-history-recovery.json
++++ b/harness/verify-suite-history-recovery.json
+@@ -111,6 +111,19 @@
+       "owner": "Elephant",
+       "signed": false,
+       "reason": "Historical, unsigned exception recorded by the Elephant (PO decision of 2026-11-28, narrow exception): this one commit, the C68 wave-7 integration, replaced a middle clause of the pinned invariant of the existing module-slice-proposal-tests registry row in place and inserted one row. Narrow and not extendable by pattern: bound to this commit, its parent and their registry bytes, and the witness re-derives from bytes that every prior row survives in order and that exactly this one row differs, only in its invariantPinned text."
++    },
++    {
++      "schema": "pipeline.verify-suite-invariant-rewrite-entry.v1",
++      "commit": "c763894ca59de9f4841b3358982f45e30b29a9f7",
++      "parent": "44e510b2c6677e2d46cb075a514791c08abacf8f",
++      "preimageSha256": "d713a260e8fb6f5958e47b3b41338f7cf9db2ce2201afb83dd244d3f870e74ea",
++      "postimageSha256": "630c7f9d66ea09ac51d3eed35989fac0e3eed495b717c377e63569b9ec41f194",
++      "name": "verdict-receipt-tests",
++      "oldInvariantSha256": "3ed55bde5853285a0d4d96c0bbcf318d1c8a76794bc58f78fcf34c23c3aad1da",
++      "newInvariantSha256": "edbb4e019abfea005aec0bfa782ef008b721eb28ce4de5d14107c581b5f5a0c3",
++      "owner": "Elephant",
++      "signed": false,
++      "reason": "Historical, unsigned exception recorded by the Elephant (the narrow exception form of the PO decision of 2026-11-28, applied to a second rewrite that the C72 Full Verify found): this one commit, c763894ca, replaced the pinned invariant text of the existing verdict-receipt-tests registry row in place. Narrow and not extendable by pattern: bound to this commit, its parent and their registry bytes, and the witness re-derives from bytes that every prior row survives in order and that exactly this one row differs, only in its invariantPinned text."
+     }
+   ]
+ }
+diff --git a/harness/verify-suites.json b/harness/verify-suites.json
+index eaaf73d58..2ef6994ca 100644
+--- a/harness/verify-suites.json
++++ b/harness/verify-suites.json
+@@ -5317,6 +5317,96 @@
+       "file": "specs/sprint-alfred-epic/evidence/held-patches/c72-w6gs-the-preflight-closure-exceptions-are-a-documented-intent-rule.check.test.mjs",
+       "invariantPinned": "The C72 W6-GS held patch keeps its shape: only the gate-strength test, the due dates removed, decision and intended write added, the read entry-point allow-list present, no third exception",
+       "nonOverlapNote": "Unique test suite for the W6-GS held patch file; the gate-strength suite pins the behaviour"
++    },
++    {
++      "name": "pin-lifecycle-refusals-admit-pipeline-reads-tests",
++      "file": "plugins/pipeline-core/lib/pins/lifecycle-refusals-admit-pipeline-reads.test.mjs",
++      "invariantPinned": "Lifecycle refusals admit the Pipeline's own read-only commands and name the next command to run (C72b G1)",
++      "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/pins/lifecycle-refusals-admit-pipeline-reads.test.mjs"
++    },
++    {
++      "name": "pin-shell-reads-and-refusals-fit-the-shell-tests",
++      "file": "plugins/pipeline-core/lib/pins/shell-reads-and-refusals-fit-the-shell.test.mjs",
++      "invariantPinned": "Shell reads outside the project root stay admitted per D96 and the shell-grammar refusals stay short and per shell (C72b G2, G2b)",
++      "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/pins/shell-reads-and-refusals-fit-the-shell.test.mjs"
++    },
++    {
++      "name": "held-patch-c72b-c1-check-tests",
++      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-c1-push-preparation-is-one-chain-and-the-audit-bundle-carries-its-requests.check.test.mjs",
++      "invariantPinned": "The C72b C1 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
++      "nonOverlapNote": "Unique test suite for the C72b C1 held patch file; the product suites pin the behaviour"
++    },
++    {
++      "name": "held-patch-c72b-d1-check-tests",
++      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-d1-refusals-name-the-profile-repair-and-a-dispatch-declares-what-it-releases.check.test.mjs",
++      "invariantPinned": "The C72b D1 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
++      "nonOverlapNote": "Unique test suite for the C72b D1 held patch file; the product suites pin the behaviour"
++    },
++    {
++      "name": "held-patch-c72b-f1-check-tests",
++      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-f1-a-sibling-host-commit-with-its-red-evidence-is-not-foreign.check.test.mjs",
++      "invariantPinned": "The C72b F1 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
++      "nonOverlapNote": "Unique test suite for the C72b F1 held patch file; the product suites pin the behaviour"
++    },
++    {
++      "name": "held-patch-c72b-g1-check-tests",
++      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-g1-lifecycle-refusals-admit-pipeline-reads-and-name-the-next-command.check.test.mjs",
++      "invariantPinned": "The C72b G1 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
++      "nonOverlapNote": "Unique test suite for the C72b G1 held patch file; the product suites pin the behaviour"
++    },
++    {
++      "name": "held-patch-c72b-g2-check-tests",
++      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-g2-reads-stay-in-the-root-and-shell-refusals-are-short-and-per-shell.check.test.mjs",
++      "invariantPinned": "The C72b G2 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
++      "nonOverlapNote": "Unique test suite for the C72b G2 held patch file; the product suites pin the behaviour"
++    },
++    {
++      "name": "held-patch-c72b-g2b-check-tests",
++      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-g2b-shell-reads-outside-the-root-stay-admitted-per-d96.check.test.mjs",
++      "invariantPinned": "The C72b G2B held patch keeps its shape: it exists, is not empty and touches only its briefed files",
++      "nonOverlapNote": "Unique test suite for the C72b G2B held patch file; the product suites pin the behaviour"
++    },
++    {
++      "name": "held-patch-c72b-o1-check-tests",
++      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-o1-activation-restart-is-one-line-and-resumes-without-reinspection.check.test.mjs",
++      "invariantPinned": "The C72b O1 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
++      "nonOverlapNote": "Unique test suite for the C72b O1 held patch file; the product suites pin the behaviour"
++    },
++    {
++      "name": "held-patch-c72b-o2-check-tests",
++      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-o2-design-intake-verbs-hash-their-own-inputs.check.test.mjs",
++      "invariantPinned": "The C72b O2 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
++      "nonOverlapNote": "Unique test suite for the C72b O2 held patch file; the product suites pin the behaviour"
++    },
++    {
++      "name": "held-patch-c72b-r1-check-tests",
++      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-r1-the-full-verify-reds-of-c72-close-and-the-new-pins-are-registered.check.test.mjs",
++      "invariantPinned": "The C72b R1 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
++      "nonOverlapNote": "Unique test suite for the C72b R1 held patch file; the product suites pin the behaviour"
++    },
++    {
++      "name": "held-patch-c72b-r2-check-tests",
++      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-r2-refusal-texts-reach-every-runner-and-name-one-command.check.test.mjs",
++      "invariantPinned": "The C72b R2 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
++      "nonOverlapNote": "Unique test suite for the C72b R2 held patch file; the product suites pin the behaviour"
++    },
++    {
++      "name": "held-patch-c72b-r3-check-tests",
++      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-r3-the-codex-restart-is-one-copy-line-and-intake-hashes-name-the-verb.check.test.mjs",
++      "invariantPinned": "The C72b R3 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
++      "nonOverlapNote": "Unique test suite for the C72b R3 held patch file; the product suites pin the behaviour"
++    },
++    {
++      "name": "held-patch-c72b-r4-check-tests",
++      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-r4-the-push-guard-reuses-a-docs-only-verify-and-guards-stop-at-their-budget.check.test.mjs",
++      "invariantPinned": "The C72b R4 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
++      "nonOverlapNote": "Unique test suite for the C72b R4 held patch file; the product suites pin the behaviour"
++    },
++    {
++      "name": "held-patch-c72b-v1-check-tests",
++      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-v1-adapter-guards-stop-at-their-budget-and-the-c71-leftovers-close.check.test.mjs",
++      "invariantPinned": "The C72b V1 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
++      "nonOverlapNote": "Unique test suite for the C72b V1 held patch file; the product suites pin the behaviour"
+     }
+   ]
+ }
+diff --git a/plugins/pipeline-core/hooks/guard-gate-strength-gmw.test.mjs b/plugins/pipeline-core/hooks/guard-gate-strength-gmw.test.mjs
+index dff83b356..6de9e2b62 100644
+--- a/plugins/pipeline-core/hooks/guard-gate-strength-gmw.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-gate-strength-gmw.test.mjs
+@@ -98,7 +98,8 @@ try {
+     };
+     installGuardMaintenanceWindow({ rootDir: root, request, anchors: [{ keyReference: "gst-e2e", publicKeySha256 }], proof, livePluginRoot });
+ 
+-    const ordinary = ask(root, join(PLUGIN_ROOT, "hooks", "guard-git.mjs"));
++    // guard-git.mjs is a kernel path now (C71/C72); hooks/codex-slicing-hint.mjs is an ordinary plugin file, as in the sibling guard-gate-strength.test.mjs.
++    const ordinary = ask(root, join(PLUGIN_ROOT, "hooks", "codex-slicing-hint.mjs"));
+     assert.equal(ordinary.blocked, false, "ordinary plugin file should be lifted under the active window");
+     assert.match(ordinary.stderr, /guard-maintenance-window.*GS-6 lifted/u);
+ 
+diff --git a/plugins/pipeline-core/lib/hook-phase-cost.test.mjs b/plugins/pipeline-core/lib/hook-phase-cost.test.mjs
+index 2163ef8da..976b326fc 100644
+--- a/plugins/pipeline-core/lib/hook-phase-cost.test.mjs
++++ b/plugins/pipeline-core/lib/hook-phase-cost.test.mjs
+@@ -194,7 +194,7 @@ test("HPC6 a SubagentStop reads the git common dir once in the hook body, not on
+ // ---- C71-I2 (ADR-0127 Decision 1, items 1, 2 and 5) ----------------------------------------------------------------------------------
+ // One repository inspection is `discoverRepository`: `rev-parse --git-common-dir`, `rev-parse --show-object-format` and `worktree list --porcelain -z`.
+ // Its object-format read is the once-per-inspection row counted here.
+-const inspections = (rows) => gitCalls(rows).filter((row) => row.args.includes("--show-object-format") && row.sites[0]?.startsWith("worktree-lifecycle-support.mjs"));
++const inspections = (rows) => gitCalls(rows).filter((row) => row.args.includes("--show-object-format") && row.sites[0]?.startsWith("worktree-discovery-read.mjs"));
+ const NATIVE_STATE = fileURLToPath(new URL("./native-goldfish-host-state.mjs", import.meta.url));
+ const SUPPORT_URL = new URL("./worktree-lifecycle-support.mjs", import.meta.url).href;
+ 
+@@ -202,7 +202,7 @@ test("HPC7 the dispatch guard inspects the repository a handful of times, not on
+   const found = inspections(guardRun().rows);
+   assert.ok(found.length >= 1, "the probe saw the guard's repository inspection");
+   assert.ok(found.length <= 4, `the guard inspected the repository ${found.length} times, expected at most 4 (was 42)`);
+-  const lists = gitCalls(guardRun().rows).filter((row) => row.args.includes("worktree") && row.args.includes("list") && row.sites[0]?.startsWith("worktree-lifecycle-support.mjs"));
++  const lists = gitCalls(guardRun().rows).filter((row) => row.args.includes("worktree") && row.args.includes("list") && row.sites[0]?.startsWith("worktree-discovery-read.mjs"));
+   assert.ok(lists.length <= 4, `the guard listed the worktrees ${lists.length} times from the lifecycle support, expected at most 4`);
+ });
+ 
+diff --git a/plugins/pipeline-core/lib/pins/antigravity-global-refresh-recovers-and-installs-a-runner-view.test.mjs b/plugins/pipeline-core/lib/pins/antigravity-global-refresh-recovers-and-installs-a-runner-view.test.mjs
+index 46ce70a58..fd4cd78c4 100644
+--- a/plugins/pipeline-core/lib/pins/antigravity-global-refresh-recovers-and-installs-a-runner-view.test.mjs
++++ b/plugins/pipeline-core/lib/pins/antigravity-global-refresh-recovers-and-installs-a-runner-view.test.mjs
+@@ -563,7 +563,7 @@ test('option 3: an unmapped model value is refused AGV-AGENT-MODEL-UNMAPPED and
+ // ---- C30I-S1B: every shipped agent is marked subagent-only in the runner view (AC-108) -------------------------------------------
+ 
+ const PINNED_KEYS = ['mainAgent: false', 'subagent: true', 'commandExecutionPolicy: sandbox', 'inheritCustomizations: true'];
+-const SHIPPED_AGENTS = ['afk-claude-worker', 'browser-verifier', 'consult-advisor', 'critic', 'goldfish-deep', 'goldfish-implementor', 'goldfish-mechanic', 'plan-verifier', 'readiness-reviewer'];
++const SHIPPED_AGENTS = ['afk-claude-worker', 'browser-verifier', 'consult-advisor', 'critic', 'critic-high-risk', 'goldfish-deep', 'goldfish-implementor', 'goldfish-mechanic', 'plan-verifier', 'readiness-reviewer'];
+ const SHIPPED_AGENT_DIR = join(import.meta.dirname, '..', '..', 'agents');
+ 
+ test('the runner view pins mainAgent false, subagent true, sandbox and inheritCustomizations in this order just before the closing line', () => {
+@@ -571,7 +571,7 @@ test('the runner view pins mainAgent false, subagent true, sandbox and inheritCu
+   assert.equal(out, `---\nname: x\nmodel: flash\n${PINNED_KEYS.join('\n')}\n---\nbody\n`);
+ });
+ 
+-test('all nine shipped agent files carry the four keys in order, keep their model and tools rewrites, and the Claude sources stay unchanged', () => {
++test('all ten shipped agent files (C72 added critic-high-risk) carry the four keys in order, keep their model and tools rewrites, and the Claude sources stay unchanged', () => {
+   assert.deepEqual(readdirSync(SHIPPED_AGENT_DIR).filter((name) => name.endsWith('.md')).map((name) => name.slice(0, -3)).sort(), SHIPPED_AGENTS);
+   for (const name of SHIPPED_AGENTS) {
+     const source = readFileSync(join(SHIPPED_AGENT_DIR, `${name}.md`));
+diff --git a/plugins/pipeline-core/lib/pins/nongit-retirement-reader-calls-inaccessible-controller-helper.test.mjs b/plugins/pipeline-core/lib/pins/nongit-retirement-reader-calls-inaccessible-controller-helper.test.mjs
+index 2c922e3e0..4d4a56b3e 100644
+--- a/plugins/pipeline-core/lib/pins/nongit-retirement-reader-calls-inaccessible-controller-helper.test.mjs
++++ b/plugins/pipeline-core/lib/pins/nongit-retirement-reader-calls-inaccessible-controller-helper.test.mjs
+@@ -151,11 +151,11 @@ test("structural: the reader's non-Git branch calls no module-scope inspect and
+   assert.equal((branch.match(/\bobserve\(/g) ?? []).length, 1, "the non-Git branch must make no other observe( call (every observation uses the physical root)");
+ });
+ 
+-// AC-218 acceptance clause "preserve all 23 governance-scope callbacks and their exact completion policy". Behavioural, not
++// AC-218 acceptance clause "preserve all governance-scope callbacks and their exact completion policy" (23 when written; C72 added two, 25 now). Behavioural, not
+ // textual: run the real governance-scope.test.mjs with Verify's completion descriptor (fd 3) pointed at a file and read the
+-// completion records back. 23 callbacks must be DECLARED individually (RC14C001..RC14C023, no envelope case) and the TERMINAL
+-// record must dispose all 23 with no failure. The fixture root keeps the descriptor file out of the repository.
+-test("governance-scope.test.mjs registers exactly its 23 callbacks individually under the completion policy and disposes all 23 without failure", { timeout: 300_000 }, () => {
++// completion records back. 25 callbacks must be DECLARED individually (RC14C001..RC14C025, no envelope case) and the TERMINAL
++// record must dispose all 25 with no failure. The fixture root keeps the descriptor file out of the repository.
++test("governance-scope.test.mjs registers exactly its 25 callbacks individually under the completion policy and disposes all 25 without failure", { timeout: 300_000 }, () => {
+   const root = fixture();
+   try {
+     const logPath = join(root, "completion.jsonl");
+@@ -169,18 +169,18 @@ test("governance-scope.test.mjs registers exactly its 23 callbacks individually
+     } finally { closeSync(fd); }
+     assert.equal(child.status, 0, `governance-scope.test.mjs exited ${child.status} (${child.signal}): ${String(child.stderr).slice(-2000)}`);
+     const events = readFileSync(logPath, "utf8").split("\n").filter(Boolean).map((record) => JSON.parse(record));
+-    const expectedIds = Array.from({ length: 23 }, (_, ordinal) => `RC14C${String(ordinal + 1).padStart(3, "0")}`);
++    const expectedIds = Array.from({ length: 25 }, (_, ordinal) => `RC14C${String(ordinal + 1).padStart(3, "0")}`);
+     const declared = events.filter((event) => event.event === "DECLARED");
+     const disposed = events.filter((event) => event.event === "DISPOSED");
+     const terminal = events.filter((event) => event.event === "TERMINAL");
+     assert.equal(declared.length, 1, "exactly one DECLARED record");
+-    assert.deepEqual(declared[0].caseIds, expectedIds, "the 23 callbacks are declared individually, in order, with no envelope case");
+-    assert.equal(declared[0].caseCount, 23);
++    assert.deepEqual(declared[0].caseIds, expectedIds, "the 25 callbacks are declared individually, in order, with no envelope case");
++    assert.equal(declared[0].caseCount, 25);
+     assert.deepEqual(disposed.map((event) => event.id), expectedIds, "every callback is disposed exactly once, in declaration order");
+     assert.ok(disposed.every((event) => event.disposition !== "fail"), JSON.stringify(disposed.filter((event) => event.disposition === "fail")));
+     assert.equal(terminal.length, 1, "exactly one TERMINAL record");
+-    assert.equal(terminal[0].declaredCount, 23);
+-    assert.equal(terminal[0].disposedCount, 23);
++    assert.equal(terminal[0].declaredCount, 25);
++    assert.equal(terminal[0].disposedCount, 25);
+     assert.equal(terminal[0].counts.fail, 0);
+     assert.deepEqual(terminal[0].caseIds, expectedIds);
+     assert.equal(terminal[0].caseSetSha256, declared[0].caseSetSha256, "the terminal record binds the declared case set");
+diff --git a/plugins/pipeline-core/lib/pins/start-skill-fits-the-reattach-window.test.mjs b/plugins/pipeline-core/lib/pins/start-skill-fits-the-reattach-window.test.mjs
+index 6a53a94cc..6edf337ac 100644
+--- a/plugins/pipeline-core/lib/pins/start-skill-fits-the-reattach-window.test.mjs
++++ b/plugins/pipeline-core/lib/pins/start-skill-fits-the-reattach-window.test.mjs
+@@ -33,7 +33,8 @@ test("each moved block lives in its one reference and the skill keeps its trigge
+     [recovery, /`clone-hook-readiness\.mjs --root <root> --apply`/u, /`hook-refresh-required` \(Elephant only\)\ncarries a mutating `nextAction`: execute it once as\n`references\/onboarding-recovery\.md` states/u],
+     [recovery, /`pipeline\.installed-plugin-attestation-host-result\.v1` with status `written`/u, /For Codex, execute only the exact typed\nhost-postinstall action, as `references\/onboarding-recovery\.md` states/u],
+     [recovery, /Treat\n`executionBoundary: "host-authorized-wsl"` as mandatory/u, /`executionBoundary: "host-authorized-wsl"`, and a command for the human/u],
+-    [recovery, /`COPY_COMMAND_MAX_COLUMNS` — relay it VERBATIM, line for line/u, /relayed VERBATIM from the tool result that rendered it/u],
++    // C72b R3: the restart copy command is ONE unwrapped line per shell plus a one-sentence instruction (no longer bounded under COPY_COMMAND_MAX_COLUMNS); the pin names that current sentence.
++    [recovery, /whose `posix`\/\n`powershell`\/`cmd` fields are each ONE unwrapped line \(the barrier digest stays\nrequired\) with a one-sentence `instruction`, no longer bounded under\n`COPY_COMMAND_MAX_COLUMNS` — relay it VERBATIM, line for line/u, /relayed VERBATIM from the tool result that rendered it/u],
+   ];
+   for (const [reference, block, trigger] of moved) {
+     assert.match(reference, block);
+diff --git a/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs b/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs
+index e0821a7ef..09f332dae 100644
+--- a/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs
++++ b/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs
+@@ -6231,6 +6231,8 @@ test("the fixture's own security-scan.mjs call graph, deployed with no repo root
+       ["./project-authority-vendor.mjs", ["plugins", "pipeline-core", "lib", "project-authority-vendor.mjs"]],
+       ["./worktree-lifecycle.mjs", ["plugins", "pipeline-core", "lib", "worktree-lifecycle.mjs"]],
+       ["./worktree-lifecycle-support.mjs", ["plugins", "pipeline-core", "lib", "worktree-lifecycle-support.mjs"]],
++      // QG-04 restatement (C72 W6-DC2): worktree-lifecycle-support.mjs imports repository discovery from the write-free worktree-discovery-read.mjs.
++      ["./worktree-discovery-read.mjs", ["plugins", "pipeline-core", "lib", "worktree-discovery-read.mjs"]],
+       ["./worktree-lifecycle-custody.mjs", ["plugins", "pipeline-core", "lib", "worktree-lifecycle-custody.mjs"]],
+       ["./worktree-lifecycle-cleanup.mjs", ["plugins", "pipeline-core", "lib", "worktree-lifecycle-cleanup.mjs"]],
+       ["./git-null-device.mjs", ["plugins", "pipeline-core", "lib", "git-null-device.mjs"]],
+diff --git a/plugins/pipeline-core/lib/scoped-verify-registration.test.mjs b/plugins/pipeline-core/lib/scoped-verify-registration.test.mjs
+index efd1def32..b0bfe85d5 100644
+--- a/plugins/pipeline-core/lib/scoped-verify-registration.test.mjs
++++ b/plugins/pipeline-core/lib/scoped-verify-registration.test.mjs
+@@ -252,8 +252,8 @@ function scopedRegistrationFailureFixture() {
+     copyFileSync(join(repoRoot, "plugins", "pipeline-core", "lib", "project-authority.mjs"), join(fixtureRoot, "plugins", "pipeline-core", "lib", "project-authority.mjs"));
+     // D216-A: project-authority.mjs re-exports its read half (node: imports only).
+     copyFileSync(join(repoRoot, "plugins", "pipeline-core", "lib", "project-authority-read.mjs"), join(fixtureRoot, "plugins", "pipeline-core", "lib", "project-authority-read.mjs"));
+-    // Candidate 33 splits: project-authority.mjs imports its vendored-sync part, worktree-lifecycle.mjs its three parts.
+-    for (const part of ["project-authority-vendor.mjs", "worktree-lifecycle-support.mjs", "worktree-lifecycle-custody.mjs", "worktree-lifecycle-cleanup.mjs"]) {
++    // Candidate 33 splits: project-authority.mjs imports its vendored-sync part, worktree-lifecycle.mjs its three parts; C72 added the write-free discovery read and the verdict receipt (+ its write guard) that windows-private-state.mjs records through.
++    for (const part of ["project-authority-vendor.mjs", "worktree-lifecycle-support.mjs", "worktree-discovery-read.mjs", "verdict-receipt.mjs", "private-state-write-guard.mjs", "worktree-lifecycle-custody.mjs", "worktree-lifecycle-cleanup.mjs"]) {
+       copyFileSync(join(repoRoot, "plugins", "pipeline-core", "lib", part), join(fixtureRoot, "plugins", "pipeline-core", "lib", part));
+     }
+     copyFileSync(join(repoRoot, "plugins", "pipeline-core", "lib", "worktree-lifecycle.mjs"), join(fixtureRoot, "plugins", "pipeline-core", "lib", "worktree-lifecycle.mjs"));
+diff --git a/plugins/pipeline-core/lib/windows-assurance-verify-registration.test.mjs b/plugins/pipeline-core/lib/windows-assurance-verify-registration.test.mjs
+index c966e7de5..70502b11f 100644
+--- a/plugins/pipeline-core/lib/windows-assurance-verify-registration.test.mjs
++++ b/plugins/pipeline-core/lib/windows-assurance-verify-registration.test.mjs
+@@ -167,12 +167,15 @@ const FIXTURE_MODULES = Object.freeze([
+   "plugins/pipeline-core/lib/project-authority-vendor.mjs", // via project-authority.mjs (vendored-package sync part, candidate 33)
+   "plugins/pipeline-core/lib/worktree-lifecycle.mjs", // via project-authority.mjs
+   "plugins/pipeline-core/lib/worktree-lifecycle-support.mjs", // via worktree-lifecycle.mjs (candidate 33 split)
++  "plugins/pipeline-core/lib/worktree-discovery-read.mjs", // via worktree-lifecycle-support.mjs (C72 W6-DC2)
+   "plugins/pipeline-core/lib/worktree-lifecycle-custody.mjs", // via worktree-lifecycle.mjs (candidate 33 split)
+   "plugins/pipeline-core/lib/worktree-lifecycle-cleanup.mjs", // via worktree-lifecycle.mjs (candidate 33 split)
+   "plugins/pipeline-core/lib/git-null-device.mjs", // via worktree-lifecycle.mjs
+   "plugins/pipeline-core/lib/fs-durability.mjs", // via governance-action-artifact.mjs
+   "plugins/pipeline-core/lib/windows-private-state.mjs", // via worktree-lifecycle.mjs
+   "plugins/pipeline-core/lib/successful-spawn.mjs", // via windows-private-state.mjs
++  "plugins/pipeline-core/lib/verdict-receipt.mjs", // via windows-private-state.mjs (C72)
++  "plugins/pipeline-core/lib/private-state-write-guard.mjs", // via verdict-receipt.mjs (C72)
+   "plugins/pipeline-core/lib/nova-candidate-freeze.mjs",
+   "plugins/pipeline-core/lib/review-economy.mjs", // via nova-candidate-freeze.mjs
+   "plugins/pipeline-core/lib/review-economy-support.mjs", // via review-economy.mjs (candidate 34 split)
+diff --git a/plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.v1.json b/plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.v1.json
+index 59ddcaccf..642a1b88b 100644
+--- a/plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.v1.json
++++ b/plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.v1.json
+@@ -8,7 +8,7 @@
+     },
+     {
+       "path": "plugins/pipeline-core/agents/critic.md",
+-      "rawSha256": "5b66e53646e205f7b7fa2cb389ce47df84b59528ce5aee60d5ee0a31ce24d111"
++      "rawSha256": "4187a182dfb4bd0167165db888ae9a25fefe502448403e63e50b8f76c5cf2772"
+     },
+     {
+       "path": "plugins/pipeline-core/scripts/codex-critic-dispatch.schema.json",
+@@ -40,7 +40,7 @@
+     },
+     {
+       "path": "templates/prompts/critic-review.md",
+-      "rawSha256": "0ecf7e9d198b8fb3102aa4b6f2fa1dfb734329542ff39131955d40c19bf51053"
++      "rawSha256": "2393af318da8864d916f2c948e7f8c31073c5e0407440813f762f730556dfb43"
+     }
+   ]
+ }
+diff --git a/plugins/pipeline-core/scripts/control-placement.test.mjs b/plugins/pipeline-core/scripts/control-placement.test.mjs
+index 59c1ceff4..ea6cde44c 100644
+--- a/plugins/pipeline-core/scripts/control-placement.test.mjs
++++ b/plugins/pipeline-core/scripts/control-placement.test.mjs
+@@ -94,8 +94,8 @@ test("AC-2: known protected-surface mutation-route gaps are explicit A2 debt, no
+     }
+   };
+ 
+-  requireGapCodes("hook:pretooluse:guard-testpath", ["MULTIEDIT-UNWIRED", "SCRIPT-MEDIATED-WRITE", "RUNTIME-PATH-ALIAS"]);
+-  requireGapCodes("hook:pretooluse:guard-devplan", ["MULTIEDIT-UNWIRED", "SCRIPT-MEDIATED-WRITE", "RUNTIME-PATH-ALIAS"]);
++  // C72 (ADR-0127 Decision 2): the per-guard PreToolUse rows (test-path, dev-plan and the others) became the one dispatcher row; it carries the former rows' gaps.
++  requireGapCodes("hook:pretooluse:pretool-dispatch", ["MULTIEDIT-UNWIRED", "SCRIPT-MEDIATED-WRITE", "RUNTIME-PATH-ALIAS"]);
+   requireGapCodes("alfred:a4-plan-authority-sealing", ["RUNNER-PROOF", "STATIC-SHELL-CLASSIFIER"]);
+   requireGapCodes("alfred:a5-closed-evidence-integrity", ["RUNNER-PROOF", "PATH-IDENTITY"]);
+ });
+diff --git a/plugins/pipeline-core/scripts/repair-map.test.mjs b/plugins/pipeline-core/scripts/repair-map.test.mjs
+index ba93ffb52..26a040e3c 100644
+--- a/plugins/pipeline-core/scripts/repair-map.test.mjs
++++ b/plugins/pipeline-core/scripts/repair-map.test.mjs
+@@ -189,9 +189,9 @@ test("AC-9: CAC-REGISTRATION-INVALID names the registration writer, and that cod
+   assert.ok(script.endsWith("register-feature-package.mjs") && existsSync(script), "the named writer must be a shipped script");
+   assert.match(row.reason, /commit the manifest/iu);
+   assert.match(row.reason, /binding afterwards/u);
+-  // Candidate 33 moved the accepted-contract reader out of scripts/pipeline-state.mjs into this lib core.
+-  const reader = readFileSync(join(PLUGIN_ROOT, "lib", "pipeline-state-accepted-contract-core.mjs"), "utf8");
+-  assert.ok(reader.includes("function readAcceptedDeliveryContract("), "the reader must live in the accepted-contract core");
++  // Candidate 33 moved the accepted-contract reader out of scripts/pipeline-state.mjs into a lib core; C72 moved the read half into lib/pipeline-state-accepted-contract-read.mjs.
++  const reader = readFileSync(join(PLUGIN_ROOT, "lib", "pipeline-state-accepted-contract-read.mjs"), "utf8");
++  assert.ok(reader.includes("function readAcceptedDeliveryContract("), "the reader must live in the accepted-contract read module");
+   assert.ok(reader.includes('code:"CAC-REGISTRATION-INVALID"'), "the code must still be emitted by readAcceptedDeliveryContract");
+ });
+ 
+diff --git a/plugins/pipeline-core/scripts/security-adapters/gitleaks.test.mjs b/plugins/pipeline-core/scripts/security-adapters/gitleaks.test.mjs
+index 13beae41f..c42650c61 100644
+--- a/plugins/pipeline-core/scripts/security-adapters/gitleaks.test.mjs
++++ b/plugins/pipeline-core/scripts/security-adapters/gitleaks.test.mjs
+@@ -983,7 +983,9 @@ process.exit(0);
+       assessTrustedExecutablePath: (path) => (typeof path === "string" && path.startsWith(parent) ? { ok: true, path } : { ok: false, status: "untrusted_path" }),
+     });
+     const entry = evidence.scanners.find((s) => s.tool === "gitleaks");
+-    assert.equal(exitCode, 0, "the only finding is a discounted generated digest");
++    // C72 W2-SEC (C46): the v2 verdict is the exit authority; this manifest disables osv-scanner, semgrep and license-check, whose capabilities the shipped catalogue requires, so the scan exits 2.
++    // This case is about gitleaks only: the discounted digest must not add a finding (the scanner entry below stays PASS with zero findings), and the exit is the typed verdict of the disabled capabilities.
++    assert.equal(exitCode, 2, "the discounted digest adds no finding; the exit is the v2 verdict of the disabled required capabilities");
+     assert.equal(entry.status, "PASS");
+     assert.ok(evidenceV2 && verdictV2?.verdict, "the additive accounting does not stop the v2 evidence from being built and judged (a v2 fault would otherwise only degrade to a diagnostic)");
+     assert.deepEqual(entry.discounted, { policy: DG_POLICY, findingCount: 1 });
+diff --git a/plugins/pipeline-core/scripts/security-scan-large-inventory.test.mjs b/plugins/pipeline-core/scripts/security-scan-large-inventory.test.mjs
+index 94e4f27b6..b36e241cd 100644
+--- a/plugins/pipeline-core/scripts/security-scan-large-inventory.test.mjs
++++ b/plugins/pipeline-core/scripts/security-scan-large-inventory.test.mjs
+@@ -90,6 +90,8 @@ test("an inventory over the 1 MiB default spawn buffer still binds the candidate
+     assert.equal(git(fx.rootDir, ["status", "--porcelain=v1", "--untracked-files=all"]), "", "fixture validity: tree is clean");
+ 
+     const { evidence, exitCode } = await runSecurityScan({ rootDir: fx.rootDir, env: {}, timeoutMs: 60000 });
++    // C72 W2-SEC (C46): the v2 verdict is the exit authority, and this manifest disables the three scanners whose capabilities the shipped catalogue requires, so the scan exits 2.
++    // The subject of this case is the candidate binding (commit and tree of an inventory over 1 MiB), which the clean candidate status below still pins; the exit code is the typed verdict, not the subject.
+     assert.deepEqual({
+       exitCode,
+       candidateStatus: evidence.candidate.status,
+@@ -97,7 +99,7 @@ test("an inventory over the 1 MiB default spawn buffer still binds the candidate
+       tree: evidence.candidate.tree,
+       scanners: evidence.scanners.map((s) => ({ tool: s.tool, status: s.status, findingCount: s.findingCount })),
+     }, {
+-      exitCode: 0,
++      exitCode: 2,
+       candidateStatus: "clean",
+       commit: fx.headCommit,
+       tree: fx.headTree,
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md b/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md
+index 2db75880f..0cf5d6bd5 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md
+@@ -246,9 +246,10 @@ featureId, plan, spec, subjectSha256, expiresAt })`
+ (`plugins/pipeline-core/scripts/po-human-approval.mjs`) instead of composing
+ the command text yourself. It returns the exact assembled `argv` (with
+ `launcher` defaulted to the script's own resolved path — never a value you
+-could get wrong) and a `copyCommand` field shaped exactly like
+-`launch.copyCommand` in `project-onboarding-v3.mjs`'s `restartCopyCommands`
+-(`posix`/`powershell`/`cmd`, each bounded under `COPY_COMMAND_MAX_COLUMNS`).
++could get wrong) and a `copyCommand` field with `posix`/`powershell`/`cmd`
++renderings, each a block bounded under `COPY_COMMAND_MAX_COLUMNS` (unlike
++`launch.copyCommand` in `project-onboarding-v3.mjs`'s `restartCopyCommands`,
++whose renderings are one unwrapped line each).
+ Relay `copyCommand`'s rendering to the human VERBATIM, line for line, exactly
+ as the existing restart-process rule already requires (`SKILL.md`) — never
+ hand-reconstruct it from memory, even for a value seen before.
+diff --git a/policies/control-placement.v1.json b/policies/control-placement.v1.json
+index 916500442..af50d9f0b 100644
+--- a/policies/control-placement.v1.json
++++ b/policies/control-placement.v1.json
+@@ -5,22 +5,11 @@
+     {"controlId":"hook:posttooluse:native-goldfish-host","protects":["native Goldfish host-commit dispatch and return correlation"],"enforcedBy":["runner-hook"],"perRunnerStatus":[{"runner":"claude","status":"unavailable","detail":"A1 native record absent"},{"runner":"codex","status":"unavailable","detail":"A1 native record absent"},{"runner":"antigravity","status":"unavailable","detail":"A1 native record absent"}],"residualGaps":["Source hooks and host transaction are fixture-tested; installed runner observation and exact candidate A1 evidence remain unavailable."]},
+     {"controlId":"hook:pretooluse:native-goldfish-host","protects":["a marked Goldfish's own return is validated while the worker can still repair it"],"enforcedBy":["runner-hook"],"perRunnerStatus":[{"runner":"claude","status":"unavailable","detail":"A1 native record absent"},{"runner":"codex","status":"unavailable","detail":"A1 native record absent"},{"runner":"antigravity","status":"unavailable","detail":"A1 native record absent"}],"residualGaps":["Whether Claude fires PreToolUse for SubagentHandback is unproven until a live run. Codex and Antigravity have no early channel and rely on the shared stop diagnostic."]},
+     {"controlId":"hook:subagentstop:native-goldfish-host","protects":["native Goldfish host-commit of a marked background dispatch at its stop"],"enforcedBy":["runner-hook"],"perRunnerStatus":[{"runner":"claude","status":"unavailable","detail":"A1 native record absent"},{"runner":"codex","status":"unavailable","detail":"A1 native record absent"},{"runner":"antigravity","status":"unavailable","detail":"A1 native record absent"}],"residualGaps":["SubagentStop carries no resolved model; the receipt records that weaker assurance. Installed runner observation and exact candidate A1 evidence remain unavailable."]},
+-    {"controlId":"hook:pretooluse:guard-dispatch","protects":["dispatch briefing admission"],"enforcedBy":["runner-hook"],"perRunnerStatus":[{"runner":"claude","status":"unavailable","detail":"A1 native record absent"},{"runner":"codex","status":"unavailable","detail":"A1 native record absent"},{"runner":"antigravity","status":"unavailable","detail":"A1 native record absent"}],"residualGaps":["A1 native enforcement evidence has not been recorded; this row is unqualified."]},
+     {"controlId":"hook:pretooluse:guard-advisor-prohibition","protects":["dispatch-bound advisor prohibition"],"enforcedBy":["runner-hook"],"perRunnerStatus":[{"runner":"claude","status":"unavailable","detail":"A1 native record absent"},{"runner":"codex","status":"unavailable","detail":"A1 native record absent"},{"runner":"antigravity","status":"unavailable","detail":"A1 native record absent"}],"residualGaps":["A1 native enforcement evidence has not been recorded; this row is unqualified."]},
+-    {"controlId":"hook:pretooluse:guard-dispatch-budget","protects":["dispatched-work budget"],"enforcedBy":["runner-hook"],"perRunnerStatus":[{"runner":"claude","status":"unavailable","detail":"A1 native record absent"},{"runner":"codex","status":"unavailable","detail":"A1 native record absent"},{"runner":"antigravity","status":"unavailable","detail":"A1 native record absent"}],"residualGaps":["A1 native enforcement evidence has not been recorded; this row is unqualified."]},
+-    {"controlId":"hook:pretooluse:guard-worktree-isolation","protects":["worktree-isolation detection"],"enforcedBy":["runner-hook"],"perRunnerStatus":[{"runner":"claude","status":"unavailable","detail":"A1 native record absent"},{"runner":"codex","status":"unavailable","detail":"A1 native record absent"},{"runner":"antigravity","status":"unavailable","detail":"A1 native record absent"}],"residualGaps":["A1 native enforcement evidence has not been recorded; this row is unqualified."]},
+-    {"controlId":"hook:pretooluse:guard-lifecycle-ready","protects":["lifecycle-ready command and write admission"],"enforcedBy":["runner-hook"],"perRunnerStatus":[{"runner":"claude","status":"unavailable","detail":"A1 native record absent"},{"runner":"codex","status":"unavailable","detail":"A1 native record absent"},{"runner":"antigravity","status":"unavailable","detail":"A1 native record absent"}],"residualGaps":["A1 native enforcement evidence has not been recorded; this row is unqualified."]},
+-    {"controlId":"hook:pretooluse:guard-gate-strength","protects":["gate-strength command admission"],"enforcedBy":["runner-hook"],"perRunnerStatus":[{"runner":"claude","status":"unavailable","detail":"A1 native record absent"},{"runner":"codex","status":"unavailable","detail":"A1 native record absent"},{"runner":"antigravity","status":"unavailable","detail":"A1 native record absent"}],"residualGaps":["A1 native enforcement evidence has not been recorded; this row is unqualified."]},
+-    {"controlId":"hook:pretooluse:guard-git","protects":["destructive git command admission"],"enforcedBy":["runner-hook"],"perRunnerStatus":[{"runner":"claude","status":"unavailable","detail":"A1 native record absent"},{"runner":"codex","status":"unavailable","detail":"A1 native record absent"},{"runner":"antigravity","status":"unavailable","detail":"A1 native record absent"}],"residualGaps":["A1 native enforcement evidence has not been recorded; this row is unqualified."]},
+-    {"controlId":"hook:pretooluse:guard-push","protects":["push evidence gate"],"enforcedBy":["runner-hook","git-hook"],"perRunnerStatus":[{"runner":"claude","status":"unavailable","detail":"A1 native record absent"},{"runner":"codex","status":"unavailable","detail":"A1 native record absent"},{"runner":"antigravity","status":"unavailable","detail":"A1 native record absent"}],"residualGaps":["A1 native enforcement evidence has not been recorded; this row is unqualified.","git push --no-verify remains a PO-accepted residual gap."]},
+-    {"controlId":"hook:pretooluse:guard-testpath","protects":["protected test-path writes"],"enforcedBy":["runner-hook"],"perRunnerStatus":[{"runner":"claude","status":"unavailable","detail":"A1 native record absent"},{"runner":"codex","status":"unavailable","detail":"A1 native record absent"},{"runner":"antigravity","status":"unavailable","detail":"A1 native record absent"}],"residualGaps":["A1 native enforcement evidence has not been recorded; this row is unqualified.","mutation-route-gap[MULTIEDIT-UNWIRED]: MultiEdit has no shipped matcher for this guard.","mutation-route-gap[SCRIPT-MEDIATED-WRITE]: the shell classifier cannot inspect writes performed inside a child script invoked by the command.","mutation-route-gap[RUNTIME-PATH-ALIAS]: runtime-assembled targets and filesystem aliases are not equivalent to a sandbox and may evade static path matching."]},
+-    {"controlId":"hook:pretooluse:guard-devplan","protects":["plan-authority write admission"],"enforcedBy":["runner-hook","posthoc-verify"],"perRunnerStatus":[{"runner":"claude","status":"unavailable","detail":"A1 native record absent"},{"runner":"codex","status":"unavailable","detail":"A1 native record absent"},{"runner":"antigravity","status":"unavailable","detail":"A1 native record absent"}],"residualGaps":["A1 native enforcement evidence has not been recorded; this row is unqualified.","mutation-route-gap[MULTIEDIT-UNWIRED]: MultiEdit has no shipped matcher for this guard.","mutation-route-gap[SCRIPT-MEDIATED-WRITE]: shell classification observes command text, not arbitrary writes performed by invoked scripts.","mutation-route-gap[RUNTIME-PATH-ALIAS]: statically resolved path candidates do not establish protection against runtime path construction or filesystem aliases."]},
+-    {"controlId":"hook:pretooluse:guard-onboarding-consent-lock","protects":["onboarding-consent writes"],"enforcedBy":["runner-hook"],"perRunnerStatus":[{"runner":"claude","status":"unavailable","detail":"A1 native record absent"},{"runner":"codex","status":"unavailable","detail":"A1 native record absent"},{"runner":"antigravity","status":"unavailable","detail":"A1 native record absent"}],"residualGaps":["A1 native enforcement evidence has not been recorded; this row is unqualified."]},
+-    {"controlId":"hook:pretooluse:guard-el01-tripwire","protects":["goldfish implementation dispatch boundary"],"enforcedBy":["runner-hook"],"perRunnerStatus":[{"runner":"claude","status":"unavailable","detail":"A1 native record absent"},{"runner":"codex","status":"unavailable","detail":"A1 native record absent"},{"runner":"antigravity","status":"unavailable","detail":"A1 native record absent"}],"residualGaps":["A1 native enforcement evidence has not been recorded; this row is unqualified."]},
+-    {"controlId":"hook:pretooluse:guard-handover-size","protects":["handover size cap"],"enforcedBy":["runner-hook"],"perRunnerStatus":[{"runner":"claude","status":"unavailable","detail":"A1 native record absent"},{"runner":"codex","status":"unavailable","detail":"A1 native record absent"},{"runner":"antigravity","status":"unavailable","detail":"A1 native record absent"}],"residualGaps":["A1 native enforcement evidence has not been recorded; this row is unqualified."]},
+-    {"controlId":"hook:pretooluse:guard-slicing","protects":["parallel dispatch sizing advice"],"enforcedBy":["runner-hook"],"perRunnerStatus":[{"runner":"claude","status":"unavailable","detail":"A1 native record absent"},{"runner":"codex","status":"unavailable","detail":"A1 native record absent"},{"runner":"antigravity","status":"unavailable","detail":"A1 native record absent"}],"residualGaps":["A1 native enforcement evidence has not been recorded; this row is unqualified."]},
++    {"controlId":"hook:pretooluse:pretool-dispatch","protects":["dispatch briefing admission","dispatched-work budget","worktree-isolation detection","lifecycle-ready command and write admission","gate-strength command admission","destructive git command admission","push evidence gate","protected test-path writes","plan-authority write admission","onboarding-consent writes","goldfish implementation dispatch boundary","handover size cap","parallel dispatch sizing advice"],"enforcedBy":["runner-hook","git-hook","posthoc-verify"],"perRunnerStatus":[{"runner":"claude","status":"unavailable","detail":"A1 native record absent"},{"runner":"codex","status":"unavailable","detail":"A1 native record absent"},{"runner":"antigravity","status":"unavailable","detail":"A1 native record absent"}],"residualGaps":["A1 native enforcement evidence has not been recorded; this row is unqualified.","C72: the thirteen per-guard PreToolUse rows are replaced by this one dispatcher row (hooks/pretool-dispatch.mjs; the guard list per tool is in hooks/pretool-guard-table.mjs); the protections above are the former rows' protections, unchanged.","git push --no-verify remains a PO-accepted residual gap.","mutation-route-gap[MULTIEDIT-UNWIRED]: MultiEdit has no shipped matcher for this guard.","mutation-route-gap[SCRIPT-MEDIATED-WRITE]: the shell classifier cannot inspect writes performed inside a child script invoked by the command.","mutation-route-gap[RUNTIME-PATH-ALIAS]: runtime-assembled targets and filesystem aliases are not equivalent to a sandbox and may evade static path matching.","mutation-route-gap[SCRIPT-MEDIATED-WRITE]: shell classification observes command text, not arbitrary writes performed by invoked scripts.","mutation-route-gap[RUNTIME-PATH-ALIAS]: statically resolved path candidates do not establish protection against runtime path construction or filesystem aliases."]},
+     {"controlId":"hook:posttooluse:claude-task-output-scope-posttool","protects":["background task output association"],"enforcedBy":["runner-hook"],"perRunnerStatus":[{"runner":"claude","status":"unavailable","detail":"A1 native record absent"},{"runner":"codex","status":"unavailable","detail":"A1 native record absent"},{"runner":"antigravity","status":"unavailable","detail":"A1 native record absent"}],"residualGaps":["A1 native enforcement evidence has not been recorded; this row is unqualified."]},
+     {"controlId":"hook:userpromptsubmit:claude-intake-prompt-capture","protects":["intake prompt capture"],"enforcedBy":["runner-hook"],"perRunnerStatus":[{"runner":"claude","status":"unavailable","detail":"A1 native record absent"},{"runner":"codex","status":"unavailable","detail":"A1 native record absent"},{"runner":"antigravity","status":"unavailable","detail":"A1 native record absent"}],"residualGaps":["A1 native enforcement evidence has not been recorded; this row is unqualified."]},
++    {"controlId":"hook:stop:proof-wait-stop-check","protects":["a signing command shown to the PO is followed by a started wait before the turn ends"],"enforcedBy":["runner-hook"],"perRunnerStatus":[{"runner":"claude","status":"unavailable","detail":"A1 native record absent"},{"runner":"codex","status":"unavailable","detail":"A1 native record absent"},{"runner":"antigravity","status":"unavailable","detail":"A1 native record absent"}],"residualGaps":["A1 native enforcement evidence has not been recorded; this row is unqualified."]},
+     {"controlId":"hook:stop:stop-suggest","protects":["lifecycle next-step advisory"],"enforcedBy":["runner-hook"],"perRunnerStatus":[{"runner":"claude","status":"unavailable","detail":"A1 native record absent"},{"runner":"codex","status":"unavailable","detail":"A1 native record absent"},{"runner":"antigravity","status":"unavailable","detail":"A1 native record absent"}],"residualGaps":["A1 native enforcement evidence has not been recorded; this row is unqualified."]},
+     {"controlId":"hook:stop:publication-readback-stop","protects":["publication readback after a push"],"enforcedBy":["runner-hook"],"perRunnerStatus":[{"runner":"claude","status":"unavailable","detail":"A1 native record absent"},{"runner":"codex","status":"unavailable","detail":"A1 native record absent"},{"runner":"antigravity","status":"unavailable","detail":"A1 native record absent"}],"residualGaps":["A1 native enforcement evidence has not been recorded; this row is unqualified."]},
+     {"controlId":"hook:sessionstart:staleness-check","protects":["plugin freshness signal"],"enforcedBy":["runner-hook"],"perRunnerStatus":[{"runner":"claude","status":"unavailable","detail":"A1 native record absent"},{"runner":"codex","status":"unavailable","detail":"A1 native record absent"},{"runner":"antigravity","status":"unavailable","detail":"A1 native record absent"}],"residualGaps":["A1 native enforcement evidence has not been recorded; this row is unqualified."]},
+@@ -28,6 +17,7 @@
+     {"controlId":"hook:sessionstart:codex-session-start-hint","protects":["codex session re-grounding"],"enforcedBy":["runner-hook"],"perRunnerStatus":[{"runner":"claude","status":"unavailable","detail":"A1 native record absent"},{"runner":"codex","status":"unavailable","detail":"A1 native record absent"},{"runner":"antigravity","status":"unavailable","detail":"A1 native record absent"}],"residualGaps":["A1 native enforcement evidence has not been recorded; this row is unqualified."]},
+     {"controlId":"hook:sessionstart:post-compact-reground","protects":["post-compact re-grounding"],"enforcedBy":["runner-hook"],"perRunnerStatus":[{"runner":"claude","status":"unavailable","detail":"A1 native record absent"},{"runner":"codex","status":"unavailable","detail":"A1 native record absent"},{"runner":"antigravity","status":"unavailable","detail":"A1 native record absent"}],"residualGaps":["A1 native enforcement evidence has not been recorded; this row is unqualified."]},
+     {"controlId":"hook:subagentstart:subagent-start-receipt","protects":["dispatch bootstrap receipt"],"enforcedBy":["runner-hook"],"perRunnerStatus":[{"runner":"claude","status":"unavailable","detail":"A1 native record absent"},{"runner":"codex","status":"unavailable","detail":"A1 native record absent"},{"runner":"antigravity","status":"unavailable","detail":"A1 native record absent"}],"residualGaps":["A1 native enforcement evidence has not been recorded; this row is unqualified."]},
++    {"controlId":"hook:subagentstop:critic-verdict-stop-check","protects":["a Critic's verdict reaches its caller as the Critic's own, schema-valid return"],"enforcedBy":["runner-hook"],"perRunnerStatus":[{"runner":"claude","status":"unavailable","detail":"A1 native record absent"},{"runner":"codex","status":"unavailable","detail":"A1 native record absent"},{"runner":"antigravity","status":"unavailable","detail":"A1 native record absent"}],"residualGaps":["A1 native enforcement evidence has not been recorded; this row is unqualified."]},
+     {"controlId":"alfred:a1-enforcement-conformance","protects":["enforcement ground truth"],"enforcedBy":["posthoc-verify"],"perRunnerStatus":[{"runner":"claude","status":"unavailable","detail":"native measurement is pending"},{"runner":"codex","status":"unavailable","detail":"native measurement is pending"},{"runner":"antigravity","status":"unavailable","detail":"native measurement is pending"}],"residualGaps":["Native runner measurement is unavailable; this table must not qualify."]},
+     {"controlId":"alfred:a2-control-placement","protects":["control coverage and placement honesty"],"enforcedBy":["posthoc-verify"],"perRunnerStatus":[{"runner":"claude","status":"unavailable","detail":"A1 native record absent"},{"runner":"codex","status":"unavailable","detail":"A1 native record absent"},{"runner":"antigravity","status":"unavailable","detail":"A1 native record absent"}],"residualGaps":["A1 native enforcement evidence has not been recorded; this row is unqualified."]},
+     {"controlId":"alfred:a4-plan-authority-sealing","protects":["approved plan and specification authority"],"enforcedBy":["posthoc-verify"],"perRunnerStatus":[{"runner":"claude","status":"unavailable","detail":"A1 native record absent"},{"runner":"codex","status":"unavailable","detail":"A1 native record absent"},{"runner":"antigravity","status":"unavailable","detail":"A1 native record absent"}],"residualGaps":["Runner-hook placement is not claimed without A1 evidence.","mutation-route-gap[RUNNER-PROOF]: supported-route fixture coverage exists, but no current A1 measurement proves native hooks fired for a release runner.","mutation-route-gap[STATIC-SHELL-CLASSIFIER]: exact plan/spec writes are guarded, but shell payloads that hide writes in invoked scripts or runtime-built paths are not a filesystem sandbox."]},
