@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: SUL-1.0
 /**
- * reads-stay-in-the-root-and-refusals-fit-the-shell.test.mjs -- C72b G2 (AC-264 is the closest accepted criterion; PRD and Spec unchanged).
+ * shell-reads-and-refusals-fit-the-shell.test.mjs -- C72b G2 / G2b (AC-264 is the closest accepted criterion; PRD and Spec unchanged).
  *
- * Field findings (C72 audit, 070_15 runs): (1) `cat ../neighbour/index.html` of an EXISTING file outside the project was admitted by the shell lane (the passive-read
- * policy admits any host-visible path, D96), while the same cmdlet read and the same read of a missing file were refused: the hole class of C53. (2) `ls -la` of a
+ * Field findings (C72 audit, 070_15 runs): (1) PO decision D96 stands: a shell read of an ORDINARY file outside the project is admitted (C72b G2 had added a containment
+ * check; G2b removed it again); only credentials are refused. (2) `ls -la` of a
  * directory the grammar lists as names only was refused, and the PowerShell guidance sent a Windows agent to `rg`, which is not on its PATH. (3) A refusal of the
  * PowerShell tool printed its whole grammar table every time.
  *
- * Pinned here: the Bash lane of every runner holds a read operand of the single-command readers, the bounded cat pipeline, sed, find, nl, sha256sum and ls to the project
- * root, the approved extra roots and the plugin root (physically: a link out is refused, a link inside is admitted); the PowerShell tool keeps its own, separately pinned
+ * Pinned here: the Bash lane of every runner admits an ordinary outside file for the single-command readers, the bounded cat pipeline, sed, find, nl, sha256sum and ls,
+ * and refuses an outside credential file; the PowerShell tool keeps its own, separately pinned
  * host-visible rule for the cmdlets it already admitted; the names-only `ls` lane takes the long and human-readable flags; the PowerShell tool lists with
  * `Get-ChildItem -Force`, searches one literal file with `Select-String`, never suggests rg, and prints its grammar table once per scope.
  */
@@ -54,7 +54,12 @@ const outsideFile = join(neighbour, "index.html");
 const pluginFile = fileURLToPath(new URL("../guard/constants.mjs", import.meta.url));
 const admitted = (command, rootDir = root, extra = []) => isReadOnlyDiagnosticCommand(command, rootDir, extra);
 
-describe("a read operand outside the project root, the approved roots and the plugin root is refused on the Bash lane", () => {
+// The credential sits in its own sibling directory so the ordinary neighbour tree stays a clean recursive read.
+mkdirSync(join(container, "keys"), { recursive: true });
+writeFileSync(join(container, "keys", "id_rsa"), "synthetic fixture\n");
+const outsideCredential = join(container, "keys", "id_rsa");
+
+describe("a read operand of an ordinary file outside the project root stays admitted on the Bash lane (PO decision D96); a credential file is refused", () => {
   const outside = [
     "cat ../neighbour/index.html", `cat ${outsideFile}`, "cat docs/a.md ../neighbour/index.html", "cat docs/../../neighbour/index.html",
     "head -n 3 ../neighbour/index.html", "tail -n 3 ../neighbour/index.html", "wc -l ../neighbour/index.html", "file ../neighbour/index.html",
@@ -62,7 +67,10 @@ describe("a read operand outside the project root, the approved roots and the pl
     "find ../neighbour -name '*.html'", "ls ../neighbour", "ls -1 ../neighbour", "ls -la ../neighbour", "cat ../neighbour/index.html | head -n 3",
     "cat docs/link-out/index.html", "cat docs/link-out/index.html docs/a.md", "head -n 2 docs/link-out/index.html",
   ];
-  for (const command of outside) test(`refused: ${command}`, () => assert.equal(admitted(command), false, command));
+  for (const command of outside) test(`admitted: ${command}`, () => assert.equal(admitted(command), true, command));
+  for (const command of ["cat ../keys/id_rsa", `cat ${outsideCredential}`, `head -n 2 ${outsideCredential}`]) {
+    test(`credential refused: ${command}`, () => assert.equal(admitted(command), false, command));
+  }
 });
 
 describe("the same readers stay admitted inside the root, through a link that stays inside, in the plugin root and in an approved extra root", () => {
@@ -76,13 +84,14 @@ describe("the same readers stay admitted inside the root, through a link that st
   test("an approved extra root (a session read root) admits its own file", () => {
     // A `..` spelling into an extra root stays refused by the passive-read policy itself (unchanged); the absolute spelling is the admitted one.
     assert.equal(admitted(`cat ${outsideFile}`, root, [neighbour]), true);
-    assert.equal(admitted(`cat ${outsideFile}`, root, []), false);
+    assert.equal(admitted(`cat ${outsideFile}`, root, []), true);
   });
-  test("a project root spelled through a link still admits its own files and still refuses the neighbour", () => {
+  test("a project root spelled through a link still admits its own files and the ordinary neighbour file, never a credential", () => {
     const linked = join(container, "linkroot");
     assert.equal(admitted("cat docs/a.md docs/b.md", linked), true);
     assert.equal(admitted("ls -la docs", linked), true);
-    assert.equal(admitted("cat ../neighbour/index.html", linked), false);
+    assert.equal(admitted("cat ../neighbour/index.html", linked), true);
+    assert.equal(admitted("cat ../keys/id_rsa", linked), false);
   });
 });
 
@@ -101,13 +110,18 @@ const codeOf = (result) => /\bGUARD-[A-Z0-9-]+/u.exec(String(result.stderr))?.[0
 const describeResult = (result) => `exit ${result.exitCode} ${codeOf(result)}: ${String(result.stderr).slice(0, 300)}`;
 const POWERSHELL_TOOL = (command, session = undefined) => ({ input: { tool_name: "PowerShell", tool_input: { command }, ...(session ? { session_id: session } : {}) }, deps: { ...ready, runner: "claude" } });
 
-describe("through every runner an existing file outside the root is refused with the read-scope label; a file inside is admitted", () => {
+describe("through every runner an ordinary existing file outside the root is admitted (D96) and a credential file outside is refused; a file inside is admitted", () => {
   for (const [runnerName, build] of Object.entries(RUNNERS)) {
     for (const command of ["cat ../neighbour/index.html", `cat ${outsideFile}`, "cat docs/a.md ../neighbour/index.html", "head -n 2 ../neighbour/index.html"]) {
-      test(`${runnerName}: ${command}`, () => {
+      test(`${runnerName}: ${command} is admitted`, () => {
+        const result = run(build(command));
+        assert.equal(result.exitCode, 0, describeResult(result));
+      });
+    }
+    for (const command of ["cat ../keys/id_rsa", `cat ${outsideCredential}`]) {
+      test(`${runnerName}: credential ${command} is refused`, () => {
         const result = run(build(command));
         assert.equal(result.exitCode, 2, describeResult(result));
-        assert.equal(codeOf(result), "GUARD-READ-SCOPE-OUTSIDE-ROOT", describeResult(result));
       });
     }
     for (const command of ["cat docs/a.md docs/b.md", "cat docs/a.md", "ls -la docs", "cat docs/missing.md"]) {
@@ -125,10 +139,10 @@ describe("through every runner an existing file outside the root is refused with
 
 describe("the names-only ls lane takes the long and the human-readable flags, and nothing recursive", () => {
   const namesOnly = (args) => grammar.isNamesOnlyLsArgs?.(args, root) === true;
-  for (const args of [["-la", "docs"], ["-l", "docs"], ["-lh", "docs"], ["-lah", "docs"], ["-al", "docs"], ["-a", "-l", "docs"], ["-1", "docs"], ["-A", "docs"], ["-la", "--", "docs"]]) {
+  for (const args of [["-la", "docs"], ["-l", "docs"], ["-lh", "docs"], ["-lah", "docs"], ["-al", "docs"], ["-a", "-l", "docs"], ["-1", "docs"], ["-A", "docs"], ["-la", "--", "docs"], ["-la", "../neighbour"]]) {
     test(`admitted: ls ${args.join(" ")}`, () => assert.equal(namesOnly(args), true));
   }
-  for (const args of [["-R", "docs"], ["-lR", "docs"], ["-laR", "docs"], ["-S", "docs"], ["--all", "docs"], ["-la"], ["-la", "../neighbour"], ["-l", "-l-", "docs"], ["-lx", "docs"]]) {
+  for (const args of [["-R", "docs"], ["-lR", "docs"], ["-laR", "docs"], ["-S", "docs"], ["--all", "docs"], ["-la"], ["-R", "../neighbour"], ["-l", "-l-", "docs"], ["-lx", "docs"]]) {
     test(`refused: ls ${args.join(" ")}`, () => assert.equal(namesOnly(args), false));
   }
 });
@@ -136,7 +150,7 @@ describe("the names-only ls lane takes the long and the human-readable flags, an
 describe("the PowerShell tool lists with Get-ChildItem -Force, searches one literal file with Select-String and never points at rg", () => {
   const verdict = (command) => run(POWERSHELL_TOOL(command)).exitCode;
   for (const command of ["Get-ChildItem -Force docs", "Get-ChildItem docs -Force", "Get-ChildItem -Force -Name docs", "Get-ChildItem -Force",
-    "Select-String -Path docs/a.md -Pattern needle", "Select-String -LiteralPath docs/a.md -Pattern needle -CaseSensitive", "Select-String -Path docs/a.md -Pattern needle -SimpleMatch"]) {
+    "Select-String -Path docs/a.md -Pattern needle", "Select-String -Path ../neighbour/index.html -Pattern x", "Select-String -LiteralPath docs/a.md -Pattern needle -CaseSensitive", "Select-String -Path docs/a.md -Pattern needle -SimpleMatch"]) {
     test(`admitted: ${command}`, () => assert.equal(verdict(command), 0, command));
   }
   test("-Force changes nothing about WHICH paths are admitted: it has the verdict of the same listing without it", () => {
@@ -144,7 +158,7 @@ describe("the PowerShell tool lists with Get-ChildItem -Force, searches one lite
       assert.equal(verdict(`Get-ChildItem -Force ${target}`), verdict(`Get-ChildItem ${target}`), target);
     }
   });
-  for (const command of ["Select-String -Path ../neighbour/index.html -Pattern x", "Select-String -Path docs/*.md -Pattern x",
+  for (const command of ["Select-String -Path ../keys/id_rsa -Pattern x", "Select-String -Path docs/*.md -Pattern x",
     "Select-String -Path docs/a.md", "Select-String -Path docs/a.md -Pattern x -Include *.md", "Select-String -Path docs/a.md -Pattern x -Path docs/b.md",
     "Select-String -Path docs -Pattern x", "Get-ChildItem -Force -Force docs", "ls -R docs", "ls -la ../neighbour"]) {
     test(`refused: ${command}`, () => assert.equal(verdict(command), 2, command));

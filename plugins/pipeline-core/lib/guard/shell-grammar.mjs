@@ -7,7 +7,7 @@ import { isAllowedPassiveReadTarget, isCredentialReadTarget, isSafeScratchLsGlob
 import { isBoundedReadOnlyPipeline, isBoundedSingleRg, parseGuardCommand } from "../guard-command-grammar-core.mjs";
 import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, CLAUDE_BASH_SHELL_DIALECT_PLATFORM } from "./constants.mjs";
 import { isRealpathedWithinBoundary, pathInside, rawReadCandidatePath } from "./path-containment.mjs";
-import { areGitReadOperandsInsideRoot, isApprovedSingleCommandReadArg, isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isBoundedSystemDiagnosticPipeline, isNumberedFileReadArgs, isReadOperandInsideBoundaries, isReadOnlyGitSubcommand, isReadOnlyGitVerbCommand, isSafeExactGrepArgs, isSystemDiagnosticName, isSystemDiagnosticPart, isSystemDiagnosticSource, passiveCandidate, simpleWords, splitTopLevelAndChain } from "./shell-grammar-core-1.mjs";
+import { areGitReadOperandsInsideRoot, isApprovedSingleCommandReadArg, isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isBoundedSystemDiagnosticPipeline, isNumberedFileReadArgs,isReadOnlyGitSubcommand, isReadOnlyGitVerbCommand, isSafeExactGrepArgs, isSystemDiagnosticName, isSystemDiagnosticPart, isSystemDiagnosticSource, passiveCandidate, simpleWords, splitTopLevelAndChain } from "./shell-grammar-core-1.mjs";
 import { STAT_METADATA_FORMATS, isChainEligibleSegment, isProjectRootOperand, isResourceHeadroomReadOnlyInvocation, isStatFormatBearingArg, simpleWordsAllowingTrailingStderrDevNullRedirect, splitTopLevelReadOnlyNewlineChain } from "./shell-grammar-core-2.mjs";
 
 export { exactRoot, isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isReaderOnlyPipeline, isSafeExactPassiveFile, matchFlagSpec, passiveCandidate, simpleWords, splitTopLevelAndChain } from "./shell-grammar-core-1.mjs";
@@ -259,7 +259,7 @@ export function isNamesOnlyLsArgs(args, root, extraRoots = []) {
       if (!NAMES_ONLY_LS_FLAG.test(arg)) return false;
       continue;
     }
-    if (!isReadOperandInsideBoundaries(arg, root, extraRoots) || !isSafeNamesOnlyDirectory(arg, root, extraRoots)) return false;
+    if (!isSafeNamesOnlyDirectory(arg, root, extraRoots)) return false;
     paths += 1;
   }
   return paths > 0;
@@ -541,15 +541,13 @@ export function isReadOnlySimpleWords(words, root, extraRoots = BOUNDED_PIPELINE
     const paths = args.slice(args[0] === "-n" ? 2 : 1);
     return /^(?:[0-9]+(?:,[0-9]+)?|\$)p$/u.test(script ?? "")
       && paths.length > 0 && paths.every((path) => !path.startsWith("-")
-        && isReadOperandInsideBoundaries(path, root, extraRoots)
         && isAllowedPassiveReadTarget(path, { rootDir: root }));
   }
   if (executable === "find") {
     // A closed predicate subset avoids -exec/-ok/-delete and output writers.
     let index = 0;
     while (index < args.length && !args[index].startsWith("-")) {
-      if (!isReadOperandInsideBoundaries(args[index], root, extraRoots)
-        || !isAllowedPassiveReadTarget(args[index], { rootDir: root, recursive: true })) return false;
+      if (!isAllowedPassiveReadTarget(args[index], { rootDir: root, recursive: true })) return false;
       index += 1;
     }
     if (index === 0) return false;

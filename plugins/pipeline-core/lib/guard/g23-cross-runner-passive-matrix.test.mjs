@@ -132,17 +132,12 @@ if (worker) {
     test('G23PM04 nonexistent credential names stay denied for credentials, never absence', () => {
       for (const route of routes) for (const path of ['vault/id_rsa', credential]) deny(route, path, 'GUARD-READ-CREDENTIAL-TARGET');
     });
-    // QG-04 restated (C72b G2, AC-264 closest criterion; intent kept: the policy is real D96 and there is no synthetic allowlist, every call rechecks it). The external exact file
-    // used to be admitted on the two SHELL routes as well, which let `cat ../neighbour/index.html` read outside the project (the hole class of C53); the shell routes now hold a read
-    // operand to the project root, the approved extra roots and the plugin root and refuse it with GUARD-READ-SCOPE-OUTSIDE-ROOT. The native Antigravity file and URL readers keep the D96 admission
-    // (the native Read of G23PM07 as well): they have no shell grammar and their own read-scope rules.
-    test('G23PM05 external exact operand: the shell routes refuse it with the read-scope label, the native readers admit it by real D96 policy, after restart too', () => {
+    test('G23PM05 external exact operand is admitted by real D96 policy and readmitted after restart', () => {
+      // D96 supplies ordinary exact-path admission; there is no synthetic JSON
+      // allowlist. Every call starts a new consumer process and rechecks policy.
       for (let restart = 0; restart < 2; restart++) {
         assert.equal(inspect().state, 'active');
-        for (const route of routes) {
-          if (route === 'claude-shell' || route === 'codex-shell') deny(route, external, 'GUARD-READ-SCOPE-OUTSIDE-ROOT');
-          else allow(route, external);
-        }
+        for (const route of routes) allow(route, external);
       }
     });
     test('G23PM06 symlink physical credential boundary and safe local alias', { skip: process.platform === 'win32' ? 'G23-PM-SYMLINK: native Windows link privilege qualification remains pending' : false }, () => {
