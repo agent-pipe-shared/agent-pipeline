@@ -789,9 +789,28 @@ export function commandIsGitPush(cmd) {
   return commandIsGitPushAt(cmd, 0);
 }
 
+// C72 W2-G1 (C52): two ways to run a push that no `git push` word at the executable position names. (1) A git alias defined on the command line: `git -c alias.x='!git push origin main' x`
+// runs the alias value as a shell line, `git -c alias.p=push p origin main` as a git command; the same alias can be passed as `-calias.x=...`, `--config-env=alias.x=VAR` or the
+// GIT_CONFIG_KEY_n / GIT_CONFIG_PARAMETERS environment. (2) Text piped into a shell (`git log --format=%H | sh`, `printf 'git push origin main' | sh`): the shell runs whatever the text
+// says. Both are push CANDIDATES, like every other shape this rule cannot prove plain; the push binding of guard-push then refuses them (it accepts only `git [-C <path>] push`).
+// `include.path` / `includeIf.*.path` reads a config FILE that can define an alias, so it is treated like an alias key.
+const GIT_ALIAS_KEY = String.raw`(?:alias\.|include(?:if\.[^=]*)?\.path)`;
+const GIT_ALIAS_WORD = new RegExp(`^(?:-c\\s*${GIT_ALIAS_KEY}|--config-env=${GIT_ALIAS_KEY}|GIT_CONFIG_(?:KEY_\\d+|PARAMETERS)=.*${GIT_ALIAS_KEY})`, "iu");
+const GIT_ALIAS_KEY_WORD = new RegExp(`^${GIT_ALIAS_KEY}`, "iu");
+function definesGitAlias(cmd) {
+  const words = scanShell(cmd, READING_WINDOWS_PATH).words;
+  return words.some((word, index) => GIT_ALIAS_WORD.test(word)
+    || (GIT_ALIAS_KEY_WORD.test(word) && (words[index - 1] === "-c" || words[index - 1] === "--config-env")));
+}
+const SHELL_AFTER_PIPE = /\|&?\s*(?:[^\s|;&()]*[\\/])?(?:(?:ba|z|da|k|c|tc|fi|a)?sh|pwsh|powershell|cmd)(?:\.exe)?(?![\w.-])/iu;
+function pipesIntoShell(cmd) {
+  return [READING_POSIX, READING_WINDOWS_PATH, READING_POWERSHELL].some((reading) => SHELL_AFTER_PIPE.test(scanShell(cmd, reading).view));
+}
+
 /** `commandIsGitPush` at a recursion `depth` (0 for the caller's text, +1 per `env -S` string or ex bang payload). */
 function commandIsGitPushAt(cmd, depth) {
   if (typeof cmd !== "string" || cmd === "") return false;
+  if (hasGitWord(cmd) && (definesGitAlias(cmd) || pipesIntoShell(cmd))) return true;
   if (hasGitWord(cmd) && hasFailClosedMarker(cmd) && !literalReadMarkersAreData(cmd)) return true;
   // Decision AF: a here-document fed to a command runner is a program the runner executes, so it is treated like one fed to a
   // shell. The git word it needs is read more loosely than the marker rule's (see `hasRunnerGitWord`): `ed` runs `!git push`.

@@ -1403,6 +1403,13 @@ console.log("PASS  private Advisor transaction and exact final-approval matrix i
     verify("C71-G no feature: the PowerShell lane keeps a scratch-only writer admitted", shellOk === null, JSON.stringify(shellOk)?.slice(0, 200));
     const shellFull = guard(noFeature, "node scratch/append-family.mjs", "PowerShell");
     verify("C71-G no feature: through the whole guard a PowerShell run of the scratch script is refused", shellFull.exitCode === BLOCK, summary(shellFull));
+    // C72 W2-G1 (C53): a PowerShell write cmdlet is a write whichever shell tool carries it (Antigravity and Codex map theirs to `Bash`); the cmdlet and the path are named. Full matrix: lib/pins/powershell-cmdlets-follow-the-posix-lanes.test.mjs.
+    for (const [command, cmdlet, path] of [["Set-Content -Path app/probe-ps.txt -Value probe -WhatIf", "Set-Content", "app/probe-ps.txt"], ["Remove-Item app/core/family.js", "Remove-Item", "app/core/family.js"], ["Copy-Item scratch/read-only.mjs app/x.js", "Copy-Item", "app/x.js"]]) {
+      const cmdletResult = guard(noFeature, command);
+      verify(`C72-W2G1 no feature: ${cmdlet} on a product path through Bash is GUARD-DEVPLAN-SHELL and names the cmdlet and the path`, refusedBy(cmdletResult, "GUARD-DEVPLAN-SHELL", cmdlet, path), summary(cmdletResult));
+    }
+    const cmdletScratch = guard(noFeature, "Set-Content -Path scratch/ok.txt -Value probe");
+    verify("C72-W2G1 no feature: a cmdlet write under scratch/ stays admitted through Bash", admitted(cmdletScratch), summary(cmdletScratch));
   }
 
   const draftFeature = prepare(freshDir("c71-g-draft-feature"));

@@ -16,6 +16,7 @@ import { isReadOnlyDiagnosticCommand, simpleWords } from "./shell-grammar.mjs";
 import { verdict } from "./verdict.mjs";
 import { SCRATCH_SCRIPT_PRODUCT_WRITE_CODE, SCRATCH_SCRIPT_WRITE_LANE, scratchScriptReadRefusal, scratchScriptWriteOutcome } from "./scratch-script-write-scan.mjs";
 import { resolveSanctionedScriptInvocation } from "./sanctioned-args-scripts.mjs";
+import { classifyPowerShellCmdlets } from "./powershell-dialect.mjs";
 import { inlineInterpreterFlag, opaqueInterpreterHint } from "./read-command-diagnosis.mjs";
 import { isSourceOwnedOwningVerificationControllerCommand, isSourceOwnedContinuityVerificationCommand, isExactObservedRunnerPermissionsPlannerAction, isExactObservedRunnerPermissionsRepairAction, isSanctionedLifecycleCommand, observedOnboardingCommandMatch, resolveBoundArtifactPublicationInvocation, sameNodeInterpreter, scriptHelpRefusalHint } from "./command-catalogue.mjs";
 
@@ -63,9 +64,14 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
       toolName,
       platform: dependencies.platform ?? process.platform,
     })];
-    const targets = toolName === "PowerShell"
+    // C72 W2-G1 (C53): a PowerShell write cmdlet is a write on every runner, whichever shell tool carries it (Antigravity and Codex map theirs to `Bash`, and the POSIX
+    // extractor does not know a cmdlet). The shared classifier names every path the cmdlet writes; the refusal names the cmdlet and the path as written (`-WhatIf` is no exemption).
+    const cmdletTargets = classifyPowerShellCmdlets(command, root).filter((hit) => hit.kind === "write").flatMap((hit) => hit.targets.map((target) => ({
+      candidate: target.replaceAll("\\", "/"), lane: "powershell-write-cmdlet", note: `PowerShell cmdlet ${hit.cmdlet} writes ${target}.`,
+    })));
+    const targets = [...cmdletTargets, ...(toolName === "PowerShell"
       ? powerShellDevPlanWriteTargets(command, root, extracted)
-      : extracted;
+      : extracted)];
     const words = toolName === "Bash" ? simpleWords(command, root) : null;
     const observedOnboarding = toolName === "Bash"
       ? observedOnboardingCommandMatch(command, root, dependencies)

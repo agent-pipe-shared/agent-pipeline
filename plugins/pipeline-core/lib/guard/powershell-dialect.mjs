@@ -2,14 +2,16 @@
 // Guard module "powershell-dialect" (layer 5), split out of guard-lifecycle-ready.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { realpathSync } from "node:fs";
-import { basename, dirname, join, win32 } from "node:path";
+import { basename, dirname, join, resolve, win32 } from "node:path";
+import { pathInside } from "./path-containment.mjs";
 import { parseGuardCommand } from "../guard-command-grammar-core.mjs";
 import { isReadOnlyDiagnosticCommand, isSafeNamesOnlyDirectory } from "./shell-grammar.mjs";
 import { exactReadyReceipt, verdict } from "./verdict.mjs";
 import * as constants from "./constants.mjs";
 import { PIPELINE_STATE_SCRIPT } from "./constants.mjs";
 import { resolveSanctionedScriptInvocation } from "./sanctioned-args-scripts.mjs";
-import { POWERSHELL_ADMITTED_SHAPES, POWERSHELL_GRAMMAR_EXAMPLES, READ_TARGET_CODE } from "./grammar-denials.mjs";
+import { POWERSHELL_ADMITTED_SHAPES, POWERSHELL_GRAMMAR_EXAMPLES, READ_SCOPE_DENIAL_CODE, READ_TARGET_CODE } from "./grammar-denials.mjs";
+import { blocked } from "./denial-route.mjs";
 import { isHalfMovedRepairArgv, isPhysicalIntakeScratchPath } from "./write-scope.mjs";
 import { ProjectOnboardingReadyError, requireProjectOnboardingReady } from "../project-onboarding-ready-gate.mjs";
 
@@ -199,6 +201,8 @@ export function powerShellScopeVerdict(input, root, dependencies) {
     else if (readArgv.length === 1) target = readArgv[0];
     else if (readArgv.length === 2 && ["-literalpath", "-path"].includes(readArgv[0].toLowerCase())) target = readArgv[1];
     else return verdict(2, powerShellGrammarDenial("unsupported read arguments.", "read"));
+    // Deliberately unchanged (C72 W2-G1): the PowerShell tool keeps admitting an exact host-visible path the passive-read policy admits (pinned by "greenfield passive PowerShell and
+    // native reads accept host-visible paths" in guard-lifecycle-ready.test.mjs); only the Bash lane's cmdlet reads are held to the project root (evaluate.mjs).
     return (containedLiteralReadPath(target, root, dependencies, sessionReadScopeRoots(input, dependencies))
       || (namesOnly && isSafeNamesOnlyDirectory(target, root, sessionReadScopeRoots(input, dependencies))))
       ? verdict(0)
@@ -235,6 +239,188 @@ export function powerShellScopeVerdict(input, root, dependencies) {
       "literal", own ? `node "${script}" --help` : "node \"<plugin-root>/scripts/pipeline-state.mjs\" inspect"));
   }
   return verdict(2, powerShellGrammarDenial("use a sanctioned Pipeline action or a contained literal read.", "literal"));
+}
+
+// C72 W2-G1 (C53): ONE PowerShell cmdlet classifier for both lanes. PowerShell syntax reaches the POSIX lanes whenever a runner's shell tool is
+// mapped to `Bash` (Antigravity `run_command`, Codex `Bash`, Claude `Bash` on Windows), and there a cmdlet was neither a write nor a read outside the
+// root. The dev-plan shell lane takes its write targets from classifyPowerShellCmdlets() (kind "write"); the Bash read-scope check takes its
+// outside-root reads from powerShellCmdletReadOutsideRoot() (kind "read"). Both parse as the win32 dialect whatever the host, so `..\x` and
+// `C:\x` mean what PowerShell means. Only an accepted parse is classified: a command the tokenizer refuses (`;`, `&&`, a sub-expression) stays
+// with the grammar refusal that already catches it. `slots` are the positional parameters in order; `targets` are the slots that name a path.
+// The common parameters, with their documented aliases (`-ea`, `-ev`, `-wi`, ...): a parameter this table cannot place is never assumed to be a switch (see cmdletOperands).
+const CMDLET_COMMON_VALUED = ["erroraction", "ea", "errorvariable", "ev", "warningaction", "wa", "warningvariable", "informationaction", "ia", "informationvariable", "iv", "outvariable", "ov", "outbuffer", "ob", "pipelinevariable", "pv"];
+const CMDLET_COMMON_SWITCHES = ["verbose", "vb", "debug", "db", "whatif", "wi", "confirm", "cf"];
+const CMDLET_SPECS = {
+  "set-content": { kind: "write", slots: ["path", "value"], targets: ["path"], valued: ["value", "encoding", "stream", "filter", "include", "exclude"], switches: ["force", "nonewline", "passthru"] },
+  "add-content": { kind: "write", alias: "set-content" },
+  "clear-content": { kind: "write", slots: ["path"], targets: ["path"], valued: ["stream", "filter", "include", "exclude"], switches: ["force"] },
+  "out-file": { kind: "write", slots: ["path", "encoding"], targets: ["path"], valued: ["encoding", "width", "inputobject"], switches: ["append", "force", "noclobber", "nonewline"] },
+  "tee-object": { kind: "write", slots: ["path"], targets: ["path"], valued: ["variable", "inputobject"], switches: ["append"] },
+  "export-csv": { kind: "write", slots: ["path"], targets: ["path"], valued: ["delimiter", "encoding", "inputobject"], switches: ["append", "force", "noclobber", "notypeinformation"] },
+  "export-clixml": { kind: "write", slots: ["path"], targets: ["path"], valued: ["depth", "encoding", "inputobject"], switches: ["force", "noclobber"] },
+  "new-item": { kind: "write", slots: ["path", "name"], targets: ["path", "name"], valued: ["name", "itemtype", "type", "value"], switches: ["force"], joinName: true },
+  "copy-item": { kind: "write", slots: ["path", "destination"], targets: ["destination"], valued: ["destination", "filter", "include", "exclude", "container"], switches: ["force", "recurse", "passthru"] },
+  "move-item": { kind: "write", slots: ["path", "destination"], targets: ["path", "destination"], valued: ["destination", "filter", "include", "exclude"], switches: ["force", "passthru"] },
+  "remove-item": { kind: "write", slots: ["path"], targets: ["path"], valued: ["filter", "include", "exclude", "stream"], switches: ["force", "recurse"] },
+  "rename-item": { kind: "write", slots: ["path", "newname"], targets: ["path", "newname"], valued: ["newname"], switches: ["force", "passthru"], siblingName: "newname" },
+  "get-content": { kind: "read", slots: ["path"], targets: ["path"], valued: ["totalcount", "tail", "head", "first", "last", "readcount", "delimiter", "encoding", "stream", "filter", "include", "exclude"], switches: ["raw", "wait", "force", "asbytestream"] },
+  "get-childitem": { kind: "read", slots: ["path", "filter"], targets: ["path"], valued: ["filter", "include", "exclude", "depth", "attributes"], switches: ["recurse", "force", "name", "directory", "file", "hidden", "readonly", "system"] },
+  "get-item": { kind: "read", slots: ["path"], targets: ["path"], valued: ["filter", "include", "exclude", "stream"], switches: ["force"] },
+  "test-path": { kind: "read", slots: ["path"], targets: ["path"], valued: ["pathtype", "filter", "include", "exclude", "newerthan", "olderthan"], switches: ["isvalid"] },
+  "select-string": { kind: "read", slots: ["pattern", "path"], targets: ["path"], valued: ["pattern", "include", "exclude", "encoding", "context", "culture", "inputobject"], switches: ["simplematch", "casesensitive", "list", "quiet", "allmatches", "notmatch", "raw"] },
+  "get-filehash": { kind: "read", slots: ["path"], targets: ["path"], valued: ["algorithm", "inputstream"], switches: [] },
+  "import-csv": { kind: "read", slots: ["path"], targets: ["path"], valued: ["delimiter", "header", "encoding"], switches: [] },
+  "import-clixml": { kind: "read", slots: ["path"], targets: ["path"], valued: ["encoding"], switches: [] },
+  "resolve-path": { kind: "read", slots: ["path"], targets: ["path"], valued: ["relativebasepath"], switches: ["relative"] },
+  "get-acl": { kind: "read", slots: ["path"], targets: ["path"], valued: ["filter", "include", "exclude"], switches: ["audit"] },
+};
+const CMDLET_ALIASES = {
+  sc: "set-content", ac: "add-content", ni: "new-item", cpi: "copy-item", copy: "copy-item", mi: "move-item", move: "move-item", ri: "remove-item", del: "remove-item", erase: "remove-item", rd: "remove-item",
+  rni: "rename-item", ren: "rename-item", clc: "clear-content", gc: "get-content", type: "get-content", gci: "get-childitem", dir: "get-childitem",
+  gi: "get-item", sls: "select-string",
+};
+// Parameter names that mean the "path" slot, whatever the spelling.
+const PATH_PARAMETER_NAMES = new Set(["path", "literalpath", "filepath", "pspath", "lp"]);
+
+function cmdletSpec(executable) {
+  const bare = String(executable).split(/[\\/]/u).pop().toLowerCase();
+  const name = CMDLET_ALIASES[bare] ?? bare;
+  const spec = CMDLET_SPECS[name];
+  if (spec === undefined) return null;
+  return { name: bare, canonical: spec.alias ?? name, spec: CMDLET_SPECS[spec.alias ?? name], kind: spec.kind };
+}
+
+// PowerShell accepts any unique prefix of a parameter name (`-Pa`, `-Lit`) and `-Name:value`; both are resolved here, never guessed from the next token.
+function resolveCmdletParameter(token, spec) {
+  const colon = token.indexOf(":");
+  const bare = (colon > 0 ? token.slice(1, colon) : token.slice(1)).toLowerCase();
+  const attached = colon > 0 ? token.slice(colon + 1) : null;
+  if (bare === "") return null;
+  const valued = [...spec.valued, ...CMDLET_COMMON_VALUED, ...PATH_PARAMETER_NAMES, ...spec.slots];
+  const switches = [...spec.switches, ...CMDLET_COMMON_SWITCHES];
+  let kind = null, full = null;
+  if (valued.includes(bare)) { kind = "valued"; full = bare; }
+  else if (switches.includes(bare)) { kind = "switch"; full = bare; }
+  else {
+    // A unique prefix names the parameter; an unknown or ambiguous one stays "unknown" (it consumes nothing, so its would-be value is read as a path word).
+    const matches = [...new Set([...valued.filter((p) => p.startsWith(bare)).map((p) => `valued ${p}`), ...switches.filter((p) => p.startsWith(bare)).map((p) => `switch ${p}`)])];
+    if (matches.length === 1) [kind, full] = matches[0].split(" ");
+  }
+  return { kind: kind ?? "unknown", name: PATH_PARAMETER_NAMES.has(full) ? "path" : (full ?? bare), attached };
+}
+
+// An array operand written `a, b` reaches the parser as the words `a,` and `b`: a word ending in a comma continues with the next word.
+function takeListWord(argv, index) {
+  let value = String(argv[index]);
+  while (value.endsWith(",") && index + 1 < argv.length) { index += 1; value += String(argv[index]); }
+  return { value, index };
+}
+
+function cmdletOperands(argv, spec) {
+  const named = new Map();
+  const positional = [];
+  let unknownParameter = false;
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (typeof token !== "string") continue;
+    if (token.length > 1 && token.startsWith("-") && /^-[A-Za-z]/u.test(token)) {
+      const parameter = resolveCmdletParameter(token, spec);
+      if (parameter.kind === "unknown") unknownParameter = true;
+      let value = parameter.attached;
+      if (value === null && parameter.kind === "valued" && index + 1 < argv.length) {
+        const taken = takeListWord(argv, index + 1);
+        value = taken.value;
+        index = taken.index;
+      }
+      if (value !== null && value !== undefined && value !== "") named.set(parameter.name, [...(named.get(parameter.name) ?? []), value]);
+      continue;
+    }
+    const taken = takeListWord(argv, index);
+    positional.push(taken.value);
+    index = taken.index;
+  }
+  // Positional parameters fill the slots no named parameter already took, in order. A word no slot takes is never dropped: it is read as one more path (`*extra`),
+  // so `Remove-Item scratch/old.txt, app/a.txt` or a path behind an unknown parameter is still seen.
+  // With a parameter this table cannot place, no word can be assigned to a slot with confidence: every positional word is then read as a path.
+  let next = 0;
+  for (const slot of unknownParameter ? [] : spec.slots) {
+    if (named.has(slot)) continue;
+    if (next < positional.length) named.set(slot, [positional[next++]]);
+  }
+  if (next < positional.length) named.set("*extra", positional.slice(next));
+  return named;
+}
+
+const splitCmdletList = (values) => values.flatMap((value) => String(value).split(",")).map((value) => value.trim()).filter((value) => value !== "");
+
+/**
+ * Every cmdlet segment of a command, in order: `{ cmdlet, kind: "write"|"read", targets: [path words as written] }`. An empty list for a command that
+ * names no cmdlet of the table, or whose parse the tokenizer does not accept.
+ */
+export function classifyPowerShellCmdlets(command, root) {
+  if (typeof command !== "string" || command.trim() === "") return [];
+  let parsed;
+  try { parsed = parseGuardCommand(command.replace(/^\s*&\s+/u, ""), root, { platform: "win32" }); } catch { return []; }
+  if (parsed.parseStatus !== "accepted") return [];
+  const found = [];
+  for (const { executable, argv } of parsed.segments) {
+    const cmdlet = cmdletSpec(executable);
+    if (cmdlet === null) continue;
+    const operands = cmdletOperands(argv, cmdlet.spec);
+    const targets = [];
+    for (const slot of cmdlet.spec.targets) {
+      if (cmdlet.spec.joinName && slot === "path" && operands.has("name")) continue; // the joined child below names the directory too
+      const values = splitCmdletList(operands.get(slot) ?? []);
+      if (cmdlet.spec.joinName && slot === "name") {
+        // New-Item -Path <dir> -Name <child> creates <dir>/<child>: both the directory and the child are named, so a product directory cannot be reached by a scratch-looking name.
+        const parents = splitCmdletList(operands.get("path") ?? []);
+        for (const value of values) for (const parent of parents) targets.push(`${parent.replace(/[\\/]+$/u, "")}/${value}`);
+        if (parents.length === 0) targets.push(...values);
+        continue;
+      }
+      if (cmdlet.spec.siblingName === slot) {
+        const sources = splitCmdletList(operands.get("path") ?? []);
+        for (const value of values) for (const source of sources) targets.push(`${source.replace(/[^\\/]*$/u, "")}${value}`);
+        continue;
+      }
+      targets.push(...values);
+    }
+    targets.push(...splitCmdletList(operands.get("*extra") ?? []));
+    found.push({ cmdlet: String(executable).split(/[\\/]/u).pop(), kind: cmdlet.kind, targets });
+  }
+  return found;
+}
+
+// A PowerShell path word as the host would resolve it: `\` is a separator, a drive or UNC root is absolute, and `~` or a `$` variable cannot be resolved here (null = unresolvable).
+export function powerShellPathWord(word, root) {
+  if (typeof word !== "string" || word === "" || word.includes("\0")) return null;
+  if (word.startsWith("~") || /[$`]/u.test(word)) return null;
+  if (process.platform === "win32") return resolve(root, word);
+  if (/^(?:[A-Za-z]:|[\\/]{2})/u.test(word)) return null;
+  return resolve(root, word.replaceAll("\\", "/"));
+}
+
+/**
+ * The first cmdlet read whose path resolves outside the project root (and outside the additional read roots the POSIX read lanes admit), or null.
+ * `{ cmdlet, target }`: the refusal names both. An unresolvable word (`~`, a `$` variable) counts as outside: nothing here can say it is inside.
+ */
+export function powerShellCmdletReadOutsideRoot(command, root, extraRoots = []) {
+  for (const hit of classifyPowerShellCmdlets(command, root)) {
+    if (hit.kind !== "read") continue;
+    for (const target of hit.targets) {
+      const resolved = powerShellPathWord(target, root);
+      if (resolved !== null && [root, ...constants.BOUNDED_PIPELINE_ADDITIONAL_ROOTS, ...extraRoots].some((allowed) => pathInside(allowed, resolved))) continue;
+      return { cmdlet: hit.cmdlet, target };
+    }
+  }
+  return null;
+}
+
+/** The READ_SCOPE_DENIAL_CODE refusal (no override is offered for a read) for a cmdlet read outside the root, naming the cmdlet and the path; null when there is none. Shared by the Bash and PowerShell lanes. */
+export function powerShellCmdletReadRefusal(command, root, extraRoots = []) {
+  const hit = powerShellCmdletReadOutsideRoot(command, root, extraRoots);
+  if (hit === null) return null;
+  return blocked(READ_SCOPE_DENIAL_CODE, null, [], "", `the PowerShell cmdlet ${hit.cmdlet} reads "${hit.target}", which resolves outside the project root`);
 }
 
 const posixWord = (word) => `'${String(word).replaceAll("'", "'\\''")}'`;

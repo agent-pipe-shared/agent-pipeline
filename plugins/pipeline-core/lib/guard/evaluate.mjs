@@ -33,7 +33,7 @@ import { denialFirstOccurrences, isFirstDenialThisScope, withLifecycleReturnedAc
 import { devPlanShellBlocked, devPlanShellFaultBlocked, devPlanShellRefusalHit } from "./devplan-shell-lane.mjs";
 import { isSourceOwnedContinuityVerificationCommand, isFixedOwningVerificationControllerCandidate, acquireSourceOwnedOwningControllerCommandAdmission, releaseSourceOwnedOwningControllerCommandAdmission } from "./command-catalogue.mjs";
 import { evaluateAfterGrammarAdmission } from "./lifecycle-gate.mjs";
-import { powerShellScopeVerdict, sanctionedPowerShellNodeCall } from "./powershell-dialect.mjs";
+import { powerShellCmdletReadRefusal, powerShellScopeVerdict, sanctionedPowerShellNodeCall } from "./powershell-dialect.mjs";
 import { envDumpClassifierErrorRefusal, envDumpShellRefusal } from "./env-dump-lane.mjs";
 
 // C23-SHELL-READ-TOIL (AC-108): GUARD-READ-SCOPE-OUTSIDE-ROOT is printed only for a read-only command (the three isOutsideRoot* classifiers). A read
@@ -434,8 +434,9 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
       if (shape !== null) return withLifts(shellLifts, rebaseAuthorityShapeBlocked(shape));
     }
   }
-  // PowerShell reaches the gate-strength check above and nothing else, deliberately.
-  // Every decision below parses a POSIX command grammar; applying it to PowerShell would
+  // PowerShell (the PowerShell tool) reaches the gate-strength, test-path and dev-plan shell checks above (the dev-plan lane reads its write cmdlets from the
+  // shared cmdlet classifier of powershell-dialect.mjs, as it does for a `Bash` call carrying PowerShell syntax) and then powerShellScopeVerdict, deliberately
+  // and nothing else. Every decision below parses a POSIX command grammar; applying it to PowerShell would
   // mis-read ordinary Windows syntax and refuse work rather than protect it, and the
   // recovery lanes it gates are Bash-only, so a non-ready Windows operator would be left
   // with no returned action. The bootstrap-admission asymmetry for PowerShell is
@@ -785,6 +786,11 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
         return withLifts(lifts, blocked(code, null, [], route.overrideGuidance, null, null, null, false, firstOccurrence));
       }
       lifts.push(route.admitted);
+    } else {
+      // C72 W2-G1 (C53): PowerShell syntax reaches this lane whenever a runner's shell tool is mapped to `Bash` (Antigravity, Codex, Claude on Windows). A single cmdlet read
+      // whose path resolves outside the project root is the same read-scope refusal as its POSIX form; one inside the scope keeps the verdict it had.
+      const cmdletRead = powerShellCmdletReadRefusal((input.tool_input.command ?? input.tool_input.CommandLine), root, sessionRoots);
+      if (cmdletRead !== null) return withLifts(lifts, cmdletRead);
     }
   }
   const result = evaluateAfterGrammarAdmission(input, root, toolName, consistent);
