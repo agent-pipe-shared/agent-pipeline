@@ -1520,6 +1520,7 @@ test("candidate npm preparation uses the existing closed Windows shim vector out
 // C66 TF3B (ADR-0122 Decision 3, AC-175): one shared receipt finder. The Critic diagnostic is derived from the whole-project receipt of a --reuse-product Verify of the SAME commit, tree and exact command;
 // the drift rules stay where they are (planVerifyResume), the finder only builds the same registration and policy a candidate-mode Verify builds. Anything else is null and the diagnostic runs its suite.
 import * as tf3bProducer from "./verify-evidence-producer.mjs";
+import { defaultDeps } from "./critic-delta-round.mjs";
 import { compileVerifySuites } from "./verify-journal.mjs";
 import { consumerVerifyPolicy, readConsumerVerifyConfiguration } from "../lib/consumer-verify.mjs";
 import { sealVerifySuiteReceipt } from "../lib/verify-resume.mjs";
@@ -1619,6 +1620,36 @@ test("C66 TF3B (i) the diagnostic CLI derives from the receipt of a same-command
     const captured = JSON.parse(readFileSync(join(root, "evidence/other.json"), "utf8"));
     assert.equal(captured.assurance, "captured-process-output-not-host-attested");
     assert.ok(!readFileSync(join(root, captured.targeted.log.path), "utf8").includes("receiptSha256:"));
+  });
+});
+
+// C72 W1-C (B26, AC-264 is the closest accepted criterion): the finder may be asked for the receipt of an EARLIER candidate while HEAD is past it (the delta round after evidence-only commits). The exact-HEAD rule is the default;
+// with `allowFollowers` the receipt stays bound to exactly the given commit and tree, and a commit that is no ancestor of HEAD, another tree or another commit is null.
+test("C72 W1-C (j) allowFollowers finds the receipt of the candidate behind later commits, bound to exactly its commit and tree; the default is unchanged and every other binding is null", async () => {
+  await withFixture(TF3B_COMMAND, async (root) => {
+    writeFileSync(join(root, "README.md"), "a candidate with a parent\n");
+    git(root, ["add", "README.md"]);
+    tf3bCommit(root, "the candidate");
+    await produceVerifyEvidence({ rootDir: root, reuseProduct: true });
+    const old = { commit: git(root, ["rev-parse", "HEAD"]), tree: git(root, ["rev-parse", "HEAD^{tree}"]) };
+    tf3bCommit(root, "a follower commit", ["--allow-empty"]);
+    assert.equal(tf3bFind(root, old), null, "without the flag the receipt of an earlier commit is not found (the exact-HEAD rule)");
+    const found = tf3bFind(root, { ...old, allowFollowers: true });
+    assert.ok(found, "with the flag the receipt of the candidate behind a follower is found");
+    assert.equal(found.receipt.candidate.commit, old.commit);
+    assert.equal(found.receipt.candidate.tree, old.tree);
+    // the delta round driver's own use of the finder (critic-delta-round.mjs, real git and the real configuration): the configured Verify command, only for the candidate the receipt is bound to
+    const deps = defaultDeps(root);
+    assert.deepEqual(deps.reusableVerifyCommand(root, old.commit), ["node", "--version"]);
+    assert.equal(deps.reusableVerifyCommand(root, "HEAD"), null, "the follower itself has no receipt");
+    assert.equal(tf3bFind(root, { ...old, tree: "b".repeat(40), allowFollowers: true }), null, "another tree");
+    assert.equal(tf3bFind(root, { ...old, commit: "c".repeat(40), allowFollowers: true }), null, "a commit that does not exist");
+    assert.equal(tf3bFind(root, { allowFollowers: true }), null, "HEAD itself is another commit than the one the receipt is bound to");
+    writeFileSync(join(root, "README.md"), "a code change after the candidate\n");
+    git(root, ["add", "README.md"]);
+    tf3bCommit(root, "a follower that changes the tree");
+    assert.ok(tf3bFind(root, { ...old, allowFollowers: true }), "the receipt stays bound to the candidate's own tree; whether the followers are evidence-only is the caller's check");
+    assert.equal(tf3bFind(root, { ...old, tree: git(root, ["rev-parse", "HEAD^{tree}"]), allowFollowers: true }), null, "HEAD's tree is not the candidate's tree");
   });
 });
 

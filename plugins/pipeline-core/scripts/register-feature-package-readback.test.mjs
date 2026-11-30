@@ -15,8 +15,9 @@ import {
 import { spawnSync } from "node:child_process";
 import { produceCriticDiagnostic } from "../lib/critic-diagnostic-producer.mjs";
 import { parseCriticDispatchPreflightArgs } from "./critic-dispatch-preflight.mjs";
+import { defaultDeps } from "./critic-delta-round.mjs";
 import { admitSessionCriticReview, finalizeSessionCriticReview } from "./session-critic-finalizer.mjs";
-import { addCriticDeltaRequest, addCriticReviewLineage, addCriticReviewUnit, addVerifyEvidence, checkCriticLineageBeforeCommit, registerFeaturePackage } from "../lib/feature-package-registration.mjs";
+import { addCriticDeltaRequest, addCriticDiagnosticEvidence, addCriticReviewLineage, addCriticReviewUnit, addVerifyEvidence, checkCriticLineageBeforeCommit, registerFeaturePackage } from "../lib/feature-package-registration.mjs";
 import { validateFeaturePackage } from "../lib/feature-package-topology.mjs";
 import { PLAN_SUBMISSION_SCHEMA, RETAINED_APPROVAL_SCHEMA, sha256CanonicalJson } from "../lib/plan-spec-state-v2.mjs";
 import { REGISTER_FEATURE_PACKAGE_HELP, commitStagedPaths, otherStagedPaths, pushThreatModelReadback, runRegisterFeaturePackage } from "./register-feature-package.mjs";
@@ -1040,6 +1041,64 @@ test("C31-M12-4: the help no longer says the map must hold exactly the changed p
   assert.match(REGISTER_FEATURE_PACKAGE_HELP, /registered evidence paths? (?:need|needs) no entry/iu);
   assert.match(REGISTER_FEATURE_PACKAGE_HELP, /--write-delta-skeleton/u);
   assert.match(REGISTER_FEATURE_PACKAGE_HELP, /AI-Assisted: true.*Dispatch: stage-0 \(elephant\)/u);
+});
+
+// C72 W1-C (C17, B19; AC-264 is the closest accepted criterion): a refusal names the right flag or route.
+test("C72 W1-C (a) a Verify evidence passed to --add-diagnostic-evidence is refused FPR-DIAG-SCHEMA and the refusal names --add-verify-evidence with the same path", () => {
+  const root = tempRoot();
+  git(root, ["init", "-q", "-b", "main"]);
+  featurePackage(root, SUCCESSOR);
+  const verifyPath = `specs/${SUCCESSOR}/evidence/verify-r2.json`;
+  put(root, verifyPath, JSON.stringify({ schema: "pipeline.verify-evidence.v0", exitCode: 0 }));
+  const refused = addCriticDiagnosticEvidence({ root, state: { activeFeature: { id: SUCCESSOR } }, path: verifyPath });
+  assert.equal(refused.code, "FPR-DIAG-SCHEMA", JSON.stringify(refused));
+  assert.match(refused.reason, new RegExp(`--add-verify-evidence ${verifyPath.replaceAll(".", "\\.")}`, "u"));
+  put(root, `specs/${SUCCESSOR}/evidence/other.json`, JSON.stringify({ schema: "something-else" }));
+  const other = addCriticDiagnosticEvidence({ root, state: { activeFeature: { id: SUCCESSOR } }, path: `specs/${SUCCESSOR}/evidence/other.json` });
+  assert.equal(other.code, "FPR-DIAG-SCHEMA");
+  assert.doesNotMatch(other.reason, /--add-verify-evidence/u, "only a Verify evidence is pointed at the other verb");
+});
+
+test("C72 W1-C (b) FPR-DELTA-NO-DIAGNOSTIC names the one delta driver, that evidence-only followers are admitted, and the detached-checkout route", () => {
+  const f = consumedRound();
+  commitPaths(f.root, f.finalized.lineage.commitPaths, "register lineage of round 1");
+  put(f.root, "src/fix2.mjs", "export const fix2 = 2;\n");
+  commitPaths(f.root, ["src/fix2.mjs"], "fix: round 2 correction");
+  m12Input(f.root, { "src/fix2.mjs": ["inv-fix"] });
+  const refused = m12Add(f.root);
+  assert.equal(refused.code, "FPR-DELTA-NO-DIAGNOSTIC", JSON.stringify(refused));
+  assert.match(refused.reason, /critic-delta-round\.mjs/u);
+  assert.match(refused.reason, /evidence-only commits/u);
+  assert.match(refused.reason, /N commits follow the candidate/u);
+  assert.match(refused.reason, /git worktree add --detach/u);
+  assert.doesNotMatch(refused.reason, /can be produced only while HEAD is the candidate/u, "the outdated claim is gone");
+});
+
+test("C72 W1-C (c) the delta driver's own candidate choice reads the real repository: the verb's candidate, the lineage tail as base, the followers with their subjects, and whether all of them are evidence-only", () => {
+  const f = consumedRound();
+  const candidate = correctedRound(f);
+  const deps = defaultDeps(f.root);
+  const first = deps.pickCandidate(f.root, SUCCESSOR);
+  assert.equal(first.candidate, candidate);
+  assert.equal(first.base, f.candidate, "the base is the candidate of the registered round 1");
+  assert.deepEqual(first.followers.map((entry) => entry.subject), ["register the r2 diagnostic"]);
+  assert.equal(first.evidenceOnly, true, "a manifest registration is evidence-only");
+  put(f.root, "docs/note.md", "a note after the candidate\n");
+  commitPaths(f.root, ["docs/note.md"], "docs: a note after the candidate");
+  const second = deps.pickCandidate(f.root, SUCCESSOR);
+  assert.equal(second.candidate, candidate, "the verb passes a documentation-only commit over, so the candidate is the same");
+  assert.equal(second.followers.length, 2);
+  assert.equal(second.evidenceOnly, false, "the diagnostic producer admits no documentation commit as a follower: the driver stops up front");
+  assert.equal(deps.pickCandidate(f.root, "no-such-feature"), null, "an unknown feature is no choice (the driver keeps today's HEAD default)");
+});
+
+test("C72 W1-C (d) the path skeleton of an absent input file carries the invariant ids a registered delta request of the course already holds (C17: pinned, not new)", () => {
+  const f = m12Round();
+  m12Input(f.root, { "src/fix2.mjs": ["inv-fix"] });
+  assert.equal(m12Add(f.root).status, "delta-request-added");
+  const refused = addCriticDeltaRequest({ root: f.root, inputPath: "scratch/delta-input-next.json", state: DISCARDED_STATE });
+  assert.equal(refused.code, "FPR-DELTA-INPUT-PATH", JSON.stringify(refused));
+  assert.deepEqual(JSON.parse(readFileSync(join(f.root, "scratch/delta-input-next.json"), "utf8")).pathInvariantMap["src/fix2.mjs"], ["inv-fix"]);
 });
 
 test("C33b S7: --write-delta-skeleton writes the path skeleton and exits 0, and refuses to overwrite an existing file", () => {

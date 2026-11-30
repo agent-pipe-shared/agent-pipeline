@@ -382,6 +382,7 @@ export function addCriticDiagnosticEvidence({ root: rootInput, state, path: diag
   const diagnosticBytes = inspect(root, diagnosticRel).bytes;
   let value;
   try { value = JSON.parse(diagnosticBytes.toString("utf8")); } catch { return refused("FPR-DIAG-SCHEMA", "the file is not JSON", { manifestPath, path: diagnosticRel }); }
+  if (object(value) && value.schema === "pipeline.verify-evidence.v0") return refused("FPR-DIAG-SCHEMA", `${diagnosticRel} is a Verify evidence (pipeline.verify-evidence.v0), not a ${CRITIC_DIAGNOSTIC_SCHEMA} document; register it with --add-verify-evidence ${diagnosticRel} (register-feature-package.mjs --root <root> --add-verify-evidence <path>). --add-diagnostic-evidence takes the output of critic-diagnostic-evidence.mjs only`, { manifestPath, path: diagnosticRel, useInstead: "--add-verify-evidence" });
   if (!object(value) || value.schema !== CRITIC_DIAGNOSTIC_SCHEMA) return refused("FPR-DIAG-SCHEMA", `the file is not a ${CRITIC_DIAGNOSTIC_SCHEMA} document`, { manifestPath, path: diagnosticRel });
   const recorded = value.candidate;
   const commit = object(recorded) && typeof recorded.commit === "string" && /^[a-f0-9]{40,64}$/u.test(recorded.commit) ? gitOut(root, ["rev-parse", "--verify", `${recorded.commit}^{commit}`]) : null;
@@ -777,6 +778,43 @@ export function checkCriticLineageBeforeCommit({ root: rootInput } = {}) {
   try { return decideCriticLineageCommit(rootInput); } catch { return lineageCheckAllow("not-decidable"); }
 }
 
+/** The registered history tail of a manifest: the lineage record with the highest round, `{ round, commit }`, or null when no lineage is registered. */
+export function criticDeltaTail(root, manifest) {
+  let tail = null;
+  for (const entry of manifest.artifacts) {
+    if (entry.class !== "candidate-evidence" || !LINEAGE_FILE.test(entry.path)) continue;
+    const present = inspect(root, entry.path);
+    let record = null;
+    try { record = present.kind === "file" ? JSON.parse(present.bytes.toString("utf8")) : null; } catch { record = null; }
+    const round = record?.course?.reviewRound, commit = record?.candidate?.commit;
+    if (Number.isInteger(round) && typeof commit === "string" && /^[a-f0-9]{40,64}$/u.test(commit) && (!tail || round > tail.round)) tail = { round, commit };
+  }
+  return tail;
+}
+
+/**
+ * candidateCommit = the newest commit of HEAD's first-parent line that is not evidence-only (changes beyond this feature's manifest and evidence directory). The compile re-checks the range with the course's own evidence-only test.
+ * `passed` lists the commits (newest first) the walk passed over on the way to the candidate: the commits that FOLLOW it. The verb and the delta round driver (critic-delta-round.mjs) choose through this one function.
+ */
+export function criticDeltaCandidate({ root, featureId, head }) {
+  const manifestPath = `specs/${featureId}/lifecycle.json`, passed = [];
+  const listed = gitOut(root, ["rev-list", "--first-parent", "--parents", "-n", "512", head]);
+  for (const line of (listed ?? "").split("\n").filter(Boolean)) {
+    const [oid, ...parents] = line.split(/\s+/u);
+    const names = parents.length === 1 ? gitOut(root, ["diff", "--name-only", "-z", parents[0], oid, "--"]) : null;
+    const paths = names === null ? null : names.split("\0").filter(Boolean);
+    // N38 (PO decision 2026-11-01): a commit that changes the manifest CORE (the manifest without its candidate-evidence artifacts, the same core the transport
+    // check compares), for example a feature-package-reconcile commit, is not evidence-only: it becomes the candidate. An unreadable manifest on either side fails toward the candidate.
+    if (paths && paths.length > 0 && paths.every((path) => path === manifestPath || path.startsWith(`specs/${featureId}/evidence/`))
+      && (!paths.includes(manifestPath) || manifestCoreUnchanged(root, parents[0], oid, manifestPath))) { passed.push(oid); continue; }
+    // AC-108 (PO decision 2026-11-04): a commit that changes only administration and documentation paths is no correction either, so the
+    // correction candidate is the newest commit with content; the course transport passes these commits over as well.
+    if (parents.length === 1 && administrationDocumentationOnlyCommit(root, oid, { featureIds: featureBoundDirectoryIds(root, oid, featureId) })) { passed.push(oid); continue; }
+    return { candidate: oid, passed };
+  }
+  return { candidate: null, passed };
+}
+
 export function addCriticDeltaRequest({ root: rootInput, inputPath, readAcceptedDeliveryContract, confirmFullRound = false, featureId: selector = null, state = null, skeletonOnly = false } = {}) {
   if (typeof inputPath !== "string" || inputPath === "") return refused("FPR-ARGS", `${skeletonOnly ? "--write-delta-skeleton" : "--add-delta-request"} needs the repository-relative path of the input file`);
   let root;
@@ -835,33 +873,9 @@ export function addCriticDeltaRequest({ root: rootInput, inputPath, readAccepted
   if (!checked.ok) return refused("FPR-MANIFEST-CONFLICT", withDigestRoute(root, manifestPath, "the manifest does not validate; it is never amended"), { manifestPath, findings: checked.findings });
   let manifest;
   try { manifest = JSON.parse(manifestRead.bytes.toString("utf8")); } catch { return refused("FPR-MANIFEST-CONFLICT", "the manifest is not JSON", { manifestPath }); }
-  // The registered history tail: the lineage record with the highest round.
-  let tail = null;
-  for (const entry of manifest.artifacts) {
-    if (entry.class !== "candidate-evidence" || !LINEAGE_FILE.test(entry.path)) continue;
-    const present = inspect(root, entry.path);
-    let record = null;
-    try { record = present.kind === "file" ? JSON.parse(present.bytes.toString("utf8")) : null; } catch { record = null; }
-    const round = record?.course?.reviewRound, commit = record?.candidate?.commit;
-    if (Number.isInteger(round) && typeof commit === "string" && /^[a-f0-9]{40,64}$/u.test(commit) && (!tail || round > tail.round)) tail = { round, commit };
-  }
+  const tail = criticDeltaTail(root, manifest);
   if (!tail) return refused("FPR-DELTA-NO-LINEAGE", "no Critic lineage is registered for this feature yet, so there is no round to follow up; register the finished round first: register-feature-package.mjs --root <root> --add-review-lineage --packet <packetId>, commit it, then rerun this command", { manifestPath });
-  // candidateCommit = the newest commit of HEAD's first-parent line that is not evidence-only (changes beyond this feature's manifest and evidence directory). The compile re-checks the range with the course's own evidence-only test.
-  const listed = gitOut(root, ["rev-list", "--first-parent", "--parents", "-n", "512", head]);
-  let candidate = null;
-  for (const line of (listed ?? "").split("\n").filter(Boolean)) {
-    const [oid, ...parents] = line.split(/\s+/u);
-    const names = parents.length === 1 ? gitOut(root, ["diff", "--name-only", "-z", parents[0], oid, "--"]) : null;
-    const paths = names === null ? null : names.split("\0").filter(Boolean);
-    // N38 (PO decision 2026-11-01): a commit that changes the manifest CORE (the manifest without its candidate-evidence artifacts, the same core the transport
-    // check compares), for example a feature-package-reconcile commit, is not evidence-only: it becomes the candidate. An unreadable manifest on either side fails toward the candidate.
-    if (paths && paths.length > 0 && paths.every((path) => path === manifestPath || path.startsWith(`specs/${featureId}/evidence/`))
-      && (!paths.includes(manifestPath) || manifestCoreUnchanged(root, parents[0], oid, manifestPath))) continue;
-    // AC-108 (PO decision 2026-11-04): a commit that changes only administration and documentation paths is no correction either, so the
-    // correction candidate is the newest commit with content; the course transport passes these commits over as well.
-    if (parents.length === 1 && administrationDocumentationOnlyCommit(root, oid, { featureIds: featureBoundDirectoryIds(root, oid, featureId) })) continue;
-    candidate = oid; break;
-  }
+  const { candidate } = criticDeltaCandidate({ root, featureId, head });
   if (!candidate || candidate === tail.commit) return refused("FPR-DELTA-NO-CORRECTION", `no correction commit exists since the candidate of round ${tail.round} (${tail.commit}); make the correction commit first, produce and register its diagnostic evidence, then rerun this command`, { manifestPath, baseCommit: tail.commit });
   const known = registeredCourseInvariants(root, manifest);
   if (absent) {
@@ -889,7 +903,7 @@ export function addCriticDeltaRequest({ root: rootInput, inputPath, readAccepted
   if (!compiled.ok) {
     const code = String(compiled.code);
     const extra2 = { compileCode: code, manifestPath };
-    if (code === "CCA-DETERMINISTIC-UNAVAILABLE") return refused("FPR-DELTA-NO-DIAGNOSTIC", `no registered diagnostic evidence is bound to the candidate ${candidate}; produce it with scripts/critic-diagnostic-evidence.mjs (--log and --out under specs/${featureId}/evidence/), register it WITHOUT committing first with register-feature-package.mjs --root <root> --add-diagnostic-evidence <path>, commit the artifact, its log and the manifest in ONE evidence-only commit, then rerun this command. The diagnostic can be produced only while HEAD is the candidate: an evidence-only commit made after the correction commit (for example the export or the lineage of the previous round) leaves HEAD behind it, so produce the diagnostic right after the correction commit, before any such commit; if one already follows, the refusal CDI-DIRTY-CANDIDATE of the producer names the way out`, extra2);
+    if (code === "CCA-DETERMINISTIC-UNAVAILABLE") return refused("FPR-DELTA-NO-DIAGNOSTIC", `no registered diagnostic evidence is bound to the candidate ${candidate}; produce it with scripts/critic-diagnostic-evidence.mjs (--log and --out under specs/${featureId}/evidence/), register it WITHOUT committing first with register-feature-package.mjs --root <root> --add-diagnostic-evidence <path>, commit the artifact, its log and the manifest in ONE evidence-only commit, then rerun this command. The one route that does this in order is node <plugin-root>/scripts/critic-delta-round.mjs --root <root> --spec <spec> --log <log> --out <out> --input <input.json> -- <command>: it picks this candidate itself (the newest commit that is not evidence-only), also when only evidence-only commits (registrations, the export or the lineage of the previous round) follow it, and when a follower is not evidence-only it stops up front with 'N commits follow the candidate: <subjects>' and the detached-checkout steps (git worktree add --detach <dir> ${candidate}, produce the diagnostic there with --candidate ${candidate}, copy its log and file back under the same paths)`, extra2);
     if (code === "CCA-REVIEW-BUDGET-EXHAUSTED") return refused("FPR-DELTA-BUDGET", "the round budget or the correction-commit budget of the course is exhausted; no further Critic round can be requested without the PO gate", extra2);
     if (code === "CCA-CORRECTION-RANGE") return refused("FPR-DELTA-NO-CORRECTION", "no correction commit exists since the last round", extra2);
     if (code.startsWith("CCA-TRANSPORT")) return refused("FPR-DELTA-TRANSPORT", `HEAD must be reachable from the candidate through evidence-only commits only (registrations, or the tracked export of a consumed review; ${code}); commit only the registration paths between the correction and this command. This command chose the candidate ${candidate} (the newest first-parent commit that is not evidence-only by the candidate-choice test: it changes beyond the manifest and specs/${featureId}/evidence/), the base ${tail.commit} and HEAD ${head}. A commit between ${candidate} and HEAD that is neither a registration nor a change outside the manifest core breaks the transport (a commit that changes the manifest core, for example a feature-package-reconcile commit, is itself taken as the candidate)`, { ...extra2, candidateCommit: candidate, baseCommit: tail.commit, headCommit: head });

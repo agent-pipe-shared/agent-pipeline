@@ -499,14 +499,22 @@ export function verifyRunPolicySha256(policyInputs) { return digestJson({ schema
  * argv joined by single spaces, without normalisation. Returns { receipt, logBytes, receiptSha256 } for a passing receipt with an untruncated log whose hash matches, otherwise null; never throws and
  * writes nothing.
  */
-export function findReusableProductReceipt({ root, commit, tree, command }) {
+export function findReusableProductReceipt({ root, commit, tree, command, allowFollowers = false }) {
   try {
     if (typeof root !== "string" || !Array.isArray(command) || command.length === 0 || command.some((part) => typeof part !== "string")) return null;
     const repo = resolve(root);
-    if (git(repo, ["rev-parse", "HEAD"]) !== commit || git(repo, ["rev-parse", "HEAD^{tree}"]) !== tree) return null;
+    // C72 W1-C (B26): with `allowFollowers` the checked-out HEAD may be a descendant of the candidate (the Critic diagnostic of a delta round is produced after the evidence-only commits of the previous round). The
+    // receipt stays bound to exactly `commit` and `tree` (receipt.candidate is compared below, and `tree` must be the tree of `commit`); that every commit between is evidence-only is the CALLER's check
+    // (the lib producer re-checks it before it trusts the receipt). Without the flag the exact-HEAD rule is unchanged.
+    // The Verify run of the candidate took its default base from HEAD^1 while HEAD was the candidate; behind followers that default would name another commit, so the base is the candidate's own parent (the same commit).
+    let base = null;
+    if (allowFollowers === true) {
+      if (git(repo, ["rev-parse", `${commit}^{tree}`]) !== tree) return null;
+      if (git(repo, ["rev-parse", "HEAD"]) !== commit) { git(repo, ["merge-base", "--is-ancestor", commit, "HEAD"]); base = `${commit}^1`; } // a commit that is no ancestor of HEAD makes git fail: null below
+    } else if (git(repo, ["rev-parse", "HEAD"]) !== commit || git(repo, ["rev-parse", "HEAD^{tree}"]) !== tree) return null;
     const configuration = readConsumerVerifyConfiguration(repo);
     if (configuration.fullCommand === null || configuration.fullCommand !== command.join(" ")) return null;
-    const planned = planVerifyRegistration({ root: repo, mode: "candidate", base: null, commit, configuration, file: assertConsumerVerifyAdapter(repo), attempt: "0".repeat(32), reuseProductSuite: true });
+    const planned = planVerifyRegistration({ root: repo, mode: "candidate", base, commit, configuration, file: assertConsumerVerifyAdapter(repo), attempt: "0".repeat(32), reuseProductSuite: true });
     const name = planned.fullSuite.name;
     const wanted = new Set([name, ...planned.fullSuite.dependsOn]);
     const registrations = compileVerifySuites({ repoRoot: repo, suites: planned.suites.filter((suite) => wanted.has(suite.name)), candidateTree: tree });

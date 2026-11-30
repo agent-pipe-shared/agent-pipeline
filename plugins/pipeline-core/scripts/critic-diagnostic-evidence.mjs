@@ -15,7 +15,8 @@ import { isDirectInvocation } from "../lib/entrypoint.mjs";
 function findDerivedReceipt({ root, candidate = "HEAD", command }) {
   const rev = (ref) => { const result = spawnSync("git", ["-C", root, "rev-parse", "--verify", ref], { encoding: "utf8", timeout: 10000 }); return result.status === 0 ? result.stdout.trim() : null; };
   const commit = rev(`${candidate}^{commit}`), tree = rev(`${candidate}^{tree}`);
-  return commit === null || tree === null ? null : findReusableProductReceipt({ root, commit, tree, command });
+  // C72 W1-C (B26): HEAD may be past the candidate by evidence-only commits (a delta round); the lib producer re-checks that before it trusts the receipt, and the receipt stays bound to the candidate's commit and tree.
+  return commit === null || tree === null ? null : findReusableProductReceipt({ root, commit, tree, command, allowFollowers: true });
 }
 
 export function runCriticDiagnosticCli(argv) {

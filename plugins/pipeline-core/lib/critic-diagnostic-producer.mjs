@@ -144,7 +144,7 @@ function writeDerivedLog({ root, logPath, command, label, bound, derived }) {
 /**
  * Execute, capture and bind an actual targeted run. No caller-supplied success flag.
  * `derivedReceipt` ({ receipt, logBytes, receiptSha256 }, found by the Verify producer's `findReusableProductReceipt`) lets the result be derived from a Verify receipt of this exact candidate and command
- * instead of a second suite run; the assurance is then `verify-receipt-derived`. A receipt that does not pass `derivableReceipt`, or a HEAD that is not the candidate itself, runs the suite as before.
+ * instead of a second suite run; the assurance is then `verify-receipt-derived`. A receipt that does not pass `derivableReceipt`, or a HEAD that is neither the candidate nor the candidate plus evidence-only commits, runs the suite as before.
  */
 export function produceCriticDiagnostic({ root, candidate = "HEAD", baseRef = undefined, specPath, guardrailPaths = [], command, label = "targeted-check", logPath, fullVerifyPath = null, pending = [], derivedReceipt = null }) {
   const bound = candidateBinding(root, candidate);
@@ -164,7 +164,9 @@ export function produceCriticDiagnostic({ root, candidate = "HEAD", baseRef = un
   if (fullVerifyPath !== null && diagnosticEvidenceLocation(fullVerifyPath) === null) fail("CDI-PATH", `--full-verify ${fullVerifyPath} must lie under evidence/ or specs/<feature-id>/evidence/; move the Verify evidence there, or drop the flag and declare the gap with --pending full-verify. Nothing was written.`);
   const spec = source(root, bound.commit, specPath);
   const guardrails = [...new Set(guardrailPaths)].sort().map(path => source(root, bound.commit, path));
-  const derived = derivedReceipt !== null && head === bound.commit && derivableReceipt(derivedReceipt, bound);
+  // C72 W1-C (B26): `refused === null` here means HEAD is the candidate OR every commit after it is evidence-only and the bound spec and guardrails are unchanged (followerRefusal above, dirty tree refused before);
+  // `derivableReceipt` binds the receipt to exactly the candidate's commit and tree, and the derived log names the candidate itself, so a receipt of another tree is never reused.
+  const derived = derivedReceipt !== null && refused === null && derivableReceipt(derivedReceipt, bound);
   const captured = derived ? writeDerivedLog({ root, logPath, command, label, bound, derived: derivedReceipt }) : captureEvidence({ command, label, out: logPath, cwd: root, repoRoot: root });
   if (git(root, ["rev-parse", "HEAD"]).trim() !== head || git(root, ["diff", "--name-only", head, "--"]).trim() !== "") dirtyCandidateRefusal(root, bound, true);
   const fullVerify = { status: "not-run", evidence: null };

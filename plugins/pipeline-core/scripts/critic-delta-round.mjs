@@ -24,6 +24,11 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
+import { readConsumerVerifyConfiguration } from "../lib/consumer-verify.mjs";
+import { classifyEvidenceOnlyFollowers } from "../lib/critic-course-admission.mjs";
+import { criticDeltaCandidate, criticDeltaTail } from "../lib/feature-package-registration.mjs";
+import { DELTA_INPUT_SHAPE } from "../lib/feature-package-registration-support.mjs";
+import { findReusableProductReceipt } from "./verify-evidence-producer.mjs";
 
 export const DELTA_ROUND_SCHEMA = "pipeline.critic-delta-round.v1";
 const HERE = import.meta.dirname;
@@ -68,6 +73,31 @@ export function defaultDeps(rootInput) {
     },
     head: () => { const r = git(["rev-parse", "HEAD"]); return r.status === 0 ? r.stdout.trim() : null; },
     resolveCommit: (_root, ref) => { const r = git(["rev-parse", "--verify", `${ref}^{commit}`]); return r.status === 0 ? r.stdout.trim() : null; },
+    // B19: the candidate is the verb's own choice (the newest commit that is not evidence-only), the base the tail of the registered lineage. The followers are the commits between the
+    // candidate and HEAD; they are admitted for the diagnostic by the producer's own classifier (the same one the producer applies), so the driver never accepts what the producer would refuse.
+    pickCandidate: (_root, featureId) => {
+      try {
+        if (!featureId) return null;
+        const manifest = JSON.parse(readFileSync(join(root, `specs/${featureId}/lifecycle.json`), "utf8"));
+        const tail = criticDeltaTail(root, manifest), head = git(["rev-parse", "HEAD"]);
+        if (!tail || head.status !== 0) return null;
+        const chosen = criticDeltaCandidate({ root, featureId, head: head.stdout.trim() });
+        if (!chosen.candidate || chosen.candidate === tail.commit) return null;
+        const followers = chosen.passed.map((oid) => ({ oid, subject: git(["log", "-1", "--format=%s", oid]).stdout.trim() }));
+        const evidenceOnly = followers.length === 0 || classifyEvidenceOnlyFollowers({ repoRoot: root, featureId, candidateCommit: chosen.candidate, headCommit: head.stdout.trim() }).ok === true;
+        return { candidate: chosen.candidate, base: tail.commit, followers, evidenceOnly };
+      } catch { return null; }
+    },
+    // B26: the configured Verify command, when a green receipt of exactly this candidate commit and tree exists (HEAD may be past it by evidence-only commits; the producer re-checks that).
+    reusableVerifyCommand: (_root, candidate) => {
+      try {
+        const full = readConsumerVerifyConfiguration(root).fullCommand;
+        const commit = git(["rev-parse", "--verify", `${candidate}^{commit}`]), tree = git(["rev-parse", `${candidate}^{tree}`]);
+        if (typeof full !== "string" || commit.status !== 0 || tree.status !== 0) return null;
+        const command = full.split(" ");
+        return findReusableProductReceipt({ root, commit: commit.stdout.trim(), tree: tree.stdout.trim(), command, allowFollowers: true }) === null ? null : command;
+      } catch { return null; }
+    },
   };
 }
 
@@ -77,9 +107,17 @@ const lastJson = (text) => {
   }
   return null;
 };
-const unique = (list) => [...new Set(list.filter((entry) => typeof entry === "string" && entry !== ""))];
+const unique = (list) => [...new Set((Array.isArray(list) ? list : []).filter((entry) => typeof entry === "string" && entry !== ""))];
+const pathList = (list) => Array.isArray(list) && list.length > 0 && list.every((entry) => typeof entry === "string" && entry !== "");
+const featureOfSpec = (spec) => /^specs\/([A-Za-z0-9][A-Za-z0-9._-]*)\//u.exec(spec)?.[1] ?? null;
 
-export async function runCriticDeltaRound({ argv, deps } = {}) {
+/** Never throws: an unexpected failure of any step is a typed refusal (exit 2), not a stack trace. */
+export async function runCriticDeltaRound(options = {}) {
+  try { return await driveCriticDeltaRound(options); }
+  catch (error) { return { schema: DELTA_ROUND_SCHEMA, status: "refused", step: "unexpected", exitCode: 2, code: "CDR-UNEXPECTED", detail: `${String(error?.message ?? error).slice(0, 400)}; nothing was committed by this driver. Run it again; if it repeats, the message names the failing step`, next: [] }; }
+}
+
+async function driveCriticDeltaRound({ argv, deps } = {}) {
   const args = parseArgv(argv ?? []);
   const result = (fields) => ({ schema: DELTA_ROUND_SCHEMA, ...fields });
   if (args.error) return result({ status: "refused", step: "arguments", exitCode: 2, detail: `${args.error}; usage: ${USAGE}`, next: [] });
@@ -97,20 +135,39 @@ export async function runCriticDeltaRound({ argv, deps } = {}) {
 
   // 1. the diagnostic
   if (!d.exists(out)) {
-    const produced = d.run("critic-diagnostic-evidence.mjs", ["--root", root, "--spec", spec, "--log", log, "--out", out, ...(candidate ? ["--candidate", candidate] : []), ...(base ? ["--base", base] : []), "--", ...command]);
+    // B19/C31: without --candidate the driver chooses the candidate the verb will choose, and takes the base of the round from the registered lineage; with --base the producer derives the required guardrails
+    // of the range itself, so the first round's guardrails are carried and no hand-assembled evidence is needed (CDP-EVIDENCE-MODE).
+    let useCandidate = candidate, useBase = base, useCommand = command;
+    const detached = (sha, diagnosticCommand) => {
+      const checkout = `scratch/critic-candidate-${String(sha).replace(/[^a-z0-9]/giu, "").slice(0, 12)}`;
+      return [
+        `git worktree add --detach ${checkout} ${sha}`,
+        `node <plugin-root>/scripts/critic-diagnostic-evidence.mjs --root ${checkout} --spec ${spec} --log ${log} --out ${out} --candidate ${sha}${useBase ? ` --base ${useBase}` : ""} -- ${diagnosticCommand.join(" ")}`,
+        `copy ${log} and ${out} from ${checkout} into this checkout under the same paths (do not edit them), remove the checkout with git worktree remove ${checkout}, then run this command again: it resumes at the registration`,
+      ];
+    };
+    if ((candidate === null || base === null) && typeof d.pickCandidate === "function") {
+      const chosen = d.pickCandidate(root, feature ?? featureOfSpec(spec));
+      if (chosen) {
+        useBase = base ?? chosen.base ?? null;
+        if (candidate === null) useCandidate = chosen.candidate;
+        if (candidate === null && chosen.followers.length > 0 && chosen.evidenceOnly !== true) {
+          return stop("candidate", {
+            code: "CDR-FOLLOWERS-NOT-EVIDENCE-ONLY",
+            detail: `${chosen.followers.length} commits follow the candidate: ${chosen.followers.map((entry) => entry.subject).join(", ")} (the candidate is ${String(chosen.candidate).slice(0, 12)}); the producer admits only evidence-only followers (a registration, the export of a consumed review), so it would refuse with CDI-DIRTY-CANDIDATE`,
+            next: detached(chosen.candidate, command),
+          });
+        }
+      }
+    }
+    // B26: the configured Verify command stands in for the caller's command only when a green receipt of exactly this candidate exists; the producer then derives the diagnostic from it and the suite does not run again.
+    if (useCandidate !== null && typeof d.reusableVerifyCommand === "function") useCommand = d.reusableVerifyCommand(root, useCandidate) ?? command;
+    const produced = d.run("critic-diagnostic-evidence.mjs", ["--root", root, "--spec", spec, "--log", log, "--out", out, ...(useCandidate ? ["--candidate", useCandidate] : []), ...(useBase ? ["--base", useBase] : []), "--", ...useCommand]);
     if (produced.status !== 0) {
       const text = `${produced.stderr}\n${produced.stdout}`.trim();
       if (/CDI-DIRTY-CANDIDATE/u.test(text)) {
-        const sha = (candidate && d.resolveCommit(root, candidate)) || candidate || "<the candidate commit>";
-        const checkout = `scratch/critic-candidate-${String(sha).replace(/[^a-z0-9]/giu, "").slice(0, 12)}`;
-        return stop("diagnostic", {
-          code: "CDI-DIRTY-CANDIDATE", detail: text.split("\n")[0],
-          next: [
-            `git worktree add --detach ${checkout} ${sha}`,
-            `node <plugin-root>/scripts/critic-diagnostic-evidence.mjs --root ${checkout} --spec ${spec} --log ${log} --out ${out} --candidate ${sha}${base ? ` --base ${base}` : ""} -- ${command.join(" ")}`,
-            `copy ${log} and ${out} from ${checkout} into this checkout under the same paths (do not edit them), remove the checkout with git worktree remove ${checkout}, then run this command again: it resumes at the registration`,
-          ],
-        });
+        const sha = (useCandidate && d.resolveCommit(root, useCandidate)) || useCandidate || "<the candidate commit>";
+        return stop("diagnostic", { code: "CDI-DIRTY-CANDIDATE", detail: text.split("\n")[0], next: detached(sha, useCommand) });
       }
       return stop("diagnostic", { code: /^([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)/u.exec(text)?.[1] ?? "CDR-DIAGNOSTIC", detail: text.slice(0, 600), next: ["fix the cause named above and run this command again"] });
     }
@@ -121,6 +178,11 @@ export async function runCriticDeltaRound({ argv, deps } = {}) {
   const reg = lastJson(registered.stdout);
   if (reg === null || reg.status === "refused" || registered.status !== 0) {
     return stop("register-diagnostic", { code: reg?.code ?? "CDR-REGISTER", detail: String(reg?.reason ?? registered.stderr ?? "").slice(0, 600), next: ["fix the cause named above and run this command again"] });
+  }
+  // A typed refusal naming the missing key and the file whose step answered with it (exit 2): a malformed answer is never a stack trace.
+  const malformed = (step, code, file, missing, what) => result({ status: "refused", step, exitCode: 2, code, file, missing, detail: `${what} has no usable ${missing.join(", ")} (file ${file})`, next: [`repair ${file} or the verb output named above and run this command again; nothing was committed by this driver`] });
+  if (reg.status === "diagnostic-added" ? !pathList(reg.commitPaths) : typeof reg.manifestPath !== "string") {
+    return malformed("register-diagnostic", "CDR-REGISTRATION-MALFORMED", out, [reg.status === "diagnostic-added" ? "commitPaths" : "manifestPath"], "the diagnostic registration answer");
   }
   // Just registered: the manifest, the artifact and the log are all uncommitted by definition. On a rerun only the artifact and the log decide:
   // the manifest is dirty again after a later delta request, which belongs to the request commit and not to this one.
@@ -143,12 +205,16 @@ export async function runCriticDeltaRound({ argv, deps } = {}) {
   if (values === null || typeof values !== "object" || Array.isArray(values)) {
     return stop("judgment", { code: "CDR-INPUT-UNREADABLE", detail: `${input} is not a JSON object`, missing: [...JUDGMENT_FIELDS], next: [`repair ${input}`] });
   }
+  const mapOf = values.pathInvariantMap;
+  if (Object.hasOwn(values, "pathInvariantMap") && (mapOf === null || typeof mapOf !== "object" || Array.isArray(mapOf) || !Object.values(mapOf).every((ids) => Array.isArray(ids) && ids.every((id) => typeof id === "string" && id !== "")))) {
+    return malformed("input", "CDR-INPUT-MALFORMED", input, ["pathInvariantMap"], `the input file field pathInvariantMap (an object that maps a changed path to a list of invariant id strings, for example ${DELTA_INPUT_SHAPE})`);
+  }
   const missingJudgment = JUDGMENT_FIELDS.filter((field) => typeof values[field] !== "boolean");
   if (missingJudgment.length > 0) {
     return stop("judgment", {
-      code: "CDR-JUDGMENT-MISSING", missing: missingJudgment,
+      code: "CDR-JUDGMENT-MISSING", missing: missingJudgment, example: DELTA_INPUT_SHAPE,
       detail: `${input} has no boolean value for ${missingJudgment.join(", ")}`,
-      next: [`set ${missingJudgment.join(" and ")} in ${input} yourself: they are the Coordinator's judgment and this driver never fills or defaults them`, "impactAmbiguous true makes the next round a FULL round over the whole feature range (the verb asks for --confirm-full-round)", "give every changed behaviour path its invariant ids in pathInvariantMap (the verb names the ones still missing in the next run), then run this command again"],
+      next: [`set ${missingJudgment.join(" and ")} in ${input} yourself: they are the Coordinator's judgment and this driver never fills or defaults them. Complete example of the input (every required key; the values are placeholders for your own judgment, not defaults): ${DELTA_INPUT_SHAPE}`, "impactAmbiguous true makes the next round a FULL round over the whole feature range (the verb asks for --confirm-full-round)", "give every changed behaviour path its invariant ids in pathInvariantMap (the verb names the ones still missing in the next run), then run this command again"],
     });
   }
 
@@ -166,6 +232,9 @@ export async function runCriticDeltaRound({ argv, deps } = {}) {
     }
     return stop("delta-request", { code, detail: String(request?.reason ?? added.stderr ?? "").slice(0, 600), missing: unique(request?.missingPaths), next: ["fix the cause named above and run this command again"] });
   }
+  if (request.status !== "delta-request-added" && request.status !== "already-registered") return malformed("delta-request", "CDR-REQUEST-MALFORMED", input, ["status"], "the delta request answer");
+  const requestKeys = request.status === "delta-request-added" ? (pathList(request.commitPaths) ? [] : ["commitPaths"]) : ["manifestPath", "deltaRequestPath"].filter((key) => typeof request[key] !== "string" || request[key] === "");
+  if (requestKeys.length > 0) return malformed("delta-request", "CDR-REQUEST-MALFORMED", input, requestKeys, "the delta request answer");
   const requestPaths = request.status === "delta-request-added" ? unique(request.commitPaths) : unique([request.manifestPath, request.deltaRequestPath]);
   const requestPending = request.status === "delta-request-added" ? requestPaths : d.dirtyPaths(root, requestPaths);
   if (requestPending.length > 0) {

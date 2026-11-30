@@ -780,9 +780,42 @@ test("C66 TF3B (e) the dirty, follower and no-overwrite guards stand in front of
   try {
     evidenceFollower(g, "one");
     const value = produceCriticDiagnostic({ ...u.options, derivedReceipt: tf3bReceipt(g) });
-    assert.equal(existsSync(u.marker), true, "HEAD behind an evidence-only follower is no exact candidate: the suite ran");
-    assert.equal(value.assurance, TF3B_CAPTURED);
+    // C72 W1-C (B26, AC-264; this was "the suite ran" before): HEAD behind evidence-only followers only no longer forces a second suite run when the receipt is bound to exactly the candidate (see (g) and (h)).
+    assert.equal(existsSync(u.marker), false, "a receipt of exactly the candidate stands in although only evidence-only commits follow");
+    assert.equal(value.assurance, TF3B_DERIVED);
   } finally { rmSync(g.root, { recursive: true, force: true }); rmSync(u.dir, { recursive: true, force: true }); }
+});
+test("C72 W1-C (g) a receipt of exactly the candidate derives the diagnostic when HEAD is past it by evidence-only commits only; the derived log names the candidate, not HEAD, and the value validates at HEAD", () => {
+  const f = followerFixture(), t = tf3bOptions(f, `specs/${FEATURE}/evidence/derived-g.log`, { specPath: `specs/${FEATURE}/spec.md`, candidate: f.candidate.commit });
+  try {
+    evidenceFollower(f, "g-one"); evidenceFollower(f, "g-two");
+    const input = tf3bReceipt(f), value = produceCriticDiagnostic({ ...t.options, derivedReceipt: input });
+    assert.equal(existsSync(t.marker), false, "the suite command did not run");
+    assert.equal(value.assurance, TF3B_DERIVED);
+    assert.deepEqual(value.candidate, f.candidate);
+    assert.ok(tf3bLog(f, value).includes(`head: ${f.candidate.commit}\ntree: ${f.candidate.tree}\ndirty: false\nassurance: ${TF3B_DERIVED}\nreceiptSha256: ${input.receiptSha256}\n`));
+    assert.equal(validateCriticDiagnostic(value, { root: f.root, candidate: f.candidate }).targeted.status, "passed");
+  } finally { rmSync(f.root, { recursive: true, force: true }); rmSync(t.dir, { recursive: true, force: true }); }
+});
+test("C72 W1-C (h) a receipt bound to another tree or commit is never reused behind evidence-only followers, and a follower that is not evidence-only still refuses", () => {
+  const f = followerFixture();
+  try {
+    evidenceFollower(f, "h-one");
+    for (const [name, candidate] of [["another tree", { commit: f.candidate.commit, tree: "b".repeat(40) }], ["another commit", { commit: "c".repeat(40), tree: f.candidate.tree }]]) {
+      const t = tf3bOptions(f, `specs/${FEATURE}/evidence/derived-h-${name.replace(" ", "-")}.log`, { specPath: `specs/${FEATURE}/spec.md`, candidate: f.candidate.commit });
+      try {
+        const value = produceCriticDiagnostic({ ...t.options, derivedReceipt: tf3bReceipt(f, { candidate }) });
+        assert.equal(existsSync(t.marker), true, `${name}: the suite ran`);
+        assert.equal(value.assurance, TF3B_CAPTURED, name);
+      } finally { rmSync(t.dir, { recursive: true, force: true }); }
+    }
+    writeFileSync(join(f.root, "src/code.mjs"), "export const delivered = 2;\n"); commitAll(f.root, "a code commit after the candidate");
+    const t = tf3bOptions(f, `specs/${FEATURE}/evidence/derived-h-code.log`, { specPath: `specs/${FEATURE}/spec.md`, candidate: f.candidate.commit });
+    try {
+      assert.throws(() => produceCriticDiagnostic({ ...t.options, derivedReceipt: tf3bReceipt(f) }), /CDI-DIRTY-CANDIDATE/u);
+      assert.equal(existsSync(t.marker), false, "nothing ran");
+    } finally { rmSync(t.dir, { recursive: true, force: true }); }
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 test("C66 TF3B (f) a derived log never admits an evidence-only follower HEAD, although the same header under the captured label does (C30J-J5 (d) shape)", () => {
   const f = followerFixture();

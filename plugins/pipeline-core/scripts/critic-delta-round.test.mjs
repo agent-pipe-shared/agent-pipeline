@@ -181,6 +181,146 @@ test("CDR10 a rerun with the registered diagnostic still uncommitted stops at th
   assert.ok(!calls.some((call) => call.args.includes("--write-delta-skeleton")));
 });
 
+// C72 W1-C (AC-264 is the closest accepted criterion; intake rows B19, C17, C31, B26): typed refusals instead of a crash, the driver picks the candidate itself,
+// forwards the base (the producer then derives the first round's guardrails), and reuses the bound Verify evidence.
+const NO_CANDIDATE_ARGV = ["--root", "/r", "--spec", "specs/f/spec.md", "--log", "specs/f/evidence/d.log", "--out", "specs/f/evidence/d.json", "--input", "scratch/delta-input.json", "--", "node", "--test", "x.test.mjs"];
+const CODE_SHA = "c".repeat(40), BASE_SHA = "b".repeat(40);
+const picked = (extra = {}) => ({ candidate: CODE_SHA, base: BASE_SHA, followers: [{ oid: "d".repeat(40), subject: "chore(evidence): lineage of round 1" }], evidenceOnly: true, ...extra });
+const afterJudgment = { coordinatorImpactConfirmed: true, impactAmbiguous: false };
+
+test("CDR11 a registration without its commit paths is a typed refusal naming the key and the file, never a TypeError", async () => {
+  const { deps } = seam({ verbs: { "--add-diagnostic-evidence": json({ status: "diagnostic-added", manifestPath: "specs/f/lifecycle.json" }), "critic-diagnostic-evidence.mjs": json({}) } });
+  const result = await runCriticDeltaRound({ argv: ARGV, deps });
+  assert.equal(result.status, "refused");
+  assert.equal(result.exitCode, 2);
+  assert.match(result.code, /^CDR-[A-Z-]+$/u);
+  assert.deepEqual(result.missing, ["commitPaths"]);
+  assert.equal(result.file, "specs/f/evidence/d.json");
+});
+
+test("CDR12 a malformed pathInvariantMap in the input is refused with the key and the input file named, and the verb is not asked", async () => {
+  const bad = `${JSON.stringify({ ...afterJudgment, pathInvariantMap: ["src/a.mjs"] })}\n`;
+  const { deps, calls } = seam({ files: { "specs/f/evidence/d.json": "{}", "scratch/delta-input.json": bad }, verbs: { "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }) } });
+  const result = await runCriticDeltaRound({ argv: ARGV, deps });
+  assert.equal(result.status, "refused");
+  assert.equal(result.exitCode, 2);
+  assert.equal(result.code, "CDR-INPUT-MALFORMED");
+  assert.deepEqual(result.missing, ["pathInvariantMap"]);
+  assert.equal(result.file, "scratch/delta-input.json");
+  assert.ok(!calls.some((call) => call.args.includes("--add-delta-request")));
+});
+
+test("CDR13 a delta request answer without its commit paths or its status is a typed refusal naming the key", async () => {
+  const files = { "specs/f/evidence/d.json": "{}", "scratch/delta-input.json": `${JSON.stringify(afterJudgment)}\n` };
+  const registeredVerb = json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" });
+  const noPaths = seam({ files, verbs: { "--add-diagnostic-evidence": registeredVerb, "--add-delta-request": json({ status: "delta-request-added", manifestPath: "specs/f/lifecycle.json" }) } });
+  const first = await runCriticDeltaRound({ argv: ARGV, deps: noPaths.deps });
+  assert.equal(first.exitCode, 2);
+  assert.deepEqual(first.missing, ["commitPaths"]);
+  assert.equal(first.file, "scratch/delta-input.json");
+  const noStatus = seam({ files, verbs: { "--add-diagnostic-evidence": registeredVerb, "--add-delta-request": json({}) } });
+  const second = await runCriticDeltaRound({ argv: ARGV, deps: noStatus.deps });
+  assert.equal(second.exitCode, 2);
+  assert.deepEqual(second.missing, ["status"]);
+});
+
+test("CDR14 CDR-JUDGMENT-MISSING prints a complete example input with every required key", async () => {
+  const { deps } = seam({ files: { "specs/f/evidence/d.json": "{}", "scratch/delta-input.json": `${JSON.stringify({ pathInvariantMap: {} })}\n` }, verbs: { "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }) } });
+  const result = await runCriticDeltaRound({ argv: ARGV, deps });
+  assert.equal(result.code, "CDR-JUDGMENT-MISSING");
+  const example = JSON.parse(result.example);
+  for (const key of ["coordinatorImpactConfirmed", "impactAmbiguous", "pathInvariantMap"]) assert.ok(Object.hasOwn(example, key), key);
+  assert.ok(result.next.join("\n").includes(result.example), "the example is part of the printed next steps");
+});
+
+test("CDR15 without --candidate the driver picks the code candidate itself and forwards the round's base, so the producer derives the guardrails", async () => {
+  const { deps, calls } = seam({ verbs: { "--add-diagnostic-evidence": registered(), "critic-diagnostic-evidence.mjs": json({}) } });
+  const asked = [];
+  deps.pickCandidate = (root, feature) => { asked.push({ root, feature }); return picked(); };
+  const result = await runCriticDeltaRound({ argv: NO_CANDIDATE_ARGV, deps });
+  assert.equal(result.step, "commit-diagnostic");
+  const args = calls[0].args, at = (flag) => args[args.indexOf(flag) + 1];
+  assert.equal(at("--candidate"), CODE_SHA);
+  assert.equal(at("--base"), BASE_SHA);
+  assert.deepEqual(asked, [{ root: "/r", feature: "f" }]);
+});
+
+test("CDR16 followers the driver cannot classify as evidence-only stop it up front: the count, the subjects and the exact next command", async () => {
+  const { deps, calls } = seam();
+  deps.pickCandidate = () => picked({ evidenceOnly: false, followers: [{ oid: "d".repeat(40), subject: "docs: red evidence" }, { oid: "e".repeat(40), subject: "chore: lineage" }] });
+  const result = await runCriticDeltaRound({ argv: NO_CANDIDATE_ARGV, deps });
+  assert.equal(result.status, "stopped");
+  assert.equal(result.step, "candidate");
+  assert.match(result.detail, /2 commits follow the candidate: docs: red evidence, chore: lineage/u);
+  const text = result.next.join("\n");
+  assert.match(text, /git worktree add --detach \S+ c{40}/u);
+  assert.match(text, /critic-diagnostic-evidence\.mjs .*--candidate c{40} --base b{40}/u);
+  assert.equal(calls.length, 0, "nothing ran before the refusal");
+});
+
+test("CDR17 an explicit --candidate is never replaced by the driver's own choice, and an explicit --base is kept; a missing --base is still taken from the lineage so the guardrails are derived", async () => {
+  const { deps, calls } = seam({ verbs: { "--add-diagnostic-evidence": registered(), "critic-diagnostic-evidence.mjs": json({}) } });
+  let asked = 0;
+  deps.pickCandidate = () => { asked += 1; return picked(); };
+  await runCriticDeltaRound({ argv: ARGV, deps });
+  assert.equal(asked, 0, "both given: nothing to choose");
+  assert.equal(calls[0].args[calls[0].args.indexOf("--candidate") + 1], "abc1234");
+  assert.equal(calls[0].args[calls[0].args.indexOf("--base") + 1], "def5678");
+  const noBase = seam({ verbs: { "--add-diagnostic-evidence": registered(), "critic-diagnostic-evidence.mjs": json({}) } });
+  noBase.deps.pickCandidate = () => picked({ evidenceOnly: false, followers: [{ oid: "d".repeat(40), subject: "x" }] });
+  const argv = ARGV.filter((token, index) => !(ARGV[index] === "--base" || ARGV[index - 1] === "--base"));
+  await runCriticDeltaRound({ argv, deps: noBase.deps });
+  const args = noBase.calls[0].args;
+  assert.equal(args[args.indexOf("--candidate") + 1], "abc1234", "the explicit candidate stays, whatever the followers of the driver's own choice are");
+  assert.equal(args[args.indexOf("--base") + 1], BASE_SHA, "the base comes from the registered lineage");
+});
+
+test("CDR20 a refused delta request answer without missingPaths stops with its own code and reason, no crash (the field crash of B19)", async () => {
+  const { deps } = seam({
+    files: { "specs/f/evidence/d.json": "{}", "scratch/delta-input.json": `${JSON.stringify(afterJudgment)}\n` },
+    verbs: { "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }), "--add-delta-request": json({ status: "refused", code: "FPR-DELTA-MAP", reason: "pathInvariantMap names a path that did not change" }, 2) },
+  });
+  const result = await runCriticDeltaRound({ argv: ARGV, deps });
+  assert.equal(result.status, "stopped");
+  assert.equal(result.step, "delta-request");
+  assert.equal(result.code, "FPR-DELTA-MAP");
+  assert.deepEqual(result.missing, []);
+  const unknown = seam({
+    files: { "specs/f/evidence/d.json": "{}", "scratch/delta-input.json": `${JSON.stringify(afterJudgment)}\n` },
+    verbs: { "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }), "--add-delta-request": json({ status: "refused", code: "FPR-DELTA-INVARIANT-UNKNOWN", reason: "no id" }, 2) },
+  });
+  const second = await runCriticDeltaRound({ argv: ARGV, deps: unknown.deps });
+  assert.equal(second.step, "invariant-ids");
+  assert.deepEqual(second.missing, []);
+});
+
+test("CDR18 the configured Verify command replaces the caller's command only when a receipt of exactly the candidate exists; otherwise the caller's command is kept", async () => {
+  const asks = [];
+  const reuse = seam({ verbs: { "--add-diagnostic-evidence": registered(), "critic-diagnostic-evidence.mjs": json({}) } });
+  reuse.deps.pickCandidate = () => picked();
+  reuse.deps.reusableVerifyCommand = (root, candidate) => { asks.push({ root, candidate }); return ["npm", "test"]; };
+  await runCriticDeltaRound({ argv: NO_CANDIDATE_ARGV, deps: reuse.deps });
+  const args = reuse.calls[0].args;
+  assert.deepEqual(args.slice(args.indexOf("--") + 1), ["npm", "test"]);
+  assert.deepEqual(asks, [{ root: "/r", candidate: CODE_SHA }]);
+  const keep = seam({ verbs: { "--add-diagnostic-evidence": registered(), "critic-diagnostic-evidence.mjs": json({}) } });
+  keep.deps.pickCandidate = () => picked();
+  keep.deps.reusableVerifyCommand = () => null;
+  await runCriticDeltaRound({ argv: NO_CANDIDATE_ARGV, deps: keep.deps });
+  const kept = keep.calls[0].args;
+  assert.deepEqual(kept.slice(kept.indexOf("--") + 1), ["node", "--test", "x.test.mjs"]);
+});
+
+test("CDR19 an unexpected failure of a dependency is a typed refusal with exit 2, never an uncaught exception", async () => {
+  const { deps } = seam({ files: { "specs/f/evidence/d.json": "{}" }, verbs: { "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }) } });
+  deps.exists = (path) => { if (path === "scratch/delta-input.json") throw new Error("disk unreadable"); return true; };
+  const result = await runCriticDeltaRound({ argv: ARGV, deps });
+  assert.equal(result.status, "refused");
+  assert.equal(result.exitCode, 2);
+  assert.equal(result.code, "CDR-UNEXPECTED");
+  assert.match(result.detail, /disk unreadable/u);
+});
+
 test("CDR09 an unusable command line is refused with the usage and runs nothing; the driver source runs no git commit", async () => {
   const { deps, calls } = seam();
   const refused = await runCriticDeltaRound({ argv: ["--root", "/r"], deps });
