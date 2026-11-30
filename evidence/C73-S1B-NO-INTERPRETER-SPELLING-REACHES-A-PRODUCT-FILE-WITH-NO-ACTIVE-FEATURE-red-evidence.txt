@@ -1,0 +1,31 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c73-s1b plugins/pipeline-core/lib/guard/devplan-shell-sanctioned-recovery.test.mjs
+label: red-lane
+exitCode: 0
+head: 0d738cab38c6e798f7bcaffac3c9181c28afcc1d
+tree: 654c0cbab2050f7308bcb3517b63dd7711de5856
+dirty: false
+--- stdout ---
+✖ DLR066 a scratch script run inside a wrapper or an inline program meets the same decision as the direct form (1.268612ms)
+✖ DLR067 an interpreter run of a script outside scratch/ whose own path the gate exempts meets the same decision (0.244759ms)
+✖ failing tests:
+✖ DLR066 a scratch script run inside a wrapper or an inline program meets the same decision as the direct form (1.268612ms)
+✖ DLR067 an interpreter run of a script outside scratch/ whose own path the gate exempts meets the same decision (0.244759ms)
+  AssertionError [ERR_ASSERTION]: bash -c 'python3 scratch/p.py': with no feature the placeholder is what refuses
+  + actual - expected
+  + undefined
+  - 'src/.pipeline-opaque-script-write'
+    actual: undefined,
+    expected: 'src/.pipeline-opaque-script-write',
+  AssertionError [ERR_ASSERTION]: python3 docs/x.py: with no feature the placeholder is what refuses
+  + actual - expected
+  + undefined
+  - 'src/.pipeline-opaque-script-write'
+    actual: undefined,
+    expected: 'src/.pipeline-opaque-script-write',
+ℹ tests 68
+ℹ pass 66
+ℹ fail 2
+ℹ skipped 0
+exit 1
+
+--- stderr ---
