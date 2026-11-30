@@ -11,7 +11,8 @@
  * RESULT. The shape the adapters read from `spawnSync` today: `{ status, stdout, stderr, error, signal }` (plus `route`). A throw, or a
  * run that outlasts its budget, is a FAILED CHILD (`status: null` with an `error`: the adapters fail closed on it) -- never an exit 1,
  * which the adapters would read as a warning. A synchronous guard cannot be interrupted: its budget is checked once it returns; an
- * asynchronous one is raced against the timer.
+ * asynchronous one is raced against the timer and, once the budget runs out, aborted through the `ctx.signal` it was given (a body that checks that signal at
+ * its await points writes nothing afterwards; the in-process guards that do not check it yet are a follow-up outside this module).
  *
  * WHICH GUARDS RUN IN-PROCESS. Only the guards in IN_PROCESS, each proven equal to its spawned twin under the adapters' env
  * (adapter-guard-evaluate.test.mjs): the guard gets the adapter's env as `ctx.env` and the project root as `ctx.cwd` / `rootDir` /
@@ -39,21 +40,21 @@ function parseStrict(text) {
 }
 
 /** A guard whose direct entry stands down (exit 0) in a repository that does not require enforcement, then calls `evaluatePreToolUse`. */
-export function evaluatorGuard(mod, { raw, env, projectRoot, runner }) {
+export function evaluatorGuard(mod, { raw, env, projectRoot, runner, signal }) {
   const parsed = parseStrict(raw);
   if (!parsed.ok) return ALLOW;
   if (!observeGovernanceScope({ rootDir: env.CLAUDE_PROJECT_DIR ?? projectRoot }).requiresEnforcement) return ALLOW;
-  return mod.evaluatePreToolUse(parsed.value, { raw, env, cwd: projectRoot, runner });
+  return mod.evaluatePreToolUse(parsed.value, { raw, env, cwd: projectRoot, runner, signal });
 }
 
 /**
  * A guard whose direct entry judges without a stand-down of its own at the top of the file (guard-git blocks the dangerous union in an unenrolled repository,
  * guard-gate-strength protects the live plugin root there): parse, then call `evaluatePreToolUse`; the scope decisions are inside the rule body.
  */
-export function evaluatorGuardOwnScope(mod, { raw, env, projectRoot, runner }) {
+export function evaluatorGuardOwnScope(mod, { raw, env, projectRoot, runner, signal }) {
   const parsed = parseStrict(raw);
   if (!parsed.ok) return ALLOW;
-  return mod.evaluatePreToolUse(parsed.value, { raw, env, cwd: projectRoot, runner });
+  return mod.evaluatePreToolUse(parsed.value, { raw, env, cwd: projectRoot, runner, signal });
 }
 
 const exportsEvaluator = { call: evaluatorGuard, needsExport: true };
@@ -130,12 +131,17 @@ export async function runAdapterGuard({ guardFile, raw, projectRoot, env, runner
   // adapter writes its own verdict through those streams, so a body that outlasts the budget must not leave its collector installed: the adapter's refusal would be lost.
   const streams = ["stdout", "stderr"].map((name) => ({ stream: process[name], own: Object.hasOwn(process[name], "write"), write: process[name].write }));
   const restoreStreams = () => { for (const { stream, own, write } of streams) { if (own) stream.write = write; else delete stream.write; } };
+  // The body is handed this signal and is aborted, with the ETIMEDOUT error as its reason, the moment the budget runs out: a body that checks it at its await points
+  // stops there and writes nothing after the adapter has already answered. A synchronous body cannot be interrupted and runs to its end.
+  const controller = new AbortController();
+  let overrunChild;
+  const overrun = () => { overrunChild ??= timedOutChild(timeoutMs); controller.abort(overrunChild.error); return overrunChild; };
   try {
     const verdict = await Promise.race([
-      Promise.resolve().then(async () => entry.call(await import(pathToFileURL(guardPath).href), { raw, env, projectRoot, runner })),
-      new Promise((_resolve, reject) => { timer = setTimeout(() => reject(BUDGET), timeoutMs); }),
+      Promise.resolve().then(async () => entry.call(await import(pathToFileURL(guardPath).href), { raw, env, projectRoot, runner, signal: controller.signal })),
+      new Promise((_resolve, reject) => { timer = setTimeout(() => { overrun(); reject(BUDGET); }, timeoutMs); }),
     ]);
-    if (Date.now() - started > timeoutMs) return timedOutChild(timeoutMs);
+    if (Date.now() - started > timeoutMs) return overrun();
     const code = verdict?.exitCode ?? 0;
     if (!Number.isInteger(code)) return failedChild(new TypeError(`guard ${guardFile} returned a non-integer exit code`));
     return {
@@ -143,7 +149,7 @@ export async function runAdapterGuard({ guardFile, raw, projectRoot, env, runner
       stdout: typeof verdict?.stdout === "string" ? verdict.stdout : "", stderr: typeof verdict?.stderr === "string" ? verdict.stderr : "", route: "in-process",
     };
   } catch (error) {
-    if (error === BUDGET) { restoreStreams(); return timedOutChild(timeoutMs); }
+    if (error === BUDGET) { restoreStreams(); return overrun(); }
     return failedChild(error);
   } finally {
     clearTimeout(timer);

@@ -407,6 +407,63 @@ test("R4-STREAMS an in-process guard that outlasts its budget does not leave a c
   assert.equal(result.error?.code, "ETIMEDOUT");
 });
 
+// ---------------------------------------------------------------- C72b V1: the budget stops the body, it does not only stop waiting for it
+
+const lateWriteGuard = (waitCall) => [
+  "import { writeFileSync } from \"node:fs\";",
+  "import { setTimeout as sleep } from \"node:timers/promises\";",
+  "export async function evaluatePreToolUse(_input, ctx) {",
+  `  ${waitCall}`,
+  "  if (ctx.signal?.aborted) return { exitCode: 0 };",
+  "  writeFileSync(ctx.env.BUDGET_MARKER, \"late write\");",
+  "  return { exitCode: 0 };",
+  "}",
+  "",
+].join("\n");
+const settle = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+for (const [label, evaluator] of [["evaluatorGuard", "evaluatorGuard"], ["evaluatorGuardOwnScope", "evaluatorGuardOwnScope"]]) {
+  for (const [style, waitCall] of [
+    ["a guard that checks the signal after its await", "await sleep(150);"],
+    ["a guard that hands the signal to its awaited timer", "await sleep(150, undefined, { signal: ctx.signal });"],
+  ]) {
+    test(`C72B-BUDGET ${label}: ${style} writes nothing after the budget (ETIMEDOUT stays the verdict)`, async () => {
+      const hooksDir = mkdtempSync(join(tmpdir(), "adapter-guard-eval-hooks-"));
+      cleanup.push(hooksDir);
+      writeFileSync(join(hooksDir, "guard-fixture-late-write.mjs"), lateWriteGuard(waitCall));
+      const root = enrolledProject();
+      const marker = join(root, "late-write.txt");
+      const result = await runAdapterGuard({
+        guardFile: "guard-fixture-late-write.mjs", raw: "{}", projectRoot: root, env: { CLAUDE_PROJECT_DIR: root, BUDGET_MARKER: marker }, hooksDir, timeoutMs: 40, spawnGuard: noSpawn,
+        guards: { "guard-fixture-late-write.mjs": { call: loaded[evaluator], needsExport: true } },
+      });
+      assert.equal(result.status, null);
+      assert.equal(result.error?.code, "ETIMEDOUT");
+      await settle(400);
+      assert.throws(() => readFileSync(marker, "utf8"), { code: "ENOENT" }, "the body must not write after its budget ran out");
+    });
+  }
+}
+
+test("C72B-BUDGET the signal a guard receives is live inside the budget and aborted with the ETIMEDOUT error once the budget runs out", async () => {
+  const hooksDir = mkdtempSync(join(tmpdir(), "adapter-guard-eval-hooks-"));
+  cleanup.push(hooksDir);
+  writeFileSync(join(hooksDir, "guard-fixture-signal.mjs"), "export function evaluatePreToolUse() { return { exitCode: 0 }; }\n");
+  const root = enrolledProject();
+  const seen = [];
+  const guards = { "guard-fixture-signal.mjs": { call: (_mod, ctx) => { seen.push(ctx.signal); return seen.length === 2 ? new Promise(() => {}) : { exitCode: 0 }; } } };
+  const base = { guardFile: "guard-fixture-signal.mjs", raw: "{}", projectRoot: root, env: { CLAUDE_PROJECT_DIR: root }, hooksDir, spawnGuard: noSpawn, guards };
+  const inTime = await runAdapterGuard({ ...base, timeoutMs: 5_000 });
+  assert.equal(inTime.status, 0);
+  assert.ok(seen[0] instanceof AbortSignal, "the guard receives an AbortSignal");
+  assert.equal(seen[0].aborted, false, "a run inside its budget is not aborted afterwards");
+  const overrun = await runAdapterGuard({ ...base, timeoutMs: 40 });
+  assert.equal(overrun.error?.code, "ETIMEDOUT");
+  assert.ok(seen[1] instanceof AbortSignal);
+  assert.equal(seen[1].aborted, true, "the signal is aborted when the budget runs out");
+  assert.equal(seen[1].reason?.code, "ETIMEDOUT");
+});
+
 // ---- helpers of the dispatch cases (the fixtures of hooks/guard-evaluate-equality-s5.test.mjs)
 
 const sha256Of = (text) => createHash("sha256").update(text, "utf8").digest("hex");
@@ -475,9 +532,16 @@ function anonymousGatedProject() {
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, "ssh"), "#!/bin/sh\necho \"Hi agent-pipe-shared! You've successfully authenticated, but GitHub does not provide shell access.\"\nexit 1\n");
   chmodSync(join(bin, "ssh"), 0o755);
+  // Windows does not run a POSIX shebang file: the account probe is started through the shell there (guard-push-part-1 `authenticatedSshAccount`), which finds this command shim.
+  writeFileSync(join(bin, "ssh.cmd"), "@echo off\r\necho Hi agent-pipe-shared! You've successfully authenticated, but GitHub does not provide shell access.\r\nexit /b 1\r\n");
   return { root, command: `git push origin HEAD:refs/heads/${GP_BRANCH}`, pathWithFakeSsh: `${bin}${delimiter}${process.env.PATH}` };
 }
-const gpEnv = (adapterName, fixture, extra = {}) => ({ ...ADAPTERS[adapterName](fixture.root), PATH: fixture.pathWithFakeSsh, ...extra });
+// On Windows the process env spells the variable `Path`: a second `PATH` key beside it would leave the child's lookup order undefined, so the one key is replaced, whatever its case.
+const gpEnv = (adapterName, fixture, extra = {}) => {
+  const env = { ...ADAPTERS[adapterName](fixture.root), ...extra };
+  for (const key of Object.keys(env)) if (key.toUpperCase() === "PATH") delete env[key];
+  return { ...env, PATH: extra.PATH ?? fixture.pathWithFakeSsh };
+};
 const GUARD_PUSH_URL = pathToFileURL(join(HOOKS_DIR, "guard-push.mjs")).href;
 
 test("GP-SSH-ENV guard-push reads GIT_SSH_COMMAND from ctx.env only, never from process.env", async () => {
