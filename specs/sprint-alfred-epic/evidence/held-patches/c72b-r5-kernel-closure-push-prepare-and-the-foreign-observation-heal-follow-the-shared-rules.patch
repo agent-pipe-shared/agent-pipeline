@@ -1,0 +1,232 @@
+diff --git a/plugins/pipeline-core/hooks/antigravity-start-hint.mjs b/plugins/pipeline-core/hooks/antigravity-start-hint.mjs
+index cc0cdb505..e7835fc69 100644
+--- a/plugins/pipeline-core/hooks/antigravity-start-hint.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-start-hint.mjs
+@@ -2,7 +2,7 @@
+ // SPDX-License-Identifier: SUL-1.0
+ import { existsSync, lstatSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+ import { homedir } from 'node:os';
+-import { observeAgyStartHint } from '../lib/agy-start-hint.mjs';
++import { agyRefreshSentence, observeAgyStartHint } from '../lib/agy-start-hint.mjs';
+ import { dirname, isAbsolute, join, resolve } from 'node:path';
+ import { machinePlaneFilePath } from '../lib/machine-plane.mjs';
+ import { fileURLToPath } from 'node:url';
+@@ -81,11 +81,8 @@ export function claimOptionalHintDelivery(sessionId, dependencies = {}) {
+  * (`observeAgyStartHint().refresh`, O1). Any hint without a well-formed command adds nothing; the hook never runs it.
+  */
+ export function agyStartHookMessage(base, agyStartHint) {
+-  const refresh = agyStartHint?.refresh;
+-  if (typeof refresh?.executable !== 'string' || !Array.isArray(refresh.argv) || refresh.argv.length === 0
+-    || !refresh.argv.every((part) => typeof part === 'string')) return base;
+-  const word = (part) => (/^[A-Za-z0-9_./:@%+=,-]+$/u.test(part) ? part : `"${part}"`);
+-  return `${base}\nAntigravity runner view differs from the installed plugin; run this once, then restart Agy: ${[refresh.executable, ...refresh.argv].map(word).join(' ')}`;
++  const sentence = agyRefreshSentence(agyStartHint);
++  return sentence === '' ? base : `${base}\n${sentence}`;
+ }
+ 
+ export function antigravityRepositoryRoot(input) {
+diff --git a/plugins/pipeline-core/hooks/native-goldfish-host.mjs b/plugins/pipeline-core/hooks/native-goldfish-host.mjs
+index 7df286fe0..a03915f18 100644
+--- a/plugins/pipeline-core/hooks/native-goldfish-host.mjs
++++ b/plugins/pipeline-core/hooks/native-goldfish-host.mjs
+@@ -236,6 +236,13 @@ function healSentence(reason, entry = null) {
+     // exists, so the recovery writes only the lost record), and a sibling whose slice is already settled but whose member stayed armed is released alone.
+     return ` The cause is native-concurrent-sibling-commit-unrecorded: HEAD was moved by the host commit of ${sibling}, whose own stop then failed before it wrote that commit's lineage proof, so this stop cannot prove the commit and did not wait for it. Recover that sibling first (its stop-failure record names the code; the host commit exists, so its recovery writes only the lost record): node <plugin-root>/scripts/goldfish-host-commit-recover.mjs plan --root <root> --dispatch-id ${siblingId} --briefing <briefing file> --handback <hand-back file>. If that sibling's slice is already settled and only its registry member stayed armed, release just that member: node <plugin-root>/scripts/session-authority-repair.mjs retire-settled-members --root <root> --reason "<why>" --dispatch-id ${siblingId}. Then recover this dispatch the same way, onto the advanced HEAD. Heal the whole registry only as the last resort, and only while no Goldfish is in flight: node <plugin-root>/scripts/routine-repair.mjs run heal --root <root> --reason "<why>".`;
+   }
++  if (reason === "native-concurrent-foreign-observation") {
++    // C72b F1: the fault's message (bounded, no absolute path) names the sibling and the paths of its recorded host commit that are neither its write scope nor its RED evidence.
++    const named = /sibling ([A-Za-z0-9._:-]{1,128}) (path\(s\) [^\r\n]{1,1500}|no readable observation record)/u.exec(String(entry?.detail?.errorMessage ?? ""));
++    const sibling = named ? named[1] : "<sibling dispatch id>";
++    const what = named ? named[2] : "paths that are not its own";
++    return ` The cause is native-concurrent-foreign-observation: the recorded host commit of sibling ${sibling} carries ${what}, which is neither that dispatch's write scope nor its own RED evidence file, so this stop cannot treat that commit as the sibling's own. Next step: wait for that sibling's stop to settle, read git show --stat of its host commit and its dispatch record to explain the path, then run the recovery below for this dispatch. Admit nothing by hand, and do not heal the registry for this cause.`;
++  }
+   return reason === "native-concurrent-unowned-head"
+     ? ` The cause is native-concurrent-unowned-head: HEAD moved without a genuine return of this launch. Heal first: node <plugin-root>/scripts/routine-repair.mjs run heal --root <root> --reason "<why>" (only while no Goldfish is in flight).`
+     : "";
+diff --git a/plugins/pipeline-core/lib/agy-start-hint.mjs b/plugins/pipeline-core/lib/agy-start-hint.mjs
+index 7c85b9ab2..3f6e47970 100644
+--- a/plugins/pipeline-core/lib/agy-start-hint.mjs
++++ b/plugins/pipeline-core/lib/agy-start-hint.mjs
+@@ -18,6 +18,18 @@ function refreshActionFor(loaded) {
+   return { kind: 'command', executable: process.execPath, argv: [join(source, 'install-agy.mjs'), '--refresh', '--yes'], mutation: true, requiresConfirmation: true };
+ }
+ 
++/**
++ * C72b R5: the one sentence both start surfaces (the hook message and the preflight stderr line) print for a start hint that names the refresh command; the single text source.
++ * Empty for any hint without a well-formed command (never a guess).
++ */
++export function agyRefreshSentence(hint) {
++  const refresh = hint?.refresh;
++  if (typeof refresh?.executable !== 'string' || !Array.isArray(refresh.argv) || refresh.argv.length === 0
++    || !refresh.argv.every((part) => typeof part === 'string')) return '';
++  const word = (part) => (/^[A-Za-z0-9_./:@%+=,-]+$/u.test(part) ? part : `"${part}"`);
++  return `Antigravity runner view differs from the installed plugin; run this once, then restart Agy: ${[refresh.executable, ...refresh.argv].map(word).join(' ')}`;
++}
++
+ export async function observeAgyStartHint({ workspaceRoot, configRoot, loadedPluginRoot, observeLoaded = observeAntigravityLoadedTopology } = {}) {
+   // In a Git worktree `.git` is a pointer file: the private state lives under the Git common directory (C68 S1).
+   const dotGit = join(workspaceRoot, '.git');
+diff --git a/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs b/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs
+index ea45095b6..5c7d9fa49 100644
+--- a/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs
+@@ -20,7 +20,7 @@ import { observeBrowserCapability } from "../lib/browser-capability-readback.mjs
+ import { preflightBrowserEvidence } from "./browser-evidence-preflight.mjs";
+ import { writeHostSkillCatalog } from "../lib/host-skill-catalog.mjs";
+ import { inspectSessionAuthorityLock } from "../lib/session-authority-registry.mjs";
+-import { observeAgyStartHint } from "../lib/agy-start-hint.mjs";
++import { agyRefreshSentence, observeAgyStartHint } from "../lib/agy-start-hint.mjs";
+ import {
+   resolveRunnerHostPid,
+   retireOrphanWorktreeDirectories,
+@@ -652,10 +652,7 @@ export function criticRouteNotice(status) {
+  * repairs it instead of failing later with a drift code. Empty for any hint without a well-formed refresh command (never a guess); a warning only, it never decides the exit code.
+  */
+ export function agyRefreshNotice(hint) {
+-  const refresh = hint?.refresh;
+-  if (typeof refresh?.executable !== "string" || !Array.isArray(refresh.argv) || refresh.argv.length === 0 || !refresh.argv.every((part) => typeof part === "string")) return "";
+-  const word = (part) => (/^[A-Za-z0-9_./:@%+=,-]+$/u.test(part) ? part : `"${part}"`);
+-  return `Antigravity runner view differs from the installed plugin; run this once, then restart Agy: ${[refresh.executable, ...refresh.argv].map(word).join(" ")}`;
++  return agyRefreshSentence(hint);
+ }
+ 
+ /** Only a governed project's Elephant (or a role-less run) has a Critic duty to warn about; ungoverned directories and Goldfish or Critic runs skip the attempt. */
+diff --git a/plugins/pipeline-core/scripts/push-prepare-cli-support.mjs b/plugins/pipeline-core/scripts/push-prepare-cli-support.mjs
+index 83c6f8391..1406d232c 100644
+--- a/plugins/pipeline-core/scripts/push-prepare-cli-support.mjs
++++ b/plugins/pipeline-core/scripts/push-prepare-cli-support.mjs
+@@ -14,7 +14,7 @@ import { EVIDENCE_FRESHNESS_CODES, evidenceFreshnessFailureCodes } from "../lib/
+ import { evidenceCarriedForward } from "../lib/evidence-carry-forward-reader.mjs";
+ import { verifyEvidenceSatisfiesBoundary } from "../lib/verify-selection.mjs";
+ import { RELEASE_PROMOTION_DEFAULT_PATH, SECURITY_EVIDENCE_DEFAULT_PATH, validateReleasePromotionEnvelope } from "../lib/release-promotion-envelope.mjs";
+-import { DESTINATION_RE, DOCS_ONLY_PATH_PATTERNS, REMOTE_RE, isDocsOnlyPath } from "../lib/push-prepare-core.mjs";
++import { DESTINATION_RE, REMOTE_RE } from "../lib/push-prepare-core.mjs";
+ 
+ export const USAGE = "Usage: push-prepare.mjs --by <name> --remote <remote> --destination refs/heads/<branch>";
+ 
+@@ -171,25 +171,6 @@ export function resolveVerifyRemedy(dir, relPath, deps = {}) {
+   return `${render(plan.prepare)}\n${plan.prerequisite}\n${plan.produce.executableNow ? render(plan.produce) : "No verified base is known here. A project that was never pushed has none: do not guess one and do not stop for it. Finish the feature close first; its closed-local result names the exact Critic-bound command in its pushEvidence field. Only a push without a Critic-bound Verify invokes verify-evidence-producer.mjs with --root, --mode push, --base and --out; never invoke the product verify command as an evidence writer."}\n${CRITIC_BOUND_VERIFY_RELEASE_ROUTE}`;
+ }
+ 
+-/**
+- * C72b C1 (C28; AC-264 is the closest existing accepted criterion): the close's full Verify is reused when every path changed since the commit it verified is documentation
+- * (lib/push-prepare-core.mjs `isDocsOnlyPath`). Read-only; any doubt (a red record, a record that is not an ancestor of HEAD, an unreadable diff, one other path) is `{ carried: false }`.
+- * The shared carry-forward reader that guard-push and the pre-push hook call does not know this class, so this reuse is the readback of push preparation only.
+- */
+-export function docsOnlyVerifyCarry({ root, record, candidateCommit } = {}, deps = {}) {
+-  const full = /^[0-9a-f]{40}$/u;
+-  if (record?.exitCode !== 0 || !full.test(record?.commit ?? "") || !full.test(candidateCommit ?? "") || record.commit === candidateCommit) return { carried: false };
+-  if (gitOutput(root, ["merge-base", "--is-ancestor", record.commit, candidateCommit], deps) === null) return { carried: false };
+-  const listed = gitOutput(root, ["diff", "--name-only", "-z", "--no-renames", record.commit, candidateCommit], deps);
+-  const passed = gitOutput(root, ["rev-list", "--reverse", `${record.commit}..${candidateCommit}`], deps);
+-  const verifiedTree = gitOutput(root, ["rev-parse", `${record.commit}^{tree}`], deps);
+-  if (listed === null || passed === null || verifiedTree === null) return { carried: false };
+-  const changedPaths = [...new Set(listed.split("\0").filter(Boolean))].sort();
+-  if (changedPaths.length === 0 || !changedPaths.every(isDocsOnlyPath)) return { carried: false };
+-  return { carried: true, reason: "DOCS-ONLY", passedOverCommits: passed.split("\n").filter(Boolean),
+-    provenance: { reuse: "the close's Verify: every path changed since it is documentation", verifiedCommit: record.commit, verifiedTree, changedPaths, pathClasses: DOCS_ONLY_PATH_PATTERNS.map((pattern) => pattern.source) } };
+-}
+-
+ export function checkEvidenceFreshness(id, relPath, dir, headCommit, deps = {}) {
+   const path = join(dir, relPath);
+   const evidenceInput = readEvidenceInput(path, deps);
+@@ -232,15 +213,11 @@ export function checkEvidenceFreshness(id, relPath, dir, headCommit, deps = {})
+       promotedFrom = data.commit;
+       return true;
+     }
+-    let carried = (deps.evidenceCarriedForward ?? evidenceCarriedForward)({
++    // C72b R5: the one decision is the shared reader's (it also names the documentation-only class, R4); push preparation keeps no second copy of it.
++    const carried = (deps.evidenceCarriedForward ?? evidenceCarriedForward)({
+       root: dir, record: data, kind: id === "verify-evidence" ? "verify" : "security", candidateCommit: headCommit,
+     });
+     if (typeof carried.productPathsRefusal === "string") productPathsRefusal = carried.productPathsRefusal;
+-    // C72b C1 (C28): a Verify record is also reused when only documentation changed since it.
+-    if (carried.carried !== true && id === "verify-evidence") {
+-      const docsOnly = (deps.docsOnlyVerifyCarry ?? docsOnlyVerifyCarry)({ root: dir, record: data, candidateCommit: headCommit }, deps);
+-      if (docsOnly?.carried === true) carried = { ...docsOnly, ...(productPathsRefusal === null ? {} : { productPathsRefusal }) };
+-    }
+     if (carried.carried === true) {
+       promotedFrom = data.commit;
+       promotedVia = "evidence-only carry-forward";
+@@ -265,8 +242,7 @@ export function checkEvidenceFreshness(id, relPath, dir, headCommit, deps = {})
+   if (promotedFrom !== null) {
+     const passed = passedOver.length > 0 ? `; passed over ${passedOver.map((commit) => String(commit).slice(0, 8)).join(", ")}` : "";
+     const stored = provenance === null ? "" : `; provenance ${JSON.stringify(provenance)}`;
+-    return { id, ok: true, message: `${relPath} is fresh and green at HEAD (promoted from ${promotedFrom.slice(0, 8)} via ${promotedVia}${passed}${stored}).`, ...(provenance === null ? {} : { provenance }),
+-      ...(promotedVia === "docs-only carry-forward" ? { caveat: "guard-push and the pre-push hook read the shared carry-forward, which does not yet name the documentation class: the push may still be refused for this Verify until that reader accepts the same class." } : {}) };
++    return { id, ok: true, message: `${relPath} is fresh and green at HEAD (promoted from ${promotedFrom.slice(0, 8)} via ${promotedVia}${passed}${stored}).`, ...(provenance === null ? {} : { provenance }) };
+   }
+   return { id, ok: true, message: `${relPath} is fresh and green at HEAD.` };
+ }
+diff --git a/plugins/pipeline-core/scripts/push-prepare.test.mjs b/plugins/pipeline-core/scripts/push-prepare.test.mjs
+index afee8b072..84e452f51 100644
+--- a/plugins/pipeline-core/scripts/push-prepare.test.mjs
++++ b/plugins/pipeline-core/scripts/push-prepare.test.mjs
+@@ -2332,7 +2332,7 @@ test("C72b-C1 C28: the close's Verify is reused when only documentation changed
+     const reused = check(docs);
+     assert.equal(reused.ok, true, JSON.stringify(reused));
+     assert.match(reused.message, /docs-only carry-forward/u);
+-    assert.match(reused.caveat, /guard-push and the pre-push hook read the shared carry-forward/u, "the report says the guards may still refuse this Verify");
++    assert.equal(Object.hasOwn(reused, "caveat"), false, "R5: the shared reader names the documentation class, so no caveat that the guards may refuse it");
+     assert.deepEqual(reused.provenance?.changedPaths, ["README.md", "docs/guide.md", "docs/new/more.md"]);
+     assert.equal(reused.provenance?.verifiedCommit, verified);
+     assert.equal(check(docs, { ...pushVerifyEvidence(verified), exitCode: 1 }).ok, false, "a red record is never reused");
+@@ -2350,3 +2350,39 @@ test("C72b-C1 C28: the close's Verify is reused when only documentation changed
+     assert.ok(rename);
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
++
++test("C72b-R5 AC-264: push preparation asks the shared carry-forward reader, so a declared product set and a calibration change are not reused as documentation", () => {
++  const root = mkdtempSync(join(tmpdir(), "c72b-r5-docs-"));
++  try {
++    const git = (...args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
++    for (const args of [["init", "-q", "-b", "main"], ["config", "user.name", "Fixture"], ["config", "user.email", "fixture@example.invalid"]]) assert.equal(git(...args).status, 0);
++    const commit = (files, message) => {
++      for (const [path, text] of Object.entries(files)) { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); }
++      assert.equal(git("add", "-A").status, 0); assert.equal(git("commit", "-q", "-m", message).status, 0);
++      return git("rev-parse", "HEAD").stdout.trim();
++    };
++    const check = (verified, head) => {
++      const base = readyDeps({ dir: root, gitHead: () => head });
++      const deps = { ...base, readFile: (path) => (path.endsWith("verify-latest.json") ? JSON.stringify(pushVerifyEvidence(verified)) : base.readFile(path)) };
++      return pushPrepareReport(C1_ARGV, deps, { foldPendingApprovalWrite: false }).report.checks.find((entry) => entry.id === "verify-evidence");
++    };
++    // A project that declares productPaths naming docs/: a docs follower changes the product set, so the shared reader refuses it.
++    const declared = commit({ "src/a.mjs": "export const a = 1;\n", "docs/guide.md": "one\n", "README.md": "r\n", "project/pipeline.json": JSON.stringify({ productPaths: ["docs/"] }) + "\n" }, "declared");
++    const declaredDocs = commit({ "docs/guide.md": "two\n" }, "docs follower");
++    const refused = check(declared, declaredDocs);
++    assert.equal(refused.ok, false, JSON.stringify(refused));
++    // A calibration change inside the range, reverted in the follower: the final diff is documentation only, the reader still refuses.
++    const calibrated = commit({ "project/pipeline.json": JSON.stringify({ productPaths: ["src/"] }) + "\n" }, "declare src");
++    commit({ "project/pipeline.json": "{}\n" }, "change calibration");
++    const reverted = commit({ "project/pipeline.json": JSON.stringify({ productPaths: ["src/"] }) + "\n", "docs/guide.md": "three\n" }, "revert calibration with docs");
++    const changed = check(calibrated, reverted);
++    assert.equal(changed.ok, false, JSON.stringify(changed));
++    // The plain documentation-only follower of a project without a declared set stays reusable, and its report carries no stale caveat.
++    const plain = commit({ "project/pipeline.json": "{}\n" }, "undeclare");
++    const plainDocs = commit({ "README.md": "r2\n" }, "plain docs follower");
++    const reused = check(plain, plainDocs);
++    assert.equal(reused.ok, true, JSON.stringify(reused));
++    assert.match(reused.message, /docs-only carry-forward/u);
++    assert.equal(Object.hasOwn(reused, "caveat"), false);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/scripts/wait-host-commit.test.mjs b/plugins/pipeline-core/scripts/wait-host-commit.test.mjs
+index a5c079ce2..10950017f 100644
+--- a/plugins/pipeline-core/scripts/wait-host-commit.test.mjs
++++ b/plugins/pipeline-core/scripts/wait-host-commit.test.mjs
+@@ -459,3 +459,14 @@ test("the command line: one JSON line, usage is typed, --help is free", () => in
+   assert.equal(unreadable.status, 1, unreadable.stdout);
+   assert.equal(JSON.parse(unreadable.stdout).code, "WHC-REPOSITORY-UNREADABLE");
+ }));
++
++test("C72b R5 (F1 follow-up): a stop that met a foreign observation names the sibling, the offending paths and the next step", async () => {
++  const { nativeGoldfishHookMessage } = await import("../hooks/native-goldfish-host.mjs");
++  const failure = { code: "NGHF-COMMIT-EXCEPTION", status: "recovery-required", dispatchId: "R9-OWN", reason: null, detail: { reason: "native-concurrent-foreign-observation", errorMessage: "native-concurrent-foreign-observation sibling R9-SIBLING path(s) docs/a.md, src/b.mjs and 2 more" } };
++  const message = nativeGoldfishHookMessage(null, { stopFailure: failure, root: "/r" });
++  assert.match(message, /sibling R9-SIBLING/u, "the sibling dispatch id is named");
++  assert.match(message, /docs\/a\.md, src\/b\.mjs and 2 more/u, "the offending paths are named");
++  assert.match(message, /wait for that sibling's stop to settle/u, "the next step is named");
++  const unreadable = nativeGoldfishHookMessage(null, { stopFailure: { ...failure, detail: { reason: "native-concurrent-foreign-observation", errorMessage: "native-concurrent-foreign-observation sibling R9-SIBLING no readable observation record" } }, root: "/r" });
++  assert.match(unreadable, /sibling R9-SIBLING no readable observation record/u);
++});

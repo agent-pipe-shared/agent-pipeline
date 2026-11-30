@@ -1,0 +1,20 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c72b-r5 plugins/pipeline-core/scripts/wait-host-commit.test.mjs
+label: red-wait-host-commit
+exitCode: 0
+head: 46df0b9a81ebcb1728a7915257fc1d90a85406ec
+tree: 58e9412f8b1c4491fc7112fbdc27eb2d32e5a4f8
+dirty: true
+--- stdout ---
+✖ C72b R5 (F1 follow-up): a stop that met a foreign observation names the sibling, the offending paths and the next step (0.906392ms)
+✖ failing tests:
+✖ C72b R5 (F1 follow-up): a stop that met a foreign observation names the sibling, the offending paths and the next step (0.906392ms)
+  AssertionError [ERR_ASSERTION]: the sibling dispatch id is named
+    actual: "A background Goldfish host commit failed at its stop (NGHF-COMMIT-EXCEPTION) for R9-OWN. No commit or authorship record is claimed; inspect the worktree and recover explicitly. Recovery: run scripts/goldfish-host-commit-recover.mjs plan --root <root> --dispatch-id R9-OWN --briefing <briefing file> --handback <hand-back file> (the briefing is the file dispatch-briefing.mjs wrote for this dispatch, the hand-back file holds the text the Goldfish returned), check the planned paths, then run the same command as apply with the --expect-sha256 digest the plan printed; apply makes one ordinary commit with the dispatch trailer and writes the typed orchestrator-attested dispatch record, which is not host-observed evidence. Exact command (write the briefing and the hand-back text to those two files first): node '<repo-root>/scratch/agent-out/c72b-r5/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs' plan --root '/r' --dispatch-id R9-OWN --briefing scratch/briefing-R9-OWN.md --handback scratch/handback-R9-OWN.txt It is safe to run again: a second run says already-recovered and changes nothing. Cause: reason native-concurrent-foreign-observation. Do not edit the tree during a Goldfish run.",
+    expected: /sibling R9-SIBLING/u,
+ℹ tests 32
+ℹ pass 31
+ℹ fail 1
+ℹ skipped 0
+exit 1
+
+--- stderr ---
