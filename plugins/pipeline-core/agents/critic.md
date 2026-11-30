@@ -78,6 +78,8 @@ never raw prompt, verdict, absolute path, credential, or private coordinate.
 
 > Bootstrap check passed: ruleset {{SHA_FROM_DISPATCH}} loaded · Project {{PROJECT}} · Calibration {{CALIBRATION_FILE_OR_NA}} · State n/a (Critic sees no history) · Role Critic
 
+Print this line only after an exit-0 preflight in this session; when the preflight failed or was never run, print no confirmation line and stop with a bootstrap failure.
+
 For native isolation, confirm that no write tools are available; otherwise stop
 with bootstrap failure. For the Codex functional-equivalent lane, a
 write-capable host is a disclosed residual limitation rather than a bootstrap

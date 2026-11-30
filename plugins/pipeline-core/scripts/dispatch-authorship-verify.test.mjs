@@ -32,6 +32,7 @@ import {
   declaredOrchestratorPaths,
   declaredPaths,
   exitCodeFor,
+  formatLine,
   gitDeps,
   isTerminalOutcome,
   missingBriefingFields,
@@ -1147,6 +1148,21 @@ test("D56-3b an attested record for a different commit, or one whose diff the re
   assert.equal(uncovered.verdict, VERDICT.fail);
   assert.equal(uncovered.classification, "record-paths-do-not-cover");
   assert.deepEqual(uncovered.uncovered, ["src/other.mjs"]);
+});
+
+// C72 W1-D (C40, AC-264): the delivery the Pipeline's own land-wave route produces is reported as informational and does not fail a command.
+test("C72 W1-D C40 an orchestrator-attested delivery is informational: exit 0, and --strict keeps the exit 1; a real UNVERIFIABLE keeps exit 2", () => {
+  const sha = "8".repeat(40);
+  writeRecord("DOD-ATT-3", attestedAuthored("DOD-ATT-3", sha));
+  const verdict = verifyCommit(sha, commit({ message: "feat(x): done\n\nDispatch: DOD-ATT-3 (goldfish)\nAI-Assisted: true\n", paths: ["src/thing.mjs"] }));
+  assert.equal(verdict.classification, "orchestrator-attested-delivery");
+  assert.equal(verdict.informational, true);
+  assert.match(formatLine(verdict), /informational/u);
+  const pass = { verdict: VERDICT.pass }, fail = { verdict: VERDICT.fail }, unver = { verdict: VERDICT.unverifiable, classification: "no-record" };
+  assert.equal(exitCodeFor([pass, verdict]), 0);
+  assert.equal(exitCodeFor([verdict], { strict: true }), 1);
+  assert.equal(exitCodeFor([verdict, unver]), 2);
+  assert.equal(exitCodeFor([verdict, fail]), 1);
 });
 
 test("D59 an attested record refusal names the queue/state path class, the rule and the repair; the code is unchanged", () => {

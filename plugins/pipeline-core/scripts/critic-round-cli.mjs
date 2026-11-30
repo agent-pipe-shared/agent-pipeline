@@ -83,7 +83,8 @@ export function prepareCriticRound(options, deps, host) {
     if (runner === "claude") {
       const filled = host.prepareCriticFill({ root, briefing: file.path, fills: [`MODEL_ID=${options.modelId}`, `EFFORT=${options.effort}`] }, deps);
       if (filled.status !== "ready") return { ...filled, verb: VERB };
-      spawn.push({ entryId: file.entryId, tool: "Agent", subagent_type: filled.next.subagent_type, prompt: filled.next.prompt });
+      // C72 W1-D (B5): the Agent call passes the same concrete model the briefing's MODEL_ID slot was filled with (the fill result's own model when it names one); a missing `model` was DISPATCH-MODEL-MISSING on every launch.
+      spawn.push({ entryId: file.entryId, tool: "Agent", subagent_type: filled.next.subagent_type, model: filled.next.model ?? options.modelId, prompt: filled.next.prompt });
     } else if (runner === "antigravity") {
       const native = next.agyNativeRequests?.[index];
       if (native === undefined) return refuse(host, "briefing", "prepare", "PREP-ROUND-NO-NATIVE-REQUEST", `the preparation printed no native request for briefing ${file.path}`, "run the identical command again; report this code if it repeats");
@@ -132,7 +133,7 @@ export function prepareCriticRound(options, deps, host) {
   return host.outcome(VERB, "ready", { packetId: state.packetId, candidate: prepared.candidate, admission, folder, ...(prepared.previousRequest === undefined ? {} : { previousRequest: prepared.previousRequest }),
     next: { spawn, ...(next.splitPath === undefined ? {} : { splitPath: next.splitPath }),
       close: `node ${herePosix}/prepare-dispatch.mjs ${VERB} close --root ${root} --folder ${folder}${runner === "codex" ? " [--message-file <the Critic's saved final message>] [--allow-caller-authored-fallback]" : ""}`,
-      note: "spawn one fresh Critic per entry, hand over only the printed arguments, then run close" } });
+      note: `spawn one fresh Critic per entry (when there are several, issue ALL the launches in ONE message: parallel calls, never one per message), hand over only the printed arguments${runner === "claude" ? " including model" : ""}, then run close` } });
 }
 
 const finished = (host, state, commitPaths, extra = {}) => host.outcome(VERB, "ready", { packetId: state.packetId, finalized: true, commitPaths,

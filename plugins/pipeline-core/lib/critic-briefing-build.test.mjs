@@ -205,7 +205,8 @@ test("C37-ENFORCE-AGY-PARITY: Antigravity Critic envelope scales tool budget dyn
     }).briefings[0].text;
 
     assert.match(rendered, /≤85 tool uses\./u, "20 paths scale Antigravity Critic envelope to 85 tool uses");
-    assert.match(rendered, new RegExp(`^delta-range: ${BASE}\\.\\.${HEAD}$`, "mu"));
+    // C72 W1-D (B27, AC-264): the delta range is named by 12 character ids git resolves, never by two 40 character values a model would retype.
+    assert.match(rendered, new RegExp(`^delta-range: ${BASE.slice(0, 12)}\\.\\.${HEAD.slice(0, 12)}$`, "mu"));
     assert.match(rendered, /^ordinal: 2$/mu);
     assert.equal(CRITIC_DISPATCH_PROSE.test(rendered), false, "rendered delta envelope contains zero prose trigger words");
 
@@ -470,4 +471,37 @@ test("C70-M the Codex carrier fills T1_ASSURANCE from the closed adapter table o
     assert.throws(() => fillCriticBriefing({ text: briefing(root), values: values(), carrier: "codex" }), { code: "CBB-FILL-UNKNOWN-SLOT" }, "a Claude draft has no such slot");
     assert.equal(Object.isFrozen(CODEX_T1_ASSURANCE_BY_ADAPTER), true);
   });
+});
+
+// C72 W1-D (B27, C29, C30; AC-264): a Critic briefing never asks a model to retype a 40-64 character value, names one compact bootstrap and prints the
+// confirmation line only after an exit-0 preflight.
+const w1dBriefing = (runner) => renderCriticBriefings({ preflight: preflight(), templateText: TEMPLATE, commits: [BASE, HEAD], runner, root: runner === "antigravity" ? "/work/repo" : null, projectName: "p" }).briefings[0].text;
+
+test("C72 W1-D B27 no Critic briefing carries a long hash: the candidate, base and ruleset appear as short ids", () => {
+  for (const runner of ["claude", "antigravity"]) {
+    // The Antigravity generator stamp is a digest the generator checks itself, never a value the model retypes.
+    const text = w1dBriefing(runner).split("\n").filter((line) => !line.includes("pipeline-agy-critic-envelope:")).join("\n");
+    assert.deepEqual(text.match(/[0-9a-f]{40,}/gu) ?? [], [], `${runner}: no 40-64 hex run`);
+    assert.ok(text.includes(HEAD.slice(0, 12)), `${runner}: the candidate is named by its 12 character id`);
+  }
+  assert.match(w1dBriefing("claude"), /git log -1 --format=%H%x20%T /u, "the full ids and the tree id are one admitted command away");
+});
+
+test("C72 W1-D B27 the confirmation line is printed only after an exit-0 preflight in this session (briefing, template and agent definition)", () => {
+  const agent = readFileSync(fileURLToPath(new URL("../agents/critic.md", import.meta.url)), "utf8");
+  for (const [label, text] of [["briefing", w1dBriefing("claude")], ["template", TEMPLATE], ["agent", agent]]) assert.match(text, /only after an exit-0 preflight in this session/u, label);
+});
+
+test("C72 W1-D C29 the briefing names one compact bootstrap (at most four files) and says to run the preflight exactly once", () => {
+  const text = w1dBriefing("claude");
+  const line = text.split("\n").find((entry) => entry.startsWith("- **Compact bootstrap"));
+  assert.ok(line !== undefined, "a Compact bootstrap line");
+  const files = [...line.matchAll(/`([^`]+\.(?:md|json|mjs))`/gu)].map((match) => match[1]);
+  assert.ok(files.length >= 1 && files.length <= 4, `files named: ${files.join(", ")}`);
+  assert.match(text, /preflight exactly once/u);
+});
+
+test("C72 W1-D C30 the briefing names the admitted forms for tree ids, hashes and derived digests", () => {
+  const text = w1dBriefing("claude");
+  for (const needle of ["git log -1 --format=%H%x20%T <commit>", "sha256sum <file>", "critic-correction-input-bindings.mjs derive"]) assert.ok(text.includes(needle), needle);
 });

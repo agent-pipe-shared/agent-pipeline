@@ -530,7 +530,7 @@ export function verifyCommit(sha, deps) {
     }
     return result(sha, VERDICT.unverifiable, "orchestrator-attested-delivery",
       `record for \`${taskId}\` is an orchestrator-attested delivery of commit \`${sha}\`: the orchestrator vouches for it, no host observation backs it, so it is weaker than a host-observed authored commit`,
-      { taskId, assurance: "orchestrator-attested", declaredShas: attestedShas });
+      { taskId, assurance: "orchestrator-attested", declaredShas: attestedShas, informational: true });
   }
   if (isV4 && !isCommitAuthorshipOutcome(record)) {
     return result(

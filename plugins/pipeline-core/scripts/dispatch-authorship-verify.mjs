@@ -97,7 +97,7 @@
  *     nothing more.
  *
  * EXIT CODES: 0 = every commit PASS. 1 = at least one FAIL. 2 = at least one UNVERIFIABLE
- * and no FAIL (with `--strict`, 2 is folded into 1). 3 = usage/environment error.
+ * and no FAIL (with `--strict`, 2 is folded into 1); an orchestrator-attested delivery (land-wave) is informational and exits 0 unless `--strict`. 3 = usage/environment error.
  *
  * Usage:
  *   node plugins/pipeline-core/scripts/dispatch-authorship-verify.mjs <sha> [<sha> ...]
@@ -132,12 +132,13 @@ export {
 
 export function exitCodeFor(results, { strict = false } = {}) {
   if (results.some((entry) => entry.verdict === VERDICT.fail)) return 1;
-  if (results.some((entry) => entry.verdict === VERDICT.unverifiable)) return strict ? 1 : 2;
+  // C72 W1-D (C40): an orchestrator-attested delivery (the land-wave route) is informational: it never fails a command unless --strict asks for every unverifiable to count.
+  if (results.some((entry) => entry.verdict === VERDICT.unverifiable && (strict || entry.informational !== true))) return strict ? 1 : 2;
   return 0;
 }
 
 export function formatLine(entry) {
-  return `${entry.verdict.padEnd(12)} ${String(entry.sha).slice(0, 12).padEnd(12)} ${entry.classification}: ${entry.reason}`;
+  return `${entry.verdict.padEnd(12)} ${String(entry.sha).slice(0, 12).padEnd(12)} ${entry.classification}${entry.informational === true ? " (informational)" : ""}: ${entry.reason}`;
 }
 
 function main(argv) {

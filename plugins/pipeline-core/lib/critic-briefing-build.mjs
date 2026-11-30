@@ -89,6 +89,9 @@ export function criticTemplateEnvelope(templateText) {
   return lines;
 }
 
+/** C72 W1-D (B27): a briefing names a commit or the ruleset by a 12 character id (git resolves it), never by a 40-64 character value a model would have to retype and mangle. */
+const shortId = (id) => String(id).slice(0, 12);
+
 function reviewFacts(preflight, entry) {
   const input = entry?.reviewerInput ?? preflight?.dispatch?.reviewerInput;
   if (input === null || typeof input !== "object") refuse("CBB-PREFLIGHT-SHAPE", "the preflight result carries no reviewer input");
@@ -197,7 +200,7 @@ function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPa
   // C28-CRITIC-TOIL: the paths this Critic reads are the part's own, or the range's reviewable ones the preflight printed; both come without any path the bindings exclude, and the diff
   // command names them as literal pathspecs (critic-review.md: exact literal source pathspecs, external diff and text conversion off), so the range diff never carries an excluded file.
   const paths = entry ? (entry.reviewerInput?.changedPaths ?? entry.paths ?? []) : (Array.isArray(reviewPaths) && reviewPaths.length > 0 ? reviewPaths : null);
-  const diffCommand = paths === null || paths.length === 0 ? "" : `\n- Diff command: \`git diff --no-textconv --no-ext-diff ${facts.base} ${facts.candidate} -- ${paths.join(" ")}\``;
+  const diffCommand = paths === null || paths.length === 0 ? "" : `\n- Diff command: \`git diff --no-textconv --no-ext-diff ${shortId(facts.base)} ${shortId(facts.candidate)} -- ${paths.join(" ")}\``;
   const scopeValue = scope.replace(/^Batch scope \(MP-07\):\s*/u, "")
     + (entry ? ` Paths of this part: ${paths.map((path) => `\`${path}\``).join(", ")}. Begin trajectory_evidence with "${entry.scopeMarker} ".` : (paths === null ? "" : ` Paths of this range: ${paths.map((path) => `\`${path}\``).join(", ")}.`))
     + diffCommand;
@@ -205,9 +208,9 @@ function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPa
   const list = (paths, none) => (paths.length === 0 ? none : paths.map((path) => `\`${path}\``).join(", "));
   const values = {
     SPEC_PATH: facts.spec,
-    COMMIT_SHAS: commits.join(", "),
-    FIRST_SHA: commits[0],
-    LAST_SHA: commits[commits.length - 1],
+    COMMIT_SHAS: commits.map(shortId).join(", "),
+    FIRST_SHA: shortId(commits[0]),
+    LAST_SHA: shortId(commits[commits.length - 1]),
     REVIEWED_DIFF_SNAPSHOT_PATH: "not applicable (committed range)",
     CORRECTION_INPUT_BINDINGS_PATH_OR_NOT_APPLICABLE: bindingsPath ?? "not applicable",
     DISPATCH_LIST_PATH: Array.isArray(strippedDispatchPaths) && strippedDispatchPaths.length > 0
@@ -218,7 +221,7 @@ function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPa
     GUARDRAILS_PATHS: list(facts.guardrails, "none named for this review"),
     EVIDENCE_PATHS: list([...facts.evidence, ...(deltaTargetsPath === null ? [] : [deltaTargetsPath])], "none"),
     CLAIMS_EVIDENCE_PATH: "none beyond the evidence artifacts above",
-    RULESET_SHA: facts.rulesetSha,
+    RULESET_SHA: shortId(facts.rulesetSha),
     CRITICALITY_MODEL: rationale === null ? "standard → review-tier model" : "genuinely critical architecture or security change, ONE batched Critic → higher-capability review model",
     BATCH_SCOPE: scopeValue,
     MODEL_ID: open("MODEL_ID", "the concrete model id the dispatch call passes as model"),
@@ -240,7 +243,7 @@ function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPa
   for (const name of ["RECRITIC_LINE", "REVIEW_ORDINAL_LINE", "ADVISOR_DEMAND_LINE", "RISKS_WITHOUT_BEHAVIOUR_LINE"]) {
     if (!lineOf(name).test(text)) refuse("CBB-TEMPLATE-MARKER", `the template has no ${name} line`);
   }
-  text = text.replace(lineOf("RECRITIC_LINE"), ordinal === null ? "" : `- Re-critic (MP-07): ${facts.base}..${facts.candidate}\n`);
+  text = text.replace(lineOf("RECRITIC_LINE"), ordinal === null ? "" : `- Re-critic (MP-07): ${shortId(facts.base)}..${shortId(facts.candidate)}\n`);
   text = text.replace(lineOf("REVIEW_ORDINAL_LINE"), ordinal === null ? "" : `- Review ordinal: ${ordinal}\n`);
   text = text.replace(lineOf("ADVISOR_DEMAND_LINE"), "");
   // C31-M9: one derived inspection hint (ids and a fixed sentence only), empty when the Spec has no table, no untraced row or cannot be read.
@@ -332,7 +335,7 @@ function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, r
     if (name === null) {
       if (/Tool budget.*≤\d+ tool uses\./u.test(line)) {
         if (ordinal !== null) {
-          lines.push(`delta-range: ${facts.base}..${facts.candidate}`);
+          lines.push(`delta-range: ${shortId(facts.base)}..${shortId(facts.candidate)}`);
           lines.push(`ordinal: ${ordinal}`);
         }
         lines.push(line.replace(/≤\d+ tool uses\./u, `≤${budgetCap} tool uses.`));
@@ -342,12 +345,12 @@ function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, r
       continue;
     }
     if (name === "SPEC_PATH") lines.push(line.replace(`{{${name}}}`, abs(facts.spec)));
-    else if (name === "COMMIT_SHA") for (const sha of commits) lines.push(line.replace(`{{${name}}}`, sha));
+    else if (name === "COMMIT_SHA") for (const sha of commits) lines.push(line.replace(`{{${name}}}`, shortId(sha)));
     else if (name === "GUARDRAIL_PATH") for (const path of facts.guardrails) lines.push(line.replace(`{{${name}}}`, abs(path)));
     // The correction input bindings (and delta-targets manifest when present) travel as evidence rows: the envelope stays paths-only.
     else if (name === "EVIDENCE_PATH") for (const path of [...facts.evidence, ...extraEvidence]) lines.push(line.replace(`{{${name}}}`, abs(path)));
     else if (name === "TRIGGER_ROW") lines.push(line.replace(`{{${name}}}`, trigger));
-    else if (name === "RULESET_SHA") lines.push(line.replace(`{{${name}}}`, facts.rulesetSha));
+    else if (name === "RULESET_SHA") lines.push(line.replace(`{{${name}}}`, shortId(facts.rulesetSha)));
     else if (name === "MODEL") { placeholders.push("MODEL"); lines.push(line.replace(`{{${name}}}`, fill("MODEL", "the concrete model id this session runs on (the Critic inherits it); never the word inherit, and the call itself passes no Model"))); }
     // C29e T5 + C41: one part of a split review names its scope marker and its exact absolute scope paths; the template tells the Critic to begin trajectory_evidence with the marker and review only those paths. A whole-range review has no row.
     else if (name === "SCOPE_MARKER") {

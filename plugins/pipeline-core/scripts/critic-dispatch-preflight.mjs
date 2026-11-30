@@ -727,6 +727,9 @@ export function preflightCriticDispatchWithAdmitRequest(input, deps = {}) {
   // defaults to and which selects the high-risk Critic duty, so it can never lower a check.
   const appliedRow = taskId === null ? undefined : found.appliedRows.get(taskId);
   const trigger = ["T1", "T2", "T3"].includes(appliedRow) ? appliedRow : "T1";
+  const selection = criticZoneSelection(root, result, reviewer.specPath);
+  // C72 W1-D (B5): the tier hint follows the signed Spec like the duty does (criticDutyForPreflight): review tier by default, high-risk tier only for a touched signed zone, never opus otherwise.
+  const tierHint = selection.highRisk ? "opus, the high-risk tier: the signed Spec declares a critical zone this diff touches" : "sonnet at effort high, the review tier (a higher tier only for a touched signed critical zone)";
   const request = {
     schema: course ? ADMIT_REQUEST_V2 : ADMIT_REQUEST_V3,
     taskId: taskId ?? fillPlaceholder("taskId", "the dispatch record task id, see taskIdResolution"),
@@ -735,7 +738,7 @@ export function preflightCriticDispatchWithAdmitRequest(input, deps = {}) {
     packetId: (deps.randomBytesFn ?? randomBytes)(16).toString("hex"),
     trigger,
     route: Object.fromEntries([["routeId", "route id of the Critic route, for example session-critic"], ["runner", "claude, codex or antigravity"], ["adapter", "route adapter of the runner"],
-      ["provider", "model provider"], ["modelTier", "model tier of the Critic route"], ["effortTier", "effort tier of the Critic route"]].map(([key, hint]) => [key, fillPlaceholder(`route.${key}`, hint)])),
+      ["provider", "model provider"], ["modelTier", `model tier of the Critic route: ${tierHint}`], ["effortTier", "effort tier of the Critic route"]].map(([key, hint]) => [key, fillPlaceholder(`route.${key}`, hint)])),
     review: {
       base: requestBase,
       candidate: result.candidate.commit,
@@ -752,7 +755,6 @@ export function preflightCriticDispatchWithAdmitRequest(input, deps = {}) {
     verdictPath: fillPlaceholder("verdictPath", "repository-relative path of the JSON verdict the fresh Critic returns"),
     event: fillPlaceholder("event", "null, or an object with eventOutPath and featureId"),
   };
-  const selection = criticZoneSelection(root, result, reviewer.specPath);
   // C71 F: a requested Opus Critic needs a signed, touched zone, and the normal Critic never runs above its route cell (typed refusals naming the Spec section).
   const refusal = criticRouteRefusal({ highRisk: selection.highRisk, signed: selection.signed, model: input.criticModel, effort: input.criticEffort,
     normalEffort: criticRouteCell(root, deps.env ?? process.env, deps.registry, "critic_normal")?.effort });

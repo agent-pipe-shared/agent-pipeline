@@ -51,6 +51,8 @@ binds that evidence to the session packet instead.
 
 **Reference:** the two-command round route (`prepare-dispatch.mjs critic-round prepare` and `critic-round close`, the same on every runner) is `references/coordinator-course.md` section G; Coordinator, load it before the first dispatch.
 
+**One route per review:** either start this skill (forked, `context: fork`) with the Spec path and the fixed range, or prepare and spawn the Critic by hand through the round route above; never both for the same review (a forked skill plus a hand-prepared Critic spends two Critics on one batch).
+
 The canonical before/after commands are:
 
 ```bash

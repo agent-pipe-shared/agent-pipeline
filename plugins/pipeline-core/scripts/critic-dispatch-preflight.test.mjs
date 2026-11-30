@@ -3343,4 +3343,20 @@ test("C71 F the CLI takes --critic-model and --critic-effort and the registered 
   assert.equal(duties.critic_normal.antigravity.state, "unavailable", "the Antigravity cell is unchanged");
 });
 
+// C72 W1-D (B5, AC-264): the printed admit request names the Critic tier that follows the signed Spec, so a hand fill never defaults to Opus.
+test("C72 W1-D B5 the printed route.modelTier slot names the review tier by default and the high-risk tier only for a touched signed zone", () => {
+  const plain = c71fFixture(C71F_NO_ZONE_SPEC);
+  const zoned = c71fFixture(C71F_ZONE_SPEC);
+  try {
+    n33bRequiredRecord(plain.root, "W1D-PLAIN", plain.candidate);
+    n33bRequiredRecord(zoned.root, "W1D-ZONE", zoned.candidate);
+    const normal = g2069Printed(plain, { taskId: "W1D-PLAIN" }, C71F_CLAUDE).admitRequest.route.modelTier;
+    const high = g2069Printed(zoned, { taskId: "W1D-ZONE" }, C71F_CLAUDE).admitRequest.route.modelTier;
+    assert.match(normal, /^<FILL route\.modelTier: /u, "still an open slot the caller fills");
+    assert.match(normal, /sonnet/u, "the review tier is named");
+    assert.doesNotMatch(normal, /opus/u, "never opus without a touched signed zone");
+    assert.match(high, /opus/u, "a touched signed zone names the high-risk tier");
+  } finally { rmSync(plain.root, { recursive: true, force: true }); rmSync(zoned.root, { recursive: true, force: true }); }
+});
+
 registerTestCaseCompletion({cases: completionCases, fd: 3, maxBytes: 32768});

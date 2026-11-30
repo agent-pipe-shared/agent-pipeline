@@ -341,6 +341,8 @@ Dispatch metadata (`roles/goldfish.md` GF-01 field 6, critic variant):
 - **80 % checkpoint (all runners, all dispatches):** at about 80 % of the base tool budget, if the task is not done, stop editing, commit what is already green, write an interim report (done / remaining / next step) into the dispatch record (Critic: into its own `critic-notes.md`) and end the turn with that report; the dispatcher decides whether to grant more budget or dispatch a follow-up. Claude enforces this with a hook notice from `guard-dispatch-budget.mjs`; Codex and Antigravity have no authenticated budget adapter yet, so there it is this briefing duty.
 - {{ADVISOR_DEMAND_LINE: if the Elephant has a current bounded Advisor demand, include verbatim: "Do not invoke or reuse the Advisor; consultation ownership remains with the Elephant" (MP-26) — else delete this line.}}
 - {{RISKS_WITHOUT_BEHAVIOUR_LINE: ONLY when the Spec's risk trace table lists risks that no test path, command or stated residual covers (derived on read by `inspectSpecRiskTrace`, ids only), replace this whole line with `risks without behaviour: <ids>; inspect whether the delivered behaviour or a stated residual covers each`; otherwise delete this line. Never add Spec prose or a characterization.}}
+- **Compact bootstrap (MUST):** besides the files this briefing names, read only `roles/critic.md` and `plugins/pipeline-core/skills/critic-review/references/critic-protocol.md`, and run the preflight exactly once (`node <plugin-root>/scripts/pipeline-start-preflight.mjs --role critic`). Open no other role, protocol or Pipeline document unless this briefing names it.
+- **Admitted commands (one per tool call, never a `;` chain):** the full id and the tree id of a commit are `git log -1 --format=%H%x20%T <commit>`; the SHA-256 of a file is `sha256sum <file>`; a derived digest of the correction input bindings comes from `node plugins/pipeline-core/scripts/critic-correction-input-bindings.mjs derive --root --base --head --out`, never from code you write yourself. Commit ids in this briefing are 12 character ids that git resolves: type them as given, never retype a longer value.
 
 If anything else was handed to you (explanations, "background", implementor
 justifications, summaries of intent beyond the spec): do not read its content.
@@ -350,6 +352,8 @@ do not substitute a source or continue substantive review.
 First output line (compact bootstrap confirmation, verbatim canonical format):
 
 > Bootstrap check passed: ruleset {{RULESET_SHA}} loaded · Project {{PROJECT_NAME}} · Calibration {{CALIBRATION_FILE|n/a}} · State n/a (Critic sees no history) · Role Critic
+
+Print this line only after an exit-0 preflight in this session: if the preflight failed or was never run, print no confirmation line and stop with a bootstrap failure.
 
 For a runner-native lane, confirm that no write tools are available; otherwise
 stop with bootstrap failure. In the Codex functional-equivalent lane, disclose
