@@ -1,0 +1,36 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c74-w5 --test-timeout=300000 --name C74-W5|LAT-4 plugins/pipeline-core/scripts/pipeline-start-preflight.continuity-drift.test.mjs plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs plugins/pipeline-core/hooks/pretool-dispatch-latency.test.mjs
+label: red
+exitCode: 0
+head: 971a6a5425ef82bbba065001fec652d1be86d767
+tree: ecfacf55a7d3ade3c1c18046ee1e4239aaf6a2dd
+dirty: false
+--- stdout ---
+✖ C74-W5-PUSHINIT-TARGET: push-init.mjs --target is admitted as its own read-only form and combines with nothing (3.891964ms)
+✖ LAT-4 a light call does not resolve the onboarding-continuity import graph (C74 W3, B13/D2: the governance scope observation needs none of it) (427.613555ms)
+✖ C74-W5-REUSE: a Critic child reuses the ready parent's digest-bound continuity read and runs no second one (7.670317ms)
+✖ C74-W5-REUSE-INVALID: a changed ruleset identity, plugin version or root, a stale, unbound, damaged or foreign file, and any other role force the full read (37.251107ms)
+✖ C74-W5-NEVER-EMPTY: every exit path of the process entry prints one parseable JSON line, a thrown error included (0.397969ms)
+✖ failing tests:
+✖ C74-W5-PUSHINIT-TARGET: push-init.mjs --target is admitted as its own read-only form and combines with nothing (3.891964ms)
+✖ LAT-4 a light call does not resolve the onboarding-continuity import graph (C74 W3, B13/D2: the governance scope observation needs none of it) (427.613555ms)
+✖ C74-W5-REUSE: a Critic child reuses the ready parent's digest-bound continuity read and runs no second one (7.670317ms)
+✖ C74-W5-REUSE-INVALID: a changed ruleset identity, plugin version or root, a stale, unbound, damaged or foreign file, and any other role force the full read (37.251107ms)
+✖ C74-W5-NEVER-EMPTY: every exit path of the process entry prints one parseable JSON line, a thrown error included (0.397969ms)
+  AssertionError [ERR_ASSERTION]: node '<repo-root>/scratch/agent-out/c74-w5/plugins/pipeline-core/scripts/push-init.mjs' --target --root '/tmp/tin-c74-w5-Pu9eP8/guard-lifecycle-ready-y4aOh3'
+    actual: false,
+    expected: true,
+  AssertionError [ERR_ASSERTION]: Read: onboarding-continuity.mjs is only for an enrollment decision, not for a scope observation
+    actual: false,
+    expected: true,
+  AssertionError [ERR_ASSERTION]: the parent leaves the bound result
+    actual: false,
+    expected: true,
+  Error: ENOENT: no such file or directory, open '/tmp/tin-c74-w5-Pu9eP8/preflight-continuity-drift-irADoY/scratch/preflight-continuity-reuse.json'
+  TypeError: preflightEntry.runPreflightProcessEntry is not a function
+ℹ tests 6
+ℹ pass 1
+ℹ fail 5
+ℹ skipped 0
+exit 1
+
+--- stderr ---

@@ -1,0 +1,496 @@
+diff --git a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+index 857d3ff7b..c8cc6407d 100644
+--- a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+@@ -4601,6 +4601,41 @@ test("NVA-V4-PUSHDRIVER: push-init.mjs is admitted in exactly its own argv shape
+   } finally { rmSync(path, { recursive: true, force: true }); }
+ });
+ 
++// C74 W5 (AC-264 closest binding; intake F:127): the read-only `--target --root <root> [--by <name>]` form of push-init.mjs is admitted, and nothing wider.
++test("C74-W5-PUSHINIT-TARGET: push-init.mjs --target is admitted as its own read-only form and combines with nothing", () => {
++  const path = root();
++  try {
++    markGovernedFixture(path);
++    writeFileSync(join(path, "pipeline.user.yaml"), "marker\n");
++    const nonReady = { projectDir: path, requireProjectOnboardingReadyFn() { deny("portable-seed-required"); } };
++    const base = `node '${PUSH_INIT_SCRIPT}'`;
++    for (const command of [`${base} --target --root '${path}'`, `${base} --target --root '${path}' --by 'tester'`, `${base} --root '${path}' --by 'tester' --target`]) {
++      assert.equal(isSanctionedLifecycleCommand(command, path), true, command);
++      assert.deepEqual(evaluateLifecycleReadyGuard(bash(command), nonReady), { exitCode: 0, stderr: "" }, command);
++    }
++    for (const command of [
++      `${base} --target`,
++      `${base} --target --root '${join(path, "other")}'`,
++      `${base} --target --root '${path}' --by '--remote'`,
++      `${base} --target --root '${path}' --by ''`,
++      `${base} --target --target --root '${path}'`,
++      `${base} --target --root '${path}' --remote 'origin'`,
++      `${base} --target --root '${path}' --destination 'refs/heads/main'`,
++      `${base} --target --root '${path}' --remote 'origin' --destination 'refs/heads/main'`,
++      `${base} --target --root '${path}' --by 'tester' --remote 'origin' --destination 'refs/heads/main'`,
++      `${base} --target --root '${path}' --checkpoint`,
++      `${base} --target --root '${path}' --base 'HEAD~1'`,
++      `${base} --target --root '${path}' --candidate 'HEAD'`,
++      `${base} --target --root '${path}' --record-ref 'refs/heads/rec'`,
++      `${base} --target --root '${path}' --transport-kind 'configured-default'`,
++      `${base} --target --root '${path}' --step-cap 5`,
++    ]) {
++      assert.equal(isSanctionedLifecycleCommand(command, path), false, command);
++      assert.equal(evaluateLifecycleReadyGuard(bash(command), nonReady).exitCode, 2, command);
++    }
++  } finally { rmSync(path, { recursive: true, force: true }); }
++});
++
+ // NVA-V4-PUSHDRIVER: the closure proof for push-init.mjs's admission -- buildPushInitArgv()'s
+ // OWN emitted argv (never a hand-typed copy) fed straight into the guard's real admission
+ // function, mirroring NVA-CODEXARGV-1 (AC-3) above exactly.
+diff --git a/plugins/pipeline-core/hooks/pretool-dispatch-latency.test.mjs b/plugins/pipeline-core/hooks/pretool-dispatch-latency.test.mjs
+index 641a012bc..015741e87 100644
+--- a/plugins/pipeline-core/hooks/pretool-dispatch-latency.test.mjs
++++ b/plugins/pipeline-core/hooks/pretool-dispatch-latency.test.mjs
+@@ -12,6 +12,7 @@
+ import assert from "node:assert/strict";
+ import { execFileSync, spawnSync } from "node:child_process";
+ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
++import { createRequire } from "node:module";
+ import { tmpdir } from "node:os";
+ import { basename, dirname, join } from "node:path";
+ import { test } from "node:test";
+@@ -88,7 +89,8 @@ test("LAT-1 a call loads no guard file of a row its tool does not name (the five
+ });
+ 
+ test("LAT-4 a light call does not resolve the onboarding-continuity import graph (C74 W3, B13/D2: the governance scope observation needs none of it)", { skip: typeof process.getBuiltinModule("node:module")?.registerHooks === "function" ? false : "module.registerHooks is unavailable" }, () => {
+-  // Only the tools whose table row has neither lifecycle-ready nor slicing: those two reach lib/guard/denial-telemetry.mjs:8, which still imports onboarding-continuity.mjs statically (a follow-up outside this slice).
++  // Only the tools whose table row has neither lifecycle-ready nor slicing. C74 W5: lib/guard/denial-telemetry.mjs now loads onboarding-continuity.mjs at its first denial only, but a Read or Bash call
++  // (lifecycle-ready) still resolves it: lib/guard/evaluate.mjs:7 and command-catalogue.mjs:10 import project-onboarding-v3.mjs statically, and the readiness inspection every governed call runs needs it. Follow-up outside this slice.
+   for (const tool of ["SendMessage", "WebFetch"]) {
+     const log = join(WORK, `loads-light-${tool}.log`);
+     const { run } = runDispatcher(tool, { env: { PTL_LOAD_LOG: log }, preload: TRACE_PRELOAD });
+@@ -99,6 +101,14 @@ test("LAT-4 a light call does not resolve the onboarding-continuity import graph
+   }
+ });
+ 
++test("LAT-5 the denial telemetry loads the onboarding graph at its first use, and the lazy reader is the real one (C74 W5)", () => {
++  const source = readFileSync(join(HOOKS_DIR, "..", "lib", "guard", "denial-telemetry.mjs"), "utf8");
++  assert.ok(!/^import\s[^;]*onboarding-continuity\.mjs/mu.test(source), "no static import of onboarding-continuity.mjs");
++  assert.match(source, /createRequire\(import\.meta\.url\)\("\.\.\/onboarding-continuity\.mjs"\)\.readOnboardingIntakeCheckpoint/u);
++  const real = createRequire(import.meta.url)("../lib/onboarding-continuity.mjs");
++  assert.equal(typeof real.readOnboardingIntakeCheckpoint, "function", "the name the lazy reader resolves exists on the module");
++});
++
+ test("LAT-2 the dispatcher reports its own latency per runner in an opt-in file, and writes nothing without it", () => {
+   const file = join(WORK, "latency.jsonl");
+   const { run } = runDispatcher("SendMessage", { env: { PIPELINE_HOOK_LATENCY_FILE: file } });
+diff --git a/plugins/pipeline-core/lib/guard/denial-telemetry.mjs b/plugins/pipeline-core/lib/guard/denial-telemetry.mjs
+index f8230da4b..b04175fea 100644
+--- a/plugins/pipeline-core/lib/guard/denial-telemetry.mjs
++++ b/plugins/pipeline-core/lib/guard/denial-telemetry.mjs
+@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
+ import { join } from "node:path";
+ import { renderProjectOnboardingAction } from "../project-onboarding-v3.mjs";
+ import { observeReturnedActionDenial, resetLifecycleDenial } from "../lifecycle-denial-loop.mjs";
+-import { readOnboardingIntakeCheckpoint } from "../onboarding-continuity.mjs";
++import { createRequire } from "node:module";
+ import { resolveGitCommonDir } from "../guard-dispatch-budget-core.mjs";
+ import { ensureAgentPipelineRoot, ensureHardenedPrivateDirectory } from "../hardened-private-directory.mjs";
+ import { REPAIR_MAP_SCRIPT } from "./constants.mjs";
+@@ -233,6 +233,13 @@ function lifecycleLoopScope(input, dependencies) {
+   return {sessionId: input.session_id, agentId: identity.kind === "subagent" ? identity.agentId : null};
+ }
+ 
++// C74 W5: onboarding-continuity.mjs (a large import graph) is read at the first denial that needs it, not by every hook call (same synchronous pattern as lib/governance-scope.mjs).
++let lazyReadOnboardingIntakeCheckpoint = null;
++const readOnboardingIntakeCheckpoint = (options) => {
++  if (lazyReadOnboardingIntakeCheckpoint === null) lazyReadOnboardingIntakeCheckpoint = createRequire(import.meta.url)("../onboarding-continuity.mjs").readOnboardingIntakeCheckpoint;
++  return lazyReadOnboardingIntakeCheckpoint(options);
++};
++
+ function lifecycleLoopState(observed, root, dependencies) {
+   const checkpoint = (dependencies.readOnboardingIntakeCheckpointFn ?? readOnboardingIntakeCheckpoint)({
+     rootDir: root, repositoryCapability: observed.repository?.mode ?? "local"});
+diff --git a/plugins/pipeline-core/lib/guard/sanctioned-args-scripts.mjs b/plugins/pipeline-core/lib/guard/sanctioned-args-scripts.mjs
+index 41e265ae2..a00bc19a1 100644
+--- a/plugins/pipeline-core/lib/guard/sanctioned-args-scripts.mjs
++++ b/plugins/pipeline-core/lib/guard/sanctioned-args-scripts.mjs
+@@ -161,6 +161,8 @@ export function sanctionedPushInitArgs(args, root) {
+   const isDestinationValue = (value) => typeof value === "string" && /^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u.test(value);
+   const isRemoteValue = (value) => typeof value === "string" && /^[A-Za-z0-9._-]{1,80}$/u.test(value);
+   const nonEmptyNotFlagValue = (value) => typeof value === "string" && value.trim() !== "" && !value.startsWith("--");
++  // C74 W5 (F:127): `--target --root <root> [--by <name>]` is the read-only form that answers the push target from the repository's own configuration; nothing else combines with it.
++  if (args.includes("--target")) return matchFlagSpec(args, { required: { "--target": true }, requiredValue: { "--root": (value) => value === root }, optionalValue: { "--by": nonEmptyNotFlagValue } });
+   const matched = matchFlagSpec(args, {
+     requiredValue: {
+       "--root": (value) => value === root,
+diff --git a/plugins/pipeline-core/lib/pipeline-start-preflight-observe-core.mjs b/plugins/pipeline-core/lib/pipeline-start-preflight-observe-core.mjs
+index 4cdf978fa..9d513bdf5 100644
+--- a/plugins/pipeline-core/lib/pipeline-start-preflight-observe-core.mjs
++++ b/plugins/pipeline-core/lib/pipeline-start-preflight-observe-core.mjs
+@@ -5,7 +5,8 @@
+  * Moved byte-exact out of scripts/pipeline-start-preflight.mjs (candidate 33 layer order: lib imports
+  * only lib); the script keeps its command line and re-exports every name it exported before.
+  */
+-import { existsSync, readFileSync } from "node:fs";
++import { createHash } from "node:crypto";
++import { existsSync, readFileSync, writeFileSync } from "node:fs";
+ import { homedir } from "node:os";
+ import { dirname, isAbsolute, resolve } from "node:path";
+ import { fileURLToPath, pathToFileURL } from "node:url";
+@@ -130,6 +131,32 @@ export function staleHookStatusLine(stale) {
+   return `refresh hooks / initialize runtime: the installed plugin is newer than the hook snapshot (${stale.map((entry) => entry.id).join(", ")}); the coordinator runs the one refresh command named in staleHookSnapshots, then repeats the refused step`;
+ }
+ 
++// C74 W5 (C62/C29/C50): a Critic child reuses its ready Elephant parent's continuity read, from one digest-bound record under scratch/; same root, loaded ruleset identity and plugin version, and young. Anything else reads in full.
++export const CONTINUITY_REUSE_FILE = "scratch/preflight-continuity-reuse.json";
++const REUSE_SCHEMA = "pipeline.preflight-continuity-reuse.v1";
++const REUSE_MAX_AGE_MS = 60 * 60 * 1000;
++const reusable = (projection) => projection?.schema === "pipeline.architecture-decision-bootstrap-observation.v1" && ["ready", "advisory"].includes(projection.status);
++const reuseDigest = ({ sha256: _omitted, ...record }) => createHash("sha256").update(JSON.stringify(record)).digest("hex");
++function continuityReuseBinding({ cwd, version, rulesetSource }) {
++  const identity = rulesetSource?.loadedIdentity;
++  return version && identity?.status === "available" && typeof identity.value === "string" && identity.value !== "" ? { root: resolve(cwd), version, rulesetIdentity: identity.value } : null;
++}
++function readContinuityReuse({ binding, cwd, nowMs }) {
++  try {
++    const record = binding === null ? null : JSON.parse(readFileSync(resolve(cwd, CONTINUITY_REUSE_FILE), "utf8"));
++    const age = nowMs - record?.observedAtMs;
++    return record?.schema === REUSE_SCHEMA && record.parentStatus === "ready" && record.sha256 === reuseDigest(record) && JSON.stringify(record.binding) === JSON.stringify(binding)
++      && age >= 0 && age <= REUSE_MAX_AGE_MS && reusable(record.payload?.effectiveDecisions) ? record.payload.effectiveDecisions : null;
++  } catch { return null; }
++}
++function writeContinuityReuse({ binding, cwd, nowMs, effectiveDecisions }) {
++  try {
++    if (binding === null || !reusable(effectiveDecisions) || !existsSync(resolve(cwd, "scratch"))) return;
++    const record = { schema: REUSE_SCHEMA, binding, observedAtMs: nowMs, parentStatus: "ready", payload: { effectiveDecisions } };
++    writeFileSync(resolve(cwd, CONTINUITY_REUSE_FILE), `${JSON.stringify({ ...record, sha256: reuseDigest(record) })}\n`, "utf8");
++  } catch { /* a missing record only costs the next Critic child its full read */ }
++}
++
+ export function observePipelineStartPreflight(rawOptions = {}) {
+   const {
+     env = process.env,
+@@ -161,6 +188,7 @@ export function observePipelineStartPreflight(rawOptions = {}) {
+     observe,
+     currentSessionId = null,
+     role = "elephant",
++    continuityReuseNowFn = Date.now,
+     runModelRoleBootstrapFn,
+     attestationReceiptDirectory = undefined,
+     _reboundToInstalledView = false,
+@@ -317,23 +345,9 @@ export function observePipelineStartPreflight(rawOptions = {}) {
+   // no such mechanism (`hostControlBinding`/`observeCodexAppServer` are
+   // Codex-only), so this must also gate on `runner`, not WSL presence alone.
+   const executionBoundary = wsl && runner === "codex" ? "host-authorized-wsl" : "default";
+-  // Captures the exact origin/content observation `evaluateSelfApplicationAttestation`
+-  // (unmodified, imported read-only) resolves and calls internally, without a
+-  // second, independent invocation of the real observer: `observe` (below) is
+-  // an already-existing extension point of that function -- production code
+-  // never supplies one and always falls through to its own runner-based
+-  // default, so this wrapper reproduces that exact default-selection
+-  // (`observe ?? (runner === "codex" ? observeCodexPublicCoreIdentity :
+-  // observePublicCoreIdentity)`) itself, then forwards unmodified to it and
+-  // records the return value as a side effect. `evaluateSelfApplicationAttestation`
+-  // therefore receives a non-nullish `observe` on every call and always takes
+-  // that branch of its own `observe ?? (...)` selection -- functionally
+-  // identical to what it would have selected itself, so its pass/fail
+-  // semantics (`attestationFailed`) are unchanged; only the discarded
+-  // internal `normalized`/`observation` data is now additionally retained
+-  // here for `rulesetSource`. `capturedObservation` stays `null` exactly when
+-  // the function's own gate (`version && pluginRootHasSelfApplicationGit`)
+-  // never attempted an observation at all.
++  // Captures the origin/content observation `evaluateSelfApplicationAttestation` resolves internally, without a second invocation: the wrapper reproduces its
++  // default `observe ?? (runner === "codex" ? observeCodexPublicCoreIdentity : observePublicCoreIdentity)` selection, forwards unmodified and records the return
++  // value for `rulesetSource` (pass/fail semantics unchanged). `capturedObservation` stays `null` when its own gate (`version && pluginRootHasSelfApplicationGit`) never observed.
+   let capturedObservation = null;
+   const resolvedObserveForAttestation = observe
+     ?? (runner === "codex" ? observeCodexPublicCoreIdentity : observePublicCoreIdentity);
+@@ -563,13 +577,7 @@ export function observePipelineStartPreflight(rawOptions = {}) {
+         : installedIdentity?.source === "remote"
+           ? "marketplace-public"
+           : "unavailable";
+-    // The strongest available identity: the real content hash the
+-    // self-application attestation already derived above, when it derived
+-    // one; honestly `unavailable` for every other topology (no fabricated
+-    // git/content hash is invented for a marketplace-installed or
+-    // local-development copy -- see the linked backlog item for the
+-    // out-of-scope question of whether those topologies should eventually
+-    // get a stronger mechanism).
++    // The strongest available identity: the content hash the self-application attestation derived, else honestly `unavailable` (nothing is fabricated for other topologies).
+     const installedReceiptIdentity = installedPluginAttestation.status === "verified"
+       ? installedPluginAttestation.request.installedContentSha256
+       : null;
+@@ -640,28 +648,11 @@ export function observePipelineStartPreflight(rawOptions = {}) {
+   const installedPluginRoot = candidateInstalledRoot ? resolve(candidateInstalledRoot) : null;
+   const dutyNotRuntimeLive = observeDutyNotRuntimeLive({ checkoutPluginRoot, installedPluginRoot, read });
+   const concurrentSessionWarning = observeConcurrentSessionWarning({ startPath: cwd, currentSessionId });
+-  // Check project readiness for both executable bootstrap states. A plugin
+-  // refresh is advisory, so it must not hide the project's onboarding action.
+-  // This is exactly the branch that used to
+-  // unconditionally name the bare `inspect`, for a project that had not yet been
+-  // asked whether IT is ready. A project that already IS onboarding-ready keeps this
+-  // unchanged (falls through to the pre-existing `inspect` action below); only a
+-  // project this readily-observable check can affirmatively place at a non-ready
+-  // status gets pointed at the driver instead. Anything this check cannot cleanly
+-  // decide (an unresolvable root, a malformed observation, an invalid runner) falls
+-  // back to the pre-existing behaviour rather than guessing -- the same
+-  // fail-toward-the-status-quo posture every sibling observation in this file takes.
++  // Check project readiness for both executable bootstrap states (a plugin refresh is advisory and must not hide the onboarding action). Only a project affirmatively
++  // at a non-ready status is pointed at the driver; anything undecidable keeps the pre-existing `inspect` action (fail toward the status quo).
+   let projectOnboardingNotReady = false;
+-  // FLAPP1-R1: `bootstrap` is the preflight's default question, but it is not the one the
+-  // lifecycle guard asks: guard-lifecycle-ready evaluates `intent: "session"` on every governed
+-  // call, and the two intents differ (a bare cleanup residue is invisible to `bootstrap` and
+-  // blocking for `session`). A project that is bootstrap-ready but not session-ready would
+-  // otherwise get the plain ready action below while the guard stands at `partial`. So once
+-  // the bootstrap probe has succeeded, ask the session question too; anything other than a
+-  // clean answer -- a PORG-NOT-READY denial or the probe itself failing -- counts as "not
+-  // session-ready" (fail closed: unknown readiness is never reported as the plain ready path),
+-  // and the action below becomes the read-only `inspect --intent session`, which re-asks the
+-  // same question and surfaces the typed way forward (or the real error) to the agent.
++  // FLAPP1-R1: the lifecycle guard asks `intent: "session"`, which differs from the default `bootstrap` question (a bare cleanup residue blocks only `session`). So once the bootstrap probe
++  // succeeded, ask the session question too; anything but a clean answer counts as "not session-ready" (fail closed) and the action becomes the read-only `inspect --intent session`.
+   let sessionReadinessNotReady = false;
+   let sessionReadiness = null;
+   if (status === "ready" || status === "plugin-refresh-required") {
+@@ -741,7 +732,10 @@ export function observePipelineStartPreflight(rawOptions = {}) {
+   // unresolved ADR estate into implementation authority. Every runner sees
+   // the same source projection without making bootstrap a new hard gate.
+   let effectiveDecisions;
+-  try {
++  const reuseBinding = continuityReuseBinding({ cwd, version, rulesetSource });
++  const reusedDecisions = role === "critic" ? readContinuityReuse({ binding: reuseBinding, cwd, nowMs: continuityReuseNowFn() }) : null;
++  if (reusedDecisions !== null) effectiveDecisions = reusedDecisions;
++  else try {
+     const projection = inspectEffectiveArchitectureDecisionsFn({ rootDir: resolve(cwd), area: "project" });
+     const localCodes = {
+       ready: "ARCH-DECISION-EFFECTIVE-READY",
+@@ -966,19 +960,10 @@ export function observePipelineStartPreflight(rawOptions = {}) {
+     // pre-existing caller whose `cwd` never resolves to a real repository (several of this
+     // file's own pre-existing tests use exactly that fixture shape).
+     ...(prePushHookObservation.state !== "repository-unresolved" ? { prePushHook: prePushHookObservation } : {}),
+-    // NVA-PREPUSHVISIBLE-1 (c): SAME omission condition as `prePushHook` immediately above,
+-    // deliberately reusing `prePushHookObservation`'s already-computed state rather than a
+-    // second one of `unseenRemotePush`'s own -- both observations resolve the identical
+-    // rootDir/cwd via `git rev-parse`, so an unresolvable repository folds both of them the
+-    // same way, and this keeps the envelope's key set unchanged for every pre-existing caller
+-    // whose `cwd` never resolves to a real repository (several of this file's own pre-existing
+-    // tests use exactly that fixture shape). "not-checked" for an otherwise-resolvable
+-    // repository (no upstream configured, or no log yet) stays fully visible -- it is itself
+-    // an informative outcome, unlike the unresolvable-repository case this omits. Purely
+-    // advisory either way: see `observeUnseenPushToRemote`'s own doc comment -- never gates
+-    // `status` or the exit code.
++    // NVA-PREPUSHVISIBLE-1 (c): SAME omission condition as `prePushHook` above (both resolve the same root via `git rev-parse`; "not-checked" for a resolvable repository stays visible). Purely advisory: never gates `status` or the exit code.
+     ...(prePushHookObservation.state !== "repository-unresolved" ? { prePushHookUnseenRemotePush: unseenRemotePush } : {}),
+   };
++  if (role === "elephant" && result.status === "ready" && !projectOnboardingNotReady && !sessionReadinessNotReady) writeContinuityReuse({ binding: reuseBinding, cwd, nowMs: continuityReuseNowFn(), effectiveDecisions });
+   const fullEnvelope = {
+     ...result,
+     cloneProvisioning,
+diff --git a/plugins/pipeline-core/scripts/pipeline-start-preflight.continuity-drift.test.mjs b/plugins/pipeline-core/scripts/pipeline-start-preflight.continuity-drift.test.mjs
+index 2baa67a4e..ab02bc857 100644
+--- a/plugins/pipeline-core/scripts/pipeline-start-preflight.continuity-drift.test.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-start-preflight.continuity-drift.test.mjs
+@@ -17,7 +17,7 @@
+ 
+ import assert from "node:assert/strict";
+ import { createHash } from "node:crypto";
+-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
++import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { basename, join } from "node:path";
+ import test from "node:test";
+@@ -33,6 +33,7 @@ import {
+   observePipelineStartPreflight,
+   pipelineStartPreflightExitCode,
+ } from "./pipeline-start-preflight.mjs";
++import * as preflightEntry from "./pipeline-start-preflight.mjs";
+ 
+ const PRD_PATH = "docs/prd.md";
+ const SPEC_PATH = "docs/spec.md";
+@@ -330,6 +331,122 @@ test("an active governance scope calls the observer once with the resolved root;
+   });
+ });
+ 
++// C74 W5 (AC-264 closest binding; intake C62/C29/C50): a Critic child reuses the parent's bound continuity read instead of repeating the 8-12 s read.
++// The cases come from the finding ("every Critic child runs its own full start preflight"), not from the implementation: reuse only for a digest-bound
++// result of the same root, ruleset identity and plugin version; every change of those, and every unbound or damaged file, forces the full read.
++const REUSE_FILE = "scratch/preflight-continuity-reuse.json";
++const advisoryProjection = () => ({
++  schema: "pipeline.architecture-effective-decisions.v1", area: "project",
++  status: "advisory", code: "ARCH-DECISION-EFFECTIVE-LEGACY-WARNING",
++  projectionSha256: "a".repeat(64), decisions: [], activeExceptions: [],
++  findings: [{ code: "legacy-decision-without-sidecar", path: "docs/adr/legacy.md" }],
++});
++function countingOptions(counter, extra = {}) {
++  return { inspectEffectiveArchitectureDecisionsFn: () => { counter.count += 1; return advisoryProjection(); }, ...extra };
++}
++function withScratchProject(run) {
++  return withProject((root) => { mkdirSync(join(root, "scratch"), { recursive: true }); return run(root); });
++}
++const readReuse = (root) => JSON.parse(readFileSync(join(root, REUSE_FILE), "utf8"));
++
++test("C74-W5-REUSE: a Critic child reuses the ready parent's digest-bound continuity read and runs no second one", () => {
++  withScratchProject((root) => {
++    const counter = { count: 0 };
++    const parent = preflight(root, countingOptions(counter));
++    assert.equal(parent.status, "ready");
++    assert.equal(counter.count, 1, "the parent reads once");
++    assert.ok(existsSync(join(root, REUSE_FILE)), "the parent leaves the bound result");
++    const child = preflight(root, { ...countingOptions(counter), role: "critic" });
++    assert.equal(counter.count, 1, "the Critic child ran no continuity read of its own");
++    assert.deepEqual(child.effectiveDecisions, parent.effectiveDecisions);
++    assert.equal(child.status, "ready");
++  });
++});
++
++test("C74-W5-REUSE-INVALID: a changed ruleset identity, plugin version or root, a stale, unbound, damaged or foreign file, and any other role force the full read", () => {
++  const cases = [
++    ["ruleset identity", (root) => ({ observe: () => ({ ...readyObservation(), plugin: { ...readyObservation().plugin, contentSha256: "e".repeat(64) } }) })],
++    ["plugin version", () => ({ read: () => JSON.stringify({ version: "0.4.6+other" }) })],
++    ["age beyond the bound", () => ({ continuityReuseNowFn: () => Date.now() + 3 * 60 * 60 * 1000 })],
++    ["role goldfish", () => ({ role: "goldfish" })],
++    ["role elephant", () => ({ role: "elephant" })],
++  ];
++  for (const [label, override] of cases) {
++    withScratchProject((root) => {
++      const counter = { count: 0 };
++      preflight(root, countingOptions(counter));
++      preflight(root, { ...countingOptions(counter), role: "critic", ...override(root) });
++      assert.equal(counter.count, 2, `${label}: the child read in full`);
++    });
++  }
++  const mutations = [
++    ["unbound (no digest)", (record) => { delete record.sha256; return record; }],
++    ["tampered payload", (record) => { record.payload.effectiveDecisions.status = "ready"; return record; }],
++    ["different root", (record) => { record.binding.root = `${record.binding.root}-other`; return record; }],
++    ["parent not ready", (record) => { record.parentStatus = "hook-refresh-required"; return record; }],
++  ];
++  for (const [label, mutate] of mutations) {
++    withScratchProject((root) => {
++      const counter = { count: 0 };
++      preflight(root, countingOptions(counter));
++      writeFileSync(join(root, REUSE_FILE), JSON.stringify(mutate(readReuse(root))));
++      preflight(root, { ...countingOptions(counter), role: "critic" });
++      assert.equal(counter.count, 2, `${label}: the child read in full`);
++    });
++  }
++  for (const [label, text] of [["garbage", "{not json"], ["empty", ""], ["a non-object", "[1]"]]) {
++    withScratchProject((root) => {
++      const counter = { count: 0 };
++      writeFileSync(join(root, REUSE_FILE), text);
++      preflight(root, { ...countingOptions(counter), role: "critic" });
++      assert.equal(counter.count, 1, `${label}: no reuse and no failure`);
++    });
++  }
++});
++
++test("C74-W5-REUSE-WRITE: only a ready non-Critic run leaves the bound result, and only where scratch/ already exists", () => {
++  withScratchProject((root) => {
++    preflight(root, { ...countingOptions({ count: 0 }), role: "critic" });
++    assert.equal(existsSync(join(root, REUSE_FILE)), false, "a Critic run never leaves one");
++    preflight(root, { ...countingOptions({ count: 0 }), requireProjectOnboardingReadyFn: ({ intent }) => (intent === "bootstrap" ? notReady("bootstrap", "kickoff-required")() : readyGate(intent)) });
++    assert.equal(existsSync(join(root, REUSE_FILE)), false, "a run that is not ready never leaves one");
++  });
++  withProject((root) => {
++    const result = preflight(root, countingOptions({ count: 0 }));
++    assert.equal(result.status, "ready");
++    assert.equal(existsSync(join(root, "scratch")), false, "no scratch/ is created for it");
++  });
++});
++
++// C74 W5 (intake F:25, scratch/c72b/findings.md line 25): a Codex agent read an EMPTY stdout from the start preflight after about 15 s. Whatever the entry does, its stdout ends
++// as exactly one parseable JSON line; a progress sentence, when there is one, goes to stderr.
++test("C74-W5-NEVER-EMPTY: every exit path of the process entry prints one parseable JSON line, a thrown error included", async () => {
++  const exits = [
++    ["a normal result", async (write) => { write(`${JSON.stringify({ schema: "pipeline.start-preflight.v1", status: "ready" })}\n`); return 0; }],
++    ["a refused result", async (write) => { write(`${JSON.stringify({ schema: "pipeline.start-preflight.v1", status: "plugin-attestation-required" })}\n`); return 1; }],
++    ["a result whose printing already failed", async () => { throw Object.assign(new Error("boom"), { code: "ERR_BOOM" }); }],
++    ["a rejection without an error object", async () => Promise.reject(undefined)],
++    ["a synchronous throw", () => { throw new TypeError("sync"); }],
++    ["a run that printed nothing and returned", async () => 0],
++  ];
++  for (const [label, run] of exits) {
++    const out = [];
++    const err = [];
++    const code = await preflightEntry.runPreflightProcessEntry({ run, stdout: (text) => out.push(text), stderr: (text) => err.push(text) });
++    const lines = out.join("").split("\n").filter((line) => line !== "");
++    assert.equal(lines.length, 1, `${label}: exactly one stdout line (${JSON.stringify(out)})`);
++    const parsed = JSON.parse(lines[0]);
++    assert.equal(parsed.schema, "pipeline.start-preflight.v1", label);
++    assert.equal(typeof parsed.status, "string", label);
++    assert.ok([0, 1].includes(code), `${label}: exit code ${code}`);
++    if (label.includes("throw") || label.includes("rejection") || label.includes("failed") || label.includes("nothing")) {
++      assert.equal(parsed.status, label.includes("nothing") ? "preflight-no-output" : "preflight-failed", label);
++      assert.equal(code, 1, label);
++      assert.ok(err.join("").includes("PIPELINE-START-PREFLIGHT-FAILED") || label.includes("nothing") || err.length > 0, `${label}: the stderr sentence stays`);
++    }
++  }
++});
++
+ test("observeContinuityAuthorityDrift fails open and reuses the shared projection for its verdict", () => {
+   const continuity = recordedContinuity();
+   const ok = (state) => () => ({ status: "ok", state });
+diff --git a/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs b/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs
+index 80d45138f..0b44139b4 100644
+--- a/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs
+@@ -564,7 +564,7 @@ export function main(options = {}) {
+   };
+   // C19-G5: the typed runbook link (start path, preflight step) is the last key, once per session, and always when the preflight is not ready.
+   const linked = attachRunbookLink(envelope, { pathId: "start", step: "preflight", refused: pipelineStartPreflightExitCode(result) !== 0, rootDir: process.cwd() });
+-  process.stdout.write(`${JSON.stringify(withPrintedPayload(compactReadyEnvelope(linked, { rootDir: process.cwd() })))}\n`);
++  (options?.write ?? ((text) => process.stdout.write(text)))(`${JSON.stringify(withPrintedPayload(compactReadyEnvelope(linked, { rootDir: process.cwd() })))}\n`);
+   if (result.statusScope === "pipeline-governance-activation") return pipelineStartPreflightExitCode(result);
+   // Antigravity-only: the structured field above already carries this, but a
+   // human watching the terminal reads stderr, not a JSON blob -- so the same
+@@ -698,12 +698,13 @@ function observeOperatorLabel() {
+ }
+ 
+ /** Process entry only (not exported): observe the readiness report, then hand it to the synchronous `main`. */
+-async function runEntry(argv = process.argv.slice(2)) {
++async function runEntry(write, argv = process.argv.slice(2)) {
+   const environmentReadiness = await observeEnvironmentReadiness();
+   const agyStartHint = await observeAgyStartHintField();
+   const role = parseRoleArgument(argv);
+   const modelRoleBootstrap = await observeModelRoleBootstrapReadback(role);
+   return main({
++    write,
+     environmentReadiness,
+     agyStartHint,
+     nodeSandbox: observeNodeSandboxProbe(),
+@@ -763,14 +764,28 @@ async function observeModelRoleBootstrapReadback(role) {
+   }
+ }
+ 
++/**
++ * C74 W5 (intake F:25): the process entry never ends with an empty stdout. A Codex agent read an empty stdout after about 15 s and could not parse it, so every exit path
++ * prints exactly one typed JSON line: the result itself, or (when the run threw, or ended without printing) a typed failure line. A progress sentence would go to stderr.
++ * Fail closed as before: a failure is a non-zero exit, never a silent success. Never throws.
++ */
++export async function runPreflightProcessEntry({ run = runEntry, stdout = (text) => process.stdout.write(text), stderr = (text) => process.stderr.write(text) } = {}) {
++  let printed = false;
++  const failureLine = (status, code) => { try { stdout(`${JSON.stringify({ schema: SCHEMA, status, code })}\n`); } catch { /* stdout unavailable */ } };
++  try {
++    const code = await run((text) => { printed = true; stdout(text); });
++    if (printed) return code;
++    failureLine("preflight-no-output", "PIPELINE-START-PREFLIGHT-NO-OUTPUT");
++    return code === 0 ? 1 : code;
++  } catch (error) {
++    const code = String(error?.code ?? error?.name ?? "error");
++    try { stderr(`PIPELINE-START-PREFLIGHT-FAILED: ${code}\n`); } catch { /* stderr unavailable */ }
++    if (!printed) failureLine("preflight-failed", code);
++    return 1;
++  }
++}
++
+ if (isDirectInvocation(import.meta.url)) {
+-  runEntry().then(
+-    (code) => { process.exitCode = code; },
+-    (error) => {
+-      // Fail closed: an entry that could not complete is a non-zero exit, never a silent success.
+-      try { process.stderr.write(`PIPELINE-START-PREFLIGHT-FAILED: ${error?.code ?? error?.name ?? "error"}\n`); } catch { /* stderr unavailable */ }
+-      process.exitCode = 1;
+-    },
+-  );
++  runPreflightProcessEntry().then((code) => { process.exitCode = code; });
+ }
+ 
