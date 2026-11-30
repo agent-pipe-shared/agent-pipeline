@@ -5403,10 +5403,28 @@
       "nonOverlapNote": "Unique test suite for the C72b R4 held patch file; the product suites pin the behaviour"
     },
     {
+      "name": "held-patch-c72b-r5-check-tests",
+      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-r5-kernel-closure-push-prepare-and-the-foreign-observation-heal-follow-the-shared-rules.check.test.mjs",
+      "invariantPinned": "The C72b R5 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
+      "nonOverlapNote": "Unique test suite for the C72b R5 held patch file; the product suites pin the behaviour"
+    },
+    {
       "name": "held-patch-c72b-v1-check-tests",
       "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-v1-adapter-guards-stop-at-their-budget-and-the-c71-leftovers-close.check.test.mjs",
       "invariantPinned": "The C72b V1 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
       "nonOverlapNote": "Unique test suite for the C72b V1 held patch file; the product suites pin the behaviour"
+    },
+    {
+      "name": "held-patch-c72b-x1-check-tests",
+      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-x1-a-codex-native-child-binds-its-thread-identity-and-a-stopped-slice-names-its-one-repair.check.test.mjs",
+      "invariantPinned": "The C72b X1 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
+      "nonOverlapNote": "Unique test suite for the C72b X1 held patch file; the product suites pin the behaviour"
+    },
+    {
+      "name": "held-patch-c72b-x2-check-tests",
+      "file": "specs/sprint-alfred-epic/evidence/held-patches/c72b-x2-a-closed-feature-residual-acceptance-binds-its-own-feature-and-its-consumption-time.check.test.mjs",
+      "invariantPinned": "The C72b X2 held patch keeps its shape: it exists, is not empty and touches only its briefed files",
+      "nonOverlapNote": "Unique test suite for the C72b X2 held patch file; the product suites pin the behaviour"
     }
   ]
 }
