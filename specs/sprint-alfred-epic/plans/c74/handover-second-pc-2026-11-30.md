@@ -10,7 +10,7 @@ C73/C74 line of `docs/state.md`; the release chain itself is the record.
 | C72 / C72i / C72b | see `specs/sprint-alfred-epic/plans/c72/decision-ledger.md` | applied and stamped (72b `ad02876ef`) |
 | C73 | 56 patches: the buildable findings, toils and optimizations of the C72 reports, greenfield runs and transcript analyses (the rest is listed under "Not in C74" below) | applied by the PO, stamped `3bbc403cb` (`20261130203744.6ea2b97`) |
 | C73b | NGPS quick fix: bounded re-read at the reader, case NGPS5, private temp root for the inventory-reuse suite (3 patches) | applied by the PO (`fe7bfcd77`); not stamped on its own, the C74 stamp covers it |
-| C74 | 9 patches (below) | exported, rehearsed green, **waiting for the PO apply** |
+| C74 | 10 patches (below) | exported, rehearsed green, **waiting for the PO apply** |
 
 Installed plugin on this machine: still 72i (`ff9a0e8`). One install after the C74 apply covers C73, C73b and C74.
 
@@ -29,6 +29,7 @@ Apply script: `specs/sprint-alfred-epic/evidence/held-patches/c74-chain/po-apply
 | stage-0 | prepare-dispatch passes the root's notice store (the module notice is shown once per round) |
 | stage-0 | the push-target reader moved to the import-free `lib/push-destination-policy.mjs`: W4b had made the never-liftable `push-init.mjs` import `finish-feature-close-messages.mjs` (kernel closure GMWKC01 red, 6 violations); VCR01 counts SC47 (329 -> 332) |
 | W5 | C62: a Critic child reuses its parent's continuity read through a sealed record `scratch/preflight-continuity-reuse.json` (sha256 over root, plugin version, ruleset identity, age at most 1 h, parent status ready; it skips only the advisory decision-continuity observation, never a gate); F:25: the preflight entry always ends with one JSON line (normal, refused, thrown); denial telemetry loads the intake checkpoint at first use (LAT-5); the guard admits exactly `push-init --target --root <root> [--by <name>]` (3 spellings admitted, 15 refused) |
+| W6 | the Critic-child reuse record moved into the private tree under the Git common directory (one shared path helper for read and write); a validly sealed `scratch/` record is ignored; outside a repository no record and a full read; every earlier invalidation still forces the full read (case C74-W6-REUSE-PRIVATE) |
 
 Checks: rehearsal on a fresh clone of `0e44fe820` exit 0; on the rehearsal tree `post-sitting-checks` 10/10, kernel closure 11/11, case completion 32/32. In the integration clone: NGPS suite three concurrent runs 8/8 each; latency 4/4, governance-scope 33/33, prepare-dispatch 94/94, finish-feature 226/226, push-init 66/66, push-destination-policy 6/6, usage-ledger 62/62, critic-delta-round 40/40, slice-queue 47/47, module-slice-proposal 24/24, c73-guard-follow-ups 15/15, critic-briefing-build 31/31, signed-proof-wait 16/16, c73-wiring-follow-ups 13/13, session-authority-lock-wait 11/11. Full Verify: not run (after install). Critic: paused for Alfred.
 
@@ -43,8 +44,8 @@ The PC lost power while W2, W3 and W4b ran. Recovery, for the record:
 
 ## Not in C74 (carried to C75)
 
-- Read/Bash/Edit hook latency: W5 made the denial-telemetry checkpoint import lazy, but the onboarding graph still loads through static imports of `project-onboarding-v3.mjs` in `lib/guard/evaluate.mjs:7`, `lib/guard/command-catalogue.mjs:10` and `lib/guard/denial-telemetry.mjs:6`; a smaller readiness-inspect core is a design decision (no gain claimed for Read/Bash in C74).
-- C62 binding: the Critic-child reuse record is self-sealed under `scratch/` (guards damage and hand edits, not a writer of `scratch/`); whether it needs a keyed or private-tree binding is a design decision.
+- Read/Bash/Edit hook latency (measured by W6, a design change of the guard kernel): every lifecycle-ready call runs `requireProjectOnboardingReady` (`lib/guard/lifecycle-gate.mjs:72`), and `lib/project-onboarding-ready-gate.mjs:7-17` imports `project-onboarding-v3.mjs` statically and derives constants from it at load (also reached through `lib/guard/constants.mjs:7` and `powershell-dialect.mjs:18`). Lazy imports in `evaluate.mjs`/`command-catalogue.mjs`/`denial-telemetry.mjs` alone gain nothing (tried and reverted). Needs a smaller readiness-inspect core or lazily derived constants; no gain claimed for Read/Bash in C74.
+- C62 binding: the reuse record is in the private tree now (W6); it stays a self-sealed digest, not a keyed one.
 - F:25: the preflight now always ends with a JSON line, but if a runner kills it at about 15 s nothing can print; whether that happened is not determinable from the finding.
 - B17: the Antigravity Stop payload needs a live measurement before a hook change.
 - Review notes, since the Critic is paused: W5's LAT-5 case was written after the implementation (not RED first); commit `6ff81a926` (stage-0) touches 4 files and moves code into the never-liftable kernel module `lib/push-destination-policy.mjs` together with a VCR pin; the prepare-dispatch notice-store fix (`524fa728d`) has no own test case.
