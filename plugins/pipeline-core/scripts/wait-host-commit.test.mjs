@@ -459,3 +459,14 @@ test("the command line: one JSON line, usage is typed, --help is free", () => in
   assert.equal(unreadable.status, 1, unreadable.stdout);
   assert.equal(JSON.parse(unreadable.stdout).code, "WHC-REPOSITORY-UNREADABLE");
 }));
+
+test("C72b R5 (F1 follow-up): a stop that met a foreign observation names the sibling, the offending paths and the next step", async () => {
+  const { nativeGoldfishHookMessage } = await import("../hooks/native-goldfish-host.mjs");
+  const failure = { code: "NGHF-COMMIT-EXCEPTION", status: "recovery-required", dispatchId: "R9-OWN", reason: null, detail: { reason: "native-concurrent-foreign-observation", errorMessage: "native-concurrent-foreign-observation sibling R9-SIBLING path(s) docs/a.md, src/b.mjs and 2 more" } };
+  const message = nativeGoldfishHookMessage(null, { stopFailure: failure, root: "/r" });
+  assert.match(message, /sibling R9-SIBLING/u, "the sibling dispatch id is named");
+  assert.match(message, /docs\/a\.md, src\/b\.mjs and 2 more/u, "the offending paths are named");
+  assert.match(message, /wait for that sibling's stop to settle/u, "the next step is named");
+  const unreadable = nativeGoldfishHookMessage(null, { stopFailure: { ...failure, detail: { reason: "native-concurrent-foreign-observation", errorMessage: "native-concurrent-foreign-observation sibling R9-SIBLING no readable observation record" } }, root: "/r" });
+  assert.match(unreadable, /sibling R9-SIBLING no readable observation record/u);
+});

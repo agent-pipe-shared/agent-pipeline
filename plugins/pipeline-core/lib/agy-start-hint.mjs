@@ -18,6 +18,18 @@ function refreshActionFor(loaded) {
   return { kind: 'command', executable: process.execPath, argv: [join(source, 'install-agy.mjs'), '--refresh', '--yes'], mutation: true, requiresConfirmation: true };
 }
 
+/**
+ * C72b R5: the one sentence both start surfaces (the hook message and the preflight stderr line) print for a start hint that names the refresh command; the single text source.
+ * Empty for any hint without a well-formed command (never a guess).
+ */
+export function agyRefreshSentence(hint) {
+  const refresh = hint?.refresh;
+  if (typeof refresh?.executable !== 'string' || !Array.isArray(refresh.argv) || refresh.argv.length === 0
+    || !refresh.argv.every((part) => typeof part === 'string')) return '';
+  const word = (part) => (/^[A-Za-z0-9_./:@%+=,-]+$/u.test(part) ? part : `"${part}"`);
+  return `Antigravity runner view differs from the installed plugin; run this once, then restart Agy: ${[refresh.executable, ...refresh.argv].map(word).join(' ')}`;
+}
+
 export async function observeAgyStartHint({ workspaceRoot, configRoot, loadedPluginRoot, observeLoaded = observeAntigravityLoadedTopology } = {}) {
   // In a Git worktree `.git` is a pointer file: the private state lives under the Git common directory (C68 S1).
   const dotGit = join(workspaceRoot, '.git');

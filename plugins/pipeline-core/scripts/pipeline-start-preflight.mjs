@@ -20,7 +20,7 @@ import { observeBrowserCapability } from "../lib/browser-capability-readback.mjs
 import { preflightBrowserEvidence } from "./browser-evidence-preflight.mjs";
 import { writeHostSkillCatalog } from "../lib/host-skill-catalog.mjs";
 import { inspectSessionAuthorityLock } from "../lib/session-authority-registry.mjs";
-import { observeAgyStartHint } from "../lib/agy-start-hint.mjs";
+import { agyRefreshSentence, observeAgyStartHint } from "../lib/agy-start-hint.mjs";
 import {
   resolveRunnerHostPid,
   retireOrphanWorktreeDirectories,
@@ -652,10 +652,7 @@ export function criticRouteNotice(status) {
  * repairs it instead of failing later with a drift code. Empty for any hint without a well-formed refresh command (never a guess); a warning only, it never decides the exit code.
  */
 export function agyRefreshNotice(hint) {
-  const refresh = hint?.refresh;
-  if (typeof refresh?.executable !== "string" || !Array.isArray(refresh.argv) || refresh.argv.length === 0 || !refresh.argv.every((part) => typeof part === "string")) return "";
-  const word = (part) => (/^[A-Za-z0-9_./:@%+=,-]+$/u.test(part) ? part : `"${part}"`);
-  return `Antigravity runner view differs from the installed plugin; run this once, then restart Agy: ${[refresh.executable, ...refresh.argv].map(word).join(" ")}`;
+  return agyRefreshSentence(hint);
 }
 
 /** Only a governed project's Elephant (or a role-less run) has a Critic duty to warn about; ungoverned directories and Goldfish or Critic runs skip the attempt. */

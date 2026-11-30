@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: SUL-1.0
 import { existsSync, lstatSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { observeAgyStartHint } from '../lib/agy-start-hint.mjs';
+import { agyRefreshSentence, observeAgyStartHint } from '../lib/agy-start-hint.mjs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { machinePlaneFilePath } from '../lib/machine-plane.mjs';
 import { fileURLToPath } from 'node:url';
@@ -81,11 +81,8 @@ export function claimOptionalHintDelivery(sessionId, dependencies = {}) {
  * (`observeAgyStartHint().refresh`, O1). Any hint without a well-formed command adds nothing; the hook never runs it.
  */
 export function agyStartHookMessage(base, agyStartHint) {
-  const refresh = agyStartHint?.refresh;
-  if (typeof refresh?.executable !== 'string' || !Array.isArray(refresh.argv) || refresh.argv.length === 0
-    || !refresh.argv.every((part) => typeof part === 'string')) return base;
-  const word = (part) => (/^[A-Za-z0-9_./:@%+=,-]+$/u.test(part) ? part : `"${part}"`);
-  return `${base}\nAntigravity runner view differs from the installed plugin; run this once, then restart Agy: ${[refresh.executable, ...refresh.argv].map(word).join(' ')}`;
+  const sentence = agyRefreshSentence(agyStartHint);
+  return sentence === '' ? base : `${base}\n${sentence}`;
 }
 
 export function antigravityRepositoryRoot(input) {

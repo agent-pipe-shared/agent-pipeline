@@ -236,6 +236,13 @@ function healSentence(reason, entry = null) {
     // exists, so the recovery writes only the lost record), and a sibling whose slice is already settled but whose member stayed armed is released alone.
     return ` The cause is native-concurrent-sibling-commit-unrecorded: HEAD was moved by the host commit of ${sibling}, whose own stop then failed before it wrote that commit's lineage proof, so this stop cannot prove the commit and did not wait for it. Recover that sibling first (its stop-failure record names the code; the host commit exists, so its recovery writes only the lost record): node <plugin-root>/scripts/goldfish-host-commit-recover.mjs plan --root <root> --dispatch-id ${siblingId} --briefing <briefing file> --handback <hand-back file>. If that sibling's slice is already settled and only its registry member stayed armed, release just that member: node <plugin-root>/scripts/session-authority-repair.mjs retire-settled-members --root <root> --reason "<why>" --dispatch-id ${siblingId}. Then recover this dispatch the same way, onto the advanced HEAD. Heal the whole registry only as the last resort, and only while no Goldfish is in flight: node <plugin-root>/scripts/routine-repair.mjs run heal --root <root> --reason "<why>".`;
   }
+  if (reason === "native-concurrent-foreign-observation") {
+    // C72b F1: the fault's message (bounded, no absolute path) names the sibling and the paths of its recorded host commit that are neither its write scope nor its RED evidence.
+    const named = /sibling ([A-Za-z0-9._:-]{1,128}) (path\(s\) [^\r\n]{1,1500}|no readable observation record)/u.exec(String(entry?.detail?.errorMessage ?? ""));
+    const sibling = named ? named[1] : "<sibling dispatch id>";
+    const what = named ? named[2] : "paths that are not its own";
+    return ` The cause is native-concurrent-foreign-observation: the recorded host commit of sibling ${sibling} carries ${what}, which is neither that dispatch's write scope nor its own RED evidence file, so this stop cannot treat that commit as the sibling's own. Next step: wait for that sibling's stop to settle, read git show --stat of its host commit and its dispatch record to explain the path, then run the recovery below for this dispatch. Admit nothing by hand, and do not heal the registry for this cause.`;
+  }
   return reason === "native-concurrent-unowned-head"
     ? ` The cause is native-concurrent-unowned-head: HEAD moved without a genuine return of this launch. Heal first: node <plugin-root>/scripts/routine-repair.mjs run heal --root <root> --reason "<why>" (only while no Goldfish is in flight).`
     : "";

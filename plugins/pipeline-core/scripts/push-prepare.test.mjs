@@ -2332,7 +2332,7 @@ test("C72b-C1 C28: the close's Verify is reused when only documentation changed 
     const reused = check(docs);
     assert.equal(reused.ok, true, JSON.stringify(reused));
     assert.match(reused.message, /docs-only carry-forward/u);
-    assert.match(reused.caveat, /guard-push and the pre-push hook read the shared carry-forward/u, "the report says the guards may still refuse this Verify");
+    assert.equal(Object.hasOwn(reused, "caveat"), false, "R5: the shared reader names the documentation class, so no caveat that the guards may refuse it");
     assert.deepEqual(reused.provenance?.changedPaths, ["README.md", "docs/guide.md", "docs/new/more.md"]);
     assert.equal(reused.provenance?.verifiedCommit, verified);
     assert.equal(check(docs, { ...pushVerifyEvidence(verified), exitCode: 1 }).ok, false, "a red record is never reused");
@@ -2348,5 +2348,41 @@ test("C72b-C1 C28: the close's Verify is reused when only documentation changed 
       assert.equal(check(head, pushVerifyEvidence(base)).ok, false, `${path} is not a documentation path`);
     }
     assert.ok(rename);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C72b-R5 AC-264: push preparation asks the shared carry-forward reader, so a declared product set and a calibration change are not reused as documentation", () => {
+  const root = mkdtempSync(join(tmpdir(), "c72b-r5-docs-"));
+  try {
+    const git = (...args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
+    for (const args of [["init", "-q", "-b", "main"], ["config", "user.name", "Fixture"], ["config", "user.email", "fixture@example.invalid"]]) assert.equal(git(...args).status, 0);
+    const commit = (files, message) => {
+      for (const [path, text] of Object.entries(files)) { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); }
+      assert.equal(git("add", "-A").status, 0); assert.equal(git("commit", "-q", "-m", message).status, 0);
+      return git("rev-parse", "HEAD").stdout.trim();
+    };
+    const check = (verified, head) => {
+      const base = readyDeps({ dir: root, gitHead: () => head });
+      const deps = { ...base, readFile: (path) => (path.endsWith("verify-latest.json") ? JSON.stringify(pushVerifyEvidence(verified)) : base.readFile(path)) };
+      return pushPrepareReport(C1_ARGV, deps, { foldPendingApprovalWrite: false }).report.checks.find((entry) => entry.id === "verify-evidence");
+    };
+    // A project that declares productPaths naming docs/: a docs follower changes the product set, so the shared reader refuses it.
+    const declared = commit({ "src/a.mjs": "export const a = 1;\n", "docs/guide.md": "one\n", "README.md": "r\n", "project/pipeline.json": JSON.stringify({ productPaths: ["docs/"] }) + "\n" }, "declared");
+    const declaredDocs = commit({ "docs/guide.md": "two\n" }, "docs follower");
+    const refused = check(declared, declaredDocs);
+    assert.equal(refused.ok, false, JSON.stringify(refused));
+    // A calibration change inside the range, reverted in the follower: the final diff is documentation only, the reader still refuses.
+    const calibrated = commit({ "project/pipeline.json": JSON.stringify({ productPaths: ["src/"] }) + "\n" }, "declare src");
+    commit({ "project/pipeline.json": "{}\n" }, "change calibration");
+    const reverted = commit({ "project/pipeline.json": JSON.stringify({ productPaths: ["src/"] }) + "\n", "docs/guide.md": "three\n" }, "revert calibration with docs");
+    const changed = check(calibrated, reverted);
+    assert.equal(changed.ok, false, JSON.stringify(changed));
+    // The plain documentation-only follower of a project without a declared set stays reusable, and its report carries no stale caveat.
+    const plain = commit({ "project/pipeline.json": "{}\n" }, "undeclare");
+    const plainDocs = commit({ "README.md": "r2\n" }, "plain docs follower");
+    const reused = check(plain, plainDocs);
+    assert.equal(reused.ok, true, JSON.stringify(reused));
+    assert.match(reused.message, /docs-only carry-forward/u);
+    assert.equal(Object.hasOwn(reused, "caveat"), false);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
