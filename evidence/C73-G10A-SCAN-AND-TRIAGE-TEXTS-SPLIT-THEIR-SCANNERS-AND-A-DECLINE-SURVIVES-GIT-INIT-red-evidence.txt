@@ -1,0 +1,83 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c73-g10a --test-concurrency=1 plugins/pipeline-core/lib/governance-scope.test.mjs plugins/pipeline-core/lib/security-triage-receipt.test.mjs plugins/pipeline-core/scripts/pipeline-state-approve-push-proof-path.test.mjs plugins/pipeline-core/scripts/security-scan.test.mjs
+label: red-run
+exitCode: 0
+head: 1ba67f9a5b1eb47798e4908c5e347936697d4dab
+tree: a865d4ee70852aefc54f7c27a075c44e80b88afb
+dirty: true
+--- stdout ---
+✖ RC14C027 C73-G10a journey: a decline in a plain folder survives git init, stays read-only, loses to a later yes, and is never carried over an enrollment signal or a damaged record (24.578501ms)
+✖ RC14C028 C73-G10a: the module imports without a home directory; an enrolled folder is observed and an untouched one stays inactive (560.522344ms)
+✖ RC14C029 C73-G10a: governanceScopeStatusText gives each state its own typed status and sentence; an unverifiable active record is not "active" (0.471987ms)
+✖ C73 G10a: the writer gives a dismissal an expiry from the injected clock and leaves a fixed finding without one (2.208395ms)
+✖ C73 G10a: an expired dismissal is re-shown as an open finding and drops out of the dismissal list; before its expiry nothing changes (1.527829ms)
+✖ C73 G10a: the LATEST receipt of a finding decides; a later fixed closes an expired dismissal, a later fresh dismissal renews it, a later expired one re-opens a fixed (0.689666ms)
+✖ C73 G10a: a row without an expiry (written before the bound existed) never expires, and a row with an unreadable expiry is dropped and counted (1.167342ms)
+✖ C73 G10a: the expiry bounds only the dismissal count of the acceptance limit: expired dismissals stop counting toward the 8 (0.560266ms)
+✖ C73 G10a: the mismatch refusal names every flag that is off the printed mirror path, in flag order, and nothing else (0.972053ms)
+✖ C73 G10a: the same meaning is not a mismatch, and a set that never touched the mirror keeps the external route (0.127229ms)
+✖ C73 G10a: the spelling-only answer still wins over the mismatch answer, and a mismatch is still a refusal (never an admission) (0.494626ms)
+✖ C73 G10a: the refusal text names the flag and the expected path of a mixed set, and keeps the true cause of every other refusal (0.347998ms)
+✖ C73 G10a: through the real mirror route a mixed set is refused with the mismatch cause, three external paths are left to the external route, and the exact set is still taken (4.261112ms)
+✖ plugins/pipeline-core/scripts/security-scan.test.mjs (8017.616505ms)
+✖ failing tests:
+✖ RC14C027 C73-G10a journey: a decline in a plain folder survives git init, stays read-only, loses to a later yes, and is never carried over an enrollment signal or a damaged record (24.578501ms)
+✖ RC14C028 C73-G10a: the module imports without a home directory; an enrolled folder is observed and an untouched one stays inactive (560.522344ms)
+✖ RC14C029 C73-G10a: governanceScopeStatusText gives each state its own typed status and sentence; an unverifiable active record is not "active" (0.471987ms)
+✖ C73 G10a: the writer gives a dismissal an expiry from the injected clock and leaves a fixed finding without one (2.208395ms)
+✖ C73 G10a: an expired dismissal is re-shown as an open finding and drops out of the dismissal list; before its expiry nothing changes (1.527829ms)
+✖ C73 G10a: the LATEST receipt of a finding decides; a later fixed closes an expired dismissal, a later fresh dismissal renews it, a later expired one re-opens a fixed (0.689666ms)
+✖ C73 G10a: a row without an expiry (written before the bound existed) never expires, and a row with an unreadable expiry is dropped and counted (1.167342ms)
+✖ C73 G10a: the expiry bounds only the dismissal count of the acceptance limit: expired dismissals stop counting toward the 8 (0.560266ms)
+✖ C73 G10a: the mismatch refusal names every flag that is off the printed mirror path, in flag order, and nothing else (0.972053ms)
+✖ C73 G10a: the same meaning is not a mismatch, and a set that never touched the mirror keeps the external route (0.127229ms)
+✖ C73 G10a: the spelling-only answer still wins over the mismatch answer, and a mismatch is still a refusal (never an admission) (0.494626ms)
+✖ C73 G10a: the refusal text names the flag and the expected path of a mixed set, and keeps the true cause of every other refusal (0.347998ms)
+✖ C73 G10a: through the real mirror route a mixed set is refused with the mismatch cause, three external paths are left to the external route, and the exact set is still taken (4.261112ms)
+✖ plugins/pipeline-core/scripts/security-scan.test.mjs (8017.616505ms)
+✔ RC14C002 actual Git config stores a parseable root-bound decision and preserves unrelated bytes and mode (1234.109678ms)
+✔ RC14C003 actual linked worktrees enroll independently; linked decline does not deactivate primary (726.2737ms)
+✔ RC14C012 actual observations and absence errors satisfy closed published schema (23.857959ms)
+ℹ chmod(000) actual EACCES: true
+✖ C73 G10a: the refusal text names the flag and the expected path of a mixed set, and keeps the true cause of every other refusal (0.347998ms)
+PASS  osv-scanner run: garbage output + exit code 2 -> ERROR
+PASS  osv-scanner run: exit 128 + 'No package sources found' -> SKIPPED (F2 fix)
+PASS  license-check run: allowlist violation -> FINDINGS (denied + not-allowed)
+PASS  runner: mixed statuses -> exit 2 (ERROR + high findings, mode blocking)
+PASS  runner: ERROR + zero findings -> findings array empty
+PASS  runner: ERROR + zero findings -> still blocking-class -> exit 2
+PASS  CLI: evidence file actually created
+FAIL  C73 G10a: the not-applicable list holds only what has nothing to scan -- expected "not applicable: cap.sca", got "not applicable: cap.iac, cap.sca"
+FAIL  C73 G10a: a skipped optional capability has its own list with the reason, apart from not applicable -- v2 security coverage (the verdict below is the exit authority):,  passed: cap.secrets,  not applicable: cap.iac, cap.sca,  required-capability-missing: cap.sast,    cap.sast (semgrep): semgrep is not installed -- cap.sast is required by the plan
+FAIL  C73 G10a: the one-line security status names the four answers separately -- expected "Security coverage -- passed: cap.secrets; not applicable: cap.sca; skipped (tool unavailable): cap.iac; required but missing: cap.sast", got null
+FAIL  C73 G10a: an empty answer reads none, never a blank, and a verdict without skippedCapabilities reads as before -- expected "Security coverage -- passed: cap.sast; not applicable: none; skipped (tool unavailable): none; required but missing: none", got null
+FAIL  C73 G10a: no coverage record, no line -- expected null, got "missing"
+  - C73 G10a: the not-applicable list holds only what has nothing to scan: expected "not applicable: cap.sca", got "not applicable: cap.iac, cap.sca"
+  - C73 G10a: a skipped optional capability has its own list with the reason, apart from not applicable: v2 security coverage (the verdict below is the exit authority):,  passed: cap.secrets,  not applicable: cap.iac, cap.sca,  required-capability-missing: cap.sast,    cap.sast (semgrep): semgrep is not installed -- cap.sast is required by the plan
+  - C73 G10a: the one-line security status names the four answers separately: expected "Security coverage -- passed: cap.secrets; not applicable: cap.sca; skipped (tool unavailable): cap.iac; required but missing: cap.sast", got null
+  - C73 G10a: an empty answer reads none, never a blank, and a verdict without skippedCapabilities reads as before: expected "Security coverage -- passed: cap.sast; not applicable: none; skipped (tool unavailable): none; required but missing: none", got null
+  - C73 G10a: no coverage record, no line: expected null, got "missing"
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  + 'inactive'
+  - 'declined'
+    actual: 'inactive',
+    expected: 'declined',
+  AssertionError [ERR_ASSERTION]: file:///tmp/tin-c73-g10a-cnfgmP/governance-scope-n6Ix2Y/no-home-probe.mjs:2
+  Error: home directory unavailable
+    actual: 1,
+    expected: 0,
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  + 'undefined'
+  - 'function'
+    actual: 'undefined',
+    expected: 'function',
+  AssertionError [ERR_ASSERTION]: the lifetime is one named constant
+  + actual - expected
+ℹ tests 44
+ℹ pass 30
+ℹ fail 14
+ℹ skipped 0
+exit 1
+
+--- stderr ---
