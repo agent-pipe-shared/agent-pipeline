@@ -20,6 +20,7 @@ import { hasExpectedSpawnStatus, isSuccessfulSpawn } from "./successful-spawn.mj
 import { PrivateBoundaryError, assureWindowsPrivateDirectories } from "./private-boundary.mjs";
 import { registerTestCaseCompletion } from "./test-case-completion.mjs";
 import { openSync as openCompletionDescriptor } from "node:fs";
+import { acquireContinuityLock, atomicWriteContinuityState, statePath } from "../scripts/pipeline-state.mjs";
 
 const completionCases = [];
 function check(name, run) {
@@ -382,7 +383,55 @@ check("invoke() hardening replaces a non-canonical DACL with the private one (C7
   }
 });
 
-if (completionCases.length !== 29) throw new Error("case completion count drift: expected 29, got " + completionCases.length);
+// C72 W4-E3 (C59, PO decision: the state file only): the State writer hardens project/pipeline-state.json after its atomic rename. Driven through the
+// injected platform and the fake observer of this file; the writer's own seams are `statePlatform` and `hardenStateFile`. Appended after the existing cases so their ids stay.
+function writeStateWith(deps) {
+  const dir = mkdtempSync(join(tmpdir(), "wps-state-writer-"));
+  try {
+    const lock = acquireContinuityLock(dir, "wps-c59-state-writer");
+    assert.equal(lock.ok, true, JSON.stringify(lock));
+    const target = statePath(dir);
+    const calls = [];
+    const seen = { present: [] };
+    const written = atomicWriteContinuityState(dir, { schema: "wps-c59-fixture" }, lock, {
+      ...deps,
+      hardenStateFile: (path) => { calls.push(path); seen.present.push(existsSync(path) && readFileSync(path, "utf8").includes("wps-c59-fixture")); return deps.hardenStateFile(path); },
+    });
+    return { written, calls, seen, target };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+const observedAs = (observation) => (path) => assessWindowsPrivatePath(path, { observe: fakeObserver({ [path]: observation }), identity: () => "id-" + Math.random() });
+check("C59 on Windows the State writer hardens exactly the state file after the rename and accepts a secure verdict", () => {
+  const run = writeStateWith({ statePlatform: "win32", hardenStateFile: observedAs(obs([ME], [false])) });
+  assert.equal(run.written.ok, true, JSON.stringify(run.written));
+  assert.deepEqual(run.calls, [run.target]);
+  assert.deepEqual(run.seen.present, [true], "the hardener ran after the rename, on the written file");
+});
+check("C59 on Windows a state file that is not owner-only fails closed after the commit", () => {
+  for (const [name, hardener] of [
+    ["foreign ACE", observedAs(obs([ME, "BUILTIN\\Users"], [false, false]))],
+    ["inherited foreign ACE", observedAs(obs([ME, "BUILTIN\\Users"], [false, true]))],
+    ["foreign owner", observedAs({ ...obs([ME], [false]), owner: "BUILTIN\\Administrators" })],
+    ["unreadable", (path) => assessWindowsPrivatePath(path, { observe: fakeObserver({}), identity: () => "id-" + Math.random() })],
+    ["throwing hardener", () => { throw new Error("boom"); }],
+    ["missing verdict", () => undefined],
+  ]) {
+    const run = writeStateWith({ statePlatform: "win32", hardenStateFile: hardener });
+    assert.equal(run.written.ok, false, name);
+    assert.equal(run.written.committed, true, `${name}: the rename already happened`);
+    assert.equal(run.written.code, "PS-CONTINUITY-COMMITTED-PRIVATE-STATE-NOT-SECURE", name);
+    assert.deepEqual(run.calls, [run.target], name);
+  }
+});
+check("C59 off Windows the State writer never calls the hardener and the write is unchanged", () => {
+  const run = writeStateWith({ statePlatform: "linux", hardenStateFile: () => { throw new Error("must not run"); } });
+  assert.equal(run.written.ok, true, JSON.stringify(run.written));
+  assert.deepEqual(run.calls, []);
+});
+
+if (completionCases.length !== 32) throw new Error("case completion count drift: expected 32, got " + completionCases.length);
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

@@ -14,6 +14,7 @@ import { signatureHandoverPurpose } from "./critical-action-approval-card.mjs";
 import { boundedCopySafeCommandForBash } from "./human-command-render.mjs";
 import { canonical as canonicalIntentJson, createPoApprovalIntent } from "./po-approval-proof.mjs";
 import { own, text } from "./po-human-approval-read.mjs";
+import { awaitSignatureFields } from "./signed-proof-wait.mjs";
 
 export function resolveRepoSignatureLanguage(repoRoot) {
   if (typeof repoRoot !== "string" || repoRoot === "") return "en";
@@ -342,4 +343,16 @@ export function describeRunnerSwitchRebindRequest(record, intentSha256) {
 export function runnerSwitchRebindSignBlock({ root, requestPath }) {
   return renderPoTerminalCommand({ label: "PO signs packet rebind", executable: process.execPath,
     argv: [fileURLToPath(new URL("../scripts/po-human-approval.mjs", import.meta.url)), "sign-intent", "--repo-root", root, "--request", requestPath] }).text;
+}
+
+/**
+ * C72 W4-E3 (B10): a sign-intent request's signing block and its exact wait as ONE pair (awaitSignatureFields, the helper every other signing step prints through).
+ * The proof sit beside the request under the name sign-intent itself writes: `request-` read as `proof-`. `poCommand` stays the bare block the PO's terminal shows.
+ */
+export function signBlockWithWait({ root, requestPath, signBlock }) {
+  return { poCommand: signBlock, ...awaitSignatureFields({ root, proofPath: requestPath.replace("request-", "proof-"), signCommand: signBlock }) };
+}
+
+export function runnerSwitchRebindSignFields({ root, requestPath }) {
+  return signBlockWithWait({ root, requestPath, signBlock: runnerSwitchRebindSignBlock({ root, requestPath }) });
 }

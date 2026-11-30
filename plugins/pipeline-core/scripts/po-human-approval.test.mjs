@@ -8052,3 +8052,42 @@ test("C70-W4: the JSON output itself is unchanged by the line", () => {
   assert.deepEqual(JSON.parse(approvalCli.formatHumanApprovalCliResult(result, { humanFacing: true })), { ok: true, code: result.code, proofPath: "/repo/scratch/p.json" });
 });
 
+// C72 W4-E3 (B10, AC-264 closest accepted): the last two sign-intent printers (the Critic PO exception and the runner-switch rebind) hand over the signing block and its
+// exact wait as ONE pair through awaitSignatureFields, like every other signing step.
+const W4E3_HEX = "0123456789abcdef";
+async function w4e3Pair(libraryFile, fieldsName, requestName, proofName) {
+  const library = await import(libraryFile);
+  assert.equal(typeof library[fieldsName], "function", `${fieldsName} is exported`);
+  const { proofReferenceProblem } = await import("../lib/signed-proof-wait.mjs");
+  const requestPath = `scratch/${requestName}-${W4E3_HEX}.json`;
+  const proofPath = `scratch/${proofName}-${W4E3_HEX}.json`;
+  const fields = library[fieldsName]({ root: "/repo", requestPath });
+  assert.equal(typeof fields.poCommand, "string");
+  assert.ok(fields.poCommand.includes("sign-intent") && fields.poCommand.includes(`${requestName}-${W4E3_HEX}.json`), "the signing block names the request (the copy-safe block wraps the long path, its file name stays whole)");
+  assert.equal(fields.proofPath, proofPath, "the proof path is the request path with request- read as proof-");
+  assert.equal(proofReferenceProblem(fields.proofPath), null);
+  assert.equal(fields.reportBackRequired, false);
+  assert.ok(fields.waitAction.argv.includes("--proof") && fields.waitAction.argv.includes(proofPath), "the wait names the same proof");
+  const signAt = fields.signAndWaitPair.indexOf("sign-intent");
+  const waitAt = fields.signAndWaitPair.indexOf("proof-wait.mjs");
+  assert.ok(signAt >= 0 && waitAt > signAt, "the pair prints the signing command first and its wait after it");
+  assert.ok(fields.signAndWaitPair.includes(proofPath), "the wait line carries the exact proof path");
+  assert.ok(fields.poNow.includes("sign-intent"), "poNow carries the command lines");
+  return fields;
+}
+test("C72-W4E3 B10: the Critic PO exception printer pairs its signing block with the exact wait", async () => {
+  await w4e3Pair("../lib/critic-po-exception-host.mjs", "criticPoExceptionSignFields", "critic-po-exception-request", "critic-po-exception-proof");
+});
+test("C72-W4E3 B10: the runner-switch rebind printer pairs its signing block with the exact wait", async () => {
+  await w4e3Pair("../lib/po-human-approval-core.mjs", "runnerSwitchRebindSignFields", "runner-switch-rebind-request", "runner-switch-rebind-proof");
+});
+test("C72-W4E3 B10: the callers print the pair, never the bare signing block", () => {
+  const read = (relative) => readFileSync(new URL(relative, import.meta.url), "utf8");
+  const finalizer = read("./session-critic-finalizer.mjs");
+  assert.ok(/\.\.\.criticPoExceptionSignFields\(/u.test(finalizer), "the finalizer spreads the Critic PO exception pair");
+  assert.ok(!/poCommand: criticPoExceptionSignBlock\(/u.test(finalizer), "the finalizer no longer prints the bare block");
+  const runnerSwitch = read("../lib/runner-switch.mjs");
+  assert.ok(/runnerSwitchRebindSignFields\(\{ root, requestPath \}\)/u.test(runnerSwitch) && /\.\.\.signFields,/u.test(runnerSwitch), "the runner switch spreads the rebind pair");
+  assert.ok(!/runnerSwitchRebindSignBlock\(/u.test(runnerSwitch), "the runner switch no longer prints the bare block");
+});
+

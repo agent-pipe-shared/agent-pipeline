@@ -20,7 +20,7 @@ import {
   RUNNER_SWITCH_REBIND_REQUEST_SCHEMA,
   createRunnerSwitchRebindRequest,
   describeRunnerSwitchRebindRequest,
-  runnerSwitchRebindSignBlock,
+  runnerSwitchRebindSignFields,
   signaturePurposeForRepo,
 } from "./po-human-approval-core.mjs";
 import { readHumanApprovalMode, verifyAgainstTrustAnchors } from "./critical-human-proof-policy-read.mjs";
@@ -202,7 +202,7 @@ export function prepareRunnerSwitchPacketRebind({ rootDir, packetId, toRunner, t
   writeFileSync(absRequest, `${JSON.stringify(built.request, null, 2)}\n`, { mode: 0o600 });
   const mode = readHumanApprovalMode(root, { legacyKind: "push" }).mode;
   const signaturePurpose = signaturePurposeForRepo(root, RUNNER_SWITCH_REBIND_KIND);
-  const poCommand = mode === "chat" ? null : runnerSwitchRebindSignBlock({ root, requestPath });
+  const signFields = mode === "chat" ? null : runnerSwitchRebindSignFields({ root, requestPath });
   return Object.freeze({
     schema: RUNNER_SWITCH_PREPARE_SCHEMA,
     status: "request-written",
@@ -213,7 +213,7 @@ export function prepareRunnerSwitchPacketRebind({ rootDir, packetId, toRunner, t
     requestPath,
     intentSha256: built.request.intentSha256,
     settledEntryCount: built.request.settledEntries.length,
-    ...(poCommand === null ? {} : { poCommand, signaturePurpose }),
+    ...(signFields === null ? {} : { ...signFields, signaturePurpose }),
   });
 }
 

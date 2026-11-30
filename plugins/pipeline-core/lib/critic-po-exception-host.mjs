@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CRITIC_PO_EXCEPTION_KIND } from "./critic-po-exception.mjs";
 import { renderPoTerminalCommand } from "./copy-safe-command.mjs";
-import { signaturePurposeForRepo } from "./po-human-approval-core.mjs";
+import { signBlockWithWait, signaturePurposeForRepo } from "./po-human-approval-core.mjs";
 import { readCriticalHumanProofPolicy, readHumanApprovalMode } from "./critical-human-proof-policy-read.mjs";
 import { readPrivateApprovals, resolveCriticalApprovalCommonDir, writeCriticalApproval } from "./critical-action-authorization.mjs";
 
@@ -19,6 +19,11 @@ import { readPrivateApprovals, resolveCriticalApprovalCommonDir, writeCriticalAp
 export function criticPoExceptionSignBlock({ root, requestPath }) {
   return renderPoTerminalCommand({ label: "PO signs the Critic PO exception", executable: process.execPath,
     argv: [fileURLToPath(new URL("../scripts/po-human-approval.mjs", import.meta.url)), "sign-intent", "--repo-root", root, "--request", requestPath] }).text;
+}
+
+/** C72 W4-E3 (B10): the signing block (poCommand) and its exact wait as one pair, so the wait cannot be left out. */
+export function criticPoExceptionSignFields({ root, requestPath }) {
+  return signBlockWithWait({ root, requestPath, signBlock: criticPoExceptionSignBlock({ root, requestPath }) });
 }
 
 export function criticPoExceptionSignaturePurpose({ root }) {

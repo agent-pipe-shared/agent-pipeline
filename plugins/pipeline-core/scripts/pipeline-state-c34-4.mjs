@@ -699,8 +699,27 @@ function externalPublicJson(dir, value) {
   } catch { return { ok: false, code: "CRITICAL-PROOF-EXTERNAL-FILE" }; }
 }
 
+/**
+ * C72 W4-E3 (C66): two proof paths are the same path by MEANING, not by spelling. Both must be absolute on `platform`; each is resolved there, and on win32 the
+ * separators are read as separators (resolve does that) and the drive letter is case-folded, so `c:/Users/x/a.json` is `C:\Users\x\a.json`. On POSIX a backslash
+ * stays an ordinary character. `platform` is injected so the Windows answer is provable from either host (pure string logic, no filesystem access).
+ */
+export function proofPathSameMeaning(candidate, expected, platform = process.platform) {
+  const api = platform === "win32" ? win32Path : posixPath;
+  if (typeof candidate !== "string" || typeof expected !== "string" || !api.isAbsolute(candidate) || !api.isAbsolute(expected)) return false;
+  const meaning = (value) => { const resolved = api.resolve(value); return platform === "win32" ? resolved.replace(/^[a-z]:/u, (drive) => drive.toUpperCase()) : resolved; };
+  return meaning(candidate) === meaning(expected);
+}
+
+/** The three proof flags are one set: all three name the expected scratch-mirror path by meaning, or the mirror route is not taken. */
+export function proofFlagsMatchMirror(flags, expected, platform = process.platform) {
+  return proofPathSameMeaning(flags["proof-request"], expected.request, platform)
+    && proofPathSameMeaning(flags["proof-authority"], expected.authority, platform)
+    && proofPathSameMeaning(flags.proof, expected.proof, platform);
+}
+
 function localPushScratchJson(dir, value, expectedPath) {
-  if (typeof value !== "string" || !isAbsolute(value) || resolve(value) !== resolve(expectedPath)) {
+  if (!proofPathSameMeaning(value, expectedPath)) {
     return { ok: false, code: "CRITICAL-PROOF-SCRATCH-PATH" };
   }
   try {
@@ -730,9 +749,7 @@ function localMirrorScratchArtifacts(dir, flags, kind) {
   const common = defaultGitCommonDir(dir);
   if (!common.ok) return null;
   const expected = criticalScratchArtifactPaths(dir, common.path, kind);
-  if (flags["proof-request"] !== expected.request
-    || flags["proof-authority"] !== expected.authority
-    || flags.proof !== expected.proof) return null;
+  if (!proofFlagsMatchMirror(flags, expected)) return null;
   const anchor = repoScopedPushKeyAnchor(dir, common.path);
   if (anchor === null) return { ok: false, code: "CRITICAL-PROOF-LOCAL-ANCHOR-UNAVAILABLE" };
   const request = localPushScratchJson(dir, flags["proof-request"], expected.request);

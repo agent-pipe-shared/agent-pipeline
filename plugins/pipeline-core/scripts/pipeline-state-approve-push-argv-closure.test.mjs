@@ -71,6 +71,46 @@ test("approve-push refuses an argv substituting an unrecognized flag name for a 
   }
 });
 
+// C72 W4-E3 (C57, AC-264 closest accepted): one flag name per concept. Every printed approve command spells the request file `--proof-request`; `--request` is the
+// sign-intent spelling an agent carries over. It is still accepted, read as `--proof-request`, and answered with one pointer line; nothing else about the closed set changes.
+function runCapturingErrors(argv, options) {
+  const errors = [];
+  const original = console.error;
+  console.error = (...parts) => { errors.push(parts.join(" ")); };
+  try { return { code: run(argv, options), errors }; } finally { console.error = original; }
+}
+const PROOF_ARGS = ["--proof-authority", "authority.json", "--proof", "proof.json"];
+const APPROVE_BASE = ["approve-push", "--by", "po-test", "--remote", "origin", "--destination", "refs/heads/main"];
+
+test("approve-push reads --request as --proof-request and says so in one line", () => {
+  const dir = freshDir("request-alias");
+  try {
+    const options = { dir, now: FIXED_NOW, gitHead: FIXED_GIT_HEAD };
+    const canonical = runCapturingErrors([...APPROVE_BASE, "--proof-request", "request.json", ...PROOF_ARGS], options);
+    const aliased = runCapturingErrors([...APPROVE_BASE, "--request", "request.json", ...PROOF_ARGS], options);
+    const pointers = aliased.errors.filter((line) => /--request/u.test(line) && /--proof-request/u.test(line));
+    assert.equal(pointers.length, 1, `exactly one pointer line: ${JSON.stringify(aliased.errors)}`);
+    assert.ok(!pointers[0].includes("\n"), "the pointer is one line");
+    assert.equal(aliased.code, canonical.code, "the alias behaves as the canonical spelling");
+    const stable = (lines) => lines.map((line) => line.replace(/Elapsed: \d+ ms\./u, "Elapsed."));
+    assert.deepEqual(stable(aliased.errors.filter((line) => line !== pointers[0])), stable(canonical.errors), "nothing but the pointer differs");
+    assert.deepEqual(canonical.errors.filter((line) => /read as --proof-request/u.test(line)), [], "the canonical spelling prints no pointer");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("approve-push does not rewrite --request when --proof-request is also given, so the closed set still refuses the unknown name", () => {
+  const dir = freshDir("request-both");
+  try {
+    const both = runCapturingErrors([...APPROVE_BASE, "--proof-request", "request.json", "--request", "other.json", ...PROOF_ARGS], { dir, now: FIXED_NOW, gitHead: FIXED_GIT_HEAD });
+    assert.equal(both.code, 2);
+    assert.deepEqual(both.errors.filter((line) => /read as --proof-request/u.test(line)), [], "no pointer: nothing was rewritten");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("approve-push refuses a duplicated flag even when every declared name is present", () => {
   const dir = freshDir("dup-flag");
   try {

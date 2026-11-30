@@ -29,6 +29,7 @@ import { acceptedContractFile, checkPoGateAuthority, physicalRebindFile, sha256B
 import { SHA256_RE, defaultGitCandidate, defaultGitHead, designWorkflowGitCandidate, readDesignApprovalInputs, readPhysicalScratchJson } from "../lib/pipeline-state-plan-approval-core.mjs";
 import { claimStateAuthorityOwner } from "../lib/pipeline-state-authority-owner-slot.mjs";
 import { getOwnedStateAuthorityCompanionContextHandle, isOwnedStateAuthorityCompanionWriteHandle, isStateAuthorityEntry, isStateCompanionEntry, isStateCompanionResultSelectedOnlyEntry, isStateDirectWithoutOwningContextEntry, observeStateAuthorityCompanionWriteTerminal, openStateAuthorityOwnerPort, refuseWhileStateOperationInFlight, stateAuthorityEntryFor, stateAuthorityFailure, stateCataloguePresent, stateCompanionImage, statePushEqual } from "../lib/pipeline-state-authority-core.mjs";
+import { hardenWindowsPrivateFile } from "../lib/windows-private-state.mjs";
 import { LEGACY_WRITER_LOCK_TOKEN, LOCK_TOKEN_RE, acquireContinuityLock, continuityLockPath, inspectOwnedContinuityStateWriterLock, parseLockRecord, replaceFdContents, safeUnlink, stateDirectory, syncDirectory } from "../lib/pipeline-state-authority-lock-core.mjs";
 import { CONTINUITY_SUBCOMMANDS, PIPELINE_STATE_COMMANDS, PUBLICATION_SUBCOMMANDS, exactObjectKeys, psFacadeOps, readStateRaw } from "./pipeline-state-c34-1.mjs";
 import { assertContinuityLockOwned, sameJson, statePhaseProjectionMarker, syncStatePhaseMarker } from "./pipeline-state-c34-2.mjs";
@@ -316,6 +317,7 @@ export function retireDeadCalibrationContinuityLock({dir,ownerPid,sourceBoundary
     return true;
   } catch { return false; }
 }
+function stateFileIsPrivate(harden, target) { try { return harden(target)?.status === "secure"; } catch { return false; } }
 export function atomicWriteContinuityState(dir, state, lock, deps = {}) {
   const target = statePath(dir);
   const tmp = `${target}.tmp.${lock.ownerNonce}`;
@@ -333,6 +335,8 @@ export function atomicWriteContinuityState(dir, state, lock, deps = {}) {
     if (!assertContinuityLockOwned(lock)) return { ok: false, code: "PS-CONTINUITY-LOCK-OWNERSHIP" };
     (deps.renameSync ?? renameSync)(tmp, target);
     renamed = true;
+    // C72 W4-E3 (C59): the rename keeps the temporary file's inherited ACL, so on Windows the state file itself is hardened here and the write fails closed (committed, not secure) unless it is owner-only.
+    if ((deps.statePlatform ?? process.platform) === "win32" && !stateFileIsPrivate(deps.hardenStateFile ?? hardenWindowsPrivateFile, target)) return { ok: false, committed: true, code: "PS-CONTINUITY-COMMITTED-PRIVATE-STATE-NOT-SECURE" };
     const frame=stateAuthorityPort().current();
     if(frame?.sub === "afk-project" && frame.sourceDefaults && frame.executingCompanion
         && !Object.hasOwn(deps,"renameSync") && !Object.hasOwn(deps,"replaceStateFdContents")
@@ -679,7 +683,14 @@ function stateAuthorityOwnerRefusalCauseAndRepair(error) {
   return `Cause: ${cause}: ${STATE_AUTHORITY_OWNER_CLAIM_WHY[cause]}, so this plugin installation or runtime loaded the State writer in an unsupported way (a second copy, a custom loader or preload) and it takes no State route. ` +
     "Repair: refresh the plugin installation with `claude plugin update pipeline-core@agent-pipeline-local --scope user` (the Claude local-marketplace install; other installs and the steps: docs/claude-local-plugin-development.md, \"Update an existing local build\"), restart the session, and run the command again without a second copy, a custom loader or preload. Nothing was written.";
 }
+// C72 W4-E3 (C57): one flag name per concept. Every printed approve command spells the request file `--proof-request`; the sign-intent spelling `--request` is still accepted, read as that name and answered with one pointer line.
+function canonicalProofRequestFlag(argv) {
+  if (!argv.includes("--request") || argv.includes("--proof-request") || !(argv.includes("--proof-authority") || argv.includes("--proof"))) return argv;
+  console.error("--request is read as --proof-request (the name every approve command prints); use --proof-request next time.");
+  return argv.map((arg) => (arg === "--request" ? "--proof-request" : arg));
+}
 export function run(argv = process.argv.slice(2), deps = {}) {
+  argv = canonicalProofRequestFlag(argv);
   const sub = argv[0];
   if (!WRITER_COMMIT_COMMANDS.has(sub)) return runPipelineState(argv, deps);
   if (argv.slice(1).some((arg) => arg === "--help" || arg === "-h")) return runPipelineState(argv, deps);
