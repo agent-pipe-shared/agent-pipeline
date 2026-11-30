@@ -86,7 +86,8 @@ const byFindingId = (a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 export function regionBlobAt(projectDir, tree, path) {
   if (typeof projectDir !== "string" || projectDir === "" || !OID.test(tree ?? "") || typeof path !== "string" || path === "" || path.includes("\0")
     || path.startsWith("-") || path.startsWith("/") || path.split("/").some((part) => part === "" || part === "." || part === "..")) return null;
-  const run = spawnSync("git", ["-C", projectDir, "rev-parse", "--verify", "--quiet", `${tree}:${path}`], { encoding: "utf8", shell: false, timeout: 10_000 });
+  // C72 W6-RC2: stdin is closed (`ignore`) without importing lib/sync-process.mjs, whose closure holds filesystem-write APIs (this module has none, see the header); a native git needs no output files.
+  const run = spawnSync("git", ["-C", projectDir, "rev-parse", "--verify", "--quiet", `${tree}:${path}`], { encoding: "utf8", shell: false, stdio: ["ignore", "pipe", "pipe"], timeout: 10_000 });
   const blob = run.status === 0 ? String(run.stdout).trim() : "";
   return OID.test(blob) ? blob : null;
 }

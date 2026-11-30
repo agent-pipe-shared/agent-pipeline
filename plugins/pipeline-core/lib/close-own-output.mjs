@@ -5,8 +5,8 @@
 // close (B23, B29) and the open minors of every Critic round (C70). Pure functions over injected seams; the close keeps every decision of what a stop says.
 import { existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { spawnSyncClosed } from "./sync-process.mjs";
 import { minorsFromVerdictFindings, recordOpenMinors, writeMinorBacklogItems } from "./open-minors.mjs";
 import { securityTriageVerdict } from "./security-completeness-gate.mjs";
 
@@ -31,7 +31,7 @@ export const identityDriftIn = (out) => {
  */
 export function withIdentityDriftHeal(runner, { root, repairScript = REPAIR_SCRIPT, repairRun = null, timeoutMs = DRIFT_REPAIR_TIMEOUT_MS } = {}) {
   let healed = false;
-  const run = repairRun ?? ((executable, argv, options) => spawnSync(executable, argv, { cwd: root, encoding: "utf8", shell: false, env: { ...process.env, CLAUDE_PROJECT_DIR: root }, ...options }));
+  const run = repairRun ?? ((executable, argv, options) => spawnSyncClosed(executable, argv, { cwd: root, encoding: "utf8", shell: false, outputThroughFiles: true, env: { ...process.env, CLAUDE_PROJECT_DIR: root }, ...options }));
   return (executable, argv) => {
     const out = runner(executable, argv);
     if (healed || !identityDriftIn(out)) return out;

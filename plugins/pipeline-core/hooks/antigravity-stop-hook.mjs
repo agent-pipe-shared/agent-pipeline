@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: SUL-1.0
 
 /** Translate provider-neutral stop suggestions into Antigravity Stop decisions. */
-import { spawnSync } from "node:child_process";
+import { spawnSyncClosed } from "../lib/sync-process.mjs";
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -46,7 +46,8 @@ try {
 if (!observeGovernanceScope({ rootDir: projectRoot }).requiresEnforcement) { process.stdout.write("{}\n"); process.exit(0); }
 
 try {
-  const result = spawnSync(process.execPath, [STOP_SUGGEST], {
+  const result = spawnSyncClosed(process.execPath, [STOP_SUGGEST], {
+    outputThroughFiles: true,
 
     cwd: projectRoot,
     // C66 WP-4: stop-suggest reads the fan-out ledger of THIS runner; its one continuation (an unwaited Goldfish dispatch) reaches the agent
@@ -69,7 +70,8 @@ try {
 // C72 W2-E (B10): the same stop check the Claude and Codex Stop events run (hooks/proof-wait-stop-check.mjs): a signing command shown to the PO and no wait started after it. Whether this Stop event can hold a turn is not
 // established, so the instruction reaches the agent as stderr text, once per pending proof, and stdout stays `{}`.
 try {
-  const check = spawnSync(process.execPath, [PROOF_WAIT_STOP_CHECK, "--runner", "antigravity"], {
+  const check = spawnSyncClosed(process.execPath, [PROOF_WAIT_STOP_CHECK, "--runner", "antigravity"], {
+    outputThroughFiles: true,
     cwd: projectRoot,
     env: { ...process.env, CLAUDE_PROJECT_DIR: projectRoot },
     encoding: "utf8",

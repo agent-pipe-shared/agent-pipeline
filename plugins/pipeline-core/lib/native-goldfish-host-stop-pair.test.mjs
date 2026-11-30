@@ -624,6 +624,17 @@ const cases = [
     } finally { writeFileSync(join(dir, "release"), "1"); await exited; holder.kill(); rmSync(dir, { recursive: true, force: true }); }
     assert.ok(repository.commonDir.length > 0);
   }) },
+  // C72 W6-RC2 (AC-264 is the closest existing accepted criterion; placed here because case ids stay in ascending order): the heal sentence of the unrecorded sibling commit names the targeted repairs of THAT sibling before the registry-wide heal. A fixed result, no real concurrency; it sits next to NGSP9F in meaning (NGSP9F pins the sentence "Recover that sibling first" through two real stops).
+  { id: "W6RC2-HEAL", name: "C72 W6-RC2: the heal sentence of native-concurrent-sibling-commit-unrecorded names the recovery plan and retire-settled-members --dispatch-id of the named sibling, both before the registry-wide heal", run: () => {
+    const siblingId = "C72-SIBLING-ONE";
+    const message = nativeGoldfishHookMessage({ status: "failed", code: "NGHF-COMMIT-EXCEPTION", dispatchId: "C72-SECOND", detail: { reason: "native-concurrent-sibling-commit-unrecorded", errorMessage: `HEAD was moved by sibling ${siblingId} commit 0123456789abcdef` } }, { root: "/project" });
+    const recover = message.indexOf(`goldfish-host-commit-recover.mjs plan --root <root> --dispatch-id ${siblingId} `);
+    const retire = message.indexOf(`session-authority-repair.mjs retire-settled-members --root <root> --reason "<why>" --dispatch-id ${siblingId}`);
+    const heal = message.indexOf("routine-repair.mjs run heal");
+    assert.ok(recover >= 0 && retire > recover && heal > retire, `the sentence names the recovery, then the retire, then the registry-wide heal, in that order: ${message}`);
+    assert.match(message, /Recover that sibling first/u, message);
+    assert.match(message, new RegExp(`host commit of ${siblingId} \\(host commit 0123456789abcdef\\)`, "u"), message);
+  } },
 ];
 
 const fd =process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined

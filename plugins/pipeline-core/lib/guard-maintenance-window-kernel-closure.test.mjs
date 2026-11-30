@@ -210,7 +210,10 @@ const DYNAMIC_IMPORT_EDGES = {
       "./guard-testpath.mjs", "./guard-devplan.mjs", "./guard-onboarding-consent-lock.mjs", "./guard-el01-tripwire.mjs",
       "./guard-gate-strength.mjs", "./guard-worktree-isolation.mjs", "./guard-git.mjs", "./guard-push.mjs", "./guard-dispatch.mjs",
     ],
-  }],
+  }, "../lib/governance-scope.mjs", "../lib/authority-trace-hook.mjs"],
+  // C72 W6-RC2: the host-observed model store, the worktree lifecycle and the Windows worktree hardening are loaded on demand by the Antigravity native Goldfish
+  // helper (static imports would put write-capable modules into the closure of the guard); each literal dynamic import is one site.
+  "plugins/pipeline-core/lib/agy-native-goldfish.mjs": ["./agy-host-observed-store.mjs", "./worktree-lifecycle.mjs", "./windows-worktree-hardening.mjs"],
   // C71 R3a: three guards the dispatcher now loads have one literal dynamic import each: the opt-in authority trace (worktree-isolation), the held-author step of the
   // git guard, and the signed-push authorization its support module loads on demand.
   "plugins/pipeline-core/hooks/guard-worktree-isolation.mjs": ["../lib/authority-trace-hook.mjs"],

@@ -3,7 +3,7 @@
 
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { spawnSyncClosed } from "../lib/sync-process.mjs";
 import { createAcceptedDeliveryContractEnvelope, prepareAcceptedContractCapture } from "../lib/critic-accepted-contract.mjs";
 import { runbookLine } from "../lib/runbook-link.mjs";
 import { dirname, join, posix as posixPath } from "node:path";
@@ -43,7 +43,7 @@ import { acceptedContractPolicyBinding, approveDesignSubmittedPlan, checkPrdFram
 const PLAIN_WORD = /^[A-Za-z0-9_@%+=:,./<>-]+$/u;
 const shellWord = (value, platform = process.platform) => PLAIN_WORD.test(value) ? value : platform === "win32" ? `'${value.replaceAll("'", "''")}'` : `'${value.replaceAll("'", "'\\''")}'`;
 function readRepairInspect(dir, script) {
-  const ran = spawnSync(process.execPath, [script, "inspect", "--root", dir], { encoding: "utf8", shell: false, timeout: 15000, maxBuffer: 4 * 1024 * 1024 });
+  const ran = spawnSyncClosed(process.execPath, [script, "inspect", "--root", dir], { encoding: "utf8", shell: false, outputThroughFiles: true, timeout: 15000, maxBuffer: 4 * 1024 * 1024 });
   try { return JSON.parse(String(ran.stdout ?? "").trim().split("\n").pop()); } catch { return null; }
 }
 /** The repair commands of a State authority refusal, quoted; `nothingFound` is true only when `inspect` was read and its `next` list is empty (then no heal hint is printed). */
@@ -94,7 +94,7 @@ export function ignoredLockfileWarning(dir) {
     const manifest = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
     if (Object.keys({ ...manifest.dependencies, ...manifest.devDependencies }).length === 0) return null;
     const file = { npm: "package-lock.json", yarn: "yarn.lock", pnpm: "pnpm-lock.yaml", bun: "bun.lock" }[/^(npm|yarn|pnpm|bun)@/u.exec(manifest.packageManager ?? "")?.[1] ?? "npm"];
-    const ran = spawnSync("git", ["-C", dir, "check-ignore", "-v", "--", file], { encoding: "utf8", shell: false, timeout: 8000 });
+    const ran = spawnSyncClosed("git", ["-C", dir, "check-ignore", "-v", "--", file], { encoding: "utf8", shell: false, timeout: 8000 });
     const hit = ran.status === 0 ? /^(.+?):(\d+):/u.exec(ran.stdout) : null;
     return hit ? `Warning: ${file} is ignored by ${hit[1]}:${hit[2]}; the dependency install and the SBOM at the close need it tracked, so remove that .gitignore line and commit ${file}.` : null;
   } catch { return null; }

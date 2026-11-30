@@ -2,7 +2,7 @@
 // Guard module "dispatch-briefing-support-2" (layer 1), split out of dispatch-briefing.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { spawnSyncClosed } from "../lib/sync-process.mjs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readSettledPendingPreview } from "../lib/routine-repair.mjs";
@@ -420,7 +420,7 @@ export function generateDispatchBinding(options, deps = {}) {
   if (settledPreview !== null && (settledPreview.settledCount > 0 || leavingEntries.length > 0)) {
     const argv = ["node", fileURLToPath(new URL("./routine-repair.mjs", import.meta.url)), "run", "heal", "--root", root, "--reason", "retire settled pending states before dispatch"];
     // C72 W2-RT1 (C20): a build (never the read-only probe) retires settled pending states itself when no other dispatch runs; it was a manual pre-step before every worker.
-    const healer = deps.softRefusals === undefined && others.length === 0 ? (deps.healSettled ?? (deps.settledPending === undefined ? (command) => spawnSync(command[0] === "node" ? process.execPath : command[0], command.slice(1), { encoding: "utf8", shell: false, timeout: 170000 }) : null)) : null;
+    const healer = deps.softRefusals === undefined && others.length === 0 ? (deps.healSettled ?? (deps.settledPending === undefined ? (command) => spawnSyncClosed(command[0] === "node" ? process.execPath : command[0], command.slice(1), { encoding: "utf8", shell: false, outputThroughFiles: true, timeout: 170000 }) : null)) : null;
     let healed = false;
     if (healer !== null) { try { healed = healer(argv)?.status === 0; } catch { healed = false; } }
     if (healed) warnings.push({ code: "DBG-SETTLED-PENDING-HEALED", message: `${settledPreview.settledCount} settled pending states and ${leavingEntries.length} stop-failure record(s) of settled dispatches were retired by this build (routine-repair run heal); nothing is left to run before dispatching` });

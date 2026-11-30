@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: SUL-1.0
-import { spawnSync } from "node:child_process";
+import { spawnSyncClosed } from "./sync-process.mjs";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
@@ -25,7 +25,7 @@ const OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 function fail(code, message = code) { const error = new Error(message === code ? code : `${code}: ${message}`); error.code = code; throw error; }
 
 function git(root, args) {
-  const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 10000 });
+  const result = spawnSyncClosed("git", ["-C", root, ...args], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 10000 });
   if (result.error || result.status !== 0) fail("CDI-GIT");
   return result.stdout;
 }
@@ -38,7 +38,7 @@ function git(root, args) {
 export function commitEvidencePaths({ root, paths, messagePath }) {
   const relative = (path) => typeof path === "string" && path !== "" && !path.startsWith("-") && !path.startsWith("/") && !/^[A-Za-z]:/u.test(path) && !path.split(/[\\/]/u).includes("..");
   if (!Array.isArray(paths) || paths.length === 0 || !paths.every(relative) || !relative(messagePath)) return { ok: false, detail: "the commit paths and the message file must be repository-relative" };
-  const run = (args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 60000 });
+  const run = (args) => spawnSyncClosed("git", ["-C", root, ...args], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 60000 });
   for (const args of [["add", "-f", "--", ...paths], ["commit", "-F", messagePath, "--", ...paths]]) {
     const done = run(args);
     if (done.error || done.status !== 0) return { ok: false, detail: String(done.error?.message ?? (done.stderr || done.stdout)).trim().slice(0, 400) };
