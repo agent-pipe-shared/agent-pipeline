@@ -291,6 +291,17 @@ function executableName(token) {
   return String(token).split(/[\\/]/u).pop().toLowerCase();
 }
 
+// C72 W2-E (C30): one plain `git [-C <path>] <read-only subcommand> ...` command, nothing composed, no `-c` (an alias could hide a push). A composed command keeps the push route, because it may carry one.
+const READ_ONLY_GIT_SUBCOMMANDS = new Set(["rev-parse", "cat-file", "log", "show", "diff", "diff-tree", "grep", "ls-tree", "ls-files", "status", "describe", "rev-list", "merge-base", "show-ref", "for-each-ref", "blame", "name-rev", "shortlog"]);
+function isPlainReadOnlyGit(command) {
+  if (/&&|\|\||[;|\n\r`<>]|\$\(/u.test(stripQuotedSegments(command))) return false;
+  const tokens = tokenizeArgv(command);
+  if (tokens.length < 2 || !["git", "git.exe"].includes(executableName(tokens[0]))) return false;
+  let index = 1;
+  while (tokens[index] === "-C") index += 2;
+  return READ_ONLY_GIT_SUBCOMMANDS.has(String(tokens[index] ?? "").toLowerCase());
+}
+
 /**
  * pushRecoveryTarget(command) -- which recovery a DENIED push should be pointed at.
  * Returns `{ kind: "main" }`, `{ kind: "branch", remote, destination }`, or
@@ -472,8 +483,9 @@ export function recoveryRoute(code, toolName, toolInput, paths = [], context = {
       },
     };
   }
+  // C72 W2-E (C30): commandIsGitPush answers "could this be a push" and is fail-closed on shapes it cannot read (braces of `^{tree}`, quotes); a plain read-only git command is no push, and the push recovery route is never printed for it.
   const deniedPushCommand = commandIsGitPush(command);
-  if (code === "HGO-PUBLICATION-REQUIRED" || deniedPushCommand) {
+  if ((code === "HGO-PUBLICATION-REQUIRED" || deniedPushCommand) && !isPlainReadOnlyGit(command)) {
     // Classify ONLY when the denied command is itself a push. A publication-authority
     // denial whose command is not a push at all (a release alias) never named a
     // destination, so there is nothing to read and the fixed publication route -- which

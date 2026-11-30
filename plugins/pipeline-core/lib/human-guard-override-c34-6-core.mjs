@@ -565,7 +565,8 @@ export function indexHumanGuardOverrideSelection({rootDir,pluginRoot,requestSha2
   const persisted = readPersistedPlan(paths,requestSha256,authorSourceRoot);
   if (persisted === null || persisted.planSha256 !== planSha256) fail("HGO-PLAN", "disclosure requires the exact persisted plan");
   const request = validatedRequest(paths,requestSha256); const refreeze = {scriptPath,root:repo.root,requestSha256};
-  assertRequestNotExpired(request,repo,nowMs,refreeze);
+  // C72 W2-E (B8): a refrozen plan carries its own, later window (refreeze deliberately outlives the request's frozen expiry), so the request's own expiry is judged through the plan's window; the root check stays.
+  assertRequestNotExpired(Date.parse(persisted.expiresAt) > Date.parse(request.expiresAt) ? { ...request, expiresAt: persisted.expiresAt } : request,repo,nowMs,refreeze);
   try { assertPlanNotExpired(persisted,nowMs); } catch (error) { if (error?.code === "HGO-EXPIRED") fail("HGO-EXPIRED", `${error.message}${refreezeInstruction(refreeze)}`); throw error; }
   const planned = buildPlanResult(persisted,scriptPath);
   const prepared = prepareHumanGuardOverrideAuthorization({rootDir,pluginRoot,requestSha256,planSha256,reason:HGO_SIGNATURE_REASON,nowMs,spawn,scriptPath,authorSourceRoot});

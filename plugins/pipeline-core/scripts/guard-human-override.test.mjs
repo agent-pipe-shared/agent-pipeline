@@ -834,6 +834,72 @@ test("SIG-A1 prepare-for-signature names the full proof path in the agent channe
   }
 });
 
+// C72 W2-E (B8 rest; AC-264 is the closest existing accepted criterion, Spec unchanged): the PO is told BEFORE signing, on the channel the PO reads, that the window is 30 minutes and what happens when it runs out.
+test("C72 W2-E B8: the operator block says the 30-minute window and its end before the signing command, and that a lapsed window is reopened by the agent", () => {
+  const root = fixture();
+  try {
+    const recorded = recordHumanGuardDenial({
+      rootDir: root, pluginRoot: PLUGIN_ROOT, toolName: "Write",
+      toolInput: { file_path: "notes.md", content: "window notice" },
+      denials: [{ guard: "guard-testpath.mjs", reason: "TP-3: fixture" }],
+    });
+    const captured = io();
+    assert.equal(main(["prepare-for-signature", "--repo", root, "--request-sha256", recorded.requestSha256], captured, { proofDirectory: SYNTHETIC_PROOF_DIRECTORY }), 0, captured.stderr);
+    const value = JSON.parse(captured.stdout);
+    const window = captured.stderr.indexOf("30 minutes");
+    assert.ok(window >= 0, captured.stderr);
+    assert.ok(window < captured.stderr.indexOf("Step: sign-intent"), "the window is said before the signing command");
+    assert.ok(captured.stderr.includes(value.expiresAt), "the end of the window is named");
+    assert.match(captured.stderr, /opens a new window[^.]*sign again/u, "what happens when it runs out");
+    assert.ok(!captured.stderr.includes(SYNTHETIC_PROOF_DIRECTORY), "the operator block still never names the key directory");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("C72 W2-E B8: a lapsed window is refrozen by the agent's own command and said so: prepare-for-signature continues on the new window, authorize-by-signature stops and arms nothing", () => {
+  const root = fixture();
+  const proofRoot = externalDir();
+  try {
+    const past = Date.now() - 3_600_000;
+    const recorded = recordHumanGuardDenial({
+      rootDir: root, pluginRoot: PLUGIN_ROOT, toolName: "Write", toolInput: { file_path: "notes.md", content: "lapsed window" },
+      denials: [{ guard: "guard-testpath.mjs", reason: "TP-3: fixture" }], nowMs: past, ttlMs: 2000,
+    });
+    assert.equal(recorded.status, "planned");
+    const plan = planHumanGuardOverride({ rootDir: root, pluginRoot: PLUGIN_ROOT, requestSha256: recorded.requestSha256, nowMs: past + 500, scriptPath: SCRIPT });
+    // authorize-by-signature meets the lapsed window: refrozen, said, exit 2, nothing armed.
+    const proofPath = join(proofRoot, "proof.json");
+    writeFileSync(proofPath, JSON.stringify({ schema: PO_APPROVAL_PROOF_SCHEMA }));
+    const stopped = io();
+    assert.equal(main(["authorize-by-signature", "--repo", root, "--request-sha256", recorded.requestSha256, "--plan-sha256", plan.planSha256, "--proof", proofPath], stopped), 2);
+    assert.match(stopped.stderr, /HGO-EXPIRED: the signing window had closed\. The request was kept and refrozen with the same action: new window until \S+, new planSha256 [a-f0-9]{64}\. The earlier signature stays unusable; the PO signs the new request\./u);
+    assert.match(stopped.stderr, /Next: run prepare-for-signature again/u);
+    assert.equal(stopped.stdout, "", "nothing was armed or printed as a result");
+    // The refrozen request prepares on its new window (the first command's own refreeze is the one the second one uses).
+    const again = io();
+    assert.equal(main(["prepare-for-signature", "--repo", root, "--request-sha256", recorded.requestSha256], again, { proofDirectory: SYNTHETIC_PROOF_DIRECTORY }), 0, again.stderr);
+    const value = JSON.parse(again.stdout);
+    assert.equal(value.status, "prepared");
+    assert.notEqual(value.planSha256, plan.planSha256, "a new plan: the earlier signature cannot be used on it");
+    assert.ok(Date.parse(value.expiresAt) > Date.now(), "a window of its own");
+    // A second lapsed request met by prepare-for-signature itself: the command refreezes it, says so, and goes on to the signing command of the new window.
+    const second = recordHumanGuardDenial({
+      rootDir: root, pluginRoot: PLUGIN_ROOT, toolName: "Write", toolInput: { file_path: "notes.md", content: "lapsed window, prepare" },
+      denials: [{ guard: "guard-testpath.mjs", reason: "TP-3: fixture" }], nowMs: past, ttlMs: 2000,
+    });
+    const secondPlan = planHumanGuardOverride({ rootDir: root, pluginRoot: PLUGIN_ROOT, requestSha256: second.requestSha256, nowMs: past + 500, scriptPath: SCRIPT });
+    const prepared = io();
+    assert.equal(main(["prepare-for-signature", "--repo", root, "--request-sha256", second.requestSha256], prepared, { proofDirectory: SYNTHETIC_PROOF_DIRECTORY }), 0, prepared.stderr);
+    assert.match(prepared.stderr, /HGO-EXPIRED: the signing window had closed\. The request was kept and refrozen with the same action/u);
+    assert.match(prepared.stderr, /Sign within \d+ minutes/u, "and then the signing command of the new window, with its window said first");
+    assert.notEqual(JSON.parse(prepared.stdout).planSha256, secondPlan.planSha256);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(proofRoot, { recursive: true, force: true });
+  }
+});
+
 test("SIG-A2 the operator hand-off is one command with no placeholder anywhere, and the import is a separate agent action", () => {
   const root = fixture();
   try {

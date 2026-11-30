@@ -66,6 +66,12 @@ function lifecycleReceiptDigest(directory, id) {
   catch { return null; }
 }
 
+/** C72 W2-E (D-B8): the consumed Critic packet a lifecycle receipt is bound to (32 hex), or null; it keys the lineage carry when the round has no acceptance record of its own. */
+function lifecycleReceiptPacketId(directory, id) {
+  try { const packetId = JSON.parse(readFileSync(join(directory, `${id}.json`), "utf8"))?.critic?.packetId; return /^[a-f0-9]{32}$/u.test(packetId ?? "") ? packetId : null; }
+  catch { return null; }
+}
+
 export function inspectCriticBoundVerify({ repoRoot = null, gitCommonDir, head, tree, worktreeState,
   evidencePath = "evidence/verify-latest.json", evidence, requireClean = true,
   readLifecycle = readCriticVerifyLifecycle, residualAuthorizeFn } = {}) {
@@ -103,8 +109,11 @@ export function inspectCriticBoundVerify({ repoRoot = null, gitCommonDir, head, 
     try {
       // N22: the acceptance is read from the private record of THIS lifecycle receipt's Critic receipt.
       const digest = lifecycleReceiptDigest(directory, id);
-      const residualDeps = digest === null ? null : loadResidualAcceptanceDeps({ gitCommonDir, projectDir: repoRoot,
-        criticReceiptSha256: digest, ...(residualAuthorizeFn === undefined ? {} : { authorizeFn: residualAuthorizeFn }) });
+      const residualDeps = digest === null ? null : (loadResidualAcceptanceDeps({ gitCommonDir, projectDir: repoRoot,
+        criticReceiptSha256: digest, ...(residualAuthorizeFn === undefined ? {} : { authorizeFn: residualAuthorizeFn }) })
+        // C72 W2-E (D-B8): a round without a record of its own may be covered by an earlier acceptance along the finding lineage.
+        ?? (lifecycleReceiptPacketId(directory, id) === null ? null : loadResidualAcceptanceDepsForPacket({ gitCommonDir, projectDir: repoRoot, criticPacketId: lifecycleReceiptPacketId(directory, id),
+          ...(residualAuthorizeFn === undefined ? {} : { authorizeFn: residualAuthorizeFn }) })));
       const lifecycle = residualDeps === null ? readLifecycle({ repoRoot, gitCommonDir, id, candidate, evidencePath, evidence })
         : readLifecycle({ repoRoot, gitCommonDir, id, candidate, evidencePath, evidence }, residualDeps);
       // AC-108: a Critic review carried across later commits names the original reviewed commit and the passed-over commits (readback).

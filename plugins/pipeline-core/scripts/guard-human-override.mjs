@@ -182,6 +182,16 @@ export async function observeProofDirectory(rest) {
   }
 }
 
+/** C72 W2-E (B8): refreeze the request a command named after its window lapsed; the refrozen result, or null when it cannot be refrozen (the original refusal then stands). Never throws. */
+function refreezeAfterExpiry(rest) {
+  try {
+    const parsed = flags(rest);
+    if (!parsed || typeof parsed.repo !== "string" || !SHA256.test(parsed["request-sha256"] ?? "")) return null;
+    const result = refreezeHumanGuardOverridePlan({ rootDir: parsed.repo, pluginRoot: PLUGIN_ROOT, requestSha256: parsed["request-sha256"], authorSourceRoot: parsed["author-source-root"] ?? null });
+    return result?.status === "refrozen" ? result : null;
+  } catch { return null; }
+}
+
 /** The process-entry observation of the environment readiness report for one repository; never throws. */
 async function observeEnvironmentReadiness(rest) {
   try {
@@ -519,7 +529,9 @@ export function main(argv = process.argv.slice(2), io = {}, options = {}) {
       // within the copy-safe bound no matter how long the key directory path is.
       const purposeLines = signatureHandoverPurpose({ kind: "guard-override", language: (() => { try { for (const r of [".agent-pipeline/pipeline-state.json", ".claude/pipeline-state.json"]) { const p = resolve(parsed.repo, r); if (existsSync(p)) { const v = JSON.parse(readFileSync(p, "utf8"))?.continuity?.runtime?.humanFacingLanguage; if (v === "de" || v === "en") return v; } } } catch {} return "en"; })() }).lines.join("\n");
       write(hasReadiness ? `${JSON.stringify(output)}\n` : `${JSON.stringify(output, null, 2)}\n`);
-      writeError(`${signIntent}\n\n${purposeLines}\n\nThis is the only command you run.\nThe agent imports the signed proof itself:\nit runs authorizeBySignatureCommand of the JSON output.\n`);
+      // C72 W2-E (B8): the window is said on the channel the PO reads, before the command; if it runs out the agent reopens it (refreeze-plan) and a fresh signature is needed.
+      const windowMinutes = Math.max(0, Math.ceil((Date.parse(prepared.expiresAt) - Date.now()) / 60_000));
+      writeError(`Sign within ${windowMinutes} minutes (the window ends ${prepared.expiresAt}).\nIf it runs out, the agent opens a new window; you sign again.\n\n${signIntent}\n\n${purposeLines}\n\nThis is the only command you run.\nThe agent imports the signed proof itself:\nit runs authorizeBySignatureCommand of the JSON output.\n`);
       return 0;
     }
     if (command === "refreeze-plan") {
@@ -615,6 +627,17 @@ export function main(argv = process.argv.slice(2), io = {}, options = {}) {
     throw new Error(usage());
   } catch (error) {
     const code = error instanceof HumanGuardOverrideError ? error.code : "HGO-USAGE";
+    // C72 W2-E (B8): a lapsed window is not discarded. The agent's own command refreezes the request (a new window for the same action; a fresh signature is still required, the earlier one stays unusable) and says so;
+    // prepare-for-signature then continues once on the new window, authorize-by-signature stops (the proof it was given signed the old window).
+    if (code === "HGO-EXPIRED" && options.refrozenOnce !== true && ["prepare-for-signature", "authorize-by-signature"].includes(command)) {
+      const refrozen = refreezeAfterExpiry(rest);
+      if (refrozen !== null) {
+        writeError(`HGO-EXPIRED: the signing window had closed. The request was kept and refrozen with the same action: new window until ${refrozen.expiresAt}, new planSha256 ${refrozen.planSha256}. The earlier signature stays unusable; the PO signs the new request.\n`);
+        if (command === "prepare-for-signature") return main(argv, io, { ...options, refrozenOnce: true });
+        writeError("Next: run prepare-for-signature again and hand the PO its new signing command.\n");
+        return 2;
+      }
+    }
     // T90-F2 (Ruling 125): an ambiguous audit lock carries a typed recovery; print the same
     // fixed line the shared route renderer prints, after the unchanged first line.
     const recoveryLine = error instanceof HumanGuardOverrideError ? humanGuardAuditLockRecoveryLine(error) : null;

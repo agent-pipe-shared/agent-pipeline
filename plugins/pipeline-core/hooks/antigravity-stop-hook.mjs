@@ -13,6 +13,7 @@ import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.m
 
 
 const STOP_SUGGEST = fileURLToPath(new URL("./stop-suggest.mjs", import.meta.url));
+const PROOF_WAIT_STOP_CHECK = fileURLToPath(new URL("./proof-wait-stop-check.mjs", import.meta.url));
 
 let rawInput = "";
 try {
@@ -61,6 +62,22 @@ try {
   if (output !== "") {
     process.stderr.write(`[pipeline-stop-suggest]\n${output}\n`);
   }
+} catch {
+  // Fail-open
+}
+
+// C72 W2-E (B10): the same stop check the Claude and Codex Stop events run (hooks/proof-wait-stop-check.mjs): a signing command shown to the PO and no wait started after it. Whether this Stop event can hold a turn is not
+// established, so the instruction reaches the agent as stderr text, once per pending proof, and stdout stays `{}`.
+try {
+  const check = spawnSync(process.execPath, [PROOF_WAIT_STOP_CHECK, "--runner", "antigravity"], {
+    cwd: projectRoot,
+    env: { ...process.env, CLAUDE_PROJECT_DIR: projectRoot },
+    encoding: "utf8",
+    input: rawInput,
+    timeout: 8_000,
+  });
+  const decided = JSON.parse(String(check.stdout ?? "").trim() || "{}");
+  if (decided?.decision === "block" && typeof decided.reason === "string") process.stderr.write(`[pipeline-proof-wait]\n${decided.reason}\n`);
 } catch {
   // Fail-open
 }

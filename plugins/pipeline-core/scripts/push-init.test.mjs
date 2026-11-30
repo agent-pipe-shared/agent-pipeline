@@ -922,6 +922,28 @@ test("C68-D1 R14 drivePushInit: the signature stop names the order (command text
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+// C72 W2-E (B10 rest; PO tile B10, AC-264 is the closest existing accepted criterion, Spec unchanged): waiting for the PO is the expected state of this step, so the result says `awaiting-signature` and the exit stays 0,
+// and a wait that ran out (PROOF-WAIT-TIMEOUT) is named as that same state, never as a failure of the push step.
+test("C72 W2-E B10: the signature stop ends with status awaiting-signature, exit 0, and says a timed-out wait is the same state", async () => {
+  const { pushPrepareReport: real } = await import("./push-prepare.mjs");
+  const { awaitSignatureFields } = await import("../lib/signed-proof-wait.mjs");
+  const root = freshFixtureRoot();
+  try {
+    const watched = drivePushInit({
+      rootDir: root, by: "tester", remote: "origin", destination: "refs/heads/main",
+      satisfiabilityDeps: satisfiabilityDepsAllGreen(), prepareDeps: prepareDepsAllGreen(),
+      pushPrepareReport: (...args) => { const prepared = real(...args); prepared.report.awaitSignature = awaitSignatureFields({ root, proofPath: "scratch/critical-push-proof-0123456789ab.json", signCommand: "node sign-this" }); return prepared; },
+    });
+    assert.equal(watched.outcome, "signature-required");
+    assert.equal(watched.status, "awaiting-signature");
+    assert.match(watched.humanGate, /PROOF-WAIT-TIMEOUT[^.]*awaiting-signature[^.]*not a failure/u);
+    const out = [];
+    const status = main(["--root", root, "--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"], { write: (text) => out.push(text), writeError: () => {}, drive: () => watched });
+    assert.equal(status, 0, "an expected waiting state is no failing exit");
+    assert.equal(JSON.parse(out.join("")).status, "awaiting-signature");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("drivePushInit: precondition failure remains precondition-unmet and has no chat or signature terminal output", () => {
   const root = freshFixtureRoot();
   try {

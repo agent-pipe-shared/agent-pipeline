@@ -20,7 +20,8 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
+import { assertSafeAncestorChain } from "./verify-suite-private-tmpdir.mjs";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -351,8 +352,18 @@ function withFakeCodexRegistry(marketplaces, fn) {
 // fixture variant mirrors fixture() exactly except for that one line, following the
 // same OT15/OT17 "committed value wins" pattern guard-testpath-override.test.mjs's
 // fixture already establishes for the guard layer.
-function fixtureSignature({ trustAnchor = true } = {}) {
-  const root = mkdtempSync(join(tmpdir(), "human-guard-override-sig-"));
+// C72 W2-E (D4/Q9): the session authority refuses a repository whose ancestor chain has a group/other-writable directory (a 1777 /tmp), which is the default temp directory of a developer shell and of the
+// clone route; Verify gives every suite a private 0700 TMPDIR (lib/verify-suite-private-tmpdir.mjs, D73), where the case is green. A case that builds a session-authority registry takes its fixture parent from here:
+// the ambient temp directory when its whole chain is accepted, else the owner-only `~/.pv` Verify itself uses. Nothing is skipped and the authority's check is untouched.
+function authorityAcceptedTempParent() {
+  try { assertSafeAncestorChain(realpathSync(tmpdir())); return tmpdir(); } catch { /* an unsafe ancestor: use the owner-only parent below */ }
+  const parent = join(realpathSync(homedir()), ".pv");
+  mkdirSync(parent, { recursive: true, mode: 0o700 });
+  return parent;
+}
+
+function fixtureSignature({ trustAnchor = true, tempParent = tmpdir() } = {}) {
+  const root = mkdtempSync(join(tempParent, "human-guard-override-sig-"));
   git(root, "init", "-q", "-b", "main");
   git(root, "config", "user.name", "Fixture");
   git(root, "config", "user.email", "fixture@example.invalid");
@@ -1079,6 +1090,38 @@ test("C72-W1E2 B8: HGO-EXPIRED on an expired request prints the exact refreeze c
     // The printed route works: refreeze grants a new window, and a fresh signature stays mandatory.
     const refrozen = refreezeHumanGuardOverridePlan({ rootDir: root, pluginRoot: PLUGIN_ROOT, requestSha256: armed.recorded.requestSha256, nowMs: base + 60_000 });
     assert.equal(refrozen.status, "refrozen");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// C72 W2-E (B8 rest; PO tile B8, AC-264 is the closest existing accepted criterion, Spec unchanged): a lapsed window is not discarded. The attempt that meets it keeps the request, names the exact refreeze for the same action and what stays
+// unusable; it arms nothing (and a retry inside the same plan's own window still arms, NVA-G-EXPIREDARM below). The CLI performs the refreeze (scripts/guard-human-override.test.mjs). The whole chain (refreeze, prepare-for-signature,
+// the PO's new signature, arming) works, and the expired signature never arms the refrozen plan.
+test("C72 W2-E B8: an arm attempt on a lapsed window keeps the request and names the refreeze; after it the refrozen plan refuses the old proof and the new signature arms", () => {
+  const root = fixtureSignature();
+  try {
+    const { scriptPath, recorded, plan, proof } = prepareSignedArming(root, { toolName: "Write", toolInput: { file_path: "refrozen.md", content: "refrozen\n" }, denials: denial, nowMs: 1000, ttlMs: 2000 });
+    const arm = (planSha256, withProof, nowMs) => authorizeHumanGuardOverrideBySignature({ rootDir: root, pluginRoot: PLUGIN_ROOT, requestSha256: recorded.requestSha256, planSha256, proof: withProof, nowMs, scriptPath });
+    const common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir");
+    const capabilityCount = () => { const dir = join(common, "agent-pipeline", "human-guard-overrides", "capabilities"); return existsSync(dir) ? readdirSync(dir).length : 0; };
+    assert.throws(() => arm(plan.planSha256, proof, 9000), (error) => error instanceof HumanGuardOverrideError && error.code === "HGO-EXPIRED"
+      && error.message.includes(`${scriptPath} refreeze-plan --repo ${root} --request-sha256 ${recorded.requestSha256}`)
+      && /request is kept, not discarded/u.test(error.message) && /same action/u.test(error.message) && /signs the new request/u.test(error.message) && /earlier signature stays unusable/u.test(error.message));
+    assert.equal(capabilityCount(), 0, "the attempt that discovers the lapse arms nothing");
+    assert.equal(refreezeHumanGuardOverridePlan({ rootDir: root, pluginRoot: PLUGIN_ROOT, requestSha256: recorded.requestSha256, nowMs: 9500, scriptPath }).status, "refrozen", "the printed route works");
+    const refrozen = planHumanGuardOverride({ rootDir: root, pluginRoot: PLUGIN_ROOT, requestSha256: recorded.requestSha256, nowMs: 9500, scriptPath });
+    assert.notEqual(refrozen.planSha256, plan.planSha256, "a new plan, so every old selection, intent and signature is unusable");
+    assert.equal(refrozen.toolInputSha256, plan.toolInputSha256, "the same action");
+    assert.ok(Date.parse(refrozen.expiresAt) > 9500, "with a window of its own");
+    assert.throws(() => arm(refrozen.planSha256, proof, 10000), HumanGuardOverrideError, "the signature of the expired window never arms the new one");
+    assert.equal(capabilityCount(), 0);
+    const signing = prepareHumanGuardOverrideForSignature({ rootDir: root, pluginRoot: PLUGIN_ROOT, requestSha256: recorded.requestSha256, scriptPath, humanApprovalScriptPath: join(PLUGIN_ROOT, "scripts", "po-human-approval.mjs"), nowMs: 10000 });
+    assert.equal(signing.planSha256, refrozen.planSha256, "prepare-for-signature works on the refrozen window");
+    const proofNew = { ...proof, intentSha256: signing.intentSha256, signatureBase64: sign(null, Buffer.from(signing.intentSha256, "utf8"), sigPair.privateKey).toString("base64") };
+    const armed = arm(refrozen.planSha256, proofNew, 10500);
+    assert.equal(armed.status, "armed");
+    assert.equal(capabilityCount(), 1);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -2673,6 +2716,23 @@ test("a non-push git apply --check command whose patch path says push never sele
     assert.notEqual(observed.code, "HGO-NARROWER-PUSH-DESTINATION-REQUIRED");
     assert.notEqual(observed.code, "HGO-NARROWER-BRANCH-PUSH-APPROVAL-REQUIRED");
     assert.notEqual(observed.code, "HGO-NARROWER-PUBLICATION-REQUIRED");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// C72 W2-E (C30 push part; AC-264 is the closest existing accepted criterion, Spec unchanged): the push recovery route belongs to a push. A denied read-only git command (the Critic protocol asks for tree ids) never gets it,
+// whatever the shell-shape classifier made of its braces and quotes; a real push keeps exactly the route it had.
+test("C72 W2-E C30: a denied read-only git command never gets a push recovery route, and a push keeps its own", () => {
+  const root = fixture();
+  try {
+    for (const command of ["git rev-parse HEAD^{tree}", "git -C /somewhere rev-parse abc123^{tree}", "git rev-parse abc123^{tree} def456^{tree}", "git grep -n 'a|b' -- plugins", "git cat-file -p HEAD", "git log --oneline -3", "git show HEAD:README.md"]) {
+      const observed = pushDenial(root, command, PUSH_GUARD_DENIAL);
+      assert.doesNotMatch(String(observed.code), /^HGO-NARROWER-(?:PUSH|BRANCH|PUBLICATION)/u, `${command}: ${observed.code}`);
+      assert.equal(JSON.stringify(observed).includes("refs/heads/<branch>"), false, command);
+    }
+    assert.equal(pushDenial(root, "git push origin HEAD", PUSH_GUARD_DENIAL).code, "HGO-NARROWER-PUSH-DESTINATION-REQUIRED");
+    assert.equal(pushDenial(root, "git rev-parse HEAD && git push origin HEAD", PUSH_GUARD_DENIAL).code, "HGO-NARROWER-PUSH-DESTINATION-REQUIRED", "a read-only command composed with a push is still judged as a push");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -7573,7 +7633,7 @@ test("PF-55: a legacy armed-capability member still names its capability after a
 });
 
 test("Q9 (D55): a plugin update after a commit rebinds the registry and keeps the legacy armed-capability member", () => {
-  const root = fixtureSignature();
+  const root = fixtureSignature({ tempParent: authorityAcceptedTempParent() });
   try {
     // The registry is initialized only for an approved course, as on a real repository.
     const controller = createGovernanceScopeController({ hostStateRoot: join(root, "fixture-host") });

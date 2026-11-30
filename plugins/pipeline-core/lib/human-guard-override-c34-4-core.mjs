@@ -84,14 +84,15 @@ export function readPersistedPlan(paths, requestSha256, authorSourceRoot) {
  * check -- both stay armed. Mirrors assertRequestNotExpired()'s shape and error
  * code; only which frozen timestamp is being compared differs.
  */
-export function assertPlanNotExpired(planned, nowMs) {
-  if (new Date(planned.expiresAt).getTime() <= nowMs) {
-    fail(
-      "HGO-EXPIRED",
-      "override plan window has closed; refreeze the plan (or start over with a fresh "
-        + "denial) and obtain a new signature before retrying authorize-by-signature",
-    );
-  }
+export function assertPlanNotExpired(planned, nowMs, refreezeHint = "") {
+  if (new Date(planned.expiresAt).getTime() > nowMs) return;
+  // C72 W2-E (B8): a lapsed window is not discarded. The request is kept and is refrozen, in a new window, for the same action; the new plan changes every digest the earlier signature was made over, so that signature
+  // stays unusable and the PO signs the new request. This check itself never mutates (a retry with the same plan inside its own window still arms); the CLI performs the refreeze (scripts/guard-human-override.mjs).
+  fail(
+    "HGO-EXPIRED",
+    "override plan window has closed; the request is kept, not discarded: refreeze it in a new window for the same action; the earlier signature stays unusable and the PO signs the new request before "
+      + `retrying authorize-by-signature${refreezeHint}`,
+  );
 }
 
 /**

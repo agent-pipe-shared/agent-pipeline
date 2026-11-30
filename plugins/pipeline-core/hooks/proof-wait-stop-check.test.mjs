@@ -125,3 +125,91 @@ test("C72 W1-E1 (3): a key-directory intent command is pending until a wait name
   assert.deepEqual(stop(root, [text(command), toolUse(waitFor(root, `/keys/proof-${intent}.json`))], { sessionId: "k2" }), {});
   assert.equal(JSON.parse(readFileSync(join(root, ".claude", ".proof-wait-stop-k1.json"), "utf8")).blocked.length, 1);
 });
+
+// C72 W2-E (B10 rest; PO tile B10, AC-264 is the closest existing accepted criterion, Spec unchanged): the Codex and Antigravity surfaces of the stop check share the core of the Claude hook; the
+// printers that built their own signing sentence print the pair. The record shapes are the Codex rollout's `response_item` payloads (message / function_call / function_call_output) and the Antigravity
+// brain transcript's `PLANNER_RESPONSE` steps; a tool step of the Antigravity transcript is read through every string it carries (its record type is not measured on a live ceremony).
+const codexText = (value) => ({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: value }] } });
+const codexCall = (command, id = "c1") => ({ type: "response_item", payload: { type: "function_call", name: "shell", call_id: id, arguments: JSON.stringify({ command: ["bash", "-lc", command] }) } });
+const codexOut = (output, id = "c1") => ({ type: "response_item", payload: { type: "function_call_output", call_id: id, output } });
+const agyText = (value) => ({ type: "PLANNER_RESPONSE", step_index: 1, content: value });
+const agyStep = (command) => ({ type: "RUN_COMMAND", step_index: 2, command, content: "started" });
+const HOOK_ANTIGRAVITY = fileURLToPath(new URL("./antigravity-stop-hook.mjs", import.meta.url));
+
+function stopCodex(root, records, { sessionId = "cx-1", active = false } = {}) {
+  const transcriptPath = join(root, "rollout.jsonl");
+  writeFileSync(transcriptPath, records.map((record) => `${JSON.stringify(record)}\n`).join(""));
+  const input = { session_id: sessionId, cwd: root, hook_event_name: "Stop", stop_hook_active: active, transcript_path: transcriptPath };
+  const run = spawnSync(process.execPath, [HOOK, "--runner", "codex"], { input: JSON.stringify(input), encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: root } });
+  assert.equal(run.status, 0, run.stderr);
+  return run.stdout.trim() === "" ? {} : JSON.parse(run.stdout.trim());
+}
+
+function stopAntigravity(root, records, { sessionId = "ag-1" } = {}) {
+  const artifacts = join(root, "brain", sessionId);
+  mkdirSync(join(artifacts, ".system_generated", "logs"), { recursive: true });
+  writeFileSync(join(artifacts, ".system_generated", "logs", "transcript.jsonl"), records.map((record) => `${JSON.stringify(record)}\n`).join(""));
+  const input = { conversationId: sessionId, cwd: root, workspacePaths: [root], artifactDirectoryPath: artifacts, hook_event_name: "Stop" };
+  const run = spawnSync(process.execPath, [HOOK_ANTIGRAVITY], { input: JSON.stringify(input), encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: root } });
+  assert.equal(run.status, 0, run.stderr);
+  return { stdout: run.stdout.trim(), stderr: run.stderr };
+}
+
+test("C72 W2-E (B10): Codex surface: a signing command in assistant text with no wait after it blocks the stop once; a wait after it, a refused wait and a present proof are judged as for Claude", () => {
+  const root = freshRoot();
+  const blocked = stopCodex(root, [codexText(signingText(root))]);
+  assert.equal(blocked.decision, "block", "the Codex Stop hook holds the turn like the Claude one");
+  assert.ok(blocked.reason.includes(`--proof ${PROOF}`) && blocked.reason.includes("proof-wait.mjs"), "the exact wait command is named");
+  assert.deepEqual(stopCodex(root, [codexText(signingText(root))]), {}, "blocked once only for the same pending proof");
+  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexCall(waitFor(root))], { sessionId: "cx-2" }), {}, "a wait started after the command passes");
+  assert.equal(stopCodex(root, [codexCall(waitFor(root)), codexText(signingText(root))], { sessionId: "cx-3" }).decision, "block", "a wait before the command does not count");
+  const refused = codexOut("BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN: cannot wait");
+  assert.equal(stopCodex(root, [codexText(signingText(root)), codexCall(waitFor(root)), refused], { sessionId: "cx-4" }).decision, "block", "the D1 shape: a refused wait, then the end of the turn");
+  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexCall(waitFor(root)), refused, codexCall(waitFor(root), "c2"), codexOut("running", "c2")], { sessionId: "cx-5" }), {}, "the identical wait issued again is a running wait");
+  assert.deepEqual(stopCodex(root, [codexText(signingText(root))], { sessionId: "cx-6", active: true }), {}, "stop_hook_active never blocks again");
+  assert.deepEqual(stopCodex(root, [codexOut(signingText(root))], { sessionId: "cx-7" }), {}, "a tool output never counts as shown");
+});
+
+test("C72 W2-E (B10): Codex surface is registered on the Stop event beside the existing entry", () => {
+  const stop = JSON.parse(readFileSync(fileURLToPath(new URL("./codex-hooks.json", import.meta.url)), "utf8")).hooks.Stop;
+  const commands = stop.flatMap((entry) => entry.hooks.map((hook) => hook.command));
+  assert.ok(commands.some((command) => command.includes("hooks/publication-readback-stop.mjs")), "the existing Stop entry stays");
+  assert.ok(commands.some((command) => command.includes("hooks/proof-wait-stop-check.mjs") && command.includes("--runner codex")), "the proof-wait stop check runs on Codex");
+});
+
+test("C72 W2-E (B10): Antigravity surface: the Stop hook cannot hold a turn, so a pending signature without a wait is said on stderr once and stdout stays {}", () => {
+  const root = freshRoot();
+  const noted = stopAntigravity(root, [agyText(signingText(root))]);
+  assert.equal(noted.stdout, "{}", "no decision on stdout: Antigravity reads {} as allow");
+  assert.match(noted.stderr, /start the wait now/u);
+  assert.ok(noted.stderr.includes(`--proof ${PROOF}`) && noted.stderr.includes("proof-wait.mjs"), "the exact wait command is named");
+  assert.doesNotMatch(stopAntigravity(root, [agyText(signingText(root))]).stderr, /start the wait now/u, "said once only for the same pending proof");
+  const waited = stopAntigravity(root, [agyText(signingText(root)), agyStep(waitFor(root))], { sessionId: "ag-2" });
+  assert.equal(waited.stdout, "{}");
+  assert.doesNotMatch(waited.stderr, /start the wait now/u, "a wait started after the command passes");
+});
+
+test("C72 W2-E (B10): the critical-proof refusals that send the agent to a fresh signing command name the signing-and-wait pair and the wait that follows", async () => {
+  const { criticalProofRefusalHint } = await import("../scripts/pipeline-state-c34-11.mjs");
+  for (const code of ["CRITICAL-ACTION-PROOF-EXPIRED", "CRITICAL-ACTION-REQUEST-MISMATCH"]) {
+    const hint = criticalProofRefusalHint(code);
+    assert.match(hint, /signAndWaitPair/u, `${code}: the pair the step prints is named`);
+    assert.match(hint, /never end the turn without a running wait/u, `${code}: the turn does not end without the wait`);
+  }
+  assert.equal(criticalProofRefusalHint("CRITICAL-PROOF-EXTERNAL-PATH", "", { request: "scratch/a", authority: "scratch/b", proof: "scratch/c" }).includes("signAndWaitPair"), false, "a refusal that sends nobody to a new signature says nothing about a wait");
+});
+
+test("C72 W2-E (B10): the design-approval and mini-plan printer print the signing command and its wait as one pair, the wait on one line that passes the proof reference check", async () => {
+  const mod = await import("../scripts/pipeline-state-c34-13.mjs");
+  assert.equal(typeof mod.signAndWaitBlock, "function", "the printer's pair builder is exported");
+  const root = freshRoot();
+  const block = mod.signAndWaitBlock({ root, proofPath: PROOF, signCommandText: signingText(root) });
+  const lines = block.split("\n");
+  assert.ok(block.includes(signingText(root)), "the signing command is in the block, verbatim");
+  const waitLines = lines.filter((line) => line.includes("proof-wait.mjs"));
+  assert.equal(waitLines.length, 1, "exactly one wait line");
+  assert.ok(waitLines[0].includes(`--proof ${PROOF}`) && waitLines[0].includes("--root"), "the wait names the proof and the root");
+  assert.ok(block.indexOf("sign-intent") < block.indexOf("proof-wait.mjs"), "the command comes first, the wait second");
+  assert.match(block, /same turn/u);
+  assert.match(block, /never end the turn without a running wait|identical wait again/u, "the re-issue rule travels with the pair");
+});

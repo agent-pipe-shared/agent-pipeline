@@ -870,10 +870,12 @@ function criticalProofRefusalBase(code, renewal, mirror) {
   // C72 W1-E2 (C18): the Spec addendum record command run before the PO's signature is on disk, or with only some of the proof flags.
   if (code === "SPEC-ADDENDUM-PROOF-MISSING") return " The PO's signature is not on disk yet: the three proof files are written when the signing command finishes. Wait for the signing step to report the proof written (or for the agent's own wait to return), then run this exact command again, unchanged; nothing was recorded.";
   if (code === "SPEC-ADDENDUM-PROOF-INCOMPLETE") return " The proof flags are one set: pass --proof-request, --proof-authority and --proof all three together (the paths the signing step printed), or none of them to get a fresh signing command; nothing was recorded.";
-  if (code === "CRITICAL-ACTION-REQUEST-MISMATCH") return ` The signed request is not the one this action expects: sign the printed signatureCommand unchanged, because any edited value, --expires-at included, makes a different request.${renewal}`;
+  // C72 W2-E (B10): every refusal that sends the agent to a new signing command also names the pair that step prints and the wait that must follow it.
+  const WAIT_PAIR = " The step prints the signing command and its exact wait together (awaitSignature.signAndWaitPair): put the command in your reply text, then start that wait in the same turn; never end the turn without a running wait.";
+  if (code === "CRITICAL-ACTION-REQUEST-MISMATCH") return ` The signed request is not the one this action expects: sign the printed signatureCommand unchanged, because any edited value, --expires-at included, makes a different request.${renewal}${WAIT_PAIR}`;
   // Candidate 29 (AGY run 3, R12): a push signed in the evening and approved the next morning failed here without naming the way on.
   if (code === "CRITICAL-ACTION-PROOF-EXPIRED") {
-    return ` The proof's signature window (its --expires-at) has passed, so it cannot be used.${renewal === "" ? " Run the step that printed the signing command again (for a push: push-init.mjs with the same --remote and --destination) to get a fresh signatureCommand, and have the PO sign that one." : renewal}`;
+    return ` The proof's signature window (its --expires-at) has passed, so it cannot be used.${renewal === "" ? " Run the step that printed the signing command again (for a push: push-init.mjs with the same --remote and --destination) to get a fresh signatureCommand, and have the PO sign that one." + WAIT_PAIR : renewal}`;
   }
   return "";
 }

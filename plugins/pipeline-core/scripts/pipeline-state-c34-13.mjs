@@ -10,7 +10,7 @@ import { DESIGN_REVIEW_OBSERVATION_RUNNERS, isHostObservedDesignReview, parseDes
 import { createDesignApprovalBinding, createDesignApprovalRequest } from "../lib/design-approval-binding.mjs";
 import { inspectApprovedDesignDecisionBindings } from "../lib/design-decision-bindings.mjs";
 import { entryGateRepair, renderImplementationEntryGate, runImplementationEntryGate } from "../lib/implementation-entry-gate.mjs";
-import { commandText as proofCommandText, proofWaitCommand } from "../lib/signed-proof-wait.mjs";
+import { awaitSignatureFields } from "../lib/signed-proof-wait.mjs";
 import { fileURLToPath } from "node:url";
 import { withGovernanceRetirementScopeLock } from "../lib/governance-scope.mjs";
 import { inspectPlanDeliveryHandoff, planHandoffRefusal } from "../lib/plan-handoff-readiness.mjs";
@@ -783,8 +783,13 @@ export function criticFallbackAckForPresentation(deps) {
 // C68 D8 R14: the one line this verb prints for the agent after the PO's signing command. The PO sees only the agent's own message text, never this output, so "the command above" was
 // read as already handed over and the wait started at once (GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN on a correct flow). Order: the command into the message text, then the background wait,
 // started by the agent itself without being asked; the PO reports nothing back.
-function agentProofWaitLine(waitCommand) {
-  return `Agent: the PO sees only your own chat message text, never this output. First copy the signing command printed here, including its command lines, into your message text; only then start this wait yourself, in the background (run_in_background), without waiting to be asked (the PO reports nothing back); end the turn with the same sentence as final text: ${proofCommandText(waitCommand)}`;
+// C72 W2-E (B10): the signing command and its exact wait are printed as ONE pair (awaitSignatureFields' signAndWaitPair, the block every other signing step prints), so the command and the wait cannot be separated
+// and a wait refused for an unshown command is issued again at once instead of ending the turn. The wait stays on one line of its own at the end of the block.
+export function signAndWaitBlock({ root, proofPath, signCommandText }) {
+  return [
+    "Agent: the PO sees only your own chat message text, never this output. Copy the signing command below, including its command lines, into your message text first; only then start the wait yourself, in the background (run_in_background), without waiting to be asked (the PO reports nothing back); end the turn with the same sentence as final text. If the wait is refused because the command is not in your message text yet, put it there and issue the identical wait again at once, in the same turn: never end the turn without a running wait.",
+    awaitSignatureFields({ root, proofPath, signCommand: signCommandText }).signAndWaitPair,
+  ].join("\n");
 }
 
 export function handleStateVerb_8(sCtx) {
@@ -907,12 +912,13 @@ export function handleStateVerb_8(sCtx) {
         console.log(`Exact PO request: ${approvalRequestPath}.`);
         const mode = (deps.readHumanApprovalMode ?? readHumanApprovalMode)(dir, { spawn: deps.spawn });
         // G20-16: the PO's step is rendered for the PO's own terminal, bounded, never as one long line.
-        if (mode?.mode === "signature") { console.log(`Purpose: ${signatureHandoverPurpose({ kind: "design-approval", language: base?.continuity?.runtime?.humanFacingLanguage }).text}`); console.log((deps.renderPoTerminalCommand ?? renderPoTerminalCommand)({ label: "PO signs the design approval",
-          executable: process.execPath,
-          argv: [fileURLToPath(new URL("./po-human-approval.mjs", import.meta.url)), "sign-intent", "--repo-root", resolve(dir), "--request", resolve(dir, approvalRequestPath)] }).text); }
+        // G20-30: the agent waits for the signature itself; the PO is not asked to report back (C72 W2-E: the command and the wait are printed as one pair).
+        if (mode?.mode === "signature") { console.log(`Purpose: ${signatureHandoverPurpose({ kind: "design-approval", language: base?.continuity?.runtime?.humanFacingLanguage }).text}`);
+          const signText = (deps.renderPoTerminalCommand ?? renderPoTerminalCommand)({ label: "PO signs the design approval",
+            executable: process.execPath,
+            argv: [fileURLToPath(new URL("./po-human-approval.mjs", import.meta.url)), "sign-intent", "--repo-root", resolve(dir), "--request", resolve(dir, approvalRequestPath)] }).text;
+          console.log(signAndWaitBlock({ root: resolve(dir), proofPath: approvalRequestPath.replace("request-", "proof-"), signCommandText: signText })); }
         else console.log(`Next: approve-plan --by <name> --design-approval-request ${approvalRequestPath}`);
-        // G20-30: the agent waits for the signature itself; the PO is not asked to report back.
-        if (mode?.mode === "signature") console.log(agentProofWaitLine(proofWaitCommand(resolve(dir), approvalRequestPath.replace("request-", "proof-"))));
         console.log("The request is pending only; it does not approve the package or unlock implementation.");
       } else {
         const mode = (deps.readHumanApprovalMode ?? readHumanApprovalMode)(dir, { spawn: deps.spawn });
@@ -925,12 +931,12 @@ export function handleStateVerb_8(sCtx) {
           }
           console.log(`Exact PO request: ${miniPersisted.path}.`);
           console.log(`Purpose: ${signatureHandoverPurpose({ kind: "design-approval", language: base?.continuity?.runtime?.humanFacingLanguage }).text}`);
-          console.log((deps.renderPoTerminalCommand ?? renderPoTerminalCommand)({
+          const miniSignText = (deps.renderPoTerminalCommand ?? renderPoTerminalCommand)({
             label: "PO signs the mini plan",
             executable: process.execPath,
             argv: [fileURLToPath(new URL("./po-human-approval.mjs", import.meta.url)), "sign-intent", "--repo-root", resolve(dir), "--request", resolve(dir, miniPersisted.path)],
-          }).text);
-          console.log(agentProofWaitLine(proofWaitCommand(resolve(dir), miniPersisted.proofPath)));
+          }).text;
+          console.log(signAndWaitBlock({ root: resolve(dir), proofPath: miniPersisted.proofPath, signCommandText: miniSignText }));
           console.log("The request is pending only; it does not approve the plan or unlock implementation.");
         } else {
           console.log('Next: run `approve-plan --by <name>` once the PO has confirmed \'approved\'.');

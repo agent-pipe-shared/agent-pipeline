@@ -12,20 +12,88 @@
  *   - `stop_hook_active` (the host's own sign that a stop hook already continued this stop) never blocks again.
  * Output: `{"decision":"block","reason":...}` or nothing, exit 0 always.
  *
- * Claude only. Codex runs its Stop event through hooks/codex-hooks.json and Antigravity through hooks/antigravity-stop-hook.mjs; neither registers this check (named as a follow-up).
+ * C72 W2-E (B10 rest): one core for the three runners. `--runner claude` (the default) reads the Claude transcript as it is; `--runner codex` reads the rollout's `response_item` records (an assistant `message`, a `function_call`
+ * and its `function_call_output`), registered on the Stop event in hooks/codex-hooks.json; `--runner antigravity` reads the brain transcript (`PLANNER_RESPONSE` text, `GENERIC` results, and any other step through the
+ * strings it carries), called by hooks/antigravity-stop-hook.mjs, whose Stop event is not established to hold a turn: it relays the reason to stderr and keeps stdout `{}`. The non-Claude records are translated into the
+ * Claude record shape in memory (a private temporary file for the one shared reader, removed at once), so "shown to the PO" and "a wait started" mean exactly what they mean for Claude. The Codex and Antigravity shapes are read
+ * from the runners' documented record types and are not measured on a live ceremony here. Their once-per-proof marker lives in `.agent-pipeline/` (the Claude one stays in `.claude/`).
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { pendingSigningWithoutWait } from "../lib/guard/po-commands.mjs";
+import { nativeHookSessionId } from "../lib/native-hook-failure-memory.mjs";
 import { commandText, proofWaitCommand } from "../lib/signed-proof-wait.mjs";
 
 const MAX_INPUT_BYTES = 1024 * 1024;
+const MAX_TRANSCRIPT_BYTES = 4 * 1024 * 1024;
 const BLOCKED_LIMIT = 50;
 const SESSION_ID = /^[A-Za-z0-9._-]{1,128}$/u;
+const RUNNERS = new Set(["claude", "codex", "antigravity"]);
 
-export const markerPath = (root, sessionId) => join(root, ".claude", `.proof-wait-stop-${sessionId}.json`);
+export const markerPath = (root, sessionId, runner = "claude") => (runner === "claude"
+  ? join(root, ".claude", `.proof-wait-stop-${sessionId}.json`)
+  : join(root, ".agent-pipeline", `.proof-wait-stop-${runner}-${sessionId}.json`));
+
+const assistantRecord = (blocks) => ({ type: "assistant", message: { role: "assistant", content: blocks } });
+const toolResultRecord = (id, content) => ({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: typeof content === "string" ? content : JSON.stringify(content ?? "") }] } });
+const toolUseRecord = (id, command) => assistantRecord([{ type: "tool_use", id, name: "Bash", input: { command } }]);
+
+/** The command text of a Codex `function_call` (its `arguments` is JSON: a `command` argv or string, or `cmd`); unparsable arguments are kept as they are. */
+function codexCommand(args) {
+  try {
+    const parsed = JSON.parse(args);
+    const value = parsed?.command ?? parsed?.cmd;
+    if (Array.isArray(value)) return String(value.at(-1) ?? "");
+    if (typeof value === "string") return value;
+  } catch { /* the raw text is searched instead */ }
+  return typeof args === "string" ? args : "";
+}
+
+/** Every string a record carries, depth-bounded. */
+function stringsOf(value, depth = 0) {
+  if (typeof value === "string") return [value];
+  if (depth > 6 || value === null || typeof value !== "object") return [];
+  return Object.values(value).flatMap((item) => stringsOf(item, depth + 1));
+}
+
+/** One runner record as zero or more Claude-shaped records. */
+function claudeShaped(runner, record, index) {
+  if (record === null || typeof record !== "object") return [];
+  if (runner === "codex") {
+    const payload = record.payload;
+    if (record.type !== "response_item" || payload === null || typeof payload !== "object") return [];
+    if (payload.type === "message" && payload.role === "assistant") {
+      return [assistantRecord((Array.isArray(payload.content) ? payload.content : []).filter((part) => typeof part?.text === "string").map((part) => ({ type: "text", text: part.text })))];
+    }
+    if (payload.type === "function_call") return [toolUseRecord(String(payload.call_id ?? `cx-${index}`), codexCommand(payload.arguments))];
+    if (payload.type === "function_call_output") return [toolResultRecord(String(payload.call_id ?? ""), typeof payload.output === "string" ? payload.output : payload.output?.content ?? payload.output)];
+    return [];
+  }
+  if (record.type === "PLANNER_RESPONSE") return typeof record.content === "string" ? [assistantRecord([{ type: "text", text: record.content }])] : [];
+  if (record.type === "GENERIC") return [toolResultRecord("", [record.error, record.content].filter((value) => typeof value === "string").join("\n"))];
+  if (record.type === "USER_INPUT") return [];
+  const waitText = stringsOf(record).find((value) => value.includes("proof-wait.mjs"));
+  return waitText === undefined ? [] : [toolUseRecord(`agy-${index}`, waitText)];
+}
+
+/** The pending proofs of a Codex or Antigravity transcript: translated in memory, read by the one shared reader, never trapping (a fault is no pending proof). */
+function pendingForRunner(runner, transcriptPath, root) {
+  let scratch = null;
+  try {
+    if (typeof transcriptPath !== "string" || transcriptPath === "" || transcriptPath.includes("\0") || !existsSync(transcriptPath)) return [];
+    const raw = readFileSync(transcriptPath, "utf8");
+    const text = raw.length > MAX_TRANSCRIPT_BYTES ? raw.slice(raw.length - MAX_TRANSCRIPT_BYTES) : raw;
+    const records = [];
+    text.split(/\r?\n/u).forEach((line, index) => { try { records.push(...claudeShaped(runner, JSON.parse(line), index)); } catch { /* a line that is no record is not read */ } });
+    scratch = mkdtempSync(join(tmpdir(), "proof-wait-stop-"));
+    const shaped = join(scratch, "transcript.jsonl");
+    writeFileSync(shaped, records.map((record) => `${JSON.stringify(record)}\n`).join(""));
+    return pendingSigningWithoutWait(shaped, root);
+  } catch { return []; } finally { if (scratch !== null) rmSync(scratch, { recursive: true, force: true }); }
+}
 
 function readMarker(path) {
   try {
@@ -51,9 +119,10 @@ export function blockReason(entry, root) {
 }
 
 /** Pure decision: the block output for the first pending proof not yet blocked, or null. */
-export function decideStop({ input, root, blocked = [] }) {
+export function decideStop({ input, root, blocked = [], runner = "claude" }) {
   if (input?.stop_hook_active === true) return null;
-  const pending = pendingSigningWithoutWait(input?.transcript_path, root);
+  const transcriptPath = input?.transcript_path ?? (typeof input?.artifactDirectoryPath === "string" ? join(input.artifactDirectoryPath, ".system_generated", "logs", "transcript.jsonl") : undefined);
+  const pending = runner === "claude" ? pendingSigningWithoutWait(transcriptPath, root) : pendingForRunner(runner, transcriptPath, root);
   const entry = pending.find((candidate) => !blocked.includes(candidate.proofName));
   return entry === undefined ? null : { entry, reason: blockReason(entry, root) };
 }
@@ -73,12 +142,15 @@ if (isDirectInvocation(import.meta.url)) {
   try {
     const input = await readInput();
     const root = [input?.cwd, process.env.CLAUDE_PROJECT_DIR].find((value) => typeof value === "string" && value.trim() !== "") ?? process.cwd();
-    const sessionId = typeof input?.session_id === "string" && SESSION_ID.test(input.session_id) ? input.session_id : null;
+    const runnerArgument = process.argv[process.argv.indexOf("--runner") + 1];
+    const runner = process.argv.includes("--runner") && RUNNERS.has(runnerArgument) ? runnerArgument : "claude";
+    const sessionValue = runner === "claude" ? input?.session_id : nativeHookSessionId(input, {});
+    const sessionId = typeof sessionValue === "string" && SESSION_ID.test(sessionValue) ? sessionValue : null;
     // Like the other Stop hooks: a repository outside Pipeline governance is left untouched (no marker, no block).
     if (sessionId !== null && observeGovernanceScope({ rootDir: root }).requiresEnforcement) {
-      const marker = markerPath(root, sessionId);
+      const marker = markerPath(root, sessionId, runner);
       const blocked = readMarker(marker);
-      const decided = decideStop({ input, root, blocked });
+      const decided = decideStop({ input, root, blocked, runner });
       if (decided !== null && writeMarker(marker, [...blocked, decided.entry.proofName])) {
         process.stdout.write(`${JSON.stringify({ decision: "block", reason: decided.reason })}\n`);
         process.exit(0);

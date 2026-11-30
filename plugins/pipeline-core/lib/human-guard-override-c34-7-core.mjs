@@ -14,7 +14,7 @@ import * as sessionAuthorityRegistry from "./session-authority-registry.mjs";
 import { HumanGuardOverrideError, fail } from "./human-guard-override-patch-core.mjs";
 import { AUDIT_REPAIR_SCHEMA, AUDIT_SCHEMA, AUDIT_STATE_SCHEMA, CAPABILITY_SCHEMA, HGO_SIGNATURE_REASON, MAX_REASON_BYTES, NATIVE_CAPABILITY_SCHEMA, NATIVE_PLAN_SCHEMA, SHA256, canonical, controlPathTopology, exactKeys, key, object, safePrivateFile, sha, storage, topology, writeAtomic, writeExclusive } from "./human-guard-override-c34-1-core.mjs";
 import { armTimeFreshnessCheck, authorSourceRoot, signatureIntentCandidate } from "./human-guard-override-c34-2-core.mjs";
-import { capabilityPath, planPath } from "./human-guard-override-c34-3-core.mjs";
+import { capabilityPath, planPath, refreezeInstruction } from "./human-guard-override-c34-3-core.mjs";
 import { acquireAuditLock, appendAudit, assertPlanNotExpired, auditHead, auditState, completedAuditRepair, hgoAuthorityPortByCommon, publicAuditState, readPersistedPlan, releaseOwnedAuditLock, requireValidAuditState, validatedPlan, verifiedAuditEntries } from "./human-guard-override-c34-4-core.mjs";
 import { capabilityMac, hasAuthorizedAuditEntry, hgoAuthorityFailure, hgoAuthorityInventory, hgoAuthorityPaths, hgoAuthorityPhysical, hgoAuthorityScopePresent, hgoLegacyControlOperation, hgoPortCallbacks, validatedCapability, validatedRequest } from "./human-guard-override-c34-5-core.mjs";
 import { HGO_RETIRED_SCHEMAS, buildHumanGuardOverrideSignatureIntent, buildPlanResult, hgoAuthorityBriefed, hgoAuthorityExecuting, hgoAuthorityObserved, hgoAuthorityOperation, hgoAuthorityOperations, hgoAuthorityPorts, hgoAuthorityReadHold, hgoPublishAuthorizedAuthority, planHumanGuardOverride, prepareHumanGuardOverrideAuthorization, validatedDisclosureIndex } from "./human-guard-override-c34-6-core.mjs";
@@ -98,7 +98,7 @@ export function authorizeHumanGuardOverride({
     scriptPath,
     authorSourceRoot,
   });
-  assertPlanNotExpired(planned, nowMs);
+  assertPlanNotExpired(planned, nowMs, refreezeInstruction({ scriptPath, root: planned.root ?? rootDir, requestSha256 }));
   const externalReadOnlyPoChat = planned.externalReadOnly === true;
   // AGY-HGOFIX-2: this in-session `activate` path had ZERO attended-terminal check --
   // an agent could run plan -> prepare-authorization -> authorize --activate entirely by
@@ -301,7 +301,7 @@ export function authorizeHumanGuardOverrideBySignature({
     scriptPath,
     authorSourceRoot,
   });
-  assertPlanNotExpired(planned, nowMs);
+  assertPlanNotExpired(planned, nowMs, refreezeInstruction({ scriptPath, root: planned.root ?? rootDir, requestSha256 }));
   const intent = buildHumanGuardOverrideSignatureIntent({ prepared, planned });
   // NVA-HGOFIX-1: this used to read the legacy SINGULAR `policy.trustAnchor` field only,
   // which is permanently `null` once `critical-human-proof.json` carries the v3
