@@ -1,0 +1,117 @@
+diff --git a/harness/guard-split-map.json b/harness/guard-split-map.json
+index 7b3298761..2b775a1c5 100644
+--- a/harness/guard-split-map.json
++++ b/harness/guard-split-map.json
+@@ -11,7 +11,8 @@
+     "R-14 settled by graph: shell-grammar <-> read-only-commands form a real cycle (5 names one way, 7 the other), so the plan's fallback is applied: one shell-grammar.mjs (L1) holds the whole of C14; read-only-commands is not a module (25 modules plus facade; env-dump-lane added, Ruling 102; read-command-diagnosis relocated into lib/guard).",
+     "MAX_AND_CHAIN_SEGMENTS lives in grammar-denials (L0), its base cluster: the denial text there consumes it, so placing it in shell-grammar (plan section 1.2 resolution) would be an L0 -> L1 back-edge.",
+     "read-command-diagnosis is L10 (was L6): since C71-K it imports three pure helpers from read-scope (L9), and its only importers are devplan-shell-lane (L15) and evaluate (L18), so re-layering to the measured edge breaks no other import and needs no new module (a new lib/guard module would change the pinned module count and the never-liftable kernel list).",
+-    "Layer labels follow the measured edges (plan section 2: 'dependency layers from the measured edges'): sanctioned-args-onboarding calls resolveSanctionedScriptInvocation (sanctioned-args-scripts), so it is L3; command-catalogue L4; devplan-shell-lane, denial-telemetry, powershell-dialect L5. No declaration was moved for this."
++    "Layer labels follow the measured edges (plan section 2: 'dependency layers from the measured edges'): sanctioned-args-onboarding calls resolveSanctionedScriptInvocation (sanctioned-args-scripts), so it is L3; command-catalogue L4; devplan-shell-lane, denial-telemetry, powershell-dialect L5. No declaration was moved for this.",
++    "denial-telemetry is L14 (was L15): powershell-dialect (L15) imports isFirstDenialThisScope from it, and the measured edge puts the importee strictly below; its own imports are all lower than 14 and its only other importer is evaluate (L18), so no import and no module moved."
+   ],
+   "modules": {
+     "constants": {
+@@ -81,7 +82,7 @@
+       "layer": 15
+     },
+     "denial-telemetry": {
+-      "layer": 15
++      "layer": 14
+     },
+     "powershell-dialect": {
+       "layer": 15
+diff --git a/plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs b/plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs
+index c96be9f2d..e1d14af16 100644
+--- a/plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs
++++ b/plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs
+@@ -24,6 +24,16 @@ const cases = [];
+ function test(name, run) { cases.push({ id: `C73GF${String(cases.length + 1).padStart(3, "0")}`, name, run }); }
+ const node = (script, args) => `node ${PLUGIN}scripts/${script} ${args}`;
+ const SHA = "a".repeat(40);
++// A folder the guard governs: a git repository enrolled and active, with a project calibration file (an unenrolled folder is admitted whole, which proves nothing).
++function governedFixture(prefix) {
++  const dir = mkdtempSync(join(tmpdir(), prefix));
++  execFileSync("git", ["init", "--quiet"], { cwd: dir });
++  const plan = planGovernanceScopeDecision({ rootDir: dir, decision: "enroll", by: "G7b fixture" });
++  applyGovernanceScopeDecision(plan, { activate: true, planSha256: plan.planSha256 });
++  mkdirSync(join(dir, "project"));
++  writeFileSync(join(dir, "project", "pipeline.json"), "{}\n");
++  return dir;
++}
+ 
+ test("usage-ledger --run is admitted by its exact flags only", () => {
+   for (const args of [`--run --root ${root}`, `--run --root ${root} --json`, `--run --root ${root} --runner codex --json`, `--root ${root} --runner antigravity --run`]) {
+@@ -121,10 +131,8 @@ test("the Critic resume refusal prints the exact grant line with the headroom le
+ });
+ 
+ test("through the real lifecycle guard the new verbs are admitted in a ready session", () => {
+-  const dir = mkdtempSync(join(tmpdir(), "c73gf-lane-"));
++  const dir = governedFixture("c73gf-lane-");
+   try {
+-    mkdirSync(join(dir, "project"));
+-    writeFileSync(join(dir, "project", "pipeline.json"), "{}\n");
+     const READY = () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" });
+     const NOT_READY = () => { throw new ProjectOnboardingReadyError("PORG-NOT-READY", "not ready", { intent: "session", lifecycleStatus: "partial" }); };
+     const exitOf = (command, ready) => evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command } }, { projectDir: dir, requireProjectOnboardingReadyFn: ready }).exitCode;
+@@ -132,8 +140,22 @@ test("through the real lifecycle guard the new verbs are admitted in a ready ses
+     const delta = node("prepare-dispatch.mjs", `critic-round prepare --root ${dir} --spec specs/f/spec.md --base main --candidate ${SHA} --delta --delta-input scratch/delta.json --label l1 -- node --test x.test.mjs`);
+     const ledger = node("usage-ledger.mjs", `--run --root ${dir}`);
+     for (const command of [wave, delta, ledger]) assert.equal(exitOf(command, READY), 0, `ready: ${command}`);
+-    // Measured, not asserted: the catalogue admits these forms before readiness too (isSanctionedLifecycleCommand is the lane of every sanctioned script); narrowing wave and delta to ready sessions is an open item of G7a.
+-    assert.equal(typeof NOT_READY, "function");
++    // C73 G7b: wave and delta write briefings and a round under the repository, so a session that is not ready may not start them; the read-only ledger run keeps its admission.
++    for (const command of [wave, delta]) assert.equal(exitOf(command, NOT_READY), 2, `not ready: ${command}`);
++    assert.equal(exitOf(ledger, NOT_READY), 0, "the read-only usage-ledger run is still admitted before readiness");
++    // the design-review shape of the same script keeps its not-ready admission
++    assert.equal(exitOf(node("prepare-dispatch.mjs", `design-review --root ${dir} --feature f --prd docs/p.md --spec specs/f/spec.md`), NOT_READY), 0);
++  } finally { rmSync(dir, { recursive: true, force: true }); }
++});
++
++test("a bare `git config` refusal names the admitted read of one key", () => {
++  const dir = governedFixture("c73gf-gitconfig-");
++  try {
++    const NOT_READY = () => { throw new ProjectOnboardingReadyError("PORG-NOT-READY", "not ready", { intent: "session", lifecycleStatus: "partial" }); };
++    const stderrOf = (command) => String(evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command } }, { projectDir: dir, requireProjectOnboardingReadyFn: NOT_READY }).stderr);
++    assert.match(stderrOf("git config"), /git config --get <key>/u, "no key at all");
++    assert.match(stderrOf("git config user.name"), /git config --get user\.name/u, "one key keeps its exact hint");
++    assert.doesNotMatch(stderrOf("git config user.name x y"), /git config --get/u, "a write-shaped form gets no read hint");
+   } finally { rmSync(dir, { recursive: true, force: true }); }
+ });
+ 
+diff --git a/plugins/pipeline-core/lib/guard/command-catalogue.mjs b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+index 92f613b3f..a764af994 100644
+--- a/plugins/pipeline-core/lib/guard/command-catalogue.mjs
++++ b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+@@ -328,7 +328,8 @@ function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
+   if (script === CHECK_PRIVATE_IDENTIFIERS_SCRIPT || script === CHECK_PO_GATE_AUTHORITY_SCRIPT) return args.length === 2 && exactRoot(args, root, 0);
+   if (script === BROWSER_EVIDENCE_PREFLIGHT_SCRIPT) return sanctionedBrowserEvidencePreflightArgs(args, root);
+   if (script === DESIGN_REVIEW_RECEIPT_SCRIPT) return sanctionedDesignReviewReceiptArgsWithStage(args, root);
+-  if (script === PREPARE_DISPATCH_SCRIPT) return sanctionedPrepareDispatchRoundArgs(args, root) || sanctionedPrepareDispatchDesignReviewArgs(args, root);
++  // C73 G7b: `wave` and `critic-round prepare --delta` write briefings and a round, so a session that is not ready (options.notReady) is not offered them.
++  if (script === PREPARE_DISPATCH_SCRIPT) return (options.notReady !== true && sanctionedPrepareDispatchRoundArgs(args, root)) || sanctionedPrepareDispatchDesignReviewArgs(args, root);
+   if (script === USAGE_LEDGER_SCRIPT) return sanctionedUsageLedgerRunArgs(args, root); // C73 G7a: the run mode only; the other usage-ledger forms stay refused (--help is answered above)
+   if (script === REGISTER_FEATURE_PACKAGE_SCRIPT) return sanctionedRegisterFeaturePackageArgs(args, root);
+   if (script === ARCHITECTURE_BASELINE_SCRIPT) return sanctionedArchitectureBaselineArgs(args, root);
+diff --git a/plugins/pipeline-core/lib/guard/lifecycle-gate.mjs b/plugins/pipeline-core/lib/guard/lifecycle-gate.mjs
+index 9b24cd7a0..9a6d409be 100644
+--- a/plugins/pipeline-core/lib/guard/lifecycle-gate.mjs
++++ b/plugins/pipeline-core/lib/guard/lifecycle-gate.mjs
+@@ -28,6 +28,8 @@ export function bareGitConfigReadHint(command, root) {
+   if (!words || words[0] !== "git") return null;
+   const args = words.slice(1);
+   if (args[0] === "-C") args.splice(0, 2);
++  // C73 G7b: `git config` with no key at all names the shape of the read that is admitted (nothing is admitted for a listing).
++  if (args.length === 1 && args[0] === "config") return !isReadOnlyDiagnosticCommand("git config --get user.name", root) ? null : "A bare `git config` is not a read here; the read of one key that is admitted is `git config --get <key>`, for example `git config --get user.name`.";
+   if (args.length !== 2 || args[0] !== "config" || !GIT_CONFIG_READ_KEY.test(args[1])) return null;
+   const read = `git config --get ${args[1]}`;
+   return isReadOnlyDiagnosticCommand(read, root) ? `A bare \`git config <key>\` is not a read here; the read of one key that is admitted is \`${read}\`.` : null;
+@@ -413,7 +415,7 @@ export function evaluateAfterGrammarAdmission(input, root, toolName, dependencie
+       : null;
+     const nextActionLine = runtimeInitializationCommand === null ? bootstrapInspectLine : `${LIFECYCLE_NEXT_ACTION_LINE_PREFIX}${runtimeInitializationCommand}`;
+     return toolName === "Bash"
+-      && (isSanctionedLifecycleCommand((input.tool_input.command ?? input.tool_input.CommandLine), root)
++      && (isSanctionedLifecycleCommand((input.tool_input.command ?? input.tool_input.CommandLine), root, { notReady: true })
+         || isSanctionedGhReadOnlyDiagnostic((input.tool_input.command ?? input.tool_input.CommandLine), root)
+         || isPreBindReadOnlyQuery((input.tool_input.command ?? input.tool_input.CommandLine), root))
+       ? verdict(0)
