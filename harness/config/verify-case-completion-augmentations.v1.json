@@ -4110,7 +4110,8 @@
           "NGPS1B",
           "NGPS2",
           "NGPS3",
-          "NGPS4"
+          "NGPS4",
+          "NGPS5"
         ],
         "maxBytes": 65536
       }
