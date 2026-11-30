@@ -29,6 +29,26 @@ const DELTA_BINDING_FORMS = Object.freeze({
   impactAmbiguous: "true or false",
 });
 
+/**
+ * C73 G4b (1): the id and path form rules of `admitReviewAttempt`, read from the INPUT of a delta request (the supplied claim list and the supplied map), so the registration verb refuses BEFORE it writes the request
+ * instead of leaving RE-DELTA-BINDINGS-INVALID to the preflight. Every offender is returned, each with its field, the offending value and the expected form of that field. An empty id list means "take the registered ids" and is no problem.
+ */
+export function deltaInputBindingProblems({ pathInvariantMap, changedBehaviorClaims } = {}) {
+  const problems = [];
+  const shown = (value) => JSON.stringify(typeof value === "string" ? value.slice(0, 120) : value);
+  const add = (binding, problem) => problems.push({ binding, problem, expected: DELTA_BINDING_FORMS[binding] });
+  if (Array.isArray(changedBehaviorClaims)) for (const claim of changedBehaviorClaims) if (typeof claim !== "string" || !SAFE_ID.test(claim)) add("changedBehaviorClaims", `${shown(claim)} is not a bare id`);
+  if (isObject(pathInvariantMap)) {
+    for (const [path, ids] of Object.entries(pathInvariantMap)) {
+      if (!validRepoPath(path)) add("pathInvariantMap", `the key ${shown(path)} is not a repository-relative path`);
+      if (!Array.isArray(ids)) continue;
+      for (const id of ids) if (typeof id !== "string" || (id !== "" && !SAFE_ID.test(id))) add("pathInvariantMap", `${path}: ${shown(id)} is not a bare id`);
+      for (const id of new Set(ids.filter((entry, index) => typeof entry === "string" && ids.indexOf(entry) !== index))) add("pathInvariantMap", `${path}: the id ${shown(id)} is listed more than once`);
+    }
+  }
+  return problems;
+}
+
 const deltaBindingReason = (binding) => `the delta request field ${binding} is invalid; expected ${DELTA_BINDING_FORMS[binding] ?? "the registered form"}. Correct the input file and register the request again: ${DELTA_REGISTER_COMMAND}`;
 
 export function admitReviewAttempt(input) {

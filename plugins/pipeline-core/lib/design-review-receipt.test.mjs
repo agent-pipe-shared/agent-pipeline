@@ -20,6 +20,7 @@ import {
   summarizeDesignReviewReceipt,
 } from "./design-review-receipt.mjs";
 import { checkOpenFindingsAgainstReport, designReviewReportLines, designReviewReportSections } from "./design-review-report-sections.mjs";
+import * as sectionsModule from "./design-review-report-sections.mjs";
 import { designReviewRoundFinding } from "./dispatch-policy.mjs";
 import { consumeDesignReviewObservation, listUnreceiptedDesignReviewRounds, recordDesignReviewObservation } from "./design-review-observation.mjs";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -738,6 +739,24 @@ test("C31a: a label line ends the section, an id-anchored resolved status drops 
   assert.deepStrictEqual(designReviewReportSections(statusTokens).blocking, []);
   // A markdown heading still ends the section as before.
   assert.deepStrictEqual(designReviewReportSections("Blocking findings:\n- DESIGN-REVIEW-4 x\n## Notes\n- DESIGN-REVIEW-5 y").blocking, ["DESIGN-REVIEW-4"]);
+});
+
+// C73 G4b (5) (AC-264 is the closest accepted criterion; Claude design greenfield, C2 rest): a blocker the report marks resolved is accepted either way. The status may stand in a bracket after the id, and passing such an id as
+// --open-finding (the repair the refusal text itself names) is no DRC-FINDINGS-SPLIT. A genuine finding that merely mentions the word stays open and still must be passed.
+test("C73-G4b (5): a resolved blocker is accepted whether or not it is passed as an open finding, and a bracketed status after the id counts", () => {
+  const report = [
+    "Blocking findings:",
+    "- DESIGN-REVIEW-1 the snapshot has two locations.",
+    "- DESIGN-REVIEW-2 (resolved in round 2): the cap is now stated.",
+    "- DESIGN-REVIEW-3: resolved.",
+    "- DESIGN-REVIEW-4 (blocking: must be closed before build) the import has no limit.",
+  ].join("\n");
+  assert.deepStrictEqual(designReviewReportSections(report).blocking, ["DESIGN-REVIEW-1", "DESIGN-REVIEW-4"], "a bracketed status drops the item; a bracket that only says the word closed stays open");
+  assert.deepStrictEqual(sectionsModule.designReviewReportResolved?.(report), ["DESIGN-REVIEW-2", "DESIGN-REVIEW-3"]);
+  assert.deepStrictEqual(checkOpenFindingsAgainstReport(report, ["DESIGN-REVIEW-1", "DESIGN-REVIEW-4"]), { ok: true }, "not passing a resolved blocker is fine");
+  assert.deepStrictEqual(checkOpenFindingsAgainstReport(report, ["DESIGN-REVIEW-1", "DESIGN-REVIEW-2", "DESIGN-REVIEW-4"]), { ok: true }, "passing a resolved blocker is accepted too");
+  assert.deepStrictEqual(checkOpenFindingsAgainstReport(report, ["DESIGN-REVIEW-1"]), { ok: false, missing: ["DESIGN-REVIEW-4"], extra: [], questionsAsFindings: [] }, "a genuine finding is still required");
+  assert.deepStrictEqual(checkOpenFindingsAgainstReport(report, ["DESIGN-REVIEW-1", "DESIGN-REVIEW-4", "DESIGN-REVIEW-9"]), { ok: false, missing: [], extra: ["DESIGN-REVIEW-9"], questionsAsFindings: [] }, "an id the report does not list at all is still refused");
 });
 
 test("C30-6: a legacy report without a Blocking findings section is not split and is not checked", () => {

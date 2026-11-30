@@ -32,7 +32,7 @@
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 
 import { createDesignReviewReceipt, describeDesignReviewFindingIdRefusal, describeDesignReviewSourcesRefusal, DESIGN_REVIEW_UNOBSERVED_ASSURANCE } from "../lib/design-review-receipt.mjs";
@@ -163,7 +163,7 @@ function missingParentMessage(outPath, specPath = null) {
 }
 
 /** Resolve the output location: a new file in an existing directory inside the repository. */
-function resolveOutput(repoReal, outPath, specPath = null) {
+function resolveOutput(repoReal, outPath, specPath = null, { createParent = false } = {}) {
   const absolute = join(repoReal, ...outPath.split("/"));
   try {
     lstatSync(absolute);
@@ -176,7 +176,14 @@ function resolveOutput(repoReal, outPath, specPath = null) {
   try {
     if (!isInside(repoReal, realpathSync(dirname(absolute)))) return refuse("DRC-PATH-UNSAFE", `the output directory resolves outside the repository: ${outPath}`);
   } catch {
-    return refuse("DRC-OUT-PARENT-MISSING", missingParentMessage(outPath, specPath));
+    if (!createParent) return refuse("DRC-OUT-PARENT-MISSING", missingParentMessage(outPath, specPath));
+    // C73 G4b (6): the report export makes the missing folder of its own output, but only where the nearest existing ancestor is inside the repository (a link out of it is refused, nothing is created), and it re-checks the result.
+    let ancestor = dirname(absolute);
+    for (;;) {
+      try { if (!isInside(repoReal, realpathSync(ancestor))) return refuse("DRC-PATH-UNSAFE", `the output directory resolves outside the repository: ${outPath}`); break; }
+      catch { if (dirname(ancestor) === ancestor) return refuse("DRC-OUT-PARENT-MISSING", missingParentMessage(outPath, specPath)); ancestor = dirname(ancestor); }
+    }
+    return { ok: true, absolute, parentToCreate: true };
   }
   return { ok: true, absolute };
 }
@@ -473,7 +480,7 @@ export function exportReportFromObservation(input, deps = {}) {
   let repoReal;
   try { repoReal = realpathSync(request.repo); if (!statSync(repoReal).isDirectory()) throw new Error("not a directory"); }
   catch { return refuse("DRC-REPO-INVALID", "the repository root is not an existing directory"); }
-  const output = resolveOutput(repoReal, request.outPath);
+  const output = resolveOutput(repoReal, request.outPath, null, { createParent: true });
   if (!output.ok) return output;
   let commonDir = null;
   try { commonDir = typeof deps.commonDirFn === "function" ? deps.commonDirFn(repoReal) : resolveGitCommonDir(repoReal); } catch { commonDir = null; }
@@ -493,6 +500,13 @@ export function exportReportFromObservation(input, deps = {}) {
       return refuse("DRC-OBSERVATION-AMBIGUOUS", `${open.length} design review observations are unexported; name one with --observation: ${open.slice(0, 8).map((entry) => `${entry.resultSha256} (${entry.modelsUsed[entry.modelsUsed.length - 1]}, ${new Date(entry.observedAtMs).toISOString()}, ${Buffer.byteLength(entry.text, "utf8")} bytes)`).join("; ")}`);
     }
     record = open[0];
+  }
+  // C73 G4b (6): the folder is made only now, right before the write, so no refusal above leaves an empty folder behind; the result is re-checked to be inside the repository.
+  if (output.parentToCreate === true) {
+    try {
+      mkdirSync(dirname(output.absolute), { recursive: true });
+      if (!isInside(repoReal, realpathSync(dirname(output.absolute)))) return refuse("DRC-PATH-UNSAFE", `the output directory resolves outside the repository: ${request.outPath}`);
+    } catch { return refuse("DRC-OUT-PARENT-MISSING", missingParentMessage(request.outPath)); }
   }
   try { writeFileSync(output.absolute, record.text, { flag: "wx" }); }
   catch (error) {

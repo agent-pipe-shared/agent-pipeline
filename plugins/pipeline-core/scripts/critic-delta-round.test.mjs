@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { runCriticDeltaRound, DELTA_ROUND_SCHEMA } from "./critic-delta-round.mjs";
+import * as roundModule from "./critic-delta-round.mjs";
 
 const ARGV = ["--root", "/r", "--spec", "specs/f/spec.md", "--log", "specs/f/evidence/d.log", "--out", "specs/f/evidence/d.json", "--input", "scratch/delta-input.json", "--candidate", "abc1234", "--base", "def5678", "--", "node", "--test", "x.test.mjs"];
 const SHA = "a".repeat(40);
@@ -588,4 +589,92 @@ test("C73-S4c the default reader takes the round and its finding count from the 
     assert.deepEqual(rounds, [{ round: 1, findings: 5 }, { round: 2, findings: 3 }, { round: 3, findings: null }]);
     assert.deepEqual(defaultDeps(root).priorRounds(root, "no-such-feature"), [], "no manifest, no rounds, no throw");
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// C73 G4b (AC-264 is the closest accepted criterion; AGY greenfield 070_15 AG7b, Codex CX7, S4c/S4d follow-ups): the delta round is prepared in one call. The guardrails of a diagnostic are checked BEFORE it is registered, the
+// convergence notice is printed once per round of a slice, the skeleton summary reads the verb's own answer, and the one-call entry makes the evidence commits itself.
+const PRIOR_3 = [{ round: 1, findings: 5 }, { round: 2, findings: 3 }, { round: 3, findings: 2 }];
+const noticeSpec = (argv, id) => argv.map((arg) => (arg === "specs/f/spec.md" ? `specs/${id}/spec.md` : arg));
+
+test("C73-G4b (3) the convergence notice counts per slice: it is printed once for a round, not again by a resumed run of the same round, and again when the round advances or another slice is reviewed", async () => {
+  const made = k2Seam({ verbs: NOTICE_VERBS });
+  let prior = PRIOR_3;
+  made.deps.priorRounds = () => prior;
+  const first = await runCriticDeltaRound({ argv: ARGV, deps: made.deps });
+  assert.equal(first.convergenceNotice?.round, 4, JSON.stringify(first));
+  assert.ok(Object.keys(made.written).some((path) => /notice/u.test(path)), "the printed round is recorded");
+  const resumed = await runCriticDeltaRound({ argv: ARGV, deps: made.deps });
+  assert.equal(Object.hasOwn(resumed, "convergenceNotice"), false, "a resumed run of the same round prints nothing");
+  assert.deepEqual(stripNotice(first), stripNotice(resumed), "the outcome itself is unchanged");
+  const other = await runCriticDeltaRound({ argv: noticeSpec(ARGV, "g"), deps: made.deps });
+  assert.equal(other.convergenceNotice?.round, 4, "another slice has its own count");
+  prior = [...PRIOR_3, { round: 4, findings: 1 }];
+  const next = await runCriticDeltaRound({ argv: ARGV, deps: made.deps });
+  assert.equal(next.convergenceNotice?.round, 5, "the next round is a new notice");
+  assert.equal(next.convergenceNotice?.slice, "f", "the notice names the slice it counts");
+});
+
+const FULL_GAP = { required: ["AGENTS.md", "architecture/boundary-policy.json"], held: ["architecture/boundary-policy.json"], missing: ["AGENTS.md"] };
+test("C73-G4b (4) a diagnostic that lacks required guardrails stops BEFORE anything is registered or committed, names the exact new route, and one that holds them goes on", async () => {
+  const seen = [];
+  const lacking = k2Seam({ files: { "specs/f/evidence/d.json": "{}" }, verbs: { "--add-diagnostic-evidence": registered() } });
+  lacking.deps.guardrailGap = (root, args) => { seen.push(args); return FULL_GAP; };
+  const stopped = await runCriticDeltaRound({ argv: K2_ARGV(["--commit"]), deps: lacking.deps });
+  assert.equal(stopped.status, "stopped");
+  assert.equal(stopped.step, "diagnostic");
+  assert.equal(stopped.code, "CDR-DIAGNOSTIC-GUARDRAILS");
+  assert.deepEqual(stopped.missing, ["AGENTS.md"]);
+  assert.equal(seen[0]?.out, "specs/f/evidence/d.json");
+  assert.equal(seen[0]?.base, "def5678", "the base of the command line decides the list");
+  assert.ok(!lacking.calls.some((call) => call.args.includes("--add-diagnostic-evidence")), "nothing is registered");
+  assert.deepEqual(lacking.commits, [], "nothing is committed");
+  const route = stopped.next.join("\n");
+  for (const needle of [/critic-delta-round\.mjs/u, /--base def5678/u, /--log specs\/f\/evidence\/d-2\.log/u, /--out specs\/f\/evidence\/d-2\.json/u, /never overwritten/u]) assert.match(route, needle);
+  const holding = k2Seam({ files: { "specs/f/evidence/d.json": "{}" }, verbs: { "--add-diagnostic-evidence": registered() } });
+  holding.deps.guardrailGap = () => ({ required: ["AGENTS.md"], held: ["AGENTS.md"], missing: [] });
+  await runCriticDeltaRound({ argv: K2_ARGV(["--commit"]), deps: holding.deps });
+  assert.ok(holding.calls.some((call) => call.args.includes("--add-diagnostic-evidence")), "a diagnostic that holds every guardrail is registered as before");
+  // no --base on the command line: the base of the registered lineage (the driver's own pick) decides, so a re-run does not lose the list
+  const lineage = k2Seam({ files: { "specs/f/evidence/d.json": "{}" }, verbs: {} });
+  lineage.deps.pickCandidate = () => picked({ followers: [], evidenceOnly: true });
+  const lineageSeen = [];
+  lineage.deps.guardrailGap = (root, args) => { lineageSeen.push(args); return FULL_GAP; };
+  const viaLineage = await runCriticDeltaRound({ argv: [...NO_CANDIDATE_ARGV.slice(0, NO_CANDIDATE_ARGV.indexOf("--")), "--commit", ...NO_CANDIDATE_ARGV.slice(NO_CANDIDATE_ARGV.indexOf("--"))], deps: lineage.deps });
+  assert.equal(lineageSeen[0]?.base, BASE_SHA);
+  assert.equal(viaLineage.code, "CDR-DIAGNOSTIC-GUARDRAILS");
+});
+
+test("C73-G4b (2) the skeleton summary reads the verb's own answer: needIds are exactly the paths it could not map, the paths new since the previous round are named", async () => {
+  const skeleton = `${JSON.stringify({ pathInvariantMap: { "src/a.mjs": ["inv-a"], "src/b.mjs": [], "docs/evidence-elsewhere.json": [], "specs/f/evidence/d.json": [] } })}\n`;
+  const { deps } = seam({
+    files: { "specs/f/evidence/d.json": "{}" },
+    verbs: {
+      "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }),
+      "--write-delta-skeleton": (args, files) => { files["scratch/delta-input.json"] = skeleton; return json({ status: "delta-skeleton-written", changedPaths: ["docs/evidence-elsewhere.json", "specs/f/evidence/d.json", "src/a.mjs", "src/b.mjs"], unmappedPaths: ["src/b.mjs"], newSincePreviousRound: ["src/b.mjs"], prefilled: { provenance: { "src/a.mjs": "previous-round", "src/b.mjs": "unmapped" } } }); },
+    },
+  });
+  const result = await runCriticDeltaRound({ argv: ARGV, deps });
+  assert.equal(result.step, "judgment");
+  assert.deepEqual(result.skeleton, { paths: 4, prefilled: 1, needIds: ["src/b.mjs"], underEvidenceFolder: 1, newSincePreviousRound: ["src/b.mjs"] });
+});
+
+// The AGY-shaped journey: no --candidate, no --base, one call with the one-call entry. The driver picks the candidate and the base of the lineage, produces the diagnostic with that base, checks its guardrails, makes both
+// evidence commits itself and reaches a ready Critic dispatch; the input file only holds the Coordinator's own judgment and ids.
+test("C73-G4b (4) journey: an AGY-shaped delta round prepared in one call reaches a ready Critic dispatch with no hand edit and no extra evidence commit", async () => {
+  assert.equal(typeof roundModule.prepareCriticDeltaRound, "function", "the stable one-call entry exists");
+  const input = `${JSON.stringify({ coordinatorImpactConfirmed: true, impactAmbiguous: false, pathInvariantMap: { "src/a.mjs": ["inv-a"] } })}\n`;
+  const made = k2Seam({ files: { "scratch/delta-input.json": input }, verbs: { "critic-diagnostic-evidence.mjs": json({}), "--add-diagnostic-evidence": registered(), "--add-delta-request": K2_REQUEST, "critic-dispatch-preflight.mjs": json({ schema: "pipeline.critic-dispatch-preflight.v1", status: "packet-ready" }) } });
+  made.deps.pickCandidate = () => picked({ followers: [{ oid: "d".repeat(40), subject: "chore(evidence): lineage of round 1" }], evidenceOnly: true });
+  made.deps.reusableVerifyCommand = () => null;
+  let checked = 0;
+  made.deps.guardrailGap = () => { checked += 1; return { required: ["AGENTS.md"], held: ["AGENTS.md"], missing: [] }; };
+  const result = await roundModule.prepareCriticDeltaRound?.({ argv: NO_CANDIDATE_ARGV, deps: made.deps });
+  assert.equal(result?.status, "complete", JSON.stringify(result));
+  assert.equal(result.exitCode, 0);
+  const produced = made.calls.find((call) => call.script === "critic-diagnostic-evidence.mjs");
+  assert.deepEqual(produced.args.slice(produced.args.indexOf("--candidate"), produced.args.indexOf("--candidate") + 4), ["--candidate", CODE_SHA, "--base", BASE_SHA], "the base of the lineage reaches the producer");
+  assert.equal(checked, 1, "the guardrails were checked once, before the registration");
+  assert.equal(made.commits.length, 2, "exactly the diagnostic commit and the request commit, no repair round");
+  assert.match(result.launch, /^node <plugin-root>\/scripts\/prepare-dispatch\.mjs critic-round prepare /u);
+  assert.deepEqual(result.next, [result.launch]);
 });

@@ -20,6 +20,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { fileURLToPath } from "node:url";
 import { planVerifySelection, verifyEvidenceSatisfiesBoundary } from "../lib/verify-selection.mjs";
 import { produceCriticDiagnostic } from "../lib/critic-diagnostic-producer.mjs";
+import { defaultDeps } from "./critic-delta-round.mjs";
 import { runCriticDiagnosticCli, CRITIC_DIAGNOSTIC_EVIDENCE_HELP } from "./critic-diagnostic-evidence.mjs";
 import { compileCriticReviewLineage } from "../lib/critic-review-lineage.mjs";
 import { admitSessionCriticReview } from "./session-critic-finalizer.mjs";
@@ -1330,6 +1331,31 @@ test("C73-S4b the missing-guardrails refusal names what the diagnostic holds and
       assert.match(reason, /evidence is never overwritten[^]*a new --log and --out name/u);
       return true;
     });
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+// C73 G4b (4) (AC-264 is the closest accepted criterion; AGY greenfield 070_15 AG7b): the refusal names the one call that prepares the round (it takes the base from the lineage, checks the diagnostic's guardrails before it registers
+// anything, and makes the evidence commits itself), so the repair is not another hand-made produce, register and commit cycle.
+test("C73-G4b (4) the missing-guardrails refusal names the one-call route that checks the guardrails before anything is registered", () => {
+  const fx = fixture();
+  try {
+    const value = produceCriticDiagnostic({ root: fx.root, specPath: "specs/spec.md", guardrailPaths: [], command: [process.execPath, "-e", "process.exit(0)"], logPath: "evidence/lacking-g4b.log" });
+    writeFileSync(join(fx.root, "evidence/lacking-g4b.json"), JSON.stringify(value));
+    assert.throws(() => preflightCriticDispatch(input(fx, { evidencePaths: ["evidence/lacking-g4b.json"] })), (error) => {
+      const reason = String(error.details.reason);
+      assert.match(reason, /critic-delta-round\.mjs[^]*--commit/u);
+      assert.match(reason, /before anything is registered/u);
+      // the driver's own early check (its default dependency, not an injected one) finds exactly what the preflight lists as missing
+      const early = defaultDeps(fx.root).guardrailGap(fx.root, { out: "evidence/lacking-g4b.json", base: fx.base });
+      assert.deepEqual(early?.missing, error.details.missingGuardrails);
+      assert.deepEqual(early?.required, error.details.requiredGuardrailPaths);
+      return true;
+    });
+    // a diagnostic produced with the base holds every derived guardrail: no gap, and the same file passes the preflight's guardrail check
+    const based = produceCriticDiagnostic({ root: fx.root, specPath: "specs/spec.md", baseRef: fx.base, guardrailPaths: [], command: [process.execPath, "-e", "process.exit(0)"], logPath: "evidence/based-g4b.log" });
+    writeFileSync(join(fx.root, "evidence/based-g4b.json"), JSON.stringify(based));
+    assert.deepEqual(defaultDeps(fx.root).guardrailGap(fx.root, { out: "evidence/based-g4b.json", base: fx.base })?.missing, []);
+    assert.equal(defaultDeps(fx.root).guardrailGap(fx.root, { out: "evidence/not-there.json", base: fx.base }), null, "an unreadable file is no decision");
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });
 

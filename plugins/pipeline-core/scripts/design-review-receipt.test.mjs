@@ -702,6 +702,28 @@ test("D247: an unobserved reviewer stop leaves its reason, and export-report nam
   assert.equal(existsSync(join(repo, "specs/feat-x/review/none.md")), false);
 }));
 
+// C73 G4b (6) (AC-264 is the closest accepted criterion; Claude design greenfield, DRC-OUT-PARENT-MISSING twice): the readiness export makes the missing folder of its own output inside the repository, and never one that leaves it.
+test("C73-G4b (6): export-report creates the missing output folder itself, and refuses a folder that resolves outside the repository without creating anything", withRepo(async (repo, t) => {
+  const { recordDesignReviewObservation } = await import("../lib/design-review-observation.mjs");
+  const world = observationWorld(t);
+  recordDesignReviewObservation({ commonDir: world.commonDir, runner: "claude", input: world.stop("# Observed review\n\nVerdict: PASS\n") });
+  const out = "evidence/readiness/new/report.md";
+  assert.equal(existsSync(join(repo, "evidence/readiness")), false, "the folder is absent before the export");
+  const exported = runMain(["export-report", "--repo", repo, "--out", out], CLAUDE, world.deps);
+  assert.equal(exported.code, 0, `${exported.stderr}${JSON.stringify(exported.json)}`);
+  assert.equal(readFileSync(join(repo, out), "utf8"), "# Observed review\n\nVerdict: PASS\n");
+  const outside = mkdtempSync(join(tmpdir(), "drc-outside-"));
+  t.after(() => rmSync(outside, { recursive: true, force: true }));
+  symlinkSync(outside, join(repo, "linked"));
+  recordDesignReviewObservation({ commonDir: world.commonDir, runner: "claude", input: world.stop("# Second review\n") });
+  const escaped = runMain(["export-report", "--repo", repo, "--out", "linked/sub/report.md"], CLAUDE, world.deps);
+  assert.equal(escaped.json.code, "DRC-PATH-UNSAFE", JSON.stringify(escaped.json));
+  assert.equal(existsSync(join(outside, "sub")), false, "nothing is created outside the repository");
+  const unknown = runMain(["export-report", "--repo", repo, "--out", "evidence/refused/report.md", "--observation", "a".repeat(64)], CLAUDE, world.deps);
+  assert.equal(unknown.json.code, "DRC-OBSERVATION-MISSING");
+  assert.equal(existsSync(join(repo, "evidence/refused")), false, "a refusal before the write leaves no empty folder behind");
+}));
+
 test("D247: a background reviewer's SubagentHandback is the observed text, never later trailing prose (PF-61/PF-70)", async (t) => {
   const { observeClaudeDesignReview } = await import("../lib/design-review-observation.mjs");
   const { readSubagentHandbackMessage } = await import("../lib/native-goldfish-host-finalizer.mjs");

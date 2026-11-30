@@ -11,7 +11,7 @@ import { COURSE_EVIDENCE_GAP_CODES, FEATURE_ID, courseEvidenceGapText, deriveSea
 import { administrationDocumentationOnlyCommit, featureBoundDirectoryIds } from "./critic-evidence-carry.mjs";
 import { readConsumedCourseClaimBinding } from "./critic-verify-lifecycle.mjs";
 import { readConsumedCandidateResult } from "./critic-packet-preflight-read.mjs";
-import { sha256Canonical } from "./review-economy.mjs";
+import { deltaInputBindingProblems, sha256Canonical } from "./review-economy.mjs";
 import { SPEC_ADDENDUM_APPROVAL_FILE, SPEC_ADDENDUM_KIND, isSpecAddendumPath, readSpecAddenda, specAddendumApprovalPath } from "./spec-addendum.mjs";
 import { criticalActionSubjectSha256 } from "./critical-action-approval-request.mjs";
 import { readPrivateApprovals } from "./critical-action-authorization.mjs";
@@ -842,6 +842,9 @@ export function addCriticDeltaRequest({ root: rootInput, inputPath, readAccepted
     if (Object.hasOwn(input, "pathInvariantMap") && (!object(input.pathInvariantMap) || !Object.values(input.pathInvariantMap).every((ids) => Array.isArray(ids) && ids.every((id) => typeof id === "string" && id !== "")))) return shapeRepair("pathInvariantMap is optional; if it is given it must map a changed path to an array of invariant id strings (an empty array means: take the ids this course registered for the path)");
     for (const key of ["coordinatorImpactConfirmed", "impactAmbiguous"]) if (typeof input[key] !== "boolean") return shapeRepair(`${key} must be true or false`);
     if (Object.hasOwn(input, LEGACY_DELTA_INPUT_KEY) && typeof input[LEGACY_DELTA_INPUT_KEY] !== "boolean") return shapeRepair(`${LEGACY_DELTA_INPUT_KEY} is no longer supplied; if it is present it must be true or false and it is ignored`);
+    // C73 G4b (1) (CX7): the id and path forms the admission demands are checked on the input here, every offender at once, so nothing is written for a request the preflight would refuse (RE-DELTA-BINDINGS-INVALID).
+    const bad = deltaInputBindingProblems({ pathInvariantMap: input.pathInvariantMap, changedBehaviorClaims: input.changedBehaviorClaims });
+    if (bad.length > 0) return shapeRepair(`the supplied ids would be refused by the review admission (RE-DELTA-BINDINGS-INVALID): ${bad.map((entry) => `${entry.binding}: ${entry.problem}`).join("; ")}. Expected: ${[...new Set(bad.map((entry) => `${entry.binding} is ${entry.expected}`))].join(" | ")}. Correct ${inputPath} and run again: register-feature-package.mjs --root <root> --add-delta-request ${inputPath}. Nothing was written`);
     // C30d (PO report on Claude Code, 2026-11-16): `true` in impactAmbiguous turns the next round into a FULL round over the whole feature range (RE-DELTA-FALLBACK-FULL),
     // several times the size and cost of the diff round, and a registered value cannot be taken back. The consequence is therefore stated BEFORE anything is written, and the
     // verb registers it only on the Coordinator's explicit flag. No tool changes the judgment itself (D223).
@@ -881,7 +884,7 @@ export function addCriticDeltaRequest({ root: rootInput, inputPath, readAccepted
   if (absent) {
     const written = writeDeltaInputSkeleton({ root, featureId, inputPath, baseCommit: tail.commit, candidate, known });
     if (skeletonOnly && written.skeletonWritten === true) {
-      return { schema: FEATURE_PACKAGE_REGISTRATION_SCHEMA, status: "delta-skeleton-written", manifestPath, inputPath, skeletonWritten: true, baseCommit: tail.commit, candidateCommit: candidate, changedPaths: written.changedPaths, coordinatorJudgment: written.coordinatorJudgment, next: `complete ${inputPath} (fill invariant ids for every behaviour path and set ${DELTA_JUDGMENT_FIELDS.join(", ")}) and run register-feature-package.mjs --root <root> --add-delta-request ${inputPath}` };
+      return { schema: FEATURE_PACKAGE_REGISTRATION_SCHEMA, status: "delta-skeleton-written", manifestPath, inputPath, skeletonWritten: true, baseCommit: tail.commit, candidateCommit: candidate, changedPaths: written.changedPaths, unmappedPaths: written.unmappedPaths, newSincePreviousRound: written.newSincePreviousRound, prefilled: written.prefilled, coordinatorJudgment: written.coordinatorJudgment, next: `complete ${inputPath} (fill invariant ids for every behaviour path and set ${DELTA_JUDGMENT_FIELDS.join(", ")}) and run register-feature-package.mjs --root <root> --add-delta-request ${inputPath}` };
     }
     return written;
   }
@@ -914,6 +917,9 @@ export function addCriticDeltaRequest({ root: rootInput, inputPath, readAccepted
     return refused("FPR-DELTA-COMPILE", `the delta request does not compile (${code})`, extra2);
   }
   const { descriptor, artifact } = compiled.value;
+  // C73 G4b (1), failure class: an id that reaches the request through the registered ids of an earlier round (not through this input) must pass the same form rules before the write.
+  const carried = deltaInputBindingProblems({ pathInvariantMap: descriptor.pathInvariantMap, changedBehaviorClaims: descriptor.changedBehaviorClaims });
+  if (carried.length > 0) return shapeRepair(`the request to register would be refused by the review admission (RE-DELTA-BINDINGS-INVALID): ${carried.map((entry) => `${entry.binding}: ${entry.problem}`).join("; ")}. These ids come from an earlier registered request of this course or from the claim list; give the paths their own ids in ${inputPath}. Nothing was written`);
   const derived = [...descriptor.changedPaths].sort();
   const rerun = `register-feature-package.mjs --root <root> --add-delta-request ${inputPath}`;
   const notChanged = Object.keys(effectiveMap).filter((path) => !derived.includes(path));

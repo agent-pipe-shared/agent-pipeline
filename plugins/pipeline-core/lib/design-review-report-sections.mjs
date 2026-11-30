@@ -31,6 +31,8 @@ const ENDS_WITH_COLON = /:\s*(?:\*\*|__)?\s*$/u;
 // A status token, not a sentence that happens to start with the word: the word stands alone or is followed by "in substance" / "for ...",
 // then a sentence end. "DR-4: Resolved paths escape the root" and "DR-5 - Closed-loop retry has no cap" stay open findings.
 const RESOLVED_STATUS = /^\s*(?:\([^)]*\))?\s*[:\-—–]?\s*(?:\*\*|__)?(?:resolved|withdrawn|closed)(?:\*\*|__)?(?:[ \t]+(?:in[ \t]+substance|for[ \t]+[^.;\n]{1,60}?))?[ \t]*(?:[.;,)]|$)/iu;
+// C73 G4b (5): a status that stands in a bracket right after the id ("DR-2 (resolved in round 2): ..."): the bracket must BEGIN with the status word, so "(blocking: must be closed before build)" stays open.
+const RESOLVED_BRACKET = /^\s*\(\s*(?:resolved|withdrawn|closed)\b[^)]{0,80}\)/iu;
 // A label line names an earlier round's status list; it must say so (round, earlier, previous, prior, status) to end a section.
 const LABEL_KEYWORD = /\b(?:round|earlier|previous|prior|status)\b/iu;
 
@@ -40,6 +42,7 @@ function scan(text) {
   if (!lines.some((line) => BLOCKING_HEADING.test(line))) return null;
   const blocking = [];
   const questions = [];
+  const resolved = [];
   let section = null;
   let itemsInSection = 0;
   lines.forEach((line, index) => {
@@ -56,11 +59,17 @@ function scan(text) {
       return;
     }
     itemsInSection += 1;
-    if (section === "blocking" && RESOLVED_STATUS.test(line.slice(match[0].length))) return;
+    if (section === "blocking" && (RESOLVED_STATUS.test(line.slice(match[0].length)) || RESOLVED_BRACKET.test(line.slice(match[0].length)))) { if (!resolved.includes(match[1])) resolved.push(match[1]); return; }
     const bucket = section === "blocking" ? blocking : questions;
     if (!bucket.some((entry) => entry.id === match[1])) bucket.push({ id: match[1], line: index + 1 });
   });
-  return { blocking, questions };
+  return { blocking, questions, resolved };
+}
+
+/** C73 G4b (5): the ids of the blockers the report itself marks resolved (sorted); a caller may pass them as open findings or leave them out. */
+export function designReviewReportResolved(text) {
+  const scanned = typeof text === "string" ? scan(text) : null;
+  return scanned === null ? [] : [...scanned.resolved].sort();
 }
 
 /**
@@ -93,7 +102,9 @@ export function checkOpenFindingsAgainstReport(text, openFindingIds) {
   if (!sections.structured) return { ok: true };
   const passed = [...new Set(openFindingIds)].sort();
   const missing = sections.blocking.filter((id) => !passed.includes(id));
-  const extra = passed.filter((id) => !sections.blocking.includes(id));
+  // C73 G4b (5): an id the report lists as a RESOLVED blocker is accepted when it is passed (it is the repair the refusal text names) and when it is left out.
+  const resolved = designReviewReportResolved(text);
+  const extra = passed.filter((id) => !sections.blocking.includes(id) && !resolved.includes(id));
   const questionsAsFindings = extra.filter((id) => sections.questions.includes(id));
   return missing.length === 0 && extra.length === 0 ? { ok: true } : { ok: false, missing, extra, questionsAsFindings };
 }

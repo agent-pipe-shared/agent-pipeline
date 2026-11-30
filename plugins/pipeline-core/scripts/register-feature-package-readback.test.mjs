@@ -19,6 +19,7 @@ import { defaultDeps } from "./critic-delta-round.mjs";
 import { admitSessionCriticReview, finalizeSessionCriticReview } from "./session-critic-finalizer.mjs";
 import { addCriticDeltaRequest, addCriticDiagnosticEvidence, addCriticReviewLineage, addCriticReviewUnit, addVerifyEvidence, checkCriticLineageBeforeCommit, registerFeaturePackage } from "../lib/feature-package-registration.mjs";
 import { validateFeaturePackage } from "../lib/feature-package-topology.mjs";
+import { prepareRegisteredCriticDeltaRequest } from "../lib/critic-course-admission.mjs";
 import { writeDeltaInputSkeleton } from "../lib/feature-package-registration-support.mjs";
 import { PLAN_SUBMISSION_SCHEMA, RETAINED_APPROVAL_SCHEMA, sha256CanonicalJson } from "../lib/plan-spec-state-v2.mjs";
 import { REGISTER_FEATURE_PACKAGE_HELP, commitStagedPaths, otherStagedPaths, pushThreatModelReadback, runRegisterFeaturePackage } from "./register-feature-package.mjs";
@@ -932,22 +933,73 @@ test("C31-M2-3: a changed path with no registered invariant is a typed refusal t
   assert.deepEqual(Object.keys(registeredRequest(f.root, partial).pathInvariantMap), ["src/fix2.mjs"]);
 });
 
-test("C31-M2-5: the real preflight refuses a delta request with an invalid supplied claim list naming the field, the expected form and the command (reason and repair on the printed line)", () => {
+// C73 G4b (1) (the case C31-M2-5 changed, with its reason): before G4b a delta request whose supplied claim list is no list of bare ids was REGISTERED and only the preflight refused it
+// (RE-DELTA-BINDINGS-INVALID, the same form is still pinned by RE22 of review-economy.test.mjs). The criterion now is that the verb refuses first, names the field, the offender and the expected form, and writes nothing.
+test("C31-M2-5: a delta request with an invalid supplied claim list is refused by the verb before anything is written, naming the field, the offender, the expected form and the command", () => {
+  const f = consumedRound();
+  correctedRound(f);
+  deltaInput(f.root, { "placeholder.mjs": ["inv-one"] });
+  const changed = addCriticDeltaRequest({ root: f.root, inputPath: "scratch/delta-input.json", state: DISCARDED_STATE }).changedPaths;
+  const before = git(f.root, ["status", "--porcelain", "--untracked-files=all", "--", "specs"]);
+  put(f.root, "scratch/delta-input.json", JSON.stringify({ changedBehaviorClaims: ["not a bare id!"], coordinatorImpactConfirmed: true, impactAmbiguous: false, pathInvariantMap: Object.fromEntries(changed.map((path) => [path, ["inv-one"]])) }));
+  const refused = addCriticDeltaRequest({ root: f.root, inputPath: "scratch/delta-input.json", state: DISCARDED_STATE });
+  assert.equal(refused.status, "refused", JSON.stringify(refused));
+  assert.equal(refused.code, "FPR-DELTA-INPUT-SHAPE");
+  assert.match(refused.reason, /changedBehaviorClaims/u);
+  assert.match(refused.reason, /not a bare id!/u);
+  assert.match(refused.reason, /bare ids/u);
+  assert.match(refused.reason, /register-feature-package\.mjs --root <root> --add-delta-request/u);
+  assert.equal(git(f.root, ["status", "--porcelain", "--untracked-files=all", "--", "specs"]), before, "a refusal writes nothing");
+});
+
+// The preflight half of the former C31-M2-5, kept with its assertions: a request registered by an OLDER build (compiled directly here, the verb now refuses to write it) still meets the real preflight's RE-DELTA-BINDINGS-INVALID
+// with the field, the expected form and the command on the printed line.
+test("C31-M2-5b: the real preflight refuses a delta request with an invalid claim list that an older build registered, naming the field, the expected form and the command (reason and repair on the printed line)", () => {
   const f = consumedRound();
   const candidate = correctedRound(f);
   deltaInput(f.root, { "placeholder.mjs": ["inv-one"] });
   const changed = addCriticDeltaRequest({ root: f.root, inputPath: "scratch/delta-input.json", state: DISCARDED_STATE }).changedPaths;
-  put(f.root, "scratch/delta-input.json", JSON.stringify({ changedBehaviorClaims: ["not a bare id!"], coordinatorImpactConfirmed: true, impactAmbiguous: false, pathInvariantMap: Object.fromEntries(changed.map((path) => [path, ["inv-one"]])) }));
-  const added = addCriticDeltaRequest({ root: f.root, inputPath: "scratch/delta-input.json", state: DISCARDED_STATE });
-  assert.equal(added.status, "delta-request-added", JSON.stringify(added));
-  const registration = commitPaths(f.root, added.commitPaths, "register the delta request");
-  const argv = ["--root", f.root, "--base", added.preflight.baseCommit, "--candidate", candidate, "--spec", CRITIC_SPEC(SUCCESSOR), "--evidence", `specs/${SUCCESSOR}/evidence/diagnostic-r2.json`, "--registration-commit", registration, "--delta-request", added.deltaRequestPath];
+  const map = Object.fromEntries(changed.map((path) => [path, ["inv-one"]]));
+  put(f.root, "scratch/delta-input.json", JSON.stringify({ coordinatorImpactConfirmed: true, impactAmbiguous: false, pathInvariantMap: map }));
+  const valid = addCriticDeltaRequest({ root: f.root, inputPath: "scratch/delta-input.json", state: DISCARDED_STATE });
+  assert.equal(valid.status, "delta-request-added", JSON.stringify(valid));
+  const written = JSON.parse(readFileSync(join(f.root, valid.deltaRequestPath), "utf8"));
+  git(f.root, ["checkout", "--", valid.manifestPath]);
+  rmSync(join(f.root, valid.deltaRequestPath));
+  const compiled = prepareRegisteredCriticDeltaRequest({ courseRequest: { repoRoot: f.root, featureId: SUCCESSOR, baseCommit: valid.preflight.baseCommit, candidateCommit: candidate, registrationCommit: git(f.root, ["rev-parse", "HEAD"]), requestedMode: "delta", acceptedReference: null, criterionLocator: null }, changedBehaviorClaims: ["not a bare id!"], pathInvariantMap: written.pathInvariantMap, coordinatorImpactConfirmed: true, impactAmbiguous: false, deterministicEvidencePaths: null });
+  assert.equal(compiled.ok, true, JSON.stringify(compiled));
+  const { artifact } = compiled.value;
+  const manifest = JSON.parse(readFileSync(join(f.root, valid.manifestPath), "utf8"));
+  put(f.root, artifact.path, artifact.bytes);
+  put(f.root, valid.manifestPath, `${JSON.stringify({ ...manifest, artifacts: [...manifest.artifacts, artifact.registration] }, null, 2)}\n`);
+  const registration = commitPaths(f.root, [valid.manifestPath, artifact.path], "register the delta request");
+  const argv = ["--root", f.root, "--base", valid.preflight.baseCommit, "--candidate", candidate, "--spec", CRITIC_SPEC(SUCCESSOR), "--evidence", `specs/${SUCCESSOR}/evidence/diagnostic-r2.json`, "--registration-commit", registration, "--delta-request", artifact.path];
   const run = spawnSync(process.execPath, [join(SCRIPTS_DIR, "critic-dispatch-preflight.mjs"), ...argv], { encoding: "utf8", shell: false, env: GIT_ENV, cwd: f.root });
   const printed = JSON.parse(`${run.stdout}${run.stderr}`.split("\n").find((line) => line.startsWith("{")));
   assert.equal(printed.code, "RE-DELTA-BINDINGS-INVALID", `${run.stdout}${run.stderr}`);
   assert.match(printed.reason, /changedBehaviorClaims/u);
   assert.match(printed.reason, /bare ids/u);
   assert.match(printed.repair, /register-feature-package\.mjs --root <root> --add-delta-request/u);
+});
+
+test("C73-G4b (1): every id the admission would refuse is named in one refusal, a written-out description, a duplicate id and a bad path alike, and nothing is written", () => {
+  const f = consumedRound();
+  correctedRound(f);
+  deltaInput(f.root, { "placeholder.mjs": ["inv-one"] });
+  const changed = addCriticDeltaRequest({ root: f.root, inputPath: "scratch/delta-input.json", state: DISCARDED_STATE }).changedPaths;
+  const before = git(f.root, ["status", "--porcelain", "--untracked-files=all", "--", "specs"]);
+  const map = { ...Object.fromEntries(changed.map((path) => [path, ["inv-one"]])), "src/fix2.mjs": ["the guard refuses a stale plan", "dup", "dup"] };
+  put(f.root, "scratch/delta-input.json", JSON.stringify({ coordinatorImpactConfirmed: true, impactAmbiguous: false, pathInvariantMap: map }));
+  const refused = addCriticDeltaRequest({ root: f.root, inputPath: "scratch/delta-input.json", state: DISCARDED_STATE });
+  assert.equal(refused.code, "FPR-DELTA-INPUT-SHAPE", JSON.stringify(refused));
+  assert.match(refused.reason, /pathInvariantMap/u);
+  assert.match(refused.reason, /src\/fix2\.mjs/u);
+  assert.match(refused.reason, /the guard refuses a stale plan/u);
+  assert.match(refused.reason, /dup/u);
+  assert.equal(git(f.root, ["status", "--porcelain", "--untracked-files=all", "--", "specs"]), before, "a refusal writes nothing");
+  // a bare token is fine: the same input made valid registers as before
+  put(f.root, "scratch/delta-input.json", JSON.stringify({ coordinatorImpactConfirmed: true, impactAmbiguous: false, pathInvariantMap: { ...Object.fromEntries(changed.map((path) => [path, ["inv-one"]])), "src/fix2.mjs": ["inv-fix"] } }));
+  assert.equal(addCriticDeltaRequest({ root: f.root, inputPath: "scratch/delta-input.json", state: DISCARDED_STATE }).status, "delta-request-added", "a valid form still registers");
 });
 
 test("C31-M2-4: the help documents the optional fields with one complete copy-paste input", () => {
@@ -1145,6 +1197,21 @@ test("C73-S4d (2) the skeleton names where each entry came from, and lists the c
   const first = writeDeltaInputSkeleton({ root: f.root, featureId: SUCCESSOR, inputPath: "scratch/delta-none.json", baseCommit: `${f.candidate2}^`, candidate: f.candidate2, known: new Map() });
   assert.equal(first.newSincePreviousRound, null, "without an earlier request nothing is new since then");
   assert.doesNotMatch(first.reason, /new since the previous round/u);
+});
+
+// C73 G4b (2) (AC-264 is the closest accepted criterion; S4d forward): the answer of the skeleton verb itself carries where each entry came from and what is new, not only the refusal of --add-delta-request.
+test("C73-G4b (2): the --write-delta-skeleton answer carries prefilled.provenance, newSincePreviousRound and unmappedPaths", () => {
+  const f = m12Round({ sources: ["src/fix2.mjs", "docs/orphan.md"] });
+  put(f.root, "architecture/map/index.md", "# Architecture Navigation Map Index\n\n## Governed Modules\n\n- [application](application.md)\n");
+  put(f.root, "architecture/map/application.md", S4B_MODULE);
+  put(f.root, ".claude/pipeline-state.json", JSON.stringify({ schema: "pipeline.state.v0", ...DISCARDED_STATE }));
+  const out = [];
+  assert.equal(runRegisterFeaturePackage(["--root", f.root, "--write-delta-skeleton", "scratch/skel-g4b.json", "--feature", SUCCESSOR], (t) => out.push(t)), 0, out.join(""));
+  const body = JSON.parse(out.join(""));
+  assert.equal(body.status, "delta-skeleton-written");
+  assert.deepEqual(body.prefilled?.provenance, { "src/fix2.mjs": "module-ownership", "docs/orphan.md": "unmapped" });
+  assert.equal(body.newSincePreviousRound, null, "the course holds no earlier request");
+  assert.deepEqual(body.unmappedPaths, ["docs/orphan.md"]);
 });
 
 test("C33b S7: --write-delta-skeleton writes the path skeleton and exits 0, and refuses to overwrite an existing file", () => {

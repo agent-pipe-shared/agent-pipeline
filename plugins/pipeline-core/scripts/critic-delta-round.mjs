@@ -30,6 +30,8 @@ import { classifyEvidenceOnlyFollowers } from "../lib/critic-course-admission.mj
 import { criticDeltaCandidate, criticDeltaTail } from "../lib/feature-package-registration.mjs";
 import { DELTA_INPUT_SHAPE } from "../lib/feature-package-registration.mjs";
 import { commitEvidencePaths } from "../lib/critic-diagnostic-producer.mjs";
+import { CRITIC_DIAGNOSTIC_SCHEMA } from "../lib/critic-diagnostic-evidence.mjs";
+import { deriveRequiredCriticGuardrails } from "../lib/critic-required-guardrails.mjs";
 import { LINEAGE_FILE } from "../lib/feature-package-registration-support.mjs";
 import { findReusableProductReceipt } from "./verify-evidence-producer.mjs";
 
@@ -115,6 +117,18 @@ export function defaultDeps(rootInput) {
         return findReusableProductReceipt({ root, commit: commit.stdout.trim(), tree: tree.stdout.trim(), command, allowFollowers: true }) === null ? null : command;
       } catch { return null; }
     },
+    // C73 G4b (4): the guardrails the producer derives over base..candidate (the diagnostic's own bound candidate) against the ones the diagnostic file holds. null = cannot decide (another evidence schema, an unreadable file,
+    // a base that does not resolve): the preflight stays the judge then.
+    guardrailGap: (_root, { out, base }) => {
+      try {
+        const value = JSON.parse(readFileSync(join(root, out), "utf8"));
+        const commit = value?.candidate?.commit, resolved = git(["rev-parse", "--verify", `${base}^{commit}`]);
+        if (value?.schema !== CRITIC_DIAGNOSTIC_SCHEMA || typeof commit !== "string" || resolved.status !== 0 || !Array.isArray(value.guardrails)) return null;
+        const required = deriveRequiredCriticGuardrails({ root, candidate: commit, base: resolved.stdout.trim(), explicitGuardrails: [] }).paths;
+        const held = value.guardrails.map((row) => row?.path).filter((path) => typeof path === "string");
+        return { required, held, missing: required.filter((path) => !held.includes(path)) };
+      } catch { return null; }
+    },
   };
 }
 
@@ -146,7 +160,7 @@ const NOTICE_OPTIONS = [
   "a PO tile: the decision to continue, to narrow the criterion or to stop belongs to the PO, not to a further round",
 ];
 /** The one notice of a round that opens at round 4 or later; null below that. Report only: nothing here stops, blocks or changes a round. */
-function convergenceNotice(prior) {
+function convergenceNotice(prior, slice = null) {
   const known = Array.isArray(prior) ? prior.filter((entry) => Number.isSafeInteger(entry?.round)) : [];
   const round = Math.max(0, ...known.map((entry) => entry.round)) + 1;
   if (round < NOTICE_FROM_ROUND) return null;
@@ -154,7 +168,21 @@ function convergenceNotice(prior) {
   const unknown = findingsPerRound.filter((entry) => entry.findings === null).map((entry) => entry.round);
   const gap = unknown.length === 0 ? null : `no finding count is recorded for round ${unknown.join(", round ")}: its lineage record holds no finding list`;
   const perRound = findingsPerRound.map((entry) => `round ${entry.round}: ${entry.findings === null ? "not recorded" : `${entry.findings} finding${entry.findings === 1 ? "" : "s"}`}`).join("; ");
-  return { round, findingsPerRound, gap, options: NOTICE_OPTIONS, message: `this opens round ${round} on the feature (earlier rounds: ${perRound}). A correction loop this long rarely converges by another round; admitted options: ${NOTICE_OPTIONS.join(" | ")}. This is a notice, not a stop` };
+  return { round, slice, findingsPerRound, gap, options: NOTICE_OPTIONS, message: `this opens round ${round} on the feature (earlier rounds: ${perRound}). A correction loop this long rarely converges by another round; admitted options: ${NOTICE_OPTIONS.join(" | ")}. This is a notice, not a stop` };
+}
+
+/**
+ * C73 G4b (3): the notice counts per slice (the feature course the rounds are registered on) and is shown once per round: the last round announced is kept in a marker under scratch/, so a resumed or repeated run of the
+ * same round prints nothing and the next round prints again. Without a usable slice name or a store the notice is printed every time, as before; a marker that cannot be read or written never stops the round.
+ */
+function noticeOncePerRound(notice, slice, d) {
+  if (notice === null || typeof slice !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(slice) || [d.exists, d.readText, d.writeText].some((fn) => typeof fn !== "function")) return notice;
+  const marker = `scratch/critic-delta-notice-${slice}.json`;
+  try {
+    if (d.exists(marker)) { const shown = JSON.parse(d.readText(marker)); if (Number.isSafeInteger(shown?.round) && shown.round >= notice.round) return null; }
+    d.writeText(marker, `${JSON.stringify({ slice, round: notice.round })}\n`);
+  } catch { /* an unreadable marker prints the notice again */ }
+  return notice;
 }
 
 const lastJson = (text) => {
@@ -173,6 +201,18 @@ export async function runCriticDeltaRound(options = {}) {
   catch (error) { return { schema: DELTA_ROUND_SCHEMA, status: "refused", step: "unexpected", exitCode: 2, code: "CDR-UNEXPECTED", detail: `${String(error?.message ?? error).slice(0, 400)}; nothing was committed by this driver. Run it again; if it repeats, the message names the failing step`, next: [] }; }
 }
 
+/**
+ * C73 G4b (4): the stable ONE-CALL entry of a delta round (the one `critic-round prepare --delta` is wired to): the same driver with the evidence commits made by the driver itself (`--commit`), so one call goes from the
+ * correction commit to the printed Critic launch. Everything else is the driver's: the base comes from the registered lineage, the guardrails are checked before the registration, the Coordinator's judgment is never filled.
+ */
+export function prepareCriticDeltaRound({ argv, deps } = {}) {
+  const list = Array.isArray(argv) ? argv : [];
+  const split = list.indexOf("--");
+  const head = split < 0 ? list : list.slice(0, split);
+  const full = list.length === 1 || head.includes("--commit") ? list : [...head, "--commit", ...(split < 0 ? [] : list.slice(split))];
+  return runCriticDeltaRound({ argv: full, deps });
+}
+
 async function driveCriticDeltaRound({ argv, deps } = {}) {
   let notice = null; // C73 S4c: set once the command line is valid; every later outcome of this driver carries it
   const result = (fields) => ({ schema: DELTA_ROUND_SCHEMA, ...fields, ...(notice === null ? {} : { convergenceNotice: notice }) });
@@ -182,7 +222,8 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
   if (args.error) return result({ status: "refused", step: "arguments", exitCode: 2, detail: `${args.error}; usage: ${USAGE}`, problems: args.problems, next: [] });
   const { root, spec, log, out, input, candidate, base, feature, confirm, autoCommit, command } = args;
   const d = deps ?? defaultDeps(root);
-  try { if (typeof d.priorRounds === "function") notice = convergenceNotice(d.priorRounds(root, feature ?? featureOfSpec(spec))); } catch { notice = null; }
+  const slice = feature ?? featureOfSpec(spec);
+  try { if (typeof d.priorRounds === "function") notice = noticeOncePerRound(convergenceNotice(d.priorRounds(root, slice), slice), slice, d); } catch { notice = null; }
   const stop =(step, fields) => result({ status: "stopped", step, exitCode: 3, ...fields });
   // C31: the driver writes the message file itself (subject, blank line, trailers), so the printed command runs as it is and --commit needs nothing from the caller.
   const commitStep = (paths, message) => {
@@ -201,10 +242,11 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
   const featureArgs = feature === null ? [] : ["--feature", feature];
 
   // 1. the diagnostic
+  let useBase = base;
   if (!d.exists(out)) {
     // B19/C31: without --candidate the driver chooses the candidate the verb will choose, and takes the base of the round from the registered lineage; with --base the producer derives the required guardrails
     // of the range itself, so the first round's guardrails are carried and no hand-assembled evidence is needed (CDP-EVIDENCE-MODE).
-    let useCandidate = candidate, useBase = base, useCommand = command;
+    let useCandidate = candidate, useCommand = command;
     const detached = (sha, diagnosticCommand) => {
       const checkout = `scratch/critic-candidate-${String(sha).replace(/[^a-z0-9]/giu, "").slice(0, 12)}`;
       return [
@@ -240,6 +282,23 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
     }
   }
 
+  // C73 G4b (4) (AGY AG7b, CDP-EVIDENCE-MODE): the diagnostic, produced now or found, is compared with the guardrails the preflight will require over the base..candidate range BEFORE it is registered, so a file that lacks one
+  // costs no evidence commit: the driver stops here and names the one call that repeats the round with new evidence names. The base is the command line's, else the registered lineage's; without a base nothing can be derived and the preflight stays the judge.
+  if (typeof d.guardrailGap === "function") {
+    let gapBase = useBase;
+    if (gapBase === null && typeof d.pickCandidate === "function") { try { gapBase = d.pickCandidate(root, slice)?.base ?? null; } catch { gapBase = null; } }
+    let gap = null;
+    if (gapBase !== null) { try { gap = d.guardrailGap(root, { out, base: gapBase }); } catch { gap = null; } }
+    if (gap !== null && Array.isArray(gap.missing) && gap.missing.length > 0) {
+      const fresh = (path, ending) => path.replace(new RegExp(`\\.${ending}$`, "u"), `-2.${ending}`);
+      return stop("diagnostic", {
+        code: "CDR-DIAGNOSTIC-GUARDRAILS", missing: gap.missing, held: Array.isArray(gap.held) ? gap.held : [],
+        detail: `${out} lacks the required guardrail(s) ${gap.missing.join(", ")} (the list over ${gapBase}..the candidate is ${Array.isArray(gap.required) ? gap.required.join(", ") : "not known"}); nothing was registered or committed`,
+        next: [`evidence is never overwritten, so repeat the round once with new evidence names and the base; the producer then derives every required guardrail itself: node <plugin-root>/scripts/critic-delta-round.mjs --root ${root} --spec ${spec} --log ${fresh(log, "log")} --out ${fresh(out, "json")} --input ${input} --base ${gapBase}${candidate === null ? "" : ` --candidate ${candidate}`} --commit -- ${command.join(" ")}`],
+      });
+    }
+  }
+
   // 2/3. the registration and its evidence commit
   const registered = d.run("register-feature-package.mjs", ["--root", root, "--add-diagnostic-evidence", out]);
   const reg = lastJson(registered.stdout);
@@ -261,13 +320,14 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
   }
 
   // 4/5. the input file and the Coordinator's two judgments
-  let skeletonWrittenNow = false;
+  let skeletonWrittenNow = false, skeletonAnswer = null;
   if (!d.exists(input)) {
     const written = lastJson(d.run("register-feature-package.mjs", ["--root", root, "--write-delta-skeleton", input, ...featureArgs]).stdout);
     if (written?.status !== "delta-skeleton-written") {
       return stop("skeleton", { code: written?.code ?? "CDR-SKELETON", detail: String(written?.reason ?? "the delta input skeleton could not be written").slice(0, 600), next: ["fix the cause named above and run this command again"] });
     }
     skeletonWrittenNow = true;
+    skeletonAnswer = written;
   }
   let values;
   try { values = JSON.parse(d.readText(input)); } catch { values = null; }
@@ -292,8 +352,11 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
     // C73 S4d (2): a skeleton this run wrote is summarised from the file itself: the entries the verb pre-filled (an earlier round of the course, else the owning module) and the paths that still need the Coordinator's ids.
     const skeletonEntries = skeletonWrittenNow && mapOf !== null && typeof mapOf === "object" ? Object.entries(mapOf) : null;
     const evidenceFolder = `specs/${feature ?? featureOfSpec(spec)}/evidence/`;
+    // C73 G4b (2): when the verb's own answer carries the paths it could not map and the paths new since the previous round, the summary takes them from it (exact); otherwise from the file (approximate).
+    const answered = Array.isArray(skeletonAnswer?.unmappedPaths) ? skeletonAnswer.unmappedPaths : null;
     const skeleton = skeletonEntries === null ? null : { paths: skeletonEntries.length, prefilled: skeletonEntries.filter(([, ids]) => ids.length > 0).length,
-      needIds: skeletonEntries.filter(([path, ids]) => ids.length === 0 && !path.startsWith(evidenceFolder)).map(([path]) => path), underEvidenceFolder: skeletonEntries.filter(([path, ids]) => ids.length === 0 && path.startsWith(evidenceFolder)).length };
+      needIds: answered ?? skeletonEntries.filter(([path, ids]) => ids.length === 0 && !path.startsWith(evidenceFolder)).map(([path]) => path), underEvidenceFolder: skeletonEntries.filter(([path, ids]) => ids.length === 0 && path.startsWith(evidenceFolder)).length,
+      ...(skeletonAnswer?.newSincePreviousRound === undefined ? {} : { newSincePreviousRound: skeletonAnswer.newSincePreviousRound }) };
     return stop("judgment", {
       ...(skeleton === null ? {} : { skeleton }),
       code: "CDR-JUDGMENT-MISSING", missing: missingJudgment, example: DELTA_INPUT_SHAPE,

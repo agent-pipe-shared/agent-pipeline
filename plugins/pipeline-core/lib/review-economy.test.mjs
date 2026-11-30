@@ -23,6 +23,7 @@ import {
   validateCourseDecisionReceipt,
   validateWorkflowFallbackReceipt,
 } from "./review-economy.mjs";
+import * as reviewEconomy from "./review-economy.mjs";
 import reviewAttemptSchema from "../scripts/review-attempt.schema.json" with { type: "json" };
 import { compileCriticReviewLineage } from "./critic-review-lineage.mjs";
 import { safePath } from "./critic-review-lineage-core.mjs";
@@ -169,6 +170,14 @@ ok("RE22h without evidencePaths the same unkeyed path is refused exactly as befo
 ok("RE22i an unkeyed behaviour path is still refused when other paths are evidence, and the refusal names only that path", (() => { const r = admitReviewAttempt({ ...withEvidence, changedPaths: [...withEvidence.changedPaths, "src/new.mjs"], evidencePaths: [lineagePath] }); return r.code === "RE-DELTA-UNKNOWN-PATH" && r.reason.includes("src/new.mjs") && !r.reason.includes(lineagePath); })());
 ok("RE22j a map that also keys an evidence path (what the registration verb still writes) gives the same decision as before", (() => { const map = { ...pathInvariantMap, [lineagePath]: ["INV-09"] }; const a = admitReviewAttempt({ ...withEvidence, pathInvariantMap: map, pathInvariantMapSha256: sha256Canonical(map), evidencePaths: [lineagePath] }); const b = admitReviewAttempt({ ...withEvidence, pathInvariantMap: map, pathInvariantMapSha256: sha256Canonical(map) }); return a.ok === true && JSON.stringify(a) === JSON.stringify(b) && a.affectedInvariantIds.includes("INV-09"); })());
 ok("RE22k evidencePaths must be a duplicate-free list of changed paths, otherwise the binding is refused by name", [[lineagePath], "src/a.mjs,src/b.mjs", [lineagePath, lineagePath], [42]].every((bad, index) => { const attempt = index === 0 ? { ...delta, evidencePaths: bad } : { ...withEvidence, evidencePaths: bad }; const r = admitReviewAttempt(attempt); return r.ok === false && r.code === "RE-DELTA-BINDINGS-INVALID" && r.binding === "evidencePaths" && r.reason.includes("evidencePaths"); }));
+// C73 G4b (1) (AC-264 is the closest accepted criterion; Codex greenfield 070_15, CX7): the same form rules the admission applies are readable from the INPUT of a delta request, so the registration verb refuses before it writes.
+ok("RE-G4B-1a a claim list and a map whose ids are bare tokens have no input problem", typeof reviewEconomy.deltaInputBindingProblems === "function" && reviewEconomy.deltaInputBindingProblems({ changedBehaviorClaims: ["inv-1", "INV_2.a"], pathInvariantMap: { "src/a.mjs": ["inv-1"], "src/b.mjs": [] } }).length === 0);
+ok("RE-G4B-1b every offender is named with its field, its path and the expected form: a written-out claim, a duplicate id, a path that is no repository path", (() => {
+  const problems = reviewEconomy.deltaInputBindingProblems?.({ changedBehaviorClaims: ["not a bare id!", "fine-id"], pathInvariantMap: { "src/a.mjs": ["the guard refuses a stale plan"], "src/b.mjs": ["dup", "dup"], "../escape.mjs": ["ok-id"] } });
+  if (!Array.isArray(problems)) return false;
+  const text = JSON.stringify(problems);
+  return problems.length === 4 && text.includes("not a bare id!") && text.includes("the guard refuses a stale plan") && text.includes("src/b.mjs") && text.includes("../escape.mjs") && problems.every((entry) => ["changedBehaviorClaims", "pathInvariantMap"].includes(entry.binding) && typeof entry.problem === "string" && entry.problem.length > 0);
+})());
 ok("RE23 D190 no round count (here the fourth) creates a course gate for a diff round",admitReviewAttempt({ ...delta, round: 4 }).courseGateRequired !== true);
 // D190: the old cap now gates only a FULL request; a diff round past it is admitted.
 ok("RE24 fourth Critic round creates course gate for a full request", admitReviewAttempt({ ...delta, round: 5, requestedMode: "full" }).courseGateRequired === true);
