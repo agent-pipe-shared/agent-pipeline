@@ -1,0 +1,55 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c73-fe2 plugins/pipeline-core/lib/pins/lifecycle-inspect-omits-current-plan-spec-digests.test.mjs plugins/pipeline-core/lib/pins/codex-readiness-process-root-registration.test.mjs
+label: red-base-pins
+exitCode: 0
+head: 4c09a261e76e9025dea916f34eade55d804c203c
+tree: e967c8f893257bf7c7cb947a6228e431a5e200ba
+dirty: true
+--- stdout ---
+✖ a readiness receipt left by a complete run does not refuse the next managed launch (42.234875ms)
+✖ a receipt-named file with another schema or identity, and an unknown name in receipts/, are still refused (41.741059ms)
+✖ the receipt shape is admitted only in the readiness namespace, under the fingerprint directory itself (40.331933ms)
+✖ A3: unreadable planFile is named as the unobservable artifact and the typed recovery action is returned (59.248615ms)
+✖ A3: unreadable specFile is named as the unobservable artifact and the typed recovery action is returned (56.470304ms)
+✖ failing tests:
+✖ a readiness receipt left by a complete run does not refuse the next managed launch (42.234875ms)
+✖ a receipt-named file with another schema or identity, and an unknown name in receipts/, are still refused (41.741059ms)
+✖ the receipt shape is admitted only in the readiness namespace, under the fingerprint directory itself (40.331933ms)
+✖ A3: unreadable planFile is named as the unobservable artifact and the typed recovery action is returned (59.248615ms)
+✖ A3: unreadable specFile is named as the unobservable artifact and the typed recovery action is returned (56.470304ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  + 'domain-ancestor-unsafe'
+  - null
+    actual: 'domain-ancestor-unsafe',
+    expected: null,
+  AssertionError [ERR_ASSERTION]: another schema
+  + actual - expected
+  + 'domain-ancestor-unsafe'
+  - 'native-managed-managed-schema'
+    actual: 'domain-ancestor-unsafe',
+    expected: 'native-managed-managed-schema',
+  AssertionError [ERR_ASSERTION]: advisor namespace
+  + actual - expected
+  + 'domain-ancestor-unsafe'
+  - 'native-managed-unknown-managed-entry'
+    actual: 'domain-ancestor-unsafe',
+    expected: 'native-managed-unknown-managed-entry',
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  + 'command'
+  - 'collect-input'
+    actual: 'command',
+    expected: 'collect-input',
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  + 'command'
+  - 'collect-input'
+    actual: 'command',
+    expected: 'collect-input',
+ℹ tests 22
+ℹ pass 17
+ℹ fail 5
+ℹ skipped 0
+exit 1
+
+--- stderr ---
