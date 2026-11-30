@@ -48,7 +48,7 @@ process.once("exit", () => rmSync(testRuntimeBin, { recursive: true, force: true
 const checkFilter = process.env.PIPELINE_CODEX_PRETOOL_TEST_FILTER ?? "";
 const shardIndex = Number.parseInt(process.env.PIPELINE_CODEX_PRETOOL_TEST_SHARD ?? "", 10);
 const shardCount = 3;
-const totalChecks = 48; // C68 D5 added the X9 check; C71 AA added the shared-helper wiring check; C72 W3-G2 added the C6 transport check
+const totalChecks = 50; // C68 D5 added the X9 check; C71 AA added the shared-helper wiring check; C72 W3-G2 added the C6 transport check; C73 R1 added the same-tail twin check
 const shardResults = [];
 const readyLifecycleEnvByRoot = new Map();
 const readyLifecycleExternalParents = new Set();
@@ -1389,6 +1389,67 @@ check("Codex adapter blocks consumer-to-source drift for Edit, apply_patch and p
   }, root));
   assert.equal(installed.permissionDecision, "deny");
   assert.match(installed.permissionDecisionReason, /plugin installation/u);
+});
+
+// C73 R1 (Codex worker 5310 154): `apply_patch` on `/home/<user>/src/shell/index.js` for the in-root `src/shell/index.js` was refused as a cross-repository mutation with no word about the in-root
+// file the agent meant. When the path outside the root ends in the same tail as an existing regular file inside the root, the refusal names that root-relative path. The outside path is never
+// admitted and never printed; a tail with no in-root twin gets no hint.
+check("a write outside the project root that has a same-tail twin inside it is refused and the refusal names the root-relative twin", () => {
+  const root = fixture();
+  const outside = mkdtempSync(join(tmpdir(), "codex-pretool-twin-"));
+  writeFileSync(join(root, "pipeline.user.yaml"), "schema: pipeline.user.v3\n");
+  mkdirSync(join(root, "src", "shell"), { recursive: true });
+  writeFileSync(join(root, "src", "shell", "index.js"), "export {};\n");
+  const outsideTwin = join(outside, "src", "shell", "index.js");
+  const outsideOther = join(outside, "src", "shell", "other.js");
+  const reasonOf = (input) => {
+    const out = decision(run(input, root));
+    assert.equal(out.permissionDecision, "deny", JSON.stringify(input));
+    assert.match(out.permissionDecisionReason, /only inside its own physical project root/u);
+    assert.doesNotMatch(out.permissionDecisionReason, new RegExp(outside.replaceAll(/[.*+?^${}()|[\]\\]/gu, "\\$&"), "u"), "the outside path is never printed");
+    return out.permissionDecisionReason;
+  };
+  const twinHint = /did you mean src\/shell\/index\.js\?/u;
+  assert.match(reasonOf({ tool_name: "Edit", tool_input: { file_path: outsideTwin } }), twinHint);
+  assert.match(reasonOf({ tool_name: "Write", tool_input: { file_path: outsideTwin, content: "x\n" } }), twinHint);
+  assert.match(reasonOf({ tool_name: "apply_patch", tool_input: { command: `*** Begin Patch\n*** Update File: ${outsideTwin}\n@@\n-export {};\n+export {};\n*** End Patch` } }), twinHint);
+  // No in-root twin (the file does not exist there), a directory, and a one-segment tail: no hint, the refusal itself is unchanged.
+  for (const target of [outsideOther, join(outside, "src", "shell"), join(outside, "pipeline.user.yaml")]) {
+    assert.doesNotMatch(reasonOf({ tool_name: "Write", tool_input: { file_path: target, content: "x\n" } }), /did you mean/u, target);
+  }
+  // A path that climbs out is not a twin candidate, and the in-root twin of a traversal spelling is not suggested.
+  assert.doesNotMatch(reasonOf({ tool_name: "Write", tool_input: { file_path: `${outside}/../src/shell/index.js`, content: "x\n" } }), /did you mean/u);
+});
+
+// C73 R1 (Codex Critic fa31 87): `python -c '...git cat-file blob...'` was parsed as a push and answered with the push-destination recovery (HGO-NARROWER-PUSH-DESTINATION-REQUIRED). Whichever lane
+// refuses the inline program, the refusal is no push refusal and carries no push route; a real push inside an inline program or a wrapper shell is still a push refusal.
+check("C73 R1: a read of a git object inside an inline program gets no push classification and no push recovery; a push word keeps both", () => {
+  const root = readyLifecycleFixture("chat");
+  try {
+    const noPushRoute = /HGO-NARROWER-PUSH|push target is not unambiguous|git \[-C <path>\] push|GUARD-PUSH|publication-executor/u;
+    for (const command of [
+      `python -c 'import subprocess; print(subprocess.check_output(["git","cat-file","blob","HEAD:README.md"]))'`,
+      `node -e 'require("child_process").execSync("git cat-file blob HEAD:README.md")'`,
+    ]) {
+      const output = decision(run({ tool_name: "Bash", tool_input: { command } }, root));
+      assert.equal(output.permissionDecision, "deny", `${command}: the inline program itself is still refused (by its own lane, not as a push)`);
+      assert.doesNotMatch(output.permissionDecisionReason, noPushRoute, command);
+    }
+    // The blob-hash pipeline a reviewer needs (Codex Critic fa31 87-93) is no push candidate and is admitted by the shared read grammar.
+    const hashed = run({ tool_name: "Bash", tool_input: { command: "git cat-file blob 0123456789abcdef0123456789abcdef01234567 | sha256sum" } }, root);
+    assert.equal(hashed.status, 0, hashed.stderr);
+    assert.equal(hashed.stdout.trim(), "", "admitted without a decision output");
+    for (const command of [
+      `python -c 'import subprocess; subprocess.run(["git","push","origin","HEAD:refs/heads/x"])'`,
+      `bash -c 'git push origin HEAD:refs/heads/x'`,
+    ]) {
+      const output = decision(run({ tool_name: "Bash", tool_input: { command } }, root));
+      assert.equal(output.permissionDecision, "deny", command);
+      assert.match(output.permissionDecisionReason, noPushRoute, command);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 // K150: an un-enrolled root now exits at the adapter's scope-only admission (hook-governance-admission.mjs,

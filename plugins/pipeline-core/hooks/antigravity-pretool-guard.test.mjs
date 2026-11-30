@@ -892,6 +892,43 @@ check("Antigravity pretool guard blocks writes outside project root (GUARD-CROSS
   rmSync(root, { recursive: true, force: true });
 });
 
+// C73 R1 (Codex worker 5310 154, the same shared denial route on this runner): an outside path whose tail names an existing in-root file gets the root-relative twin named, never the outside path.
+check("Antigravity pretool guard: a write outside the root with a same-tail twin inside it names the root-relative twin (C73 R1)", () => {
+  const root = fixture();
+  const outside = mkdtempSync(join(tmpdir(), "agy-pretool-twin-"));
+  try {
+    mkdirSync(join(root, "src", "shell"), { recursive: true });
+    writeFileSync(join(root, "src", "shell", "index.js"), "export {};\n");
+    const write = (file) => decision(run({ toolCall: { name: "write_to_file", args: { TargetFile: file, CodeContent: "x" } } }, root));
+    const twin = write(join(outside, "src", "shell", "index.js"));
+    assert.equal(twin.decision, "deny");
+    assert.match(twin.reason, /did you mean src\/shell\/index\.js\?/u);
+    assert.ok(!twin.reason.includes(outside), "the outside path is never printed");
+    const other = write(join(outside, "src", "shell", "other.js"));
+    assert.equal(other.decision, "deny");
+    assert.doesNotMatch(other.reason, /did you mean/u);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+// C73 R1 (Codex Critic fa31 87): an inline program that only reads a git object is no push candidate on this runner either; the refusal it meets (if any) carries no push route.
+check("Antigravity pretool guard: a git object read inside an inline program gets no push route; a push word keeps it (C73 R1)", () => {
+  const root = fixture();
+  try {
+    const noPushRoute = /HGO-NARROWER-PUSH|push target is not unambiguous|GUARD-PUSH/u;
+    const readCommand = `python -c 'import subprocess; print(subprocess.check_output(["git","cat-file","blob","HEAD:README.md"]))'`;
+    const read = decision(run({ toolCall: { name: "run_command", args: { CommandLine: readCommand, Cwd: root } } }, root));
+    assert.equal(read.decision, "deny", "the inline program itself is still refused (by its own lane, not as a push)");
+    assert.doesNotMatch(String(read.reason ?? ""), noPushRoute);
+    const push = decision(run({ toolCall: { name: "run_command", args: { CommandLine: `bash -c 'git push origin HEAD:refs/heads/x'`, Cwd: root } } }, root));
+    assert.equal(push.decision, "deny");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 check("Antigravity pretool guard names the artifact copy route when a refused copy aims at a brain directory (G13)", () => {
   const root = fixture();
   const brain = join(tmpdir(), "agy-g13-home", "brain", "11111111-2222-4333-8444-555555555555");

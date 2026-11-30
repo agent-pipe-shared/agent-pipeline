@@ -18,7 +18,7 @@ import { CHECKPOINT_LANE, classifyPushDestination, validCheckpointIntent } from 
 import { reportScratchCustody } from "../lib/scratch-custody-report.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
-import { attestationFailureDiagnostic, attestedMainPublication, checkAnonymousPublicPush, commandAfterDocumentedOverridePrefix, fallbackProjectDir, gitInvocationIndex, isForgedOverridePrefix, manifestFindingText, matchAdapters, pipelineStateScriptRef, projectManifestRelPath, projectStateRelPath, provenNonPushMarkerCandidate, provenReadOnlySearch, publicationCommandFromInvocation, publicationReferenceMatches, readPublicationMode, resolveSourceCommit, splitShellSegments, validatePublicationAuthorization } from "./guard-push-part-1.mjs";
+import { attestationFailureDiagnostic, attestedMainPublication, checkAnonymousPublicPush, commandAfterDocumentedOverridePrefix, fallbackProjectDir, gitInvocationIndex, isForgedOverridePrefix, manifestFindingText, matchAdapters, pipelineStateScriptRef, projectManifestRelPath, projectStateRelPath, provenInlineProgramNotPush, provenNonPushMarkerCandidate, provenReadOnlySearch, publicationCommandFromInvocation, publicationReferenceMatches, readPublicationMode, resolveSourceCommit, splitShellSegments, validatePublicationAuthorization } from "./guard-push-part-1.mjs";
 import { buildScratchOrphanAdvisory, checkReleaseTagAncestry, collectTriggerPatterns, commandCarriesNamedMarker, portableCleanupBaselineFailure, resolveEvidenceProject, resolvePushedTagRef, resolvedPushSourceRef, runDeployBranch, sameRealDirectory } from "./guard-push-part-2.mjs";
 import { evaluateProtectedPushGate } from "./guard-push-part-3.mjs";
 
@@ -153,6 +153,7 @@ if (isForgedOverridePrefix(cmd)) {
 if (provenNonPushMarkerCandidate(cmd)) exit(0); // marker-only candidate proven to be a plain non-push read or commit
 
 if (provenReadOnlySearch(cmd, procCtx.env.CLAUDE_PROJECT_DIR || procCtx.cwd)) exit(0); // C23: a read-only rg/grep search that only names git inside its pattern
+
 
 /**
  * `detectionTokens` below is a SEPARATE concern from push detection above:
@@ -526,6 +527,12 @@ const guardActive = hasRelease || declaresPushDestinationPolicy || (pushGate && 
 if (!guardActive) allowExit();
 
 if (!pushBinding.ok) {
+  // C73 R1: one single-quoted inline interpreter program with no push, alias or include word is no push. It keeps the refusal it had at THIS site (nothing is admitted, and nothing is newly refused where
+  // the gate is off or the manifest is absent: those exit above), but as what it is: no push claim, and a declaration that no override exists, so no adapter plans a push recovery for it.
+  if (provenInlineProgramNotPush(cmd)) emit(2, [
+    "BLOCKED (guard-push, plugin pipeline-core): GUARD-INLINE-PROGRAM-OPAQUE: this is one inline interpreter program (python or node with -c, -e or -p) that names git. It holds no push, alias or include word, so it is not treated as a push, but an inline program is opaque to the guard (it cannot read what the program does) and stays refused.",
+    "Read the object without a program: `git show <rev>:<path> | head -n 40` for repository content, `git cat-file blob <id|rev:path> | sha256sum` for its hash, the native Read tool for a file. This needs no human override and none is offered.",
+  ]);
   emit(2, [
     "BLOCKED (guard-push, plugin pipeline-core): push target is not unambiguous.",
     `Reason: ${pushBinding.reason}.`,

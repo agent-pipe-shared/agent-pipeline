@@ -3229,7 +3229,11 @@ test("OBLIGROUTE-1: the non-ready lane admits the repair map by exact argv, and 
 
     // Direction 2b -- the sweep. Zero arguments is exactly the shape just admitted, so any
     // sibling that answers the same way would be a widening this dispatch did not intend.
-    const zeroArgumentAdmissions = new Set(["repair-map.mjs", "pipeline-start-preflight.mjs"]);
+    // Restated by C73 R1 (S2 follow-up 4): the list had two members. C72b G1 (df9b55211) admitted a third ON PURPOSE: `browser-evidence-preflight.mjs` is read-only by its own header
+    // (it probes an installed Playwright package and prints a verdict; it installs and downloads nothing) and the catalogue's argv shape (sanctionedBrowserEvidencePreflightArgs) takes
+    // `--root <this root>`, `--required-evidence <class>` and `--fallback-evidence <class>` pairs, NONE required, so the empty argv is a member by design
+    // (pinned by lib/pins/lifecycle-refusals-admit-pipeline-reads.test.mjs, whose empty `tail` is asserted sanctioned). Three known zero-argument admissions, each justified; a fourth turns this red.
+    const zeroArgumentAdmissions = new Set(["repair-map.mjs", "pipeline-start-preflight.mjs", "browser-evidence-preflight.mjs"]);
     const siblings = readdirSync(SCRIPTS_DIR)
       .filter((name) => name.endsWith(".mjs") && !name.endsWith(".test.mjs"))
       .filter((name) => !zeroArgumentAdmissions.has(name));
@@ -3242,6 +3246,13 @@ test("OBLIGROUTE-1: the non-ready lane admits the repair map by exact argv, and 
     // ...and the one sibling deliberately left out of the sweep is the pre-existing zero-argument
     // admission, restated here so the exclusion above is a justified fact, not a hidden hole.
     assert.equal(isSanctionedLifecycleCommand(`node '${START_PREFLIGHT_SCRIPT}'`, path), true);
+    // ...and the third, the browser-evidence probe: the zero-argument call is sanctioned, an argument outside its closed shape is not (the sweep above no longer covers it).
+    const browserProbe = join(SCRIPTS_DIR, "browser-evidence-preflight.mjs");
+    assert.equal(isSanctionedLifecycleCommand(`node '${browserProbe}'`, path), true);
+    for (const tail of ["--out scratch/x", "extra", "--root /elsewhere", "--required-evidence bogus"]) {
+      assert.equal(isSanctionedLifecycleCommand(`node '${browserProbe}' ${tail}`, path), false, tail);
+      assert.equal(evaluateLifecycleReadyGuard(bash(`node '${browserProbe}' ${tail}`), nonReady).exitCode, 2, tail);
+    }
 
     // Direction 2c -- the admission is the exact resolved path of THIS plugin's map, not a
     // basename, a suffix or anything under some `scripts/` directory. A same-named script in a

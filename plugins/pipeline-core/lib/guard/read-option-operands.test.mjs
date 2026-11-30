@@ -87,12 +87,30 @@ add('ordinary exact in-root diagnostic remains admitted',()=>{
  assert.equal(parse(command).parseStatus,'accepted');assert.equal(outsideLabel(command),false);
  assert.equal(isReadOnlyDiagnosticCommand(command,project),true);
 });
-add('C73 S2: rg -N is a dash-led flag the shared rg option table does not carry, so it is no outside operand and stays unadmitted; the same read without it is admitted',()=>{
+add('C73 R1: rg -N / --no-line-number only restate the default line numbering, so they are admitted flags of rg (and only of rg); the same read without them stays admitted',()=>{
  for(const flag of ['-N','--no-line-number']){
   const command='rg -o '+flag+' needle scan.txt';
   assert.equal(parse(command).parseStatus,'accepted');assert.equal(outsideLabel(command),false);
-  assert.equal(isReadOnlyDiagnosticCommand(command,project),false,'the flag is refused by lib/guard-command-grammar-core.mjs SEARCH_BOOLEAN (follow-up), never admitted here');
+  assert.equal(isReadOnlyDiagnosticCommand(command,project),true,flag+' is in the rg flag table (lib/guard-command-grammar-core.mjs SEARCH_BOOLEAN)');
+  assert.equal(isReadOnlyDiagnosticCommand('rg '+flag+' needle scan.txt | head -3',project),true,flag+' in the rg-to-head pipeline');
+  assert.equal(isReadOnlyDiagnosticCommand('rg '+flag+' '+flag+' needle scan.txt',project),false,'a repeated flag stays refused like any repeated rg flag');
+  assert.equal(isReadOnlyDiagnosticCommand('rg '+flag+' needle ../outside/options.txt',project),true,'the outside file is judged by the read-scope rule, not by the flag (D96 admits an ordinary outside file)');
+  assert.equal(isReadOnlyDiagnosticCommand('rg '+flag+' needle ../outside/.env',project),false,'a credentials path stays refused with the flag');
  }
  assert.equal(isReadOnlyDiagnosticCommand('rg -o needle scan.txt',project),true);
+ for(const command of ['grep -N needle scan.txt','grep --no-line-number needle scan.txt'])assert.equal(isReadOnlyDiagnosticCommand(command,project),false,command+': the flag belongs to rg, grep does not carry it');
+});
+add('C73 R1: the end-of-options separator directly before a pattern that starts with dashes is admitted for rg and grep; the operand after it is the pattern, never a flag, and the paths after it keep the read-scope rule',()=>{
+ for(const command of ['rg -ln -- "--needle" scan.txt','rg -n -- "--needle" scan.txt options.txt','rg -n -- --needle scan.txt','rg -n -- "--needle" scan.txt | head -3','grep -n -- "--needle" scan.txt','grep -rn -- "--needle" .','grep -ln -- "--needle" scan.txt'])
+  assert.equal(isReadOnlyDiagnosticCommand(command,project),true,command);
+ // the pattern is data: a flag-looking pattern never turns into an option, so --pre / --hidden / --ignore-file after the separator are a pattern, not a flag
+ for(const pattern of ['--pre','--hidden','--ignore-file'])assert.equal(isReadOnlyDiagnosticCommand('rg -n -- '+pattern+' scan.txt',project),true,pattern+' after the separator is the pattern');
+ // ... and it is the ONLY operand the separator turns into a pattern: a second pattern or a path-less call is still refused
+ for(const command of ['rg --pre cat -- "--needle" scan.txt','rg --hidden -- "--needle" scan.txt','grep -n -- "--needle"','grep -n -- scan.txt'])
+  assert.equal(isReadOnlyDiagnosticCommand(command,project),false,command);
+ // the paths after the separator are judged exactly as before (an outside file is the D96 rule; credentials stay refused)
+ assert.equal(isReadOnlyDiagnosticCommand('rg -n -- "--needle" ../outside/.env',project),false);
+ assert.equal(isReadOnlyDiagnosticCommand('grep -n -- "--needle" ../outside/.env',project),false);
+ assert.equal(isReadOnlyDiagnosticCommand('rg -n -- "--needle" ../outside/options.txt',project),true);
 });
 registerTestCaseCompletion({cases,fd:process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD===undefined?3:Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD),maxBytes:65536});

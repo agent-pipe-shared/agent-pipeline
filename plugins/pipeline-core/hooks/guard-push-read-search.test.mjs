@@ -117,6 +117,68 @@ test("a push anywhere in the command, or a substitution that would run one, stay
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+// C73 R1 (Codex Critic fa31 87): an inline interpreter program that only reads a git object (`python -c '...git cat-file blob...'`) was classified as a push candidate (a `(` or `"` next to a
+// `git` word is a marker) and refused as "push target is not unambiguous", and the Codex adapter then offered the push-destination recovery for it. A push needs the word `push`. The program
+// itself stays REFUSED (measured: a ready session's lifecycle guard does not judge it, so guard-push is the refusing lane; nothing here admits an inline program), but as an opaque inline program: the
+// refusal makes no push claim and declares that no override exists, so no adapter plans a push recovery for it. Everything that carries a push word, an alias or include key, a backslash, a second
+// command or a wrapper shell is still a push refusal.
+const INLINE_PROGRAM_REFUSED_AS_OPAQUE = [
+  `python -c 'import subprocess; print(subprocess.check_output(["git","cat-file","blob","HEAD:README.md"]))'`,
+  `python3 -c 'import os; os.system("git cat-file blob HEAD:README.md")'`,
+  `node -e 'require("child_process").execSync("git cat-file blob HEAD:README.md")'`,
+  `python -c 'print("(git)")'`,
+];
+// The blob-hash pipeline a reviewer runs instead: no push marker in it, admitted by the shared read grammar.
+const INLINE_PROGRAM_ALLOWED = [
+  "git cat-file blob HEAD:README.md | sha256sum",
+  "git cat-file -p HEAD:README.md | shasum -a 256",
+];
+const INLINE_PROGRAM_REFUSED = [
+  `python -c 'import subprocess; subprocess.run(["git","push","origin","HEAD:refs/heads/x"])'`,
+  `python -c 'import os; os.system("git PUSH origin main:refs/heads/x")'`,
+  `python -c 'import os; os.system("git -c alias.p=!true p")'`,
+  `python -c 'import os; os.system("git -c include.path=x log")'`,
+  `python -c 'print("git p\\x75sh (x)")'`,
+  `python -c 'print("(git)")' && git push origin main:refs/heads/x`,
+  `python -c 'print("(git)")' | sh`,
+  `python -c "import os; os.system('git cat-file blob HEAD:README.md')"`,
+  `bash -c 'git push origin HEAD:refs/heads/x'`,
+  `sh -c "git push origin main:refs/heads/x"`,
+  `PYTHONSTARTUP=x python -c 'print("(git)")'`,
+  `python -c 'print("(git)")' 'second'`,
+  `python -i -c 'print("(git)")'`,
+];
+
+test("an inline interpreter program that names git next to a marker but no push word is refused as an opaque program, not as a push; a push word, an alias, a chain or a wrapper shell stays a push refusal", () => {
+  const dir = activeGateRepo();
+  try {
+    for (const command of INLINE_PROGRAM_ALLOWED) {
+      const { code, stderr } = run(command, dir);
+      assert.equal(code, 0, `${command}\n${stderr}`);
+      assert.equal(stderr.trim(), "", command);
+    }
+    for (const command of INLINE_PROGRAM_REFUSED_AS_OPAQUE) {
+      const { code, stderr } = run(command, dir);
+      assert.equal(code, 2, `${command}\n${stderr}`);
+      assert.match(stderr, /GUARD-INLINE-PROGRAM-OPAQUE/u, command);
+      assert.match(stderr, /needs no human override and none is offered/u, `${command}: the refusal declares that no override exists`);
+      assert.doesNotMatch(stderr, /push target is not unambiguous|GUARD-PUSH/u, `${command}: the refusal makes no push claim`);
+    }
+    for (const command of INLINE_PROGRAM_REFUSED) {
+      const { code, stderr } = run(command, dir);
+      assert.equal(code, 2, `${command}\n${stderr}`);
+      assert.ok(stderr.length > 0, command);
+      assert.doesNotMatch(stderr, /GUARD-INLINE-PROGRAM-OPAQUE/u, `${command}: a push candidate is not reported as an opaque program`);
+    }
+    // Nothing is newly refused: where no push gate is configured the candidate was never refused, and still is not (the new text sits at the old refusal site, after that exit).
+    rmSync(join(dir, ".claude", "pipeline.yaml"));
+    for (const command of INLINE_PROGRAM_REFUSED_AS_OPAQUE) {
+      const { code, stderr } = run(command, dir);
+      assert.equal(code, 0, `${command}: no push gate configured\n${stderr}`);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("a git read refused for a backslash says so, and the spelling it names passes", () => {
   const dir = activeGateRepo();
   try {

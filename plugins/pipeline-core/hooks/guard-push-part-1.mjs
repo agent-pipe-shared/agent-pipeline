@@ -264,6 +264,19 @@ export function provenReadOnlySearch(text, root) {
   });
 }
 
+// C73 R1 (Codex Critic fa31 87): `python -c '...git cat-file blob...'` was treated as a push candidate (a `(` or `"` beside a `git` word is a marker) and then offered the push-destination recovery
+// (HGO-NARROWER-PUSH-DESTINATION-REQUIRED), for a command that holds no push at all. The proof below is the third stage for one shape: the WHOLE command is one interpreter (python, python3, node)
+// with `-c`/`-e`/`-p` and ONE single-quoted program, so the shell reads the program as one inert word. A push needs the word `push` (or a git alias / config include, which names
+// `alias` / `include`), and the program must carry none of them, nor a backslash (an escape could spell the word). A program that avoids the literal word `git` is not a candidate today
+// either, so this adds no route a program did not already have. It admits NOTHING: the inline program itself is still judged (and refused) by the lane that judges it; this only says it is no push.
+const INLINE_PROGRAM_COMMAND = /^(?:python3?|node) (?:-c|-e|-p) '([\x20-\x26\x28-\x5b\x5d-\x7e\t]*)'$/u;
+
+export function provenInlineProgramNotPush(text) {
+  if (typeof text !== "string" || text === "" || text.length > 4096) return false;
+  const program = INLINE_PROGRAM_COMMAND.exec(text)?.[1];
+  return program !== undefined && !/push|alias|include/iu.test(program);
+}
+
 export function splitShellSegments(rawCmd) {
   const segments = [];
   let start = 0;

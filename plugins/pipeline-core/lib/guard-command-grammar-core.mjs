@@ -21,6 +21,8 @@ const SEARCH_BOOLEAN = new Set([
   // TR-B-F (T74): match-output spellings. They change only what is printed from operands the checks below already admitted.
   // -h is NOT among them: in ripgrep it is the short help flag; the filename spellings are -I/--no-filename and -H/--with-filename.
   "-o", "--only-matching", "-c", "--count", "-I", "--no-filename", "-H", "--with-filename",
+  // C73 R1: with captured output rg numbers lines only with -n, so -N / --no-line-number only restate the default; they change what is printed, never an operand or a path.
+  "-N", "--no-line-number",
 ]);
 const SEARCH_VALUE = new Set([
   "-A", "--after-context", "-B", "--before-context", "-C", "--context",

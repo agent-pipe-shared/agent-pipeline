@@ -161,23 +161,6 @@ export function opaqueInterpreterHint(command, flag, root, options = {}) {
 }
 
 /**
- * C73 S2 (Claude report F-2): `rg -o -N` was refused with no spelling. When rg's output is captured (as it is here) it numbers lines only with `-n`, so `-N`/`--no-line-number` only restates
- * the default. The sentence is printed only for an rg command, and only after the grammar admitted the same command without that one flag. Prose only; it grants nothing.
- * @returns {string|null}
- */
-function noLineNumberHint(command, flag, root) {
-  if (typeof command !== "string" || (flag !== "-N" && flag !== "--no-line-number")) return null;
-  let parsed;
-  try { parsed = parseGuardCommand(command, root, { platform: "linux" }); } catch { return null; }
-  if (parsed?.parseStatus !== "accepted" || parsed.segments.length !== 1 || parsed.operators.length !== 0 || parsed.redirects.length !== 0) return null;
-  const { executable, argv } = parsed.segments[0];
-  if (basename(String(executable)) !== "rg" || !argv.includes(flag)) return null;
-  const bare = argv.filter((word) => word !== flag);
-  if (!isReadOnlyDiagnosticCommand([executable, ...bare.map(quote)].join(" "), root)) return null;
-  return `with captured output rg numbers lines only with -n, so ${flag} only restates the default: drop this flag, the same read without it is admitted`;
-}
-
-/**
  * F9 (candidate 19): a short-flag cluster is refused where the same flags given one by one are admitted. C22B (2026-11-09): a cluster of boolean flags
  * (`rg -ln`) is now admitted by the grammar itself, so this hint fires only for a cluster that holds a flag taking a value (`rg -nA 5`, split `-n -A 5`).
  * The hint is printed only when the grammar itself admits the split spelling, so it is never a guess; it grants nothing.
@@ -188,8 +171,6 @@ export function clusterSpellingHint(command, flag, root) {
   // interpreter program has no spelling that is admitted, so it is answered here first, with its cause and route, before the split-spelling probe below.
   const inline = opaqueInterpreterHint(command, flag, root);
   if (inline !== null) return inline;
-  const noLineNumber = noLineNumberHint(command, flag, root);
-  if (noLineNumber !== null) return noLineNumber;
   if (typeof command !== "string" || typeof flag !== "string" || !/^-[A-Za-z]{2,}$/u.test(flag)) return null;
   let parsed;
   try { parsed = parseGuardCommand(command, root, { platform: "linux" }); } catch { return null; }

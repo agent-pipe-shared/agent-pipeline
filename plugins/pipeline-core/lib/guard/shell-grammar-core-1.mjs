@@ -340,7 +340,29 @@ export function isBoundedCatPipeline(parsed, root, extraRoots = []) {
  * (no grep sink for git -- out of this dispatch's scope), same canonical 1..500 bound, same
  * optional trailing `2>/dev/null`.
  */
+// C73 R1 (Codex Critic fa31 87-93): a reviewer compares the hash of one blob with a receipt. `sha256sum <path>` hashes only the checked-out file, never an older revision or a blob id, so the one
+// bounded shape `git [--no-pager] cat-file (blob|-p) <object> | sha256sum [-]` / `| shasum -a 256 [-]` is a read: the source prints one object the repository already holds (a 7..40 digit id, or
+// `<rev>:<path>` through the SAME contained-object checks as the git-show lane, so a hidden, dash-led or escaping path stays refused) and the sink prints a digest of that stdout. Exactly two
+// segments, no redirect (not even 2>/dev/null), no other cat-file mode (--batch, -e, -t, --textconv ...), no git option but --no-pager, no hash flag but `-a 256` and the stdin dash (so -c / --check
+// never reads a file), and exact executable names, never a project script of the same basename.
+const GIT_BLOB_ID = /^[0-9a-fA-F]{7,40}$/u;
+function isGitBlobHashSink({ executable, argv }) {
+  if (executable === "sha256sum") return argv.length === 0 || (argv.length === 1 && argv[0] === "-");
+  return executable === "shasum" && (argv.length === 2 || (argv.length === 3 && argv[2] === "-")) && argv[0] === "-a" && argv[1] === "256";
+}
+
+function isGitBlobHashPipeline(parsed, root) {
+  if (parsed.dialect === "windows-readonly-pipeline" || parsed.redirects.length !== 0) return false;
+  const [source, sink] = parsed.segments;
+  if (source.executable !== "git" || !isGitBlobHashSink(sink)) return false;
+  const args = source.argv[0] === "--no-pager" ? source.argv.slice(1) : source.argv;
+  return args.length === 3 && args[0] === "cat-file" && (args[1] === "blob" || args[1] === "-p")
+    && (GIT_BLOB_ID.test(args[2]) || isContainedGitObjectSpec(args[2], root));
+}
+
 export function isBoundedGitPipeline(parsed, root, extraRoots = BOUNDED_PIPELINE_ADDITIONAL_ROOTS) {
+  if (parsed?.parseStatus === "accepted" && parsed.segments.length === 2 && parsed.operators.length === 1
+    && parsed.operators[0].operator === "|" && isGitBlobHashPipeline(parsed, root)) return true;
   if (!parsed || parsed.parseStatus !== "accepted"
     || parsed.segments.length !== 2
     || parsed.operators.length !== 1

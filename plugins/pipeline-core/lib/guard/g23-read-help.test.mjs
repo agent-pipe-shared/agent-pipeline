@@ -52,8 +52,15 @@ test("G23 bounded repeated rg globs preserve hidden and credential exclusions", 
     for (const good of ["ls -lh docs", "ls -l docs", "ls -h docs", "ls -lah docs", "ls -1 docs", "ls -a docs"]) {
       assert.equal(isReadOnlyDiagnosticCommand(good, root), true, good);
     }
-    for (const bad of ["ls -lh ../", "ls -lh /etc"]) {
-      assert.equal(isReadOnlyDiagnosticCommand(bad, root), false, bad);
+    // Restated by C73 R1 (S2 follow-up 3; intent kept: a credentials path is never listed). C72b G2b (D96) admits a NAMES-ONLY `ls` of a directory outside the root (it shows
+    // names, sizes and times of what a plain listing already shows, nothing of the contents), so `ls -lh ../` is admitted even where the parent holds a credential-named file.
+    // What stays refused is the credentials path itself: the credential-named file as an operand, and the host's credential directories and the home directory (the passive policy
+    // refuses those by name, so the assertion holds on a host where they do not exist too).
+    for (const good of ["ls -lh ../", "ls -lh ../project"]) {
+      assert.equal(isReadOnlyDiagnosticCommand(good, root), true, `${good}: a names-only listing of an outside directory is admitted (D96)`);
+    }
+    for (const bad of ["ls -lh ../.env", "ls -lh ~/.ssh", "ls -lh ~/.aws", "ls -lh ~", "ls -lh ../project ~/.ssh", "ls -lh /etc/shadow"]) {
+      assert.equal(isReadOnlyDiagnosticCommand(bad, root), false, `${bad}: a credentials path stays refused`);
     }
     // The full command line through the shell grammar: a negated filter in either spelling, and a positive one as before.
     for (const good of ["rg -l safe docs --glob '!*.patch'", "rg -l safe docs -g '!node_modules'", "rg -l safe docs -g '*.md'"]) {

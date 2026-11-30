@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: SUL-1.0
 // Guard module "denial-route" (layer 2), split out of guard-lifecycle-ready.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
-import { readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { lstatSync, readFileSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { writeTargetPath } from "../tool-write-target.mjs";
+import { isProjectWritePath } from "./path-containment.mjs";
 import { isSessionCapabilityFailurePhase } from "../codex-onboarding-capabilities.mjs";
 import { placeholder, renderHumanCopySafeCommand } from "../copy-safe-command.mjs";
 import { consumeHumanGuardOverride, humanGuardRouteUnavailableReason, recordHumanGuardDenial } from "../human-guard-override.mjs";
@@ -11,7 +13,7 @@ import { readHumanApprovalMode } from "../critical-human-proof-policy.mjs";
 import { readAuthoritySeal } from "../authority-seal-reader.mjs";
 import { AUTHORITY_RESTORE_SCRIPT, CONTROLLING_NON_READY_STATUSES, INTAKE_LIFECYCLE_STATUSES, PARTIAL_LIFECYCLE_INCIDENT_REPORT_PATH, PARTIAL_LIFECYCLE_SCRATCH_DIR, PLUGIN_ROOT } from "./constants.mjs";
 import { GRAMMAR_DENIAL_GUIDANCE, GRAMMAR_DENIAL_REMEDY, GRAMMAR_DENIAL_REMEDY_SHORT, READ_COMMAND_UNSUPPORTED_CODE, READ_COMMAND_UNSUPPORTED_GUIDANCE, READ_COMMAND_UNSUPPORTED_NOTE, READ_CREDENTIAL_TARGET_CODE, READ_CREDENTIAL_TARGET_GUIDANCE, READ_CREDENTIAL_TARGET_REMEDY, READ_SCOPE_DENIAL_CODE, READ_SCOPE_DENIAL_GUIDANCE, READ_SCOPE_DENIAL_REMEDY } from "./grammar-denials.mjs";
-import { verdict } from "./verdict.mjs";
+import { CROSS_REPO_DENIAL_CODE, verdict } from "./verdict.mjs";
 import { REOPEN_DESIGN_PO_STEP, SPEC_ADDENDUM_INSTEAD } from "../reopen-design-po-step.mjs";
 
 export function blocked(
@@ -167,6 +169,30 @@ export function blocked(
  * @param {string} subject short noun for humanGuardRouteUnavailableReason ("command", "write").
  */
 export function humanOverrideRoute(code, reason, subject, root, toolName, toolInput, dependencies = {}, options = {}) {
+  const route = overrideRoute(code, reason, subject, root, toolName, toolInput, dependencies, options);
+  if (route.admitted || code !== CROSS_REPO_DENIAL_CODE) return route;
+  const hint = crossRepoTwinHint(writeTargetPath(toolInput, toolName), root, dependencies);
+  return hint === "" ? route : { ...route, overrideGuidance: hint + route.overrideGuidance, repeatOverrideGuidance: hint + route.repeatOverrideGuidance };
+}
+
+// C73 R1 (Codex worker 5310 154): a write to `/home/<user>/src/shell/index.js` for the in-root `src/shell/index.js` was refused with no word about the file the agent meant. When the absolute
+// path outside the root ends in the same tail (two or more segments, longest tail first) as an EXISTING REGULAR file inside the root, the refusal names that root-relative path. Prose only: the
+// outside path is never admitted and never printed, a traversal spelling, a symlink, a directory and a file that does not exist yet get no hint.
+function crossRepoTwinHint(target, root, dependencies) {
+  if (typeof target !== "string" || !isAbsolute(target)) return "";
+  const segments = target.split(/[\\/]+/u).filter((segment) => segment !== "");
+  if (segments.some((segment) => segment === "." || segment === ".." || segment.includes(":"))) return "";
+  for (let start = 0; start <= segments.length - 2; start += 1) {
+    const tail = segments.slice(start).join("/");
+    const candidate = join(root, tail);
+    try {
+      if (lstatSync(candidate).isFile() && isProjectWritePath(candidate, root, dependencies)) return `\nThe path is outside this project; the same tail exists inside it: did you mean ${tail}?\n`;
+    } catch { /* no twin at this tail */ }
+  }
+  return "";
+}
+
+function overrideRoute(code, reason, subject, root, toolName, toolInput, dependencies = {}, options = {}) {
   const denials = [{ guard: "guard-lifecycle-ready.mjs", reason }];
   const consumeFn = dependencies.consumeHumanGuardOverrideFn ?? consumeHumanGuardOverride;
   let consumed = { status: "absent" };

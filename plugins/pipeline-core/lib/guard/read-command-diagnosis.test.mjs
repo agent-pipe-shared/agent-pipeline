@@ -747,20 +747,21 @@ test("RCD35 (C73 S2): an rg filename filter over a directory outside the project
   }
 });
 
-test("RCD36 (C73 S2): rg -N is refused with the one admitted spelling (the same read without it), and that read is admitted", async (t) => {
+// C73 R1 (S2 follow-up 1): restated from "refused with a drop-this-flag sentence" to the admitted verdict, because the rg flag table (guard-command-grammar-core.mjs SEARCH_BOOLEAN) now carries -N / --no-line-number;
+// the same restatement flips ROPT021 in read-option-operands.test.mjs. The sentence that told an agent to drop the flag is removed with the refusal it explained.
+test("RCD36 (C73 S2, restated by C73 R1): rg -N / --no-line-number are admitted before and after the bind and carry no hint; grep -N stays refused", async (t) => {
   const project = governedProject(t, C73_FILES);
-  assert.match(clusterSpellingHint("rg -o -N needle README.md", "-N", project) ?? "", /drop this flag/u);
-  assert.match(clusterSpellingHint("rg --no-line-number needle README.md", "--no-line-number", project) ?? "", /drop this flag/u);
-  assert.equal(clusterSpellingHint("ls -N docs", "-N", project), null, "the sentence is about rg only: another command's -N gets none");
-  assert.doesNotMatch(String((await guardVerdict(project, "Bash", "ls -N docs")).stderr), /rg prints a line number/u);
+  assert.equal(clusterSpellingHint("rg -o -N needle README.md", "-N", project), null, "an admitted flag gets no hint");
+  assert.equal(clusterSpellingHint("ls -N docs", "-N", project), null, "another command's -N gets none");
+  assert.doesNotMatch(String((await guardVerdict(project, "Bash", "ls -N docs")).stderr), /drop this flag/u);
   assert.equal(clusterSpellingHint("rg -n needle README.md", "-n", project), null, "an admitted flag gets no hint");
-  for (const [command, bare] of [["rg -o -N needle README.md", "rg -o needle README.md"], ["rg -N needle docs", "rg needle docs"], ["rg --no-line-number needle README.md", "rg needle README.md"]]) {
+  for (const command of ["rg -o -N needle README.md", "rg -N needle docs", "rg --no-line-number needle README.md", "rg -n -N needle docs | head -5"]) {
     for (const [state, result] of await guardBoth(project, command)) {
-      assert.equal(result.exitCode, 2, `${state}: ${command} stays refused`);
-      assert.match(String(result.stderr), /drop this flag/u, `${state}: ${command}`);
+      assert.equal(result.exitCode, 0, `${state}: ${command}\n${result.stderr}`);
+      assert.equal(String(result.stderr ?? ""), "", `${state}: ${command}`);
     }
-    for (const [state, result] of await guardBoth(project, bare)) assert.equal(result.exitCode, 0, `${state}: ${bare}`);
   }
+  for (const [state, result] of await guardBoth(project, "grep -N needle README.md")) assert.equal(result.exitCode, 2, `${state}: grep has no -N, it stays refused`);
 });
 
 // Measured: the read of one configured key is admitted as `git config --get <key>`, with or without `-C <this root>`, before the bind too. The bare `git config <key>` (and its -C form) is NOT a
@@ -835,4 +836,68 @@ test("RCD38 (C73 S2, P-A): the directory of the host-supplied transcript_path is
     assert.equal((await verdict("Bash", { command }, withPath)).exitCode, 2, `a credential file stays refused: ${command}`);
   }
   assert.equal((await verdict("Read", { file_path: join(home, ".claude", ".credentials.json") }, withPath)).exitCode, 2, "a credential file is never admitted");
+});
+
+// C73 R1 (Codex Critic children, greenfield 2026-11-30): a pattern that starts with dashes needs the end-of-options separator. Measured through the real guard in both lifecycle states: the separator
+// directly before the pattern is already admitted for rg and for grep, so this is a pin ("not reproduced in this clone"), not a behaviour change.
+test("RCD39 (C73 R1): `--` directly before a dash-led pattern is admitted for rg and grep before and after the bind; without it the flag-looking pattern stays refused; the paths keep the read-scope rule", async (t) => {
+  const project = governedProject(t, { ...C73_FILES, "docs/b.md": "--verify-command\n" });
+  for (const command of ['rg -ln -- "--verify-command" docs src lib', "rg -ln -- '--verify-command' docs", 'rg -n -- "--verify-command" docs/b.md | head -5', 'grep -n -- "--verify-command" docs/b.md', 'grep -rn -- "--verify-command" docs src']) {
+    for (const [state, result] of await guardBoth(project, command)) {
+      assert.equal(result.exitCode, 0, `${state}: ${command}\n${result.stderr}`);
+      assert.equal(String(result.stderr ?? ""), "", `${state}: ${command}`);
+    }
+  }
+  for (const command of ['rg -ln "--verify-command" docs', 'grep -n "--verify-command" docs/b.md', 'rg -n -- "--verify-command" ../outside/.env']) {
+    for (const [state, result] of await guardBoth(project, command)) assert.equal(result.exitCode, 2, `${state}: ${command} stays refused`);
+  }
+});
+
+// C73 R1 (Codex Critic fa31 87-93): a reviewer compares the hash of a blob with a receipt. `sha256sum <path>` hashes the checked-out file, never an older revision or an arbitrary blob id.
+const C73_BLOB = "0123456789abcdef0123456789abcdef01234567";
+test("RCD40 (C73 R1): `git cat-file (blob|-p) <rev:path|id> | sha256sum[ -]` and `| shasum -a 256` are admitted before and after the bind; every other composition of the shape stays refused", async (t) => {
+  const project = governedProject(t, C73_FILES);
+  for (const command of ["git cat-file blob HEAD:README.md | sha256sum", `git cat-file blob ${C73_BLOB} | sha256sum`, "git cat-file -p HEAD:README.md | sha256sum -", `git cat-file blob ${C73_BLOB.slice(0, 7)} | shasum -a 256`,
+    "git --no-pager cat-file blob HEAD:docs/a.md | sha256sum", `git cat-file -p ${C73_BLOB} | shasum -a 256 -`]) {
+    for (const [state, result] of await guardBoth(project, command)) {
+      assert.equal(result.exitCode, 0, `${state}: ${command}\n${result.stderr}`);
+      assert.equal(String(result.stderr ?? ""), "", `${state}: ${command}`);
+    }
+  }
+  const refused = ["git cat-file blob HEAD:.env | sha256sum", "git cat-file blob HEAD:../x | sha256sum", "git cat-file blob HEAD:README.md | sha256sum -c", "git cat-file blob HEAD:README.md | sha256sum --check", "git cat-file blob HEAD:README.md | sha256sum README.md",
+    "git cat-file blob HEAD:README.md | shasum -a 1", "git cat-file blob HEAD:README.md | shasum -a 256 -c", "git cat-file blob HEAD:README.md | shasum", "git cat-file --batch | sha256sum", "git cat-file -e HEAD:README.md | sha256sum", "git cat-file -t HEAD:README.md | sha256sum",
+    "git cat-file blob HEAD:README.md README.md | sha256sum", "git cat-file blob | sha256sum", "git cat-file blob HEAD:README.md | sha256sum | head -3", "git cat-file blob HEAD:README.md | sha256sum > out.txt", "git cat-file blob HEAD:README.md | sha256sum 2>/dev/null",
+    "git -c core.pager=x cat-file blob HEAD:README.md | sha256sum", "git log | sha256sum", "cat README.md | sha256sum", "rg -n needle README.md | sha256sum", "git cat-file blob HEAD:README.md | md5sum", "git cat-file blob HEAD:README.md | tee x"];
+  for (const command of refused) {
+    for (const [state, result] of await guardBoth(project, command)) assert.equal(result.exitCode, 2, `${state}: ${command} stays refused`);
+  }
+  assert.equal(isReadOnlyDiagnosticCommand("sha256sum README.md", project), true, "the narrow hash form of a checked-out file is unchanged");
+});
+
+// C73 R1 (Codex Critic fa31 87): the inline program is NOT admitted by the push change in hooks/guard-push.mjs. Measured: before the bind the lifecycle guard refuses it by its own lane; after the bind the
+// lifecycle guard (a read-lane guard) does not judge it and the refusing lane is guard-push (pinned in hooks/guard-push-read-search.test.mjs, which keeps the refusal and drops the push claim).
+test("RCD42 (C73 R1): before the bind an inline interpreter program that reads a git object is refused by the lifecycle guard, and the refusal is no push refusal", async (t) => {
+  const project = governedProject(t, C73_FILES);
+  for (const command of [`python -c 'import subprocess; print(subprocess.check_output(["git","cat-file","blob","HEAD:README.md"]))'`, `node -e 'require("child_process").execSync("git cat-file blob HEAD:README.md")'`]) {
+    const result = await guardUnbound(project, "Bash", { command });
+    assert.equal(result.exitCode, 2, `unbound: ${command} stays refused\n${result.stderr}`);
+    assert.doesNotMatch(String(result.stderr), /HGO-NARROWER-PUSH|push target is not unambiguous|GUARD-PUSH/u, command);
+  }
+});
+
+// S2 follow-up 5: the refusal of a bare `git config <key>` names the admitted read; the C23 pin that the bare key stays refused is unchanged (hooks/guard-lifecycle-ready.test.mjs "C23 bootstrap-binding-required").
+test("RCD41 (C73 R1): the lifecycle refusal of a bare `git config <key>` names `git config --get <key>`, which is admitted; a write or another shape gets no such line", async (t) => {
+  const project = governedProject(t, C73_FILES);
+  for (const command of ["git config user.name", "git config user.email", `git -C ${project} config user.name`]) {
+    const refused = await guardUnbound(project, "Bash", { command });
+    assert.equal(refused.exitCode, 2, command);
+    const key = command.split(" ").at(-1);
+    assert.match(String(refused.stderr), new RegExp(`git config --get ${key.replace(".", "\\.")}`, "u"), `${command}: the refusal names the admitted read`);
+    assert.equal((await guardUnbound(project, "Bash", { command: `git config --get ${key}` })).exitCode, 0, `git config --get ${key} is the admitted read`);
+  }
+  for (const command of ["git config user.name Someone", "git config --unset user.name", "git config core.hooksPath x", "git config", "git config a b c"]) {
+    const refused = await guardUnbound(project, "Bash", { command });
+    assert.equal(refused.exitCode, 2, command);
+    assert.doesNotMatch(String(refused.stderr), /git config --get/u, `${command}: no read hint for a write or an unnamed key`);
+  }
 });

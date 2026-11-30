@@ -18,7 +18,20 @@ import { LIFECYCLE_NEXT_ACTION_LINE_PREFIX } from "../human-guard-override.mjs";
 import { isAuthorIdentityConfigCommand, observedRuntimeInitializationCommand, isSourceOwnedOwningVerificationControllerCommand, isSourceOwnedContinuityVerificationCommand, isExactObservedInstalledPluginAttestationAction, isExactObservedOnboardingNextAction, isExactObservedRunnerPermissionsPlannerAction, isExactObservedRunnerPermissionsRepairAction, isSanctionedGhReadOnlyDiagnostic, isSanctionedLifecycleCommand, scriptHelpRefusalHint } from "./command-catalogue.mjs";
 import { isSanctionedGovernanceScopeDiagnosticInvocation } from "./sanctioned-args-scripts.mjs";
 import { activeRebaseAuthority, lifecycleRebaseAdmissionNotice } from "./rebase-lane.mjs";
-import { simpleWords } from "./shell-grammar.mjs";
+import { isReadOnlyDiagnosticCommand, simpleWords } from "./shell-grammar.mjs";
+
+// C73 R1 (S2 follow-up 5): a bare `git config <key>` (with or without `-C <dir>`) is not a read in the grammar -- hooks/guard-lifecycle-ready.test.mjs "C23 bootstrap-binding-required" pins its refusal --
+// and the refusal named nothing to run instead. The sentence names the read that IS admitted, only for exactly one plain dotted key and only after the grammar admitted that spelling. Prose only; it grants nothing.
+const GIT_CONFIG_READ_KEY = /^[A-Za-z][A-Za-z0-9-]{0,40}\.[A-Za-z0-9.-]{1,60}$/u;
+export function bareGitConfigReadHint(command, root) {
+  const words = simpleWords(command, root);
+  if (!words || words[0] !== "git") return null;
+  const args = words.slice(1);
+  if (args[0] === "-C") args.splice(0, 2);
+  if (args.length !== 2 || args[0] !== "config" || !GIT_CONFIG_READ_KEY.test(args[1])) return null;
+  const read = `git config --get ${args[1]}`;
+  return isReadOnlyDiagnosticCommand(read, root) ? `A bare \`git config <key>\` is not a read here; the read of one key that is admitted is \`${read}\`.` : null;
+}
 
 // C72b G1 (070_15 greenfield): before the bootstrap bind a session asks which tools exist (`which sha256sum`) and which packages the project has (`npm ls`, `npm view`).
 // Both only read. Admitted by exact shape in every not-ready session state, like the sanctioned read-only `gh` diagnostics: plain tool names for `which`, and for npm the
@@ -416,7 +429,8 @@ export function evaluateAfterGrammarAdmission(input, root, toolName, dependencie
         null,
         null,
         [restartResumeHintNearMissHint ?? rootIdentityMismatchHint
-          ?? (toolName === "Bash" ? scriptHelpRefusalHint((input.tool_input.command ?? input.tool_input.CommandLine), root) : null),
+          ?? (toolName === "Bash" ? scriptHelpRefusalHint((input.tool_input.command ?? input.tool_input.CommandLine), root) : null)
+          ?? (toolName === "Bash" ? bareGitConfigReadHint((input.tool_input.command ?? input.tool_input.CommandLine), root) : null),
         nextActionLine].filter((line) => line !== null && line !== undefined).join("\n") || null,
         invalidObservation,
         true,
