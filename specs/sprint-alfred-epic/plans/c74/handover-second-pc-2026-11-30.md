@@ -10,13 +10,13 @@ C73/C74 line of `docs/state.md`; the release chain itself is the record.
 | C72 / C72i / C72b | see `specs/sprint-alfred-epic/plans/c72/decision-ledger.md` | applied and stamped (72b `ad02876ef`) |
 | C73 | 56 patches: the buildable findings, toils and optimizations of the C72 reports, greenfield runs and transcript analyses (the rest is listed under "Not in C74" below) | applied by the PO, stamped `3bbc403cb` (`20261130203744.6ea2b97`) |
 | C73b | NGPS quick fix: bounded re-read at the reader, case NGPS5, private temp root for the inventory-reuse suite (3 patches) | applied by the PO (`fe7bfcd77`); not stamped on its own, the C74 stamp covers it |
-| C74 | 8 patches (below) | exported, rehearsed green, **waiting for the PO apply** |
+| C74 | 9 patches (below) | exported, rehearsed green, **waiting for the PO apply** |
 
 Installed plugin on this machine: still 72i (`ff9a0e8`). One install after the C74 apply covers C73, C73b and C74.
 
 ## C74 content
 
-Apply script: `specs/sprint-alfred-epic/evidence/held-patches/c74-chain/po-apply-0.7-candidate74.sh` (base `df6f7a970`, export commit `0e44fe820`).
+Apply script: `specs/sprint-alfred-epic/evidence/held-patches/c74-chain/po-apply-0.7-candidate74.sh` (base `df6f7a970`, export commit `0e44fe820`, W5 added in `d93d04716`).
 
 | Patch | What |
 |---|---|
@@ -28,6 +28,7 @@ Apply script: `specs/sprint-alfred-epic/evidence/held-patches/c74-chain/po-apply
 | W4b | the close fills `telemetryRun` from the usage ledger and names its push target with the exact push-init command; `push-init --target` answers it from local git configuration without probes; one correction-notice rule (`correctionNoticeOnce`) for the delta round and module further attempts |
 | stage-0 | prepare-dispatch passes the root's notice store (the module notice is shown once per round) |
 | stage-0 | the push-target reader moved to the import-free `lib/push-destination-policy.mjs`: W4b had made the never-liftable `push-init.mjs` import `finish-feature-close-messages.mjs` (kernel closure GMWKC01 red, 6 violations); VCR01 counts SC47 (329 -> 332) |
+| W5 | C62: a Critic child reuses its parent's continuity read through a sealed record `scratch/preflight-continuity-reuse.json` (sha256 over root, plugin version, ruleset identity, age at most 1 h, parent status ready; it skips only the advisory decision-continuity observation, never a gate); F:25: the preflight entry always ends with one JSON line (normal, refused, thrown); denial telemetry loads the intake checkpoint at first use (LAT-5); the guard admits exactly `push-init --target --root <root> [--by <name>]` (3 spellings admitted, 15 refused) |
 
 Checks: rehearsal on a fresh clone of `0e44fe820` exit 0; on the rehearsal tree `post-sitting-checks` 10/10, kernel closure 11/11, case completion 32/32. In the integration clone: NGPS suite three concurrent runs 8/8 each; latency 4/4, governance-scope 33/33, prepare-dispatch 94/94, finish-feature 226/226, push-init 66/66, push-destination-policy 6/6, usage-ledger 62/62, critic-delta-round 40/40, slice-queue 47/47, module-slice-proposal 24/24, c73-guard-follow-ups 15/15, critic-briefing-build 31/31, signed-proof-wait 16/16, c73-wiring-follow-ups 13/13, session-authority-lock-wait 11/11. Full Verify: not run (after install). Critic: paused for Alfred.
 
@@ -42,12 +43,11 @@ The PC lost power while W2, W3 and W4b ran. Recovery, for the record:
 
 ## Not in C74 (carried to C75)
 
-- C62: a Critic child reuses one preflight (not delivered by W3).
-- F:25: empty preflight output, producer side (`pipeline-start-preflight-observe-core.mjs`, `scripts/pipeline-start-preflight.mjs`).
-- `lib/guard/denial-telemetry.mjs:8` imports `onboarding-continuity.mjs` statically; it is only used on a denial path. Making it lazy removes the remaining ~250 ms from Read/Grep/Bash/Edit hook calls.
+- Read/Bash/Edit hook latency: W5 made the denial-telemetry checkpoint import lazy, but the onboarding graph still loads through static imports of `project-onboarding-v3.mjs` in `lib/guard/evaluate.mjs:7`, `lib/guard/command-catalogue.mjs:10` and `lib/guard/denial-telemetry.mjs:6`; a smaller readiness-inspect core is a design decision (no gain claimed for Read/Bash in C74).
+- C62 binding: the Critic-child reuse record is self-sealed under `scratch/` (guards damage and hand edits, not a writer of `scratch/`); whether it needs a keyed or private-tree binding is a design decision.
+- F:25: the preflight now always ends with a JSON line, but if a runner kills it at about 15 s nothing can print; whether that happened is not determinable from the finding.
 - B17: the Antigravity Stop payload needs a live measurement before a hook change.
-- `sanctionedPushInitArgs` in `lib/guard/sanctioned-args-scripts.mjs` requires `--by`, `--remote` and `--destination`, so it does not admit the new read-only `push-init --target --root <root>` form; a guard row for it is open (not measured live).
-- Review notes, since the Critic is paused: commit `6ff81a926` (stage-0) touches 4 files and moves code into the never-liftable kernel module `lib/push-destination-policy.mjs` together with a VCR pin; the prepare-dispatch notice-store fix (`524fa728d`) has no own test case.
+- Review notes, since the Critic is paused: W5's LAT-5 case was written after the implementation (not RED first); commit `6ff81a926` (stage-0) touches 4 files and moves code into the never-liftable kernel module `lib/push-destination-policy.mjs` together with a VCR pin; the prepare-dispatch notice-store fix (`524fa728d`) has no own test case.
 - From the C72 line: the sync-spawn ratchet measurement after apply is still open (kernel closure, boundary check and inventory pin are green on the C74 rehearsal tree).
 - PO tiles still open: T-S1b, T-S7, RED block/warn, git grep backslash, commandIsGitPush B, `python -c`, ADR-0119 D4, AG8 `specs/*`, C9 consent widening, C28.
 - Measure-only: CX16/21/22/24/25, AG9, E-1 Codex/AGY live run, Windows EPERM.
