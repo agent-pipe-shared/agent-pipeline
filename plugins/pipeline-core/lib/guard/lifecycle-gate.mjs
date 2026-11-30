@@ -18,6 +18,25 @@ import { LIFECYCLE_NEXT_ACTION_LINE_PREFIX } from "../human-guard-override.mjs";
 import { isAuthorIdentityConfigCommand, observedRuntimeInitializationCommand, isSourceOwnedOwningVerificationControllerCommand, isSourceOwnedContinuityVerificationCommand, isExactObservedInstalledPluginAttestationAction, isExactObservedOnboardingNextAction, isExactObservedRunnerPermissionsPlannerAction, isExactObservedRunnerPermissionsRepairAction, isSanctionedGhReadOnlyDiagnostic, isSanctionedLifecycleCommand, scriptHelpRefusalHint } from "./command-catalogue.mjs";
 import { isSanctionedGovernanceScopeDiagnosticInvocation } from "./sanctioned-args-scripts.mjs";
 import { activeRebaseAuthority, lifecycleRebaseAdmissionNotice } from "./rebase-lane.mjs";
+import { simpleWords } from "./shell-grammar.mjs";
+
+// C72b G1 (070_15 greenfield): before the bootstrap bind a session asks which tools exist (`which sha256sum`) and which packages the project has (`npm ls`, `npm view`).
+// Both only read. Admitted by exact shape in every not-ready session state, like the sanctioned read-only `gh` diagnostics: plain tool names for `which`, and for npm the
+// three query verbs with a closed flag list and plain package or field operands (no path, no registry or prefix option, no verb that installs, runs or writes).
+const WHICH_TOOL = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/u;
+const NPM_QUERY_FLAG = /^(?:--json|--all|-a|--long|-l|--parseable|-p|--production|--prod|--dev|--link|--depth=\d{1,2})$/u;
+const NPM_QUERY_OPERAND = /^(?:@[A-Za-z0-9][A-Za-z0-9._-]*\/)?[A-Za-z0-9][A-Za-z0-9._-]*(?:@[A-Za-z0-9._^~*-]{1,64})?$/u;
+const NPM_WRITE_WORDS = new Set(["install", "add", "remove", "uninstall", "update", "upgrade", "exec", "init", "run", "i", "rm", "ci"]);
+export function isPreBindReadOnlyQuery(command, root) {
+  const words = simpleWords(command, root);
+  if (!words || words.length < 2 || words.length > 9) return false;
+  const [executable, ...args] = words;
+  if (executable === "which") return args.every((arg) => WHICH_TOOL.test(arg));
+  if (!["npm", "npm.cmd", "npm.exe"].includes(executable) || !["ls", "list", "view"].includes(args[0])) return false;
+  const rest = args.slice(1);
+  return (args[0] !== "view" || rest.some((arg) => !arg.startsWith("-")))
+    && rest.every((arg) => (arg.startsWith("-") ? NPM_QUERY_FLAG.test(arg) : NPM_QUERY_OPERAND.test(arg) && !NPM_WRITE_WORDS.has(arg)));
+}
 
 // ALF-C-PARWORK-M3 (backlog: 2026-10-04-parallel-work-in-one-checkout-is-unsafe, failure mode 3 -- transient not-ready):
 // session readiness is re-derived LIVE on every governed tool call, so a second agent's ordinary Write could be refused as
@@ -382,7 +401,8 @@ export function evaluateAfterGrammarAdmission(input, root, toolName, dependencie
     const nextActionLine = runtimeInitializationCommand === null ? bootstrapInspectLine : `${LIFECYCLE_NEXT_ACTION_LINE_PREFIX}${runtimeInitializationCommand}`;
     return toolName === "Bash"
       && (isSanctionedLifecycleCommand((input.tool_input.command ?? input.tool_input.CommandLine), root)
-        || isSanctionedGhReadOnlyDiagnostic((input.tool_input.command ?? input.tool_input.CommandLine), root))
+        || isSanctionedGhReadOnlyDiagnostic((input.tool_input.command ?? input.tool_input.CommandLine), root)
+        || isPreBindReadOnlyQuery((input.tool_input.command ?? input.tool_input.CommandLine), root))
       ? verdict(0)
       : blocked(
         "GUARD-LIFECYCLE-NOT-READY",

@@ -127,10 +127,8 @@ export function blocked(
   // denial passes no hint and this stays a no-op.
   if (nearMissHint) guidance.push(nearMissHint);
   // Codex and Claude greenfields 2026-11-08: "intent session" was named but no agent could spell the command.
-  // C72 W3-G2 (C16): the two untyped texts above ("... session inspection ...") named the inspection and not its command.
-  if (guidance.some((line) => line.includes("inspection with intent session") || line.includes("project-onboarding-v3 session inspection"))) {
-    guidance.push("Exact form: node <plugin-root>/scripts/project-onboarding-v3.mjs inspect --root <project root> --intent session");
-  }
+  // C72 W3-G2 (C16), C72b G1: every branch above names the inspection; the LAST line of every branch is the command itself, the one the transports print unchanged.
+  guidance.push("Exact form: node <plugin-root>/scripts/project-onboarding-v3.mjs inspect --root <project root> --intent session");
   return verdict(
     2,
     "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): "

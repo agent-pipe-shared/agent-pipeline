@@ -264,6 +264,26 @@ function sanctionedPrepareDispatchDesignReviewArgs(args, root) {
   return seen.has("--root") && seen.has("--feature") && seen.has("--prd") && seen.has("--spec");
 }
 
+// C72b G1: the browser-evidence capability check is read-only by its own header (it probes an installed Playwright package and its Chromium launch; it installs and downloads nothing).
+// Exactly unique `--root <this root>`, `--required-evidence <class>` and `--fallback-evidence <class>` pairs, in any order, none required: the script's own parser (parseBrowserEvidencePreflightArgs).
+const BROWSER_EVIDENCE_PREFLIGHT_SCRIPT = fileURLToPath(new URL("../../scripts/browser-evidence-preflight.mjs", import.meta.url));
+const BROWSER_EVIDENCE_CLASS = /^(?:static|offline-behaviour|browser-e2e)$/u; // the script's BROWSER_EVIDENCE_CLASSES; the pin lifecycle-refusals-admit-pipeline-reads.test.mjs compares both
+function sanctionedBrowserEvidencePreflightArgs(args, root) {
+  if (args.length % 2 !== 0) return false;
+  const seen = new Set();
+  for (let index = 0; index < args.length; index += 2) {
+    const [flag, value] = [args[index], args[index + 1]];
+    if (seen.has(flag) || !(flag === "--root" ? value === root : (flag === "--required-evidence" || flag === "--fallback-evidence") && BROWSER_EVIDENCE_CLASS.test(value ?? ""))) return false;
+    seen.add(flag);
+  }
+  return true;
+}
+
+// C72b G1: `pipeline-state.mjs <verb> --help|-h` prints the usage and never runs the verb (pipeline-state.mjs, runPipelineState: verbs of PIPELINE_STATE_COMMANDS and configure-verify, except rebind-approval).
+// Closed to the verbs the lifecycle guidance sends an agent to in draft; the pin compares this list with the script's own and runs each `--help` against an empty directory.
+export const PIPELINE_STATE_HELP_VERBS = new Set(["configure-verify", "set-feature", "submit-plan", "cancel-submitted-plan", "present-plan", "approve-plan", "bind-plan-spec", "prepare-seal", "seal-plan-approval", "recapture-design-input",
+  "set-phase", "set-gate-estimate", "revoke-plan", "close-feature", "approve-push", "prepare-push-subject", "render-signing-request", "materialize-architecture", "materialize-push-threat-model", "update-public-handover"]);
+
 function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
   // Every shape below compares its root argument byte for byte. `D:/x` and `D:\x` name one folder on Windows, so the check sees the canonical spelling; Linux keeps its one spelling.
   const args = typedArgs.map((arg) => (typeof arg === "string" && arg !== root && sameNativePath(arg, root, { platform: options.platform, lstatFn: options.lstatFn }) ? root : arg));
@@ -303,6 +323,7 @@ function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
   // C68 D18: the design size budget, read-only; the budget form takes the counts in a fixed order, the measure form repo-relative .md paths only (no --root).
   if (script === DESIGN_SIZE_BUDGET_SCRIPT) return sanctionedDesignSizeBudgetArgs(args);
   if (script === CHECK_PRIVATE_IDENTIFIERS_SCRIPT || script === CHECK_PO_GATE_AUTHORITY_SCRIPT) return args.length === 2 && exactRoot(args, root, 0);
+  if (script === BROWSER_EVIDENCE_PREFLIGHT_SCRIPT) return sanctionedBrowserEvidencePreflightArgs(args, root);
   if (script === DESIGN_REVIEW_RECEIPT_SCRIPT) return sanctionedDesignReviewReceiptArgsWithStage(args, root);
   if (script === PREPARE_DISPATCH_SCRIPT) return sanctionedPrepareDispatchDesignReviewArgs(args, root);
   if (script === REGISTER_FEATURE_PACKAGE_SCRIPT) return sanctionedRegisterFeaturePackageArgs(args, root);
@@ -395,8 +416,9 @@ function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
   if (script === PIPELINE_STATE_SCRIPT) {
     // Explicit public prose publication; exact no-argument form only. This
     // remains subject to READY and all outer command/write policies.
-    if (args[0] === "update-public-handover") return args.length === 1;
-    return sanctionedPipelineStateArgs(args, root);
+    if (args[0] === "update-public-handover" && args.length === 1) return true;
+    if (args.length === 2 && PIPELINE_STATE_HELP_VERBS.has(args[0]) && (args[1] === "--help" || args[1] === "-h")) return true;
+    return args[0] === "update-public-handover" ? false : sanctionedPipelineStateArgs(args, root);
   }
   if (script === PO_PROFILE_REPAIR_SCRIPT) return sanctionedPoProfileRepairArgs(args, root);
   if (script === PROJECT_AUTHORITY_MIGRATION_SCRIPT) {
@@ -705,7 +727,9 @@ export function isExactObservedOnboardingNextAction(command, root, dependencies 
  * the one the onboarding itself applies to the answer (AUTHOR_IDENTITY_FIELD_MAX_BYTES). The caller gates this on the status.
  */
 export function isAuthorIdentityConfigCommand(command, root) {
-  const words = simpleWords(command, root);
+  const parsed = simpleWords(command, root);
+  // C72b G1: `git -C <this root> config ...` is the same command as `git config ...` run from the root (070_15: the plain spelling was admitted and this one was refused); only the exact root, once, in front.
+  const words = parsed && parsed[1] === "-C" && parsed[2] === root ? [parsed[0], ...parsed.slice(3)] : parsed;
   if (!words || words.length !== 4 || words[0] !== "git" || words[1] !== "config") return false;
   if (words[2] !== "user.name" && words[2] !== "user.email") return false;
   const value = words[3];

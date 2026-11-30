@@ -170,6 +170,9 @@ test('DTC008', 'literal browser inline-code request stays denied and scratch fil
     // active but partial consumer must return its real lifecycle cause.
     assert.equal(result.allowed, false);
     assert.match(result.text, /GUARD-LIFECYCLE-NOT-READY/u);
+    // C72b G1 (C16): Claude and Codex show the exact form of the inspection (Codex prints the transported guidance). Antigravity's hook (hooks/antigravity-pretool-guard.mjs, the
+    // `non-liftable-recovery-required` deny) does not spread `recoveryGuidance` yet and hooks/antigravity-pretool-guard.test.mjs pins its absence (line 2324): a follow-up outside this slice.
+    if (route !== 'antigravity') assert.match(result.text, /Exact form: node <plugin-root>\/scripts\/project-onboarding-v3\.mjs inspect --root <project root> --intent session/u, `${route}: ${result.text}`);
   }
   const consumed = launch(join(root, 'scratch/browser-probe.mjs'));
   assert.equal(consumed.status, 0, consumed.stderr);

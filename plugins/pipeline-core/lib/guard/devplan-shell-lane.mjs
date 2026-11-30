@@ -11,7 +11,7 @@ import { DOC_READER_COURSE_SCRIPT } from './constants.mjs';
 import { DEVPLAN_SHELL_DENIAL_CODE, NO_ACTIVE_FEATURE_ADVISORY_CODE, devPlanGateVerdict, hooksDisableSettingsWriteFinding } from "../guard-devplan-policy.mjs";
 import { extractShellWriteTargets } from "../protected-test-paths.mjs";
 import { classifyPowerShellCmdlets, parseGuardCommand } from "../guard-command-grammar-core.mjs";
-import { PIPELINE_STATE_SCRIPT, SETTINGS_ALLOWLIST_MERGE_SCRIPT } from "./constants.mjs";
+import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, PIPELINE_STATE_SCRIPT, PLUGIN_ROOT, SETTINGS_ALLOWLIST_MERGE_SCRIPT } from "./constants.mjs";
 import { isReadOnlyDiagnosticCommand, simpleWords } from "./shell-grammar.mjs";
 import { verdict } from "./verdict.mjs";
 import { SCRATCH_SCRIPT_PRODUCT_WRITE_CODE, SCRATCH_SCRIPT_WRITE_LANE, scratchScriptReadRefusal, scratchScriptWriteOutcome } from "./scratch-script-write-scan.mjs";
@@ -212,8 +212,13 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
         const inlineFlag = toolName === "Bash" && flagLikeCandidate && opaqueLane ? inlineInterpreterFlag(command, root, { composed: true }) : null;
         const optionAsFile = toolName === "Bash" && opaqueLane && String(candidate).startsWith("-");
         const programSubject = inlineFlag !== null ? `the inline program of \`${basename(String(command).trim().split(/\s+/u)[0] ?? "")} ${inlineFlag}\`` : "the program this command runs";
+        // C72b G1 (070_15, Codex): a script of the loaded Pipeline plugin was called "an inline script outside the project", which sent the agent hunting for the wrong cause. Name the script instead.
+        const pipelineScript = lane === "opaque-script-execution" && words !== null && words.length >= 2 && isNodeInterpreterWord(words[0]) ? pipelineScriptName(words[1]) : null;
+        const noFile = pipelineScript === null
+          ? "File: none (the command runs inline code or a script outside this project, which this gate cannot inspect)"
+          : `File: none (the command runs the Pipeline script ${pipelineScript}, which this gate admits in draft only in its read-only forms: --help where the script answers it, \`pipeline-state.mjs <verb> --help\`, and the closed argument shapes of the read-only scripts; this form is not one of them)`;
         const named = typeof result.reason === "string"
-          ? result.reason.replace(inlineFlag === null && !optionAsFile ? "File: .pipeline-opaque-execution" : `File: ${candidate}`, "File: none (the command runs inline code or a script outside this project, which this gate cannot inspect)")
+          ? result.reason.replace(inlineFlag === null && !optionAsFile ? "File: .pipeline-opaque-execution" : `File: ${candidate}`, noFile)
             .replace(flagLikeCandidate && opaqueLane ? `"${candidate}" is a product path` : "\0", () => `${programSubject} is treated as a product path (the gate cannot inspect it)`)
           : result.reason;
         const inlineRoute = inlineFlag !== null && typeof named === "string" ? `\nInline interpreter program: ${opaqueInterpreterHint(command, inlineFlag, root, { composed: true })}.` : "";
@@ -232,6 +237,16 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
   } catch (error) {
     return { fault: true, error };
   }
+}
+
+// The script's path relative to the loaded plugin root (`scripts/<name>.mjs`), or null for anything that is not a file inside it.
+function pipelineScriptName(word) {
+  if (typeof word !== "string" || !isAbsolute(word)) return null;
+  for (const pluginRoot of [PLUGIN_ROOT, ...BOUNDED_PIPELINE_ADDITIONAL_ROOTS]) {
+    const rel = relative(pluginRoot, resolve(word));
+    if (rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)) return rel.split(sep).join("/");
+  }
+  return null;
 }
 
 function isNodeInterpreterWord(word) {

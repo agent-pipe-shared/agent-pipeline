@@ -34,7 +34,8 @@ function lifecycleRecoveryGuidance(denial) {
   const prefix = "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-LIFECYCLE-NOT-READY: ";
   if (!header.startsWith(prefix)) return [];
   const status = header.slice(prefix.length).match(/^Pipeline session readiness is ([a-z-]+)\.$/u)?.[1] ?? null;
-  const allowed = new Set(["Re-run the typed project-onboarding-v3 session inspection and use only its returned nextAction.","Re-run the typed project-onboarding-v3 inspection and use only its returned nextAction.","Re-run the typed project-onboarding-v3 inspection with intent session and use only its returned nextAction."]);
+  // C72b G1 (C16): the last line of every not-ready text is this one fixed command; Codex and Antigravity print this guidance instead of the guard's text, so it travels too (the three runners show the same next command).
+  const allowed = new Set(["Re-run the typed project-onboarding-v3 session inspection and use only its returned nextAction.","Re-run the typed project-onboarding-v3 inspection and use only its returned nextAction.","Re-run the typed project-onboarding-v3 inspection with intent session and use only its returned nextAction.","Exact form: node <plugin-root>/scripts/project-onboarding-v3.mjs inspect --root <project root> --intent session"]);
   if (status === "intake-required" || status === "intake-design-questions-required") allowed.add("A scratch write stays admitted during intake: creating the repository's own scratch directory (mkdir or mkdir -p, including a nested path inside it) and any Edit/Write/NotebookEdit write whose resolved path is inside it.");
   const guidance = [];
   let bytes = 0;
