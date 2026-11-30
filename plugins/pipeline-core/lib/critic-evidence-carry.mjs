@@ -8,7 +8,7 @@
  * document is content). One content path anywhere in the range answers no, also when later commits are administration only. Any fault
  * (unreadable repository, unknown commit, too large a range) answers no: this function fails closed and never throws.
  *
- * The decision is pure repository state (one named exception: C71 H2 reads the untracked scan evidence of the work tree when the reviewed commit holds none, only to check triage receipt rows): it consults no registration, no private store and no clock. The callers that bind a Critic
+ * The decision is pure repository state: it consults no registration, no private store and no clock. The callers that bind a Critic
  * receipt to it are lib/critic-verify-lifecycle.mjs (record and read of the lifecycle receipt, which the close gate and the push gate
  * both read), lib/critic-course-admission.mjs (the registration delta course) and the readbacks of scripts/push-prepare.mjs.
  */
@@ -231,19 +231,15 @@ function isPreparedConsumerVerifyAdapter(entry, ctx) {
 /**
  * C71 H2 (W4; AC-264, PRD and Spec unchanged; ADR-0093 addendum 2026-11-29). The triage receipts are written between the review and the acceptance (the close stops on a finding
  * without a receipt, before the acceptance), so the only change of that commit is `project/security-triage-receipts.json`. Admitted when the file is added or modified as a regular,
- * non-executable file of the writer's closed shape and ONLY rows were appended: every earlier row stays byte-identical, and each added row is a valid receipt that names a finding of
- * the scan evidence that needs a receipt (scanner and severity of the receipt module, never gitleaks). The evidence is `evidence/security-latest.json` of the reviewed commit, or
- * (the file is a generated output the project usually does not track) the one in the work tree. A removed, rewritten, malformed or unknown-finding row, another shape or mode is content.
+ * non-executable file of the writer's closed shape and ONLY rows were appended: every earlier row stays byte-identical, and each added row is a well-formed receipt (id sf-<16 hex>, a known decision, a bounded
+ * non-empty reason). C72 W2-SEC (C61, PO decision 2026-11-29): the check is structural; it no longer compares a row with the scan evidence (an untracked output every re-scan overwrites). A removed, rewritten or malformed row, another shape or mode is content.
  */
 // The receipt module's constants and id rule are inlined, not imported: this file is a guard-maintenance kernel member and the kernel closure (GMWKC01) admits no new first-party import.
 // critic-evidence-carry.test.mjs pins every one of them equal to lib/security-triage-receipt.mjs.
 const SECURITY_TRIAGE_RECEIPTS_PATH = "project/security-triage-receipts.json";
 const SECURITY_TRIAGE_RECEIPT_SCHEMA = "pipeline.security-triage-receipts.v1";
 const TRIAGE_DECISIONS = ["accepted-with-reason", "fixed"];
-const TRIAGE_REQUIRED_TOOLS = ["semgrep", "trivy", "osv-scanner"];
-const TRIAGE_REQUIRED_SEVERITIES = ["medium", "high", "critical"];
-const securityFindingId = (finding) => `sf-${createHash("sha256").update([finding?.tool, finding?.rule, String(finding?.path ?? "").replaceAll("\\", "/"), finding?.line ?? ""].map(String).join("\0")).digest("hex").slice(0, 16)}`;
-const SCAN_EVIDENCE_PATH = "evidence/security-latest.json";
+const TRIAGE_FINDING_ID = /^sf-[0-9a-f]{16}$/u;
 const MAX_RECEIPT_REASON = 2000;
 const parseJsonBytes = (bytes) => { try { return JSON.parse(bytes.toString("utf8")); } catch { return null; } };
 const receiptRowsOf = (bytes) => {
@@ -251,20 +247,13 @@ const receiptRowsOf = (bytes) => {
   return isPlainObject(document) && document.schema === SECURITY_TRIAGE_RECEIPT_SCHEMA && Array.isArray(document.receipts) && Object.keys(document).length === 2 ? document.receipts : null;
 };
 
-function triageFindingIdsOfEvidence(ctx) {
-  let bytes = blobBytes(ctx.root, ctx.from, SCAN_EVIDENCE_PATH);
-  if (bytes === null) { try { bytes = readFileSync(join(ctx.root, SCAN_EVIDENCE_PATH)); } catch { bytes = null; } }
-  const findings = bytes === null ? null : parseJsonBytes(bytes)?.findings;
-  return new Set((Array.isArray(findings) ? findings : []).filter((finding) => TRIAGE_REQUIRED_TOOLS.includes(finding?.tool) && TRIAGE_REQUIRED_SEVERITIES.includes(finding?.severity)).map(securityFindingId));
-}
-
 function isTriageReceiptAppend(entry, ctx) {
   if (ctx === null || entry.path !== SECURITY_TRIAGE_RECEIPTS_PATH || !["A", "M"].includes(entry.status) || entry.newMode !== "100644" || !REGULAR.has(entry.oldMode)) return false;
   const before = entry.status === "A" ? [] : receiptRowsOf(blobBytes(ctx.root, ctx.from, entry.path));
   const after = receiptRowsOf(blobBytes(ctx.root, ctx.to, entry.path));
   if (before === null || after === null || after.length <= before.length || !before.every((row, index) => JSON.stringify(row) === JSON.stringify(after[index]))) return false;
-  const known = triageFindingIdsOfEvidence(ctx);
-  return after.slice(before.length).every((row) => isPlainObject(row) && known.has(row.findingId) && TRIAGE_DECISIONS.includes(row.decision)
+  // C72 W2-SEC (C61, PO decision 2026-11-29): structural only. The row is never compared with `evidence/security-latest.json`: that file is untracked and every re-scan overwrites it (a re-scan that changed a finding id made a committed receipt "unreviewed").
+  return after.slice(before.length).every((row) => isPlainObject(row) && typeof row.findingId === "string" && TRIAGE_FINDING_ID.test(row.findingId) && TRIAGE_DECISIONS.includes(row.decision)
     && typeof row.reason === "string" && row.reason.trim() !== "" && row.reason.length <= MAX_RECEIPT_REASON);
 }
 

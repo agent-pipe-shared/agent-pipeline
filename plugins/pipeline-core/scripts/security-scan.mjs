@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { loadManifestSafe } from "../lib/manifest.mjs";
 import { buildScannerDiagnostics, observeLocalRules } from "../lib/security-scanner-diagnostics.mjs";
 import { publishScannerDiagnostics } from "../lib/security-scanner-diagnostics-publication.mjs";
-import { recordTriageReceipt } from "../lib/security-triage-receipt.mjs";
+import { recordTriageReceipt, untriagedFindings } from "../lib/security-triage-receipt.mjs";
 import { resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
 import { resolveSecurityGateMode } from "../lib/security-completeness-gate.mjs";
 import { deriveReportStatus, elementsOfCompletedScan, formatSecurityCloseStatus, isCriticalStakes, markNotRunScans, readCalibrationStakes, readScannerExceptions, securityCloseWarnings } from "../lib/security-close-status.mjs";
@@ -21,7 +21,7 @@ import { blockingTrivyFindingFilter, formatTrivyBaselineLines, TRIVY_BASELINE_SC
 import { evaluateAllCapabilities, aggregateVerdict, projectRunOutcomeToControlResult, validateSecurityEvidenceV2, SECURITY_EVIDENCE_V2_SCHEMA, FINDING_SEVERITIES } from "../lib/security-evidence-evaluator.mjs";
 import { buildCapabilityPlan } from "../lib/security-capability-plan-builder.mjs";
 import { resolveApplicableControls } from "../lib/security-policy-resolver.mjs";
-import { DEFAULT_TIMEOUT_MS, SCANNER_DEFS, buildAdapterConfig, canonicalJson, cleanupCandidateSnapshot, describePlanSource, describeRuleSet, fileSha256, formatRuleSetLines, isNonEmptyStr, isScannerEnabled, materializeCandidate, observeCandidate, relativizeEvidencePaths, resolveBlockOn, resolveCommit, resolveEvidenceRoot, resolveGovernancePoliciesPath, resolveProjectName, runChildProcessPreflight, sameCandidate, scannerEntry, securityPolicyBinding, semgrepBaselineStep, sha256, trivyBaselineStep } from "./security-scan-cli-support.mjs";
+import { DEFAULT_CONTROL_CATALOG_PATH, DEFAULT_TIMEOUT_MS, SCANNER_DEFS, buildAdapterConfig, canonicalJson, cleanupCandidateSnapshot, describePlanSource, describeRuleSet, fileSha256, formatRuleSetLines, isNonEmptyStr, isScannerEnabled, materializeCandidate, observeCandidate, relativizeEvidencePaths, resolveBlockOn, resolveCommit, resolveEvidenceRoot, resolveGovernancePoliciesPath, resolveProjectName, runChildProcessPreflight, sameCandidate, scannerEntry, securityPolicyBinding, semgrepBaselineStep, sha256, trivyBaselineStep } from "./security-scan-cli-support.mjs";
 
 export { describePlanSource, formatRuleSetLines, resolveEvidenceRoot, runChildProcessPreflight, sameCandidate } from "./security-scan-cli-support.mjs";
 
@@ -55,19 +55,23 @@ function rulePackRefFor(key, manifest) {
  * catalog (governance/security-controls/catalog.json) at a baseline assurance default,
  * activating exactly the modules whose controls require a capability THIS four-scanner suite
  * can assess -- so the required set aligns with what the suite measures rather than surfacing
- * capabilities (cap.dast/cap.container/...) no scanner here provides. Evidence-only under
- * Option B: the plan never affects the exit code, so a non-empty required set showing
- * `required-capability-missing` on a binary-less machine is the honest record, not a failure.
- * Degrades to an empty plan (never throws) when the catalog is absent/malformed/unresolvable.
+ * capabilities (cap.dast/cap.container/...) no scanner here provides. C72 W2-SEC (C46, PO decision 2026-11-29): the v2 verdict derived
+ * from this plan is the scan's exit authority, so a required capability that is missing stops the scan like a finding. The project's own
+ * catalogue wins; a project WITHOUT one (a consumer) falls back to the catalogue the plugin ships, so it never reads `catalog-unavailable`.
+ * Never throws: a catalogue that is unreadable, malformed or unresolvable yields an empty plan with a fault source, which the caller
+ * treats as blocking (a plan that could not be built is never a green scan).
  */
 function sourceCapabilityPlan(rootDir, suiteCapabilityIds, applicabilityInputs = { "repo.gitHistory": true }) {
   const emptyPlan = (source) => ({ plan: { required: [], optional: [], planDigest: null }, source, resolvedPolicyDigest: null });
   let catalog;
-  try {
-    catalog = JSON.parse(readFileSync(join(rootDir, "governance", "security-controls", "catalog.json"), "utf8"));
-  } catch {
-    return emptyPlan("catalog-unavailable");
+  let source = "repo-catalog";
+  let text = null;
+  try { text = readFileSync(join(rootDir, "governance", "security-controls", "catalog.json"), "utf8"); } catch { text = null; }
+  if (text === null) {
+    source = "plugin-default-catalog";
+    try { text = readFileSync(DEFAULT_CONTROL_CATALOG_PATH, "utf8"); } catch { return emptyPlan("catalog-unavailable"); }
   }
+  try { catalog = JSON.parse(text); } catch { return emptyPlan("catalog-malformed"); }
   if (!catalog || !Array.isArray(catalog.controls) || !Array.isArray(catalog.moduleAttribution)) {
     return emptyPlan("catalog-malformed");
   }
@@ -92,7 +96,7 @@ function sourceCapabilityPlan(rootDir, suiteCapabilityIds, applicabilityInputs =
       applicabilityInputs,
       catalogEntries,
     });
-    return { plan: buildCapabilityPlan(resolved), source: "repo-catalog", resolvedPolicyDigest: resolved.digest };
+    return { plan: buildCapabilityPlan(resolved), source, resolvedPolicyDigest: resolved.digest };
   } catch (err) {
     return emptyPlan(`catalog-resolve-error: ${err?.message ?? err}`);
   }
@@ -119,6 +123,9 @@ function observedApplicabilityInputs(capabilityDefs) {
   }
   return inputs;
 }
+
+// The plan sources that hold a built plan; any other source (`catalog-unavailable`, `catalog-malformed`, `catalog-resolve-error: ...`) is a plan fault.
+const PLAN_SOURCES_WITH_A_PLAN = Object.freeze(["repo-catalog", "plugin-default-catalog"]);
 
 /** Coerces a v1 finding to a CLOSED, `validateFindingEnvelope`-passing v2 finding record. */
 function toV2Finding(f) {
@@ -195,7 +202,7 @@ function controlRunOutcome(entry, { required, candidateUncertain, raw }) {
  * identity fields would be absent) or no capability-kind scanner ran (a valid envelope needs
  * >= 1 capability record).
  */
-function buildSecurityEvidenceV2({ rootDir, evidence, exitCode, scanners, findings, manifest, candidateUncertain, platform, rawByTool }) {
+function buildSecurityEvidenceV2({ rootDir, evidence, v1ExitCode, exitCode, scanners, findings, manifest, candidateUncertain, platform, rawByTool }) {
   const candidate = evidence.candidate ?? {};
   if (!isNonEmptyStr(candidate.commit) || !isNonEmptyStr(candidate.tree) || !isNonEmptyStr(candidate.inputSha256)) {
     return { emitted: false, reason: "no Git candidate identity (commit/tree/inputSha256); v2 input identity is unavailable" };
@@ -278,13 +285,44 @@ function buildSecurityEvidenceV2({ rootDir, evidence, exitCode, scanners, findin
     };
   });
 
+  // C72 W2-SEC (C46): the one list a reader needs, so a missing required capability never reads like a green scan: what passed, what is not applicable,
+  // and what is required but did not run (the capability, the tool, the reason it did not run, and why it is required). Everything else is named with its outcome.
+  const planFault = !PLAN_SOURCES_WITH_A_PLAN.includes(planSource);
+  const coverage = { passed: [], notApplicable: [], requiredCapabilityMissing: [], other: [] };
+  for (const capabilityId of Object.keys(capabilityOutcomes).sort()) {
+    const outcome = capabilityOutcomes[capabilityId];
+    const def = capabilityDefs.find(({ contract }) => contract.capabilityId === capabilityId);
+    if (outcome === "pass") coverage.passed.push(capabilityId);
+    else if (outcome === "not-applicable") coverage.notApplicable.push(capabilityId);
+    else if (outcome === "required-capability-missing") {
+      coverage.requiredCapabilityMissing.push({
+        capabilityId,
+        tool: def?.entry.tool ?? null,
+        reason: def?.entry.reason ?? null,
+        why: `${capabilityId} is required by the security control catalogue plan (${planSource}) at baseline assurance; run or install ${def?.entry.tool ?? "its scanner"} so the capability produces a result`,
+      });
+    } else coverage.other.push({ capabilityId, outcome });
+  }
+  // A required capability no scanner of this run covers at all (its scanner is disabled in the manifest) has no outcome; it is exactly as missing.
+  for (const capabilityId of plan.required.filter((id) => !(id in capabilityOutcomes))) {
+    coverage.requiredCapabilityMissing.push({
+      capabilityId, tool: null,
+      reason: "no scanner for this capability ran in this scan (it is disabled in the manifest or not part of the scanner suite)",
+      why: `${capabilityId} is required by the security control catalogue plan (${planSource}) at baseline assurance; enable a scanner that provides it`,
+    });
+  }
+  coverage.requiredCapabilityMissing.sort((a, b) => (a.capabilityId < b.capabilityId ? -1 : 1));
+
   const verdictDoc = {
     schema: "pipeline.security-verdict.v2",
     producedFrom: SECURITY_EVIDENCE_V2_SCHEMA,
-    exitAuthority: "v1-blocking-logic",
-    note: "CYB-2E Option B (D9): this policy-complete v2 verdict is evidence/reporting only and does NOT govern the process exit code this wave; the exit-authority switch to the v2 verdict is CYB-2F.",
-    v1ExitCode: exitCode,
+    exitAuthority: "v2-security-verdict",
+    note: "C72 W2-SEC (C46, PO decision 2026-11-29): this policy-complete v2 verdict is the exit authority. The scan stops (exit by gate mode) when a required capability did not reach an accepted state (required-capability-missing included) or the capability plan could not be built, in addition to the v1 finding and error rules; not-applicable and passed stay green.",
+    v1ExitCode,
+    exitCode,
+    planFault,
     plan: { required: plan.required, optional: plan.optional, planDigest: plan.planDigest, source: planSource, sourceNote: describePlanSource(planSource), resolvedPolicyDigest },
+    coverage,
     capabilityOutcomes,
     // C66 TH (T23): the closed outcome vocabulary reads a skipped optional capability "not-applicable". A tool that should have run but
     // did not (absent, untrusted) is named here with its reason, so a reader reports it as skipped; "not-applicable" stays for an absent ecosystem.
@@ -497,19 +535,6 @@ export async function runSecurityScan({
   const candidateUncertain = candidateBefore.status !== "unavailable" && !candidateBound;
   // C28: a PASS on an unbound/dirty candidate, or from semgrep with zero loaded rules, is not a result (reportStatus "not-run"); status and the exit decision stay as they are.
   markNotRunScans(scanners, { candidateUncertain });
-  const blockingClass = hasErrorClass || hasBlockingFinding || candidateUncertain;
-
-  let exitCode;
-  if (!blockingClass) {
-    exitCode = 0;
-  } else if (mode === "warn") {
-    exitCode = 1;
-  } else if (mode === "off") {
-    exitCode = 0;
-  } else {
-    exitCode = 2; // "blocking" (default / fail-closed for any unrecognized mode string)
-  }
-
   const candidate = candidateBound ? {
     ...candidateAfter,
     snapshot: { method: snapshot.method, verifiedBeforeAfter: true },
@@ -517,17 +542,37 @@ export async function runSecurityScan({
     ...candidateBefore,
     snapshot: { method: snapshot.ok ? snapshot.method : null, verifiedBeforeAfter: false },
   };
+  const exitFor = (blockingClass) => {
+    if (!blockingClass) return 0;
+    if (mode === "warn") return 1;
+    if (mode === "off") return 0;
+    return 2; // "blocking" (default / fail-closed for any unrecognized mode string)
+  };
+  // The v1 rules (an error, a finding at a blocking severity, an uncertain candidate) stay in force. C72 W2-SEC (C46, PO decision 2026-11-29): the v2 verdict is the
+  // exit authority, so a required capability that did not reach an accepted state (required-capability-missing above all) or a plan that could not be built blocks as well.
+  const v1ExitCode = exitFor(hasErrorClass || hasBlockingFinding || candidateUncertain);
+  let v2Blocking = false;
+  try {
+    const decided = buildSecurityEvidenceV2({ rootDir, evidence: { candidate, finishedAt: new Date().toISOString() }, v1ExitCode, exitCode: v1ExitCode, scanners, findings, manifest, candidateUncertain, platform, rawByTool });
+    v2Blocking = decided.emitted && (decided.verdict.verdict.blocking === true || decided.verdict.planFault === true);
+  } catch (err) {
+    v2Blocking = true; // fail closed: a verdict that could not be decided never reads as green
+    process.stderr.write(`security-scan: v2 verdict could not be decided, treated as blocking: ${err?.message ?? err}\n`);
+  }
+  const exitCode = v1ExitCode === 0 ? exitFor(v2Blocking) : v1ExitCode;
   // Bind policy bytes while the verified detached snapshot still exists.
   // Cleanup deliberately precedes evidence publication, so hashing afterward
   // would silently turn every snapshot-backed digest into null.
   const policy = securityPolicyBinding(authorityRoot, authority, manifest, blockOn, mode);
   const project = resolveProjectName(authorityRoot, authority);
-  const cleanup = cleanupCandidateSnapshot(rootDir, snapshot);
-  // C66 TH (T15): no absolute working directory reaches the written evidence (privacy, portability).
+  // C66 TH (T15): no absolute working directory reaches the written evidence (privacy, portability). C72 W2-SEC: the roots and their realpaths are resolved
+  // BEFORE the snapshot is removed (a realpath of a removed folder always failed with ENOENT, so a symbolic-link or short-name spelling a scanner printed was never scrubbed).
   const realOf = (p) => { try { return realpathSync(p); } catch { return null; } };
   const pathRoots = [rootDir, scanRoot, snapshot.parent].filter(Boolean);
+  const pathRealRoots = pathRoots.map(realOf);
+  const cleanup = cleanupCandidateSnapshot(rootDir, snapshot);
   const pathScrub = {
-    roots: [...pathRoots, ...pathRoots.map(realOf)],
+    roots: [...pathRoots, ...pathRealRoots],
     homes: [env?.HOME, env?.USERPROFILE, homedir()],
   };
   const evidenceCore = relativizeEvidencePaths({
@@ -561,16 +606,15 @@ export async function runSecurityScan({
   writeFileSync(join(evidenceDir, "security-latest.json"), JSON.stringify(evidence, null, 2) + "\n");
 
   // -------------------------------------------------------------------------------------------
-  // CYB-2E -- additive, EXIT-NEUTRAL v2 emission. `exitCode` above is already final and is NOT
-  // reassigned anywhere below. The v2 policy-complete verdict is recorded for REPORTING ONLY
-  // (Option B / D9). Guarded so any v2 fault degrades to a diagnostic without moving the exit
-  // code or crashing the run (runSecurityScan's "never throws" contract, on which verify.mjs
-  // and guard-push.mjs depend).
+  // CYB-2E -- the v2 emission. C72 W2-SEC (C46): the v2 verdict is the exit authority and `exitCode` above is already
+  // final (decided from this same verdict before the evidence was written); this call writes the envelope and the
+  // verdict document with the relativized evidence. Guarded so a write fault degrades to a diagnostic without
+  // crashing the run (runSecurityScan's "never throws" contract, on which verify.mjs and guard-push.mjs depend).
   // -------------------------------------------------------------------------------------------
   let evidenceV2 = null;
   let verdictV2 = null;
   try {
-    const v2 = buildSecurityEvidenceV2({ rootDir, evidence, exitCode, scanners: evidence.scanners, findings: evidence.findings, manifest, candidateUncertain, platform, rawByTool });
+    const v2 = buildSecurityEvidenceV2({ rootDir, evidence, v1ExitCode, exitCode, scanners: evidence.scanners, findings: evidence.findings, manifest, candidateUncertain, platform, rawByTool });
     if (v2.emitted && v2.valid) {
       evidenceV2 = v2.envelope;
       verdictV2 = v2.verdict;
@@ -761,6 +805,37 @@ export async function scanClosePostimages({ rootDir, featureId, env = process.en
   }
 }
 
+/**
+ * C72 W2-SEC (C46): what the v2 verdict (the exit authority) found, one list per outcome so a missing required capability is never read as a pass:
+ * passed, not applicable, and required-capability-missing with the capability, its tool, the reason it did not run and why it is required.
+ */
+export function formatV2CoverageLines(verdictDoc) {
+  const coverage = verdictDoc?.coverage;
+  if (!coverage) return [];
+  const list = (items) => (items.length === 0 ? "none" : items.join(", "));
+  const lines = ["v2 security coverage (the verdict below is the exit authority):",
+    `  passed: ${list(coverage.passed)}`,
+    `  not applicable: ${list(coverage.notApplicable)}`,
+    `  required-capability-missing: ${list(coverage.requiredCapabilityMissing.map((item) => item.capabilityId))}`];
+  for (const item of coverage.requiredCapabilityMissing) lines.push(`    ${item.capabilityId} (${item.tool ?? "no tool"}): ${item.reason ?? "no reason recorded"} -- ${item.why}`);
+  if (coverage.other.length > 0) lines.push(`  other: ${list(coverage.other.map((item) => `${item.capabilityId}=${item.outcome}`))}`);
+  return lines;
+}
+
+/**
+ * B23 (C72): the findings at medium or above that still need a triage receipt, as printed lines (empty when none, or when no scan evidence is readable).
+ * Without it the pending triage first appeared as ONESHOT-SECURITY-TRIAGE-PENDING at the close, after the Critic round. Never throws.
+ */
+export function formatPendingTriageLines(root) {
+  let pending = [];
+  try { pending = untriagedFindings(root); } catch { return []; }
+  if (pending.length === 0) return [];
+  return [`Security triage pending: ${pending.length} finding(s) at medium or above need a receipt before the close (otherwise the close stops with ONESHOT-SECURITY-TRIAGE-PENDING):`,
+    ...pending.slice(0, 20).map((entry) => `  ${entry.id} ${entry.tool} ${entry.severity} ${entry.rule} ${entry.path ?? "?"}${entry.line ? `:${entry.line}` : ""}`),
+    ...(pending.length > 20 ? [`  ... and ${pending.length - 20} more`] : []),
+    "  record each with: node <plugin-root>/scripts/security-scan.mjs --record-triage <id> --decision accepted-with-reason|fixed --reason <text>"];
+}
+
 function parseArgs(argv) {
   const opts = { root: process.cwd(), timeoutMs: DEFAULT_TIMEOUT_MS };
   for (let i = 0; i < argv.length; i++) {
@@ -879,11 +954,14 @@ export async function main(argv = process.argv.slice(2)) {
     console.log(`v2 evidence written: ${join(evidenceBase, "evidence", "security-latest.v2.json")}`);
     const b = verdictV2?.verdict;
     console.log(`v2 plan source: ${verdictV2?.plan?.source} -- ${verdictV2?.plan?.sourceNote}`);
+    for (const line of formatV2CoverageLines(verdictV2)) console.log(line);
     console.log(
-      `v2 policy-complete verdict (reporting-only, does NOT affect exit ${exitCode}): ` +
-        `${b?.blocking ? "BLOCKING" : "clean"} (${b?.offendingCapabilities?.length ?? 0} offending required capabilities)`,
+      `v2 policy-complete verdict (exit authority, exit ${exitCode}): ` +
+        `${b?.blocking || verdictV2?.planFault ? "BLOCKING" : "clean"} (${b?.offendingCapabilities?.length ?? 0} offending required capabilities${verdictV2?.planFault ? "; the capability plan could not be built" : ""})`,
     );
   }
+  // B23 (C72): a pending security triage is named by every scan, so it is known long before the close. The analysis run (--out-dir) writes no delivery evidence.
+  if (outDir === null) for (const line of formatPendingTriageLines(rootDir)) console.log(line);
   process.exitCode = exitCode;
 }
 

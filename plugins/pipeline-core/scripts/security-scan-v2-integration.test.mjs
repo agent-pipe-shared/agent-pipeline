@@ -105,9 +105,14 @@ function writeLicenseFiles(rootDir) {
 }
 
 /** Builds a committed, clean Git fixture with the seeded catalog (+ optional license files). */
-function makeGitFixture(label, { license = false } = {}) {
+function makeGitFixture(label, { license = false, catalog = true, gateMode = null } = {}) {
   const rootDir = makeRootDir(label);
-  seedCatalog(rootDir);
+  if (catalog) seedCatalog(rootDir);
+  if (gateMode !== null) {
+    mkdirSync(join(rootDir, ".claude"), { recursive: true });
+    writeFileSync(join(rootDir, ".claude", "pipeline.yaml"), `schema: pipeline.manifest.v0\n\ngates:\n  security:\n    mode: ${gateMode}\n    type: automated\n`);
+    writeFileSync(join(rootDir, ".claude", "pipeline.json"), JSON.stringify({ project: "v2-fixture" }));
+  }
   writeFileSync(join(rootDir, "README.md"), "candidate bytes\n");
   if (license) writeLicenseFiles(rootDir);
   commitFixture(rootDir);
@@ -201,8 +206,10 @@ test("v2 envelope is valid for a real clean Git candidate and captures all three
   // Verdict sidecar records the reporting-only aggregate + is written to disk.
   const verdictOnDisk = JSON.parse(readFileSync(join(rootDir, "evidence", "security-latest.v2.verdict.json"), "utf8"));
   assert.deepEqual(verdictOnDisk, verdictV2);
-  assert.equal(verdictV2.exitAuthority, "v1-blocking-logic");
+  // C72 W2-SEC (C46, PO decision 2026-11-29): the v2 verdict is the exit authority now; the findings-only v1 decision stays visible as v1ExitCode.
+  assert.equal(verdictV2.exitAuthority, "v2-security-verdict");
   assert.equal(verdictV2.v1ExitCode, 0);
+  assert.equal(verdictV2.exitCode, 0);
   assert.equal(verdictV2.plan.source, "repo-catalog");
   assert.deepEqual(verdictV2.plan.required, ["cap.sast", "cap.sca", "cap.secrets"]);
   assert.equal(verdictV2.verdict.blocking, false, "all required capabilities pass -> non-blocking verdict");
@@ -228,13 +235,12 @@ test("package-source-free repositories make SCA not-applicable without exempting
   assert.equal(evidenceV2.capabilities.find((record) => record.capabilityId === "cap.sca")?.status, "SKIPPED");
 });
 
-test("EXIT-NEUTRALITY: exit code matches pre-CYB-2E v1 behavior across representative classes", async () => {
-  // Pre-CYB-2E v1 semantics, reproduced from the unchanged blocking logic:
-  //   all-pass / all-skipped -> 0 (no findings, no ERROR, clean bound candidate)
-  //   blocking finding (high) / any ERROR -> 2 (mode "blocking" default)
+test("EXIT AUTHORITY: the exit code across representative classes (C72 W2-SEC: the v2 verdict decides, so all-skipped with required capabilities now stops)", async () => {
+  // The v1 rules still decide the finding and error classes (blocking finding (high) / any ERROR -> 2, mode "blocking" default). Since C72 W2-SEC (C46, PO
+  // decision 2026-11-29) the v2 verdict is the exit authority, so "all-skipped" (v1: SKIPPED never blocks, exit 0) is exit 2: its required capabilities are missing.
   const cases = [
     { name: "all-pass", env: CLEAN_ENV, license: true, expectedExit: 0, useMock: true },
-    { name: "all-skipped", env: {}, license: false, expectedExit: 0, useMock: false },
+    { name: "all-skipped", env: {}, license: false, expectedExit: 2, useMock: false },
     { name: "blocking-finding", env: { PIPELINE_GITLEAKS_PATH: gitleaksFindings }, license: false, expectedExit: 2, useMock: true },
     { name: "error", env: { PIPELINE_SEMGREP_PATH: semgrepCrash }, license: false, expectedExit: 2, useMock: true },
   ];
@@ -254,17 +260,18 @@ test("EXIT-NEUTRALITY: exit code matches pre-CYB-2E v1 behavior across represent
   // Machine-checkable exit-neutrality table (also surfaced in the report).
   assert.deepEqual(table, [
     { class: "all-pass", v1Exit: 0, v2Blocking: false },
-    { class: "all-skipped", v1Exit: 0, v2Blocking: true },      // v2 DIVERGES: required caps missing
+    { class: "all-skipped", v1Exit: 2, v2Blocking: true },      // required caps missing: the v2 verdict decides the exit
     { class: "blocking-finding", v1Exit: 2, v2Blocking: true },
     { class: "error", v1Exit: 2, v2Blocking: true },
   ]);
 });
 
-test("EXIT-NEUTRALITY divergence: all-skipped is v1 exit 0 while the v2 policy-complete verdict blocks (reporting-only)", async () => {
+test("EXIT AUTHORITY: all-skipped is v1 exit 0 while the v2 policy-complete verdict blocks, and the verdict decides (C72 W2-SEC, C46)", async () => {
   const rootDir = makeGitFixture("v2-divergence");
   const { exitCode, verdictV2 } = await runSecurityScan({ rootDir, env: {}, spawnFn: fixtureSpawnFn, timeoutMs: 5000 });
-  assert.equal(exitCode, 0, "v1: SKIPPED never blocks");
-  assert.equal(verdictV2.verdict.blocking, true, "v2: required capabilities missing -> blocking (evidence only)");
+  assert.equal(verdictV2.v1ExitCode, 0, "v1 rules alone: SKIPPED never blocks");
+  assert.equal(exitCode, 2, "the v2 verdict is the exit authority");
+  assert.equal(verdictV2.verdict.blocking, true, "v2: required capabilities missing -> blocking");
   assert.deepEqual(
     Object.values(verdictV2.capabilityOutcomes).sort(),
     ["not-applicable", "required-capability-missing", "required-capability-missing", "required-capability-missing"],
@@ -346,4 +353,72 @@ test("v1 evidence + on-disk security-latest.json stay byte-shape-identical (no v
   // The v2 artifacts live in SEPARATE files only.
   assert.equal(existsSync(join(rootDir, "evidence", "security-latest.v2.json")), true);
   assert.equal(existsSync(join(rootDir, "evidence", "security-latest.v2.verdict.json")), true);
+});
+
+// ---------------------------------------------------------------------------------------------
+// C72 W2-SEC (C46; PO decision 2026-11-29; AC-264, PRD and Spec unchanged): the v2 verdict is the exit authority. A required capability that is
+// missing stops like a finding and is named with its reason; a not-applicable or passed capability stays green. A project without its own control
+// catalogue falls back to the catalogue the plugin ships, so a consumer never reads `catalog-unavailable`.
+// ---------------------------------------------------------------------------------------------
+const NO_OSV_ENV = { PIPELINE_GITLEAKS_PATH: gitleaksClean, PIPELINE_SEMGREP_PATH: semgrepClean };
+const scanFixture = (rootDir, env) => runSecurityScan({ rootDir, env, spawnFn: fixtureSpawnFn, timeoutMs: 5000, assessTrustedExecutablePath: mockAssessFixtureBinary });
+
+test("C46 (a): a consumer project with no package sources and no SCA binary is not green: required-capability-missing stops the scan (exit 2) and is named with the capability and the reason", async () => {
+  const rootDir = makeGitFixture("c46-missing-sca", { catalog: false });
+  const { exitCode, evidence, verdictV2 } = await scanFixture(rootDir, NO_OSV_ENV);
+  assert.equal(verdictV2.plan.source, "plugin-default-catalog", "the consumer falls back to the shipped catalogue, never to catalog-unavailable");
+  assert.deepEqual(verdictV2.plan.required, ["cap.sast", "cap.sca", "cap.secrets"]);
+  assert.equal(verdictV2.capabilityOutcomes["cap.sca"], "required-capability-missing");
+  assert.equal(exitCode, 2, "v2 is the exit authority: a missing required capability blocks like a finding");
+  assert.equal(evidence.exitCode, 2, "the written v1 evidence carries the final exit code");
+  assert.equal(verdictV2.exitAuthority, "v2-security-verdict");
+  assert.equal(verdictV2.v1ExitCode, 0, "the findings-only v1 decision stays visible beside the final one");
+  assert.equal(verdictV2.exitCode, 2);
+  const missing = verdictV2.coverage.requiredCapabilityMissing;
+  assert.equal(missing.length, 1);
+  assert.equal(missing[0].capabilityId, "cap.sca");
+  assert.equal(missing[0].tool, "osv-scanner");
+  assert.match(missing[0].reason, /osv-scanner/u, "the reason says what is missing");
+  assert.match(missing[0].why, /required/u);
+  assert.match(missing[0].why, /plugin-default-catalog/u, "and why it is required: the plan source");
+  assert.deepEqual(verdictV2.coverage.passed, ["cap.sast", "cap.secrets"]);
+  assert.deepEqual(verdictV2.coverage.notApplicable, ["cap.iac"]);
+});
+
+test("C46 (b): not-applicable and passed stay green under the shipped catalogue: no package sources is an exact completed signal, exit 0", async () => {
+  const rootDir = makeGitFixture("c46-not-applicable-sca", { catalog: false });
+  const { exitCode, verdictV2 } = await scanFixture(rootDir, { ...NO_OSV_ENV, PIPELINE_OSV_SCANNER_PATH: osvNoPackageSources });
+  assert.equal(verdictV2.plan.source, "plugin-default-catalog");
+  assert.equal(verdictV2.capabilityOutcomes["cap.sca"], "not-applicable");
+  assert.equal(exitCode, 0);
+  assert.equal(verdictV2.verdict.blocking, false);
+  assert.deepEqual(verdictV2.coverage.requiredCapabilityMissing, []);
+  assert.deepEqual(verdictV2.coverage.passed, ["cap.sast", "cap.secrets"]);
+  assert.deepEqual(verdictV2.coverage.notApplicable, ["cap.iac", "cap.sca"]);
+});
+
+test("C46 (c): the gate mode still shapes the stop: warn gives exit 1, a missing required capability under mode off gives exit 0", async () => {
+  const warn = await scanFixture(makeGitFixture("c46-warn", { catalog: false, gateMode: "warn" }), NO_OSV_ENV);
+  assert.equal(warn.exitCode, 1);
+  const off = await scanFixture(makeGitFixture("c46-off", { catalog: false, gateMode: "off" }), NO_OSV_ENV);
+  assert.equal(off.exitCode, 0);
+});
+
+test("C46 (d): a project's own catalogue still wins over the shipped one; the shipped catalogue is byte-identical to the repository catalogue", async () => {
+  const own = await scanFixture(makeGitFixture("c46-own-catalog", { catalog: true }), CLEAN_ENV);
+  assert.equal(own.verdictV2.plan.source, "repo-catalog");
+  const shipped = readFileSync(new URL("../governance/security-controls/catalog.json", import.meta.url), "utf8");
+  assert.equal(shipped, REPO_CATALOG, "plugins/pipeline-core/governance/security-controls/catalog.json must equal governance/security-controls/catalog.json");
+});
+
+test("C46 (e): a project catalogue that is present but malformed does not read as green: the plan fault blocks", async () => {
+  const rootDir = makeGitFixture("c46-malformed", { catalog: false });
+  mkdirSync(join(rootDir, "governance", "security-controls"), { recursive: true });
+  writeFileSync(join(rootDir, "governance", "security-controls", "catalog.json"), "{ not json");
+  git(rootDir, "add", "-A"); git(rootDir, "commit", "-qm", "malformed catalogue");
+  const { exitCode, verdictV2 } = await scanFixture(rootDir, CLEAN_ENV);
+  assert.equal(verdictV2.plan.source, "catalog-malformed");
+  assert.equal(verdictV2.planFault, true, "the plan could not be built");
+  assert.equal(verdictV2.verdict.blocking, false, "the aggregate verdict block stays what the completeness gate recomputes from the plan");
+  assert.equal(exitCode, 2, "yet the scan stops: a plan that could not be built is never a green scan");
 });

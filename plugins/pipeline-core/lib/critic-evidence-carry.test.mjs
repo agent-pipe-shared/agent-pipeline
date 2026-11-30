@@ -626,11 +626,13 @@ test("C71 H2 CEC-H2-2 the evidence is usually an untracked output: the work-tree
   r.write(RECEIPTS, receiptsText([rowOf(MEDIUM)]));
   const decision = decide(r, reviewed, r.commit("triage"));
   assert.equal(decision.carried, true, JSON.stringify(decision));
-  const bare = repo(t); // no evidence anywhere: a row names no finding
+  // C72 W2-SEC (C61, PO decision 2026-11-29): the carry no longer compares a row with the evidence on disk (untracked, overwritten by every re-scan); with no
+  // evidence anywhere a well-formed appended row is carried as well. The check is structural (see CEC-C61-1/2).
+  const bare = repo(t);
   bare.write("src/db.js", "1\n"); const bareReviewed = bare.commit("reviewed code");
   bare.write(RECEIPTS, receiptsText([rowOf(MEDIUM)]));
-  const refused = decide(bare, bareReviewed, bare.commit("triage"));
-  assert.deepEqual([refused.carried, refused.code, refused.offendingPaths], [false, "CEC-CONTENT-CHANGED", [RECEIPTS]]);
+  const bareDecision = decide(bare, bareReviewed, bare.commit("triage"));
+  assert.deepEqual([bareDecision.carried, bareDecision.code], [true, "CEC-CARRIED"]);
 });
 
 test("C71 H2 CEC-H2-3 every other shape of the receipt file stays content (CEC-CONTENT-CHANGED, offending path the receipt file): unknown finding, gitleaks, low severity, removed or rewritten row, bad row, bad shape, mode, deletion", (t) => {
@@ -644,9 +646,8 @@ test("C71 H2 CEC-H2-3 every other shape of the receipt file stays content (CEC-C
     assert.deepEqual([name, decision.carried, decision.code, decision.offendingPaths], [name, false, "CEC-CONTENT-CHANGED", [RECEIPTS]]);
   };
   const add = (...rows) => (m) => m.write(RECEIPTS, receiptsText([...base, ...rows]));
-  miss("a row for a finding of no evidence", add({ ...rowOf(MEDIUM), findingId: `sf-${"1".repeat(16)}` }));
-  miss("a row for a gitleaks finding", add(rowOf(SECRET)));
-  miss("a row for a low finding", add(rowOf(LOW)));
+  // C72 W2-SEC (C61): "a row for a finding of no evidence", "a gitleaks finding" and "a low finding" are no longer content: the carry validates the row
+  // structurally and never compares it with the (untracked, overwritable) scan evidence; see CEC-C61-2.
   miss("a malformed finding id", add({ ...rowOf(HIGH_TRIVY), findingId: "not-an-id" }));
   miss("an unknown decision", add(rowOf(HIGH_TRIVY, { decision: "waived" })));
   miss("an empty reason", add(rowOf(HIGH_TRIVY, { reason: "  " })));
@@ -668,7 +669,7 @@ test("C71 H2 CEC-H2-3 every other shape of the receipt file stays content (CEC-C
   assert.deepEqual([rider.carried, rider.offendingPaths], [false, ["src/db.js"]], "a source change riding along is the only offending path");
 });
 
-test("C71 H2 CEC-H2-4 the findings that may carry a receipt are exactly the receipt module's: every required scanner and severity is admitted, nothing else", async (t) => {
+test("C71 H2 CEC-H2-4 the constants the carry shares with the receipt module are pinned to it, and every required scanner and severity is admitted", async (t) => {
   // The carry inlines the receipt module's rules (kernel closure); the constants it inlines are pinned to the module here.
   const module = await import("./security-triage-receipt.mjs");
   assert.equal(module.SECURITY_TRIAGE_RECEIPTS_PATH, RECEIPTS); assert.equal(module.SECURITY_TRIAGE_RECEIPT_SCHEMA, "pipeline.security-triage-receipts.v1");
@@ -681,9 +682,40 @@ test("C71 H2 CEC-H2-4 the findings that may carry a receipt are exactly the rece
   const reviewed = r.commit("reviewed");
   r.write(RECEIPTS, receiptsText(all.map((finding) => rowOf(finding))));
   assert.equal(decide(r, reviewed, r.commit("all")).carried, true);
-  const other = repo(t);
-  other.write("src/a.js", "1\n"); other.write("evidence/security-latest.json", scanEvidence([{ ...MEDIUM, tool: "license-check" }]));
-  const otherReviewed = other.commit("reviewed");
-  other.write(RECEIPTS, receiptsText([rowOf({ ...MEDIUM, tool: "license-check" })]));
-  assert.equal(decide(other, otherReviewed, other.commit("license")).carried, false, "the license check is not triaged");
+  // C72 W2-SEC (C61): the license check's row is no longer refused by the carry (it cannot tell the finding's tool from the evidence any more); the receipt
+  // writer and the close's own open-item check (`untriagedFindings`) keep deciding what needs a receipt, see CEC-C61-2.
+});
+
+// C72 W2-SEC (C61, PO decision 2026-11-29; AC-264, PRD and Spec unchanged): the carry validates an appended triage receipt STRUCTURALLY. It never compares the
+// row with `evidence/security-latest.json`, an untracked output that every re-scan overwrites (a re-scan that changed a finding id made a committed receipt "unreviewed").
+test("C72 W2-SEC CEC-C61-1 a receipt committed before a re-scan changed the finding id is carried: the on-disk evidence is not consulted", (t) => {
+  const r = repo(t);
+  r.write("src/db.js", "1\n"); r.write(".git/info/exclude", "/evidence/\n");
+  const reviewed = r.commit("reviewed code");
+  r.write("evidence/security-latest.json", scanEvidence([{ ...MEDIUM, path: "src/db-moved.js" }])); // the re-scan: the finding now has another path, hence another id
+  r.write(RECEIPTS, receiptsText([rowOf(MEDIUM)]));
+  const decision = decide(r, reviewed, r.commit("triage"));
+  assert.deepEqual([decision.carried, decision.code, decision.changedPaths], [true, "CEC-CARRIED", [RECEIPTS]], JSON.stringify(decision));
+  const bare = repo(t); // no evidence file at all
+  bare.write("src/db.js", "1\n"); const bareReviewed = bare.commit("reviewed code");
+  bare.write(RECEIPTS, receiptsText([rowOf(MEDIUM), rowOf(HIGH_TRIVY, { decision: "fixed" })]));
+  assert.equal(decide(bare, bareReviewed, bare.commit("triage")).carried, true);
+});
+
+test("C72 W2-SEC CEC-C61-2 the structural check still refuses every malformed or rewriting change: closed schema, unchanged prefix, only well-formed rows appended", (t) => {
+  const base = [rowOf(MEDIUM)];
+  const attempt = (name, mutate, expected) => {
+    const m = repo(t);
+    m.write("src/db.js", "1\n"); m.write(RECEIPTS, receiptsText(base));
+    const reviewed = m.commit("reviewed");
+    mutate(m);
+    const decision = decide(m, reviewed, m.commit("change"));
+    assert.deepEqual([name, decision.carried], [name, expected], JSON.stringify(decision));
+  };
+  attempt("a well-formed row of any scanner and severity", (m) => m.write(RECEIPTS, receiptsText([...base, rowOf(LOW), rowOf(SECRET)])), true);
+  attempt("a row with an extra field of the closed row shape is still a row", (m) => m.write(RECEIPTS, receiptsText([...base, rowOf(HIGH_TRIVY, { note: "x" })])), true);
+  attempt("an id that is not sf-<16 hex>", (m) => m.write(RECEIPTS, receiptsText([...base, rowOf(HIGH_TRIVY, { findingId: "sf-XYZ" })])), false);
+  attempt("a duplicate of an earlier row is an append, not a rewrite", (m) => m.write(RECEIPTS, receiptsText([...base, rowOf(MEDIUM)])), true);
+  attempt("an earlier row is rewritten", (m) => m.write(RECEIPTS, receiptsText([rowOf(MEDIUM, { reason: "other" }), rowOf(HIGH_TRIVY)])), false);
+  attempt("a row that is not an object", (m) => m.write(RECEIPTS, receiptsText([...base, "sf-0000000000000000"])), false);
 });

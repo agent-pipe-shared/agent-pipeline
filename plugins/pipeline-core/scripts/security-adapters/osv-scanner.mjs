@@ -44,7 +44,7 @@
  * capability contract across all four scanner adapters without re-deriving it from prose
  * comments. Purely additive data -- does not change any existing behavior in this file.
  */
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { delimiter as PATH_DELIM, join as pathJoin } from "node:path";
 import { spawnSync as nodeSpawnSync } from "node:child_process";
 
@@ -205,7 +205,29 @@ function validateV2Output(parsed) {
   return null;
 }
 
-function extractFindings(parsed) {
+// C72 W2-SEC (Windows field report, osv-scanner v2): osv prints the absolute path of a lockfile under the scan root, with forward slashes even on Windows.
+// The finding id hashes the path, so a path that still holds the random temporary snapshot folder gave a new id on every run. The path is reported relative
+// to the scan root (and to its realpath), "/"-separated, as the semgrep adapter reports it; a drive letter is compared case-insensitively for a Windows-shaped root.
+const squash = (path) => {
+  const unified = String(path).replaceAll("\\", "/");
+  const lead = unified.startsWith("//") && !unified.startsWith("///") ? "//" : "";
+  return lead + unified.slice(lead.length).replace(/\/{2,}/gu, "/");
+};
+const isWindowsShaped = (path) => /^(?:[A-Za-z]:\/|\/\/[^/])/u.test(path);
+
+function rootRelativeSourcePath(file, rootDir) {
+  const normalized = squash(file);
+  const roots = [rootDir];
+  try { roots.push(realpathSync(rootDir)); } catch { /* a root that cannot be resolved is matched as given */ }
+  for (const root of roots.filter((candidate) => typeof candidate === "string" && candidate !== "")) {
+    const base = squash(root).replace(/\/+$/u, "");
+    const fold = isWindowsShaped(base) ? (text) => text.toLowerCase() : (text) => text;
+    if (base !== "" && fold(normalized).startsWith(`${fold(base)}/`) && normalized.length > base.length + 1) return normalized.slice(base.length + 1);
+  }
+  return normalized.startsWith("/") || isWindowsShaped(normalized) ? file : normalized;
+}
+
+function extractFindings(parsed, rootDir) {
   const findings = [];
   for (const result of parsed.results) {
     for (const packageEntry of result.packages) {
@@ -214,7 +236,7 @@ function extractFindings(parsed) {
           tool: name,
           severity: mapOsvSeverity(vulnerability),
           rule: vulnerability.id,
-          path: result.source.path,
+          path: rootRelativeSourcePath(result.source.path, rootDir),
           line: null,
           msg: vulnerability.summary ?? vulnerability.details ?? vulnerability.id,
         });
@@ -308,7 +330,7 @@ export async function run({ rootDir, config = {}, spawnFn = nodeSpawnSync, timeo
 
   let findings;
   try {
-    findings = extractFindings(parsed);
+    findings = extractFindings(parsed, rootDir);
   } catch (err) {
     return { status: "ERROR", classification: "scanner_error", findings: [], raw: stdout, reason: `osv-scanner output shape not recognized: ${err.message}` };
   }

@@ -1597,6 +1597,8 @@ security:
   // Exact-candidate evidence is produced only from a detached materialization,
   // never from the caller's attached worktree.
   const rootDir = makeRootDir("runner-exact-candidate-clean-root");
+  // C72 W2-SEC (C46): the v2 verdict is the exit authority and the three required capabilities (secrets, SCA, SAST) come from the catalogue the plugin ships, so a clean
+  // candidate exits 0 only when its scanners ran: the three are enabled here with clean fixture binaries (osv: the completed "no package sources" signal).
   writeManifest(
     rootDir,
     `schema: pipeline.manifest.v0
@@ -1608,12 +1610,6 @@ gates:
 
 security:
   scanners:
-    gitleaks:
-      enabled: false
-    osv-scanner:
-      enabled: false
-    semgrep:
-      enabled: false
     license-check:
       enabled: false
 `,
@@ -1625,7 +1621,10 @@ security:
   writeFileSync(join(rootDir, ".claude", "pipeline.json"), JSON.stringify({ project: "security-fixture" }));
   writeFileSync(join(rootDir, "governed.txt"), "committed candidate bytes\\n");
   commitFixture(rootDir);
-  const { evidence, exitCode } = await runSecurityScan({ rootDir, env: {}, spawnFn: fixtureSpawnFn, timeoutMs: 5000 });
+  const { evidence, exitCode } = await runSecurityScan({
+    rootDir, env: { PIPELINE_GITLEAKS_PATH: gitleaksClean, PIPELINE_OSV_SCANNER_PATH: osvNoPackageSources, PIPELINE_SEMGREP_PATH: semgrepClean },
+    spawnFn: fixtureSpawnFn, timeoutMs: 5000, assessTrustedExecutablePath: mockAssessFixtureBinary,
+  });
   assertEqual("runner: clean Git candidate is scanned from a verified detached worktree", {
     exitCode, status: evidence.candidate.status, method: evidence.candidate.snapshot.method,
     verified: evidence.candidate.snapshot.verifiedBeforeAfter,
@@ -1776,10 +1775,13 @@ gates:
   );
   commitFixture(rootDir);
   const { evidence, exitCode, evidenceV2, verdictV2 } = await runSecurityScan({ rootDir, env: {}, spawnFn: fixtureSpawnFn, timeoutMs: 5000 });
-  assertEqual("fresh consumer (no catalog): v1 exit 0 -- missing scanners are SKIPPED, never ERROR", exitCode, 0);
+  // C72 W2-SEC (C46, PO decision 2026-11-29): a consumer without its own catalogue uses the catalogue the plugin ships and the v2 verdict is the exit authority, so a
+  // fresh consumer WITHOUT any scanner now stops (it used to read an empty `catalog-unavailable` plan and exit 0). A scanner that is missing is still SKIPPED, never ERROR (v1 exit 0).
+  assertEqual("fresh consumer (no catalog): the v1 rules alone read missing scanners as SKIPPED, never ERROR (v1 exit 0)", verdictV2?.v1ExitCode, 0);
+  assertEqual("fresh consumer (no catalog): the v2 verdict decides: required capabilities are missing -> exit 2", exitCode, 2);
   assertTrue("fresh consumer (no catalog): v2 envelope emitted", Boolean(evidenceV2), "no v2 envelope");
-  assertEqual("fresh consumer (no catalog): v2 required-capability plan is empty (catalog-unavailable)", verdictV2?.plan?.required, []);
-  assertEqual("fresh consumer (no catalog): v2 verdict is non-blocking", verdictV2?.verdict?.blocking, false);
+  assertEqual("fresh consumer (no catalog): v2 plan comes from the plugin-shipped catalogue, never catalog-unavailable", [verdictV2?.plan?.source, verdictV2?.plan?.required], ["plugin-default-catalog", ["cap.sast", "cap.sca", "cap.secrets"]]);
+  assertEqual("fresh consumer (no catalog): v2 verdict is blocking", verdictV2?.verdict?.blocking, true);
   assertEqual(
     "fresh consumer (no catalog): every attempted scanner reads tool-unavailable/not-configured/not-applicable, never an unlabeled success",
     evidence.scanners.map((s) => s.reportStatus),
@@ -1790,8 +1792,29 @@ gates:
   const tree = git(rootDir, "rev-parse", "HEAD^{tree}");
   const completenessFailures = checkSecurityCompleteness({ projectDir: rootDir, commit, tree });
   assertEqual(
-    "fresh consumer (no catalog): checkSecurityCompleteness (the ACTUAL guard-push v2 gate) passes with zero failures",
-    completenessFailures,
+    "fresh consumer (no catalog): checkSecurityCompleteness (the ACTUAL guard-push v2 gate) names each required capability that did not run",
+    completenessFailures.map((line) => /required capability (cap\.[a-z]+) did not reach an accepted state \(outcome=required-capability-missing\)/u.exec(line)?.[1] ?? line).sort(),
+    ["cap.sast", "cap.sca", "cap.secrets"],
+  );
+
+  // The same fresh consumer with its three scanners present (no package sources is the completed not-applicable signal) is green on BOTH gates.
+  const equipped = makeRootDir("fresh-consumer-equipped-root");
+  writeManifest(equipped, `schema: pipeline.manifest.v0
+
+gates:
+  security:
+    mode: blocking
+    type: automated
+`);
+  commitFixture(equipped);
+  const green = await runSecurityScan({
+    rootDir: equipped, env: { PIPELINE_GITLEAKS_PATH: gitleaksClean, PIPELINE_OSV_SCANNER_PATH: osvNoPackageSources, PIPELINE_SEMGREP_PATH: semgrepClean },
+    spawnFn: fixtureSpawnFn, timeoutMs: 5000, assessTrustedExecutablePath: mockAssessFixtureBinary,
+  });
+  assertEqual("fresh consumer (no catalog, scanners present): exit 0, plan from the shipped catalogue", [green.exitCode, green.verdictV2?.plan?.source], [0, "plugin-default-catalog"]);
+  assertEqual(
+    "fresh consumer (no catalog, scanners present): checkSecurityCompleteness passes with zero failures",
+    checkSecurityCompleteness({ projectDir: equipped, commit: git(equipped, "rev-parse", "HEAD"), tree: git(equipped, "rev-parse", "HEAD^{tree}") }),
     [],
   );
 }
@@ -1827,10 +1850,6 @@ process.exit(0);
 
 security:
   scanners:
-    gitleaks:
-      enabled: false
-    osv-scanner:
-      enabled: false
     semgrep:
       enabled: true
     license-check:
@@ -1841,8 +1860,9 @@ security:
     writeFileSync(join(rootDir, "src", "alpha.js"), "export const alpha = 1;\n");
     writeFileSync(join(rootDir, "src", "beta.js"), "export const beta = 2;\n");
     commitFixture(rootDir);
+    // C72 W2-SEC (C46): the v2 verdict is the exit authority; secrets and SCA are required by the shipped catalogue, so the two other scanners run clean here (osv: no package sources).
     return runSecurityScan({
-      rootDir, env: { PIPELINE_SEMGREP_PATH: binary }, spawnFn: fixtureSpawnFn,
+      rootDir, env: { PIPELINE_SEMGREP_PATH: binary, PIPELINE_GITLEAKS_PATH: gitleaksClean, PIPELINE_OSV_SCANNER_PATH: osvNoPackageSources }, spawnFn: fixtureSpawnFn,
       timeoutMs: 30000, assessTrustedExecutablePath: mockAssessFixtureBinary,
     });
   };
@@ -2074,12 +2094,6 @@ gates:
 
 security:
   scanners:
-    gitleaks:
-      enabled: false
-    osv-scanner:
-      enabled: false
-    semgrep:
-      enabled: false
     license-check:
       enabled: false
 `;
@@ -2097,7 +2111,12 @@ security:
   };
 
   const localRoot = makeRemoteFixture("runner-local-only-root", []);
-  const local = await runSecurityScan({ rootDir: localRoot, env: {}, spawnFn: fixtureSpawnFn, timeoutMs: 5000 });
+  // C72 W2-SEC (C46): the manifest above disables the three scanners, whose capabilities the shipped catalogue requires, so the v2 verdict (the exit authority) would stop this scan;
+  // the clean exit this case pins therefore runs them: its subject is the candidate typing, not the scanners.
+  const local = await runSecurityScan({
+    rootDir: localRoot, env: { PIPELINE_GITLEAKS_PATH: gitleaksClean, PIPELINE_OSV_SCANNER_PATH: osvNoPackageSources, PIPELINE_SEMGREP_PATH: semgrepClean },
+    spawnFn: fixtureSpawnFn, timeoutMs: 5000, assessTrustedExecutablePath: mockAssessFixtureBinary,
+  });
   assertEqual("local-only: zero remotes and no remote name -> clean candidate typed local-only, no repository identity", {
     exitCode: local.exitCode, status: local.evidence.candidate.status, destination: local.evidence.candidate.destination,
     repositorySha256: local.evidence.candidate.repositorySha256, reason: local.evidence.candidate.reason,
@@ -2231,7 +2250,8 @@ security:
   const lines = scanModule.formatRuleSetLines(evidence.scanners);
   assertTrue("rule provenance: one printed line per scanner, semgrep's with its rule ids", lines.length === 5 && lines.some((l) => l.startsWith("semgrep: ") && l.includes("pipeline-default-hardcoded-private-key")), JSON.stringify(lines));
   assertTrue("rule provenance: a scanner that did not run reads as not run, never with a rule set", scanModule.formatRuleSetLines([{ tool: "semgrep", status: "SKIPPED", classification: "binary_missing" }])[0] === "semgrep: no rules ran (scanner did not execute)", "skipped line");
-  assertEqual("rule provenance: the v2 verdict names the plan source and says what it means", [verdictV2?.plan?.source, /by design/u.test(verdictV2?.plan?.sourceNote ?? ""), /exit code/u.test(verdictV2?.plan?.sourceNote ?? "")], ["catalog-unavailable", true, true]);
+  // C72 W2-SEC (C46): a project without its own control catalog uses the catalog the plugin ships (it never reads catalog-unavailable), and the verdict is the exit authority.
+  assertEqual("rule provenance: the v2 verdict names the plan source and says what it means", [verdictV2?.plan?.source, /plugin ships/u.test(verdictV2?.plan?.sourceNote ?? ""), /exit authority/u.test(verdictV2?.plan?.sourceNote ?? "")], ["plugin-default-catalog", true, true]);
   assertEqual("rule provenance: the v2 rule pack ref agrees with the v1 rule set ref", scanModule.formatRuleSetLines(evidence.scanners).find((l) => l.startsWith("semgrep: ")).includes(semgrep.ref), true);
   const closeLines = formatSecurityCloseStatus(elementsOfCompletedScan(evidence.scanners));
   assertTrue("rule provenance: the close summary lines carry the rule set of each scanner that ran", closeLines.find((l) => l.startsWith("semgrep: "))?.includes("pipeline-default-hardcoded-private-key"), JSON.stringify(closeLines));
@@ -2278,7 +2298,9 @@ security:
     git(rootDir, "add", "-A");
     git(rootDir, "commit", "-qm", "close commit");
     const full = await runSecurityScan({ rootDir, env, spawnFn: fixtureSpawnFn, timeoutMs: 5000, assessTrustedExecutablePath: mockAssessFixtureBinary });
-    assertEqual(`close postimage parity: mode ${mode}, gitleaks ${binary} -> blocks exactly when the full scan exits 2`, [post.blocking, post.scanned], [full.exitCode === 2, 1]);
+    // C72 W2-SEC (C46): the full scan's exit is now decided by the v2 verdict, which also stops for a required capability this gitleaks-only postimage check cannot judge (the manifest
+    // above disables osv-scanner); the parity this case pins is with the finding and error rules the postimage check applies, which the verdict names as v1ExitCode.
+    assertEqual(`close postimage parity: mode ${mode}, gitleaks ${binary} -> blocks exactly when the full scan exits 2`, [post.blocking, post.scanned], [(full.verdictV2?.v1ExitCode ?? full.exitCode) === 2, 1]);
     assertTrue(`close postimage parity: mode ${mode}, gitleaks ${binary} -> no matched value in the result`, !JSON.stringify(post).includes("fixture-access-key") && !JSON.stringify(post).includes("fixture-api-key"), JSON.stringify(post));
   }
 }
@@ -2336,6 +2358,10 @@ security:
 {
   const rootDir = makeRootDir("skipped-not-na-root");
   writeManifest(rootDir, "schema: pipeline.manifest.v0\n\ngates:\n  security:\n    mode: blocking\n    type: automated\n");
+  // C72 W2-SEC (C46): without a catalog of its own the project would use the shipped one, which REQUIRES secrets, SCA and SAST, so a tool that did not run reads required-capability-missing
+  // (the v2 verdict is the exit authority). The skipped-versus-not-applicable reading this case pins is the one of a capability the plan does not require: an empty project catalog.
+  mkdirSync(join(rootDir, "governance", "security-controls"), { recursive: true });
+  writeFileSync(join(rootDir, "governance", "security-controls", "catalog.json"), JSON.stringify({ controls: [], moduleAttribution: [] }));
   commitFixture(rootDir);
   const { evidence, verdictV2 } = await runSecurityScan({ rootDir, env: {}, spawnFn: fixtureSpawnFn, timeoutMs: 5000 });
   const skipped = evidence.scanners.filter((s) => s.reportStatus === "tool-unavailable").map((s) => s.tool);

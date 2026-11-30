@@ -41,6 +41,10 @@ const DEFAULT_SEMGREP_RULES_PATH = join(PLUGIN_ROOT, "security", "semgrep", "pip
 
 const DEFAULT_LICENSE_ALLOWLIST_PATH = join(PLUGIN_ROOT, "config", "security", "license-allowlist.default.json");
 
+// C72 W2-SEC (C46): the control catalogue the plugin ships, the consumer fallback of the v2 capability plan (a project without its own
+// governance/security-controls/catalog.json). A sync test pins it byte-identical to the repository catalogue.
+export const DEFAULT_CONTROL_CATALOG_PATH = join(PLUGIN_ROOT, "governance", "security-controls", "catalog.json");
+
 // NVA-SECGATE-1: no local DEFAULT_GATE_MODE / resolveGateMode anymore -- both now live as
 // the single shared `resolveSecurityGateMode()` in ../lib/security-completeness-gate.mjs
 // (imported above) so this file and security-completeness-gate.mjs can never independently
@@ -246,14 +250,15 @@ export function formatRuleSetLines(scanners) {
   return (Array.isArray(scanners) ? scanners : []).map((entry) => formatRuleSetLine(entry));
 }
 
-/** What the v2 plan source means, in one sentence (candidate 22, CGR-10): `catalog-unavailable` is the normal state of a project that is not the Pipeline's own repository. */
+/**
+ * What the v2 plan source means, in one sentence (candidate 22, CGR-10). C72 W2-SEC (C46): the v2 verdict is the exit authority, and a project without its own
+ * governance/security-controls/catalog.json uses the catalogue the plugin ships, so `catalog-unavailable` now means the shipped catalogue itself could not be read.
+ */
 export function describePlanSource(source) {
-  const reporting = "this verdict is reporting only and does not affect the exit code";
-  if (source === "catalog-unavailable") {
-    return `by design for a project without the Pipeline's own control catalog (governance/security-controls/catalog.json is read from the scanned project and exists only in the Pipeline repository): the required-capability plan is empty, so the v2 verdict names no required capability; ${reporting}`;
-  }
-  if (source === "repo-catalog") return `the plan was sourced from this project's control catalog; ${reporting}`;
-  return `the control catalog could not be used (${source}); the required-capability plan is empty; ${reporting}`;
+  const authority = "this verdict is the exit authority";
+  if (source === "plugin-default-catalog") return `the project has no control catalog of its own (governance/security-controls/catalog.json); the plan was sourced from the catalog the plugin ships; ${authority}`;
+  if (source === "repo-catalog") return `the plan was sourced from this project's control catalog; ${authority}`;
+  return `the control catalog could not be used (${source}); the required-capability plan is empty and the scan stops, because a plan that could not be built never reads as a green scan; ${authority}`;
 }
 
 /** Best-effort `project` name from the coherent authority layer, else dir basename. */
@@ -632,10 +637,21 @@ export function runChildProcessPreflight({ rootDir, timeoutMs = DEFAULT_TIMEOUT_
 export function relativizeEvidencePaths(value, { roots = [], homes = [] } = {}) {
   const usable = (list) => [...new Set(list.filter((p) => typeof p === "string" && p.length > 1 && p !== sep))].sort((a, b) => b.length - a.length);
   const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-  const rule = (path, bare) => [
-    new RegExp(`(?<![\\w.\\-/\\\\])${escape(path.replace(/[\\/]+$/u, ""))}[\\\\/]+`, "gu"), `${bare === "~" ? "~/" : ""}`,
-    new RegExp(`(?<![\\w.\\-/\\\\])${escape(path.replace(/[\\/]+$/u, ""))}(?![\\w.\\-])`, "gu"), bare,
-  ];
+  // C72 W2-SEC (Windows field report): a tool prints the same Windows path with forward slashes, doubled separators or another drive-letter case, so a root is
+  // matched segment by segment with [\\/]+ between the segments, and case-insensitively when it is Windows-shaped (a drive letter or a UNC share). A POSIX root stays case-sensitive.
+  const windowsShaped = (path) => /^(?:[A-Za-z]:(?:[\\/]|$)|[\\/]{2}[^\\/])/u.test(path);
+  const pattern = (path) => {
+    const trimmed = path.replace(/[\\/]+$/u, "");
+    const lead = /^[\\/]+/u.exec(trimmed)?.[0] ?? "";
+    return `${lead === "" ? "" : "[\\\\/]+"}${trimmed.slice(lead.length).split(/[\\/]+/u).map(escape).join("[\\\\/]+")}`;
+  };
+  const rule = (path, bare) => {
+    const flags = windowsShaped(path) ? "giu" : "gu";
+    return [
+      new RegExp(`(?<![\\w.\\-/\\\\])${pattern(path)}[\\\\/]+`, flags), `${bare === "~" ? "~/" : ""}`,
+      new RegExp(`(?<![\\w.\\-/\\\\])${pattern(path)}(?![\\w.\\-])`, flags), bare,
+    ];
+  };
   const rules = [...usable(roots).map((p) => rule(p, ".")), ...usable(homes).map((p) => rule(p, "~"))];
   const clean = (text) => {
     let out = text;
