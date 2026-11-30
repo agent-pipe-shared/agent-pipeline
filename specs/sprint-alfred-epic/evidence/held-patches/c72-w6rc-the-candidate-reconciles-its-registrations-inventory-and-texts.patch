@@ -1,0 +1,745 @@
+diff --git a/docs/enforcement.md b/docs/enforcement.md
+index 6df699ddd..73d9a0026 100644
+--- a/docs/enforcement.md
++++ b/docs/enforcement.md
+@@ -108,9 +108,11 @@ no hand-maintained guard count or command list.
+ | Claude Code | SessionStart | startup&#124;resume&#124;clear | node "${CLAUDE_PLUGIN_ROOT}/hooks/codex-session-start-hint.mjs" --runner claude |
+ | Claude Code | SessionStart | startup&#124;resume&#124;clear | node "${CLAUDE_PLUGIN_ROOT}/hooks/setup-check.mjs" |
+ | Claude Code | SessionStart | startup&#124;resume&#124;clear | node "${CLAUDE_PLUGIN_ROOT}/hooks/staleness-check.mjs" |
++| Claude Code | Stop | (all) | node "${CLAUDE_PLUGIN_ROOT}/hooks/proof-wait-stop-check.mjs" |
+ | Claude Code | Stop | (all) | node "${CLAUDE_PLUGIN_ROOT}/hooks/publication-readback-stop.mjs" |
+ | Claude Code | Stop | (all) | node "${CLAUDE_PLUGIN_ROOT}/hooks/stop-suggest.mjs" |
+ | Claude Code | SubagentStart | (all) | node "${CLAUDE_PLUGIN_ROOT}/hooks/subagent-start-receipt.mjs" |
++| Claude Code | SubagentStop | (all) | node "${CLAUDE_PLUGIN_ROOT}/hooks/critic-verdict-stop-check.mjs" |
+ | Claude Code | SubagentStop | (all) | node "${CLAUDE_PLUGIN_ROOT}/hooks/native-goldfish-host.mjs" --runner claude |
+ | Claude Code | UserPromptSubmit | (all) | node "${CLAUDE_PLUGIN_ROOT}/hooks/claude-intake-prompt-capture.mjs" |
+ | Codex | PreToolUse | Bash | node "${PLUGIN_ROOT}/hooks/codex-pretool-guard.mjs"; Windows: node "${PLUGIN_ROOT}/hooks/codex-pretool-guard.mjs" |
+@@ -119,6 +121,7 @@ no hand-maintained guard count or command list.
+ | Codex | PreToolUse | spawn_agent&#124;update_plan | node "${PLUGIN_ROOT}/hooks/codex-slicing-hint.mjs" PreToolUse; Windows: node "${PLUGIN_ROOT}/hooks/codex-slicing-hint.mjs" PreToolUse |
+ | Codex | PreToolUse | wait_agent | node "${PLUGIN_ROOT}/hooks/codex-pretool-guard.mjs"; Windows: node "${PLUGIN_ROOT}/hooks/codex-pretool-guard.mjs" |
+ | Codex | SessionStart | startup&#124;resume&#124;clear&#124;compact | node "${PLUGIN_ROOT}/hooks/codex-session-start-hint.mjs" --runner codex; Windows: node "${PLUGIN_ROOT}/hooks/codex-session-start-hint.mjs" --runner codex |
++| Codex | Stop | (all) | node "${PLUGIN_ROOT}/hooks/proof-wait-stop-check.mjs" --runner codex; Windows: node "${PLUGIN_ROOT}/hooks/proof-wait-stop-check.mjs" --runner codex |
+ | Codex | Stop | (all) | node "${PLUGIN_ROOT}/hooks/publication-readback-stop.mjs"; Windows: node "${PLUGIN_ROOT}/hooks/publication-readback-stop.mjs" |
+ | Codex | SubagentStart | (all) | node "${PLUGIN_ROOT}/hooks/codex-slicing-hint.mjs" SubagentStart; Windows: node "${PLUGIN_ROOT}/hooks/codex-slicing-hint.mjs" SubagentStart |
+ | Codex | SubagentStart | (all) | node "${PLUGIN_ROOT}/hooks/native-goldfish-host.mjs" --runner codex; Windows: node "${PLUGIN_ROOT}/hooks/native-goldfish-host.mjs" --runner codex |
+@@ -144,7 +147,7 @@ The hashes bind this generated page to the exact manifest bytes it read.
+ 
+ | Runner | Manifest | SHA-256 |
+ | --- | --- | --- |
+-| Claude Code | `<plugin root>/hooks/hooks.json` | `27c38db341abddb8da0aa7b0f28674ffb85f7a894476799bd16f44c61007abe3` |
+-| Codex | `<plugin root>/hooks/codex-hooks.json` | `9ec0305e54edabc55612407426ff3cdd3e286fe353d469e402dcb7204f98b5b9` |
++| Claude Code | `<plugin root>/hooks/hooks.json` | `7884b694050526e3a8abb7ba16876869f7c653d63e45d5e146b9c268c1d9d524` |
++| Codex | `<plugin root>/hooks/codex-hooks.json` | `e1c90d4481c6fb67d98c775e18c91a3b641317e3125b831aa64c13db07eb6379` |
+ | Antigravity | `<plugin root>/hooks.json` | `38a8af5f8bacface9ad5e1e3086167098e77f95408f989ccd97d404fc9feb36f` |
+ | Claude Code (dispatcher table) | `<plugin root>/hooks/pretool-guard-table.mjs` | `5e952db0160538f615e3763eafb2c29cd74f037a25833708f4cda31cc1c1e18a` |
+diff --git a/docs/guard-maintenance-window-threat-model.md b/docs/guard-maintenance-window-threat-model.md
+index 6ecbfa792..57f7bac66 100644
+--- a/docs/guard-maintenance-window-threat-model.md
++++ b/docs/guard-maintenance-window-threat-model.md
+@@ -400,6 +400,34 @@ below assumes it holds and is written to catch a change that would break it.
+   out of `lib/critic-course-admission-support.mjs`). None of the three imports a
+   module that writes, so a maintenance window cannot rewrite what decides which
+   commits may follow an accepted candidate in one signed push.
++- Candidate 72 (W6 decoupling cascade and the W6-RC kernel-closure reconcile) adds the write-free
++  read homes that kernel modules now import, each moved verbatim out of a module that also writes:
++  `lib/critic-verify-lifecycle-read.mjs` (the consumed-course readers of
++  `lib/critic-verify-lifecycle.mjs` and `lib/critic-review-lineage.mjs`),
++  `lib/critic-generic-batch-read.mjs` (the review-unit reader of
++  `lib/critic-generic-batch.mjs`), `lib/worktree-discovery-read.mjs` (repository
++  discovery for `lib/worktree-lifecycle-support.mjs`),
++  `lib/pipeline-state-accepted-contract-read.mjs`, `lib/dispatch-budget-binding-read.mjs`,
++  `lib/dispatch-budget-launch-observation-read.mjs` and `lib/hardened-read-only-fd.mjs` (the one
++  read-only open, `O_RDONLY | O_NOFOLLOW`, proven by GST33c). It also names the first-party modules
++  the C72 slices made reachable from kernel files: `lib/critic-briefing-build.mjs` and
++  `lib/spec-risk-trace.mjs` (the Critic briefing builder of
++  `scripts/session-critic-finalizer.mjs`), `lib/agy-native-goldfish.mjs` with its lazily loaded
++  `lib/windows-worktree-hardening.mjs` (imported by `scripts/dispatch-record-write.mjs`),
++  `lib/session-power-address-repair.mjs` (the start preflight),
++  `lib/architecture-boundary-module-pairs.mjs` (the module-pair entries that
++  `lib/gate-definition-changes.mjs`, `lib/protected-test-paths-core.mjs`,
++  `scripts/pipeline-state-c34-14.mjs` and `scripts/architecture-boundary-check.mjs` read) and
++  `scripts/session-authority-repair.mjs` (imported by `scripts/pipeline-state-c34-14.mjs`; it in
++  turn imports `lib/routine-repair.mjs`, whose one spawn site now refuses every script but its
++  three constants). The closure scan follows a single script constant per spawn site, so it traces
++  that site to `scripts/session-authority-repair.mjs` only; the other two scripts the site can start
++  (`scripts/slice-queue.mjs`, `scripts/continuity-owner-route.mjs`) are not kernel paths, because
++  `scripts/slice-queue.mjs` reaches `scripts/dispatch-briefing.mjs` and its lazy imports, which the
++  closure test's `DYNAMIC_IMPORT_EDGES` table does not declare yet (a recorded follow-up of
++  candidate 72, not a decision that they are safe to rewrite in a window).
++  A maintenance window therefore cannot rewrite what any of these decides while leaving the
++  importing kernel module byte-for-byte intact.
+ - The 2026-09-18 Nova B candidate promotion and evidence closure adds
+   `scripts/capture-evidence.mjs` and `lib/release-promotion-envelope.mjs`.
+   `guard-lifecycle-ready.mjs` imports `capture-evidence.mjs` and
+diff --git a/docs/product-capability-inventory.json b/docs/product-capability-inventory.json
+index d3d13015c..3dcac31a1 100644
+--- a/docs/product-capability-inventory.json
++++ b/docs/product-capability-inventory.json
+@@ -48,9 +48,11 @@
+         "hook:plugins/pipeline-core/hooks/hooks.json:SessionStart:startup|resume|clear:node \"${CLAUDE_PLUGIN_ROOT}/hooks/codex-session-start-hint.mjs\" --runner claude",
+         "hook:plugins/pipeline-core/hooks/hooks.json:SessionStart:startup|resume|clear:node \"${CLAUDE_PLUGIN_ROOT}/hooks/setup-check.mjs\"",
+         "hook:plugins/pipeline-core/hooks/hooks.json:SessionStart:startup|resume|clear:node \"${CLAUDE_PLUGIN_ROOT}/hooks/staleness-check.mjs\"",
++        "hook:plugins/pipeline-core/hooks/hooks.json:Stop::node \"${CLAUDE_PLUGIN_ROOT}/hooks/proof-wait-stop-check.mjs\"",
+         "hook:plugins/pipeline-core/hooks/hooks.json:Stop::node \"${CLAUDE_PLUGIN_ROOT}/hooks/publication-readback-stop.mjs\"",
+         "hook:plugins/pipeline-core/hooks/hooks.json:Stop::node \"${CLAUDE_PLUGIN_ROOT}/hooks/stop-suggest.mjs\"",
+         "hook:plugins/pipeline-core/hooks/hooks.json:SubagentStart::node \"${CLAUDE_PLUGIN_ROOT}/hooks/subagent-start-receipt.mjs\"",
++        "hook:plugins/pipeline-core/hooks/hooks.json:SubagentStop::node \"${CLAUDE_PLUGIN_ROOT}/hooks/critic-verdict-stop-check.mjs\"",
+         "hook:plugins/pipeline-core/hooks/hooks.json:SubagentStop::node \"${CLAUDE_PLUGIN_ROOT}/hooks/native-goldfish-host.mjs\" --runner claude",
+         "hook:plugins/pipeline-core/hooks/hooks.json:UserPromptSubmit::node \"${CLAUDE_PLUGIN_ROOT}/hooks/claude-intake-prompt-capture.mjs\"",
+         "verify-phase:harness/scripts/verify.mjs:claude-native-capture-entry-tests",
+@@ -138,6 +140,7 @@
+         "hook:plugins/pipeline-core/hooks/codex-hooks.json:PreToolUse:spawn_agent|update_plan:node \"${PLUGIN_ROOT}/hooks/codex-slicing-hint.mjs\" PreToolUse",
+         "hook:plugins/pipeline-core/hooks/codex-hooks.json:PreToolUse:wait_agent:node \"${PLUGIN_ROOT}/hooks/codex-pretool-guard.mjs\"",
+         "hook:plugins/pipeline-core/hooks/codex-hooks.json:SessionStart:startup|resume|clear|compact:node \"${PLUGIN_ROOT}/hooks/codex-session-start-hint.mjs\" --runner codex",
++        "hook:plugins/pipeline-core/hooks/codex-hooks.json:Stop::node \"${PLUGIN_ROOT}/hooks/proof-wait-stop-check.mjs\" --runner codex",
+         "hook:plugins/pipeline-core/hooks/codex-hooks.json:Stop::node \"${PLUGIN_ROOT}/hooks/publication-readback-stop.mjs\"",
+         "hook:plugins/pipeline-core/hooks/codex-hooks.json:SubagentStart::node \"${PLUGIN_ROOT}/hooks/codex-slicing-hint.mjs\" SubagentStart",
+         "hook:plugins/pipeline-core/hooks/codex-hooks.json:SubagentStart::node \"${PLUGIN_ROOT}/hooks/native-goldfish-host.mjs\" --runner codex",
+@@ -233,6 +236,7 @@
+         "verify-phase:harness/scripts/verify.mjs:agy-host-observed-store-tests",
+         "verify-phase:harness/scripts/verify.mjs:agy-item-delivery-tests",
+         "verify-phase:harness/scripts/verify.mjs:agy-native-implementation-admission-tests",
++        "verify-phase:harness/scripts/verify.mjs:agy-native-integrate-tests",
+         "verify-phase:harness/scripts/verify.mjs:agy-session-authority-tests",
+         "verify-phase:harness/scripts/verify.mjs:agy-session-consent-tests",
+         "verify-phase:harness/scripts/verify.mjs:agy-session-dispatch-tests",
+@@ -408,6 +412,7 @@
+         "verify-phase:harness/scripts/verify.mjs:critic-split-merge-repair-tests",
+         "verify-phase:harness/scripts/verify.mjs:critic-split-weight-tests",
+         "verify-phase:harness/scripts/verify.mjs:critic-t1-po-override-tests",
++        "verify-phase:harness/scripts/verify.mjs:critic-verdict-stop-check-tests",
+         "verify-phase:harness/scripts/verify.mjs:critic-verify-lifecycle-route-tests",
+         "verify-phase:harness/scripts/verify.mjs:critic-verify-lifecycle-tests",
+         "verify-phase:harness/scripts/verify.mjs:critic-zone-tests",
+@@ -741,6 +746,10 @@
+         "verify-phase:harness/scripts/verify.mjs:phoenix-authority-revision-installed-package-tests",
+         "verify-phase:harness/scripts/verify.mjs:phoenix-governance-threat-model-tests",
+         "verify-phase:harness/scripts/verify.mjs:physical-scratch-boundary-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-a-critic-writes-only-its-own-verdict-path-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-a-designed-dependency-is-admitted-by-module-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-a-host-commit-carries-only-its-own-red-evidence-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-a-proof-path-compares-by-meaning-on-windows-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-a-read-only-probe-can-dump-the-process-environment-into-a-transcript-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-acceptance-criteria-are-examined-as-whole-user-journeys-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-advertised-git-to-head-pipeline-is-refused-tests",
+@@ -753,14 +762,18 @@
+         "verify-phase:harness/scripts/verify.mjs:pin-agy-el01-write-authorization-gap-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-agy-imported-plugin-snapshot-shadows-registered-plugin-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-agy-managed-copy-first-start-lacks-attestation-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-an-accepted-residual-carries-along-its-finding-lineage-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-antigravity-branch-start-ignores-the-pipeline-state-file-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-antigravity-design-phase-scripts-refused-in-draft-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-antigravity-global-refresh-recovers-and-installs-a-runner-view-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-antigravity-native-goldfish-dispatch-needs-consent-and-has-no-parent-binding-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-antigravity-refresh-validates-the-source-before-retiring-the-managed-copy-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-approval-bound-design-package-lives-in-an-ignored-directory-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-approval-verification-demands-head-equals-candidate-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-approve-plan-materializes-the-chosen-adrs-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-approved-lifecycle-state-refuses-its-own-recovery-and-backlog-writes-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-auto-install-pre-push-hook-with-the-plugin-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-batch-dispatch-preparation-prepares-every-package-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-bootstrap-should-refresh-hooks-when-the-plugin-updated-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-bounded-reader-terminal-binding-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-brownfield-implementation-entry-demands-a-greenfield-design-block-tests",
+@@ -792,9 +805,12 @@
+         "verify-phase:harness/scripts/verify.mjs:pin-configure-verify-output-lacks-a-walkable-commit-route-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-consumer-approved-plan-reaches-the-first-item-host-commit-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-consumer-spec-criterion-binds-the-first-item-delivery-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-critic-briefing-commands-are-admitted-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-critic-cannot-complete-a-security-review-under-the-dispatch-budget-guard-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-critic-course-consumer-chain-walk-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-critic-receipt-carries-the-loaded-ruleset-id-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-critic-round-cap-and-delta-scope-are-not-enforced-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-critic-round-recovery-walks-the-real-chain-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-critic-scratch-notes-write-is-refused-again-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-cross-runner-chat-intake-reference-needs-host-capture-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-declared-product-criteria-need-matching-acceptance-evidence-tests",
+@@ -862,8 +878,10 @@
+         "verify-phase:harness/scripts/verify.mjs:pin-hgo-dead-owner-audit-lock-permanently-ambiguous-on-windows-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-hgo-patch-preflight-before-signature-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-hgo-stale-capability-shadows-current-authorization-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-hidden-push-shapes-are-refused-on-every-runner-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-host-crash-during-verify-leaves-a-descriptor-no-recovery-verb-can-clear-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-implementation-without-dispatch-escapes-review-coverage-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-in-project-searches-with-file-filters-are-admitted-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-installed-design-trailer-example-is-rejected-by-git-guard-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-kernel-closure-check-masks-violations-after-the-first-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-lifecycle-coordination-commands-refused-as-implementation-writes-tests",
+@@ -885,11 +903,13 @@
+         "verify-phase:harness/scripts/verify.mjs:pin-opus-critic-only-batched-for-architecture-and-security-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-orphan-descriptor-recovery-never-offers-the-running-session-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-outside-root-read-label-skips-option-value-file-tokens-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-parallel-host-commits-carry-their-own-red-evidence-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-parallel-work-in-one-checkout-is-unsafe-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-passive-read-policy-admits-uncovered-credential-files-and-rg-follow-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-pipeline-hooks-act-in-repositories-that-never-opted-in-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-plan-submission-must-not-require-separate-po-approval-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-powershell-bypasses-onboarding-read-boundary-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-powershell-cmdlets-follow-the-posix-lanes-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-preflight-hides-the-git-error-behind-gs-git-unavailable-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-preflight-with-a-forward-slash-plugin-path-records-no-bootstrap-receipt-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-private-temp-root-not-secure-branch-has-no-test-seam-tests",
+@@ -911,10 +931,12 @@
+         "verify-phase:harness/scripts/verify.mjs:pin-retirement-reader-masks-typed-unsafe-layout-inspection-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-revised-native-design-cannot-reach-a-new-advisor-course-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-role-route-preflight-with-self-dispatch-fallback-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-runtime-repairs-print-compact-plans-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-scratch-has-no-retention-and-no-durability-check-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-scratch-must-remain-writable-across-lifecycle-states-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-script-mediated-writes-bypass-protected-test-paths-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-security-close-chain-is-hard-per-calibration-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-security-evidence-is-path-free-and-ids-are-stable-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-security-scanner-failure-provenance-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-semgrep-console-coverage-note-has-no-test-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-semgrep-offline-default-version-check-tests",
+@@ -932,6 +954,7 @@
+         "verify-phase:harness/scripts/verify.mjs:pin-signing-toolchain-readiness-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-source-agent-definition-change-locks-that-agent-until-install-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-stale-approval-repair-names-rebind-approval-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-the-close-runs-once-on-windows-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-three-runner-happy-path-with-two-po-approvals-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-transfer-redaction-alters-digest-bound-files-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-unasked-advisor-export-consent-in-fresh-seed-tests",
+@@ -1034,6 +1057,7 @@
+         "verify-phase:harness/scripts/verify.mjs:project-reset-tests",
+         "verify-phase:harness/scripts/verify.mjs:project-uninstall-contract-tests",
+         "verify-phase:harness/scripts/verify.mjs:project-uninstall-tests",
++        "verify-phase:harness/scripts/verify.mjs:proof-wait-stop-check-tests",
+         "verify-phase:harness/scripts/verify.mjs:protected-baseline-tests",
+         "verify-phase:harness/scripts/verify.mjs:protected-delta-check-tests",
+         "verify-phase:harness/scripts/verify.mjs:protected-test-paths-tests",
+@@ -1179,6 +1203,7 @@
+         "verify-phase:harness/scripts/verify.mjs:shared-pool-occupancy-tests",
+         "verify-phase:harness/scripts/verify.mjs:shell-grammar-capability-placement-tests",
+         "verify-phase:harness/scripts/verify.mjs:shipped-modules-stay-under-the-authority-source-bound-tests",
++        "verify-phase:harness/scripts/verify.mjs:signed-proof-wait-tests",
+         "verify-phase:harness/scripts/verify.mjs:signed-spec-descriptor-tests",
+         "verify-phase:harness/scripts/verify.mjs:signing-ceremony-tests",
+         "verify-phase:harness/scripts/verify.mjs:signing-help-delegation-qualification-tests",
+diff --git a/harness/config/sync-spawn-stdin-baseline.json b/harness/config/sync-spawn-stdin-baseline.json
+index a3ad12736..c090106fe 100644
+--- a/harness/config/sync-spawn-stdin-baseline.json
++++ b/harness/config/sync-spawn-stdin-baseline.json
+@@ -19,12 +19,11 @@
+     "harness/scripts/verify-case-completion-augmentation.mjs": 1,
+     "harness/scripts/verify.mjs": 5,
+     "harness/scripts/wire-dispatch-budget-hook.mjs": 1,
+-    "harness/scripts/wire-slicing-hook.mjs": 3,
++    "harness/scripts/wire-slicing-hook.mjs": 2,
+     "plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs": 1,
+     "plugins/pipeline-core/hooks/antigravity-stop-hook.mjs": 1,
+     "plugins/pipeline-core/hooks/codex-pretool-guard.mjs": 2,
+     "plugins/pipeline-core/hooks/guard-devplan.mjs": 1,
+-    "plugins/pipeline-core/hooks/guard-dispatch.mjs": 1,
+     "plugins/pipeline-core/hooks/guard-git-support.mjs": 1,
+     "plugins/pipeline-core/hooks/guard-git.mjs": 6,
+     "plugins/pipeline-core/hooks/guard-push-part-1.mjs": 12,
+@@ -67,7 +66,7 @@
+     "plugins/pipeline-core/lib/critic-diagnostic-producer.mjs": 1,
+     "plugins/pipeline-core/lib/critic-dispatch-preflight-cli-support.mjs": 4,
+     "plugins/pipeline-core/lib/critic-evidence-carry.mjs": 2,
+-    "plugins/pipeline-core/lib/critic-generic-batch.mjs": 1,
++    "plugins/pipeline-core/lib/critic-generic-batch-read.mjs": 1,
+     "plugins/pipeline-core/lib/critic-lapsed-findings.mjs": 1,
+     "plugins/pipeline-core/lib/critic-packet-checkout.mjs": 1,
+     "plugins/pipeline-core/lib/critic-preflight-observer.mjs": 1,
+@@ -107,7 +106,7 @@
+     "plugins/pipeline-core/lib/passive-read-policy.mjs": 1,
+     "plugins/pipeline-core/lib/pipeline-commit.mjs": 1,
+     "plugins/pipeline-core/lib/pipeline-owned-files.mjs": 1,
+-    "plugins/pipeline-core/lib/pipeline-state-accepted-contract-core.mjs": 3,
++    "plugins/pipeline-core/lib/pipeline-state-accepted-contract-read.mjs": 3,
+     "plugins/pipeline-core/lib/pipeline-state-plan-approval-core.mjs": 5,
+     "plugins/pipeline-core/lib/plan-handoff-readiness.mjs": 1,
+     "plugins/pipeline-core/lib/po-key-directory.mjs": 1,
+@@ -254,7 +253,7 @@
+     "harness/scripts/apply-pending-protected-edits.mjs": 1,
+     "harness/scripts/check-verify-case-completion.mjs": 1,
+     "harness/scripts/guard-grammar-differential.mjs": 1,
+-    "harness/scripts/wire-slicing-hook.mjs": 2,
++    "harness/scripts/wire-slicing-hook.mjs": 1,
+     "plugins/pipeline-core/hooks/antigravity-stop-hook.mjs": 1,
+     "plugins/pipeline-core/hooks/guard-devplan.mjs": 1,
+     "plugins/pipeline-core/hooks/guard-git.mjs": 1,
+diff --git a/plugins/pipeline-core/hooks/native-goldfish-host.mjs b/plugins/pipeline-core/hooks/native-goldfish-host.mjs
+index 206c269bb..7df286fe0 100644
+--- a/plugins/pipeline-core/hooks/native-goldfish-host.mjs
++++ b/plugins/pipeline-core/hooks/native-goldfish-host.mjs
+@@ -231,7 +231,10 @@ function healSentence(reason, entry = null) {
+     // K-34: the commit that moved HEAD is a sibling's host commit whose stop failed afterwards, so its lineage proof never came; waiting cannot help.
+     const named = /sibling ([A-Za-z0-9._:-]{1,128}) commit ([0-9a-f]{7,40})/u.exec(String(entry?.detail?.errorMessage ?? ""));
+     const sibling = named ? `${named[1]} (host commit ${named[2]})` : "a sibling Goldfish";
+-    return ` The cause is native-concurrent-sibling-commit-unrecorded: HEAD was moved by the host commit of ${sibling}, whose own stop then failed before it wrote that commit's lineage proof, so this stop cannot prove the commit and did not wait for it. Recover that sibling first (its stop-failure record names the code; the host commit exists, so its recovery writes only the lost record), then recover this dispatch the same way, onto the advanced HEAD. Heal only while no Goldfish is in flight: node <plugin-root>/scripts/routine-repair.mjs run heal --root <root> --reason "<why>".`;
++    const siblingId = named ? named[1] : "<sibling dispatch id>";
++    // C72 W4-RT3 targeted repairs, named before the registry-wide heal: an unrecorded sibling commit is recovered with goldfish-host-commit-recover (the host commit
++    // exists, so the recovery writes only the lost record), and a sibling whose slice is already settled but whose member stayed armed is released alone.
++    return ` The cause is native-concurrent-sibling-commit-unrecorded: HEAD was moved by the host commit of ${sibling}, whose own stop then failed before it wrote that commit's lineage proof, so this stop cannot prove the commit and did not wait for it. Recover that sibling first (its stop-failure record names the code; the host commit exists, so its recovery writes only the lost record): node <plugin-root>/scripts/goldfish-host-commit-recover.mjs plan --root <root> --dispatch-id ${siblingId} --briefing <briefing file> --handback <hand-back file>. If that sibling's slice is already settled and only its registry member stayed armed, release just that member: node <plugin-root>/scripts/session-authority-repair.mjs retire-settled-members --root <root> --reason "<why>" --dispatch-id ${siblingId}. Then recover this dispatch the same way, onto the advanced HEAD. Heal the whole registry only as the last resort, and only while no Goldfish is in flight: node <plugin-root>/scripts/routine-repair.mjs run heal --root <root> --reason "<why>".`;
+   }
+   return reason === "native-concurrent-unowned-head"
+     ? ` The cause is native-concurrent-unowned-head: HEAD moved without a genuine return of this launch. Heal first: node <plugin-root>/scripts/routine-repair.mjs run heal --root <root> --reason "<why>" (only while no Goldfish is in flight).`
+diff --git a/plugins/pipeline-core/hooks/proof-wait-stop-check.test.mjs b/plugins/pipeline-core/hooks/proof-wait-stop-check.test.mjs
+index 884133bf6..7a62f7323 100644
+--- a/plugins/pipeline-core/hooks/proof-wait-stop-check.test.mjs
++++ b/plugins/pipeline-core/hooks/proof-wait-stop-check.test.mjs
+@@ -225,3 +225,24 @@ test("C72 W2-E (B10): the design-approval and mini-plan printer print the signin
+   assert.match(block, /same turn/u);
+   assert.match(block, /never end the turn without a running wait|identical wait again/u, "the re-issue rule travels with the pair");
+ });
++
++// C72 W6-RC (W5-A follow-up): W5-A made `--proof-request` an accepted alias of `--request` for sign-intent, so a signing command shown with the alias is a pending signature too.
++// The printers keep `--request` (Coordinator decision); the reader of the Stop check accepts both spellings.
++test("C72 W6-RC: a sign-intent command shown with --proof-request is pending exactly like one with --request; a wait after it, a proof on disk and a proof-present result close it", () => {
++  const aliased = (root) => signingText(root).replace(` --request ${REQUEST}`, ` --proof-request ${REQUEST}`);
++  const root = freshRoot();
++  assert.ok(aliased(root).includes("--proof-request"), "fixture uses the alias spelling");
++  const blocked = stop(root, [text(aliased(root))], { sessionId: "alias-1" });
++  assert.equal(blocked.decision, "block", "the alias spelling is a pending signature");
++  assert.ok(blocked.reason.includes(`--proof ${PROOF}`), "the exact proof is named");
++  assert.deepEqual(stop(root, [text(aliased(root)), toolUse(waitFor(root))], { sessionId: "alias-2" }), {}, "a wait after the command passes");
++  assert.equal(stop(root, [toolUse(waitFor(root)), text(aliased(root))], { sessionId: "alias-3" }).decision, "block", "a wait started before the command does not");
++  const present = freshRoot();
++  writeFileSync(join(present, PROOF), `${JSON.stringify({ schema: "pipeline.po-approval-proof.v1" })}\n`);
++  assert.deepEqual(stop(present, [text(aliased(present))], { sessionId: "alias-4" }), {}, "the proof is on disk");
++  const done = freshRoot();
++  assert.deepEqual(stop(done, [text(aliased(done)), toolResult(JSON.stringify({ status: "proof-present", proofPath: PROOF }))], { sessionId: "alias-5" }), {}, "the ceremony finished");
++  const quoted = freshRoot();
++  const shown = `node ${join(quoted, "po-human-approval.mjs")} sign-intent --repo-root ${quoted} '--proof-request' '${REQUEST}'`;
++  assert.equal(stop(quoted, [text(shown)], { sessionId: "alias-6" }).decision, "block", "the quoted (PowerShell) rendering of the alias is read too");
++});
+diff --git a/plugins/pipeline-core/lib/git-null-device-sites.test.mjs b/plugins/pipeline-core/lib/git-null-device-sites.test.mjs
+index 7ba2347dd..7e30df528 100644
+--- a/plugins/pipeline-core/lib/git-null-device-sites.test.mjs
++++ b/plugins/pipeline-core/lib/git-null-device-sites.test.mjs
+@@ -12,7 +12,8 @@ import { fileURLToPath } from "node:url";
+ import { GIT_NULL_DEVICE } from "./git-null-device.mjs";
+ import { courseGitBytes } from "./critic-verify-lifecycle.mjs";
+ 
+-const MODULES = ["calibration-verify-commit-transition.mjs", "critic-verify-lifecycle.mjs"];
++// C72 W6-DC1: courseGitBytes (the one git site of the lifecycle module) moved verbatim to the read module; critic-verify-lifecycle.mjs re-exports it.
++const MODULES = ["calibration-verify-commit-transition.mjs", "critic-verify-lifecycle-read.mjs"];
+ 
+ // Stable case ids, in registration order; never renumbered (append new cases at the end).
+ const cases = [];
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-a.mjs b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-a.mjs
+index 237a99a1d..59bb5e830 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-a.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-a.mjs
+@@ -160,6 +160,7 @@ export const KERNEL_PATHS_A = Object.freeze([
+   "plugins/pipeline-core/lib/worktree-lifecycle-cleanup.mjs",
+   "plugins/pipeline-core/lib/worktree-lifecycle-custody.mjs",
+   "plugins/pipeline-core/lib/worktree-lifecycle-support.mjs",
++  "plugins/pipeline-core/lib/worktree-discovery-read.mjs", // C72 W6-DC2: the write-free home of discoverRepository; worktree-lifecycle-support.mjs imports it
+   // Candidate 33 (L3-critic): the lib files that the critic scripts' shared code moved into, imported by kernel-listed critic and close modules.
+   "plugins/pipeline-core/lib/critic-session-result.mjs",
+   "plugins/pipeline-core/lib/critic-packet-checkout.mjs",
+@@ -173,7 +174,7 @@ export const KERNEL_PATHS_A = Object.freeze([
+   "plugins/pipeline-core/scripts/security-adapters/osv-scanner.mjs",
+   "plugins/pipeline-core/scripts/security-adapters/semgrep.mjs",
+   // Candidate 33 (kernel-closure S2): the planner of the settled pending states, split out of lib/routine-repair.mjs so that the kernel file
+-  // lib/native-goldfish-host-state.mjs imports a leaf with only `node:` imports; routine-repair.mjs itself stays outside the kernel.
++  // lib/native-goldfish-host-state.mjs imports a leaf with only `node:` imports; routine-repair.mjs stayed outside the kernel until C72 (W4-RT3), when session-authority-repair.mjs began to import it; it is listed in the -b file.
+   "plugins/pipeline-core/lib/settled-pending-plan.mjs",
+   // Candidate 33 (L3-arch): the implementations that the kernel-listed architecture scripts now import from lib (the scripts keep every export and their CLI).
+   "plugins/pipeline-core/lib/architecture-module-inventory.mjs",
+@@ -456,6 +457,7 @@ export const KERNEL_PATHS_A = Object.freeze([
+   // could rewrite any delegate could change the decision or evidence while
+   // leaving the importing kernel byte-for-byte intact.
+   "plugins/pipeline-core/lib/dispatch-budget-binding.mjs",
++  "plugins/pipeline-core/lib/dispatch-budget-binding-read.mjs", // C72 W6-DC2: the write-free home of the budget binding reads; dispatch-budget-binding.mjs and guard-dispatch-budget-core.mjs import it
+   "plugins/pipeline-core/lib/dispatch-policy.mjs",
+   "plugins/pipeline-core/lib/governance-hgo-consumption-action.mjs",
+   "plugins/pipeline-core/lib/governance-hgo-consumption-source.mjs",
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs
+index dd615566a..0a6d64d8a 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs
+@@ -35,6 +35,7 @@ export const KERNEL_PATHS_B = Object.freeze([
+   "plugins/pipeline-core/lib/critic-review-lineage.mjs",
+   "plugins/pipeline-core/lib/critic-review-lineage-core.mjs",
+   "plugins/pipeline-core/lib/critic-verify-lifecycle.mjs",
++  "plugins/pipeline-core/lib/critic-verify-lifecycle-read.mjs", // C72 W6-DC1: the write-free home of the consumed-course readers critic-verify-lifecycle.mjs and critic-review-lineage.mjs import
+   "plugins/pipeline-core/lib/critic-evidence-carry.mjs",
+   "plugins/pipeline-core/lib/administration-documentation-paths.mjs",
+   "plugins/pipeline-core/lib/feature-close-audit-receipt.mjs",
+@@ -273,6 +274,7 @@ export const KERNEL_PATHS_B = Object.freeze([
+   "plugins/pipeline-core/lib/guard/scratch-script-write-scan.mjs",
+   "plugins/pipeline-core/lib/critic-zone.mjs",
+   "plugins/pipeline-core/lib/hardened-private-directory.mjs",
++  "plugins/pipeline-core/lib/hardened-read-only-fd.mjs", // C72 W6-DC2: the one read-only open (O_RDONLY|O_NOFOLLOW), proven by GST33c; guard-dispatch-budget-core.mjs imports it
+   "plugins/pipeline-core/lib/hook-currentness.mjs",
+   // Candidate 29e (ADR-0103, GMWKC01): the toolchain preflight imports the Trivy adapter's trigger rule and the Trivy readiness probe.
+   "plugins/pipeline-core/scripts/security-adapters/trivy.mjs",
+@@ -336,10 +338,12 @@ export const KERNEL_PATHS_B = Object.freeze([
+   "plugins/pipeline-core/lib/consumer-release.mjs",
+   "plugins/pipeline-core/lib/critic-diagnostic-producer.mjs",
+   "plugins/pipeline-core/lib/critic-generic-batch.mjs",
++  "plugins/pipeline-core/lib/critic-generic-batch-read.mjs", // C72 W6-DC1: critic-generic-batch.mjs and critic-generic-batch-support.mjs import it
+   "plugins/pipeline-core/lib/critic-verify-readiness.mjs",
+   "plugins/pipeline-core/lib/darwin-native-process-observer.mjs",
+   "plugins/pipeline-core/lib/design-decision-bindings.mjs",
+   "plugins/pipeline-core/lib/dispatch-budget-launch-observation.mjs",
++  "plugins/pipeline-core/lib/dispatch-budget-launch-observation-read.mjs", // C72 W6-DC2: dispatch-budget-launch-observation.mjs imports it
+   "plugins/pipeline-core/lib/doc-reader-documentation-snapshot.mjs",
+   "plugins/pipeline-core/lib/doc-reader-plan-scope.mjs",
+   "plugins/pipeline-core/lib/historical-fresh-review-admission.mjs",
+@@ -440,6 +444,7 @@ export const KERNEL_PATHS_B = Object.freeze([
+   // Candidate 33 (PS second cut): the accepted-delivery-contract reader, the plan-approval observer and the critic accepted-contract implementation live in lib/ and the kernel-listed script and facade import them.
+   "plugins/pipeline-core/lib/critic-accepted-contract-core.mjs",
+   "plugins/pipeline-core/lib/pipeline-state-accepted-contract-core.mjs",
++  "plugins/pipeline-core/lib/pipeline-state-accepted-contract-read.mjs", // C72 W6-DC2: pipeline-state-accepted-contract-core.mjs imports it
+   "plugins/pipeline-core/lib/pipeline-state-plan-approval-core.mjs",
+   // Candidate 33 (trust-anchor slice 1, ADR-0108): the leaf owner slot of the state-authority write seam; the kernel-listed facade scripts/pipeline-state.mjs claims it at load and lib/onboarding-continuity.mjs starts the sanctioned State run through it.
+   "plugins/pipeline-core/lib/pipeline-state-authority-owner-slot.mjs",
+@@ -620,4 +625,13 @@ export const KERNEL_PATHS_B = Object.freeze([
+   "plugins/pipeline-core/lib/accepted-candidate-follow-up.mjs",
+   "plugins/pipeline-core/lib/close-acceptance-record-read.mjs",
+   "plugins/pipeline-core/lib/critic-export-receipt-read.mjs",
++  // Candidate 72 (W6-RC kernel-closure repair, GMWKC01): first-party modules that kernel files import since the C72 chain. Importer in brackets.
++  "plugins/pipeline-core/lib/critic-briefing-build.mjs", // session-critic-finalizer.mjs (script)
++  "plugins/pipeline-core/lib/spec-risk-trace.mjs", // critic-briefing-build.mjs
++  "plugins/pipeline-core/lib/agy-native-goldfish.mjs", // dispatch-record-write.mjs (script)
++  "plugins/pipeline-core/lib/windows-worktree-hardening.mjs", // agy-native-goldfish.mjs (dynamic edge, recordNativeChildWorktree)
++  "plugins/pipeline-core/lib/session-power-address-repair.mjs", // pipeline-start-preflight-observe-core.mjs
++  "plugins/pipeline-core/lib/architecture-boundary-module-pairs.mjs", // gate-definition-changes.mjs, protected-test-paths-core.mjs, pipeline-state-c34-14.mjs, architecture-boundary-check.mjs
++  "plugins/pipeline-core/scripts/session-authority-repair.mjs", // pipeline-state-c34-14.mjs
++  "plugins/pipeline-core/lib/routine-repair.mjs", // session-authority-repair.mjs
+ ]);
+diff --git a/plugins/pipeline-core/lib/guard/po-commands.mjs b/plugins/pipeline-core/lib/guard/po-commands.mjs
+index 6427757ab..a0a3de937 100644
+--- a/plugins/pipeline-core/lib/guard/po-commands.mjs
++++ b/plugins/pipeline-core/lib/guard/po-commands.mjs
+@@ -347,7 +347,8 @@ export function claudeProofWaitVisibilityRefusal({ input, command, root, toolNam
+ // A proof is "shown" (command in text, no wait yet) or "waited" (a wait was started after the showing and was not refused). Showing the same command again after the wait (the sanctioned final repeat of the sentence) keeps "waited";
+ // only a `"status":"proof-present"` result closes the ceremony. A wait whose tool result is an error or a guard refusal (the D1 class: refused, then the turn ended) does not count and puts the proof back to "shown".
+ // The quote characters allowed between a flag and its value cover the PowerShell rendering (`'--request' '<path>'`) of the copy-safe command, whose text the reader resolves into one line.
+-const SIGN_INTENT_REQUEST = /sign-intent\b[^\n]*?--request["']?\s+["']?([^\s"']+)["']?/gu;
++// C72 W6-RC (W5-A alias): `--proof-request` is accepted by sign-intent as a spelling of `--request`, so both flag names are read; the printers still print `--request`.
++const SIGN_INTENT_REQUEST = /sign-intent\b[^\n]*?--(?:proof-)?request["']?\s+["']?([^\s"']+)["']?/gu;
+ const SIGN_INTENT_DIGEST = /sign-intent\b[^\n]*?--intent-sha256["']?\s+["']?([a-f0-9]{64})["']?/gu;
+ const WAIT_PROOF_FLAG = /--proof\s+(?:"([^"]+)"|'([^']+)'|(\S+))/gu;
+ const REFUSED_RESULT = /BLOCKED \(guard-|\bGUARD-[A-Z-]+\b/u;
+diff --git a/plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs b/plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs
+index a311b2b68..915105065 100644
+--- a/plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs
++++ b/plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs
+@@ -24,8 +24,9 @@ const quote = (word) => `'${String(word).replaceAll("'", "'\\''")}'`;
+  * F9 (candidate 19): the filename-filter forms the grammar admits for `rg -g`/`--glob`, as one sentence the refusal prints. It is
+  * prose only; the grammar (`isBoundedFilenameFilter`) stays the single authority, and the helper below asks it rather than copying it.
+  */
+-export const GLOB_FORM_HINT = "a filename filter admits only `*.ext`, `*.test.ext`, `**/*.ext` or a multi-dot extension such as `*.d.ts`; "
+-  + "to select files by name, list them with `rg --files <dir>` and narrow with `| rg <name>`";
++export const GLOB_FORM_HINT = "a filename filter admits `*.ext`, `*.test.ext`, `**/*.ext`, a multi-dot extension such as `*.d.ts`, or a bounded stem glob such as `0*.md` "
++  + "(letters, digits, `_` and `-` around one to three `*`, then an extension); "
++  + "to select files by any other name, list them with `rg --files <dir>` and narrow with `| rg <name>`";
+ 
+ /**
+  * Names an `rg` glob value that is the whole reason a single read command falls outside the grammar: the command is refused as written
+diff --git a/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs b/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
+index df78b7ff9..81adce123 100644
+--- a/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
++++ b/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
+@@ -664,3 +664,15 @@ test("RCD31 (C71 K): every PowerShell grammar refusal renders a non-empty retryA
+     assert.equal(action.mutation, /^(?:new-item|set-content|add-content)$/iu.test(action.executable), `${command}: the mutation flag tells the truth`);
+   }
+ });
++
++// C72 W6-RC (W4-G3 follow-up): the sentence a glob refusal prints must be true. W4-G3 admits a bounded stem glob (`0*.md`) beside `*.ext`, so a hint that says the filter
++// "admits only `*.ext`..." sends the reader away from a form the grammar accepts. RCD11 compares the printed sentence with the constant, so it needs no restating.
++test("RCD32 (C72 W6-RC): the glob-form hint names the bounded stem glob and no longer claims the filter admits only the extension forms", () => {
++  assert.doesNotMatch(GLOB_FORM_HINT, /admits only/u, "the hint does not claim an exclusive list");
++  assert.match(GLOB_FORM_HINT, /`0\*\.md`/u, "the hint names a stem glob");
++  for (const form of ["*.md", "*.test.mjs", "**/*.md", "*.d.ts", "0*.md", "**/0*.md"]) {
++    assert.equal(isReadOnlyDiagnosticCommand(`rg --files docs -g '${form}'`, root), true, `${form} is admitted, as the hint says`);
++  }
++  assert.equal(firstUnadmittedGlobValue("rg --files docs -g '0*.md'", root), null, "a stem glob is not named as unadmitted");
++  assert.equal(firstUnadmittedGlobValue("rg --files docs -g 'w130*'", root), "w130*", "a stem without an extension stays named");
++});
+diff --git a/plugins/pipeline-core/lib/routine-repair.mjs b/plugins/pipeline-core/lib/routine-repair.mjs
+index 320113434..a0b196695 100644
+--- a/plugins/pipeline-core/lib/routine-repair.mjs
++++ b/plugins/pipeline-core/lib/routine-repair.mjs
+@@ -280,10 +280,21 @@ export function retireDispatchMember({ root, dispatchId, reason, spawn = bounded
+     return { status: "refused", reason: short(json?.reason ?? (run.stderr || "the retire reported nothing readable")), ...(typeof json?.code === "string" ? { code: json.code } : {}), ...(typeof json?.repair === "string" ? { repair: json.repair.slice(0, 400) } : {}) };
+   } catch (error) { return { status: "refused", reason: short(error) }; }
+ }
+-function boundedSpawn(script, args, cwd) {
+-  const r = spawnSync(process.execPath, [script, ...args], { cwd, encoding: "utf8", shell: false, maxBuffer: 1 << 26, timeout: 120_000 });
++/**
++ * C72 W6-RC (kernel closure): the ONE spawn of this module. It only starts one of the three scripts named by the constants above (anything else is refused), and
++ * `script` starts as the session-authority-repair constant so the kernel-closure scan can trace the site to a `fileURLToPath(new URL(...))` constant. The scan
++ * follows one constant per site: the slice-queue and continuity-owner-route scripts are NOT in the kernel closure (slice-queue.mjs reaches dispatch-briefing.mjs).
++ */
++function spawnClosedScript(target, args, options) {
++  if (target !== SAR && target !== SLICE_QUEUE && target !== OWNER_ROUTE) throw new Error("routine-repair spawns only session-authority-repair, slice-queue and continuity-owner-route");
++  let script = SAR;
++  if (target !== SAR) script = target;
++  const r = spawnSync(process.execPath, [script, ...args], { ...options, encoding: "utf8", shell: false, maxBuffer: 1 << 26 });
+   return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+ }
++function boundedSpawn(target, args, cwd) {
++  return spawnClosedScript(target, args, { cwd, timeout: 120_000 });
++}
+ 
+ /**
+  * C67-TN2 (toil T37), pure: the dispatch records with NO owner claim (`no-owner-claim`, judged unjudgeable for ever, counted as running by
+@@ -324,9 +335,8 @@ const moveAsideNext = () => `node ${fileURLToPath(new URL("../scripts/routine-re
+ 
+ const parseJson = (stdout) => { try { return JSON.parse(String(stdout).trim().split("\n").filter(Boolean).pop()); } catch { return null; } };
+ 
+-function defaultSpawn(script, args, cwd) {
+-  const r = spawnSync(process.execPath, [script, ...args], { cwd, encoding: "utf8", shell: false, maxBuffer: 1 << 26 });
+-  return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
++function defaultSpawn(target, args, cwd) {
++  return spawnClosedScript(target, args, { cwd });
+ }
+ 
+ function commonDirOf(root) {
+diff --git a/plugins/pipeline-core/lib/trivy-baseline.test.mjs b/plugins/pipeline-core/lib/trivy-baseline.test.mjs
+index 2f29f1f49..22151d387 100644
+--- a/plugins/pipeline-core/lib/trivy-baseline.test.mjs
++++ b/plugins/pipeline-core/lib/trivy-baseline.test.mjs
+@@ -72,9 +72,11 @@ function fakeScanner(name, body) {
+ const FAKE_ENV = {
+   PIPELINE_GITLEAKS_PATH: fakeScanner("gitleaks-clean", `import { writeFileSync } from "node:fs"; const a = process.argv.slice(2); writeFileSync(a[a.indexOf("--report-path") + 1], "[]");\n`),
+   PIPELINE_OSV_SCANNER_PATH: fakeScanner("osv-clean", `if (process.argv.includes("--version")) { process.stdout.write("osv-scanner version: 2.0.3\\n"); process.exit(0); }\nprocess.stdout.write(JSON.stringify({ results: [] }));\n`),
++  // C72 W6-RC (W3-CL2 follow-up, as W3-SEC2 did for the snapshot suite): the plan also requires SAST (cap.sast), so Semgrep runs a clean fake instead of staying disabled.
++  PIPELINE_SEMGREP_PATH: fakeScanner("semgrep-clean", `process.stdout.write(JSON.stringify({ results: [] }));\n`),
+ };
+ const trustFakesElseDefault = (path, ...rest) => (typeof path === "string" && path.startsWith(FAKE_BIN) ? { ok: true, path } : assessTrustedExecutablePath(path, ...rest));
+-const MANIFEST = "schema: pipeline.manifest.v0\n\ngates:\n  security:\n    mode: blocking\n    type: automated\n\nsecurity:\n  scanners:\n    gitleaks:\n      enabled: true\n    osv-scanner:\n      enabled: true\n    semgrep:\n      enabled: false\n    license-check:\n      enabled: false\n";
++const MANIFEST = "schema: pipeline.manifest.v0\n\ngates:\n  security:\n    mode: blocking\n    type: automated\n\nsecurity:\n  scanners:\n    gitleaks:\n      enabled: true\n    osv-scanner:\n      enabled: true\n    semgrep:\n      enabled: true\n    license-check:\n      enabled: false\n";
+ 
+ test("the real chain: no trigger file is not applicable; an older Trivy finding is listed and does not block; a new one blocks; no feature means all block", { skip: trivyAvailable ? false : "trivy is not installed" }, async () => {
+   const root = mkdtempSync(join(tmpdir(), "trivy-baseline-"));
+diff --git a/plugins/pipeline-core/reader-inputs/product-capability-inventory.json b/plugins/pipeline-core/reader-inputs/product-capability-inventory.json
+index d3d13015c..3dcac31a1 100644
+--- a/plugins/pipeline-core/reader-inputs/product-capability-inventory.json
++++ b/plugins/pipeline-core/reader-inputs/product-capability-inventory.json
+@@ -48,9 +48,11 @@
+         "hook:plugins/pipeline-core/hooks/hooks.json:SessionStart:startup|resume|clear:node \"${CLAUDE_PLUGIN_ROOT}/hooks/codex-session-start-hint.mjs\" --runner claude",
+         "hook:plugins/pipeline-core/hooks/hooks.json:SessionStart:startup|resume|clear:node \"${CLAUDE_PLUGIN_ROOT}/hooks/setup-check.mjs\"",
+         "hook:plugins/pipeline-core/hooks/hooks.json:SessionStart:startup|resume|clear:node \"${CLAUDE_PLUGIN_ROOT}/hooks/staleness-check.mjs\"",
++        "hook:plugins/pipeline-core/hooks/hooks.json:Stop::node \"${CLAUDE_PLUGIN_ROOT}/hooks/proof-wait-stop-check.mjs\"",
+         "hook:plugins/pipeline-core/hooks/hooks.json:Stop::node \"${CLAUDE_PLUGIN_ROOT}/hooks/publication-readback-stop.mjs\"",
+         "hook:plugins/pipeline-core/hooks/hooks.json:Stop::node \"${CLAUDE_PLUGIN_ROOT}/hooks/stop-suggest.mjs\"",
+         "hook:plugins/pipeline-core/hooks/hooks.json:SubagentStart::node \"${CLAUDE_PLUGIN_ROOT}/hooks/subagent-start-receipt.mjs\"",
++        "hook:plugins/pipeline-core/hooks/hooks.json:SubagentStop::node \"${CLAUDE_PLUGIN_ROOT}/hooks/critic-verdict-stop-check.mjs\"",
+         "hook:plugins/pipeline-core/hooks/hooks.json:SubagentStop::node \"${CLAUDE_PLUGIN_ROOT}/hooks/native-goldfish-host.mjs\" --runner claude",
+         "hook:plugins/pipeline-core/hooks/hooks.json:UserPromptSubmit::node \"${CLAUDE_PLUGIN_ROOT}/hooks/claude-intake-prompt-capture.mjs\"",
+         "verify-phase:harness/scripts/verify.mjs:claude-native-capture-entry-tests",
+@@ -138,6 +140,7 @@
+         "hook:plugins/pipeline-core/hooks/codex-hooks.json:PreToolUse:spawn_agent|update_plan:node \"${PLUGIN_ROOT}/hooks/codex-slicing-hint.mjs\" PreToolUse",
+         "hook:plugins/pipeline-core/hooks/codex-hooks.json:PreToolUse:wait_agent:node \"${PLUGIN_ROOT}/hooks/codex-pretool-guard.mjs\"",
+         "hook:plugins/pipeline-core/hooks/codex-hooks.json:SessionStart:startup|resume|clear|compact:node \"${PLUGIN_ROOT}/hooks/codex-session-start-hint.mjs\" --runner codex",
++        "hook:plugins/pipeline-core/hooks/codex-hooks.json:Stop::node \"${PLUGIN_ROOT}/hooks/proof-wait-stop-check.mjs\" --runner codex",
+         "hook:plugins/pipeline-core/hooks/codex-hooks.json:Stop::node \"${PLUGIN_ROOT}/hooks/publication-readback-stop.mjs\"",
+         "hook:plugins/pipeline-core/hooks/codex-hooks.json:SubagentStart::node \"${PLUGIN_ROOT}/hooks/codex-slicing-hint.mjs\" SubagentStart",
+         "hook:plugins/pipeline-core/hooks/codex-hooks.json:SubagentStart::node \"${PLUGIN_ROOT}/hooks/native-goldfish-host.mjs\" --runner codex",
+@@ -233,6 +236,7 @@
+         "verify-phase:harness/scripts/verify.mjs:agy-host-observed-store-tests",
+         "verify-phase:harness/scripts/verify.mjs:agy-item-delivery-tests",
+         "verify-phase:harness/scripts/verify.mjs:agy-native-implementation-admission-tests",
++        "verify-phase:harness/scripts/verify.mjs:agy-native-integrate-tests",
+         "verify-phase:harness/scripts/verify.mjs:agy-session-authority-tests",
+         "verify-phase:harness/scripts/verify.mjs:agy-session-consent-tests",
+         "verify-phase:harness/scripts/verify.mjs:agy-session-dispatch-tests",
+@@ -408,6 +412,7 @@
+         "verify-phase:harness/scripts/verify.mjs:critic-split-merge-repair-tests",
+         "verify-phase:harness/scripts/verify.mjs:critic-split-weight-tests",
+         "verify-phase:harness/scripts/verify.mjs:critic-t1-po-override-tests",
++        "verify-phase:harness/scripts/verify.mjs:critic-verdict-stop-check-tests",
+         "verify-phase:harness/scripts/verify.mjs:critic-verify-lifecycle-route-tests",
+         "verify-phase:harness/scripts/verify.mjs:critic-verify-lifecycle-tests",
+         "verify-phase:harness/scripts/verify.mjs:critic-zone-tests",
+@@ -741,6 +746,10 @@
+         "verify-phase:harness/scripts/verify.mjs:phoenix-authority-revision-installed-package-tests",
+         "verify-phase:harness/scripts/verify.mjs:phoenix-governance-threat-model-tests",
+         "verify-phase:harness/scripts/verify.mjs:physical-scratch-boundary-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-a-critic-writes-only-its-own-verdict-path-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-a-designed-dependency-is-admitted-by-module-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-a-host-commit-carries-only-its-own-red-evidence-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-a-proof-path-compares-by-meaning-on-windows-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-a-read-only-probe-can-dump-the-process-environment-into-a-transcript-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-acceptance-criteria-are-examined-as-whole-user-journeys-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-advertised-git-to-head-pipeline-is-refused-tests",
+@@ -753,14 +762,18 @@
+         "verify-phase:harness/scripts/verify.mjs:pin-agy-el01-write-authorization-gap-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-agy-imported-plugin-snapshot-shadows-registered-plugin-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-agy-managed-copy-first-start-lacks-attestation-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-an-accepted-residual-carries-along-its-finding-lineage-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-antigravity-branch-start-ignores-the-pipeline-state-file-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-antigravity-design-phase-scripts-refused-in-draft-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-antigravity-global-refresh-recovers-and-installs-a-runner-view-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-antigravity-native-goldfish-dispatch-needs-consent-and-has-no-parent-binding-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-antigravity-refresh-validates-the-source-before-retiring-the-managed-copy-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-approval-bound-design-package-lives-in-an-ignored-directory-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-approval-verification-demands-head-equals-candidate-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-approve-plan-materializes-the-chosen-adrs-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-approved-lifecycle-state-refuses-its-own-recovery-and-backlog-writes-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-auto-install-pre-push-hook-with-the-plugin-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-batch-dispatch-preparation-prepares-every-package-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-bootstrap-should-refresh-hooks-when-the-plugin-updated-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-bounded-reader-terminal-binding-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-brownfield-implementation-entry-demands-a-greenfield-design-block-tests",
+@@ -792,9 +805,12 @@
+         "verify-phase:harness/scripts/verify.mjs:pin-configure-verify-output-lacks-a-walkable-commit-route-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-consumer-approved-plan-reaches-the-first-item-host-commit-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-consumer-spec-criterion-binds-the-first-item-delivery-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-critic-briefing-commands-are-admitted-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-critic-cannot-complete-a-security-review-under-the-dispatch-budget-guard-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-critic-course-consumer-chain-walk-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-critic-receipt-carries-the-loaded-ruleset-id-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-critic-round-cap-and-delta-scope-are-not-enforced-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-critic-round-recovery-walks-the-real-chain-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-critic-scratch-notes-write-is-refused-again-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-cross-runner-chat-intake-reference-needs-host-capture-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-declared-product-criteria-need-matching-acceptance-evidence-tests",
+@@ -862,8 +878,10 @@
+         "verify-phase:harness/scripts/verify.mjs:pin-hgo-dead-owner-audit-lock-permanently-ambiguous-on-windows-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-hgo-patch-preflight-before-signature-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-hgo-stale-capability-shadows-current-authorization-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-hidden-push-shapes-are-refused-on-every-runner-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-host-crash-during-verify-leaves-a-descriptor-no-recovery-verb-can-clear-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-implementation-without-dispatch-escapes-review-coverage-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-in-project-searches-with-file-filters-are-admitted-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-installed-design-trailer-example-is-rejected-by-git-guard-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-kernel-closure-check-masks-violations-after-the-first-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-lifecycle-coordination-commands-refused-as-implementation-writes-tests",
+@@ -885,11 +903,13 @@
+         "verify-phase:harness/scripts/verify.mjs:pin-opus-critic-only-batched-for-architecture-and-security-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-orphan-descriptor-recovery-never-offers-the-running-session-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-outside-root-read-label-skips-option-value-file-tokens-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-parallel-host-commits-carry-their-own-red-evidence-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-parallel-work-in-one-checkout-is-unsafe-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-passive-read-policy-admits-uncovered-credential-files-and-rg-follow-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-pipeline-hooks-act-in-repositories-that-never-opted-in-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-plan-submission-must-not-require-separate-po-approval-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-powershell-bypasses-onboarding-read-boundary-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-powershell-cmdlets-follow-the-posix-lanes-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-preflight-hides-the-git-error-behind-gs-git-unavailable-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-preflight-with-a-forward-slash-plugin-path-records-no-bootstrap-receipt-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-private-temp-root-not-secure-branch-has-no-test-seam-tests",
+@@ -911,10 +931,12 @@
+         "verify-phase:harness/scripts/verify.mjs:pin-retirement-reader-masks-typed-unsafe-layout-inspection-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-revised-native-design-cannot-reach-a-new-advisor-course-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-role-route-preflight-with-self-dispatch-fallback-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-runtime-repairs-print-compact-plans-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-scratch-has-no-retention-and-no-durability-check-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-scratch-must-remain-writable-across-lifecycle-states-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-script-mediated-writes-bypass-protected-test-paths-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-security-close-chain-is-hard-per-calibration-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-security-evidence-is-path-free-and-ids-are-stable-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-security-scanner-failure-provenance-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-semgrep-console-coverage-note-has-no-test-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-semgrep-offline-default-version-check-tests",
+@@ -932,6 +954,7 @@
+         "verify-phase:harness/scripts/verify.mjs:pin-signing-toolchain-readiness-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-source-agent-definition-change-locks-that-agent-until-install-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-stale-approval-repair-names-rebind-approval-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-the-close-runs-once-on-windows-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-three-runner-happy-path-with-two-po-approvals-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-transfer-redaction-alters-digest-bound-files-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-unasked-advisor-export-consent-in-fresh-seed-tests",
+@@ -1034,6 +1057,7 @@
+         "verify-phase:harness/scripts/verify.mjs:project-reset-tests",
+         "verify-phase:harness/scripts/verify.mjs:project-uninstall-contract-tests",
+         "verify-phase:harness/scripts/verify.mjs:project-uninstall-tests",
++        "verify-phase:harness/scripts/verify.mjs:proof-wait-stop-check-tests",
+         "verify-phase:harness/scripts/verify.mjs:protected-baseline-tests",
+         "verify-phase:harness/scripts/verify.mjs:protected-delta-check-tests",
+         "verify-phase:harness/scripts/verify.mjs:protected-test-paths-tests",
+@@ -1179,6 +1203,7 @@
+         "verify-phase:harness/scripts/verify.mjs:shared-pool-occupancy-tests",
+         "verify-phase:harness/scripts/verify.mjs:shell-grammar-capability-placement-tests",
+         "verify-phase:harness/scripts/verify.mjs:shipped-modules-stay-under-the-authority-source-bound-tests",
++        "verify-phase:harness/scripts/verify.mjs:signed-proof-wait-tests",
+         "verify-phase:harness/scripts/verify.mjs:signed-spec-descriptor-tests",
+         "verify-phase:harness/scripts/verify.mjs:signing-ceremony-tests",
+         "verify-phase:harness/scripts/verify.mjs:signing-help-delegation-qualification-tests",
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md b/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md
+index 3e43e6fd5..e083c3452 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md
+@@ -61,6 +61,15 @@ host directive into the complete six-field Goldfish briefing. Keep unused
+ runner examples out of the dispatched message so hook preparation sees one
+ unambiguous marker.
+ 
++A Codex coordinator that waits for a command it knows is slow (a test suite, a
++security or analysis scan, a Verify run) starts it with a longer first yield:
++pass a large `yield_time_ms` to `exec_command` (several minutes, up to the
++command's own bound) so the first read returns when the command ends or the
++yield runs out. It does not poll such a command every second with
++`write_stdin`: each poll costs a turn and prints nothing new. After the first
++yield, read the output once, say what is still running, and yield for as long
++again; a short yield stays right for a command expected to finish in seconds.
++
+ A feature's implementation is incomplete until the `critic-review` skill has
+ dispatched a Critic review and returned a result, whether pass or documented
+ fail-then-fix. This applies in consuming projects. After applicable plan and
+diff --git a/scripts/hook-bench.mjs b/scripts/hook-bench.mjs
+index 347b49b7e..426e421e9 100644
+--- a/scripts/hook-bench.mjs
++++ b/scripts/hook-bench.mjs
+@@ -24,6 +24,7 @@ import { spawnSync } from "node:child_process";
+ import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync, existsSync } from "node:fs";
+ import { join, resolve } from "node:path";
+ import { pathToFileURL } from "node:url";
++import { spawnSyncClosed } from "../plugins/pipeline-core/lib/sync-process.mjs";
+ 
+ const dispatchMode = process.argv.includes("--dispatch");
+ const [pluginArg, projectArg, runsArg] = process.argv.slice(2).filter((arg) => arg !== "--dispatch");
+@@ -59,9 +60,9 @@ if (process.platform === "win32") {
+   const probe = join(work, "ctime-probe.txt");
+   writeFileSync(probe, "probe\n");
+   const before = statSync(probe, { bigint: true });
+-  spawnSync("icacls", [probe, "/grant", "*S-1-5-32-545:(R)"], { windowsHide: true });
++  spawnSyncClosed("icacls", [probe, "/grant", "*S-1-5-32-545:(R)"], { windowsHide: true });
+   const after = statSync(probe, { bigint: true });
+-  spawnSync("icacls", [probe, "/remove:g", "*S-1-5-32-545"], { windowsHide: true });
++  spawnSyncClosed("icacls", [probe, "/remove:g", "*S-1-5-32-545"], { windowsHide: true });
+   const reverted = statSync(probe, { bigint: true });
+   console.log(`ctime probe: ACL grant moved ctime: ${after.ctimeNs !== before.ctimeNs}; ACL removal moved ctime: ${reverted.ctimeNs !== after.ctimeNs}; mtime unchanged: ${reverted.mtimeNs === before.mtimeNs}; ino stable: ${reverted.ino === before.ino}`);
+   rmSync(probe, { force: true });
+@@ -82,7 +83,7 @@ for (const [tool, input] of Object.entries(samples)) {
+         const traceFile = join(work, `trace-${tool}-${i}.jsonl`);
+         rmSync(traceFile, { force: true });
+         const env = { ...baseEnv, PIPELINE_AUTHORITY_TRACE: "1", PIPELINE_AUTHORITY_TRACE_FILE: traceFile, NODE_OPTIONS: `--import ${preload}` };
+-        const { ms, r } = time(() => spawnSync(process.execPath, [join(pluginRoot, match[1]), ...args], { input: payload, env, cwd: projectDir, encoding: "utf8" }));
++        const { ms, r } = time(() => spawnSyncClosed(process.execPath, [join(pluginRoot, match[1]), ...args], { input: payload, outputThroughFiles: true, env, cwd: projectDir, encoding: "utf8" }));
+         times.push(ms); exit = r.status;
+         const last = existsSync(traceFile) ? readFileSync(traceFile, "utf8").split("\n").filter((l) => l.includes("hook-authority-trace.v1")).at(-1) : undefined;
+         const trace = last ? JSON.parse(last) : null;
+@@ -105,7 +106,7 @@ if (dispatchMode) {
+     const commands = hooks.filter((group) => new RegExp(`^(${group.matcher})$`, "u").test(tool)).flatMap((group) => group.hooks)
+       .map((hook) => /node\s+"\$\{CLAUDE_PLUGIN_ROOT\}\/([^"]+)"(.*)$/u.exec(hook.command)).filter(Boolean)
+       .map((match) => [join(pluginRoot, match[1]), ...(match[2].trim() === "" ? [] : match[2].trim().split(/\s+/u))]);
+-    const run = (args) => time(() => spawnSync(process.execPath, args, { input: payload, env: baseEnv, cwd: projectDir, encoding: "utf8" }));
++    const run = (args) => time(() => spawnSyncClosed(process.execPath, args, { input: payload, outputThroughFiles: true, env: baseEnv, cwd: projectDir, encoding: "utf8" }));
+     const separate = []; const together = []; let separateExit = null; let dispatcherExit = null;
+     for (let i = 0; i < runs; i += 1) {
+       const each = commands.map((args) => run(args));
+diff --git a/scripts/receipt-ctime-bench.mjs b/scripts/receipt-ctime-bench.mjs
+index 670b7c0ad..4a2582067 100644
+--- a/scripts/receipt-ctime-bench.mjs
++++ b/scripts/receipt-ctime-bench.mjs
+@@ -11,10 +11,10 @@
+  * Output: one line per operation and object (ctimeNs before and after), then a summary; paste it into the follow-up that flips the constant.
+  * Exit code: 0 every row MOVED; 1 a row UNCHANGED or NOT-RUN (keep the receipt off); 2 not native Windows (nothing measured).
+  */
+-import { spawnSync } from "node:child_process";
+ import { lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
++import { spawnSyncClosed } from "../plugins/pipeline-core/lib/sync-process.mjs";
+ 
+ if (process.platform !== "win32") {
+   console.log("receipt-ctime-bench: not native Windows; nothing was measured (exit 2)");
+@@ -25,7 +25,7 @@ const keep = process.argv.includes("--keep");
+ const EVERYONE = "*S-1-1-0";
+ const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+ const ctime = (path) => String(lstatSync(path, { bigint: true }).ctimeNs);
+-const icacls = (args) => spawnSync("icacls", args, { encoding: "utf8", windowsHide: true });
++const icacls = (args) => spawnSyncClosed("icacls", args, { encoding: "utf8", windowsHide: true });
+ 
+ const base = mkdtempSync(join(tmpdir(), "receipt-ctime-bench-"));
+ const rows = [];
