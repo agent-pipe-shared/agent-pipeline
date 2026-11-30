@@ -1,0 +1,23 @@
+diff --git a/architecture/map/pipeline-core-lib.md b/architecture/map/pipeline-core-lib.md
+index 75db64793..713011fdd 100644
+--- a/architecture/map/pipeline-core-lib.md
++++ b/architecture/map/pipeline-core-lib.md
+@@ -42,6 +42,18 @@ publicContracts:
+   - plugins/pipeline-core/lib/critic-briefing-build.mjs
+   - plugins/pipeline-core/lib/critic-route-assurance.mjs
+   - plugins/pipeline-core/lib/session-critic-finalizer-read.mjs
++  - plugins/pipeline-core/lib/tool-write-target.mjs
++  - plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
++  - plugins/pipeline-core/lib/native-goldfish-stop-outcome.mjs
++  - plugins/pipeline-core/lib/signed-proof-wait.mjs
++  - plugins/pipeline-core/lib/session-cleanup-recovery.mjs
++  - plugins/pipeline-core/lib/close-cleanup-receipt.mjs
++  - plugins/pipeline-core/lib/dispatch-model-enforcement.mjs
++  - plugins/pipeline-core/lib/critic-diagnostic-evidence.mjs
++  - plugins/pipeline-core/lib/critic-required-guardrails.mjs
++  - plugins/pipeline-core/lib/finish-feature-close-messages.mjs
++  - plugins/pipeline-core/lib/close-own-output.mjs
++  - plugins/pipeline-core/lib/security-triage-receipt.mjs
+   - plugins/pipeline-core/lib/project-authority-read.mjs
+   - plugins/pipeline-core/lib/role-dispatch-preflight.mjs
+   - plugins/pipeline-core/lib/architecture-effective-decisions.mjs
