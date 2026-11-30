@@ -38,10 +38,12 @@ test("only exactly `inspect --root <root>` is admitted; every other shape keeps 
   // Candidate 29 (AGY run 3, R7, commit ad059b943): `consume` and `query` in exactly `<verb> --root <root> --session-id <id>` record
   // or read only whether this session received the card, and are admitted; every wider shape of them stays refused.
   for (const verb of ["consume", "query"]) assert.equal(isSanctionedLifecycleCommand(`node ${resumeHint} ${verb} --root ${root} --session-id s1`, root), true, verb);
+  // C73 G7e: without --session-id the script derives the id from the runner's own environment or refuses naming the repair, so that shape is admitted too.
+  for (const verb of ["consume", "query"]) assert.equal(isSanctionedLifecycleCommand(`node ${resumeHint} ${verb} --root ${root}`, root), true, `${verb} without a session`);
   const refused = {
     "capture": `node ${resumeHint} capture --root ${root} --card-file scratch/card.json`,
     "discard": `node ${resumeHint} discard --root ${root}`,
-    "consume without a session": `node ${resumeHint} consume --root ${root}`,
+    "consume with a stray word": `node ${resumeHint} consume --root ${root} stray`,
     "query with an extra flag": `node ${resumeHint} query --root ${root} --session-id s1 --feature-id f`,
     "extra flag": `node ${resumeHint} inspect --root ${root} --feature-id f`,
     "trailing word": `node ${resumeHint} inspect --root ${root} extra`,

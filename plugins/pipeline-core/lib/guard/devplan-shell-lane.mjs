@@ -374,7 +374,7 @@ function otherInterpreterScratchNote(words, root) {
   const run = scratchScriptRun(words, root);
   return run === null ? null : `The scratch script "${run.script}" is run by ${run.runner}, whose script this gate cannot read, so it is refused like any opaque implementation write. ${ADMITTED_SCRIPT_ROUTE}`;
 }
-// C73 S1b (P1 G-1, sibling spellings): an interpreter that runs a script inside the project but outside scratch/ (docs/x.py, tools/x.sh, docs/x.mjs) reads it no more than a scratch script;
+// C73 S1b (P1 G-1, sibling spellings): an interpreter that runs a script inside the project but outside scratch/ (a Python, shell or Node script under docs/ or tools/) reads it no more than a scratch script;
 // the path of such a script is exempt (docs/, specs/, ...) or a product path the no-feature decision lets an opaque run through. `--test` runs and inline code name no such file.
 function outsideScriptNote(run, script, root) {
   if (String(script).startsWith("-") || run[1] === "--test" || !run.includes(script) || isInsideScratch(script, root)) return null;
@@ -383,7 +383,7 @@ function outsideScriptNote(run, script, root) {
 function projectScriptNote(run, script) {
   return `The script "${script}" is run by ${basename(String(run[0]))}, whose script this gate cannot read, so it is refused like any opaque implementation write. ${ADMITTED_SCRIPT_ROUTE}`;
 }
-// The other spellings of S1's scratch forms for a script inside the project and outside scratch/: direct execution (`./docs/x.sh`, `docs/x.sh`), the shell's `.` and `source`, `python -m docs.x`.
+// The other spellings of S1's scratch forms for a script inside the project and outside scratch/: direct execution (a `./`-prefixed or bare shell-script path), the shell's `.` and `source`, `python -m` with a dotted module name.
 function projectScriptRun(words, root) {
   const exe = String(words[0] ?? "");
   let script = null;

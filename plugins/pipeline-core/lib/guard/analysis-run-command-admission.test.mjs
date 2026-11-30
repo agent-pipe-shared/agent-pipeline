@@ -57,10 +57,16 @@ test("the Dev-Plan lane exempts only the admitted shape from the opaque-script c
   };
   assert.deepEqual(candidates(run("--root .")), []);
   assert.deepEqual(candidates(run(`--root ${root} --commit HEAD --timeout-seconds 900`)), []);
-  assert.deepEqual(candidates(run("--root . --extra")), [{ filePath: script, forceLifecycleGate: true }]);
-  assert.deepEqual(candidates(run("--root . --commit ../x")), [{ filePath: script, forceLifecycleGate: true }]);
-  assert.deepEqual(candidates(run("--root .", "plugins/pipeline-core/scripts/other.mjs")),
-    [{ filePath: "plugins/pipeline-core/scripts/other.mjs", forceLifecycleGate: true }]);
+  // C73 S1/S1b: every interpreter run of a project script meets the product-write gate, so a run outside the admitted shape also
+  // carries the opaque-execution and opaque-script-write candidates; the forced script candidate stays, the admitted shape stays exempt.
+  const opaqueRun = (path) => [
+    { filePath: path, forceLifecycleGate: false }, { filePath: ".pipeline-opaque-execution", forceLifecycleGate: true },
+    { filePath: path, forceLifecycleGate: false }, { filePath: "src/.pipeline-opaque-script-write", forceLifecycleGate: false },
+    { filePath: path, forceLifecycleGate: true },
+  ];
+  assert.deepEqual(candidates(run("--root . --extra")), opaqueRun(script));
+  assert.deepEqual(candidates(run("--root . --commit ../x")), opaqueRun(script));
+  assert.deepEqual(candidates(run("--root .", "plugins/pipeline-core/scripts/other.mjs")), opaqueRun("plugins/pipeline-core/scripts/other.mjs"));
   assert.deepEqual(candidates(run("--root .", "scratch/analysis-run.mjs")),
     [{ filePath: "scratch/analysis-run.mjs", forceLifecycleGate: true }]);
   assert.deepEqual(candidates("node --test x.test.mjs"), [{ filePath: "x.test.mjs", forceLifecycleGate: true }]);
