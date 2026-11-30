@@ -762,6 +762,47 @@ test("C30K-K15 stage 2: the README of a new bundle says verified means consisten
   assert.match(readme, /model exception/u); assert.match(readme, /onboarding consent/u); assert.match(readme, /typed gap/u);
   assert.match(readme, /`CHAT-ATTRIBUTION-ONLY`/u); assert.match(readme, /`PROOF-NOT-RETAINED-IN-CAPABILITY`/u);
 });
+// C73 G6 AG2 (AC-264): a signed override's verified public proof, kept in the override ledger, is carried like a plan-approval proof; a capability without one is still the typed gap.
+function overrideStore({ retained = 0, unretained = 0, chat = 0 } = {}) {
+  const common = mkdtempSync(join(tmpdir(), "audit-override-")); const base = join(common, "agent-pipeline", "human-guard-overrides"); mkdirSync(join(base, "capabilities"), { recursive: true });
+  const lines = []; const proofs = []; let index = 0;
+  const arm = (mode, keepProof) => {
+    index += 1; const planSha256 = String(index).padStart(64, "0"); const proof = signedProof(String(index).padStart(64, "e"));
+    writeFileSync(join(base, "capabilities", `${planSha256}.json`), JSON.stringify({ planSha256, humanApproval: { mode }, authorizedAt: "2026-11-18T10:00:00Z", signedCandidate: { commit: CANDIDATE.commit } }));
+    lines.push(JSON.stringify({ schema: "s", sequence: index, previousMac: "0".repeat(64), event: { type: "authorized", planSha256, ...(keepProof ? { signatureProof: proof } : {}) }, mac: "1".repeat(64) }));
+    if (keepProof) proofs.push(proof);
+  };
+  for (let count = 0; count < retained; count += 1) arm("signature-verified", true);
+  for (let count = 0; count < unretained; count += 1) arm("signature-verified", false);
+  for (let count = 0; count < chat; count += 1) arm("chat-attributed-unattested", false);
+  writeFileSync(join(base, "audit.jsonl"), `${lines.join("\n")}\n`);
+  return { common, proofs };
+}
+test("C73-G6 AG2: the collector carries a retained override proof, names a missing one as the typed gap, and the bundle with it verifies offline", async () => {
+  const { collectAuditProofs, auditApprovalGaps } = await import("./audit-proof-collection.mjs"); const input = fixture(); const kept = overrideStore({ retained: 1 }); const mixed = overrideStore({ retained: 1, unretained: 1 }); const chatOnly = overrideStore({ chat: 1 });
+  try {
+    const one = collectAuditProofs({ common: kept.common, candidate: CANDIDATE, state: {} });
+    assert.deepEqual(one.proofs.map((entry) => `${entry.kind}:${entry.proof.intentSha256}`), [`human-guard-override:${kept.proofs[0].intentSha256}`]); assert.deepEqual(one.gaps, [], "a retained proof leaves no gap");
+    const two = collectAuditProofs({ common: mixed.common, candidate: CANDIDATE, state: {} });
+    assert.equal(two.proofs.length, 1, "the retained one is still carried"); assert.deepEqual(two.gaps, [{ kind: "human-guard-override", code: "PROOF-NOT-RETAINED-IN-CAPABILITY" }]);
+    assert.deepEqual(collectAuditProofs({ common: chatOnly.common, candidate: CANDIDATE, state: {} }).gaps, [{ kind: "human-guard-override", code: "CHAT-ATTRIBUTION-ONLY" }]);
+    const plan = planWith(input, { candidate: CANDIDATE, proofs: one.proofs, evidence: { approvalGaps: auditApprovalGaps(one) } });
+    assert.deepEqual(plan.proofs.map((entry) => entry.bundlePath), ["proofs/001-human-guard-override.json"]);
+    await buildAuditBundle({ repositoryRoot: input.root, outputPath: "bundle", plan }); const bundle = join(input.root, "bundle");
+    assert.equal((await verifyAuditBundle({ bundleRoot: bundle })).status, "verified");
+    assert.doesNotMatch(readFileSync(join(bundle, "proofs", "001-human-guard-override.json"), "utf8"), /PRIVATE KEY/u);
+    assert.match(readFileSync(join(bundle, "README.md"), "utf8"), /signed human-guard override that kept its verified public proof is carried under `proofs\/`/u, "the README says where a signed override's public proof is carried");
+  } finally { for (const entry of [kept, mixed, chatOnly]) rmSync(entry.common, { recursive: true, force: true }); }
+});
+test("C73-G6 AG2: at most 8 override proofs are carried so the plan-approval and push proofs keep their place in the 16, and the overflow is named", async () => {
+  const { collectAuditProofs } = await import("./audit-proof-collection.mjs"); const many = overrideStore({ retained: 12 });
+  try {
+    const result = collectAuditProofs({ common: many.common, candidate: CANDIDATE, state: { planApproval: { designApproval: { mode: "signature", proof: signedProof("1".repeat(64)) } } } });
+    assert.equal(result.proofs.filter((entry) => entry.kind === "human-guard-override").length, 8); assert.equal(result.proofs.filter((entry) => entry.kind === "plan-approval").length, 1);
+    assert.deepEqual(result.proofs.filter((entry) => entry.kind === "human-guard-override").map((entry) => entry.proof.intentSha256).sort(), many.proofs.slice(4).map((proof) => proof.intentSha256).sort(), "the latest 8 of the ledger");
+    assert.deepEqual(result.gaps, [{ kind: "human-guard-override", code: "PROOF-NOT-CARRIABLE:override-limit" }]);
+  } finally { rmSync(many.common, { recursive: true, force: true }); }
+});
 test("C30K-K15 stage 2: the maintainer reference names the close's evidence keys, not the dead approval keys, and cites functions instead of line numbers", () => {
   const read = (name) => readFileSync(new URL(`../../../docs/${name}`, import.meta.url), "utf8");
   const technical = read("audit-bundles-technical.md");

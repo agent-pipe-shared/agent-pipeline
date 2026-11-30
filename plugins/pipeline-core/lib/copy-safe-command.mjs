@@ -305,6 +305,16 @@ export function boundedCopySafeCommand({ executable, argv, forceCopyCommand = fa
 }
 
 /**
+ * C73 G6 AG1b: the `platform` an IN-SESSION footer is rendered for (the same tool that produced a denial runs the step): "powershell" for a PowerShell tool on any host and
+ * for any other shell tool on a Windows host (Antigravity `run_command`, Codex shell), "posix" for a Bash tool (Git Bash on Windows included) and for a POSIX host. A Windows host
+ * whose tool is not named "PowerShell" used to be given the POSIX `eval "$CMD"` block, which its shell cannot run.
+ */
+export function inSessionShellPlatform({ toolName, hostPlatform = process.platform } = {}) {
+  if (toolName === "PowerShell") return "powershell";
+  return toolName !== "Bash" && hostPlatform === "win32" ? "powershell" : "posix";
+}
+
+/**
  * C20 (greenfield G20-16, all three runners): the PO's own terminal step was rendered as one 260-361 character line (agy, Codex) or as
  * mixed POSIX and PowerShell blocks (Claude on Windows). Pasted into PowerShell, the agy line ran Linux paths and opened the Node REPL;
  * the Claude PO pasted both blocks at once and got dozens of parser errors. This renders the step for the PO's actual terminal:

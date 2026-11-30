@@ -673,6 +673,16 @@ budget does not license it.
 6. **One part of a split review:** when your input names a scope marker (a
    `scope-marker:` row, or a batch scope saying to begin trajectory_evidence
    with one), begin `trajectory_evidence` with that marker and a space.
+7. **Verdict block (closing checklist):** end the final message with one fenced
+   `json` block holding exactly the keys `findings`, `deliberately_not_flagged`,
+   `trajectory_verdict`, `trajectory_evidence`, `briefing_violations` and `pass`
+   (each finding: `gap`, `risk`, `severity` blocker|major|minor, `evidence`,
+   `spec_ref`; `trajectory_verdict`: consistent|inconsistent|not verifiable).
+   `pass` is no overall score: it is true only when no finding is a blocker or
+   major, `briefing_violations` is empty and `trajectory_verdict` is
+   `consistent`. A partial review sets it false and begins `trajectory_evidence`
+   with `pass/fail withheld — partial review`. A runner that checks the return
+   for this block (Antigravity) refuses a message without it.
 
 <!-- T1 runner-native isolation or standing functional-equivalent lane only:
 request this JSON-shaped verdict through the selected runner's native mechanism

@@ -352,6 +352,18 @@ describe("architecture-fitness evaluator & ratchet store (WP-D3, Issue #106, AC-
       assert.deepEqual(mixed.violations.map((v) => v.target), ["unregistered-root/mystery.js", "specs/f/plan.json"]);
     });
 
+    it("Class 1: the Pipeline's own configuration files (pipeline.user.yaml, pipeline.yaml, project/<file>.json|yaml) are no unowned finding; product source beside them still is (C73 G6 AG8)", () => {
+      const declared = [{ id: "app", ownedPaths: ["src/**"], verificationEntryPoints: [], publicContracts: [] }];
+      const owned = ["pipeline.user.yaml", "pipeline.yaml", "project/pipeline.json", "project/critical-human-proof.json", "project/guard-config.json", "project/pipeline.user.yml"];
+      const passed = evaluateModuleIdentityOwnership({ rootDir: REPO_ROOT, inventory: declared, candidatePaths: [...owned, "src/a.js"] });
+      assert.equal(passed.outcome, OUTCOME_PASS, JSON.stringify(passed.violations));
+      assert.deepEqual(passed.evidence.candidatePaths, ["src/a.js"]);
+      const notOwned = ["project/src/app.js", "project/nested/settings.json", "projects/config.json", "docs-site/pipeline.user.yaml", "project/run.mjs"];
+      const mixed = evaluateModuleIdentityOwnership({ rootDir: REPO_ROOT, inventory: declared, candidatePaths: [...owned, ...notOwned] });
+      assert.equal(mixed.outcome, OUTCOME_FINDING);
+      assert.deepEqual(mixed.violations.map((v) => v.target), notOwned, "a path that only resembles a Pipeline file is still reported");
+    });
+
     it("Class 1: a module's own declared entry point or contract resolves to it outside its ownedPaths; several declarers do not (Glossover K-23)", () => {
       const declared = [
         { id: "assistant", ownedPaths: ["tests/unit/assistant/**"], verificationEntryPoints: ["tests/integration/assistant-routes.test.ts", "./tests/e2e-browser/assistant.spec.ts"], publicContracts: [] },

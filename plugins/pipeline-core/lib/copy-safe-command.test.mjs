@@ -26,6 +26,7 @@ import {
   boundedCopySafeCommand,
   boundedOpaqueCopyCommand,
   forcedQuote,
+  inSessionShellPlatform,
   placeholder,
   renderHumanCopySafeCommand,
   renderPoTerminalCommand,
@@ -824,4 +825,20 @@ test("NVA-B-COPYSAFE-FIX (AC-2/AC-3): the script filename stays contiguous in EA
     }
   }
   assert.deepEqual(failures, [], `script filename split or bound exceeded, per renderer, at: ${failures.join(", ")}`);
+});
+
+// C73 G6 AG1b (AC-264): the shell an in-session footer is printed for follows the tool that ran the denied command and the host it runs on.
+// A Windows host's own shell tool (Antigravity run_command, Codex shell, a PowerShell tool) is PowerShell; only a Bash tool, or a POSIX host, is POSIX.
+test("C73-G6 AG1b: inSessionShellPlatform names PowerShell for a Windows host's shell tool and POSIX for a Bash tool or a POSIX host", () => {
+  for (const toolName of ["PowerShell", "run_command", "shell", "exec_command", "Terminal"]) {
+    assert.equal(inSessionShellPlatform({ toolName, hostPlatform: "win32" }), "powershell", `${toolName} on win32`);
+  }
+  assert.equal(inSessionShellPlatform({ toolName: "PowerShell", hostPlatform: "linux" }), "powershell", "a PowerShell tool is PowerShell on any host");
+  assert.equal(inSessionShellPlatform({ toolName: "Bash", hostPlatform: "win32" }), "posix", "a Bash tool on Windows is a POSIX shell (Git Bash)");
+  for (const hostPlatform of ["linux", "darwin"]) assert.equal(inSessionShellPlatform({ toolName: "run_command", hostPlatform }), "posix", hostPlatform);
+  assert.equal(inSessionShellPlatform({ hostPlatform: "win32" }), "powershell", "an unnamed tool on a Windows host");
+  assert.equal(inSessionShellPlatform({ toolName: "Bash" }), "posix", "a Bash tool is POSIX whatever the default host is");
+  const argv = ["C:\\plugin\\scripts\\guard-human-override.mjs", "plan", "--request-sha256", "a".repeat(64)];
+  const footer = renderHumanCopySafeCommand({ label: "plan", executable: "node", argv, platform: inSessionShellPlatform({ toolName: "run_command", hostPlatform: "win32" }) }).text;
+  assert.match(footer, /PowerShell:/u); assert.doesNotMatch(footer, /eval "\$CMD"|POSIX:/u, "a Windows PowerShell host never gets the POSIX eval form");
 });

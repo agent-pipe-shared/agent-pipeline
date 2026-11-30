@@ -164,6 +164,10 @@ function moduleDeclaringSurface(path, inventory) {
   return declaring.length === 1 ? declaring[0] : null;
 }
 
+// C73 G6 AG8: the Pipeline's own configuration files (the user and manifest settings at the root, the calibration and policy files directly under project/) are
+// no product source, so a project that declares no module for them gets no unowned finding. Only these names: product source under project/ is still reported.
+const PIPELINE_CONFIG_PATH = /^(?:pipeline(?:\.user)?\.ya?ml|project\/[^/]+\.(?:json|ya?ml))$/u;
+
 /**
  * Class 1: Module Identity & Ownership
  */
@@ -172,7 +176,7 @@ export function evaluateModuleIdentityOwnership({ rootDir, inventory, candidateP
   const checked = [];
 
   for (const p of candidatePaths) {
-    if (p.startsWith("scratch/") || p.startsWith(".git/") || p.endsWith(".md")) continue;
+    if (p.startsWith("scratch/") || p.startsWith(".git/") || p.endsWith(".md") || PIPELINE_CONFIG_PATH.test(p)) continue;
     // Candidate 30e (first Antigravity greenfield report, class 1 `finding` on Pipeline metadata): the Pipeline's own records (evidence, lifecycle
     // and result files, the pipeline state files, audit bundles) are no module's source; they are never a governed-module path.
     if (isRecordOnlyPath(p) || isAuthorityCarryExtensionPath(p)) continue;

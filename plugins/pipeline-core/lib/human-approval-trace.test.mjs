@@ -12,10 +12,13 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { criticalActionSha256, criticalActionSubjectSha256 } from "./critical-action-approval-request.mjs";
 import { writeCriticalApproval } from "./critical-action-authorization.mjs";
 import { createPoApprovalIntent } from "./po-approval-proof.mjs";
-import { HUMAN_APPROVAL_TRACE_SCHEMA, traceHumanApprovals } from "./human-approval-trace.mjs";
+import { HUMAN_APPROVAL_TRACE_SCHEMA, readRetainedOverrideProofs, traceHumanApprovals } from "./human-approval-trace.mjs";
+import { HGO_SIGNATURE_INTENT_DECISION, HGO_SIGNATURE_INTENT_FEATURE_ID, HGO_SIGNATURE_INTENT_PLAN_SHA256, HGO_SIGNATURE_INTENT_SPEC_SHA256, HGO_SIG_INTENT_KIND_INTERNAL } from "./human-guard-override-c34-1-core.mjs";
+import { signatureIntentCandidate, signatureIntentPolicyRevision } from "./human-guard-override-c34-2-core.mjs";
 
 const roots = [];
 const NOW = "2026-11-04T10:00:00.000Z";
@@ -141,6 +144,73 @@ test("a candidate with no approval record at all is untraceable, not silently cl
   const repo = repository({ anchors: [] });
   const result = trace(repo);
   assert.equal(result.status, "untraceable"); assert.equal(result.rows[0].break, "NO-APPROVAL-RECORD");
+});
+
+// C73 G6 AG2 (AC-264): authorize-by-signature keeps the verified PUBLIC proof in the override ledger's `authorized` event; the trace binds it to the capability
+// (rebuilt guard-override intent: planned repository, selection digest) exactly like a push or plan-approval proof, and a capability without one stays the typed break.
+const OVERRIDE_PLAN = "7".repeat(64); const OVERRIDE_SELECTION = "5".repeat(64);
+/** One armed signed override: its capability file and, when `retained`, the ledger line `authorizeHumanGuardOverrideBySignature` writes. `signedSelection` lets a case sign another selection than the capability records. */
+function seedOverride(repo, { key, planSha256 = OVERRIDE_PLAN, signedSelection = OVERRIDE_SELECTION, retained = true, mode = "signature-verified" }) {
+  const observed = { head: repo.candidate.commit, tree: repo.candidate.tree };
+  const intent = createPoApprovalIntent({ kind: HGO_SIG_INTENT_KIND_INTERNAL, featureId: HGO_SIGNATURE_INTENT_FEATURE_ID, planSha256: HGO_SIGNATURE_INTENT_PLAN_SHA256, specSha256: HGO_SIGNATURE_INTENT_SPEC_SHA256,
+    candidate: signatureIntentCandidate(observed), policyRevision: signatureIntentPolicyRevision(observed), subjectSha256: signedSelection, decision: HGO_SIGNATURE_INTENT_DECISION });
+  const proof = { schema: "pipeline.po-approval-proof.v1", intentSha256: intent.sha256, keyReference: "po-key-1", publicKey: key.publicPem, signatureBase64: sign(null, Buffer.from(intent.sha256, "utf8"), key.privateKey).toString("base64") };
+  const base = join(repo.common, "agent-pipeline", "human-guard-overrides"); mkdirSync(join(base, "capabilities"), { recursive: true });
+  writeFileSync(join(base, "capabilities", `${planSha256}.json`), JSON.stringify({ planSha256, selectionSha256: OVERRIDE_SELECTION, humanApproval: { mode }, repository: observed, signedCandidate: signatureIntentCandidate(observed), authorizedAt: NOW }));
+  if (retained) writeFileSync(join(base, "audit.jsonl"), `${JSON.stringify({ schema: "pipeline.human-guard-override-audit.v1", sequence: 1, previousMac: "0".repeat(64), event: { type: "authorized", at: NOW, planSha256, humanApproval: { mode }, signatureProof: proof }, mac: "1".repeat(64) })}\n`);
+  return { proof, proofSha256: createHash("sha256").update(canonical(proof)).digest("hex") };
+}
+
+test("C73-G6 AG2: a signed override whose public proof the ledger retained is traced to the registered human key", () => {
+  const key = keypair(); const repo = repository({ anchors: [{ keyReference: "po-key-1", publicKeySha256: key.publicKeySha256 }] });
+  const seeded = seedOverride(repo, { key });
+  const found = row(trace(repo), "human-guard-override");
+  assert.equal(found.verdict, "traced"); assert.equal(found.break, null); assert.equal(found.mode, "signature");
+  assert.equal(found.proofSha256, seeded.proofSha256); assert.equal(found.intentSha256, seeded.proof.intentSha256); assert.equal(found.publicKeySha256, key.publicKeySha256);
+  assert.deepEqual(found.proof, seeded.proof, "the row carries the public proof object");
+  assert.doesNotMatch(JSON.stringify(found), /PRIVATE KEY/u);
+  assert.deepEqual([...readRetainedOverrideProofs(repo.common).keys()], [OVERRIDE_PLAN]);
+});
+
+test("C73-G6 AG2 end to end: the real signed authorization keeps the public proof in its ledger event and the trace traces it", async () => {
+  const hgo = await import("./human-guard-override.mjs"); const key = keypair(); const repo = repository({ anchors: [{ keyReference: "po-key-1", publicKeySha256: key.publicKeySha256 }] });
+  const pluginRoot = fileURLToPath(new URL("..", import.meta.url)); const shared = { rootDir: repo.root, pluginRoot, scriptPath: join(pluginRoot, "scripts", "guard-human-override.mjs") };
+  const denied = hgo.recordHumanGuardDenial({ ...shared, toolName: "Write", toolInput: { file_path: "target.md", content: "x\n" }, denials: [{ guard: "guard-lifecycle-ready.mjs", reason: "GUARD-DEVPLAN-SHELL" }], nowMs: Date.now(), ttlMs: 86400000 });
+  assert.equal(denied.status, "planned");
+  const planned = hgo.planHumanGuardOverride({ ...shared, requestSha256: denied.requestSha256, nowMs: Date.now() });
+  const prepared = hgo.prepareHumanGuardOverrideAuthorization({ ...shared, requestSha256: denied.requestSha256, planSha256: planned.planSha256, reason: hgo.HGO_SIGNATURE_REASON, nowMs: Date.now() });
+  const intent = hgo.buildHumanGuardOverrideSignatureIntent({ prepared, planned });
+  const proof = { schema: "pipeline.po-approval-proof.v1", intentSha256: intent.sha256, keyReference: "po-key-1", publicKey: key.publicPem, signatureBase64: sign(null, Buffer.from(intent.sha256), key.privateKey).toString("base64") };
+  assert.equal(hgo.authorizeHumanGuardOverrideBySignature({ ...shared, requestSha256: denied.requestSha256, planSha256: planned.planSha256, proof, nowMs: Date.now() }).status, "armed");
+  assert.deepEqual(readRetainedOverrideProofs(repo.common).get(planned.planSha256), proof, "the verified public proof, exactly its five fields");
+  const found = row(trace(repo), "human-guard-override");
+  assert.equal(found.verdict, "traced", found.break ?? ""); assert.equal(found.proofSha256, createHash("sha256").update(canonical(proof)).digest("hex"));
+  assert.doesNotMatch(readFileSync(join(repo.common, "agent-pipeline", "human-guard-overrides", "audit.jsonl"), "utf8"), /PRIVATE KEY/u);
+});
+
+test("C73-G6 AG2: a signed override capability with no retained proof keeps the typed break, and a legacy ledger changes nothing", () => {
+  const key = keypair(); const repo = repository({ anchors: [{ keyReference: "po-key-1", publicKeySha256: key.publicKeySha256 }] });
+  seedOverride(repo, { key, retained: false });
+  const found = row(trace(repo), "human-guard-override");
+  assert.equal(found.verdict, "untraceable"); assert.equal(found.break, "PROOF-NOT-RETAINED-IN-CAPABILITY");
+  assert.equal(readRetainedOverrideProofs(repo.common).size, 0);
+});
+
+test("C73-G6 AG2: a retained override proof signed for another selection, or by an unregistered key, does not trace", () => {
+  const key = keypair(); const stranger = keypair(); const anchors = [{ keyReference: "po-key-1", publicKeySha256: key.publicKeySha256 }];
+  const other = repository({ anchors }); seedOverride(other, { key, signedSelection: "6".repeat(64) });
+  assert.equal(row(trace(other), "human-guard-override").break, "INTENT-MISMATCH", "the signed selection is not the capability's selection");
+  const unregistered = repository({ anchors }); seedOverride(unregistered, { key: stranger });
+  assert.equal(row(trace(unregistered), "human-guard-override").break, "TRUST-MISMATCH");
+});
+
+test("C73-G6 AG2: a chat-attributed override stays attribution-only, and the reader skips a line it cannot read", () => {
+  const key = keypair(); const repo = repository({ anchors: [] });
+  seedOverride(repo, { key, mode: "chat-attributed-unattested", retained: false });
+  assert.equal(row(trace(repo), "human-guard-override").verdict, "attribution-only");
+  const base = join(repo.common, "agent-pipeline", "human-guard-overrides");
+  writeFileSync(join(base, "audit.jsonl"), `not json\n${JSON.stringify({ event: { type: "authorized", planSha256: OVERRIDE_PLAN, signatureProof: { publicKey: "PRIVATE KEY" } } })}\n${JSON.stringify({ event: { type: "denied", planSha256: OVERRIDE_PLAN } })}\n`);
+  assert.equal(readRetainedOverrideProofs(repo.common).size, 0, "a malformed line, a denial or a proof that is no public proof object retains nothing");
 });
 
 test("the trace only reads: the private store is byte-identical afterwards", () => {

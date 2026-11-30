@@ -24,6 +24,8 @@ import { canonical, criticalActionAuthority, object, SHA256, trustAnchorsFor, va
 import { verifyAgainstTrustAnchors } from "./critical-human-proof-policy-read.mjs";
 import { createPoApprovalIntent } from "./po-approval-proof.mjs";
 import { resolveLocalOperatorKeyAnchor } from "./po-human-approval-read.mjs";
+import { HGO_SIGNATURE_INTENT_DECISION, HGO_SIGNATURE_INTENT_FEATURE_ID, HGO_SIGNATURE_INTENT_PLAN_SHA256, HGO_SIGNATURE_INTENT_SPEC_SHA256, HGO_SIG_INTENT_KIND_INTERNAL } from "./human-guard-override-c34-1-core.mjs";
+import { signatureIntentCandidate, signatureIntentPolicyRevision } from "./human-guard-override-c34-2-core.mjs";
 
 export const HUMAN_APPROVAL_TRACE_SCHEMA = "pipeline.human-approval-trace.v1";
 export const TRACE_VERDICTS = Object.freeze(["traced", "attribution-only", "untraceable"]);
@@ -38,6 +40,35 @@ const isChat = (record) => (object(record?.criticalProofWaiver) && /chat/u.test(
   || (object(record?.humanApproval) && /chat/u.test(String(record.humanApproval.mode ?? "")));
 
 const isAgentResultOnly = (record) => object(record?.criticalProofWaiver) && record.criticalProofWaiver.mode === AGENT_RESULT_ONLY_RECONCILE_BASIS;
+
+const OVERRIDE_PROOF_KEYS = ["intentSha256", "keyReference", "publicKey", "schema", "signatureBase64"];
+const MAX_OVERRIDE_LEDGER_BYTES = 8 * 1024 * 1024;
+
+/**
+ * C73 G6 AG2: the PUBLIC proofs `authorizeHumanGuardOverrideBySignature` keeps in the `authorized` events of the override ledger, by plan digest, oldest first (a later event of the
+ * same plan replaces the earlier one). Read-only and unauthenticated on purpose: the MAC key is a private-store secret, and a proof is checked against the committed trust anchors
+ * by whoever uses it. A line that is not JSON, an event that is no authorization, and a proof that is not exactly the five public fields (or holds key material) retain nothing.
+ * @returns {Map<string, object>}
+ */
+export function readRetainedOverrideProofs(common) {
+  const found = new Map();
+  let text;
+  try {
+    const path = join(common, "agent-pipeline", "human-guard-overrides", "audit.jsonl");
+    if (lstatSync(path).size > MAX_OVERRIDE_LEDGER_BYTES) return found;
+    text = readFileSync(path, "utf8");
+  } catch { return found; }
+  for (const line of text.split("\n")) {
+    let event; try { event = JSON.parse(line)?.event; } catch { continue; }
+    const proof = event?.signatureProof;
+    if (!object(event) || event.type !== "authorized" || !SHA256.test(event.planSha256 ?? "") || !object(proof)
+      || Object.keys(proof).sort().join() !== OVERRIDE_PROOF_KEYS.join() || !SHA256.test(proof.intentSha256 ?? "")
+      || proof.schema !== "pipeline.po-approval-proof.v1" || ![proof.keyReference, proof.publicKey, proof.signatureBase64].every((value) => typeof value === "string" && value !== "")
+      || /PRIVATE KEY/u.test(proof.publicKey)) continue;
+    found.delete(event.planSha256); found.set(event.planSha256, proof);
+  }
+  return found;
+}
 
 function readTraceState(root) {
   for (const path of ["project/pipeline-state.json", ".claude/pipeline-state.json"]) {
@@ -179,12 +210,25 @@ export function traceHumanApprovals({ repositoryRoot, candidate, state, machineP
   if (common) {
     const directory = join(common, "agent-pipeline", "human-guard-overrides", "capabilities"); let names = [];
     try { names = readdirSync(directory).filter((name) => name.endsWith(".json")).sort().slice(0, MAX_RECORDS); } catch { names = []; }
+    const retained = readRetainedOverrideProofs(common);
     for (const name of names) {
       const capability = readJson(join(directory, name)); const mode = capability?.humanApproval?.mode;
       if (!object(capability) || typeof mode !== "string") continue;
       const row = { ...baseRow({ kind: "human-guard-override", source: `override-capability:${name}`, approval: { approvedAt: capability.authorizedAt }, mode }), forCommit: capability.signedCandidate?.commit ?? null };
+      const proof = retained.get(capability.planSha256);
       if (mode === "chat-attributed-unattested") rows.push({ ...row, verdict: "attribution-only" });
-      else rows.push({ ...row, break: "PROOF-NOT-RETAINED-IN-CAPABILITY" });
+      else if (proof === undefined) rows.push({ ...row, break: "PROOF-NOT-RETAINED-IN-CAPABILITY" });
+      else {
+        // C73 G6 AG2: the guard-override intent is rebuilt from the capability's own planned repository and selection digest (the recipe `buildHumanGuardOverrideSignatureIntent` signs), so the proof is bound to THIS capability.
+        let intent = null;
+        try {
+          intent = createPoApprovalIntent({ kind: HGO_SIG_INTENT_KIND_INTERNAL, featureId: HGO_SIGNATURE_INTENT_FEATURE_ID, planSha256: HGO_SIGNATURE_INTENT_PLAN_SHA256, specSha256: HGO_SIGNATURE_INTENT_SPEC_SHA256,
+            candidate: signatureIntentCandidate(capability.repository), policyRevision: signatureIntentPolicyRevision(capability.repository), subjectSha256: capability.selectionSha256, decision: HGO_SIGNATURE_INTENT_DECISION });
+        } catch { intent = null; }
+        const outcome = !trust.ok ? { code: trust.code } : intent === null ? { code: "RECORD-INCOMPLETE" } : intent.sha256 !== proof.intentSha256 ? { code: "INTENT-MISMATCH" }
+          : verifyProofAndKey({ intent, proof, proofSha256: proofDigest(proof), trust, localAnchor });
+        rows.push({ ...row, mode: "signature", intentSha256: proof.intentSha256, proofSha256: proofDigest(proof), proof, keyReference: outcome.signer?.keyReference ?? null, publicKeySha256: outcome.signer?.publicKeySha256 ?? null, verdict: outcome.code === null ? "traced" : "untraceable", break: outcome.code });
+      }
     }
   }
 

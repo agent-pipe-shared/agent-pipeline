@@ -8,7 +8,7 @@
  *   - the plan approval's signed design approval, kept in the State;
  *   - the private critical approval store (push and feature-package-reconcile envelopes) for exactly this candidate commit;
  *   - the PO's acknowledgement of gate-definition changes (ADR-0096) of the active feature.
- * A human guard override capability keeps no proof (the trace reports it as PROOF-NOT-RETAINED-IN-CAPABILITY); it is named as a typed gap, as is a chat-mode plan approval
+ * A signed human guard override keeps its verified public proof in the override ledger (lib/human-approval-trace.mjs `readRetainedOverrideProofs`) and is carried; a capability without one (the trace reports it as PROOF-NOT-RETAINED-IN-CAPABILITY) is named as a typed gap, as is a chat-mode plan approval
  * (CHAT-ATTRIBUTION-ONLY) and an envelope whose proof is not a verifiable public proof object. A gap never blocks the close; `auditApprovalGaps` hands the gaps to the bundle.
  *
  * C20E-AP (AC-108): `writeAuditProofFollowUp` / `prepareAuditProofFollowUp` below are the ONE writer of this module: after the push and release
@@ -21,8 +21,10 @@ import { join } from "node:path";
 import { AUDIT_BUNDLE_FOLLOWUP_NUMBERED, AUDIT_BUNDLE_FOLLOWUP_PATH, AUDIT_BUNDLE_FOLLOWUP_SCHEMA, auditBundleProofBytes, followUpAttributionShape, isCarriableProof } from "./audit-bundle.mjs";
 import { CRITICAL_APPROVAL_STORE_SCHEMA, FOLLOWUP_EVIDENCE, FOLLOWUP_EVIDENCE_MAX_BYTES, criticalApprovalStoreRoot, readLastPrivateApproval, recordedFinalEvidence } from "./critical-action-authorization.mjs";
 import { canonicalizeJson, parseStrictJson } from "./governance-event.mjs";
+import { readRetainedOverrideProofs } from "./human-approval-trace.mjs";
 
 const STORE_KINDS = Object.freeze(["push", "feature-package-reconcile"]);
+const MAX_OVERRIDE_PROOFS = 8;
 const CRITIC_ACKNOWLEDGEMENT_KIND = "acknowledge-caller-authored-critic"; // spelled here: importing lib/critic-acknowledgement.mjs closes an import cycle through the State writer
 const GATE_CHANGE_ACKNOWLEDGEMENT_KIND = "acknowledge-gate-definition-changes"; // spelled here for the same reason (lib/gate-definition-changes.mjs)
 const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -41,9 +43,18 @@ export function collectAuditProofs({ common, candidate, state, criticPacketId = 
   else if (object(design) && design.mode === "chat") gaps.push({ kind: "plan-approval", code: "CHAT-ATTRIBUTION-ONLY" }); // C30K-K15: a chat approval is an attribution record, never a proof; only the absence is named
   if (typeof common === "string" && common !== "") {
     // C30K-K15: a human-guard override capability retains no proof (the trace reports it PROOF-NOT-RETAINED-IN-CAPABILITY, or attribution-only for a chat one). Only the NAME of the absence is carried, one gap for the kind; nothing of the capability is read beyond its approval mode.
-    const modes = []; const directory = join(common, "agent-pipeline", "human-guard-overrides", "capabilities");
-    try { for (const name of readdirSync(directory).filter((entry) => entry.endsWith(".json")).sort().slice(0, 256)) { const mode = readJson(join(directory, name))?.humanApproval?.mode; if (typeof mode === "string") modes.push(mode); } } catch { /* no capability store: nothing to name */ }
-    if (modes.length > 0) gaps.push({ kind: "human-guard-override", code: modes.every((mode) => mode === "chat-attributed-unattested") ? "CHAT-ATTRIBUTION-ONLY" : "PROOF-NOT-RETAINED-IN-CAPABILITY" });
+    // C73 G6 AG2: a signed override whose verified PUBLIC proof the override ledger retained is carried like a plan-approval proof (the latest MAX_OVERRIDE_PROOFS of the ledger, so the
+    // 16-proof bound never evicts a plan or push proof; the overflow is named). A signed capability with no retained proof stays the typed gap, which outranks a chat attribution.
+    const modes = []; const signedPlans = []; const directory = join(common, "agent-pipeline", "human-guard-overrides", "capabilities");
+    try { for (const name of readdirSync(directory).filter((entry) => entry.endsWith(".json")).sort().slice(0, 256)) { const capability = readJson(join(directory, name)); const mode = capability?.humanApproval?.mode; if (typeof mode === "string") { modes.push(mode); if (mode !== "chat-attributed-unattested") signedPlans.push(capability.planSha256); } } } catch { /* no capability store: nothing to name */ }
+    const retained = readRetainedOverrideProofs(common); const retainedPlans = signedPlans.filter((plan) => retained.has(plan));
+    if (modes.length > 0) {
+      if (retainedPlans.length < signedPlans.length) gaps.push({ kind: "human-guard-override", code: "PROOF-NOT-RETAINED-IN-CAPABILITY" });
+      else if (signedPlans.length < modes.length) gaps.push({ kind: "human-guard-override", code: "CHAT-ATTRIBUTION-ONLY" });
+      const latest = [...retained.keys()].filter((plan) => retainedPlans.includes(plan)).slice(-MAX_OVERRIDE_PROOFS);
+      for (const plan of latest) take("human-guard-override", retained.get(plan), `override:${plan.slice(0, 12)}`);
+      if (retainedPlans.length > latest.length) gaps.push({ kind: "human-guard-override", code: "PROOF-NOT-CARRIABLE:override-limit" });
+    }
   }
   if (typeof common === "string" && common !== "" && object(candidate)) {
     // C21E: the PO acknowledgement of a caller-authored Critic signs the REVIEWED candidate, which the close candidate has moved past, so it is found by its packet.

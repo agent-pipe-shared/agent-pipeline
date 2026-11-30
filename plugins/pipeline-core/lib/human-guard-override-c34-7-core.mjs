@@ -452,6 +452,9 @@ export function authorizeHumanGuardOverrideBySignature({
     expiresAt: planned.expiresAt,
     consumedAt: null,
   };
+  // C73 G6 AG2: the verified PUBLIC proof (its five fields; a verified one holds no key) rides in the MAC-chained `authorized` ledger event, not in the capability
+  // (whose exact key set is pinned), so the audit bundle and the approval trace can carry and re-verify what authorized this override.
+  const signatureProof = { schema: proof.schema, intentSha256: proof.intentSha256, keyReference: proof.keyReference, publicKey: proof.publicKey, signatureBase64: proof.signatureBase64 };
   return hgoPublishAuthorizedAuthority({repo, paths, capabilityCore, pluginRoot}, () => {
   const capability = {
     ...capabilityCore,
@@ -470,6 +473,7 @@ export function authorizeHumanGuardOverrideBySignature({
           reasonSha256: capability.reasonSha256,
           selectionSha256: capability.selectionSha256,
           humanApproval: capability.humanApproval,
+          signatureProof,
           mode: capability.mode,
           authorSourceRoot: capability.authorSourceRoot,
         });
@@ -489,6 +493,7 @@ export function authorizeHumanGuardOverrideBySignature({
       reasonSha256: capability.reasonSha256,
       selectionSha256: capability.selectionSha256,
       humanApproval: capability.humanApproval,
+      signatureProof,
       mode: capability.mode,
       authorSourceRoot: capability.authorSourceRoot,
     });
