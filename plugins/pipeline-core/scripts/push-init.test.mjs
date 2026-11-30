@@ -972,6 +972,36 @@ test("C28-ONBOARDING-QUESTIONS: the push transport is asked once, remembered mac
   } finally { rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
 });
 
+// C73 G2 (CX11; AC-264 is the closest existing accepted criterion, Spec unchanged). Measured in a Codex run: the SSH key failed, HTTPS through the GitHub CLI credential helper worked, and push-init only asked "SSH key or credential helper".
+// The one read-only probe is `gh auth status`, taken as an exit status only (its text names the account and is never read), bounded in time, and only where the question is asked.
+test("C73 G2 (CX11): where the GitHub CLI is signed in, the transport question leads with the working credential helper; no gh, a failing gh or a throwing probe leave the question as it was, and the probe never leaks its output", async () => {
+  const root = freshFixtureRoot();
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "c73-g2-transport-home-")));
+  try {
+    const drive = (ghAuthStatus) => drivePushInit({
+      rootDir: root, by: "tester", remote: "origin", destination: "refs/heads/main",
+      satisfiabilityDeps: satisfiabilityDepsAllGreen(), prepareDeps: prepareDepsAllGreen(), transportDeps: { homedirFn: () => home, ...(ghAuthStatus === undefined ? {} : { ghAuthStatus }) },
+    });
+    let calls = 0;
+    const signedIn = drive(() => { calls += 1; return { status: 0, stdout: "Logged in to github.com account LEAKED-ACCOUNT-NAME (keyring)" }; });
+    assert.equal(calls, 1);
+    assert.equal(signedIn.transport.status, "unasked");
+    assert.match(signedIn.transport.question, /^The GitHub CLI is signed in on this machine \(`gh auth status` exited 0\)/u);
+    assert.ok(signedIn.transport.question.indexOf("credential helper") < signedIn.transport.question.indexOf("SSH key"), "the working transport comes first");
+    assert.deepEqual(signedIn.transport.workingTransport, { kind: "credential-helper", reference: "gh" });
+    assert.equal(JSON.stringify(signedIn).includes("LEAKED-ACCOUNT-NAME"), false, "the probe's text is never read into the result");
+    assert.ok(signedIn.transport.applyAction.argv.includes("--transport-kind"), "the answer is still the one run of this driver");
+    for (const [name, probe] of [["gh signed out", () => ({ status: 1 })], ["gh absent", () => ({ status: null, error: new Error("ENOENT") })], ["a throwing probe", () => { throw new Error("boom"); }]]) {
+      const plain = drive(probe);
+      assert.equal(plain.transport.status, "unasked", name);
+      assert.match(plain.transport.question, /^Ask the PO once, now/u, name);
+      assert.equal(Object.hasOwn(plain.transport, "workingTransport"), false, name);
+    }
+    drivePushInit({ rootDir: root, by: "tester", remote: "origin", destination: "refs/heads/main", satisfiabilityDeps: satisfiabilityDepsAllGreen(), prepareDeps: prepareDepsAllGreen(), transport: { kind: "configured-default", reference: null }, transportDeps: { homedirFn: () => home, ghAuthStatus: () => { calls += 1; return { status: 0 }; } } });
+    assert.equal(calls, 1, "an answered question does not probe again");
+  } finally { rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
+});
+
 test("C28-ONBOARDING-QUESTIONS: --transport-kind / --transport-reference parse as one answer or not at all", () => {
   const base = ["--root", "/x", "--by", "t", "--remote", "origin", "--destination", "refs/heads/main"];
   const ok = parseArgs([...base, "--transport-kind", "ssh-key", "--transport-reference", "/home/f/.ssh/id_fixture"]);
@@ -1057,6 +1087,24 @@ test("C68-D1 R14 drivePushInit: the signature stop names the order (command text
     assert.match(watched.humanGate, /nothing to paste back/iu);
     assert.match(watched.awaitSignature.afterSigning, /nothing to paste back/iu);
     assert.doesNotMatch(watched.humanGate, /exactly once/u);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// C73 G2 (CX5, B10 rest; AC-264 is the closest existing accepted criterion, Spec unchanged): the push stop's gate text names the Codex form of the wait and the exit code of a timed-out wait wherever it prints the status.
+test("C73 G2 (CX5, B10 rest) drivePushInit: the signature stop names the Codex foreground wait and that a timed-out wait is status awaiting-signature with exit code 0", async () => {
+  const { pushPrepareReport: real } = await import("./push-prepare.mjs");
+  const { awaitSignatureFields } = await import("../lib/signed-proof-wait.mjs");
+  const root = freshFixtureRoot();
+  try {
+    const watched = drivePushInit({
+      rootDir: root, by: "tester", remote: "origin", destination: "refs/heads/main",
+      satisfiabilityDeps: satisfiabilityDepsAllGreen(), prepareDeps: prepareDepsAllGreen(),
+      pushPrepareReport: (...args) => { const prepared = real(...args); prepared.report.awaitSignature = awaitSignatureFields({ root, proofPath: "scratch/critical-push-proof-0123456789ab.json", signCommand: "node sign-this" }); return prepared; },
+    });
+    assert.equal(watched.outcome, "signature-required", JSON.stringify(watched));
+    assert.match(watched.humanGate, /PROOF-WAIT-TIMEOUT is this same state \(status awaiting-signature, exit code 0\)/u);
+    assert.match(watched.humanGate, /On Codex[^.]*foreground exec_command[^.]*yield_time_ms[^.]*write_stdin/u);
+    assert.match(watched.humanGate, /never ends while a proof is awaited/u);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

@@ -25,7 +25,7 @@ import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { pendingSigningWithoutWait } from "../lib/guard/po-commands.mjs";
 import { nativeHookSessionId } from "../lib/native-hook-failure-memory.mjs";
-import { commandText, proofWaitCommand } from "../lib/signed-proof-wait.mjs";
+import { commandText, PROOF_WAIT_DEFAULT_SECONDS, proofWaitCommand, signCommandForProof } from "../lib/signed-proof-wait.mjs";
 
 const MAX_INPUT_BYTES = 1024 * 1024;
 const MAX_TRANSCRIPT_BYTES = 4 * 1024 * 1024;
@@ -38,7 +38,9 @@ export const markerPath = (root, sessionId, runner = "claude") => (runner === "c
   : join(root, "scratch", `.proof-wait-stop-${runner}-${sessionId}.json`));
 
 const assistantRecord = (blocks) => ({ type: "assistant", message: { role: "assistant", content: blocks } });
-const toolResultRecord = (id, content) => ({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: typeof content === "string" ? content : JSON.stringify(content ?? "") }] } });
+const toolResultRecord = (id, content, isError = false) => ({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: typeof content === "string" ? content : JSON.stringify(content ?? ""), ...(isError ? { is_error: true } : {}) }] } });
+/** C73 G2 (CX5): the output an exec_command returns when its yield ran out while the process still runs. A turn that ends now ends that wait with it, so it is read like a refused wait: the proof is shown again. */
+const YIELDED_RUNNING = /\bProcess running with session ID\b/u;
 const toolUseRecord = (id, command) => assistantRecord([{ type: "tool_use", id, name: "Bash", input: { command } }]);
 
 /** The command text of a Codex `function_call` (its `arguments` is JSON: a `command` argv or string, or `cmd`); unparsable arguments are kept as they are. */
@@ -46,7 +48,9 @@ function codexCommand(args) {
   try {
     const parsed = JSON.parse(args);
     const value = parsed?.command ?? parsed?.cmd;
-    if (Array.isArray(value)) return String(value.at(-1) ?? "");
+    // C73 G2 (CX5b): a wait is matched by its script and proof, never by the interpreter. An argv array that runs the interpreter directly (`[node, script, --root, ..., --timeout, 570]`) has its script in the middle, so the whole
+    // argv is read; a shell wrapper (`[bash, -lc, "<command>"]`) reads as before because its command is one element of that same text.
+    if (Array.isArray(value)) return value.map((part) => String(part ?? "")).join(" ");
     if (typeof value === "string") return value;
   } catch { /* the raw text is searched instead */ }
   return typeof args === "string" ? args : "";
@@ -60,7 +64,7 @@ function stringsOf(value, depth = 0) {
 }
 
 /** One runner record as zero or more Claude-shaped records. */
-function claudeShaped(runner, record, index) {
+function claudeShaped(runner, record, index, waitCalls = new Set()) {
   if (record === null || typeof record !== "object") return [];
   if (runner === "codex") {
     const payload = record.payload;
@@ -68,8 +72,15 @@ function claudeShaped(runner, record, index) {
     if (payload.type === "message" && payload.role === "assistant") {
       return [assistantRecord((Array.isArray(payload.content) ? payload.content : []).filter((part) => typeof part?.text === "string").map((part) => ({ type: "text", text: part.text })))];
     }
-    if (payload.type === "function_call") return [toolUseRecord(String(payload.call_id ?? `cx-${index}`), codexCommand(payload.arguments))];
-    if (payload.type === "function_call_output") return [toolResultRecord(String(payload.call_id ?? ""), typeof payload.output === "string" ? payload.output : payload.output?.content ?? payload.output)];
+    if (payload.type === "function_call") {
+      const id = String(payload.call_id ?? `cx-${index}`), command = codexCommand(payload.arguments);
+      if (command.includes("proof-wait.mjs")) waitCalls.add(id);
+      return [toolUseRecord(id, command)];
+    }
+    if (payload.type === "function_call_output") {
+      const id = String(payload.call_id ?? ""), output = typeof payload.output === "string" ? payload.output : payload.output?.content ?? payload.output;
+      return [toolResultRecord(id, output, waitCalls.has(id) && YIELDED_RUNNING.test(typeof output === "string" ? output : JSON.stringify(output ?? "")))];
+    }
     return [];
   }
   if (record.type === "PLANNER_RESPONSE") return typeof record.content === "string" ? [assistantRecord([{ type: "text", text: record.content }])] : [];
@@ -86,8 +97,8 @@ function pendingForRunner(runner, transcriptPath, root) {
     if (typeof transcriptPath !== "string" || transcriptPath === "" || transcriptPath.includes("\0") || !existsSync(transcriptPath)) return [];
     const raw = readFileSync(transcriptPath, "utf8");
     const text = raw.length > MAX_TRANSCRIPT_BYTES ? raw.slice(raw.length - MAX_TRANSCRIPT_BYTES) : raw;
-    const records = [];
-    text.split(/\r?\n/u).forEach((line, index) => { try { records.push(...claudeShaped(runner, JSON.parse(line), index)); } catch { /* a line that is no record is not read */ } });
+    const records = [], waitCalls = new Set();
+    text.split(/\r?\n/u).forEach((line, index) => { try { records.push(...claudeShaped(runner, JSON.parse(line), index, waitCalls)); } catch { /* a line that is no record is not read */ } });
     scratch = mkdtempSync(join(tmpdir(), "proof-wait-stop-"));
     const shaped = join(scratch, "transcript.jsonl");
     writeFileSync(shaped, records.map((record) => `${JSON.stringify(record)}\n`).join(""));
@@ -111,11 +122,19 @@ function writeMarker(path, blocked) {
 }
 
 /** The instruction: what is pending, the exact wait command where it can be derived, and why ending the turn is wrong. */
-export function blockReason(entry, root) {
+export function blockReason(entry, root, runner = "claude") {
   const wait = entry.proofPath === null
     ? `the identical wait for ${entry.proofName} that the signing step printed (awaitSignature.waitAction), with --root and --proof set as printed`
     : commandText(proofWaitCommand(root, entry.proofPath));
-  return `Pipeline: you showed the PO the signing command for ${entry.proofName} but started no wait for it after that, so the PO would have to come back and say "done" before anything continues. Ending the turn now is wrong: start the wait now, in this same turn, as a background shell call (run_in_background): ${wait}. Then end the turn. This is said once for this proof.`;
+  const shown = `Pipeline: you showed the PO the signing command for ${entry.proofName} but started no wait for it after that, so the PO would have to come back and say "done" before anything continues. Ending the turn now is wrong: start the wait now, in this same turn, `;
+  // C73 G2 (CX5): Codex exec_command has no background mode. A wait that was started with a short yield (1000 ms) keeps running only while the turn lasts, so the Codex route is ONE foreground exec_command whose yield covers the whole window, or write_stdin polls until the output holds a status.
+  if (runner === "codex") {
+    return `${shown}as ONE foreground exec_command (Codex has no background mode) whose yield_time_ms covers the whole window, at least ${(PROOF_WAIT_DEFAULT_SECONDS + 30) * 1000}, or poll its session with write_stdin until the output holds status proof-present or awaiting-signature: ${wait}. A wait that only yielded dies with the turn; never end the turn while a proof is awaited. This is said once for this proof.`;
+  }
+  // C73 G2 (AG6d): Antigravity folds the text that precedes a tool call, so the PO saw no command; the final message after the wait has started carries the signing command again.
+  const sign = runner === "antigravity" && entry.proofPath !== null ? signCommandForProof(root, entry.proofPath) : null;
+  const again = sign === null ? "" : ` The PO sees only your final message: once the wait has started, repeat the signing command in it, as the last text with no tool call after it: ${commandText(sign)}`;
+  return `${shown}as a background shell call (run_in_background): ${wait}. Then end the turn.${again} This is said once for this proof.`;
 }
 
 /** The proofs whose signing command was shown and for which no wait was started after it. */
@@ -129,7 +148,7 @@ export function decideStop({ input, root, blocked = [], runner = "claude" }) {
   if (input?.stop_hook_active === true) return null;
   const pending = pendingProofs({ input, root, runner });
   const entry = pending.find((candidate) => !blocked.includes(candidate.proofName));
-  return entry === undefined ? null : { entry, reason: blockReason(entry, root) };
+  return entry === undefined ? null : { entry, reason: blockReason(entry, root, runner) };
 }
 
 async function readInput() {

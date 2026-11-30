@@ -279,3 +279,44 @@ test("C73 R2: the Claude marker is removed too once the wait started, and a stop
   stopAntigravity(agy, [agyText(signingText(agy)), agyStep(waitFor(agy))]);
   assert.deepEqual(markerFiles(agy), [], "Antigravity: no marker file after the wait started");
 });
+
+// C73 G2 (CX5, CX5b, AG6d; AC-264 is the closest existing accepted criterion, Spec unchanged). Measured in a Codex run: exec_command has no background mode, the agent started the wait with a
+// 1 s yield and ended the turn (the wait died with it); the Stop hook also asked for a second wait because the first named another node binary.
+const codexExec = (cmd, id = "c1") => ({ type: "response_item", payload: { type: "function_call", name: "exec_command", call_id: id, arguments: JSON.stringify({ cmd, yield_time_ms: 1000 }) } });
+const codexArgv = (argv, id = "c1") => ({ type: "response_item", payload: { type: "function_call", name: "shell", call_id: id, arguments: JSON.stringify({ command: argv }) } });
+const YIELDED = "Chunk ID: a1b2c3\nWall time: 1.0021 seconds\nProcess running with session ID 4711\nOriginal token count: 0\nOutput:\n";
+const finishedWith = (status) => `Chunk ID: d4e5f6\nWall time: 12.5 seconds\nProcess exited with code 0\nOriginal token count: 80\nOutput:\n${JSON.stringify({ schema: "pipeline.signed-proof-wait.v1", status, proofPath: PROOF })}\n`;
+const writeStdin = (id) => ({ type: "response_item", payload: { type: "function_call", name: "write_stdin", call_id: id, arguments: JSON.stringify({ session_id: 4711, chars: "", yield_time_ms: 600000 }) } });
+
+test("C73 G2 (CX5b): a wait is matched by its script and proof, never by the interpreter path: an argv array, another node binary, a quoted Windows path and exec_command's cmd all count as a running wait", () => {
+  const root = freshRoot();
+  const argv = ["/opt/other/node22/bin/node", PROOF_WAIT_SCRIPT, "--root", root, "--proof", PROOF, "--timeout", "570"];
+  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexArgv(argv)], { sessionId: "g2-a" }), {}, "an argv array whose last element is the timeout");
+  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexExec(`/opt/other/node22/bin/node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${PROOF} --timeout 570`)], { sessionId: "g2-b" }), {}, "exec_command cmd with another node binary");
+  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), codexCall(`& "C:\\Program Files\\nodejs\\node.exe" "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${PROOF} --timeout 570`)], { sessionId: "g2-c" }), {}, "a quoted Windows interpreter path");
+  assert.equal(stopCodex(root, [codexText(signingText(root)), codexArgv(argv.map((part) => (part === PROOF ? "scratch/other-proof-0123456789ab.json" : part)))], { sessionId: "g2-d" }).decision, "block", "a wait for another proof does not count");
+});
+
+test("C73 G2 (CX5): a Codex wait that only yielded (the session is still running, nothing waits for the turn) holds the stop and names the Codex route; a finished or polled wait passes", () => {
+  const root = freshRoot();
+  const call = codexExec(`node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${PROOF} --timeout 570`);
+  const held = stopCodex(root, [codexText(signingText(root)), call, codexOut(YIELDED)], { sessionId: "g2-e" });
+  assert.equal(held.decision, "block", "the yielded wait ended with the turn");
+  assert.match(held.reason, /foreground/u);
+  assert.match(held.reason, /yield_time_ms/u);
+  assert.match(held.reason, /write_stdin/u);
+  assert.doesNotMatch(held.reason, /run_in_background/u, "Codex has no background mode");
+  assert.ok(held.reason.includes(`--proof ${PROOF}`), "the exact wait is still named");
+  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), call, codexOut(YIELDED)], { sessionId: "g2-e" }), {}, "said once for this proof");
+  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), call, codexOut(finishedWith("proof-present"))], { sessionId: "g2-f" }), {}, "a foreground wait that ended with the proof");
+  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), call, codexOut(YIELDED), writeStdin("c2"), codexOut(finishedWith("proof-present"), "c2")], { sessionId: "g2-g" }), {}, "polled with write_stdin until proof-present");
+  assert.deepEqual(stopCodex(root, [codexText(signingText(root)), call], { sessionId: "g2-h" }), {}, "a wait whose output has not come back yet is a running wait");
+});
+
+test("C73 G2 (AG6d): the Antigravity reason carries the signing command, because the text before a tool call is folded and the PO reportedly saw no command", () => {
+  const root = freshRoot();
+  const noted = stopAntigravity(root, [agyText(signingText(root))], { sessionId: "g2-ag" });
+  assert.match(noted.stderr, /sign-intent/u);
+  assert.match(noted.stderr, /po-human-approval\.mjs/u);
+  assert.match(noted.stderr, /final message/u);
+});

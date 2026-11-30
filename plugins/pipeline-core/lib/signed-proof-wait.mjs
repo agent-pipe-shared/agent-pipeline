@@ -31,6 +31,8 @@ export const PROOF_WAIT_MAX_WINDOWS = 4;
 export const PROOF_WAIT_GIVE_UP = `Wait for at most ${PROOF_WAIT_MAX_WINDOWS} windows in all; if no proof is there after the last one, end the turn with one line saying the step still waits for the PO's signature and the PO tells you once it is signed, then continue from the same inspect readback.`;
 /** C29 (C9): the label every wait result carries; the time waited for a human signature is PO wait, never active agent time. */
 export const PROOF_WAIT_CLASS = "po-wait";
+/** C73 G2 (CX5): Codex exec_command has no background mode; a wait yielded after 1000 ms and the turn ended (twice) with it. The one Codex route, said once for every printer of the wait. */
+export const CODEX_WAIT_ROUTE = (seconds) => `On Codex (exec_command has no background mode) run waitAction as ONE foreground exec_command whose yield_time_ms covers the whole window (at least ${(seconds + 30) * 1000}), or poll its session with write_stdin until the output holds status proof-present or awaiting-signature; a short yield ends the wait (a 1000 ms yield did, when the turn ended), so the turn never ends while a proof is awaited.`;
 export const PROOF_SCHEMA = "pipeline.po-approval-proof.v1";
 export const PROOF_WAIT_SCRIPT = fileURLToPath(new URL("../scripts/proof-wait.mjs", import.meta.url));
 const PO_HUMAN_APPROVAL_SCRIPT = fileURLToPath(new URL("../scripts/po-human-approval.mjs", import.meta.url));
@@ -183,7 +185,7 @@ export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEF
   const signAndWaitPair = [
     "1. Signing command: copy it verbatim into your reply text for the PO:",
     signingLine(signCommandValue) ?? "(the signing step printed it; it cannot be derived here)",
-    `2. Then, in the same turn, the exact wait for ${proofPath}, as a background shell call (run_in_background):`,
+    `2. Then, in the same turn, the exact wait for ${proofPath}, as a background shell call (run_in_background; on Codex one foreground exec_command, see afterSigning):`,
     text(wait),
   ].join("\n");
   return {
@@ -205,7 +207,7 @@ export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEF
       // C67 TS2 (PO 2026-11-27, Claude Code: the signing output was still swallowed): the remote and desktop views fold the text that precedes a tool call together with it and
       // reliably show only the final text of a turn, so the same sentence is written once more after the background call has started. The guard still wants the first copy before the wait.
       + "Once that call has started, write the same poNow sentence, including its command lines, once more as the final text of the message, with no tool call after it, and end the turn: the remote and desktop views fold the text that precedes a tool call, so the PO reliably sees only the final text of a turn. This second copy is the only permitted repeat. "
-      + `The exit of the background call wakes you for your next turn, then read the next step from the same inspect readback. A runner without such a wake, or a refused background call, runs waitAction in the same turn directly after the sentence instead. Signing is a human step and can take many minutes: PROOF-WAIT-TIMEOUT only means the file is not there yet, so run waitAction again, silently: no status message and no repeated signing command between waits. ${PROOF_WAIT_GIVE_UP} The waited time (waitedSeconds, waitClass "${PROOF_WAIT_CLASS}") is PO wait, never active agent time. Tell the PO which command to run, never that it happens automatically. Nothing to paste back: the PO pastes no proof, no output and no confirmation; the proof file written at ${proofPath} is the whole hand-over and this wait collects it.`
+      + `The exit of the background call wakes you for your next turn, then read the next step from the same inspect readback. A runner without such a wake, or a refused background call, runs waitAction in the same turn directly after the sentence instead. ${CODEX_WAIT_ROUTE(seconds)} Signing is a human step and can take many minutes: PROOF-WAIT-TIMEOUT only means the file is not there yet (status awaiting-signature, exit code 0), so run waitAction again, silently: no status message and no repeated signing command between waits. ${PROOF_WAIT_GIVE_UP} The waited time (waitedSeconds, waitClass "${PROOF_WAIT_CLASS}") is PO wait, never active agent time. Tell the PO which command to run, never that it happens automatically. Nothing to paste back: the PO pastes no proof, no output and no confirmation; the proof file written at ${proofPath} is the whole hand-over and this wait collects it.`
       + (subjectSha256 === null ? "" : ` The wait ends only for the expected subject ${subjectSha256}: an older signature's file at that path does not end it.`)
       // C72 W1-E1 (B10, D1): the agent that started the wait before its reply text carried the command, met the refusal and then ended its turn without a wait; the PO had to type "done".
       + " signAndWaitPair holds the signing command and its exact wait command as one block to copy. A wait refused because the command is not in your reply text is issued again at once, in the same turn, unchanged, after you put the command in your reply text; the turn never ends without a running wait.",

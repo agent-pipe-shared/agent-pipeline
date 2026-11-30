@@ -467,6 +467,14 @@ function inspectSecurityRemoteCheck(root, remote, prepareDeps = {}) {
   return null;
 }
 
+/** C73 G2 (CX11): `gh auth status` read as an exit status only (its text names the account and is never read), bounded to 5 s; any fault, a missing gh included, is "not known to work". `transportDeps.ghAuthStatus` injects it. */
+function ghCredentialHelperWorks(transportDeps) {
+  try {
+    const probe = typeof transportDeps?.ghAuthStatus === "function" ? transportDeps.ghAuthStatus : () => spawnSync("gh", ["auth", "status"], { encoding: "utf8", timeout: 5000, shell: false, stdio: ["ignore", "ignore", "ignore"] });
+    return probe()?.status === 0;
+  } catch { return false; }
+}
+
 function pushTransportField({ root, by, remote, destination, base, candidate, recordRef, transport, transportDeps }) {
   if (transport !== null && transport !== undefined) {
     if (transport.kind === "ssh-key" && typeof transport.reference === "string" && transport.reference !== "") {
@@ -481,9 +489,15 @@ function pushTransportField({ root, by, remote, destination, base, candidate, re
   }
   const recorded = readPushTransport(remote, transportDeps);
   if (recorded !== null) return { status: "recorded", remote, kind: recorded.kind, reference: recorded.reference };
+  // C73 G2 (CX11): a Codex run met a failing SSH key where HTTPS through the GitHub CLI's credential helper worked. One read-only probe decides which transport the question leads with.
+  const working = ghCredentialHelperWorks(transportDeps);
+  const ask = `Ask the PO once, now, before the first push is prepared, how a push to "${remote}" reaches the remote: the SSH key it should use (the PO names it), the Git credential helper, or the configured default when the default route already works. The answer is remembered in this machine's own Pipeline file, never in a tracked file, and read by every later push. Never list a key directory or guess key names; a name the PO gives is stored, a key's content never is.`;
   return {
     status: "unasked", remote,
-    question: `Ask the PO once, now, before the first push is prepared, how a push to "${remote}" reaches the remote: the SSH key it should use (the PO names it), the Git credential helper, or the configured default when the default route already works. The answer is remembered in this machine's own Pipeline file, never in a tracked file, and read by every later push. Never list a key directory or guess key names; a name the PO gives is stored, a key's content never is.`,
+    ...(working ? { workingTransport: { kind: "credential-helper", reference: "gh" } } : {}),
+    question: working
+      ? `The GitHub CLI is signed in on this machine (\`gh auth status\` exited 0), so the Git credential helper \`gh\` is the transport that is known to work here: offer it first (--transport-kind credential-helper --transport-reference gh), then the SSH key or the configured default. ${ask}`
+      : ask,
     applyAction: {
       kind: "command", executable: process.execPath,
       argv: [PUSH_INIT_SCRIPT_PATH, ...buildPushInitArgv({ root, by, remote, destination, base, candidate, recordRef }), "--transport-kind", "<ssh-key|credential-helper|configured-default>", "--transport-reference", "<key path or helper name; drop this pair's reference for configured-default>"],
@@ -725,7 +739,7 @@ function drivePushInitCore({
     // CGF-07/22: a Codex and a Claude run each spent turn after turn re-checking a signature only the human can produce.
     // Claude greenfield report: the design step sees its own signature arrive, the push made the PO paste the output back. The same bounded wait, when the proof lands where it can be watched.
     ...(prepare.report.awaitSignature ? { awaitSignature: prepare.report.awaitSignature } : {}),
-    humanGate: `Hand the signature command to the human once.${prepare.report.awaitSignature ? ` Order matters: first write awaitSignature.poNow, with its command lines, into your message text; only then start awaitSignature.waitAction, in the background (a wait started before the command is in your visible text is refused with GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN). awaitSignature.signAndWaitPair is the one pair to copy: the signing command, then its exact wait. A wait that was refused is issued again at once, in the same turn, unchanged; the turn never ends without a running wait. You start the wait yourself in that same turn, right after the command text; the human never has to ask for it. Then run awaitSignature.waitAction as awaitSignature.afterSigning says: it returns by itself when the proof arrives or its window ends, and the human reports nothing back (nothing to paste back). A wait that ends with PROOF-WAIT-TIMEOUT is this same state (status awaiting-signature), not a failure of the push step: it only means the file is not there yet. ${PROOF_WAIT_GIVE_UP}` : " Then end the turn."} Nothing changes until the human answers: do not re-run this driver, poll the proof by hand or repeat the request. An automatic continuation gets one line saying the push waits for the signature. Commit nothing meanwhile, a new commit voids the prepared approval.`,
+    humanGate: `Hand the signature command to the human once.${prepare.report.awaitSignature ? ` Order matters: first write awaitSignature.poNow, with its command lines, into your message text; only then start awaitSignature.waitAction, in the background (a wait started before the command is in your visible text is refused with GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN). awaitSignature.signAndWaitPair is the one pair to copy: the signing command, then its exact wait. A wait that was refused is issued again at once, in the same turn, unchanged; the turn never ends without a running wait. You start the wait yourself in that same turn, right after the command text; the human never has to ask for it. Then run awaitSignature.waitAction as awaitSignature.afterSigning says: it returns by itself when the proof arrives or its window ends, and the human reports nothing back (nothing to paste back). On Codex (no background mode) start the wait as ONE foreground exec_command with a yield_time_ms that covers the whole window, or poll its session with write_stdin until the output holds a status: a short yield ends the wait, so the turn never ends while a proof is awaited. A wait that ends with PROOF-WAIT-TIMEOUT is this same state (status awaiting-signature, exit code 0), not a failure of the push step: it only means the file is not there yet. ${PROOF_WAIT_GIVE_UP}` : " Then end the turn."} Nothing changes until the human answers: do not re-run this driver, poll the proof by hand or repeat the request. An automatic continuation gets one line saying the push waits for the signature. Commit nothing meanwhile, a new commit voids the prepared approval.`,
     signatureCommand: {
       executedByDriver: false,
       ...(prepare.report.signaturePurpose ? { purpose: prepare.report.signaturePurpose } : {}),

@@ -228,3 +228,24 @@ test("C73 S3-A (4): a timed-out wait carries the signing command and the identic
   assert.ok(push.signAndWaitPair.includes(commandText(signedProofWait.proofWaitCommand(root, "scratch/critical-push-proof-0123456789ab.json", 0, "a".repeat(64)))), "the identical wait, with its --subject, is in the block");
   assert.match(push.signAndWaitPair, /the signing step printed it/u, "no signing command is invented for a critical mirror");
 });
+
+// C73 G2 (CX5, AG6d, B10 rest; AC-264 is the closest existing accepted criterion, Spec unchanged). Codex exec_command has no background mode: the text said "background shell call ... the exit wakes you", the agent yielded 1000 ms and ended the turn.
+test("C73 G2 (CX5): the signing instruction names the Codex route: one foreground exec_command whose yield covers the whole window, or write_stdin polls, and the turn never ends while a proof is awaited", () => {
+  const fields = awaitSignatureFields({ root: "/p", proofPath: "scratch/acceptance-proof-0123456789abcdef.json", seconds: 570 });
+  assert.match(fields.afterSigning, /Codex[^.]*no background mode[\s\S]*ONE foreground exec_command[\s\S]*yield_time_ms[\s\S]*write_stdin/u);
+  assert.ok(fields.afterSigning.includes("600000"), "the yield covers the wait window plus a margin (570 s + 30 s)");
+  assert.match(fields.afterSigning, /1000 ms[^.]*ends the wait|a short yield ends the wait/u, "the measured short-yield failure is named");
+  assert.match(fields.afterSigning, /never ends while a proof is awaited/u);
+  assert.match(fields.signAndWaitPair, /Codex[^\n]*foreground exec_command/u, "the pair names the Codex form on the wait line");
+  // Claude keeps its own route and the C67 TS2 final repeat.
+  assert.match(fields.afterSigning, /as a background shell call \(run_in_background[\s\S]*once more as the final text of the message/u);
+});
+
+test("C73 G2 (B10 rest, AG6d): every printed timeout says awaiting-signature with exit 0, and the one final copy of the signing text stays for the PO's final message", () => {
+  const fields = awaitSignatureFields({ root: "/p", proofPath: "scratch/acceptance-proof-0123456789abcdef.json", seconds: 570 });
+  assert.match(fields.afterSigning, /PROOF-WAIT-TIMEOUT only means the file is not there yet \(status awaiting-signature, exit code 0\)/u);
+  assert.match(fields.afterSigning, /write the same poNow sentence, including its command lines, once more as the final text of the message, with no tool call after it/u, "AG6d: the final-text copy (C67 TS2) is the delivered half; the wait's own first output is a follow-up");
+  const out = waitForSignedProof({ root: "/p", proof: "scratch/acceptance-proof-0123456789abcdef.json", timeoutSeconds: 0, observe: () => ({ state: "absent" }) });
+  assert.equal(out.status, "awaiting-signature");
+  assert.equal(out.code, "PROOF-WAIT-TIMEOUT");
+});

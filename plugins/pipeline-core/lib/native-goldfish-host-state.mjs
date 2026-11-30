@@ -38,7 +38,7 @@ export { NATIVE_INTEGRATION_RACE_REFUSALS, amendNativeGoldfishItemWriteScope, ca
 /** C72 W2-RT2 (B16): the refusal keeps its `reason` and names the evidence it needs and the command that shows its state, so an agent does not move on after the last slice. */
 export function targetedEvidenceRequiredFault() {
   const error = nativeManagedFault('native-item-targeted-evidence-required');
-  error.repair = 'main integration needs an authority-check record for this delivery with verdict passed and every briefed targeted check at status 0, taken at the delivery commit and tree that the terminal receipt names. The host writes that record when the item\'s Goldfish stops and its briefed targeted checks have run; run `node <plugin-root>/scripts/slice-queue.mjs report --queue <queue path>` to see which slice lacks it, and do not integrate main until every slice shows it (a missing or failed record means that slice needs a correction dispatch or a requalification, not a skipped step)';
+  error.repair = 'main integration needs an authority-check record for this delivery with verdict passed and every briefed targeted check at status 0, taken at the delivery commit and tree that the terminal receipt names. The host writes that record when the item\'s Goldfish stops and its briefed targeted checks have run; run `node <plugin-root>/scripts/slice-queue.mjs report --queue <queue path>` to see which slice lacks it, and do not integrate main until every slice shows it (a missing or failed record means that slice needs a correction dispatch or a requalification, not a skipped step); a requalification re-runs the item qualification and is `node <plugin-root>/scripts/slice-queue.mjs requalify <slice id> --queue <queue path>`';
   return error;
 }
 export function heldDependencyRepair() {
@@ -136,10 +136,27 @@ export function integrationReadinessRefusal(readiness) {
   if (readiness.reason === "item-check-source-not-candidate") return { ...fail("NGHS-ITEM-INTEGRATION-CHECKER-CHANGED"),
     reason: "integration readiness refused: a check source of an integrated dependency differs between the working tree and the commit",
     repair: "a dependency's check file was edited and not committed (git status names it). Wait for the dispatch that edits it to land its host commit, or commit or restore that change, then dispatch this one again; the session registry needs no repair" };
+  // C73 G2 (CX2): a workspace sandbox that cannot read the host integration state answers with an errno, never with a module state. Say that, and the rerun, instead of "no accepted result" or a dependency held.
+  if (SANDBOX_BLIND.test(String(readiness.reason ?? ""))) return { ...fail("NGHS-ITEM-INTEGRATION-SANDBOX-BLIND"),
+    reason: `integration readiness not observed (${readiness.code}): this process could not read the host integration state from this sandbox (${String(readiness.reason).slice(0, 80)}); no dependency or lock was judged`,
+    repair: SANDBOX_RERUN };
   if (readiness.code !== "SDC-LOCK-HELD") return {...fail('NGHS-ITEM-INTEGRATION-DEPENDENCY-HELD'),reason:`integration readiness ${readiness.status} (${readiness.code}): ${String(readiness.reason??'').slice(0,120)}`,repair:readinessUnavailableRepair()};
   return { ...fail("NGHS-ITEM-INTEGRATION-LOCK-HELD"), reason: `integration readiness not observed (${readiness.code}): the session registry lock was held by another launch`,
-    repair: "another launch held the session registry lock until this admission's wait ran out; the dependency itself was not judged. Send this dispatch again, alone, with one Agent call per message; nothing else needs repair" };
+    repair: `another launch held the session registry lock until this admission's wait ran out; the dependency itself was not judged. Send this dispatch again, alone, with one Agent call per message; nothing else needs repair. If node ${REPAIR_SCRIPT} inspect --root <root> shows the lock absent, the lock is not held: this process could not create or read it from its sandbox, so ${SANDBOX_RERUN}` };
 }
+
+/**
+ * C73 G2 (CX2): the refusal the slice-queue CLI prints for a readiness it could not observe: the checker-changed and sandbox-blind causes keep their own code, reason and repair; a lock refusal keeps its code and reason and gains the repair
+ * (a lock that inspect shows absent was never held); any other refusal is null and keeps the CLI's generic line.
+ */
+export function integrationReadinessCliRefusal(readiness) {
+  if (readiness?.reason === "item-check-source-not-candidate" || SANDBOX_BLIND.test(String(readiness?.reason ?? ""))) return integrationReadinessRefusal(readiness);
+  return readiness?.code === "SDC-LOCK-HELD" ? { code: readiness.code, reason: "Source integration readiness is unavailable.", repair: integrationReadinessRefusal(readiness).repair } : null;
+}
+
+/** C73 G2 (CX2): the errno spellings a workspace sandbox answers a read of the host's integration state with. */
+const SANDBOX_BLIND = /\b(?:EPERM|EACCES|EROFS)\b|operation not permitted|permission denied|read-only file system/iu;
+const SANDBOX_RERUN = "rerun the identical command outside the workspace sandbox (escalated); the host state is unreadable from here, not wrong";
 
 export function readinessUnavailableRepair() {
   const routine = fileURLToPath(new URL("../scripts/routine-repair.mjs", import.meta.url));

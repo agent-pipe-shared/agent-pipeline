@@ -48,7 +48,7 @@ process.once("exit", () => rmSync(testRuntimeBin, { recursive: true, force: true
 const checkFilter = process.env.PIPELINE_CODEX_PRETOOL_TEST_FILTER ?? "";
 const shardIndex = Number.parseInt(process.env.PIPELINE_CODEX_PRETOOL_TEST_SHARD ?? "", 10);
 const shardCount = 3;
-const totalChecks = 51; // C68 D5 added the X9 check; C71 AA added the shared-helper wiring check; C72 W3-G2 added the C6 transport check; C73 R1 added the same-tail twin check; C73 S7b added the audit and land-wave --dispatch admission check
+const totalChecks = 53; // C73 G2 added the reference-read and wait_agent-cap checks; C68 D5 added the X9 check; C71 AA added the shared-helper wiring check; C72 W3-G2 added the C6 transport check; C73 R1 added the same-tail twin check; C73 S7b added the audit and land-wave --dispatch admission check
 const shardResults = [];
 const readyLifecycleEnvByRoot = new Map();
 const readyLifecycleExternalParents = new Set();
@@ -1891,6 +1891,91 @@ check("C68-D5-X9: a child whose stop already ended (stop outcome, checkpoint or 
       } else assert.equal(after.permissionDecision, undefined, `${name}: the finished child must not block the next read (${after.permissionDecisionReason ?? ""})`);
     } finally { rmSync(root, { recursive: true, force: true }); }
   }
+});
+
+// C73 G2 (CX12, CX25; AC-264 is the closest existing accepted criterion, Spec unchanged). Measured in a Codex run: reads of the plugin's own skill references counted as working-tree probes while a worker ran, and the refusal text left the
+// agent to guess what a wait_agent that returns at its 4-minute cap means. A product-file read is never exempt.
+check("C73-G2-CX12: reads of the plugin's skills/templates/docs and the project's docs/templates are no working-tree probe; every product read, mixed operand, traversal, chain and git probe still is", () => {
+  const parent = "01990000-0000-7000-8000-000000000031", child = "01990000-0000-7000-8000-000000000032", dispatchId = "G2-CX12";
+  const pluginRoot = fileURLToPath(new URL("../", import.meta.url)).replace(/\/$/u, "");
+  const root = fixture();
+  try {
+    const nativeDir = join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-commit");
+    mkdirSync(nativeDir, { recursive: true, mode: 0o700 });
+    const headCommit = spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8", shell: false }).stdout.trim();
+    const pendingObj = { schema: "pipeline.native-goldfish-host-state.v3", runner: "codex", sessionId: parent, agentId: null, toolUseId: `prepared-codex-${"4".repeat(64)}`,
+      binding: { dispatchId, candidateCommit: headCommit, allowedPaths: ["tools/build.mjs", "docs/worker-owned.md"] }, createdAtMs: Date.now() - 60_000 };
+    const pendingBytes = `${JSON.stringify(pendingObj, null, 2)}\n`;
+    const pendingFile = `pending-codex-${sha256(`${parent}\0${pendingObj.toolUseId}`)}.json`;
+    writeFileSync(join(nativeDir, pendingFile), pendingBytes, { mode: 0o600 });
+    writeFileSync(join(nativeDir, `agent-codex-${sha256(`${parent}\0${child}`)}.json`), `${JSON.stringify({ schema: "pipeline.native-goldfish-host-agent-binding.v1", runner: "codex", sessionId: parent,
+      agentId: child, pendingFile, pendingSha256: sha256(pendingBytes), agentType: "worker", createdAtMs: Date.now() }, null, 2)}\n`, { mode: 0o600 });
+    const probe = (command) => { const result = run({ session_id: parent, tool_name: "Bash", tool_input: { command } }, root); return result.status === 0 && result.stdout.trim() === "" ? {} : decision(result); };
+    const busy = (command) => { const out = probe(command); return out.permissionDecision === "deny" && /GUARD-ORCHESTRATOR-BUSY-POLL/u.test(out.permissionDecisionReason ?? ""); };
+    const reference = [
+      `cat ${pluginRoot}/skills/pipeline-start/SKILL.md`,
+      `sed -n 1,40p ${pluginRoot}/skills/pipeline-start/references/happy-path.md`,
+      `rg -n coordinator ${pluginRoot}/skills/pipeline-start/references`,
+      `head -20 ${pluginRoot}/templates/prompts/goldfish-task.md`,
+      `cat ${root}/docs/state.md`,
+      "rg -n needle docs/guide",
+      "rg -n -C 2 needle docs/guide",
+      "head -n 20 docs/state.md",
+      "find docs/guide -name '*.md' -type f",
+    ];
+    for (const command of reference) assert.equal(busy(command), false, `a reference read is no probe and spends no budget: ${command}`);
+    assert.equal(busy("git status --short"), false, "probe 1 of the budget");
+    assert.equal(busy("cat tools/build.mjs"), false, "probe 2 of the budget (a product read)");
+    assert.equal(busy("git diff --stat"), true, "probe 3 is over the budget");
+    for (const command of reference) assert.equal(busy(command), false, `a reference read stays admitted once the budget is spent: ${command}`);
+    const stillProbes = [
+      "cat tools/build.mjs",
+      `cat ${pluginRoot}/skills/pipeline-start/SKILL.md tools/build.mjs`,
+      `cat ${pluginRoot}/skills/../hooks/codex-pretool-guard.mjs`,
+      "cat docs/../tools/build.mjs",
+      `cat ${pluginRoot}/skills/pipeline-start/SKILL.md && cat tools/build.mjs`,
+      `cat ${pluginRoot}/skills/pipeline-start/SKILL.md; cat tools/build.mjs`,
+      `cat ${pluginRoot}/skills/pipeline-start/SKILL.md | head -3`,
+      "cat",
+      "cat templates/base.html",
+      "rg --regexp=needle tools/build.mjs docs/guide",
+      "rg -eneedle tools/build.mjs docs/guide",
+      `sed --expression=p tools/build.mjs ${root}/docs/a.md`,
+      "sed -i s/a/b/ docs/guide/a.md",
+      "find docs/guide -exec cat {} +",
+      "cat docs/worker-owned.md",
+      "rg -n needle docs",
+      "git status --short",
+      "ls tools",
+      `rg -n needle ${pluginRoot}/scripts`,
+    ];
+    for (const command of stillProbes) assert.equal(busy(command), true, `still a working-tree probe over the budget: ${command}`);
+    // The MEASURE of "a refusal attached to a successful prepare": a node dispatch command is never a passive probe, so the busy-poll guard cannot be what refused it.
+    const prepare = probe(`node ${pluginRoot}/scripts/codex-native-dispatch-prepare.mjs --root ${root} --briefing scratch/none.md`);
+    assert.doesNotMatch(prepare.permissionDecisionReason ?? "", /GUARD-ORCHESTRATOR-BUSY-POLL/u);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+check("C73-G2-CX25: the busy-poll refusal says what a wait_agent that returns at its cap with the worker still running means, and keeps the 240000 floor the wave policy demands", () => {
+  const parent = "01990000-0000-7000-8000-000000000041", child = "01990000-0000-7000-8000-000000000042";
+  const root = fixture();
+  try {
+    const nativeDir = join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-commit");
+    mkdirSync(nativeDir, { recursive: true, mode: 0o700 });
+    const headCommit = spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8", shell: false }).stdout.trim();
+    const pendingObj = { schema: "pipeline.native-goldfish-host-state.v3", runner: "codex", sessionId: parent, agentId: null, toolUseId: `prepared-codex-${"5".repeat(64)}`,
+      binding: { dispatchId: "G2-CX25", candidateCommit: headCommit, allowedPaths: ["tools/build.mjs"] }, createdAtMs: Date.now() - 60_000 };
+    const pendingBytes = `${JSON.stringify(pendingObj, null, 2)}\n`;
+    const pendingFile = `pending-codex-${sha256(`${parent}\0${pendingObj.toolUseId}`)}.json`;
+    writeFileSync(join(nativeDir, pendingFile), pendingBytes, { mode: 0o600 });
+    writeFileSync(join(nativeDir, `agent-codex-${sha256(`${parent}\0${child}`)}.json`), `${JSON.stringify({ schema: "pipeline.native-goldfish-host-agent-binding.v1", runner: "codex", sessionId: parent,
+      agentId: child, pendingFile, pendingSha256: sha256(pendingBytes), agentType: "worker", createdAtMs: Date.now() }, null, 2)}\n`, { mode: 0o600 });
+    for (let i = 0; i < 2; i += 1) run({ session_id: parent, tool_name: "Bash", tool_input: { command: "git status --short" } }, root);
+    const blocked = decision(run({ session_id: parent, tool_name: "Bash", tool_input: { command: "git status --short" } }, root));
+    assert.equal(blocked.permissionDecision, "deny");
+    assert.match(blocked.permissionDecisionReason, /timeout_ms >= 240000/u);
+    assert.match(blocked.permissionDecisionReason, /returns at that cap with the worker still running is normal: call wait_agent again/u);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 check("C41-ORCHESTRATOR-BUSY-POLL: limits Orchestrator passive working-tree polling while a bound Codex worker is live without blocking worker or post-stop reads", () => {

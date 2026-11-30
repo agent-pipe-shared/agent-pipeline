@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, read, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -417,6 +417,64 @@ function childStopEnded(commonGitDir, dispatchId, createdAtMs) {
   return false;
 }
 
+// C73 G2 (CX12): a read of the Pipeline's own reference material (the plugin's skills/templates/docs and the project's docs/; a project templates/ is product source and is not included) shows nothing about a running worker, so it is no working-tree probe and spends none of the budget.
+// Only a plain read command whose every path operand resolves inside those directories is exempt: a product file, a mixed operand, a `..` traversal, a chain, a substitution or a command without a path operand still counts.
+const REFERENCE_READ_COMMAND_RE = /^(?:cat|sed|head|tail|rg|grep|ls|find)\b/u;
+// Fail closed: only the flags listed per command are read; any other flag (an attached pattern or script such as --regexp=x, -ex, --expression=x, a mutating -i) makes the read count. The pattern or script positional is skipped, every other positional is a path.
+// A path that a bound worker may write (its allowedPaths, or a directory holding one) is never exempt, whichever directory it sits in.
+const REFERENCE_READ_SHAPES = {
+  cat: { clusters: "nbsETvA", values: [], long: [] },
+  head: { clusters: "qv", values: ["-n", "-c"], long: [], numeric: true },
+  tail: { clusters: "qv", values: ["-n", "-c"], long: [], numeric: true },
+  ls: { clusters: "lahRA1FdtSr", values: [], long: [] },
+  sed: { clusters: "nErsuz", values: [], long: [], pattern: true },
+  rg: { clusters: "nilcwvsHhNISFxuaU", values: ["-A", "-B", "-C", "-m", "-g"], long: ["--files", "--no-heading", "--line-number", "--ignore-case", "--files-with-matches", "--count", "--fixed-strings"], pattern: true },
+  grep: { clusters: "nilcwvsHhrEFxaI", values: ["-A", "-B", "-C", "-m"], long: [], pattern: true },
+  find: { clusters: "", values: [], long: [] },
+};
+const physicalPath = (path) => {
+  try { return realpathSync(path); } catch { /* not there: resolve its directory instead */ }
+  try { return join(realpathSync(dirname(path)), basename(path)); } catch { return path; }
+};
+function isReferenceRead(command, projectRoot, boundPaths = []) {
+  if (/[`$\n\r]/u.test(command) || /[;&|<>()\\]/u.test(command.replace(/"[^"]*"|'[^']*'/gu, ""))) return false;
+  const tokens = (command.match(/"[^"]*"|'[^']*'|\S+/gu) ?? []).map((token) => (/^(["']).*\1$/u.test(token) ? token.slice(1, -1) : token));
+  const name = tokens.shift(), shape = REFERENCE_READ_SHAPES[name];
+  if (!Object.hasOwn(REFERENCE_READ_SHAPES, name)) return false;
+  let operands = [], listing = false;
+  if (name === "find") {
+    const at = tokens.findIndex((token) => token.startsWith("-"));
+    const predicates = at < 0 ? [] : tokens.slice(at);
+    for (let index = 0; index < predicates.length; index += 1) {
+      if (["-name", "-iname", "-type", "-maxdepth", "-mindepth", "-path", "-ipath"].includes(predicates[index])) index += 1;
+      else if (predicates[index] !== "-print") return false;
+    }
+    operands = at < 0 ? tokens : tokens.slice(0, at);
+  } else {
+    for (let index = 0; index < tokens.length; index += 1) {
+      const token = tokens[index];
+      if (token.startsWith("--")) { if (!shape.long.includes(token)) return false; if (token === "--files") listing = true; continue; }
+      if (token.length > 1 && token.startsWith("-")) {
+        if (shape.values.includes(token)) { index += 1; if (index >= tokens.length) return false; continue; }
+        if (shape.numeric === true && /^-\d+$/u.test(token)) continue;
+        if (shape.clusters !== "" && new RegExp(`^-[${shape.clusters}]+$`, "u").test(token)) continue;
+        return false;
+      }
+      operands.push(token);
+    }
+    if (shape.pattern === true && !listing) operands = operands.slice(1);
+  }
+  if (operands.length === 0) return false;
+  const roots = [join(PLUGIN_ROOT, "skills"), join(PLUGIN_ROOT, "templates"), join(PLUGIN_ROOT, "docs"), join(projectRoot, "docs")].map(physicalPath);
+  const bound = boundPaths.filter((path) => typeof path === "string" && path !== "").map((path) => physicalPath(resolve(projectRoot, path)));
+  return operands.every((operand) => {
+    if (operand.startsWith("~")) return false;
+    const absolute = physicalPath(resolve(projectRoot, operand));
+    const within = (outer, inner) => inner === outer || inner.startsWith(`${outer}${sep}`);
+    return roots.some((root) => within(root, absolute)) && !bound.some((path) => within(path, absolute) || within(absolute, path));
+  });
+}
+
 function evaluateOrchestratorBusyPoll(projectRoot, sessionId, agentId, toolName, command) {
   if (toolName !== "Bash" || (typeof agentId === "string" && agentId !== "")) return null;
   if (typeof sessionId !== "string" || sessionId === "") return null;
@@ -448,9 +506,10 @@ function evaluateOrchestratorBusyPoll(projectRoot, sessionId, agentId, toolName,
         const pendingBytes = readFileSync(pendingPath);
         if (createHash("sha256").update(pendingBytes).digest("hex") !== assoc.pendingSha256) continue;
         let dispatchId = assoc.agentId ?? "worker";
-        let boundCandidate = null, createdAtMs = 0;
+        let boundCandidate = null, createdAtMs = 0, allowedPaths = [];
         try {
           const parsedPending = JSON.parse(pendingBytes.toString("utf8"));
+          if (Array.isArray(parsedPending?.binding?.allowedPaths)) allowedPaths = parsedPending.binding.allowedPaths.filter((path) => typeof path === "string");
           if (typeof parsedPending?.binding?.dispatchId === "string") dispatchId = parsedPending.binding.dispatchId;
           if (typeof parsedPending?.binding?.candidateCommit === "string") boundCandidate = parsedPending.binding.candidateCommit;
           if (Number.isSafeInteger(parsedPending?.createdAtMs) && parsedPending.createdAtMs > 0) createdAtMs = parsedPending.createdAtMs;
@@ -460,7 +519,7 @@ function evaluateOrchestratorBusyPoll(projectRoot, sessionId, agentId, toolName,
         // C68 D5 (X9): a child whose stop already ended (a recorded stop outcome, a checkpoint included, or a stop-failure record) executes nothing: it is not busy,
         // whether or not the terminal marker or the dispatch record exists yet.
         if (childStopEnded(commonGitDir, dispatchId, createdAtMs)) continue;
-        live.push({ pendingSha256: assoc.pendingSha256, dispatchId, boundCandidate });
+        live.push({ pendingSha256: assoc.pendingSha256, dispatchId, boundCandidate, allowedPaths });
       } catch { /* ignore unreadable entry */ }
     }
     if (live.length === 0) return null;
@@ -474,6 +533,8 @@ function evaluateOrchestratorBusyPoll(projectRoot, sessionId, agentId, toolName,
       ? live
       : live.filter((entry) => entry.boundCandidate === null || entry.boundCandidate === currentHead);
     if (activeLive.length === 0) return null;
+    // C73 G2 (CX12): a read of the Pipeline's own reference material is no probe and spends none of the budget; a path a live worker may write is never reference material.
+    if (REFERENCE_READ_COMMAND_RE.test(trimmed) && isReferenceRead(trimmed, projectRoot, activeLive.flatMap((entry) => entry.allowedPaths))) return null;
     activeLive.sort((a, b) => a.pendingSha256.localeCompare(b.pendingSha256));
     const fingerprint = createHash("sha256").update(activeLive.map((x) => x.pendingSha256).join("\0")).digest("hex").slice(0, 24);
     // C42: store poll counter outside native-goldfish-host-commit/ so the session authority registry never sees an unknown file.
@@ -493,7 +554,7 @@ function evaluateOrchestratorBusyPoll(projectRoot, sessionId, agentId, toolName,
     } catch { /* non-fatal */ }
     if (count <= ORCHESTRATOR_BUSY_POLL_MAX_PROBES) return null;
     const names = [...new Set(activeLive.map((x) => x.dispatchId))].join(", ");
-    return `BLOCKED (codex-pretool-guard, plugin pipeline-core): GUARD-ORCHESTRATOR-BUSY-POLL: Bound Goldfish worker(s) actively running (${names}). Stop polling the working tree between short waits (${count} passive probes while live); call wait_agent with timeout_ms >= 240000 (4 minutes) and wait for the worker to finish or return a checkpoint.`;
+    return `BLOCKED (codex-pretool-guard, plugin pipeline-core): GUARD-ORCHESTRATOR-BUSY-POLL: Bound Goldfish worker(s) actively running (${names}). Stop polling the working tree between short waits (${count} passive probes while live); call wait_agent with timeout_ms >= 240000 (4 minutes) and wait for the worker to finish or return a checkpoint. A wait_agent that returns at that cap with the worker still running is normal: call wait_agent again; a probe of the working tree shows nothing the worker's hand-back will not.`;
   } catch {
     return null;
   }

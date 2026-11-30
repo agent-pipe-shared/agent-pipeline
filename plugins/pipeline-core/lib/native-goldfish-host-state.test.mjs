@@ -134,6 +134,36 @@ const cases = [
     assert.match(checker.repair, /git status/u);
     assert.doesNotMatch(checker.repair, /move-aside|heal/u);
   } },
+  { id: "C73-G2-a-cx2-sandbox-blind-state-is-named", name: "C73 G2 (CX2) host state a sandboxed process cannot read is named as unreadable, with the escalated rerun, instead of a wrong module state or a lock that is not held", run: async () => {
+    const blind = integrationReadinessRefusal({ status: "refused", code: "SDC-AUTHORITY-UNAVAILABLE", reason: "EPERM: operation not permitted, open '.git/agent-pipeline/session-authority/registry.lock'" });
+    assert.equal(blind.code, "NGHS-ITEM-INTEGRATION-SANDBOX-BLIND");
+    assert.match(blind.reason, /could not read the host integration state from this sandbox/u);
+    assert.doesNotMatch(blind.reason, /dependency held|no accepted result|not runnable/u, "no module state is claimed");
+    assert.match(blind.repair, /rerun the identical command outside the workspace sandbox \(escalated\)/u);
+    assert.doesNotMatch(blind.repair, /move-aside|heal/u, "an unreadable view is no registry fault to repair");
+    const lock = integrationReadinessRefusal({ status: "refused", code: "SDC-LOCK-HELD", reason: "registry-lock-held" });
+    assert.equal(lock.code, "NGHS-ITEM-INTEGRATION-LOCK-HELD", "the code consumers key on stays");
+    assert.match(lock.repair, /session-authority-repair\.mjs inspect --root <root>[^.]*shows the lock absent, the lock is not held[^.]*sandbox[^.]*escalated/u);
+    assert.match(lock.repair, /Send this dispatch again, alone/u);
+    const plain = integrationReadinessRefusal({ status: "refused", code: "SAR-READ", reason: "unreadable" });
+    assert.doesNotMatch(`${plain.reason} ${plain.repair}`, /sandbox/u, "an ordinary unreadable registry keeps its own route");
+    // The slice-queue CLI prints the same cause: sandbox-blind keeps its own code, a lock refusal keeps its code and gains the repair, anything else keeps the generic line.
+    const { integrationReadinessCliRefusal } = await import("./native-goldfish-host-state.mjs");
+    const cliBlind = integrationReadinessCliRefusal({ status: "refused", code: "SQ-ITEM-INTEGRATION-READBACK-UNAVAILABLE", reason: "EACCES: permission denied, scandir '.git/agent-pipeline'" });
+    assert.equal(cliBlind.code, "NGHS-ITEM-INTEGRATION-SANDBOX-BLIND");
+    assert.match(cliBlind.repair, /outside the workspace sandbox \(escalated\)/u);
+    const cliLock = integrationReadinessCliRefusal({ status: "refused", code: "SDC-LOCK-HELD", reason: "registry-lock-held" });
+    assert.equal(cliLock.code, "SDC-LOCK-HELD");
+    assert.match(cliLock.repair, /shows the lock absent, the lock is not held/u);
+    assert.equal(integrationReadinessCliRefusal({ status: "refused", code: "SAR-READ", reason: "unreadable" }), null);
+  } },
+  { id: "C73-G2-b-b16-requalify-is-named", name: "C73 G2 (B16) the main-integration refusal names the requalify verb beside the report verb", run: async () => {
+    const { targetedEvidenceRequiredFault } = await import("./native-goldfish-host-state.mjs");
+    const { repair } = targetedEvidenceRequiredFault();
+    assert.match(repair, /slice-queue\.mjs requalify <slice id> --queue <queue path>/u);
+    assert.match(repair, /slice-queue\.mjs report/u);
+    assert.match(repair, /authority-check/u);
+  } },
   { id: "D177-a-memo-per-admission", name: "D177 the admission memo computes once per key and boundary and does not leak across boundaries", run: async () => {
     const { memoPerAdmission } = await import("./native-goldfish-host-state.mjs");
     const first = {}, second = {}; let calls = 0;
