@@ -1,0 +1,63 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c73-s5a plugins/pipeline-core/scripts/finish-feature.test.mjs --name "C73 S5a"
+label: red-finish-feature-c73-s5a
+exitCode: 0
+head: ad02876efef886e022aadb4e1fb144268ae002f9
+tree: 8b9e47f1f1ad0fd41e6de1620c6cb34f46c89ac3
+dirty: true
+--- stdout ---
+✖ C73 S5a (1): the signature stop names the report-only quality gaps in one line of the poNow sentence, the stop reason and a qualityGaps key; no gap, no line; nothing is refused (101.632104ms)
+✖ C73 S5a (1): the closed-local summary lists the quality gaps FIRST, as a report-only line, and the three signals stay report-only (95.686575ms)
+✖ C73 S5a (2): the security triage stop states the acceptance limit and the count before the first receipt; a count within the limit adds nothing (72.33183ms)
+✖ C73 S5a (2): the overflow stop and the triage limit read the same constant, not two literals (0.486926ms)
+✖ C73 S5a (3): the Pipeline's own transient run files are recognised in one place, and a lookalike, a tracked change or another file is not (0.541146ms)
+✖ C73 S5a (3): a clean-tree route names the transient run files and their exact cleanup apart from foreign paths, and sends nothing of them to the owned-output commit (0.431687ms)
+✖ C73 S5a (3): an untracked proof-wait stop marker and an earlier verify-candidate.json no longer make the rerun refuse as foreign dirt: they are held out of the tree and given back (288.795243ms)
+✖ failing tests:
+✖ C73 S5a (1): the signature stop names the report-only quality gaps in one line of the poNow sentence, the stop reason and a qualityGaps key; no gap, no line; nothing is refused (101.632104ms)
+✖ C73 S5a (1): the closed-local summary lists the quality gaps FIRST, as a report-only line, and the three signals stay report-only (95.686575ms)
+✖ C73 S5a (2): the security triage stop states the acceptance limit and the count before the first receipt; a count within the limit adds nothing (72.33183ms)
+✖ C73 S5a (2): the overflow stop and the triage limit read the same constant, not two literals (0.486926ms)
+✖ C73 S5a (3): the Pipeline's own transient run files are recognised in one place, and a lookalike, a tracked change or another file is not (0.541146ms)
+✖ C73 S5a (3): a clean-tree route names the transient run files and their exact cleanup apart from foreign paths, and sends nothing of them to the owned-output commit (0.431687ms)
+✖ C73 S5a (3): an untracked proof-wait stop marker and an earlier verify-candidate.json no longer make the rerun refuse as foreign dirt: they are held out of the tree and given back (288.795243ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  + undefined
+  - [
+  -   'README skeleton'
+  - ]
+    actual: undefined,
+    expected: [ 'README skeleton' ],
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  + undefined
+  - [
+  -   'README skeleton'
+  - ]
+    actual: undefined,
+    expected: [ 'README skeleton' ],
+  AssertionError [ERR_ASSERTION]: nothing is signed or recorded, and no acceptance is offered before this. Record a receipt for each open finding (it never unblocks a blocking finding), commit only project/security-triage-receipts.json, and leave everything else uncommitted:
+    actual: false,
+    expected: true,
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    actual: undefined,
+    expected: 8,
+  AssertionError [ERR_ASSERTION]: isPipelineTransientRunFile is exported
+  + actual - expected
+  + 'undefined'
+  - 'function'
+    actual: 'undefined',
+    expected: 'function',
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /Pipeline's own run files/u. Input:
+    actual: "the work tree has 2 uncommitted path(s) (.agent-pipeline/.proof-wait-stop-codex-3f9a.json, evidence/verify-candidate.json) and the candidate Verify refuses a dirty tree, so in this order: (1) the Pipeline's own outputs go in with node /plugin/scripts/commit-pipeline-owned.mjs --root /work --agent (when it refuses with CPO-MANIFEST-EVIDENCE or CPO-FOREIGN-CHANGES, its result carries the repair to follow, git restore for a deleted or modified tracked file), everything else is moved out of the work tree, never deleted; (2) rerun the identical command",
+    expected: /Pipeline's own run files/u,
+  AssertionError [ERR_ASSERTION]: the run files did not count as foreign dirt: ["verify-candidate","register-verify-evidence","feature-package-verifying","feature-package-completed","acceptance-record","sbom","gate-changes","audit-request","close-postimage-scan","close","inspect","tracked-close-finalized"]
+    actual: false,
+    expected: true,
+ℹ tests 8
+ℹ pass 1
+ℹ fail 7
+ℹ skipped 0
+exit 1
+
+--- stderr ---
