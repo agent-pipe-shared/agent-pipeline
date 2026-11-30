@@ -772,6 +772,34 @@ test("C68-D8 R14 the guard keeps a shown signing command across a readback that 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+// C73 S8 (AC-264 is the closest existing accepted criterion, Spec unchanged; greenfield 2026-11-30 E4): the printed signing and wait commands named the absolute interpreter path (process.execPath) while every other step says `node`.
+// The printed text (signAndWaitPair, poNow) says `node`; the structured waitAction keeps the absolute executable because a runner that spawns an action without a shell may not resolve a bare `node` (the Codex sandbox EPERM
+// measured in the onboarding actions, pinned across the repository as "never a hardcoded node").
+test("C73 S8 E4: the printed signing and wait commands say node while the structured waitAction keeps the absolute interpreter, and the guard still reads the printed wait", async () => {
+  const { claudeProofWaitVisibilityRefusal } = await import("../lib/guard/po-commands.mjs");
+  const { awaitSignatureFields, commandText, proofWaitCommand } = await import("../lib/signed-proof-wait.mjs");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "push-init-node-text-")));
+  try {
+    mkdirSync(join(root, "scratch"), { recursive: true });
+    const proof = "scratch/push-proof-0123456789abcdef.json";
+    const fields = awaitSignatureFields({ root, proofPath: proof });
+    assert.equal(fields.waitAction.executable, process.execPath, "the structured action keeps the absolute interpreter");
+    assert.match(fields.signAndWaitPair, /^2\. Then[^\n]*\nnode \S*proof-wait\.mjs --root /mu, "the wait line of the pair names node");
+    assert.match(fields.signAndWaitPair, /\nnode \S*po-human-approval\.mjs sign-intent --repo-root /u, "the derived signing line names node");
+    assert.match(fields.poNow, /\nnode \S*po-human-approval\.mjs sign-intent --repo-root /u, "poNow names node");
+    if (process.execPath !== "node") for (const text of [fields.signAndWaitPair, fields.poNow, commandText(fields.waitAction)]) assert.equal(text.includes(process.execPath), false, "no absolute interpreter path in the printed text");
+    assert.equal(commandText({ executable: "git", argv: ["status"] }), "git status", "another executable is printed as it is");
+    const wait = commandText(fields.waitAction);
+    assert.ok(fields.signAndWaitPair.includes(wait), "the pair holds exactly the printed wait");
+    assert.ok(wait.startsWith("node "), wait);
+    assert.equal(wait, commandText(proofWaitCommand(root, proof, Number(fields.waitAction.argv[fields.waitAction.argv.indexOf("--timeout") + 1]))));
+    const transcriptPath = join(root, "claude-session.jsonl");
+    writeFileSync(transcriptPath, `${JSON.stringify({ type: "assistant", message: { role: "assistant", model: "claude-sonnet-4-6", content: [{ type: "text", text: fields.poNow }] } })}\n`);
+    const refusal = claudeProofWaitVisibilityRefusal({ input: { tool_name: "Bash", tool_input: { command: wait, run_in_background: true }, transcript_path: transcriptPath }, command: wait, root, toolName: "Bash", runner: "claude" });
+    assert.equal(refusal, null, "the printed wait with node is admitted once the signing command is in the visible text");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("drivePushInit: chains all three steps (reconciliation, gate-satisfiability, push-prepare) in one call, reaches signature-required", () => {
   const root = freshFixtureRoot();
   try {

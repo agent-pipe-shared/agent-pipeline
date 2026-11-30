@@ -27,7 +27,8 @@ import { readPrivateApprovals } from "../lib/critical-action-authorization.mjs";
 import { describeCriticStopNote, readCriticStopNote } from "../lib/critic-source-return.mjs";
 import { assertPrivateRegularFile, ensurePrivateDirectory, writePrivateJsonAtomic } from "../lib/private-boundary.mjs";
 import { assessWindowsPrivatePath } from "../lib/windows-private-state.mjs";
-import { buildCleanupReceipt } from "../lib/close-cleanup-receipt.mjs";
+import { buildCleanupReceipt, closeCleanupStopText } from "../lib/close-cleanup-receipt.mjs";
+import { planOrphanDescriptorArchive } from "../lib/session-cleanup-recovery.mjs";
 import { PUSH_THREAT_MODEL_FILE } from "../lib/close-chain-guide.mjs";
 import { buildAuditIndex, closeQualityReadback } from "../lib/close-quality-readback.mjs";
 import { loadMapBundle } from "./module-inventory.mjs";
@@ -618,6 +619,17 @@ export function consumedCriticReceipts(root) {
   return receipts;
 }
 
+/**
+ * C73 S8 (E1): the CLOSE-CLEANUP stop text with the exact ordered commands. The descriptors are read in process with the same read-only plan the archive verb prints
+ * (planOrphanDescriptorArchive); nothing is archived, retired or written, and an unreadable listing degrades to the status command.
+ */
+export function cleanupStopText({ root, lifecycle, status, lead, then }, { env = process.env, plan = planOrphanDescriptorArchive } = {}) {
+  const own = resolveOwnSessionDescriptor({ runner: invokingRunnerFromEnv(env), env, commonDir: gitCommonDir(root) });
+  let listing = null;
+  try { const read = plan({ rootDir: root, requesterSessionId: own.descriptorSessionId }); if (read.observationCode === undefined) listing = read; } catch { listing = null; }
+  return closeCleanupStopText({ scripts: dirname(fileURLToPath(import.meta.url)), root, lifecycle, status, runner: own.runner, ownSessionId: own.descriptorSessionId, listing, ...(lead === undefined ? {} : { lead }), ...(then === undefined ? {} : { then }) });
+}
+
 // Candidate 16d: the producer for `pipeline.close-cleanup-receipt.v1`. Read-only toward the repository and the descriptors; it writes
 // exactly two private files into the lifecycle's own evidence directory. The closing session's own descriptor (derived from the runtime
 // environment, never typed) is excluded and named; every other active descriptor counts (lib/close-cleanup-receipt.mjs).
@@ -673,7 +685,7 @@ export function writeCleanupReceipt(values, { env = process.env, listDescriptors
         ? `${built.ownSessionCode}: ${built.ownSessionHint} An uncertain receipt passes cleanup-complete but closed-local refuses it (CLOSE-CLEANUP).`
       : built.ownSessionCode !== null
         ? `${built.ownSessionCode}: this ${built.ownSession.runner} process could not tell which active session descriptor is its own (${built.ownSession.reason}), so it cannot exclude it and the receipt stays uncertain. Look at the listed descriptors (session-cleanup.mjs status): if the only remaining one is this closing session's own, the close needs the PO-accepted empty-input receipt convention (skills/close-feature, labelled operator-asserted); if another session is listed, end or clear it and write the receipt again. An uncertain receipt passes cleanup-complete but closed-local refuses it (CLOSE-CLEANUP).`
-        : "other active session descriptors remain; end or clear those sessions (session-cleanup.mjs status lists them), then write the receipt again. An uncertain receipt passes cleanup-complete but closed-local refuses it (CLOSE-CLEANUP).",
+        : `${cleanupStopText({ root, lifecycle: values.lifecycle, status: built.receipt.status, lead: `other active session descriptors remain, so this receipt is "${built.receipt.status}"`, then: `node ${dirname(fileURLToPath(import.meta.url))}/close-coordinator.mjs plan-transition --root ${root} --lifecycle ${values.lifecycle} --actor <name> --phase cleanup-complete --evidence ${receiptPath}` }, { env })}\nAn uncertain receipt passes cleanup-complete but closed-local refuses it (CLOSE-CLEANUP).`,
   };
 }
 

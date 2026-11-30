@@ -26,7 +26,9 @@ import {
   syncPublicationCloseDirectory,
 } from "./publication-close-journal.mjs";
 import { writePrivateJsonAtomic } from "../lib/private-boundary.mjs";
-import { buildCleanupReceipt } from "../lib/close-cleanup-receipt.mjs";
+import { buildCleanupReceipt, closeCleanupStopText } from "../lib/close-cleanup-receipt.mjs";
+import { startSessionDescriptor } from "../lib/worktree-lifecycle.mjs";
+import { main as sessionCleanupMain } from "./session-cleanup.mjs";
 import { invokingRunnerFromEnv, resolveOwnSessionDescriptor } from "../lib/own-session-descriptor.mjs";
 import { CURRENT_APPROVAL_SCHEMA, PLAN_SUBMISSION_SCHEMA, sha256CanonicalJson } from "../lib/plan-spec-state-v2.mjs";
 
@@ -661,7 +663,9 @@ test("process: local close is read-only planned, replay-safe, candidate-bound an
   ], 2);
   assert.equal(uncertainTerminal.code, "CLOSE-CLEANUP");
   assert.match(uncertainTerminal.message, /cleanup status is "[a-z-]+"/u, "the refusal names the status it saw");
-  assert.match(uncertainTerminal.message, /write-cleanup-receipt --root <repository-root> --lifecycle <id>/u, "and the verb that writes the receipt");
+  // C73 S8 (E1): the placeholders `<repository-root>` and `<id>` this line pinned are replaced by the real root and lifecycle id (a stricter pin: the verb with its real flags).
+  assert.match(uncertainTerminal.message, new RegExp(`write-cleanup-receipt --root \\S+ --lifecycle ${fixture.lifecycle}`, "u"), "and the verb that writes the receipt, with the real root and lifecycle id");
+  assert.doesNotMatch(uncertainTerminal.message, /<repository-root>|<id>/u);
   assert.match(uncertainTerminal.message, /session-cleanup\.mjs status/u, "and the command that lists the remaining sessions");
   writePrivateJsonAtomic(cleanupPath, {
     schema: "pipeline.close-cleanup-receipt.v1",
@@ -1483,4 +1487,106 @@ test("C72 W5-B B22: a slice covered by the first round's own range AND by the co
     assert.equal(accepted.status, 0, accepted.text);
     assert.equal(existsSync(join(root, addenda[0])), true, "the bound addendum is written");
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+// C73 S8 (AC-264, greenfield 2026-11-30 E1): the CLOSE-CLEANUP stop names its exact ordered commands (plugin script path, real root and lifecycle id,
+// the flags each script takes) instead of `<repository-root>` / `<id>` placeholders; <operator> and <reason> stay placeholders (EL-36: never fill --by).
+const E1_SCRIPTS = "/plugin/scripts", E1_ROOT = "/work/project", E1_LIFECYCLE = "onboarding-abc-close", E1_SHA = "a".repeat(64);
+const e1Text = (listing, extra = {}) => closeCleanupStopText({ scripts: E1_SCRIPTS, root: E1_ROOT, lifecycle: E1_LIFECYCLE, status: "uncertain", runner: "codex", ownSessionId: "codex-own", listing, ...extra });
+test("C73 S8 E1: the stop names write-cleanup-receipt with the real root and lifecycle id and the rerun, in that order, with no placeholder left", () => {
+  const text = e1Text({ candidates: [], refusals: [] });
+  assert.match(text, /the cleanup status is "uncertain"/u);
+  const receipt = `node ${E1_SCRIPTS}/close-coordinator.mjs write-cleanup-receipt --root ${E1_ROOT} --lifecycle ${E1_LIFECYCLE}`;
+  assert.ok(text.includes(receipt), text);
+  assert.ok(text.indexOf(receipt) < text.search(/rerun the identical command/u), "the receipt comes before the rerun");
+  assert.doesNotMatch(text, /<repository-root>|<id>/u);
+  assert.doesNotMatch(text, /archive-orphan/u, "no descriptor remains, so nothing is archived");
+});
+test("C73 S8 E1: other descriptors are listed in the stop: an orphan of this runner gets its exact archive line, a live one and another runner's orphan never do, the closing session's own is left out", () => {
+  const archive = (id) => `node ${E1_SCRIPTS}/session-cleanup.mjs archive-orphan --repo ${E1_ROOT} --session-descriptor ${id} --expected-descriptor-sha256 ${E1_SHA} --by "<operator>" --reason "<reason>"`;
+  const text = e1Text({
+    candidates: [{ sessionId: "codex-orphan-1", descriptorSha256: E1_SHA, ownerStatus: "unavailable" }, { sessionId: "claude-orphan-2", descriptorSha256: E1_SHA, ownerStatus: "unavailable" }],
+    refusals: [{ sessionId: "codex-live-3", descriptorSha256: E1_SHA, ownerStatus: "live", code: "WT-ORPHAN-ARCHIVE-OWNER-OBSERVABLE" }, { sessionId: "codex-own", descriptorSha256: E1_SHA, code: "WT-ORPHAN-ARCHIVE-OWN-SESSION" }],
+  });
+  assert.ok(text.includes(archive("codex-orphan-1")), text);
+  assert.ok(text.indexOf(archive("codex-orphan-1")) < text.indexOf("write-cleanup-receipt"), "archive first, receipt second");
+  assert.ok(text.indexOf("write-cleanup-receipt") < text.search(/rerun the identical command/u), "rerun last");
+  assert.doesNotMatch(text, /archive-orphan[^\n]*claude-orphan-2/u, "another runner's orphan is named, not archived from here");
+  assert.match(text, /claude-orphan-2/u);
+  assert.match(text, /codex-live-3[^\n]*live[^\n]*(?:never|not) archive/u, "a live session is named as live and never archived");
+  assert.doesNotMatch(text, /archive-orphan[^\n]*codex-live-3/u);
+  assert.doesNotMatch(text, /codex-own/u, "the closing session's own descriptor is left out");
+  for (const by of text.matchAll(/--by (\S+)/gu)) assert.equal(by[1], '"<operator>"', "--by is never filled in");
+  for (const reason of text.matchAll(/--reason (\S+)/gu)) assert.equal(reason[1], '"<reason>"');
+});
+test("C73 S8 E1: when the closing session's own descriptor could not be derived, no archive line is offered for a descriptor of this runner (it may be the session itself)", () => {
+  const text = e1Text({ candidates: [{ sessionId: "codex-maybe-own", descriptorSha256: E1_SHA, ownerStatus: "unavailable" }], refusals: [] }, { ownSessionId: null });
+  assert.doesNotMatch(text, /session-cleanup\.mjs archive-orphan --repo/u, text);
+  assert.match(text, /codex-maybe-own[^\n]*may be its own/u);
+  assert.ok(text.includes(`write-cleanup-receipt --root ${E1_ROOT} --lifecycle ${E1_LIFECYCLE}`));
+});
+test("C73 S8 E1: an unreadable listing falls back to the status command with its real flag", () => {
+  const text = e1Text(null);
+  assert.ok(text.includes(`node ${E1_SCRIPTS}/session-cleanup.mjs status --repo ${E1_ROOT}`), text);
+  assert.ok(text.includes(`write-cleanup-receipt --root ${E1_ROOT} --lifecycle ${E1_LIFECYCLE}`));
+});
+test("C73 S8 E1: the process stop carries the real root, lifecycle id and plugin script path, and names a real orphan descriptor of this runner", () => {
+  const fixture = processFixture("e1-stop");
+  try {
+    startSessionDescriptor(fixture.root, { sessionId: "codex-e1-orphan-aaaa", ownerRuntime: null });
+    const cleanupPath = join(fixture.evidenceDirectory, "cleanup.json");
+    writePrivateJsonAtomic(cleanupPath, { schema: "pipeline.close-cleanup-receipt.v1", status: "uncertain", evidenceDigest: h("8"), candidateOid: fixture.candidateOid, candidateTree: fixture.candidateTree });
+    fixture.transition("cleanup-complete", ["--evidence", cleanupPath]);
+    const env = runnerEnv({ CODEX_THREAD_ID: "55555555-aaaa-bbbb-cccc-666666666666" });
+    const stopped = spawnSync(process.execPath, [CLI, "plan-transition", "--root", fixture.root, "--lifecycle", fixture.lifecycle, "--actor", "PO", "--phase", "closed-local"], { encoding: "utf8", shell: false, windowsHide: true, env });
+    assert.equal(stopped.status, 2, stopped.stderr || stopped.stdout);
+    const refusal = JSON.parse(stopped.stdout);
+    assert.equal(refusal.code, "CLOSE-CLEANUP");
+    const scripts = dirname(CLI);
+    assert.match(refusal.message, new RegExp(`node ${scripts.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}/close-coordinator\\.mjs write-cleanup-receipt --root \\S+ --lifecycle ${fixture.lifecycle}`, "u"), refusal.message);
+    assert.match(refusal.message, /session-cleanup\.mjs archive-orphan --repo \S+ --session-descriptor codex-e1-orphan-aaaa --expected-descriptor-sha256 [0-9a-f]{64} --by "<operator>" --reason "<reason>"/u, refusal.message);
+    assert.doesNotMatch(refusal.message, /<repository-root>|<id>/u);
+  } finally { rmSync(fixture.root, { recursive: true, force: true }); }
+});
+
+test("C73 S8 E1: the uncertain receipt's own next step is the same exact list, with the plan-transition continuation after it", () => {
+  const fixture = processFixture("e1-receipt");
+  try {
+    startSessionDescriptor(fixture.root, { sessionId: "codex-e1-receipt-bbbb", ownerRuntime: null });
+    const written = receiptAs(fixture, { CODEX_THREAD_ID: "77777777-aaaa-bbbb-cccc-888888888888" });
+    assert.equal(written.status, "uncertain");
+    assert.match(written.next, /session-cleanup\.mjs archive-orphan --repo \S+ --session-descriptor codex-e1-receipt-bbbb --expected-descriptor-sha256 [0-9a-f]{64} --by "<operator>" --reason "<reason>"/u, written.next);
+    assert.match(written.next, new RegExp(`write-cleanup-receipt --root \\S+ --lifecycle ${fixture.lifecycle}`, "u"));
+    assert.match(written.next, /plan-transition --root \S+ --lifecycle \S+ --actor <name> --phase cleanup-complete --evidence \S+cleanup-receipt\.json/u);
+    assert.ok(written.next.indexOf("archive-orphan") < written.next.indexOf("plan-transition"), "the archive comes before the continuation");
+  } finally { rmSync(fixture.root, { recursive: true, force: true }); }
+});
+
+// C73 S8 (AC-264, greenfield 2026-11-30 E2): session-cleanup.mjs took only --repo while every other Pipeline script takes --root. --root is an exact alias.
+function sessionCleanup(argv) {
+  const written = [];
+  try { sessionCleanupMain(argv, {}, { listActiveSessionDescriptorsFn: () => [], planOrphanDescriptorArchiveFn: (input) => ({ schema: "x", status: "none-eligible", root: input.rootDir, candidates: [], refusals: [] }), writeFn: (value) => written.push(value) }); }
+  catch (error) { return { threw: error.message, written }; }
+  return { threw: null, written };
+}
+test("C73 S8 E2: session-cleanup takes --root as an exact alias of --repo for every verb grammar, and refuses two different values naming both", () => {
+  for (const verb of ["status", "plan-archive-orphan"]) {
+    const viaRoot = sessionCleanup([verb, "--root", "/r"]);
+    const viaRepo = sessionCleanup([verb, "--repo", "/r"]);
+    assert.equal(viaRoot.threw, null, `${verb}: ${viaRoot.threw}`);
+    assert.deepEqual(viaRoot.written, viaRepo.written, `${verb}: --root reads exactly what --repo reads`);
+    assert.equal(sessionCleanup([verb, "--root", "/r", "--repo", "/r"]).threw, null, `${verb}: both naming the same path are one`);
+    const different = sessionCleanup([verb, "--root", "/a", "--repo", "/b"]);
+    assert.match(different.threw ?? "", /--root[\s\S]*--repo|--repo[\s\S]*--root/u, `${verb}: both different is refused naming both`);
+    assert.deepEqual(different.written, [], `${verb}: nothing is read when it is refused`);
+    assert.match(sessionCleanup([verb, "--root"]).threw ?? "", /Usage|Missing|--root/u, `${verb}: a --root without a value is a usage error`);
+  }
+  assert.match(sessionCleanup(["status", "--root", "/r", "--root", "/r"]).threw ?? "", /Duplicate|Unknown/u, "a repeated --root is still refused");
+  assert.match(sessionCleanup(["status"]).threw ?? "", /Missing --repo/u, "no path at all keeps the old refusal");
+});
+test("C73 S8 E2: the usage names --root once and session-cleanup.mjs stays within the file-length bound", () => {
+  const usage = sessionCleanup(["bogus"]).threw ?? "";
+  assert.match(usage, /--repo <checkout> \(or --root\)/u);
+  assert.equal(usage.split("(or --root)").length - 1, 1, "the alias is named once, in the first line that takes the flag");
+  assert.ok(readFileSync(fileURLToPath(new URL("./session-cleanup.mjs", import.meta.url)), "utf8").split("\n").length <= 1001, "session-cleanup.mjs stays at or below 1000 lines");
 });

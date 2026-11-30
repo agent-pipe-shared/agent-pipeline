@@ -30,7 +30,7 @@ import { attachRunbookLink } from "../lib/runbook-link.mjs";
 import { pushThreatModelRefusalText, pushThreatModelVerdict } from "../lib/push-threat-model-gate.mjs";
 import { advanceCloseCoordinator, coordinatorCompletion, coordinatorNextPhases, COORDINATOR_PHASES, lifecycleDigest, publicationClosePaths, readCloseCoordinator, storeCloseCoordinator } from "./publication-close-journal.mjs";
 import { PUBLICATION_EXECUTOR_RESULT_SCHEMA, validatePublicationExecutorResult } from "./publication-executor.mjs";
-import { ADDENDA_COMMIT_SUBJECT, ARCHITECTURE_IMPACTS, CLI_HELP, CLOSE_INTENTS, EMPTY_SHA256, ID, SHA256, action, activeFeature, applyStart, assertCriticIndependenceForClose, auditLifecycleReadback, auditPackageIndex, auditRequest, authorityFromState, canonical, closeAuditIndex, consumedCriticReceipts, continuityCloseRequest, criticDispositionEvidencePath, criticDispositionEvidenceText, emit, evidence, checkedArgs, fail, featureCloseAction, git, gitCandidate, gitCommonDir, hasTerminalRecord, physicalRoot, planDigest, preparedAuditReadback, readJsonFile, readPushThreatModelState, readQualityRows, sha256, startPlan, stateSnapshot, verifyBundleInFreshClone, approvalRequestPathsOf, writeCleanupReceipt } from "./close-coordinator-support.mjs";
+import { ADDENDA_COMMIT_SUBJECT, ARCHITECTURE_IMPACTS, CLI_HELP, CLOSE_INTENTS, EMPTY_SHA256, ID, SHA256, action, activeFeature, applyStart, assertCriticIndependenceForClose, auditLifecycleReadback, auditPackageIndex, auditRequest, authorityFromState, canonical, closeAuditIndex, consumedCriticReceipts, continuityCloseRequest, criticDispositionEvidencePath, criticDispositionEvidenceText, emit, evidence, checkedArgs, fail, featureCloseAction, git, gitCandidate, gitCommonDir, hasTerminalRecord, physicalRoot, planDigest, preparedAuditReadback, readJsonFile, readPushThreatModelState, readQualityRows, sha256, startPlan, stateSnapshot, verifyBundleInFreshClone, approvalRequestPathsOf, writeCleanupReceipt, cleanupStopText } from "./close-coordinator-support.mjs";
 
 /**
  * D223 (slice 2): for each uncovered record, write the byte-bound addendum when EXACTLY ONE consumed receipt binds it. The deciding rule is
@@ -219,7 +219,7 @@ async function transitionPlan(values, { deriveCriticAddenda = false } = {}) {
   }
   if (["closed-local", "delivered", "release-eligible", "promoted"].includes(values.phase)
     && stored.coordinator.cleanup.status !== "complete") {
-    fail("CLOSE-CLEANUP", `a clean terminal/release transition requires confirmed cleanup; the cleanup status is "${stored.coordinator.cleanup.status}". Write the cleanup receipt first (close-coordinator.mjs write-cleanup-receipt --root <repository-root> --lifecycle <id>); when other session descriptors remain, end or clear those sessions (session-cleanup.mjs status lists them) and write the receipt again`);
+    fail("CLOSE-CLEANUP", cleanupStopText({ root, lifecycle: values.lifecycle, status: stored.coordinator.cleanup.status }));
   }
   if (values.phase === "delivered"
     && !SHA256.test(stored.coordinator.publication?.readbackReceiptDigest ?? "")) {

@@ -108,8 +108,9 @@ export function observeProofFile(root, rawReference, subjectSha256 = null) {
 
 const quote = (part) => (/^[A-Za-z0-9_@%+=:,./-]+$/u.test(part) ? part : JSON.stringify(part));
 /** PowerShell runs a quoted executable only behind its call operator (Claude greenfield 2026-11-08: the repair text could not be pasted). */
+// C73 S8 (E4): the PRINTED text names `node` (every other step does) where the structured action keeps its absolute interpreter, which a runner spawning without a shell may need.
 export const commandText = ({ executable, argv }, platform = process.platform) => {
-  const rendered = [executable, ...argv].map(quote).join(" ");
+  const rendered = [executable === process.execPath ? "node" : executable, ...argv].map(quote).join(" ");
   return platform === "win32" && rendered.startsWith('"') ? `& ${rendered}` : rendered;
 };
 const text = commandText;

@@ -34,6 +34,37 @@ function refuse(message) {
 }
 
 /**
+ * C73 S8 (AC-264, greenfield E1): the CLOSE-CLEANUP stop as the exact ordered commands, with the plugin script path, the real root and lifecycle id and the flags
+ * each script takes (the stop used to name `<repository-root>` / `<id>` and a `status` verb with no flag). `listing` is the read-only orphan-archive plan
+ * (`candidates` with their digest, `refusals` with their typed code) or null when it could not be read. Only an orphan of THIS runner gets an archive line; a live
+ * session of another process is named and never archived; the closing session's own descriptor is left out. `<operator>` and `<reason>` stay placeholders
+ * (EL-36: --by is never filled in here). Nothing is archived and no receipt is written by this text.
+ */
+export function closeCleanupStopText({ scripts, root, lifecycle, status, runner, ownSessionId, listing, lead = null, then = "rerun the identical command that stopped here" }) {
+  const session = `node ${scripts}/session-cleanup.mjs`;
+  const statusCommand = `${session} status --repo ${root}`;
+  const entries = listing === null || listing === undefined ? null : [
+    ...listing.candidates.map((entry) => ({ ...entry, orphan: true })),
+    ...listing.refusals.map((entry) => ({ ...entry, orphan: false })),
+  ].filter((entry) => entry.sessionId !== ownSessionId && entry.code !== "WT-ORPHAN-ARCHIVE-OWN-SESSION").sort((left, right) => (left.sessionId < right.sessionId ? -1 : 1));
+  const lines = [];
+  if (entries === null) lines.push(`other session descriptors may remain, and the listing could not be read: list them with ${statusCommand}; an orphan of this runner is archived with ${session} plan-archive-orphan --repo ${root} and the archive-orphan line it prints (the operator and the reason are yours to state)`);
+  else if (entries.length > 0) {
+    lines.push("other session descriptors remain (read just now):");
+    for (const entry of entries.slice(0, 12)) {
+      if (entry.orphan && entry.sessionId.startsWith(`${runner}-`) && (ownSessionId ?? null) === null) lines.push(`   - ${entry.sessionId} (owner ${entry.ownerStatus}): this closing session's own descriptor could not be derived, so this may be its own and no archive line is offered; if it belongs to another session, check it with ${statusCommand} and archive it with ${session} plan-archive-orphan --repo ${root}`);
+      else if (entry.orphan && entry.sessionId.startsWith(`${runner}-`)) lines.push(`   - ${entry.sessionId} (orphan of this runner, owner ${entry.ownerStatus}): ${session} archive-orphan --repo ${root} --session-descriptor ${entry.sessionId} --expected-descriptor-sha256 ${entry.descriptorSha256} --by "<operator>" --reason "<reason>" (fill the two placeholders yourself; never a made-up name)`);
+      else if (entry.orphan) lines.push(`   - ${entry.sessionId} (orphan of another runner, owner ${entry.ownerStatus}): not archived from this session; name it to the person who owns that runner`);
+      else if (entry.ownerStatus === "live") lines.push(`   - ${entry.sessionId} (a live session of another process): end it where it runs; it is never archived`);
+      else lines.push(`   - ${entry.sessionId} (${entry.code ?? "not archivable here"}): not archivable here; check it with ${statusCommand}`);
+    }
+    if (entries.length > 12) lines.push(`   - and ${entries.length - 12} more: ${statusCommand}`);
+  }
+  const steps = [...(lines.length === 0 ? [] : [lines.join("\n")]), `node ${scripts}/close-coordinator.mjs write-cleanup-receipt --root ${root} --lifecycle ${lifecycle}`, then];
+  return `${lead ?? `a clean terminal/release transition requires confirmed cleanup; the cleanup status is "${status}"`}. Run these in order:\n${steps.map((step, index) => `${index + 1}. ${step}`).join("\n")}\nThe sessions that remain are listed with ${statusCommand}`;
+}
+
+/**
  * @param {{descriptors: Array<{sessionId: string, descriptorSha256: string, status: string}>,
  *          ownSessionId: string|null, candidateOid: string, candidateTree: string}} input
  * @returns {{observation: object, observationSha256: string, receipt: object}}

@@ -485,8 +485,11 @@ export function recoveryRoute(code, toolName, toolInput, paths = [], context = {
     };
   }
   // C72 W2-E (C30): commandIsGitPush answers "could this be a push" and is fail-closed on shapes it cannot read (braces of `^{tree}`, quotes); a plain read-only git command is no push, and the push recovery route is never printed for it.
+  // C73 S8 (E3): commandIsGitPush is a fail-closed CANDIDATE test (a `$PWD` beside a git word, a prose heredoc that names push-init and guard-push). A candidate whose text holds no push verb
+  // even once quotes and escapes are read through is no push: it never gets the "restate the push as one plain `git push`" route and falls to the generic one below.
   const deniedPushCommand = commandIsGitPush(command);
-  if ((code === "HGO-PUBLICATION-REQUIRED" || deniedPushCommand) && !isPlainReadOnlyGit(command)) {
+  const pushVerbMissing = deniedPushCommand && !/(?:^|[^A-Za-z0-9_-])push(?:[^A-Za-z0-9_-]|$)/iu.test(command.replace(/[\\'"]/gu, ""));
+  if (!pushVerbMissing && (code === "HGO-PUBLICATION-REQUIRED" || deniedPushCommand) && !isPlainReadOnlyGit(command)) {
     // Classify ONLY when the denied command is itself a push. A publication-authority
     // denial whose command is not a push at all (a release alias) never named a
     // destination, so there is nothing to read and the fixed publication route -- which

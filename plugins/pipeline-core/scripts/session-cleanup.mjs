@@ -9,10 +9,7 @@ import { fileURLToPath } from "node:url";
 import { assessWindowsPrivatePath } from "../lib/windows-private-state.mjs";
 import { hasExpectedSpawnStatus, isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 
-import {
-  ProjectOnboardingReadyError,
-  requireProjectOnboardingReady,
-} from "../lib/project-onboarding-ready-gate.mjs";
+import { ProjectOnboardingReadyError, requireProjectOnboardingReady } from "../lib/project-onboarding-ready-gate.mjs";
 import {
   KickoffError,
   applyOnboardingKickoffPromotionCleanupRecovery,
@@ -57,16 +54,12 @@ import {
   sealTemporaryResource,
   startSessionDescriptor,
 } from "../lib/worktree-lifecycle.mjs";
-import {
-  LEGACY_STATE,
-  NEUTRAL_STATE,
-  resolveProjectAuthorityPaths,
-} from "../lib/project-authority.mjs";
+import { LEGACY_STATE, NEUTRAL_STATE, resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { invokingRunnerFromEnv, resolveOwnSessionDescriptor } from "../lib/own-session-descriptor.mjs";
 
 const USAGE = `Usage:
-  session-cleanup.mjs start --repo <checkout> [--session <safe-id>]
+  session-cleanup.mjs start --repo <checkout> (or --root) [--session <safe-id>]
   session-cleanup.mjs plan-archive-orphan --repo <checkout> [--owner-nonce-file <0600-file>]
   session-cleanup.mjs archive-orphan --repo <checkout> --session-descriptor <id> --expected-descriptor-sha256 <sha256> --by <name> --reason <text> [--owner-nonce-file <0600-file>]
   session-cleanup.mjs status --repo <checkout>
@@ -300,10 +293,7 @@ function drainSessionPower(repo, session) {
 // zero-authority session descriptor. These two verbs deliberately never consult
 // onboarding readiness -- the session they unblock is, by definition, the one
 // that is not ready -- and have their own closed flag grammar.
-import {
-  applyOrphanDescriptorArchive,
-  planOrphanDescriptorArchive,
-} from "../lib/session-cleanup-recovery.mjs";
+import { applyOrphanDescriptorArchive, planOrphanDescriptorArchive } from "../lib/session-cleanup-recovery.mjs";
 import { inspectOrphanArchiveEligibility } from "../lib/worktree-lifecycle.mjs";
 
 /**
@@ -511,8 +501,18 @@ function sessionOwner(repo, flags, env, io) {
   return { sessionId: required(flags, "session"), ownerNonce: ownerNonce(flags, env, io), descriptorSha256: null };
 }
 
+// C73 S8 (E2): every other Pipeline script takes --root; here it is an exact alias of --repo, folded in before any of the grammars above sees the argv.
+function aliasRootFlag(argv) {
+  const at = argv.indexOf("--root", 1);
+  if (at === -1) return argv;
+  const repoAt = argv.indexOf("--repo", 1);
+  if (repoAt === -1) return argv.map((word, index) => (index === at ? "--repo" : word));
+  if (argv[repoAt + 1] !== argv[at + 1]) throw new Error(`--root and --repo name different paths (${argv[at + 1]} and ${argv[repoAt + 1]}); pass only one`);
+  return argv.filter((_, index) => index !== at && index !== at + 1);
+}
+
 export function main(argv = process.argv.slice(2), env = process.env, dependencies = {}) {
-  const { command, flags } = parseArgs(argv);
+  const { command, flags } = parseArgs(aliasRootFlag(argv));
   const repo = required(flags, "repo");
   const runner = resolveRunner(flags, env);
   const requireReady = dependencies.requireProjectOnboardingReadyFn ?? requireProjectOnboardingReady;

@@ -2738,6 +2738,27 @@ test("C72 W2-E C30: a denied read-only git command never gets a push recovery ro
   }
 });
 
+// C73 S8 (AC-264 is the closest existing accepted criterion, Spec unchanged; greenfield 2026-11-30 E3): `commandIsGitPush` is a fail-closed CANDIDATE test, so a push-init invocation with `"$PWD"` and a
+// prose heredoc that merely names push-init and guard-push were handed "restate the push as one plain `git push ...`". The destination recovery belongs to a command that holds a push verb.
+test("C73 S8 E3: a denied command that holds no push verb never gets the push-destination recovery, and a command that does keeps it", () => {
+  const root = fixture();
+  try {
+    const pushInit = `node /p/plugins/pipeline-core/scripts/push-init.mjs --root "$PWD" --by APS --remote rune-test --destination refs/heads/feat/x --transport-kind credential-helper --transport-reference "!gh auth git-credential"`;
+    // The Elephant's own notes append (an unquoted here-document naming push-init and guard-push with a `$PWD`): the shell-shape classifier calls it a push candidate, the text holds no push verb.
+    const heredoc = "cat >> scratch/notes.md <<EOF\n- push-init with $PWD was refused by guard-push (git credential helper)\nEOF";
+    for (const [command, denials] of [[pushInit, PUSH_GUARD_DENIAL], [pushInit, denial], [heredoc, denial], [heredoc, PUSH_GUARD_DENIAL]]) {
+      const observed = pushDenial(root, command, denials);
+      assert.doesNotMatch(String(observed.code), /^HGO-NARROWER-(?:PUSH|BRANCH|PUBLICATION)/u, `${command}: ${observed.code}`);
+      assert.equal(JSON.stringify(observed).includes("refs/heads/<branch>"), false, command);
+    }
+    for (const command of ["git push $REMOTE HEAD:refs/heads/feature", "git p\\ush origin HEAD", "git -c alias.p=push p origin HEAD", "git push origin HEAD && cat <<'EOF'\nnote\nEOF"]) {
+      assert.equal(pushDenial(root, command, PUSH_GUARD_DENIAL).code, "HGO-NARROWER-PUSH-DESTINATION-REQUIRED", command);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("pipeline author repair binds one exact source root and action without State readiness", { skip: DIRECTORY_SYMLINK_SKIP }, () => {
   const root = fixtureSignature();
   try {

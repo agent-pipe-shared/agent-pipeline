@@ -413,3 +413,53 @@ test("D35-1: gh auth switch/login/logout fails closed with DELIVERY-GH-AUTH-HOST
     assert.match(res.reason, /mutates the host-wide GitHub CLI account state.*attended terminal/u, cmd);
   }
 });
+
+// C73 S8 (AC-264, greenfield 2026-11-30 E3): push-init takes the gh word as the VALUE of its own --transport-reference flag (a Git credential helper
+// reference, data to the script). With the absolute root the command classified `none`; with `"$PWD"` the substitution marker beside the gh word
+// refused it DELIVERY-GH-UNCLASSIFIED. The exemption below is exactly that one shape; every other gh word beside a substitution stays refused.
+const PUSH_INIT = "node /p/scripts/push-init.mjs";
+const PUSH_INIT_TAIL = "--by APS --remote rune-test --destination refs/heads/x --transport-kind credential-helper";
+const E3_NONE = [
+  `${PUSH_INIT} --root /abs/root ${PUSH_INIT_TAIL} --transport-reference "!gh auth git-credential"`,
+  `${PUSH_INIT} --root "$PWD" ${PUSH_INIT_TAIL} --transport-reference "!gh auth git-credential"`,
+  `${PUSH_INIT} --root "\${PWD}" ${PUSH_INIT_TAIL} --transport-reference "!gh auth git-credential"`,
+  `node "/p/scripts/push-init.mjs" --root "$PWD" ${PUSH_INIT_TAIL} --transport-reference "!gh auth git-credential"`,
+  `${PUSH_INIT} --root "$PWD" ${PUSH_INIT_TAIL} --transport-reference gh`,
+  `${PUSH_INIT} --root "$PWD" --transport-reference 'gh' ${PUSH_INIT_TAIL}`,
+];
+const E3_STAYS_REFUSED = [
+  // the substitution is not a plain variable
+  `${PUSH_INIT} --root "$(pwd)" ${PUSH_INIT_TAIL} --transport-reference "!gh auth git-credential"`,
+  `${PUSH_INIT} --root "\`pwd\`" ${PUSH_INIT_TAIL} --transport-reference "!gh auth git-credential"`,
+  `${PUSH_INIT} --root "\${X:-gh pr merge 1}" ${PUSH_INIT_TAIL} --transport-reference "!gh auth git-credential"`,
+  `${PUSH_INIT} --root $(pwd) ${PUSH_INIT_TAIL} --transport-reference "!gh auth git-credential"`,
+  // the value itself reaches a gh subcommand or a substitution
+  `${PUSH_INIT} --root "$PWD" ${PUSH_INIT_TAIL} --transport-reference "!gh pr merge 1"`,
+  `${PUSH_INIT} --root /abs/root ${PUSH_INIT_TAIL} --transport-reference "!gh pr merge 1"`,
+  `${PUSH_INIT} --root "$PWD" ${PUSH_INIT_TAIL} --transport-reference "!gh $X"`,
+  // a gh word in the value with a subcommand in the NEXT word (the node-script marker rule refused these before the exemption too)
+  `${PUSH_INIT} --root /abs/root --transport-reference gh pr merge 1`,
+  `${PUSH_INIT} --root "$PWD" --transport-reference gh pr merge 1`,
+  `${PUSH_INIT} --root "$PWD" --transport-reference "gh" api x`,
+  // a gh word outside that one value, a second reference flag, another script, a different interpreter or a wrapper
+  `${PUSH_INIT} --root "$PWD" --note "gh auth" ${PUSH_INIT_TAIL} --transport-reference "!gh auth git-credential"`,
+  `${PUSH_INIT} --root "$PWD" ${PUSH_INIT_TAIL} --transport-reference "!gh auth git-credential" --transport-reference gh`,
+  `node /p/scripts/other.mjs --root "$PWD" ${PUSH_INIT_TAIL} --transport-reference "!gh auth git-credential"`,
+  `node -e x /p/scripts/push-init.mjs --root "$PWD" --transport-reference "!gh auth git-credential"`,
+  `bash -c 'node /p/scripts/push-init.mjs --root "$PWD" --transport-reference "!gh auth git-credential"'`,
+  // a second command, a here-document or a line break in the invocation
+  `${PUSH_INIT} --root "$PWD" ${PUSH_INIT_TAIL} --transport-reference "!gh auth git-credential" && gh pr merge 1`,
+  `${PUSH_INIT} --root "$PWD" ${PUSH_INIT_TAIL} --transport-reference "!gh auth git-credential" ; gh pr merge 1`,
+  `${PUSH_INIT} --root "$PWD" ${PUSH_INIT_TAIL}\ngh pr merge 1 --transport-reference "!gh auth git-credential"`,
+  `gh pr merge 1 "$PWD" --transport-reference "!gh auth git-credential"`,
+];
+test("C73 S8 E3: a gh word only inside push-init's own --transport-reference value classifies none, with a plain variable beside it too", () => {
+  for (const command of E3_NONE) assert.deepEqual(classifyGhCommand(command), { kind: "none" }, command);
+});
+test("C73 S8 E3: every other gh word beside a substitution, and every wider shape around push-init, stays refused DELIVERY-GH-UNCLASSIFIED", () => {
+  for (const command of E3_STAYS_REFUSED) {
+    const result = classifyGhCommand(command);
+    assert.equal(result.kind, "refused", command);
+    assert.equal(result.code, UNCLASSIFIED, command);
+  }
+});

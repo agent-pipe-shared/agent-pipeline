@@ -592,11 +592,42 @@ function classifyUnderReading(command, reading) {
   return result;
 }
 
+// C73 S8 (AC-264, E3): `node <dir>/push-init.mjs ... --transport-reference "!gh auth git-credential"` hands a gh word to the script as the VALUE of its own
+// flag (a Git credential helper reference: data, never run here). The absolute-root spelling already classifies `none`; `--root "$PWD"` put a
+// substitution beside that word and was refused. The exemption is this one shape and nothing wider: one line, `node` plus a script named
+// push-init.mjs, plain words, single quotes and double-quoted spans holding only a plain `$NAME` / `${NAME}`, exactly one spaced
+// --transport-reference whose value has no `$` and no gh marker. The value is then replaced by a neutral word and the rest classified as always,
+// so any other gh word beside a substitution (and any second command) still refuses.
+const PUSH_INIT_HEAD = /^[ \t]*node(?:\.exe)?[ \t]+(?:"(?:[^"\\`$\s]*\/)?push-init\.mjs"|(?:[^\s"'`$\\;&|<>(){}]*\/)?push-init\.mjs)(?=[ \t])/u;
+const PUSH_INIT_ARG = /[ \t]+("(?:[^"\\`$]|\$[A-Za-z_]\w*|\$\{[A-Za-z_]\w*\})*"|'[^']*'|[^\s"'`$\\;&|<>(){}]+)/uy;
+function withoutPushInitTransportReference(command) {
+  const head = PUSH_INIT_HEAD.exec(command);
+  if (head === null) return command;
+  const args = [];
+  let end = head[0].length;
+  for (;;) {
+    PUSH_INIT_ARG.lastIndex = end;
+    const match = PUSH_INIT_ARG.exec(command);
+    if (match === null) break;
+    args.push(match[1]);
+    end = PUSH_INIT_ARG.lastIndex;
+  }
+  if (command.slice(end).trim() !== "" || /\n/u.test(command.trim())) return command;
+  const at = args.indexOf("--transport-reference");
+  if (at === -1 || args.indexOf("--transport-reference", at + 1) !== -1 || at + 1 >= args.length) return command;
+  const plain = args.map((word) => word.replace(/^(["'])(.*)\1$/su, "$2"));
+  const value = plain[at + 1];
+  // The marker rule runs over EVERY argument, so a gh word handed over by the value and a subcommand in the next word (`--transport-reference gh pr merge 1`) stays refused.
+  if (value.includes("$") || value.startsWith("-") || hasGhMarker(plain)) return command;
+  return `${head[0]} ${args.map((word, k) => (k === at + 1 ? "ref" : word)).join(" ")}`;
+}
+
 /**
  * classifyGhCommand(command) -- see the header. Total: any non-string or empty input is `none`.
  */
 export function classifyGhCommand(command) {
   if (typeof command !== "string" || command === "") return NONE;
+  command = withoutPushInitTransportReference(command);
   let result = NONE;
   for (const reading of READINGS) result = moreSevere(result, classifyUnderReading(command, reading));
   return result;

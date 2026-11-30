@@ -284,7 +284,7 @@ const SIGNATURE_COMMAND = { executable: "node", argv: ["po-human-approval.mjs", 
 // C22 (CGR-06, restated in place, QG-04): the one-shot now asks the human once before its irreversible part, so every fixture input carries the
 // human's recorded answer unless a case sets `acceptance: false` to examine the question itself. `handover` / `telemetry` seed the files the
 // tracked-effects digest reads; with neither, no handover writer is called and the call lists of the existing cases stay as they were.
-function oneShotFixture({ continuity = false, resultBound = true, verifyRed = false, securityBlocking = false, packetOnDisk = true, startPhase = null, closed = false, acknowledgementMissing = false, addendaWritten = false, acceptance = true, handover = false, telemetry = false, criticStanding = { status: "passed" }, residualOnRecord = false, language = null, postimageBlocking = false, gateChangesUnproven = false, bootstrap = "refused", ownerRoute = false, movedAside = false, correctionRound = false, acceptanceMode = "chat" } = {}) {
+function oneShotFixture({ continuity = false, resultBound = true, verifyRed = false, securityBlocking = false, packetOnDisk = true, startPhase = null, closed = false, acknowledgementMissing = false, addendaWritten = false, acceptance = true, handover = false, telemetry = false, criticStanding = { status: "passed" }, residualOnRecord = false, language = null, postimageBlocking = false, gateChangesUnproven = false, bootstrap = "refused", ownerRoute = false, movedAside = false, correctionRound = false, acceptanceMode = "chat", addendaPaths = null } = {}) {
   // C33-ACC-S1 (ADR-0106 stage 1): every acceptance case runs on the chat path, so the fixture COMMITS `gates.human_approval: chat` (what the committed-bytes reader needs to return chat); `acceptanceMode: null` commits no pipeline.user.yaml at all
   // (the reader's fail-closed default, signature), for the cases that write their own pipeline.user.yaml and for the cases of the signature route.
   // C30D-G1: `bootstrap` names what the Result bootstrap stand-ins answer (a refused plan by default, so the cases written before the close ran the bootstrap itself keep their stop); `ownerRoute` gives the repository a session-authority catalogue.
@@ -327,7 +327,7 @@ function oneShotFixture({ continuity = false, resultBound = true, verifyRed = fa
     const script = argv[0].split("/").at(-1); const sub = argv[1];
     if (script === "close-coordinator.mjs" && sub === "critic-standing") return json(criticStanding);
     if (script === "close-coordinator.mjs" && sub === "critic-independence") { independenceChecks.push(flag(argv, "--packet")); return json(acknowledgementMissing ? { status: "acknowledgement-required", code: "CLOSE-CRITIC-CALLER-AUTHORED", message: "authored by the calling agent; record it with approve-critic-acknowledgement" } : { status: "satisfied" }); }
-    if (script === "close-coordinator.mjs" && sub === "critic-addenda") return json(addendaPending ? { status: "written", commitPaths: ["specs/feature-abc/evidence/critic-addendum-r1.json"], subject: "chore(evidence): bind the Critic course to the delivery records", message: "written" } : { status: "none" });
+    if (script === "close-coordinator.mjs" && sub === "critic-addenda") return json(addendaPending ? { status: "written", commitPaths: addendaPaths ?? ["specs/feature-abc/evidence/critic-addendum-r1.json"], subject: "chore(evidence): bind the Critic course to the delivery records", message: "written" } : { status: "none" });
     // ADR-0096: the read-only gate-change readback; a proven range carries its record, which the close writes into the evidence.
     if (script === "close-coordinator.mjs" && sub === "gate-changes") { gateChangeChecks.push(flag(argv, "--root")); return json(gateChangesUnproven
       ? { schema: "pipeline.close-gate-changes.v1", status: "unproven", unproven: ["GS-1 pipeline.user.yaml changed in 0123456789ab: no proof"], repair: "the PO acknowledges the unproven gate-definition changes once for this range: run node pipeline-state.mjs approve-gate-change-acknowledgement --by <the label the PO gives for this command>, which prints the PO's signing command" }
@@ -1065,6 +1065,26 @@ test("C21E: the close writes the Critic addenda before Verify, asks for their co
     assert.equal(second.status, "commit-required", JSON.stringify(second).slice(0, 400));
     assert.equal(f.calls[0], "verify-evidence-producer.mjs", "the rerun reaches Verify");
     assert.ok(!second.stages.includes("critic-addenda"));
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+// C73 S8 (AC-264 is the closest existing accepted criterion, Spec unchanged; greenfield 2026-11-30 E5, measured): the onboarding ignore seed ignores the root `/evidence/` directory, where the Critic
+// disposition evidence and the addenda are written, so a plain `git add` / `git commit` of them fails until they are force-added. The commit-required step of the addenda names `git add -f --` with exactly
+// the written paths (never a directory) before the commit line. Already delivered by 76acc9582 (C21E); this pins the evidence shape of the greenfield, with the paths measured as ignored in a real repository.
+test("C73 S8 E5: root evidence/ addenda paths that the ignore seed hides are staged with git add -f of exactly those paths before the commit line", () => {
+  const paths = Array.from({ length: 10 }, (_, index) => [`evidence/critic-disposition-evidence-TASK-${index}.md`, `evidence/dispatch-critic-addendum-TASK-${index}.json`]).flat().sort();
+  const f = oneShotFixture({ addendaWritten: true, addendaPaths: paths });
+  try {
+    writeFileSync(join(f.root, ".gitignore"), "/evidence/\n");
+    f.git("add", "--", ".gitignore"); f.git("commit", "-q", "-m", "ignore seed");
+    const ignored = execFileSync("git", ["-C", f.root, "check-ignore", "--", ...paths], { encoding: "utf8" }).split("\n").filter(Boolean).sort();
+    assert.deepEqual(ignored, paths, "every listed path is ignored at the root, so the commit would fail without a forced add");
+    const first = oneShotClose(f.input, { runCommand: f.runner });
+    assert.equal(first.status, "commit-required", JSON.stringify(first).slice(0, 300));
+    assert.deepEqual(first.commit.paths, paths);
+    assert.equal(first.commit.steps[0], `git add -f -- ${paths.join(" ")}`, "the staging step forces exactly the listed paths");
+    assert.match(first.commit.steps[2], new RegExp(`^git commit -F \\S+ -- ${paths.map((path) => path.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join(" ")}$`, "u"), "the commit line lists the same paths");
+    assert.doesNotMatch(first.commit.steps[0], /-- evidence\/?(?: |$)/u, "never widened to the directory");
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
