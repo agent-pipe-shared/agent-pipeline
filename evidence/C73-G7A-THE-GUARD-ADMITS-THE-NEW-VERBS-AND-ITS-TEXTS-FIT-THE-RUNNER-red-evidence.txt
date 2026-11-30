@@ -1,0 +1,69 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c73-g7a plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs
+label: c73-g7a-red
+exitCode: 0
+head: 04959599518ca7b739a205ec494215cffa20002d
+tree: cd9d985ac780cb1f6fd0ad9901c6cc482c337a01
+dirty: true
+--- stdout ---
+✖ C73GF001 usage-ledger --run is admitted by its exact flags only (2.227285ms)
+✖ C73GF002 prepare-dispatch wave is admitted by --root, --dir under scratch/ and the one switch (0.495307ms)
+✖ C73GF003 prepare-dispatch critic-round prepare --delta is admitted by its real flags, with the check after -- (0.364178ms)
+✖ C73GF005 AG1: an && chain is refused on an Antigravity Windows host with a separate-calls text, and stays admitted elsewhere (1.410841ms)
+✖ C73GF006 denial-route renders a Windows host's non-Bash tool for PowerShell, never the POSIX form (5.998839ms)
+✖ C73GF007 the proof-wait background wording is per runner (0.300268ms)
+✖ C73GF008 the Critic resume refusal prints the exact grant line with the headroom left (376.110661ms)
+✖ failing tests:
+✖ C73GF001 usage-ledger --run is admitted by its exact flags only (2.227285ms)
+✖ C73GF002 prepare-dispatch wave is admitted by --root, --dir under scratch/ and the one switch (0.495307ms)
+✖ C73GF003 prepare-dispatch critic-round prepare --delta is admitted by its real flags, with the check after -- (0.364178ms)
+✖ C73GF005 AG1: an && chain is refused on an Antigravity Windows host with a separate-calls text, and stays admitted elsewhere (1.410841ms)
+✖ C73GF006 denial-route renders a Windows host's non-Bash tool for PowerShell, never the POSIX form (5.998839ms)
+✖ C73GF007 the proof-wait background wording is per runner (0.300268ms)
+✖ C73GF008 the Critic resume refusal prints the exact grant line with the headroom left (376.110661ms)
+✖ C73GF003 prepare-dispatch critic-round prepare --delta is admitted by its real flags, with the check after -- (0.364178ms)
+  AssertionError [ERR_ASSERTION]: --run --root <repo-root>/scratch/agent-out/c73-g7a
+    actual: false,
+    expected: true,
+  AssertionError [ERR_ASSERTION]: wave --root <repo-root>/scratch/agent-out/c73-g7a --dir scratch/c73
+    actual: false,
+    expected: true,
+✖ C73GF003 prepare-dispatch critic-round prepare --delta is admitted by its real flags, with the check after -- (0.364178ms)
+  AssertionError [ERR_ASSERTION]: critic-round prepare --root <repo-root>/scratch/agent-out/c73-g7a --spec specs/f/spec.md --base main --candidate aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --model-id claude-sonnet-5-5 --effort high --delta --delta-input scratch/delta.json --label delta-r2 -- node --test x.test.mjs
+    actual: false,
+    expected: true,
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    actual: true,
+    expected: false,
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  +   'POSIX:\n' +
+  +   "CMD='<home>/.local/share/fnm/node-versions/v24.15.0/installation'\n" +
+  +   "CMD=${CMD}'/bin/node <repo-root>/'\n" +
+  +   "CMD=${CMD}'scratch/agent-out/c73-g7a/plugins/pipeline-core/scripts/'\n" +
+  +   "CMD=${CMD}'guard-human-override.mjs plan --repo <home>/src/'\n" +
+  +   "CMD=${CMD}'agent-pipeline-share_alfred/scratch/agent-out/c73-g7a '\n" +
+  +   "CMD=${CMD}'--request-sha256 '\n" +
+  +   "CMD=${CMD}'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'\n" +
+  +   "CMD=${CMD}'bbbb'\n" +
+  +   'eval "$CMD"\n' +
+  -   'PowerShell:\n' +
+  -   "$CMD = '& ''<home>/.local/share/fnm/node-versions/v24.15.0/'\n" +
+  -   "$CMD += 'installation/bin/node'' ''<home>/src/'\n" +
+  -   "$CMD += 'agent-pipeline-share_alfred/scratch/agent-out/c73-g7a/plugins/'\n" +
+  -   "$CMD += 'pipeline-core/scripts/guard-human-override.mjs'' ''plan'' '\n" +
+  -   "$CMD += '''--repo'' ''<repo-root>/'\n" +
+  -   "$CMD += 'scratch/agent-out/c73-g7a'' ''--request-sha256'' '\n" +
+  -   "$CMD += '''bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'\n" +
+  -   "$CMD += 'bbbb'''\n" +
+  -   'Invoke-Expression $CMD\n' +
+    actual: '\nHuman override available for this exact command (one use; audited; the human confirms):\nThe agent runs this read-only plan step and the preparation it returns itself; the PO only runs the one signing command.\nStep: plan\nPOSIX:\nCMD=\'<home>/.local/share/fnm/node-versions/v24.15.0/installation\'\nCMD=${CMD}\'/bin/node <repo-root>/\'\nCMD=${CMD}\'scratch/agent-out/c73-g7a/plugins/pipeline-core/scripts/\'\nCMD=${CMD}\'guard-human-override.mjs plan --repo <home>/src/\'\nCMD=${CMD}\'agent-pipeline-share_alfred/scratch/agent-out/c73-g7a \'\nCMD=${CMD}\'--request-sha256 \'\nCMD=${CMD}\'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\'\nCMD=${CMD}\'bbbb\'\neval "$CMD"\nThe plan JSON gives the mode-specific nextAction; follow each returned action. The PO signs with a human-held Ed25519 key in an attended external terminal; this session only prepares digests and verifies the proof. Once the PO has signed, repeat the IDENTICAL denied tool call; a commit or edit between this denial and the signature changes the bound state and voids the request.\n',
+    expected: "\nHuman override available for this exact command (one use; audited; the human confirms):\nThe agent runs this read-only plan step and the preparation it returns itself; the PO only runs the one signing command.\nStep: plan\nPowerShell:\n$CMD = '& ''<home>/.local/share/fnm/node-versions/v24.15.0/'\n$CMD += 'installation/bin/node'' ''<home>/src/'\n$CMD += 'agent-pipeline-share_alfred/scratch/agent-out/c73-g7a/plugins/'\n$CMD += 'pipeline-core/scripts/guard-human-override.mjs'' ''plan'' '\n$CMD += '''--repo'' ''<repo-root>/'\n$CMD += 'scratch/agent-out/c73-g7a'' ''--request-sha256'' '\n$CMD += '''bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'\n$CMD += 'bbbb'''\nInvoke-Expression $CMD\nThe plan JSON gives the mode-specific nextAction; follow each returned action. The PO signs with a human-held Ed25519 key in an attended external terminal; this session only prepares digests and verifies the proof. Once the PO has signed, repeat the IDENTICAL denied tool call; a commit or edit between this denial and the signature changes the bound state and voids the request.\n",
+  AssertionError [ERR_ASSERTION]: po-commands exports proofWaitBackgroundWording
+  + actual - expected
+ℹ tests 8
+ℹ pass 1
+ℹ fail 7
+ℹ skipped 0
+exit 1
+
+--- stderr ---
