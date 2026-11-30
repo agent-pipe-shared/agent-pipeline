@@ -389,7 +389,7 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
     // own lift.
     const shellCommand = (input.tool_input.command ?? input.tool_input.CommandLine);
     const sanctionedPowerShellLifecycleCall = toolName === "PowerShell"
-      && sanctionedPowerShellNodeCall(shellCommand, root);
+      && sanctionedPowerShellNodeCall(shellCommand, root, dependencies);
     const devPlanOutcome = sanctionedPowerShellLifecycleCall
       ? null
       : devPlanShellRefusalHit(shellCommand, root, consistent, toolName, sessionRoots);

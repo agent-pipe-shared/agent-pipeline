@@ -126,8 +126,8 @@ const GRAMMAR_LISTING_CODES = [READ_COMMAND_UNSUPPORTED_CODE, ...Object.keys(GRA
  * to `true` (the full-length rendering), so a broken or unresolvable state store can only ever
  * cost extra output, never silently drop an actionable denial down to the short form:
  *  - no resolvable scope key at all (neither a resolved subagent's agentId, nor a usable
- *    `session_id` -- mirrors onboardingConsentBlocked()'s own convention: a non-string or
- *    empty `session_id` is treated as absent);
+ *    `session_id` -- a non-string or empty `session_id` is treated as
+ *    absent, as everywhere else in this guard);
  *  - no resolvable `<git-common-dir>` (mirrors evaluateBootstrapReceiptGate()'s own
  *    fail-open-on-null-commonDir semantics);
  *  - any read, parse, mkdir, or write error against the per-scope state file.

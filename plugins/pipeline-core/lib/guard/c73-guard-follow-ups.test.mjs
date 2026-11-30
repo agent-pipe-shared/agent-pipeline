@@ -3,7 +3,7 @@
 // refusal / PO-command texts fit the runner; the budget refusal prints the exact grant line. Written before the change.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -245,6 +245,20 @@ test("G7e-4: the PowerShell lane offers wave and critic-round prepare --delta in
       assert.equal(exitOf(command, NOT_READY), 2, `not ready: ${command}`);
     }
     assert.equal(exitOf(node("usage-ledger.mjs", `--run --root ${dir}`), NOT_READY), 0, "the read-only ledger run keeps its admission");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("G7f-2: the PowerShell dev-plan skip uses the readiness-narrowed list, so a not-ready session's wave command reaches the dev-plan lane", () => {
+  const dir = governedFixture("c73gf-pwsh-skip-");
+  try {
+    const NOT_READY = () => { throw new ProjectOnboardingReadyError("PORG-NOT-READY", "not ready", { intent: "session", lifecycleStatus: "partial" }); };
+    const wave = node("prepare-dispatch.mjs", `wave --root ${dir} --dir scratch/c73`);
+    const result = evaluateLifecycleReadyGuard({ tool_name: "PowerShell", tool_input: { command: wave } }, { projectDir: dir, requireProjectOnboardingReadyFn: NOT_READY });
+    assert.equal(result.exitCode, 2);
+    assert.match(String(result.stderr), /GUARD-POWERSHELL-GRAMMAR/u, "the final PowerShell admission still refuses it");
+    // The early skip is not observable in the verdict for this fixture (the final admission refuses either way), so the call is pinned at the source.
+    const source = readFileSync(fileURLToPath(new URL("./evaluate.mjs", import.meta.url)), "utf8");
+    assert.match(source, /sanctionedPowerShellNodeCall\(shellCommand, root, dependencies\)/u, "the early dev-plan skip passes the readiness dependencies");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

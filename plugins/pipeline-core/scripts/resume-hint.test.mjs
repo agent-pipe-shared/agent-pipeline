@@ -87,6 +87,19 @@ function run(args) {
   }
 }
 
+// The "without --session-id" cases must not inherit the ambient session of the runner this suite runs in.
+const SESSION_ENV_NAMES = ["CLAUDE_CODE_SESSION_ID", "CODEX_SESSION_ID", "CODEX_THREAD_ID"];
+function runWithoutAmbientSession(args) {
+  const env = { ...process.env };
+  for (const name of SESSION_ENV_NAMES) delete env[name];
+  try {
+    const stdout = execFileSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"] });
+    return { status: 0, stdout, stderr: "" };
+  } catch (error) {
+    return { status: error.status ?? 1, stdout: error.stdout ?? "", stderr: error.stderr ?? "" };
+  }
+}
+
 function runSessionStart(root, input) {
   try {
     const stdout = execFileSync(process.execPath, [SESSION_START_HOOK], {
@@ -256,7 +269,7 @@ test("query before any capture reports the no-card outcome", () => {
 test("consume and query without --session-id say what the id is and that both verbs take the same value (C32 F19)", () => {
   const root = freshRoot("no-session-id");
   for (const verb of ["consume", "query"]) {
-    const refused = run([verb, "--root", root]);
+    const refused = runWithoutAmbientSession([verb, "--root", root]);
     assert.equal(refused.status, 2, verb);
     assert.match(refused.stderr, new RegExp(`${verb} requires --session-id <id>: any non-empty id of this session that you choose once and reuse, the same value for consume and query`, "u"));
   }
@@ -361,7 +374,7 @@ test("C73 S5b: the usage, the refusal and the clean-tree pointer name a concrete
   assert.match(usage, /consume and query must use the same id/u);
   const root = freshRoot("suggested-session-id");
   for (const verb of ["consume", "query"]) {
-    const refused = run([verb, "--root", root]).stderr;
+    const refused = runWithoutAmbientSession([verb, "--root", root]).stderr;
     assert.match(refused, /for example --session-id onboarding/u, verb);
     assert.match(refused, /consume and query must use the same id/u, verb);
   }
