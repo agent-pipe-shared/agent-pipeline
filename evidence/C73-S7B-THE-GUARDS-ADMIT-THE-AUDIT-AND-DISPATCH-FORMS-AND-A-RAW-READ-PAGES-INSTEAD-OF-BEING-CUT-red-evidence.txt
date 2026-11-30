@@ -1,0 +1,73 @@
+command: node --test --test-name-pattern "C73 S7b" scratch/agent-out/c73-s7b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+label: red-guard-admission
+exitCode: 1
+head: b194e51567e59a3f27c8104590be161ed7eb8927
+tree: 4379f68eabbaf2fcea2000b941ee8ef358560cf0
+dirty: true
+--- stdout ---
+✖ C73 S7b: the transcript audit verb is admitted as its exact argv shape (each flag once, never --exclude-session) (416.148516ms)
+✖ C73 S7b: land-wave --dispatch is admitted as the alternative to --wave (1..50 distinct ids, apply with one digest) and every neighbour is refused (380.641855ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 0
+ℹ fail 2
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1220.906051
+
+✖ failing tests:
+
+test at scratch/agent-out/c73-s7b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs:8026:1
+✖ C73 S7b: the transcript audit verb is admitted as its exact argv shape (each flag once, never --exclude-session) (416.148516ms)
+  AssertionError [ERR_ASSERTION]: --root /tmp/guard-lifecycle-hgo-uTjxIj
+  + actual - expected
+  
+    {
+  +   exitCode: 2,
+  +   sanctioned: false
+  -   exitCode: 0,
+  -   sanctioned: true
+    }
+  
+      at TestContext.<anonymous> (file://<repo-root>/scratch/agent-out/c73-s7b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs:8036:14)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1201:25)
+      at Test.start (node:internal/test_runner/test:1096:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:385:17) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: { sanctioned: false, exitCode: 2 },
+    expected: { sanctioned: true, exitCode: 0 },
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at scratch/agent-out/c73-s7b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs:8055:1
+✖ C73 S7b: land-wave --dispatch is admitted as the alternative to --wave (1..50 distinct ids, apply with one digest) and every neighbour is refused (380.641855ms)
+  AssertionError [ERR_ASSERTION]: node <repo-root>/scratch/agent-out/c73-s7b/plugins/pipeline-core/scripts/land-wave.mjs plan --root /tmp/guard-lifecycle-hgo-WS2Rhc --dispatch C73-S7B
+  + actual - expected
+  
+    {
+  +   exitCode: 2,
+  +   sanctioned: false
+  -   exitCode: 0,
+  -   sanctioned: true
+    }
+  
+      at TestContext.<anonymous> (file://<repo-root>/scratch/agent-out/c73-s7b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs:8069:14)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1201:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:831:18)
+      at Test.postRun (node:internal/test_runner/test:1330:19)
+      at Test.run (node:internal/test_runner/test:1258:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:385:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: { sanctioned: false, exitCode: 2 },
+    expected: { sanctioned: true, exitCode: 0 },
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+--- stderr ---
