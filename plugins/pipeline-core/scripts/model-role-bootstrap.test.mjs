@@ -425,7 +425,28 @@ test("Antigravity CLI observes the hook lock of the primary checkout from a Git 
   } finally { rmSync(base, { recursive: true, force: true }); }
 });
 
-assert.equal(cases.length, 20);
+// C72B-X1-A: a Codex native child carries the coordinator's ROOT session id and its OWN thread id; only the child role may bind it.
+test("a Codex child role with a root session id and its own thread id binds the thread key and records the parent; the coordinator stays in conflict", async () => {
+  const differing = { CODEX_SESSION_ID: "root-session-1", CODEX_THREAD_ID: "child-thread-2" };
+  const refused = fixture({ env: differing });
+  for (const role of [undefined, "elephant"]) {
+    assert.equal((await runModelRoleBootstrap({ ...refused.input, role })).code, "MODEL-ROLE-SESSION-IDENTITY-CONFLICT", String(role));
+  }
+  assert.equal(refused.modelCalls, 0, "a refused identity performs no catalogue observation");
+  for (const role of ["goldfish", "critic"]) {
+    const f = fixture({ env: differing });
+    const ready = await runModelRoleBootstrap({ ...f.input, role, confirm: async () => true });
+    assert.equal(ready.ok, true, role);
+    assert.equal(ready.sessionId, "child-thread-2", `${role}: keyed by its own thread`);
+    assert.equal(ready.parentSessionId, "root-session-1", `${role}: the root session is recorded as its parent`);
+    assert.deepEqual([...f.rows.keys()], ["child-thread-2"], `${role}: the thread is the stored key, never the root session`);
+    const reused = await runModelRoleBootstrap({ ...f.input, role });
+    assert.equal(reused.code, "MODEL-ROLE-BOOTSTRAP-REUSED", role);
+    assert.equal(reused.parentSessionId, "root-session-1", `${role}: a reused child keeps its recorded parent`);
+  }
+});
+
+assert.equal(cases.length, 21);
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

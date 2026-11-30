@@ -8,6 +8,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { resolveModelRoleHostSessionIdentity } from "./model-role-host-identity.mjs";
 import {
   bindScratchDescriptor,
   resolveRunnerHostPid,
@@ -230,11 +231,20 @@ export function modelRoleBootstrapField(value) {
 }
 
 /** C72 W1-I (B3): a dispatched child (Goldfish, Critic) whose host identity cannot be bound is never ready: it stops and the coordinator acts. Any other role, code or status passes through unchanged. */
-function refuseUnboundChild(attached) {
+function refuseUnboundChild(attached, args) {
   const role = attached?.roleScope?.role;
   if ((role !== "goldfish" && role !== "critic") || attached.modelRoleBootstrap?.code !== "MODEL-ROLE-SESSION-IDENTITY-CONFLICT") return attached;
+  // C72B-X1-A: a Codex native child's root session id and its own thread id differ by design. The readback may have been taken
+  // without the role, so the child's own identity is resolved here with it: a bound child is not stopped.
+  const bound = resolveModelRoleHostSessionIdentity({ runner: args?.runner, env: args?.env, role });
+  if (bound.ok) {
+    return { ...attached, childIdentity: { code: "MODEL-ROLE-SESSION-IDENTITY-CHILD-OBSERVED", parentRecorded: bound.parentSessionId !== undefined,
+      notice: "this child's own thread id is its identity; the modelRoleBootstrap readback above was taken without the child role, and it does not stop this child" } };
+  }
+  // Presence only, never the ids themselves.
+  const seen = (key) => (args?.env?.[key] === undefined ? "absent" : "present");
   return { ...attached, status: "child-identity-unbound",
-    childIdentity: { code: "MODEL-ROLE-SESSION-IDENTITY-CONFLICT", nextAction: `This ${role} runs without a bound session identity: stop and do not write anything. The coordinator refreshes the hooks and the session registration (re-run the bootstrap in the coordinator session), then dispatches this task again.` } };
+    childIdentity: { code: "MODEL-ROLE-SESSION-IDENTITY-CONFLICT", nextAction: `This ${role} runs without a bound session identity (CODEX_SESSION_ID ${seen("CODEX_SESSION_ID")}, CODEX_THREAD_ID ${seen("CODEX_THREAD_ID")}): stop and do not write anything. A coordinator re-bootstrap cannot change a child's environment, so re-running the bootstrap or dispatching the same prepared slice again repairs nothing. The coordinator releases this slice (node <plugin-root>/scripts/slice-queue.mjs cancel <slice> --started --reason "<why>" --class wrong-premise) and prepares it again as <slice>-r2, which starts a new child with a fresh environment; if that child stops the same way, the coordinator reports this refusal to the PO.` } };
 }
 
 /**
@@ -245,10 +255,12 @@ function refuseUnboundChild(attached) {
 export function attachModelRoleBootstrap(envelope, runModelRoleBootstrapFn, args) {
   const attach = (value) => ({ ...envelope, modelRoleBootstrap: modelRoleBootstrapField(value) });
   let value;
-  try { value = runModelRoleBootstrapFn(args); }
+  // The envelope's role travels with the call, so a bootstrap that resolves identity can bind a child (C72B-X1-A).
+  const role = envelope?.roleScope?.role;
+  try { value = runModelRoleBootstrapFn(role === undefined ? args : { ...args, role }); }
   catch { return attach(null); }
   if (value !== null && typeof value === "object" && typeof value.then === "function") {
-    return value.then((settled) => refuseUnboundChild(attach(settled)), () => attach(null));
+    return value.then((settled) => refuseUnboundChild(attach(settled), args), () => attach(null));
   }
-  return refuseUnboundChild(attach(value));
+  return refuseUnboundChild(attach(value), args);
 }

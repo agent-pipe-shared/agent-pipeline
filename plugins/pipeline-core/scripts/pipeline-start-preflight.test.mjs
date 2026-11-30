@@ -3130,6 +3130,49 @@ test("C72-W1I B3: the unbound-child refusal also holds when the bootstrap answer
   assert.equal(out.status, "child-identity-unbound");
 });
 
+// C72B-X1-A: a Codex native child carries the coordinator's ROOT session id and its OWN thread id.
+const childEnvX1 = { CODEX_SESSION_ID: "root-session-1", CODEX_THREAD_ID: "child-thread-2" };
+const conflictX1 = () => ({ ok: false, status: "refused", code: "MODEL-ROLE-SESSION-IDENTITY-CONFLICT" });
+
+test("C72B-X1-A: the bootstrap seam hands the envelope's role to the bootstrap, and a child whose own thread binds is not stopped", () => {
+  let seen = null;
+  preflightCoreW1i.attachModelRoleBootstrap({ status: "ready", roleScope: { role: "goldfish" } }, (args) => { seen = args; return conflictX1(); },
+    { rootDir: "/repo", runner: "codex", env: childEnvX1, readOnly: true });
+  assert.equal(seen.role, "goldfish", "the role reaches the bootstrap");
+  assert.equal(seen.readOnly, true, "the other arguments are unchanged");
+  for (const role of ["goldfish", "critic"]) {
+    const out = preflightCoreW1i.attachModelRoleBootstrap({ status: "ready", roleScope: { role } }, conflictX1,
+      { rootDir: "/repo", runner: "codex", env: childEnvX1, readOnly: true });
+    assert.equal(out.status, "ready", `${role}: a child whose thread binds is not child-identity-unbound`);
+    assert.equal(out.childIdentity.code, "MODEL-ROLE-SESSION-IDENTITY-CHILD-OBSERVED", role);
+    assert.equal(out.childIdentity.parentRecorded, true, role);
+    assert.match(out.childIdentity.notice, /readback above was taken without the child role/u, role);
+    assert.equal(JSON.stringify(out).includes("child-thread-2") || JSON.stringify(out).includes("root-session-1"), false, `${role}: no raw id is printed`);
+    assert.equal(pipelineStartPreflightExitCode(out), 0, role);
+  }
+  const elephant = preflightCoreW1i.attachModelRoleBootstrap({ status: "ready", roleScope: { role: "elephant" } }, conflictX1,
+    { rootDir: "/repo", runner: "codex", env: childEnvX1, readOnly: true });
+  assert.equal(elephant.status, "ready", "the coordinator's envelope keeps its own status");
+  assert.equal(elephant.childIdentity, undefined, "and gets no child binding");
+});
+
+test("C72B-X1-A: a child that still cannot bind stops, names which ids exist without printing them, and says a coordinator rebootstrap cannot repair it", () => {
+  for (const env of [{ CODEX_SESSION_ID: "root-session-1", CODEX_THREAD_ID: "../child-thread" }, { CODEX_SESSION_ID: "bad id/root-session-1", CODEX_THREAD_ID: "child-thread-2" }, {}]) {
+    const out = preflightCoreW1i.attachModelRoleBootstrap({ status: "ready", roleScope: { role: "goldfish" } }, conflictX1,
+      { rootDir: "/repo", runner: "codex", env, readOnly: true });
+    assert.equal(out.status, "child-identity-unbound", JSON.stringify(env));
+    const text = out.childIdentity.nextAction;
+    assert.match(text, env.CODEX_SESSION_ID === undefined ? /CODEX_SESSION_ID absent/u : /CODEX_SESSION_ID present/u);
+    assert.match(text, env.CODEX_THREAD_ID === undefined ? /CODEX_THREAD_ID absent/u : /CODEX_THREAD_ID present/u);
+    assert.equal(/root-session-1|child-thread/u.test(JSON.stringify(out)), false, "no raw id is printed");
+    assert.match(text, /(?:stop|do not)/iu);
+    assert.match(text, /coordinator re-bootstrap cannot change a child's environment/iu);
+    assert.doesNotMatch(text, /re-run the bootstrap in the coordinator session/u, "the advice that cannot work is gone");
+    assert.match(text, /node <plugin-root>\/scripts\/slice-queue\.mjs cancel <slice> --started --reason "<why>" --class wrong-premise/u);
+    assert.match(text, /<slice>-r2/u);
+  }
+});
+
 test("C72-W1I C13: a policy-required bootstrap status is an expected informational status, not a failure", () => {
   const field = preflightCoreW1i.modelRoleBootstrapField({ status: "refused", code: "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED" });
   assert.equal(field.informational, true);

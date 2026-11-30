@@ -451,7 +451,20 @@ manualCheck("GDW13 C66-WP6 the stop of a child launched by pointer commits an un
   }
 });
 
-assert.equal(cases.length, 13, "the native-worker dispatch regression corpus must register thirteen cases (G20-63 adds five, C66 WP-6 adds four)");
+// C72B-X1-A: the prepare command is the coordinator's own entry and passes no child role; a Codex shell whose root session id differs
+// from its thread id (the shape of a native CHILD's environment) is therefore still refused, and leaves no state.
+manualCheck("GDW14 C72B-X1-A prepare run from a shell with a root session id that differs from its thread id stays refused as a conflict and leaves no state", () => {
+  const { root } = preparedFixture("prepare-differing-ids");
+  const refused = runPrepare(root, "scratch/briefing-prep.md", CODEX_SESSION, { CODEX_SESSION_ID: "g2063-root-session" });
+  assert.equal(refused.code, 2, `differing ids are refused: ${refused.stdout}`);
+  assert.equal(refused.json.status, "rejected");
+  assert.equal(refused.json.code, "CODEX-PREPARE-SESSION-UNAVAILABLE");
+  assert.match(refused.json.reason, /MODEL-ROLE-SESSION-IDENTITY-CONFLICT/u);
+  assert.equal(pendingCodexFiles(root).length, 0, "a refusal leaves no pending state");
+  assert.equal(queueRows(root).length, 0, "a refusal leaves no queue row");
+});
+
+assert.equal(cases.length, 14, "the native-worker dispatch regression corpus must register fourteen cases (G20-63 adds five, C66 WP-6 adds four, C72B-X1-A adds one)");
 
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")

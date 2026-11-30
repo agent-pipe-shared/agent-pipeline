@@ -181,7 +181,7 @@ export async function prepareFamilyBootstrapProjection({ familyInvocationEntry,
  * session already recorded (REUSED) still reads `ready`, and a mapping that needs a human acknowledgement still
  * reads `confirmation-required`; the store is only ever inspected and read. */
 export async function runModelRoleBootstrap({ rootDir, runner, env = process.env,
-  hostHookSessionId = null, confirm = null, readOnly = false,
+  hostHookSessionId = null, role = null, confirm = null, readOnly = false,
   familyInvocationEntry = null,
   familyRouteSource = registeredModelFamilyTaskRoutes(),
   routeSource = registeredFunctionalTaskRoutes(),
@@ -198,7 +198,7 @@ export async function runModelRoleBootstrap({ rootDir, runner, env = process.env
   catch { activation = { ok: false, code: "MODEL-FAMILY-ACTIVATION-UNCERTAIN" }; }
   if (!activation?.ok) return { ...fail(activation?.code ?? "MODEL-FAMILY-ACTIVATION-UNCERTAIN"), fallbackForbidden: true };
   if (activation.status === "active") {
-    const identity = resolveModelRoleHostSessionIdentity({ runner, env, hostHookSessionId });
+    const identity = resolveModelRoleHostSessionIdentity({ runner, env, hostHookSessionId, role });
     if (!identity.ok) return { ...fail(identity.code), fallbackForbidden: true };
     let gitState;
     try { gitState = readGitState(rootDir); }
@@ -211,8 +211,10 @@ export async function runModelRoleBootstrap({ rootDir, runner, env = process.env
   }
   if (activation.status !== "inactive") return { ...fail("MODEL-FAMILY-ACTIVATION-UNCERTAIN"), fallbackForbidden: true };
   if (!routeSource?.ok) return fail("MODEL-ROLE-BOOTSTRAP-SOURCE");
-  const identity = resolveModelRoleHostSessionIdentity({ runner, env, hostHookSessionId });
+  const identity = resolveModelRoleHostSessionIdentity({ runner, env, hostHookSessionId, role });
   if (!identity.ok) return fail(identity.code);
+  // A Codex child's root session is only recorded as its parent, never used as a key.
+  const parent = identity.parentSessionId === undefined ? {} : { parentSessionId: identity.parentSessionId };
   const runnerSource = functionalTaskRoutesForRunner(routeSource, runner);
   if (!runnerSource.ok) return fail(runnerSource.code);
   let gitState;
@@ -231,7 +233,7 @@ export async function runModelRoleBootstrap({ rootDir, runner, env = process.env
     const held = store.read(identity.sessionId);
     return held?.ok && held.runner === runner
       ? { ok: true, code: "MODEL-ROLE-BOOTSTRAP-REUSED", status: "ready",
-      sessionId: identity.sessionId, receipts: held.receipts,
+      sessionId: identity.sessionId, ...parent, receipts: held.receipts,
       readbackSha256: held.admission.readbackSha256 } : fail("MODEL-ROLE-BOOTSTRAP-STORE-UNAVAILABLE");
   }
   if (existing.status !== "absent") return fail("MODEL-ROLE-BOOTSTRAP-STORE-UNAVAILABLE");
@@ -294,7 +296,7 @@ export async function runModelRoleBootstrap({ rootDir, runner, env = process.env
     authority: signed?.ok ? { routeSource, bundle: signed.bundle }
       : { mode: "v3-baseline", routeSource, observations: observed.observations } });
   return admitted.ok ? { ok: true, code: "MODEL-ROLE-BOOTSTRAP-READY", status: "ready",
-    sessionId: identity.sessionId, readback: proposal.readback,
+    sessionId: identity.sessionId, ...parent, readback: proposal.readback,
     reviewCandidates: proposal.reviewCandidates }
     : { ...fail("MODEL-ROLE-BOOTSTRAP-ADMISSION-FAILED"), admissionCode: admitted.code };
 }

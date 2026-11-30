@@ -1650,6 +1650,13 @@ const cases = [
     // a second slice on the same item with a disjoint scope is admitted (PO 2026-10-30).
     const duplicate=launch("ITEM-A","src/change.mjs","session-two","tool-ITEM-A-again");
     assert.equal(duplicate.reason,"item-delivery-owner-collision");namesRepair(duplicate.repair,'owner collision');
+    // C72B-X1-A: a second prepare of the SAME slice says that it was already prepared, gives the one command and the successor id; a scope collision keeps the old text.
+    assert.match(duplicate.repair,/slice ITEM-A was already prepared and holds this reservation/u);
+    assert.match(duplicate.repair,/worker no longer writes/u);
+    assert.match(duplicate.repair,/slice-queue\.mjs cancel ITEM-A --started --reason "<why>" --class wrong-premise, then prepare it again as ITEM-A-r2/u);
+    assert.doesNotMatch(duplicate.repair,/slice ITEM-A still holds this reservation/u,"the same-slice text replaces the generic one");
+    assert.equal(mod.itemReservationRepair("ITEM-A","item-delivery-scope-collision"),mod.itemReservationRepair("ITEM-A"),"every other reason keeps the generic repair");
+    assert.match(mod.itemReservationRepair("ITEM-A","item-delivery-owner-collision"),/ITEM-A-r2/u);
     const sameItemDisjoint=launch("ITEM-B","src/b.mjs","session-two");
     assert.equal(sameItemDisjoint.ok,true,JSON.stringify(sameItemDisjoint));
     // A successor whose dependency is held is refused at the held-dependency branch (not the readiness branch) with a repair.

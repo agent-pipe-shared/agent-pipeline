@@ -866,11 +866,13 @@ export function readSettledItemSliceIds({repository,boundary,governed=resolveGov
   return settledItemSlices([...integrated,...memoPerAdmission(boundary,JSON.stringify(['commit-integrated',governed.sha256,repository.candidate.commit]),()=>readOrchestratorCommitIntegratedSlices({root:repository.primaryRoot,candidateCommit:repository.candidate.commit,slices:governed.normalized.slices}))],governed);
 }
 
-/** The repair a reservation collision names: the slice that still holds it and the commands that release it. */
-export function itemReservationRepair(sliceId) {
+/** The repair a reservation collision names: the slice that still holds it and the commands that release it.
+ * C72B-X1-A: for the same-slice refusal (`item-delivery-owner-collision`) the slice itself was already prepared, so the one command and the successor id are named. */
+export function itemReservationRepair(sliceId,reason) {
+  if(typeof sliceId==='string'&&reason==='item-delivery-owner-collision')return `slice ${sliceId} was already prepared and holds this reservation; a slice is never admitted twice. If its worker no longer writes (it stopped, or finished without its result landing), the one repair is: node ${SLICE_QUEUE_SCRIPT} cancel ${sliceId} --started --reason "<why>" --class wrong-premise, then prepare it again as ${sliceId}-r2 (${cancelClassTeaching()}; a slice whose result landed as an orchestrator commit carrying "Dispatch: ${sliceId} (goldfish)" and "Commit-Act: orchestrator" is already released)`;
   return typeof sliceId==='string'
     ?`slice ${sliceId} still holds this reservation. A Goldfish with a recorded terminal outcome (its "Dispatch: ${sliceId} (goldfish)" host commit) does not release it: the slice is released only when it is integrated (its result landed as an orchestrator commit carrying "Dispatch: ${sliceId} (goldfish)" and "Commit-Act: orchestrator") or cancelled. If its Goldfish no longer runs: node ${SLICE_QUEUE_SCRIPT} cancel ${sliceId} --started --reason "<why>" ${cancelClassArg()} (${cancelClassTeaching()})`
     :'a reservation that names no slice holds this item; report it to the PO with the refusal';
 }
 
-export function reservationFault(reason,sliceId){return Object.assign(nativeManagedFault(reason),{repair:itemReservationRepair(sliceId)});}
+export function reservationFault(reason,sliceId){return Object.assign(nativeManagedFault(reason),{repair:itemReservationRepair(sliceId,reason)});}
