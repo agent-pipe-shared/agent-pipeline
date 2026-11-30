@@ -738,6 +738,18 @@ export function mirrorSpellingOnlyRefusal(flags, expected, platform = process.pl
     ? { ok: false, code: "CRITICAL-PROOF-EXTERNAL-PATH", cause: "spelling-only" } : null;
 }
 
+/**
+ * C73 G10a (C66 rest): a flag set that uses the printed mirror for SOME flags and another path for the rest used to fall through to the external route and be refused as `inside-repository` ("never a copy kept in the
+ * project"), which is not what is wrong. The real cause is that the flags named here do not name the printed mirror path (by meaning, as proofPathSameMeaning reads it). The cause carries the flag NAMES only
+ * (`mirror-mismatch:proof-authority,proof`), never what the caller typed; the hint prints the expected path. A set that matches no mirror path at all is the external route's business and answers null, as does a
+ * set that matches all three. It only names the cause of a refusal: nothing that was refused is admitted.
+ */
+export function mirrorMismatchRefusal(flags, expected, platform = process.platform) {
+  const rows = [["proof-request", expected.request], ["proof-authority", expected.authority], ["proof", expected.proof]];
+  const off = rows.filter(([name, printed]) => !proofPathSameMeaning(flags?.[name], printed, platform)).map(([name]) => name);
+  return off.length > 0 && off.length < rows.length ? { ok: false, code: "CRITICAL-PROOF-EXTERNAL-PATH", cause: `mirror-mismatch:${off.join(",")}` } : null;
+}
+
 function localPushScratchJson(dir, value, expectedPath) {
   if (!proofPathSameMeaning(value, expectedPath)) {
     return { ok: false, code: "CRITICAL-PROOF-SCRATCH-PATH" };
@@ -765,11 +777,11 @@ function repoScopedPushKeyAnchor(dir, gitCommonDir) {
   } catch { return null; }
 }
 
-function localMirrorScratchArtifacts(dir, flags, kind) {
+export function localMirrorScratchArtifacts(dir, flags, kind) {
   const common = defaultGitCommonDir(dir);
   if (!common.ok) return null;
   const expected = criticalScratchArtifactPaths(dir, common.path, kind);
-  if (!proofFlagsMatchMirror(flags, expected)) return mirrorSpellingOnlyRefusal(flags, expected);
+  if (!proofFlagsMatchMirror(flags, expected)) return mirrorSpellingOnlyRefusal(flags, expected) ?? mirrorMismatchRefusal(flags, expected);
   const anchor = repoScopedPushKeyAnchor(dir, common.path);
   if (anchor === null) return { ok: false, code: "CRITICAL-PROOF-LOCAL-ANCHOR-UNAVAILABLE" };
   const request = localPushScratchJson(dir, flags["proof-request"], expected.request);

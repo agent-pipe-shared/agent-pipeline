@@ -205,18 +205,23 @@ function enrollmentHistory(ctx){
   }
   return retained;
 }
-export function createGovernanceScopeController({hostStateRoot=join(homedir(),'.local','state','agent-pipeline','activation')}={}){
+export function createGovernanceScopeController({hostStateRoot}={}){
   // Sealed host constructor dependency. Do not populate this from tool JSON.
-  const hostRoot=resolve(hostStateRoot),plans=new WeakMap(),positiveWitnesses=new Map();
-  function storage(ctx){return ctx.common?join(ctx.common,'config'):join(hostRoot,ctx.scopeKey+'.json');}
+  // C73 G10a (HOMEDIR): the default host store is named at FIRST USE, never at import or construction, so a sandbox that cannot name a home directory still imports this module and observes a Git folder
+  // that has its own record; a use that needs the host store without one refuses with the typed GS-HOME-UNAVAILABLE.
+  let hostRootValue=null;
+  const hostRootDir=()=>{if(hostRootValue===null){let home=null;if(hostStateRoot===undefined){try{home=homedir();}catch{home=null;}if(typeof home!=='string'||home.length===0)fail('GS-HOME-UNAVAILABLE');}hostRootValue=resolve(hostStateRoot===undefined?join(home,'.local','state','agent-pipeline','activation'):hostStateRoot);}return hostRootValue;};
+  const plans=new WeakMap(),positiveWitnesses=new Map();
+  function storage(ctx){return ctx.common?join(ctx.common,'config'):join(hostRootDir(),ctx.scopeKey+'.json');}
   // Private historical proof is not a second decision authority. Only an
   // explicit sanctioned transaction writes it; it can preserve enforcement
   // when Git's sole current-decision config cannot be read by a fresh hook.
-  function proofPath(ctx){return join(hostRoot,ctx.scopeKey+'.git-proof.json');}
+  function proofPath(ctx){return join(hostRootDir(),ctx.scopeKey+'.git-proof.json');}
   function readPositiveProof(root,rootIdentity){
-    const path=proofPath({scopeKey:digest(root)});let scopedClaimObserved=false;
+    let path,scopedClaimObserved=false;
     const proofContext={root,rootIdentity,scopeKey:digest(root),repositoryKind:'unavailable',common:null,commonIdentity:null,hostControlIdentity:null};
     try{
+    const hostRoot=hostRootDir();path=proofPath({scopeKey:digest(root)});
     if(physical(hostRoot,{missing:true,directory:true})===null)return null;
     try{lstatSync(path);scopedClaimObserved=true;}catch(error){if(error.code==='ENOENT')return null;throw error;}
     const raw=readOptional(path,{used:0},65536);if(!raw)fail('GS-PROOF-DRIFT');
@@ -240,7 +245,7 @@ export function createGovernanceScopeController({hostStateRoot=join(homedir(),'.
     try{
       const data=Buffer.from(JSON.stringify(value)+'\n');let written=0;while(written<data.length){const n=writeSync(fd,data,written,data.length-written,null);if(n<=0)fail('GS-WRITE');written+=n;}fsyncSync(fd);closeSync(fd);fd=null;
       const actual=readOptional(target,{used:0},65536);if(actual?.sha256!==prior?.sha256||actual&& !sameIdentity(actual.identity,prior.identity)||!sameIdentity(identity(physical(temporary)),fileIdentity))fail('GS-PROOF-DRIFT');
-      renameSync(temporary,target);syncDirectory(hostRoot);if(!readPositiveProof(ctx.root,ctx.rootIdentity))fail('GS-PROOF-READBACK');
+      renameSync(temporary,target);syncDirectory(hostRootDir());if(!readPositiveProof(ctx.root,ctx.rootIdentity))fail('GS-PROOF-READBACK');
     }finally{if(fd!==null)closeSync(fd);const st=physical(temporary,{missing:true});if(st&&sameIdentity(identity(st),fileIdentity))unlinkSync(temporary);}
   }
   function inspect(ctx){
@@ -249,7 +254,7 @@ export function createGovernanceScopeController({hostStateRoot=join(homedir(),'.
     let record=null,block=null;
     if(raw){
       if(ctx.common)({record,block}=configRecord(raw.text,ctx.scopeKey));
-      else{privatePath(hostRoot,true);privatePath(path,false);try{record=JSON.parse(raw.text);}catch{fail('GS-RECORD');}}
+      else{privatePath(hostRootDir(),true);privatePath(path,false);try{record=JSON.parse(raw.text);}catch{fail('GS-RECORD');}}
     }
     if(record&&!recordValid(record,ctx))fail('GS-RECORD-BINDING');
     const legacy=record?null:legacyObservation(ctx,budget);
@@ -258,7 +263,22 @@ export function createGovernanceScopeController({hostStateRoot=join(homedir(),'.
       if(!exact(value,["schema","root","rootIdentity","planSha256","phase"])||value.schema!=="pipeline.enrollment-git-removal-barrier.v1"||value.root!==ctx.root||!exact(value.rootIdentity,["dev","ino"])||!sameIdentity(value.rootIdentity,ctx.rootIdentity)||!/^[a-f0-9]{64}$/u.test(value.planSha256)||!["requested","created","retired"].includes(value.phase))fail("GS-GIT-CREATION-BARRIER");
       if(value.phase!=="retired")return {ctx,path,raw,record,block,state:"declined",provenance:{kind:"enrollment-git-creation-removal-barrier",refs:[{path:".agent-pipeline/enrollment-git-creation-barrier.json",sha256:removal.sha256}]}};
     }
+    // C73 G10a (S12 rest): a Git folder with no record of its own and no enrollment signal re-reads a decline made BEFORE `git init` (machine host store, same root).
+    const carried=!record&&legacy.kind==='none'&&ctx.common?preGitDecline(ctx):null;
+    if(carried)return {ctx,path,raw,record,block,state:'declined',provenance:carried,carried:true};
     return {ctx,path,raw,record,block,state:record?.state??legacy.state,provenance:record?{kind:'explicit-local-decision',refs:[{path:ctx.common?'git-common-config':ctx.scopeKey+'.json',sha256:raw.sha256}]}:{kind:legacy.kind,refs:legacy.refs}};
+  }
+  // Read-only and fail-open to "no carried decline": only a valid `declined` record of this exact root (same path, same folder identity, no Git common identity yet) is carried, never an `active` one, and a damaged,
+  // missing or unreadable host store (no home directory included) is simply no decline. It never writes: the decline moves into Git config only when the user says it again (cleanOnly decline) or enrolls.
+  function preGitDecline(ctx){
+    try{
+      const hostRoot=hostRootDir();if(physical(hostRoot,{missing:true,directory:true})===null)return null;
+      const file=join(hostRoot,ctx.scopeKey+'.json'),raw=readOptional(file,{used:0});if(raw===null)return null;
+      privatePath(hostRoot,true);privatePath(file,false);
+      const record=JSON.parse(raw.text);
+      if(!recordValid(record,{...ctx,common:null,commonIdentity:null})||record.state!=='declined')return null;
+      return {kind:'explicit-local-decision',refs:[{path:ctx.scopeKey+'.json',sha256:raw.sha256}]};
+    }catch{return null;}
   }
   function observation(ctx,result,state=result?.state??'inactive',codes=[]){return freeze({schema:GOVERNANCE_SCOPE_SCHEMA,state,root:ctx?.root??null,scopeKey:ctx?.scopeKey??null,repositoryKind:ctx?.repositoryKind??'unavailable',provenance:result?.provenance??{kind:'none',refs:[]},diagnostics:codes,requiresEnforcement:['active','unverifiable-active'].includes(state),hintAllowed:state==='inactive'&&ctx!==null});}
   function verifiedObservation(ctx,result,state=result?.state??'inactive',codes=[]){
@@ -330,7 +350,8 @@ export function createGovernanceScopeController({hostStateRoot=join(homedir(),'.
   }
   // C73 S12: `cleanOnly` (decline only) binds the plan to a folder that has NEVER enrolled: apply refuses over any record, any legacy enrollment signal or an unverifiable
   // state, so a user's decline of a fresh folder can never stand an enrolled root's guards down. It is a request flag, not part of the plan payload.
-  const cleanInactive=o=>o.state==='inactive'&&o.record===null&&o.provenance.kind==='none';
+  // C73 G10a: a decline carried over `git init` is still a clean scope for saying "no" again (that write moves it into Git config); it never admits a decline over an active or legacy-active root.
+  const cleanInactive=o=>o.record===null&&(o.carried===true||o.state==='inactive'&&o.provenance.kind==='none');
   function planDecision({rootDir,decision,by,cleanOnly=false}={}){
     if(!['enroll','decline'].includes(decision)||typeof by!=='string'||!by.trim()||by.length>256||/[\x00-\x1f]/.test(by)||typeof cleanOnly!=='boolean'||cleanOnly&&decision!=='decline')fail('GS-DECISION');
     const ctx=physicalContext(rootDir),before=inspect(ctx);const payload={schema:GOVERNANCE_DECISION_PLAN_SCHEMA,root:ctx.root,scopeKey:ctx.scopeKey,repositoryKind:ctx.repositoryKind,rootIdentity:ctx.rootIdentity,commonIdentity:ctx.commonIdentity,decision,by,preimageSha256:before.raw?.sha256??null};
@@ -376,7 +397,7 @@ export function createGovernanceScopeController({hostStateRoot=join(homedir(),'.
     }finally{if(fd!==null)closeSync(fd);if(locked){const actual=physical(lock,{missing:true});if(actual&&sameIdentity(identity(actual),lockIdentity))unlinkSync(lock);}}
   }
   function ensureHostRoot(){
-    const full=resolve(hostRoot);let current=parse(full).root,createdRoot=false;
+    const hostRoot=hostRootDir(),full=resolve(hostRoot);let current=parse(full).root,createdRoot=false;
     for(const name of full.slice(current.length).split(sep).filter(Boolean)){current=join(current,name);if(physical(current,{missing:true})===null){mkdirSync(current,{mode:0o700});syncDirectory(dirname(current));if(current===hostRoot)createdRoot=true;}physical(current,{directory:true});}
     if(process.platform==='win32'&&createdRoot&&hardenWindowsPrivateDirectory(hostRoot).status!=='secure')fail('GS-PRIVATE-MODE');
     privatePath(hostRoot,true);
@@ -463,6 +484,14 @@ export function governanceScopeDiagnosticAction({rootDir}={},options={}){
 }
 const defaultController=createGovernanceScopeController();
 export const observeGovernanceScope=options=>defaultController.observe(options);
+// C73 G10a (S12 rest): one typed status and one sentence per scope state. An enrollment record that cannot be verified is its own answer (`unverifiable-active`, the diagnostic code named, guards stay on), never "active";
+// a state this reader does not know is read the same way, never as active. Pure: reads only `state` and the first typed diagnostic of an observation.
+export function governanceScopeStatusText(observation){
+  const state=['active','inactive','declined','unverifiable-active'].includes(observation?.state)?observation.state:'unverifiable-active';
+  const first=Array.isArray(observation?.diagnostics)?observation.diagnostics[0]:null,code=typeof first==='string'&&/^GS-[A-Z0-9-]{1,60}$/u.test(first)?first:null;
+  const text={active:'The Pipeline is active for this folder: its enrollment record was read and verified.',inactive:'The Pipeline is not active for this folder: there is no enrollment record and no decline.',declined:'The Pipeline was declined for this folder: native work, no Pipeline gate, and the question is not asked again.','unverifiable-active':`An enrollment record exists for this folder but cannot be verified${code===null?'':` (${code})`}; the guards stay on and nothing was changed. Run the governance-scope diagnostic for this folder before anything is recorded.`}[state];
+  return {status:state,text};
+}
 export const planGovernanceScopeDecision=options=>defaultController.planDecision(options);
 export const applyGovernanceScopeDecision=(plan,options)=>defaultController.applyDecision(plan,options);
 export const recordGovernanceEnrollmentAfterOnboarding=({controller=defaultController,...options}={})=>{

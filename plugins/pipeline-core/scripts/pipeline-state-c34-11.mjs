@@ -855,7 +855,13 @@ export function expiredMirrorNote({ dir, kind, code }) {
 /** C67 TB2: `cause` is the typed trigger the CRITICAL-PROOF-EXTERNAL-PATH refusal carried (`verified.cause`); it adds the one repair for that trigger. */
 export function criticalProofRefusalHint(code, renewal = "", mirror = null, cause = undefined) {
   const base = criticalProofRefusalBase(code, renewal, mirror);
-  return code === "CRITICAL-PROOF-EXTERNAL-PATH" && typeof cause === "string" && Object.hasOwn(EXTERNAL_PATH_CAUSE_HINTS, cause) ? base + EXTERNAL_PATH_CAUSE_HINTS[cause] : base;
+  if (code === "CRITICAL-PROOF-EXTERNAL-PATH" && typeof cause === "string" && Object.hasOwn(EXTERNAL_PATH_CAUSE_HINTS, cause)) return base + EXTERNAL_PATH_CAUSE_HINTS[cause];
+  // C73 G10a (C66 rest): `mirror-mismatch:<flag>[,<flag>...]` names the flags that are off the printed mirror path and the path each was expected to name (flag names are a closed set; the caller's own text is never echoed).
+  const named = code === "CRITICAL-PROOF-EXTERNAL-PATH" && typeof cause === "string" && mirror !== null ? /^mirror-mismatch:((?:proof-request|proof-authority|proof)(?:,(?:proof-request|proof-authority|proof))*)$/u.exec(cause) : null;
+  const expected = { "proof-request": mirror?.request, "proof-authority": mirror?.authority, proof: mirror?.proof };
+  return named !== null && named[1].split(",").every((flag) => typeof expected[flag] === "string")
+    ? `${base} Cause: mirror-mismatch. ${named[1].split(",").map((flag) => `--${flag} is not ${expected[flag]}`).join("; ")}. Repair: pass all three flags exactly as the mirror above, or all three external paths the signing step printed; a flag naming another file is never accepted.`
+    : base;
 }
 
 function criticalProofRefusalBase(code, renewal, mirror) {

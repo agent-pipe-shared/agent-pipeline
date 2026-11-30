@@ -63,8 +63,21 @@ function evidenceDocument(root) {
 
 const requiredInEvidence = (root) => { const { findings, execution } = evidenceDocument(root); return triageRequiredFindings(findings, execution); };
 
+/**
+ * C73 G10a (dismissal lifetime): a dismissal (`accepted-with-reason`) is not forever. The writer gives it `expiresAt` = the recording time plus this many days, and once that instant has passed the dismissal no
+ * longer closes its finding: the finding is open again (`untriagedFindings`), the dismissal line and the card row are gone, and the PO decides again. A `fixed` row has no lifetime. A row WITHOUT `expiresAt` was
+ * written before the bound existed; it keeps its earlier behaviour (no expiry is invented from `recordedAt`, so no old receipt turns into a time bomb) and it is re-decided only by recording it again.
+ * The bound is a per-row field, never a document key: the evidence-only follower check admits exactly the two keys of the closed document.
+ */
+export const TRIAGE_DISMISSAL_LIFETIME_DAYS = 90;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const isoInstant = (value) => typeof value === "string" && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
 const validReceipt = (entry) => entry !== null && typeof entry === "object" && ID_RE.test(entry.findingId ?? "") && TRIAGE_DECISIONS.includes(entry.decision)
-  && typeof entry.reason === "string" && entry.reason.trim() !== "" && entry.reason.length <= MAX_REASON;
+  && typeof entry.reason === "string" && entry.reason.trim() !== "" && entry.reason.length <= MAX_REASON && (entry.expiresAt === undefined || isoInstant(entry.expiresAt));
+/** True for a dismissal whose lifetime bound has passed at `now`; a fixed row and a row without a bound never are. */
+const dismissalExpired = (entry, now) => entry.decision === "accepted-with-reason" && typeof entry.expiresAt === "string" && Date.parse(entry.expiresAt) <= now.getTime();
+/** The LATEST valid receipt of each finding: the file only appends, so the last row is the standing decision. */
+const latestReceipts = (root) => { const latest = new Map(); for (const entry of readTriageReceipts(root).receipts) latest.set(entry.findingId, entry); return latest; };
 
 /** The valid receipts of the project; anything outside the closed shape (unreadable, another schema, a bad entry) is dropped and counted in `dropped`. */
 export function readTriageReceipts(root) {
@@ -75,16 +88,16 @@ export function readTriageReceipts(root) {
   return { receipts, dropped: document.receipts.length - receipts.length };
 }
 
-/** The findings that need a receipt and have none. */
-export function untriagedFindings(root) {
-  const triaged = new Set(readTriageReceipts(root).receipts.map((entry) => entry.findingId));
+/** The findings that need a receipt and have none, or whose latest receipt is a dismissal that has expired (C73 G10a). */
+export function untriagedFindings(root, now = new Date()) {
+  const triaged = new Set([...latestReceipts(root)].filter(([, entry]) => !dismissalExpired(entry, now)).map(([findingId]) => findingId));
   return requiredInEvidence(root).map((finding) => ({ id: securityFindingId(finding), tool: finding.tool, severity: finding.severity, rule: finding.rule, path: finding.path ?? null, line: finding.line ?? null })).filter((entry) => !triaged.has(entry.id));
 }
 
 /** The receipts of the project joined with their finding (rule, path) from the evidence, for the acceptance card; a receipt whose finding is gone keeps null rule and path. */
-export function triageReceiptRows(root) {
+export function triageReceiptRows(root, now = new Date()) {
   const byId = new Map(requiredInEvidence(root).map((finding) => [securityFindingId(finding), finding]));
-  const rows = readTriageReceipts(root).receipts.map((entry) => ({ findingId: entry.findingId, rule: byId.get(entry.findingId)?.rule ?? null, path: byId.get(entry.findingId)?.path ?? null, decision: entry.decision, reason: entry.reason }));
+  const rows = readTriageReceipts(root).receipts.filter((entry) => !dismissalExpired(entry, now)).map((entry) => ({ findingId: entry.findingId, rule: byId.get(entry.findingId)?.rule ?? null, path: byId.get(entry.findingId)?.path ?? null, decision: entry.decision, reason: entry.reason }));
   return rows.sort((a, b) => (a.rule === null) - (b.rule === null)); // stable: the receipts of the current scan first, so a bounded card shows them before older ones
 }
 
@@ -95,14 +108,13 @@ export function triageReceiptRows(root) {
  */
 export const TRIAGE_DISMISSAL_PREFIX = "dismissed security finding";
 const MAX_CHECK_LINE = 200;
-export function dismissalCheckLines(root) {
-  const latest = new Map(); // the file only appends, so the LAST receipt of a finding is its standing decision: a later `fixed` retires an earlier dismissal
-  for (const entry of readTriageReceipts(root).receipts) latest.set(entry.findingId, entry);
+export function dismissalCheckLines(root, now = new Date()) {
+  const latest = latestReceipts(root); // the file only appends, so the LAST receipt of a finding is its standing decision: a later `fixed` retires an earlier dismissal; C73 G10a: an expired dismissal is no standing dismissal
   // C72 W3-CL2 (W1-F1 follow-up): a receipt whose finding left the CURRENT scan is retired, so the list (and its bound of 8) counts this close's dismissals, not every one ever recorded.
   // Without readable scan evidence nothing can be said to have left it, so nothing is retired.
   let current = null;
   try { const document = JSON.parse(readFileSync(join(root, EVIDENCE_PATH), "utf8")); if (Array.isArray(document?.findings)) current = new Set(document.findings.map(securityFindingId)); } catch { current = null; }
-  const lines = [...latest.values()].filter((entry) => entry.decision === "accepted-with-reason" && (current === null || current.has(entry.findingId))).map((entry) => {
+  const lines = [...latest.values()].filter((entry) => entry.decision === "accepted-with-reason" && !dismissalExpired(entry, now) && (current === null || current.has(entry.findingId))).map((entry) => {
     const line = `${TRIAGE_DISMISSAL_PREFIX} ${entry.findingId} (${entry.decision}): ${entry.reason.replace(/[\u0000-\u001f\u007f\s]+/gu, " ").trim()}`;
     return line.length > MAX_CHECK_LINE ? `${line.slice(0, MAX_CHECK_LINE - 3).trimEnd()}...` : line;
   });
@@ -119,16 +131,16 @@ export const MAX_ACCEPTED_TRIAGE_ENTRIES = 8;
  * C73 S5a: the limit sentence, stated BEFORE the first receipt: null while the findings still open plus the dismissals already standing fit the limit, otherwise the count, the limit and how many findings must
  * be fixed (a finding that left the scan is no dismissal) so that at most the limit are accepted. The same text serves the scan's pending lines, the close's triage stop and the recording warning.
  */
-export function triageLimitSentence(root) {
-  const open = untriagedFindings(root).length;
-  const standing = dismissalCheckLines(root).length;
+export function triageLimitSentence(root, now = new Date()) {
+  const open = untriagedFindings(root, now).length;
+  const standing = dismissalCheckLines(root, now).length;
   if (open + standing <= MAX_ACCEPTED_TRIAGE_ENTRIES) return null;
   return `${open} findings need triage; acceptance admits at most ${MAX_ACCEPTED_TRIAGE_ENTRIES} accepted-with-reason entries${standing > 0 ? ` (${standing} already recorded)` : ""}: fix at least ${open + standing - MAX_ACCEPTED_TRIAGE_ENTRIES} of them, or the acceptance cannot list every dismissal`;
 }
 
 /** C73 S5a: the sentence for a receipt that has just been recorded past the limit (null while the dismissals standing in the current scan fit): the receipt stays recorded, the acceptance cannot list it. */
-export function triageLimitExceededSentence(root) {
-  const standing = dismissalCheckLines(root).length;
+export function triageLimitExceededSentence(root, now = new Date()) {
+  const standing = dismissalCheckLines(root, now).length;
   if (standing <= MAX_ACCEPTED_TRIAGE_ENTRIES) return null;
   return `${standing} accepted-with-reason entries are recorded, but acceptance admits at most ${MAX_ACCEPTED_TRIAGE_ENTRIES}: fix at least ${standing - MAX_ACCEPTED_TRIAGE_ENTRIES} of those findings (a finding that left the scan is no dismissal), or the close stops with ONESHOT-TRIAGE-RECEIPTS-OVERFLOW`;
 }
@@ -145,7 +157,8 @@ export function recordTriageReceipts({ root, findingIds, decision, reason, now =
   for (const findingId of ids) if (!ID_RE.test(findingId ?? "")) throw new TriageError("TRIAGE-FINDING-ID", `The finding id must look like sf-<16 hex digits>, as printed by the open item (got: ${String(findingId).slice(0, 40)}).`);
   const known = requiredInEvidence(root).map(securityFindingId);
   for (const findingId of ids) if (!known.includes(findingId)) throw new TriageError("TRIAGE-UNKNOWN-FINDING", `${findingId} is not a finding of ${EVIDENCE_PATH} that needs a receipt (${known.length === 0 ? "none does" : `known: ${known.join(", ")}`}); nothing was recorded.`);
-  const receipts = ids.map((findingId) => ({ findingId, decision, reason: reason.trim(), recordedAt: now.toISOString() }));
+  const expiresAt = decision === "accepted-with-reason" ? new Date(now.getTime() + TRIAGE_DISMISSAL_LIFETIME_DAYS * DAY_MS).toISOString() : null; // C73 G10a: a dismissal carries its lifetime bound
+  const receipts = ids.map((findingId) => ({ findingId, decision, reason: reason.trim(), recordedAt: now.toISOString(), ...(expiresAt === null ? {} : { expiresAt }) }));
   const path = join(root, SECURITY_TRIAGE_RECEIPTS_PATH);
   mkdirSync(dirname(path), { recursive: true });
   const document = { schema: SECURITY_TRIAGE_RECEIPT_SCHEMA, receipts: [...readTriageReceipts(root).receipts, ...receipts] };

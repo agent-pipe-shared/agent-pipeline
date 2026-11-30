@@ -21,9 +21,11 @@ import { blockingTrivyFindingFilter, formatTrivyBaselineLines, TRIVY_BASELINE_SC
 import { evaluateAllCapabilities, aggregateVerdict, projectRunOutcomeToControlResult, validateSecurityEvidenceV2, SECURITY_EVIDENCE_V2_SCHEMA, FINDING_SEVERITIES } from "../lib/security-evidence-evaluator.mjs";
 import { buildCapabilityPlan } from "../lib/security-capability-plan-builder.mjs";
 import { resolveApplicableControls } from "../lib/security-policy-resolver.mjs";
-import { DEFAULT_CONTROL_CATALOG_PATH, DEFAULT_TIMEOUT_MS, capabilityPlanFacts, SCANNER_DEFS, buildAdapterConfig, canonicalJson, cleanupCandidateSnapshot, describePlanSource, describeRuleSet, fileSha256, formatRuleSetLines, isNonEmptyStr, infrastructureInputFromFiles, isScannerEnabled, materializeCandidate, observeCandidate, relativizeEvidencePaths, resolveBlockOn, resolveCommit, resolveEvidenceRoot, resolveGovernancePoliciesPath, resolveProjectName, runChildProcessPreflight, sameCandidate, scannerEntry, securityPolicyBinding, semgrepBaselineStep, sha256, suiteCapabilityIds, trivyBaselineStep } from "./security-scan-cli-support.mjs";
+import { DEFAULT_CONTROL_CATALOG_PATH, DEFAULT_TIMEOUT_MS, capabilityPlanFacts, SCANNER_DEFS, buildAdapterConfig, canonicalJson, cleanupCandidateSnapshot, describePlanSource, describeRuleSet, fileSha256, formatRuleSetLines, formatSecurityCoverageLine, formatV2CoverageLines, isNonEmptyStr, infrastructureInputFromFiles, isScannerEnabled, materializeCandidate, observeCandidate, relativizeEvidencePaths, resolveBlockOn, resolveCommit, resolveEvidenceRoot, resolveGovernancePoliciesPath, resolveProjectName, runChildProcessPreflight, sameCandidate, scannerEntry, securityPolicyBinding, semgrepBaselineStep, sha256, suiteCapabilityIds, trivyBaselineStep } from "./security-scan-cli-support.mjs";
 
 export { describePlanSource, formatRuleSetLines, resolveEvidenceRoot, runChildProcessPreflight, sameCandidate } from "./security-scan-cli-support.mjs";
+// C72 W2-SEC (C46) + C73 G10a: the v2 coverage lists and the one-line security status live in the support file (this file is at its line bound); they are the same exports as before.
+export { formatSecurityCoverageLine, formatV2CoverageLines } from "./security-scan-cli-support.mjs";
 
 /** C72 W3-CL2 (B23): the required capabilities of the project's v2 plan and the ones that cannot run, decided without running a scanner. */
 export const securityCapabilityPlanFacts = (rootDir, options = {}) => capabilityPlanFacts(rootDir, { ...options, planFn: sourceCapabilityPlan });
@@ -816,23 +818,6 @@ export async function scanClosePostimages({ rootDir, featureId, env = process.en
 }
 
 /**
- * C72 W2-SEC (C46): what the v2 verdict (the exit authority) found, one list per outcome so a missing required capability is never read as a pass:
- * passed, not applicable, and required-capability-missing with the capability, its tool, the reason it did not run and why it is required.
- */
-export function formatV2CoverageLines(verdictDoc) {
-  const coverage = verdictDoc?.coverage;
-  if (!coverage) return [];
-  const list = (items) => (items.length === 0 ? "none" : items.join(", "));
-  const lines = ["v2 security coverage (the verdict below is the exit authority):",
-    `  passed: ${list(coverage.passed)}`,
-    `  not applicable: ${list(coverage.notApplicable)}`,
-    `  required-capability-missing: ${list(coverage.requiredCapabilityMissing.map((item) => item.capabilityId))}`];
-  for (const item of coverage.requiredCapabilityMissing) lines.push(`    ${item.capabilityId} (${item.tool ?? "no tool"}): ${item.reason ?? "no reason recorded"} -- ${item.why}`);
-  if (coverage.other.length > 0) lines.push(`  other: ${list(coverage.other.map((item) => `${item.capabilityId}=${item.outcome}`))}`);
-  return lines;
-}
-
-/**
  * B23 (C72): the findings at medium or above that still need a triage receipt, as printed lines (empty when none, or when no scan evidence is readable).
  * Without it the pending triage first appeared as ONESHOT-SECURITY-TRIAGE-PENDING at the close, after the Critic round. Never throws.
  */
@@ -973,6 +958,8 @@ export async function main(argv = process.argv.slice(2)) {
     const b = verdictV2?.verdict;
     console.log(`v2 plan source: ${verdictV2?.plan?.source} -- ${verdictV2?.plan?.sourceNote}`);
     for (const line of formatV2CoverageLines(verdictV2)) console.log(line);
+    const coverageLine = formatSecurityCoverageLine(verdictV2);
+    if (coverageLine !== null) console.log(coverageLine);
     console.log(
       `v2 policy-complete verdict (exit authority, exit ${exitCode}): ` +
         `${b?.blocking || verdictV2?.planFault ? "BLOCKING" : "clean"} (${b?.offendingCapabilities?.length ?? 0} offending required capabilities${verdictV2?.planFault ? "; the capability plan could not be built" : ""})`,

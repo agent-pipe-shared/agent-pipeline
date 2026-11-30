@@ -278,8 +278,62 @@ test('C73-S12: a cleanOnly decline is recorded for a clean inactive folder, the 
  assert.equal(g.controller.observe({rootDir:g.root}).state,'active');
 });
 
+// C73 G10a (AC-264; S12 rest, journey): a decline recorded while the folder is not yet a Git repository lives in the machine host store; `git init` moves the scope record to Git config, where
+// nothing was recorded. The decline must survive: observe re-reads it (read-only, declined only, only over a clean scope), a later yes enrolls through config, an enrollment signal or a damaged host record never carries it.
+test('C73-G10a journey: a decline in a plain folder survives git init, stays read-only, loses to a later yes, and is never carried over an enrollment signal or a damaged record',t=>{
+ const f=fixture(t),declined=f.controller.planDecision({rootDir:f.root,decision:'decline',by:'user-declined-onboarding',cleanOnly:true});
+ assert.equal(f.controller.applyDecision(declined,{activate:true,planSha256:declined.planSha256}).state,'declined');
+ runGit(f.root,['init','--initial-branch=main']);
+ const snapshot=files(f.base),after=f.controller.observe({rootDir:f.root});
+ assert.equal(after.repositoryKind,'git');assert.equal(after.state,'declined');assert.equal(after.requiresEnforcement,false);assert.equal(after.hintAllowed,false);
+ assert.notEqual(after.provenance.kind,'none');
+ assert.equal(createGovernanceScopeController({hostStateRoot:f.host}).observe({rootDir:f.root}).state,'declined');
+ assert.deepEqual(files(f.base),snapshot,'carrying the decline over writes nothing');
+ // the same decline said again after git init is idempotent and lands in Git config
+ const again=f.controller.planDecision({rootDir:f.root,decision:'decline',by:'user-declined-onboarding',cleanOnly:true});
+ assert.equal(f.controller.applyDecision(again,{activate:true,planSha256:again.planSha256}).state,'declined');
+ assert.match(runGit(f.root,['config','--local','--get',`agent-pipeline.activation-${after.scopeKey}.record`]),/"state":"declined"/u);
+ // a later yes wins over the carried decline
+ const g=fixture(t),gd=g.controller.planDecision({rootDir:g.root,decision:'decline',by:'user-declined-onboarding',cleanOnly:true});g.controller.applyDecision(gd,{activate:true,planSha256:gd.planSha256});
+ runGit(g.root,['init','--initial-branch=main']);assert.equal(g.controller.observe({rootDir:g.root}).state,'declined');
+ assert.equal(decide(g.controller,g.root,'enroll').state,'active');assert.equal(createGovernanceScopeController({hostStateRoot:g.host}).observe({rootDir:g.root}).state,'active');
+ // an enrollment signal beside the old decline: the decline is not carried (a decline never lowers an enrolled root)
+ const h=fixture(t),hd=h.controller.planDecision({rootDir:h.root,decision:'decline',by:'user-declined-onboarding',cleanOnly:true});h.controller.applyDecision(hd,{activate:true,planSha256:hd.planSha256});
+ runGit(h.root,['init','--initial-branch=main']);
+ put(h.root,'.agent-pipeline/onboarding-consent.json',JSON.stringify({schema:'pipeline.onboarding-consent-marker.v1',status:'consent-given-onboarding-incomplete',consentGivenAt:new Date().toISOString()})+'\n');
+ assert.equal(h.controller.observe({rootDir:h.root}).state,'active');
+ // a damaged host record is not a decline and never throws; a folder that never declined stays inactive after git init
+ const k=fixture(t),kd=k.controller.planDecision({rootDir:k.root,decision:'decline',by:'user-declined-onboarding',cleanOnly:true});k.controller.applyDecision(kd,{activate:true,planSha256:kd.planSha256});
+ const record=join(k.host,readdirSync(k.host).find(name=>name.endsWith('.json')));writeFileSync(record,'not json\n');
+ runGit(k.root,['init','--initial-branch=main']);const damaged=k.controller.observe({rootDir:k.root});assert.notEqual(damaged.state,'declined');assert.equal(damaged.requiresEnforcement,false);
+ const m=fixture(t);runGit(m.root,['init','--initial-branch=main']);assert.equal(m.controller.observe({rootDir:m.root}).state,'inactive');assert.equal(m.controller.observe({rootDir:m.root}).hintAllowed,true);
+});
+
+// C73 G10a (HOMEDIR): the home directory is read at first use, not at import, so a sandbox that cannot name a home still imports the module, observes an enrolled Git folder and an untouched one.
+test('C73-G10a: the module imports without a home directory; an enrolled folder is observed and an untouched one stays inactive',t=>{
+ const f=fixture(t,{git:true});decide(f.controller,f.root,'enroll');const plain=fixture(t,{git:true});
+ const script=join(f.base,'no-home-probe.mjs');
+ writeFileSync(script,["import os from 'node:os';import {syncBuiltinESMExports} from 'node:module';","os.homedir=()=>{throw new Error('home directory unavailable');};syncBuiltinESMExports();","const [,,url,enrolled,untouched]=process.argv;const m=await import(url);",
+  "const a=m.observeGovernanceScope({rootDir:enrolled}),b=m.observeGovernanceScope({rootDir:untouched});console.log(JSON.stringify({enrolled:a.state,untouched:b.state,hint:b.hintAllowed}));"].join('\n')+'\n');
+ const r=spawnSync(process.execPath,[script,new URL('./governance-scope.mjs',import.meta.url).href,f.root,plain.root],{encoding:'utf8',timeout:30000,shell:false,cwd:f.base});
+ assert.equal(r.status,0,r.stderr);assert.deepEqual(JSON.parse(r.stdout.trim().split('\n').at(-1)),{enrolled:'active',untouched:'inactive',hint:true});
+});
+
+// C73 G10a (S12 rest): an enrollment record that cannot be verified is its own typed status with its own text, never "active".
+test('C73-G10a: governanceScopeStatusText gives each state its own typed status and sentence; an unverifiable active record is not "active"',async()=>{
+ const lib=await import('./governance-scope.mjs');assert.equal(typeof lib.governanceScopeStatusText,'function');
+ const base={schema:'pipeline.governance-scope.v1',root:'/p',scopeKey:'k',repositoryKind:'git',provenance:{kind:'none',refs:[]},diagnostics:[]};
+ const text=state=>lib.governanceScopeStatusText({...base,state,diagnostics:state==='unverifiable-active'?['GS-RECORD-BINDING']:[]});
+ const rows=['active','inactive','declined','unverifiable-active'].map(text);
+ assert.deepEqual(rows.map(row=>row.status),['active','inactive','declined','unverifiable-active']);
+ assert.equal(new Set(rows.map(row=>row.text)).size,4);
+ assert.match(rows[3].text,/cannot be verified/u);assert.match(rows[3].text,/GS-RECORD-BINDING/u);assert.doesNotMatch(rows[3].text,/\bis active\b/u);
+ assert.match(rows[0].text,/\bis active\b/u);assert.doesNotMatch(rows[0].text,/cannot be verified/u);assert.match(rows[2].text,/declin/u);
+ assert.deepEqual(lib.governanceScopeStatusText({state:'surprise'}).status,'unverifiable-active','an unknown state is never read as active');
+});
+
 // Each original sibling callback is registered individually; no envelope case.
-if (completionCases.length !== 26) throw new Error("Required completion declared case count drift");
+if (completionCases.length !== 29) throw new Error("Required completion declared case count drift");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

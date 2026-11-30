@@ -2470,6 +2470,27 @@ security:
   assertEqual("C73 S5a: a receipt that is `fixed` is no dismissal and never warns", [fixedOne.status, fixedOne.stderr.includes("at most 8")], [0, false]);
 }
 
+// ---- C73 G10a (C46 rest; AC-264 closest, PRD and Spec unchanged): passed, not applicable, skipped and missing are four separate answers -------------------------------------------
+// The v2 verdict reads an optional capability whose tool should have run but is absent as "not-applicable" and names it in `skippedCapabilities`; the printed lists used to fold it into "not applicable",
+// beside the capabilities that have nothing to scan. The one-line form is what the close and the acceptance can print as the security line.
+{
+  const verdict = {
+    coverage: { passed: ["cap.secrets"], notApplicable: ["cap.iac", "cap.sca"], requiredCapabilityMissing: [{ capabilityId: "cap.sast", tool: "semgrep", reason: "semgrep is not installed", why: "cap.sast is required by the plan" }], other: [] },
+    skippedCapabilities: { "cap.iac": "trivy is not installed" },
+  };
+  const lines = scanModule.formatV2CoverageLines(verdict);
+  const lineOf = (label) => lines.find((line) => line.trimStart().startsWith(label)) ?? "";
+  assertEqual("C73 G10a: the not-applicable list holds only what has nothing to scan", lineOf("not applicable:").trim(), "not applicable: cap.sca");
+  assertTrue("C73 G10a: a skipped optional capability has its own list with the reason, apart from not applicable", /^skipped \(tool unavailable\): cap\.iac \(trivy is not installed\)$/u.test(lineOf("skipped (tool unavailable):").trim()), lines);
+  assertTrue("C73 G10a: the existing passed and required-capability-missing lines stay as they were", lineOf("passed:").trim() === "passed: cap.secrets" && lineOf("required-capability-missing:").trim() === "required-capability-missing: cap.sast", lines);
+  const one = typeof scanModule.formatSecurityCoverageLine === "function" ? scanModule.formatSecurityCoverageLine(verdict) : null;
+  assertEqual("C73 G10a: the one-line security status names the four answers separately", one, "Security coverage -- passed: cap.secrets; not applicable: cap.sca; skipped (tool unavailable): cap.iac; required but missing: cap.sast");
+  const clean = typeof scanModule.formatSecurityCoverageLine === "function" ? scanModule.formatSecurityCoverageLine({ coverage: { passed: ["cap.sast"], notApplicable: [], requiredCapabilityMissing: [], other: [] } }) : null;
+  assertEqual("C73 G10a: an empty answer reads none, never a blank, and a verdict without skippedCapabilities reads as before", clean, "Security coverage -- passed: cap.sast; not applicable: none; skipped (tool unavailable): none; required but missing: none");
+  assertEqual("C73 G10a: no coverage record, no line", typeof scanModule.formatSecurityCoverageLine === "function" ? scanModule.formatSecurityCoverageLine({}) : "missing", null);
+  assertEqual("C73 G10a: no verdict, no lines (unchanged)", scanModule.formatV2CoverageLines(null), []);
+}
+
 // ---- Summary -------------------------------------------------------------------------------------
 try {
   rmSync(FIXTURE_ROOT, { recursive: true, force: true });

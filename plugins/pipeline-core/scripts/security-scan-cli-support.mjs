@@ -747,3 +747,39 @@ export function capabilityPlanFacts(rootDir, { env = process.env, platform = pro
     return { active: true, source, required: plan.required, missing };
   } catch { return { active: false }; }
 }
+
+/**
+ * C72 W2-SEC (C46) + C73 G10a: what the v2 verdict (the exit authority) found, one list per answer so a missing required capability is never read as a pass: passed, not applicable (nothing to scan), skipped (an
+ * optional capability whose tool should have run but is unavailable: the verdict reads it "not-applicable" and names it in `skippedCapabilities`), and required-capability-missing with the capability, its tool, the
+ * reason it did not run and why it is required. A skipped capability is never listed as not applicable. Pure; null without a coverage record.
+ */
+function coverageAnswers(verdictDoc) {
+  const coverage = verdictDoc?.coverage;
+  if (!coverage) return null;
+  const skippedReasons = verdictDoc.skippedCapabilities !== null && typeof verdictDoc.skippedCapabilities === "object" ? verdictDoc.skippedCapabilities : {};
+  const skipped = coverage.notApplicable.filter((id) => Object.hasOwn(skippedReasons, id));
+  return { coverage, skippedReasons, skipped, notApplicable: coverage.notApplicable.filter((id) => !skipped.includes(id)) };
+}
+export function formatV2CoverageLines(verdictDoc) {
+  const answers = coverageAnswers(verdictDoc);
+  if (answers === null) return [];
+  const { coverage, skipped, notApplicable, skippedReasons } = answers;
+  const list = (items) => (items.length === 0 ? "none" : items.join(", "));
+  const lines = ["v2 security coverage (the verdict below is the exit authority):",
+    `  passed: ${list(coverage.passed)}`,
+    `  not applicable: ${list(notApplicable)}`];
+  if (skipped.length > 0) lines.push(`  skipped (tool unavailable): ${skipped.map((id) => `${id} (${skippedReasons[id] ?? "no reason recorded"})`).join(", ")}`);
+  lines.push(`  required-capability-missing: ${list(coverage.requiredCapabilityMissing.map((item) => item.capabilityId))}`);
+  for (const item of coverage.requiredCapabilityMissing) lines.push(`    ${item.capabilityId} (${item.tool ?? "no tool"}): ${item.reason ?? "no reason recorded"} -- ${item.why}`);
+  if (coverage.other.length > 0) lines.push(`  other: ${list(coverage.other.map((item) => `${item.capabilityId}=${item.outcome}`))}`);
+  return lines;
+}
+
+/** C73 G10a (C46 rest): the same four answers as ONE line, the security line a close or an acceptance card can print; null without a coverage record. */
+export function formatSecurityCoverageLine(verdictDoc) {
+  const answers = coverageAnswers(verdictDoc);
+  if (answers === null) return null;
+  const list = (items) => (items.length === 0 ? "none" : items.join(", "));
+  const { coverage, skipped, notApplicable } = answers;
+  return `Security coverage -- passed: ${list(coverage.passed)}; not applicable: ${list(notApplicable)}; skipped (tool unavailable): ${list(skipped)}; required but missing: ${list(coverage.requiredCapabilityMissing.map((item) => item.capabilityId))}${coverage.other.length > 0 ? `; other: ${list(coverage.other.map((item) => `${item.capabilityId}=${item.outcome}`))}` : ""}`;
+}
