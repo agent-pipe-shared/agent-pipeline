@@ -1,0 +1,527 @@
+diff --git a/harness/config/verify-case-completion-augmentations.v1.json b/harness/config/verify-case-completion-augmentations.v1.json
+index 58d56e494..c2cbfc3f0 100644
+--- a/harness/config/verify-case-completion-augmentations.v1.json
++++ b/harness/config/verify-case-completion-augmentations.v1.json
+@@ -2274,7 +2274,8 @@
+           "SC43",
+           "SC44",
+           "SC45",
+-          "SC46"
++          "SC46",
++          "SC47"
+         ],
+         "maxBytes": 65536
+       },
+diff --git a/plugins/pipeline-core/lib/finish-feature-close-messages.mjs b/plugins/pipeline-core/lib/finish-feature-close-messages.mjs
+index f2cfa41d4..bcb79712d 100644
+--- a/plugins/pipeline-core/lib/finish-feature-close-messages.mjs
++++ b/plugins/pipeline-core/lib/finish-feature-close-messages.mjs
+@@ -94,6 +94,25 @@ export function readRepositoryModeFacts({ root, rawGit, declaredRepositoryModeFn
+   return { remotes, repositoryMode, remoteSetup };
+ }
+ 
++/**
++ * C74 W4b (F:127): the configured push target and the exact push-chain command, read from the repository's own git configuration only (the current branch, its configured upstream remote and merge ref, else the one remote
++ * there is). A Codex close used to probe the target (push-init --help, a repository view, ls-remote) before the push chain; this answers it with local reads. `rawGit` answers a trimmed string or null, as the close's own reader does.
++ * Answers `{ status: "configured", remote, destination, command, probes }` or `{ status: "unconfigured", reason, remotes }`; never throws.
++ */
++export function readPushTargetFacts({ root, rawGit, by = null }) {
++  try {
++    const remotes = String(rawGit(["remote"]) ?? "").split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
++    const branch = rawGit(["symbolic-ref", "--short", "-q", "HEAD"]);
++    if (typeof branch !== "string" || branch === "") return { status: "unconfigured", reason: "HEAD is not on a branch, so no push destination is configured", remotes };
++    const upstream = rawGit(["config", "--get", `branch.${branch}.remote`]);
++    const remote = typeof upstream === "string" && remotes.includes(upstream) ? upstream : remotes.length === 1 ? remotes[0] : null;
++    if (remote === null) return { status: "unconfigured", reason: remotes.length === 0 ? "no remote is configured" : "several remotes and no upstream configured for the branch: name the remote", remotes };
++    const merge = rawGit(["config", "--get", `branch.${branch}.merge`]);
++    const destination = typeof merge === "string" && merge.startsWith("refs/heads/") && remote === upstream ? merge : `refs/heads/${branch}`;
++    return { status: "configured", remote, destination, command: `node <plugin-root>/scripts/push-init.mjs --root ${root} --by ${by ?? "<name>"} --remote ${remote} --destination ${destination}`, probes: "none: read from the repository's own git configuration" };
++  } catch { return { status: "unconfigured", reason: "the git configuration could not be read", remotes: [] }; }
++}
++
+ // C42 (Bank-Audit trail): export a sanitized index of released/superseded Critic packets for this feature so auditors see discarded rounds in the bundle's evidenceIndex.
+ // C67-TD T22: returns the written path (the audit request names it so the bundle carries it) or null.
+ export function writeReleasedRoundsRecord({ root, evidenceDir, featureId, writeRepoJson }) {
+diff --git a/plugins/pipeline-core/lib/module-dispatch-scope.mjs b/plugins/pipeline-core/lib/module-dispatch-scope.mjs
+index ca349cfe5..8e60dddd0 100644
+--- a/plugins/pipeline-core/lib/module-dispatch-scope.mjs
++++ b/plugins/pipeline-core/lib/module-dispatch-scope.mjs
+@@ -11,8 +11,8 @@
+  * owned paths overlap are serialized by the proposal, so a path in that shared zone is not a crossing). A path no module owns is not a crossing.
+  * A module is runnable when every slice it depends on (its dependencies and the modules serialized before it) has an accepted result.
+  */
+-import { lstatSync, readFileSync } from "node:fs";
+-import { isAbsolute, relative, resolve } from "node:path";
++import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
++import { dirname, isAbsolute, relative, resolve } from "node:path";
+ 
+ import { architectureDesignFailureCode, isDocumentOwnedPath, isDocumentationOnlyModule, parseArchitectureDesign } from "./architecture-design.mjs";
+ import { DOCUMENT_CHECK_PREFIX } from "./native-goldfish-host-return.mjs";
+@@ -53,20 +53,40 @@ export function nextModuleSliceId(sliceId, takenIds = [], planSliceIds = []) {
+ }
+ 
+ const FURTHER_ATTEMPT_ID = /^(.+)-r([2-9]|[1-9]\d{1,2})$/u;
+-const CORRECTION_NOTICE_FROM_ROUND = 4;
++export const CORRECTION_NOTICE_FROM_ROUND = 4;
++
++/** C74 W4b (S4c): a root-relative marker store (`exists`, `readText`, `writeText`) for `correctionNoticeOnce`; the delta round's own store has the same shape. */
++export function fileNoticeStore(root) {
++  return { exists: (path) => existsSync(resolve(root, path)), readText: (path) => readFileSync(resolve(root, path), "utf8"), writeText: (path, text) => { mkdirSync(dirname(resolve(root, path)), { recursive: true }); writeFileSync(resolve(root, path), text); } };
++}
++
++/**
++ * C74 W4b (S4c): the ONE notice-once rule of the correction counter. The delta round counts the feature course's rounds and a module's further attempt counts its `-rN` id; both announce a round once per slice
++ * through this rule: the last round announced is kept in `scratch/critic-delta-notice-<slice>.json`, so a repeated run of the same round prints nothing and the next round prints again. Without a usable slice name
++ * or store the notice is returned every time; a marker that cannot be read or written never stops anything.
++ */
++export function correctionNoticeOnce(notice, slice, store) {
++  if (notice === null || typeof slice !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(slice) || [store?.exists, store?.readText, store?.writeText].some((fn) => typeof fn !== "function")) return notice;
++  const marker = `scratch/critic-delta-notice-${slice}.json`;
++  try {
++    if (store.exists(marker)) { const shown = JSON.parse(store.readText(marker)); if (Number.isSafeInteger(shown?.round) && shown.round >= notice.round) return null; }
++    store.writeText(marker, `${JSON.stringify({ slice, round: notice.round })}\n`);
++  } catch { /* an unreadable marker prints the notice again */ }
++  return notice;
++}
+ 
+ /**
+  * C73 S4d (Codex greenfield 070_15: correction round 10 of one module with no signal): a module's further attempt is `<slice id>-r<N>`, and N is its correction round. From round 4 on this answers the
+  * ONE report-only notice (the round, the earlier round ids, the three options); below round 4, for a package without a module or for an id that is no further attempt it answers null. Pure, never throws, never a refusal.
+  */
+-export function moduleCorrectionNotice(moduleId, id) {
++export function moduleCorrectionNotice(moduleId, id, store = null) {
+   try {
+     if (typeof moduleId !== "string" || moduleId === "" || typeof id !== "string") return null;
+     const match = FURTHER_ATTEMPT_ID.exec(id);
+     const round = match === null ? 0 : Number(match[2]);
+     if (round < CORRECTION_NOTICE_FROM_ROUND) return null;
+     const earlierRounds = [match[1], ...Array.from({ length: round - 2 }, (_, index) => `${match[1]}-r${index + 2}`)];
+-    return { round, moduleId, sliceId: match[1], earlierRounds, message: `correction round ${round} for module ${moduleId}: earlier rounds ${earlierRounds.join(", ")}; options: split the slice, a design review of the module, a PO tile` };
++    return correctionNoticeOnce({ round, moduleId, sliceId: match[1], earlierRounds, message: `correction round ${round} for module ${moduleId}: earlier rounds ${earlierRounds.join(", ")}; options: split the slice, a design review of the module, a PO tile` }, match[1], store);
+   } catch { return null; }
+ }
+ 
+diff --git a/plugins/pipeline-core/lib/module-slice-proposal.test.mjs b/plugins/pipeline-core/lib/module-slice-proposal.test.mjs
+index b814cb59e..8caa2c728 100644
+--- a/plugins/pipeline-core/lib/module-slice-proposal.test.mjs
++++ b/plugins/pipeline-core/lib/module-slice-proposal.test.mjs
+@@ -442,6 +442,28 @@ test("C73-S4d (3) the correction round of a module slice id is read from its -rN
+   assert.doesNotThrow(() => moduleCorrectionNotice({}, {}));
+ });
+ 
++// C74 W4b (S4c, AC-264 closest accepted criterion): the delta round's per-feature notice and the module's per-slice notice are ONE counter with ONE notice-once rule per slice (the same marker under scratch/).
++test("C74 W4b S4c: a correction notice is shown once per round and slice through one counter shared by the delta round and the module id, keeping each text's facts", async () => {
++  const { correctionNoticeOnce } = await import("./module-dispatch-scope.mjs");
++  const files = {};
++  const store = { exists: (path) => Object.hasOwn(files, path), readText: (path) => files[path], writeText: (path, text) => { files[path] = text; } };
++  assert.equal(moduleCorrectionNotice("shell", "slice-shell-r4", store).round, 4);
++  assert.equal(moduleCorrectionNotice("shell", "slice-shell-r4", store), null, "the same round of the same slice is announced once");
++  assert.equal(moduleCorrectionNotice("shell", "slice-shell-r4").round, 4, "without a store every call keeps the notice, as before");
++  assert.equal(moduleCorrectionNotice("shell", "slice-shell-r4").round, 4);
++  const fifth = moduleCorrectionNotice("shell", "slice-shell-r5", store);
++  assert.equal(fifth.round, 5, "the next round is a new notice");
++  assert.deepEqual(fifth.earlierRounds, ["slice-shell", "slice-shell-r2", "slice-shell-r3", "slice-shell-r4"], "the module text keeps its facts");
++  assert.equal(moduleCorrectionNotice("api", "slice-api-r4", store).round, 4, "another slice has its own count");
++  assert.deepEqual(JSON.parse(files["scratch/critic-delta-notice-slice-shell.json"]), { slice: "slice-shell", round: 5 }, "the one marker the delta round also writes");
++  assert.equal(correctionNoticeOnce({ round: 5, slice: "slice-shell" }, "slice-shell", store), null, "the delta round on the same slice and round says nothing a second time");
++  assert.equal(correctionNoticeOnce({ round: 6, slice: "slice-shell" }, "slice-shell", store).round, 6);
++  assert.equal(moduleCorrectionNotice("shell", "slice-shell-r6", store), null, "and the module id of that round is covered by the delta announcement");
++  const noMarker = { exists: () => { throw new Error("unreadable"); }, readText: () => "", writeText: () => {} };
++  assert.equal(correctionNoticeOnce({ round: 4 }, "f", noMarker).round, 4, "a marker that cannot be read prints the notice again, never stops");
++  assert.equal(correctionNoticeOnce({ round: 4 }, "../x", store).round, 4, "an unusable slice name keeps the notice");
++});
++
+ test("C73 S4a: DBG-MODULE-NOT-RUNNABLE names the one repair for slices that were delivered but whose accepted result is unreadable", () => {
+   const blocked = moduleDispatchScope({ modules: SCOPE_MODULES, moduleId: "api", integratedSliceIds: [] });
+   assert.equal(blocked.code, "DBG-MODULE-NOT-RUNNABLE");
+diff --git a/plugins/pipeline-core/lib/usage-ledger-core.mjs b/plugins/pipeline-core/lib/usage-ledger-core.mjs
+index 8de4bf5a1..f596d8d5b 100644
+--- a/plugins/pipeline-core/lib/usage-ledger-core.mjs
++++ b/plugins/pipeline-core/lib/usage-ledger-core.mjs
+@@ -831,6 +831,27 @@ export function buildRunSummary(runner, list, entries) {
+   };
+ }
+ 
++/**
++ * C74 W4b (C47): the whole-run sum of `usage-ledger --run` as one call with the audit route injected (`audit` is auditRunnerTranscripts; `base` its project options), so the close reads the same ledger without a subprocess.
++ * Answers `{ status: "available", run }` (PII-checked) or `{ status: "unavailable", reason }`; never throws and never prints.
++ */
++export function runSummaryOfAudit(audit, base, childCap) {
++  try {
++    const list = audit(base);
++    if (list.status !== "available") return { status: "unavailable", reason: list.reason ?? "audit-unavailable" };
++    // One digest per session, folded to its units at once so a long run never holds every record list at the same time.
++    const entries = list.sessions.map((session) => {
++      const digest = audit({ ...base, runner: list.runner, sessionId: session.sessionId, maxLines: Infinity });
++      return digest.status === "available" ? runUnitsOfDigest(list.runner, digest, childCap) : { unavailable: digest.reason ?? "audit-unavailable" };
++    });
++    const run = buildRunSummary(list.runner, list, entries);
++    run.pii = "clean";
++    const hits = piiHits(JSON.stringify(run));
++    if (hits.homePath + hits.userName + hits.email > 0) return { status: "unavailable", reason: "pii-check-failed" };
++    return { status: "available", run };
++  } catch { return { status: "unavailable", reason: "audit-unavailable" }; }
++}
++
+ export function renderRunSummary(run) {
+   const secs = (ms) => (ms === null ? "n/a" : `${(ms / 1000).toFixed(1)} s`);
+   const na = (value) => (value === null ? "n/a" : String(value));
+diff --git a/plugins/pipeline-core/scripts/critic-delta-round.mjs b/plugins/pipeline-core/scripts/critic-delta-round.mjs
+index aa7345877..aed1291cd 100644
+--- a/plugins/pipeline-core/scripts/critic-delta-round.mjs
++++ b/plugins/pipeline-core/scripts/critic-delta-round.mjs
+@@ -34,6 +34,7 @@ import { CRITIC_DIAGNOSTIC_SCHEMA } from "../lib/critic-diagnostic-evidence.mjs"
+ import { deriveRequiredCriticGuardrails } from "../lib/critic-required-guardrails.mjs";
+ import { LINEAGE_FILE } from "../lib/feature-package-registration-support.mjs";
+ import { findReusableProductReceipt } from "./verify-evidence-producer.mjs";
++import { CORRECTION_NOTICE_FROM_ROUND, correctionNoticeOnce } from "../lib/module-dispatch-scope.mjs";
+ 
+ export const DELTA_ROUND_SCHEMA = "pipeline.critic-delta-round.v1";
+ const HERE = import.meta.dirname;
+@@ -153,7 +154,6 @@ export function readPriorRounds(root, featureId) {
+   } catch { return []; }
+ }
+ 
+-const NOTICE_FROM_ROUND = 4;
+ const NOTICE_OPTIONS = [
+   "split the slice: a loop that keeps finding something new in one slice is usually a slice that is too large for one round",
+   "a design review of the module: findings that move from one place to the next point at the module's design, not at its latest change",
+@@ -163,7 +163,7 @@ const NOTICE_OPTIONS = [
+ function convergenceNotice(prior, slice = null) {
+   const known = Array.isArray(prior) ? prior.filter((entry) => Number.isSafeInteger(entry?.round)) : [];
+   const round = Math.max(0, ...known.map((entry) => entry.round)) + 1;
+-  if (round < NOTICE_FROM_ROUND) return null;
++  if (round < CORRECTION_NOTICE_FROM_ROUND) return null;
+   const findingsPerRound = known.map(({ round: number, findings }) => ({ round: number, findings: Number.isSafeInteger(findings) ? findings : null }));
+   const unknown = findingsPerRound.filter((entry) => entry.findings === null).map((entry) => entry.round);
+   const gap = unknown.length === 0 ? null : `no finding count is recorded for round ${unknown.join(", round ")}: its lineage record holds no finding list`;
+@@ -171,19 +171,7 @@ function convergenceNotice(prior, slice = null) {
+   return { round, slice, findingsPerRound, gap, options: NOTICE_OPTIONS, message: `this opens round ${round} on the feature (earlier rounds: ${perRound}). A correction loop this long rarely converges by another round; admitted options: ${NOTICE_OPTIONS.join(" | ")}. This is a notice, not a stop` };
+ }
+ 
+-/**
+- * C73 G4b (3): the notice counts per slice (the feature course the rounds are registered on) and is shown once per round: the last round announced is kept in a marker under scratch/, so a resumed or repeated run of the
+- * same round prints nothing and the next round prints again. Without a usable slice name or a store the notice is printed every time, as before; a marker that cannot be read or written never stops the round.
+- */
+-function noticeOncePerRound(notice, slice, d) {
+-  if (notice === null || typeof slice !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(slice) || [d.exists, d.readText, d.writeText].some((fn) => typeof fn !== "function")) return notice;
+-  const marker = `scratch/critic-delta-notice-${slice}.json`;
+-  try {
+-    if (d.exists(marker)) { const shown = JSON.parse(d.readText(marker)); if (Number.isSafeInteger(shown?.round) && shown.round >= notice.round) return null; }
+-    d.writeText(marker, `${JSON.stringify({ slice, round: notice.round })}\n`);
+-  } catch { /* an unreadable marker prints the notice again */ }
+-  return notice;
+-}
++// C73 G4b (3) / C74 W4b (S4c): the notice counts per slice (the feature course the rounds are registered on) and is shown once per round through `correctionNoticeOnce`, the one rule a module's further-attempt notice shares (lib/module-dispatch-scope.mjs).
+ 
+ const lastJson = (text) => {
+   for (const line of String(text ?? "").split("\n").map((entry) => entry.trim()).filter(Boolean).reverse()) {
+@@ -223,7 +211,7 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
+   const { root, spec, log, out, input, candidate, base, feature, confirm, autoCommit, command } = args;
+   const d = deps ?? defaultDeps(root);
+   const slice = feature ?? featureOfSpec(spec);
+-  try { if (typeof d.priorRounds === "function") notice = noticeOncePerRound(convergenceNotice(d.priorRounds(root, slice), slice), slice, d); } catch { notice = null; }
++  try { if (typeof d.priorRounds === "function") notice = correctionNoticeOnce(convergenceNotice(d.priorRounds(root, slice), slice), slice, d); } catch { notice = null; }
+   const stop =(step, fields) => result({ status: "stopped", step, exitCode: 3, ...fields });
+   // C31: the driver writes the message file itself (subject, blank line, trailers), so the printed command runs as it is and --commit needs nothing from the caller.
+   const commitStep = (paths, message) => {
+diff --git a/plugins/pipeline-core/scripts/finish-feature-support.mjs b/plugins/pipeline-core/scripts/finish-feature-support.mjs
+index 416134807..f4b1abecb 100644
+--- a/plugins/pipeline-core/scripts/finish-feature-support.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature-support.mjs
+@@ -21,6 +21,9 @@ import { MERGED_EXPIRY_MS, createMergedAcceptanceRequest } from "../lib/close-ac
+ import { scanAcceptedCriterionRows } from "../lib/critic-accepted-contract-core.mjs";
+ import { inspectAdrDraftBindings } from "../lib/architecture-effective-decisions.mjs";
+ import { PUSH_THREAT_MODEL_DEFAULT_PATH } from "./pipeline-state-c34-1.mjs";
++import { runSummaryOfAudit } from "../lib/usage-ledger-core.mjs";
++import { auditRunnerTranscripts } from "./runner-transcript-recovery.mjs";
++import { AUDIT_LIST_CAP } from "../lib/runner-transcript-recovery-cli-support.mjs";
+ 
+ const HERE = new URL(".", import.meta.url);
+ 
+@@ -361,6 +364,17 @@ export function telemetryInputFacts(root) {
+   return { empty: true, sha256: EMPTY_SHA256, reason: "telemetry/costs.md does not exist, so the close hashed no telemetry ledger: run node <plugin-root>/scripts/usage-ledger.mjs <transcripts-root> --latest --row and append the row to telemetry/costs.md, then the next close hashes it." };
+ }
+ 
++/**
++ * C74 W4b (C47): the run's usage-ledger facts for the close result, read through the ledger's exported core (`runSummaryOfAudit`, no subprocess): the sessions of this project, their tool calls, refusals, tokens and
++ * active time, and whether the audit read all of them. `null` when the ledger is not readable here or holds no session: the stated reason of `telemetryInputFacts` then stays the whole answer.
++ */
++export function telemetryRunFacts(root, { audit = auditRunnerTranscripts, env = process.env } = {}) {
++  const read = runSummaryOfAudit(audit, { rootDir: root, env }, AUDIT_LIST_CAP);
++  if (read.status !== "available" || read.run.sessionsRead === 0) return null;
++  const { runner, total, completeness, incompleteReasons } = read.run;
++  return { runner, sessions: total.sessions, toolCalls: total.toolCalls, refusals: total.refusals, tokens: total.tokens, activeMs: total.activeMs, completeness, ...(incompleteReasons.length === 0 ? {} : { incompleteReasons }) };
++}
++
+ /**
+  * C71 A (W7): the outputs of an earlier call of the close that a reader reads (the Critic exports and released-rounds record under the feature's critic/ directory, gate-changes.json) are untracked
+  * leftovers when the call stopped after writing them. The leftover rollback keeps their bytes and puts them back once the candidate Verify has run; it never deletes what the audit request, the bundle and the one
+diff --git a/plugins/pipeline-core/scripts/finish-feature.mjs b/plugins/pipeline-core/scripts/finish-feature.mjs
+index 17b98b1da..b8365838f 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.mjs
+@@ -35,10 +35,10 @@ import { readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy
+ import { loadResidualAcceptanceDepsForPacket } from "../lib/critic-verify-readiness.mjs";
+ import { gateChangeWayOutText, gateDefinitionRuleFor } from "../lib/gate-definition-changes.mjs";
+ import { diagnoseResultCloseBinding } from "./pipeline-state.mjs";
+-import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_RECORD_FILES, SECURITY_RECORD_PATH, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, binderEvidenceOf, buildMergedOffer, chosenUnmaterializedAdrDrafts, telemetryInputFacts, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectMissingProjectAdrs, detectOpenAdrDrafts, detectUncoveredDispatchChecks, discardConsumedUntrackedResumeHint, fail, flagPairs, holdOutputs, ignoredLockfileWarningsOf, isCloseHeldOutput, mergedAcceptanceFacts, oneShotStdout, parse, unmetPrerequisitesAfterTriage, parseOneShot, poSignBlock, putBackOutputs, readFeatureState, readJsonFile, restoreBeforeAcceptanceStop, sha256Hex, stageOneShotCommit, statePathFor, trustAnchorsOf, uncoveredChecksSummary, withEntryRefusalText, withStageProgress, writeRepoJson } from "./finish-feature-support.mjs";
++import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_RECORD_FILES, SECURITY_RECORD_PATH, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, binderEvidenceOf, buildMergedOffer, chosenUnmaterializedAdrDrafts, telemetryInputFacts, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectMissingProjectAdrs, detectOpenAdrDrafts, detectUncoveredDispatchChecks, discardConsumedUntrackedResumeHint, fail, flagPairs, holdOutputs, ignoredLockfileWarningsOf, isCloseHeldOutput, mergedAcceptanceFacts, oneShotStdout, parse, unmetPrerequisitesAfterTriage, parseOneShot, poSignBlock, putBackOutputs, readFeatureState, readJsonFile, restoreBeforeAcceptanceStop, sha256Hex, stageOneShotCommit, statePathFor, telemetryRunFacts, trustAnchorsOf, uncoveredChecksSummary, withEntryRefusalText, withStageProgress, writeRepoJson } from "./finish-feature-support.mjs";
+ 
+ import { RERUN_KEEPS_VERIFY, collectCriticReports, decideVerifyReuse, lifecycleFileOf as lifecycleFileFor, packetOfAuditRequestIn, pushEvidenceStepOf, readHeldVerify, verifyStatementOf } from "../lib/finish-feature-verify-reuse.mjs";
+-import { cleanTreeRouteOf, closeFollowUpOf, closeQualityGaps, commitPaths, dirtyNamesOf, fixCodeInsteadLine, qualityGapsOf, readCloseStatus, readRepositoryModeFacts, stageZeroCommitsWithoutTest, testFirstBriefedWithoutEvidence, writeDispatchProjection, writeGateChangesRecord, writeReleasedRoundsRecord } from "../lib/finish-feature-close-messages.mjs";
++import { cleanTreeRouteOf, closeFollowUpOf, closeQualityGaps, commitPaths, dirtyNamesOf, fixCodeInsteadLine, qualityGapsOf, readCloseStatus, readPushTargetFacts, readRepositoryModeFacts, stageZeroCommitsWithoutTest, testFirstBriefedWithoutEvidence, writeDispatchProjection, writeGateChangesRecord, writeReleasedRoundsRecord } from "../lib/finish-feature-close-messages.mjs";
+ export { closePostimageScanStop, closePostimageScanText, splitOneShotArgv, stageOneShotCommit } from "./finish-feature-support.mjs";
+ 
+ export function finishFeature({ rootDir = process.cwd(), by, architectureImpact, auditRequest, criticVerifyLifecycle, continuityCloseRequest = null, lifecycleId = null, resumeLifecycleId = null } = {}, deps = {}) {
+@@ -880,11 +880,12 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+     // file for backlog, history or retrospective (the backlog is a directory), so those keep the marked empty digest (PO rule 2026-11-01). Only resultSha256 and pipelineStateSha256 are compared by the coordinator.
+     const digestOf = (relative) => { try { return sha256Hex(readFileSync(resolve(root, relative))); } catch { return EMPTY_SHA256; } };
+     const telemetryFacts = telemetryInputFacts(root); // C72 W2-CL (C47): an absent telemetry ledger is said with its reason in the result (the coordinator's evidence keys are closed)
++    const telemetryRun = (deps.telemetryRunFn ?? telemetryRunFacts)(root); // C74 W4b (C47): the usage ledger's run facts when it is readable (through its exported core), else only the stated reason
+     const trackedDigests = { resultSha256: sha256Hex(resultBytes), backlogSha256: EMPTY_SHA256, handoverSha256: digestOf(handoverPath), historySha256: EMPTY_SHA256, telemetrySha256: telemetryFacts.sha256, retrospectiveSha256: EMPTY_SHA256, pipelineStateSha256: sha256Hex(readFileSync(resolve(root, statePath))) };
+     writeRepoJson(root, trackedPath, { schema: "pipeline.close-tracked-effects.v1", ...trackedDigests, emptyInputs: Object.keys(trackedDigests).filter((key) => trackedDigests[key] === EMPTY_SHA256).sort() });
+     const tracked = step("tracked-close-finalized", () => transition("tracked-close-finalized", { evidence: trackedPath })); if (tracked.stop) return tracked.stop;
+     const commit = commitFacts();
+-    return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "commit-required", featureId: closedFeatureId, lifecycleId: id, resumeLifecycleId: id, stages, commit, ...(telemetryFacts.reason === null ? {} : { telemetryEmpty: telemetryFacts.reason }), ...(handover === null ? {} : { handover }), ...(openMinors === null ? {} : { openMinors }),
++    return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "commit-required", featureId: closedFeatureId, lifecycleId: id, resumeLifecycleId: id, stages, commit, ...(telemetryFacts.reason === null ? {} : { telemetryEmpty: telemetryFacts.reason }), ...(telemetryRun === null ? {} : { telemetryRun }), ...(handover === null ? {} : { handover }), ...(openMinors === null ? {} : { openMinors }),
+       next: rerun(id), message: "Run the commit (the pre-commit hook admits exactly these bytes), then run the next command: it continues to closed-local. Nothing here signs or pushes." });
+   }
+   if (phase === "tracked-close-finalized") {
+@@ -945,6 +946,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+     const securityScope = closeSecurityScope(securityDocument);
+     const securitySentence = describeCloseSecurityScope(securityScope);
+     const { remotes, repositoryMode, remoteSetup } = readRepositoryModeFacts({ root, rawGit, declaredRepositoryModeFn: declaredRepositoryMode });
++    const pushTarget = (() => { const target = readPushTargetFacts({ root, rawGit, by }); return target.status === "configured" ? target : null; })(); // C74 W4b (F:127): the configured push target and the exact push-init command, from local git configuration only
+     let dispatchCheckCoverage = null;
+     try { dispatchCheckCoverage = detectUncoveredDispatchChecks(root, { runGit: (args) => runner("git", args) }); } catch { dispatchCheckCoverage = null; }
+     let adrCoverage = null;
+@@ -957,11 +959,11 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+     let evidenceIgnoreGap = null; try { const ignorePath = resolve(root, ".gitignore"); evidenceIgnoreGap = existsSync(ignorePath) ? projectEvidenceIgnoreFinding(readFileSync(ignorePath, "utf8")) : null; } catch { evidenceIgnoreGap = null; }
+     // C68 D6 (A14/X7): an untriaged medium DOM-injection-sink finding is an open item (it stays below the block threshold, so it never blocks the close).
+     let securityTriageOpen = []; try { securityTriageOpen = securityTriageOpenItems({ projectDir: root }); } catch { securityTriageOpen = []; }
+-    return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "closed-local", featureId: closedFeatureId, lifecycleId: id, stages, closeStatus, securityScope, commits, ...(qualityGaps === null ? {} : { qualityGaps: qualityGaps.items }), ...(stageZeroWithoutTest === null ? {} : { stageZeroWithoutTest }), ...(testFirstOpen === null ? {} : { testFirstOpen }), ...(repositoryMode === null ? {} : { repositoryMode }), ...(remoteSetup === null ? {} : { remoteSetup }), ...(dispatchCheckCoverage === null ? {} : { dispatchCheckCoverage }), ...(adrCoverage === null ? {} : { adrCoverage }), ...(adrDrafts === null ? {} : { adrDrafts }), ...(evidenceIgnoreGap === null ? {} : { evidenceIgnoreGap }), ...(securityTriageOpen.length === 0 ? {} : { securityTriageOpen }), ...pushEvidenceStep(closedFeatureId),
++    return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "closed-local", featureId: closedFeatureId, lifecycleId: id, stages, closeStatus, securityScope, commits, ...(qualityGaps === null ? {} : { qualityGaps: qualityGaps.items }), ...(stageZeroWithoutTest === null ? {} : { stageZeroWithoutTest }), ...(testFirstOpen === null ? {} : { testFirstOpen }), ...(repositoryMode === null ? {} : { repositoryMode }), ...(remoteSetup === null ? {} : { remoteSetup }), ...(pushTarget === null ? {} : { pushTarget }), ...(dispatchCheckCoverage === null ? {} : { dispatchCheckCoverage }), ...(adrCoverage === null ? {} : { adrCoverage }), ...(adrDrafts === null ? {} : { adrDrafts }), ...(evidenceIgnoreGap === null ? {} : { evidenceIgnoreGap }), ...(securityTriageOpen.length === 0 ? {} : { securityTriageOpen }), ...pushEvidenceStep(closedFeatureId),
+       ...(followUp === null ? {} : { followUp }),
+       ...(followUp?.status === "committed" ? { next: "The evidence follow-up is committed. Run pushEvidence.command when it is present: the final Verify at HEAD (pushEvidence) runs AFTER this commit, because the commit moved HEAD; then push-init." }
+         : followUp?.status === "written-uncommitted" ? { next: "Commit followUp.commit.steps first, then run pushEvidence.command when it is present: the final Verify at HEAD (pushEvidence) runs AFTER that commit, because the commit moves HEAD; then push-init." } : {}),
+-      message: `${qualityGaps === null ? "" : `Open quality gaps (report-only, nothing is refused): ${qualityGaps.items.join("; ")}. `}The feature is closed locally. Technical close: ${phase}. Product acceptance: ${acceptance === null ? "not recorded" : "recorded"}. Push: not done by the close. Status: ${closeStatus.statuses.summary}. ${describeCommitSplit(commits)} ${securitySentence}${repositoryMode === null ? "" : ` The calibration still says local-only although a remote exists (${remotes.join(", ")}): ${repositoryMode.next}`}${remoteSetup === null ? "" : ` The project is local-only and has no remote yet (${remoteSetup.status}): ${remoteSetup.next}`}${dispatchCheckCoverage === null ? "" : ` ${dispatchCheckCoverage.notice}`}${stageZeroWithoutTest === null ? "" : ` ${stageZeroWithoutTest.notice}`}${testFirstOpen === null ? "" : ` ${testFirstOpen.notice}`}${adrCoverage === null ? "" : ` ${adrCoverage.notice}`}${adrDrafts === null ? "" : ` ${adrDrafts.notice}`}${evidenceIgnoreGap === null ? "" : ` ${evidenceIgnoreGap.notice}`}${securityTriageOpen.map((line) => ` ${line}`).join("")} Publication, push and release are separate human-gated steps and were not touched. To prepare the push, run pushEvidence.command when it is present, then push-init.${followUp === null ? "" : ` ${closeFollowUpSentence(followUp.status)}`}` });
++      message: `${qualityGaps === null ? "" : `Open quality gaps (report-only, nothing is refused): ${qualityGaps.items.join("; ")}. `}The feature is closed locally. Technical close: ${phase}. Product acceptance: ${acceptance === null ? "not recorded" : "recorded"}. Push: not done by the close. Status: ${closeStatus.statuses.summary}. ${describeCommitSplit(commits)} ${securitySentence}${repositoryMode === null ? "" : ` The calibration still says local-only although a remote exists (${remotes.join(", ")}): ${repositoryMode.next}`}${remoteSetup === null ? "" : ` The project is local-only and has no remote yet (${remoteSetup.status}): ${remoteSetup.next}`}${pushTarget === null ? "" : ` The configured push target ${pushTarget.remote} ${pushTarget.destination} needs no probing (${pushTarget.probes}); the push chain starts with: ${pushTarget.command}.`}${dispatchCheckCoverage === null ? "" : ` ${dispatchCheckCoverage.notice}`}${stageZeroWithoutTest === null ? "" : ` ${stageZeroWithoutTest.notice}`}${testFirstOpen === null ? "" : ` ${testFirstOpen.notice}`}${adrCoverage === null ? "" : ` ${adrCoverage.notice}`}${adrDrafts === null ? "" : ` ${adrDrafts.notice}`}${evidenceIgnoreGap === null ? "" : ` ${evidenceIgnoreGap.notice}`}${securityTriageOpen.map((line) => ` ${line}`).join("")} Publication, push and release are separate human-gated steps and were not touched. To prepare the push, run pushEvidence.command when it is present, then push-init.${followUp === null ? "" : ` ${closeFollowUpSentence(followUp.status)}`}` });
+   }
+   return stopResult("inspect", "ONESHOT-PHASE-UNEXPECTED", `The close coordinator is in phase ${phase}, which this command does not continue from.`, `inspect it: node ${COORDINATOR} drive --root ${root} --lifecycle ${id} --actor ${JSON.stringify(actor)}`, { resumeLifecycleId: id });
+ }
+diff --git a/plugins/pipeline-core/scripts/finish-feature.test.mjs b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+index 3c8c27e5d..f76e46c8f 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.test.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+@@ -4482,3 +4482,60 @@ test("C73 G3 (item 8): the remoteSetup line names the whole push set-up chain in
+   assert.match(remoteSetup.next, /git remote add[\s\S]*repository-mode-promote\.mjs[\s\S]*own commit[\s\S]*security-scan[\s\S]*push-init[\s\S]*docs\/push-release-flow\.md/u, remoteSetup.next);
+ });
+ 
++import { telemetryRunFacts as w4bTelemetryRun } from "./finish-feature-support.mjs";
++test("C74 W4b C47: the close fills its telemetry facts from the usage ledger when it is readable (through the exported core) and keeps the stated reason when it is not", () => {
++  const digest = { status: "available", summary: { recordCount: 3, toolCallCount: 7, toolsByName: {}, refusalsByCode: {}, firstTimestamp: "2026-09-01T09:00:00.000Z", lastTimestamp: "2026-09-01T09:00:10.000Z", completeness: "complete", incompleteReasons: [], usage: { status: "unavailable" }, childSessions: [] }, records: [] };
++  const audit = (options) => (options.sessionId === undefined ? { status: "available", runner: "claude", total: 1, sessions: [{ sessionId: "s1" }] } : digest);
++  const facts = w4bTelemetryRun("/work", { audit, env: {} });
++  assert.equal(facts.runner, "claude");
++  assert.equal(facts.sessions, 1);
++  assert.equal(facts.toolCalls, 7);
++  assert.equal(facts.completeness, "complete");
++  assert.equal(w4bTelemetryRun("/work", { audit: () => ({ status: "unavailable", reason: "no-sessions-directory" }), env: {} }), null, "an unreadable ledger fills nothing");
++  assert.equal(w4bTelemetryRun("/work", { audit: (options) => (options.sessionId === undefined ? { status: "available", runner: "claude", total: 0, sessions: [] } : digest), env: {} }), null, "a ledger with no session fills nothing");
++  const f = oneShotFixture();
++  try {
++    const filled = oneShotClose(f.input, { runCommand: f.runner, telemetryRunFn: () => facts });
++    assert.equal(filled.status, "commit-required", JSON.stringify(filled).slice(0, 300));
++    assert.deepEqual(filled.telemetryRun, facts, "the result carries the ledger's run facts");
++    assert.match(filled.telemetryEmpty, /telemetry\/costs\.md/u, "the file-hash reason stays: no costs.md was hashed");
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++  const g = oneShotFixture();
++  try {
++    const plain = oneShotClose(g.input, { runCommand: g.runner, telemetryRunFn: () => null });
++    assert.equal(Object.hasOwn(plain, "telemetryRun"), false);
++    assert.match(plain.telemetryEmpty, /usage-ledger\.mjs/u, "the stated reason is kept when the ledger is not readable");
++  } finally { rmSync(g.root, { recursive: true, force: true }); }
++});
++
++test("C74 W4b F:127: the close names the configured push target and the exact push-chain command, read from local git configuration with no network probe", async () => {
++  const { readPushTargetFacts } = await import("../lib/finish-feature-close-messages.mjs");
++  const calls = [];
++  const git = (table) => (args) => { calls.push(args.join(" ")); return table[args.join(" ")] ?? null; };
++  const upstream = readPushTargetFacts({ root: "/work", rawGit: git({ "symbolic-ref --short -q HEAD": "feat/x", "config --get branch.feat/x.remote": "upstream", "config --get branch.feat/x.merge": "refs/heads/feat/x", remote: "origin\nupstream" }) });
++  assert.equal(upstream.status, "configured");
++  assert.equal(upstream.remote, "upstream");
++  assert.equal(upstream.destination, "refs/heads/feat/x");
++  assert.match(upstream.command, /^node <plugin-root>\/scripts\/push-init\.mjs --root \/work --by <name> --remote upstream --destination refs\/heads\/feat\/x$/u);
++  assert.match(upstream.probes, /none/u);
++  assert.equal(calls.some((call) => /ls-remote|^gh |--help/u.test(call)), false, calls.join(" | "));
++  const sole = readPushTargetFacts({ root: "/work", by: "APS", rawGit: git({ "symbolic-ref --short -q HEAD": "main", remote: "publish" }) });
++  assert.equal(sole.remote, "publish");
++  assert.equal(sole.destination, "refs/heads/main");
++  assert.match(sole.command, /--by APS /u);
++  const many = readPushTargetFacts({ root: "/work", rawGit: git({ "symbolic-ref --short -q HEAD": "main", remote: "a\nb" }) });
++  assert.equal(many.status, "unconfigured");
++  assert.deepEqual(many.remotes, ["a", "b"]);
++  assert.equal(readPushTargetFacts({ root: "/work", rawGit: git({}) }).status, "unconfigured");
++  const f = closedLocalFixture();
++  try {
++    assert.equal(Object.hasOwn(oneShotClose(f.resumed, { runCommand: f.runner }), "pushTarget"), false, "no remote: nothing to name");
++    f.git("remote", "add", "publish", "https://example.invalid/x.git");
++    const done = oneShotClose(f.resumed, { runCommand: f.runner });
++    assert.equal(done.status, "closed-local", JSON.stringify(done).slice(0, 300));
++    assert.equal(done.pushTarget.remote, "publish");
++    assert.match(done.pushTarget.command, /push-init\.mjs --root \S+ --by \S+ --remote publish --destination refs\/heads\/\S+$/u);
++    assert.match(done.message, /push target publish/u);
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
+diff --git a/plugins/pipeline-core/scripts/push-init.mjs b/plugins/pipeline-core/scripts/push-init.mjs
+index 33e183388..8778520e5 100644
+--- a/plugins/pipeline-core/scripts/push-init.mjs
++++ b/plugins/pipeline-core/scripts/push-init.mjs
+@@ -106,7 +106,8 @@
+  */
+ 
+ import { spawnSync } from "node:child_process";
+-import { existsSync, readFileSync } from "node:fs";
++import { existsSync, readFileSync, realpathSync } from "node:fs";
++import { readPushTargetFacts } from "../lib/finish-feature-close-messages.mjs";
+ import { homedir } from "node:os";
+ import { isAbsolute, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+@@ -134,6 +135,7 @@ import { criticCoverageAdvisory, listUncoveredCriticRecords } from "./dispatch-r
+ 
+ export const SCHEMA = "pipeline.push-init.v1";
+ export const RECOVERY_SCHEMA = "pipeline.push-init-recovery.v1";
++export const TARGET_SCHEMA = "pipeline.push-init-target.v1";
+ export const PUSH_INIT_SCRIPT_PATH = fileURLToPath(import.meta.url);
+ 
+ // Project-root-relative, never plugin-root-relative -- see the header comment "WHY LAYER 1b
+@@ -141,7 +143,7 @@ export const PUSH_INIT_SCRIPT_PATH = fileURLToPath(import.meta.url);
+ export const RECONCILIATION_SCRIPT_RELATIVE_PATH = "harness/scripts/check-doc-reconciliation.mjs";
+ 
+ export function usage() {
+-  return "Usage: node plugins/pipeline-core/scripts/push-init.mjs --root <project-dir> --by <name> --remote <remote> --destination refs/heads/<branch> [--checkpoint | --base <ref> --candidate <ref> [--record-ref <ref>]] [--transport-kind ssh-key|credential-helper|configured-default [--transport-reference <key path or helper name>]]\n--transport-reference value: ssh-key: path of the private key file (never its content); credential-helper: name of the configured Git credential helper; configured-default: none.";
++  return "Usage: node plugins/pipeline-core/scripts/push-init.mjs --target --root <project-dir> [--by <name>] (read-only: names the configured push target and the exact push-init command from local git configuration, no network probe)\n       node plugins/pipeline-core/scripts/push-init.mjs --root <project-dir> --by <name> --remote <remote> --destination refs/heads/<branch> [--checkpoint | --base <ref> --candidate <ref> [--record-ref <ref>]] [--transport-kind ssh-key|credential-helper|configured-default [--transport-reference <key path or helper name>]]\n--transport-reference value: ssh-key: path of the private key file (never its content); credential-helper: name of the configured Git credential helper; configured-default: none.";
+ }
+ 
+ const REFERENCE_HINTS = {
+@@ -161,6 +163,8 @@ export function parseArgs(argv) {
+     const arg = argv[index];
+     if (arg === "--checkpoint") {
+       output.checkpoint = true;
++    } else if (arg === "--target") {
++      output.target = true;
+     } else if (["--root", "--by", "--remote", "--destination", "--base", "--candidate", "--record-ref"].includes(arg)) {
+       const value = argv[index + 1];
+       if (typeof value !== "string" || value === "" || value.startsWith("--")) return { error: `${arg} requires a value` };
+@@ -178,6 +182,8 @@ export function parseArgs(argv) {
+     }
+   }
+   if (output.help) return output;
++  // C74 W4b (F:127): --target answers the push target from the repository's own configuration; it needs the root, and the remote and destination are what it names.
++  if (output.target === true) return typeof output.root === "string" && output.root !== "" ? output : { error: "--root is required" };
+   // C28-ONBOARDING-QUESTIONS: the transport answer is one pair or nothing (configured-default takes no reference).
+   if (output["transport-kind"] !== undefined || output["transport-reference"] !== undefined) {
+     const kind = output["transport-kind"];
+@@ -771,6 +777,14 @@ export function main(args = process.argv.slice(2), {
+     writeError(`${usage()}\n${options.error}\n`);
+     return 2;
+   }
++  if (options.target === true) {
++    const root = realpathSync(resolve(options.root));
++    // Local git reads only: no network, no push-init --help, no repository view, no ls-remote.
++    const rawGit = (gitArgs) => { const out = spawnSync("git", ["-C", root, ...gitArgs], { encoding: "utf8", timeout: 5000 }); return out.status === 0 ? String(out.stdout ?? "").trim() : null; };
++    const answer = readPushTargetFacts({ root, rawGit, by: options.by ?? null });
++    write(`${JSON.stringify({ schema: TARGET_SCHEMA, ...answer }, null, 2)}\n`);
++    return answer.status === "configured" ? 0 : 1;
++  }
+   const result = drive({
+     rootDir: options.root, by: options.by, remote: options.remote, destination: options.destination,
+     base: options.base ?? null, candidate: options.candidate ?? null, recordRef: options["record-ref"] ?? null, checkpoint: options.checkpoint === true,
+diff --git a/plugins/pipeline-core/scripts/push-init.test.mjs b/plugins/pipeline-core/scripts/push-init.test.mjs
+index 9ec9c60de..68cd4d51a 100644
+--- a/plugins/pipeline-core/scripts/push-init.test.mjs
++++ b/plugins/pipeline-core/scripts/push-init.test.mjs
+@@ -1972,3 +1972,31 @@ test("C33b F6: push-init refuses local-only or mismatched-remote v1 security-lat
+     assert.equal(matching.outcome, "signature-required");
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
++
++test("C74 W4b F:127: --target answers the push target from the repository's own configuration (one local read, no network probe) and prints the exact push-init command", () => {
++  const parsed = parseArgs(["--target", "--root", "/work"]);
++  assert.equal(parsed.target, true);
++  assert.equal(parsed.error, undefined, "--target needs only --root: remote and destination are what it answers");
++  assert.match(parseArgs(["--target"]).error, /--root is required/u);
++  const root = realpathSync(mkdtempSync(join(tmpdir(), "push-init-target-")));
++  try {
++    const git = (...args) => spawnSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { encoding: "utf8" });
++    git("init", "-q", "-b", "feat/x");
++    const printed = [];
++    const none = main(["--target", "--root", root], { write: (text) => printed.push(text) });
++    assert.equal(none, 1, "no remote configured: not ready");
++    assert.equal(JSON.parse(printed.join("")).status, "unconfigured");
++    git("remote", "add", "upstream", "https://example.invalid/x.git");
++    git("config", "branch.feat/x.remote", "upstream");
++    git("config", "branch.feat/x.merge", "refs/heads/feat/x");
++    const out = [];
++    const code = main(["--target", "--root", root, "--by", "APS"], { write: (text) => out.push(text) });
++    assert.equal(code, 0);
++    const answer = JSON.parse(out.join(""));
++    assert.equal(answer.status, "configured");
++    assert.equal(answer.remote, "upstream");
++    assert.equal(answer.destination, "refs/heads/feat/x");
++    assert.equal(answer.command, `node <plugin-root>/scripts/push-init.mjs --root ${root} --by APS --remote upstream --destination refs/heads/feat/x`);
++    assert.match(answer.probes, /none/u);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/scripts/slice-queue.test.mjs b/plugins/pipeline-core/scripts/slice-queue.test.mjs
+index 80d1ecec1..b49c10ec4 100644
+--- a/plugins/pipeline-core/scripts/slice-queue.test.mjs
++++ b/plugins/pipeline-core/scripts/slice-queue.test.mjs
+@@ -795,7 +795,22 @@ check("C72 W4-RT3 progress: the registry part keeps the typed note of a lock-fre
+   assert.deepEqual(observed, { status: "observed", active: [{ itemId: "AC-1", dispatchId: "S-1", phase: "active", checkpoint: null }] });
+ });
+ 
+-assert.equal(cases.length, 46,"the complete CLI corpus must be registered before execution begins");
++// C74 W4b (C26/C42, AC-264 closest accepted criterion): the progress readback of C72 W3-R1 already answers a running slice; a slice whose finish the ledger recorded is no longer listed as running.
++check("C74 W4b progress: a finished slice leaves the running list while a still running one keeps its last log entry", () => {
++  const dir = sandbox();
++  writeQueue(dir, [slice("A", ["a.mjs"]), slice("B", ["b.mjs"])]);
++  const common = join(dir, "git-common");
++  for (const id of ["A", "B"]) appendEvent(common, "claude", "sess-1", { type: "launch", sliceId: id, agentType: "goldfish-implementor", model: "m", writeScopeHash: "a".repeat(64), commitMode: "diff-only", at: "2026-10-05T10:00:00.000Z" });
++  appendEvent(common, "claude", "sess-1", { type: "finish", sliceId: "A", how: "record", at: "2026-10-05T10:30:00.000Z" });
++  mkdirSync(join(dir, "evidence"), { recursive: true });
++  writeFileSync(join(dir, "evidence", "dispatch-record-B.json"), `${JSON.stringify({ taskId: "B", outcome: "in-progress", log: [{ phase: "verify", toolUseCount: 90 }] })}\n`);
++  const result = cli(dir, ["progress", "--queue", REL, "--now", NOW, ...ledgerArgs(dir)]);
++  assert.equal(result.status, 0, result.stdout + result.stderr);
++  assert.deepEqual(result.json.running.map((row) => row.sliceId), ["B"], "A finished, B runs");
++  assert.deepEqual(result.json.running[0].lastLog, { phase: "verify", toolUseCount: 90 });
++});
++
++assert.equal(cases.length, 47,"the complete CLI corpus must be registered before execution begins");
+ process.on("exit", () => {
+   for (const dir of sandboxes) rmSync(dir, { recursive: true, force: true });
+ });
+diff --git a/plugins/pipeline-core/scripts/usage-ledger.test.mjs b/plugins/pipeline-core/scripts/usage-ledger.test.mjs
+index 2f76898b1..d3f990391 100644
+--- a/plugins/pipeline-core/scripts/usage-ledger.test.mjs
++++ b/plugins/pipeline-core/scripts/usage-ledger.test.mjs
+@@ -1666,3 +1666,17 @@ test("C73 G9a the run summary never claims more than the digests carry: a bound,
+   const timed = (clocks) => runUnitsOfDigest("claude", digest({}, clocks.map((clock) => ({ record: 1, at: runStamp(clock) }))), 100).units[0].activeMs;
+   assert.deepEqual([timed([]), timed(["09:00:00"]), timed(["09:00:00", "09:09:59", "09:20:00", "09:19:00"])], [null, 0, 599000]);
+ });
++
++test("C74 W4b C47 the exported core sums a run from an injected audit route: available with the summary, unavailable with the reason, and a throwing route is unavailable, never a throw", async () => {
++  const { runSummaryOfAudit } = await import("../lib/usage-ledger-core.mjs");
++  const digest = { status: "available", summary: { recordCount: 3, toolCallCount: 2, toolsByName: {}, refusalsByCode: {}, firstTimestamp: runStamp("09:00:00"), lastTimestamp: runStamp("09:00:10"), completeness: "complete", incompleteReasons: [], usage: { status: "unavailable" }, childSessions: [] }, records: [] };
++  const audit = (options) => (options.sessionId === undefined ? { status: "available", runner: "claude", total: 1, sessions: [{ sessionId: "s1" }] } : digest);
++  const done = runSummaryOfAudit(audit, { rootDir: "/work", env: {} }, 100);
++  assert.equal(done.status, "available");
++  assert.equal(done.run.runner, "claude");
++  assert.equal(done.run.total.sessions, 1);
++  assert.equal(done.run.total.toolCalls, 2);
++  assert.equal(done.run.pii, "clean");
++  assert.deepEqual(runSummaryOfAudit(() => ({ status: "unavailable", reason: "no-sessions-directory" }), { rootDir: "/work", env: {} }, 100), { status: "unavailable", reason: "no-sessions-directory" });
++  assert.deepEqual(runSummaryOfAudit(() => { throw new Error("boom"); }, { rootDir: "/work", env: {} }, 100), { status: "unavailable", reason: "audit-unavailable" });
++});
