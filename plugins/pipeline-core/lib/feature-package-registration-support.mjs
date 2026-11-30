@@ -9,6 +9,7 @@ import { CRITERION_ID_SOURCE } from "./critic-accepted-contract.mjs";
 import { FEATURE_PACKAGE_SCHEMA, featurePackageDigestRoute } from "./feature-package-topology.mjs";
 import { splitCriticDeltaChangedPaths } from "./critic-course-admission.mjs";
 import { sha256Canonical } from "./review-economy.mjs";
+import { loadMapBundle, resolveModuleForPath } from "./architecture-module-inventory.mjs";
 
 export const FEATURE_PACKAGE_REGISTRATION_SCHEMA = "pipeline.feature-package-registration.v1";
 
@@ -308,14 +309,40 @@ export function writeDeltaInputSkeleton({ root, featureId, inputPath, baseCommit
   const names = gitOut(root, ["diff", "--name-only", "-z", baseCommit, candidate, "--"]);
   if (names === null) return refused("FPR-DELTA-INPUT-PATH", `${inputPath} does not exist and the changed paths of ${baseCommit}..${candidate} could not be read`, { inputPath });
   const changedPaths = names.split("\0").filter(Boolean).sort();
-  const evidenceCount = splitCriticDeltaChangedPaths({ repoRoot: root, featureId, baseCommit, candidateCommit: candidate, changedPaths }).evidencePaths.length;
+  const evidencePaths = new Set(splitCriticDeltaChangedPaths({ repoRoot: root, featureId, baseCommit, candidateCommit: candidate, changedPaths }).evidencePaths);
+  const evidenceCount = evidencePaths.size;
+  // C73 S4b (2): a source path no earlier round of the course holds an id for takes the id of the module that owns it in the architecture map (`module-<id>`), listed with its provenance so the Coordinator can replace it;
+  // a path nothing maps stays an empty list and is named. Evidence paths need no entry. Nothing here is registered silently: the file is the Coordinator's to complete.
+  const owned = moduleOwnershipIds(root, changedPaths.filter((path) => !evidencePaths.has(path) && !known.has(path)));
+  const map = Object.fromEntries(changedPaths.map((path) => [path, known.get(path) ?? owned.get(path) ?? []]));
+  const unmappedPaths = changedPaths.filter((path) => !evidencePaths.has(path) && map[path].length === 0);
+  const prefilled = { previousRounds: changedPaths.filter((path) => known.has(path)), moduleOwnership: Object.fromEntries([...owned].map(([path, ids]) => [path, ids[0]])) };
   const target = join(root, inputPath);
   try {
     mkdirSync(dirname(target), { recursive: true });
     if (realpathSync(dirname(target)) !== join(realpathSync(root), dirname(inputPath))) return refused("FPR-DELTA-INPUT-PATH", `${inputPath} resolves through a link`, { inputPath });
-    writeFileSync(target, `${JSON.stringify({ pathInvariantMap: Object.fromEntries(changedPaths.map((path) => [path, known.get(path) ?? []])) }, null, 2)}\n`, { flag: "wx", mode: 0o644 });
+    writeFileSync(target, `${JSON.stringify({ pathInvariantMap: map }, null, 2)}\n`, { flag: "wx", mode: 0o644 });
   } catch (error) { return refused("FPR-DELTA-INPUT-PATH", `${inputPath} does not exist and the path skeleton could not be written there (${error?.code ?? "error"})`, { inputPath }); }
-  return refused("FPR-DELTA-INPUT-PATH", `${inputPath} did not exist: a path skeleton was written there (the ${changedPaths.length} changed path(s) of ${baseCommit}..${candidate}; a path whose invariant ids this course registered already carries them, the others an empty list). The Coordinator completes it: give every empty behaviour path its invariant ids${evidenceCount > 0 ? ` (${evidenceCount} of the paths are registered pipeline evidence, for example the lineage or the manifest: they need no entry, leave their lists empty)` : ""} (changedBehaviorClaims is derived from them and need not be written), and add ${DELTA_JUDGMENT_FIELDS.join(", ")} - these ${DELTA_JUDGMENT_FIELDS.length} fields stay a Coordinator judgment and are never filled, defaulted or inferred by a tool. Complete input example: ${DELTA_INPUT_SHAPE}. Mind the cost: impactAmbiguous set to true makes the next round a FULL round over the whole feature range (the verb then asks for --confirm-full-round). ${FULL_ROUND_GUIDANCE} Then rerun this command with the same path`, { inputPath, skeletonWritten: true, changedPaths, coordinatorJudgment: DELTA_JUDGMENT_FIELDS });
+  const mapped = unmappedPaths.length === 0
+    ? `every changed path is mapped (${prefilled.previousRounds.length} from this course's earlier rounds, ${owned.size} from the module that owns it in the architecture map as module-<id>, ${evidenceCount} registered evidence path(s) need no entry): only ${DELTA_JUDGMENT_FIELDS.join(", ")} remain. `
+    : `${unmappedPaths.length} changed path(s) have no invariant id and no owning module: ${unmappedPaths.slice(0, 40).join(", ")}${unmappedPaths.length > 40 ? `, and ${unmappedPaths.length - 40} more` : ""}. `;
+  return refused("FPR-DELTA-INPUT-PATH", `${mapped}${inputPath} did not exist: a path skeleton was written there (the ${changedPaths.length} changed path(s) of ${baseCommit}..${candidate}; a path whose invariant ids this course registered already carries them, the others an empty list). The Coordinator completes it: give every empty behaviour path its invariant ids${evidenceCount > 0 ? ` (${evidenceCount} of the paths are registered pipeline evidence, for example the lineage or the manifest: they need no entry, leave their lists empty)` : ""} (changedBehaviorClaims is derived from them and need not be written), and add ${DELTA_JUDGMENT_FIELDS.join(", ")} - these ${DELTA_JUDGMENT_FIELDS.length} fields stay a Coordinator judgment and are never filled, defaulted or inferred by a tool. Complete input example: ${DELTA_INPUT_SHAPE}. Mind the cost: impactAmbiguous set to true makes the next round a FULL round over the whole feature range (the verb then asks for --confirm-full-round). ${FULL_ROUND_GUIDANCE} Then rerun this command with the same path`, { inputPath, skeletonWritten: true, changedPaths, unmappedPaths, prefilled, coordinatorJudgment: DELTA_JUDGMENT_FIELDS });
+}
+
+/** C73 S4b (2): `module-<id>` for each path an architecture-map module owns (the best-matching owner, the map's own resolver); paths nothing owns are absent. Never throws: no map is no answer. */
+function moduleOwnershipIds(root, paths) {
+  const found = new Map();
+  if (paths.length === 0) return found;
+  try {
+    const bundle = loadMapBundle(root);
+    const modules = Array.isArray(bundle?.modules) ? bundle.modules : [];
+    for (const path of paths) {
+      const id = resolveModuleForPath(path, modules)?.id;
+      const slug = typeof id === "string" ? id.replace(/[^A-Za-z0-9._-]/gu, "-") : "";
+      if (slug !== "") found.set(path, [`module-${slug}`]);
+    }
+  } catch { /* no usable map: the paths stay unmapped and are named */ }
+  return found;
 }
 
 /** The manifest core of a commit: the manifest minus its candidate-evidence artifacts (the transport check's own definition), as a canonical digest; null when unreadable. */

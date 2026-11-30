@@ -834,3 +834,20 @@ test("C66 TF3B (f) a derived log never admits an evidence-only follower HEAD, al
     assert.equal(run(make(true))?.code, "CDI-DIGEST", "the derived label names the candidate itself");
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
+
+// C73 S4b (1) (AC-264, greenfield 070_15): a diagnostic that lacks required guardrails says exactly which ones it lacks and which it holds, so the repair is not a guess.
+test("C73-S4b CDI-GUARDRAILS names the required guardrails the diagnostic lacks (absent or with another digest) and the ones it holds", () => {
+  const f = fixture();
+  try {
+    const value = produceCriticDiagnostic(options(f));
+    const held = value.guardrails.map((row) => ({ ...row }));
+    const required = [...held, { path: "extra.md", sha256: "a".repeat(64) }, { path: "guard2.md", sha256: "b".repeat(64) }];
+    const error = refusal(() => validateCriticDiagnostic(value, { root: f.root, candidate: f.candidate, guardrails: required }));
+    assert.equal(error?.code, "CDI-GUARDRAILS");
+    assert.deepEqual(error.missingPaths, ["extra.md", "guard2.md"]);
+    assert.deepEqual(error.heldPaths, ["guard.md"]);
+    assert.match(error.message, /extra\.md, guard2\.md/u);
+    const stale = refusal(() => validateCriticDiagnostic(value, { root: f.root, candidate: f.candidate, guardrails: [{ path: "guard.md", sha256: "c".repeat(64) }] }));
+    assert.deepEqual(stale.missingPaths, ["guard.md"], "a guardrail held with another digest is lacking too");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});

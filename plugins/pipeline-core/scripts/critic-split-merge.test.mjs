@@ -15,6 +15,8 @@ import { CRITIC_SPLIT_SCHEMA } from "../lib/critic-split.mjs";
 import * as splitLib from "../lib/critic-split.mjs";
 import { settleSplitReturns } from "../lib/critic-source-return.mjs";
 import { runCriticSplitMergeCli } from "./critic-split-merge.mjs";
+import * as mergeModule from "./critic-split-merge.mjs";
+import { createHash } from "node:crypto";
 
 const OID = "a".repeat(40);
 const entry = (id) => ({ id, moduleId: id, paths: [`src/${id}/m.mjs`], scopeMarker: `scope:${id}`, reviewerInput: {}, batchScopeLine: `part ${id}` });
@@ -247,5 +249,42 @@ test("C70-I the packet form refuses a packet without any return with the typed o
     const body = JSON.parse(result.stderr);
     assert.deepEqual([body.schema, body.status, body.code], ["pipeline.critic-split-merge-result.v1", "rejected", "CSM-PACKET-NO-RECORDS"]);
     assert.equal(typeof body.message, "string");
+  });
+});
+
+// C73 S4b (4) (AC-264): a split round whose children are still running is pending, not missing. The packet holds the records of the children that returned; a child that returned without
+// a record leaves a recorded problem, so the absence of both means its Critic has not returned yet.
+const packetFixture = (root, { records, problem = false }) => {
+  assert.equal(spawnSync("git", ["-C", root, "init", "-q"]).status, 0);
+  const packetId = "7".repeat(32);
+  const dir = join(root, ".git", "agent-pipeline", "critic-packets", packetId);
+  mkdirSync(dir, { recursive: true });
+  const own = { mode: 0o600 }; // the packet directory holds private files only
+  writeFileSync(join(dir, "split.json"), JSON.stringify(SPLIT), own);
+  for (const id of records) writeFileSync(join(dir, `source-return-${createHash("sha256").update(id).digest("hex")}.json`), JSON.stringify({ splitSha256: splitLib.criticSplitDigest(SPLIT), entryId: id, verdict: t29Usable(id) }), own);
+  if (problem) writeFileSync(join(dir, "return-problem-unknown.json"), JSON.stringify({ reason: "its final message was empty", atMs: 1 }), own);
+  return packetId;
+};
+test("C73-S4b (4) the packet merge answers pending for a child whose Critic has not returned, names the entries, and still rejects a child that returned without a record", () => {
+  withRoot((root) => {
+    const packetId = packetFixture(root, { records: ["core"] });
+    const pending = runCriticSplitMergeCli(["--root", root, "--packet", packetId]);
+    assert.equal(pending.exitCode, 3, pending.stderr);
+    const body = JSON.parse(pending.stdout);
+    assert.deepEqual([body.schema, body.status, body.code, body.pendingEntries], ["pipeline.critic-split-merge-result.v1", "pending", "CSM-CHILD-PENDING", ["api"]]);
+    assert.match(body.message, /api/u);
+    assert.match(body.message, /not returned/u);
+    assert.equal(typeof splitLib.criticSplitDigest, "function");
+    // the round command (close) reads a pending merge as one typed refusal it can print, never as an unreadable result
+    assert.equal(typeof mergeModule.runCriticSplitMergeForRound, "function");
+    const asRound = mergeModule.runCriticSplitMergeForRound(["--root", root, "--packet", packetId]);
+    assert.equal(asRound.exitCode, 1);
+    assert.deepEqual([JSON.parse(asRound.stderr).status, JSON.parse(asRound.stderr).code], ["rejected", "CSM-CHILD-PENDING"]);
+  });
+  withRoot((root) => {
+    const packetId = packetFixture(root, { records: ["core"], problem: true });
+    const rejected = runCriticSplitMergeCli(["--root", root, "--packet", packetId]);
+    assert.equal(rejected.exitCode, 1);
+    assert.equal(JSON.parse(rejected.stderr).code, "CSM-CHILD-MISSING", "a Critic that returned without a record is missing, not pending");
   });
 });

@@ -35,6 +35,8 @@ import { findReusableProductReceipt } from "./verify-evidence-producer.mjs";
 export const DELTA_ROUND_SCHEMA = "pipeline.critic-delta-round.v1";
 const HERE = import.meta.dirname;
 const JUDGMENT_FIELDS = ["coordinatorImpactConfirmed", "impactAmbiguous"];
+/** The keys of a delta input file (the verb's own closed set: the two judgments, the two optional fields and the ignored legacy key). */
+const INPUT_KEYS = [...JUDGMENT_FIELDS, "changedBehaviorClaims", "pathInvariantMap", "trustBoundaryChanged"];
 const TRAILERS = ["AI-Assisted: true", "Dispatch: stage-0 (elephant)"];
 const USAGE = "critic-delta-round.mjs --root <root> --spec <spec path> --log <evidence .log> --out <evidence .json> --input <delta input.json> [--candidate <ref>] [--base <ref>] [--feature <id>] [--confirm-full-round] [--commit] -- <diagnostic command ...>";
 // C72 W2-K2 (C31): the commit message the driver writes for the commits it prints or makes; C44: the one id of a Pipeline-owned evidence artifact (an artifact is no behaviour of the product).
@@ -48,19 +50,24 @@ function parseArgv(argv) {
   const head = split < 0 ? argv : argv.slice(0, split);
   const command = split < 0 ? [] : argv.slice(split + 1);
   let confirm = false, autoCommit = false;
+  // C73 S4b (4): the whole command line is read before anything is refused, so one run lists every problem (an unknown or repeated argument, a missing value, a missing required argument).
+  const problems = [];
+  const valueOf = (i) => (typeof head[i + 1] === "string" && head[i + 1] !== "" && !head[i + 1].startsWith("--") ? head[i + 1] : null);
   for (let i = 0; i < head.length; i++) {
     const token = head[i];
     if (token === "--confirm-full-round") { confirm = true; continue; }
     if (token === "--commit") { autoCommit = true; continue; }
     const name = typeof token === "string" && token.startsWith("--") ? token.slice(2) : "";
-    if (!names.has(name) || values.has(name)) return { error: `unknown or duplicate argument ${token}` };
-    const value = head[++i];
-    if (typeof value !== "string" || value === "" || value.startsWith("--")) return { error: `${token} needs a value` };
+    const value = valueOf(i);
+    if (!names.has(name)) { problems.push(`unknown argument ${token}`); if (value !== null) i++; continue; }
+    if (values.has(name)) { problems.push(`duplicate argument ${token}`); if (value !== null) i++; continue; }
+    if (value === null) { problems.push(`${token} needs a value`); continue; }
     values.set(name, value);
+    i++;
   }
-  const missing = ["root", "spec", "log", "out", "input"].filter((name) => !values.has(name)).map((name) => `--${name}`);
-  if (command.length === 0) missing.push("-- <diagnostic command>");
-  if (missing.length > 0) return { error: `missing ${missing.join(", ")}` };
+  for (const name of ["root", "spec", "log", "out", "input"]) if (!values.has(name) && !problems.some((entry) => entry.startsWith(`--${name} `))) problems.push(`missing --${name}`);
+  if (command.length === 0) problems.push("missing -- <diagnostic command>");
+  if (problems.length > 0) return { error: problems.join("; "), problems };
   return { root: values.get("root"), spec: values.get("spec"), log: values.get("log"), out: values.get("out"), input: values.get("input"), candidate: values.get("candidate") ?? null, base: values.get("base") ?? null, feature: values.get("feature") ?? null, confirm, autoCommit, command };
 }
 
@@ -126,9 +133,11 @@ export async function runCriticDeltaRound(options = {}) {
 }
 
 async function driveCriticDeltaRound({ argv, deps } = {}) {
-  const args = parseArgv(argv ?? []);
   const result = (fields) => ({ schema: DELTA_ROUND_SCHEMA, ...fields });
-  if (args.error) return result({ status: "refused", step: "arguments", exitCode: 2, detail: `${args.error}; usage: ${USAGE}`, next: [] });
+  // C73 S4b (4): a lone --help (or -h) prints the usage and runs nothing.
+  if (Array.isArray(argv) && argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) return result({ status: "help", step: "arguments", exitCode: 0, detail: `usage: ${USAGE}`, next: [] });
+  const args = parseArgv(argv ?? []);
+  if (args.error) return result({ status: "refused", step: "arguments", exitCode: 2, detail: `${args.error}; usage: ${USAGE}`, problems: args.problems, next: [] });
   const { root, spec, log, out, input, candidate, base, feature, confirm, autoCommit, command } = args;
   const d = deps ?? defaultDeps(root);
   const stop = (step, fields) => result({ status: "stopped", step, exitCode: 3, ...fields });
@@ -195,7 +204,7 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
     return stop("register-diagnostic", { code: reg?.code ?? "CDR-REGISTER", detail: String(reg?.reason ?? registered.stderr ?? "").slice(0, 600), next: ["fix the cause named above and run this command again"] });
   }
   // A typed refusal naming the missing key and the file whose step answered with it (exit 2): a malformed answer is never a stack trace.
-  const malformed = (step, code, file, missing, what) => result({ status: "refused", step, exitCode: 2, code, file, missing, detail: `${what} has no usable ${missing.join(", ")} (file ${file})`, next: [`repair ${file} or the verb output named above and run this command again; nothing was committed by this driver`] });
+  const malformed = (step, code, file, missing, what, problems = undefined) => result({ status: "refused", step, exitCode: 2, code, file, missing, ...(problems === undefined ? {} : { problems }), detail: `${what} has no usable ${missing.join(", ")} (file ${file})${problems === undefined ? "" : `: ${problems.join("; ")}`}`, next: [`repair ${file} or the verb output named above and run this command again; nothing was committed by this driver`] });
   if (reg.status === "diagnostic-added" ? !pathList(reg.commitPaths) : typeof reg.manifestPath !== "string") {
     return malformed("register-diagnostic", "CDR-REGISTRATION-MALFORMED", out, [reg.status === "diagnostic-added" ? "commitPaths" : "manifestPath"], "the diagnostic registration answer");
   }
@@ -220,11 +229,20 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
   if (values === null || typeof values !== "object" || Array.isArray(values)) {
     return stop("judgment", { code: "CDR-INPUT-UNREADABLE", detail: `${input} is not a JSON object`, missing: [...JUDGMENT_FIELDS], next: [`repair ${input}`] });
   }
+  // C73 S4b (4): the input file is validated whole, so one run names every shape problem together with the judgment fields that are still open (the verb reads the same rules one run at a time).
   const mapOf = values.pathInvariantMap;
+  const shapeProblems = [];
   if (Object.hasOwn(values, "pathInvariantMap") && (mapOf === null || typeof mapOf !== "object" || Array.isArray(mapOf) || !Object.values(mapOf).every((ids) => Array.isArray(ids) && ids.every((id) => typeof id === "string" && id !== "")))) {
-    return malformed("input", "CDR-INPUT-MALFORMED", input, ["pathInvariantMap"], `the input file field pathInvariantMap (an object that maps a changed path to a list of invariant id strings, for example ${DELTA_INPUT_SHAPE})`);
+    shapeProblems.push({ field: "pathInvariantMap", problem: `must be an object that maps a changed path to a list of invariant id strings, for example ${DELTA_INPUT_SHAPE}` });
   }
+  for (const key of Object.keys(values)) if (!INPUT_KEYS.includes(key)) shapeProblems.push({ field: key, problem: `is not a key of the delta input (allowed: ${INPUT_KEYS.join(", ")})` });
+  if (Object.hasOwn(values, "changedBehaviorClaims") && !(Array.isArray(values.changedBehaviorClaims) && values.changedBehaviorClaims.length > 0 && values.changedBehaviorClaims.every((claim) => typeof claim === "string" && claim !== ""))) shapeProblems.push({ field: "changedBehaviorClaims", problem: "must be a non-empty array of strings when given (it is derived from the invariant ids otherwise)" });
+  if (Object.hasOwn(values, "trustBoundaryChanged") && typeof values.trustBoundaryChanged !== "boolean") shapeProblems.push({ field: "trustBoundaryChanged", problem: "must be true or false when present (it is ignored)" });
   const missingJudgment = JUDGMENT_FIELDS.filter((field) => typeof values[field] !== "boolean");
+  if (shapeProblems.length > 0) {
+    const all = [...shapeProblems, ...missingJudgment.map((field) => ({ field, problem: "must be true or false (the Coordinator's judgment, never filled by this driver)" }))];
+    return malformed("input", "CDR-INPUT-MALFORMED", input, [...new Set(all.map((entry) => entry.field))], "the input file", all.map((entry) => `${entry.field} ${entry.problem}`));
+  }
   if (missingJudgment.length > 0) {
     return stop("judgment", {
       code: "CDR-JUDGMENT-MISSING", missing: missingJudgment, example: DELTA_INPUT_SHAPE,

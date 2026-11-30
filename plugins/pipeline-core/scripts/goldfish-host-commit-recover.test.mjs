@@ -786,3 +786,71 @@ test("C34-AUD part 2: a parallel wave of three Antigravity branches lands with e
     assert.ok(persisted4.log.some((entry) => entry.phase === "branch-integration" && /orchestrator-committed fallback: .*Dispatch: <id> \(goldfish\)/u.test(entry.note)), JSON.stringify(persisted4.log));
   } finally { cleanup(root); }
 });
+
+// C73 S4b (AC-264, greenfield 070_15): the usage leads with the two-step form, the hand-back is read as the worker's own final message (fenced or bare JSON),
+// and a stop that came from a refused hand-back is named instead of surfacing as a digest mismatch.
+const usageLines = (text) => String(text).split("\n").map((line) => line.trim()).filter((line) => /^(plan|apply) /u.test(line));
+test("C73 S4b (5): an unknown verb and a missing --root print the two-line form, plan first and apply with its --expect-sha256 <planSha256>", () => {
+  for (const argv of [["commit", "--root", "x"], ["plan"]]) {
+    const parsed = parseArgs(argv);
+    const lines = usageLines(parsed.error);
+    assert.equal(lines.length, 2, parsed.error);
+    assert.match(lines[0], /^plan --root <root>/u);
+    assert.match(lines[1], /^apply --root <root>.*--expect-sha256 <planSha256>/u);
+  }
+  assert.match(parseArgs(["commit", "--root", "x"]).error, /^unknown verb/u);
+  const cli = spawnSync(process.execPath, [script, "commit"], { encoding: "utf8" });
+  const body = JSON.parse(cli.stdout);
+  assert.equal(body.code, "GHCR-ARGUMENTS");
+  assert.equal(usageLines(body.refusals[0].next).length, 2, body.refusals[0].next);
+});
+
+const recordRoute = (root, head, handback) => {
+  mkdirSync(join(root, "scratch"), { recursive: true });
+  writeFileSync(join(root, "scratch", "briefing.md"), `<!-- pipeline-native-goldfish-host-commit: fixture\n${JSON.stringify({
+    dispatchId: DISPATCH, runner: "claude", agentType: "goldfish-implementor", model: "fixture-model", effort: "medium", rulesetSha: "abc1234", candidateCommit: head,
+    allowedPaths: ["allowed/x.txt"], criticDecision: { schema: "pipeline.critic-required-decision.v1" } })}\n-->\n`);
+  writeFileSync(join(root, "scratch", "handback.txt"), handback);
+  return ["--briefing", "scratch/briefing.md", "--handback", "scratch/handback.txt"];
+};
+const RETURN = { schema: "pipeline.native-goldfish-host-return.v1", dispatchId: DISPATCH, outcome: "succeeded", report: "the report" };
+
+test("C73 S4b (5): the hand-back is accepted as the worker's final message: fenced JSON, bare JSON or plain text, and plan names the form it read", () => {
+  const { root, head } = fixture({ pending: false, stop: false });
+  try {
+    const forms = [["fenced-json", `\`\`\`json\n${JSON.stringify(RETURN)}\n\`\`\`\n`], ["bare-json", `${JSON.stringify(RETURN)}\n`], ["text", "the Goldfish returned this\n"]];
+    for (const [form, text] of forms) {
+      const plan = run(root, "plan", ...recordRoute(root, head, text)).json;
+      assert.equal(plan.status, "ready", `${form}: ${JSON.stringify(plan)}`);
+      assert.equal(plan.handbackForm, form);
+    }
+  } finally { cleanup(root); }
+});
+
+test("C73 S4b (5): apply hands the record writer the bare JSON of a fenced hand-back, not the fence", () => {
+  const { root, head } = fixture({ pending: false, stop: false });
+  try {
+    const flags = recordRoute(root, head, `\`\`\`json\n${JSON.stringify(RETURN)}\n\`\`\`\n`);
+    const digest = run(root, "plan", ...flags).json.planSha256;
+    run(root, "apply", ...flags, "--expect-sha256", digest);
+    const request = JSON.parse(readFileSync(join(root, "scratch", `attested-${DISPATCH}.json`), "utf8"));
+    assert.notEqual(request.handbackPath, "scratch/handback.txt", "the fenced file is not passed on as it is");
+    assert.deepEqual(JSON.parse(readFileSync(join(root, request.handbackPath), "utf8")), RETURN);
+  } finally { cleanup(root); }
+});
+
+test("C73 S4b (5): a stop that came from a refused hand-back is named by plan, with the repair, and apply refuses by that name instead of a digest mismatch", () => {
+  const { root } = fixture({ stopOver: { code: "NGHF-RETURN-INVALID", commit: null } });
+  try {
+    const plan = run(root, "plan").json;
+    assert.equal(plan.status, "ready");
+    assert.equal(plan.handbackRefusal.code, "NGHF-RETURN-INVALID");
+    assert.match(plan.handbackRefusal.repair, /--handback/u);
+    const applied = run(root, "apply", "--dispatch-id", DISPATCH, "--expect-sha256", "f".repeat(64));
+    assert.equal(applied.json.code, "GHCR-HANDBACK-REFUSED", JSON.stringify(applied.json));
+    assert.match(applied.json.refusals[0].next, /--handback/u);
+    assert.equal(commitCount(root), 1);
+    const other = fixture({ stopOver: { code: "NGHF-COMMIT-FAILED" } });
+    try { assert.equal(run(other.root, "plan").json.handbackRefusal, undefined, "a stop that is no hand-back refusal is not labelled one"); } finally { cleanup(other.root); }
+  } finally { cleanup(root); }
+});

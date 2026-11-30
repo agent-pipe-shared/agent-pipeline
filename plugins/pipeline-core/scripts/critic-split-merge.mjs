@@ -149,6 +149,16 @@ export function runCriticSplitMergeCli(argv) {
       exception = { entries: cleared.request.scope.entries };
     }
     const merged = mergeSplitVerdicts(input.split, input.children, exception, flags.partial === true ? { partial: true } : null);
+    // C73 S4b (4): on the packet route a child without a record, with no recorded return problem anywhere in the packet, is a Critic that has not returned yet: pending (exit 3, nothing rejected).
+    // A Critic that returned without a record left a problem note, so it stays CSM-CHILD-MISSING with its repair route.
+    if (!merged.ok && merged.code === "CSM-CHILD-MISSING" && flags.packet !== undefined && flags["po-exception"] === undefined && flags.partial !== true && input.problems === "" && input.children.length > 0) {
+      const returned = new Set(input.children.map((child) => child.entryId));
+      const pendingEntries = (Array.isArray(input.split?.entries) ? input.split.entries : []).map((entry) => entry.id).filter((id) => !returned.has(id));
+      if (pendingEntries.length > 0) {
+        return { exitCode: 3, stderr: "", stdout: `${JSON.stringify({ schema: CRITIC_SPLIT_MERGE_RESULT_SCHEMA, status: "pending", code: "CSM-CHILD-PENDING", pendingEntries,
+          message: `the Critic of entr${pendingEntries.length === 1 ? "y" : "ies"} ${pendingEntries.join(", ")} has not returned yet (no Source return and no recorded return problem); wait for it to finish and merge again. If no Critic of ${pendingEntries.length === 1 ? "that entry" : "those entries"} still runs, start a fresh Critic for ${pendingEntries.length === 1 ? "it" : "each"} with the unchanged briefing, or merge the usable children with --partial` })}\n` };
+      }
+    }
     if (!merged.ok) return { exitCode: 1, stdout: "", stderr: `${JSON.stringify({ schema: CRITIC_SPLIT_MERGE_RESULT_SCHEMA, status: "rejected", code: merged.code, message: `${merged.message}${mergeRepairSuffix(merged.code, input, root, merged.cause)}` })}\n` };
     if (flags.out !== undefined) {
       const out = repoFile(root, flags.out, "--out");
@@ -162,6 +172,19 @@ export function runCriticSplitMergeCli(argv) {
     const code = error instanceof MergeUsageError ? error.code : "CSM-INTERNAL";
     return { exitCode: 1, stdout: "", stderr: `${JSON.stringify({ schema: CRITIC_SPLIT_MERGE_RESULT_SCHEMA, status: "rejected", code, message: error instanceof MergeUsageError ? error.message : `the merge could not run; repair: ${USAGE}` })}\n` };
   }
+}
+
+/**
+ * C73 S4b (4): the merge as the round command (critic-round close) calls it: a pending merge (exit 3) is read there as one typed refusal, so `close` prints which entries still wait
+ * instead of an unreadable result. Every other result passes through unchanged.
+ */
+export function runCriticSplitMergeForRound(argv) {
+  const result = runCriticSplitMergeCli(argv);
+  if (result.exitCode !== 3) return result;
+  let body = null;
+  try { body = JSON.parse(result.stdout); } catch { body = null; }
+  if (body?.status !== "pending") return result;
+  return { exitCode: 1, stdout: "", stderr: `${JSON.stringify({ schema: CRITIC_SPLIT_MERGE_RESULT_SCHEMA, status: "rejected", code: body.code, message: body.message })}\n` };
 }
 
 if (isDirectInvocation(import.meta.url)) {

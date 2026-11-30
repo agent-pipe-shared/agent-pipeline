@@ -16,7 +16,7 @@ import { criticRunnerFromEnv } from "../lib/critic-route-assurance.mjs";
 import { addCriticReviewLineage } from "../lib/feature-package-registration.mjs";
 import { admitOutcome, collectRoundVerdict, CRITIC_ROUND_SCHEMA, readRoundState, reboundRequestRoute, releaseRoundPacket, salvageCapturedReturn, writeRoundState } from "../lib/critic-round.mjs";
 import { SAFE_ID, admitRequestPlaceholderPaths } from "../lib/session-critic-finalizer-read.mjs";
-import { runCriticSplitMergeCli } from "./critic-split-merge.mjs";
+import { runCriticSplitMergeForRound } from "./critic-split-merge.mjs";
 import { recordedRoundOutcome, runSessionCriticFinalizerCli } from "./session-critic-finalizer.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -25,7 +25,7 @@ const AGENT_TYPES = ["critic", "critic-high-risk", "default"];
 const LABEL = /^[a-z0-9][a-z0-9._-]{0,40}$/u;
 const CODE_PREFIX = /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+: /u;
 /** C72 W2-K1: the refusals of the collect step whose cause is a Source return that was never issued; the recovery mode of close replays the Critic's captured final message for exactly these. */
-const RECOVERABLE_COLLECT = new Set(["CRR-NO-RECORD", "CSM-PACKET-NO-RECORDS", "CSM-CHILD-MISSING"]);
+const RECOVERABLE_COLLECT = new Set(["CRR-NO-RECORD", "CSM-PACKET-NO-RECORDS", "CSM-CHILD-MISSING", "CSM-CHILD-PENDING"]);
 
 /** The file functions of the injected `deps` (tests keep the round in memory); the real ones otherwise. */
 const fsOf = (deps) => ({ existsSync: deps.exists ?? nodeFs.existsSync, readFileSync: deps.readFile ?? nodeFs.readFileSync, mkdirSync: deps.mkdir ?? nodeFs.mkdirSync, writeFileSync: deps.writeFile ?? nodeFs.writeFileSync });
@@ -54,6 +54,31 @@ function rerunAsRound(prepared, options, host) {
   return { ...prepared, verb: VERB, rerun: { ...prepared.rerun, argv: [host.SELF, VERB, "prepare", ...(at < 0 ? argv : argv.slice(0, at)), ...roundFlags(options), ...(at < 0 ? [] : argv.slice(at))] } };
 }
 
+const shellWord = (value) => (/^[A-Za-z0-9_@%+=:,./-]+$/u.test(String(value)) ? String(value) : JSON.stringify(String(value)));
+const commandLine = (argv) => ["node", ...argv.map(shellWord)].join(" ");
+
+/**
+ * C73 S4b (3): the whole route in ONE ordered list, additive to `status` and `rerun`. A commit-required stop lists the commit (the exact paths and the one command the preparation derived, or its explicit
+ * steps) and then the identical prepare. This verb never commits: the owned commit route (`commit-pipeline-owned.mjs --agent`) is already what the preparation names where it covers exactly those paths, and a
+ * commit made by the preparation itself would be a new authority of a verb that has none (see the notes of the slice).
+ */
+function commitNextActions(prepared, rerunCommand) {
+  const commit = prepared.commit ?? {};
+  return [{ order: 1, step: "commit", paths: prepared.commitPaths, ...(commit.route === "owned-commit" && Array.isArray(commit.argv) ? { command: commandLine(commit.argv) } : { steps: commit.steps ?? [] }),
+    note: "commit exactly these paths in one evidence-only commit (git add -f -- <paths> when one is ignored); nothing else first" }, { order: 2, step: "prepare", command: rerunCommand, note: "the identical command, now with the evidence committed" }];
+}
+
+/** The route of a stop for want of evidence, listed whole before the first step is taken: the evidence run stops at commit-required, which then names the exact paths. */
+function evidenceNextActions(options, host) {
+  const argv = host.criticArgv(options).slice(1);
+  const at = argv.indexOf("--");
+  const prepare = commandLine([host.SELF, VERB, "prepare", ...(at < 0 ? argv : argv.slice(0, at)), ...roundFlags(options)]);
+  const first = `${prepare} --label <evidence name> -- <the check command>`;
+  return [{ order: 1, step: "evidence", command: first, note: "produces the diagnostic evidence of the exact candidate (with the required guardrails derived from --base) and registers it" },
+    { order: 2, step: "commit", note: "that run stops with commit-required and names the exact paths and the one commit command; run it" },
+    { order: 3, step: "prepare", command: first, note: "the identical command of step 1 again: with its evidence committed it passes the evidence on and admits the round" }];
+}
+
 const setIfOpen = (target, key, value) => { if (admitRequestPlaceholderPaths({ [key]: target[key] }).length > 0) target[key] = value; };
 
 export function prepareCriticRound(options, deps, host) {
@@ -65,8 +90,11 @@ export function prepareCriticRound(options, deps, host) {
   const earlier = (folder) => { try { return readRoundState(root, folder, { fs }); } catch { return null; } };
   // The `critic` preparation is reused as it is; the one addition is the hook that hands it the packet id of this folder's earlier round (no fresh packet on a re-run).
   const prepared = host.prepareCriticDispatch(options, { ...deps, reusePacketId: (folderPath) => earlier(posix.basename(folderPath))?.packetId ?? null });
-  if (prepared.status === "commit-required") return rerunAsRound(prepared, options, host);
-  if (prepared.status !== "ready") return { ...prepared, verb: VERB };
+  if (prepared.status === "commit-required") {
+    const asRound = rerunAsRound(prepared, options, host);
+    return { ...asRound, nextActions: commitNextActions(prepared, commandLine(asRound.rerun.argv)) };
+  }
+  if (prepared.status !== "ready") return { ...prepared, verb: VERB, ...(prepared.stop?.code === "CDP-EVIDENCE-REQUIRED" ? { nextActions: evidenceNextActions(options, host) } : {}) };
   const next = prepared.next ?? {};
   if (typeof next.requestPath !== "string" || !Array.isArray(next.briefings) || next.briefings.length === 0) {
     return refuse(host, "preflight", "prepare", "PREP-ROUND-NO-ADMIT-REQUEST", `the preflight returned no admit request (${String(next.nextStep ?? "a current-artifact review scope").slice(0, 300)})`, "a round needs an exact reviewed range: pass --base and --candidate");
@@ -174,7 +202,7 @@ export function closeCriticRound(options, deps, host) {
     return refuse(host, "lineage", "close", "PREP-ROUND-LINEAGE-OPEN", `this round was finalized but its lineage is not registered yet${retry?.code === undefined ? "" : ` (cause ${retry.code}: ${String(retry.message ?? "").slice(0, 1200)})`}`,
       `the Critic output is kept and the round is finalized: this is a typed retry, never a new dispatch. Fix the named cause and run the identical close command again, or run register-feature-package.mjs --root ${root} --add-review-lineage --packet ${state.packetId}, then commit the paths it prints`);
   }
-  let collected = collectRoundVerdict({ root, round: state, messageFile: options.messageFile, mergeFn: runCriticSplitMergeCli });
+  let collected = collectRoundVerdict({ root, round: state, messageFile: options.messageFile, mergeFn: runCriticSplitMergeForRound });
   // C72 W2-K1 (PO requirement 2026-11-29, B17): the recovery mode of this close. It is entered by the close itself, never by a file the caller writes: when the packet holds no usable Source return, the final
   // message the Critic's own stop captured (lib/critic-round.mjs, written by hooks/critic-verdict-stop-check.mjs into the private packet directory) is replayed through the Source-return issuer and collected again.
   let recovery = null;
@@ -182,7 +210,7 @@ export function closeCriticRound(options, deps, host) {
     const salvaged = salvageCapturedReturn({ root, round: state });
     if (salvaged.ok && salvaged.replayed > 0) {
       recovery = { used: true, reason: collected.code, input: "captured-final-message-of-the-critic-stop", replayed: salvaged.replayed };
-      collected = collectRoundVerdict({ root, round: state, messageFile: options.messageFile, mergeFn: runCriticSplitMergeCli });
+      collected = collectRoundVerdict({ root, round: state, messageFile: options.messageFile, mergeFn: runCriticSplitMergeForRound });
     } else if (!salvaged.ok) collected = { ...collected, message: `${collected.message}; recovery tried and found nothing: ${salvaged.message}` };
   }
   if (!collected.ok) return refuse(host, "collect", "close", collected.code, collected.message, "run the identical close command again once the named cause is fixed; nothing was written. The close enters its recovery mode itself when the Critic's own stop was captured; a new dispatch is the last resort");

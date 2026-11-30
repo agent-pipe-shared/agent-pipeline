@@ -1312,6 +1312,27 @@ test("a diagnostic lacking required guardrails fails CDI-GUARDRAILS and the fail
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });
 
+// C73 S4b (1) (AC-264, greenfield 070_15): the refusal names which required guardrails the file lacks and which it holds, the one input that decides the list (--base, the producer's derivation) and that a repeat needs a NEW evidence name.
+test("C73-S4b the missing-guardrails refusal names what the diagnostic holds and lacks, the deciding --base and a fresh evidence name", () => {
+  const fx = fixture();
+  try {
+    const value = produceCriticDiagnostic({ root: fx.root, specPath: "specs/spec.md", guardrailPaths: [], command: [process.execPath, "-e", "process.exit(0)"], logPath: "evidence/lacking-s4b.log" });
+    writeFileSync(join(fx.root, "evidence/lacking-s4b.json"), JSON.stringify(value));
+    const required = [".claude/pipeline.yaml", "governance/guidelines/review.md", "governance/policies/checklist.md"];
+    assert.throws(() => preflightCriticDispatch(input(fx, { evidencePaths: ["evidence/lacking-s4b.json"] })), (error) => {
+      assert.equal(error.details.diagnosticCode, "CDI-GUARDRAILS");
+      assert.deepEqual(error.details.missingGuardrails, required);
+      assert.deepEqual(error.details.heldGuardrails, []);
+      const reason = String(error.details.reason);
+      assert.match(reason, /the diagnostic lacks: \.claude\/pipeline\.yaml, governance\/guidelines\/review\.md, governance\/policies\/checklist\.md/u);
+      assert.match(reason, /holds no guardrail/u);
+      assert.match(reason, /the list is decided by --base/u);
+      assert.match(reason, /evidence is never overwritten[^]*a new --log and --out name/u);
+      return true;
+    });
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+
 // N43 (Toolbox hand-over 2026-10-31): a candidate that changes the calibration makes `.claude/pipeline.json` a required guardrail, and the shell guard
 // refuses any command that names that protected path (so `--guardrail .claude/pipeline.json` can never be typed). The producer already derives the
 // required guardrails itself when it is given `--base`; the refusal must say so, with the exact base, instead of leaving the agent without a route.

@@ -441,3 +441,72 @@ test("CDR09 an unusable command line is refused with the usage and runs nothing;
   assert.equal(cli.status, 2);
   assert.match(cli.stdout, /pipeline\.critic-delta-round\.v1/u);
 });
+
+// C73 S4b (3) (AC-264, greenfield 070_15): `critic-round prepare` answers a missing evidence stop and a commit-required stop with ONE ordered list (evidence, commit, prepare again).
+// prepareCriticRound takes its host functions as an argument, so the cases run with a stub host and no git.
+import { prepareCriticRound } from "./critic-round-cli.mjs";
+const roundHost = (prepared) => ({
+  SELF: "/p/prepare-dispatch.mjs", usageRepair: (verb) => `usage ${verb}`,
+  criticArgv: () => ["critic", "--root", "/r", "--spec", "specs/f/spec.md", "--base", "b".repeat(40), "--candidate", "c".repeat(40)],
+  stopped: (verb, step, value, fallback) => ({ verb, status: "stopped", stop: { step, code: value.code ?? fallback, reason: value.reason, repair: value.repair } }),
+  outcome: (verb, status, fields) => ({ verb, status, ...fields }),
+  prepareCriticDispatch: () => prepared,
+});
+const ROUND_OPTIONS = { root: "/r", modelId: "claude-x", effort: "high", routeId: "r1", adapter: "native", provider: "anthropic" };
+const roundDeps = { env: { CLAUDECODE: "1" } };
+test("C73-S4b (3) commit-required comes with ONE ordered list: the exact commit with its paths, then the identical prepare again", () => {
+  const prepared = { verb: "critic", status: "commit-required", commitPaths: ["specs/f/evidence/a.json", "specs/f/lifecycle.json"],
+    commit: { route: "owned-commit", executable: process.execPath, argv: ["/p/commit-pipeline-owned.mjs", "--root", "/r", "--agent"] },
+    rerun: { executable: process.execPath, argv: ["/p/prepare-dispatch.mjs", "critic", "--root", "/r"] }, next: "commit, then rerun" };
+  const result = prepareCriticRound(ROUND_OPTIONS, roundDeps, roundHost(prepared));
+  assert.equal(result.status, "commit-required");
+  assert.deepEqual(result.nextActions.map((action) => action.step), ["commit", "prepare"]);
+  assert.deepEqual(result.nextActions.map((action) => action.order), [1, 2]);
+  assert.deepEqual(result.nextActions[0].paths, prepared.commitPaths);
+  assert.equal(result.nextActions[0].command, "node /p/commit-pipeline-owned.mjs --root /r --agent");
+  assert.match(result.nextActions[1].command, /^node \/p\/prepare-dispatch\.mjs critic-round prepare /u);
+});
+test("C73-S4b (3) a missing-evidence stop lists the whole route up front: evidence, then the commit it will ask for, then prepare again", () => {
+  const prepared = { verb: "critic", status: "stopped", stop: { step: "preflight", code: "CDP-EVIDENCE-REQUIRED", reason: "At least one fresh candidate-evidence artifact is required.", repair: "x" } };
+  const result = prepareCriticRound(ROUND_OPTIONS, roundDeps, roundHost(prepared));
+  assert.equal(result.status, "stopped");
+  assert.deepEqual(result.nextActions.map((action) => action.step), ["evidence", "commit", "prepare"]);
+  assert.match(result.nextActions[0].command, /critic-round prepare .*--label <evidence name> -- <the check command>$/u);
+  assert.equal(result.nextActions[2].command, result.nextActions[0].command, "the last step is the identical command: without --label the evidence would not be passed on and the stop would repeat");
+  const other = prepareCriticRound(ROUND_OPTIONS, roundDeps, roundHost({ ...prepared, stop: { ...prepared.stop, code: "CDP-RANGE" } }));
+  assert.equal(other.nextActions, undefined, "only the evidence stop carries the route");
+});
+
+// C73 S4b (4) (AC-264, greenfield 070_15): one run lists every problem of the command line and of the input file, and --help prints the usage.
+test("C73-S4b the command line is validated whole: every unknown, valueless and missing argument is listed in one refusal", async () => {
+  const { deps, calls } = seam();
+  const refused = await runCriticDeltaRound({ argv: ["--root", "/r", "--bogus", "1", "--log", "--spec", "s.md", "--input", "i.json", "--"], deps });
+  assert.equal(refused.exitCode, 2);
+  assert.ok(Array.isArray(refused.problems) && refused.problems.length >= 3, JSON.stringify(refused));
+  const text = refused.problems.join("\n");
+  for (const needle of ["--bogus", "--log", "--out", "<diagnostic command>"]) assert.ok(text.includes(needle), `${needle} missing from: ${text}`);
+  assert.equal(calls.length, 0);
+});
+
+test("C73-S4b --help prints the usage with exit 0 and runs nothing", async () => {
+  const { deps, calls } = seam();
+  const help = await runCriticDeltaRound({ argv: ["--help"], deps });
+  assert.equal(help.exitCode, 0);
+  assert.equal(help.status, "help");
+  assert.match(help.detail, /critic-delta-round\.mjs --root/u);
+  assert.equal(calls.length, 0);
+  const cli = spawnSync(process.execPath, [new URL("./critic-delta-round.mjs", import.meta.url).pathname, "--help"], { encoding: "utf8", timeout: 30000 });
+  assert.equal(cli.status, 0);
+  assert.match(cli.stdout, /critic-delta-round\.mjs --root/u);
+});
+
+test("C73-S4b the input file is validated whole: a malformed map, an unexpected key and both missing judgments come back in one run", async () => {
+  const bad = `${JSON.stringify({ pathInvariantMap: ["src/a.mjs"], foo: 1 })}\n`;
+  const { deps, calls } = seam({ files: { "specs/f/evidence/d.json": "{}", "scratch/delta-input.json": bad }, verbs: { "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }) } });
+  const result = await runCriticDeltaRound({ argv: ARGV, deps });
+  assert.equal(result.exitCode, 2);
+  assert.equal(result.code, "CDR-INPUT-MALFORMED");
+  const text = (result.problems ?? []).join("\n");
+  for (const needle of ["pathInvariantMap", "foo", "coordinatorImpactConfirmed", "impactAmbiguous"]) assert.ok(text.includes(needle), `${needle} missing from: ${text}`);
+  assert.ok(!calls.some((call) => call.args.includes("--add-delta-request")));
+});

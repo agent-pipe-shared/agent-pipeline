@@ -129,7 +129,15 @@ export function validateCriticDiagnostic(value, { root, candidate, spec = null, 
   value.guardrails.forEach(validateReference);
   for (const row of [value.spec, ...value.guardrails]) if (source(root, candidate.commit, row.path).sha256 !== row.sha256) fail("CDI-SOURCE-DIGEST");
   if (spec && (spec.path !== value.spec.path || spec.sha256 !== value.spec.sha256)) fail("CDI-SPEC");
-  if (guardrails && guardrails.some(row => !value.guardrails.some(saved => saved.path === row.path && saved.sha256 === row.sha256))) fail("CDI-GUARDRAILS");
+  if (guardrails) {
+    // C73 S4b (1): the refusal names exactly the required guardrails the diagnostic lacks (absent, or held with another digest) and the ones it does hold, so the repair is never a guess.
+    const missingPaths = guardrails.filter(row => !value.guardrails.some(saved => saved.path === row.path && saved.sha256 === row.sha256)).map(row => row.path);
+    if (missingPaths.length > 0) {
+      const error = new Error(`CDI-GUARDRAILS: the diagnostic lacks required guardrails: ${missingPaths.join(", ")}`);
+      error.code = "CDI-GUARDRAILS"; error.missingPaths = missingPaths; error.heldPaths = value.guardrails.map(row => row.path);
+      throw error;
+    }
+  }
   if (!exact(value.fullVerify, ["status", "evidence"]) || !["not-run", "passed", "failed"].includes(value.fullVerify.status)) fail("CDI-FULL-VERIFY", "the fullVerify record must have exactly the keys status and evidence, and its status must be not-run, passed or failed");
   if (value.fullVerify.status === "not-run") { if (value.fullVerify.evidence !== null) fail("CDI-FULL-VERIFY", "the fullVerify record says not-run but carries evidence; a not-run record must have evidence null (pass --full-verify to the producer to record a run instead)"); }
   else {

@@ -1101,6 +1101,30 @@ test("C72 W1-C (d) the path skeleton of an absent input file carries the invaria
   assert.deepEqual(JSON.parse(readFileSync(join(f.root, "scratch/delta-input-next.json"), "utf8")).pathInvariantMap["src/fix2.mjs"], ["inv-fix"]);
 });
 
+// C73 S4b (2) (AC-264, greenfield 070_15): the skeleton also takes a changed source path's id from the architecture map's module ownership (visible and editable, never registered silently),
+// and its answer names the paths it could not map instead of leaving the whole map to be filled by hand. The two judgment fields stay the Coordinator's (D223).
+const S4B_MODULE = ["---", "id: application", "responsibility: The fixture surface.", "nonResponsibilities: []", "ownedPaths:", "  - src/**", "publicContracts:", "  - src/fix2.mjs", "allowedDependencies: []", "authorityEffects: []", "verificationEntryPoints:", "  - src/fix2.mjs", "adrReferences: []", "---", "", "# Module: application", ""].join("\n");
+test("C73-S4b (2) the path skeleton pre-fills a source path from its architecture module, names the paths it cannot map, and says only the judgment fields remain when every path resolves", () => {
+  const f = m12Round({ sources: ["src/fix2.mjs", "docs/orphan.md"] });
+  put(f.root, "architecture/map/index.md", "# Architecture Navigation Map Index\n\n## Governed Modules\n\n- [application](application.md)\n");
+  put(f.root, "architecture/map/application.md", S4B_MODULE);
+  const refused = addCriticDeltaRequest({ root: f.root, inputPath: "scratch/delta-input.json", state: DISCARDED_STATE });
+  assert.equal(refused.code, "FPR-DELTA-INPUT-PATH", JSON.stringify(refused));
+  const skeleton = JSON.parse(readFileSync(join(f.root, "scratch/delta-input.json"), "utf8"));
+  assert.deepEqual(skeleton.pathInvariantMap["src/fix2.mjs"], ["module-application"]);
+  assert.deepEqual(skeleton.pathInvariantMap["docs/orphan.md"], []);
+  assert.deepEqual(refused.unmappedPaths, ["docs/orphan.md"]);
+  assert.deepEqual(refused.prefilled.moduleOwnership, { "src/fix2.mjs": "module-application" });
+  assert.match(refused.reason, /no invariant id and no owning module: docs\/orphan\.md/u);
+  assert.equal(Object.hasOwn(skeleton, "coordinatorImpactConfirmed") || Object.hasOwn(skeleton, "impactAmbiguous"), false, "a judgment field is never filled");
+  const complete = m12Round();
+  put(complete.root, "architecture/map/index.md", "# Architecture Navigation Map Index\n\n## Governed Modules\n\n- [application](application.md)\n");
+  put(complete.root, "architecture/map/application.md", S4B_MODULE);
+  const only = addCriticDeltaRequest({ root: complete.root, inputPath: "scratch/delta-input.json", state: DISCARDED_STATE });
+  assert.deepEqual(only.unmappedPaths, []);
+  assert.match(only.reason, /every changed path is mapped[^]*only coordinatorImpactConfirmed, impactAmbiguous remain/u);
+});
+
 test("C33b S7: --write-delta-skeleton writes the path skeleton and exits 0, and refuses to overwrite an existing file", () => {
   const f = m12Round();
   put(f.root, ".claude/pipeline-state.json", JSON.stringify({ schema: "pipeline.state.v0", ...DISCARDED_STATE }));
