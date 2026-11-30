@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PO apply script for candidate 74: 10 held patches exported from the build clone chain df6f7a970..1c542b9bf
+# PO apply script for candidate 74: 14 held patches exported from the build clone chain df6f7a970..25abea92c
 # by scripts/export-held-chain.mjs, each applied as one commit with its original subject, then the derived files in ONE follow-up commit.
 # Run from the repository root with a clean tree: bash <this script>
 # Idempotent: a patch whose exact subject is already in the history of HEAD is skipped. `git apply --index` stages exactly the
@@ -24,6 +24,10 @@ step 07-524fa728d 'fix: C74 prepare-dispatch shows the module correction notice 
 step 08-6ff81a926 'fix: C74 the push target reader lives in the import-free push destination policy, so the kernel push-init stays closed; VCR01 counts SC47'
 step 09-43877aa31 'feat: C74 W5 a Critic child reuses its parent'"'"'s sealed continuity read, the start preflight always ends with a JSON line, denial telemetry loads the intake checkpoint lazily, the guard admits push-init --target'
 step 10-1c542b9bf 'fix: C74 W6 the Critic-child continuity reuse record lives in the private tree under the Git common directory, a scratch record is never read'
+step 11-6e1c5e80b 'test: C74 W8 split the critical-action-authorization suite into three topic suites under the size bound, every case kept once (83)'
+step 12-925a31cc0 'fix: C74 W7b the Antigravity hook writes the latency line, the once-per-session warning works without a session id, the PowerShell-5 refusal offers no && chain, the triage limit counts every entry'
+step 13-e8edee302 'fix: C74 register the two new W7b suites and pass the earlier-accepted and open-check lines to the triage limit'
+step 14-25abea92c 'fix: C74 the two new W7b suites are named in the capability inventory'
 
 cp "$H/verify-case-completion-augmentations.v1.json" harness/config/verify-case-completion-augmentations.v1.json
 git add -- harness/config/verify-case-completion-augmentations.v1.json

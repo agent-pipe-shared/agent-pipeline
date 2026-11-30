@@ -1,0 +1,20 @@
+diff --git a/docs/product-capability-inventory.json b/docs/product-capability-inventory.json
+index 0d6928a0b5b82c682d74135a75fa66e6ea301ca6..788848ef99b7d93873653b2edc806f203b1c0b60 100644
+--- a/docs/product-capability-inventory.json
++++ b/docs/product-capability-inventory.json
+@@ -327,6 +327,7 @@
+         "verify-phase:harness/scripts/verify.mjs:cli-help-tests",
+         "verify-phase:harness/scripts/verify.mjs:clone-hook-readiness-partial-tests",
+         "verify-phase:harness/scripts/verify.mjs:clone-hook-readiness-refresh-tests",
++        "verify-phase:harness/scripts/verify.mjs:close-acceptance-record-tests",
+         "verify-phase:harness/scripts/verify.mjs:close-block-fanout-report-tests",
+         "verify-phase:harness/scripts/verify.mjs:close-chain-guide-tests",
+         "verify-phase:harness/scripts/verify.mjs:close-coordinator-audit-lifecycle-tests",
+@@ -540,6 +541,7 @@
+         "verify-phase:harness/scripts/verify.mjs:governance-scope-retirement-retry-tests",
+         "verify-phase:harness/scripts/verify.mjs:governance-scope-tests",
+         "verify-phase:harness/scripts/verify.mjs:governance-scope-win32-acl-tests",
++        "verify-phase:harness/scripts/verify.mjs:grammar-denials-core-tests",
+         "verify-phase:harness/scripts/verify.mjs:grammar-listing-once-per-context-window-tests",
+         "verify-phase:harness/scripts/verify.mjs:greenfield-comparison-citation-check-tests",
+         "verify-phase:harness/scripts/verify.mjs:greenfield-public-comparison-tests",
