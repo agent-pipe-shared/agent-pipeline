@@ -161,7 +161,7 @@ function finalShapeCondition(value, binding, allowCheckpoint) {
   if (value.changedPaths.length > 64) return named("changed-paths-too-many");
   if (!value.changedPaths.every(normalizedPath)) return named("path-not-normalized");
   if (new Set(value.changedPaths).size !== value.changedPaths.length) return named("paths-duplicate");
-  if ([...value.changedPaths].sort().join("\0") !== value.changedPaths.join("\0")) return named("paths-unsorted");
+  // C72 W2-S1 (B1): the order of the list carries no meaning, so an unsorted list is sorted below (the digest binds the sorted form), never refused.
   const outside = value.changedPaths.filter((path) => !binding.allowedPaths.includes(path));
   if (outside.length > 0) return named("path-outside-allowed", outside);
   if (hasFollowUps) { const condition = followUpsCondition(value); if (condition !== null) return condition; }
@@ -253,7 +253,8 @@ export function validateNativeGoldfishFinal(text, { binding, allowCheckpoint = f
   // C18-19: the result digest binds the return WITHOUT its optional testFirst block, because the observation receipt re-derives
   // this digest from the record alone (native-goldfish-host-observation.mjs) and the record carries no testFirst block.
   // C71 O: the same holds for the optional followUps list: the record keeps it only as log notes, outside that re-derivation.
-  try { resultSha256 = createHashSha256(canonicalizeJson(withoutOptionalFields(value))); } catch { return fail("NGHR-FINAL-CANONICALIZATION"); }
+  // C72 W2-S1 (B1): the digest binds the SORTED path list, which is what the record stores and the receipt re-derives, so an unsorted return and its sorted twin agree.
+  try { resultSha256 = createHashSha256(canonicalizeJson({ ...withoutOptionalFields(value), changedPaths: [...value.changedPaths].sort() })); } catch { return fail("NGHR-FINAL-CANONICALIZATION"); }
   return { ok: true, code: "NGHR-FINAL-VALIDATED", final: {
     schema: value.schema, dispatchId: value.dispatchId, candidateCommit: value.candidateCommit,
     outcome: value.outcome, report: value.report,

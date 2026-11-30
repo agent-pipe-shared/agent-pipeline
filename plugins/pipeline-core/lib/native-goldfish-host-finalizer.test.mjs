@@ -791,13 +791,13 @@ const cases = [
     writeFileSync(join(root, "src/extra.mjs"), "export const extra=1;\n");
     const before = snapshot(commonDir);
     const failed = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input: stopInput(binding, finalText(binding)) }, dependencies);
-    assert.equal(failed.code, "AGY-HOST-COMMIT-PATH-MISMATCH", JSON.stringify(failed));
+    assert.equal(failed.code, "NATIVE-HOST-COMMIT-PATH-MISMATCH", JSON.stringify(failed)); assert.equal(failed.detail.legacyCode, "AGY-HOST-COMMIT-PATH-MISMATCH"); // C72 W2-S1 (B1, restated): runner-neutral code, old code as detail.legacyCode
     assert.equal(facts.commits, 0);
     assert.equal(snapshot(commonDir), before, "only the diagnostics directory is written");
     const [entry] = diagEntries(commonDir);
     assert.ok(entry, "a record exists");
     const recorded = JSON.parse(readFileSync(join(diagDir(commonDir), entry), "utf8"));
-    assert.equal(recorded.code, "AGY-HOST-COMMIT-PATH-MISMATCH");
+    assert.equal(recorded.code, "NATIVE-HOST-COMMIT-PATH-MISMATCH"); assert.equal(recorded.detail.legacyCode, "AGY-HOST-COMMIT-PATH-MISMATCH");
     assert.deepEqual(recorded.detail.extraPaths, ["src/extra.mjs"]);
     assert.equal(JSON.stringify(recorded).includes(root), false);
     const read = readNativeGoldfishStopFailure({ commonDir });
@@ -1164,7 +1164,7 @@ const cases = [
     writeFileSync(join(stopInput(binding, "x").transcript_path.slice(0, -".jsonl".length), "subagents", "agent-agent-bg.jsonl"), `${JSON.stringify({ type: "assistant",
       message: { role: "assistant", content: [{ type: "tool_use", name: "SubagentHandback", input: { message } }] } })}\n`);
     const result = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input: stopInput(binding, undefined) }, dependencies);
-    assert.equal(result.code, "AGY-HOST-COMMIT-PATH-MISMATCH");
+    assert.equal(result.code, "NATIVE-HOST-COMMIT-PATH-MISMATCH"); assert.equal(result.detail.legacyCode, "AGY-HOST-COMMIT-PATH-MISMATCH");
     assert.deepEqual(result.detail.missingPaths, ["src/change.mjs"]);
     assert.equal(diagEntries(commonDir).filter((name) => name.startsWith("stop-failure-")).length, 1);
   }, "claude", 1, "goldfish-implementor", { background: true }) },

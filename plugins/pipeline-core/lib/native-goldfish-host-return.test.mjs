@@ -160,7 +160,10 @@ const cases = [
       assert.equal(result.code, "NGHR-FINAL-SHAPE", condition);
       assert.equal(result.detail?.condition, condition, JSON.stringify(result));
     }
-    assert.equal(run({ changedPaths: ["src/b.mjs", "src/a.mjs"] }, { binding: two }).detail?.condition, "paths-unsorted");
+    // C72 W2-S1 (B1, restated by the briefed rule "sort before comparing instead of refusing an unsorted list"): an unsorted list is admitted and sorted.
+    const resorted = run({ changedPaths: ["src/b.mjs", "src/a.mjs"] }, { binding: two });
+    assert.equal(resorted.ok, true, JSON.stringify(resorted));
+    assert.deepEqual(resorted.final.changedPaths, ["src/a.mjs", "src/b.mjs"]);
     // Which paths: only repository-relative ones, at most 5, and a path that is not normalized is never echoed.
     const outside = Array.from({ length: 7 }, (_, i) => `out/f${i}.txt`).sort();
     const named = run({ changedPaths: outside });

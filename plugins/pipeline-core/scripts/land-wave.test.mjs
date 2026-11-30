@@ -380,10 +380,13 @@ test("apply: a mixed wave (host-committed, recover with a record, recover withou
     assert.equal(record(root, "CP").attestation.assurance, "orchestrator-attested");
     assertOnlyAttested(root);
     assert.equal(git(root, "status", "--porcelain", "--", "allowed", "other.txt"), "", "the members' results are committed");
-    assert.ok(j.next.some((n) => /routine-repair\.mjs run heal --root /u.test(n)), JSON.stringify(j.next));
+    // C72 W2-S1 (C20, restated: the apply retires the settled pending states itself instead of printing the heal): the receipt carries the heal result, and the heal command
+    // is printed only when that run did not finish.
+    assert.ok(j.heal !== null && typeof j.heal === "object" && Number.isInteger(j.heal.exit), JSON.stringify(j.heal));
+    assert.equal(j.next.some((n) => /routine-repair\.mjs run heal --root /u.test(n)), j.heal.exit !== 0, JSON.stringify([j.heal, j.next]));
     assert.ok(j.next.some((n) => /commit-pipeline-owned\.mjs --root \S+ --agent/u.test(n)), JSON.stringify(j.next));
     assert.deepEqual(j.kill, []);
-    assert.ok(!existsSync(join(root, ".git", "agent-pipeline", "routine-repair-ledger.jsonl")), "heal was printed, never run");
+    assert.ok(existsSync(join(root, ".git", "agent-pipeline", "routine-repair-ledger.jsonl")), "heal ran in this process: the ledger holds its line");
   } finally { cleanup(root); }
 });
 

@@ -82,6 +82,14 @@ export function isStage0CommitExemptPath(candidateRel, options = {}) {
   return STAGE0_COMMIT_GOVERNANCE_ROOT_FILES.has(norm) || STAGE0_COMMIT_GOVERNANCE_PREFIXES.some((prefix) => norm.startsWith(prefix));
 }
 
+// C72 W2-S1 (B4): the exact files a sanctioned Pipeline writer produces outside the already-exempt folders (`pipeline-state.mjs materialize-push-threat-model` writes
+// the push threat model). Never a prefix and never a pattern; the architecture, design and Critic-addendum writers write under architecture/, docs/, specs/ and evidence/,
+// which are exempt above.
+const STAGE0_WRITER_OUTPUT_FILES = new Set(["project/push-threat-model.md"]);
+export function isStage0WriterOutputPath(candidateRel) {
+  return STAGE0_WRITER_OUTPUT_FILES.has(normalize(posix.normalize(String(candidateRel ?? "").replace(/\\/g, "/"))));
+}
+
 /**
  * Parse `git diff --cached --numstat -z --no-renames` output (records `added TAB deleted TAB path NUL`). A binary file
  * reads `-` for both counts and counts as a file with no lines, as in the tripwire. Returns null for a malformed listing.
@@ -157,7 +165,10 @@ export async function stage0CommitFindings({ numstat, projectDir, devPlanGateVer
   const entries = listed.some((entry) => entry.path === GITLEAKS_IGNORE_PATH) && stagedGitleaksIgnoreAppendAdmitted(projectDir)
     ? listed.filter((entry) => entry.path !== GITLEAKS_IGNORE_PATH) : listed;
   const findings = [];
-  const footprint = stage0Footprint(entries);
+  // C72 W2-S1 (B4, ADR-0101 addendum): a commit made ONLY of declared Pipeline writer output (and already-exempt paths) is outside the bound. All or nothing: one
+  // product path keeps the whole commit bounded, the writer file counted with it. The list is closed code, never a message, an environment variable or a file.
+  const writerOutputOnly = entries.length > 0 && entries.every((entry) => isStage0CommitExemptPath(entry.path, { allowPlainScratch: true }) || isStage0WriterOutputPath(entry.path));
+  const footprint = writerOutputOnly ? { files: 0, lines: 0, touched: [] } : stage0Footprint(entries);
   if (footprint.files > STAGE0_MAX_FILES || footprint.lines > STAGE0_MAX_LINES) {
     findings.push({
       code: STAGE0_EXCEEDS_BOUND_FINDING_CODE,

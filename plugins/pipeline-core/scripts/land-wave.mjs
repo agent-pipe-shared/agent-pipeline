@@ -24,7 +24,7 @@
  * (authorship kept when the plan allows it, else the patch route with the record); still-running and unknown members are skipped. A member the plan or its landing
  * refused is reported with the code and skipped; changes outside the member's paths and outside scratch/ and evidence/ that appear after a landing stop the loop
  * (LW-NEW-FOREIGN-DIRT). Evidence: no host-observed record is ever written here; the records the re-used functions write stay orchestrator-attested and the receipt
- * says per member host-observed | attested | none. The routine-repair heal and the pipeline-owned commit are printed as `next` lines, never run.
+ * says per member host-observed | attested | none. When the loop was not stopped and this run landed a member, apply runs the routine-repair heal itself (C72 W2-S1, C20: it retires the settled pending states; `heal` in the receipt, its command printed only when it did not run or did not finish); the pipeline-owned commit is printed as a `next` line, never run.
  * Output: `pipeline.land-wave.v1`, one line per member and per next entry. Exit 0 when every member is landed or already landed, else 2.
  */
 import { createHash } from "node:crypto";
@@ -36,6 +36,7 @@ import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { hostCommitWaitCommand, readNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
 import { runningGoldfishDispatches, scopesTouch } from "../lib/running-goldfish-scope.mjs";
+import { runRoutineRepair } from "../lib/routine-repair.mjs";
 import { attestedInputPath, readAttestedBriefingBlock, runAttestedRequest } from "./dispatch-record-write.mjs";
 import { apply as recoverApply, findLandedCommit, normalizePath, plan as recoverPlan, readPendingBindings } from "./goldfish-host-commit-recover.mjs";
 import { apply as integrateApply, plan as integratePlan } from "./agy-native-integrate.mjs";
@@ -325,15 +326,25 @@ export function apply({ root: rootInput, wave, expect }) {
   const done = members.every((m) => (m.result === "landed" || m.result === "already-landed") && m.code === undefined);
   const headAfter = git(root, ["rev-parse", "HEAD"]).out.trim();
   const next = [];
+  let heal = null;
   if (stop !== null) next.push(`inspect the new changes (git status), clear them, then plan and apply again: ${stop.message}`);
   else {
-    // Printed, never run in this stage: the routine repair and the pipeline-owned commit stay the Elephant's own two commands.
-    // `--no-goldfish-running` is an operator's own assertion that nothing runs, so it is never added here.
-    next.push(command(ROUTINE_REPAIR, "run", "heal", "--root", root, "--reason", `land-wave ${planned.waveSha256.slice(0, 12)} landed`));
+    // C72 W2-S1 (C20): the routine repair runs here, in this process, so the pending states of the dispatches this wave settled are retired by the landing itself and the
+    // agent no longer runs `heal` after every land. `--no-goldfish-running` is an operator's own assertion that nothing runs, so it is never passed: the repair keeps
+    // its own check and defers on a live member. When it does not finish, the command is printed as before. The pipeline-owned commit stays the Elephant's own command.
+    const reason = `land-wave ${planned.waveSha256.slice(0, 12)} landed`;
+    // Only when this run landed something: a repeat run that landed nothing still writes nothing and prints the command as before.
+    if (members.some((m) => m.result === "landed")) {
+      try {
+        const { result, exit } = runRoutineRepair({ kind: "heal", root, reason, noGoldfishRunning: false });
+        heal = { status: String(result?.status ?? "unknown").slice(0, 40), ...(typeof result?.code === "string" ? { code: result.code.slice(0, 60) } : {}), exit };
+      } catch (error) { heal = { status: "failed", code: String(error?.code ?? "RR-EXCEPTION").slice(0, 60), exit: 2 }; }
+    }
+    if (heal === null || heal.exit !== 0) next.push(command(ROUTINE_REPAIR, "run", "heal", "--root", root, "--reason", reason));
     next.push(command(COMMIT_OWNED, "--root", root, "--agent"));
   }
   if (kill.length > 0) next.push(`Antigravity: after the landing, call manage_subagents(Action: "kill", ConversationIds: [<the child id of each branch>]) for ${kill.map((k) => k.branch).join(", ")}`);
-  return receipt(stop !== null ? "stopped" : done ? "landed" : "partial", { members, stop, headAfter, next, kill });
+  return receipt(stop !== null ? "stopped" : done ? "landed" : "partial", { members, stop, headAfter, next, kill, heal });
 }
 
 /** Valid JSON with one line per member (no per-file lists). */
@@ -346,7 +357,7 @@ function render(r) {
 function renderReceipt(r) {
   const lead = JSON.stringify({ schema: r.schema, status: r.status, waveSha256: r.waveSha256, head: r.head, headAfter: r.headAfter }).slice(0, -1);
   const lines = (items) => `[\n${items.map((item) => `  ${JSON.stringify(item)}`).join(",\n")}\n]`;
-  return `${lead},"members":${lines(r.members)},"stop":${JSON.stringify(r.stop)},"refusals":${JSON.stringify(r.refusals)},"kill":${JSON.stringify(r.kill)},"next":${lines(r.next)}}\n`;
+  return `${lead},"members":${lines(r.members)},"stop":${JSON.stringify(r.stop)},"refusals":${JSON.stringify(r.refusals)},"kill":${JSON.stringify(r.kill)},"heal":${JSON.stringify(r.heal ?? null)},"next":${lines(r.next)}}\n`;
 }
 
 if (isDirectInvocation(import.meta.url)) {

@@ -261,7 +261,7 @@ export function checkSubagentHandbackBeforeStop({ root, input } = {}) {
       if (final.final.outcome !== "succeeded" || state.baseline?.schema !== AGY_HOST_COMMIT_BASELINE_SCHEMA) return allow;
       const admission = assessAgyHostCommit({ baseline: state.baseline, final: final.final, allowedPaths: state.binding.allowedPaths, evidencePaths: declaredRedEvidencePaths(state.binding) });
       if (admission.ok || admission.code !== "AGY-HOST-COMMIT-PATH-MISMATCH") return allow;
-      refused = { code: admission.code.replace(/^AGY-/u, "NATIVE-"), detail: admission.detail };
+      refused = neutralHostCommitFailure(admission);
     }
     const directory = stopDiagnosticsDirectory(commonDir);
     const file = join(directory, `handback-refusals-${stopHash("sha256").update(`${state.sessionId}\0${state.toolUseId}`).digest("hex").slice(0, 32)}.json`);
@@ -343,7 +343,17 @@ function recordSubagentStopOutcome({ stop, dispatch, unresolved }, result) {
 // AC-164: the closed, bounded `detail` of a stop-failure result and record. Strings are short slugs (<= 200), path lists hold at
 // most 5 repository-relative paths, counts are small integers; anything else is dropped, so no host path and no raw exception
 // text can travel. Exported for the hook reader, which sanitizes again on read.
-const DETAIL_SLUG_KEYS = ["condition", "errorName", "errorCode", "reason"];
+const DETAIL_SLUG_KEYS = ["condition", "errorName", "errorCode", "reason", "legacyCode"];
+/**
+ * C72 W2-S1 (B1): the host-commit admission is shared with Antigravity and names its codes `AGY-*`; a Claude or Codex stop reports the runner-neutral `NATIVE-*` name
+ * (the one convention the commit execution already uses). The old code stays readable as `detail.legacyCode`, so a reader that pinned the prefix still finds it.
+ * A code without the prefix is returned unchanged, with no alias.
+ */
+export function neutralHostCommitFailure(result) {
+  const code = result?.code;
+  if (typeof code !== "string" || !code.startsWith("AGY-")) return result;
+  return { ...result, code: code.replace(/^AGY-/u, "NATIVE-"), detail: { ...(result.detail ?? {}), legacyCode: code } };
+}
 // C23: `missingKeys` / `unexpectedKeys` name the keys of a wrong-field-set return; a key that is no slug is dropped like any other entry.
 const DETAIL_LIST_KEYS = ["conditions", "missingKeys", "unexpectedKeys", "siblingOwners"];
 // C18-1C: the error message of a commit exception travels bounded (<= 160 chars, printable) and without any token that holds a path separator.
@@ -704,7 +714,7 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
   const concurrent=state.binding.itemDelivery&&state.baseline?.schema===NATIVE_CONCURRENT_HOST_COMMIT_BASELINE_SCHEMA;
   let admission = concurrent ? null : (dependencies.assess ?? assessAgyHostCommit)({ baseline: state.baseline,
     final: observation.final, allowedPaths: state.binding.allowedPaths, evidencePaths: declaredRedEvidencePaths(state.binding) });
-  if (!concurrent && !admission?.ok) return withDetail(fail(admission?.code ?? "NGHF-COMMIT-ADMISSION"), admission?.detail);
+  if (!concurrent && !admission?.ok) { const neutral = neutralHostCommitFailure(admission ?? {}); return withDetail(fail(neutral.code ?? "NGHF-COMMIT-ADMISSION"), neutral.detail); }
 
   // Read before committing; new public evidence is published afterwards so it
   // cannot alter the exact diff admitted for this host commit.
@@ -759,7 +769,7 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
     if (!commitEntered) { const failed = failAt("authority-commit-lock", error, "NGHF-AUTHORITY-RECOVERY", lockClock() - commitStartedMs); if (failed.lock) { admissionProgress("lock-held"); return failed; } }
     return { ...withDetail(fail("NGHF-COMMIT-EXCEPTION"), exceptionDetail(error)), commit: "unknown" };
   }
-  if (!committed?.ok) return { ...withDetail(fail(committed?.code ?? "NGHF-COMMIT-FAILED"), committed?.detail), ...(committed?.timeLimit ? { stage: "host-commit", causeReason: "host-commit-time-limit" } : {}), commit: committed?.commit ?? null };
+  if (!committed?.ok) return { ...withDetail(fail(neutralHostCommitFailure(committed ?? {}).code ?? "NGHF-COMMIT-FAILED"), neutralHostCommitFailure(committed ?? {}).detail), ...(committed?.timeLimit ? { stage: "host-commit", causeReason: "host-commit-time-limit" } : {}), commit: committed?.commit ?? null };
 
   let postCommitStage = "attempt-admission";
   let attempt;

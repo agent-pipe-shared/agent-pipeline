@@ -278,7 +278,7 @@ function nativeGoldfishHookBaseMessage(result, waitCommand = null, root = null) 
   if (result.code === "NGHF-COMMIT-EXCEPTION") {
     return `Goldfish host commit was not completed (${result.code}). No commit or authorship record is claimed; inspect the worktree (Git may have changed).${healSentence(failureReason(result), result)} Recovery: ${recoverySentence(result.dispatchId ?? result.stopDispatchId, { root })}${describeFailureDetail(result.detail)}`;
   }
-  if (result.code === "AGY-HOST-COMMIT-PIPELINE-PATH-UNIGNORED") {
+  if (result.code === "AGY-HOST-COMMIT-PIPELINE-PATH-UNIGNORED" || result.code === "NATIVE-HOST-COMMIT-PIPELINE-PATH-UNIGNORED") { // C72 W2-S1: the runner-neutral name, with the old one kept
     return `Goldfish host commit was not completed (${result.code}): the Pipeline's own working files (evidence/dispatch-route-*.json, scratch/) are not ignored by this project's .gitignore, so they count as changes the child never made. No commit or authorship record is claimed. Repair: add the lines /evidence/ and /scratch/ to the project's .gitignore and commit that change. Orchestrator route for this dispatch: verify the child's diff yourself, commit it with the "Dispatch: <dispatchId> (goldfish)" trailer, and write the dispatch record via scripts/dispatch-record-write.mjs.`;
   }
   // C28: a failure after the host commit (an invalid record, a Critic path disposition, a stage exception) and an authority refusal (SDC-AUTHORITY-UNAVAILABLE) both end here;
