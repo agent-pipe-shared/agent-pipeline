@@ -20,6 +20,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
+import { sourceCheckoutGate } from "./source-checkout-gate.mjs";
 
 import { ENV_DUMP_DENIAL_CODE, envDumpRule, envDumpShellRefusal } from "../guard/env-dump-lane.mjs";
 import { evaluateLifecycleReadyGuard } from "../guard/evaluate.mjs";
@@ -140,7 +141,8 @@ test("P5 controls: ordinary commands are not classified as dumps", () => {
   }
 });
 
-test("P6 templates state command strings are data and the dump is refused", () => {
+const templateGate = sourceCheckoutGate(REPO_ROOT, ["templates/prompts/goldfish-task.md", "templates/prompts/critic-review.md"]);
+test("P6 templates state command strings are data and the dump is refused", { skip: templateGate.skip }, () => {
   const squash = (text) => text.replace(/\s+/gu, " ");
   const goldfish = squash(readFileSync(join(REPO_ROOT, "templates", "prompts", "goldfish-task.md"), "utf8"));
   assert.match(goldfish, /Never run a command that dumps the environment \(`env`, `printenv`, `set` without arguments\); the guard refuses it as `GUARD-ENV-DUMP`/u);

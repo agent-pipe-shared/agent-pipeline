@@ -126,7 +126,7 @@ test("B1 the template documents Write/Edit as the only notes route (RED on a mut
   assert.match(AGENT, /^tools:.*\bWrite\b.*\bEdit\b/mu, "the Critic definition carries the Write and Edit tools the notes route needs");
 });
 
-test("B2 closing lane: Bash notes write is refused; bounded git add / git commit remain admitted", () => {
+rawTest("B2 closing lane: Bash notes write is refused; bounded git add / git commit remain admitted", () => {
   const root = consumerRoot("closing");
   const id = "cb";
   const notes = `scratch/dispatch/critic-${id}/critic-notes.md`;
@@ -153,7 +153,7 @@ test("B2 closing lane: Bash notes write is refused; bounded git add / git commit
 });
 
 // ------------------------------------------------------------------ case C: write confinement
-test("C1 a Critic's Write/Edit to anything but its own notes file gets the typed confinement refusal", () => {
+rawTest("C1 a Critic's Write/Edit to anything but its own notes file gets the typed confinement refusal", () => {
   const root = consumerRoot("confine");
   const id = "cc";
   const own = join(root, "scratch", "dispatch", `critic-${id}`, "critic-notes.md");
@@ -189,7 +189,7 @@ test("C1 a Critic's Write/Edit to anything but its own notes file gets the typed
 // the real budget guard counts each exactly once. E2 ties the lock half to the suite that owns it.
 const readCounter = (root, id) => JSON.parse(readFileSync(join(root, ".git", "agent-pipeline", "dispatch-budget", `${id}.json`), "utf8")).count;
 
-test("E1 the read shapes a Critic uses are admitted by the read-scope check and each costs exactly one budget call", () => {
+rawTest("E1 the read shapes a Critic uses are admitted by the read-scope check and each costs exactly one budget call", () => {
   const root = consumerRoot("reads");
   const id = "ce";
   mkdirSync(join(root, "plugins", "x"), { recursive: true });
@@ -211,7 +211,7 @@ test("E1 the read shapes a Critic uses are admitted by the read-scope check and 
   });
 });
 
-test("E2 the counter-lock half is owned by the dispatch-budget suite: busy locks wait, a timeout is refused uncounted", () => {
+rawTest("E2 the counter-lock half is owned by the dispatch-budget suite: busy locks wait, a timeout is refused uncounted", () => {
   const suite = readFileSync(join(PLUGIN_ROOT, "hooks", "guard-dispatch-budget.test.mjs"), "utf8");
   for (const title of [
     "R7-11a: N concurrent tool calls of one subagent that all meet a live lock holder are all admitted",
@@ -223,7 +223,7 @@ test("E2 the counter-lock half is owned by the dispatch-budget suite: busy locks
 });
 
 // ------------------------------------------------------------------ case D: notes persist in the closing lane
-test("D1 a Critic at the end of its working budget persists notes through Write then Edit", { skip: HOST_LIMITATION }, () => {
+rawTest("D1 a Critic at the end of its working budget persists notes through Write then Edit", { skip: HOST_LIMITATION }, () => {
   const root = consumerRoot("persist");
   const id = "cd";
   seedMeta(root, id);

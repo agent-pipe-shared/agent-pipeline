@@ -18,6 +18,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
+import { sourceCheckoutGate } from "./source-checkout-gate.mjs";
 import { validateDispatchRecord, validatePreviousDispatchRecord, reportSha256, OUTCOME_CLASSIFICATION_SCHEMA } from "../dispatch-record.mjs";
 import { CRITIC_REQUIRED_SCHEMA, CRITIC_SKIP_SCHEMA, CRITIC_TRIGGER_INPUT_SCHEMA } from "../critic-skip-decision.mjs";
 import { writeDispatchRecordObject } from "../../scripts/dispatch-record-write.mjs";
@@ -333,6 +334,7 @@ test("ACCEPTANCE fold: the briefing carries each log entry in a record write the
   for (const agent of AGENTS) assert.match(bullet(text(`agents/${agent}.md`), "Report durability (GF-09-D"), /rather than as a write of its own/u, `${agent} must say the entry is not a write of its own`);
 });
 
-test("the two copies of the briefing template stay byte-identical (the fold edit touches both)", () => {
+const rootTemplateGate = sourceCheckoutGate(resolve(pluginRoot, "..", ".."), ["templates/prompts/goldfish-task.md"]);
+test("the two copies of the briefing template stay byte-identical (the fold edit touches both)", { skip: rootTemplateGate.skip }, () => {
   assert.equal(text("templates/prompts/goldfish-task.md"), readFileSync(resolve(pluginRoot, "../../templates/prompts/goldfish-task.md"), "utf8"));
 });

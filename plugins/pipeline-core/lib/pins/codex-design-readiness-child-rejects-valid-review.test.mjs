@@ -14,6 +14,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
+import { sourceCheckoutGate } from "./source-checkout-gate.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { advisoryEvidenceBundleSha256, buildAdvisoryEvidenceBundle } from "../advisory-lifecycle-v2.mjs";
@@ -195,7 +196,8 @@ test("retained: candidate drift and source-digest drift refuse before the provid
 });
 
 // ===== Retained: regular host =================================================================================
-test("retained: export denial refuses before store creation, provider startup or any dependency", async (context) => {
+const userYamlGate = sourceCheckoutGate(REPO, ["pipeline.user.yaml"]);
+test("retained: export denial refuses before store creation, provider startup or any dependency", { skip: userYamlGate.skip }, async (context) => {
   const root = scratchDir(context, "ctfr-host");
   const original = readFileSync(join(REPO, "pipeline.user.yaml"), "utf8");
   const declined = original.replace('consent: "approved"', 'consent: "declined"');

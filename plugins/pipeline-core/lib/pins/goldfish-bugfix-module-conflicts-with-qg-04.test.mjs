@@ -86,7 +86,7 @@ test("P5 no document still forbids the implementing Goldfish from creating tests
   }
 });
 
-test("RED mirror: the checkers fail on the pre-fix and a split-dispatch module", () => {
+rawTest("RED mirror: the checkers fail on the pre-fix and a split-dispatch module", () => {
   const preFix =
     "## Optional module: BUGFIX briefing Write a failing repro test, run it RED, then fix and keep the test.";
   const splitFirst =

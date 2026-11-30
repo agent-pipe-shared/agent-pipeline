@@ -41,7 +41,10 @@ import { START_PREFLIGHT_SCRIPT } from "../guard/constants.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, "..", "..", "..", "..");
 const SCRATCH = join(REPO, "scratch");
-const TEMPLATE = join(REPO, "templates", "prompts", "goldfish-task.md");
+// An installed plugin copy has no repository-root templates/; its vendored template is the shipped one.
+const TEMPLATE = existsSync(join(REPO, "templates", "prompts", "goldfish-task.md"))
+  ? join(REPO, "templates", "prompts", "goldfish-task.md")
+  : join(REPO, "plugins", "pipeline-core", "templates", "prompts", "goldfish-task.md");
 const AGENT = join(REPO, "plugins", "pipeline-core", "agents", "goldfish-implementor.md");
 const HOOKS_JSON = join(REPO, "plugins", "pipeline-core", "hooks", "hooks.json");
 const AGENT_TYPE = "pipeline-core:goldfish-implementor";

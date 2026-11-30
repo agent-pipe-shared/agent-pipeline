@@ -124,7 +124,12 @@ test("C: a scan never generates or edits ignore files and cannot take scanner co
   } finally { cleanup(); }
 });
 
-test("C: shipped scanner config has no secret-prefix whitelist, stopwords, global or regex allowlist", () => {
+// The case compares the repository-root scanner config with the shipped one; an installed plugin copy resolves only the shipped file.
+const SHIPPED_SCANNER_CONFIG = join(repoRoot, "plugins/pipeline-core/config/security/gitleaks-default.toml");
+const scannerConfigSkip = resolveGitleaksConfigPath() === SHIPPED_SCANNER_CONFIG
+  ? "source-checkout-only pin; not runnable in an installed plugin copy (missing: the repository-root scanner config; only the shipped plugins/pipeline-core/config/security/gitleaks-default.toml resolves)"
+  : false;
+test("C: shipped scanner config has no secret-prefix whitelist, stopwords, global or regex allowlist", { skip: scannerConfigSkip }, () => {
   for (const p of [resolveGitleaksConfigPath(), join(repoRoot, "plugins/pipeline-core/config/security/gitleaks-default.toml")]) {
     // Restated 2026-10-23 (QG-04, K141-FULL-VERIFY-RED-CLASSIFY; PO decision 2026-10-23 row 13 / K98, commit 0386004d3): the one
     // sanctioned global allowlist is the exact `scratch/clones` path exclusion below. It is removed byte-for-byte before the checks, so any

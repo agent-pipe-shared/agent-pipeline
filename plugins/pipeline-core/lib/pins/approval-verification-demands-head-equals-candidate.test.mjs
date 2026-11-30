@@ -133,7 +133,9 @@ test('AC-114-g (RED proof): the assertions can fail against a scratch mirror tha
 const linux = process.platform === 'linux';
 for (const file of ['design-workflow-candidate-binding.test.mjs', 'design-workflow-candidate-binding-codex.test.mjs']) {
   test(`AC-114-h: full-package behaviour (HEAD past the candidate verifies relaxed, refuses strict) -- ${file}`, { skip: linux ? false : HOST_LIMIT }, () => {
-    const run = spawnSync(process.execPath, ['--test', join(LIB, file)], { encoding: 'utf8', timeout: 120000 });
+    // NODE_TEST_CONTEXT is set when this pin itself runs under `node --test`; a child that inherits it refuses to run ("run() is being called recursively").
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== 'NODE_TEST_CONTEXT'));
+    const run = spawnSync(process.execPath, ['--test', join(LIB, file)], { encoding: 'utf8', timeout: 120000, env });
     const out = `${run.stdout}${run.stderr}`;
     assert.equal(run.status, 0, out.slice(-600));
     assert.match(out, /ℹ fail 0/);

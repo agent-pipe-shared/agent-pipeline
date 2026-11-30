@@ -9,7 +9,7 @@
 //   P3 the Claude spawn entry carries `model` (the fill result's model when it has one, else the --model-id the briefing's slot was filled with)
 //   P4 the printed note says to issue every launch in ONE message
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -23,6 +23,7 @@ const repoRoot = resolve(here, "..", "..", "..", "..");
 const pluginRoot = resolve(here, "..", "..");
 const TEMPLATE = readFileSync(join(pluginRoot, "templates", "prompts", "critic-review.md"), "utf8");
 const AGENT = readFileSync(join(pluginRoot, "agents", "critic.md"), "utf8");
+const HASH_FILLER = existsSync(join(repoRoot, "VERSION")) ? "VERSION" : "plugins/pipeline-core/lib/guard/shell-grammar.mjs";
 const BASE = "a".repeat(40), HEAD = "b".repeat(40);
 
 const briefing = () => renderCriticBriefings({
@@ -34,7 +35,8 @@ function suggestedCommands(text) {
   return [...text.matchAll(/`([^`\n]+)`/gu)].map((match) => match[1].trim())
     .filter((span) => /^(?:git|sha256sum)\s/u.test(span))
     // The grammar admits a hash command only over an existing file, so the filler is a file every checkout has.
-    .map((span) => span.replace(/<[a-z-]+>/gu, span.startsWith("sha256sum") ? "VERSION" : "HEAD").replace(/\{\{[^}]*\}\}/gu, "HEAD"));
+    // An installed plugin copy has no repository-root VERSION; the shipped grammar module is a file every copy has.
+    .map((span) => span.replace(/<[a-z-]+>/gu, span.startsWith("sha256sum") ? HASH_FILLER : "HEAD").replace(/\{\{[^}]*\}\}/gu, "HEAD"));
 }
 
 for (const [label, source] of [["rendered briefing", briefing()], ["agent definition", AGENT]]) {

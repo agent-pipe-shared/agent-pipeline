@@ -26,7 +26,9 @@
  * Real module, real directories under scratch/r6c-fixtures.
  */
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test as rawTest } from 'node:test';
+import { gatedTestFunction, sourceCheckoutGate } from './source-checkout-gate.mjs';
+let test = rawTest;
 import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync, readdirSync, readFileSync, symlinkSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
@@ -241,6 +243,8 @@ const SOURCE_REFUSED = (root, label = 'case') => {
   assert.equal(r.identityMode, undefined, label);
 };
 
+// The S4x cases copy the real identity files of the repository; an installed plugin copy has no root project/pipeline.json.
+test = gatedTestFunction(sourceCheckoutGate(repository, ['project/pipeline.json', '.claude-plugin/marketplace.json']), rawTest);
 test('S4x the real identity files of this repository resolve in a root with an arbitrary name, typed source-checkout', () => {
   const root = sourceFixture('machine-two-checkout');
   const r = read(root);
@@ -334,6 +338,7 @@ test('S4x a symbolic-link marketplace file is refused PCI-ALIAS-REFUSED',
     SOURCE_REFUSED(root);
   });
 
+test = rawTest;
 test('S5 no calibration file is refused PCI-CALIBRATION-MISSING', () => {
   const r = read(fixture());
   assert.equal(r.status, 'unavailable');

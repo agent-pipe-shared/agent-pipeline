@@ -56,19 +56,19 @@ const real = {
   threshold: dispatchCheckpointThreshold,
 };
 
-test("P1/P2 cap = min(briefed, maxTurns - 15); checkpoint = ceil(0.8 x effective cap)", () => {
+rawTest("P1/P2 cap = min(briefed, maxTurns - 15); checkpoint = ceil(0.8 x effective cap)", () => {
   assertCapContract(real);
   for (let cap = 1; cap <= 200; cap += 1) {
     assert.equal(dispatchCheckpointThreshold(cap), Math.ceil(0.8 * cap), `threshold for cap ${cap}`);
   }
 });
 
-test("RED: a mutant without the maxTurns clamp fails the cap contract", () => {
+rawTest("RED: a mutant without the maxTurns clamp fails the cap contract", () => {
   const unclamped = { effective: (base) => base, threshold: dispatchCheckpointThreshold };
   assert.throws(() => assertCapContract(unclamped), assert.AssertionError);
 });
 
-test("RED: a mutant computing the checkpoint on the briefed cap fails the contract", () => {
+rawTest("RED: a mutant computing the checkpoint on the briefed cap fails the contract", () => {
   const briefedBased = {
     effective: effectiveDispatchBaseCap,
     threshold: (cap) => dispatchCheckpointThreshold(cap === 35 ? 45 : cap),
@@ -76,13 +76,13 @@ test("RED: a mutant computing the checkpoint on the briefed cap fails the contra
   assert.throws(() => assertCapContract(briefedBased), assert.AssertionError);
 });
 
-test("P1 the agent definition frontmatter is the maxTurns source (400 / 50 / 400)", () => {
+rawTest("P1 the agent definition frontmatter is the maxTurns source (400 / 50 / 400)", () => {
   assert.equal(readAgentMaxTurns("pipeline-core:goldfish-implementor", PLUGIN_ROOT), 400);
   assert.equal(readAgentMaxTurns("goldfish-mechanic", PLUGIN_ROOT), 50);
   assert.equal(readAgentMaxTurns("pipeline-core:goldfish-deep", PLUGIN_ROOT), 400);
 });
 
-test("P1/P3 the briefing Tool budget line is the briefed base cap; 70 on the implementor binds effective 70 under maxTurns 400", () => {
+rawTest("P1/P3 the briefing Tool budget line is the briefed base cap; 70 on the implementor binds effective 70 under maxTurns 400", () => {
   const maxTurns = readAgentMaxTurns("pipeline-core:goldfish-implementor", PLUGIN_ROOT);
   const binding = bindDispatchBudget({ prompt: briefing(70), maxTurns, applicable: true });
   assert.equal(binding.status, "prepared");
@@ -95,7 +95,7 @@ test("P1/P3 the briefing Tool budget line is the briefed base cap; 70 on the imp
   assert.equal(within.tierLimited, false);
 });
 
-test("P3 the hook stops a 45-briefed implementor after 35 working calls, not at the briefed 45", () => {
+rawTest("P3 the hook stops a 45-briefed implementor after 35 working calls, not at the briefed 45", () => {
   const input = { maxTurns: 50, baseCalls: 45, isClosingAct: false };
   assert.deepEqual(decideDispatchBudgetCall({ ...input, currentCount: 34 }), { allowed: true, decision: "working", nextCount: 35, workingCap: 35 });
   const stop = decideDispatchBudgetCall({ ...input, currentCount: 35 });
@@ -106,7 +106,7 @@ test("P3 the hook stops a 45-briefed implementor after 35 working calls, not at 
   assert.equal(closing.decision, "closing", "the closing allowance sits on top of the effective cap");
 });
 
-test("P2/P3 the checkpoint notice fires at call 28 of 35 (not 36), and repeats on the last working calls", () => {
+rawTest("P2/P3 the checkpoint notice fires at call 28 of 35 (not 36), and repeats on the last working calls", () => {
   const at = (nextCount) => dispatchCheckpointDecision({ workingCap: 35, nextCount }).notice;
   assert.equal(at(27), false);
   assert.equal(at(28), true);

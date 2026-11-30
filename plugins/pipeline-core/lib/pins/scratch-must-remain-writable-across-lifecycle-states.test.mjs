@@ -17,6 +17,7 @@ import test from "node:test";
 import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { sourceCheckoutGate } from "./source-checkout-gate.mjs";
 
 import { evaluateLifecycleReadyGuard } from "../../hooks/guard-lifecycle-ready.mjs";
 import { GATE_STRENGTH_PATHS, gateStrengthRuleFor } from "../../hooks/guard-gate-strength.mjs";
@@ -215,7 +216,9 @@ test("AC-247 point 4c: directory symlink into protected source is refused", (t) 
   assert.equal(isPhysicalScratchTarget("scratch/dir/new.md", { rootDir: root, liveRoots: [] }), false);
 });
 
-test("AC-247 point 5: inert nested hook/test/config snapshots are ordinary scratch for the test-path rules; real surfaces and live plugins under scratch stay protected", (t) => {
+// The protected test-path rules are read from the repository's project/guard-config.json, which an installed plugin copy does not carry.
+const guardConfigGate = sourceCheckoutGate(REPO, ["project/guard-config.json"]);
+test("AC-247 point 5: inert nested hook/test/config snapshots are ordinary scratch for the test-path rules; real surfaces and live plugins under scratch stay protected", { skip: guardConfigGate.skip }, (t) => {
   const root = fixture(t);
   const { rules } = loadProtectedTestPathRules({ rootDir: REPO });
   assert.ok(rules.length > 0);

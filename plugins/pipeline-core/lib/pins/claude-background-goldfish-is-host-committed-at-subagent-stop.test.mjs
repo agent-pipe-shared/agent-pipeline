@@ -217,7 +217,9 @@ function buildConsumer(name) {
 
 // The filled goldfish-task template carries the host directive once; the Slice and Write scope lines name the item course.
 function markedPrompt(binding) {
-  const raw = readFileSync(join(REPO_ROOT, "templates/prompts/goldfish-task.md"), "utf8");
+  // An installed plugin copy has no repository-root templates/; its vendored copy is byte-identical (pinned by the goldfish-test-briefs pin P5).
+  const rootTemplate = join(REPO_ROOT, "templates/prompts/goldfish-task.md");
+  const raw = readFileSync(existsSync(rootTemplate) ? rootTemplate : join(REPO_ROOT, "plugins/pipeline-core/templates/prompts/goldfish-task.md"), "utf8");
   const marker = "COPY EVERYTHING BELOW THIS LINE\n-->";
   const at = raw.indexOf(marker);
   assert.ok(at >= 0, "goldfish-task.md copy marker not found");

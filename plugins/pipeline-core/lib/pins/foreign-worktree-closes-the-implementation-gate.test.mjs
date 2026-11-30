@@ -8,6 +8,7 @@ import {readFileSync,existsSync,mkdirSync,writeFileSync,rmSync,mkdtempSync} from
 import {join,dirname} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
+import {sourceCheckoutGate} from './source-checkout-gate.mjs';
 import {readDesignWorkflowPackageV2FromRepository} from '../design-workflow-package-v2.mjs';
 import {resolvePoGateRepositoryTopology} from '../po-gate-authority.mjs';
 
@@ -37,7 +38,9 @@ test('AC1 reader (RED today): the original cause of a git failure is retained as
     'underlying cause lost: fix needed in lib/codex-advisor-binding-diagnostic.mjs (causes enum + causeOf) and the catch in lib/design-workflow-package-v2.mjs readDesignWorkflowPackageV2FromRepository');
 });
 
-test('AC2 typed environment condition: an unresolvable registered worktree throws DWP2-ENVIRONMENT-UNAVAILABLE / foreign-worktree',()=>{
+// resolvePoGateRepositoryTopology lstat-s <root>/.git; an installed plugin copy has no enclosing checkout.
+const gitGate=sourceCheckoutGate(repoRoot,['.git']);
+test('AC2 typed environment condition: an unresolvable registered worktree throws DWP2-ENVIRONMENT-UNAVAILABLE / foreign-worktree',{skip:gitGate.skip},()=>{
   const git=args=>{
     const a=args.join(' ');
     if(a==='rev-parse --show-toplevel')return repoRoot+'\n';
@@ -153,13 +156,13 @@ const topologyGit=(primaryRoot,foreignRoot)=>args=>{
   const h='a'.repeat(40);
   return `worktree ${primaryRoot}\0HEAD ${h}\0branch refs/heads/main\0\0worktree ${foreignRoot}\0HEAD ${h}\0branch refs/heads/other\0\0`;
 };
-test('AC2 primary root (F4): a failure resolving the PRIMARY worktree is its own typed error, not foreign-worktree, with the original error kept',()=>{
+test('AC2 primary root (F4): a failure resolving the PRIMARY worktree is its own typed error, not foreign-worktree, with the original error kept',{skip:gitGate.skip},()=>{
   const gone=join(repoRoot,'scratch','foreign-worktree-pin-primary-gone');
   const git=topologyGit(gone,repoRoot);
   assert.throws(()=>resolvePoGateRepositoryTopology(repoRoot,{spawn:(_c,args)=>({status:0,stdout:git(args)})}),
     e=>e.code==='PO-GATE-PRIMARY-ROOT-UNAVAILABLE'&&e.cause!=='foreign-worktree'&&e.underlyingError instanceof Error);
 });
-test('AC2 foreign root (F4): a non-primary registered worktree failure keeps the original error alongside the closed foreign-worktree cause',()=>{
+test('AC2 foreign root (F4): a non-primary registered worktree failure keeps the original error alongside the closed foreign-worktree cause',{skip:gitGate.skip},()=>{
   const git=topologyGit(repoRoot,join(repoRoot,'scratch','foreign-worktree-pin-gone-2'));
   assert.throws(()=>resolvePoGateRepositoryTopology(repoRoot,{spawn:(_c,args)=>({status:0,stdout:git(args)})}),
     e=>e.code==='DWP2-ENVIRONMENT-UNAVAILABLE'&&e.cause==='foreign-worktree'&&e.underlyingError instanceof Error);

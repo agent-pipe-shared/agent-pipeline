@@ -174,7 +174,9 @@ test("F4: the Antigravity design-readiness bootstrap is retired with a typed ref
 test("F7: every Dispatch trailer example in the agent obligations is admitted and the design (elephant) form is documented", async () => {
   const { finishedCommitMessageFindings } = await import(
     pathToFileURL(join(REPO, "plugins/pipeline-core/lib/commit-message-policy.mjs")).href);
-  const text = readFileSync(join(REPO, "templates/prompts/agent-obligations.md"), "utf8");
+  // An installed plugin copy has no repository-root templates/; its vendored copy carries the same obligations text.
+  const rootObligations = join(REPO, "templates/prompts/agent-obligations.md");
+  const text = readFileSync(existsSync(rootObligations) ? rootObligations : join(REPO, "plugins/pipeline-core/templates/prompts/agent-obligations.md"), "utf8");
   assert.equal(text.includes("Dispatch: design (elephant)"), true, "the admitted design-trailer form (AC-205, PO decision 2026-10-16 #12) must be documented");
   const examples = [...text.matchAll(/`Dispatch:[ \t]+([^`\n]+)`/gu)]
     // Evidence-bound bindings (administrative, generated, signed integration) are admitted only with their own

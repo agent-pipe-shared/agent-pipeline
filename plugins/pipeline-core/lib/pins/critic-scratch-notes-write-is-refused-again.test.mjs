@@ -19,6 +19,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { sourceCheckoutGate } from "./source-checkout-gate.mjs";
 
 import { persistPendingDispatchBudgetBindings, readAgentMaxTurns } from "../dispatch-budget-binding.mjs";
 import { dispatchBudgetBinding, dispatchBudgetLineForRole } from "../dispatch-policy.mjs";
@@ -215,14 +216,16 @@ const CRITIC_TEXTS = [
 const RANDOMNESS_INSTRUCTION = /openssl|urandom|rand\s+-hex|CSPRNG|random[- ]hex|\$RANDOM|uuidgen|mktemp/iu;
 const readText = (rel) => readFileSync(join(REPO_ROOT, ...rel.split("/")), "utf8").replace(/\s+/gu, " ");
 
+// The repository-root template is absent in an installed plugin copy; the vendored template and the agent definition still run there.
+const relGate = (rel) => sourceCheckoutGate(REPO_ROOT, [rel]);
 for (const rel of CRITIC_TEXTS) {
-  test(`randomness: ${rel} carries no random-name or openssl instruction`, () => {
+  test(`randomness: ${rel} carries no random-name or openssl instruction`, { skip: relGate(rel).skip }, () => {
     const text = readText(rel);
     assert.doesNotMatch(text, RANDOMNESS_INSTRUCTION, "a Critic must never be told to draw a random scratch suffix");
     assert.doesNotMatch(text, /<random-hex>|<random>/iu);
   });
 
-  test(`randomness: ${rel} names the Write/Edit route, the guard-allocated target and the unavailable-persistence fallback`, () => {
+  test(`randomness: ${rel} names the Write/Edit route, the guard-allocated target and the unavailable-persistence fallback`, { skip: relGate(rel).skip }, () => {
     const text = readText(rel);
     assert.match(text, /scratch\/dispatch\/critic-<authenticated-native-agent-id>\/critic-notes\.md/u);
     assert.match(text, /Write\/Edit only; no Bash notes or random-name command/u);
@@ -231,14 +234,14 @@ for (const rel of CRITIC_TEXTS) {
   });
 }
 
-test("randomness: the canonical and vendored Critic templates carry the identical scratchpad paragraph", () => {
+test("randomness: the canonical and vendored Critic templates carry the identical scratchpad paragraph", { skip: relGate(CRITIC_TEXTS[0]).skip }, () => {
   const paragraph = (rel) => /\*\*Scratchpad isolation[\s\S]*?native Windows behavior\./u.exec(readText(rel))?.[0];
   const canonical = paragraph(CRITIC_TEXTS[0]);
   assert.ok(canonical, "the scratchpad isolation paragraph must be present");
   assert.equal(paragraph(CRITIC_TEXTS[1]), canonical);
 });
 
-test("randomness: the detector is meaningful, a template carrying the old openssl instruction is caught (RED mirror)", () => {
+test("randomness: the detector is meaningful, a template carrying the old openssl instruction is caught (RED mirror)", { skip: relGate(CRITIC_TEXTS[0]).skip }, () => {
   const mutant = `${readText(CRITIC_TEXTS[0])} Create scratch/dispatch/<codename>-<random-hex>/ with at least 8 hex characters from a CSPRNG (e.g. openssl rand -hex 4).`;
   assert.match(mutant, RANDOMNESS_INSTRUCTION);
   assert.match(mutant, /<random-hex>/u);

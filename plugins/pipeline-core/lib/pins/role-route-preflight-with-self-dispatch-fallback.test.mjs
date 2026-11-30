@@ -44,7 +44,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import rawTest from "node:test";
-import { gatedTestFunction, sourceCheckoutGate } from "./source-checkout-gate.mjs";
+import { sourceCheckoutGate } from "./source-checkout-gate.mjs";
 
 import { evaluateRoleRoutePreflight } from "../role-route-preflight.mjs";
 import { registeredFunctionalTaskRoutes } from "../model-role-route-source.mjs";
@@ -63,9 +63,10 @@ import { createReceiptFromDisk, main as receiptProducerMain } from "../../script
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
 const pluginRoot = resolve(repoRoot, "plugins", "pipeline-core");
-// The fallback cases build prompts from the repository-root templates and compare the enclosing checkout's HEAD; an installed plugin copy has neither.
-const fileGate = sourceCheckoutGate(repoRoot, [".git", "templates/prompts/critic-review.md", "templates/prompts/goldfish-task.md"]);
-const test = gatedTestFunction(fileGate, rawTest);
+// The fallback cases build prompts from the repository-root templates; an installed plugin copy has the byte-identical vendored copies under the plugin root (point 6 pins that), so the prompt source falls back to them and every case runs installed.
+const rootTemplateGate = sourceCheckoutGate(repoRoot, ["templates/prompts/critic-review.md", "templates/prompts/goldfish-task.md"]);
+const templateBase = rootTemplateGate.ok ? repoRoot : pluginRoot;
+const test = rawTest;
 const digest = (char) => char.repeat(64);
 const observed = (kind, evidenceSha256 = digest("a")) => ({ kind, evidenceSha256, hookRecordedStart: true, hookRecordedTerminal: true });
 const ROLES = ["advisor", "critic", "goldfish.implement", "goldfish.mechanic", "goldfish.deep", "readiness", "plan-verifier"];
@@ -126,7 +127,7 @@ test.after(() => {
 });
 
 function templateBody(relativePath) {
-  const raw = readFileSync(join(pluginRoot, "..", "..", relativePath), "utf8");
+  const raw = readFileSync(join(templateBase, relativePath), "utf8");
   const marker = "COPY EVERYTHING BELOW THIS LINE\n-->";
   const index = raw.indexOf(marker);
   assert.ok(index >= 0, `${relativePath}: copy marker`);
@@ -138,8 +139,8 @@ function templateBody(relativePath) {
 }
 const PROMPTS = {
   "consult-advisor": "Inspect input.txt with model codex; Ruleset-SHA: 0f38b425.",
-  critic: fileGate.ok ? templateBody("templates/prompts/critic-review.md") : "",
-  "goldfish-implementor": fileGate.ok ? templateBody("templates/prompts/goldfish-task.md") : "",
+  critic: templateBody("templates/prompts/critic-review.md"),
+  "goldfish-implementor": templateBody("templates/prompts/goldfish-task.md"),
 };
 const packetFor = (role, index) => ({
   schema: ROLE_DISPATCH_REQUEST_SCHEMA, dispatchId: `fallback-${index}`, transport: "direct",

@@ -30,6 +30,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { sourceCheckoutGate } from "./source-checkout-gate.mjs";
 
 import { makeFixture, state } from "../architecture-prospective-materialization.fixture.mjs";
 import { assessWindowsPrivatePath, evaluateWindowsPrivateState } from "../windows-private-state.mjs";
@@ -187,7 +188,8 @@ test("AC-270 P2 RED: a scratch mirror of the helper that skips hardening leaves 
 
 // ---- P4: consumer mapping --------------------------------------------------------------------------------------------
 
-test("AC-270 P4: the helper imports only the existing adapter (no second policy) and an existing fixture suite adopts it", () => {
+const suitesGate = sourceCheckoutGate(REPO_ROOT, ["harness/verify-suites.json"]);
+test("AC-270 P4: the helper imports only the existing adapter (no second policy) and an existing fixture suite adopts it", { skip: suitesGate.skip }, () => {
   const helper = readFileSync(HELPER_PATH, "utf8");
   assert.match(helper, /from "\.\/windows-private-state\.mjs"/);
   assert.doesNotMatch(helper, /allowSystem|acceptSystem|SYSTEM|Administrators/i, "the helper must not carry its own principal allowance");

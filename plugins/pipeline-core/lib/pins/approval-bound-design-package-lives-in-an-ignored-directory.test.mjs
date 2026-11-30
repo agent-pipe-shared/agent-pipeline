@@ -14,6 +14,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { sourceCheckoutGate } from "./source-checkout-gate.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, "..", "..", "..", "..");
@@ -101,7 +102,8 @@ test("point 4 (lister): bound-path status flags ignored and untracked paths and 
 });
 
 // Acceptance for proposal points 3 and 4: both hold on the current source.
-test("point 3: ADR-0063 states machine-regenerated means regenerable from tracked inputs / digest-bound artifacts are not eligible for evidence/", () => {
+const adrGate = sourceCheckoutGate(REPO, ["docs/adr/0063-repository-directory-contract.md"]);
+test("point 3: ADR-0063 states machine-regenerated means regenerable from tracked inputs / digest-bound artifacts are not eligible for evidence/", { skip: adrGate.skip }, () => {
   const adr = readFileSync(join(REPO, "docs", "adr", "0063-repository-directory-contract.md"), "utf8");
   assert.match(adr, /bit-for-bit|digest-bound|bound by digest/iu,
     "ADR-0063 never says that a digest-bound artifact is ineligible for the ignored root evidence/");
@@ -134,7 +136,8 @@ const ROUTE_RECEIPT = "specs/feature/review/design-review-receipt-1.json";
 async function routeFixture(t, { ignored = null } = {}) {
   const gate = await import("../po-gate-authority.mjs");
   const { createDesignReviewReceipt } = await import("../design-review-receipt.mjs");
-  const { run } = await import("../../../../harness/scripts/pipeline-state.mjs");
+  // harness/scripts/pipeline-state.mjs is a re-export shim of this same module; importing it directly also runs in an installed plugin copy.
+  const { run } = await import("../../scripts/pipeline-state.mjs");
   mkdirSync(join(REPO, "scratch"), { recursive: true });
   const base = mkdtempSync(join(REPO, "scratch", "alf-c-p2-02c-"));
   t.after(() => rmSync(base, { recursive: true, force: true }));
@@ -340,7 +343,8 @@ test("[entry gate] the collector runs every check, turns a throwing reader into 
 // ignored. Containment: the fixture `git init`s its own root before any other git call, and every git
 // call (the test's own and the wrapper handed to the production code, whose cleanGitEnv strips GIT_*)
 // carries GIT_CEILING_DIRECTORIES set to the fixture's parent so discovery can never climb out of it.
-test("[AC-113 point 1] the output prefix the inspection derives is a tracked home that git does not ignore; the root evidence/ control is ignored", async (t) => {
+const ignoreGate = sourceCheckoutGate(REPO, [".gitignore"]);
+test("[AC-113 point 1] the output prefix the inspection derives is a tracked home that git does not ignore; the root evidence/ control is ignored", { skip: ignoreGate.skip }, async (t) => {
   const { inspectDesignCourseSubmission } = await import("../../scripts/design-course-session.mjs");
   mkdirSync(join(REPO, "scratch"), { recursive: true });
   const parent = realpathSync(join(REPO, "scratch"));

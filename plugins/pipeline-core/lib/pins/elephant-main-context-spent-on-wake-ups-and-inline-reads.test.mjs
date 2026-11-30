@@ -71,7 +71,7 @@ const PAIRS = {
   },
 };
 
-test("the pin covers exactly the causes the measurement tool reports", () => {
+rawTest("the pin covers exactly the causes the measurement tool reports", () => {
   assert.deepEqual(Object.keys(PAIRS), CAUSES);
   assert.deepEqual(Object.keys(classifyTranscript("").causes), CAUSES);
 });
@@ -95,7 +95,7 @@ for (const key of CAUSES) {
   });
 }
 
-test("delegationCost: a single-action dispatch is measured as costlier than the inline read", () => {
+rawTest("delegationCost: a single-action dispatch is measured as costlier than the inline read", () => {
   const { delegationCost } = classifyTranscript(PAIRS.delegationCost.before.join("\n")).causes;
   assert.equal(delegationCost.costlierThanInline, true);
   assert.ok(delegationCost.costRatio > 1);

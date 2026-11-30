@@ -73,7 +73,7 @@ function checkRegistry(v) {
   assert.deepEqual(rows[0].caseCompletion?.caseIds, CASE_IDS);
 }
 
-test("P1 grammar file is a never-liftable kernel path", () => checkKernel());
+rawTest("P1 grammar file is a never-liftable kernel path", () => checkKernel());
 test("P2 exactly one capability (claude-hook-safety) places the grammar with its three tests", () => checkInventory(live()));
 test("P3 architecture map contract and guard-split-map ownership", () => checkMapAndSplit(live()));
 test("P4 verify-suites registers the placement suite exactly once with RGCP001-RGCP004", () => checkRegistry(live()));
@@ -115,7 +115,7 @@ test("RED P4 missing, duplicated or mismatched suite registration is detected", 
 // QG-04: the previous RED P1 body filtered the grammar out of the list and then asserted the filtered list
 // no longer included it; it never called checkKernel and could not fail. Replaced by two cases that drive
 // checkKernel itself with mutated input.
-test("RED P1 a path list without the grammar is detected", () => {
+rawTest("RED P1 a path list without the grammar is detected", () => {
   // (a) the declared list lacks the grammar: the membership half throws
   assert.throws(() => checkKernel({ paths: NEVER_LIFTABLE_KERNEL_PATHS.filter((p) => p !== GRAMMAR) }), /NEVER_LIFTABLE_KERNEL_PATHS/);
   // (b) a target outside the kernel set passes membership once listed, but the real predicate refuses it

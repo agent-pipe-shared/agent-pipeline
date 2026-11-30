@@ -15,6 +15,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { sourceCheckoutGate } from "./source-checkout-gate.mjs";
 import { inspectArchitectureDesignDraft } from "../architecture-design.mjs";
 import { initialGreenfieldMapTargets } from "../architecture-map-scaffold.mjs";
 import { ARCHITECTURE_ENTRY_SCOPE, inspectArchitectureEntryReadiness } from "../architecture-entry-readiness.mjs";
@@ -179,7 +180,9 @@ test("under a PO deferral the guard defers to the library entry verdict for the 
   assert.match(blocked.stderr, /GUARD-ARCHITECTURE-FITNESS-NON-GREEN/u);
 });
 
-test("the guard feeds the fitness evaluator the same touchedContracts as the library (lib/guard/entry-gates.mjs architectureFitnessAuthorityVerdict re-derives with isContractPath, lib/architecture-entry-readiness.mjs inspectArchitectureEntryReadiness uses its own regex)", () => {
+// These cases read the repository's own architecture map and docs/adr through repoRoot; an installed plugin copy has neither.
+const mapGate = sourceCheckoutGate(repoRoot, ["architecture/map/index.md", "docs/adr"]);
+test("the guard feeds the fitness evaluator the same touchedContracts as the library (lib/guard/entry-gates.mjs architectureFitnessAuthorityVerdict re-derives with isContractPath, lib/architecture-entry-readiness.mjs inspectArchitectureEntryReadiness uses its own regex)", { skip: mapGate.skip }, () => {
   let guardTouched; let libraryTouched;
   architectureFitnessAuthorityVerdict(repoRoot, COMMAND, guardDeps({ evaluateArchitectureFitnessFn: (input) => { guardTouched = input.touchedContracts; return { overallStatus: "pass", outcomes: tenOutcomes(false) }; } }));
   inspectArchitectureEntryReadiness({ rootDir: repoRoot, planningSurface: SURFACE, deps: {
@@ -322,7 +325,7 @@ const e2eGuard = (fitness, readiness) => architectureFitnessAuthorityVerdict(rep
   activeFeaturePlanningSurfaceFn: () => E2E_SURFACE, evaluateArchitectureFitnessFn: () => fitness,
   inspectArchitectureEntryReadinessFn: () => readiness }));
 
-test("end-to-end brownfield entry: approved-scoped adoption with the class 9 scope union, map and docs/adr present, class 10 unavailable -> guard verdict null and readiness ready", () => {
+test("end-to-end brownfield entry: approved-scoped adoption with the class 9 scope union, map and docs/adr present, class 10 unavailable -> guard verdict null and readiness ready", { skip: mapGate.skip }, () => {
   const scope = withClass9RequiredScope([ARCHITECTURE_ENTRY_SCOPE]);
   for (const required of CLASS9_REQUIRED_SCOPE) assert.ok(scope.includes(required), `scope carries ${required}`);
   const fitness = e2eFitness("pass");
@@ -335,7 +338,7 @@ test("end-to-end brownfield entry: approved-scoped adoption with the class 9 sco
   assert.equal(e2eGuard(fitness, readiness), null, "the guard admits the transition on the identical projection");
 });
 
-test("end-to-end brownfield entry: class 9 inputs missing from the adoption scope still deny (class 9 is never downgraded to report-only)", () => {
+test("end-to-end brownfield entry: class 9 inputs missing from the adoption scope still deny (class 9 is never downgraded to report-only)", { skip: mapGate.skip }, () => {
   const given = [ARCHITECTURE_ENTRY_SCOPE];
   const unioned = withClass9RequiredScope(given);
   assert.notDeepEqual(unioned, given, "the bare scope lacks the class 9 inputs; the union adds them");

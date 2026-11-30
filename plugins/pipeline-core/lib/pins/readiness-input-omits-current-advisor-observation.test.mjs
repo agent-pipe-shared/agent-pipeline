@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { sourceCheckoutGate } from './source-checkout-gate.mjs';
 import { canonicalJson } from '../codex-sandbox-compatibility.mjs';
 import { createAdvisoryRouteSelection } from '../advisory-route-selection.mjs';
 import { readCurrentReadinessAdvisorObservation, rereadCurrentReadinessAdvisorObservation } from '../codex-readiness-finalization.mjs';
@@ -355,7 +356,8 @@ const HISTORICAL = {
   'design-readiness-c22c1cd2-20260928.json': ['cb6e6371330f6b9a8408e6da35880a72e8ae710aaa5ffbcfb1bf34e0f2c6e00d', 'ready-for-po-review'],
   'design-readiness-f038d96e-20260928d.json': ['926bf9396d3976f42dddb215c7649a9651f0290c42cf6ab3dbfbd8a1c1f6a491', 'ready-for-po-review'],
 };
-test('AC-241 point 5: old not-ready Readiness reports are preserved unchanged and none was converted to ready', () => {
+const historicalGate = sourceCheckoutGate(repoRoot, Object.keys(HISTORICAL).map((file) => `specs/sprint-alfred-epic/evidence/${file}`));
+test('AC-241 point 5: old not-ready Readiness reports are preserved unchanged and none was converted to ready', { skip: historicalGate.skip }, () => {
   const dir = join(repoRoot, 'specs', 'sprint-alfred-epic', 'evidence');
   const reports = Object.entries(HISTORICAL).map(([file, [digest, outcome]]) => {
     const bytes = readFileSync(join(dir, file));

@@ -51,7 +51,7 @@ test("C (template side): a locked index at commit time is retried once, then rep
   assert.equal(hasIndexLockRetryOnce(template.replaceAll("retry once", "retry forever")), false);
 });
 
-test("C (producer side, real module): the producer renders the exact commit step the retry applies to", () => {
+rawTest("C (producer side, real module): the producer renders the exact commit step the retry applies to", () => {
   const flow = createGoldfishCommitCommandFlow({ taskId: "GF-42", type: "fix", scope: "core",
     summary: "pin the closing ceremony", bodyParagraphs: ["Explain why."], paths: ["a.txt"] });
   assert.equal(flow.ok, true);
@@ -63,7 +63,7 @@ test("C (producer side, real module): the producer renders the exact commit step
 // (lib/goldfish-commit-command-flow.mjs, createGoldfishCommitCommandFlow) is render-only by design, so it
 // carries the single retry as part of its rendered contract: each step's machine-readable `onIndexLock`
 // field plus a one-sentence disclaimer rule. (Originally RED/todo: the producer had no index.lock retry.)
-test("C (producer side, literal): producer owns a single index.lock retry", () => {
+rawTest("C (producer side, literal): producer owns a single index.lock retry", () => {
   const flow = createGoldfishCommitCommandFlow({ taskId: "GF-42", type: "fix", scope: "core",
     summary: "pin the closing ceremony", bodyParagraphs: ["Explain why."], paths: ["a.txt"] });
   assert.equal(flow.ok, true);
