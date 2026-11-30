@@ -690,7 +690,7 @@ async function runEntry(argv = process.argv.slice(2)) {
   const environmentReadiness = await observeEnvironmentReadiness();
   const agyStartHint = await observeAgyStartHintField();
   const role = parseRoleArgument(argv);
-  const modelRoleBootstrap = await observeModelRoleBootstrapReadback();
+  const modelRoleBootstrap = await observeModelRoleBootstrapReadback(role);
   return main({
     environmentReadiness,
     agyStartHint,
@@ -732,8 +732,10 @@ function parseRoleArgument(argv) {
  * `model-role-bootstrap.mjs` statically imports this module. Runs only in an active governed repository,
  * with no confirmation callback, so it can only read back. Returns `undefined` when governance is not
  * active (no readback expected) and an `unavailable` marker when the bootstrap cannot run or throws.
+ * C72b X1 follow-up: the parsed `--role` travels along, so a Codex native child (role goldfish or critic, thread id
+ * differing from the root session id) is read back under its own thread identity instead of as a conflict.
  */
-async function observeModelRoleBootstrapReadback() {
+async function observeModelRoleBootstrapReadback(role) {
   try {
     if (observeGovernanceScope({ rootDir: process.cwd() })?.state !== "active") return undefined;
     const { runModelRoleBootstrap } = await import("./model-role-bootstrap.mjs");
@@ -741,6 +743,7 @@ async function observeModelRoleBootstrapReadback() {
       rootDir: process.cwd(),
       runner: resolveActiveRunner({ env: process.env, read: readFileSync }),
       env: process.env,
+      role: role ?? null,
       readOnly: true,
     });
   } catch {
