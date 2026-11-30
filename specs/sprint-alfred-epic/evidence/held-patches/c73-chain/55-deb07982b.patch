@@ -1,0 +1,187 @@
+diff --git a/harness/guard-split-map.json b/harness/guard-split-map.json
+index 40d7c5a49c6241504012f2b4ed4da53d6df7d7a5..1b069dd3791e9107794007c968e63f352f1f5ff8 100644
+--- a/harness/guard-split-map.json
++++ b/harness/guard-split-map.json
+@@ -371,7 +371,6 @@
+     "isIntakeLifecycleScratchWrite": "write-scope",
+     "isBootstrapBindingScratchWrite": "write-scope",
+     "isIntakeLifecycleScratchMkdir": "write-scope",
+-    "onboardingConsentMarkerPath": "write-scope",
+     "bootstrapReceiptDir": "bootstrap-receipt",
+     "lifecycleSubagentIdentity": "bootstrap-receipt",
+     "bootstrapReceiptPath": "bootstrap-receipt",
+diff --git a/plugins/pipeline-core/lib/critic-round.mjs b/plugins/pipeline-core/lib/critic-round.mjs
+index 40351676bcf2cac980e5e32c18cce2f290caeaec..970dd9ceb525453812d750901c1b375dced33938 100644
+--- a/plugins/pipeline-core/lib/critic-round.mjs
++++ b/plugins/pipeline-core/lib/critic-round.mjs
+@@ -21,6 +21,7 @@ import { PACKET_ID, canonicalJson, currentState, packetContext, readJson, sha256
+ import { CRITIC_SOURCE_RETURN_VERDICT_FILE, extractCriticVerdict, issueCriticSourceReturn, readCriticSourceReturn, readCriticSplitSourceReturns } from "./critic-source-return.mjs";
+ import { criticNoRecordRoute } from "./dispatch-budget-notice.mjs";
+ import { releaseCriticPacket } from "./critic-packet-release.mjs";
++import { moveFile } from "./session-authority-registry-part-1.mjs";
+ 
+ export const CRITIC_ROUND_SCHEMA = "pipeline.critic-round.v1";
+ const RUNNERS = new Set(["claude", "codex", "antigravity"]);
+@@ -61,7 +62,8 @@ export function writeRoundState(root, folder, state, { fs = nodeFs } = {}) {
+   // C73 G12b: a reader of a round that another prepare is rewriting never meets a half-written file (that read was CRR-ROUND-INVALID or, in prepare, a silent fresh packet id): temp file, then rename.
+   if (typeof fs.renameSync !== "function") { fs.writeFileSync(path, body, { mode: 0o600 }); return path; }
+   const temp = `${path}.${process.pid}.${Date.now().toString(36)}.tmp`;
+-  try { fs.writeFileSync(temp, body, { mode: 0o600 }); fs.renameSync(temp, path); }
++  // C73 FE1: on the real file system the rename goes through the registry's bounded EPERM/EBUSY/EACCES retry (a Windows reader or scanner holding round.json open is transient); an injected `fs` keeps its own rename.
++  try { fs.writeFileSync(temp, body, { mode: 0o600 }); (fs === nodeFs ? moveFile : fs.renameSync.bind(fs))(temp, path); }
+   catch (error) { try { nodeFs.rmSync(temp, { force: true }); } catch { /* the temp file may never have been created */ } throw error; }
+   return path;
+ }
+diff --git a/plugins/pipeline-core/lib/critic-round.test.mjs b/plugins/pipeline-core/lib/critic-round.test.mjs
+index 976f65ce089403d3f04168e69e79ce4c7193cdd9..875e15fab8de097d33b5b44d2972c246033e083e 100644
+--- a/plugins/pipeline-core/lib/critic-round.test.mjs
++++ b/plugins/pipeline-core/lib/critic-round.test.mjs
+@@ -462,3 +462,66 @@ console.log(JSON.stringify({ mode, bad, reads }));
+     assert.deepEqual(results.filter((r) => r.mode === "read").map((r) => r.bad), [0, 0], JSON.stringify(results));
+   } finally { cleanup(fx); }
+ });
++
++// ---- C73 FE1 (AC-264 closest): the repository-wide prepare lock narrows to the round's own folder; the shared admit request window keeps the repository-wide lock; the round.json rename survives a transient EPERM ----
++const HEX_A = "a".repeat(40), HEX_B = "b".repeat(40), HEX_C = "c".repeat(40);
++const prepareFixture = (fx) => {
++  const options = (base, candidate) => ({ root: fx.root, spec: "docs/x.md", base, candidate, modelId: "claude-sonnet-5-5", effort: "high", routeId: "r", adapter: "a", provider: "p", sessionLabel: "label" });
++  // The preflight of the mock runs `during()` first (the slow, folder-private part), then reaches the point just before the shared admit request is written (the packet-id hook), then stops.
++  const host = (during, reached) => ({ usageRepair: () => "usage", stopped: (_verb, step, info) => ({ status: "stopped", step, code: info.code, reason: info.reason }),
++    prepareCriticDispatch: (_options, deps) => { during?.(); deps.reusePacketId("scratch/critic-briefing/x"); reached?.(); return { status: "stopped", stop: { code: "FE1-STOP" } }; } });
++  return { options, host };
++};
++
++test("C73-FE1 two prepares of DIFFERENT round folders do not wait on each other while the first is still in its preflight; two prepares of the SAME folder still serialize", async () => {
++  const { prepareCriticRound } = await import("../scripts/critic-round-cli.mjs");
++  const fx = fixture();
++  try {
++    const { options, host } = prepareFixture(fx);
++    const deps = { env: { CLAUDECODE: "1" }, roundLockWaitMs: 150 };
++    // A (folder A-B) is in its preflight; B (folder A-C) runs completely meanwhile: not refused, it reaches its own shared-window point.
++    let other = null;
++    const outer = prepareCriticRound(options(HEX_A, HEX_B), deps, host(() => { other = prepareCriticRound(options(HEX_A, HEX_C), deps, host()); }));
++    assert.equal(other.code ?? other.stop?.code, "FE1-STOP", `a prepare of another folder is not refused while the first runs its preflight: ${JSON.stringify(other)}`);
++    assert.equal(outer.stop?.code, "FE1-STOP");
++    // the SAME folder at the same time is refused, naming the running prepare
++    let same = null;
++    prepareCriticRound(options(HEX_A, HEX_B), deps, host(() => { same = prepareCriticRound(options(HEX_A, HEX_B), deps, host()); }));
++    assert.equal(same.code, "CRR-ROUND-BUSY", JSON.stringify(same));
++    assert.match(same.reason, /label/u);
++    assert.deepEqual(readdirSyncOf(join(fx.root, "scratch", "critic-briefing")).filter((name) => existsSync(join(fx.root, "scratch", "critic-briefing", name, "round.lock"))), [], "every lock is released");
++  } finally { cleanup(fx); }
++});
++
++test("C73-FE1 the repository-wide lock stays around the write of the shared admit request: a second prepare of another folder that reaches that point while the first holds it is refused CRR-ROUND-BUSY", async () => {
++  const { prepareCriticRound } = await import("../scripts/critic-round-cli.mjs");
++  const fx = fixture();
++  try {
++    const { options, host } = prepareFixture(fx);
++    const deps = { env: { CLAUDECODE: "1" }, roundLockWaitMs: 150 };
++    let other = null;
++    prepareCriticRound(options(HEX_A, HEX_B), deps, host(undefined, () => { other = prepareCriticRound(options(HEX_A, HEX_C), deps, host()); }));
++    assert.equal(other.code, "CRR-ROUND-BUSY", JSON.stringify(other));
++    assert.match(other.reason, /label/u);
++    // released after the first prepare: the next one passes
++    assert.equal(prepareCriticRound(options(HEX_A, HEX_C), deps, host()).stop?.code, "FE1-STOP");
++  } finally { cleanup(fx); }
++});
++
++test("C73-FE1 writeRoundState retries ONE transient EPERM on the rename onto round.json (the shared retry of the registry), and still fails on a code that is not transient", async () => {
++  const { readRoundState, writeRoundState } = await lib();
++  const { setSessionAuthorityRegistryTestSeam } = await import("./session-authority-registry-part-1.mjs");
++  const { renameSync } = await import("node:fs");
++  const fx = fixture();
++  try {
++    let calls = 0;
++    setSessionAuthorityRegistryTestSeam({ rename: (from, to) => { calls += 1; if (calls === 1) throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" }); return renameSync(from, to); } });
++    writeRoundState(fx.root, "f1", round());
++    assert.equal(calls, 2, "one failed and one successful rename");
++    assert.deepEqual(readRoundState(fx.root, "f1"), round());
++    assert.deepEqual(readdirSyncOf(join(fx.root, "scratch", "critic-briefing", "f1")), ["round.json"], "no temp file is left behind");
++    setSessionAuthorityRegistryTestSeam({ rename: () => { throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }); } });
++    assert.throws(() => writeRoundState(fx.root, "f2", round()), (error) => error.code === "ENOENT");
++    assert.deepEqual(readdirSyncOf(join(fx.root, "scratch", "critic-briefing", "f2")), [], "the temp file of a failed rename is removed");
++  } finally { setSessionAuthorityRegistryTestSeam(undefined); cleanup(fx); }
++});
+diff --git a/plugins/pipeline-core/lib/guard/write-scope.mjs b/plugins/pipeline-core/lib/guard/write-scope.mjs
+index 6984fb8e9a6880583b4c3e4535ed83f5d401f40a..2bceac43abae9f6e5fb84c8ff089c6b5afba87a3 100644
+--- a/plugins/pipeline-core/lib/guard/write-scope.mjs
++++ b/plugins/pipeline-core/lib/guard/write-scope.mjs
+@@ -571,7 +571,3 @@ export function isIntakeLifecycleScratchMkdir(command, root, dependencies = {})
+  * full shape/rationale. The caller (evaluateAfterGrammarAdmission() below) is
+  * the one that gates this on `lifecycleStatus === "bootstrap-binding-required"`.
+  */
+-
+-function onboardingConsentMarkerPath(root, sessionId) {
+-  return join(root, ".claude", `.pipeline-install-consent-${sessionId}.json`);
+-}
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-parallel-stops.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-parallel-stops.test.mjs
+index 1d1fef6db9d7c0b879e547e7ec665be35374cfa1..e0502abcee8701594dcf2d84900e8d631d4c316a 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-parallel-stops.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-parallel-stops.test.mjs
+@@ -110,7 +110,9 @@ function stopChild({ root, tag, others, dir, launchPath, returnedPath, lose = fa
+     + `const admitted=runtime.run(()=>prepareNativeGoldfishHostState({root,runner:'claude',input:launch}));if(admitted.ok!==true)throw new Error('admission '+JSON.stringify(admitted));`
+     + `writeFileSync(join(dir,'admitted-'+tag),'1');wait(join(dir,'go'),120000);`
+     // The stop's own waits keep a long budget; only the wait of the terminal release (read after the record is written) is the short one a busy sibling outlasts.
+-    + `const lockWait=lose?{get budgetMs(){return recorded?2500:60000;},get plantHolderAtTerminalRelease(){if(recorded&&!planted){planted=true;plant();}return undefined;}}:undefined;`
++    // C73 FE1: a stop that does not lose its release gets an explicit generous budget too. Without one every wait of the stop uses a share of the registered stop timeout, a wall-clock bound that three processes contending for the
++    // registry lock can outlast on a loaded machine (the NGPS1 flake); the journey asserts what the stops DO, never how fast, so only the lost release keeps a short wait.
++    + `const lockWait=lose?{get budgetMs(){return recorded?2500:60000;},get plantHolderAtTerminalRelease(){if(recorded&&!planted){planted=true;plant();}return undefined;}}:{budgetMs:60000};`
+     + `result=runtime.run(()=>finalizeNativeGoldfishHostReturn({root,runner:'claude',input:returned},{`
+     + `prepareTerminal:args=>{const done=prepareNativeGoldfishAuthorityTerminal(args);writeFileSync(join(dir,'prepared-'+tag),'1');${waitOthers}${waitForLoss ? "wait(join(dir,'lost-done'),60000);" : ""}return done;},`
+     // With a lost release in the round the siblings commit only after the loss happened: that is what the live run did (the siblings met the drifted namespace afterwards).
+diff --git a/plugins/pipeline-core/scripts/critic-round-cli.mjs b/plugins/pipeline-core/scripts/critic-round-cli.mjs
+index dca39bc8da9dd167cbf4a144e723864f0e664df3..94f47208840fd23d6b2d02ae0c990ef0024aedcc 100644
+--- a/plugins/pipeline-core/scripts/critic-round-cli.mjs
++++ b/plugins/pipeline-core/scripts/critic-round-cli.mjs
+@@ -132,16 +132,32 @@ function deltaRound(options, deps, host) {
+  * (two ranges, or two labels of one range) overwrite each other's request between the write and the admit. One prepare at a time per repository: a second one waits a bounded time and is then refused with CRR-ROUND-BUSY naming
+  * the running one (pid, label, age, wait), never a corrupt round. Real file system only: the in-memory test deps (`deps.mkdir`, `deps.writeFile`) take no lock.
+  */
++const FULL_COMMIT = /^[0-9a-f]{40}$/u;
++/** C73 FE1: the briefing folder a plain range prepare will use (`<base12>-<candidate12>`, as prepare-dispatch.mjs names it), or null when it cannot be told before the preflight (symbolic base, a diagnostic label, a delta round). */
++const predictedFolder = (options) => (options.delta !== true && (options.label === undefined || options.label === null) && FULL_COMMIT.test(String(options.base)) && FULL_COMMIT.test(String(options.candidate)) ? `${options.base.slice(0, 12)}-${options.candidate.slice(0, 12)}` : null);
++
++/**
++ * C73 FE1 (narrowing of the G12b lock): a prepare whose folder is known up front holds only that folder's lock through its preflight and briefing work, so rounds on different folders prepare side by side; the repository-wide lock is taken
++ * only at the point the shared admit request is about to be written (the packet-id hook runs right before it) and held through the admit. Every other prepare (folder unknown, diagnostic label, delta) keeps the repository-wide lock for the whole run.
++ */
+ export function prepareCriticRound(options, deps, host) {
+-  let lock = null;
+-  if (deps.mkdir === undefined && deps.writeFile === undefined && typeof options.root === "string") {
+-    try { lock = acquireRoundLock({ root: options.root, folder: PREPARE_LOCK_FOLDER, holder: `critic-round prepare${options.sessionLabel === undefined ? "" : ` --session-label ${options.sessionLabel}`}`, ...(deps.roundLockWaitMs === undefined ? {} : { waitMs: deps.roundLockWaitMs }) }); }
+-    catch (error) {
+-      // Only a running prepare refuses; a lock that cannot be created at all (unwritable or missing root) leaves the prepare to fail at its own first write, as before.
+-      if (error?.code === "CRR-ROUND-BUSY") return refuse(host, "lock", "prepare", "CRR-ROUND-BUSY", String(error.message), "run the identical command again once the running prepare has finished (it then reuses the packet id of its round)");
+-    }
+-  }
+-  try { return prepareCriticRoundUnlocked(options, deps, host); } finally { lock?.release(); }
++  if (!(deps.mkdir === undefined && deps.writeFile === undefined && typeof options.root === "string")) return prepareCriticRoundUnlocked(options, deps, host);
++  const holder = `critic-round prepare${options.sessionLabel === undefined ? "" : ` --session-label ${options.sessionLabel}`}`;
++  const held = [];
++  const take = (folder) => {
++    try { held.push(acquireRoundLock({ root: options.root, folder, holder, ...(deps.roundLockWaitMs === undefined ? {} : { waitMs: deps.roundLockWaitMs }) })); }
++    catch (error) { if (error?.code === "CRR-ROUND-BUSY") throw error; /* a lock that cannot be created at all (unwritable or missing root) leaves the prepare to fail at its own first write, as before */ }
++  };
++  const folder = predictedFolder(options);
++  try {
++    take(folder ?? PREPARE_LOCK_FOLDER);
++    let shared = folder === null;
++    return prepareCriticRoundUnlocked(options, folder === null ? deps : { ...deps, beforeSharedWrite: () => { if (!shared) { shared = true; take(PREPARE_LOCK_FOLDER); } } }, host);
++  } catch (error) {
++    // Only a running prepare refuses.
++    if (error?.code === "CRR-ROUND-BUSY") return refuse(host, "lock", "prepare", "CRR-ROUND-BUSY", String(error.message), "run the identical command again once the running prepare has finished (it then reuses the packet id of its round)");
++    throw error;
++  } finally { for (const lock of held.reverse()) lock.release(); }
+ }
+ 
+ function prepareCriticRoundUnlocked(options, deps, host) {
+@@ -158,7 +174,7 @@ function prepareCriticRoundUnlocked(options, deps, host) {
+   const fs = fsOf(deps);
+   const earlier = (folder) => { try { return readRoundState(root, folder, { fs }); } catch { return null; } };
+   // The `critic` preparation is reused as it is; the one addition is the hook that hands it the packet id of this folder's earlier round (no fresh packet on a re-run).
+-  const prepared = host.prepareCriticDispatch(options, { ...deps, reusePacketId: (folderPath) => earlier(posix.basename(folderPath))?.packetId ?? null });
++  const prepared = host.prepareCriticDispatch(options, { ...deps, reusePacketId: (folderPath) => { deps.beforeSharedWrite?.(); return earlier(posix.basename(folderPath))?.packetId ?? null; } });
+   if (prepared.status === "commit-required") {
+     const asRound = rerunAsRound(prepared, options, host);
+     return { ...asRound, nextActions: commitNextActions(prepared, commandLine(asRound.rerun.argv)) };

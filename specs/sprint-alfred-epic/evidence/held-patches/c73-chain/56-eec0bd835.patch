@@ -1,0 +1,142 @@
+diff --git a/plugins/pipeline-core/lib/pins/advisor-demand-reuse-has-no-design-course-bound.test.mjs b/plugins/pipeline-core/lib/pins/advisor-demand-reuse-has-no-design-course-bound.test.mjs
+index aa22136acb85ab0e2f097452ed0dc9eb092310d8..03b6b07390d62eda0c0bbb157f636acad4c7b33f 100644
+--- a/plugins/pipeline-core/lib/pins/advisor-demand-reuse-has-no-design-course-bound.test.mjs
++++ b/plugins/pipeline-core/lib/pins/advisor-demand-reuse-has-no-design-course-bound.test.mjs
+@@ -29,6 +29,12 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync
+ import { dirname, join } from "node:path";
+ import { test } from "node:test";
+ import { fileURLToPath, pathToFileURL } from "node:url";
++import { homedir as fe2Home, tmpdir as fe2Tmp } from "node:os";
++import { assertSafeAncestorChain as fe2Safe } from "../verify-suite-private-tmpdir.mjs";
++
++// C73 FE2: the session authority refuses a temp parent with a group/other-writable ancestor (a 1777 /tmp). Verify hands every suite a
++// private TMPDIR; run outside Verify, this pin uses the ambient one when its whole chain is accepted, else the owner-only ~/.pv.
++try { fe2Safe(realpathSync(fe2Tmp())); } catch { const parent = join(realpathSync(fe2Home()), ".pv"); mkdirSync(parent, { recursive: true, mode: 0o700 }); process.env.TMPDIR = parent; }
+ 
+ const here = dirname(fileURLToPath(import.meta.url));
+ const lib = join(here, "..");
+diff --git a/plugins/pipeline-core/lib/pins/advisor-question-contract-and-final-source-binding-conflict.test.mjs b/plugins/pipeline-core/lib/pins/advisor-question-contract-and-final-source-binding-conflict.test.mjs
+index c2e0de2154d36eaa83a8b1623cb980d062fcd766..3d822271c1b8f3270017599e243461597c504e02 100644
+--- a/plugins/pipeline-core/lib/pins/advisor-question-contract-and-final-source-binding-conflict.test.mjs
++++ b/plugins/pipeline-core/lib/pins/advisor-question-contract-and-final-source-binding-conflict.test.mjs
+@@ -17,6 +17,13 @@ import {
+   hashInitialAdvisorQuestion,buildInitialAdvisorQuestion,designAdvisorValueSha256,SOURCE_NAMES,
+ } from '../design-advisor-course.mjs';
+ import {verifyStoredDesignWorkflowPackageSignature,createDesignWorkflowPackageApprovalRequest,verifyDesignWorkflowPackageApproval} from '../design-workflow-approval.mjs';
++import {homedir as fe2Home, tmpdir as fe2Tmp} from 'node:os';
++import {realpathSync as fe2Real} from 'node:fs';
++import {assertSafeAncestorChain as fe2Safe} from '../verify-suite-private-tmpdir.mjs';
++
++// C73 FE2: the session authority refuses a temp parent with a group/other-writable ancestor (a 1777 /tmp). Verify hands every suite a
++// private TMPDIR; run outside Verify, this pin uses the ambient one when its whole chain is accepted, else the owner-only ~/.pv.
++try { fe2Safe(fe2Real(fe2Tmp())); } catch { const parent = join(fe2Real(fe2Home()), '.pv'); mkdirSync(parent, {recursive: true, mode: 0o700}); process.env.TMPDIR = parent; }
+ 
+ const libDir=fileURLToPath(new URL('..',import.meta.url));
+ const repoRoot=fileURLToPath(new URL('../../../../',import.meta.url));
+diff --git a/plugins/pipeline-core/lib/pins/codex-advisor-evidence-fails-after-host-update.test.mjs b/plugins/pipeline-core/lib/pins/codex-advisor-evidence-fails-after-host-update.test.mjs
+index 495ab2fcf1d83b2184bc7e0522a9ad97cf63e8d3..fa718ad048a9845b5f35a3274eecbbf2c23ac41e 100644
+--- a/plugins/pipeline-core/lib/pins/codex-advisor-evidence-fails-after-host-update.test.mjs
++++ b/plugins/pipeline-core/lib/pins/codex-advisor-evidence-fails-after-host-update.test.mjs
+@@ -16,6 +16,14 @@ import {
+   createAdvisorBindingDiagnosticRecorder,projectAdvisorBindingDiagnostic,ADVISOR_BINDING_DIAGNOSTIC_SCHEMA
+ } from '../codex-advisor-binding-diagnostic.mjs';
+ import {verifyCodexAdvisorInitialExecution} from '../codex-advisor-host-store.mjs';
++import {homedir as fe2Home, tmpdir as fe2Tmp} from 'node:os';
++import {mkdirSync as fe2Mkdir, realpathSync as fe2Real} from 'node:fs';
++import {join as fe2Join} from 'node:path';
++import {assertSafeAncestorChain as fe2Safe} from '../verify-suite-private-tmpdir.mjs';
++
++// C73 FE2: the session authority refuses a temp parent with a group/other-writable ancestor (a 1777 /tmp). Verify hands every suite a
++// private TMPDIR; run outside Verify, this pin uses the ambient one when its whole chain is accepted, else the owner-only ~/.pv.
++try { fe2Safe(fe2Real(fe2Tmp())); } catch { const parent = fe2Join(fe2Real(fe2Home()), '.pv'); fe2Mkdir(parent, {recursive: true, mode: 0o700}); process.env.TMPDIR = parent; }
+ 
+ const here=dirname(fileURLToPath(import.meta.url));
+ const lib=join(here,'..');
+diff --git a/plugins/pipeline-core/lib/pins/codex-readiness-private-receipt-omits-output-custody.test.mjs b/plugins/pipeline-core/lib/pins/codex-readiness-private-receipt-omits-output-custody.test.mjs
+index c11b3d0c5c52843f7163cb727cf6d0afd8207e92..e78656074d65883fee81f42b1bd0649c57fd1ed6 100644
+--- a/plugins/pipeline-core/lib/pins/codex-readiness-private-receipt-omits-output-custody.test.mjs
++++ b/plugins/pipeline-core/lib/pins/codex-readiness-private-receipt-omits-output-custody.test.mjs
+@@ -12,6 +12,13 @@ import {canonicalJson} from '../codex-sandbox-compatibility.mjs';
+ import {readinessFixture} from '../codex-readiness-finalization.fixture.mjs';
+ import {runCodexToolFreeDesignReadiness,verifyCodexToolFreeBindingFromSources} from '../codex-tool-free-design-readiness.mjs';
+ import {validateReadinessFinalization,validateReadinessOutputCustody,readFinalizedReadinessObservation} from '../codex-readiness-finalization.mjs';
++import {homedir as fe2Home, tmpdir as fe2Tmp} from 'node:os';
++import {mkdirSync as fe2Mkdir, realpathSync as fe2Real} from 'node:fs';
++import {assertSafeAncestorChain as fe2Safe} from '../verify-suite-private-tmpdir.mjs';
++
++// C73 FE2: the session authority refuses a temp parent with a group/other-writable ancestor (a 1777 /tmp). Verify hands every suite a
++// private TMPDIR; run outside Verify, this pin uses the ambient one when its whole chain is accepted, else the owner-only ~/.pv.
++try { fe2Safe(fe2Real(fe2Tmp())); } catch { const parent = join(fe2Real(fe2Home()), '.pv'); fe2Mkdir(parent, {recursive: true, mode: 0o700}); process.env.TMPDIR = parent; }
+ 
+ const h=c=>c.repeat(64),CAP=8388608,EMPTY=hostDigest(Buffer.alloc(0));
+ const stream=(o={})=>({bytes:100,retainedBytes:100,sha256:h('a'),ended:true,closed:true,errored:false,utf8Verified:true,bounded:true,...o});
+diff --git a/plugins/pipeline-core/lib/pins/codex-readiness-process-root-registration.test.mjs b/plugins/pipeline-core/lib/pins/codex-readiness-process-root-registration.test.mjs
+index 3c664cb3f49228481c528bc7ae1b28c8e6dbcba7..ce6266ed8945d9c82baa42816aa2da283f253ce4 100644
+--- a/plugins/pipeline-core/lib/pins/codex-readiness-process-root-registration.test.mjs
++++ b/plugins/pipeline-core/lib/pins/codex-readiness-process-root-registration.test.mjs
+@@ -16,6 +16,14 @@ import {createHostJournal, createManagedCodexAuthorityProducerPort, hostDigest,
+ import {readNativeManagedInventory} from '../native-managed-authority-support.mjs';
+ import {inspectSignedDescriptorCustodyRepository} from '../worktree-lifecycle.mjs';
+ import {spawnManagedCodexHost} from '../codex-host-process-supervisor.mjs';
++import {homedir as fe2Home, tmpdir as fe2Tmp} from 'node:os';
++import {mkdirSync as fe2Mkdir, realpathSync as fe2Real} from 'node:fs';
++import {join as fe2Join} from 'node:path';
++import {assertSafeAncestorChain as fe2Safe} from '../verify-suite-private-tmpdir.mjs';
++
++// C73 FE2: the session authority refuses a temp parent with a group/other-writable ancestor (a 1777 /tmp). Verify hands every suite a
++// private TMPDIR; run outside Verify, this pin uses the ambient one when its whole chain is accepted, else the owner-only ~/.pv.
++try { fe2Safe(fe2Real(fe2Tmp())); } catch { const parent = fe2Join(fe2Real(fe2Home()), '.pv'); fe2Mkdir(parent, {recursive: true, mode: 0o700}); process.env.TMPDIR = parent; }
+ 
+ const linuxOnly = {skip: process.platform !== 'linux' && 'the readiness host store is Linux-only'};
+ const h = c => c.repeat(64);
+diff --git a/plugins/pipeline-core/lib/pins/lifecycle-inspect-omits-current-plan-spec-digests.test.mjs b/plugins/pipeline-core/lib/pins/lifecycle-inspect-omits-current-plan-spec-digests.test.mjs
+index 15d7f4b309c3fa8ce233e60d7a16eddc58b4f9cc..485cb125c939998a7994a7b7fa79afae9f1a28fe 100644
+--- a/plugins/pipeline-core/lib/pins/lifecycle-inspect-omits-current-plan-spec-digests.test.mjs
++++ b/plugins/pipeline-core/lib/pins/lifecycle-inspect-omits-current-plan-spec-digests.test.mjs
+@@ -32,7 +32,11 @@ import { fileURLToPath } from "node:url";
+ 
+ import { run, statePath as resolveStatePath } from "../../scripts/pipeline-state.mjs";
+ import { createWindowsOwnedAuthorityDirectory } from "../windows-owned-authority-backend.mjs";
+-import { mkdtempTestScratch } from "../test-tmpdir.mjs";
++import { isolateFromStoredOperatorLabel, mkdtempTestScratch } from "../test-tmpdir.mjs";
++
++// C73 FE2: the recovery action asks for the actor (`collect-input`) only while no actor is recorded; a machine that stores an
++// operator label would otherwise answer with the ready command, so this pin runs without the label stored on the host.
++isolateFromStoredOperatorLabel();
+ 
+ const NOW = "2026-08-18T12:00:00.000Z";
+ const PIPELINE_STATE_SCRIPT = fileURLToPath(new URL("../../scripts/pipeline-state.mjs", import.meta.url));
+diff --git a/plugins/pipeline-core/lib/pins/readiness-input-omits-current-advisor-observation.test.mjs b/plugins/pipeline-core/lib/pins/readiness-input-omits-current-advisor-observation.test.mjs
+index e30ac897912250647235febdcbb6f510763aaa92..dccd6147ce14c8dcc39468ee36d4d8277b690888 100644
+--- a/plugins/pipeline-core/lib/pins/readiness-input-omits-current-advisor-observation.test.mjs
++++ b/plugins/pipeline-core/lib/pins/readiness-input-omits-current-advisor-observation.test.mjs
+@@ -26,6 +26,12 @@ import { createNativeInitialAdvisorExecution } from '../native-initial-advisor-e
+ import { loadRunnerProfilesV3Registry } from '../runner-profiles-v3.mjs';
+ import { readDesignReadinessPreparationFromRepository } from '../design-workflow-package-v2.mjs';
+ import { exportCodexDesignAdvisorArtifacts } from '../../scripts/codex-design-advisor-bootstrap.mjs';
++import { homedir as fe2Home, tmpdir as fe2Tmp } from 'node:os';
++import { assertSafeAncestorChain as fe2Safe } from '../verify-suite-private-tmpdir.mjs';
++
++// C73 FE2: the session authority refuses a temp parent with a group/other-writable ancestor (a 1777 /tmp). Verify hands every suite a
++// private TMPDIR; run outside Verify, this pin uses the ambient one when its whole chain is accepted, else the owner-only ~/.pv.
++try { fe2Safe(realpathSync(fe2Tmp())); } catch { const parent = join(realpathSync(fe2Home()), '.pv'); mkdirSync(parent, { recursive: true, mode: 0o700 }); process.env.TMPDIR = parent; }
+ 
+ const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url));
+ const scratchRoot = join(repoRoot, 'scratch');
+diff --git a/plugins/pipeline-core/lib/pins/revised-native-design-cannot-reach-a-new-advisor-course.test.mjs b/plugins/pipeline-core/lib/pins/revised-native-design-cannot-reach-a-new-advisor-course.test.mjs
+index 12b593f147bf7beeb35317b92e455d3d55b57528..5967282c79e609f27d2b3b2aa47adac0dfef9807 100644
+--- a/plugins/pipeline-core/lib/pins/revised-native-design-cannot-reach-a-new-advisor-course.test.mjs
++++ b/plugins/pipeline-core/lib/pins/revised-native-design-cannot-reach-a-new-advisor-course.test.mjs
+@@ -24,6 +24,12 @@ import {advisorHostFixture} from '../codex-advisor-host.fixture.mjs';
+ import {DESIGN_ADVISORY_COURSE_RETIRED} from '../retired-design-codes.mjs';
+ import {createReceiptFromDisk} from '../../scripts/design-review-receipt.mjs';
+ import {createDesignApprovalBinding,createDesignApprovalRequest,verifyDesignApprovalRequest} from '../design-approval-binding.mjs';
++import {homedir as fe2Home} from 'node:os';
++import {assertSafeAncestorChain as fe2Safe} from '../verify-suite-private-tmpdir.mjs';
++
++// C73 FE2: the session authority refuses a temp parent with a group/other-writable ancestor (a 1777 /tmp). Verify hands every suite a
++// private TMPDIR; run outside Verify, this pin uses the ambient one when its whole chain is accepted, else the owner-only ~/.pv.
++try { fe2Safe(realpathSync(tmpdir())); } catch { const parent = join(realpathSync(fe2Home()), '.pv'); mkdirSync(parent, {recursive: true, mode: 0o700}); process.env.TMPDIR = parent; }
+ 
+ const scratchRoot=t=>{const root=realpathSync(mkdtempSync(join(tmpdir(),'revised-native-advisor-pin-')));t.after(()=>rmSync(root,{recursive:true,force:true}));return root;};
+ const hex=c=>c.repeat(64);
