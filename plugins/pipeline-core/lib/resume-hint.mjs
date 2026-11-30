@@ -370,6 +370,21 @@ export const DELIVERY_RECORD_SCHEMA = "pipeline.resume-hint-delivery.v1";
  */
 export function computeCardDigest(card) { return digest(card); }
 
+/**
+ * C73 G7e: the session id of the runner this process runs under, when the environment names exactly ONE (the three variables the runners set; the same id spelled twice counts once).
+ * Two different ids (a Codex child carries its own thread id next to the coordinator's) or none give null: the caller then asks for `--session-id <id>`, never a guess. A value the
+ * guard's `--session-id` admission would refuse (shape or length) is not an id either.
+ */
+export function deriveResumeHintSessionId(env = process.env) {
+  const ids = new Set();
+  for (const name of ["CLAUDE_CODE_SESSION_ID", "CODEX_SESSION_ID", "CODEX_THREAD_ID"]) {
+    const found = env?.[name];
+    if (typeof found === "string" && found !== "") ids.add(found);
+  }
+  const [only] = ids;
+  return ids.size === 1 && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(only) ? only : null;
+}
+
 function receiptFileName(sessionId) { return `${createHash("sha256").update(String(sessionId), "utf8").digest("hex")}.json`; }
 
 // resolvePrivateStateDir() and readJsonRecord() (the `.git/agent-pipeline/resume-hint` private state directory and its

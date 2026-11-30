@@ -59,6 +59,7 @@ import { fileURLToPath } from "node:url";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { moveStopFailuresAside, planSettledMembers, proveNothingInFlight, retireDispatchMember } from "../lib/routine-repair.mjs";
 import { planSettledPending } from "../lib/settled-pending-plan.mjs";
+import { finishLostNativeAuthorityReleases } from "../lib/native-goldfish-host-finalizer.mjs";
 import { readDispatchRecordLiveness } from "../lib/dispatch-record-liveness.mjs";
 import { inspectSessionCleanupManifestLocks, inspectSignedDescriptorCustodyRepository, retireDeadSessionCleanupManifestLocks } from "../lib/worktree-lifecycle.mjs";
 import { createSessionAuthorityParticipantPorts } from "../lib/session-authority-observers.mjs";
@@ -572,6 +573,8 @@ export function runSessionAuthorityRepair(argv, out = (text) => process.stdout.w
   const before = new Set(markers(repository));
   // Independent of the registry, so a registry refusal below never leaves it unrepaired.
   const scratchBound = parsed.verb === "heal" ? bindScratch(root, scratch) : null;
+  // C73 G7e (G12a follow-up): a stop that landed its host commit and lost its registry release is finished before heal judges drift (the same finisher as terminal prepare and launch admission; never throws).
+  if (parsed.verb === "heal") finishLostNativeAuthorityReleases({ repository });
   let healed = null;
   // Outside the registry boundary: custody never reclaims these locks itself, and no boundary entry is needed to retire them.
   let retiredCleanupLocks = null;

@@ -320,6 +320,10 @@ const ROUTE_TOKEN_MAX_LENGTH = 64;
 
 const ROUTE_UNTYPED_CODE = "HGO-UNTYPED";
 
+const GRAMMAR_NO_OVERRIDE_CODE = "HGO-NONOVERRIDABLE-GRAMMAR";
+
+const GRAMMAR_ADMITTED_EXAMPLE = "one simple command per call, such as `rg -n needle probe.txt` (the complete admitted list is printed above).";
+
 const ROUTE_UNTYPED_STATUS = "unrecognized";
 
 /**
@@ -400,6 +404,11 @@ export function humanGuardAuditLockRecoveryLine(error, options = {}) {
  */
 export function humanGuardRouteUnavailableReason(subject, outcome = {}, options = {}) {
   const noun = routeToken(subject, ROUTE_SUBJECT_TOKEN, "action");
+  // C73 G7e (C6): a refusal of the closed shell grammar has no override at all, so it never says the guard "attempted to plan one" and prints no planner reason: it says so plainly and names an admitted shape.
+  const routeCode = object(outcome) ? (Object.hasOwn(outcome, "error") ? outcome.error?.code : outcome.planned?.code) : undefined;
+  if (routeCode === GRAMMAR_NO_OVERRIDE_CODE) {
+    return `No override exists for this ${noun}: the shell grammar is closed and no human can lift it. Re-spell it as one admitted shape, for example: ${GRAMMAR_ADMITTED_EXAMPLE}`;
+  }
   const headline = `No human override route is offered for this exact ${noun}; the guard attempted to plan one.`;
   if (object(outcome) && Object.hasOwn(outcome, "error")) {
     const code = routeToken(outcome.error?.code, ROUTE_CODE_TOKEN, ROUTE_UNTYPED_CODE);

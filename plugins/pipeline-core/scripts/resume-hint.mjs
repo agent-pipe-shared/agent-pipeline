@@ -4,7 +4,7 @@ import { readFileSync, unlinkSync } from "node:fs";
 import { resolve } from "node:path";
 import {
   captureResumeHint, discardResumeHint, inspectResumeHint, verbatimMaterialRejection,
-  recordResumeHintCardDigest, readResumeHintCardDigest, recordResumeHintConsumption, queryResumeHintConsumption,
+  recordResumeHintCardDigest, readResumeHintCardDigest, recordResumeHintConsumption, queryResumeHintConsumption, deriveResumeHintSessionId,
 } from "../lib/resume-hint.mjs";
 import {
   applyOnboardingIntakeCapture, applyOnboardingIntakeConsent,
@@ -80,9 +80,10 @@ function main() {
   // `sessionId`'s DIGEST is always derived inside lib/resume-hint.mjs from the card's own
   // recorded bytes, never accepted here as a flag.
   if (command === "consume" || command === "query") {
-    const sessionId = value(args, "--session-id");
+    // C73 G7e: without --session-id the id is derived from the runner's own session environment when that names exactly ONE id; two different ids, or none, refuse below and name the flag.
+    const sessionId = value(args, "--session-id") ?? deriveResumeHintSessionId(process.env);
     // C32 (Antigravity greenfield 2026-11-19, F19): the refusal named the flag and not where its value comes from. The id is the caller's own opaque identity (see recordResumeHintConsumption).
-    if (!sessionId) throw new Error(`${command} requires --session-id <id>: any non-empty id of this session that you choose once and reuse, the same value for consume and query (the receipt is keyed by its hash); use the session id your runner shows when it shows one, otherwise any fixed word, for example --session-id onboarding; consume and query must use the same id`);
+    if (!sessionId) throw new Error(`${command} requires --session-id <id>: any non-empty id of this session that you choose once and reuse, the same value for consume and query (the receipt is keyed by its hash); use the session id your runner shows when it shows one, otherwise any fixed word, for example --session-id onboarding; consume and query must use the same id (no single session id could be derived from this runner's environment)`);
     return command === "consume"
       ? recordResumeHintConsumption({ rootDir, sessionId })
       : queryResumeHintConsumption({ rootDir, sessionId });

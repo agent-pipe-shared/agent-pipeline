@@ -59,7 +59,7 @@ function powerShellScratchPath(target, root, dependencies, allowScratchRoot = fa
 // composition, variables, splatting, or a general-purpose call operator.
 // The bare `node <script> ...` spelling gets the same check, so a literal email in an answer flag does not depend on which spelling the agent chose (live
 // Windows run: the bare form was refused for its `@`, the same argv passed in Bash). PowerShell evaluates an unquoted (...) argument, so one is refused outright.
-export function sanctionedPowerShellNodeCall(command, root) {
+export function sanctionedPowerShellNodeCall(command, root, dependencies = null) {
   if (typeof command !== "string") return false;
   const body = command.replace(/^\s*&\s+/u, "");
   if (/[\r\n;$`|<>]/u.test(body)) return false;
@@ -72,7 +72,17 @@ export function sanctionedPowerShellNodeCall(command, root) {
   // The parser returns dequoted argv. Reject PowerShell expansion and wildcard forms while
   // allowing ordinary literal values such as ops@example.test.
   if (argv.some((arg) => typeof arg !== "string" || arg === "" || /[\0$`*?\[\]{}]/u.test(arg) || arg.startsWith("@"))) return false;
-  return isSanctionedLifecycleCommand(body, root, { platform: "win32", processExecPath: process.execPath });
+  return sanctionedForSession(body, root, dependencies, { platform: "win32", processExecPath: process.execPath });
+}
+
+// C73 G7e: `prepare-dispatch wave` and `critic-round prepare --delta` write under the repository, so the PowerShell lane offers them in a READY session only, as the Bash lane does
+// (lifecycle-gate.mjs passes `notReady: true`). Every other shape keeps exactly the admission it had; readiness is observed only for a shape the not-ready list refuses.
+// A caller that passes no dependencies (evaluate.mjs' early dev-plan skip, which only decides whether the dev-plan lane is consulted; admission is decided by powerShellScopeVerdict below,
+// which passes them) keeps the unnarrowed list.
+function sanctionedForSession(command, root, dependencies, options = {}) {
+  if (dependencies === null) return isSanctionedLifecycleCommand(command, root, options);
+  if (isSanctionedLifecycleCommand(command, root, { ...options, notReady: true })) return true;
+  return isSanctionedLifecycleCommand(command, root, options) && sessionIsReady(root, dependencies);
 }
 
 // C19C-W169 (E7 PowerShell part): the pieces of the Bash grammar the dialect shares instead of re-listing.
@@ -179,7 +189,7 @@ function powerShellScopeVerdictFull(input, root, dependencies) {
       "$env:PIPELINE_PLUGIN_ROOT = \"<plugin-root>\"; node \"$env:PIPELINE_PLUGIN_ROOT/scripts/pipeline-start-preflight.mjs\"",
       "node \"<plugin-root>/scripts/pipeline-state.mjs\" inspect"));
   }
-  if (sanctionedPowerShellNodeCall(command, root)) return verdict(0);
+  if (sanctionedPowerShellNodeCall(command, root, dependencies)) return verdict(0);
   // PowerShell interpolation and composition must never be interpreted as a literal path.
   if (/[\r\n;$`@|&<>]/u.test(command)) {
     // C72 W3-G2 (C10): `&&` is bash; Windows PowerShell 5 has no such operator, so the refusal names the spelling PowerShell has.
@@ -256,7 +266,7 @@ function powerShellScopeVerdictFull(input, root, dependencies) {
       "list", "Get-ChildItem -Force docs"));
   }
   if (["node", "node.exe"].includes(name)
-    && (isSanctionedLifecycleCommand(command, root) || isReadyReadOnlyScriptRoute(command, root, dependencies))) return verdict(0);
+    && (sanctionedForSession(command, root, dependencies) || isReadyReadOnlyScriptRoute(command, root, dependencies))) return verdict(0);
   const bareExecutable = executable.toLowerCase();
   // Only the literal executable `git` / `git.exe` (never a path). A read-only observation gets the verdict the Bash grammar gives the same words
   // (isReadOnlyDiagnosticCommand is the table; the dialect keeps no list of its own). Characters PowerShell reads as syntax inside an argument

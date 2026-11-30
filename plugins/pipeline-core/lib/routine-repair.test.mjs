@@ -1012,6 +1012,39 @@ test("interim: heal on a clean project does exactly what it did before and recor
   assert.deepEqual(calls.map((call) => call.args[0]), ["inspect", "heal", "inspect"]);
 }));
 
+// C73 G7e (G12a follow-up, AC-264): the durable release-pending marker of a stop that landed its host commit and lost its registry release is finished by heal too, BEFORE heal judges drift.
+test("C73 G7e: heal finishes a lost native release before it reads the registry, and reports what it finished", () => withRepo((root) => {
+  const { calls, spawn } = stub(emptyInspect);
+  const order = [];
+  const finish = (arg) => { order.push(`finish:${arg?.root === root}`); return ["D-lost"]; };
+  const spawnOrdered = (script, args, cwd) => { order.push(args[0]); return spawn(script, args, cwd); };
+  const { exit, result } = runRoutineRepair({ kind: "heal", root, reason: "r" }, { spawn: spawnOrdered, finishLostReleases: finish, ...SETTLED_DEPS });
+  assert.equal(exit, 0);
+  assert.equal(order[0], "finish:true", "the finisher runs first, with this root");
+  assert.deepEqual(order.slice(1), ["inspect", "heal", "inspect"]);
+  assert.deepEqual(result.finishedLostReleases, ["D-lost"]);
+  assert.deepEqual(calls.map((call) => call.args[0]), ["inspect", "heal", "inspect"]);
+}));
+
+test("C73 G7e: a finisher that throws or finds nothing leaves heal exactly as it was", () => withRepo((root) => {
+  for (const finish of [() => { throw new Error("boom"); }, () => []]) {
+    const { calls, spawn } = stub(emptyInspect);
+    const { exit, result } = runRoutineRepair({ kind: "heal", root, reason: "r" }, { spawn, finishLostReleases: finish, ...SETTLED_DEPS });
+    assert.equal(exit, 0);
+    assert.equal(result.code, "healed");
+    assert.equal(result.finishedLostReleases, undefined);
+    assert.deepEqual(calls.map((call) => call.args[0]), ["inspect", "heal", "inspect"]);
+  }
+}));
+
+test("C73 G7e: the session-authority-repair heal verb calls the same finisher before it enters the registry boundary", () => {
+  const source = readFileSync(fileURLToPath(new URL("../scripts/session-authority-repair.mjs", import.meta.url)), "utf8");
+  const finisher = source.indexOf("finishLostNativeAuthorityReleases({ repository");
+  const boundary = source.indexOf("retireAbandonedChatGateCeremonies({ repository, boundary })");
+  assert.ok(finisher > 0, "the heal verb calls finishLostNativeAuthorityReleases");
+  assert.ok(boundary > finisher, "and does so before the heal boundary");
+});
+
 // C71-P (W-T10, AC-264): an argument refusal names every missing or invalid flag at once and carries the usage line of the subcommand that was called.
 test("C71-P CLI: a heal call with neither --reason nor --root carries the usage line of heal only", () => {
   const out = [];

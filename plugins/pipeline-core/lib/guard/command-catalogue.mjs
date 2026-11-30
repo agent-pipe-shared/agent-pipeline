@@ -378,6 +378,7 @@ function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
     // no readiness/authority/approval effect; lib/resume-hint.mjs). The bootstrap tells the agent to run `consume` once delivery
     // begins, which in a draft project used to be refused as an opaque script. Exactly `<verb> --root <this root> --session-id <id>`.
     if (args[0] === "consume" || args[0] === "query") {
+      if (args.length === 3) return exactRoot(args, root, 1); // C73 G7e: the script derives the session id itself, or refuses and names `--session-id <id>`
       return exactRoot(args, root, 1) && args.length === 5 && args[3] === "--session-id"
         && typeof args[4] === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(args[4]);
     }

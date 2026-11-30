@@ -10,6 +10,8 @@ import { spawnSync } from "node:child_process";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PENDING_NAME, planSettledPending, short } from "./settled-pending-plan.mjs";
+import { finishLostNativeAuthorityReleases } from "./native-goldfish-host-finalizer.mjs";
+import { inspectSignedDescriptorCustodyRepository } from "./worktree-lifecycle.mjs";
 
 export const ROUTINE_REPAIR_RECORD_SCHEMA = "pipeline.routine-repair-record.v1";
 export const ROUTINE_REPAIR_LIST_SCHEMA = "pipeline.routine-repair-list.v1";
@@ -346,6 +348,11 @@ function commonDirOf(root) {
   return isAbsolute(dir) ? dir : resolve(root, dir);
 }
 
+// C73 G7e: the finisher of the durable release-pending marker (lib/native-goldfish-host-finalizer.mjs, G12a), run on this root's repository.
+function finishLostReleasesOf({ root }) {
+  return finishLostNativeAuthorityReleases({ repository: inspectSignedDescriptorCustodyRepository(root) });
+}
+
 const abandonedRel = (name) => `agent-pipeline/session-authority-abandoned/${name}`;
 
 /**
@@ -367,7 +374,7 @@ export function runRoutineRepair(request, deps = {}) {
   else if (commonDir === null) result = refuse("RR-ROOT", "--root is not a git repository");
   else {
     // ownerRouteSpawn (tests only): the owner-route orphan release is its own delegate, separate from the session-authority-repair stub.
-    try { result = execute(plan, { root, commonDir, spawn, ownerSpawn: deps.ownerRouteSpawn ?? defaultSpawn, livenessFn: deps.livenessFn, queueFn: deps.queueFn, parseBriefing: deps.parseBriefing, now, moved, retained, pointers }); }
+    try { result = execute(plan, { root, commonDir, spawn, finishLostReleases: deps.finishLostReleases ?? finishLostReleasesOf, ownerSpawn: deps.ownerRouteSpawn ?? defaultSpawn, livenessFn: deps.livenessFn, queueFn: deps.queueFn, parseBriefing: deps.parseBriefing, now, moved, retained, pointers }); }
     catch (error) { result = refuse("RR-FAILED", short(error)); }
   }
   const code = result.ok ? (result.code ?? "done") : result.code;
@@ -685,6 +692,10 @@ function execute(plan, ctx) {
     // binding with an owner-route invocation record whose process is proven dead is released; a live or unverifiable owner is reported.
     const ownerRoute = releaseOwnerRouteOrphan(ctx.ownerSpawn, root);
     if (ownerRoute.status === "refused" && /^COR-ORPHAN-RELEASE/u.test(ownerRoute.code ?? "")) return refuse(ownerRoute.code ?? "RR-OWNER-ROUTE-RELEASE", ownerRoute.message ?? "the owner-route orphan release was refused", `node ${OWNER_ROUTE} release-orphan --root ${root}`);
+    // C73 G7e (G12a follow-up): a stop that landed its host commit and lost its registry release is finished FIRST (the same finisher as terminal prepare, the settle loop and launch admission), so the
+    // inspect below judges the namespace after that release, not a drift it would have cleared. Never throws; what it cannot finish stays for the next reader.
+    let finishedLost = [];
+    try { finishedLost = ctx.finishLostReleases({ root }) ?? []; } catch { finishedLost = []; }
     // W7: the settled pending states leave BEFORE the delegate runs, so heal re-anchors the registry on the namespace as it stays.
     let settledPending;
     try {
@@ -720,7 +731,7 @@ function execute(plan, ctx) {
     // D203: a producer still reconcile-refused after heal names the move-aside routine as the next step.
     const after = parseJson(spawn(SAR, ["inspect", "--root", root], root).stdout);
     const stillRefused = after === null ? [] : classifyInspectFindings(after).filter((row) => row.reconcileRefused === true);
-    const base = { ...healed, ownerRoute, settledPending, ...(stillRefused.length ? { stillReconcileRefused: stillRefused.map((row) => row.source), next: moveAsideNext() } : {}) };
+    const base = { ...healed, ownerRoute, settledPending, ...(finishedLost.length ? { finishedLostReleases: finishedLost } : {}), ...(stillRefused.length ? { stillReconcileRefused: stillRefused.map((row) => row.source), next: moveAsideNext() } : {}) };
     // Interim (PO 2026-11-01): heal's own retirement of the settled pending states drifts the namespace under a registry member that a
     // dispatch ended without releasing (no host commit), and the registry then refuses strictly. When that is ALL that is left and nothing
     // can be running, heal finishes the job itself with the same retained-aside move-aside, instead of handing the human a second command.

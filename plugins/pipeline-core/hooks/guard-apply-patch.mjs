@@ -3,8 +3,8 @@
 
 /** Extract apply_patch paths and run the existing write-path guards per path. */
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { basename } from "node:path";
+import { readFileSync, realpathSync } from "node:fs";
+import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
@@ -254,6 +254,17 @@ for (const { job, result } of results) {
   else if (![0, 1, 2].includes(result.status)) {
     exitCode = 2;
     stderr.push(`[guard-apply-patch] Guard failed for ${job.filePath}.`);
+  }
+}
+// C73 G7e: a refused patch that spelled an in-root file with an absolute path names the relative spelling to use (prose only: nothing is admitted or rewritten, and a path outside the root gets no hint).
+if (exitCode === 2) {
+  const base = process.env.CLAUDE_PROJECT_DIR ?? process.cwd();
+  const roots = [resolve(base)];
+  try { roots.push(realpathSync(base)); } catch { /* the unresolved spelling is enough */ }
+  for (const { filePath } of paths) {
+    if (!isAbsolute(filePath)) continue;
+    const rel = roots.map((root) => relative(root, filePath)).find((value) => value !== "" && value !== ".." && !value.startsWith(`..${sep}`) && !isAbsolute(value));
+    if (rel !== undefined) stderr.push(`[guard-apply-patch] The patch names an in-root file with an absolute path; use the relative path ${rel.split(sep).join("/")} in the patch header.`);
   }
 }
 if (stderr.length > 0) process.stderr.write(`${stderr.filter(Boolean).join("\n")}\n`);

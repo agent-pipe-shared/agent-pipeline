@@ -2,7 +2,7 @@
 // C73 G7a (AC-264): the closed shell grammar admits the verbs C73 added by their exact argv, refuses `&&` on an Antigravity Windows (PowerShell 5.1) host, and the
 // refusal / PO-command texts fit the runner; the budget refusal prints the exact grant line. Written before the change.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -156,6 +156,95 @@ test("a bare `git config` refusal names the admitted read of one key", () => {
     assert.match(stderrOf("git config"), /git config --get <key>/u, "no key at all");
     assert.match(stderrOf("git config user.name"), /git config --get user\.name/u, "one key keeps its exact hint");
     assert.doesNotMatch(stderrOf("git config user.name x y"), /git config --get/u, "a write-shaped form gets no read hint");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---- C73 G7e (AC-264): follow-ups that G7b and G12a named outside the guard library ----
+const HOOKS = join(PLUGIN, "hooks");
+const RESUME_HINT = join(PLUGIN, "scripts", "resume-hint.mjs");
+const SESSION_ENV = ["CLAUDE_CODE_SESSION_ID", "CODEX_SESSION_ID", "CODEX_THREAD_ID"];
+const cleanEnv = (extra = {}) => { const env = { ...process.env }; for (const key of SESSION_ENV) delete env[key]; return { ...env, ...extra }; };
+
+test("G7e-1: an apply_patch with an absolute path inside the root is refused naming the in-root relative path", () => {
+  const dir = governedFixture("c73gf-applypatch-");
+  try {
+    const run = (path) => spawnSync(process.execPath, [join(HOOKS, "guard-apply-patch.mjs")], {
+      cwd: dir, env: { ...process.env, CLAUDE_PROJECT_DIR: dir }, encoding: "utf8",
+      input: JSON.stringify({ tool_name: "apply_patch", tool_input: { command: `*** Begin Patch\n*** Add File: ${path}\n+x\n*** End Patch\n` } }),
+    });
+    const absolute = run(join(dir, "docs", "a.md"));
+    assert.equal(absolute.status, 2, absolute.stderr);
+    assert.match(absolute.stderr, /relative path[^\n]*docs\/a\.md/u, "the refusal names the in-root relative path to use");
+    const hintLine = absolute.stderr.split("\n").find((line) => /use the relative path/u.test(line));
+    assert.equal(hintLine.includes(dir), false, "the hint does not repeat the absolute root");
+    assert.equal(run("docs/a.md").status, 2, "the relative spelling is refused here too (session not ready), without the hint");
+    assert.doesNotMatch(run("docs/a.md").stderr, /use the relative path/u);
+    const outside = run("/definitely/elsewhere/a.md");
+    assert.doesNotMatch(outside.stderr, /use the relative path/u, "a path outside the root gets no in-root hint");
+    const traversal = run(`${dir}/docs/../../x.md`);
+    assert.doesNotMatch(traversal.stderr, /use the relative path/u, "a traversal spelling gets no hint");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("G7e-2: resume-hint consume and query are admitted without --session-id, and the script derives or refuses with a named repair", () => {
+  for (const verb of ["consume", "query"]) {
+    assert.equal(isSanctionedLifecycleCommand(node("resume-hint.mjs", `${verb} --root ${root}`), root), true, `${verb} --root`);
+    assert.equal(isSanctionedLifecycleCommand(node("resume-hint.mjs", `${verb} --root ${root} --session-id abc`), root), true, `${verb} with id`);
+    for (const args of [`${verb}`, `${verb} --root /elsewhere`, `${verb} --root ${root} --extra`, `${verb} --root ${root} --root ${root}`, `${verb} --root ${root} stray`]) {
+      assert.equal(isSanctionedLifecycleCommand(node("resume-hint.mjs", args), root), false, args);
+    }
+  }
+  const dir = governedFixture("c73gf-resume-");
+  try {
+    const run = (verb, env) => spawnSync(process.execPath, [RESUME_HINT, verb, "--root", dir], { cwd: dir, env, encoding: "utf8" });
+    const none = run("query", cleanEnv());
+    assert.notEqual(none.status, 0);
+    assert.match(`${none.stdout}${none.stderr}`, /--session-id <id>/u, "no derivable id: the refusal names the repair");
+    const ambiguous = run("query", cleanEnv({ CLAUDE_CODE_SESSION_ID: "s-one", CODEX_THREAD_ID: "s-two" }));
+    assert.notEqual(ambiguous.status, 0);
+    assert.match(`${ambiguous.stdout}${ambiguous.stderr}`, /--session-id <id>/u, "two different ids are ambiguous, never guessed");
+    const derived = run("query", cleanEnv({ CLAUDE_CODE_SESSION_ID: "s-one" }));
+    assert.doesNotMatch(`${derived.stdout}${derived.stderr}`, /requires --session-id/u, "one unambiguous id is derived");
+    const same = run("query", cleanEnv({ CLAUDE_CODE_SESSION_ID: "s-one", CODEX_SESSION_ID: "s-one" }));
+    assert.doesNotMatch(`${same.stdout}${same.stderr}`, /requires --session-id/u, "the same id twice is still unambiguous");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("G7e-3: a closed-grammar refusal says no override exists and names the admitted shape", async () => {
+  const { humanGuardRouteUnavailableReason } = await import("../human-guard-override.mjs");
+  for (const outcome of [{ planned: { status: "external-operator-required", code: "HGO-NONOVERRIDABLE-GRAMMAR" } }, { error: { code: "HGO-NONOVERRIDABLE-GRAMMAR" } }]) {
+    const text = humanGuardRouteUnavailableReason("command", outcome);
+    assert.doesNotMatch(text, /attempted to plan/u);
+    assert.doesNotMatch(text, /Reason:/u);
+    assert.match(text, /No override exists/u);
+    assert.match(text, /rg -n needle probe\.txt/u, "names an admitted shape");
+  }
+  // every other refusal keeps its text
+  assert.match(humanGuardRouteUnavailableReason("command", { planned: { status: "author-repair-required", code: "HGO-AUTHOR" } }), /attempted to plan one/u);
+  assert.match(humanGuardRouteUnavailableReason("command", { error: { code: "SDC-AUTHORITY-UNAVAILABLE" } }), /attempted to plan one/u);
+  // through the real guard
+  const dir = governedFixture("c73gf-nogrammar-");
+  try {
+    const READY = () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" });
+    const result = evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command: "git status ; git log" } }, { projectDir: dir, requireProjectOnboardingReadyFn: READY });
+    assert.equal(result.exitCode, 2);
+    assert.doesNotMatch(String(result.stderr), /attempted to plan/u);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("G7e-4: the PowerShell lane offers wave and critic-round prepare --delta in a ready session only", () => {
+  const dir = governedFixture("c73gf-pwsh-");
+  try {
+    const READY = () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" });
+    const NOT_READY = () => { throw new ProjectOnboardingReadyError("PORG-NOT-READY", "not ready", { intent: "session", lifecycleStatus: "partial" }); };
+    const exitOf = (command, ready) => evaluateLifecycleReadyGuard({ tool_name: "PowerShell", tool_input: { command } }, { projectDir: dir, requireProjectOnboardingReadyFn: ready }).exitCode;
+    const wave = node("prepare-dispatch.mjs", `wave --root ${dir} --dir scratch/c73`);
+    const delta = node("prepare-dispatch.mjs", `critic-round prepare --root ${dir} --spec specs/f/spec.md --base main --candidate ${SHA} --delta --delta-input scratch/delta.json --label l1 -- node --test x.test.mjs`);
+    for (const command of [wave, delta]) {
+      assert.equal(exitOf(command, READY), 0, `ready: ${command}`);
+      assert.equal(exitOf(command, NOT_READY), 2, `not ready: ${command}`);
+    }
+    assert.equal(exitOf(node("usage-ledger.mjs", `--run --root ${dir}`), NOT_READY), 0, "the read-only ledger run keeps its admission");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
