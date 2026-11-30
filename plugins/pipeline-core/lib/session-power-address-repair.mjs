@@ -265,10 +265,17 @@ export function applyAddressRootRepair({ home, expectedPlanSha256, hooks = {} } 
 }
 
 const FIRST_ENTRIES = 5;
+/** C73 G9b (B15): a printed line stays within this many bytes whatever the entries hold (the finding: a plan of 4097 slots printed about 1.1 MB). */
+const PRINT_BOUND_BYTES = 4096;
+const byteLength = (value) => Buffer.byteLength(JSON.stringify(value));
 
-/** C72 W2-RT2 (B15): the printed form of a plan: counts, the first entries and the digest; the full plan lives in `planFile`. */
+/**
+ * C72 W2-RT2 (B15): the printed form of a plan: counts, the first entries and the digest; the full plan lives in `planFile`.
+ * C73 G9b: the first entries are dropped, the longer list first, until the line fits PRINT_BOUND_BYTES (a repository path can be 4096 bytes long);
+ * the counts and the digest always stay.
+ */
 export function summarizeAddressPlan(plan, { planFile = null, first = FIRST_ENTRIES } = {}) {
-  return {
+  const summary = {
     schema: plan.schema, rootPath: plan.rootPath, bound: plan.bound, counts: plan.counts, overBound: plan.overBound,
     withinBoundAfterRepair: plan.withinBoundAfterRepair, planSha256: plan.planSha256,
     firstCandidates: plan.candidates.slice(0, first),
@@ -276,6 +283,25 @@ export function summarizeAddressPlan(plan, { planFile = null, first = FIRST_ENTR
     planFile,
     note: "counts and the first entries only; the full plan (every candidate and entry) is in planFile",
   };
+  while (byteLength(summary) > PRINT_BOUND_BYTES && summary.firstCandidates.length + summary.firstForeign.length > 0) {
+    (byteLength(summary.firstCandidates) >= byteLength(summary.firstForeign) ? summary.firstCandidates : summary.firstForeign).pop();
+  }
+  return summary;
+}
+
+/**
+ * C73 G9b (B15): the printed form of a typed refusal. A refusal after a long move (`ARR-MOVE-FAILED`, `ARR-READBACK-FAILED`) carries the list of every slot
+ * moved so far in its details; a list prints as `<key>Count` and `first<Key>` (the slots are in the aside directory anyway), every other detail as it is.
+ */
+export function summarizeAddressRefusal(error, { first = FIRST_ENTRIES } = {}) {
+  const details = {};
+  for (const [key, value] of Object.entries(error?.details ?? {})) {
+    if (Array.isArray(value)) {
+      details[`${key}Count`] = value.length;
+      details[`first${key.charAt(0).toUpperCase()}${key.slice(1)}`] = value.slice(0, first);
+    } else details[key] = value;
+  }
+  return { status: "refused", code: error.code, message: error.message, details };
 }
 
 /** The printed form of an apply result; the full result lives in `resultFile`. */

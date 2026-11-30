@@ -793,6 +793,16 @@ test("PTD-45 the dispatcher and the table load these four guard modules lazily: 
   for (const [id, spec] of Object.entries(S2A)) assert.equal(rows[id].module, spec.file, `${id}: the row names its module`);
 });
 
+test("PTD-59 C73 G9b: the five guards that exposed a differently named evaluator are lazily loaded too: no static import of any guard file in the dispatcher or the table, every row names its module", () => {
+  for (const file of [DISPATCHER, TABLE_MODULE]) {
+    assert.deepEqual([...readFileSync(file, "utf8").matchAll(/from\s+["']\.\/(guard-[^"']+)["']/gu)].map((match) => match[1]), [], `${relative(REPO_ROOT, file)} imports no guard file statically`);
+  }
+  const { rows } = runScenario({ kind: "table" });
+  for (const [id, file] of Object.entries({ "dispatch-budget": "guard-dispatch-budget.mjs", "handover-size": "guard-handover-size.mjs", "lifecycle-ready": "guard-lifecycle-ready.mjs", slicing: "guard-slicing.mjs", "advisor-prohibition": "guard-advisor-prohibition.mjs" })) {
+    assert.equal(rows[id].module, file, `${id}: the row names its module`);
+  }
+});
+
 test("PTD-47 the verdict receipt is a cache: a cold and a warm receipt give the same verdict, stderr and stdout (ADR-0127 Decision 3)", () => {
   const root = newRepo("receipt");
   try {

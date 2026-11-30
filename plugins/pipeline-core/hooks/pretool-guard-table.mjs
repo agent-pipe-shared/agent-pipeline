@@ -20,6 +20,9 @@
  *   module      (S2a) the guard's own file exports `evaluatePreToolUse(input, ctx)` with the same contract; the dispatcher imports that
  *               module only when this row runs (a computed `import()` in hooks/pretool-dispatch.mjs, declared in the kernel closure
  *               test), so a call pays for the guards of its own tool only. The direct entry of the file is unchanged.
+ *   exportName  (C73 G9b) the export the dispatcher takes from `module` when it is not `evaluatePreToolUse`.
+ *   adapt       (C73 G9b) `(exported) => (input, ctx) => verdict`: the parse rule of that guard's own direct entry around its exported
+ *               evaluator. Only with `module`; the table itself imports no guard file.
  *
  * TOOLS: tool name -> guard ids in today's order. A matcher is only a routing set; the table is per tool because the matchers
  * overlap and differ (PowerShell has no budget or worktree guard, Agent has no budget guard, SendMessage only the budget guard):
@@ -27,37 +30,34 @@
  *
  * The nine guards of S2a (testpath, devplan, consent-lock, el01-tripwire) and C71 R3a (gate-strength, worktree-isolation, git, push, dispatch) are named by
  * `module` and loaded lazily by the dispatcher; they take the parsed input and `ctx` directly, no wrapper. Only `native-goldfish-host` (a single-entry
- * hook of the SubagentHandback matcher, never a dispatcher member) is still started as a process. The five guards that already export an evaluator run in-process through the wrappers below. Each wrapper reproduces the
+ * hook of the SubagentHandback matcher, never a dispatcher member) is still started as a process. The five guards that already export an evaluator under another name
+ * (C73 G9b: also loaded lazily, by `module` + `exportName`; no static import is left in this file) run in-process through the adapters below. Each adapter reproduces the
  * parse rule and the options of that guard's own direct entry, line for line, so the verdict cannot differ:
  *   budget, handover-size  `JSON.parse(raw || "{}")`; unparsable input exits 0.   slicing, advisor-prohibition  strict parse; unparsable exits 0.
  *   lifecycle-ready        its own `main(raw, { runner })`; unparsable input is a refusal.
  * No wrapper passes an option the direct entry does not pass (root directory defaults come from env and cwd, as there).
  */
-import { evaluateAdvisorProhibitionGuard } from "./guard-advisor-prohibition.mjs";
-import { evaluateDispatchBudgetGuard } from "./guard-dispatch-budget.mjs";
-import { evaluateHandoverSizeGuard } from "./guard-handover-size.mjs";
-import { main as lifecycleReadyMain } from "./guard-lifecycle-ready.mjs";
-import { evaluateSlicingGuard } from "./guard-slicing.mjs";
-
 const parseOrNull = (text) => { try { return JSON.parse(text); } catch { return null; } };
 
-const budget = (_input, ctx) => {
+// C73 G9b (B13/D2): these five adapters take the guard's own exported evaluator, which the dispatcher imports only when the row runs (`module` + `exportName`),
+// and return the `(input, ctx) => verdict` of the row. The parse rule and the options are the ones the static wrappers had, line for line.
+const budget = (evaluateDispatchBudgetGuard) => (_input, ctx) => {
   const parsed = parseOrNull(ctx.raw || "{}");
   return parsed === null ? { exitCode: 0 } : evaluateDispatchBudgetGuard(parsed);
 };
-const handoverSize = (_input, ctx) => {
+const handoverSize = (evaluateHandoverSizeGuard) => (_input, ctx) => {
   const parsed = parseOrNull(ctx.raw || "{}");
   return parsed === null ? { exitCode: 0 } : evaluateHandoverSizeGuard(parsed);
 };
-const slicing = (_input, ctx) => {
+const slicing = (evaluateSlicingGuard) => (_input, ctx) => {
   const parsed = parseOrNull(ctx.raw);
   return parsed === null ? { exitCode: 0 } : evaluateSlicingGuard(parsed);
 };
-const advisorProhibition = (_input, ctx) => {
+const advisorProhibition = (evaluateAdvisorProhibitionGuard) => (_input, ctx) => {
   const parsed = parseOrNull(ctx.raw);
   return parsed === null ? { exitCode: 0 } : evaluateAdvisorProhibitionGuard(parsed);
 };
-const lifecycleReady = (_input, ctx) => {
+const lifecycleReady = (lifecycleReadyMain) => (_input, ctx) => {
   let stderr = "";
   const exitCode = lifecycleReadyMain(ctx.raw, { runner: ctx.runner, writeErrorFn: (text) => { stderr += text; } });
   return { exitCode, stderr };
@@ -67,10 +67,10 @@ const lifecycleReady = (_input, ctx) => {
 // here, next to the row it explains, verbatim.
 export const GUARDS = Object.freeze({
   // Dispatch budget (NVA-BUDGETGUARD-1, 2026-08-27). Counts a dispatched subagent's tool calls externally instead of trusting its self-report, and once the working cap is reached permits only closing acts -- so the dispatch stops BEFORE the harness cliff, at the one point where a handover is still possible. Measured motivation: three dispatches ran 62, 53 and 50 tool calls against a stated ~40-45 allowance, and one reported "34 logged" while the runtime recorded 62. The matcher is MATCH-ALL ON PURPOSE -- the budget is a count of ALL tool calls, so a matcher naming individual tools would undercount silently, the same failure class this file already paid for with NotebookEdit; the installed runtime treats an absent matcher, "*" and ".*" as match-all, and that was verified against the running binary rather than assumed, because a matcher the runtime does not recognise is a SILENT no-op that looks exactly like success. The orchestrating session is identified and exempted INSIDE the guard (subagent detection on transcript_path), never by the matcher, so this hook never limits the Elephant. CORRECTION (2026-08-27, same day): this registration first carried a match-all matcher, and it matched NOTHING -- a live dispatch made 34 tool calls without moving the counter once. The runtime binary does contain a match-all predicate accepting an absent matcher and the two wildcard literals, which is why the choice was believed proven; that predicate simply does not govern plugin PreToolUse matchers. Hooks DO reach subagents -- the same dispatch was refused mid-run by guard-lifecycle-ready on its Bash|PowerShell matcher, which is the control separating "hooks do not fire in subagents" from "this matcher is not honoured". The matcher now enumerates, using the identical alternation construction every other working matcher here already uses, deliberately wider than any single agent's toolset because undercounting is the failure this guard exists to prevent. Wired by the source checkout's wire-dispatch-budget-hook.mjs; see hooks/guard-dispatch-budget.mjs. C28 (AC-108): SendMessage joins the list, because a resume of a stopped Critic is a SendMessage of the orchestrator, and the guard admits only the generated resume text of the Critic's recorded grant (DISPATCH-BUDGET-CRITIC-RESUME-NOT-GENERATED); the payload fields tool_input.to and tool_input.message are those of the Claude SendMessage tool. S3: the "matcher" is now the list of tools whose TOOLS row names "dispatch-budget" below.
-  "dispatch-budget": { file: "guard-dispatch-budget.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: true, evaluate: budget },
+  "dispatch-budget": { file: "guard-dispatch-budget.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: true, module: "guard-dispatch-budget.mjs", exportName: "evaluateDispatchBudgetGuard", adapt: budget },
   // Worktree-isolation count check (NVA-W7-WORKTREECOUNT, 2026-08-29). Compares a pre/post `git worktree list` count around an isolation:"worktree"-flagged Agent/Workflow dispatch and surfaces a mismatch as a stderr warning (exit 1, never blocks -- it cannot un-launch a dispatch that already ran). Matcher is match-all for the same reason guard-dispatch-budget.mjs's is: the check needs to observe the FIRST tool call after a dispatch launches, whatever tool that happens to be, not just another dispatch call. See lib/worktree-count-check.mjs for the tested comparison logic and backlog/items/2026-08-25-workflow-tool-isolation-worktree-never-created-a-worktree-this-session.md for the incident this closes the detection gap for.
   "worktree-isolation": { file: "guard-worktree-isolation.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: true, module: "guard-worktree-isolation.mjs" },
-  "lifecycle-ready": { file: "guard-lifecycle-ready.mjs", args: ["--runner", "claude"], timeoutSec: null, standDown: "own", mustRun: false, evaluate: lifecycleReady },
+  "lifecycle-ready": { file: "guard-lifecycle-ready.mjs", args: ["--runner", "claude"], timeoutSec: null, standDown: "own", mustRun: false, module: "guard-lifecycle-ready.mjs", exportName: "main", adapt: lifecycleReady },
   "gate-strength": { file: "guard-gate-strength.mjs", timeoutSec: null, standDown: "own", mustRun: false, module: "guard-gate-strength.mjs" },
   git: { file: "guard-git.mjs", timeoutSec: 10, standDown: "own", mustRun: false, module: "guard-git.mjs" },
   push: { file: "guard-push.mjs", timeoutSec: 30, standDown: "exit0-unenrolled", mustRun: false, module: "guard-push.mjs" },
@@ -78,12 +78,12 @@ export const GUARDS = Object.freeze({
   devplan: { file: "guard-devplan.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false, module: "guard-devplan.mjs" },
   "consent-lock": { file: "guard-onboarding-consent-lock.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false, module: "guard-onboarding-consent-lock.mjs" },
   "el01-tripwire": { file: "guard-el01-tripwire.mjs", timeoutSec: 20, standDown: "exit0-unenrolled", mustRun: false, module: "guard-el01-tripwire.mjs" },
-  "handover-size": { file: "guard-handover-size.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: false, evaluate: handoverSize },
+  "handover-size": { file: "guard-handover-size.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: false, module: "guard-handover-size.mjs", exportName: "evaluateHandoverSizeGuard", adapt: handoverSize },
   // Dispatch preflight (2026-08-06). The FIRST matcher in this family that covers the subagent tool at all -- until now the role contracts in roles/ and templates/prompts/ were prose an Elephant could simply not open, and on 2026-08-06 one did not: a hand-written Critic briefing carried a claims list, a hunt list and a rerun-commands list, all three forbidden verbatim by critic-review.md. Both tool names are matched deliberately (`Task` in Claude Code, `Agent` elsewhere): a matcher naming the wrong tool is a SILENT no-op, the exact failure class this file already paid for with NotebookEdit. Structural check only -- it catches the accident, not a reworded steer; see hooks/guard-dispatch.mjs.
   dispatch: { file: "guard-dispatch.mjs", timeoutSec: 330, standDown: "exit0-unenrolled", mustRun: false, module: "guard-dispatch.mjs" },
   // Dispatch slicing nudge (NVA-B-SLICING-WIRE-1). Claude-only attended wiring for the non-blocking orchestrator slicing advisory. Wired by the source checkout's wire-slicing-hook.mjs.
-  slicing: { file: "guard-slicing.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: false, evaluate: slicing },
-  "advisor-prohibition": { file: "guard-advisor-prohibition.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: false, evaluate: advisorProhibition },
+  slicing: { file: "guard-slicing.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: false, module: "guard-slicing.mjs", exportName: "evaluateSlicingGuard", adapt: slicing },
+  "advisor-prohibition": { file: "guard-advisor-prohibition.mjs", timeoutSec: 10, standDown: "exit0-unenrolled", mustRun: false, module: "guard-advisor-prohibition.mjs", exportName: "evaluateAdvisorProhibitionGuard", adapt: advisorProhibition },
   "native-goldfish-host": { file: "native-goldfish-host.mjs", args: ["--runner", "claude"], timeoutSec: 120, standDown: "exit0-unenrolled", mustRun: false },
 });
 

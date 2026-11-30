@@ -27,10 +27,12 @@
  *      then record what they observe natively, which no separate guard process or read-only script does (ADR-0127 Decision 3).
  * Exit semantics are the host's: 0 allow, 2 block (stderr to the agent), 1 allow with a warning (stderr to the user).
  *
- * The in-process evaluators of the first five guards are reached by static import in the table; the write-family guards of S2a
- * (a row with `module`) are imported lazily, only when their row runs, through the one computed `import()` below (its edge is
- * declared in the closure test; lazy loading of the five static ones is a follow-up named in the slice notes). Guards without
- * an evaluator are spawned exactly as the host spawns them.
+ * Every in-process guard (a row with `module`) is imported lazily, only when its row runs, through the one computed `import()` below
+ * (its edge is declared in the closure test); the table imports no guard file (C73 G9b, B13/D2: a call used to pay for the five
+ * evaluators of every other tool as well). Guards without an evaluator are spawned exactly as the host spawns them.
+ *   8. C73 G9b: with PIPELINE_HOOK_LATENCY_FILE set, the process appends one line `pipeline.hook-latency.v1` per call (runner, tool, exit code,
+ *      the time from process start and the time spent in the guard chain), so a slow runner is measured where it runs. A diagnostic only: a
+ *      failed write changes nothing, and without the variable nothing is written.
  */
 import { appendFileSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -50,10 +52,12 @@ const firstLine = (error) => String(error?.stack ?? error?.message ?? error).spl
  * computed `import()` of this file; the kernel closure test declares its alternatives (the table's guard modules). A module that
  * cannot be imported or does not export the evaluator throws, and the caller degrades that guard alone.
  */
-async function loadGuardEvaluator(hooksDir, moduleFile) {
+async function loadGuardEvaluator(hooksDir, row) {
+  const moduleFile = row.module;
+  const exportName = typeof row.exportName === "string" ? row.exportName : "evaluatePreToolUse"; // C73 G9b: five rows name their guard's own export
   const loaded = await import(pathToFileURL(join(hooksDir, moduleFile)).href);
-  if (typeof loaded.evaluatePreToolUse !== "function") throw new TypeError(`${moduleFile} does not export evaluatePreToolUse`);
-  return loaded.evaluatePreToolUse;
+  if (typeof loaded[exportName] !== "function") throw new TypeError(`${moduleFile} does not export ${exportName}`);
+  return typeof row.adapt === "function" ? row.adapt(loaded[exportName]) : loaded[exportName];
 }
 
 /** Opt-in: a warning that does not reach the agent (the call was refused) is appended to the authority trace file when that trace is on. */
@@ -111,7 +115,7 @@ export async function runPreToolUseChain({ raw, runner = null, table, env, cwd, 
       verdict = typeof row.evaluate === "function"
         ? await runGuardBody(row.evaluate, input, ctx)
         : typeof row.module === "string"
-          ? await runGuardBody(await loadGuardEvaluator(hooksDir, row.module), input, ctx)
+          ? await runGuardBody(await loadGuardEvaluator(hooksDir, row), input, ctx)
           : spawnGuardScript(join(hooksDir, row.file), { id, raw, cwd, env, timeoutSec: row.timeoutSec, args: row.args ?? [] });
     } catch (error) {
       verdict = { exitCode: 1, stdout: "", stderr: `pretool-dispatch: guard ${id} failed (${firstLine(error)}); treated as exit 1 (allow with a warning), the other guards ran.\n` };
@@ -136,6 +140,14 @@ export async function runPreToolUseChain({ raw, runner = null, table, env, cwd, 
   return settle({ exitCode: warnings.length > 0 ? 1 : 0, stdout: merged.stdout, stderr: warnings.map((warning) => warning.stderr).join("") });
 }
 
+/** C73 G9b (B13): opt-in, one line per call: how long this hook process took and how much of it the guard chain was. Never changes a verdict. */
+function reportLatency(env, line) {
+  const file = env.PIPELINE_HOOK_LATENCY_FILE;
+  if (typeof file !== "string" || file === "") return;
+  const tenth = (ms) => Math.round(ms * 10) / 10;
+  try { appendFileSync(file, `${JSON.stringify({ schema: "pipeline.hook-latency.v1", hook: "pretool-dispatch", ...line, totalMs: tenth(line.totalMs), chainMs: tenth(line.chainMs) })}\n`); } catch { /* a diagnostic never changes a verdict */ }
+}
+
 function argValue(argv, flag) {
   const at = argv.indexOf(flag);
   return at === -1 ? null : (argv[at + 1] ?? null);
@@ -150,10 +162,13 @@ async function runFromProcess() {
   let toolName = null;
   try { toolName = JSON.parse(raw)?.tool_name ?? null; } catch { /* null: the whole table */ }
   const familySec = PRETOOL_TABLE.familyTimeoutSec(typeof toolName === "string" ? toolName : null);
+  const runner = argValue(process.argv.slice(2), "--runner");
+  const chainStarted = performance.now();
   const result = await runPreToolUseChain({
-    raw, runner: argValue(process.argv.slice(2), "--runner"), table: PRETOOL_TABLE, env: process.env, cwd: process.cwd(),
+    raw, runner, table: PRETOOL_TABLE, env: process.env, cwd: process.cwd(),
     deadlineMs: familySec === null ? null : familySec * 1000,
   });
+  reportLatency(process.env, { runner, tool: typeof toolName === "string" ? toolName : null, exitCode: result.exitCode, totalMs: performance.now(), chainMs: performance.now() - chainStarted });
   // Flush stdout before exiting: process.exit() can truncate a pending pipe write (as guard-dispatch-budget does).
   const finish = () => process.stderr.write(result.stderr, () => process.exit(result.exitCode));
   if (result.stdout !== "") process.stdout.write(result.stdout, finish);

@@ -17,8 +17,11 @@ import {
   applyAddressRootRepair,
   planAddressRootRepair,
   repairAddressRootQuietly,
+  summarizeAddressPlan,
 } from "./session-power-address-repair.mjs";
+import * as addressRepair from "./session-power-address-repair.mjs";
 import { parseAddressRepairArgs } from "../scripts/session-power-address-repair.mjs";
+import * as addressRepairCli from "../scripts/session-power-address-repair.mjs";
 
 const here = (relative) => fileURLToPath(new URL(relative, import.meta.url));
 const posix = { skip: process.platform === "linux" && typeof process.getuid === "function" ? false : "address custody is linux-only" };
@@ -387,4 +390,67 @@ test("the CLI accepts only plan and apply with a digest and has no way to select
     assert.equal(printed.status, "refused");
     assert.equal(printed.code, "ARR-USAGE");
   }
+});
+
+// ---- C73 G9b (B15, AC-264 closest binding): the plan that reached 1.1 MB, measured, and every printed line bounded -------------------------
+
+test("B15 measured: at 4097 slots the full plan is about a megabyte and almost all of it is `candidates` and `entries`; the printed summary of that plan fits one 4096-byte line", posix, () => {
+  const s = scenario({ kept: 97, absent: 4000 });
+  const plan = planAddressRootRepair({ home: s.home });
+  const bytes = (value) => Buffer.byteLength(JSON.stringify(value));
+  const total = bytes(plan);
+  const grown = bytes(plan.candidates) + bytes(plan.entries);
+  assert.ok(total > 500000, `the full plan is ${total} bytes: the finding is real`);
+  assert.ok(grown / total > 0.95, `candidates + entries are ${grown} of ${total} bytes: they are the fields that grow`);
+  const printed = JSON.stringify(summarizeAddressPlan(plan, { planFile: "/tmp/plan.json" }));
+  assert.ok(Buffer.byteLength(printed) <= 4096, `the printed summary is ${Buffer.byteLength(printed)} bytes`);
+  assert.equal(JSON.parse(printed).counts.absentRepository, 4000, "counts survive");
+});
+
+test("B15: the printed plan stays within 4096 bytes whatever the entries hold (long repository paths drop the first entries, never the counts or the digest)", posix, () => {
+  const s = scenario({ kept: 1, absent: 0 });
+  const long = join(s.home, "repos", ...Array.from({ length: 5 }, () => "x".repeat(200))); // a path past 1000 bytes, no component past 255 (ENAMETOOLONG would keep the slot)
+  for (let index = 100; index < 112; index += 1) writeSlot(s.home, index, `${long}-${index}`);
+  const plan = planAddressRootRepair({ home: s.home });
+  assert.ok(Buffer.byteLength(JSON.stringify(plan.candidates.slice(0, 5))) > 4096, "the fixture really overflows five entries");
+  const summary = summarizeAddressPlan(plan, { planFile: "/tmp/plan.json" });
+  assert.ok(Buffer.byteLength(JSON.stringify(summary)) <= 4096);
+  assert.equal(summary.planSha256, plan.planSha256);
+  assert.equal(summary.counts.absentRepository, 12);
+  assert.equal(summary.planFile, "/tmp/plan.json");
+  assert.ok(summary.firstCandidates.length < 5, "entries were dropped to fit, so the file holds what the line does not");
+});
+
+test("B15: a typed refusal prints counts and the first entries of every list in its details, never the list", () => {
+  const moved = Array.from({ length: 3900 }, (_, index) => sha(String(index)).slice(0, 16));
+  for (const [code, details] of [["ARR-MOVE-FAILED", { moved, failedSlot: "abcdabcdabcdabcd" }], ["ARR-READBACK-FAILED", { moved, readback: { movedPresentInAside: false, movedAbsentFromRoot: true, anchorsIntact: true } }]]) {
+    const error = new AddressRepairError(code, "a slot could not be moved aside; nothing was removed", details);
+    const printed = addressRepair.summarizeAddressRefusal(error);
+    const line = JSON.stringify(printed);
+    assert.ok(Buffer.byteLength(line) <= 4096, `${code}: ${Buffer.byteLength(line)} bytes`);
+    assert.deepEqual([printed.status, printed.code, printed.message], ["refused", code, error.message]);
+    assert.equal(printed.details.movedCount, 3900);
+    assert.deepEqual(printed.details.firstMoved, moved.slice(0, 5));
+    assert.ok(!Object.hasOwn(printed.details, "moved"), "the list itself is not printed");
+    if (details.failedSlot) assert.equal(printed.details.failedSlot, details.failedSlot, "a scalar detail is kept");
+    if (details.readback) assert.deepEqual(printed.details.readback, details.readback, "a small object detail is kept");
+  }
+  const plain = addressRepair.summarizeAddressRefusal(new AddressRepairError("ARR-PLAN-MISMATCH", "changed", { actualPlanSha256: "a".repeat(64) }));
+  assert.deepEqual(plain.details, { actualPlanSha256: "a".repeat(64) }, "a refusal without a list prints as before");
+  assert.deepEqual(addressRepair.summarizeAddressRefusal(new AddressRepairError("ARR-USAGE", "usage")).details, {});
+});
+
+test("B15: the full plan or result goes under the working directory's scratch/ when that is a real directory, else to the temp directory", () => {
+  assert.equal(typeof addressRepairCli.fullFileBase, "function");
+  const project = makeHome();
+  assert.equal(addressRepairCli.fullFileBase(project), tmpdir(), "no scratch/ here: the temp directory, as before");
+  symlinkSync(tmpdir(), join(project, "scratch"));
+  assert.equal(addressRepairCli.fullFileBase(project), tmpdir(), "a symlinked scratch/ is never followed");
+  const other = makeHome();
+  mkdirSync(join(other, "scratch"));
+  assert.equal(addressRepairCli.fullFileBase(other), join(other, "scratch"), "a real scratch/ is where an agent in that project can read the file");
+});
+
+test("B15: the CLI prints a refusal through summarizeAddressRefusal", () => {
+  assert.match(readFileSync(here("../scripts/session-power-address-repair.mjs"), "utf8"), /summarizeAddressRefusal\(error\)/u);
 });
