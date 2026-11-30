@@ -10,6 +10,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { observeCurrentPlanApprovalForCalibration } from "./pipeline-state-plan-approval-core.mjs";
 import { inspectValidatedCalibrationSourceWitness } from "./pipeline-state-authority-core.mjs";
 import { classifyVerifyCommand } from "./pipeline-state-core.mjs";
@@ -491,10 +492,14 @@ export function inspectCurrentCalibrationVerifyReady({rootDir,verifyCommand}={})
   } catch(error) {return unavailable(error);}
 }
 
+// C72b D1 (C45): when rebind-approval itself refuses DWP-REBIND-AUTHORITY-UNAVAILABLE the cause is the local PO profile receipt, and the typed repair for that is po-gate-profile-repair (plan, then the apply it prints).
+const PROFILE_REPAIR_SCRIPT = fileURLToPath(new URL("../scripts/po-gate-profile-repair.mjs", import.meta.url));
+const PROFILE_RECEIPT_REPAIR = `; when rebind-approval itself refuses DWP-REBIND-AUTHORITY-UNAVAILABLE the cause is a missing or stale local PO profile receipt: run \`node ${PROFILE_REPAIR_SCRIPT} plan --root <root>\`, then the apply action that plan prints (\`node ${PROFILE_REPAIR_SCRIPT} apply --root <root> --plan-sha256 <planSha256> --activate\`, where <planSha256> is the digest the plan printed; a step that runs at the host boundary and asks for confirmation), then run rebind-approval again`;
+
 /** One-line repair per unmet configure-verify condition (AC-140, never-fully-blocking). */
 export function configureVerifyRepair(code) {
-  if (code === "CVCT-AUTHORITY-STALE") return "on a clone or transferred checkout with unchanged approved bytes run `pipeline-state.mjs rebind-approval` (no new approval); otherwise restore the approved PRD/Spec bytes, or have the PO reopen the design (reopen-design is the PO's own step) and approve the plan again";
-  if (code === "CVCT-PROFILE-STALE") return "on a clone or transferred checkout with unchanged approved bytes run `pipeline-state.mjs rebind-approval` (no new approval); otherwise restore the approved PO profile, or submit and approve the plan again";
+  if (code === "CVCT-AUTHORITY-STALE") return `on a clone or transferred checkout with unchanged approved bytes run \`pipeline-state.mjs rebind-approval\` (no new approval)${PROFILE_RECEIPT_REPAIR}; otherwise restore the approved PRD/Spec bytes, or have the PO reopen the design (reopen-design is the PO's own step) and approve the plan again`;
+  if (code === "CVCT-PROFILE-STALE") return `on a clone or transferred checkout with unchanged approved bytes run \`pipeline-state.mjs rebind-approval\` (no new approval)${PROFILE_RECEIPT_REPAIR}; otherwise restore the approved PO profile, or submit and approve the plan again`;
   if (code === "CVCT-FILE") return "make the State file a private regular file of its owner (mode 0600 on POSIX, owner-only ACL on Windows), then retry";
   if (code === "CVCT-SOURCE-MISSING" || code === "CVCT-PATH" || code === "CAC-SOURCE-BINDING-MISMATCH") return "restore the approved source file the approval names (or have the PO reopen the design, the PO's own step, and approve again), then retry";
   if (code === "CVCT-CAS" || code === "CVCT-APPROVAL-CAS") return "a source changed during the check; retry once no other write is running";

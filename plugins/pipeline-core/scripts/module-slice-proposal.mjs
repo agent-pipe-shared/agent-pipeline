@@ -12,8 +12,9 @@
  * does not exist yet); the queue library validates every add. Exit 0 proposal, 2 usage, 3 design or proposal refused.
  *
  * C68 D17: a plan deeper than the cap (3 by default) is refused with exit 3 and MSP-SERIAL-DEPTH-EXCEEDED, names the chain and prints no
- * add commands; the repair is first bundling modules of the chain in the PRD design block, second `--max-serial-depth <n>` for a real
- * provider-before-consumer order.
+ * add commands; the repair is first bundling modules of the chain in the PRD design block, second the PO for a real provider-before-consumer
+ * order: C72b D1, `--max-serial-depth` above the default is refused (exit 3, MSP-SERIAL-DEPTH-PO-REQUIRED) for a plan deeper than the default,
+ * because an agent never raises the depth without a PO record and none can be read yet.
  */
 import { resolve } from "node:path";
 
@@ -49,9 +50,13 @@ export function run(argv, cwd = process.cwd()) {
     return { exit: EXIT.REFUSED, output: { ok: false, schema: MODULE_SLICE_PROPOSAL_SCHEMA, code: read.code, reason: "the architecture design of the PRD is not valid; the proposal needs the approved design package", ...(typeof read.field === "string" ? { field: read.field } : {}) } };
   }
   const proposal = proposeSlicesFromModules(read.modules);
+  const chainOf = () => proposal.criticalPath.join(" -> ");
+  // C72b D1 (B6): an agent never raises the serial depth by itself. A plan deeper than the default that leans on `--max-serial-depth` above it needs a PO decision recorded for that depth; none can be read yet.
+  if (proposal.ok && proposal.serialDepth > DEFAULT_MAX_SERIAL_DEPTH && cap > DEFAULT_MAX_SERIAL_DEPTH) {
+    return { exit: EXIT.REFUSED, output: { ok: false, schema: MODULE_SLICE_PROPOSAL_SCHEMA, code: "MSP-SERIAL-DEPTH-PO-REQUIRED", reason: `the plan runs ${proposal.serialDepth} slices one after the other (${chainOf()}); a depth above ${DEFAULT_MAX_SERIAL_DEPTH} needs a PO decision recorded for that depth, and no such record exists, so --max-serial-depth ${cap} does not lift the cap`, serialDepth: proposal.serialDepth, maxSerialDepth: cap, criticalPath: proposal.criticalPath, repair: `first, bundle modules on this chain in the PRD design block (modules that write the same file are one slice); second, a real provider-before-consumer chain deeper than ${DEFAULT_MAX_SERIAL_DEPTH} is for the PO to approve: put the chain to the PO (an agent does not raise it)` } };
+  }
   if (proposal.ok && proposal.serialDepth > cap) {
-    const chain = proposal.criticalPath.join(" -> ");
-    return { exit: EXIT.REFUSED, output: { ok: false, schema: MODULE_SLICE_PROPOSAL_SCHEMA, code: "MSP-SERIAL-DEPTH-EXCEEDED", reason: `the plan runs ${proposal.serialDepth} slices one after the other (cap ${cap}): ${chain}`, serialDepth: proposal.serialDepth, maxSerialDepth: cap, criticalPath: proposal.criticalPath, repair: `first, bundle modules on this chain in the PRD design block (modules that write the same file are one slice); second, when the chain is a real provider-before-consumer order, run this again with --max-serial-depth ${proposal.serialDepth} (1 to ${MAX_SERIAL_DEPTH_LIMIT})` } };
+    return { exit: EXIT.REFUSED, output: { ok: false, schema: MODULE_SLICE_PROPOSAL_SCHEMA, code: "MSP-SERIAL-DEPTH-EXCEEDED", reason: `the plan runs ${proposal.serialDepth} slices one after the other (cap ${cap}): ${chainOf()}`, serialDepth: proposal.serialDepth, maxSerialDepth: cap, criticalPath: proposal.criticalPath, repair: `first, bundle modules on this chain in the PRD design block (modules that write the same file are one slice); second, when the chain is a real provider-before-consumer order, a depth above ${DEFAULT_MAX_SERIAL_DEPTH} is for the PO to approve (--max-serial-depth above ${DEFAULT_MAX_SERIAL_DEPTH} is refused MSP-SERIAL-DEPTH-PO-REQUIRED, not granted): put the chain to the PO` } };
   }
   return { exit: proposal.ok ? EXIT.OK : EXIT.REFUSED, output: proposal };
 }

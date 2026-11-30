@@ -803,7 +803,52 @@ check("SQ-OVERLAP and SQ-PROTECTED name bundling into one slice as the first rep
   assert.ok(protectedHit.message.search(/bundl/iu) !== -1 && protectedHit.message.search(/bundl/iu) < protectedHit.message.indexOf("dependsOn"), protectedHit.message);
 });
 
-assert.equal(cases.length, 43,"the complete slice-queue corpus must be registered before execution begins");
+// C72b D1 (B6 feature half, AC-264): a slice declares the slices it RELEASES. A declared release is the same order as a `dependsOn` on the releasing slice: the released slice waits for it,
+// it counts in the serial depth (so `releases` is no way around the cap) and in the cycle and overlap checks, and a mistake in the list is refused by name.
+check("validateSliceQueue: `releases` orders the released slices after the releaser (wait, depth, cycle, overlap), refuses unknown ids, itself and a bad shape by name", () => {
+  const released = validate([slice("A", ["a.mjs"], { releases: ["B", "C"] }), slice("B", ["b.mjs"]), slice("C", ["c.mjs"], { dependsOn: ["B"] })]);
+  assert.equal(released.ok, true, JSON.stringify(released.errors));
+  const normalized = (result, id) => result.queue.slices.find((entry) => entry.id === id);
+  assert.deepEqual(normalized(released, "B").dependsOn, ["A"], "the normalized queue carries the release as the released slice's dependency");
+  assert.deepEqual(normalized(released, "C").dependsOn, ["B", "A"]);
+  assert.deepEqual(normalized(released, "A").releases, ["B", "C"], "the declaration itself stays visible");
+  const rawReleased = queue([slice("A", ["a.mjs"], { releases: ["B", "C"] }), slice("B", ["b.mjs"]), slice("C", ["c.mjs"], { dependsOn: ["B"] })]);
+  const waiting = readyAndLive({ queue: rawReleased, now: NOW }, LINUX);
+  assert.equal(statusOf(waiting, "A"), "ready");
+  assert.equal(statusOf(waiting, "B"), "blocked");
+  assert.deepEqual(find(waiting, "B").waitsOn, ["A"]);
+  assert.deepEqual(reasonsOf(waiting, "B"), ["dependency"]);
+  const afterA = readyAndLive({ queue: rawReleased, terminalIds: ["A"], now: NOW }, LINUX);
+  assert.equal(statusOf(afterA, "B"), "ready", "the released slice is ready once its releaser is done");
+  assert.equal(statusOf(afterA, "C"), "blocked", "and C still waits for B");
+  // the depth counts the release edge: A -> B -> C -> D through releases alone is 4, over the cap of 3
+  const chain = validate([slice("A", ["a.mjs"], { releases: ["B"] }), slice("B", ["b.mjs"], { releases: ["C"] }), slice("C", ["c.mjs"], { releases: ["D"] }), slice("D", ["d.mjs"])]);
+  assert.equal(chain.ok, true, JSON.stringify(chain.errors));
+  const depth = chain.warnings.find((entry) => entry.code === "SQ-SERIAL-DEPTH");
+  assert.ok(depth, JSON.stringify(chain.warnings));
+  assert.deepEqual(depth.criticalPath, ["A", "B", "C", "D"]);
+  // a release orders two slices that write the same file, exactly like dependsOn
+  assert.equal(validate([slice("A", ["lib/x.mjs"], { releases: ["B"] }), slice("B", ["lib/x.mjs"])]).ok, true);
+  assert.ok(codes(validate([slice("A", ["lib/x.mjs"]), slice("B", ["lib/x.mjs"])]).errors).includes("SQ-OVERLAP"));
+  // mistakes, by name
+  const unknown = validate([slice("A", ["a.mjs"], { releases: ["NOPE"] })]);
+  assert.deepEqual(codes(unknown.errors), ["SQ-RELEASE-UNKNOWN"]);
+  assert.equal(unknown.errors[0].sliceId, "A");
+  assert.match(unknown.errors[0].message, /releases unknown slice NOPE/u);
+  const self = validate([slice("A", ["a.mjs"], { releases: ["A"] })]);
+  assert.deepEqual(codes(self.errors), ["SQ-SCHEMA"]);
+  assert.match(self.errors[0].message, /cannot release itself/u);
+  for (const bad of ["B", [1], [["B"]], { B: true }, null]) {
+    assert.ok(codes(validate([slice("A", ["a.mjs"], { releases: bad }), slice("B", ["b.mjs"])]).errors).includes("SQ-SCHEMA"), JSON.stringify(bad));
+  }
+  // a release and a dependsOn are one graph: the same order twice is no loop, opposite orders are
+  assert.equal(validate([slice("A", ["a.mjs"], { dependsOn: ["B"] }), slice("B", ["b.mjs"], { releases: ["A"] })]).ok, true, "B releasing A is the order A depends on B");
+  assert.deepEqual(codes(validate([slice("A", ["a.mjs"], { dependsOn: ["B"], releases: ["B"] }), slice("B", ["b.mjs"])]).errors), ["SQ-DEP-CYCLE"]);
+  const loop = validate([slice("A", ["a.mjs"], { releases: ["B"] }), slice("B", ["b.mjs"], { releases: ["A"] })]);
+  assert.deepEqual(codes(loop.errors), ["SQ-DEP-CYCLE"]);
+});
+
+assert.equal(cases.length, 44,"the complete slice-queue corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

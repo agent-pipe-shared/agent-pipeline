@@ -53,3 +53,29 @@ test("SAR03 other codes do not name rebind-approval", () => {
   assert.doesNotMatch(staleApprovalRepair("CVCT-APPROVAL-UNAVAILABLE"), /rebind-approval/u);
   assert.doesNotMatch(configureVerifyRepair("CVCT-FILE"), /rebind-approval/u);
 });
+
+// C72b D1 (C45, AC-264): when `rebind-approval` itself refuses DWP-REBIND-AUTHORITY-UNAVAILABLE the cause is the local PO profile receipt, and the repair for THAT is
+// `po-gate-profile-repair.mjs plan --root <root>` followed by the apply action its plan prints (a host-boundary step that asks for confirmation).
+// Both stale codes share both repair texts (the item-course repair and the configure-verify repair), so all four are pinned.
+const PROFILE_REPAIR_PLAN = /scripts\/po-gate-profile-repair\.mjs plan --root /u;
+const PROFILE_REPAIR_APPLY = /po-gate-profile-repair\.mjs apply --root \S+ --plan-sha256 <\S+> --activate/u;
+for (const code of ["CVCT-AUTHORITY-STALE", "CVCT-PROFILE-STALE"]) {
+  test(`SAR05 ${code}: both repairs name po-gate-profile-repair plan and its host-boundary apply, for a stale PO profile receipt`, () => {
+    const root = "/project/root-under-repair";
+    for (const text of [staleApprovalRepair(code, root), configureVerifyRepair(code)]) {
+      assert.match(text, PROFILE_REPAIR_PLAN);
+      assert.match(text, PROFILE_REPAIR_APPLY);
+      assert.match(text, /DWP-REBIND-AUTHORITY-UNAVAILABLE/u, "the sentence names the cause it applies to");
+      assert.match(text, /host boundary/u);
+      assert.match(text, /rebind-approval/u, "the rebind route stays the first repair");
+    }
+    assert.ok(staleApprovalRepair(code, root).includes(`plan --root ${root}`), "the item-course repair names the project root it was asked about");
+  });
+}
+
+test("SAR06 other codes never name po-gate-profile-repair", () => {
+  for (const code of ["CVCT-APPROVAL-UNAVAILABLE", "CVCT-FILE", "CAC-REGISTRATION-INVALID", "CVCT-HEAD"]) {
+    assert.doesNotMatch(staleApprovalRepair(code), /po-gate-profile-repair/u, code);
+    assert.doesNotMatch(configureVerifyRepair(code), /po-gate-profile-repair/u, code);
+  }
+});

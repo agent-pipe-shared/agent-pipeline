@@ -94,8 +94,8 @@ const VERBS = {
   wave: { positional: 0, flags: [...COMMON, ...LEDGER, "limit", "evidence-dir", "stale-after-minutes"], repeatable: [] },
   add: {
     positional: 0,
-    flags: [...COMMON, "init-feature", "id", "title", "state", "hold-reason", "tier", "tier-reason", "commit-mode", "load-class", "briefing", "estimated-tool-calls", "write-scope", "read-scope", "depends-on", "max-serial-depth"],
-    repeatable: ["write-scope", "read-scope", "depends-on"],
+    flags: [...COMMON, "init-feature", "id", "title", "state", "hold-reason", "tier", "tier-reason", "commit-mode", "load-class", "briefing", "estimated-tool-calls", "write-scope", "read-scope", "depends-on", "releases", "max-serial-depth"],
+    repeatable: ["write-scope", "read-scope", "depends-on", "releases"],
   },
   defer: { positional: 1, flags: [...COMMON, ...LEDGER, "reason"], repeatable: [] },
   hold: { positional: 1, flags: [...COMMON, ...LEDGER, "po-question", "external-reason"], repeatable: [] },
@@ -509,7 +509,9 @@ function verbWave({ flags }) {
   const empty = wave.length === 0;
   const emptyAnswer = empty ? emptyWaveAnswer({ counts: status.counts, held: split.held }) : null;
   // C68 D17: the planner's own receipt sees only the ready rows (no dependencies), so the queue's chain is measured here, over the slices that are not done or cancelled.
-  const { depth: serialDepth, criticalPath } = sliceSerialDepth(status.slices.map((entry) => ({ id: entry.id, dependsOn: stored.get(entry.id).dependsOn ?? [], terminal: entry.status === "done" || entry.status === "cancelled" })));
+  // C72b D1: the normalized queue carries a declared `releases` as the released slice's dependency, so the depth counts it.
+  const effective = new Map(loaded.queue.slices.map((entry) => [entry.id, entry]));
+  const { depth: serialDepth, criticalPath } = sliceSerialDepth(status.slices.map((entry) => ({ id: entry.id, dependsOn: effective.get(entry.id)?.dependsOn ?? [], terminal: entry.status === "done" || entry.status === "cancelled" })));
   return {
     waveSchema: WAVE_SCHEMA,
     wave,
@@ -550,6 +552,7 @@ function verbAdd({ flags }) {
     state,
     ...(flags["hold-reason"] === undefined ? {} : { holdReason: flags["hold-reason"] }),
     ...(flags["depends-on"] === undefined ? {} : { dependsOn: flags["depends-on"] }),
+    ...(flags.releases === undefined ? {} : { releases: flags.releases }),
     writeScope: flags["write-scope"],
     ...(flags["read-scope"] === undefined ? {} : { readScope: flags["read-scope"] }),
     tier: flags.tier ?? raw.defaults?.tier ?? "implementor",
@@ -569,6 +572,11 @@ function verbAdd({ flags }) {
   // C68 D17: the one refusal on serial depth. Loading, validating and every other verb only warn (SQ-SERIAL-DEPTH in the library).
   const cap = flags["max-serial-depth"] === undefined ? DEFAULT_MAX_SERIAL_DEPTH : Number(flags["max-serial-depth"]);
   if (!Number.isInteger(cap) || cap < 1 || cap > MAX_SERIAL_DEPTH_LIMIT) throw usage(`add: --max-serial-depth must be an integer from 1 to ${MAX_SERIAL_DEPTH_LIMIT}`);
+  // C72b D1 (B6): an agent never raises the serial depth by itself. No recorded PO approval for a depth exists to read yet (the design question is in the C72b D1 notes), so a cap above the default is refused.
+  if (cap > DEFAULT_MAX_SERIAL_DEPTH) throw new CliError("SQ-SERIAL-DEPTH-PO-REQUIRED", EXIT.INVALID, `--max-serial-depth ${cap} would raise the serial depth above ${DEFAULT_MAX_SERIAL_DEPTH}, and a deeper queue needs a PO decision recorded for that depth; no such record exists, so nothing was written`, {
+    maxSerialDepth: cap, defaultMaxSerialDepth: DEFAULT_MAX_SERIAL_DEPTH,
+    repair: `first bundle the slices of the chain that write the same file into one slice (one add with the union of their write scopes); a real provider-before-consumer chain deeper than ${DEFAULT_MAX_SERIAL_DEPTH} is for the PO to approve, so put the chain and its depth to the PO and add ${id} again without --max-serial-depth once the PO has decided (an agent does not raise it)`,
+  });
   // C69 I1: the depth is measured as `wave` measures it, over the slices that are not done or cancelled; a done slice is the one `deriveStatus` reads from its terminal dispatch record.
   const doneIds = loaded !== null && loaded.raw.schema === SLICE_QUEUE_SCHEMA ? new Set(deriveStatus(flags, loaded).status.slices.filter((summary) => summary.status === "done").map((summary) => summary.id)) : new Set();
   const unfinished = (slices) => slices.map((slice) => ({ ...slice, terminal: slice.terminal === true || doneIds.has(slice.id) }));
@@ -579,7 +587,7 @@ function verbAdd({ flags }) {
     if (depth <= cap || depth <= depthBefore) return;
     throw new CliError("SQ-SERIAL-DEPTH", EXIT.INVALID, `adding ${id} makes the queue run ${depth} slices one after the other (cap ${cap}): ${criticalPath.join(" -> ")}; nothing was written`, {
       serialDepth: depth, maxSerialDepth: cap, criticalPath,
-      repair: `first bundle the slices of this chain that write the same file into one slice (one add with the union of their write scopes); when the chain is a real provider-before-consumer order, add ${id} again with --max-serial-depth ${depth}`,
+      repair: `first bundle the slices of this chain that write the same file into one slice (one add with the union of their write scopes); when the chain is a real provider-before-consumer order, a depth above ${DEFAULT_MAX_SERIAL_DEPTH} is for the PO to approve (an agent's --max-serial-depth above ${DEFAULT_MAX_SERIAL_DEPTH} is refused SQ-SERIAL-DEPTH-PO-REQUIRED, never granted): put the chain to the PO`,
     });
   });
 }
@@ -651,6 +659,9 @@ function verbCancel({ positional, flags }) {
   entry.cancelClass = verdict.cancelClass;
   const released = [];
   for (const other of raw.slices) if ((other.dependsOn ?? []).includes(entry.id)) { other.dependsOn = other.dependsOn.filter((id) => id !== entry.id); released.push(other.id); }
+  // C72b D1: a cancelled slice releases nothing any more; the slices it declared to release are freed exactly like the slices that depended on it.
+  for (const id of entry.releases ?? []) if (!released.includes(id)) released.push(id);
+  delete entry.releases;
   return commit(path, raw, { sliceId: entry.id, state: "cancelled", cancelClass: verdict.cancelClass, released });
 }
 
@@ -699,7 +710,8 @@ function nowReadyAfter(flags, finishedId) {
   const { status } = deriveStatus(flags, loaded);
   const summaries = new Map(status.slices.map((entry) => [entry.id, entry]));
   const stored = new Map(loaded.raw.slices.map((entry) => [entry.id, entry]));
-  const rows = status.ready.filter((id) => stored.get(id).dependsOn?.includes(finishedId))
+  const effective = new Map(loaded.queue.slices.map((entry) => [entry.id, entry]));
+  const rows = status.ready.filter((id) => effective.get(id)?.dependsOn?.includes(finishedId))
     .map((id) => ({ ...summaries.get(id), writeScope: stored.get(id).writeScope, protected: summaries.get(id).protected === true, briefingRef: summaries.get(id).briefingRef ?? null }));
   return rows.length === 0 ? [] : planWave(rows, {}).wave;
 }

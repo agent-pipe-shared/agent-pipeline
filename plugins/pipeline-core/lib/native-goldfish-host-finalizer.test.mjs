@@ -303,6 +303,8 @@ const cases = [
     plant: "not ok 1 - a case\n  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n  actual: undefined\n  expected: 'x'\n", expected: "attested", note: /RED cause: behaviour-assertion/u }),
   testFirstCase("NGHF-TF8", "C68 D5 A21: output with both a harness line and a behaviour assertion is attested (a behaviour assertion was seen)", { testFirst: TF_BLOCK,
     plant: "Error: Cannot find module 'x'\nAssertionError [ERR_ASSERTION]: expected 1\n", expected: "attested", note: /RED cause: behaviour-assertion/u }),
+  testFirstCase("NGHF-TF9", "C72b D1 C32: a testFirst block with `greenCommands` (several green checks) is recorded exactly like the one-string form", { testFirst: { red: TF_BLOCK.red, greenCommands: ["node --test src/a.test.mjs", "node --test src/b.test.mjs"] },
+    plant: "FAIL 1 case\n", expected: "attested" }),
   { id: "NGHF01", name: "Claude valid PostToolUse return commits and publishes a host-observed v4 record last", run: () => fixture(({ root, binding, dependencies, facts }) => {
     const text = JSON.stringify({ schema: NATIVE_GOLDFISH_RETURN_SCHEMA, dispatchId: binding.dispatchId,
       candidateCommit: binding.candidateCommit, outcome: "succeeded", report: "Implemented and verified; independent review pending.",

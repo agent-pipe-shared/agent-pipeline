@@ -432,6 +432,14 @@ export function validateSliceQueue(input, options = {}) {
       if (Array.isArray(raw.dependsOn) && raw.dependsOn.every((dep) => typeof dep === "string")) dependsOn = [...new Set(raw.dependsOn)];
       else err("SQ-SCHEMA", `slice ${id}: dependsOn must be a list of slice ids`, { sliceId: id });
     }
+    // C72b D1 (B6): the slices this one RELEASES. A declared release is the same order as a dependsOn on this slice (folded below, before the graph checks).
+    let releases;
+    if (raw.releases !== undefined) {
+      if (Array.isArray(raw.releases) && raw.releases.every((released) => typeof released === "string")) {
+        releases = [...new Set(raw.releases)];
+        if (releases.includes(id)) { err("SQ-SCHEMA", `slice ${id}: a slice cannot release itself`, { sliceId: id }); releases = releases.filter((released) => released !== id); }
+      } else err("SQ-SCHEMA", `slice ${id}: releases must be a list of slice ids`, { sliceId: id });
+    }
     const readScopes = (field, required) => {
       const value = raw[field];
       if (value === undefined && !required) return [];
@@ -498,6 +506,7 @@ export function validateSliceQueue(input, options = {}) {
       cancelClass,
       ...(continuationOf !== undefined ? { continuationOf } : {}),
       dependsOn,
+      ...(releases !== undefined && releases.length > 0 ? { releases } : {}),
       writeScope: writeScope.filter((scope) => typeof scope === "string").map((scope) => scope.trim()),
       readScope: readScope.filter((scope) => typeof scope === "string").map((scope) => scope.trim()),
       scopes: [...new Set(compiled.map((alt) => alt.canonical))],
@@ -518,6 +527,14 @@ export function validateSliceQueue(input, options = {}) {
     entries.push(entry);
   });
 
+  // ---- releases (C72b D1): `A releases B` orders B after A, so B waits for A in `next`/`wave`, the edge counts in the serial depth and in the cycle and overlap checks below.
+  for (const entry of entries) {
+    for (const released of entry.releases ?? []) {
+      const target = byId.get(released);
+      if (target === undefined) err("SQ-RELEASE-UNKNOWN", `slice ${entry.id} releases unknown slice ${released}`, { sliceId: entry.id, release: released });
+      else if (!target.dependsOn.includes(entry.id)) target.dependsOn = [...target.dependsOn, entry.id];
+    }
+  }
   // ---- dependencies: unknown ids, then cycles
   const graph = new Map();
   for (const entry of entries) {
@@ -627,7 +644,7 @@ export function validateSliceQueue(input, options = {}) {
   const serialCap = Number.isSafeInteger(options.maxSerialDepth) && options.maxSerialDepth >= 1 ? options.maxSerialDepth : DEFAULT_MAX_SERIAL_DEPTH;
   const serial = sliceSerialDepth(entries);
   if (serial.depth > serialCap) {
-    warn("SQ-SERIAL-DEPTH", `the queue runs ${serial.depth} slices one after the other (cap ${serialCap}): ${serial.criticalPath.join(" -> ")}; repair: bundle slices of this chain that write the same file into one slice, or, when the chain is a real provider-before-consumer order, raise the cap with add --max-serial-depth <n>`, { serialDepth: serial.depth, maxSerialDepth: serialCap, criticalPath: serial.criticalPath });
+    warn("SQ-SERIAL-DEPTH", `the queue runs ${serial.depth} slices one after the other (cap ${serialCap}): ${serial.criticalPath.join(" -> ")}; repair: bundle slices of this chain that write the same file into one slice, or, when the chain is a real provider-before-consumer order, put the chain to the PO (a depth above ${DEFAULT_MAX_SERIAL_DEPTH} is the PO's to approve; add --max-serial-depth above it is refused for an agent)`, { serialDepth: serial.depth, maxSerialDepth: serialCap, criticalPath: serial.criticalPath });
   }
   // ---- warnings (non-terminal slices only)
   for (const entry of active) {

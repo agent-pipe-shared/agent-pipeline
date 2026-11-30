@@ -537,10 +537,56 @@ check("add: a slice that would raise the serial depth above 3 is refused SQ-SERI
   assert.ok(text.search(/bundl/iu) !== -1 && text.search(/bundl/iu) < text.indexOf("--max-serial-depth"), "bundling is the first repair");
   assert.ok(readFileSync(path).equals(before), "a refused add leaves the queue byte for byte");
   for (const bad of ["0", "17", "x", "2.5", "-1"]) assert.equal(cli(dir, [...addArgs("D", "d.mjs", "C"), "--max-serial-depth", bad]).status, 2, bad);
+  // C72b D1 (B6, AC-264; PO rule "never let an agent raise the serial depth without a PO record"): the flag no longer raises the cap by itself. No PO-approval route for a depth exists
+  // yet, so a cap above the default is refused by name (SQ-SERIAL-DEPTH-PO-REQUIRED), the queue stays byte for byte, and a stricter cap still works. The two assertions that used to
+  // accept `--max-serial-depth 4` (the add landed; the next add was checked against the new depth) are re-pinned to this refusal; every other assertion of the case is unchanged.
   const raised = cli(dir, [...addArgs("D", "d.mjs", "C"), "--max-serial-depth", "4"]);
-  assert.equal(raised.status, 0, raised.stdout + raised.stderr);
-  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).slices.map((item) => item.id), ["A", "B", "C", "D"]);
-  assert.equal(cli(dir, [...addArgs("E", "e.mjs", "D"), "--max-serial-depth", "4"]).status, 3, "the raise is for that add only and is checked against the new depth");
+  assert.equal(raised.status, 3, raised.stdout + raised.stderr);
+  assert.equal(raised.json.code, "SQ-SERIAL-DEPTH-PO-REQUIRED");
+  assert.match(JSON.stringify(raised.json), /PO/u);
+  assert.ok(readFileSync(path).equals(before), "a refused raise leaves the queue byte for byte");
+  assert.equal(cli(dir, [...addArgs("D", "d.mjs", "C"), "--max-serial-depth", "3"]).json.code, "SQ-SERIAL-DEPTH", "the default cap spelled out is the ordinary refusal");
+  assert.equal(cli(dir, [...addArgs("D", "d.mjs", "C"), "--max-serial-depth", "2"]).json.code, "SQ-SERIAL-DEPTH", "a stricter cap is honoured");
+  assert.equal(cli(dir, [...addArgs("Z", "z.mjs"), "--max-serial-depth", "2"]).status, 0, "an add that does not deepen the queue passes under a stricter cap");
+});
+
+// C72b D1 (B6 feature half, AC-264): `releases` as a queue key and as `add --releases`; the wave and `finish` read the release as the order it is.
+check("C72b D1 releases: add --releases orders the released slices after the new one; wave waits, serialDepth counts the edge, and finish names the released slice in nowReady", () => {
+  const dir = sandbox();
+  writeQueue(dir, [slice("B", ["b.mjs"]), slice("C", ["c.mjs"])]);
+  const added = cli(dir, [...addArgs("A", "a.mjs"), "--releases", "B,C"]);
+  assert.equal(added.status, 0, added.stdout + added.stderr);
+  const stored = JSON.parse(readFileSync(join(dir, ...REL.split("/")), "utf8")).slices;
+  assert.deepEqual(stored.find((item) => item.id === "A").releases, ["B", "C"], "the declaration is stored on the releasing slice");
+  assert.equal(stored.find((item) => item.id === "B").dependsOn, undefined, "the released slices are not rewritten");
+  const wave = cli(dir, ["wave", "--queue", REL, "--now", NOW]);
+  assert.equal(wave.status, 0, wave.stdout + wave.stderr);
+  assert.deepEqual(wave.json.wave.map((member) => member.id), ["A"], "only the releaser is dispatchable");
+  assert.deepEqual(wave.json.waiting.map((entry) => entry.sliceId).sort(), ["B", "C"]);
+  assert.equal(wave.json.serialDepth, 2);
+  assert.deepEqual(wave.json.criticalPath, ["A", "B"]);
+  assert.deepEqual(finishWith(dir, "A").nowReady.map((member) => member.id).sort(), ["B", "C"], "the finish of the releaser releases what it declared");
+  const unknown = cli(dir, [...addArgs("Q", "q.mjs"), "--releases", "NOPE"]);
+  assert.equal(unknown.status, 3, unknown.stdout + unknown.stderr);
+  assert.ok(JSON.stringify(unknown.json).includes("SQ-RELEASE-UNKNOWN"), JSON.stringify(unknown.json));
+});
+
+check("C72b D1 releases: a release is no way around the depth cap, and cancelling the releaser frees the slices it released", () => {
+  const dir = sandbox();
+  writeQueue(dir, [slice("A", ["a.mjs"]), slice("B", ["b.mjs"], { dependsOn: ["A"] }), slice("C", ["c.mjs"], { dependsOn: ["B"] })]);
+  const path = join(dir, ...REL.split("/"));
+  const before = readFileSync(path);
+  const refused = cli(dir, [...addArgs("D", "d.mjs"), "--releases", "A"]);
+  assert.equal(refused.status, 3, refused.stdout + refused.stderr);
+  assert.equal(refused.json.code, "SQ-SERIAL-DEPTH", "D -> A -> B -> C is a chain of 4 through the release");
+  assert.match(JSON.stringify(refused.json), /D -> A -> B -> C/u);
+  assert.ok(readFileSync(path).equals(before));
+  assert.equal(cli(dir, [...addArgs("E", "e.mjs"), "--releases", "C"]).status, 0, "a release that stays inside the cap is fine");
+  const cancelled = cli(dir, ["cancel", "E", "--queue", REL, "--reason", "not needed", "--class", "superseded"]);
+  assert.equal(cancelled.status, 0, cancelled.stdout + cancelled.stderr);
+  const after = JSON.parse(readFileSync(path, "utf8")).slices;
+  assert.equal(after.find((item) => item.id === "E").releases, undefined, "a cancelled slice no longer holds anything back");
+  assert.deepEqual(cancelled.json.released, ["C"]);
 });
 
 check("an existing queue over the cap only WARNS (SQ-SERIAL-DEPTH) on validate, an unrelated add and depend; only an add that raises the depth is refused", () => {
@@ -749,7 +795,7 @@ check("C72 W4-RT3 progress: the registry part keeps the typed note of a lock-fre
   assert.deepEqual(observed, { status: "observed", active: [{ itemId: "AC-1", dispatchId: "S-1", phase: "active", checkpoint: null }] });
 });
 
-assert.equal(cases.length, 44,"the complete CLI corpus must be registered before execution begins");
+assert.equal(cases.length, 46,"the complete CLI corpus must be registered before execution begins");
 process.on("exit", () => {
   for (const dir of sandboxes) rmSync(dir, { recursive: true, force: true });
 });

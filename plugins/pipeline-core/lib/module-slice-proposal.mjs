@@ -53,8 +53,13 @@ function validate(modules) {
       if (typeof scope !== "string" || scope.includes(",")) return refuse("MSP-INPUT", `${where}.ownedPaths: a scope with a comma cannot be passed to slice-queue add`);
     }
     if (module.allowedDependencies !== undefined && !Array.isArray(module.allowedDependencies)) return refuse("MSP-INPUT", `${where}.allowedDependencies must be an array`);
+    if (module.releases !== undefined && !Array.isArray(module.releases)) return refuse("MSP-INPUT", `${where}.releases must be an array`);
   }
   for (const module of modules) {
+    for (const released of module.releases ?? []) {
+      if (!ids.has(released)) return refuse("MSP-INPUT", `module ${module.id} releases unknown module ${String(released).slice(0, 64)}`);
+      if (released === module.id) return refuse("MSP-INPUT", `module ${module.id} releases itself`);
+    }
     for (const dependency of module.allowedDependencies ?? []) {
       if (!ids.has(dependency)) return refuse("MSP-INPUT", `module ${module.id} depends on unknown module ${String(dependency).slice(0, 64)}`);
       if (dependency === module.id) return refuse("MSP-INPUT", `module ${module.id} depends on itself`);
@@ -118,7 +123,7 @@ function bundleGroups(ids, byId, edges) {
 }
 
 /**
- * @param {Array<{id: string, ownedPaths: string[], allowedDependencies?: string[]}>} modules
+ * @param {Array<{id: string, ownedPaths: string[], allowedDependencies?: string[], releases?: string[]}>} modules (`releases`: modules this one releases, C72b D1)
  * @returns the proposal `{ok: true, serialDepth, criticalPath, waves, slices, bundled, serialized, warnings, addCommands}` or a refusal `{ok: false, code, reason}`; never throws
  */
 export function proposeSlicesFromModules(modules) {
@@ -128,6 +133,8 @@ export function proposeSlicesFromModules(modules) {
     const ids = modules.map((module) => module.id).sort();
     const byId = new Map(modules.map((module) => [module.id, module]));
     const edges = new Map(ids.map((id) => [id, new Set(byId.get(id).allowedDependencies ?? [])]));
+    // C72b D1 (B6): a module that RELEASES another is implemented before it, the same edge as the released module listing it in `allowedDependencies`.
+    for (const module of modules) for (const released of module.releases ?? []) edges.get(released).add(module.id);
     const cycle = findCycle(edges, ids);
     if (cycle) return refuse("MSP-CYCLE", `the module dependencies form a cycle (${cycle.join(", ")}); a cycle cannot be ordered into waves`, { members: cycle });
 

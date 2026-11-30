@@ -215,11 +215,16 @@ test("MSP10: the script refuses a plan deeper than the cap with MSP-SERIAL-DEPTH
   assert.match(text, /slice-m1 -> slice-m2 -> slice-m3 -> slice-m4/u);
   assert.ok(text.search(/bundl/iu) !== -1 && text.search(/bundl/iu) < text.indexOf("--max-serial-depth"), "bundling is the first repair, the flag the second");
   assert.match(text, /provider-before-consumer/u);
-  const raised = runProposal(["--prd", "specs/prd.md", "--max-serial-depth", "4", "--root", dir]);
-  assert.equal(raised.exit, 0, JSON.stringify(raised.output));
-  assert.equal(raised.output.serialDepth, 4);
-  assert.equal(raised.output.addCommands.length, 4);
-  assert.equal(runProposal(["--prd", "specs/prd.md", "--max-serial-depth", "16", "--root", dir]).exit, 0);
+  // C72b D1 (B6, AC-264; PO rule "never let an agent raise the serial depth without a PO record"): no PO-approval route for a depth exists yet, so a cap above the default is refused by
+  // name and prints no add commands. The assertions that used to accept `--max-serial-depth 4` and `16` (exit 0, four add commands) are re-pinned to this refusal; the rest of the case is unchanged.
+  for (const depth of ["4", "16"]) {
+    const raised = runProposal(["--prd", "specs/prd.md", "--max-serial-depth", depth, "--root", dir]);
+    assert.equal(raised.exit, 3, JSON.stringify(raised.output));
+    assert.equal(raised.output.code, "MSP-SERIAL-DEPTH-PO-REQUIRED", depth);
+    assert.equal(raised.output.addCommands, undefined, "no add commands on that refusal");
+    assert.match(raised.output.reason, /PO/u);
+  }
+  assert.equal(runProposal(["--prd", "specs/prd.md", "--max-serial-depth", "3", "--root", dir]).output.code, "MSP-SERIAL-DEPTH-EXCEEDED", "the default cap spelled out is the ordinary refusal");
   for (const bad of [["--max-serial-depth", "0"], ["--max-serial-depth", "17"], ["--max-serial-depth", "x"], ["--max-serial-depth", "2.5"], ["--max-serial-depth"], ["--max-serial-depth", "4", "--max-serial-depth", "4"]]) {
     const usage = runProposal(["--prd", "specs/prd.md", "--root", dir, ...bad]);
     assert.equal(usage.exit, 2, JSON.stringify(bad));
@@ -282,6 +287,46 @@ test("MSP12: the three guidance references say that slices writing the same file
     assert.match(text, /--max-serial-depth <n>/u, name);
     assert.match(text, /provider-before-consumer/u, name);
   }
+});
+
+// C72b D1 (B6 feature half, AC-264): a module may declare the modules it RELEASES; the released modules are implemented after it, exactly as if each listed the releaser in
+// `allowedDependencies`. The edge decides the wave, the slice `dependsOn` and the serial depth, so a release is no way around the cap.
+test("MSP13: a module's `releases` orders the released modules after it (wave, dependsOn, serialDepth, bundling) and is refused by name when it names an unknown module, itself or loops", () => {
+  const released = proposeSlicesFromModules([{ ...mod("core", ["src/core/**"]), releases: ["api", "docs"] }, mod("api", ["src/api/**"]), mod("docs", ["docs/**"], ["api"])]);
+  assert.equal(released.ok, true, JSON.stringify(released));
+  assert.deepEqual(released.waves, [["slice-core"], ["slice-api"], ["slice-docs"]]);
+  assert.deepEqual(released.slices.find((slice) => slice.id === "slice-api").dependsOn, ["slice-core"]);
+  assert.deepEqual(released.slices.find((slice) => slice.id === "slice-docs").dependsOn, ["slice-api", "slice-core"]);
+  assert.equal(released.serialDepth, 3);
+  assert.deepEqual(released.criticalPath, ["slice-core", "slice-api", "slice-docs"]);
+  const add = released.addCommands.find((entry) => entry.sliceId === "slice-api").argv;
+  assert.deepEqual(add.slice(add.indexOf("--depends-on")), ["--depends-on", "slice-core"], "the add command carries the release as the dependency the queue knows");
+  // the same order written as a dependency gives the identical proposal
+  const written = proposeSlicesFromModules([mod("core", ["src/core/**"]), mod("api", ["src/api/**"], ["core"]), mod("docs", ["docs/**"], ["api", "core"])]);
+  assert.deepEqual(released.slices, written.slices);
+  assert.deepEqual(released.waves, written.waves);
+  // a release is no way around the depth: four modules chained by releases are a chain of four
+  const chain = proposeSlicesFromModules(["m1", "m2", "m3", "m4"].map((id, index, ids) => ({ ...mod(id, [`src/${id}/**`]), ...(index < 3 ? { releases: [ids[index + 1]] } : {}) })));
+  assert.equal(chain.ok, true, JSON.stringify(chain));
+  assert.equal(chain.serialDepth, 4);
+  // a bundle keeps the edge from outside the bundle
+  const bundled = proposeSlicesFromModules([{ ...mod("core", ["lib/core/**"]), releases: ["a"] }, mod("a", ["src/**"]), mod("b", ["src/b/**"])]);
+  assert.equal(bundled.ok, true, JSON.stringify(bundled));
+  assert.deepEqual(bundled.slices.find((slice) => slice.id === "slice-a").dependsOn, ["slice-core"]);
+  // mistakes, by name
+  for (const [modules, pattern] of [
+    [[{ ...mod("a", ["src/a/**"]), releases: ["nope"] }], /module a releases unknown module nope/u],
+    [[{ ...mod("a", ["src/a/**"]), releases: ["a"] }], /module a releases itself/u],
+    [[{ ...mod("a", ["src/a/**"]), releases: "b" }, mod("b", ["src/b/**"])], /modules\[0\]\.releases must be an array/u],
+  ]) {
+    const refused = proposeSlicesFromModules(modules);
+    assert.equal(refused.ok, false);
+    assert.equal(refused.code, "MSP-INPUT");
+    assert.match(refused.reason, pattern);
+  }
+  const loop = proposeSlicesFromModules([{ ...mod("a", ["src/a/**"]), releases: ["b"] }, { ...mod("b", ["src/b/**"]), releases: ["a"] }]);
+  assert.equal(loop.code, "MSP-CYCLE");
+  assert.equal(proposeSlicesFromModules([{ ...mod("a", ["src/a/**"], ["b"]), releases: ["b"] }, mod("b", ["src/b/**"])]).code, "MSP-CYCLE", "a release against a dependency is a loop");
 });
 
 // M1.4 enforcement (candidate 19): the briefing tool derives a dispatch's write scope from the same cut and refuses a scope that crosses it.

@@ -70,7 +70,7 @@ import assert from "node:assert/strict";
 import { createHash, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
 import { afterEach, test } from "node:test";
 import { dirname, join } from "node:path";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -85,7 +85,7 @@ import { run, SCHEMA_ID, statePath } from "./pipeline-state.mjs";
 import { createPlanApprovalDeviceRebindReceipt, differsOnlyInDeviceFields, PROFILE_SOURCE_REBIND_FIELDS, profileSourceChangedKeys, readPlanApprovalDeviceRebind,
   withOriginDeviceValues, writePlanApprovalDeviceRebindReceipt } from "../lib/plan-approval-device-rebind.mjs";
 import { readPlanApprovalDeviceRebind as readKernelPlanApprovalDeviceRebind } from "../lib/po-gate-authority-read.mjs";
-import { routingOnlyProfileRuntimeChange, routingOnlyProfileSourceChange } from "../lib/rebind-approval.mjs";
+import { rebindApproval, routingOnlyProfileRuntimeChange, routingOnlyProfileSourceChange } from "../lib/rebind-approval.mjs";
 import { PROFILE_ROUTING_REBIND_FIELDS } from "../lib/plan-approval-device-rebind.mjs";
 
 const ONBOARDING = fileURLToPath(new URL("./project-onboarding-v3.mjs", import.meta.url));
@@ -702,4 +702,23 @@ test("R7-5h: every lifecycle verb answers --help and -h with its usage and runs 
   assert.deepEqual(stateBytes(clone.dir), stateBefore, "State is unchanged");
   assert.deepEqual([...privateSnapshot(clone.dir)], [...privateBefore], "no private record is written");
   assert.deepEqual([...worktreeSnapshot(clone.dir)], [...treeBefore], "the worktree is unchanged");
+});
+
+// C72b D1 (C45, AC-264): an accepted-contract approval on a checkout whose PO gate authority or profile cannot be derived (a stale or missing local profile receipt) was
+// refused DWP-REBIND-AUTHORITY-UNAVAILABLE with "repair the PO profile receipt (setup)" and no command. The repair now names the exact one for the root it ran against.
+test("C72b D1 C45: DWP-REBIND-AUTHORITY-UNAVAILABLE names po-gate-profile-repair plan --root <root> and the apply action its plan prints", () => {
+  const dir = mkdtempSync(join(tmpdir(), "rebind-unavailable-"));
+  roots.push(dir);
+  mkdirSync(join(dir, "project"), { recursive: true });
+  writeFileSync(join(dir, "project", "pipeline-state.json"), `${JSON.stringify({ planApproved: true, planApproval: { schema: "pipeline.plan-approval.v9", poGateAuthority: {} } })}\n`);
+  const result = rebindApproval({ dir });
+  assert.equal(result.exit, 2);
+  assert.equal(result.payload.status, "refused");
+  assert.equal(result.payload.code, "DWP-REBIND-AUTHORITY-UNAVAILABLE", JSON.stringify(result.payload));
+  const repair = result.payload.repair;
+  assert.match(repair, /po-gate-profile-repair\.mjs plan --root /u);
+  assert.ok(repair.includes(`plan --root ${realpathSync(dir)}`), "the plan command names the root the rebind ran against");
+  assert.match(repair, /po-gate-profile-repair\.mjs apply --root \S+ --plan-sha256 <\S+> --activate/u);
+  assert.match(repair, /host boundary/u);
+  assert.match(repair, /rebind-approval again/u, "the rebind is run again after the receipt is repaired");
 });

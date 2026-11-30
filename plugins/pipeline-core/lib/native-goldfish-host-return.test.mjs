@@ -9,6 +9,7 @@ import { NATIVE_GOLDFISH_BRIEFING_SCHEMA, NATIVE_GOLDFISH_CODEX_BRIEFING_SCHEMA,
   NATIVE_GOLDFISH_BRANCH_DIRECTIVE, NATIVE_GOLDFISH_DIRECTIVE_PREFIX, NATIVE_GOLDFISH_HOST_DIRECTIVE, observeClaudeGoldfishReturn, observeCodexGoldfishReturn, parseNativeGoldfishBriefing,
   validateNativeGoldfishFinal, validateItemDeliveryBriefing } from "./native-goldfish-host-return.mjs";
 
+const { testFirstEvidenceParagraph } = await import("./dispatch-briefing-build.mjs");
 const SHA = (text) => createHash("sha256").update(text).digest("hex");
 const binding = { schema: NATIVE_GOLDFISH_BRIEFING_SCHEMA, dispatchId: "NATIVE-RETURN-1",
   candidateCommit: "a".repeat(40), candidateTree: "b".repeat(40),
@@ -364,6 +365,41 @@ const cases = [
     assert.equal(fieldOf(briefing({}, { id: "check-one", path: "src/change.test.mjs", dependencies: ["/abs/x.js"] })), "checks[0].dependencies");
     assert.equal(fieldOf(briefing({}, { id: "check-one", path: "src/change.test.mjs", dependencies: ["src/change.test.mjs"], extra: true })), "checks[0]");
     assert.match(validateItemDeliveryBriefing(briefing({ sliceId: "bad id" })).detail.condition, /sliceId/u);
+  }],
+  // C72b D1 (C32, AC-264): a task with several green checks lists them instead of inventing one combined command. Exactly one of the two keys.
+  ["NGHR19 C32: testFirst carries `greenCommand` (one string, unchanged) OR `greenCommands` (a bounded list of bounded commands), never both and never neither", () => {
+    const red = { command: "node --test src/change.test.mjs", exitCode: 1, evidencePath: "evidence/red-run.txt" };
+    const run = (testFirst) => validateNativeGoldfishFinal(JSON.stringify({ ...final, testFirst }), { binding });
+    const listed = { red: [red], greenCommands: ["node --test src/a.test.mjs", "node --test src/b.test.mjs"] };
+    const admitted = run(listed);
+    assert.equal(admitted.ok, true, JSON.stringify(admitted));
+    assert.deepEqual(admitted.final.testFirst, listed);
+    assert.equal(run({ red: [red], greenCommand: "node --test src/a.test.mjs" }).ok, true, "the string form stays admitted");
+    assert.equal(run({ red: [red], greenCommands: ["node --test src/a.test.mjs"] }).ok, true, "a list of one is a list");
+    assert.equal(run({ red: [red], greenCommands: Array.from({ length: 16 }, (_, index) => `node --test src/c${index}.test.mjs`) }).ok, true, "the bound is 16 commands");
+    const refused = [
+      [{ ...listed, greenCommand: "node --test src/a.test.mjs" }, "test-first-fields"],
+      [{ red: [red] }, "test-first-fields"],
+      [{ red: [red], greenCommands: [] }, "test-first-green-command"],
+      [{ red: [red], greenCommands: "node --test src/a.test.mjs" }, "test-first-green-command"],
+      [{ red: [red], greenCommands: ["ok", 5] }, "test-first-green-command"],
+      [{ red: [red], greenCommands: ["ok", ""] }, "test-first-green-command"],
+      [{ red: [red], greenCommands: ["ok", "x".repeat(501)] }, "test-first-green-command"],
+      [{ red: [red], greenCommands: ["ok", "two\nlines"] }, "test-first-green-command"],
+      [{ red: [red], greenCommands: Array.from({ length: 17 }, () => "ok") }, "test-first-green-command"],
+    ];
+    for (const [testFirst, condition] of refused) {
+      const result = run(testFirst);
+      assert.equal(result.code, "NGHR-FINAL-SHAPE", condition);
+      assert.equal(result.detail?.condition, condition, JSON.stringify(result));
+    }
+  }],
+  ["NGHR20 C32: the generated briefing says one combined green run or a list is fine, in place of greenCommand and never both", () => {
+    const text = testFirstEvidenceParagraph({ criterion: "AC-1", paths: ["plugins/x/y.mjs", "plugins/x/y.test.mjs"], check: "scripts/check.mjs" });
+    assert.match(text, /"greenCommand":"<the GREEN command>"/u, "the one-string form stays the first spelling");
+    assert.match(text, /one combined green run is fine/u);
+    assert.match(text, /"greenCommands":\["<check one>","<check two>"\]/u);
+    assert.match(text, /never both/u);
   }],
 ];
 

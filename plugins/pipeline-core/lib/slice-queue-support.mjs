@@ -153,7 +153,7 @@ export const DEFAULT_KEYS = new Set(["commitMode", "tier", "loadClass"]);
 
 export const LIMIT_KEYS = new Set(["deadline", "maxAttemptsPerSlice"]);
 
-export const SLICE_KEYS = new Set(["id", "title", "state", "holdReason", "dependsOn", "writeScope", "readScope", "tier", "tierReason", "commitMode", "loadClass", "briefing", "estimatedToolCalls", "cancelClass", "continuationOf"]);
+export const SLICE_KEYS = new Set(["id", "title", "state", "holdReason", "dependsOn", "releases", "writeScope", "readScope", "tier", "tierReason", "commitMode", "loadClass", "briefing", "estimatedToolCalls", "cancelClass", "continuationOf"]);
 
 export const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 

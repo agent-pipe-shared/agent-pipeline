@@ -186,11 +186,14 @@ function followUpsCondition(value) {
 }
 
 const TEST_FIRST_COMMAND_MAX = 500;
+const TEST_FIRST_GREEN_MAX = 16;
 const boundedCommand = (value) => typeof value === "string" && value.trim() !== "" && value.length <= TEST_FIRST_COMMAND_MAX && !/[\0\r\n]/u.test(value);
 /** C18-19 (AC-239): the optional `testFirst` block of a return. Self-attested evidence; its first failing sub-condition as a closed slug, or null. */
 function testFirstCondition(block) {
   if (block === null || typeof block !== "object" || Array.isArray(block)) return { condition: "test-first-type" };
-  if (!exact(block, ["red", "greenCommand"])) return { condition: "test-first-fields" };
+  // C72b D1 (C32): exactly one of `greenCommand` (one string) or `greenCommands` (a list, for a task with several green checks).
+  const listed = block.greenCommands !== undefined;
+  if (!exact(block, ["red", listed ? "greenCommands" : "greenCommand"])) return { condition: "test-first-fields" };
   if (!Array.isArray(block.red)) return { condition: "test-first-red-type" };
   if (block.red.length === 0) return { condition: "test-first-red-empty" };
   if (block.red.length > 16) return { condition: "test-first-red-too-many" };
@@ -200,7 +203,8 @@ function testFirstCondition(block) {
     if (!Number.isSafeInteger(entry.exitCode) || entry.exitCode === 0) return { condition: "test-first-red-exit-code" };
     if (!normalizedPath(entry.evidencePath)) return { condition: "test-first-red-evidence-path" };
   }
-  if (!boundedCommand(block.greenCommand)) return { condition: "test-first-green-command" };
+  if (listed ? !(Array.isArray(block.greenCommands) && block.greenCommands.length > 0 && block.greenCommands.length <= TEST_FIRST_GREEN_MAX && block.greenCommands.every(boundedCommand))
+    : !boundedCommand(block.greenCommand)) return { condition: "test-first-green-command" };
   return null;
 }
 

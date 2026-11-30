@@ -28,6 +28,7 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { unlinkSync } from "node:fs";
 import { verifyFinalDesignWorkflowApproval } from "./architecture-design.mjs";
 import { ensurePrivateDirectory, writePrivateFileNoReplaceAtomic } from "./private-boundary.mjs";
@@ -49,6 +50,12 @@ const SHA256 = /^[a-f0-9]{64}$/u;
 const COMMIT = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
+// C72b D1 (C45): the PO gate authority or profile could not be derived, which is a missing or stale local PO profile receipt. The typed repair is po-gate-profile-repair: its plan, then the apply action the plan prints.
+const PROFILE_REPAIR_SCRIPT = fileURLToPath(new URL("../scripts/po-gate-profile-repair.mjs", import.meta.url));
+function profileReceiptRepair(root) {
+  return `This checkout's PO gate authority or profile could not be derived, which is a missing or stale local PO profile receipt. Run node ${PROFILE_REPAIR_SCRIPT} plan --root ${root}, then the apply action that plan prints (node ${PROFILE_REPAIR_SCRIPT} apply --root ${root} --plan-sha256 <planSha256> --activate, where <planSha256> is the digest the plan printed; a step that runs at the host boundary and asks for confirmation), then run rebind-approval again.`;
+}
+
 const REPAIR = Object.freeze({
   "DWP-REBIND-NO-APPROVAL": "Rebind needs a recorded final plan approval bound to a design-workflow package; there is none on this checkout. Present and approve the plan instead.",
   "DWP-REBIND-ARTIFACT-UNSAFE": "A bound path is a symbolic link or not a regular file; the exact bound bytes must be a plain tracked file.",
@@ -63,7 +70,7 @@ const REPAIR = Object.freeze({
   "DWP-REBIND-RECEIPT-UNAVAILABLE": "The device-local verification receipt could not be written to private state; nothing was accepted.",
   "DWP-REBIND-ARGS": "rebind-approval accepts no arguments.",
   "DWP-REBIND-INTERNAL": "Rebind could not complete; nothing was accepted. Re-run once the checkout is quiet.",
-  "DWP-REBIND-AUTHORITY-UNAVAILABLE": "This checkout's PO gate authority or profile could not be derived. Repair the PO profile receipt (setup), then run rebind-approval again.",
+  "DWP-REBIND-AUTHORITY-UNAVAILABLE": profileReceiptRepair("<root>"),
   "DWP-REBIND-DEVICE-CURRENT": "The approval already verifies on this device; no rebind is needed.",
   // G20-58: restated; the profile source's model routing is now rebindable too, so the text names what still is not.
   "DWP-REBIND-AUTHORITY-CHANGED": "The approval binds authority values that differ here beyond the device-local fields and the PO profile's model routing (changedFields names them). Restore the approved values, or submit the plan again for the PO's approval.",
@@ -222,7 +229,7 @@ function rebindAcceptedContractApproval({ root, state, stateSha256, now }) {
   const stored = approval.poGateAuthority;
   const authority = validatePoGateAuthorityForRepository({ repoRoot: root }, { deviceRebind: false });
   const profile = validatePoGateProfileForRepository({ repoRoot: root }, { deviceRebind: false });
-  if (!authority?.ok || !profile?.ok) return refuse("DWP-REBIND-AUTHORITY-UNAVAILABLE");
+  if (!authority?.ok || !profile?.ok) return refuse("DWP-REBIND-AUTHORITY-UNAVAILABLE", { repair: profileReceiptRepair(root) });
   const current = authority.value;
   if (JSON.stringify(stored) === JSON.stringify(current)) return refuse("DWP-REBIND-DEVICE-CURRENT");
   let profileSourceRebound = false;

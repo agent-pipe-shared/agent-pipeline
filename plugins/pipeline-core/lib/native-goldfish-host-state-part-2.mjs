@@ -584,11 +584,13 @@ export function writeGovernedQueue(location,source,raw) {
  * change to either, such as the checkpoint policy opt-in, makes it stale. The repair names the route that exists. */
 const STATE_SCRIPT=fileURLToPath(new URL('../scripts/pipeline-state.mjs',import.meta.url));
 
+const PROFILE_REPAIR_SCRIPT=fileURLToPath(new URL('../scripts/po-gate-profile-repair.mjs',import.meta.url));
+
 const REGISTER_SCRIPT=fileURLToPath(new URL('../scripts/register-feature-package.mjs',import.meta.url));
 
 export function staleApprovalRepair(code, root = process.cwd()) {
   if(code==='CVCT-AUTHORITY-STALE'||code==='CVCT-PROFILE-STALE')
-    return `the ${code==='CVCT-PROFILE-STALE'?'PO profile':'project manifest or PRD'} no longer matches what the plan approval binds. If this checkout is a clone or a transfer of the approving one and the approved bytes are unchanged, only its device-local values differ, or only the model routing in the PO profile source changed: run node ${STATE_SCRIPT} rebind-approval (it re-checks every bound digest, takes no argument and asks for no new approval), then retry. If the approved bytes themselves changed, submit the plan again (node ${STATE_SCRIPT} submit-plan --by <PO name> --profile <profile>) and have the PO approve it again, then retry`;
+    return `the ${code==='CVCT-PROFILE-STALE'?'PO profile':'project manifest or PRD'} no longer matches what the plan approval binds. If this checkout is a clone or a transfer of the approving one and the approved bytes are unchanged, only its device-local values differ, or only the model routing in the PO profile source changed: run node ${STATE_SCRIPT} rebind-approval (it re-checks every bound digest, takes no argument and asks for no new approval), then retry. If the approved bytes themselves changed, submit the plan again (node ${STATE_SCRIPT} submit-plan --by <PO name> --profile <profile>) and have the PO approve it again, then retry. When rebind-approval itself refuses DWP-REBIND-AUTHORITY-UNAVAILABLE the cause is a missing or stale local PO profile receipt: run node ${PROFILE_REPAIR_SCRIPT} plan --root ${root}, then the apply action that plan prints (node ${PROFILE_REPAIR_SCRIPT} apply --root ${root} --plan-sha256 <planSha256> --activate, where <planSha256> is the digest the plan printed; a step that runs at the host boundary and asks for confirmation), then run rebind-approval again`;
   // A transferred or copied clone arrives with the State file at mode 0644; name that repair, not the generic inspect.
   if(code==='CVCT-FILE') {
     // C72 W2-S1 (C59): the State file is wherever this project's authority puts it (project/ or the legacy .claude/), so the repair names that path, not a fixed one.
