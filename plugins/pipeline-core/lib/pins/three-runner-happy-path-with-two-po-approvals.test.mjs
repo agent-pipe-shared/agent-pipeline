@@ -403,7 +403,8 @@ test("G20-30: the design approval's signing step names the exact proof path and 
   // One readback: present-plan and inspect show the same single wait command, never two spellings of the next step.
   const waitLines = f.presentOut.split(/\r?\n/u).filter((line) => /proof-wait\.mjs/u.test(line));
   assert.equal(waitLines.length, 1);
-  assert.ok(waitLines[0].endsWith([action.waitAction.executable, ...action.waitAction.argv].join(" ")), "present-plan prints exactly inspect's waitAction");
+  // C73 S8 (E4): the printed wait line names plain `node`, never a machine-specific interpreter path; the structured waitAction keeps its executable.
+  assert.ok(waitLines[0].endsWith(["node", ...action.waitAction.argv].join(" ")), "present-plan prints exactly inspect's waitAction argv after plain node");
   assert.doesNotMatch(f.presentOut, /tell me|let me know|report back|reply when/iu);
   const waited = waitForProofCli(f.root, proofRel, 1);
   // C72 W4-G3 (restated, reason: C72 W3-E2 / PO tile B10): a timed-out wait is the expected state of a human step, so the CLI exits 0 with status awaiting-signature; it used to exit 2 as a refusal. The typed code stays.
