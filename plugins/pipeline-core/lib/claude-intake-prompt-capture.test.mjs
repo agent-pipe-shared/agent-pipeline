@@ -241,12 +241,12 @@ try {
     "--text-file", "<existing-repository-file>", "--text-file-sha256", "<sha256-of-existing-file>", "--activate", "--runner", "claude"]);
   assert.ok(claude.textFileApplyAction, "the working text-file form is offered next to the turn-ref action");
   assert.deepEqual(claude.textFileApplyAction.argv, [script, "intake-capture-apply", "--root", "/r",
-    "--text-file", "scratch/onboarding-intake.txt", "--text-file-sha256", "<sha256-of-scratch-text-file>", "--activate", "--runner", "claude"]);
+    "--text-file", "scratch/onboarding-intake.txt", "--activate", "--runner", "claude"]);
   assert.equal(claude.textFileApplyAction.mutation, claude.applyAction.mutation);
   assert.deepEqual(claude.textFileApplyAction.expected, claude.applyAction.expected);
   assert.match(claude.guidance, /scratch\/onboarding-intake\.txt/u);
   assert.match(claude.guidance, /verbatim/u);
-  assert.match(claude.guidance, /sha256sum scratch\/onboarding-intake\.txt/u);
+  assert.doesNotMatch(claude.guidance, /sha256sum/u);
   const other = onboarding.intakeCaptureAction("/r", "codex");
   assert.equal(other.textFileApplyAction, undefined, "non-Claude runners are unchanged");
   assert.deepEqual(other.applyAction.argv, [script, "intake-capture-apply", "--root", "/r",
@@ -262,9 +262,10 @@ try {
   }
 } }, { id: "CIP006", name: "AC-145: the remaining intake refusals end with the working text-file form", run: () => {
 try {
-  const pointerParts = ["--text-file", "--text-file-sha256", "sha256sum", "scratch/"];
+  const pointerParts = ["intake-capture-apply", "--text-file", "computes the digest itself", "scratch/"];
   const assertPointer = (text, label) => {
     assert.equal(typeof text, "string", `${label}: refusal text present`);
+    assert.doesNotMatch(text, /sha256sum/u, `${label}: names no external hashing tool`);
     for (const part of pointerParts) assert.ok(text.includes(part), `${label}: names ${part}`);
   };
   const root = fixture("pointer-refusals");

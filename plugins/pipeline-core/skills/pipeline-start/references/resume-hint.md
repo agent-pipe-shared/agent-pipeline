@@ -13,7 +13,10 @@ In the first session of a first onboarding (no restart yet), `onboarding-init.mj
 is the first read: do not run `resume-hint.mjs` capture or inspect before the human
 answered the first question round (it costs about six calls before the identity
 question and holds nothing yet). Capture only when a restart or session cut is
-intended; the session after a restart reads the card as described below.
+intended; the session after a restart reads the card as described below. When
+`onboarding-init.mjs` prints `activationResume`, read it per the "Advisory and
+restart" section of `references/onboarding-recovery.md`: `verified` means the
+onboarding inspection is not repeated, anything else skips nothing.
 
 A short goal with no further material input needs no card. Interpret user intent
 rather than keywords: an intended restart or session cut captures the card;

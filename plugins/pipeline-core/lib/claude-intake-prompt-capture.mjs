@@ -37,7 +37,7 @@ const exactKeys = (value, keys) => value !== null && typeof value === "object" &
   && Object.keys(value).sort().join("\0") === [...keys].sort().join("\0");
 
 // AC-145 (C18-14B): the one sentence every unusable-reference refusal ends with. Wording only.
-export const INTAKE_TEXT_FILE_POINTER = "Working form: write the PO's intake material verbatim to a file under scratch/ and capture it with the text-file apply action that project-onboarding-v3.mjs prints (--text-file <path> --text-file-sha256 <digest>, digest from `sha256sum <file>`).";
+export const INTAKE_TEXT_FILE_POINTER = "Working form: write the PO's intake material verbatim to a file under scratch/ and capture it with the intake-capture-apply text-file action that project-onboarding-v3.mjs prints (--text-file <path>; the command computes the digest itself, and an explicit --text-file-sha256 <digest> is still checked when given).";
 
 function unavailable(code) {
   return { status: "unavailable", code };

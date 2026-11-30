@@ -945,34 +945,25 @@ function assertPlanLifecycleInspectAction(action) {
 
 function assertBoundedRestartCopyCommand(action) {
   const copy = action?.launch?.copyCommand;
-  assert.deepEqual(Object.keys(copy).sort(), ["cmd", "maxColumns", "posix", "powershell"]);
-  assert.equal(copy.maxColumns, 72);
+  // C72b R3: the restart is ONE line the human copies (one short sentence before it), per shell.
+  assert.deepEqual(Object.keys(copy).sort(), ["cmd", "instruction", "posix", "powershell"]);
+  assert.equal(typeof copy.instruction, "string");
+  assert.equal(/[\r\n]/u.test(copy.instruction), false);
   for (const command of [copy.posix, copy.powershell, copy.cmd]) {
     assert.equal(typeof command, "string");
-    assert.equal(command.split(/\r?\n/u).every((line) => line.length <= copy.maxColumns), true);
+    assert.equal(/[\r\n]/u.test(command), false, "one line");
+    assert.ok(command.includes(`--barrier-sha256 ${action.launch.argv[4]} --activate`), "the barrier digest stays required and visible");
   }
+  assert.equal(copy.posix.split(" --root . ").length, 2);
   if (process.platform !== "win32") {
-    const lines = copy.posix.split("\n");
-    const assignments = lines.slice(0, -1).join("\n");
-    assert.equal(lines.at(-1), 'node "$P" --root "$R" --barrier-sha256 "$B" --activate');
-    assert.equal(lines.some((line) => line.endsWith("\\")), false);
-    const probe = spawnSync("bash", ["-c", `${assignments}\nprintf '%s\\0%s\\0%s' "$P" "$R" "$B"`], {
-      encoding: "buffer",
-      shell: false,
-    });
+    const probe = spawnSync("bash", ["-c", copy.posix.replace(/^node /u, "printf '%s\\0' ")], { encoding: "buffer", shell: false });
     assert.equal(probe.status, 0, String(probe.stderr));
-    assert.deepEqual(probe.stdout.toString("utf8").split("\0"), [
-      action.launch.argv[0],
-      action.launch.argv[2],
-      action.launch.argv[4],
+    assert.deepEqual(probe.stdout.toString("utf8").split("\0").slice(0, -1), [
+      action.launch.argv[0], "--root", ".", "--barrier-sha256", action.launch.argv[4], "--activate",
     ]);
   }
-  const powershellLines = copy.powershell.split("\n");
-  assert.equal(powershellLines.at(-1), "& node $P --root $R --barrier-sha256 $B --activate");
-  assert.equal(powershellLines.some((line) => line.endsWith("`")), false);
-  const cmdLines = copy.cmd.split("\r\n");
-  assert.equal(cmdLines.at(-1), 'node "%P%" --root "%R%" --barrier-sha256 "%B%" --activate');
-  assert.equal(cmdLines.some((line) => line.endsWith("^")), false);
+  assert.ok(copy.powershell.startsWith("& node '"), copy.powershell);
+  assert.ok(copy.cmd.startsWith('node "'), copy.cmd);
   return copy;
 }
 

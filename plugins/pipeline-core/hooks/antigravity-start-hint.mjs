@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: SUL-1.0
 import { existsSync, lstatSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { observeAgyStartHint } from '../lib/agy-start-hint.mjs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { machinePlaneFilePath } from '../lib/machine-plane.mjs';
 import { fileURLToPath } from 'node:url';
@@ -74,12 +76,24 @@ export function claimOptionalHintDelivery(sessionId, dependencies = {}) {
   }
 }
 
+/**
+ * C72b R3: the first start's message plus the one refresh line when the start hint names the refresh command
+ * (`observeAgyStartHint().refresh`, O1). Any hint without a well-formed command adds nothing; the hook never runs it.
+ */
+export function agyStartHookMessage(base, agyStartHint) {
+  const refresh = agyStartHint?.refresh;
+  if (typeof refresh?.executable !== 'string' || !Array.isArray(refresh.argv) || refresh.argv.length === 0
+    || !refresh.argv.every((part) => typeof part === 'string')) return base;
+  const word = (part) => (/^[A-Za-z0-9_./:@%+=,-]+$/u.test(part) ? part : `"${part}"`);
+  return `${base}\nAntigravity runner view differs from the installed plugin; run this once, then restart Agy: ${[refresh.executable, ...refresh.argv].map(word).join(' ')}`;
+}
+
 export function antigravityRepositoryRoot(input) {
   const candidate = Array.isArray(input?.workspacePaths) ? input.workspacePaths[0] : null;
   return typeof candidate === 'string' && isAbsolute(candidate) ? resolve(candidate) : null;
 }
 
-function main() {
+async function main() {
   let input;
   try {
     input = JSON.parse(readFileSync(0, 'utf8'));
@@ -192,13 +206,20 @@ function main() {
     return;
   }
 
+  // Read-only and fail-open: an unreadable topology adds no line and never blocks the start.
+  let agyStartHint = null;
+  try {
+    agyStartHint = await observeAgyStartHint({ workspaceRoot: antigravityRepositoryRoot(input), configRoot: resolve(homedir(), '.gemini'), loadedPluginRoot: PLUGIN_ROOT });
+  } catch {
+    agyStartHint = null;
+  }
   process.stdout.write(JSON.stringify({
     injectSteps: [
       {
-        ephemeralMessage: `${decision.context}\nModel-role bootstrap: use this session's native hook ID ${sessionId} with the installed model-role-bootstrap.mjs --runner antigravity --host-session-id option. This ID is an ephemeral session locator, not approval or provider attestation.`
+        ephemeralMessage: agyStartHookMessage(`${decision.context}\nModel-role bootstrap: use this session's native hook ID ${sessionId} with the installed model-role-bootstrap.mjs --runner antigravity --host-session-id option. This ID is an ephemeral session locator, not approval or provider attestation.`, agyStartHint)
       }
     ]
   }) + '\n');
 }
 
-main();
+if (isGovernanceHookEntry(import.meta.url)) await main();

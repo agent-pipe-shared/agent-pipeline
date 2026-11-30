@@ -107,7 +107,8 @@ or `ls -1`, which Windows does not provide in the admitted form (use the
 runner's native Read, Glob and Grep tools). When a tool result already carries such a
 pre-rendered field — for example `launch.copyCommand` in
 `project-onboarding-v3.mjs`'s `restartCopyCommands`, whose `posix`/
-`powershell`/`cmd` arrays are each a line already bounded under
+`powershell`/`cmd` fields are each ONE unwrapped line (the barrier digest stays
+required) with a one-sentence `instruction`, no longer bounded under
 `COPY_COMMAND_MAX_COLUMNS` — relay it VERBATIM, line for line, from that
 same tool result. Never hand-reconstruct the command from memory of a
 prior turn, even for an identical earlier restart action: re-read it.

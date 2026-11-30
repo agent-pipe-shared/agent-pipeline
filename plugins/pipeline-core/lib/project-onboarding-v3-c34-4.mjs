@@ -26,32 +26,15 @@ function restartCopyCommands(executable, argv) {
     || !/^[a-f0-9]{64}$/u.test(barrierSha256)) {
     throw new TypeError("restart action cannot be rendered as a bounded command");
   }
-  const posix = [
-    ...boundedAssignmentLines("P", launcher),
-    ...boundedAssignmentLines("R", root),
-    ...boundedAssignmentLines("B", barrierSha256),
-    'node "$P" --root "$R" --barrier-sha256 "$B" --activate',
-  ];
-  const powershell = [
-    ...boundedAssignmentLines("$P", launcher, "powershell"),
-    ...boundedAssignmentLines("$R", root, "powershell"),
-    ...boundedAssignmentLines("$B", barrierSha256, "powershell"),
-    "& node $P --root $R --barrier-sha256 $B --activate",
-  ];
-  const cmd = [
-    ...boundedAssignmentLines("P", launcher, "cmd"),
-    ...boundedAssignmentLines("R", root, "cmd"),
-    ...boundedAssignmentLines("B", barrierSha256, "cmd"),
-    'node "%P%" --root "%R%" --barrier-sha256 "%B%" --activate',
-  ];
-  for (const line of [...posix, ...powershell, ...cmd]) {
-    if (line.length > COPY_COMMAND_MAX_COLUMNS) throw new TypeError("copy command line exceeds its bound");
-  }
+  // C72b R3: ONE line per shell the human copies and runs (the barrier digest stays required; same argv as before).
+  // The cmd.exe form refuses the characters cmd expands before running, exactly as the former SET lines did.
+  if (/[%!"^&|<>()\r\n]/u.test(launcher)) throw new TypeError("cmd copy command value is unsafe");
+  const tail = `--root . --barrier-sha256 ${barrierSha256} --activate`;
   return {
-    maxColumns: COPY_COMMAND_MAX_COLUMNS,
-    posix: posix.join("\n"),
-    powershell: powershell.join("\n"),
-    cmd: cmd.join("\r\n"),
+    instruction: "Run this one line in a real terminal outside this session; it restarts the session.",
+    posix: `node ${singleQuoted(launcher)} ${tail}`,
+    powershell: `& node ${singleQuoted(launcher, true)} ${tail}`,
+    cmd: `node "${launcher}" ${tail}`,
   };
 }
 

@@ -281,6 +281,29 @@ test("C72b O1 B2: a governed workspace whose loaded view is older than the insta
   }
 });
 
+// C72b R3: the first start's hook message carries the one refresh line when the hint names it, and nothing extra otherwise.
+test("C72b R3: the start hook message prints the hint's refresh command once, and only when the hint carries one", async () => {
+  const { agyStartHookMessage } = await import("./antigravity-start-hint.mjs");
+  const root = initializedRoot();
+  try {
+    mkdirSync(join(root, ".git", "agent-pipeline"), { recursive: true });
+    const source = join(root, "installed-source");
+    const hint = await observeAgyStartHint({ workspaceRoot: root, observeLoaded: () => ({ status: "refresh-required", loadedKind: "managed-copy", sourcePluginRoot: source }) });
+    const base = "BASE CONTEXT";
+    const message = agyStartHookMessage(base, hint);
+    assert.ok(message.startsWith(`${base}\n`));
+    assert.match(message, /differs from the installed plugin; run this once, then restart Agy: /u);
+    assert.ok(message.includes(join(source, "install-agy.mjs")), "names the refresh script");
+    assert.ok(message.includes("--refresh --yes"), "names the refresh flags");
+    assert.equal(message.split("\n").length, 2, "one extra line, no more");
+    for (const empty of [undefined, null, {}, { governed: true }, { refresh: { executable: 1, argv: [] } }]) {
+      assert.equal(agyStartHookMessage(base, empty), base, JSON.stringify(empty));
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("antigravity-start-hint: initialized but ungoverned Git root remains optional", () => {
   const root = initializedRoot();
   const { home, env } = fixtureEnv();

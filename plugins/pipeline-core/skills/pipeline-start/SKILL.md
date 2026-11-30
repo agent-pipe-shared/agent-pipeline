@@ -163,7 +163,7 @@ Temporary files go only in the repository's `scratch/`, never host temp or
    their shapes differ: `intent` is one string; the other three are **arrays** of
    short strings, at most 4, 4 and 3 entries. For `materialInput`, answered
    `values`, bootstrap passivity and the sanitisation rules,
-   load `references/resume-hint.md` before capture or consumption.
+   load `references/resume-hint.md` (and `activationResume`) before capture or consumption.
 
 8. **Normal restart is handover-only:** a same-topic restart, context cut, or
    request to save progress is not a block close. Update only the calibrated
