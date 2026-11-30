@@ -8,7 +8,7 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, copyFileSync, cpSync, rmSync, writeFileSync } from "node:fs";
 import { resolve, dirname, basename } from "node:path";
-const repo = spawnSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).stdout.trim();
+const repo = spawnSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).stdout.trim();
 if (!repo) { console.error("rehearse.mjs: run it from inside the repository"); process.exit(2); }
 const workDir = resolve(repo, "scratch", "agent-out", "w24reh");
 mkdirSync(workDir, { recursive: true });
