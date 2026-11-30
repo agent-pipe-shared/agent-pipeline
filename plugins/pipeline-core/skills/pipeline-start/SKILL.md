@@ -11,8 +11,7 @@ NVA-B60-17 uses `lib/bootstrap-payload-budget.mjs` (metric
 token count). A full Elephant bootstrap is session-bound: run it at
 `startup|resume|clear`, a runtime re-entry, or a typed recovery needing it —
 never for an ordinary task, message, tool result, commit, test, PO response,
-or active-goal continuation in the same ready session. Normal bootstrap
-targets 10–15k units; an original payload over 45,000 is rejected.
+or active-goal continuation in the same ready session; an original payload over 45,000 is rejected.
 
 ## Role and runtime identity
 
@@ -21,23 +20,22 @@ Resolve the plugin root, then run exactly:
 `node "${PIPELINE_PLUGIN_ROOT}/scripts/pipeline-start-preflight.mjs"`
 
 A dispatched Goldfish appends `--role goldfish`. Accept only schema `pipeline.start-preflight.v1`, status `ready`,
-`pipeline-governance-inactive`, `plugin-refresh-required`, `windows-authority-unavailable`, the hook statuses or the hard recovery status below, absolute matching `pluginRoot`, valid
+`pipeline-governance-inactive`, `pipeline-governance-declined`, `plugin-refresh-required`, `windows-authority-unavailable`, the hook statuses or the hard recovery status below, absolute matching `pluginRoot`, valid
 version/source/boundary/handoff, and a read-only `nextAction` when ready.
 Goldfish/Critic validate but never execute onboarding; Elephant executes the
 returned action at its declared boundary. Resolve role before preflight:
 conflicting or unknown carriers stop — Critic is closed, never Elephant.
-A ready line is compact: green, repeated detail is left out and the unchanged
+A ready line is compact: the unchanged
 full envelope is written to the repo-relative path in `fullEnvelope`; read that
 file only when a field you need is not on the line.
 
 For `pipeline-governance-inactive`, ask the human once whether this project
 should use the Pipeline. That question lists in short what agreeing
 installs and activates, git hooks included, by relaying `consentQuestion.text` verbatim, never paraphrased, no question of your own first. Only after an affirmative answer, execute the exact
-read-only `onboarding-init.mjs` command in `nextAction`; the driver handles
-mutations; then run `consentRecordAction`. When an escalation review asks why a
+read-only `onboarding-init.mjs` command in `nextAction`, then run `consentRecordAction`. When an escalation review asks why a
 covered action runs, give its `escalationJustification` line verbatim; the
 design approval, push, release and any human-guard override are never covered.
-A decline leaves the project inactive. That question also carries the Advisor
+A decline: record it once with `declineRecordAction`, then work natively at once (no gate, no Goldfish, no repeat question). That question also carries the Advisor
 consent (no separate Advisor question); after `consentRecordAction`, rerun the
 same `onboarding-init.mjs` command once. What the consent covers, the commit
 author question and the rule before consent exists (no deliverable file) are in
@@ -279,7 +277,7 @@ lifecycle recovery action. Never bypass a real gate or turn an automated
 evidence failure into an invented PO approval.
 
 A confirmation with only one real option is plain text plus waiting for the
-reply, never `AskUserQuestion` (it rejects a single-option call).
+reply, never `AskUserQuestion`.
 
 ## Compact
 

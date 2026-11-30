@@ -192,7 +192,7 @@ export function sessionStartDecision(projectDir = process.cwd(), exists = exists
     };
   }
   const message =
-    "Agent Pipeline is available as an optional project workflow, but it is not active in this folder. Run the pipeline-start skill before any project work: its preflight is read-only in this folder and carries the exact question to relay, so the user is asked once and not first in your own words.";
+    "Agent Pipeline is available as an optional project workflow, but it is not active in this folder. Ask once at the start: run the pipeline-start skill before Pipeline work; its preflight is read-only in this folder and carries the exact question to relay, so the user is asked once and not first in your own words.";
   return {
     governed,
     message,
@@ -200,8 +200,9 @@ export function sessionStartDecision(projectDir = process.cwd(), exists = exists
       message,
       "Ask no consent question of your own, neither before that preflight result nor beside it: its consentQuestion is the only one, and it already says what Agent Pipeline is.",
       "Relay its textByLanguage entry for the user's language (consentQuestion.text when that language has no entry) verbatim in one message, then end that turn and wait.",
-      "Before an explicit affirmative answer, run only that preflight: do not execute its nextAction, inspect or plan onboarding, initialize Git, or change project files.",
+      "Before an explicit affirmative answer, run only that preflight: do not execute its nextAction, inspect or plan onboarding, initialize Git, or change project files. This holds only while the question is open (asked, not yet answered).",
       "After consent, execute the returned nextAction; the one yes covers the steps the question names, and the remaining onboarding questions arrive together as one batch.",
+      "A decline ends the Pipeline's say in this folder: record it once with the preflight's declineRecordAction (the user's words in --quote), then do the user's task natively at once, with no Pipeline gate, no Goldfish and no question again.",
       "Reply in the user's language.",
     ].join(" "),
   };

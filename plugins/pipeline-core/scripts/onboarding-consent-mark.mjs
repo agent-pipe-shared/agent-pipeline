@@ -92,6 +92,30 @@ export function recordOnboardingConsent(rootDir, sessionId, answer, now = new Da
   return { markerPath, record };
 }
 
+export const FOLDER_DECLINE_QUOTE_PLACEHOLDER = "<the-user-answer-verbatim>";
+
+/**
+ * C73 S12 (AC-264): the user's decline of a folder that never enrolled. Recorded ONCE through the governance scope's own decline decision (cleanOnly), so
+ * the next preflight reports `declined` and every runner's start hint stays silent instead of asking again. Never without the user's own words (a
+ * `--quote` that is empty or still the placeholder is refused), never over an enrolled root or any legacy enrollment signal (the scope refuses), and no
+ * file is written into the folder: a `.claude/` file would make a later onboarding of the same folder read as partial. The words are kept in the record's `by`.
+ */
+export async function recordFolderDecline(rootDir, sessionId, quote, { now = new Date().toISOString(), scopeLib = null } = {}) {
+  const words = boundedQuote(quote);
+  if (words === null || words === FOLDER_DECLINE_QUOTE_PLACEHOLDER) throw new Error("a decline of the folder needs the user's own answer, verbatim, in --quote (not the placeholder)");
+  const scope = scopeLib ?? await import("../lib/governance-scope.mjs");
+  const root = resolve(rootDir);
+  const record = { schema: ONBOARDING_CONSENT_MARK_SCHEMA, sessionId, answer: "no", recordedAt: now, scope: [], notCovered: [], quote: words, folder: "declined" };
+  const observed = scope.observeGovernanceScope({ rootDir: root });
+  if (observed.state === "declined") return { record, alreadyRecorded: true };
+  if (observed.state !== "inactive" || observed.hintAllowed !== true) throw new Error(`a decline is recorded only for a folder that never enrolled (governance scope: ${observed.state}); nothing was written`);
+  const by = `user-declined-onboarding: "${Array.from(words).slice(0, 160).join("")}"`;
+  const plan = scope.planGovernanceScopeDecision({ rootDir: root, decision: "decline", by, cleanOnly: true });
+  const applied = scope.applyGovernanceScopeDecision(plan, { activate: true, planSha256: plan.planSha256 });
+  if (applied.state !== "declined") throw new Error("the decline was not read back as declined; nothing further was written");
+  return { record };
+}
+
 // C72b O1 (Codex 070_15 line ~120, AGY lines 11-34): after the activation restart the next session verified the activated state and then repeated the
 // whole preflight and onboarding inspection (about 3 minutes measured). The activation leaves this resume record in the repository's private onboarding
 // state; the next onboarding-init reads it, still runs its one inspect anchor, and only then tells the agent what it need not repeat. Bound to the
@@ -179,7 +203,11 @@ function parseArgs(argv) {
 if (isDirectInvocation(import.meta.url)) {
   try {
     const args = parseArgs(process.argv.slice(2));
-    const result = recordOnboardingConsent(args.root, args["session-id"], args.answer, undefined, args.quote);
+    // C73 S12: `--answer no` WITH the user's words declines the folder (governance scope); without words it keeps writing the session marker the guard's own
+    // refusal text names (`--answer no`, no quote), which never declines anything.
+    const result = args.answer === "no" && boundedQuote(args.quote) !== null
+      ? await recordFolderDecline(args.root, args["session-id"], args.quote)
+      : recordOnboardingConsent(args.root, args["session-id"], args.answer, undefined, args.quote);
     // C72b O1: the stored record is printed either way; the second identical run adds the one key `alreadyRecorded` and a plain stderr line.
     process.stdout.write(`${JSON.stringify(result.alreadyRecorded === true ? { ...result.record, alreadyRecorded: true } : result.record)}\n`);
     if (result.alreadyRecorded === true) process.stderr.write("onboarding consent already recorded; nothing was written\n");

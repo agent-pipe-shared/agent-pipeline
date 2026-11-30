@@ -14,6 +14,7 @@ import { assessWindowsAuthorityReadiness } from "../lib/windows-authority-readin
 import { validateRulesetSource } from "../lib/ruleset-source.mjs";
 import { snapshotPhysicalPluginRoot } from "../lib/public-core-observation.mjs";
 import { startSessionDescriptor } from "../lib/worktree-lifecycle.mjs";
+import { observeGovernanceScope as observeRealGovernanceScope } from "../lib/governance-scope.mjs";
 import { applyInstall } from "./pre-push-hook-install.mjs";
 import {
   installedPipelineIdentity, installedPipelineVersion, observePipelineStartPreflight,
@@ -2751,6 +2752,52 @@ test("G20-45: the pipeline-governance-inactive result carries the consent questi
   assert.deepEqual(result.nextAction.argv.slice(1, 4), ["--root", ROOT_CURRENT, "--runner"]);
   assert.equal(result.nextAction.mutation, false);
   assert.equal(result.nextAction.requiresConfirmation, false);
+});
+
+// C73 S12 (AC-264, PO 2026-11-30, Codex greenfield): after "nein nicht installieren" the agent refused to build anything, because the only decline
+// text ("A decline is recorded with --answer no") sat inside the yes-path guidance and nothing said that work then goes on natively.
+test("C73-S12: the inactive result prints declineRecordAction beside consentRecordAction, and both guidances say a decline means native work", () => {
+  const result = preflight({
+    cwd: ROOT_CURRENT,
+    observeGovernanceScopeFn: ({ rootDir }) => ({ schema: "pipeline.governance-scope.v1", state: "inactive", root: rootDir, scopeKey: "b".repeat(64), repositoryKind: "git", provenance: { kind: "none", refs: [] }, diagnostics: [], requiresEnforcement: false, hintAllowed: true }),
+  });
+  assert.equal(result.status, "pipeline-governance-inactive");
+  const decline = result.declineRecordAction;
+  assert.ok(decline, "a separate decline command is printed");
+  assert.equal(decline.kind, "command");
+  assert.deepEqual(decline.argv.slice(1, 10), ["record", "--root", ROOT_CURRENT, "--session-id", "onboarding", "--answer", "no", "--quote", "<the-user-answer-verbatim>"]);
+  assert.ok(decline.argv[0].endsWith(join("scripts", "onboarding-consent-mark.mjs")), decline.argv[0]);
+  assert.equal(decline.mutation, true);
+  assert.equal(decline.requiresConfirmation, false);
+  assert.deepEqual(decline.expected, { schema: "pipeline.onboarding-consent-mark.v2", answer: "no" });
+  assert.match(decline.guidance, /the user's task natively at once/u);
+  assert.match(decline.guidance, /no Pipeline gate, no Goldfish, no question again/u);
+  assert.match(decline.guidance, /word for word/u);
+  assert.equal(result.consentRecordAction.argv.includes("no"), false, "the yes command stays the yes command");
+  assert.doesNotMatch(result.consentRecordAction.guidance, /leaves the project inactive/u);
+  assert.match(result.consentRecordAction.guidance, /declineRecordAction/u);
+});
+
+test("C73-S12: after the printed decline command ran, the next preflight reports declined with no onboarding offer and says to work natively", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "c73-s12-decline-")));
+  try {
+    execFileSync("git", ["init", "--quiet"], { cwd: root });
+    const first = preflight({ cwd: root, observeGovernanceScopeFn: observeRealGovernanceScope });
+    assert.equal(first.status, "pipeline-governance-inactive");
+    assert.ok(first.declineRecordAction, "the printed decline command exists");
+    const argv = first.declineRecordAction.argv.map((entry) => (entry === "<the-user-answer-verbatim>" ? "nein nicht installieren" : entry));
+    const run = spawnSync(first.declineRecordAction.executable, argv, { encoding: "utf8" });
+    assert.equal(run.status, 0, run.stderr);
+    const second = preflight({ cwd: root, observeGovernanceScopeFn: observeRealGovernanceScope });
+    assert.equal(second.status, "pipeline-governance-declined");
+    assert.equal(second.nextAction, null);
+    for (const key of ["consentQuestion", "consentRecordAction", "declineRecordAction"]) assert.equal(Object.hasOwn(second, key), false, key);
+    assert.equal(second.pipelineWorkPerformed, false);
+    assert.match(second.guidance, /natively/u);
+    assert.equal(existsSync(join(root, ".claude")), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 // C31-B10 (L19, AC-112): a worktree-isolated dispatch starts from refs/remotes/origin/HEAD, not from HEAD. The preflight says so,

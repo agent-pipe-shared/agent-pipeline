@@ -258,8 +258,28 @@ test('C70-Q2-2: both Node-child spawn sites (readback default and retirement wri
  assert.equal(source.match(/outputThroughFiles:true/g)?.length,2);
 });
 
+// C73 S12 (AC-264): a user's decline of a folder that never enrolled is recorded through the sanctioned decline decision, and only from a
+// clean inactive scope: the request carries `cleanOnly` and the apply refuses (GS-DECLINE-NOT-CLEAN) over an active record or any legacy
+// enrollment signal, so a decline can never stand an enrolled root's guards down.
+test('C73-S12: a cleanOnly decline is recorded for a clean inactive folder, the folder can enroll later, and an active or legacy-active root refuses it',t=>{
+ const f=fixture(t,{git:true});
+ const clean=f.controller.planDecision({rootDir:f.root,decision:'decline',by:'user-declined-onboarding',cleanOnly:true});
+ const declined=f.controller.applyDecision(clean,{activate:true,planSha256:clean.planSha256});
+ assert.equal(declined.state,'declined');assert.equal(declined.requiresEnforcement,false);assert.equal(declined.hintAllowed,false);
+ assert.equal(decide(f.controller,f.root,'enroll').state,'active');
+ const over=f.controller.planDecision({rootDir:f.root,decision:'decline',by:'user-declined-onboarding',cleanOnly:true});
+ assert.throws(()=>f.controller.applyDecision(over,{activate:true,planSha256:over.planSha256}),/GS-DECLINE-NOT-CLEAN/);
+ assert.equal(f.controller.observe({rootDir:f.root}).state,'active');
+ const g=fixture(t,{git:true});
+ put(g.root,'.agent-pipeline/onboarding-consent.json',JSON.stringify({schema:'pipeline.onboarding-consent-marker.v1',status:'consent-given-onboarding-incomplete',consentGivenAt:new Date().toISOString()})+'\n');
+ assert.equal(g.controller.observe({rootDir:g.root}).state,'active');
+ const legacy=g.controller.planDecision({rootDir:g.root,decision:'decline',by:'user-declined-onboarding',cleanOnly:true});
+ assert.throws(()=>g.controller.applyDecision(legacy,{activate:true,planSha256:legacy.planSha256}),/GS-DECLINE-NOT-CLEAN/);
+ assert.equal(g.controller.observe({rootDir:g.root}).state,'active');
+});
+
 // Each original sibling callback is registered individually; no envelope case.
-if (completionCases.length !== 25) throw new Error("Required completion declared case count drift");
+if (completionCases.length !== 26) throw new Error("Required completion declared case count drift");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

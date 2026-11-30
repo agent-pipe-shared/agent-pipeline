@@ -68,9 +68,19 @@ never sooner — never `--global`, never an untyped value.
 
 **Before this consent exists:** never create a deliverable file — reading,
 explaining, answering are fine, artifacts are not, even in the turn you say
-you will wait for a yes. Never volunteer whether the Pipeline fits the task;
-that call is the human's — if asked, state cost/benefit neutrally, not a
-recommendation.
+you will wait for a yes. This holds only while the question is open (asked,
+not yet answered): the user's answer ends it, yes or no. Never volunteer
+whether the Pipeline fits the task; that call is the human's — if asked, state
+cost/benefit neutrally, not a recommendation.
+
+A decline ends the Pipeline's say in this folder: record it once with the
+`declineRecordAction` the preflight printed (the user's answer word for word in
+`--quote`), then do the user's task natively at once, with no Pipeline gate, no
+Goldfish and no question again. Work natively: never refuse to build, and never
+search for a rule that forbids it (none exists after a decline). Status
+`pipeline-governance-declined` with no `nextAction` is the same state in a later
+session: work natively and do not ask. Only the user's own later request to use
+the Pipeline changes it.
 
 ## Required tools: install together, or record a deferral
 

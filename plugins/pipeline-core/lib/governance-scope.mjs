@@ -328,15 +328,19 @@ export function createGovernanceScopeController({hostStateRoot=join(homedir(),'.
       return observeFailure(freeze({...observation(ctx,null,dedicated||legacyActive?'unverifiable-active':'inactive',[typeof e.code==='string'&&/^GS-/.test(e.code)?e.code:'GS-UNAVAILABLE']),hintAllowed:false}),e);
     }
   }
-  function planDecision({rootDir,decision,by}={}){
-    if(!['enroll','decline'].includes(decision)||typeof by!=='string'||!by.trim()||by.length>256||/[\x00-\x1f]/.test(by))fail('GS-DECISION');
+  // C73 S12: `cleanOnly` (decline only) binds the plan to a folder that has NEVER enrolled: apply refuses over any record, any legacy enrollment signal or an unverifiable
+  // state, so a user's decline of a fresh folder can never stand an enrolled root's guards down. It is a request flag, not part of the plan payload.
+  const cleanInactive=o=>o.state==='inactive'&&o.record===null&&o.provenance.kind==='none';
+  function planDecision({rootDir,decision,by,cleanOnly=false}={}){
+    if(!['enroll','decline'].includes(decision)||typeof by!=='string'||!by.trim()||by.length>256||/[\x00-\x1f]/.test(by)||typeof cleanOnly!=='boolean'||cleanOnly&&decision!=='decline')fail('GS-DECISION');
     const ctx=physicalContext(rootDir),before=inspect(ctx);const payload={schema:GOVERNANCE_DECISION_PLAN_SCHEMA,root:ctx.root,scopeKey:ctx.scopeKey,repositoryKind:ctx.repositoryKind,rootIdentity:ctx.rootIdentity,commonIdentity:ctx.commonIdentity,decision,by,preimageSha256:before.raw?.sha256??null};
-    const plan=freeze({...payload,planSha256:digest(JSON.stringify(payload))});plans.set(plan,{ctx,before,history:decision==='enroll'?enrollmentHistory(ctx):null,serialized:JSON.stringify(plan)});return plan;
+    const plan=freeze({...payload,planSha256:digest(JSON.stringify(payload))});plans.set(plan,{ctx,before,history:decision==='enroll'?enrollmentHistory(ctx):null,serialized:JSON.stringify(plan),cleanOnly});return plan;
   }
   function applyDecision(plan,{activate=false,planSha256}={}){
     const known=plans.get(plan);if(!activate||!known||JSON.stringify(plan)!==known.serialized||planSha256!==plan.planSha256)fail('GS-PLAN');
     const ctx=physicalContext(plan.root);if(JSON.stringify(ctx)!==JSON.stringify(known.ctx))fail('GS-SCOPE-DRIFT');
     const current=inspect(ctx);if(current.raw?.sha256!==known.before.raw?.sha256)fail('GS-PREIMAGE-DRIFT');
+    if(known.cleanOnly&&!cleanInactive(current))fail('GS-DECLINE-NOT-CLEAN');
     if(plan.decision==='enroll'&&current.state==='active'){if(ctx.common)persistPositiveProof(ctx,plan);plans.delete(plan);return observe({rootDir:ctx.root});}
     if(plan.decision==='enroll'&&current.state==='unverifiable-active')fail('GS-ACTIVE-UNVERIFIABLE');
     const history=plan.decision==='enroll'?enrollmentHistory(ctx):null;
@@ -356,6 +360,7 @@ export function createGovernanceScopeController({hostStateRoot=join(homedir(),'.
     try{
       physical(dirname(target),{directory:true});fd=openSync(lock,constants.O_CREAT|constants.O_EXCL|constants.O_WRONLY|(constants.O_NOFOLLOW??0),0o600);locked=true;lockIdentity=identity(fstatSync(fd));
       const afterLock=inspect(ctx);if(afterLock.raw?.sha256!==current.raw?.sha256)fail('GS-PREIMAGE-DRIFT');
+      if(known.cleanOnly&&!cleanInactive(afterLock))fail('GS-DECLINE-NOT-CLEAN');
       if(history!==null&&JSON.stringify(enrollmentHistory(ctx))!==JSON.stringify(history))fail('GS-HISTORY-DRIFT');
       // Publish historical positive proof before changing config: an interrupted
       // explicitly authorized enrollment remains governed diagnostically. An

@@ -107,7 +107,18 @@ function onboardingConsentFields({ rootDir, scriptUrl }) {
       requiresConfirmation: false,
       executionBoundary: "host",
       expected: { schema: "pipeline.onboarding-consent-mark.v2", answer: "yes" },
-      guidance: "Relay consentQuestion.textByLanguage for the user's language (consentQuestion.text when it has no entry) verbatim, never paraphrased, as the only consent question: no question of your own before it or beside it. After an affirmative answer, run this record command once the first onboarding apply (the portable seed) has completed, replacing <the-user-answer-verbatim> with the user's answer word for word; a file written into .claude/ earlier makes a fresh root read as partial. The record is what lets later actions print coveredBy instead of asking again. A decline is recorded with --answer no and leaves the project inactive. The recorded yes also carries the Advisor export consent the question named: after recording it, run the same onboarding-init command once more so the first round is read after the record and does not ask the Advisor export consent a second time.",
+      guidance: "Relay consentQuestion.textByLanguage for the user's language (consentQuestion.text when it has no entry) verbatim, never paraphrased, as the only consent question: no question of your own before it or beside it. After an affirmative answer, run this record command once the first onboarding apply (the portable seed) has completed, replacing <the-user-answer-verbatim> with the user's answer word for word; a file written into .claude/ earlier makes a fresh root read as partial. The record is what lets later actions print coveredBy instead of asking again. A decline is recorded with declineRecordAction, never with this command: it ends the Pipeline's say in this folder and the work goes on natively. The recorded yes also carries the Advisor export consent the question named: after recording it, run the same onboarding-init command once more so the first round is read after the record and does not ask the Advisor export consent a second time.",
+    },
+    // C73 S12 (AC-264): the decline is its own ready command, not a sentence inside the yes-path guidance. After "no" the agent records it once and works natively.
+    declineRecordAction: {
+      kind: "command",
+      executable: process.execPath,
+      argv: [resolve(dirname(fileURLToPath(scriptUrl)), "onboarding-consent-mark.mjs"), "record", "--root", rootDir, "--session-id", "onboarding", "--answer", "no", "--quote", "<the-user-answer-verbatim>"],
+      mutation: true,
+      requiresConfirmation: false,
+      executionBoundary: "host",
+      expected: { schema: "pipeline.onboarding-consent-mark.v2", answer: "no" },
+      guidance: "If the user declines (any answer that is not a yes), run this command once, replacing <the-user-answer-verbatim> with their answer word for word, then do the user's task natively at once: no Pipeline gate, no Goldfish, no question again, and no refusal to build. The record makes the next preflight report pipeline-governance-declined and silences the start hint for this folder; it never touches a folder that already enrolled. If the command refuses, the decline still stands for this conversation: work natively.",
     },
   };
 }
@@ -179,7 +190,7 @@ export function observePipelineStartPreflight(rawOptions = {}) {
         } catch { retirementInProgress = false; }
       }
     }
-    return {
+    const activation = {
       schema: SCHEMA, statusScope: "pipeline-governance-activation",
       status: state === "inactive" ? "pipeline-governance-inactive" : state === "declined" ? "pipeline-governance-declined" : "pipeline-governance-unverifiable",
       governanceScope: validScope ? governanceScope : null,
@@ -223,6 +234,11 @@ export function observePipelineStartPreflight(rawOptions = {}) {
               }
             : null,
     };
+    // C73 S12 (AC-264): a declined folder with no action to offer is the user's "no": say once, in the result itself, that the work goes on natively.
+    if (activation.status === "pipeline-governance-declined" && activation.nextAction === null && !diagnostic) {
+      activation.guidance = "The user declined Agent Pipeline for this folder. Do the user's task natively at once: no Pipeline gate, no Goldfish, no question again, and no refusal to build.";
+    }
+    return activation;
   }
   const pluginRoot = resolve(dirname(fileURLToPath(scriptUrl)), "..");
   // CLAUDECODE is set by every Claude Code session (main and subagent); its

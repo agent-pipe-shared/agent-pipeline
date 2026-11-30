@@ -5,7 +5,9 @@ import { registerTestCaseCompletion } from "../lib/test-case-completion.mjs";
 import { after as afterTests } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { observePipelineStartPreflight } from "../lib/pipeline-start-preflight-observe-core.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createGovernanceScopeController } from "../lib/governance-scope.mjs";
@@ -47,7 +49,13 @@ cases.push({ id: "SSH001", name: "optional workflow remains inert and explains i
   optional = sessionStartDecision(root);
   assert.equal(optional.governed, false);
   assert.match(optional.message, /optional project workflow/u);
-  assert.match(optional.message, /before any project work/u);
+  // C73 S12 (AC-264): the hint asks once at the start and binds only Pipeline work, never "any project work" (a declined folder was left unable to build anything).
+  assert.match(optional.message, /Ask once at the start/u);
+  assert.match(optional.message, /before Pipeline work/u);
+  assert.doesNotMatch(optional.message, /before any project work/u);
+  assert.match(optional.context, /only while the question is open/u);
+  assert.match(optional.context, /declineRecordAction/u);
+  assert.match(optional.context, /natively at once/u);
   assert.doesNotMatch(optional.message, /before running any Pipeline command/u);
   // One consent question: the hint routes to the preflight's question and never asks a first one in the agent's own words.
   assert.match(optional.context, /Ask no consent question of your own/u);
@@ -452,6 +460,45 @@ cases.push({ id: "SSH009", name: "greenfield intake without resume card stays by
 
   console.log("codex-session-start-hint: 49 passed");
 
+} });
+// C73 S12 (AC-264): the decline is recorded through the command the preflight PRINTS, and afterwards the start hint of every runner stays silent: a
+// declined folder is never asked again (Claude and Codex share this hook with `--runner`, Antigravity calls sessionStartDecision from its own hook).
+function mainStdout(options) {
+  let stdout = "";
+  const originalWrite = process.stdout.write;
+  process.stdout.write = (chunk) => { stdout += chunk; return true; };
+  try { main(options); } finally { process.stdout.write = originalWrite; }
+  return stdout;
+}
+cases.push({ id: "SSH010", name: "after the printed decline command ran, the Claude, Codex and Antigravity start hints stay silent", run: () => {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), "codex-session-start-decline-")));
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "codex-session-start-decline-home-")));
+  const agyHook = fileURLToPath(new URL("./antigravity-start-hint.mjs", import.meta.url));
+  // A fresh native session id per run: an already delivered once-per-session hint would also answer `{}` and prove nothing.
+  const runAgy = (id) => spawnSync(process.execPath, [agyHook], { input: JSON.stringify({ invocationNum: 1, workspacePaths: [folder], conversationId: id }), encoding: "utf8", env: { ...process.env, HOME: home, USERPROFILE: home } });
+  try {
+    const init = spawnSync("git", ["init", "-q"], { cwd: folder, encoding: "utf8" });
+    assert.equal(init.status, 0, init.stderr);
+    // Before the decline every runner still delivers the one question hint.
+    for (const runner of ["claude", "codex"]) assert.match(mainPayload({ projectDir: folder, runner }).hookSpecificOutput.additionalContext, /pipeline-start/u, runner);
+    assert.match(sessionStartDecision(folder, undefined, "agy-decline-1", "antigravity").context, /pipeline-start/u);
+    assert.match(JSON.parse(runAgy("agy-decline-1").stdout).injectSteps[0].ephemeralMessage, /pipeline-start/u);
+
+    const printed = observePipelineStartPreflight({ cwd: folder });
+    assert.equal(printed.status, "pipeline-governance-inactive");
+    assert.ok(printed.declineRecordAction, "the preflight prints the decline command");
+    const argv = printed.declineRecordAction.argv.map((entry) => (entry === "<the-user-answer-verbatim>" ? "nein nicht installieren" : entry));
+    const run = spawnSync(printed.declineRecordAction.executable, argv, { encoding: "utf8" });
+    assert.equal(run.status, 0, run.stderr);
+
+    assert.equal(observePipelineStartPreflight({ cwd: folder }).status, "pipeline-governance-declined");
+    for (const runner of ["claude", "codex"]) assert.equal(mainStdout({ projectDir: folder, runner }), "", `${runner}: no hint in a declined folder`);
+    assert.deepEqual(sessionStartDecision(folder, undefined, "agy-decline-1", "antigravity"), { governed: false, message: "", context: "" });
+    assert.equal(runAgy("agy-decline-2").stdout, "{}\n", "antigravity: no hint in a declined folder");
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  }
 } });
 afterTests(() => rmSync(root, { recursive: true, force: true }));
 registerTestCaseCompletion({ cases, fd: 3, maxBytes: 65536 });

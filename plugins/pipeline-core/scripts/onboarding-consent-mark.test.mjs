@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,6 +26,7 @@ import {
   readOnboardingConsentRecord,
 } from "../lib/onboarding-consent-scope.mjs";
 import { sanctionedOnboardingConsentMarkArgs } from "../lib/guard/sanctioned-args-scripts.mjs";
+import { createGovernanceScopeController, observeGovernanceScope } from "../lib/governance-scope.mjs";
 
 const MARK_SCRIPT = fileURLToPath(new URL("./onboarding-consent-mark.mjs", import.meta.url));
 const STATE_SCRIPT = fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url));
@@ -451,5 +452,93 @@ test("C72b O1: the record command run twice prints the stored record the second 
     assert.equal(printed.alreadyRecorded, true);
     assert.equal(printed.recordedAt, JSON.parse(first.stdout).recordedAt);
     assert.match(second.stderr, /already recorded/u);
+  });
+});
+
+// C73 S12 (AC-264): a user's decline of a folder that never enrolled is recorded once, where the folder's governance scope reads it, so the next
+// preflight and every runner's start hint see "declined" instead of asking again. It is recorded only from a clean inactive scope, never without
+// the user's own words, and never over an enrolled root.
+function gitFolder(body) {
+  return withRoot((raw) => {
+    const root = realpathSync(raw);
+    const init = spawnSync("git", ["init", "-q"], { cwd: root, encoding: "utf8" });
+    assert.equal(init.status, 0, init.stderr);
+    return body(root);
+  });
+}
+const declineArgv = (root, quote) => [MARK_SCRIPT, "record", "--root", root, "--session-id", "onboarding", "--answer", "no", "--quote", quote];
+const runDecline = (root, quote, env = process.env) => spawnSync(process.execPath, declineArgv(root, quote), { encoding: "utf8", env });
+
+test("C73-S12: a decline with the user's own words is recorded for the folder: the scope reads declined, the record prints the quote and nothing is written under .claude", () => {
+  gitFolder((root) => {
+    assert.equal(observeGovernanceScope({ rootDir: root }).state, "inactive");
+    const run = runDecline(root, "nein nicht installieren");
+    assert.equal(run.status, 0, run.stderr);
+    const printed = JSON.parse(run.stdout);
+    assert.equal(printed.answer, "no");
+    assert.equal(printed.quote, "nein nicht installieren");
+    const scope = observeGovernanceScope({ rootDir: root });
+    assert.equal(scope.state, "declined");
+    assert.equal(scope.requiresEnforcement, false);
+    assert.equal(scope.hintAllowed, false);
+    assert.equal(existsSync(join(root, ".claude")), false, "a .claude file would make a later onboarding of this folder read as partial");
+    const again = runDecline(root, "nein nicht installieren");
+    assert.equal(again.status, 0, again.stderr);
+    assert.equal(JSON.parse(again.stdout).alreadyRecorded, true);
+    assert.equal(observeGovernanceScope({ rootDir: root }).state, "declined");
+  });
+});
+
+test("C73-S12: an unfilled quote slot is refused and writes nothing; a decline without a quote keeps the old marker behaviour and never declines the folder", () => {
+  gitFolder((root) => {
+    const slot = runDecline(root, "<the-user-answer-verbatim>");
+    assert.equal(slot.status, 2, slot.stdout);
+    assert.match(slot.stderr, /verbatim/u);
+    assert.equal(observeGovernanceScope({ rootDir: root }).state, "inactive");
+    assert.equal(existsSync(join(root, ".claude")), false);
+    const bare = spawnSync(process.execPath, [MARK_SCRIPT, "record", "--root", root, "--session-id", "s2", "--answer", "no"], { encoding: "utf8" });
+    assert.equal(bare.status, 0, bare.stderr);
+    assert.equal(existsSync(onboardingConsentMarkerPath(root, "s2")), true);
+    assert.equal(observeGovernanceScope({ rootDir: root }).state, "inactive", "no words from the user, no decline of the folder");
+  });
+});
+
+test("C73-S12: the start skill and its consent reference say a decline means native work, and the no-deliverable-file rule holds only while the question is open", () => {
+  const skills = fileURLToPath(new URL("../skills/pipeline-start/", import.meta.url));
+  const flat = (name) => readFileSync(join(skills, name), "utf8").replace(/\s+/gu, " ");
+  const skill = flat("SKILL.md");
+  const recovery = flat("references/onboarding-recovery.md");
+  assert.match(skill, /A decline: record it once with `declineRecordAction`, then work natively at once \(no gate, no Goldfish, no repeat question\)/u);
+  assert.match(skill, /status `ready`, `pipeline-governance-inactive`, `pipeline-governance-declined`,/u);
+  assert.doesNotMatch(skill, /A decline leaves the project inactive/u);
+  assert.match(skill, /the rule before consent exists \(no deliverable file\) are in `references\/onboarding-recovery\.md`/u, "the existing pointer is kept");
+  assert.match(recovery, /\*\*Before this consent exists:\*\* never create a deliverable file/u, "the existing lead is kept");
+  assert.match(recovery, /holds only while the question is open \(asked, not yet answered\)/u);
+  assert.match(recovery, /A decline ends the Pipeline's say in this folder: record it once with the `declineRecordAction` the preflight printed/u);
+  assert.match(recovery, /then do the user's task natively at once, with no Pipeline gate, no Goldfish and no question again/u);
+  assert.match(recovery, /never refuse to build, and never search for a rule that forbids it/u);
+  assert.match(recovery, /`pipeline-governance-declined` with no `nextAction`/u);
+});
+
+test("C73-S12: a decline never lowers an enrolled root or one with a legacy enrollment signal: it is refused, the scope stays active and nothing is written", () => {
+  gitFolder((root) => {
+    const controller = createGovernanceScopeController({ hostStateRoot: join(root, ".git", "fixture-host-state") });
+    const plan = controller.planDecision({ rootDir: root, decision: "enroll", by: "disposable-s12-fixture" });
+    assert.equal(controller.applyDecision(plan, { activate: true, planSha256: plan.planSha256 }).state, "active");
+    const config = readFileSync(join(root, ".git", "config"), "utf8");
+    const run = runDecline(root, "nein");
+    assert.equal(run.status, 2, run.stdout);
+    assert.equal(observeGovernanceScope({ rootDir: root }).state, "active");
+    assert.equal(readFileSync(join(root, ".git", "config"), "utf8"), config);
+    assert.equal(existsSync(join(root, ".claude")), false);
+  });
+  gitFolder((root) => {
+    mkdirSync(join(root, ".agent-pipeline"), { recursive: true });
+    writeFileSync(join(root, ".agent-pipeline", "onboarding-consent.json"), `${JSON.stringify({ schema: "pipeline.onboarding-consent-marker.v1", status: "consent-given-onboarding-incomplete", consentGivenAt: new Date().toISOString() })}\n`);
+    assert.equal(observeGovernanceScope({ rootDir: root }).state, "active");
+    const run = runDecline(root, "nein");
+    assert.equal(run.status, 2, run.stdout);
+    assert.equal(observeGovernanceScope({ rootDir: root }).state, "active");
+    assert.deepEqual(readdirSync(root).filter((name) => name !== ".git" && name !== ".agent-pipeline"), []);
   });
 });
