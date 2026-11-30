@@ -16,6 +16,14 @@ import {createHostJournal, createManagedCodexAuthorityProducerPort, hostDigest, 
 import {readNativeManagedInventory} from '../native-managed-authority-support.mjs';
 import {inspectSignedDescriptorCustodyRepository} from '../worktree-lifecycle.mjs';
 import {spawnManagedCodexHost} from '../codex-host-process-supervisor.mjs';
+import {homedir as fe2Home, tmpdir as fe2Tmp} from 'node:os';
+import {mkdirSync as fe2Mkdir, realpathSync as fe2Real} from 'node:fs';
+import {join as fe2Join} from 'node:path';
+import {assertSafeAncestorChain as fe2Safe} from '../verify-suite-private-tmpdir.mjs';
+
+// C73 FE2: the session authority refuses a temp parent with a group/other-writable ancestor (a 1777 /tmp). Verify hands every suite a
+// private TMPDIR; run outside Verify, this pin uses the ambient one when its whole chain is accepted, else the owner-only ~/.pv.
+try { fe2Safe(fe2Real(fe2Tmp())); } catch { const parent = fe2Join(fe2Real(fe2Home()), '.pv'); fe2Mkdir(parent, {recursive: true, mode: 0o700}); process.env.TMPDIR = parent; }
 
 const linuxOnly = {skip: process.platform !== 'linux' && 'the readiness host store is Linux-only'};
 const h = c => c.repeat(64);

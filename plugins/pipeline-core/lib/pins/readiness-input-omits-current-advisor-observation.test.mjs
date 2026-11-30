@@ -26,6 +26,12 @@ import { createNativeInitialAdvisorExecution } from '../native-initial-advisor-e
 import { loadRunnerProfilesV3Registry } from '../runner-profiles-v3.mjs';
 import { readDesignReadinessPreparationFromRepository } from '../design-workflow-package-v2.mjs';
 import { exportCodexDesignAdvisorArtifacts } from '../../scripts/codex-design-advisor-bootstrap.mjs';
+import { homedir as fe2Home, tmpdir as fe2Tmp } from 'node:os';
+import { assertSafeAncestorChain as fe2Safe } from '../verify-suite-private-tmpdir.mjs';
+
+// C73 FE2: the session authority refuses a temp parent with a group/other-writable ancestor (a 1777 /tmp). Verify hands every suite a
+// private TMPDIR; run outside Verify, this pin uses the ambient one when its whole chain is accepted, else the owner-only ~/.pv.
+try { fe2Safe(realpathSync(fe2Tmp())); } catch { const parent = join(realpathSync(fe2Home()), '.pv'); mkdirSync(parent, { recursive: true, mode: 0o700 }); process.env.TMPDIR = parent; }
 
 const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url));
 const scratchRoot = join(repoRoot, 'scratch');

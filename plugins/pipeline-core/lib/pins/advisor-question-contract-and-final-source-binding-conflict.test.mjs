@@ -17,6 +17,13 @@ import {
   hashInitialAdvisorQuestion,buildInitialAdvisorQuestion,designAdvisorValueSha256,SOURCE_NAMES,
 } from '../design-advisor-course.mjs';
 import {verifyStoredDesignWorkflowPackageSignature,createDesignWorkflowPackageApprovalRequest,verifyDesignWorkflowPackageApproval} from '../design-workflow-approval.mjs';
+import {homedir as fe2Home, tmpdir as fe2Tmp} from 'node:os';
+import {realpathSync as fe2Real} from 'node:fs';
+import {assertSafeAncestorChain as fe2Safe} from '../verify-suite-private-tmpdir.mjs';
+
+// C73 FE2: the session authority refuses a temp parent with a group/other-writable ancestor (a 1777 /tmp). Verify hands every suite a
+// private TMPDIR; run outside Verify, this pin uses the ambient one when its whole chain is accepted, else the owner-only ~/.pv.
+try { fe2Safe(fe2Real(fe2Tmp())); } catch { const parent = join(fe2Real(fe2Home()), '.pv'); mkdirSync(parent, {recursive: true, mode: 0o700}); process.env.TMPDIR = parent; }
 
 const libDir=fileURLToPath(new URL('..',import.meta.url));
 const repoRoot=fileURLToPath(new URL('../../../../',import.meta.url));

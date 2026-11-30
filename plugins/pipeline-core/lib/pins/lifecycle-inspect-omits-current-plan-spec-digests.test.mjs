@@ -32,7 +32,11 @@ import { fileURLToPath } from "node:url";
 
 import { run, statePath as resolveStatePath } from "../../scripts/pipeline-state.mjs";
 import { createWindowsOwnedAuthorityDirectory } from "../windows-owned-authority-backend.mjs";
-import { mkdtempTestScratch } from "../test-tmpdir.mjs";
+import { isolateFromStoredOperatorLabel, mkdtempTestScratch } from "../test-tmpdir.mjs";
+
+// C73 FE2: the recovery action asks for the actor (`collect-input`) only while no actor is recorded; a machine that stores an
+// operator label would otherwise answer with the ready command, so this pin runs without the label stored on the host.
+isolateFromStoredOperatorLabel();
 
 const NOW = "2026-08-18T12:00:00.000Z";
 const PIPELINE_STATE_SCRIPT = fileURLToPath(new URL("../../scripts/pipeline-state.mjs", import.meta.url));

@@ -12,6 +12,13 @@ import {canonicalJson} from '../codex-sandbox-compatibility.mjs';
 import {readinessFixture} from '../codex-readiness-finalization.fixture.mjs';
 import {runCodexToolFreeDesignReadiness,verifyCodexToolFreeBindingFromSources} from '../codex-tool-free-design-readiness.mjs';
 import {validateReadinessFinalization,validateReadinessOutputCustody,readFinalizedReadinessObservation} from '../codex-readiness-finalization.mjs';
+import {homedir as fe2Home, tmpdir as fe2Tmp} from 'node:os';
+import {mkdirSync as fe2Mkdir, realpathSync as fe2Real} from 'node:fs';
+import {assertSafeAncestorChain as fe2Safe} from '../verify-suite-private-tmpdir.mjs';
+
+// C73 FE2: the session authority refuses a temp parent with a group/other-writable ancestor (a 1777 /tmp). Verify hands every suite a
+// private TMPDIR; run outside Verify, this pin uses the ambient one when its whole chain is accepted, else the owner-only ~/.pv.
+try { fe2Safe(fe2Real(fe2Tmp())); } catch { const parent = join(fe2Real(fe2Home()), '.pv'); fe2Mkdir(parent, {recursive: true, mode: 0o700}); process.env.TMPDIR = parent; }
 
 const h=c=>c.repeat(64),CAP=8388608,EMPTY=hostDigest(Buffer.alloc(0));
 const stream=(o={})=>({bytes:100,retainedBytes:100,sha256:h('a'),ended:true,closed:true,errored:false,utf8Verified:true,bounded:true,...o});
