@@ -133,6 +133,34 @@ check("stage0CapsMet: exactly-at-cap passes, one over any cap fails (ADR-0101: 3
   assert.equal(stage0CapsMet(tooMuchProduction).productionLinesChanged, 26);
 });
 
+// C72 W3-S2 (B4/C25): the closed writer-output list of lib/stage0-commit-footprint.mjs also decides the Verify report; the narrow rule is "every file is a writer output".
+check("stage0CapsMet: a commit made only of declared Pipeline writer output is outside the bound; one other file keeps the whole commit bounded", () => {
+  const writer = { path: "project/push-threat-model.md", added: 80, deleted: 0 };
+  assert.equal(stage0CapsMet([writer]).withinCaps, true);
+  assert.equal(stage0CapsMet([writer, { path: "src/a.mjs", added: 1, deleted: 0 }, { path: "src/b.mjs", added: 1, deleted: 0 }, { path: "src/c.mjs", added: 1, deleted: 0 }]).withinCaps, false);
+  assert.equal(stage0CapsMet([writer, { path: "docs/a.md", added: 1, deleted: 0 }]).withinCaps, true, "an exempt-folder file beside the writer file adds nothing the bound counts");
+  assert.equal(stage0CapsMet([{ path: "project/other.md", added: 80, deleted: 0 }]).withinCaps, false, "only the closed list, never the folder");
+  assert.equal(stage0CapsMet([{ path: "docs/a.md", added: 61, deleted: 0 }]).withinCaps, false, "a docs-only commit keeps the Verify bound it always had");
+});
+
+check("behaviour: a writer-only stage-0 commit (project/push-threat-model.md) over the line cap is not reported at Verify", () => {
+  const root = buildRoot();
+  writeFile(root, "src/seed.txt", "seed\n");
+  const base = commit(root, "base");
+  writeFile(root, "project/push-threat-model.md", nLines(80, "model"));
+  const writerOnly = commit(root, "chore(pipeline): commit the materialize-push-threat-model output\n\nAI-Assisted: true\nDispatch: stage-0 (elephant)\n");
+  const clean = run(root, base, writerOnly);
+  assert.equal(clean.ok, true, clean.findings.join("\n"));
+  assert.equal(clean.coverage.commitsExempt, 1);
+  writeFile(root, "project/push-threat-model.md", nLines(90, "model-b"));
+  writeFile(root, "src/beta.mjs", nLines(26, "beta"));
+  const mixed = commit(root, "fix(x): writer output beside product code\n\nAI-Assisted: true\nDispatch: stage-0 (elephant)\n");
+  const flagged = run(root, writerOnly, mixed);
+  assert.equal(flagged.ok, false);
+  assert.ok(findingsOf(flagged, "MISSING-DISPATCH-PROVENANCE").some((f) => f.includes("reason=stage0-claim-caps-exceeded")), flagged.findings.join("\n"));
+  cleanup(root);
+});
+
 check("isStage0ProductionPath: a code file counts, a test, pin or fixture does not, nor a document", () => {
   assert.equal(isStage0ProductionPath("plugins/pipeline-core/lib/x.mjs"), true);
   assert.equal(isStage0ProductionPath("scripts/run.sh"), true);

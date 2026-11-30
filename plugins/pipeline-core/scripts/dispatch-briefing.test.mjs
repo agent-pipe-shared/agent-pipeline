@@ -3574,7 +3574,9 @@ test("C30D-G3 the Goldfish pointer and its marker are unchanged: kind goldfish, 
 
 // C31-M4 (L7 + L8, AC-112): the briefing says who commits per runner and admits the RED evidence path in its own write scope.
 const HOST_COMMIT_LINE = "- No `git add`, no `git commit`, no dispatch record: the host commits (NATIVE HOST-COMMIT RULE).";
-const RED_EVIDENCE_PATH = "specs/feat-x/evidence/ALF-T1-red-evidence.txt";
+// C72 W3-S2 (item 8): ONE evidence path per dispatch, `evidence/<id>-red-evidence.txt`, the literal path the host-commit readers recognise (ownRedEvidencePath); the
+// spec's feature folder no longer changes it (it used to be specs/<feature>/evidence/<id>-red-evidence.txt).
+const RED_EVIDENCE_PATH = "evidence/ALF-T1-red-evidence.txt";
 
 test("C31-M4 L7: the Antigravity branch-worktree briefing tells the child to commit its owned files on its branch with the Dispatch trailer", async () => {
   const { runDispatchBriefing } = await lib();
@@ -3899,6 +3901,12 @@ test("C66 WP-3 (a): the targeted checks carry the bounded capture form with the 
   assert.match(block, /Record each printed GREEN line with its counts\./u);
   const line = boundedFormLine(built.text);
   assert.match(line, /capture-evidence\.mjs --out <evidence file> --label <label> -- <command> \[args\.\.\.\]/u);
+  assert.equal(line.includes("--out evidence/"), false, "no test-first paragraph, so no dispatch evidence path is printed in the capture line");
+  // C72 W3-S2 (item 8): with a test-first paragraph the line names the one RED evidence path of this dispatch for the RED run, the same path the scope and the paragraph print.
+  const withCriterion = packageFixture({ criterion: "AC-1" });
+  const builtCriterion = runDispatchBriefing(withCriterion.argv, depsOf(withCriterion.fx));
+  assert.equal(builtCriterion.ok, true, JSON.stringify(builtCriterion).slice(0, 400));
+  assert.ok(boundedFormLine(builtCriterion.text).includes(`The RED run of the test-first step uses exactly \`--out ${RED_EVIDENCE_PATH}\``), boundedFormLine(builtCriterion.text));
   assert.match(line, /600 s/u);
   assert.match(line, /CAPTURE-TIMEOUT/u);
   assert.match(line, /RED/u);

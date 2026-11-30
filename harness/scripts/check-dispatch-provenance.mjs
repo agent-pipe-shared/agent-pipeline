@@ -178,6 +178,9 @@ import {
 } from "../../plugins/pipeline-core/scripts/dispatch-authorship-verify.mjs";
 import { parseIntegrationTrailerBlock } from "../../plugins/pipeline-core/lib/commit-message-policy.mjs";
 import { verifyQualityPackageIntegrationPostCommit } from "../../plugins/pipeline-core/lib/signed-quality-package.mjs";
+// C72 W3-S2 (B4/C25): the closed list of Pipeline writer output the commit hook already reads (ADR-0101 addendum), so the Verify report and the hook agree.
+import { isStage0CommitExemptPath, isStage0WriterOutputPath } from "../../plugins/pipeline-core/lib/stage0-commit-footprint.mjs";
+import { isOwnRedEvidencePath } from "../../plugins/pipeline-core/lib/native-goldfish-host-observation.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_ROOT = resolve(HERE, "..", "..");
@@ -269,6 +272,12 @@ export function isStage0ProductionPath(path) {
  *  `filesChanged`. */
 export function stage0CapsMet(files) {
   const filesChanged = files.length;
+  // C72 W3-S2 (B4/C25): a commit that carries declared Pipeline writer output (the exact files of lib/stage0-commit-footprint.mjs) and nothing else but already-exempt paths is
+  // outside the bound, as at the commit hook (ADR-0101 addendum). All or nothing: one other path keeps the whole commit bounded, the writer file counted with it; a commit
+  // with no writer file keeps the whole-commit bound it always had (a docs-only commit is not newly freed here).
+  if (files.some((f) => isStage0WriterOutputPath(f.path)) && files.every((f) => isStage0WriterOutputPath(f.path) || isStage0CommitExemptPath(f.path, { allowPlainScratch: true }))) {
+    return { filesChanged, linesChanged: files.reduce((sum, f) => sum + f.added + f.deleted, 0), productionLinesChanged: 0, withinCaps: true };
+  }
   const linesChanged = files.reduce((sum, f) => sum + f.added + f.deleted, 0);
   const productionLinesChanged = files.reduce((sum, f) => sum + (isStage0ProductionPath(f.path) ? f.added + f.deleted : 0), 0);
   return {
@@ -389,7 +398,10 @@ export function checkDispatchRecordShape(sha, taskId, commitPaths, { evidenceDir
       `machine-readable report.changedFiles (reported, not yet fatal: pipeline.dispatch-record-shape-is-fatal)`,
     );
   } else {
-    const uncovered = commitPaths.filter((path) => coveringPath(path, declared) === null);
+    // C72 W3-S2 (C27/C34): the same reading as the authorship verifier: a native Claude/Codex v4 authored host commit may carry the dispatch's own RED evidence file beyond the claim.
+    const ownEvidence = (path) => record.schema === "pipeline.dispatch-record.v4" && record.outcomeClassification?.kind === "authored-commit"
+      && ["claude", "codex"].includes(record.runner) && isOwnRedEvidencePath(path, taskId) && !declared.includes(path);
+    const uncovered = commitPaths.filter((path) => !ownEvidence(path) && coveringPath(path, declared) === null);
     if (uncovered.length > 0) {
       findings.push(
         `DISPATCH-RECORD-PATHS-UNCOVERED ${sha} taskId=${taskId} reason=changedfiles-incomplete -- changedFiles ` +

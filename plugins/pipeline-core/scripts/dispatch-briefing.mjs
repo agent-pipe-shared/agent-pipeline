@@ -450,7 +450,7 @@ export function probeDispatchReadiness(options, deps = {}) {
     const approval = (deps.observePlanApproval ?? observeCurrentPlanApprovalForCalibration)({ rootDir: root });
     if (approval?.status !== "eligible") {
       const code = typeof approval?.code === "string" ? approval.code : `PLAN-APPROVAL-${String(approval?.status ?? "UNKNOWN").toUpperCase()}`;
-      find("plan-approval", code, `the current plan approval is ${approval?.status ?? "unreadable"} (${code}${approval?.detail ? `: ${approval.detail}` : ""})`, approval?.repair ?? staleApprovalRepair(code));
+      find("plan-approval", code, `the current plan approval is ${approval?.status ?? "unreadable"} (${code}${approval?.detail ? `: ${approval.detail}` : ""})`, approval?.repair ?? staleApprovalRepair(code, root));
     }
   } catch (error) {
     find("plan-approval", "DBG-PROBE-APPROVAL-UNREADABLE", `the plan approval could not be read: ${String(error?.message ?? error).slice(0, 200)}`, "repair: read node <plugin-root>/scripts/pipeline-state.mjs inspect");

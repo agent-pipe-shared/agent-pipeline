@@ -481,7 +481,7 @@ export function prepareGovernedItemQueue({root,itemDelivery,candidate,writeScope
       if(current.association.state!=='bound')throw nativeManagedFault('item-course-requester-unavailable');
       const approval=observeCurrentPlanApprovalForCalibration({rootDir:physical});
       if(approval.status!=='eligible')return {status:'refused',code:approval.code,reason:`the current plan approval is ${approval.status} (${approval.code}${approval.detail?`: ${approval.detail}`:''})`,
-        repair:approval.repair??staleApprovalRepair(approval.code)};
+        repair:approval.repair??staleApprovalRepair(approval.code,physical)};
       const paths=resolveProjectAuthorityPaths({rootDir:physical});
       if(paths.status!=='ready')throw nativeManagedFault('item-course-authority-unavailable');
       const stateBytes=readFileSync(join(physical,paths.state)),state=parseStrictJson(stateBytes);

@@ -22,6 +22,7 @@ import { chatAttributionRecord, requireAttendedChatGateConfirmation } from "../l
 import { criticalScratchArtifactPaths } from "./po-human-approval.mjs";
 import { SCHEMA_ID, isBlank, parseExactFlags, readState } from "../lib/pipeline-state-core.mjs";
 import { physicalRebindFile } from "../lib/pipeline-state-accepted-contract-core.mjs";
+import { writerCommitSteps } from "../lib/writer-commit-capability.mjs";
 import { SHA256_RE, readPhysicalScratchJson } from "../lib/pipeline-state-plan-approval-core.mjs";
 import { DEFAULT_PUSH_THREAT_MODEL_DOC, PUSH_THREAT_MODEL_DEFAULT_PATH, defaultGitCommonDir, psFacadeOps } from "./pipeline-state-c34-1.mjs";
 import { buildRequestedGovernanceGateAction, evaluateOptInDecisionReference, publishRequestedGovernanceGateAction, stateWriteSucceeded } from "./pipeline-state-c34-2.mjs";
@@ -771,10 +772,17 @@ export function handleStateVerb_20(sCtx) {
           ? "The project's four answers to the \"Project judgement\" questions are recorded, so it no longer reads template-unchanged. Review it and commit it "
           : "It still reads template-unchanged (a notice outside the critical profile, a refusal in it): answer the questions of its " +
             "\"Project judgement\" section for this project and delete the marker line above them (or record them with --answers-file scratch/<name>.json, a JSON array of the four texts, or --answer-1 .. --answer-4). Then review it and commit it ") +
-        `(git add ${PUSH_THREAT_MODEL_DEFAULT_PATH}; git commit) BEFORE running approve-push -- the human's ` +
+        "(the exact steps follow) BEFORE running approve-push -- the human's " +
         "signature is meant to bind a file that actually lives inside the pushed project's own tree (M-4); an " +
         "uncommitted file sits only in the working copy and is never part of what git push transmits.",
       );
+      // C72 W3-S2 (B4/C25): the exact commit, with its trailers, for the agent and for the PO, so neither ever needs to bypass the commit hook. The agent form is the shared writer step
+      // (lib/writer-commit-capability.mjs): `Dispatch: stage-0 (elephant)` is admitted for this writer's one output file (the closed list of lib/stage0-commit-footprint.mjs).
+      const commitMessage = "chore(pipeline): commit the materialize-push-threat-model output";
+      console.log(["Commit it as an agent (the commit hook admits exactly this form; no hook bypass is needed):", ...writerCommitSteps([PUSH_THREAT_MODEL_DEFAULT_PATH], commitMessage).map((step) => `  ${step}`),
+        "Commit it as the PO, in the PO's own terminal (no provenance trailers):",
+        `  git add -- ${PUSH_THREAT_MODEL_DEFAULT_PATH}`,
+        `  git commit -m "${commitMessage}" -- ${PUSH_THREAT_MODEL_DEFAULT_PATH}`].join("\n"));
       return 0;
     }
 

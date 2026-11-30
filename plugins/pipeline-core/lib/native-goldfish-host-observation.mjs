@@ -9,6 +9,7 @@ import { canonicalizeJson, parseStrictJson } from "./governance-event.mjs";
 import { declaredPaths, reportSha256, validateDispatchRecord } from "./dispatch-record.mjs";
 import { inspectSourceOwnedNativeConfiguredObservation, nativeGoldfishHostStateInternals } from "./native-goldfish-host-state.mjs";
 import { NATIVE_GOLDFISH_RETURN_SCHEMA } from "./native-goldfish-host-return.mjs";
+import { isOwnRedEvidencePath, ownRedEvidencePath } from "./dispatch-briefing-build.mjs";
 
 export const NATIVE_GOLDFISH_HOST_OBSERVATION_SCHEMA = "pipeline.native-goldfish-host-observation.v1";
 export const NATIVE_GOLDFISH_CODEX_HOST_OBSERVATION_SCHEMA = "pipeline.native-goldfish-host-observation.v2";
@@ -37,6 +38,13 @@ function normalizedPath(path) { return typeof path === "string" && path.length >
   && path.split("/").every((part) => part && part !== "." && part !== ".." && part !== ".git"); }
 function fail(code) { return { ok: false, code }; }
 
+// C72 W3-S2 (B1, C27, C34; AC-264): the ONE shared predicate for the RED evidence file of the dispatch being committed is defined in lib/dispatch-briefing-build.mjs (the module the
+// briefing prints the path from, with the lightest import graph) and re-exported here for the readers of a host commit: this module's receipt validation and the authorship
+// verifier admit that literal path as the one path a host commit may carry beyond the child's claim. It is never a claimed path and never widens `allowedPaths`.
+export { isOwnRedEvidencePath, ownRedEvidencePath };
+/** The paths a receipt's commit holds that the child claimed: the commit's paths minus the dispatch's own RED evidence file (unless the briefed scope names it, then it is claimed like any path). */
+const claimedPaths = (receipt) => receipt.changedPaths.filter((path) => receipt.allowedPaths.includes(path) || !isOwnRedEvidencePath(path, receipt.dispatchId));
+
 function recordMatches(receipt, record, bytes) {
   try { validateDispatchRecord(record); } catch { return false; }
   return Buffer.isBuffer(bytes) && hash(bytes) === receipt.recordSha256
@@ -51,9 +59,9 @@ function recordMatches(receipt, record, bytes) {
     && receipt.resultSha256 === hash(Buffer.from(canonicalizeJson({
       schema: NATIVE_GOLDFISH_RETURN_SCHEMA, dispatchId: receipt.dispatchId,
       candidateCommit: receipt.candidateCommit, outcome: "succeeded",
-      report: record.report.text, changedPaths: receipt.changedPaths,
+      report: record.report.text, changedPaths: claimedPaths(receipt),
     }), "utf8"))
-    && [...(declaredPaths(record) ?? [])].sort().join("\0") === receipt.changedPaths.join("\0");
+    && [...(declaredPaths(record) ?? [])].sort().join("\0") === claimedPaths(receipt).join("\0");
 }
 
 // C18-1D: a commit made on a HEAD a sibling moved has the admitted (descendant) HEAD as parent. The receipt carries that as typed
@@ -96,7 +104,8 @@ export function validateNativeGoldfishHostObservation(receipt, { record = null, 
     || !Array.isArray(subject.changedPaths) || subject.changedPaths.length === 0 || subject.changedPaths.length > 64
     || !subject.changedPaths.every(normalizedPath) || new Set(subject.changedPaths).size !== subject.changedPaths.length
     || [...subject.changedPaths].sort().join("\0") !== subject.changedPaths.join("\0")
-    || !subject.changedPaths.every((path) => subject.allowedPaths.includes(path))
+    || !subject.changedPaths.every((path) => subject.allowedPaths.includes(path) || isOwnRedEvidencePath(path, subject.dispatchId))
+    || claimedPaths(subject).length === 0
     || subject.hostMarker !== HOST_MARKER(subject.runner, version)
     || (subject.runner === "claude"
       ? ![CLAUDE_POSTTOOL_ASSURANCE, CLAUDE_SUBAGENT_STOP_ASSURANCE].includes(subject.assurance)

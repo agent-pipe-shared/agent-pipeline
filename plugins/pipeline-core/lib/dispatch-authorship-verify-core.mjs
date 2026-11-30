@@ -13,7 +13,7 @@ import { compareRecordedModel } from "./agent-model-registry.mjs";
 import { configuredRecordRoute } from "./dispatch-model-enforcement.mjs";
 import { AGY_HOST_OBSERVED_TRAILER } from "./agy-host-observed-receipt.mjs";
 import { inspectAgyHostObservedLocalReadback } from "./agy-host-observed-local-readback.mjs";
-import { nativeAuthoredRecordBytes, inspectNativeGoldfishHostObservation } from "./native-goldfish-host-observation.mjs";
+import { nativeAuthoredRecordBytes, inspectNativeGoldfishHostObservation, isOwnRedEvidencePath } from "./native-goldfish-host-observation.mjs";
 import { readPortableAgyAuthorshipExport } from "./portable-agy-authorship-export.mjs";
 import { verifyCriticDispositionAddendumForRecord } from "./review-admission-read.mjs";
 import { criticDecisionPathFinding, criticDisposition } from "./critic-skip-decision.mjs";
@@ -617,8 +617,14 @@ export function verifyCommit(sha, deps) {
     return result(sha, VERDICT.unverifiable, "commit-paths-unreadable", `changed paths unreadable: ${error.message}`, { taskId });
   }
 
+  // C72 W3-S2 (C27, C34): a native Claude/Codex host commit may carry the dispatch's own RED evidence file (the one shared predicate of the observation module) beside the
+  // claimed paths. It is outside the claim, so neither the Critic path classification nor the coverage check below counts it, unless the record itself declares it.
+  const ownEvidence = (path) => isV4 && record.outcomeClassification?.kind === "authored-commit" && ["claude", "codex"].includes(record.runner)
+    && isOwnRedEvidencePath(path, taskId) && !(declaredPaths(record) ?? []).includes(path);
+  const claimedChanged = changed.filter((path) => !ownEvidence(path));
+
   if ((isV3 || isV4) && criticDisposition(record) === "skipped") {
-    const pathFinding = criticDecisionPathFinding(record.criticSkip, changed);
+    const pathFinding = criticDecisionPathFinding(record.criticSkip, claimedChanged);
     if (pathFinding) {
       return result(sha, VERDICT.fail, pathFinding.code, pathFinding.reason, {
         taskId,
@@ -634,7 +640,7 @@ export function verifyCommit(sha, deps) {
       taskId,
     });
   }
-  const uncovered = changed.filter((path) => coveringPath(path, declared) === null);
+  const uncovered = claimedChanged.filter((path) => coveringPath(path, declared) === null);
   if (uncovered.length > 0) {
     return result(sha, VERDICT.fail, "record-paths-do-not-cover", `record does not declare ${uncovered.length} changed path(s): ${uncovered.join(", ")}`, {
       taskId,

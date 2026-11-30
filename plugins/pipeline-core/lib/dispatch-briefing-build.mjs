@@ -594,11 +594,22 @@ export function testFirstEvidenceParagraph(pkg) {
 }
 
 // C31-M4 (L8): the briefing asks for test-first evidence but its write scope never named a file for it, so no RED evidence was written.
-// The path is derived from the dispatch id and the spec's feature folder (specs/<feature>/evidence/); null when no testFirst paragraph is rendered.
+// C72 W3-S2 (B1, C27, C34, item 8; AC-264): ONE shared definition of the RED evidence file of the dispatch being committed: the literal path `evidence/<this dispatch id>-red-evidence.txt`
+// and nothing else (another dispatch's file, a look-alike, a nested or specs/ copy never matches). It lives here because this module has the lightest import graph of the three
+// users (the `--help` of the briefing script must run before setup); lib/native-goldfish-host-observation.mjs re-exports it, and the readers of a host commit (the receipt validation,
+// the authorship verifier) import it from there. The briefing prints this path; the readers admit it as the one path a host commit may carry beyond the child's claim.
+const OWN_RED_EVIDENCE_ID = /^[A-Za-z0-9._-]+$/u;
+export function ownRedEvidencePath(dispatchId) {
+  return typeof dispatchId === "string" && OWN_RED_EVIDENCE_ID.test(dispatchId) && dispatchId !== "." && dispatchId !== ".." ? `evidence/${dispatchId}-red-evidence.txt` : null;
+}
+export function isOwnRedEvidencePath(path, dispatchId) {
+  const own = ownRedEvidencePath(dispatchId);
+  return own !== null && path === own;
+}
+// C31-M4 (L8) and item 8: the path is null when no testFirst paragraph is rendered.
 export function redEvidencePath(pkg) {
   if (testFirstEvidenceParagraphApplies(pkg) === false || typeof pkg.id !== "string") return null;
-  const feature = /^specs\/([^/]+)\//u.exec(typeof pkg.spec === "string" ? pkg.spec.replace(/\\/gu, "/") : "")?.[1];
-  return `${feature === undefined ? "evidence" : `specs/${feature}/evidence`}/${pkg.id}-red-evidence.txt`;
+  return ownRedEvidencePath(pkg.id);
 }
 function redEvidenceScopeClause(pkg) {
   const path = redEvidencePath(pkg);
@@ -618,7 +629,7 @@ const reportCommittedClause = (runner) => (runner === "antigravity" ? "the commi
 export function boundedCaptureLine(pkg) {
   const set = pkg?.checkTimeoutSeconds;
   const bound = set ?? DEFAULT_CHECK_TIMEOUT_SECONDS;
-  return `  Bounded form: capture every check, and the RED run of the test-first step, with \`node <plugin-root>/scripts/capture-evidence.mjs --out <evidence file> --label <label>${set === undefined ? "" : ` --timeout ${set}`} -- <command> [args...]\`; each run is bounded to ${bound} s${set === undefined ? " (the CLI default)" : ""}: past it the whole process tree is ended, the partial output stays in the evidence file and one line starting \`CAPTURE-TIMEOUT\` is printed. Report that as a failed check; never wait past the bound.`;
+  return `  Bounded form: capture every check, and the RED run of the test-first step, with \`node <plugin-root>/scripts/capture-evidence.mjs --out <evidence file> --label <label>${set === undefined ? "" : ` --timeout ${set}`} -- <command> [args...]\`; each run is bounded to ${bound} s${set === undefined ? " (the CLI default)" : ""}: past it the whole process tree is ended, the partial output stays in the evidence file and one line starting \`CAPTURE-TIMEOUT\` is printed. Report that as a failed check; never wait past the bound.${redEvidencePath(pkg) === null ? "" : ` The RED run of the test-first step uses exactly \`--out ${redEvidencePath(pkg)}\`, this dispatch's one RED evidence path (the only evidence path the host commit readers recognise as this dispatch's own); every other check keeps its own \`--out\` file.`}`;
 }
 
 function commitLine(pkg, dispatchId) {
