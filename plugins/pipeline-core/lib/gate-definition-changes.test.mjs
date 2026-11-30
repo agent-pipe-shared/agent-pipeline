@@ -9,6 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ACKNOWLEDGEMENT_LABEL, CONFIGURE_VERIFY_LABEL, GATE_CHANGE_ACKNOWLEDGEMENT_KIND, buildGateChangeAcknowledgementSubject, describeGateDefinitionChange,
   gateChangeAcknowledgementConfirmationLines, gateChangeAcknowledgementRepair, gateChangeListDigest, gateChangeWayOutText, gateDefinitionChangeReadback, gateDefinitionRuleFor, specDirectoryOf } from "./gate-definition-changes.mjs";
+import { WRITER_GATE_STRENGTH_IDS, writerCommitAdmission } from "./protected-test-paths.mjs";
+import { armWriterCommitCapability } from "./writer-commit-capability.mjs";
 
 const roots = [];
 after(() => { for (const root of roots) rmSync(root, { recursive: true, force: true }); });
@@ -253,6 +255,82 @@ test("C72-W4P3 GS-16: the proof is not given to another gate-definition file", (
   r.put("architecture/fitness-model.json", "{\"m\":1,\"modulePairs\":[]}\n"); const next = r.commit("chore: edit", ["architecture/fitness-model.json"]);
   const result = readback(r, { readActiveDesign: () => DESIGN });
   assert.equal(result.changes.find((change) => change.commit === next).proof, null);
+});
+
+// C72 W5-A (GS-16 commit half): the pre-commit route admits the approve-plan rewrite of an existing boundary policy exactly when the same design-approval proof
+// holds for the STAGED bytes against HEAD; the writer map names approve-plan for GS-16 only, and every other change keeps the human-guard override.
+const APPROVE_PLAN = "pipeline-state.mjs approve-plan";
+const POLICY_PATH = "architecture/boundary-policy.json";
+function armedPolicy(afterText, { writer = APPROVE_PLAN, before = policyText() } = {}) {
+  const r = repo();
+  r.put(POLICY_PATH, before); r.commit("feat: boundary baseline", [POLICY_PATH]);
+  r.put(POLICY_PATH, afterText);
+  const armed = armWriterCommitCapability({ rootDir: r.dir, writer, rerun: "rerun the writer", files: [{ path: POLICY_PATH, sha256: sha(afterText) }] });
+  r.git("add", "--", POLICY_PATH);
+  return { r, armed };
+}
+const admission = (r, design, gateRuleId = "GS-16") => writerCommitAdmission(r.dir, POLICY_PATH, { gateRuleId, readActiveDesign: () => design });
+
+test("C72-W5A GS-16 commit: the writer map names approve-plan for GS-16 only and keeps materialize-architecture for GS-17", () => {
+  assert.deepEqual(WRITER_GATE_STRENGTH_IDS[APPROVE_PLAN], ["GS-16"]);
+  assert.deepEqual(WRITER_GATE_STRENGTH_IDS["pipeline-state.mjs materialize-architecture"], ["GS-17"]);
+  assert.equal(WRITER_GATE_STRENGTH_IDS["pipeline-state.mjs close-feature"], undefined);
+});
+
+test("C72-W5A GS-16 commit: the staged rewrite by approve-plan is admitted when the current design approval proves it, without an override", () => {
+  const { r, armed } = armedPolicy(policyText({ modulePairs: designPairs(DESIGN.digest) }));
+  assert.equal(armed.status, "armed");
+  assert.deepEqual(armed.protectedPaths, [POLICY_PATH]);
+  const verdict = admission(r, DESIGN);
+  assert.equal(verdict?.admitted, true, JSON.stringify(verdict));
+});
+
+test("C72-W5A GS-16 commit: a replaced earlier design (its entries replaced, every other byte kept) is admitted too", () => {
+  const before = policyText({ modulePairs: designPairs("b".repeat(64), [{ from: "app", to: "util" }]) });
+  const { r } = armedPolicy(policyText({ modulePairs: designPairs(DESIGN.digest) }), { before });
+  assert.equal(admission(r, DESIGN)?.admitted, true);
+});
+
+test("C72-W5A GS-16 commit: any other change of the staged policy is not admitted and keeps the override", () => {
+  const cases = {
+    "a hand-added pair": policyText({ modulePairs: designPairs(DESIGN.digest, [...DESIGN.pairs, { from: "util", to: "app" }]) }),
+    "a subset of the design's pairs": policyText({ modulePairs: designPairs(DESIGN.digest, DESIGN.pairs.slice(0, 1)) }),
+    "a stale digest": policyText({ modulePairs: designPairs("c".repeat(64)) }),
+    "a widened line bound": policyText({ lineBound: 5000, modulePairs: designPairs(DESIGN.digest) }),
+    "a removed rule": policyText({ exceptions: [], modulePairs: designPairs(DESIGN.digest) }),
+    "a widening without any pair": policyText({ lineBound: 5000 }),
+    "a staged pair without an origin that HEAD does not hold": policyText({ modulePairs: [{ from: "app", to: "core" }] }),
+    "a pair of the design written without its design digest": policyText({ modulePairs: DESIGN.pairs.map(({ from, to }) => ({ from, to, origin: "design-approval" })) }),
+  };
+  for (const [name, text] of Object.entries(cases)) assert.equal(admission(armedPolicy(text).r, DESIGN), null, name);
+});
+
+test("C72-W5A GS-16 commit: no current approval (absent, revoked, unreadable State, faulting reader) admits nothing", () => {
+  const text = policyText({ modulePairs: designPairs(DESIGN.digest) });
+  for (const design of [null, {}, { digest: "nope", pairs: DESIGN.pairs }, { digest: DESIGN.digest, pairs: "x" }]) assert.equal(admission(armedPolicy(text).r, design), null, JSON.stringify(design));
+  const { r } = armedPolicy(text);
+  assert.equal(writerCommitAdmission(r.dir, POLICY_PATH, { gateRuleId: "GS-16", readActiveDesign: () => { throw new Error("State unreadable"); } }), null);
+  assert.equal(writerCommitAdmission(r.dir, POLICY_PATH, { gateRuleId: "GS-16" }), null, "no reader given: the default reader finds no approved design in this repository");
+});
+
+test("C72-W5A GS-16 commit: another writer never arms the policy, and approve-plan does not admit a GS-17 path", () => {
+  const text = policyText({ modulePairs: designPairs(DESIGN.digest) });
+  const other = armedPolicy(text, { writer: "pipeline-state.mjs close-feature" });
+  assert.equal(other.armed.status, "not-needed");
+  assert.equal(admission(other.r, DESIGN), null);
+  const { r } = armedPolicy(text);
+  assert.equal(admission(r, DESIGN, "GS-17"), null, "the approve-plan capability is for GS-16 only");
+});
+
+test("C72-W5A GS-16 commit: the staged bytes must be the armed bytes, and a policy that was never tracked has nothing to prove against", () => {
+  const { r } = armedPolicy(policyText({ modulePairs: designPairs(DESIGN.digest) }));
+  r.put(POLICY_PATH, policyText({ modulePairs: designPairs(DESIGN.digest), lineBound: 2000 })); r.git("add", "--", POLICY_PATH);
+  assert.equal(admission(r, DESIGN)?.admitted, false, "changed after the writer wrote it: stale");
+  const fresh = repo();
+  const text = policyText({ modulePairs: designPairs(DESIGN.digest) });
+  fresh.put(POLICY_PATH, text);
+  armWriterCommitCapability({ rootDir: fresh.dir, writer: APPROVE_PLAN, rerun: "rerun", files: [{ path: POLICY_PATH, sha256: sha(text) }] }); fresh.git("add", "--", POLICY_PATH);
+  assert.equal(admission(fresh, DESIGN), null);
 });
 
 test("C30J-J7: the way out of an unproven gate-definition change is derived text: the acknowledgement is the one way, a modified file gets its exact restore, the order hint stays", () => {

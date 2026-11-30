@@ -1362,3 +1362,25 @@ test("C72 W1-B: every Agent call the preparation prints for a Claude Critic carr
   const again = prepareFill.prepareCriticPointer({ root: ROOT, briefing: result.path }, { readFile: () => written[0][1] });
   assert.equal(again.next.model, "claude-opus-4-1", "critic-pointer: the model the filled briefing names");
 });
+
+// --- C72 W5-A (C57 rest; AC-264 closest accepted criterion): one concept, one name. prepare-dispatch prints `--feature`, the approval scripts print `--feature-id`; each script keeps its printed name and reads the other
+// script's spelling as its own with one pointer line on stderr, so no printed command changes and a guessed spelling does not cost a refusal. ---
+function stderrOf(run) {
+  const lines = [], old = console.error;
+  console.error = (...args) => lines.push(args.map(String).join(" "));
+  try { return { result: run(), lines }; } finally { console.error = old; }
+}
+test("C72 W5-A: --feature-id is read as --feature by design-review and reader-review with one pointer line, and --feature stays silent", () => {
+  for (const verb of ["design-review", "reader-review"]) {
+    const named = stderrOf(() => parsePrepareDispatchArgv([verb, "--root", ROOT, "--feature", "feat-x"]));
+    assert.equal(named.result.options.featureId, "feat-x", verb);
+    assert.deepEqual(named.lines, [], `${verb}: the printed name is silent`);
+    const guessed = stderrOf(() => parsePrepareDispatchArgv([verb, "--root", ROOT, "--feature-id", "feat-x"]));
+    assert.deepEqual(guessed.result.options, named.result.options, `${verb}: the same options either way`);
+    assert.equal(guessed.lines.length, 1, `${verb}: one pointer line`);
+    assert.match(guessed.lines[0], /^--feature-id is read as --feature \(the name this script prints\); use --feature next time\.$/u);
+    assert.match(stderrOf(() => parsePrepareDispatchArgv([verb, "--root", ROOT, "--feature", "a", "--feature-id", "b"])).result.error, /twice/u, `${verb}: both spellings are one flag given twice`);
+  }
+  assert.match(parsePrepareDispatchArgv(["critic", "--root", ROOT, "--feature-id", "x"]).error, /unknown flag --feature-id/u, "no other verb takes it");
+  assert.match(parsePrepareDispatchArgv(["goldfish", "--root", ROOT, "--feature-id", "x"]).error, /unknown flag --feature-id/u);
+});

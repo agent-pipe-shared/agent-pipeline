@@ -34,8 +34,8 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { resolveAuthorityArtifactPath } from "./project-authority-read.mjs";
 import { join } from "node:path";
-import { isDeepStrictEqual } from "node:util";
-import { MODULE_PAIR_ORIGIN, activeApprovedDesign } from "./architecture-boundary-module-pairs.mjs";
+import { activeApprovedDesign } from "./architecture-boundary-module-pairs.mjs";
+import { designApprovalPolicyDigest } from "./protected-test-paths-core.mjs";
 import { GATE_STRENGTH_FIELD_EXEMPTIONS, GATE_STRENGTH_PATHS, changedGateStrengthDottedPaths } from "./guard-gate-strength-core.mjs";
 import { featureRangeBase } from "./close-commit-split.mjs";
 import { GATE_CHANGE_ACKNOWLEDGEMENT_KIND, VERIFY_REPLACEMENT_KIND } from "./critical-action-approval-request.mjs";
@@ -258,16 +258,8 @@ const jsonObjectAt = (git, commit, path) => {
 function designApprovalDigest(git, change, context) {
   let active = null;
   try { active = typeof context.activeDesign === "function" ? context.activeDesign() : null; } catch { return null; }
-  if (!object(active) || typeof active.digest !== "string" || !/^[a-f0-9]{64}$/u.test(active.digest) || !Array.isArray(active.pairs)
-    || !active.pairs.every((pair) => object(pair) && typeof pair.from === "string" && typeof pair.to === "string")) return null;
-  const before = jsonObjectAt(git, change.parent, change.path); const after = jsonObjectAt(git, change.commit, change.path);
-  if (before === null || after === null) return null;
-  const { modulePairs: beforePairs, ...beforeRest } = before; const { modulePairs: afterPairs, ...afterRest } = after;
-  if (!isDeepStrictEqual(beforeRest, afterRest) || !(beforePairs === undefined || Array.isArray(beforePairs))) return null;
-  const expected = [...(beforePairs ?? []).filter((entry) => entry?.origin !== MODULE_PAIR_ORIGIN),
-    ...active.pairs.map(({ from, to }) => ({ from, to, origin: MODULE_PAIR_ORIGIN, designDigest: active.digest }))];
-  const exact = expected.length === 0 ? afterPairs === undefined : isDeepStrictEqual(afterPairs, expected);
-  return exact ? active.digest : null;
+  // The comparison itself is shared with the pre-commit admission (protected-test-paths-core.mjs designApprovalPolicyDigest).
+  return designApprovalPolicyDigest(active, jsonObjectAt(git, change.parent, change.path), jsonObjectAt(git, change.commit, change.path));
 }
 
 /**

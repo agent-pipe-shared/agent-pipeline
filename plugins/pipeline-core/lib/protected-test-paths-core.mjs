@@ -8,6 +8,8 @@ import { LEGACY_GUARD_CONFIG, NEUTRAL_GUARD_CONFIG, resolveProjectAuthorityPaths
 import { closedContinuityBoundSha256, resolveProtectedBaseline } from "./protected-baseline.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { MODULE_PAIR_ORIGIN, activeApprovedDesign } from "./architecture-boundary-module-pairs.mjs";
 
 // ---------------------------------------------------------------------------------
 // G20-66 (live Antigravity greenfield 2026-11-08): the commit capability of a sanctioned writer.
@@ -71,9 +73,43 @@ const headOf = (rootDir, spawn) => {
  * admitted (the hook passes `gateRuleId`). The fitness model (GS-17) has exactly one writer, the materialization of the
  * PO-approved architecture design; that approval is its authority.
  */
-export const WRITER_GATE_STRENGTH_IDS = Object.freeze({ "pipeline-state.mjs materialize-architecture": Object.freeze(["GS-17"]) });
+export const WRITER_GATE_STRENGTH_IDS = Object.freeze({
+  "pipeline-state.mjs materialize-architecture": Object.freeze(["GS-17"]),
+  // C72 W5-A: approve-plan rewrites the `modulePairs` of an EXISTING boundary policy (GS-16). Its capability admits that path only together with the design-approval proof (below).
+  "pipeline-state.mjs approve-plan": Object.freeze(["GS-16"]),
+});
 
-export function writerCommitAdmission(rootDir, relPath, { spawn = spawnSync, gateRuleId = null } = {}) {
+/**
+ * C72 W4-P3/W5-A: the digest of the CURRENT approved design when `after` is exactly the boundary policy `before` rewritten by approve-plan from that design, else null.
+ * Every member except `modulePairs` is unchanged, and the resulting `modulePairs` are the earlier entries not written by a design approval followed by one
+ * `{ from, to, origin: "design-approval", designDigest }` per pair the design declares. `active` is `{ digest, pairs }` (activeApprovedDesign); `before`/`after` are parsed policies.
+ * The one definition shared by the close walk (gate-definition-changes.mjs) and the pre-commit admission (writerCommitAdmission): they cannot disagree about a rewrite.
+ */
+export function designApprovalPolicyDigest(active, before, after) {
+  const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+  if (!isObject(active) || typeof active.digest !== "string" || !/^[a-f0-9]{64}$/u.test(active.digest) || !Array.isArray(active.pairs)
+    || !active.pairs.every((pair) => isObject(pair) && typeof pair.from === "string" && typeof pair.to === "string")) return null;
+  if (!isObject(before) || !isObject(after)) return null;
+  const { modulePairs: beforePairs, ...beforeRest } = before; const { modulePairs: afterPairs, ...afterRest } = after;
+  if (!isDeepStrictEqual(beforeRest, afterRest) || !(beforePairs === undefined || Array.isArray(beforePairs))) return null;
+  const expected = [...(beforePairs ?? []).filter((entry) => entry?.origin !== MODULE_PAIR_ORIGIN),
+    ...active.pairs.map(({ from, to }) => ({ from, to, origin: MODULE_PAIR_ORIGIN, designDigest: active.digest }))];
+  const exact = expected.length === 0 ? afterPairs === undefined : isDeepStrictEqual(afterPairs, expected);
+  return exact ? active.digest : null;
+}
+
+/** True when the STAGED `relPath` is HEAD's boundary policy rewritten exactly as the current design approval derives it (designApprovalPolicyDigest). Any fault: false. */
+function stagedPolicyIsDesignApproved(rootDir, relPath, { spawn, readActiveDesign }) {
+  try {
+    const jsonAt = (spec) => {
+      const shown = spawn("git", ["cat-file", "blob", spec], { cwd: rootDir, encoding: "buffer", timeout: 15000, maxBuffer: 64 * 1024 * 1024 });
+      return shown.status === 0 && Buffer.isBuffer(shown.stdout) ? JSON.parse(shown.stdout.toString("utf8")) : null;
+    };
+    return designApprovalPolicyDigest(readActiveDesign(rootDir), jsonAt(`HEAD:${relPath}`), jsonAt(`:${relPath}`)) !== null;
+  } catch { return false; }
+}
+
+export function writerCommitAdmission(rootDir, relPath, { spawn = spawnSync, gateRuleId = null, readActiveDesign = activeApprovedDesign } = {}) {
   try {
     const store = writerCommitStoreDir(rootDir, { spawn });
     if (store === null || !existsSync(store)) return null;
@@ -92,7 +128,11 @@ export function writerCommitAdmission(rootDir, relPath, { spawn = spawnSync, gat
     if (same.length === 0) return { admitted: false, stale: { path: relPath, writer: last(hits).record.writer, rerun: last(hits).record.rerun } };
     const head = headOf(rootDir, spawn);
     const live = same.find((hit) => hit.entry.consumedAtHead == null || hit.entry.consumedAtHead === head);
-    if (live) return { admitted: true, path: relPath, recordId: live.record.id };
+    if (live) {
+      // GS-16 (C72 W5-A): the armed bytes are admitted only when the current signed design approval proves the rewrite against HEAD; anything else keeps the override.
+      if (gateRuleId === "GS-16" && !stagedPolicyIsDesignApproved(rootDir, relPath, { spawn, readActiveDesign })) return null;
+      return { admitted: true, path: relPath, recordId: live.record.id };
+    }
     return { admitted: false, spent: true, path: relPath, writer: last(same).record.writer, rerun: last(same).record.rerun };
   } catch { return null; }
 }

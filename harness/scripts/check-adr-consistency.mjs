@@ -134,6 +134,18 @@ export function listAdrFiles(root) {
 }
 
 /**
+ * C72 W5-A (C68 revised): the retained ADR drafts, `docs/adr/draft-<slug>.md`. A draft promoted by an approved design is a signed source of that design and stays beside the accepted
+ * ADR that names it (`Draft: <path>`); it is not a numbered ADR, needs no index row and is never read by the classes above. Sorted file names; none when the directory is unreadable.
+ */
+export function listAdrDrafts(root) {
+  try {
+    return readdirSync(join(root, ADR_DIR_REL), { withFileTypes: true }).filter((entry) => entry.isFile() && /^draft-.+\.md$/u.test(entry.name)).map((entry) => entry.name).sort();
+  } catch {
+    return [];
+  }
+}
+
+/**
  * The status text of a file, in whichever of the corpus's two measured shapes
  * it uses (see module header). Returns `{ text, offset }` (offset into the RAW
  * file text, for line-number reporting) or null if neither shape is present.
@@ -378,6 +390,7 @@ export function checkAdrConsistency({ root = DEFAULT_ROOT } = {}) {
     supersessionPairsCompared: 0,
     unparsedSupersessionPairs: [],
     indexRowsRead: 0,
+    drafts: listAdrDrafts(root),
   };
 
   const { files, error } = listAdrFiles(root);
@@ -427,6 +440,7 @@ export function successLine({ coverage }) {
       `${coverage.supersessionTargetsChecked} ADR-NNNN supersession targets resolved (0 dangling), ` +
       `${coverage.supersessionPairsCompared}/${coverage.supersessionPairsFound} status-line supersession pair(s) compared and agreeing, ` +
       `${coverage.indexRowsRead} English index rows all resolving to their claimed file at their claimed number.`,
+    `${coverage.drafts.length} retained ADR draft(s) listed apart (${coverage.drafts.length === 0 ? "none" : coverage.drafts.join(", ")}): not numbered ADRs, not read by any class.`,
     `Unparsed supersession pairs (counted, not judged): ${unparsed.length}` + (unparsed.length > 0 ? ` -- ${unparsed.join("; ")}` : "."),
     "NOT checked: whether an ADR's decision is reflected in the code that implements it; German reference translations below the DE-REFERENCE-BELOW marker;",
     "any supersession claim phrased other than the two literal shapes this check parses (see module header, \"CLASS 4 -- NARROWING\") -- such a pair is reported as unparsed above, never silently agreed;",

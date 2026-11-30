@@ -800,6 +800,7 @@ export function runApproveResidualAcceptance({ dir, rest, base, now, gitCandidat
 const EXTERNAL_PATH_CAUSE_HINTS = {
   "not-absolute": " Cause: not-absolute. A proof path is not an absolute path. Repair: pass each of the three paths exactly as the signing step printed it, as an absolute path.",
   "inside-repository": " Cause: inside-repository. A proof path lies inside this repository (after symbolic links are resolved). Repair: pass the three files at the external paths the signing step printed, never a copy kept in the project.",
+  "spelling-only": " Cause: spelling-only. A proof path names the printed file but is spelled differently: it differs only in the letter case of a folder or file name, or by a long-path prefix (\\\\?\\) in front of the path. Repair: pass the three paths exactly as the signing step printed them, character for character.",
   "unreadable": " Cause: unreadable. A proof path does not exist or cannot be resolved. Repair: wait until the signing step has written the file, or correct the path to the one it printed.",
 };
 

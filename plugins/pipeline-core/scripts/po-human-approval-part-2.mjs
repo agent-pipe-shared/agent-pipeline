@@ -127,6 +127,11 @@ const SEQUENCE = /^[1-9][0-9]{0,14}$/u;
 
 const isoTimestamp = (value) => text(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
 
+const FLAG_ALIASES = Object.freeze({
+  "--proof-request": Object.freeze({ name: "request" }),
+  "--feature": Object.freeze({ name: "featureId", pointer: "--feature is read as --feature-id (the name this script prints); use --feature-id next time." }),
+});
+
 export function parseHumanArgs(argv, dependencies = {}) {
   const [command, ...tokens] = argv; const values = { command, keyReference: "local-po-key" }; const supplied = new Set();
   const BOOLEAN_FLAGS = new Set(["--lost-current-key", "--confirm-recovery"]);
@@ -140,7 +145,11 @@ export function parseHumanArgs(argv, dependencies = {}) {
     }
     const value = tokens[index + 1];
     if (!key?.startsWith("--") || typeof value !== "string" || value.startsWith("--")) return { error: USAGE };
-    const normalized = key.slice(2).replace(/-([a-z])/gu, (_, letter) => letter.toUpperCase());
+    // C72 W5-A (C57): one concept, one name. `--proof-request` is the request file under the name every approve command prints (`--request`, what the sign-intent printers print, stays accepted);
+    // `--feature` is prepare-dispatch's spelling of `--feature-id`, read as it with one pointer line.
+    const alias = FLAG_ALIASES[key];
+    if (alias?.pointer !== undefined) console.error(alias.pointer);
+    const normalized = alias?.name ?? key.slice(2).replace(/-([a-z])/gu, (_, letter) => letter.toUpperCase());
     if (!new Set(["directory", "repoRoot", "keyReference", "humanName", "featureId", "plan", "spec", "model", "kind", "subject", "subjectSha256", "criticPacket", "addendum", "reasonClass", "expiresAt", "intentSha256", "request", "repositoryFingerprint", "streamId", "sequence", "existingKey", "newDirectory", "newPublicKey", "newKeyReference", "reason"]).has(normalized) || supplied.has(normalized)) return { error: USAGE };
     supplied.add(normalized); values[normalized] = value; index += 1;
   }

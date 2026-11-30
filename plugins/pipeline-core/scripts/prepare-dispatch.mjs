@@ -724,7 +724,10 @@ export function parsePrepareDispatchArgv(argv) {
   const flags = split < 0 ? argv.slice(round === null ? 1 : 2) : argv.slice(round === null ? 1 : 2, split);
   const options = { verb, ...(round === null ? {} : { round }), guardrails: [], evidence: [], fills: [], companions: [], packages: [], command: split < 0 ? [] : argv.slice(split + 1) };
   for (let index = 0; index < flags.length; index += 1) {
-    const flag = flags[index];
+    // C72 W5-A (C57): the approval scripts spell the feature `--feature-id`; here the printed name is `--feature`, so the other spelling is read as it, with one pointer line.
+    const spelled = flags[index];
+    const flag = (verb === "design-review" || verb === "reader-review") && spelled === "--feature-id" ? "--feature" : spelled;
+    if (flag !== spelled) console.error("--feature-id is read as --feature (the name this script prints); use --feature next time.");
     if (verb === "goldfish" && flag === "--no-goldfish-running") { options.noGoldfishRunning = true; continue; }
     if (flagKey === "critic-round close" && flag === "--allow-caller-authored-fallback") { options.allowCallerAuthoredFallback = true; continue; }
     if (flagKey === "critic-round close" && flag === "--stage") { options.stage = true; continue; }

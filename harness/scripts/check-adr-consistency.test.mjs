@@ -325,6 +325,40 @@ check("regression: reconstructs the three-way 0047 collision and the 0038/0047 s
   cleanup(root);
 });
 
+// ------------------------------------------------------------- drafts (C72 W5-A)
+// A promoted ADR draft is RETAINED (a signed source of the approved design) beside the accepted ADR that names it in one `Draft: <path>` line. The check lists such
+// drafts apart: they are not numbered ADRs, need no index row, and are never read as stray ADRs.
+check("drafts (C72 W5-A): a retained draft pair beside the accepted ADR that names it is listed apart, the corpus stays green and the draft is not counted as an ADR", () => {
+  const root = wellFormedRoot();
+  writeAdr(root, "0003-gamma.md", boldAdr("ADR-0003: Gamma", "**Status:** accepted · **Date:** 2026-01-03", "Draft: docs/adr/draft-gamma.md"));
+  writeAdr(root, "draft-gamma.md", "# Draft: Gamma\n\n## Decision\nOne owner.\n");
+  writeAdr(root, "draft-gamma.json", "{\"id\":\"draft-gamma\",\"status\":\"proposed\"}\n");
+  writeReadme(root, readmeTable([
+    "| [0001](0001-alpha.md) | Alpha | accepted | 2026-01-01 |",
+    "| [0002](0002-beta.md) | Beta | accepted | 2026-01-02 |",
+    "| [0003](0003-gamma.md) | Gamma | accepted | 2026-01-03 |",
+  ]));
+  const result = run(root);
+  assert.deepEqual(result.findings, []);
+  assert.equal(result.coverage.filesScanned, 3, "the draft is not a numbered ADR");
+  assert.deepEqual(result.coverage.drafts, ["draft-gamma.md"]);
+  assert.match(successLine(result), /1 retained ADR draft\(s\) listed apart \(draft-gamma\.md\)/);
+  const cli = spawnSync(process.execPath, [checkerPath, "--root", root], { encoding: "utf8" });
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.match(cli.stdout, /listed apart \(draft-gamma\.md\)/);
+  cleanup(root);
+});
+
+check("drafts (C72 W5-A): a corpus without drafts reports none, and a draft-looking file that is not a draft Markdown is not listed", () => {
+  const root = wellFormedRoot();
+  assert.deepEqual(run(root).coverage.drafts, []);
+  assert.match(successLine(run(root)), /0 retained ADR draft\(s\) listed apart/);
+  writeAdr(root, "draft-gamma.json", "{}\n");
+  writeAdr(root, "notes-draft.md", "# notes\n");
+  assert.deepEqual(run(root).coverage.drafts, []);
+  cleanup(root);
+});
+
 // ---------------------------------------------------- success line + CLI
 check("the success line reports measured coverage and names its blind spots (QG-05)", () => {
   const result = checkAdrConsistency();

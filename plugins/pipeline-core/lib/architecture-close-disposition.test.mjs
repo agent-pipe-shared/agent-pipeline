@@ -5,12 +5,13 @@ import { fileURLToPath } from "node:url";
 import { registerTestCaseCompletion } from "./test-case-completion.mjs";
 const cases = [];
 function test(name, run) { cases.push({ id: `ACD${String(cases.length + 1).padStart(3, "0")}`, name, run }); }
-import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { run, statePath } from "../scripts/pipeline-state.mjs";
 import { PROPERTY_CLASSES } from "../scripts/architecture-fitness.mjs";
 import { collectRigorJournalEntry, closeArchitectureFitnessDisposition, readCurrentArchitectureFitnessBindings } from "./rigor-lifecycle.mjs";
+import { readEffectiveDesignArchitectureAuthority } from "./design-decision-bindings.mjs";
+import * as fxt from "./architecture-prospective-materialization.fixture.mjs";
 
 const root = fileURLToPath(new URL("../../..", import.meta.url));
 const [commit, tree] = execFileSync("git", ["-C", root, "rev-parse", "HEAD", "HEAD^{tree}"], { encoding: "utf8" }).trim().split("\n");
@@ -80,88 +81,51 @@ test("actual State close producer persists the nonblocking unavailable fitness d
   } finally { rmSync(fixture, { recursive: true, force: true }); }
 });
 
-// C72 W4-P3 (C68): the module the feature close uses to retire the ADR drafts its approved design promoted. The accepted records are written by the real
-// deriveAcceptedRecords (the writer approve-plan uses), so "the same decision" is checked against the real shape, not a hand-built copy.
-async function promotedFixture() {
-  const { deriveAcceptedRecords } = await import("./architecture-prospective-materialization.mjs");
-  const { tmpdir } = await import("node:os");
-  const dir = mkdtempSync(join(tmpdir(), "c68-"));
-  const sha = (value) => createHash("sha256").update(value).digest("hex");
-  const put = (relative, text) => { mkdirSync(join(dir, relative, ".."), { recursive: true }); writeFileSync(join(dir, relative), text); return { path: relative, sha256: sha(text) }; };
-  const rows = ["9998-first-choice", "9999-second-choice"].map((id) => {
-    const name = `draft-${id.slice(5)}`;
-    const markdownText = `# Draft: ${id}\n\n## Decision\nOne owner.\n`;
-    const proposed = { schema: "pipeline.architecture-decision.v1", id: name, title: id, status: "proposed", digest: sha(markdownText), scope: "project", date: "2026-11-30" };
-    const proposedMarkdown = put(`docs/adr/${name}.md`, markdownText); const proposedSidecar = put(`docs/adr/${name}.json`, `${JSON.stringify(proposed, null, 2)}\n`);
-    const { acceptedMarkdown, acceptedSidecar } = deriveAcceptedRecords({ id, proposed, markdownText, choice: { schema: "x", origin: null, selections: [] } });
-    const markdown = put(`docs/adr/${id}.md`, acceptedMarkdown); const sidecar = put(`docs/adr/${id}.json`, `${JSON.stringify(acceptedSidecar, null, 2)}\n`);
-    return { id, proposedMarkdown, proposedSidecar, outputs: { markdown, sidecar } };
-  });
-  return { dir, rows, readRows: () => ({ ok: true, rows }), exists: (relative) => existsSync(join(dir, relative)) };
+// C72 W5-A (C68 revised; ACD004-ACD007 restate the W4-P3 retirement cases to the retain rule). A draft promoted by the approved design is a SIGNED SOURCE that every later read of the closed
+// design re-verifies (design-decision-bindings.mjs retainedArchitecture -> verifyBasis -> readSources), so the close KEEPS it: no module retires drafts, and the effective decisions of a closed
+// feature stay readable. The State is rewritten the way the close writes it (no active feature, no plan approval) on the real approved fixture.
+function closedFixture() {
+  const f = fxt.makeFixture("signature", { stage: "approved" });
+  const row = f.prospectiveManifest.decisions[0];
+  const stateFile = join(f.dir, fxt.stateRelative(f)), open = JSON.parse(readFileSync(stateFile, "utf8"));
+  const { activeFeature, planApproval, planApproved, ...rest } = open;
+  writeFileSync(stateFile, `${JSON.stringify({ ...rest, planApproved: false, closedFeatures: [{ id: activeFeature.id, planPath: activeFeature.planPath, phaseAtClose: activeFeature.phase ?? null, closedAt: fxt.AT, closedBy: "synthetic-po", forCommit: null }] }, null, 2)}\n`);
+  return { f, row, drafts: [row.proposedMarkdown.path, row.proposedSidecar.path].sort(), accepted: row.outputs.markdown.path };
 }
 
-test("C68: the plan lists exactly the promoted drafts of the manifest rows, the close removes them, and a repeated close finds nothing to do", async () => {
-  const { planPromotedDraftRetirement, retirePromotedDrafts } = await import("./close-retires-promoted-drafts.mjs");
-  const f = await promotedFixture();
-  try {
-    writeFileSync(join(f.dir, "docs/adr/draft-unrelated.md"), "a draft the design did not promote\n");
-    const plan = planPromotedDraftRetirement({ rootDir: f.dir, readRows: f.readRows });
-    assert.equal(plan.ok, true, JSON.stringify(plan));
-    assert.deepEqual(plan.remove, ["docs/adr/draft-first-choice.json", "docs/adr/draft-first-choice.md", "docs/adr/draft-second-choice.json", "docs/adr/draft-second-choice.md"]);
-    assert.deepEqual(retirePromotedDrafts({ rootDir: f.dir, plan }), plan.remove);
-    for (const path of plan.remove) assert.equal(f.exists(path), false, path);
-    for (const row of f.rows) for (const ref of Object.values(row.outputs)) assert.equal(f.exists(ref.path), true, `${ref.path}: the accepted ADR stays`);
-    assert.equal(f.exists("docs/adr/draft-unrelated.md"), true, "no draft-* glob: a draft the manifest does not name stays");
-    const again = planPromotedDraftRetirement({ rootDir: f.dir, readRows: f.readRows });
-    assert.deepEqual([again.ok, again.remove], [true, []]);
-    assert.deepEqual(planPromotedDraftRetirement({ rootDir: f.dir, readRows: () => ({ ok: true, rows: [] }) }).remove, [], "a design that promotes nothing retires nothing");
-  } finally { rmSync(f.dir, { recursive: true, force: true }); }
+test("C68 retain: no module retires a promoted draft any more (the unused retirement module is gone)", () => {
+  assert.equal(existsSync(new URL("./close-retires-promoted-drafts.mjs", import.meta.url)), false);
 });
 
-test("C68: a draft whose accepted ADR is missing stops the whole retirement with a typed refusal naming it, and nothing is removed", async () => {
-  const { planPromotedDraftRetirement } = await import("./close-retires-promoted-drafts.mjs");
-  const f = await promotedFixture();
-  try {
-    rmSync(join(f.dir, "docs/adr/9999-second-choice.md"));
-    const plan = planPromotedDraftRetirement({ rootDir: f.dir, readRows: f.readRows });
-    assert.deepEqual([plan.ok, plan.code], [false, "CLOSE-DRAFT-ACCEPTED-ADR-MISSING"]);
-    assert.equal(plan.path, "docs/adr/draft-second-choice.md");
-    assert.equal(plan.accepted, "docs/adr/9999-second-choice.md");
-    assert.match(plan.detail, /draft-second-choice\.md is not retired: its accepted ADR docs\/adr\/9999-second-choice\.md does not exist; nothing was removed/u);
-    for (const name of ["first-choice", "second-choice"]) for (const ext of ["md", "json"]) assert.equal(f.exists(`docs/adr/draft-${name}.${ext}`), true, "all or nothing: the good row's draft stays too");
-  } finally { rmSync(f.dir, { recursive: true, force: true }); }
+test("C68 retain: the closed feature keeps the promoted draft pair and its accepted ADR stays an effective decision", () => {
+  const { f, drafts, accepted } = closedFixture();
+  for (const path of drafts) assert.equal(existsSync(join(f.dir, path)), true, `${path}: the draft is retained`);
+  const effective = readEffectiveDesignArchitectureAuthority({ rootDir: f.dir });
+  assert.equal(effective.ok, true, JSON.stringify(effective));
+  assert.ok(effective.decisions.some((decision) => decision.path === accepted), "the accepted ADR of the promoted draft is an effective decision of the closed feature");
 });
 
-test("C68: an accepted ADR that is not the one the design bound, an edited draft and an unreadable design each refuse typed and remove nothing", async () => {
-  const { planPromotedDraftRetirement } = await import("./close-retires-promoted-drafts.mjs");
-  const mutations = [
-    ["CLOSE-DRAFT-ACCEPTED-ADR-DIFFERS", (f) => writeFileSync(join(f.dir, "docs/adr/9998-first-choice.md"), "# ADR-9998: changed\n")],
-    ["CLOSE-DRAFT-ACCEPTED-ADR-DIFFERS", (f) => { const path = join(f.dir, "docs/adr/9998-first-choice.json"); const value = JSON.parse(readFileSync(path, "utf8")); value.status = "proposed"; writeFileSync(path, JSON.stringify(value, null, 2)); f.rows[0].outputs.sidecar.sha256 = createHash("sha256").update(readFileSync(path)).digest("hex"); }],
-    ["CLOSE-DRAFT-CHANGED", (f) => writeFileSync(join(f.dir, "docs/adr/draft-first-choice.md"), "an edit the signed bytes do not hold\n")],
-    ["CLOSE-DRAFT-ROW-INVALID", (f) => { f.rows[0].proposedMarkdown.path = "docs/adr/../../outside.md"; }],
-    ["CLOSE-DRAFT-DESIGN-UNREADABLE", (f) => { f.readRows = () => ({ ok: false, code: "CLOSE-DRAFT-DESIGN-UNREADABLE", detail: "unreadable" }); }],
-  ];
-  for (const [code, mutate] of mutations) {
-    const f = await promotedFixture();
-    try {
-      mutate(f);
-      const plan = planPromotedDraftRetirement({ rootDir: f.dir, readRows: f.readRows });
-      assert.deepEqual([plan.ok, plan.code], [false, code], JSON.stringify(plan));
-      if (code === "CLOSE-DRAFT-ACCEPTED-ADR-DIFFERS") assert.match(plan.detail, /nothing was removed/u);
-      assert.equal(f.exists("docs/adr/draft-second-choice.md"), true);
-    } finally { rmSync(f.dir, { recursive: true, force: true }); }
+test("C68 retain: a retained draft is a signed source, so a retired or an edited one makes the closed feature's decisions unavailable (why the pair stays)", () => {
+  for (const damage of [(file) => rmSync(file), (file) => writeFileSync(file, "an edit the signed bytes do not hold\n")]) {
+    const { f, drafts } = closedFixture();
+    damage(join(f.dir, drafts.find((path) => path.endsWith(".md"))));
+    const effective = readEffectiveDesignArchitectureAuthority({ rootDir: f.dir });
+    assert.equal(effective.ok, false, JSON.stringify(effective));
   }
+  const { f, drafts } = closedFixture();
+  rmSync(join(f.dir, drafts.find((path) => path.endsWith(".json"))));
+  const effective = readEffectiveDesignArchitectureAuthority({ rootDir: f.dir });
+  assert.deepEqual([effective.ok, effective.code], [false, "DDB-SOURCE-UNAVAILABLE"]);
+  assert.match(effective.path, /docs\/adr\/draft-method-egm\.json$/u);
 });
 
-test("C68: the removal step deletes only promoted draft paths inside the project and needs an ok plan", async () => {
-  const { retirePromotedDrafts } = await import("./close-retires-promoted-drafts.mjs");
-  const f = await promotedFixture();
-  try {
-    for (const plan of [null, { ok: false, remove: [] }, { ok: true, remove: ["docs/adr/9998-first-choice.md"] }, { ok: true, remove: ["docs/adr/../draft-x.md"] }, { ok: true, remove: ["README.md"] }]) {
-      assert.throws(() => retirePromotedDrafts({ rootDir: f.dir, plan }), /needs an ok plan|refusing to remove/u, JSON.stringify(plan));
-    }
-    assert.equal(f.exists("docs/adr/9998-first-choice.md"), true);
-  } finally { rmSync(f.dir, { recursive: true, force: true }); }
+test("C68 retain: a draft the design did not promote is no signed source of it: it neither blocks nor is needed by the closed feature", () => {
+  const { f } = closedFixture();
+  const stray = join(f.dir, "docs/adr/draft-unrelated.md");
+  writeFileSync(stray, "a draft the design did not promote\n");
+  assert.equal(readEffectiveDesignArchitectureAuthority({ rootDir: f.dir }).ok, true);
+  rmSync(stray);
+  assert.equal(readEffectiveDesignArchitectureAuthority({ rootDir: f.dir }).ok, true);
 });
 
 if (cases.length !== 7) throw new Error("architecture-close-disposition-tests case count drift");

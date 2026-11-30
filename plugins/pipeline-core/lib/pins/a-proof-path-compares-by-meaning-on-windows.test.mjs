@@ -76,3 +76,18 @@ test("win32: the three flags are one set; one differing, missing or relative fla
   assert.equal(c344.proofFlagsMatchMirror({ ...base, "proof-request": "scratch/push-request.json" }, MIRROR, "win32"), false);
   assert.equal(c344.proofFlagsMatchMirror({}, MIRROR, "win32"), false);
 });
+
+// C72 W5-A (C66 residual): a path that differs from the printed one only in the letter case of a folder or file name, or by a long-path prefix, is not "inside the repository": its refusal has its own typed
+// cause that names the spelling difference. The cause table is the one place every proof refusal reads its hint from.
+test("C72 W5-A: the cause table names a spelling-only difference, with its repair, and never calls it inside-repository", async () => {
+  const { criticalProofRefusalHint } = await import("../../scripts/pipeline-state-c34-11.mjs");
+  const hint = criticalProofRefusalHint("CRITICAL-PROOF-EXTERNAL-PATH", "", null, "spelling-only");
+  assert.match(hint, /Cause: spelling-only\./u);
+  assert.match(hint, /letter case/u, "names the case difference");
+  assert.ok(hint.includes("\\\\?\\"), "names the long-path prefix");
+  assert.match(hint, /exactly as the signing step printed/u, "names the repair");
+  assert.doesNotMatch(hint, /inside-repository|inside this repository/u);
+  assert.match(criticalProofRefusalHint("CRITICAL-PROOF-EXTERNAL-PATH", "", null, "inside-repository"), /Cause: inside-repository\. A proof path lies inside this repository/u, "the true cause keeps its text");
+  assert.doesNotMatch(criticalProofRefusalHint("CRITICAL-PROOF-EXTERNAL-PATH", "", null, "no-such-cause"), /Cause:/u, "an unknown cause adds nothing");
+  assert.doesNotMatch(criticalProofRefusalHint("CRITICAL-ACTION-PROOF-EXPIRED", "", null, "spelling-only"), /Cause: spelling-only/u, "only the external-path refusal carries a cause");
+});

@@ -8091,3 +8091,36 @@ test("C72-W4E3 B10: the callers print the pair, never the bare signing block", (
   assert.ok(!/runnerSwitchRebindSignBlock\(/u.test(runnerSwitch), "the runner switch no longer prints the bare block");
 });
 
+// C72 W5-A (C57 rest; AC-264 closest accepted criterion): one concept, one name. sign-intent accepts `--proof-request` (the name every approve command prints) for its request file; `--request` is still what its printers
+// print, so it stays accepted and silent. The approval scripts print `--feature-id` and read prepare-dispatch's `--feature` as it with one pointer line on stderr. Both spellings together keep the closed-set refusal.
+function w5aStderr(run) {
+  const lines = [], old = console.error;
+  console.error = (...args) => lines.push(args.map(String).join(" "));
+  try { return { result: run(), lines }; } finally { console.error = old; }
+}
+test("C72-W5A C57: sign-intent accepts --proof-request as --request, silently and with the same parse; both together are refused", () => {
+  const base = ["sign-intent", "--repo-root", "/repo", "--directory", "/external"];
+  const printed = w5aStderr(() => parseHumanArgs([...base, "--request", "scratch/r-1.json"]));
+  const canonical = w5aStderr(() => parseHumanArgs([...base, "--proof-request", "scratch/r-1.json"]));
+  assert.equal(printed.result.error, undefined);
+  assert.equal(canonical.result.error, undefined, "the canonical name passes the parser gate");
+  assert.equal(canonical.result.request, "scratch/r-1.json");
+  assert.deepEqual({ ...canonical.result }, { ...printed.result });
+  assert.deepEqual([...printed.lines, ...canonical.lines], [], "neither spelling prints a pointer: a printed command is never nagged");
+  assert.ok(parseHumanArgs([...base, "--request", "scratch/r-1.json", "--proof-request", "scratch/r-1.json"]).error, "one flag given twice stays the usage refusal");
+  assert.ok(parseHumanArgs([...base, "--proof-request", "a", "--proof-request", "b"]).error);
+});
+test("C72-W5A C57: the approval scripts read --feature as --feature-id with one pointer line, and --feature-id stays silent", () => {
+  const argv = (flag) => ["prepare-critical", "--repo-root", "/repo", "--directory", "/external", flag, "cyb-4", "--plan", "plan.md", "--spec", "spec.md",
+    "--kind", "feature-package-reconcile", "--subject-sha256", "a".repeat(64), "--expires-at", FAR_FUTURE];
+  const printed = w5aStderr(() => parseHumanArgs(argv("--feature-id")));
+  const guessed = w5aStderr(() => parseHumanArgs(argv("--feature")));
+  assert.equal(printed.result.error, undefined);
+  assert.equal(guessed.result.error, undefined, "the other script's spelling passes the parser gate");
+  assert.equal(guessed.result.featureId, "cyb-4");
+  assert.deepEqual({ ...guessed.result }, { ...printed.result });
+  assert.deepEqual(printed.lines, []);
+  assert.deepEqual(guessed.lines, ["--feature is read as --feature-id (the name this script prints); use --feature-id next time."]);
+  assert.ok(parseHumanArgs([...argv("--feature-id"), "--feature", "x"]).error, "both spellings are one flag given twice");
+});
+
