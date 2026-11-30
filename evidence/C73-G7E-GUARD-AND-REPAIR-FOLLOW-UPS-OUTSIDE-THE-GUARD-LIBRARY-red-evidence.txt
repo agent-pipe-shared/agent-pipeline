@@ -1,0 +1,36 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c73-g7e plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs
+label: red
+exitCode: 0
+head: d09694bd5c531a2479a1477a326f3fb058968e85
+tree: 9b5266fcf59b9d7d95b41339d8474edae004a721
+dirty: true
+--- stdout ---
+✖ C73GF011 G7e-1: an apply_patch with an absolute path inside the root is refused naming the in-root relative path (2376.119473ms)
+✖ C73GF012 G7e-2: resume-hint consume and query are admitted without --session-id, and the script derives or refuses with a named repair (0.698465ms)
+✖ C73GF013 G7e-3: a closed-grammar refusal says no override exists and names the admitted shape (0.697645ms)
+✖ C73GF014 G7e-4: the PowerShell lane offers wave and critic-round prepare --delta in a ready session only (366.529944ms)
+✖ failing tests:
+✖ C73GF011 G7e-1: an apply_patch with an absolute path inside the root is refused naming the in-root relative path (2376.119473ms)
+✖ C73GF012 G7e-2: resume-hint consume and query are admitted without --session-id, and the script derives or refuses with a named repair (0.698465ms)
+✖ C73GF013 G7e-3: a closed-grammar refusal says no override exists and names the admitted shape (0.697645ms)
+✖ C73GF014 G7e-4: the PowerShell lane offers wave and critic-round prepare --delta in a ready session only (366.529944ms)
+✔ C73GF003 prepare-dispatch critic-round prepare --delta is admitted by its real flags, with the check after -- (3.057333ms)
+  AssertionError [ERR_ASSERTION]: the refusal names the in-root relative path to use
+    actual: "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-LIFECYCLE-NOT-READY: Pipeline session readiness is partial.\nRe-run the typed project-onboarding-v3 inspection with intent session and use only its returned nextAction.\nA narrow diagnosis lane stays admitted while status is partial: creating the repository's own scratch directory and writing exactly scratch/incident-report.md via Write or Edit.\nExact form: node <plugin-root>/scripts/project-onboarding-v3.mjs inspect --root <project root> --intent session\n",
+    expected: /relative path[^\n]*docs\/a\.md/u,
+  AssertionError [ERR_ASSERTION]: consume --root
+    actual: false,
+    expected: true,
+  AssertionError [ERR_ASSERTION]: The input was expected to not match the regular expression /attempted to plan/u. Input:
+    actual: 'No human override route is offered for this exact command; the guard attempted to plan one.\nReason: the override planner returned status=external-operator-required, code=HGO-NONOVERRIDABLE-GRAMMAR (the exact action must be carried out by an attended operator outside this session).',
+    expected: /attempted to plan/u,
+  AssertionError [ERR_ASSERTION]: not ready: node <repo-root>/scratch/agent-out/c73-g7e/plugins/pipeline-core/scripts/prepare-dispatch.mjs wave --root /tmp/tin-c73-g7e-MghWyD/c73gf-pwsh-7n8kt9 --dir scratch/c73
+    actual: 0,
+    expected: 2,
+ℹ tests 14
+ℹ pass 10
+ℹ fail 4
+ℹ skipped 0
+exit 1
+
+--- stderr ---
