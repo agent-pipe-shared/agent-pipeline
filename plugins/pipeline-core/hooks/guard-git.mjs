@@ -824,6 +824,8 @@ if (recursiveDelete) matched.push(recursiveDelete);
 if (matched.length === 0 && /\bgit\s+commit\b/.test(normalizedC)) {
   try {
     const { applyHeldGitAuthor } = await import("../lib/held-git-author.mjs");
+    // C72b R4: an adapter that ran out of budget during the import has already answered; the body must not write the author afterwards.
+    if (ctx?.signal?.aborted) return;
     applyHeldGitAuthor(projectDir);
   } catch { /* fail-open like the rest of this guard: a commit is not stopped by the author step */ }
 }
@@ -841,11 +843,13 @@ if (matched.length > 0) {
   let signed = null;
   if (armingRaw === null && matched.every((r) => r.id === "GG-03")) {
     try {
-      signed = await admitSignedPush({ commandText: cmd, projDir: projectDir, dirPair: { projectDir, anchorDir: projectDir }, stateRel: guardStateRelPath, inArm: inlineArm, appendFn: appendLedger, labelFn: ledgerLabel, routeHint: SIGNED_ROUTE_HINT });
+      signed = await admitSignedPush({ commandText: cmd, projDir: projectDir, dirPair: { projectDir, anchorDir: projectDir }, stateRel: guardStateRelPath, inArm: inlineArm, appendFn: appendLedger, labelFn: ledgerLabel, routeHint: SIGNED_ROUTE_HINT, signal: ctx?.signal });
     } catch {
       signed = { admitted: false, note: "Signed-approval route: refused (PUSH-PROOF-ROUTE-ERROR) — the admission path threw, so the rule stands." };
     }
   }
+  // C72b R4: past the budget the body ends here, before its ledger appends and its refusal (the adapter has answered ETIMEDOUT already).
+  if (ctx?.signal?.aborted) return;
   if (signed?.admitted) {
     emit(0, [
       `[git-guard] GG-03 lifted by a verified push approval (key ${signed.keyReference}) for candidate ${signed.forCommit} -> ${signed.destination}.`,

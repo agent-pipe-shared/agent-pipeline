@@ -248,12 +248,17 @@ export function gateStrengthCapturePolicyDigest(primaryRoot) {
  * read, `expiresAtEpochMs` is the request's own TTL-bound expiry already computed by
  * `recordHumanGuardDenial`/`planHumanGuardOverride`. DISCLOSED interpretation.
  */
-export async function appendOverrideDeniedLedgerEvent({ rootDir, pluginRoot, requestSha256, authorizationChannel, nowMs = Date.now() }) {
+export async function appendOverrideDeniedLedgerEvent({ rootDir, pluginRoot, requestSha256, authorizationChannel, nowMs = Date.now(), signal }) {
+  // C72b R4: `signal` is the adapter budget's (aborted when it runs out); a body past its budget appends nothing. No signal (the direct path) changes nothing.
+  const aborted = { appended: false, reason: "aborted" };
+  if (signal?.aborted) return aborted;
   const scriptPath = join(pluginRoot, "scripts", "guard-human-override.mjs");
   const plan = planHumanGuardOverride({ rootDir, pluginRoot, requestSha256, scriptPath });
   const { repo, fingerprint } = await gateStrengthRepositoryFingerprint(rootDir);
+  if (signal?.aborted) return aborted;
   const capturePolicyDigest = gateStrengthCapturePolicyDigest(repo.primaryRoot);
   const { decisions: existing } = await queryHumanGovernanceDecisions({ repositoryRoot: repo.primaryRoot, repositoryFingerprint: fingerprint });
+  if (signal?.aborted) return aborted;
   const requestId = requestDecisionId({ intentSha256: requestSha256, producer: "hgo" });
   const generation = existing.filter((entry) => entry.event === "denied" && entry.links.requestDecisionId === requestId).length;
   const built = buildOverrideDecisions({
@@ -274,6 +279,7 @@ export async function appendOverrideDeniedLedgerEvent({ rootDir, pluginRoot, req
       decision, repositoryFingerprint: fingerprint, occurredAtEpochMs: nowMs,
       featureId: null, requestId: requestSha256, capturePolicyDigest,
     });
+    if (signal?.aborted) return aborted;
     receipts.push(await appendHumanGovernanceDecision({ repositoryRoot: repo.primaryRoot, repositoryFingerprint: fingerprint, intent }));
   }
   return { appended: true, receipts };
@@ -305,10 +311,13 @@ function gateStrengthGenerationOf(decisionId) {
  * that module's own `<producer>-<kind>-<i32>-<g>` convention exactly, computed here
  * rather than there because that module is out of scope for this dispatch.
  */
-export async function appendOverrideConsumedLedgerEvent({ rootDir, pluginRoot, requestSha256, nowMs = Date.now() }) {
+export async function appendOverrideConsumedLedgerEvent({ rootDir, pluginRoot, requestSha256, nowMs = Date.now(), signal }) {
+  // C72b R4: as in appendOverrideDeniedLedgerEvent, a body past its adapter budget (`signal` aborted) appends nothing.
+  if (signal?.aborted) return { appended: false, reason: "aborted" };
   const { repo, fingerprint } = await gateStrengthRepositoryFingerprint(rootDir);
   const requestId = requestDecisionId({ intentSha256: requestSha256, producer: "hgo" });
   const { decisions, events } = await queryHumanGovernanceDecisions({ repositoryRoot: repo.primaryRoot, repositoryFingerprint: fingerprint });
+  if (signal?.aborted) return { appended: false, reason: "aborted" };
   const grant = decisions.find((entry) => entry.event === "granted" && entry.outcome === "granted"
     && entry.links.requestDecisionId === requestId
     && !decisions.some((other) => Object.values(other.links).includes(entry.decisionId)
@@ -509,7 +518,7 @@ async function gateStrengthBody(input, ctx) {
     }
     if (consumed.status === "consumed") {
       try {
-        await appendOverrideConsumedLedgerEvent({ rootDir: projectDir, pluginRoot: PLUGIN_ROOT, requestSha256: consumed.requestSha256 });
+        await appendOverrideConsumedLedgerEvent({ rootDir: projectDir, pluginRoot: PLUGIN_ROOT, requestSha256: consumed.requestSha256, signal: ctx.signal });
       } catch { /* fail-open (§8.1 narrowing): never changes this already-decided consumption */ }
       err(
         `[pipeline-human-override] guard-gate-strength ${matched.id}: exact one-time capability consumed; plan=${consumed.planSha256}.\n`,
@@ -524,7 +533,7 @@ async function gateStrengthBody(input, ctx) {
         if (planned.status === "planned") {
           try {
             await appendOverrideDeniedLedgerEvent({
-              rootDir: projectDir, pluginRoot: PLUGIN_ROOT, requestSha256: planned.requestSha256, authorizationChannel: approvalMode,
+              rootDir: projectDir, pluginRoot: PLUGIN_ROOT, requestSha256: planned.requestSha256, authorizationChannel: approvalMode, signal: ctx.signal,
             });
           } catch { /* fail-open (§8.1 narrowing/informational): never changes this already-decided denial */ }
           const script = join(PLUGIN_ROOT, "scripts", "guard-human-override.mjs");

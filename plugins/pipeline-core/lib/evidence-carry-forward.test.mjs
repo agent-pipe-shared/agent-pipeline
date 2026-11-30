@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -11,6 +11,7 @@ import { randomBytes } from "node:crypto";
 import { CARRY_FORWARD_SCHEMA, EVIDENCE_PATH_PATTERNS, evaluateEvidenceCarryForward, isEvidencePath, productTreeSha256 } from "./evidence-carry-forward.mjs";
 import { evidenceCarriedForward, gitleaksRangeSecretScan } from "./evidence-carry-forward-reader.mjs";
 import * as ecf from "./evidence-carry-forward.mjs";
+import { DOCS_ONLY_PATH_PATTERNS } from "./push-prepare-core.mjs";
 import { isInstalled as isGitleaksInstalled } from "../scripts/security-adapters/gitleaks.mjs";
 
 const scratchRoots = [];
@@ -343,17 +344,18 @@ test("ECF18: declared productPaths + a calibration change in any passed-over com
 
 test("ECF19: an undeclared key keeps the exact-commit binding; a malformed key is reported and behaves as undeclared", () => {
   const undeclared = declaredRepo(NO_KEY);
-  const head = commit(undeclared.root, { "docs/state.md": "d\n" }, "docs");
+  // C72b R4, restated: the follower is a code file. A documentation-only follower is now carried by its own class (ECF21); this case's subject (an undeclared key keeps the exact-commit binding) is pinned with a follower that is product.
+  const head = commit(undeclared.root, { "src/app.mjs": "export const a = 2;\n" }, "code");
   const decision = evidenceCarriedForward({ root: undeclared.root, record: { commit: undeclared.base }, kind: "verify", candidateCommit: head });
   assert.equal(decision.carried, false);
   assert.equal(decision.reason, "PRODUCT-PATH-CHANGED");
   assert.deepEqual(decision, { carried: false, reason: "PRODUCT-PATH-CHANGED" }, "an undeclared key keeps today's refusal shape byte for byte");
   const empty = declaredRepo([]);
-  const emptyHead = commit(empty.root, { "docs/state.md": "d\n" }, "docs");
+  const emptyHead = commit(empty.root, { "src/app.mjs": "export const a = 2;\n" }, "code");
   assert.equal(evidenceCarriedForward({ root: empty.root, record: { commit: empty.base }, kind: "verify", candidateCommit: emptyHead }).carried, false);
   for (const [value, code] of [["src/", ecf.PRODUCT_PATHS_REFUSALS.NOT_ARRAY], [["src/", "/etc/"], ecf.PRODUCT_PATHS_REFUSALS.ENTRY], [["src/", "../x"], ecf.PRODUCT_PATHS_REFUSALS.ENTRY]]) {
     const malformed = declaredRepo(value);
-    const malformedHead = commit(malformed.root, { "docs/state.md": "d\n" }, "docs");
+    const malformedHead = commit(malformed.root, { "src/app.mjs": "export const a = 2;\n" }, "code");
     const refused = evidenceCarriedForward({ root: malformed.root, record: { commit: malformed.base }, kind: "verify", candidateCommit: malformedHead });
     assert.equal(refused.carried, false, JSON.stringify(value));
     assert.equal(refused.reason, "PRODUCT-PATH-CHANGED");
@@ -372,4 +374,81 @@ test("ECF20: a declared set that matches nothing, and a Security record, never t
   const security = evidenceCarriedForward({ root: declared.root, record: { commit: declared.base }, kind: "security", candidateCommit: docs, secretScan: () => ({ status: "clean" }) });
   assert.equal(security.carried, false);
   assert.equal(security.reason, "PRODUCT-PATH-CHANGED");
+});
+
+// C72b R4 (AC-264 is the closest existing accepted criterion): push preparation reuses a green Verify when only documentation changed since it
+// (lib/push-prepare-core.mjs isDocsOnlyPath). The reader that guard-push and the pre-push hook call must accept exactly that class, or a push that
+// push preparation calls ready is refused after the PO signed.
+const GREEN = 0;
+test("ECF21: an undeclared product set carries a green Verify over a documentation-only follower, with the provenance push preparation stores", () => {
+  for (const make of [() => declaredRepo(NO_KEY), () => declaredRepo([]), () => baseRepo()]) {
+    const { root, base } = make();
+    const first = commit(root, { "docs/guide.md": "guide\n", "docs/a/b/deep.md": "deep\n" }, "docs");
+    const head = commit(root, { "README.md": "readme\n", "CHANGELOG.md": "changes\n" }, "root docs");
+    const decision = evidenceCarriedForward({ root, record: { commit: base, exitCode: GREEN }, kind: "verify", candidateCommit: head });
+    assert.equal(decision.carried, true);
+    assert.equal(decision.reason, "DOCS-ONLY");
+    assert.deepEqual(decision.passedOverCommits, [first, head]);
+    const verifiedTree = git(root, "rev-parse", `${base}^{tree}`);
+    assert.deepEqual(decision.provenance, {
+      reuse: "the close's Verify: every path changed since it is documentation",
+      verifiedCommit: base,
+      verifiedTree,
+      changedPaths: ["CHANGELOG.md", "README.md", "docs/a/b/deep.md", "docs/guide.md"],
+      pathClasses: DOCS_ONLY_PATH_PATTERNS.map((pattern) => pattern.source),
+    });
+    assert.equal(decision.evidenceTree, verifiedTree);
+    // The pure evaluator never decides this alone: the caller must vouch that the record is green.
+    assert.equal(evaluateEvidenceCarryForward({ root, evidenceCommit: base, candidateCommit: head, kind: "verify" }).carried, false);
+    assert.equal(evaluateEvidenceCarryForward({ root, evidenceCommit: base, candidateCommit: head, kind: "verify", recordGreen: true }).reason, "DOCS-ONLY");
+  }
+});
+
+test("ECF22: the documentation class stays closed: every other path, a red or unnamed record, a non-ancestor record and a Security record are refused", () => {
+  const followers = {
+    "CLAUDE.md": { "CLAUDE.md": "steer\n" },
+    "AGENTS.md": { "AGENTS.md": "steer\n" },
+    "project/pipeline.json": { "project/pipeline.json": `${JSON.stringify({ project: "other" })}\n` },
+    "docs/img/x.png": { "docs/img/x.png": "png\n" },
+    "docs/script.mjs": { "docs/script.mjs": "export {};\n" },
+    "specs/f/spec.md": { "specs/f/spec.md": "spec\n" },
+    "src/README.md": { "src/README.md": "nested\n" },
+    "src/app.mjs": { "src/app.mjs": "export const a = 2;\n" },
+    "docs and code": { "docs/guide.md": "guide\n", "src/app.mjs": "export const a = 3;\n" },
+    "docs and evidence": { "docs/guide.md": "guide\n", "specs/f/evidence/new.json": "{}\n" },
+  };
+  for (const [name, files] of Object.entries(followers)) {
+    const { root, base } = declaredRepo(NO_KEY);
+    const head = commit(root, files, "follower");
+    const decision = evidenceCarriedForward({ root, record: { commit: base, exitCode: GREEN }, kind: "verify", candidateCommit: head });
+    assert.equal(decision.carried, false, name);
+    assert.equal(decision.reason, "PRODUCT-PATH-CHANGED", name);
+  }
+  const { root, base } = declaredRepo(NO_KEY);
+  const head = commit(root, { "docs/guide.md": "guide\n" }, "docs");
+  for (const [record, label] of [[{ commit: base, exitCode: 1 }, "red"], [{ commit: base }, "no exit code"], [{ commit: base, exitCode: "0" }, "exit code is not the number 0"]]) {
+    const decision = evidenceCarriedForward({ root, record, kind: "verify", candidateCommit: head });
+    assert.equal(decision.carried, false, label);
+    assert.equal(decision.reason, "PRODUCT-PATH-CHANGED", label);
+  }
+  const security = evidenceCarriedForward({ root, record: { commit: base, exitCode: GREEN }, kind: "security", candidateCommit: head, secretScan: () => ({ status: "clean" }) });
+  assert.equal(security.carried, false);
+  assert.equal(security.reason, "PRODUCT-PATH-CHANGED");
+  git(root, "checkout", "-q", "-b", "side", base);
+  const sibling = commit(root, { "docs/other.md": "o\n" }, "sibling docs");
+  git(root, "checkout", "-q", head);
+  const unrelated = evidenceCarriedForward({ root, record: { commit: sibling, exitCode: GREEN }, kind: "verify", candidateCommit: head });
+  assert.equal(unrelated.carried, false);
+  assert.equal(unrelated.reason, "NOT-AN-ANCESTOR");
+});
+
+test("ECF23: a declared product set keeps its own verdict (a documentation path it names stays product), and there is one copy of the class list", () => {
+  const { root, base } = declaredRepo(["src/", "docs/"]);
+  const head = commit(root, { "docs/state.md": "changed\n" }, "docs the project declared as product");
+  const decision = evidenceCarriedForward({ root, record: { commit: base, exitCode: GREEN }, kind: "verify", candidateCommit: head });
+  assert.equal(decision.carried, false);
+  assert.equal(decision.reason, "PRODUCT-PATH-CHANGED");
+  const source = readFileSync(new URL("./evidence-carry-forward.mjs", import.meta.url), "utf8");
+  assert.match(source, /from "\.\/push-prepare-core\.mjs"/u, "the class is imported from its one owner");
+  assert.doesNotMatch(source, /\^docs|README\|CHANGELOG/u, "no second copy of the documentation patterns");
 });

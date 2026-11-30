@@ -218,7 +218,7 @@ function criticZoneObservation({ toolInput, root, subagentType }) {
 // never writes to the process streams: `exit(n)`, `err(text)` and `out(text)` (lib/guard-run.mjs) end the body and collect what it printed, and `onExit(hook)`
 // registers what used to be a `process.once("exit")` listener (run with the final exit code once the verdict is known). `env` and `cwd` replace the process
 // reads of the former script body. Nothing else changed: every rule, message, code, updatedInput and side effect is the former one, in the former order.
-async function dispatchBody(callInput, { env, cwd, onExit }) {
+async function dispatchBody(callInput, { env, cwd, onExit, signal }) {
   // The body expands a briefing pointer by assigning `tool_input.prompt` and later reads it back from `input`: it works on a copy, so the caller's object never changes.
   const input = typeof callInput?.tool_input === "object" && callInput.tool_input !== null ? { ...callInput, tool_input: { ...callInput.tool_input } } : callInput;
 
@@ -435,6 +435,9 @@ async function dispatchBody(callInput, { env, cwd, onExit }) {
     { input: JSON.stringify(productive.map(({ dispatch }) => dispatchWriteScope(dispatch.prompt))), timeoutMs: 60000 }) : null;
   if (livenessRun) {
     const liveness = await livenessRun.done;
+    // C72b R4: a budget that ran out during the liveness check ends the body BEFORE any admission effect. Exit 1 (not 0): the exit hooks registered so far put back what
+    // this body admitted (a consumed model exception), and none of those that record on a successful exit runs.
+    if (signal?.aborted) exit(1);
     err(liveness.stderr || (liveness.status === 0 ? "" : LIVENESS_UNJUDGED_TEXT));
     if (liveness.status === 2) exit(2);
   }
@@ -755,7 +758,7 @@ export async function evaluatePreToolUse(input, ctx = {}) {
   modelExceptionIdCache = undefined;
   liveStderr = ctx.liveStreams === true;
   const exitHooks = [];
-  const frame = { env: ctx.env ?? process.env, cwd: ctx.cwd ?? process.cwd(), onExit: (hook) => { exitHooks.push(hook); } };
+  const frame = { env: ctx.env ?? process.env, cwd: ctx.cwd ?? process.cwd(), signal: ctx.signal, onExit: (hook) => { exitHooks.push(hook); } };
   const runExitHooks = (code) => runGuardBody(() => { for (const hook of exitHooks) hook(code); }, input, ctx);
   // The direct entry (`ctx.liveStreams`) lets the admission libraries write their phase marks to the process streams as they happen, as before C71 Z; the
   // in-process route (the dispatcher) keeps collecting them.
@@ -766,6 +769,12 @@ export async function evaluatePreToolUse(input, ctx = {}) {
   } catch (error) {
     await runExitHooks(1);
     throw error;
+  }
+  // C72b R4: past the adapter's budget the verdict is discarded. The hooks run once with exit 1 (those that undo an admission put it back; those that record a launch do not run), never later
+  // with this body's own code, and no listener is handed to the dispatcher.
+  if (ctx.signal?.aborted) {
+    const after = await runExitHooks(1);
+    return { exitCode: verdict.exitCode === 0 ? 1 : verdict.exitCode, stdout: "", stderr: verdict.stderr + after.stderr };
   }
   // Called by the dispatcher (`ctx.onCallExit`), the listeners belong to the WHOLE call: a guard after this one may still refuse it, and what this
   // guard admitted is then put back. The direct entry has no registrar and runs them here, with this guard's own exit code.

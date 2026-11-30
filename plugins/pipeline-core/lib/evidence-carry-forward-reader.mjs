@@ -58,7 +58,7 @@ const decisions = new Map();
  */
 export function evidenceCarriedForward({ root, record, kind, candidateCommit, secretScan = gitleaksRangeSecretScan, evaluate = evaluateEvidenceCarryForward } = {}) {
   const key = secretScan === gitleaksRangeSecretScan && evaluate === evaluateEvidenceCarryForward
-    ? JSON.stringify([root, kind, record?.commit, candidateCommit]) : null;
+    ? JSON.stringify([root, kind, record?.commit, record?.exitCode === 0, candidateCommit]) : null;
   if (key !== null && decisions.has(key)) return decisions.get(key);
   const decision = decide({ root, record, kind, candidateCommit, secretScan, evaluate });
   if (key !== null) decisions.set(key, decision);
@@ -72,7 +72,8 @@ function decide({ root, record, kind, candidateCommit, secretScan, evaluate }) {
     const declared = kind === "verify" ? readProductPaths(root, candidateCommit) : { status: "undeclared" };
     const productPaths = declared.status === "declared" ? declared.paths : undefined;
     const note = declared.status === "invalid" ? { productPathsRefusal: declared.code } : {};
-    const decision = evaluate({ root, evidenceCommit: record?.commit, candidateCommit, kind, secretScan, productPaths });
+    // C72b R4: a documentation-only follower reuses a Verify only when the record itself is green (exitCode 0), the same condition push preparation applies.
+    const decision = evaluate({ root, evidenceCommit: record?.commit, candidateCommit, kind, secretScan, productPaths, recordGreen: record?.exitCode === 0 });
     if (decision?.carried !== true) return { carried: false, reason: typeof decision?.reason === "string" ? decision.reason : "NOT-CARRIED", ...note };
     const evidenceTree = execFileSync("git", ["-C", root, "rev-parse", `${record.commit}^{tree}`], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
     if (!/^[0-9a-f]{40}$/u.test(evidenceTree)) return { carried: false, reason: "CARRY-FORWARD-INPUT-INVALID" };

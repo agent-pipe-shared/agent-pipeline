@@ -2788,6 +2788,29 @@ function freshRepoIn(parentDir, name, { approvedMini = false } = {}) {
   check("PG-N27-TAG-13 allow  a tag on a published commit that the release adapter does not trigger on still passes", `git push origin ${head}:refs/tags/checkpoint-2026-11-01`, dir, ALLOW);
 }
 
+// ---- C72b R4 (AC-264 is the closest existing accepted criterion): the shared carry-forward reader accepts the documentation-only follower that
+// push preparation reports as fresh, so a push it calls ready is not refused PRODUCT-PATH-CHANGED after the PO signed. Every other follower stays refused.
+function docsFollowerRepo(prefix, files) {
+  const { dir, head } = freshRepo(prefix, { approvedMini: true });
+  writeManifest(dir, manifestPush({ approval: "standing-approved", security: "off" }));
+  writeEvidence(dir, "evidence/verify-latest.json", { exitCode: 0, commit: head });
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(join(dir, path, ".."), { recursive: true });
+    writeFileSync(join(dir, path), content);
+    gitAt(dir, "add", "--", path);
+  }
+  gitAt(dir, "commit", "-q", "-m", "follower");
+  return dir;
+}
+{
+  const dir = docsFollowerRepo("r4-docs-follower", { "docs/guide.md": "guide\n", "README.md": "changed readme\n" });
+  check("PG-R4-DOCS-01 allow  a green Verify is reused over a documentation-only follower (not refused PRODUCT-PATH-CHANGED)", PUSH_CMD, dir, ALLOW, { stderrEmpty: true });
+}
+for (const [label, files] of [["a code follower", { "src/app.mjs": "export const a = 1;\n" }], ["CLAUDE.md", { "CLAUDE.md": "steer\n" }], ["a documentation file and a code file", { "docs/guide.md": "g\n", "src/app.mjs": "export const a = 2;\n" }], ["an image under docs", { "docs/img/x.png": "png\n" }]]) {
+  const dir = docsFollowerRepo(`r4-follower-${label.replaceAll(" ", "-")}`, files);
+  check(`PG-R4-DOCS-02 block  ${label} still leaves the Verify stale`, PUSH_CMD, dir, BLOCK, { stderrIncludes: ["is stale", "PRODUCT-PATH-CHANGED"] });
+}
+
 // ---- Cleanup ----------------------------------------------------------------------------
 for (const dir of ALL_DIRS) {
   try {

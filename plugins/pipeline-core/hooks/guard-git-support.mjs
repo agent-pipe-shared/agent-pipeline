@@ -303,6 +303,8 @@ export async function admitSignedPush(gCtx) {
   // Loaded lazily: this module chain (policy reader, request digests, Ed25519 verifier) is
   // needed by roughly no Bash call at all, and this hook runs on every one of them.
   const { authorizeRecordedChatPush, authorizeRecordedPush } = await import("../lib/critical-action-authorization.mjs");
+  // C72b R4: past the adapter's budget nothing is authorized or appended (the caller returns without judging).
+  if (gCtx.signal?.aborted) return { admitted: false, note: "Signed-approval route: not applied — the guard's budget ran out." };
   const chat = authorizeRecordedChatPush({
     ...gCtx.dirPair,
     state,

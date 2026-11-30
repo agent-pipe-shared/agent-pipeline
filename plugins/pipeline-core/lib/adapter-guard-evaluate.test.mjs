@@ -22,6 +22,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { applyGovernanceScopeDecision, planGovernanceScopeDecision } from "./governance-scope.mjs";
 import { recordConsentGiven } from "./onboarding-consent-marker.mjs";
+import { resolveInitialAnswersState } from "./onboarding-initial-answers-state.mjs";
+import { PROJECT_ONBOARDING_INITIAL_ANSWERS_RECEIPT_SCHEMA } from "./project-onboarding-v3-author-identity.mjs";
 import { parseNativeGoldfishBriefing } from "./native-goldfish-host-return.mjs";
 import { nativeContractFixtureParent, prepareApprovedItemCourseFixture } from "./test-item-approved-course-fixture.mjs";
 import { runDispatchBriefing } from "../scripts/dispatch-briefing.mjs";
@@ -462,6 +464,126 @@ test("C72B-BUDGET the signal a guard receives is live inside the budget and abor
   assert.ok(seen[1] instanceof AbortSignal);
   assert.equal(seen[1].aborted, true, "the signal is aborted when the budget runs out");
   assert.equal(seen[1].reason?.code, "ETIMEDOUT");
+});
+
+// ---------------------------------------------------------------- C72b R4: the real guards read ctx.signal and stop writing once the budget has run out
+// (AC-264 is the closest existing accepted criterion). The fixture guards above pin the helper's side; these drive the real bodies with an already-aborted signal
+// and a live one on an identical fixture: the live run is the non-vacuity (it writes), the aborted run must not write what the live run wrote after its await points.
+
+const filesUnder = (root) => {
+  const found = [];
+  const walk = (dir) => {
+    for (const name of readdirSync(dir)) {
+      if (name === "objects") continue;
+      const path = join(dir, name);
+      if (lstatSync(path).isDirectory()) walk(path); else found.push(path.slice(root.length + 1).replace(/[0-9a-f]{16,}/gu, "<hex>"));
+    }
+  };
+  walk(root);
+  return found.sort();
+};
+/** Runs `run(root, signal)` on a fresh project and reports what it added (names with hex runs normalised, so a random id does not make two runs differ). */
+async function addedFiles(makeProject, run, aborted) {
+  const root = makeProject();
+  const before = new Set(filesUnder(root));
+  const result = await run(root, aborted ? AbortSignal.abort(new Error("budget")) : new AbortController().signal, aborted);
+  return { root, result, added: filesUnder(root).filter((file) => !before.has(file)) };
+}
+async function assertAbortedWritesLess(label, makeProject, run) {
+  const live = await addedFiles(makeProject, run, false);
+  const aborted = await addedFiles(makeProject, run, true);
+  const extra = live.added.filter((file) => !aborted.added.includes(file));
+  assert.ok(live.added.length > 0, `${label}: non-vacuity: the live run writes something`);
+  assert.ok(extra.length > 0, `${label}: the aborted run wrote everything the live run wrote (${JSON.stringify(aborted.added)})`);
+  for (const file of aborted.added) assert.ok(live.added.includes(file), `${label}: the aborted run wrote ${file}, which the live run did not`);
+  return { live, aborted, extra };
+}
+const localConfig = (root, key) => spawnSync("git", ["config", "--local", "--get", key], { cwd: root, encoding: "utf8" }).stdout.trim();
+const inProcessGuard = async (guardFile, root, raw, signal, extra = {}) => {
+  const mod = await import(pathToFileURL(join(HOOKS_DIR, guardFile)).href);
+  return loaded.IN_PROCESS[guardFile].call(mod, { raw, env: { ...ADAPTERS.codex(root), ...extra }, projectRoot: root, signal });
+};
+
+/** The real held-author fixture of lib/held-git-author.test.mjs: an enrolled repository whose onboarding receipt holds the answered author. */
+function heldAuthorProject() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "adapter-guard-eval-held-")));
+  cleanup.push(root);
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  mkdirSync(join(root, ".agent-pipeline"));
+  mkdirSync(join(root, ".claude"));
+  writeFileSync(join(root, ".claude", "guard-config.json"), JSON.stringify({ commitTrailerPolicy: "off" }));
+  writeFileSync(join(root, ".agent-pipeline", "onboarding-consent.json"), JSON.stringify({ schema: "pipeline.onboarding-consent-marker.v1", status: "consent-given-onboarding-incomplete", consentGivenAt: "2026-09-29T00:00:00.000Z" }));
+  const receipt = resolveInitialAnswersState(root, "local").receipt;
+  mkdirSync(dirname(receipt), { recursive: true });
+  writeFileSync(receipt, JSON.stringify({ schema: PROJECT_ONBOARDING_INITIAL_ANSWERS_RECEIPT_SCHEMA, root, pushApprovalPreference: "chat", gitAuthorName: "Receipt Author", gitAuthorEmail: "receipt@example.invalid" }));
+  return root;
+}
+
+test("C72B-ABORT guard-git: a budget that ran out during the held-author import stops the body before it writes the author into the local config", async () => {
+  const commit = (root) => bash(`git -C ${root} commit -m 'chore: first'`);
+  const live = heldAuthorProject();
+  const liveAnswer = await inProcessGuard("guard-git.mjs", live, commit(live), new AbortController().signal);
+  assert.equal(liveAnswer.exitCode, 0, `non-vacuity: the commit is admitted: ${liveAnswer.stderr}`);
+  assert.equal(localConfig(live, "user.name"), "Receipt Author", "non-vacuity: a live run writes the held author");
+  const aborted = heldAuthorProject();
+  await inProcessGuard("guard-git.mjs", aborted, commit(aborted), AbortSignal.abort(new Error("budget")));
+  assert.equal(localConfig(aborted, "user.name"), "", "the aborted body must not write the author");
+  assert.equal(localConfig(aborted, "user.email"), "");
+  // The direct path (no ctx at all) is unchanged: it never sees a signal.
+  const direct = heldAuthorProject();
+  const mod = await import(pathToFileURL(join(HOOKS_DIR, "guard-git.mjs")).href);
+  const answer = await mod.evaluatePreToolUse(JSON.parse(commit(direct)), { raw: commit(direct), env: ADAPTERS.codex(direct), cwd: direct });
+  assert.equal(answer.exitCode, 0, answer.stderr);
+  assert.equal(localConfig(direct, "user.name"), "Receipt Author");
+});
+
+test("C72B-ABORT guard-git: a budget that ran out during the signed-push admission ends the body without its refusal or any ledger write", async () => {
+  const push = bash("git push origin HEAD:main");
+  const live = await inProcessGuard("guard-git.mjs", gitProject(), push, new AbortController().signal);
+  assert.equal(live.exitCode, 2, `non-vacuity: a live run refuses the unapproved push to main: ${live.stderr.slice(0, 200)}`);
+  const root = gitProject();
+  const aborted = await inProcessGuard("guard-git.mjs", root, push, AbortSignal.abort(new Error("budget")));
+  assert.equal(aborted.exitCode, 0, "the aborted body returns without judging (the adapter already answered ETIMEDOUT)");
+  assert.equal(aborted.stderr, "");
+});
+
+test("C72B-ABORT guard-gate-strength: the denied-ledger append (it binds the repository and appends the event) is not made once the budget has run out", async () => {
+  const { aborted, extra } = await assertAbortedWritesLess("guard-gate-strength", gitProject, async (root, signal) => {
+    return inProcessGuard("guard-gate-strength.mjs", root, write(join(root, "pipeline.user.yaml"), "gates: {}\n"), signal);
+  });
+  assert.ok(extra.some((file) => file.includes("governance-events")), `the ledger store is what the aborted run leaves alone (${JSON.stringify(extra)})`);
+  assert.equal(aborted.result.exitCode, 2, "the refusal itself is the same: only the audit append is skipped");
+});
+
+test("C72B-ABORT guard-gate-strength: the ledger helpers return before they touch the ledger store once their signal is aborted", async () => {
+  const mod = await import(pathToFileURL(join(HOOKS_DIR, "guard-gate-strength.mjs")).href);
+  const root = gitProject();
+  const consumed = { rootDir: root, pluginRoot: join(HOOKS_DIR, ".."), requestSha256: "a".repeat(64) };
+  // Non-vacuity: in a project without a ledger store a live signal (or none at all, the direct path) reaches the store and fails there; an aborted one never does.
+  await assert.rejects(mod.appendOverrideConsumedLedgerEvent({ ...consumed, signal: new AbortController().signal }), { code: "GES-MISSING" });
+  await assert.rejects(mod.appendOverrideConsumedLedgerEvent(consumed), { code: "GES-MISSING" });
+  assert.deepEqual(await mod.appendOverrideConsumedLedgerEvent({ ...consumed, signal: AbortSignal.abort(new Error("budget")) }), { appended: false, reason: "aborted" });
+  const denied = { ...consumed, authorizationChannel: "signature" };
+  assert.deepEqual(await mod.appendOverrideDeniedLedgerEvent({ ...denied, signal: AbortSignal.abort(new Error("budget")) }), { appended: false, reason: "aborted" });
+});
+
+test("C72B-ABORT guard-dispatch: a budget that ran out during the liveness check admits nothing and registers no deferred exit hook that would record a launch", async () => {
+  const dispatchCall = (fixture) => JSON.stringify({ cwd: fixture.root, session_id: "r4-abort", tool_name: "Agent", tool_use_id: "toolu_r4_abort",
+    tool_input: { subagent_type: "pipeline-core:goldfish-implementor", model: "sonnet", prompt: fixture.pointer } });
+  const registered = { live: 0, aborted: 0 };
+  const fixtures = new Map();
+  const make = () => { const fixture = goldfishPointerFixture(); fixtures.set(fixture.root, fixture); return fixture.root; };
+  const run = async (root, signal, aborted) => {
+    const mod = await import(pathToFileURL(join(HOOKS_DIR, "guard-dispatch.mjs")).href);
+    const raw = dispatchCall(fixtures.get(root));
+    return mod.evaluatePreToolUse(JSON.parse(raw), { raw, env: cleanEnv(ADAPTERS.codex(root)), cwd: root, signal, onCallExit: () => { registered[aborted ? "aborted" : "live"] += 1; } });
+  };
+  const { live, aborted } = await assertAbortedWritesLess("guard-dispatch", make, run);
+  assert.equal(live.result.exitCode, 0, `non-vacuity: the live run admits the dispatch: ${live.result.stderr.slice(0, 300)}`);
+  assert.notEqual(aborted.result.exitCode, 0, "an aborted body ends with the non-blocking error, so no success recorder and no briefing expansion follow");
+  assert.equal(aborted.result.stdout, "", "the aborted body expands no briefing");
+  assert.equal(registered.live, 1, "the live run registers the exit hooks of the whole call");
+  assert.equal(registered.aborted, 0, "the aborted run registers none: its admissions were put back, nothing is left to record at a later exit");
 });
 
 // ---- helpers of the dispatch cases (the fixtures of hooks/guard-evaluate-equality-s5.test.mjs)

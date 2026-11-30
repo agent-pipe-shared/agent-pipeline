@@ -15,6 +15,7 @@
  */
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
+import { DOCS_ONLY_PATH_PATTERNS, isDocsOnlyPath } from "./push-prepare-core.mjs";
 
 export const CARRY_FORWARD_SCHEMA = "pipeline.evidence-carry-forward.v1";
 
@@ -135,9 +136,10 @@ export function productSetSha256(root, commit, productPaths) {
  * @param {"verify"|"security"} input.kind
  * @param {(files: string[], context: {root: string, commit: string, evidenceCommit: string}) => {status: "clean"|"finding"|"unavailable"}} [input.secretScan] required for kind "security"
  * @param {readonly string[]} [input.productPaths] the validated calibration product set; only a Verify record uses it
+ * @param {boolean} [input.recordGreen] the caller vouches that the Verify record has exitCode 0; without it a documentation-only follower is not carried (C72b R4)
  * @returns {{carried: boolean, reason: string, ...}} `carried: true` only when every changed path lies in the evidence set (and, for security, the scan is clean), or (Verify, productPaths declared) the product set is byte-identical
  */
-export function evaluateEvidenceCarryForward({ root, evidenceCommit, candidateCommit, kind, secretScan, productPaths } = {}) {
+export function evaluateEvidenceCarryForward({ root, evidenceCommit, candidateCommit, kind, secretScan, productPaths, recordGreen } = {}) {
   if (kind !== "verify" && kind !== "security") throw new Error('kind must be "verify" or "security"');
   requireCommit("evidenceCommit", evidenceCommit);
   requireCommit("candidateCommit", candidateCommit);
@@ -150,6 +152,12 @@ export function evaluateEvidenceCarryForward({ root, evidenceCommit, candidateCo
   const changedPaths = [...new Set(git(root, ["diff", "--name-only", "-z", "--no-renames", evidenceCommit, candidateCommit]).split("\0").filter(Boolean))].sort();
   const productPath = changedPaths.find((path) => !isEvidencePath(path));
   if (productPath !== undefined) {
+    // C72b R4: the documentation-only reuse push preparation reports (lib/push-prepare-core.mjs `isDocsOnlyPath`, the one classifier). A Verify only, a green record the
+    // caller vouches for, every changed path documentation, and a project that declares no product set: a declared set keeps its own verdict (it names what is product).
+    if (kind === "verify" && recordGreen === true && !(Array.isArray(productPaths) && productPaths.length > 0) && changedPaths.every(isDocsOnlyPath)) {
+      const provenance = { reuse: "the close's Verify: every path changed since it is documentation", verifiedCommit: evidenceCommit, verifiedTree: git(root, ["rev-parse", `${evidenceCommit}^{tree}`]).trim(), changedPaths, pathClasses: DOCS_ONLY_PATH_PATTERNS.map((pattern) => pattern.source) };
+      return result(true, "DOCS-ONLY", { passedOverCommits, changedPaths, provenance });
+    }
     if (kind !== "verify" || !Array.isArray(productPaths) || productPaths.length === 0) return result(false, "PRODUCT-PATH-CHANGED", { path: productPath });
     // A calibration change in ANY passed-over commit (even one reverted before the follower) can change what the product set means.
     if (git(root, ["rev-list", "--full-history", `${evidenceCommit}..${candidateCommit}`, "--", ...CALIBRATION_PATHS]).trim() !== "") return result(false, "CALIBRATION-CHANGED");
