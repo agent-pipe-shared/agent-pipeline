@@ -6085,6 +6085,12 @@ test("the seeded security gate refuses a push with missing security evidence and
     commit("configure verify and global human approval", { noVerify: true });
     assert.equal(state(["materialize-push-threat-model"]).code, 0);
     commit("push threat model");
+    // C72 C46 (PO decision): the v2 verdict decides the scan's exit, and a project without its own catalogue gets the plugin's default one, whose
+    // required capabilities cannot be satisfied with no scanner reachable. This case measures the push gate's refusal and admission shape, so the
+    // fixture project ships an EMPTY catalogue (no capability required), committed before the approval that binds HEAD (same shape as security-scan.test.mjs T23).
+    mkdirSync(join(path, "governance", "security-controls"), { recursive: true });
+    writeFileSync(join(path, "governance", "security-controls", "catalog.json"), JSON.stringify({ controls: [], moduleAttribution: [] }));
+    commit("empty security catalogue");
     seedApprovedMiniFeature(path);
     commit("approved mini feature");
     assert.equal(produceVerifyEvidence().status, 0, "a configured, passing verify command must yield evidence");
@@ -6112,7 +6118,7 @@ test("the seeded security gate refuses a push with missing security evidence and
     // catalog.json, so the required-capability plan is empty and the verdict is
     // CLEAN regardless of which scanners are actually present.
     const scanResult = produceSecurityEvidenceNoScanners();
-    assert.equal(scanResult.status, 0, `security-scan must exit 0 with no scanners reachable: ${scanResult.stderr}`);
+    assert.equal(scanResult.status, 0, `security-scan must exit 0 with no scanners reachable: status=${scanResult.status} signal=${scanResult.signal} error=${scanResult.error?.code ?? ""} stderr=${scanResult.stderr} stdout=${String(scanResult.stdout).slice(0, 1500)}`);
     assert.equal(existsSync(join(path, "evidence", "security-latest.json")), true);
     assert.equal(existsSync(join(path, "evidence", "security-latest.v2.json")), true);
     assert.equal(existsSync(join(path, "evidence", "security-latest.v2.verdict.json")), true);
@@ -6183,6 +6189,11 @@ test("the fixture's own security-scan.mjs call graph, deployed with no repo root
     hostGit(scanRootDir, ["config", "user.name", "PO"]);
     hostGit(scanRootDir, ["remote", "add", "origin", "https://example.invalid/pipeline/fixture.git"]);
     writeFileSync(join(scanRootDir, "README.md"), "installed-plugin security-scan fixture candidate\n");
+    // C72 C46 (PO decision): the v2 verdict decides the exit, and a project without its own catalogue gets the plugin's default one, whose required
+    // capabilities (here osv-scanner and semgrep) are missing in this fixture. This case measures gitleaks's config resolution from the installed
+    // shape, so the candidate ships an EMPTY project catalogue: no capability is required and the clean scan exits 0 (the same shape as security-scan.test.mjs T23).
+    mkdirSync(join(scanRootDir, "governance", "security-controls"), { recursive: true });
+    writeFileSync(join(scanRootDir, "governance", "security-controls", "catalog.json"), JSON.stringify({ controls: [], moduleAttribution: [] }));
     hostGit(scanRootDir, ["add", "-A"]);
     hostGit(scanRootDir, ["commit", "-q", "-m", "seed candidate"]);
 
@@ -6234,6 +6245,16 @@ test("the fixture's own security-scan.mjs call graph, deployed with no repo root
       ["./git-null-device.mjs", ["plugins", "pipeline-core", "lib", "git-null-device.mjs"]],
       ["./windows-private-state.mjs", ["plugins", "pipeline-core", "lib", "windows-private-state.mjs"]],
       ["./successful-spawn.mjs", ["plugins", "pipeline-core", "lib", "successful-spawn.mjs"]],
+      // QG-04 restatement (C72): windows-private-state.mjs records its verdicts through lib/verdict-receipt.mjs (local import: private-state-write-guard.mjs, no local imports of its own).
+      ["./verdict-receipt.mjs", ["plugins", "pipeline-core", "lib", "verdict-receipt.mjs"]],
+      ["./private-state-write-guard.mjs", ["plugins", "pipeline-core", "lib", "private-state-write-guard.mjs"]],
+      // QG-04 restatement (C72): close-commit-split.mjs now reads the commit-message policy and the Git command core, so the import closure of this fixture grew by the modules below (traced by following every local import).
+      ["./commit-message-policy.mjs", ["plugins", "pipeline-core", "lib", "commit-message-policy.mjs"]],
+      ["./critic-skip-decision.mjs", ["plugins", "pipeline-core", "lib", "critic-skip-decision.mjs"]],
+      ["./dispatch-record.mjs", ["plugins", "pipeline-core", "lib", "dispatch-record.mjs"]],
+      ["./git-cmd-core.mjs", ["plugins", "pipeline-core", "lib", "git-cmd-core.mjs"]],
+      ["./git-cmd.mjs", ["plugins", "pipeline-core", "lib", "git-cmd.mjs"]],
+      ["./sync-process.mjs", ["plugins", "pipeline-core", "lib", "sync-process.mjs"]],
       // QG-04 restatement (C28e, ADR-0093): security-scan.mjs reads the Semgrep baseline from this module; it resolves the feature range through
       // close-commit-split.mjs, whose own local import closure is the next two modules (record-only-paths.mjs imports nothing local).
       ["./semgrep-baseline.mjs", ["plugins", "pipeline-core", "lib", "semgrep-baseline.mjs"]],

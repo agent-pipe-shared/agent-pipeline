@@ -100,6 +100,42 @@ test("the real Codex pretool wrapper reaches its complete literal nested-guard s
   for (const target of expected) assert.ok(childTargets.includes(target), `missing real nested guard edge: ${target}`);
 });
 
+test("a guard runner that builds the child path from its parameter reaches each literal name it is called with", () => {
+  const importer = "plugins/pipeline-core/hooks/param-wrapper.mjs";
+  const names = ["guard-a.mjs", "guard-b.mjs", "guard-c.mjs", "guard-never-named.mjs"];
+  const subjects = new Set([importer, ...names.map((name) => `plugins/pipeline-core/hooks/${name}`)]);
+  const source = `
+    import { spawnSync } from "node:child_process";
+    import { fileURLToPath } from "node:url";
+    function boundedSpawn(executable, args, options) { return spawnSync(executable, args, options); }
+    async function runGuard(guardName, extraArgs) {
+      return run({ spawnGuard: () => boundedSpawn(process.execPath, [fileURLToPath(new URL(\`./\${guardName}\`, import.meta.url)), ...extraArgs], {}) });
+    }
+    const guardNames = flag ? ["guard-a.mjs"] : ["guard-b.mjs"];
+    for (const guardName of guardNames) await runGuard(guardName, []);
+    await runGuard("guard-c.mjs", ["--runner", "codex"]);
+    const unrelatedExamples = ["guard-never-named.mjs"];
+  `;
+  const targets = extractModuleEdges({ path: importer, source, subjects })
+    .filter((edge) => edge.type === "child-process")
+    .map((edge) => edge.to.split("/").pop());
+  assert.deepEqual([...new Set(targets)].sort(), ["guard-a.mjs", "guard-b.mjs", "guard-c.mjs"]);
+});
+
+test("a guard runner whose name argument is dynamic and unbound yields no edge", () => {
+  const importer = "plugins/pipeline-core/hooks/param-unbound.mjs";
+  const target = "plugins/pipeline-core/hooks/guard-unbound.mjs";
+  const subjects = new Set([importer, target]);
+  const source = `
+    import { spawnSync } from "node:child_process";
+    function boundedSpawn(executable, args, options) { return spawnSync(executable, args, options); }
+    function runGuard(guardName) { return boundedSpawn(process.execPath, [fileURLToPath(new URL(\`./\${guardName}\`, import.meta.url))], {}); }
+    runGuard(readNameFromInput());
+    const unrelatedExamples = ["guard-unbound.mjs"];
+  `;
+  assert.deepEqual(extractModuleEdges({ path: importer, source, subjects }), []);
+});
+
 test("a wrapper with a dynamic unbound guard-name source does not turn unrelated literals into edges", () => {
   const importer = "plugins/pipeline-core/hooks/dynamic-wrapper.mjs";
   const target = "plugins/pipeline-core/hooks/guard-unbound.mjs";

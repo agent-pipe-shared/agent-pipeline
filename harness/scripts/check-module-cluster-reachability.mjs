@@ -141,28 +141,33 @@ function localChildProcessWrappers(source, directBindings) {
     const parameters = splitTopLevel(match[2]);
     if (parameters.length < 2) continue;
     const open = match.index + match[0].lastIndexOf("{");
-    let depth = 1;
-    let quote = null;
-    let escape = false;
-    for (let index = open + 1; index < source.length; index += 1) {
-      const char = source[index];
-      if (quote) {
-        if (escape) escape = false;
-        else if (char === "\\") escape = true;
-        else if (char === quote) quote = null;
-        continue;
-      }
-      if (char === '"' || char === "'" || char === "`") quote = char;
-      else if (char === "{") depth += 1;
-      else if (char === "}") depth -= 1;
-      if (depth !== 0) continue;
-      const body = source.slice(open + 1, index);
-      const delegated = callBodies(body, directBindings).find((call) => call.args[0] === parameters[0] && call.args[1] === parameters[1]);
-      if (delegated) wrappers.set(match[1], delegated.name);
-      break;
-    }
+    const end = functionBodyEnd(source, open);
+    if (end < 0) continue;
+    const delegated = callBodies(source.slice(open + 1, end), directBindings).find((call) => call.args[0] === parameters[0] && call.args[1] === parameters[1]);
+    if (delegated) wrappers.set(match[1], delegated.name);
   }
   return wrappers;
+}
+
+/** Index of the `}` closing the `{` at `open`, or -1 when it never closes. */
+function functionBodyEnd(source, open) {
+  let depth = 1;
+  let quote = null;
+  let escape = false;
+  for (let index = open + 1; index < source.length; index += 1) {
+    const char = source[index];
+    if (quote) {
+      if (escape) escape = false;
+      else if (char === "\\") escape = true;
+      else if (char === quote) quote = null;
+      continue;
+    }
+    if (char === '"' || char === "'" || char === "`") quote = char;
+    else if (char === "{") depth += 1;
+    else if (char === "}") depth -= 1;
+    if (depth === 0) return index;
+  }
+  return -1;
 }
 
 function constants(source) {
@@ -187,6 +192,38 @@ function finiteLoopPathCandidates(source, importer) {
     }
   }
   return candidates;
+}
+
+/**
+ * A local runner whose first parameter names the guard file in `fileURLToPath(new URL(`./${name}`, import.meta.url))`:
+ * the edges are the string literals it is called with, plus the literals of a finite array a loop passes to it.
+ * A call with any other (dynamic) argument adds nothing, so unrelated literals never become edges.
+ */
+function parameterisedRunnerTargets(source, importer, pathExpression) {
+  const shape = /^fileURLToPath\s*\(\s*new\s+URL\s*\(\s*`([^`$]*)\$\{([A-Za-z_$][\w$]*)\}([^`]*)`\s*,\s*import\.meta\.url\s*\)\s*\)$/.exec(pathExpression ?? "");
+  if (!shape) return [];
+  const [, prefix, parameter, suffix] = shape;
+  const names = [];
+  for (const match of source.matchAll(/\bfunction\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*\{/g)) {
+    if (splitTopLevel(match[2])[0] !== parameter) continue;
+    const open = match.index + match[0].lastIndexOf("{");
+    if (source.slice(open, functionBodyEnd(source, open)).includes(pathExpression)) names.push(match[1]);
+  }
+  const values = new Set();
+  for (const name of names) {
+    const calls = callBodies(source.replace(new RegExp(`\\bfunction\\s+${escapeRegExp(name)}\\s*\\(`), "function ("), new Map([[name, name]]));
+    for (const { args } of calls) {
+      const literal = decodeString(args[0] ?? "");
+      if (literal !== null) values.add(literal);
+      else if (/^[A-Za-z_$][\w$]*$/.test(args[0] ?? "")) {
+        for (const loop of source.matchAll(new RegExp(`\\bfor\\s*\\(\\s*const\\s+${escapeRegExp(args[0])}\\s+of\\s+([A-Za-z_$][\\w$]*)\\s*\\)`, "g"))) {
+          const declaration = new RegExp(`\\bconst\\s+${escapeRegExp(loop[1])}\\s*=([\\s\\S]*?);`).exec(source);
+          for (const value of declaration?.[1].matchAll(/(["'])([^"'\n]+\.mjs)\1/g) ?? []) values.add(value[2]);
+        }
+      }
+    }
+  }
+  return [...values].map((value) => posix(normalize(join(dirname(importer), `${prefix}${value}${suffix}`)))).sort(compare);
 }
 
 function evaluatePath(expression, importer, declarations, seen = new Set()) {
@@ -263,7 +300,7 @@ export function extractModuleEdges({ path, source, subjects }) {
     const target = evaluatePath(pathExpression, path, declarations);
     const targets = target === null && /^[A-Za-z_$][\w$]*$/.test(pathExpression ?? "")
       ? dynamicCandidates.get(pathExpression) ?? []
-      : target === null ? [] : [target];
+      : target === null ? parameterisedRunnerTargets(clean, path, pathExpression) : [target];
     for (const candidate of targets) add(candidate, "child-process", call.name);
   }
   return edges.sort((a, b) => compare(`${a.from}\0${a.to}\0${a.type}\0${a.operation}`, `${b.from}\0${b.to}\0${b.type}\0${b.operation}`));

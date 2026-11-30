@@ -43,7 +43,6 @@ const HELPER_PATH = join(LIB, "test-private-tmp.mjs");
 const ADAPTER_PATH = join(LIB, "windows-private-state.mjs");
 const HELPER_URL = pathToFileURL(HELPER_PATH).href;
 const ADAPTER_URL = pathToFileURL(ADAPTER_PATH).href;
-const SUCCESS_URL = pathToFileURL(join(LIB, "successful-spawn.mjs")).href;
 const SCRATCH = join(REPO_ROOT, "scratch", `pin-os-temp-dacl-${randomUUID().slice(0, 8)}`);
 const WIN_ONLY = IS_WIN32 ? false : "host-limitation: native Windows DACL semantics only; owner Coordinator, due 2026-10-19 (PO decision K7) for the Linux/WSL run";
 const POSIX_ONLY = IS_WIN32
@@ -70,10 +69,10 @@ function mirror(name, sourcePath, rewrite, mutate) {
   writeFileSync(path, text);
   return pathToFileURL(path).href;
 }
-const mirrorAdapter = (name, mutate) => mirror(name, ADAPTER_PATH,
-  (text) => text.replace('from "./successful-spawn.mjs"', `from ${JSON.stringify(SUCCESS_URL)}`), mutate);
-const mirrorHelper = (name, mutate) => mirror(name, HELPER_PATH,
-  (text) => text.replace('from "./windows-private-state.mjs"', `from ${JSON.stringify(ADAPTER_URL)}`), mutate);
+// A mirror lives in SCRATCH, so EVERY relative import of the production module (the adapter also imports ./verdict-receipt.mjs) must point at lib/.
+const absoluteImports = (text) => text.replace(/from\s+"(\.\/[^"]+\.mjs)"/gu, (_match, specifier) => `from ${JSON.stringify(pathToFileURL(join(LIB, specifier)).href)}`);
+const mirrorAdapter = (name, mutate) => mirror(name, ADAPTER_PATH, absoluteImports, mutate);
+const mirrorHelper = (name, mutate) => mirror(name, HELPER_PATH, absoluteImports, mutate);
 
 // Child scenario: argv[1] = helper module URL (real or mirror), argv[2] = real adapter URL (the judge).
 const SCENARIO = [

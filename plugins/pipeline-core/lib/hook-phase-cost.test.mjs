@@ -165,8 +165,9 @@ test("HPC4 the dispatch guard asks git for the common dir once in its body", () 
 
 test("HPC5 the dispatch guard does not resolve the governed queue read-only before the preparation that resolves it again", () => {
   const lines = readFileSync(GUARD, "utf8").split("\n");
-  // The guard's own line that started each git call (the outermost guard-dispatch.mjs frame), read from the hook file that ran.
-  const started = gitCalls(guardRun().rows).map((row) => lines[Number(/^guard-dispatch\.mjs:(\d+)$/u.exec(row.sites.filter((site) => site.startsWith("guard-dispatch.mjs:")).at(-1) ?? "")?.[1]) - 1] ?? "");
+  // The guard's own line that started each git call (the innermost guard-dispatch.mjs frame: the line that called into the library),
+  // read from the hook file that ran. The outermost frame is the body's caller whenever no await has run yet, and then names the wrong line.
+  const started = gitCalls(guardRun().rows).map((row) => lines[Number(/^guard-dispatch\.mjs:(\d+)$/u.exec(row.sites.find((site) => site.startsWith("guard-dispatch.mjs:")) ?? "")?.[1]) - 1] ?? "");
   assert.ok(started.some((line) => line.includes("prepareGovernedItemQueue(")), "the probe attributes the preparation's git calls to the guard's own line");
   assert.deepEqual(started.filter((line) => line.includes("resolveGovernedItemQueue(")), [], "no git call starts at a read-only resolve of the queue");
 });

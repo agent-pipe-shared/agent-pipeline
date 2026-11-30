@@ -691,7 +691,54 @@ check("C72 W1-B wave: an empty wave whose ready slices are all held by the verti
   assert.match(none.instruction, /Nothing is ready/u);
 });
 
-assert.equal(cases.length, 39,"the complete CLI corpus must be registered before execution begins");
+// C72 W3-R1 (C26/C42): `progress` reads each running dispatch's last recorded progress; nothing is written, no new state file is read or made.
+check("C72 W3-R1 progress: a running slice shows its launch, last activity and the last log entry of its dispatch record; the queue file is unchanged", () => {
+  const dir = sandbox();
+  const path = writeQueue(dir, [slice("A", ["a.mjs"]), slice("B", ["b.mjs"])]);
+  const before = readFileSync(path, "utf8");
+  appendEvent(join(dir, "git-common"), "claude", "sess-1", { type: "launch", sliceId: "A", agentType: "goldfish-implementor", model: "m", writeScopeHash: "a".repeat(64), commitMode: "diff-only", at: "2026-10-05T10:00:00.000Z" });
+  mkdirSync(join(dir, "evidence"), { recursive: true });
+  writeFileSync(join(dir, "evidence", "dispatch-record-A.json"), `${JSON.stringify({ taskId: "A", outcome: "in-progress", log: [{ phase: "orient", toolUseCount: 3 }, { phase: "implement", toolUseCount: 41, note: "first suite green" }] })}\n`);
+  const result = cli(dir, ["progress", "--queue", REL, "--now", NOW, ...ledgerArgs(dir)]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(result.json.verb, "progress");
+  assert.deepEqual(result.json.running.map((row) => row.sliceId), ["A"]);
+  assert.equal(result.json.running[0].launchedAt, "2026-10-05T10:00:00.000Z");
+  assert.equal(typeof result.json.running[0].lastActivityAt, "string");
+  assert.deepEqual(result.json.running[0].lastLog, { phase: "implement", toolUseCount: 41, note: "first suite green" });
+  assert.equal(readFileSync(path, "utf8"), before, "progress never writes the queue");
+});
+
+check("C72 W3-R1 progress: without a session it still answers (no ledger rows), and a slice without a record has no lastLog", () => {
+  const dir = sandbox();
+  writeQueue(dir, [slice("A", ["a.mjs"])]);
+  const result = cli(dir, ["progress", "--queue", REL, "--now", NOW]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(result.json.running, []);
+  assert.equal(typeof result.json.registry.status, "string", "the registry readback names its status even when no governed course is resolvable");
+});
+
+check("C72 W3-R1 requalify: the slice id is required (usage with the working command), and with no governed registry the refusal is typed, never a crash", () => {
+  const dir = sandbox();
+  writeQueue(dir, [slice("A", ["a.mjs"])]);
+  const missing = cli(dir, ["requalify", "--queue", REL]);
+  assert.equal(missing.status, 2);
+  assert.equal(missing.json.code, "SQ-USAGE");
+  assert.match(missing.json.repair, /slice-queue\.mjs requalify <id>/u);
+  const refused = cli(dir, ["requalify", "A", "--queue", REL]);
+  assert.equal(refused.status, 3, refused.stdout + refused.stderr);
+  assert.equal(refused.json.ok, false);
+  assert.match(refused.json.code, /^(SQ|NGHS)-/u);
+});
+
+check("C72 W3-R1 requalify: the item is found by its dispatch id, then by its item id, and an unknown id finds none", () => {
+  const items = [{ itemId: "AC-1", dispatchId: "S-1", pendingSha256: "a".repeat(64) }, { itemId: "AC-2", dispatchId: "S-2", pendingSha256: "b".repeat(64) }];
+  assert.equal(queueCli.findDeliveryItem(items, "S-2").pendingSha256, "b".repeat(64));
+  assert.equal(queueCli.findDeliveryItem(items, "AC-1").pendingSha256, "a".repeat(64));
+  assert.equal(queueCli.findDeliveryItem(items, "S-9"), null);
+});
+
+assert.equal(cases.length, 43,"the complete CLI corpus must be registered before execution begins");
 process.on("exit", () => {
   for (const dir of sandboxes) rmSync(dir, { recursive: true, force: true });
 });

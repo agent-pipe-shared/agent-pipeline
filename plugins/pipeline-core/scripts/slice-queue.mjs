@@ -6,7 +6,9 @@
  * 3.2, 3.5, 3.9, 3.10 and 6 (row "S4 CLI").
  *
  *   slice-queue.mjs <verb> [<id> [<dep>]] --queue <path> [flags]
- *   verbs: validate | next | wave | add | defer | hold | depend | cancel | pause | reap | finish | report
+ *   verbs: validate | next | wave | add | defer | hold | depend | cancel | pause | reap | finish | report | progress | requalify
+ *   progress (C72 W3-R1): read-only readback of each running dispatch's last recorded progress (ledger, dispatch-record log, native item checkpoint).
+ *   requalify <id> (C72 W3-R1): re-runs the native Goldfish item qualification (`requalifyNativeGoldfishItemDelivery`) for the slice.
  *   wave [--limit N] [--session <id>] (C33-FAN, AC-108): the parallel wave of the ready slices as ONE prepared, read-only result
  *     (`pipeline.slice-queue-wave.v1`): `wave` = the slices to dispatch now (pairwise disjoint in write scope, at most one
  *     self-commit and one protected slice), each with its write scope, tier, agent type and the `dispatch-briefing.mjs probe`
@@ -45,7 +47,7 @@ import { mkdirSync, readFileSync, renameSync, statSync, lstatSync, realpathSync,
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { resolveGovernedItemQueue, observeGovernedItemIntegrationReadiness, integrationReadinessRefusal, cancelUnstartedGovernedItemSlice, importGovernedHandoverQueue } from "../lib/native-goldfish-host-state.mjs";
+import { resolveGovernedItemQueue, observeGovernedItemIntegrationReadiness, integrationReadinessRefusal, cancelUnstartedGovernedItemSlice, importGovernedHandoverQueue, inspectNativeGoldfishItemDelivery, requalifyNativeGoldfishItemDelivery } from "../lib/native-goldfish-host-state.mjs";
 import { sliceQueueLocation, readSliceQueueSource, writeWorkingQueue } from "../lib/slice-queue-location.mjs";
 import { nativeManagedCurrentOwner } from "../lib/native-managed-authority-support.mjs";
 import { inspectSignedDescriptorCustodyRepository } from "../lib/worktree-lifecycle.mjs";
@@ -104,12 +106,15 @@ const VERBS = {
   reap: { positional: 1, flags: [...COMMON, ...LEDGER, "reason"], repeatable: [] },
   finish: { positional: 1, flags: [...COMMON, ...LEDGER, "how"], repeatable: [] },
   report: { positional: 0, flags: [...COMMON, ...LEDGER, "evidence-dir", "stale-after-minutes"], repeatable: [] },
+  // C72 W3-R1 (C26/C42, B16): the read-only progress readback, and the item re-qualification the integration fault names.
+  progress: { positional: 0, flags: [...COMMON, ...LEDGER, "evidence-dir", "stale-after-minutes"], repeatable: [] },
+  requalify: { positional: 1, flags: [...COMMON], repeatable: [] },
 };
 
 // C70-V (X9): a dispatch step that lacked the slice id was answered with a bare positional count. Every verb that takes slice ids names the missing one
 // by its placeholder and prints the working command; the usage line is the one the help text already teaches.
 const POSITIONAL_NAMES = {
-  defer: ["<id>"], hold: ["<id>"], cancel: ["<id>"], reap: ["<id>"], finish: ["<id>"], depend: ["<id>", "<depends-on-id>"],
+  defer: ["<id>"], hold: ["<id>"], cancel: ["<id>"], reap: ["<id>"], finish: ["<id>"], requalify: ["<id>"], depend: ["<id>", "<depends-on-id>"],
 };
 const VERB_USAGE = {
   defer: 'defer <id> --reason "<why>"',
@@ -118,6 +123,7 @@ const VERB_USAGE = {
   cancel: 'cancel <id> --reason "<why>" --class <class> [--started]',
   reap: 'reap <id> --session <session> --reason "<why>"',
   finish: "finish <id> --session <session> [--how <how>]",
+  requalify: "requalify <id>",
 };
 function positionalUsage(verb, spec, got) {
   const names = POSITIONAL_NAMES[verb];
@@ -744,7 +750,61 @@ function verbReport({ flags }) {
   return { queue: { feature: loaded.queue.feature, size: loaded.queue.slices.length, counts: status.counts, ready: status.ready.length, cancelClasses, ...sourceReadback(loaded) }, ledger };
 }
 
-const HANDLERS = { validate: verbValidate, import: verbImport, next: verbNext, wave: verbWave, add: verbAdd, defer: verbDefer, hold: verbHold, depend: verbDepend, cancel: verbCancel, pause: verbPause, reap: verbReap, finish: verbFinish, report: verbReport };
+/** C72 W3-R1: the last `log` entry of a dispatch record (phase, tool-use count, optional note), or null when there is no record or no entry. */
+function lastRecordLog(evidenceDir, id) {
+  try {
+    const path = join(evidenceDir, `dispatch-record-${id}.json`);
+    const info = statSync(path);
+    if (!info.isFile() || info.size > MAX_RECORD_BYTES) return null;
+    const parsed = JSON.parse(readFileSync(path, "utf8"));
+    const last = parsed?.taskId === id && Array.isArray(parsed.log) ? parsed.log.at(-1) : null;
+    if (last === null || typeof last !== "object" || typeof last.phase !== "string") return null;
+    return { phase: last.phase.slice(0, 80), toolUseCount: Number.isFinite(last.toolUseCount) ? last.toolUseCount : null, ...(typeof last.note === "string" ? { note: last.note.slice(0, 200) } : {}) };
+  } catch { return null; }
+}
+
+/** C72 W3-R1 (C26/C42): read-only. Per running dispatch the launch and last activity the ledger records, the last log entry of its dispatch record,
+ * and the checkpoint of each active native item the registry records. It reads only what those already hold and writes nothing. */
+function verbProgress({ flags }) {
+  const loaded = loadRaw(resolve(flags.queue));
+  if (loaded.status !== "valid") throw invalidQueue(loaded);
+  const now = nowMs(flags);
+  const sliceIds = loaded.raw.slices.map((item) => item?.id).filter((id) => typeof id === "string");
+  const evidenceDir = resolve(flags["evidence-dir"] ?? "evidence");
+  const target = ledgerTarget(flags, { required: false, verb: "progress" });
+  const stale = staleMinutes(flags);
+  const live = target === null ? [] : ledgerCall(() => liveSlices({ ...target, evidenceDir, sliceIds, now, ...(stale === undefined ? {} : { staleAfterMinutes: stale }) }));
+  const delivery = inspectNativeGoldfishItemDelivery({ root: queueRoot() });
+  const registry = delivery.status === "observed"
+    ? { status: "observed", active: delivery.items.filter((item) => item.phase === "active").map(({ itemId, dispatchId, phase, checkpoint }) => ({ itemId, dispatchId, phase, checkpoint })) }
+    : { status: String(delivery.status ?? "refused"), code: delivery.code ?? null };
+  return {
+    running: live.map(({ sliceId, agentType, sources, launchedAt, lastActivityAt, silentMinutes, stale: isStale }) => ({ sliceId, agentType, sources, launchedAt, lastActivityAt, silentMinutes, stale: isStale, lastLog: lastRecordLog(evidenceDir, sliceId) })),
+    registry,
+  };
+}
+
+/** C72 W3-R1 (B16): the native item delivery of a slice, found by its dispatch id and then by its item id; null when there is none. */
+export function findDeliveryItem(items, id) {
+  const list = Array.isArray(items) ? items : [];
+  return list.find((item) => item?.dispatchId === id) ?? list.find((item) => item?.itemId === id) ?? null;
+}
+
+/** C72 W3-R1 (B16): re-runs the native Goldfish item qualification for one slice (the verb the integration fault names). The item's reservation is retained. */
+function verbRequalify({ positional }) {
+  const [id] = positional;
+  const delivery = inspectNativeGoldfishItemDelivery({ root: queueRoot() });
+  if (delivery.status !== "observed") {
+    throw new CliError(delivery.code ?? "SQ-ITEM-OWNER-READBACK-UNAVAILABLE", EXIT.INVALID, "the native item registry cannot be read here, so no item can be requalified", { repair: "run from the repository root of the governed course, in the session that owns the registry" });
+  }
+  const item = findDeliveryItem(delivery.items, id);
+  if (item === null) throw new CliError("SQ-NOT-FOUND", EXIT.NOT_FOUND, `no native item delivery is recorded for ${id.slice(0, 80)}`);
+  const result = requalifyNativeGoldfishItemDelivery({ root: queueRoot(), pendingSha256: item.pendingSha256 });
+  if (result.status === "requalified" || result.status === "unchanged") return { sliceId: id, requalification: result };
+  throw new CliError(result.code ?? "NGHS-ITEM-REQUALIFICATION-UNAVAILABLE", EXIT.INVALID, String(result.reason ?? result.status).slice(0, 240), { requalification: result, ...(typeof result.repair === "string" ? { repair: result.repair } : {}) });
+}
+
+const HANDLERS = { validate: verbValidate, import: verbImport, next: verbNext, wave: verbWave, add: verbAdd, defer: verbDefer, hold: verbHold, depend: verbDepend, cancel: verbCancel, pause: verbPause, reap: verbReap, finish: verbFinish, report: verbReport, progress: verbProgress, requalify: verbRequalify };
 
 /** Runs the CLI; returns `{ exit, output }` (never throws, never writes). */
 export function runCli(argv) {
@@ -774,7 +834,9 @@ export function enterSessionOwnerFromEnvironment(env = process.env, root = proce
 const SLICE_QUEUE_HELP = `Usage: slice-queue.mjs <verb> [<id> [<dep>]] [--queue <path>] [--root <dir>] [flags]
        slice-queue.mjs --help | -h
 
-Verbs: validate | import | next | wave | add | defer | hold | depend | cancel | pause | reap | finish | report
+Verbs: validate | import | next | wave | add | defer | hold | depend | cancel | pause | reap | finish | report | progress | requalify
+  progress [--session <id>]            Read-only: each running dispatch's launch, last activity and last dispatch-record log entry, and each active native item's checkpoint.
+  requalify <id>                       Re-run the native Goldfish item qualification for a slice whose integration is refused for a missing or failed check record.
   wave [--limit N] [--session <id>]    Print the read-only parallel wave of ready slices (pipeline.slice-queue-wave.v1).
   add ... [--max-serial-depth <n>]     Refuses a slice that raises the queue's serial depth above 3; --max-serial-depth (1 to 16) raises the cap for that add.
   defer <id> --reason "<why>"          Record a serial deviation for a ready slice.

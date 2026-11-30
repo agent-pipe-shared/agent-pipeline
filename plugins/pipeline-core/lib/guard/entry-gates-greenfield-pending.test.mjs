@@ -44,7 +44,8 @@ const DESIGN = {
   modules: [{ id: "application", responsibility: "Local application", nonResponsibilities: ["Network"],
     ownedPaths: ["src/**", "tests/**", CONTRACT], publicContracts: [CONTRACT], allowedDependencies: [],
     authorityEffects: [], verificationEntryPoints: [ENTRY_POINT], adrReferences: [] }],
-  implementationSurface: [IMPLEMENTATION],
+  // C72 B14: the planning surface is exactly this declared field, so the planned verification entry point is declared in it.
+  implementationSurface: [IMPLEMENTATION, ENTRY_POINT],
   fitnessModel: { schema: "pipeline.fitness-model.v1", profileId: "local", revision: 1,
     modules: [{ id: "application", ownedPaths: ["src/**", "tests/**", CONTRACT], allowedDependencies: [], authorityEffects: [], verificationEntryPoints: [ENTRY_POINT] }],
     allowedBoundaryCrossings: [], antiFragmentationPolicy: { rejectTrivialFacades: true } },
