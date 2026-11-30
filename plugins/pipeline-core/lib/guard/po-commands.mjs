@@ -273,13 +273,26 @@ function transcriptShowsPendingSigningCommand(transcriptPath, proofPath, runner 
 // returns on the first read.
 const PROOF_WAIT_REREAD_DELAYS_MS = [200, 200, 200];
 
-function transcriptShowsSigningCommandAfterReread(transcriptPath, proofPath, runner, tokens) {
-  if (transcriptShowsPendingSigningCommand(transcriptPath, proofPath, runner, tokens)) return true;
-  for (const delayMs of PROOF_WAIT_REREAD_DELAYS_MS) {
+// C73 S3-A (Claude greenfield 2026-11-30, F-1): measured on the live transcript, the refusals of a command the PO could see were the host not yet having written the CURRENT assistant message (the text and the wait are
+// one message) when the hook ran; the identical wait a few seconds later, with no new text, was admitted. The hook input names its own tool call (`tool_use_id`): until the transcript holds that id the message is not written
+// yet, so the guard polls (about 4 s, stopping the moment the call appears) instead of refusing on a transcript that cannot show the message; once the call is in the transcript the text before it is too, and a missing
+// command is a real refusal that needs no wait. Without an id (an older host, Codex, Antigravity) the 600 ms re-read above stays.
+const PROOF_WAIT_FLUSH_DELAYS_MS = Object.freeze(Array.from({ length: 16 }, () => 250));
+const transcriptHoldsToolUse = (transcriptPath, toolUseId) => { const tail = readTranscriptTailUtf8(transcriptPath); return tail !== null && tail.includes(toolUseId); };
+
+/** `{ shown, callFlushed }`: callFlushed is true/false only when the hook input named its tool call, else null. */
+function transcriptShowsSigningCommandAfterReread(transcriptPath, proofPath, runner, tokens, { toolUseId = null, delaysMs = null } = {}) {
+  const shownNow = () => transcriptShowsPendingSigningCommand(transcriptPath, proofPath, runner, tokens);
+  const delays = delaysMs ?? (toolUseId === null ? PROOF_WAIT_REREAD_DELAYS_MS : PROOF_WAIT_FLUSH_DELAYS_MS);
+  const flushed = () => (toolUseId === null ? null : transcriptHoldsToolUse(transcriptPath, toolUseId));
+  if (shownNow()) return { shown: true, callFlushed: flushed() };
+  if (flushed() === true) return { shown: false, callFlushed: true };
+  for (const delayMs of delays) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delayMs);
-    if (transcriptShowsPendingSigningCommand(transcriptPath, proofPath, runner, tokens)) return true;
+    if (shownNow()) return { shown: true, callFlushed: flushed() };
+    if (flushed() === true) return { shown: false, callFlushed: true };
   }
-  return false;
+  return { shown: false, callFlushed: toolUseId === null ? null : false, waitedMs: delays.reduce((sum, delayMs) => sum + delayMs, 0) };
 }
 
 /**
@@ -289,7 +302,7 @@ function transcriptShowsSigningCommandAfterReread(transcriptPath, proofPath, run
  * already on disk, refuse `proof-wait.mjs` until (1) a visible assistant `text` block in the transcript contains the
  * signing command for this ceremony and (2) `Bash` runs the wait with `run_in_background: true`.
  */
-export function claudeProofWaitVisibilityRefusal({ input, command, root, toolName, runner }) {
+export function claudeProofWaitVisibilityRefusal({ input, command, root, toolName, runner, rereadDelaysMs = null }) {
   // C70 Z: Claude keeps the rule for every ceremony; Codex and Antigravity are held to it for the merged acceptance-and-push signature only (their other ceremonies are unchanged).
   if (!["claude", "codex", "antigravity"].includes(runner) || (toolName !== "Bash" && toolName !== "PowerShell")) return null;
   const target = parseProofWaitCommandTarget(command, root, toolName);
@@ -318,12 +331,22 @@ export function claudeProofWaitVisibilityRefusal({ input, command, root, toolNam
   if (typeof transcriptPath !== "string" || transcriptPath === "" || transcriptPath.includes("\0") || !existsSync(transcriptPath)) {
     return null;
   }
-  if (!transcriptShowsSigningCommandAfterReread(transcriptPath, target.proofPath, runner, tokens)) {
+  const toolUseId = typeof input?.tool_use_id === "string" && input.tool_use_id !== "" && input.tool_use_id.length <= 200 ? input.tool_use_id : null;
+  const seen = transcriptShowsSigningCommandAfterReread(transcriptPath, target.proofPath, runner, tokens, { toolUseId, delaysMs: Array.isArray(rereadDelaysMs) ? rereadDelaysMs : null });
+  if (!seen.shown) {
+    // C73 S3-A: what the re-read established, in words: a flushed call means the missing text is real (retrying the same call cannot help); an unflushed one means the host had not written the message (one identical retry is right).
+    const lookedFor = seen.callFlushed === true ? "your tool call is already in the transcript, so nothing is left to wait for" : `re-read the transcript for ${seen.waitedMs === undefined ? "about 600 ms" : `${Math.round(seen.waitedMs / 100) / 10} s`}`;
+    const flushNote = seen.callFlushed === true
+      ? "Your tool call is already in the transcript, so a message printed before it would be there too: it holds no signing command. Issuing this wait again without new reply text cannot succeed.\n"
+      : (seen.callFlushed === false
+        ? `The host had not written your current message to the transcript within ${Math.round((seen.waitedMs ?? 0) / 100) / 10} s, so a signing command printed in it could not be read. If you did print it in this message, issue the identical wait command once more (no new text is needed); if you did not, put it in your reply text first.\n`
+        : "");
     return verdict(
       2,
       "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN: "
         + `cannot wait for ${target.proofPath} because the PO's signing command ${tokens === null ? "" : "and the test list "}has not been printed in your visible assistant chat text yet.\n`
-        + `Looked for (and re-read the transcript for about 600 ms): ${signingTokenLookedFor(target.proofPath)}${tokens === null ? "" : `, together with the test list of this acceptance in the same message: ${tokens.start === null ? "the how-to-start path" : `the start path ${tokens.start}`}, every acceptance-criterion id (${tokens.ids.join(", ")}) and the purpose line "${tokens.purpose === null ? "Signing means ..." : tokens.purpose.source.replace(/\\/gu, "")}"`}.\n`
+        + flushNote
+        + `Looked for (and ${lookedFor}): ${signingTokenLookedFor(target.proofPath)}${tokens === null ? "" : `, together with the test list of this acceptance in the same message: ${tokens.start === null ? "the how-to-start path" : `the start path ${tokens.start}`}, every acceptance-criterion id (${tokens.ids.join(", ")}) and the purpose line "${tokens.purpose === null ? "Signing means ..." : tokens.purpose.source.replace(/\\/gu, "")}"`}.\n`
         + "The PO sees only your own chat message text, never tool outputs, JSON fields, thinking blocks, or background jobs.\n"
         // C72 W1-E1 (B10, D1): this refusal used to lead to an end of turn without a running wait ("type 'signed'"); it now ends in the wait, issued again at once.
         + "Repair: put the exact signing command in your reply text now: the complete poNow sentence INCLUDING the full copy-safe po-human-approval.mjs signing command block verbatim in your visible chat reply (never say 'run the command above'), then issue the IDENTICAL wait command again at once, in the same turn, before ending it (this exact proof-wait.mjs call with run_in_background: true; do not change it), then write the same poNow sentence, including its command lines, once more as the final text of the message with no tool call after it (that second copy is the only permitted repeat); never end the turn without a running wait, because the PO must not have to say 'done'.\n",

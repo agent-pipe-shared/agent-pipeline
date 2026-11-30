@@ -3157,6 +3157,43 @@ test("C71 H2 TH2-4 a plain rerun does not pass the stop: the Verify is reused (i
   }
 });
 
+// C73 S3-A (Claude greenfield 2026-11-30, report F-1; AC-264 closest, PRD and Spec unchanged): the one-shot close stopped twice in two runs (the triage stop, then the signature stop) and the agent dug poNow out of the details file.
+// One refusal now lists every unmet prerequisite the close can know, and a stopped result that carries a signing hand-over prints its poNow sentence as a top-level key of the compact stdout.
+test("C73 S3-A (5): the triage stop lists every prerequisite still unmet, in order, in signature mode and in chat mode; nothing else changes about it", () => {
+  for (const [mode, make, second] of [["signature", () => signatureFixture(), "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED"], ["chat", () => oneShotFixture({ acceptance: false }), "ONESHOT-ACCEPTANCE-REQUIRED"]]) {
+    const f = make();
+    try {
+      const stopped = oneShotClose(f.input, { runCommand: withScanEvidence(f, [H2_FINDING]) });
+      assert.equal(stopped.stop.code, "ONESHOT-SECURITY-TRIAGE-PENDING", `${mode}: ${JSON.stringify(stopped).slice(0, 300)}`);
+      assert.deepEqual(stopped.unmetPrerequisites.map((entry) => entry.code), ["ONESHOT-SECURITY-TRIAGE-PENDING", second], `${mode}: the triage receipts first, then the acceptance of the new candidate`);
+      for (const entry of stopped.unmetPrerequisites) assert.equal(typeof entry.what, "string", entry.code);
+      assert.match(stopped.stop.repair, new RegExp(`Still unmet after this stop: .*${second}`, "u"), `${mode}: the repair names the next prerequisite too`);
+      assert.deepEqual(w2clCompact(stopped).unmetPrerequisites, stopped.unmetPrerequisites, `${mode}: stdout keeps the list`);
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
+  }
+});
+
+test("C73 S3-A (6): a stop that hands the PO a signing sentence prints that sentence (poNow) as a top-level key of the compact stdout, beside the copy-safe signing block", () => {
+  const f = signatureFixture();
+  try {
+    const asked = oneShotClose(f.input, { runCommand: f.runner });
+    assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(asked).slice(0, 300));
+    const compact = w2clCompact(asked);
+    assert.equal(typeof asked.awaitSignature.poNow, "string");
+    assert.equal(compact.poNow, asked.awaitSignature.poNow, "poNow is a top-level key of the stdout object, not only inside awaitSignature or the details file");
+    const keys = Object.keys(compact);
+    assert.equal(keys.indexOf("poNow"), keys.indexOf("stop") + 1, "it comes right after the stop: a long stdout is cut from the end, and the sentence used to sit after the 2 KB signing block and the purpose");
+    assert.equal(compact.awaitSignature.poNow, undefined, "the copy inside awaitSignature is not printed a second time");
+    assert.equal(compact.awaitSignature.signAndWaitPair, undefined, "nor the pair, which repeats the signing block");
+    assert.deepEqual(compact.awaitSignature.waitAction, asked.awaitSignature.waitAction, "the wait action stays");
+    assert.ok(JSON.stringify(compact).length < JSON.stringify(asked).length, "stdout is shorter than the whole result");
+    assert.equal(compact.poCommand, asked.poCommand, "the copy-safe sign-intent block stays on stdout");
+    assert.ok(compact.poNow.includes("sign-intent"), "the sentence carries the signing command");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+  const plain = { schema: "pipeline.one-shot-close.v1", status: "stopped", stage: "x", stop: { code: "X", reason: "r", repair: "p" } };
+  assert.equal(Object.hasOwn(w2clCompact(plain), "poNow"), false, "a stop without a signing hand-over gains no poNow key");
+});
+
 test("C66-CM F17: a local-only close with no remote says no-remote-yet and what to do next; a remote or another mode leaves it out", () => {
   const f = closedLocalFixture();
   try {

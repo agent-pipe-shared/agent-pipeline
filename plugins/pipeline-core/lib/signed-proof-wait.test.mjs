@@ -166,3 +166,65 @@ test("C72 W3-E2 (2): every sign-intent printer of pipeline-state-c34-6 prints it
   const fields = awaitSignatureFields({ root, proofPath, signCommand: "node sign.mjs sign-intent --request x" });
   assert.ok(fields.signAndWaitPair.includes(commandText(fields.waitAction)));
 });
+
+// C73 S3-A (Claude greenfield 2026-11-30, report F-1; AC-264 is the closest existing accepted criterion, Spec unchanged). Measured on the live transcript: of the six GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN refusals, two (a design
+// approval, an acceptance) had the signing command in the SAME assistant message as the wait; the identical wait was admitted a few seconds later with no new text, and a replay of the transcript up to that call is admitted by the
+// matcher, so the cause is the host not having written the current message to the transcript at hook time, not a token rule. The other four had no reply text at all (the command was only in a tool result): a correct refusal.
+const toolUseRecord = (id, command) => `${JSON.stringify({ type: "assistant", message: { role: "assistant", model: "claude-sonnet-4-6", content: [{ type: "tool_use", id, name: "Bash", input: { command, run_in_background: true } }] } })}\n`;
+const guardWithId = (root, command, transcriptPath, toolUseId, extra = {}) => claudeProofWaitVisibilityRefusal({ input: { tool_name: "Bash", tool_use_id: toolUseId, tool_input: { command, run_in_background: true }, transcript_path: transcriptPath }, command, root, toolName: "Bash", runner: "claude", ...extra });
+
+test("C73 S3-A (1): a signing command in the same message as the wait is recognised although the host writes that message to the transcript late", async () => {
+  const { spawn } = await import("node:child_process");
+  const root = freshRoot();
+  const transcriptPath = join(root, "session.jsonl");
+  writeFileSync(transcriptPath, assistant("Working on it."));
+  const command = waitCommand(root);
+  const late = `${assistant(signing(root))}${toolUseRecord("toolu_late", command)}`;
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => require('node:fs').appendFileSync(process.argv[1], process.argv[2]), 1500)", transcriptPath, late], { stdio: "ignore" });
+  const exited = new Promise((done) => child.on("exit", done));
+  const refusal = guardWithId(root, command, transcriptPath, "toolu_late");
+  await exited;
+  assert.equal(refusal, null, "the message that carries the wait is flushed 1.5 s after the hook started: the guard waits for it instead of refusing a command the PO can see");
+});
+
+test("C73 S3-A (2): no signing command shown at all is still refused at once when the call is already in the transcript, and the refusal says retrying the same call cannot help", () => {
+  const root = freshRoot();
+  const transcriptPath = join(root, "session.jsonl");
+  const command = waitCommand(root);
+  writeFileSync(transcriptPath, `${assistant("Preparing the signature.")}${toolUseRecord("toolu_now", command)}`);
+  const started = Date.now();
+  const refusal = guardWithId(root, command, transcriptPath, "toolu_now");
+  assert.match(refusal?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
+  assert.match(refusal.stderr, /already in the transcript/u, "the refusal says the call was flushed, so the missing text is real");
+  assert.match(refusal.stderr, /without new reply text cannot succeed/u);
+  assert.ok(Date.now() - started < 400, `a flushed call does not wait for a flush (${Date.now() - started} ms)`);
+});
+
+test("C73 S3-A (3): a call the host has not written within the flush window is refused with the flush named and the one identical retry prescribed", () => {
+  const root = freshRoot();
+  const transcriptPath = join(root, "session.jsonl");
+  writeFileSync(transcriptPath, assistant("Older message."));
+  const refusal = guardWithId(root, waitCommand(root), transcriptPath, "toolu_never", { rereadDelaysMs: [20, 20] });
+  assert.match(refusal?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
+  assert.match(refusal.stderr, /had not written your current message to the transcript/u);
+  assert.match(refusal.stderr, /issue the identical wait command once more/u);
+  const without = claudeProofWaitVisibilityRefusal({ input: { tool_name: "Bash", tool_input: { command: waitCommand(root), run_in_background: true }, transcript_path: transcriptPath }, command: waitCommand(root), root, toolName: "Bash", runner: "claude", rereadDelaysMs: [5] });
+  assert.doesNotMatch(without?.stderr ?? "", /had not written your current message/u, "a host input without a tool_use_id keeps the old text");
+});
+
+test("C73 S3-A (4): a timed-out wait carries the signing command and the identical wait as one block, for the agent that must show it again", () => {
+  const root = freshRoot();
+  const proof = "scratch/acceptance-proof-0123456789abcdef.json";
+  const out = waitForSignedProof({ root, proof, timeoutSeconds: 0, observe: () => ({ state: "absent" }) });
+  assert.equal(out.status, "awaiting-signature");
+  assert.equal(typeof out.signAndWaitPair, "string");
+  assert.ok(out.signAndWaitPair.includes("sign-intent") && out.signAndWaitPair.includes("scratch/acceptance-request-0123456789abcdef.json"), "the signing command is in the block");
+  assert.ok(out.signAndWaitPair.includes(commandText(signedProofWait.proofWaitCommand(root, proof, 0))), "the identical wait is in the block");
+  assert.match(out.repair, /signAndWaitPair/u);
+  assert.match(out.repair, /do not repeat it/u, "the silent-wait rule of C29 stays for the ordinary timeout");
+  // The push proof is a critical mirror: sign-intent cannot sign it and the wait has no plan to rebuild its authorize-critical command from, so the block holds the identical wait and says the signing step printed the command.
+  const push = waitForSignedProof({ root, proof: "scratch/critical-push-proof-0123456789ab.json", timeoutSeconds: 0, subjectSha256: "a".repeat(64), observe: () => ({ state: "absent" }) });
+  assert.equal(push.status, "awaiting-signature");
+  assert.ok(push.signAndWaitPair.includes(commandText(signedProofWait.proofWaitCommand(root, "scratch/critical-push-proof-0123456789ab.json", 0, "a".repeat(64)))), "the identical wait, with its --subject, is in the block");
+  assert.match(push.signAndWaitPair, /the signing step printed it/u, "no signing command is invented for a critical mirror");
+});

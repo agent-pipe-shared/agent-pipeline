@@ -304,8 +304,11 @@ export function waitForSignedProof({ root, proof: rawProof, timeoutSeconds = PRO
     // message on every timeout is the toil the run showed (570 s of active waiting with repeated messages).
     const handed = isCriticalMirrorProof(proof) ? CRITICAL_SIGNING_STEP : (sign === null ? "the signing step" : text(sign));
     // C72 W3-E2 (B10): a timed-out wait is the expected state of a human step, not a refusal: status awaiting-signature (the script exits 0), the typed code stays.
-    return { status: "awaiting-signature", code: "PROOF-WAIT-TIMEOUT", proofPath: proof, ...waited(), reason: `no signed proof appeared at ${proof} within ${timeoutSeconds}s; signing is a human step and the time waited is PO wait`,
-      repair: `the PO already has the one signing command (${handed}); do not repeat it and post no status message; wait silently again, started the same way as the first wait: ${again} ${PROOF_WAIT_GIVE_UP}` };
+    // C73 S3-A (Claude greenfield 2026-11-30): the default wait is 570 s (cap 600) and ended while the PO was still signing; every printed wait command carries its seconds explicitly, so the default is not what a run uses and is left as it is.
+    // The result instead carries the signing command and this identical wait as ONE block, for the agent whose PO asks where the command is (AGY: it was collapsed above a background wait) or who must show it again; the silent default stays.
+    const pair = awaitSignatureFields({ root, proofPath: proof, seconds: timeoutSeconds, subjectSha256 }).signAndWaitPair;
+    return { status: "awaiting-signature", code: "PROOF-WAIT-TIMEOUT", proofPath: proof, ...waited(), reason: `no signed proof appeared at ${proof} within ${timeoutSeconds}s; signing is a human step and the time waited is PO wait`, signAndWaitPair: pair,
+      repair: `the PO already has the one signing command (${handed}); do not repeat it and post no status message; wait silently again, started the same way as the first wait: ${again} ${PROOF_WAIT_GIVE_UP} Only when the PO asks where the command is, or the command is no longer in view, show signAndWaitPair: the signing command and this identical wait as one block.` };
   }
   if (last.state === "stale") {
     return { status: "refused", code: "PROOF-WAIT-STALE", proofPath: proof, ...waited(), reason: `a signed proof sits at ${proof} but it is an older signature's mirror, not one for the expected subject (${last.reason})`,

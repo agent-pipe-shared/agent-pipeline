@@ -15,6 +15,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { derivePatterns } from "./check-private-identifiers-core.mjs";
 import { readHumanApprovalMode } from "./critical-human-proof-policy.mjs";
 import { gateConfig, loadManifestSafe } from "./manifest.mjs";
 import { CALIBRATION_PATHS } from "./project-authority-read.mjs";
@@ -74,11 +75,31 @@ export const PUSH_THREAT_MODEL_QUESTIONS = Object.freeze([
 ]);
 export const PUSH_THREAT_MODEL_ANSWER_MAX = 2000;
 
-/** The four answers as one-line texts, or null unless there are exactly four non-blank strings (C68 D8 R6: all four together, never a partial record). */
+// C73 S3-A (Claude greenfield 2026-11-30): answers carried the git-config email, the pre-commit private-identifier check blocked the committed file and the writer would not overwrite it. The answers are held to that
+// check's categories up front: the home directory and user path of THIS machine (check-private-identifiers-core derivePatterns), and any email address or home-directory path whoever's it is.
+export const PUSH_THREAT_MODEL_PRIVATE_IDENTIFIER_RULE = "the pre-commit private-identifier check (check-private-identifiers: home-path, user-path and email)";
+const ANSWER_EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/u;
+const ANSWER_HOME_PATH = /(?:^|[^A-Za-z0-9_])(?:\/home\/[A-Za-z0-9._-]+|\/Users\/[A-Za-z0-9._-]+|[A-Za-z]:[\\/]+Users[\\/]+[A-Za-z0-9._-]+)(?=[\\/\s]|$)/iu;
+// Question 1 asks which remote a push reaches, and `git@host:org/repo.git` is the scp-style remote of every common host, not a person's address: it is taken out before the email shape is read.
+const SCP_STYLE_REMOTE = /\bgit@[A-Za-z0-9.-]+:/gu;
+function privateIdentifierCategory(line) {
+  if (ANSWER_EMAIL.test(line.replace(SCP_STYLE_REMOTE, " "))) return "email";
+  if (ANSWER_HOME_PATH.test(line)) return "home-path";
+  let patterns = [];
+  try { patterns = derivePatterns(); } catch { patterns = []; }
+  return patterns.find((pattern) => pattern.expression.test(line))?.category ?? null;
+}
+/** The category (`email`, `home-path`, `user-path`) of the first answer that holds a private identifier, or null. The refusal names `PUSH_THREAT_MODEL_PRIVATE_IDENTIFIER_RULE`. */
+export function pushThreatModelAnswerPrivateIdentifier(answers) {
+  for (const answer of Array.isArray(answers) ? answers : []) { const category = typeof answer === "string" ? privateIdentifierCategory(answer) : null; if (category !== null) return category; }
+  return null;
+}
+
+/** The four answers as one-line texts, or null unless there are exactly four non-blank strings (C68 D8 R6: all four together, never a partial record) and none holds a private identifier (C73 S3-A). */
 export function normalizePushThreatModelAnswers(answers) {
   if (!Array.isArray(answers) || answers.length !== PUSH_THREAT_MODEL_QUESTIONS.length) return null;
   const lines = answers.map((answer) => (typeof answer === "string" ? answer.replace(/[\r\n]+/gu, " ").trim() : ""));
-  return lines.every((line) => line !== "" && line.length <= PUSH_THREAT_MODEL_ANSWER_MAX) ? lines : null;
+  return lines.every((line) => line !== "" && line.length <= PUSH_THREAT_MODEL_ANSWER_MAX) && pushThreatModelAnswerPrivateIdentifier(lines) === null ? lines : null;
 }
 
 /** The shipped template, whole and first, then the filled facts, then the one judgement section: marked while unanswered, the project's own four answers once recorded (`answers`). */
@@ -138,6 +159,25 @@ export function completePushThreatModelAnswers(existingText, answers) {
   const open = judgementLines(null).join("\n");
   if (body.split(open).length !== 2) return null;
   const next = body.replace(open, () => judgementLines(recorded).join("\n"));
+  return String(existingText).includes("\r\n") ? next.replace(/\n/gu, "\r\n") : next;
+}
+
+/**
+ * C73 S3-A: the typed rewrite. The text of an existing file with ONLY the writer's own earlier ANSWERED block replaced by new answers (the same four, checked by the same rules); everything else stays byte for byte.
+ * null unless the file holds that generated answered block exactly once and unedited (the block rebuilt from its own answers must equal what the file holds): an unanswered file is completed, an edited one is never rewritten.
+ */
+export function rewritePushThreatModelAnswers(existingText, answers) {
+  const recorded = normalizePushThreatModelAnswers(answers);
+  if (recorded === null) return null;
+  const body = lf(existingText);
+  const head = judgementLines(recorded)[0];
+  const start = body.indexOf(head);
+  if (start < 0 || body.indexOf(head, start + 1) >= 0) return null;
+  const earlier = [...body.slice(start).matchAll(/^ {3}Answer: (.*)$/gmu)].slice(0, PUSH_THREAT_MODEL_QUESTIONS.length).map((match) => match[1]);
+  if (earlier.length !== PUSH_THREAT_MODEL_QUESTIONS.length) return null;
+  const old = judgementLines(earlier).join("\n");
+  if (!body.slice(start).startsWith(old)) return null;
+  const next = `${body.slice(0, start)}${judgementLines(recorded).join("\n")}${body.slice(start + old.length)}`;
   return String(existingText).includes("\r\n") ? next.replace(/\n/gu, "\r\n") : next;
 }
 

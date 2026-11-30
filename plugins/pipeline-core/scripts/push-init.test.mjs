@@ -636,6 +636,53 @@ test("C68-D8 R6 materialize-push-threat-model records the four answers from a fi
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+// C73 S3-A (Claude greenfield 2026-11-30, report F-1; AC-264 closest, PRD and Spec unchanged): the four answers carried the git-config email, the pre-commit private-identifier check blocked the file, and the writer refused to overwrite
+// it, so the agent edited it by hand. The answers are checked up front by the same rule (email, home-directory path) and the writer's own earlier answered output can be replaced by a typed rewrite.
+test("C73 S3-A (7): answers holding an email address or a home-directory path are refused up front, by the rule of the pre-commit private-identifier check, in the library and through the CLI; nothing is written", async () => {
+  const lib = await import("../lib/push-threat-model-materialize.mjs");
+  const clean = ["Releases the site to origin/main", "Only the owner depends on it", "Revert the commit", "None beyond the table"];
+  assert.deepEqual(lib.normalizePushThreatModelAnswers(clean), clean);
+  for (const [dirty, category] of [["Contact owner@example.com for rollbacks", "email"], ["The deploy script lives in /home/someone/site/deploy.sh", "home-path"], ["Reads C:\\Users\\someone\\site", "home-path"], ["See /Users/someone/site", "home-path"]]) {
+    const answers = [clean[0], dirty, clean[2], clean[3]];
+    assert.equal(lib.normalizePushThreatModelAnswers(answers), null, dirty);
+    assert.equal(lib.pushThreatModelAnswerPrivateIdentifier(answers), category, dirty);
+    assert.throws(() => lib.renderPushThreatModel("# T\n", {}, answers), TypeError, "the renderer refuses them too");
+  }
+  assert.equal(lib.pushThreatModelAnswerPrivateIdentifier(clean), null);
+  const remote = [clean[0], "A push reaches git@github.com:org/site.git on the main branch", clean[2], clean[3]];
+  assert.deepEqual(lib.normalizePushThreatModelAnswers(remote), remote, "an scp-style git remote is no email address");
+  assert.equal(lib.normalizePushThreatModelAnswers([clean[0], "Mail git@github.com:org/x.git or owner@example.com", clean[2], clean[3]]), null, "a real address beside a remote is still refused");
+  assert.match(lib.PUSH_THREAT_MODEL_PRIVATE_IDENTIFIER_RULE, /pre-commit private-identifier check/u, "the refusal can name the rule it applies");
+  const root = freshFixtureRoot();
+  try {
+    mkdirSync(join(root, "scratch"), { recursive: true }); mkdirSync(join(root, "project"), { recursive: true });
+    writeFileSync(join(root, "scratch", "answers.json"), JSON.stringify([clean[0], "Contact owner@example.com", clean[2], clean[3]]));
+    const logs = []; const old = { log: console.log, error: console.error };
+    console.log = (...args) => { logs.push(args.map(String).join(" ")); }; console.error = console.log;
+    let status; try { status = pipelineStateRun(["materialize-push-threat-model", "--answers-file", "scratch/answers.json"], { dir: root, now: () => LIFECYCLE_AT }); } finally { Object.assign(console, old); }
+    assert.equal(status, 2, logs.join("\n"));
+    assert.ok(!existsSync(join(root, "project", "push-threat-model.md")), "nothing was written");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C73 S3-A (8): a typed rewrite replaces the writer's own earlier answered block and nothing else; an unanswered, edited or invalid file is never rewritten", async () => {
+  const lib = await import("../lib/push-threat-model-materialize.mjs");
+  const first = ["One a", "Two a", "Three a", "Four a"]; const second = ["One b", "Two b", "Three b", "Four b"];
+  const written = lib.renderPushThreatModel("# Template\nText\n", { project: "demo", remotes: ["origin"] }, first);
+  const rewritten = lib.rewritePushThreatModelAnswers(written, second);
+  assert.equal(typeof rewritten, "string");
+  for (const answer of second) assert.ok(rewritten.includes(answer), answer);
+  for (const answer of first) assert.ok(!rewritten.includes(answer), `${answer} is gone`);
+  assert.equal(lib.rewritePushThreatModelAnswers(rewritten, first), written, "everything outside the answered block is byte for byte the same");
+  const crlf = written.replace(/\n/gu, "\r\n");
+  assert.equal(lib.rewritePushThreatModelAnswers(crlf, second), rewritten.replace(/\n/gu, "\r\n"), "line endings are kept");
+  assert.equal(lib.rewritePushThreatModelAnswers(lib.renderPushThreatModel("# Template\n", {}, null), second), null, "an unanswered file has no answered block of its own");
+  assert.equal(lib.rewritePushThreatModelAnswers(written.replace("The project answered each question below", "The team answered"), second), null, "a file edited around the block is not rewritten");
+  assert.equal(lib.rewritePushThreatModelAnswers(written.replace("   Answer: Two a", "   Answer: Two a, edited\n   An extra line"), second), null, "an edited answer block is not rewritten");
+  assert.equal(lib.rewritePushThreatModelAnswers(written, [second[0], "mail me at owner@example.com", second[2], second[3]]), null, "the private-identifier rule applies to a rewrite too");
+  assert.equal(lib.rewritePushThreatModelAnswers(written, second.slice(0, 3)), null, "all four answers together");
+});
+
 // C68 D8 R14 (b), second producer: the guard forgets a shown signing command whenever a later tool result holds `proof-present` and the proof path. The awaitSignature readback of
 // inspect, push-init and push-prepare holds both (`waitAction.expected.statuses: ["proof-present"]` and `proofPath`), so a readback taken AFTER the command was shown, before the
 // wait, made a correct flow meet GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN. Only the wait's own completed result (`"status":"proof-present"`) is a finished ceremony.

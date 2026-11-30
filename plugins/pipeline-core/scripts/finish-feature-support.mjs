@@ -398,7 +398,26 @@ export function compactOneShotResult(result) {
   }
   // C72 W2-CL (C36): the repair of a stop is printed on stderr by the CLI, and the whole result is in the details file: stdout carries it no third time (a path list in it was printed three times).
   if (out.status === "stopped" && typeof out.stop?.repair === "string") { const { repair: _repair, ...stop } = out.stop; out.stop = { ...stop, repairOn: "stderr" }; }
-  return { ...out, details: ONE_SHOT_DETAILS_PATH, ...(moved.length === 0 ? {} : { detailsHold: moved }) };
+  // C73 S3-A (Claude greenfield 2026-11-30, measured: the first stdout of the acceptance stop was 10 KB long and the host cut it after poCommand, so awaitSignature.poNow, three keys further down, never reached the agent, which then
+  // dug in the details file): the sentence the agent hands the PO is a top-level key right after `stop`, and its two copies inside awaitSignature (poNow, signAndWaitPair) stay in the details file only.
+  let shaped = out;
+  if (typeof out.awaitSignature?.poNow === "string") {
+    const { poNow, signAndWaitPair: _pair, ...awaitRest } = out.awaitSignature;
+    const entries = Object.entries(out).map(([key, value]) => [key, key === "awaitSignature" ? { ...awaitRest, poNowOn: "the top-level poNow key" } : value]);
+    entries.splice(Math.max(0, entries.findIndex(([key]) => key === "stop")) + 1, 0, ["poNow", poNow]);
+    shaped = Object.fromEntries(entries);
+  }
+  return { ...shaped, details: ONE_SHOT_DETAILS_PATH, ...(moved.length === 0 ? {} : { detailsHold: moved }) };
+}
+
+// C73 S3-A: the triage stop comes before the acceptance is offered, and the receipts commit moves the candidate, so the acceptance (and its signing command) can only be printed by the next run. The stop names it now, so one run shows every prerequisite the close can know.
+export function unmetPrerequisitesAfterTriage(signatureMode) {
+  return Object.freeze([
+    Object.freeze({ code: "ONESHOT-SECURITY-TRIAGE-PENDING", what: "record a triage receipt for each open finding and commit only project/security-triage-receipts.json" }),
+    Object.freeze(signatureMode
+      ? { code: "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", what: "the PO's signature on the acceptance request of the NEW candidate: the receipts commit moves the candidate, so the next run prints that request, its signing command and the poNow sentence" }
+      : { code: "ONESHOT-ACCEPTANCE-REQUIRED", what: "the human's answer to the acceptance question for the NEW candidate, asked by the next run" }),
+  ]);
 }
 /** The object the CLI prints: the whole result when asked (or when the details file cannot be written, so nothing is ever lost), otherwise the compact one after the full result is written to the details file. */
 export function oneShotStdout(root, result, fullOutput) {
