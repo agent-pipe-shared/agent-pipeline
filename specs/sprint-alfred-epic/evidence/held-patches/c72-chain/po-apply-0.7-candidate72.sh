@@ -64,6 +64,10 @@ step 47-ead5b5187 'refactor(c72): every new chain import goes through a public c
 step 48-9b1e442c0 'test(c72): the preflight closure exceptions are a documented-intent rule and GST33b pins their read entry points (W6-GS)'
 step 49-5d9dd3d5e 'chore(c72): register the 22 new suites and 4 held-patch checks, and the guard runner starts guards through the closed spawn (PO tiles 2026-11-30)'
 
+cp "$H/verify-case-completion-augmentations.v1.json" harness/config/verify-case-completion-augmentations.v1.json
+git add -- harness/config/verify-case-completion-augmentations.v1.json
+git diff --cached --quiet || git commit --no-verify -m 'chore(case-completion): carry the measured augmentation rows of candidate 72' -m "AI-Assisted: true" -m "Dispatch: stage-0 (elephant)"
+
 node scripts/refresh-derived-files.mjs || { echo "the derived-files refresh failed once (an intermittent suite; nothing was moved): running it once more"; node scripts/refresh-derived-files.mjs; }
 git add -A -- docs plugins/pipeline-core backlog harness/config
 git diff --cached --quiet || git commit --no-verify -m 'chore(inventory): refresh the derived files after candidate 72 (ledger, inventory baseline, Reader inputs)' -m "AI-Assisted: true" -m "Dispatch: stage-0 (elephant)"
