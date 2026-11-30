@@ -19,6 +19,7 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CRITICAL_ACTION_APPROVAL_REQUEST_SCHEMA } from "./critical-action-approval-request.mjs";
 import { readState } from "./pipeline-state-core.mjs";
+import { sha256CanonicalJson } from "./plan-spec-state-v2.mjs";
 
 export const PROOF_WAIT_SCHEMA = "pipeline.signed-proof-wait.v1";
 // Greenfields 2026-11-08: 120 s ended every wait before a human had signed (8 and 39 minutes measured). Below the 600 s cap of a foreground shell call.
@@ -36,12 +37,28 @@ const PO_HUMAN_APPROVAL_SCRIPT = fileURLToPath(new URL("../scripts/po-human-appr
 const SCRATCH_PROOF = /^scratch\/[A-Za-z0-9._-]*proof[A-Za-z0-9._-]*\.json$/u;
 const KEY_DIRECTORY_PROOF = /^proof-([a-f0-9]{64})\.json$/u;
 
-/** `"scratch"` or `"key-directory"` for a well-formed reference, otherwise null. No dot segment and no backslash is ever admitted. */
+/** C72 W1-E1 (B10, Windows): a backslash is a separator there. Every reference is read through this one normalisation, so `scratch\x-proof-1.json` and `C:\keys\proof-<hex>.json` mean what the forward-slash spelling means. */
+export const normalizeProofReference = (reference) => (typeof reference === "string" ? reference.replaceAll("\\", "/") : reference);
+const WINDOWS_DRIVE_PATH = /^[A-Za-z]:\//u;
+const isAbsoluteReference = (reference) => isAbsolute(reference) || WINDOWS_DRIVE_PATH.test(reference);
+
+/** Why a reference is not a proof reference (after separator normalisation), in words, or null when it is well formed. */
+export function proofReferenceProblem(reference) {
+  if (typeof reference !== "string" || reference === "") return "it is empty";
+  const normal = normalizeProofReference(reference);
+  if (normal.length > 400) return "it is longer than 400 characters";
+  if (/[\u0000-\u001f\u007f]/u.test(normal)) return "it contains a control character";
+  if (normal.split("/").some((part) => part === "." || part === "..")) return "it contains a dot segment (. or ..)";
+  if (isAbsoluteReference(normal)) return KEY_DIRECTORY_PROOF.test(basename(normal)) ? null : "an absolute path must end in proof-<64 hex>.json";
+  if (!normal.startsWith("scratch/")) return "a relative path is not below scratch/";
+  return SCRATCH_PROOF.test(normal) ? null : "a scratch path must be scratch/<name>.json with proof in its name and only letters, digits, dot, dash and underscore";
+}
+
+/** `"scratch"` or `"key-directory"` for a well-formed reference, otherwise null. No dot segment is ever admitted; a backslash is read as a separator (C72 W1-E1). */
 export function proofReferenceKind(reference) {
-  if (typeof reference !== "string" || reference === "" || reference.length > 400 || /[\u0000-\u001f\u007f\\]/u.test(reference)) return null;
-  if (reference.split("/").some((part) => part === "." || part === "..")) return null;
-  if (isAbsolute(reference)) return KEY_DIRECTORY_PROOF.test(basename(reference)) ? "key-directory" : null;
-  return SCRATCH_PROOF.test(reference) ? "scratch" : null;
+  if (proofReferenceProblem(reference) !== null) return null;
+  const normal = normalizeProofReference(reference);
+  return isAbsoluteReference(normal) ? "key-directory" : "scratch";
 }
 
 export const isProofSubjectSha256 = (value) => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
@@ -71,7 +88,8 @@ function proofBelongsToSubject(root, reference, proof, subjectSha256) {
  * `present` (a regular, well-formed proof file), `absent`, or `invalid` (something else sits at the path). With a subject (scratch
  * proofs only) a well-formed proof that does not belong to it is `stale`: an older signature's file, not signed yet for this subject.
  */
-export function observeProofFile(root, reference, subjectSha256 = null) {
+export function observeProofFile(root, rawReference, subjectSha256 = null) {
+  const reference = normalizeProofReference(rawReference);
   const kind = proofReferenceKind(reference);
   if (kind === null) return { state: "invalid", reason: "not a proof reference" };
   const target = kind === "scratch" ? resolve(root, reference) : reference;
@@ -159,9 +177,18 @@ export function poNowSentence(signCommand, proofPath, platform = process.platfor
 
 export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEFAULT_SECONDS, subjectSha256 = null, signCommand = undefined }) {
   const wait = proofWaitCommand(root, proofPath, seconds, subjectSha256);
+  const signCommandValue = signCommand === undefined ? signCommandForProof(root, proofPath) : signCommand;
+  // C72 W1-E1 (B10, D1): the signing command and the exact wait for the same proof, printed as ONE pair, so the agent copies both and the wait cannot be left out.
+  const signAndWaitPair = [
+    "1. Signing command: copy it verbatim into your reply text for the PO:",
+    signingLine(signCommandValue) ?? "(the signing step printed it; it cannot be derived here)",
+    `2. Then, in the same turn, the exact wait for ${proofPath}, as a background shell call (run_in_background):`,
+    text(wait),
+  ].join("\n");
   return {
     proofPath,
-    poNow: poNowSentence(signCommand === undefined ? signCommandForProof(root, proofPath) : signCommand, proofPath),
+    poNow: poNowSentence(signCommandValue, proofPath),
+    signAndWaitPair,
     reportBackRequired: false,
     waitAction: {
       kind: "command", ...wait, mutation: false, requiresConfirmation: false,
@@ -178,7 +205,9 @@ export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEF
       // reliably show only the final text of a turn, so the same sentence is written once more after the background call has started. The guard still wants the first copy before the wait.
       + "Once that call has started, write the same poNow sentence, including its command lines, once more as the final text of the message, with no tool call after it, and end the turn: the remote and desktop views fold the text that precedes a tool call, so the PO reliably sees only the final text of a turn. This second copy is the only permitted repeat. "
       + `The exit of the background call wakes you for your next turn, then read the next step from the same inspect readback. A runner without such a wake, or a refused background call, runs waitAction in the same turn directly after the sentence instead. Signing is a human step and can take many minutes: PROOF-WAIT-TIMEOUT only means the file is not there yet, so run waitAction again, silently: no status message and no repeated signing command between waits. ${PROOF_WAIT_GIVE_UP} The waited time (waitedSeconds, waitClass "${PROOF_WAIT_CLASS}") is PO wait, never active agent time. Tell the PO which command to run, never that it happens automatically. Nothing to paste back: the PO pastes no proof, no output and no confirmation; the proof file written at ${proofPath} is the whole hand-over and this wait collects it.`
-      + (subjectSha256 === null ? "" : ` The wait ends only for the expected subject ${subjectSha256}: an older signature's file at that path does not end it.`),
+      + (subjectSha256 === null ? "" : ` The wait ends only for the expected subject ${subjectSha256}: an older signature's file at that path does not end it.`)
+      // C72 W1-E1 (B10, D1): the agent that started the wait before its reply text carried the command, met the refusal and then ended its turn without a wait; the PO had to type "done".
+      + " signAndWaitPair holds the signing command and its exact wait command as one block to copy. A wait refused because the command is not in your reply text is issued again at once, in the same turn, unchanged, after you put the command in your reply text; the turn never ends without a running wait.",
   };
 }
 
@@ -217,13 +246,16 @@ export function readOpenDecisionsForPo(root) {
   try {
     const read = readState(root);
     if (read?.status !== "ok" || read.state === null || typeof read.state !== "object") return null;
-    const { pendingPushChallenge: push, planPresentation: presentation, planApproval: approval } = read.state;
+    const { pendingPushChallenge: push, planPresentation: presentation, planApproval: approval, planSubmission: submission, activeFeature } = read.state;
     const found = [];
     if (push && typeof push === "object" && /^PO-[A-F0-9]{4}$/u.test(push.code ?? "") && validMs(push.expiresAt) !== null) {
       found.push({ kind: "push-challenge", what: `push challenge ${push.code} for ${String(push.remote).slice(0, 80)} ${String(push.destination).slice(0, 200)}`, atMs: validMs(push.expiresAt), atLabel: "expires" });
     }
     const requestPath = presentation?.designApprovalRequestPath;
-    if (typeof requestPath === "string" && /^scratch\/design-approval-request-[a-f0-9]{64}\.json$/u.test(requestPath) && !approval?.designApprovalBinding) {
+    // C72 W1-E1 (C33): a request that was booked (the feature closed, or a newer submission replaced the presented one) is history, not an open decision; the State keeps `planPresentation` after the booking.
+    let presentationIsCurrent = false;
+    try { presentationIsCurrent = activeFeature !== null && typeof activeFeature === "object" && submission !== null && typeof submission === "object" && presentation?.submissionSha256 === sha256CanonicalJson(submission); } catch { /* an unreadable submission is not a current presentation */ }
+    if (typeof requestPath === "string" && /^scratch\/design-approval-request-[a-f0-9]{64}\.json$/u.test(requestPath) && !approval?.designApprovalBinding && presentationIsCurrent) {
       found.push({ kind: "design-approval-request", what: `design approval request ${requestPath} presented, not signed yet`, atMs: validMs(presentation.presentedAt), atLabel: "presented" });
     }
     return found.slice(0, OPEN_FOR_PO_MAX);
@@ -242,9 +274,11 @@ function staleMirrorNames(proof) {
 }
 
 /** A bounded poll. Result: `{ status: "proof-present" }` or a typed `refused` whose single `repair` is the recovery. */
-export function waitForSignedProof({ root, proof, timeoutSeconds = PROOF_WAIT_DEFAULT_SECONDS, subjectSha256 = null, now = Date.now, pause = sleep, observe = observeProofFile, timeZone = undefined }) {
-  if (proofReferenceKind(proof) === null) {
-    return { status: "refused", code: "PROOF-WAIT-ARGS", reason: "--proof must be scratch/<name>.json below the project, or an absolute proof-<64 hex>.json written by sign-intent", repair: "pass the proofPath the signing step printed, unchanged" };
+export function waitForSignedProof({ root, proof: rawProof, timeoutSeconds = PROOF_WAIT_DEFAULT_SECONDS, subjectSha256 = null, now = Date.now, pause = sleep, observe = observeProofFile, timeZone = undefined }) {
+  const proof = normalizeProofReference(rawProof);
+  const problem = proofReferenceProblem(proof);
+  if (problem !== null) {
+    return { status: "refused", code: "PROOF-WAIT-ARGS", reason: `--proof must be scratch/<name>.json below the project, or an absolute proof-<64 hex>.json written by sign-intent; this one is refused because ${problem}`, repair: "pass the proofPath the signing step printed, unchanged" };
   }
   if (subjectSha256 !== null && !isProofSubjectSha256(subjectSha256)) {
     return { status: "refused", code: "PROOF-WAIT-ARGS", reason: "--subject must be 64 lowercase hex characters", repair: "pass the subject sha256 the signing step printed, unchanged, or leave --subject out" };

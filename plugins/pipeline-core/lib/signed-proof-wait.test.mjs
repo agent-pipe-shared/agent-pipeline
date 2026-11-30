@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: SUL-1.0
+// C72 W1-E1 (PO tile B10; AC-264 is the closest existing accepted criterion, Spec unchanged): the agent's wait for a PO signature always starts.
+// Cases: the NOT-SHOWN refusal says to re-issue the identical wait at once; one prepared signing+wait pair; Windows proof paths; a wait without --root is
+// refused with the flag named; a design approval request that was booked is no longer reported as "presented, not signed yet" (C33).
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { after, test } from "node:test";
+import { claudeProofWaitVisibilityRefusal } from "./guard/po-commands.mjs";
+import { statePath } from "./pipeline-state-core.mjs";
+import { sha256CanonicalJson } from "./plan-spec-state-v2.mjs";
+import { awaitSignatureFields, commandText, proofReferenceKind, PROOF_WAIT_SCRIPT, readOpenDecisionsForPo, waitForSignedProof } from "./signed-proof-wait.mjs";
+
+const roots = [];
+after(() => { for (const root of roots) rmSync(root, { recursive: true, force: true }); });
+const freshRoot = () => { const root = realpathSync(mkdtempSync(join(tmpdir(), "c72-w1e1-"))); roots.push(root); mkdirSync(join(root, "scratch"), { recursive: true }); return root; };
+
+const REQUEST = "scratch/design-approval-request-0123456789ab.json";
+const PROOF = "scratch/design-approval-proof-0123456789ab.json";
+const assistant = (text) => `${JSON.stringify({ type: "assistant", message: { role: "assistant", model: "claude-sonnet-4-6", content: [{ type: "text", text }] } })}\n`;
+const signing = (root) => `node ${join(root, "po-human-approval.mjs")} sign-intent --repo-root ${root} --request ${REQUEST}`;
+
+function guard(root, command, transcript, { background = true, runner = "claude", toolName = "Bash" } = {}) {
+  const transcriptPath = join(root, "session.jsonl");
+  writeFileSync(transcriptPath, transcript);
+  return claudeProofWaitVisibilityRefusal({ input: { tool_name: toolName, tool_input: { command, run_in_background: background }, transcript_path: transcriptPath }, command, root, toolName, runner });
+}
+const waitCommand = (root, proof = PROOF) => `node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${proof} --timeout 570`;
+
+test("C72 W1-E1 (1): the NOT-SHOWN refusal says to put the command in the reply text, then issue the IDENTICAL wait at once, and never end the turn without a running wait", () => {
+  const root = freshRoot();
+  const refusal = guard(root, waitCommand(root), assistant("Please sign now."));
+  assert.match(refusal?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
+  assert.match(refusal.stderr, /put the exact signing command in your reply text/u);
+  assert.match(refusal.stderr, /issue the IDENTICAL wait command again at once, in the same turn, before ending it/u);
+  assert.match(refusal.stderr, /never end the turn without a running wait/u);
+  // The chat-visibility rule is unchanged: a command that only a tool result carries is still not shown.
+  const toolResultOnly = `${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: signing(root) }] } })}\n`;
+  assert.match(guard(root, waitCommand(root), toolResultOnly)?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
+  assert.equal(guard(root, waitCommand(root), assistant(signing(root))), null, "the command in the reply text admits the wait");
+});
+
+test("C72 W1-E1 (2): awaitSignatureFields prints one pair, the signing command and the exact background wait command for that proof", () => {
+  const root = freshRoot();
+  const sign = "node sign-this.mjs sign-intent --request scratch/x-request-1.json";
+  const fields = awaitSignatureFields({ root, proofPath: "scratch/x-proof-1.json", signCommand: sign });
+  assert.equal(typeof fields.signAndWaitPair, "string");
+  assert.ok(fields.signAndWaitPair.includes(sign), "the signing command is in the pair");
+  assert.ok(fields.signAndWaitPair.includes(commandText(fields.waitAction)), "the exact wait command is in the pair");
+  assert.ok(fields.signAndWaitPair.indexOf(sign) < fields.signAndWaitPair.indexOf(commandText(fields.waitAction)), "the signing command comes first");
+  assert.match(fields.afterSigning, /signAndWaitPair/u);
+  assert.match(fields.afterSigning, /issued again at once, in the same turn/u);
+});
+
+test("C72 W1-E1 (4): a Windows proof path with backslashes is accepted by normalising separators; a still-invalid path names the reason", () => {
+  assert.equal(proofReferenceKind("scratch\\design-approval-proof-0123456789ab.json"), "scratch");
+  assert.equal(proofReferenceKind(`C:\\Users\\po\\keys\\proof-${"a".repeat(64)}.json`), "key-directory");
+  assert.equal(proofReferenceKind("scratch\\..\\design-approval-proof-1.json"), null, "a dot segment stays refused after normalising");
+  const root = freshRoot();
+  const waited = waitForSignedProof({ root, proof: "scratch\\x-proof-1.json", timeoutSeconds: 1, observe: () => ({ state: "present" }) });
+  assert.equal(waited.status, "proof-present");
+  assert.equal(waited.proofPath, "scratch/x-proof-1.json", "the normalised reference is what the result names");
+  const dot = waitForSignedProof({ root, proof: "scratch/../x-proof-1.json", timeoutSeconds: 1 });
+  assert.equal(dot.code, "PROOF-WAIT-ARGS");
+  assert.match(dot.reason, /dot segment/u, "the reason names the dot segment");
+  const outside = waitForSignedProof({ root, proof: "docs/x-proof-1.json", timeoutSeconds: 1 });
+  assert.match(outside.reason, /not below scratch\//u, "the reason names where a relative proof must sit");
+  const absolute = waitForSignedProof({ root, proof: "/keys/other.json", timeoutSeconds: 1 });
+  assert.match(absolute.reason, /proof-<64 hex>\.json/u, "the reason names the absolute file name rule");
+});
+
+test("C72 W1-E1 (4): the guard no longer skips a wait whose proof path carries backslashes, and refuses a background wait without --root with the flag named", () => {
+  const root = freshRoot();
+  // The PowerShell tool reads the backslash literally on every host (the Windows measurement); the POSIX dialect would drop it.
+  const backslash = `node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof "scratch\\design-approval-proof-0123456789ab.json" --timeout 570`;
+  assert.match(guard(root, backslash, assistant("nothing shown"), { toolName: "PowerShell" })?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "a backslash proof path is judged like a forward-slash one");
+  assert.equal(guard(root, backslash, assistant(signing(root)), { toolName: "PowerShell" }), null);
+  // The Bash tool keeps the backslash for the script but this guard's POSIX reading drops it: such a wait is refused with the reason, never skipped (a skipped wait would start unjudged).
+  const bashRefusal = guard(root, backslash, assistant(signing(root)));
+  assert.match(bashRefusal?.stderr ?? "", /GUARD-PROOF-WAIT-PROOF-UNREADABLE/u);
+  assert.match(bashRefusal.stderr, /forward slashes/u);
+  assert.match(guard(root, `node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof scratch/other.json`, assistant(signing(root)))?.stderr ?? "", /GUARD-PROOF-WAIT-PROOF-UNREADABLE/u, "any value that is no proof reference is named, not skipped");
+  const noRoot = `node "${PROOF_WAIT_SCRIPT}" --proof ${PROOF} --timeout 570`;
+  for (const runner of ["claude", "codex", "antigravity"]) {
+    const refused = guard(root, noRoot, assistant(signing(root)), { runner });
+    assert.match(refused?.stderr ?? "", /GUARD-PROOF-WAIT-ROOT-MISSING/u, `${runner}: refused`);
+    assert.match(refused.stderr, /--root/u, `${runner}: the missing flag is named`);
+  }
+});
+
+const C33_SUBMISSION = { schema: "pipeline.plan-submission.v0", note: "x" };
+function stateRoot(state) {
+  const root = freshRoot();
+  const file = statePath(root);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${JSON.stringify({ schema: "pipeline.state.v0", ...state })}\n`);
+  return root;
+}
+const presentation = (submission) => ({ designApprovalRequestPath: `scratch/design-approval-request-${"b".repeat(64)}.json`, presentedAt: "2026-11-27T12:00:00.000Z", submissionSha256: sha256CanonicalJson(submission) });
+
+test("C72 W1-E1 (5) C33: a design approval request is reported as open only while it is the current presentation of an active feature", () => {
+  const current = readOpenDecisionsForPo(stateRoot({ activeFeature: { id: "f", phase: "design" }, planSubmission: C33_SUBMISSION, planPresentation: presentation(C33_SUBMISSION) }));
+  assert.equal(current.length, 1);
+  assert.match(current[0].what, /presented, not signed yet/u);
+  assert.deepEqual(readOpenDecisionsForPo(stateRoot({ planSubmission: C33_SUBMISSION, planPresentation: presentation(C33_SUBMISSION) })), [], "no active feature: it was booked and the feature closed");
+  assert.deepEqual(readOpenDecisionsForPo(stateRoot({ activeFeature: { id: "f", phase: "design" }, planSubmission: { ...C33_SUBMISSION, note: "newer" }, planPresentation: presentation(C33_SUBMISSION) })), [], "the presentation is not the current submission's");
+  assert.deepEqual(readOpenDecisionsForPo(stateRoot({ activeFeature: { id: "f", phase: "design" }, planPresentation: presentation(C33_SUBMISSION) })), [], "no submission at all: nothing current");
+  assert.deepEqual(readOpenDecisionsForPo(stateRoot({ activeFeature: { id: "f", phase: "design" }, planSubmission: C33_SUBMISSION, planPresentation: presentation(C33_SUBMISSION), planApproval: { designApprovalBinding: { sources: [] } } })), [], "an approval already bound stays unlisted");
+});

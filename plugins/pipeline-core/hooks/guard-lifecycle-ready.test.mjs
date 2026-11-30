@@ -14069,6 +14069,7 @@ test("C70-Z-G1: the merged acceptance wait is refused until a visible message sh
         const refused = attempt(runner, [shape[runner](commandOnly)]);
         assert.match(refused?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, `${runner}/${language}: the command alone is not the test list`);
         assert.match(refused.stderr, /test list/u, `${runner}/${language}: the refusal names the missing test list`);
+        assert.match(refused.stderr, /issue the IDENTICAL wait command again at once, in the same turn/u, `${runner}/${language}: the refusal says to re-issue the wait at once (C72 W1-E1)`);
         assert.match(attempt(runner, [shape[runner](`${purpose}\n${command}`)])?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, `${runner}/${language}: without the start path and the criterion ids`);
         assert.equal(attempt(runner, [shape[runner](complete)]), null, `${runner}/${language}: the command and the whole test list in one visible message (the guard's purpose pattern equals the card text)`);
         assert.match(attempt(runner, [shape[runner](complete.replace(purpose, "Please sign."))])?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, `${runner}/${language}: the purpose sentence is part of the test list`);

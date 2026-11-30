@@ -142,6 +142,16 @@
             "timeout": 30
           }
         ]
+      },
+      {
+        "$comment": "Proof-wait stop check (C72 W1-E1, PO tile B10; D1 'the agent does not notice my signature'). Blocks a stop ONCE per pending proof when the transcript shows a signing command in assistant text and no proof-wait for that proof was started after it, so a turn cannot end with a signature pending and no wait running. A second stop (stop_hook_active, or the once-marker) passes: it never traps the session. Claude only; fail-open.",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/proof-wait-stop-check.mjs\"",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "SessionStart": [

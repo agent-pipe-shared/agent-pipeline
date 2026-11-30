@@ -8,7 +8,7 @@ import { PASSIVE_READ_CREDENTIAL_ROOTS } from "../passive-read-policy.mjs";
 import { HUMAN_PO_SIGNING_COMMANDS } from "../po-human-approval-commands-core.mjs";
 import { isBoundedReadOnlyPipeline, parseGuardCommand } from "../guard-command-grammar-core.mjs";
 import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, CLAUDE_BASH_SHELL_DIALECT_PLATFORM, PIPELINE_STATE_SCRIPT, PO_APPROVAL_GATE_SCRIPT, PO_HUMAN_APPROVAL_SCRIPT, PROOF_WAIT_SCRIPT } from "./constants.mjs";
-import { isProofSubjectSha256, observeProofFile, proofReferenceKind } from "../signed-proof-wait.mjs";
+import { isProofSubjectSha256, normalizeProofReference, observeProofFile, proofReferenceKind, proofReferenceProblem } from "../signed-proof-wait.mjs";
 import { commandPath, isShellExternalPathToken, pathInside, pipelineSourceRoot } from "./path-containment.mjs";
 import { isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isBoundedReadOnlyAndChain, isReadOnlyDiagnosticCommand, isReadOnlyDiagnosticCommandWithTrailingStderrRedirect, simpleWords } from "./shell-grammar.mjs";
 import { verdict } from "./verdict.mjs";
@@ -32,8 +32,8 @@ export function externalPoSigningOnly() {
 // C20 separator sweep: the script word and `--repo-root` are compared through the shared native-path equivalence
 // (lib/path-spelling.mjs: exact on Linux; separator / drive-letter case / MSYS on win32; NFC and measured case on darwin).
 // For the human-signing detection below this makes the protection catch every spelling, not only the canonical one.
-function poApprovalArgs(command, root, scriptPath) {
-  const words = simpleWords(command, root);
+function poApprovalArgs(command, root, scriptPath, options = {}) {
+  const words = simpleWords(command, root, options);
   if (!words || words.length < 3) return null;
   if (!sameNativePath(words[1], scriptPath) && !sameNativePath(resolve(root, words[1]), scriptPath)) return null;
   return words.slice(2).map((value) => (sameNativePath(value, root) ? root : value));
@@ -98,17 +98,23 @@ const CRITICAL_PROOF_KIND = /^critical-([a-z0-9-]+)-proof-/u;
 function parseProofWaitCommandTarget(command, root, toolName) {
   if (typeof command !== "string") return null;
   const body = toolName === "PowerShell" ? command.replace(/^\s*&\s+/u, "") : command;
-  const args = poApprovalArgs(body, root, PROOF_WAIT_SCRIPT);
+  // PowerShell reads a backslash literally on every host; the POSIX dialect would drop it from `scratch\x-proof-1.json` (C72 W1-E1).
+  const args = poApprovalArgs(body, root, PROOF_WAIT_SCRIPT, toolName === "PowerShell" ? { platform: "win32" } : {});
   if (!args || (args.length === 1 && (args[0] === "--help" || args[0] === "-h"))) return null;
   let proofPath = null;
   let subjectSha256 = null;
+  let hasRoot = false;
   for (let index = 0; index < args.length; index += 1) {
     if (args[index] === "--proof" && typeof args[index + 1] === "string") { proofPath = args[++index]; continue; }
     if (args[index] === "--subject" && typeof args[index + 1] === "string") { subjectSha256 = args[++index]; continue; }
+    if (args[index] === "--root" && typeof args[index + 1] === "string") { hasRoot = true; index += 1; }
   }
-  if (proofPath === null || proofReferenceKind(proofPath) === null) return null;
+  // C72 W1-E1 (B10, Windows): a backslash is a separator, so a Windows proof path is judged like its forward-slash spelling instead of being skipped silently.
+  if (proofPath !== null) proofPath = normalizeProofReference(proofPath);
+  if (proofPath === null) return null;
   if (subjectSha256 !== null && !isProofSubjectSha256(subjectSha256)) return null;
-  return { proofPath, subjectSha256 };
+  // A --proof value that is no proof reference is no longer skipped: the POSIX dialect drops the backslash of a Windows path, so the shell would hand the script a spelling this guard never judged (refused below, with the reason named).
+  return { proofPath, subjectSha256, hasRoot, problem: proofReferenceProblem(proofPath) };
 }
 
 function readTranscriptTailUtf8(filePath) {
@@ -288,6 +294,23 @@ export function claudeProofWaitVisibilityRefusal({ input, command, root, toolNam
   if (!["claude", "codex", "antigravity"].includes(runner) || (toolName !== "Bash" && toolName !== "PowerShell")) return null;
   const target = parseProofWaitCommandTarget(command, root, toolName);
   if (target === null) return null;
+  // C72 W1-E1 (B10): proof-wait.mjs requires --root; without it the wait fails only in the background output, where nobody reads it. Refuse it here, with the missing flag named.
+  if (!target.hasRoot) {
+    return verdict(
+      2,
+      "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-ROOT-MISSING: "
+        + `the proof-wait.mjs command for ${target.proofPath} has no --root flag, and proof-wait.mjs requires it (--root <project> --proof <proof>).\n`
+        + "Repair: issue the wait again with --root set to the project root, copied unchanged from the wait command the signing step printed (awaitSignature.waitAction / signAndWaitPair).\n",
+    );
+  }
+  if (target.problem !== null) {
+    return verdict(
+      2,
+      "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-PROOF-UNREADABLE: "
+        + `the --proof value of this proof-wait.mjs command is not a proof reference: ${target.proofPath} (${target.problem}).\n`
+        + "Repair: pass the proofPath the signing step printed, unchanged and spelled with forward slashes (scratch/<name>.json, or an absolute proof-<64 hex>.json); a backslash path is dropped or altered by the shell before the guard and the script read it.\n",
+    );
+  }
   const tokens = mergedTestListTokens(root, target.proofPath);
   if (runner !== "claude" && tokens === null) return null;
   if (observeProofFile(root, target.proofPath, target.subjectSha256).state === "present") return null;
@@ -302,7 +325,8 @@ export function claudeProofWaitVisibilityRefusal({ input, command, root, toolNam
         + `cannot wait for ${target.proofPath} because the PO's signing command ${tokens === null ? "" : "and the test list "}has not been printed in your visible assistant chat text yet.\n`
         + `Looked for (and re-read the transcript for about 600 ms): ${signingTokenLookedFor(target.proofPath)}${tokens === null ? "" : `, together with the test list of this acceptance in the same message: ${tokens.start === null ? "the how-to-start path" : `the start path ${tokens.start}`}, every acceptance-criterion id (${tokens.ids.join(", ")}) and the purpose line "${tokens.purpose === null ? "Signing means ..." : tokens.purpose.source.replace(/\\/gu, "")}"`}.\n`
         + "The PO sees only your own chat message text, never tool outputs, JSON fields, thinking blocks, or background jobs.\n"
-        + "Repair: print the complete poNow sentence INCLUDING the full copy-safe po-human-approval.mjs signing command block verbatim in your visible chat reply (never say 'run the command above'), then start proof-wait.mjs with run_in_background: true, then write the same poNow sentence, including its command lines, once more as the final text of the message with no tool call after it, and end your turn (that second copy is the only permitted repeat).\n",
+        // C72 W1-E1 (B10, D1): this refusal used to lead to an end of turn without a running wait ("type 'signed'"); it now ends in the wait, issued again at once.
+        + "Repair: put the exact signing command in your reply text now: the complete poNow sentence INCLUDING the full copy-safe po-human-approval.mjs signing command block verbatim in your visible chat reply (never say 'run the command above'), then issue the IDENTICAL wait command again at once, in the same turn, before ending it (this exact proof-wait.mjs call with run_in_background: true; do not change it), then write the same poNow sentence, including its command lines, once more as the final text of the message with no tool call after it (that second copy is the only permitted repeat); never end the turn without a running wait, because the PO must not have to say 'done'.\n",
     );
   }
   if (runner === "claude" && toolName === "Bash" && input?.tool_input?.run_in_background !== true) {
@@ -315,6 +339,58 @@ export function claudeProofWaitVisibilityRefusal({ input, command, root, toolNam
     );
   }
   return null;
+}
+
+// C72 W1-E1 (B10, D1): the reader of the Claude Stop check (hooks/proof-wait-stop-check.mjs). It uses the reader above, so "shown to the PO" means exactly what the wait guard means: a
+// text block of the assistant, never a tool result or a tool_use input. A pending proof is one whose sign-intent command the assistant showed and for which no `proof-wait.mjs --proof <that proof>`
+// call was started after it, no `"status":"proof-present"` result closed it, and no proof file sits on disk. Claude transcripts only; the Codex and Antigravity shapes are not read here.
+// A proof is "shown" (command in text, no wait yet) or "waited" (a wait was started after the showing and was not refused). Showing the same command again after the wait (the sanctioned final repeat of the sentence) keeps "waited";
+// only a `"status":"proof-present"` result closes the ceremony. A wait whose tool result is an error or a guard refusal (the D1 class: refused, then the turn ended) does not count and puts the proof back to "shown".
+// The quote characters allowed between a flag and its value cover the PowerShell rendering (`'--request' '<path>'`) of the copy-safe command, whose text the reader resolves into one line.
+const SIGN_INTENT_REQUEST = /sign-intent\b[^\n]*?--request["']?\s+["']?([^\s"']+)["']?/gu;
+const SIGN_INTENT_DIGEST = /sign-intent\b[^\n]*?--intent-sha256["']?\s+["']?([a-f0-9]{64})["']?/gu;
+const WAIT_PROOF_FLAG = /--proof\s+(?:"([^"]+)"|'([^']+)'|(\S+))/gu;
+const REFUSED_RESULT = /BLOCKED \(guard-|\bGUARD-[A-Z-]+\b/u;
+
+export function pendingSigningWithoutWait(transcriptPath, root) {
+  const tail = typeof transcriptPath === "string" && existsSync(transcriptPath) ? readTranscriptTailUtf8(transcriptPath) : null;
+  if (tail === null) return [];
+  const proofs = new Map();
+  const waitIds = new Map();
+  const nameOf = (reference) => basename(normalizeProofReference(reference));
+  const show = (proofName, proofPath) => { if (proofs.get(proofName)?.state !== "waited") proofs.set(proofName, { proofName, proofPath, state: "shown", waitId: null }); };
+  for (const line of tail.split(/\r?\n/u)) {
+    let record;
+    try { record = JSON.parse(line.trim()); } catch { continue; }
+    if (record?.type === "user") {
+      for (const block of Array.isArray(record.message?.content) ? record.message.content : []) {
+        if (block?.type !== "tool_result") continue;
+        const result = toolResultText(block.content);
+        if (/"status"\s*:\s*"proof-present"/u.test(result)) { for (const name of [...proofs.keys()]) if (result.includes(name)) proofs.delete(name); continue; }
+        const waited = proofs.get(waitIds.get(block.tool_use_id));
+        if (waited !== undefined && waited.waitId === block.tool_use_id && (block.is_error === true || REFUSED_RESULT.test(result))) { waited.state = "shown"; waited.waitId = null; }
+      }
+      continue;
+    }
+    const blocks = record?.type === "assistant" && record.message?.model !== "<synthetic>" && Array.isArray(record.message?.content) ? record.message.content : [];
+    for (const block of blocks) {
+      if (block?.type === "text" && typeof block.text === "string") {
+        const haystack = searchableAssistantText(block.text);
+        if (!haystack.includes("po-human-approval.mjs")) continue;
+        for (const match of haystack.matchAll(SIGN_INTENT_REQUEST)) {
+          const name = nameOf(match[1]);
+          if (/^[A-Za-z0-9._-]*request-[A-Za-z0-9._-]+\.json$/u.test(name)) { const proofName = name.replace("request-", "proof-"); show(proofName, `scratch/${proofName}`); }
+        }
+        for (const match of haystack.matchAll(SIGN_INTENT_DIGEST)) show(`proof-${match[1]}.json`, null);
+      } else if (block?.type === "tool_use" && typeof block.input?.command === "string" && block.input.command.includes("proof-wait.mjs")) {
+        for (const match of block.input.command.matchAll(WAIT_PROOF_FLAG)) {
+          const entry = proofs.get(nameOf(match[1] ?? match[2] ?? match[3]));
+          if (entry !== undefined) { entry.state = "waited"; entry.waitId = block.id ?? null; waitIds.set(block.id, entry.proofName); }
+        }
+      }
+    }
+  }
+  return [...proofs.values()].filter((entry) => entry.state === "shown" && (entry.proofPath === null || observeProofFile(root, entry.proofPath).state !== "present"));
 }
 
 /**

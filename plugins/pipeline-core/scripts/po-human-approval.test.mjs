@@ -1238,8 +1238,12 @@ function c67Root(stateText) {
   return root;
 }
 const c67Wait = (root) => { let tick = 1_700_000_000_000; return c21fWaitForProof({ root, proof: "scratch/x-proof-1.json", timeoutSeconds: 1, now: () => { tick += 600; return tick - 600; }, pause: () => {}, observe: () => ({ state: "absent" }), timeZone: "Europe/Berlin" }).openForPo; };
+// C72 W1-E1 (C33): a presented design request is open only while it is the current presentation of an active feature, so the fixture now carries the active feature, its submission and the presentation's digest of it (the shape the State has while a design approval is pending).
+import { sha256CanonicalJson as c72Sha } from "../lib/plan-spec-state-v2.mjs";
+const C67_SUBMISSION = { schema: "pipeline.plan-submission.v0", note: "c67" };
 const C67_STATE = { schema: "pipeline.state.v0", pendingPushChallenge: { code: "PO-AB12", destination: "refs/heads/main", expiresAt: "2026-11-27T13:30:00.000Z", forCommit: "a".repeat(40), remote: "origin" },
-  planPresentation: { designApprovalRequestPath: `scratch/design-approval-request-${"b".repeat(64)}.json`, presentedAt: "2026-11-27T12:00:00.000Z" } };
+  activeFeature: { id: "f", phase: "design" }, planSubmission: C67_SUBMISSION,
+  planPresentation: { designApprovalRequestPath: `scratch/design-approval-request-${"b".repeat(64)}.json`, presentedAt: "2026-11-27T12:00:00.000Z", submissionSha256: c72Sha(C67_SUBMISSION) } };
 
 test("C67TI2-1: with no other pending decision in the State the summary is today's text and otherPendingRead is false", () => {
   for (const root of [c67Root(undefined), c67Root(JSON.stringify({ schema: "pipeline.state.v0" }))]) {
