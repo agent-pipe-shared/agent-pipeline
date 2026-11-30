@@ -172,6 +172,89 @@ test("C30G-D2: the repair of an unproven gate-definition change orders the clean
   assert.match(gateChangeAcknowledgementRepair(), /commit-pipeline-owned\.mjs --root/u, "the default spelling names the script");
 });
 
+// C72 W4-P3 (B7, GS-16): a modulePairs rewrite of an EXISTING boundary policy by approve-plan is proven by the signed, still-current design approval
+// whose digest it names; the reader of that approval is injected here (the real reader is covered in the approve-plan pin file).
+const DESIGN = { digest: "a".repeat(64), pairs: [{ from: "app", to: "core" }, { from: "core", to: "util" }] };
+const designPairs = (digest, pairs = DESIGN.pairs) => pairs.map(({ from, to }) => ({ from, to, origin: "design-approval", designDigest: digest }));
+const POLICY = { schema: "pipeline.architecture-boundary-policy.v1", lineBound: 1000, excludedPaths: [], exceptions: [{ rule: "unowned-path", path: "tools/x.js", reason: "scratch tool" }] };
+const policyText = (extra = {}, base = POLICY) => `${JSON.stringify({ ...base, ...extra }, null, 2)}\n`;
+function policyChange(after, { before = POLICY, design = DESIGN } = {}) {
+  const r = repo();
+  r.put("architecture/boundary-policy.json", policyText({}, before)); r.commit("feat: boundary baseline", ["architecture/boundary-policy.json"]);
+  r.put("architecture/boundary-policy.json", typeof after === "string" ? after : policyText(after.extra ?? {}, after.base ?? POLICY));
+  const rewritten = r.commit("chore: approve-plan rewrites the policy", ["architecture/boundary-policy.json"]);
+  const result = readback(r, { readActiveDesign: () => design });
+  const change = result.changes.find((entry) => entry.commit === rewritten);
+  return { result, change, r };
+}
+
+test("C72-W4P3 GS-16: the rewrite written by approve-plan is proven by the current design approval whose digest it names, without an override", () => {
+  const { result, change } = policyChange({ extra: { modulePairs: designPairs(DESIGN.digest) } });
+  assert.equal(result.status, "proven");
+  assert.deepEqual(change.proof, { kind: "design-approval", ref: DESIGN.digest, label: null });
+  assert.match(describeGateDefinitionChange(change), /^GS-16 architecture\/boundary-policy\.json changed in [a-f0-9]{12}: design-approval a{16}$/u);
+});
+
+test("C72-W4P3 GS-16: a second design replaces the entries of the first; every other byte of the policy stays", () => {
+  const old = { "modulePairs": designPairs("b".repeat(64), [{ from: "app", to: "util" }]) };
+  const { change } = policyChange({ extra: { modulePairs: designPairs(DESIGN.digest) } }, { before: { ...POLICY, ...old } });
+  assert.equal(change.proof?.kind, "design-approval");
+});
+
+test("C72-W4P3 GS-16: a hand-added pair beside the design's pairs still needs the override", () => {
+  const { change } = policyChange({ extra: { modulePairs: designPairs(DESIGN.digest, [...DESIGN.pairs, { from: "util", to: "app" }]) } });
+  assert.equal(change.proof, null);
+});
+
+test("C72-W4P3 GS-16: a subset of the design's pairs is not exactly the design's pairs", () => {
+  const { change } = policyChange({ extra: { modulePairs: designPairs(DESIGN.digest, DESIGN.pairs.slice(0, 1)) } });
+  assert.equal(change.proof, null);
+});
+
+test("C72-W4P3 GS-16: a removed rule in the same commit as the design's pairs still needs the override", () => {
+  const { change } = policyChange({ base: { ...POLICY, exceptions: [] }, extra: { modulePairs: designPairs(DESIGN.digest) } });
+  assert.equal(change.proof, null);
+});
+
+test("C72-W4P3 GS-16: a widened line bound beside the design's pairs still needs the override", () => {
+  const { change } = policyChange({ base: { ...POLICY, lineBound: 5000 }, extra: { modulePairs: designPairs(DESIGN.digest) } });
+  assert.equal(change.proof, null);
+});
+
+test("C72-W4P3 GS-16: a stale digest (not the current approval's) still needs the override", () => {
+  const { change } = policyChange({ extra: { modulePairs: designPairs("c".repeat(64)) } });
+  assert.equal(change.proof, null);
+});
+
+test("C72-W4P3 GS-16: a revoked or absent approval, an unreadable State and a faulting reader prove nothing", () => {
+  for (const design of [null, {},{ digest: "nope", pairs: DESIGN.pairs }, { digest: DESIGN.digest, pairs: "x" }]) {
+    assert.equal(policyChange({ extra: { modulePairs: designPairs(DESIGN.digest) } }, { design }).change.proof, null, JSON.stringify(design));
+  }
+  const r = repo();
+  r.put("architecture/boundary-policy.json", policyText()); r.commit("feat: boundary baseline", ["architecture/boundary-policy.json"]);
+  r.put("architecture/boundary-policy.json", policyText({ modulePairs: designPairs(DESIGN.digest) })); r.commit("chore: rewrite", ["architecture/boundary-policy.json"]);
+  const faulting = readback(r, { readActiveDesign: () => { throw new Error("State unreadable"); } });
+  assert.equal(faulting.unproven.length, 1);
+  assert.equal(readback(r).unproven.length, 1, "no reader given: the default reader finds no approved design in this repository");
+});
+
+test("C72-W4P3 GS-16: the proof is for a changed policy only: a deletion and a re-creation are not design-approval changes", () => {
+  const r = repo();
+  r.put("architecture/boundary-policy.json", policyText()); r.commit("feat: boundary baseline", ["architecture/boundary-policy.json"]);
+  r.git("rm", "-q", "architecture/boundary-policy.json"); r.git("commit", "-q", "--no-verify", "-m", "chore: drop");
+  r.put("architecture/boundary-policy.json", policyText({ modulePairs: designPairs(DESIGN.digest) })); r.commit("chore: re-create", ["architecture/boundary-policy.json"]);
+  const result = readback(r, { readActiveDesign: () => DESIGN });
+  assert.deepEqual(result.unproven.map((change) => change.change), ["D", "A"]);
+});
+
+test("C72-W4P3 GS-16: the proof is not given to another gate-definition file", () => {
+  const r = repo();
+  r.put("architecture/fitness-model.json", "{\"m\":1}\n"); r.commit("feat: model", ["architecture/fitness-model.json"]);
+  r.put("architecture/fitness-model.json", "{\"m\":1,\"modulePairs\":[]}\n"); const next = r.commit("chore: edit", ["architecture/fitness-model.json"]);
+  const result = readback(r, { readActiveDesign: () => DESIGN });
+  assert.equal(result.changes.find((change) => change.commit === next).proof, null);
+});
+
 test("C30J-J7: the way out of an unproven gate-definition change is derived text: the acknowledgement is the one way, a modified file gets its exact restore, the order hint stays", () => {
   const plain = gateChangeWayOutText();
   assert.match(plain, /the change is committed history[\s\S]*history is never rewritten[\s\S]*a revert is a new change that needs its own proof[\s\S]*the acknowledgement above is the one way the close passes with it/u);

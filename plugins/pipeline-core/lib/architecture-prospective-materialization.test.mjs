@@ -11,6 +11,8 @@ import {acquireContinuityLock, releaseContinuityLock} from '../scripts/pipeline-
 import {createDesignApprovalRequest} from './design-approval-binding.mjs';
 import {inspectEffectiveArchitectureDecisions} from './architecture-effective-decisions.mjs';
 import {canonical} from './po-approval-proof.mjs';
+import {compileDecisionSummary} from './architecture-baseline-core.mjs';
+import {derivePlanLifecycle} from './plan-spec-state-v2.mjs';
 const cases=[];
 const test=(id,name,run)=>cases.push({id,name,run});
 const json=value=>`${JSON.stringify(value,null,2)}\n`;
@@ -205,5 +207,17 @@ test('APM020','a design approved after the longest review chain (one full round 
   const refused=inspectEffectiveArchitectureDecisions({rootDir:f.dir,area:'project'});
   assert.equal(refused.status,'blocked');
   assert.deepEqual(refused.findings.find(entry=>entry.code==='aggregate-design-authority-unverified')?.cause,'DDB-RETENTION-SHAPE',JSON.stringify(refused.findings));
+});
+test('APM021','C72 W4-P3: the shared fixture builds its approved and implementing stages on the current materialization (the ADR outputs approve-plan published and the drafts that stay are in the compiled summary)',()=>{
+  for(const stage of ['approved','implementing']){
+    const f=fxt.makeFixture('signature',{stage});
+    assert(published(f),`${stage}: the chosen ADR outputs are published`);
+    assert(existsSync(join(f.dir,'architecture/design-materialization.json')),`${stage}: materialization wrote its receipt`);
+    const status=derivePlanLifecycle(fxt.state(f)).status;
+    assert.equal(status,stage,`${stage}: the lifecycle the fixture claims`);
+    const sidecars=readdirSync(join(f.dir,'docs/adr')).filter(name=>name.endsWith('.json')).length;
+    assert(sidecars>=3,`${stage}: the accepted ADR, its superseded predecessor and the kept draft sidecars`);
+    assert.equal(compileDecisionSummary(f.dir,{now:fxt.AT}).count,sidecars,`${stage}: the compiled summary counts every sidecar of docs/adr`);
+  }
 });
 registerTestCaseCompletion({cases,fd:3,maxBytes:8192});

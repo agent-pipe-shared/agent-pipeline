@@ -17,6 +17,9 @@ import * as continuity from "../architecture-decision-continuity.mjs";
 import { inspectArchitectureDesign } from "../architecture-design.mjs";
 import { validatePoGateAuthorityForRepository } from "../po-gate-authority.mjs";
 import { readOpenDecisionsForPo } from "../signed-proof-wait.mjs";
+import { planPromotedDraftRetirement, retirePromotedDrafts } from "../close-retires-promoted-drafts.mjs";
+import { readEffectiveDesignArchitectureAuthority } from "../design-decision-bindings.mjs";
+import { gateDefinitionChangeReadback } from "../gate-definition-changes.mjs";
 
 const approveArgv = (f) => ["approve-plan", "--by", "synthetic-po", "--design-approval-request", f.requestPath];
 const refuse = (f, argv, deps = {}) => {
@@ -224,6 +227,51 @@ test("C68: the chosen draft pair is a signed source: approve-plan keeps it, and 
   const refused = fxt.invoke(f, ["materialize-architecture"]);
   assert.notEqual(refused.status, 0);
   assert.match(refused.text, /DDB-SOURCE-UNAVAILABLE/u);
+});
+
+// C72 W4-P3 (C68): the real approved design lists its own promoted pair; the close removes it only when the accepted ADR exists.
+test("C68 close: the approved design lists its promoted draft pair, the accepted ADR gates the removal, and the retained authority of the closed feature still reads the drafts (blocker for the wiring)", () => {
+  const f = fxt.makeFixture("signature", { stage: "approved" });
+  const drafts = [row(f).proposedMarkdown.path, row(f).proposedSidecar.path].sort();
+  const plan = planPromotedDraftRetirement({ rootDir: f.dir });
+  assert.equal(plan.ok, true, JSON.stringify(plan));
+  assert.deepEqual(plan.remove, drafts);
+  const accepted = join(f.dir, row(f).outputs.markdown.path), keep = readFileSync(accepted);
+  rmSync(accepted);
+  const refused = planPromotedDraftRetirement({ rootDir: f.dir });
+  assert.deepEqual([refused.ok, refused.code, refused.path], [false, "CLOSE-DRAFT-ACCEPTED-ADR-MISSING", row(f).proposedMarkdown.path]);
+  for (const path of drafts) assert(existsSync(join(f.dir, path)), `${path} stays while its accepted ADR is missing`);
+  writeFileSync(accepted, keep);
+  assert.deepEqual(retirePromotedDrafts({ rootDir: f.dir, plan: planPromotedDraftRetirement({ rootDir: f.dir }) }), drafts);
+  for (const path of drafts) assert(!existsSync(join(f.dir, path)), path);
+  // The close writes the State first and removes the pair after: with the feature closed (activeFeature and the plan approval gone) the design no longer reads its drafts.
+  const statePath = join(f.dir, fxt.stateRelative(f)), open = JSON.parse(readFileSync(statePath, "utf8"));
+  const { activeFeature, planApproval, planApproved, ...rest } = open;
+  writeFileSync(statePath, `${JSON.stringify({ ...rest, planApproved: false, closedFeatures: [{ id: activeFeature.id, planPath: activeFeature.planPath, phaseAtClose: activeFeature.phase ?? null, closedAt: fxt.AT, closedBy: "synthetic-po", forCommit: null }] }, null, 2)}\n`);
+  // MEASURED BLOCKER, pinned so the wiring slice meets the evidence: the retained reference of a materialized approval re-reads the request's signed sources (design-decision-bindings.mjs
+  // retainedArchitecture -> verifyBasis -> readSources), the draft pair included, for as long as the reference exists. With the feature closed and the pair removed the effective authority is
+  // refused. Wiring the removal into close-feature needs that reader to stop requiring a retired draft first (or the pair to be retained elsewhere); until then this assertion must stay as is.
+  const effective = readEffectiveDesignArchitectureAuthority({ rootDir: f.dir });
+  assert.equal(effective.ok, false);
+  assert.equal(effective.code, "DDB-SOURCE-UNAVAILABLE");
+  assert.match(effective.path, /docs\/adr\/draft-method-egm\.json$/u);
+});
+
+// C72 W4-P3 (GS-16): the REAL reader of the approved design (no injection) proves a rewrite of the policy, and an approval that is no longer current proves nothing.
+test("GS-16 design-approval proof with the real approved design: the receipt's digest proves the rewrite, a drifted PRD takes the approval away", () => {
+  const f = fxt.makeFixture("signature", { stage: "approved" });
+  const stale = [{ from: "unit", to: "unit", origin: "design-approval", designDigest: "d".repeat(64) }];
+  const policy = { schema: "pipeline.architecture-boundary-policy.v1", lineBound: 1000, excludedPaths: [], exceptions: [] };
+  fxt.writeJson(f, "architecture/boundary-policy.json", { ...policy, modulePairs: stale });
+  fxt.git(f, "add", "--", "architecture/boundary-policy.json"); fxt.git(f, "commit", "-q", "-m", "test(agd): boundary policy of an earlier design\n\nDispatch: stage-0 (elephant)\nAI-Assisted: true");
+  fxt.writeJson(f, "architecture/boundary-policy.json", policy); // the design declares no dependency: approve-plan's write drops the earlier entries
+  fxt.git(f, "add", "--", "architecture/boundary-policy.json"); fxt.git(f, "commit", "-q", "-m", "test(agd): approve-plan rewrites the policy\n\nDispatch: stage-0 (elephant)\nAI-Assisted: true");
+  const readback = () => gateDefinitionChangeReadback({ rootDir: f.dir, featureId: "e2e", commonDir: join(f.dir, ".git"), readOverrides: () => [], readConfigureVerify: () => [], readAcks: () => [] });
+  const proven = readback().changes.filter((change) => change.ruleId === "GS-16").at(-1);
+  assert.equal(proven.proof?.kind, "design-approval", JSON.stringify(proven));
+  assert.equal(proven.proof.ref, fxt.json(f, "architecture/design-materialization.json").designSha256, "the digest is the one the materialization receipt calls designSha256");
+  writeFileSync(join(f.dir, fxt.PLAN), `${fxt.bytes(f, fxt.PLAN)}\nDrift.\n`);
+  assert.equal(readback().changes.filter((change) => change.ruleId === "GS-16").at(-1).proof, null, "the approval no longer binds the PRD bytes: the override is needed again");
 });
 
 // C72 W3-P2 (C33): the State holds ONE presentation, so a request an earlier presentation made is never listed; the one current request is listed until it is booked by approve-plan.

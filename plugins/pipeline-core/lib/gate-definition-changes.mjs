@@ -14,6 +14,8 @@
  *   first-appearance        no ancestor of the commit names the path (the commit adds it); free by PO decision
  *   trust-anchor-bootstrap  GS-2 only: the exact no-anchor -> one-anchor upgrade the pre-commit hook admits
  *   materialization         GS-17 only: the committed architecture/design-materialization.json of that commit names the blob
+ *   design-approval         GS-16 only (C72 W4-P3): a change of an existing boundary policy that is exactly the `modulePairs` the current signed design approval
+ *                           derives and names by digest (see designApprovalDigest); no label
  *   verify-replacement      GS-10/GS-11 only (ADR-0100): such a record that carries a `replacement` member whose approval of kind
  *                           replace-verify-command is in this device's store; no label when signed, "chat-attributed, not signed" else
  *   configure-verify        GS-10/GS-11 only: this device's ready configure-verify transition record for that parent and those bytes;
@@ -32,6 +34,8 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { resolveAuthorityArtifactPath } from "./project-authority-read.mjs";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { MODULE_PAIR_ORIGIN, activeApprovedDesign } from "./architecture-boundary-module-pairs.mjs";
 import { GATE_STRENGTH_FIELD_EXEMPTIONS, GATE_STRENGTH_PATHS, changedGateStrengthDottedPaths } from "./guard-gate-strength-core.mjs";
 import { featureRangeBase } from "./close-commit-split.mjs";
 import { GATE_CHANGE_ACKNOWLEDGEMENT_KIND, VERIFY_REPLACEMENT_KIND } from "./critical-action-approval-request.mjs";
@@ -237,8 +241,37 @@ export function isApprovedVerifyReplacementCalibrationChange({ rootDir, fromComm
   } catch { return false; }
 }
 
+const jsonObjectAt = (git, commit, path) => {
+  const bytes = blobAt(git, commit, path);
+  try { const value = bytes === null ? null : JSON.parse(bytes.toString("utf8")); return object(value) ? value : null; } catch { return null; }
+};
+
 /**
- * The proof of one change, or null. `context`: { git, overrides, configureVerify, acknowledgements } (see `gateDefinitionChangeReadback`).
+ * C72 W4-P3 (B7): the design digest a GS-16 change is proven by, or null. approve-plan writes the dependencies the signed design declares into
+ * `modulePairs` of an existing boundary policy (lib/architecture-boundary-module-pairs.mjs designApprovalPolicyTarget). The change is admitted only
+ * when, against its parent, EVERY other member of the policy is unchanged and the resulting `modulePairs` are exactly the entries that writer
+ * derives from the CURRENT approved design: the earlier entries not written by a design approval, then one entry per pair the design declares,
+ * each carrying that design's digest. A hand-added pair, a removed rule, a stale digest or an approval that is no longer current (no reader
+ * answer, an unreadable State, a revoked approval) is not admitted and keeps the human-guard override. The reader is `context.activeDesign()`;
+ * nothing here reads or writes the State.
+ */
+function designApprovalDigest(git, change, context) {
+  let active = null;
+  try { active = typeof context.activeDesign === "function" ? context.activeDesign() : null; } catch { return null; }
+  if (!object(active) || typeof active.digest !== "string" || !/^[a-f0-9]{64}$/u.test(active.digest) || !Array.isArray(active.pairs)
+    || !active.pairs.every((pair) => object(pair) && typeof pair.from === "string" && typeof pair.to === "string")) return null;
+  const before = jsonObjectAt(git, change.parent, change.path); const after = jsonObjectAt(git, change.commit, change.path);
+  if (before === null || after === null) return null;
+  const { modulePairs: beforePairs, ...beforeRest } = before; const { modulePairs: afterPairs, ...afterRest } = after;
+  if (!isDeepStrictEqual(beforeRest, afterRest) || !(beforePairs === undefined || Array.isArray(beforePairs))) return null;
+  const expected = [...(beforePairs ?? []).filter((entry) => entry?.origin !== MODULE_PAIR_ORIGIN),
+    ...active.pairs.map(({ from, to }) => ({ from, to, origin: MODULE_PAIR_ORIGIN, designDigest: active.digest }))];
+  const exact = expected.length === 0 ? afterPairs === undefined : isDeepStrictEqual(afterPairs, expected);
+  return exact ? active.digest : null;
+}
+
+/**
+ * The proof of one change, or null. `context`: { git, overrides, configureVerify, acknowledgements, activeDesign } (see `gateDefinitionChangeReadback`).
  */
 export function deriveGateChangeProof(change, context) {
   const { git } = context;
@@ -253,6 +286,10 @@ export function deriveGateChangeProof(change, context) {
     if (object(value) && Array.isArray(value.targets) && value.targets.some((target) => target?.path === change.path && target?.sha256 === change.blobSha256)) {
       return { kind: "materialization", ref: typeof value.designSha256 === "string" ? value.designSha256 : null, label: null };
     }
+  }
+  if (change.ruleId === "GS-16" && change.change === "M" && change.parent !== null && change.blobSha256 !== null) {
+    const designDigest = designApprovalDigest(git, change, context);
+    if (designDigest !== null) return { kind: "design-approval", ref: designDigest, label: null };
   }
   if ((change.ruleId === "GS-10" || change.ruleId === "GS-11") && change.blobSha256 !== null) {
     const record = context.configureVerify.find((entry) => entry.head === change.parent && entry.entries.some((item) => item?.path === change.path && item?.afterSha256 === change.blobSha256));
@@ -296,11 +333,14 @@ function readAcknowledgements(commonDir, featureId) {
  * head, changes: [{ ...change, proof }], unproven: [change] }`. `excludeAcknowledgements` builds the list an acknowledgement must name.
  */
 export function gateDefinitionChangeReadback({ rootDir, featureId, commonDir, head = "HEAD", runGit = null, excludeAcknowledgements = false, specDirectory = null,
-  readOverrides = readConsumedOverrideCapabilities, readConfigureVerify = readConfigureVerifyReady, readAcks = readAcknowledgements } = {}) {
+  readOverrides = readConsumedOverrideCapabilities, readConfigureVerify = readConfigureVerifyReady, readAcks = readAcknowledgements, readActiveDesign = activeApprovedDesign } = {}) {
   const git = runGit ?? gitRunner(rootDir);
   const listed = listGateDefinitionChanges({ rootDir, featureId, head, runGit: git, specDirectory });
   if (listed.status !== "listed") return Object.freeze({ schema: GATE_DEFINITION_CHANGES_SCHEMA, status: "unavailable", reason: listed.reason, changes: [], unproven: [] });
-  const context = { git, overrides: listed.changes.length === 0 ? [] : readOverrides({ commonDir }),
+  // C72 W4-P3: read once and only when a GS-16 rewrite needs it (the State is not touched for a range without one).
+  let designRead = false; let design = null;
+  const context = { git, activeDesign: () => { if (!designRead) { designRead = true; try { design = readActiveDesign(rootDir); } catch { design = null; } } return design; },
+    overrides: listed.changes.length === 0 ? [] : readOverrides({ commonDir }),
     configureVerify: listed.changes.length === 0 ? [] : readConfigureVerify(commonDir),
     acknowledgements: excludeAcknowledgements || listed.changes.length === 0 ? [] : readAcks(commonDir, featureId) };
   const changes = listed.changes.map((change) => Object.freeze({ ...change, proof: deriveGateChangeProof(change, context) }));

@@ -152,7 +152,9 @@ export function makeFixture(mode='signature',{trackedState=false,stage='implemen
   must(f,['approve-plan','--by','synthetic-po','--design-approval-request',f.requestPath]);
   assert.equal(state(f).planApproval.schema,'pipeline.plan-approval.v9');f.retained=structuredClone(state(f).planApproval.acceptedContract);
   if(stage==='approved-unmaterialized')return finishStage(f,stage);
-  must(f,['materialize-architecture']);const compiled=compileDecisionSummary(f.dir,{now:AT});assert.equal(compiled.count,0);assert.equal(compiled.authorityStatus,'source-validated');
+  must(f,['materialize-architecture']);const compiled=compileDecisionSummary(f.dir,{now:AT});
+  // C72 W4-P3: approve-plan now publishes the chosen ADR outputs (W2-P), and the draft pair stays as a signed source (C68), so the summary counts every sidecar of docs/adr, not zero.
+  assert.equal(compiled.count,readdirSync(join(f.dir,'docs/adr')).filter(name=>name.endsWith('.json')).length);assert.equal(compiled.authorityStatus,'source-validated');
   const artifact=(kind,path,authority,mutability,retention)=>({class:kind,path,sha256:hash(bytes(f,path)),authority,mutability,retention});
   // Synthetic project input, then the actual topology validator registers its real envelope.
   writeJson(f,'specs/e2e/lifecycle.json',{schema:'pipeline.feature-package.v1',feature:{id:'e2e',rigor:2},state:'approved',artifacts:[artifact('prd',PLAN,true,'mutable','active'),artifact('spec',SPEC,true,'mutable','active'),artifact('acceptance','specs/e2e/acceptance.md',true,'mutable','active'),artifact('result','specs/e2e/result.md',true,'mutable','active'),artifact('candidate-evidence',f.retained.path,false,'immutable','retain')],candidate:structuredClone(f.request.approvalIntent.value.candidate),supersedes:null});
