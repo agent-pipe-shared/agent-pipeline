@@ -1,0 +1,45 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c74-w9 --test-timeout=300000 plugins/pipeline-core/lib/native-goldfish-host-parallel-stops.test.mjs
+label: red
+exitCode: 0
+head: a15c7de51181aae837556d2056a94376f487cb6a
+tree: 17625ccff925cf8026eadbaf39106703f0e1931a
+dirty: false
+--- stdout ---
+✖ NGPS5 C74 N1: a record published into the native namespace is never seen half-made by a concurrent scan (no domain-private-ownership refusal from a transient second link or a visible temporary), no concurrent suite copies needed (1499.181765ms)
+✖ NGPS7 C74 W9: a stop that fails between its private observation and the release stage leaves an early-phase release-pending marker, and the next stop heals the drift (no drift, no armed member, no marker left) (3279.789461ms)
+✖ NGPS8 C74 W9: an early-phase marker whose record was never written is not finished (the marker stays, the finisher says why); a live stop's marker is never finishable in any phase (3250.43545ms)
+✖ failing tests:
+✖ NGPS5 C74 N1: a record published into the native namespace is never seen half-made by a concurrent scan (no domain-private-ownership refusal from a transient second link or a visible temporary), no concurrent suite copies needed (1499.181765ms)
+✖ NGPS7 C74 W9: a stop that fails between its private observation and the release stage leaves an early-phase release-pending marker, and the next stop heals the drift (no drift, no armed member, no marker left) (3279.789461ms)
+✖ NGPS8 C74 W9: an early-phase marker whose record was never written is not finished (the marker stays, the finisher says why); a live stop's marker is never finishable in any phase (3250.43545ms)
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+ℹ Error: A resource generated asynchronous activity after the test ended. This activity created the error "AssertionError [ERR_ASSERTION]: the early failure left a marker, as a failure inside the release does
+  AssertionError [ERR_ASSERTION]: a record with a transient second link (the instant between the link and the removal of the temp) is read again, not refused as domain-private-ownership
+  + actual - expected
+  + 'domain-private-ownership'
+  - 'ok'
+    actual: 'domain-private-ownership',
+    expected: 'ok',
+  AssertionError [ERR_ASSERTION]: the early failure left a marker, as a failure inside the release does
+    actual: 0,
+    expected: 1,
+  AssertionError [ERR_ASSERTION]: the early failure left a marker
+    actual: 0,
+    expected: 1,
+ℹ tests 10
+ℹ pass 7
+ℹ fail 3
+ℹ skipped 0
+exit 1
+
+--- stderr ---
