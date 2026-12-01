@@ -4482,3 +4482,60 @@ test("C73 G3 (item 8): the remoteSetup line names the whole push set-up chain in
   assert.match(remoteSetup.next, /git remote add[\s\S]*repository-mode-promote\.mjs[\s\S]*own commit[\s\S]*security-scan[\s\S]*push-init[\s\S]*docs\/push-release-flow\.md/u, remoteSetup.next);
 });
 
+import { telemetryRunFacts as w4bTelemetryRun } from "./finish-feature-support.mjs";
+test("C74 W4b C47: the close fills its telemetry facts from the usage ledger when it is readable (through the exported core) and keeps the stated reason when it is not", () => {
+  const digest = { status: "available", summary: { recordCount: 3, toolCallCount: 7, toolsByName: {}, refusalsByCode: {}, firstTimestamp: "2026-09-01T09:00:00.000Z", lastTimestamp: "2026-09-01T09:00:10.000Z", completeness: "complete", incompleteReasons: [], usage: { status: "unavailable" }, childSessions: [] }, records: [] };
+  const audit = (options) => (options.sessionId === undefined ? { status: "available", runner: "claude", total: 1, sessions: [{ sessionId: "s1" }] } : digest);
+  const facts = w4bTelemetryRun("/work", { audit, env: {} });
+  assert.equal(facts.runner, "claude");
+  assert.equal(facts.sessions, 1);
+  assert.equal(facts.toolCalls, 7);
+  assert.equal(facts.completeness, "complete");
+  assert.equal(w4bTelemetryRun("/work", { audit: () => ({ status: "unavailable", reason: "no-sessions-directory" }), env: {} }), null, "an unreadable ledger fills nothing");
+  assert.equal(w4bTelemetryRun("/work", { audit: (options) => (options.sessionId === undefined ? { status: "available", runner: "claude", total: 0, sessions: [] } : digest), env: {} }), null, "a ledger with no session fills nothing");
+  const f = oneShotFixture();
+  try {
+    const filled = oneShotClose(f.input, { runCommand: f.runner, telemetryRunFn: () => facts });
+    assert.equal(filled.status, "commit-required", JSON.stringify(filled).slice(0, 300));
+    assert.deepEqual(filled.telemetryRun, facts, "the result carries the ledger's run facts");
+    assert.match(filled.telemetryEmpty, /telemetry\/costs\.md/u, "the file-hash reason stays: no costs.md was hashed");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+  const g = oneShotFixture();
+  try {
+    const plain = oneShotClose(g.input, { runCommand: g.runner, telemetryRunFn: () => null });
+    assert.equal(Object.hasOwn(plain, "telemetryRun"), false);
+    assert.match(plain.telemetryEmpty, /usage-ledger\.mjs/u, "the stated reason is kept when the ledger is not readable");
+  } finally { rmSync(g.root, { recursive: true, force: true }); }
+});
+
+test("C74 W4b F:127: the close names the configured push target and the exact push-chain command, read from local git configuration with no network probe", async () => {
+  const { readPushTargetFacts } = await import("../lib/finish-feature-close-messages.mjs");
+  const calls = [];
+  const git = (table) => (args) => { calls.push(args.join(" ")); return table[args.join(" ")] ?? null; };
+  const upstream = readPushTargetFacts({ root: "/work", rawGit: git({ "symbolic-ref --short -q HEAD": "feat/x", "config --get branch.feat/x.remote": "upstream", "config --get branch.feat/x.merge": "refs/heads/feat/x", remote: "origin\nupstream" }) });
+  assert.equal(upstream.status, "configured");
+  assert.equal(upstream.remote, "upstream");
+  assert.equal(upstream.destination, "refs/heads/feat/x");
+  assert.match(upstream.command, /^node <plugin-root>\/scripts\/push-init\.mjs --root \/work --by <name> --remote upstream --destination refs\/heads\/feat\/x$/u);
+  assert.match(upstream.probes, /none/u);
+  assert.equal(calls.some((call) => /ls-remote|^gh |--help/u.test(call)), false, calls.join(" | "));
+  const sole = readPushTargetFacts({ root: "/work", by: "APS", rawGit: git({ "symbolic-ref --short -q HEAD": "main", remote: "publish" }) });
+  assert.equal(sole.remote, "publish");
+  assert.equal(sole.destination, "refs/heads/main");
+  assert.match(sole.command, /--by APS /u);
+  const many = readPushTargetFacts({ root: "/work", rawGit: git({ "symbolic-ref --short -q HEAD": "main", remote: "a\nb" }) });
+  assert.equal(many.status, "unconfigured");
+  assert.deepEqual(many.remotes, ["a", "b"]);
+  assert.equal(readPushTargetFacts({ root: "/work", rawGit: git({}) }).status, "unconfigured");
+  const f = closedLocalFixture();
+  try {
+    assert.equal(Object.hasOwn(oneShotClose(f.resumed, { runCommand: f.runner }), "pushTarget"), false, "no remote: nothing to name");
+    f.git("remote", "add", "publish", "https://example.invalid/x.git");
+    const done = oneShotClose(f.resumed, { runCommand: f.runner });
+    assert.equal(done.status, "closed-local", JSON.stringify(done).slice(0, 300));
+    assert.equal(done.pushTarget.remote, "publish");
+    assert.match(done.pushTarget.command, /push-init\.mjs --root \S+ --by \S+ --remote publish --destination refs\/heads\/\S+$/u);
+    assert.match(done.message, /push target publish/u);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+

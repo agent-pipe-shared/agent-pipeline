@@ -795,7 +795,22 @@ check("C72 W4-RT3 progress: the registry part keeps the typed note of a lock-fre
   assert.deepEqual(observed, { status: "observed", active: [{ itemId: "AC-1", dispatchId: "S-1", phase: "active", checkpoint: null }] });
 });
 
-assert.equal(cases.length, 46,"the complete CLI corpus must be registered before execution begins");
+// C74 W4b (C26/C42, AC-264 closest accepted criterion): the progress readback of C72 W3-R1 already answers a running slice; a slice whose finish the ledger recorded is no longer listed as running.
+check("C74 W4b progress: a finished slice leaves the running list while a still running one keeps its last log entry", () => {
+  const dir = sandbox();
+  writeQueue(dir, [slice("A", ["a.mjs"]), slice("B", ["b.mjs"])]);
+  const common = join(dir, "git-common");
+  for (const id of ["A", "B"]) appendEvent(common, "claude", "sess-1", { type: "launch", sliceId: id, agentType: "goldfish-implementor", model: "m", writeScopeHash: "a".repeat(64), commitMode: "diff-only", at: "2026-10-05T10:00:00.000Z" });
+  appendEvent(common, "claude", "sess-1", { type: "finish", sliceId: "A", how: "record", at: "2026-10-05T10:30:00.000Z" });
+  mkdirSync(join(dir, "evidence"), { recursive: true });
+  writeFileSync(join(dir, "evidence", "dispatch-record-B.json"), `${JSON.stringify({ taskId: "B", outcome: "in-progress", log: [{ phase: "verify", toolUseCount: 90 }] })}\n`);
+  const result = cli(dir, ["progress", "--queue", REL, "--now", NOW, ...ledgerArgs(dir)]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(result.json.running.map((row) => row.sliceId), ["B"], "A finished, B runs");
+  assert.deepEqual(result.json.running[0].lastLog, { phase: "verify", toolUseCount: 90 });
+});
+
+assert.equal(cases.length, 47,"the complete CLI corpus must be registered before execution begins");
 process.on("exit", () => {
   for (const dir of sandboxes) rmSync(dir, { recursive: true, force: true });
 });

@@ -1972,3 +1972,31 @@ test("C33b F6: push-init refuses local-only or mismatched-remote v1 security-lat
     assert.equal(matching.outcome, "signature-required");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("C74 W4b F:127: --target answers the push target from the repository's own configuration (one local read, no network probe) and prints the exact push-init command", () => {
+  const parsed = parseArgs(["--target", "--root", "/work"]);
+  assert.equal(parsed.target, true);
+  assert.equal(parsed.error, undefined, "--target needs only --root: remote and destination are what it answers");
+  assert.match(parseArgs(["--target"]).error, /--root is required/u);
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "push-init-target-")));
+  try {
+    const git = (...args) => spawnSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { encoding: "utf8" });
+    git("init", "-q", "-b", "feat/x");
+    const printed = [];
+    const none = main(["--target", "--root", root], { write: (text) => printed.push(text) });
+    assert.equal(none, 1, "no remote configured: not ready");
+    assert.equal(JSON.parse(printed.join("")).status, "unconfigured");
+    git("remote", "add", "upstream", "https://example.invalid/x.git");
+    git("config", "branch.feat/x.remote", "upstream");
+    git("config", "branch.feat/x.merge", "refs/heads/feat/x");
+    const out = [];
+    const code = main(["--target", "--root", root, "--by", "APS"], { write: (text) => out.push(text) });
+    assert.equal(code, 0);
+    const answer = JSON.parse(out.join(""));
+    assert.equal(answer.status, "configured");
+    assert.equal(answer.remote, "upstream");
+    assert.equal(answer.destination, "refs/heads/feat/x");
+    assert.equal(answer.command, `node <plugin-root>/scripts/push-init.mjs --root ${root} --by APS --remote upstream --destination refs/heads/feat/x`);
+    assert.match(answer.probes, /none/u);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

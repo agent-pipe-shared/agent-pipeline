@@ -11,8 +11,8 @@
  * owned paths overlap are serialized by the proposal, so a path in that shared zone is not a crossing). A path no module owns is not a crossing.
  * A module is runnable when every slice it depends on (its dependencies and the modules serialized before it) has an accepted result.
  */
-import { lstatSync, readFileSync } from "node:fs";
-import { isAbsolute, relative, resolve } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
 
 import { architectureDesignFailureCode, isDocumentOwnedPath, isDocumentationOnlyModule, parseArchitectureDesign } from "./architecture-design.mjs";
 import { DOCUMENT_CHECK_PREFIX } from "./native-goldfish-host-return.mjs";
@@ -53,20 +53,40 @@ export function nextModuleSliceId(sliceId, takenIds = [], planSliceIds = []) {
 }
 
 const FURTHER_ATTEMPT_ID = /^(.+)-r([2-9]|[1-9]\d{1,2})$/u;
-const CORRECTION_NOTICE_FROM_ROUND = 4;
+export const CORRECTION_NOTICE_FROM_ROUND = 4;
+
+/** C74 W4b (S4c): a root-relative marker store (`exists`, `readText`, `writeText`) for `correctionNoticeOnce`; the delta round's own store has the same shape. */
+export function fileNoticeStore(root) {
+  return { exists: (path) => existsSync(resolve(root, path)), readText: (path) => readFileSync(resolve(root, path), "utf8"), writeText: (path, text) => { mkdirSync(dirname(resolve(root, path)), { recursive: true }); writeFileSync(resolve(root, path), text); } };
+}
+
+/**
+ * C74 W4b (S4c): the ONE notice-once rule of the correction counter. The delta round counts the feature course's rounds and a module's further attempt counts its `-rN` id; both announce a round once per slice
+ * through this rule: the last round announced is kept in `scratch/critic-delta-notice-<slice>.json`, so a repeated run of the same round prints nothing and the next round prints again. Without a usable slice name
+ * or store the notice is returned every time; a marker that cannot be read or written never stops anything.
+ */
+export function correctionNoticeOnce(notice, slice, store) {
+  if (notice === null || typeof slice !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(slice) || [store?.exists, store?.readText, store?.writeText].some((fn) => typeof fn !== "function")) return notice;
+  const marker = `scratch/critic-delta-notice-${slice}.json`;
+  try {
+    if (store.exists(marker)) { const shown = JSON.parse(store.readText(marker)); if (Number.isSafeInteger(shown?.round) && shown.round >= notice.round) return null; }
+    store.writeText(marker, `${JSON.stringify({ slice, round: notice.round })}\n`);
+  } catch { /* an unreadable marker prints the notice again */ }
+  return notice;
+}
 
 /**
  * C73 S4d (Codex greenfield 070_15: correction round 10 of one module with no signal): a module's further attempt is `<slice id>-r<N>`, and N is its correction round. From round 4 on this answers the
  * ONE report-only notice (the round, the earlier round ids, the three options); below round 4, for a package without a module or for an id that is no further attempt it answers null. Pure, never throws, never a refusal.
  */
-export function moduleCorrectionNotice(moduleId, id) {
+export function moduleCorrectionNotice(moduleId, id, store = null) {
   try {
     if (typeof moduleId !== "string" || moduleId === "" || typeof id !== "string") return null;
     const match = FURTHER_ATTEMPT_ID.exec(id);
     const round = match === null ? 0 : Number(match[2]);
     if (round < CORRECTION_NOTICE_FROM_ROUND) return null;
     const earlierRounds = [match[1], ...Array.from({ length: round - 2 }, (_, index) => `${match[1]}-r${index + 2}`)];
-    return { round, moduleId, sliceId: match[1], earlierRounds, message: `correction round ${round} for module ${moduleId}: earlier rounds ${earlierRounds.join(", ")}; options: split the slice, a design review of the module, a PO tile` };
+    return correctionNoticeOnce({ round, moduleId, sliceId: match[1], earlierRounds, message: `correction round ${round} for module ${moduleId}: earlier rounds ${earlierRounds.join(", ")}; options: split the slice, a design review of the module, a PO tile` }, match[1], store);
   } catch { return null; }
 }
 

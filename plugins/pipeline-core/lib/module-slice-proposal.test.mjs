@@ -442,6 +442,28 @@ test("C73-S4d (3) the correction round of a module slice id is read from its -rN
   assert.doesNotThrow(() => moduleCorrectionNotice({}, {}));
 });
 
+// C74 W4b (S4c, AC-264 closest accepted criterion): the delta round's per-feature notice and the module's per-slice notice are ONE counter with ONE notice-once rule per slice (the same marker under scratch/).
+test("C74 W4b S4c: a correction notice is shown once per round and slice through one counter shared by the delta round and the module id, keeping each text's facts", async () => {
+  const { correctionNoticeOnce } = await import("./module-dispatch-scope.mjs");
+  const files = {};
+  const store = { exists: (path) => Object.hasOwn(files, path), readText: (path) => files[path], writeText: (path, text) => { files[path] = text; } };
+  assert.equal(moduleCorrectionNotice("shell", "slice-shell-r4", store).round, 4);
+  assert.equal(moduleCorrectionNotice("shell", "slice-shell-r4", store), null, "the same round of the same slice is announced once");
+  assert.equal(moduleCorrectionNotice("shell", "slice-shell-r4").round, 4, "without a store every call keeps the notice, as before");
+  assert.equal(moduleCorrectionNotice("shell", "slice-shell-r4").round, 4);
+  const fifth = moduleCorrectionNotice("shell", "slice-shell-r5", store);
+  assert.equal(fifth.round, 5, "the next round is a new notice");
+  assert.deepEqual(fifth.earlierRounds, ["slice-shell", "slice-shell-r2", "slice-shell-r3", "slice-shell-r4"], "the module text keeps its facts");
+  assert.equal(moduleCorrectionNotice("api", "slice-api-r4", store).round, 4, "another slice has its own count");
+  assert.deepEqual(JSON.parse(files["scratch/critic-delta-notice-slice-shell.json"]), { slice: "slice-shell", round: 5 }, "the one marker the delta round also writes");
+  assert.equal(correctionNoticeOnce({ round: 5, slice: "slice-shell" }, "slice-shell", store), null, "the delta round on the same slice and round says nothing a second time");
+  assert.equal(correctionNoticeOnce({ round: 6, slice: "slice-shell" }, "slice-shell", store).round, 6);
+  assert.equal(moduleCorrectionNotice("shell", "slice-shell-r6", store), null, "and the module id of that round is covered by the delta announcement");
+  const noMarker = { exists: () => { throw new Error("unreadable"); }, readText: () => "", writeText: () => {} };
+  assert.equal(correctionNoticeOnce({ round: 4 }, "f", noMarker).round, 4, "a marker that cannot be read prints the notice again, never stops");
+  assert.equal(correctionNoticeOnce({ round: 4 }, "../x", store).round, 4, "an unusable slice name keeps the notice");
+});
+
 test("C73 S4a: DBG-MODULE-NOT-RUNNABLE names the one repair for slices that were delivered but whose accepted result is unreadable", () => {
   const blocked = moduleDispatchScope({ modules: SCOPE_MODULES, moduleId: "api", integratedSliceIds: [] });
   assert.equal(blocked.code, "DBG-MODULE-NOT-RUNNABLE");

@@ -831,6 +831,27 @@ export function buildRunSummary(runner, list, entries) {
   };
 }
 
+/**
+ * C74 W4b (C47): the whole-run sum of `usage-ledger --run` as one call with the audit route injected (`audit` is auditRunnerTranscripts; `base` its project options), so the close reads the same ledger without a subprocess.
+ * Answers `{ status: "available", run }` (PII-checked) or `{ status: "unavailable", reason }`; never throws and never prints.
+ */
+export function runSummaryOfAudit(audit, base, childCap) {
+  try {
+    const list = audit(base);
+    if (list.status !== "available") return { status: "unavailable", reason: list.reason ?? "audit-unavailable" };
+    // One digest per session, folded to its units at once so a long run never holds every record list at the same time.
+    const entries = list.sessions.map((session) => {
+      const digest = audit({ ...base, runner: list.runner, sessionId: session.sessionId, maxLines: Infinity });
+      return digest.status === "available" ? runUnitsOfDigest(list.runner, digest, childCap) : { unavailable: digest.reason ?? "audit-unavailable" };
+    });
+    const run = buildRunSummary(list.runner, list, entries);
+    run.pii = "clean";
+    const hits = piiHits(JSON.stringify(run));
+    if (hits.homePath + hits.userName + hits.email > 0) return { status: "unavailable", reason: "pii-check-failed" };
+    return { status: "available", run };
+  } catch { return { status: "unavailable", reason: "audit-unavailable" }; }
+}
+
 export function renderRunSummary(run) {
   const secs = (ms) => (ms === null ? "n/a" : `${(ms / 1000).toFixed(1)} s`);
   const na = (value) => (value === null ? "n/a" : String(value));

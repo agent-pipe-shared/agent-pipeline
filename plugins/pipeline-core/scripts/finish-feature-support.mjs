@@ -21,6 +21,9 @@ import { MERGED_EXPIRY_MS, createMergedAcceptanceRequest } from "../lib/close-ac
 import { scanAcceptedCriterionRows } from "../lib/critic-accepted-contract-core.mjs";
 import { inspectAdrDraftBindings } from "../lib/architecture-effective-decisions.mjs";
 import { PUSH_THREAT_MODEL_DEFAULT_PATH } from "./pipeline-state-c34-1.mjs";
+import { runSummaryOfAudit } from "../lib/usage-ledger-core.mjs";
+import { auditRunnerTranscripts } from "./runner-transcript-recovery.mjs";
+import { AUDIT_LIST_CAP } from "../lib/runner-transcript-recovery-cli-support.mjs";
 
 const HERE = new URL(".", import.meta.url);
 
@@ -359,6 +362,17 @@ export function chosenUnmaterializedAdrDrafts(root) {
 export function telemetryInputFacts(root) {
   try { return { empty: false, sha256: sha256Hex(readFileSync(resolve(root, "telemetry/costs.md"))), reason: null }; } catch { /* absent */ }
   return { empty: true, sha256: EMPTY_SHA256, reason: "telemetry/costs.md does not exist, so the close hashed no telemetry ledger: run node <plugin-root>/scripts/usage-ledger.mjs <transcripts-root> --latest --row and append the row to telemetry/costs.md, then the next close hashes it." };
+}
+
+/**
+ * C74 W4b (C47): the run's usage-ledger facts for the close result, read through the ledger's exported core (`runSummaryOfAudit`, no subprocess): the sessions of this project, their tool calls, refusals, tokens and
+ * active time, and whether the audit read all of them. `null` when the ledger is not readable here or holds no session: the stated reason of `telemetryInputFacts` then stays the whole answer.
+ */
+export function telemetryRunFacts(root, { audit = auditRunnerTranscripts, env = process.env } = {}) {
+  const read = runSummaryOfAudit(audit, { rootDir: root, env }, AUDIT_LIST_CAP);
+  if (read.status !== "available" || read.run.sessionsRead === 0) return null;
+  const { runner, total, completeness, incompleteReasons } = read.run;
+  return { runner, sessions: total.sessions, toolCalls: total.toolCalls, refusals: total.refusals, tokens: total.tokens, activeMs: total.activeMs, completeness, ...(incompleteReasons.length === 0 ? {} : { incompleteReasons }) };
 }
 
 /**

@@ -1666,3 +1666,17 @@ test("C73 G9a the run summary never claims more than the digests carry: a bound,
   const timed = (clocks) => runUnitsOfDigest("claude", digest({}, clocks.map((clock) => ({ record: 1, at: runStamp(clock) }))), 100).units[0].activeMs;
   assert.deepEqual([timed([]), timed(["09:00:00"]), timed(["09:00:00", "09:09:59", "09:20:00", "09:19:00"])], [null, 0, 599000]);
 });
+
+test("C74 W4b C47 the exported core sums a run from an injected audit route: available with the summary, unavailable with the reason, and a throwing route is unavailable, never a throw", async () => {
+  const { runSummaryOfAudit } = await import("../lib/usage-ledger-core.mjs");
+  const digest = { status: "available", summary: { recordCount: 3, toolCallCount: 2, toolsByName: {}, refusalsByCode: {}, firstTimestamp: runStamp("09:00:00"), lastTimestamp: runStamp("09:00:10"), completeness: "complete", incompleteReasons: [], usage: { status: "unavailable" }, childSessions: [] }, records: [] };
+  const audit = (options) => (options.sessionId === undefined ? { status: "available", runner: "claude", total: 1, sessions: [{ sessionId: "s1" }] } : digest);
+  const done = runSummaryOfAudit(audit, { rootDir: "/work", env: {} }, 100);
+  assert.equal(done.status, "available");
+  assert.equal(done.run.runner, "claude");
+  assert.equal(done.run.total.sessions, 1);
+  assert.equal(done.run.total.toolCalls, 2);
+  assert.equal(done.run.pii, "clean");
+  assert.deepEqual(runSummaryOfAudit(() => ({ status: "unavailable", reason: "no-sessions-directory" }), { rootDir: "/work", env: {} }, 100), { status: "unavailable", reason: "no-sessions-directory" });
+  assert.deepEqual(runSummaryOfAudit(() => { throw new Error("boom"); }, { rootDir: "/work", env: {} }, 100), { status: "unavailable", reason: "audit-unavailable" });
+});

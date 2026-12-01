@@ -106,7 +106,8 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { readPushTargetFacts } from "../lib/finish-feature-close-messages.mjs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -134,6 +135,7 @@ import { criticCoverageAdvisory, listUncoveredCriticRecords } from "./dispatch-r
 
 export const SCHEMA = "pipeline.push-init.v1";
 export const RECOVERY_SCHEMA = "pipeline.push-init-recovery.v1";
+export const TARGET_SCHEMA = "pipeline.push-init-target.v1";
 export const PUSH_INIT_SCRIPT_PATH = fileURLToPath(import.meta.url);
 
 // Project-root-relative, never plugin-root-relative -- see the header comment "WHY LAYER 1b
@@ -141,7 +143,7 @@ export const PUSH_INIT_SCRIPT_PATH = fileURLToPath(import.meta.url);
 export const RECONCILIATION_SCRIPT_RELATIVE_PATH = "harness/scripts/check-doc-reconciliation.mjs";
 
 export function usage() {
-  return "Usage: node plugins/pipeline-core/scripts/push-init.mjs --root <project-dir> --by <name> --remote <remote> --destination refs/heads/<branch> [--checkpoint | --base <ref> --candidate <ref> [--record-ref <ref>]] [--transport-kind ssh-key|credential-helper|configured-default [--transport-reference <key path or helper name>]]\n--transport-reference value: ssh-key: path of the private key file (never its content); credential-helper: name of the configured Git credential helper; configured-default: none.";
+  return "Usage: node plugins/pipeline-core/scripts/push-init.mjs --target --root <project-dir> [--by <name>] (read-only: names the configured push target and the exact push-init command from local git configuration, no network probe)\n       node plugins/pipeline-core/scripts/push-init.mjs --root <project-dir> --by <name> --remote <remote> --destination refs/heads/<branch> [--checkpoint | --base <ref> --candidate <ref> [--record-ref <ref>]] [--transport-kind ssh-key|credential-helper|configured-default [--transport-reference <key path or helper name>]]\n--transport-reference value: ssh-key: path of the private key file (never its content); credential-helper: name of the configured Git credential helper; configured-default: none.";
 }
 
 const REFERENCE_HINTS = {
@@ -161,6 +163,8 @@ export function parseArgs(argv) {
     const arg = argv[index];
     if (arg === "--checkpoint") {
       output.checkpoint = true;
+    } else if (arg === "--target") {
+      output.target = true;
     } else if (["--root", "--by", "--remote", "--destination", "--base", "--candidate", "--record-ref"].includes(arg)) {
       const value = argv[index + 1];
       if (typeof value !== "string" || value === "" || value.startsWith("--")) return { error: `${arg} requires a value` };
@@ -178,6 +182,8 @@ export function parseArgs(argv) {
     }
   }
   if (output.help) return output;
+  // C74 W4b (F:127): --target answers the push target from the repository's own configuration; it needs the root, and the remote and destination are what it names.
+  if (output.target === true) return typeof output.root === "string" && output.root !== "" ? output : { error: "--root is required" };
   // C28-ONBOARDING-QUESTIONS: the transport answer is one pair or nothing (configured-default takes no reference).
   if (output["transport-kind"] !== undefined || output["transport-reference"] !== undefined) {
     const kind = output["transport-kind"];
@@ -770,6 +776,14 @@ export function main(args = process.argv.slice(2), {
   if (options.error) {
     writeError(`${usage()}\n${options.error}\n`);
     return 2;
+  }
+  if (options.target === true) {
+    const root = realpathSync(resolve(options.root));
+    // Local git reads only: no network, no push-init --help, no repository view, no ls-remote.
+    const rawGit = (gitArgs) => { const out = spawnSync("git", ["-C", root, ...gitArgs], { encoding: "utf8", timeout: 5000 }); return out.status === 0 ? String(out.stdout ?? "").trim() : null; };
+    const answer = readPushTargetFacts({ root, rawGit, by: options.by ?? null });
+    write(`${JSON.stringify({ schema: TARGET_SCHEMA, ...answer }, null, 2)}\n`);
+    return answer.status === "configured" ? 0 : 1;
   }
   const result = drive({
     rootDir: options.root, by: options.by, remote: options.remote, destination: options.destination,

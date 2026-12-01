@@ -34,6 +34,7 @@ import { CRITIC_DIAGNOSTIC_SCHEMA } from "../lib/critic-diagnostic-evidence.mjs"
 import { deriveRequiredCriticGuardrails } from "../lib/critic-required-guardrails.mjs";
 import { LINEAGE_FILE } from "../lib/feature-package-registration-support.mjs";
 import { findReusableProductReceipt } from "./verify-evidence-producer.mjs";
+import { CORRECTION_NOTICE_FROM_ROUND, correctionNoticeOnce } from "../lib/module-dispatch-scope.mjs";
 
 export const DELTA_ROUND_SCHEMA = "pipeline.critic-delta-round.v1";
 const HERE = import.meta.dirname;
@@ -153,7 +154,6 @@ export function readPriorRounds(root, featureId) {
   } catch { return []; }
 }
 
-const NOTICE_FROM_ROUND = 4;
 const NOTICE_OPTIONS = [
   "split the slice: a loop that keeps finding something new in one slice is usually a slice that is too large for one round",
   "a design review of the module: findings that move from one place to the next point at the module's design, not at its latest change",
@@ -163,7 +163,7 @@ const NOTICE_OPTIONS = [
 function convergenceNotice(prior, slice = null) {
   const known = Array.isArray(prior) ? prior.filter((entry) => Number.isSafeInteger(entry?.round)) : [];
   const round = Math.max(0, ...known.map((entry) => entry.round)) + 1;
-  if (round < NOTICE_FROM_ROUND) return null;
+  if (round < CORRECTION_NOTICE_FROM_ROUND) return null;
   const findingsPerRound = known.map(({ round: number, findings }) => ({ round: number, findings: Number.isSafeInteger(findings) ? findings : null }));
   const unknown = findingsPerRound.filter((entry) => entry.findings === null).map((entry) => entry.round);
   const gap = unknown.length === 0 ? null : `no finding count is recorded for round ${unknown.join(", round ")}: its lineage record holds no finding list`;
@@ -171,19 +171,7 @@ function convergenceNotice(prior, slice = null) {
   return { round, slice, findingsPerRound, gap, options: NOTICE_OPTIONS, message: `this opens round ${round} on the feature (earlier rounds: ${perRound}). A correction loop this long rarely converges by another round; admitted options: ${NOTICE_OPTIONS.join(" | ")}. This is a notice, not a stop` };
 }
 
-/**
- * C73 G4b (3): the notice counts per slice (the feature course the rounds are registered on) and is shown once per round: the last round announced is kept in a marker under scratch/, so a resumed or repeated run of the
- * same round prints nothing and the next round prints again. Without a usable slice name or a store the notice is printed every time, as before; a marker that cannot be read or written never stops the round.
- */
-function noticeOncePerRound(notice, slice, d) {
-  if (notice === null || typeof slice !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(slice) || [d.exists, d.readText, d.writeText].some((fn) => typeof fn !== "function")) return notice;
-  const marker = `scratch/critic-delta-notice-${slice}.json`;
-  try {
-    if (d.exists(marker)) { const shown = JSON.parse(d.readText(marker)); if (Number.isSafeInteger(shown?.round) && shown.round >= notice.round) return null; }
-    d.writeText(marker, `${JSON.stringify({ slice, round: notice.round })}\n`);
-  } catch { /* an unreadable marker prints the notice again */ }
-  return notice;
-}
+// C73 G4b (3) / C74 W4b (S4c): the notice counts per slice (the feature course the rounds are registered on) and is shown once per round through `correctionNoticeOnce`, the one rule a module's further-attempt notice shares (lib/module-dispatch-scope.mjs).
 
 const lastJson = (text) => {
   for (const line of String(text ?? "").split("\n").map((entry) => entry.trim()).filter(Boolean).reverse()) {
@@ -223,7 +211,7 @@ async function driveCriticDeltaRound({ argv, deps } = {}) {
   const { root, spec, log, out, input, candidate, base, feature, confirm, autoCommit, command } = args;
   const d = deps ?? defaultDeps(root);
   const slice = feature ?? featureOfSpec(spec);
-  try { if (typeof d.priorRounds === "function") notice = noticeOncePerRound(convergenceNotice(d.priorRounds(root, slice), slice), slice, d); } catch { notice = null; }
+  try { if (typeof d.priorRounds === "function") notice = correctionNoticeOnce(convergenceNotice(d.priorRounds(root, slice), slice), slice, d); } catch { notice = null; }
   const stop =(step, fields) => result({ status: "stopped", step, exitCode: 3, ...fields });
   // C31: the driver writes the message file itself (subject, blank line, trailers), so the printed command runs as it is and --commit needs nothing from the caller.
   const commitStep = (paths, message) => {
