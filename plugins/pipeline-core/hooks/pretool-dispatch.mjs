@@ -141,7 +141,7 @@ export async function runPreToolUseChain({ raw, runner = null, table, env, cwd, 
 }
 
 /** C73 G9b (B13): opt-in, one line per call: how long this hook process took and how much of it the guard chain was. Never changes a verdict. */
-function reportLatency(env, line) {
+export function reportLatency(env, line) { // C74 W7b: exported so the Antigravity entry (hooks/antigravity-pretool-guard.mjs) writes the same line; its own `hook` field overrides the default
   const file = env.PIPELINE_HOOK_LATENCY_FILE;
   if (typeof file !== "string" || file === "") return;
   const tenth = (ms) => Math.round(ms * 10) / 10;

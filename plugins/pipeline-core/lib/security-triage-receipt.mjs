@@ -180,15 +180,18 @@ export const MAX_ACCEPTED_TRIAGE_ENTRIES = 8;
  * C73 S5a: the limit sentence, stated BEFORE the first receipt: null while the findings still open plus the dismissals already standing fit the limit, otherwise the count, the limit and how many findings must
  * be fixed (a finding that left the scan is no dismissal) so that at most the limit are accepted. The same text serves the scan's pending lines, the close's triage stop and the recording warning.
  */
-export function triageLimitSentence(root, now = new Date()) {
+export function triageLimitSentence(root, now = new Date(), otherEntries = 0) {
   // C73 G13: the limit bounds acceptance LINES, which are one per rule and file, so the open findings are counted by the group they would join or open.
   const open = untriagedFindings(root, now);
   const groups = dismissalGroups(root, now);
   const standing = [...groups.values()].reduce((sum, group) => sum + group.members.length, 0);
-  const lines = new Set([...groups.keys(), ...open.map(groupKeyOf)]).size;
+  // C74 W7b (c73-s5a notes:36): the other `--open-check` entries and the earlier-accepted Critic lines hold lines of the same list; the caller names their number, anything but a non-negative integer counts as none.
+  const others = Number.isInteger(otherEntries) && otherEntries > 0 ? otherEntries : 0;
+  const lines = new Set([...groups.keys(), ...open.map(groupKeyOf)]).size + others;
   if (lines <= MAX_ACCEPTED_TRIAGE_ENTRIES) return null;
-  const shared = lines === open.length + standing ? "" : `; dismissals of one rule in one file share one acceptance line, so ${lines} lines would result and fixing every finding of a rule-and-file group removes its line`;
-  return `${open.length} findings need triage; acceptance admits at most ${MAX_ACCEPTED_TRIAGE_ENTRIES} accepted-with-reason entries${standing > 0 ? ` (${standing} already recorded)` : ""}: fix at least ${lines - MAX_ACCEPTED_TRIAGE_ENTRIES} of them, or the acceptance cannot list every dismissal${shared}`;
+  const shared = lines === open.length + standing + others ? "" : `; dismissals of one rule in one file share one acceptance line, so ${lines} lines would result and fixing every finding of a rule-and-file group removes its line`;
+  const alongside = others > 0 ? `, besides ${others} other open check${others === 1 ? "" : "s"}` : "";
+  return `${open.length} findings need triage; acceptance admits at most ${MAX_ACCEPTED_TRIAGE_ENTRIES} accepted-with-reason entries${standing > 0 ? ` (${standing} already recorded)` : ""}${alongside}: fix at least ${lines - MAX_ACCEPTED_TRIAGE_ENTRIES} of them, or the acceptance cannot list every dismissal${shared}`;
 }
 
 /** C73 S5a: the sentence for a receipt that has just been recorded past the limit (null while the dismissals standing in the current scan fit): the receipt stays recorded, the acceptance cannot list it. C73 G13: it counts aggregated lines. */

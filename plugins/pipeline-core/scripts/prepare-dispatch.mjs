@@ -163,18 +163,21 @@ function resolveRunner(pkg, env) {
 // C73 G5 (AG6c): these two warnings of a build repeat for every slice of a wave; one call shows each once and names the repeats. Keyed by what makes them differ (the runner of the budget notice, the route text of the effort notice).
 const ONCE_PER_CALL_WARNINGS = new Set(["DBG-BUDGET-UNENFORCED", "DBG-EFFORT-ROUTE-DIFFERS"]);
 // C74 W1 (AG6c): and once per SESSION. The marker is one flat private file under the repository's control directory (the pattern of lib/runbook-link.mjs), created exclusively on the first sighting; every uncertainty
-// (no session id, no repository, an unwritable control directory) fails toward showing the warning.
+// (no repository, an unwritable control directory) fails toward showing the warning; no session id is keyed by the day (below).
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 function firstSessionSighting(key, { root, env }) {
   const sessionId = [env?.CLAUDE_CODE_SESSION_ID, env?.CODEX_SESSION_ID, env?.CODEX_THREAD_ID].find((value) => typeof value === "string" && SESSION_ID.test(value));
-  if (sessionId === undefined || typeof root !== "string") return true;
+  // C74 W7b (AG6c): the Antigravity CLI hands a script no session id, so the warning repeated on every call there. Without one the marker is keyed by the UTC day (`day-YYYY-MM-DD`): a stable, per-repository value the
+  // code already has (the clock), no process id (every call is a new process), nothing new to store. The cost is bounded and visible: one showing per repository and day for a host without a session id.
+  const sessionKey = sessionId ?? `day-${new Date().toISOString().slice(0, 10)}`;
+  if (typeof root !== "string") return true;
   try {
     const common = resolveGitCommonDir(root);
     if (common === null) return true;
     const directory = join(common, "agent-pipeline");
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     const digest = (text) => createHash("sha256").update(text).digest("hex");
-    closeSync(openSync(join(directory, `prepare-warning-shown-${digest(sessionId).slice(0, 32)}-${digest(key).slice(0, 16)}`), "wx", 0o600));
+    closeSync(openSync(join(directory, `prepare-warning-shown-${digest(sessionKey).slice(0, 32)}-${digest(key).slice(0, 16)}`), "wx", 0o600));
     return true;
   } catch (error) { return error?.code !== "EEXIST"; }
 }

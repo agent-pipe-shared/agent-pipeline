@@ -2519,4 +2519,34 @@ check("C72-G2 C6: an Antigravity parse error and a read refusal print no adapter
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+// C74 W7b (B13, AC-264 closest accepted criterion): the Antigravity entry does not go through pretool-dispatch.mjs, so the opt-in latency line (case LAT-2 there) was never written for it. Same line, same
+// writer, runner "antigravity"; nothing is written without the variable, and a refused call is measured too.
+check("C74-W7b B13: with PIPELINE_HOOK_LATENCY_FILE set the Antigravity hook appends one pipeline.hook-latency.v1 line per call, and writes nothing without it", () => {
+  const unenrolled = unregisteredFixture();
+  const governed = readyLifecycleFixture(); // an invalid payload is refused only where the guard governs (the case "rejects invalid JSON" above)
+  const work = mkdtempSync(join(tmpdir(), "agy-latency-"));
+  const file = join(work, "latency.jsonl");
+  try {
+    const call = (stdin, latency, cwd = unenrolled) => spawnSync(process.execPath, [adapter], {
+      cwd, input: stdin, encoding: "utf8", timeout: 60_000,
+      env: { ...process.env, CLAUDE_PROJECT_DIR: cwd, ...(latency === undefined ? {} : { PIPELINE_HOOK_LATENCY_FILE: latency }) },
+    });
+    const read = JSON.stringify({ workspacePaths: [unenrolled], toolCall: { name: "view_file", args: { AbsolutePath: join(unenrolled, "README.md") } } });
+    assert.equal(call(read).status, 0);
+    assert.equal(call(read, "").status, 0);
+    assert.equal(existsSync(file), false, "no variable and an empty variable write nothing");
+    assert.equal(call(read, file).status, 0);
+    assert.equal(call("{ not json", file, governed).status, 2, "a refused call");
+    const lines = readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+    assert.equal(lines.length, 2, "one line per call");
+    assert.deepEqual(lines.map((line) => [line.tool, line.runner, line.exitCode]), [["view_file", "antigravity", 0], [null, "antigravity", 2]]);
+    for (const line of lines) {
+      assert.equal(line.schema, "pipeline.hook-latency.v1");
+      assert.equal(line.hook, "antigravity-pretool-guard");
+      assert.ok(Number.isFinite(line.totalMs) && line.totalMs > 0, "totalMs: from process start to the verdict");
+      assert.ok(Number.isFinite(line.chainMs) && line.chainMs >= 0 && line.chainMs <= line.totalMs, "chainMs: the guard chain only, never more than the total");
+    }
+  } finally { rmSync(unenrolled, { recursive: true, force: true }); rmSync(governed, { recursive: true, force: true }); rmSync(work, { recursive: true, force: true }); }
+});
+
 console.log(`\nAll ${passed} antigravity-pretool-guard tests passed.`);

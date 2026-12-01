@@ -160,4 +160,12 @@ test("C73 G13 (2): the early limit sentence counts aggregated lines: eleven open
   const room = projectOf(t, [...ELEVEN.slice(0, 4), ...ELEVEN.map((finding, index) => domFinding(`src/other${index}.js`, index + 1)).slice(0, 7)]);
   writeRows(room, idsOf(ELEVEN.slice(0, 4)).map((findingId) => row(findingId, "accepted-with-reason")));
   assert.equal(lib.triageLimitSentence(room, T0), null, "one standing line plus seven open files is eight lines: it fits");
+  // C74 W7b (c73-s5a notes:36, AC-264 closest accepted criterion): the other `--open-check` entries and earlier-accepted Critic lines hold lines of the same acceptance list, so the caller hands their number in and they are counted too.
+  assert.equal(lib.triageLimitSentence(room, T0, 0), null, "no other entries: unchanged");
+  const crowded = lib.triageLimitSentence(room, T0, 2) ?? "";
+  assert.match(crowded, /fix at least 2\b/u, `eight finding lines plus two other open checks are ten: ${crowded}`);
+  assert.match(crowded, /2 other open checks/u, crowded);
+  assert.equal(lib.triageLimitSentence(grouped, T0, 5), null, "three lines plus five others are eight: it fits");
+  assert.match(lib.triageLimitSentence(grouped, T0, 6) ?? "", /fix at least 1\b/u, "three lines plus six others are nine");
+  assert.equal(lib.triageLimitSentence(room, T0, -1), null, "a count that is not a non-negative integer counts as none");
 });

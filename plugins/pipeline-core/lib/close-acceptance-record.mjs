@@ -43,6 +43,8 @@ export function openChecksOf(named) {
  * ("Full Verify pending and a real-device check") and every other text stay, so no manual check is ever lost.
  */
 const VERIFY_QUALIFIER = "(?:(?:final|full|candidate|whole[- ]project|product)\\s+)*verify(?:\\s+(?:run|suite))?";
+// C74 W7b (CX9): the producer wordings were enumerated (the Codex report, the C73 G3 notes, templates/prompts/goldfish-task.md `verify: pending`): `Full Verify pending`, `final verify: not yet run`, `pending: verify`, `verify: pending`, "the Verify is still pending".
+// This expression already recognises every one of them (pinned by lib/close-acceptance-record.test.mjs); no other producer wording was found, and a line a human signs is never dropped on a guessed spelling.
 const VERIFY_STATE = "(?:(?:is|still)\\s+)*(?:pending|outstanding|open|not\\s+(?:yet\\s+)?run|to\\s+be\\s+run)";
 const STALE_VERIFY_CHECK = new RegExp(`^(?:the\\s+)?${VERIFY_QUALIFIER}\\s*[:,-]?\\s*${VERIFY_STATE}\\.?$|^(?:pending|open|outstanding)\\s*[:,-]?\\s*(?:the\\s+)?${VERIFY_QUALIFIER}\\.?$`, "iu");
 export function refreshOpenChecks(named) {

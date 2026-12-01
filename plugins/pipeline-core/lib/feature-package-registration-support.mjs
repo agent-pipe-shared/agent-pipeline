@@ -301,7 +301,8 @@ export function registeredCourseInvariants(root, manifest) {
 // the registered request unchanged and has no effect: it never makes a round full and never needs --confirm-full-round.
 export const LEGACY_DELTA_INPUT_KEY = "trustBoundaryChanged";
 
-// The three fields (and the invariant lists) below are the Coordinator's judgment: no tool fills, defaults or infers them (PO decision D223).
+// C74 W7b (comment only; the S4b comment said "three fields ... and the invariant lists"): the TWO fields below are the Coordinator's judgment: no tool fills, defaults or infers them (PO decision D223). The invariant-id lists of the
+// path skeleton are not that judgment since C73 S4b: they are PREFILLED (an earlier round's ids, else `module-<id>` of the owning architecture-map module) and named with their provenance, and the Coordinator completes or replaces them.
 export const DELTA_JUDGMENT_FIELDS = ["coordinatorImpactConfirmed", "impactAmbiguous"];
 
 /** Writes the path skeleton ({"pathInvariantMap": {"<changed path>": [registered ids, or empty]}}) at the missing input path and refuses; wx: never overwrites. */

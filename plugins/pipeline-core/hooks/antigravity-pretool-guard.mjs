@@ -948,6 +948,19 @@ export async function runAntigravityPreToolGuard(rawInput) {
 
 if (isDirectInvocation(import.meta.url)) {
   let rawInput;
+  let chainStarted = performance.now(); // moved to after the stdin read below: the chain is the guards only
+  // C74 W7b (B13): the opt-in latency line of the dispatcher (PIPELINE_HOOK_LATENCY_FILE, case LAT-2), written by the same exported writer with runner antigravity. Only with the variable is the dispatcher module loaded and only then
+  // is anything written; the line is appended when the process ends, whatever the verdict (allow() and deny() exit the process), and never changes a verdict.
+  const latencyFile = process.env.PIPELINE_HOOK_LATENCY_FILE;
+  if (typeof latencyFile === "string" && latencyFile !== "") {
+    let reportLatency = null;
+    try { ({ reportLatency } = await import("./pretool-dispatch.mjs")); } catch { /* an opt-in diagnostic never decides a verdict: without the writer nothing is measured */ }
+    if (reportLatency !== null) process.on("exit", (exitCode) => {
+      let tool = null;
+      try { const parsed = JSON.parse(rawInput); tool = typeof parsed?.toolCall?.name === "string" ? parsed.toolCall.name : (typeof parsed?.tool_name === "string" ? parsed.tool_name : null); } catch { /* an unparsable payload has no tool */ }
+      reportLatency(process.env, { hook: "antigravity-pretool-guard", runner: "antigravity", tool, exitCode, totalMs: performance.now(), chainMs: performance.now() - chainStarted });
+    });
+  }
   try { rawInput = await readStdinBounded(); }
   catch (error) {
     // A transport failure has no parsed workspace or tool action. It cannot
@@ -959,5 +972,6 @@ if (isDirectInvocation(import.meta.url)) {
     });
   }
 
+  chainStarted = performance.now();
   await runAntigravityPreToolGuard(rawInput);
 }

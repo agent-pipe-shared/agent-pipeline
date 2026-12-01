@@ -158,8 +158,17 @@ export const ADMITTED_GRAMMAR_SHAPES = [
   },
 ];
 
-function grammarShapeLines() {
-  return ADMITTED_GRAMMAR_SHAPES.map((shape) => `- ${shape.spelling} (e.g. "${shape.example}").`);
+/**
+ * C74 W7b (AG1): the same host test lib/guard/shell-grammar.mjs names for the PowerShell-5.1 refusal of an `&&` chain (win32 and the antigravity runner, as `--runner antigravity` or as the in-process adapter entry), here for the
+ * list the refusal prints: a list that offered the chain on the very host that just refused it contradicted itself. Pinned equal to shell-grammar.mjs's own answer by grammar-denials-core.test.mjs.
+ */
+export function hostRefusesAndChainShape({ platform = process.platform, argv = process.argv } = {}) {
+  const runner = argv.includes("--runner") ? argv[argv.indexOf("--runner") + 1] : /(?:^|[\\/])antigravity-pretool-guard(?:-[a-z0-9-]+)?\.mjs$/u.test(String(argv[1] ?? "")) ? "antigravity" : undefined;
+  return platform === "win32" && runner === "antigravity";
+}
+
+function grammarShapeLines({ andChain = true } = {}) {
+  return ADMITTED_GRAMMAR_SHAPES.filter((shape) => andChain || !/"&&"-chained/u.test(shape.spelling)).map((shape) => `- ${shape.spelling} (e.g. "${shape.example}").`);
 }
 
 // C18-8 (AC-239): the shape `cd <dir> && node --test <file> | tail -N` cost a consumer run several retries because the refusal named no working
@@ -206,14 +215,16 @@ export const READ_TARGET_EXACT_FILE_ADVICE = "Name one exact file path, without 
 
 // The lines every grammar denial prints. Kept in one table so all three grammar codes stay
 // byte-identical apart from their typed reason.
-export const GRAMMAR_DENIAL_REMEDY = [
+export const grammarDenialRemedy = ({ andChain = true } = {}) => [
   "Use one simple shell command per tool call; issue independent read-only commands as separate parallel tool calls.",
   `A shape such as "cd <dir> && node --test <file> | tail -N" is not admitted (a directory change and a piped test run); run the test as its own tool call from the project root, the path relative to it, e.g. "${GRAMMAR_CD_TEST_ALTERNATIVE_EXAMPLE}".`,
   "Do not construct a new composed command with ;, pipelines, redirects, or line continuation outside the admitted shapes below.",
   "If typed retryActions are present, run only those exact read-only actions as separate tool calls.",
   "The complete admitted grammar, with bounds and exact spellings:",
-  ...grammarShapeLines(),
+  ...grammarShapeLines({ andChain }),
 ];
+// C74 W7b (AG1): in a process that is an Antigravity Windows host (PowerShell 5.1: `&&` is a parser error) the list leaves the `&&` chain out; every other process prints it as before.
+export const GRAMMAR_DENIAL_REMEDY = grammarDenialRemedy({ andChain: !hostRefusesAndChainShape() });
 
 // Restored by NVA-B-READCONTAIN-1 (pipeline.read-scope-single-command-root-check). Every line
 // here is executable advice that actually clears THIS refusal: a single, un-piped read

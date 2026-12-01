@@ -14,7 +14,7 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -841,4 +841,24 @@ test("C73-G6 AG1b: inSessionShellPlatform names PowerShell for a Windows host's 
   const argv = ["C:\\plugin\\scripts\\guard-human-override.mjs", "plan", "--request-sha256", "a".repeat(64)];
   const footer = renderHumanCopySafeCommand({ label: "plan", executable: "node", argv, platform: inSessionShellPlatform({ toolName: "run_command", hostPlatform: "win32" }) }).text;
   assert.match(footer, /PowerShell:/u); assert.doesNotMatch(footer, /eval "\$CMD"|POSIX:/u, "a Windows PowerShell host never gets the POSIX eval form");
+});
+
+// C74 W7b AG6a (AC-264 closest accepted criterion): the Antigravity report saw `& "<node>" ...` in a PowerShell form of the push-init / signing commands, a spelling that host's own guard refuses. The three producers must never print it again for the interpreter:
+// scripts/push-init.mjs, lib/copy-safe-command.mjs (`& '<exe>'`, single-quoted) and lib/signed-proof-wait.mjs (commandText names `node`).
+test("C74-W7b AG6a: no PowerShell form of the push-init and signing commands starts with `& \"`", async () => {
+  const { commandText, proofWaitCommand, signCommandForProof } = await import("./signed-proof-wait.mjs");
+  const root = process.cwd();
+  const forms = [
+    commandText({ executable: process.execPath, argv: ["--root", "C:\\Program Files\\proj", "--by", "x"] }, "win32"),
+    commandText(proofWaitCommand(root, "scratch/proof-a.json"), "win32"),
+    commandText(signCommandForProof(root, "scratch/proof-a.json"), "win32"),
+    ...["node", process.execPath, "C:\\Program Files\\nodejs\\node.exe"].map((executable) => boundedCopySafeCommand({ executable, argv: ["--root", "C:\\Program Files\\proj", "--by", "x", "--remote", "origin", "--destination", "refs/heads/main"], forceCopyCommand: true }).copyCommand.powershell),
+  ];
+  for (const form of forms) {
+    assert.equal(typeof form, "string");
+    assert.ok(!form.replace(/^\s+/u, "").startsWith('& "'), form);
+  }
+  for (const file of ["../scripts/push-init.mjs", "./copy-safe-command.mjs", "./signed-proof-wait.mjs"]) {
+    assert.ok(!/& "|& \\"/u.test(readFileSync(new URL(file, import.meta.url), "utf8").replace(/\/\/.*$/gmu, "")), `${file}: no literal \`& "\` template outside comments`);
+  }
 });

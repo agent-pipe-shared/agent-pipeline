@@ -1571,8 +1571,13 @@ test("C74 W1 AG6c: a warning shown to a session in one call is not shown again t
     assert.deepEqual(second.warnings, [{ code: "W" }], "the same session does not see them again");
     assert.deepEqual(second.warningsRepeated, ["DBG-BUDGET-UNENFORCED", "DBG-EFFORT-ROUTE-DIFFERS"], "nothing is dropped silently");
     assert.equal(call({ CLAUDE_CODE_SESSION_ID: "session-two" }).warnings.length, 3, "another session is shown them");
-    assert.equal(call({}).warnings.length, 3, "no session id: fails toward showing");
-    assert.equal(call({}).warnings.length, 3, "and stays so");
+    // C74 W7b (AG6c, the Antigravity CLI has no session id): the two lines this replaces said "no session id: fails toward showing" twice; that is the behaviour the item changes (the warning repeated on every call there).
+    // Without a session id the marker is keyed by a day-bounded fallback: the first call of the day shows, the next is silent and names the repeat.
+    assert.equal(call({}).warnings.length, 3, "no session id: the first sighting of the day shows them");
+    const again = call({});
+    assert.deepEqual(again.warnings, [{ code: "W" }], "no session id: the second call is silent");
+    assert.deepEqual(again.warningsRepeated, ["DBG-BUDGET-UNENFORCED", "DBG-EFFORT-ROUTE-DIFFERS"], "and names what it did not repeat");
+    assert.equal(call({ CLAUDE_CODE_SESSION_ID: "session-three" }).warnings.length, 3, "a session id keeps its own marker next to the fallback");
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
 
