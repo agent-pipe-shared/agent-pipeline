@@ -91,6 +91,9 @@ test("LAT-1 a call loads no guard file of a row its tool does not name (the five
 test("LAT-4 a light call does not resolve the onboarding-continuity import graph (C74 W3, B13/D2: the governance scope observation needs none of it)", { skip: typeof process.getBuiltinModule("node:module")?.registerHooks === "function" ? false : "module.registerHooks is unavailable" }, () => {
   // Only the tools whose table row has neither lifecycle-ready nor slicing. C74 W5: lib/guard/denial-telemetry.mjs now loads onboarding-continuity.mjs at its first denial only, but a Read or Bash call
   // (lifecycle-ready) still resolves it: lib/guard/evaluate.mjs:7 and command-catalogue.mjs:10 import project-onboarding-v3.mjs statically, and the readiness inspection every governed call runs needs it. Follow-up outside this slice.
+  // C74 W6 (measured): Read and Bash cannot join this list inside the allowed files. Every lifecycle-ready call runs requireProjectOnboardingReady (lib/guard/lifecycle-gate.mjs:72), and
+  // lib/project-onboarding-ready-gate.mjs:7-17 imports project-onboarding-v3.mjs statically and derives constants from it at load; lib/guard/constants.mjs:7 imports that gate. A lazy load in
+  // evaluate.mjs / command-catalogue.mjs / denial-telemetry.mjs alone left Read and Bash RED. Needs the ready gate (or a smaller inspect core) and constants.mjs: a design decision.
   for (const tool of ["SendMessage", "WebFetch"]) {
     const log = join(WORK, `loads-light-${tool}.log`);
     const { run } = runDispatcher(tool, { env: { PTL_LOAD_LOG: log }, preload: TRACE_PRELOAD });

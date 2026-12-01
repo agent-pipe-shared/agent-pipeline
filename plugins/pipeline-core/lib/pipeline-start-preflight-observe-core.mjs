@@ -8,7 +8,9 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { resolveGitCommonDir } from "./guard-dispatch-budget-core.mjs";
+import { ensureAgentPipelineRoot } from "./hardened-private-directory.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadManifestSafe, resolveHumanFacingLanguage } from "./manifest.mjs";
 import { onboardingConsentQuestion } from "./onboarding-consent-scope.mjs";
@@ -131,8 +133,10 @@ export function staleHookStatusLine(stale) {
   return `refresh hooks / initialize runtime: the installed plugin is newer than the hook snapshot (${stale.map((entry) => entry.id).join(", ")}); the coordinator runs the one refresh command named in staleHookSnapshots, then repeats the refused step`;
 }
 
-// C74 W5 (C62/C29/C50): a Critic child reuses its ready Elephant parent's continuity read, from one digest-bound record under scratch/; same root, loaded ruleset identity and plugin version, and young. Anything else reads in full.
-export const CONTINUITY_REUSE_FILE = "scratch/preflight-continuity-reuse.json";
+// C74 W5 (C62/C29/C50): a Critic child reuses its ready Elephant parent's continuity read, from one digest-bound record; same root, loaded ruleset identity and plugin version, and young. Anything else reads in full.
+// C74 W6: the record lives in the private tree under the Git common directory (<common>/agent-pipeline/, hardened by ensureAgentPipelineRoot), never under scratch/; a scratch/ record is not read.
+export const CONTINUITY_REUSE_FILE = "preflight-continuity-reuse.json";
+const reusePath = (cwd) => { const common = resolveGitCommonDir(resolve(cwd)); return common === null ? null : join(common, "agent-pipeline", CONTINUITY_REUSE_FILE); };
 const REUSE_SCHEMA = "pipeline.preflight-continuity-reuse.v1";
 const REUSE_MAX_AGE_MS = 60 * 60 * 1000;
 const reusable = (projection) => projection?.schema === "pipeline.architecture-decision-bootstrap-observation.v1" && ["ready", "advisory"].includes(projection.status);
@@ -143,7 +147,8 @@ function continuityReuseBinding({ cwd, version, rulesetSource }) {
 }
 function readContinuityReuse({ binding, cwd, nowMs }) {
   try {
-    const record = binding === null ? null : JSON.parse(readFileSync(resolve(cwd, CONTINUITY_REUSE_FILE), "utf8"));
+    const file = binding === null ? null : reusePath(cwd);
+    const record = file === null ? null : JSON.parse(readFileSync(file, "utf8"));
     const age = nowMs - record?.observedAtMs;
     return record?.schema === REUSE_SCHEMA && record.parentStatus === "ready" && record.sha256 === reuseDigest(record) && JSON.stringify(record.binding) === JSON.stringify(binding)
       && age >= 0 && age <= REUSE_MAX_AGE_MS && reusable(record.payload?.effectiveDecisions) ? record.payload.effectiveDecisions : null;
@@ -151,9 +156,11 @@ function readContinuityReuse({ binding, cwd, nowMs }) {
 }
 function writeContinuityReuse({ binding, cwd, nowMs, effectiveDecisions }) {
   try {
-    if (binding === null || !reusable(effectiveDecisions) || !existsSync(resolve(cwd, "scratch"))) return;
+    const file = binding === null || !reusable(effectiveDecisions) ? null : reusePath(cwd);
+    if (file === null) return;
+    ensureAgentPipelineRoot(dirname(dirname(file)));
     const record = { schema: REUSE_SCHEMA, binding, observedAtMs: nowMs, parentStatus: "ready", payload: { effectiveDecisions } };
-    writeFileSync(resolve(cwd, CONTINUITY_REUSE_FILE), `${JSON.stringify({ ...record, sha256: reuseDigest(record) })}\n`, "utf8");
+    writeFileSync(file, `${JSON.stringify({ ...record, sha256: reuseDigest(record) })}\n`, { encoding: "utf8", mode: 0o600 });
   } catch { /* a missing record only costs the next Critic child its full read */ }
 }
 

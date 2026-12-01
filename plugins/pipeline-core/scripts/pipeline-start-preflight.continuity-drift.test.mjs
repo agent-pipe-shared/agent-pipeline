@@ -17,9 +17,10 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import test from "node:test";
 
 import {
@@ -334,7 +335,9 @@ test("an active governance scope calls the observer once with the resolved root;
 // C74 W5 (AC-264 closest binding; intake C62/C29/C50): a Critic child reuses the parent's bound continuity read instead of repeating the 8-12 s read.
 // The cases come from the finding ("every Critic child runs its own full start preflight"), not from the implementation: reuse only for a digest-bound
 // result of the same root, ruleset identity and plugin version; every change of those, and every unbound or damaged file, forces the full read.
-const REUSE_FILE = "scratch/preflight-continuity-reuse.json";
+// C74 W6: the record lives in the private per-repository tree under the Git common directory (a plain repository: <root>/.git), never under scratch/.
+const REUSE_FILE = ".git/agent-pipeline/preflight-continuity-reuse.json";
+const OLD_SCRATCH_REUSE_FILE = "scratch/preflight-continuity-reuse.json";
 const advisoryProjection = () => ({
   schema: "pipeline.architecture-effective-decisions.v1", area: "project",
   status: "advisory", code: "ARCH-DECISION-EFFECTIVE-LEGACY-WARNING",
@@ -345,7 +348,7 @@ function countingOptions(counter, extra = {}) {
   return { inspectEffectiveArchitectureDecisionsFn: () => { counter.count += 1; return advisoryProjection(); }, ...extra };
 }
 function withScratchProject(run) {
-  return withProject((root) => { mkdirSync(join(root, "scratch"), { recursive: true }); return run(root); });
+  return withProject((root) => { mkdirSync(join(root, "scratch"), { recursive: true }); execFileSync("git", ["init", "--quiet"], { cwd: root }); return run(root); });
 }
 const readReuse = (root) => JSON.parse(readFileSync(join(root, REUSE_FILE), "utf8"));
 
@@ -397,6 +400,7 @@ test("C74-W5-REUSE-INVALID: a changed ruleset identity, plugin version or root, 
   for (const [label, text] of [["garbage", "{not json"], ["empty", ""], ["a non-object", "[1]"]]) {
     withScratchProject((root) => {
       const counter = { count: 0 };
+      mkdirSync(dirname(join(root, REUSE_FILE)), { recursive: true }); // the private tree does not exist before a parent run
       writeFileSync(join(root, REUSE_FILE), text);
       preflight(root, { ...countingOptions(counter), role: "critic" });
       assert.equal(counter.count, 1, `${label}: no reuse and no failure`);
@@ -404,7 +408,28 @@ test("C74-W5-REUSE-INVALID: a changed ruleset identity, plugin version or root, 
   }
 });
 
-test("C74-W5-REUSE-WRITE: only a ready non-Critic run leaves the bound result, and only where scratch/ already exists", () => {
+test("C74-W6-REUSE-PRIVATE: a record under scratch/ is never read and never written; a repository without a Git common directory leaves none", () => {
+  withScratchProject((root) => {
+    const counter = { count: 0 };
+    preflight(root, countingOptions(counter));
+    const sealed = readFileSync(join(root, REUSE_FILE), "utf8");
+    assert.equal(existsSync(join(root, OLD_SCRATCH_REUSE_FILE)), false, "the parent writes nothing under scratch/");
+    rmSync(join(root, REUSE_FILE));
+    writeFileSync(join(root, OLD_SCRATCH_REUSE_FILE), sealed); // a perfectly valid, correctly sealed record, in the wrong place
+    preflight(root, { ...countingOptions(counter), role: "critic" });
+    assert.equal(counter.count, 2, "a valid record under scratch/ is ignored: the child read in full");
+  });
+  withProject((root) => {
+    const counter = { count: 0 };
+    mkdirSync(join(root, "scratch"), { recursive: true });
+    assert.equal(preflight(root, countingOptions(counter)).status, "ready");
+    assert.equal(existsSync(join(root, "scratch", "preflight-continuity-reuse.json")), false, "not a repository: nothing under scratch/ either");
+    preflight(root, { ...countingOptions(counter), role: "critic" });
+    assert.equal(counter.count, 2, "no Git common directory, no record, so a full read");
+  });
+});
+
+test("C74-W5-REUSE-WRITE: only a ready non-Critic run leaves the bound result, in the private tree, and creates no scratch/", () => {
   withScratchProject((root) => {
     preflight(root, { ...countingOptions({ count: 0 }), role: "critic" });
     assert.equal(existsSync(join(root, REUSE_FILE)), false, "a Critic run never leaves one");
@@ -412,9 +437,11 @@ test("C74-W5-REUSE-WRITE: only a ready non-Critic run leaves the bound result, a
     assert.equal(existsSync(join(root, REUSE_FILE)), false, "a run that is not ready never leaves one");
   });
   withProject((root) => {
+    execFileSync("git", ["init", "--quiet"], { cwd: root });
     const result = preflight(root, countingOptions({ count: 0 }));
     assert.equal(result.status, "ready");
     assert.equal(existsSync(join(root, "scratch")), false, "no scratch/ is created for it");
+    assert.ok(existsSync(join(root, REUSE_FILE)), "the private tree is created on demand, without a scratch/ directory");
   });
 });
 
