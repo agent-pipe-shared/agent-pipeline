@@ -10,7 +10,7 @@ C73/C74 line of `docs/state.md`; the release chain itself is the record.
 | C72 / C72i / C72b | see `specs/sprint-alfred-epic/plans/c72/decision-ledger.md` | applied and stamped (72b `ad02876ef`) |
 | C73 | 56 patches: the buildable findings, toils and optimizations of the C72 reports, greenfield runs and transcript analyses (the rest is listed under "Not in C74" below) | applied by the PO, stamped `3bbc403cb` (`20261130203744.6ea2b97`) |
 | C73b | NGPS quick fix: bounded re-read at the reader, case NGPS5, private temp root for the inventory-reuse suite (3 patches) | applied by the PO (`fe7bfcd77`); not stamped on its own, the C74 stamp covers it |
-| C74 | 15 patches (below) | exported, rehearsed green, **waiting for the PO apply** |
+| C74 | 15 patches (below) | applied by the PO 2026-12-01 (head `2dc3985de` after two derived-file commits); stamped in the commit right after the docs commit that records this, which is the push checkpoint |
 
 Installed plugin on this machine: still 72i (`ff9a0e8`). One install after the C74 apply covers C73, C73b and C74.
 
@@ -61,7 +61,7 @@ The PC lost power while W2, W3 and W4b ran. Recovery, for the record:
 
 ## Next steps, in order
 
-1. PO: `bash specs/sprint-alfred-epic/evidence/held-patches/c74-chain/po-apply-0.7-candidate74.sh`.
-2. Elephant: `node scripts/stamp-candidate.mjs --dry-run`, then without the flag, commit with `Checkpoint-Intent: stage-0-candidate-stamp`.
+1. PO (done 2026-12-01): `bash specs/sprint-alfred-epic/evidence/held-patches/c74-chain/po-apply-0.7-candidate74.sh`.
+2. Elephant (done 2026-12-01): `node scripts/stamp-candidate.mjs --dry-run`, then without the flag, commit with `Checkpoint-Intent: stage-0-candidate-stamp`.
 3. Push of `feat/sprint-alfred` to `upstream` through the checkpoint lane (`docs/push-release-flow.md`, "Feature-branch checkpoint"): `push-prepare.mjs --checkpoint` prints the PO's one `authorize-critical --kind push` signature, then the agent's `approve-push`, then the exact push. The signature binds HEAD: nothing is committed after it.
 4. On the second PC: pull, install the plugin from the checkout (`docs/claude-local-plugin-development.md`: sync the local marketplace copy, update the plugin per runner, read the version back from the manifest), bootstrap; Full Verify after install in parallel with the next greenfield test; Critic paused for Alfred; PO acceptance pending.
