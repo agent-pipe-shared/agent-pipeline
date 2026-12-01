@@ -1,8 +1,8 @@
 {
   "schema": "pipeline.product-capability-inventory.v3",
   "sourceBaseline": {
-    "commit": "ef1f1e046a8e0db9efe03fef727699334500cade",
-    "tree": "f1601bbd5be8eed2d4b171be98bbf267c9a99d5b"
+    "commit": "dbd69067f2cd0076b4fffaffe50ec3337c1fc9a5",
+    "tree": "1c8ddf50036af94bc83c46d50129606f8c18bf3b"
   },
   "criticReview": {
     "status": "required-before-publication",
@@ -327,6 +327,7 @@
         "verify-phase:harness/scripts/verify.mjs:cli-help-tests",
         "verify-phase:harness/scripts/verify.mjs:clone-hook-readiness-partial-tests",
         "verify-phase:harness/scripts/verify.mjs:clone-hook-readiness-refresh-tests",
+        "verify-phase:harness/scripts/verify.mjs:close-acceptance-record-tests",
         "verify-phase:harness/scripts/verify.mjs:close-block-fanout-report-tests",
         "verify-phase:harness/scripts/verify.mjs:close-chain-guide-tests",
         "verify-phase:harness/scripts/verify.mjs:close-coordinator-audit-lifecycle-tests",
@@ -540,6 +541,7 @@
         "verify-phase:harness/scripts/verify.mjs:governance-scope-retirement-retry-tests",
         "verify-phase:harness/scripts/verify.mjs:governance-scope-tests",
         "verify-phase:harness/scripts/verify.mjs:governance-scope-win32-acl-tests",
+        "verify-phase:harness/scripts/verify.mjs:grammar-denials-core-tests",
         "verify-phase:harness/scripts/verify.mjs:grammar-listing-once-per-context-window-tests",
         "verify-phase:harness/scripts/verify.mjs:greenfield-comparison-citation-check-tests",
         "verify-phase:harness/scripts/verify.mjs:greenfield-public-comparison-tests",
@@ -2849,7 +2851,9 @@
         "verify-phase:harness/scripts/verify.mjs:commit-msg-hook-signed-integration-tests",
         "verify-phase:harness/scripts/verify.mjs:critical-action-approval-card-tests",
         "verify-phase:harness/scripts/verify.mjs:critical-action-approval-request-tests",
-        "verify-phase:harness/scripts/verify.mjs:critical-action-authorization-tests",
+        "verify-phase:harness/scripts/verify.mjs:critical-action-authorization-closed-feature-tests",
+        "verify-phase:harness/scripts/verify.mjs:critical-action-authorization-deploy-residual-tests",
+        "verify-phase:harness/scripts/verify.mjs:critical-action-authorization-push-tests",
         "verify-phase:harness/scripts/verify.mjs:critical-action-signature-round-trip-tests",
         "verify-phase:harness/scripts/verify.mjs:critical-human-proof-gate-tests",
         "verify-phase:harness/scripts/verify.mjs:critical-human-proof-policy-tests",
