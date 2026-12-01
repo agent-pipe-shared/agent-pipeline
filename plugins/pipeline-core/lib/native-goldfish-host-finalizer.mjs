@@ -832,7 +832,7 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
   if (!committed?.ok) return { ...withDetail(fail(neutralHostCommitFailure(committed ?? {}).code ?? "NGHF-COMMIT-FAILED"), neutralHostCommitFailure(committed ?? {}).detail), ...(committed?.timeLimit ? { stage: "host-commit", causeReason: "host-commit-time-limit" } : {}), commit: committed?.commit ?? null };
 
   let postCommitStage = "attempt-admission";
-  let attempt;
+  let attempt, releaseMarker = null;
   try {
     attempt = bindNativeGoldfishDispatchAttempt({ repoRoot: physical, runner, input: attemptInput,
       expectedPendingSha256: observedAttempt.pendingSha256 });
@@ -851,21 +851,28 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
     const stored = persistNativeGoldfishHostObservation({ commonDir, receipt: receipt.receipt,
       record: drafted.record, recordBytes });
     if (!stored.ok) return { ...fail(stored.code), commit: committed.commit };
+    // C74 W9: the private observation now sits in the native namespace beside an armed member, so a stop that fails from here on (the record write, the attempt association, the release)
+    // leaves the registry drift a lost release leaves. The marker is written NOW, with the phase the stop reached; before the record exists its public references are the ones the
+    // record write and the admission file already determine (the record's digest is that of its bytes, the association slot holds the admission reference until the real one exists).
+    releaseMarker = { pendingSha256: pending.sha256, observationSha256: stored.sha256, dispatchId: state.binding.dispatchId, commit: committed.commit, runner: state.runner, sessionId: state.sessionId, toolUseId: state.toolUseId,
+      published: { target: `evidence/dispatch-record-${state.binding.dispatchId}.json`, sha256: nativeManagedDigest(recordBytes) }, terminalAssociation: { target: attempt.target, sha256: attempt.sha256 }, phase: "observed", state: "releasing", pid: process.pid };
+    writeNativeGoldfishReleasePending({ commonDir, marker: releaseMarker });
     postCommitStage = "v4-publication";
     const published = (dependencies.writeRecord ?? writeHostObservedNativeGoldfishDispatchRecord)({
       repoRoot: physical, target: `evidence/dispatch-record-${state.binding.dispatchId}.json`, record: drafted.record,
     });
+    releaseMarker = { ...releaseMarker, published: { target: published.target, sha256: published.sha256 }, phase: "record-published" };
+    writeNativeGoldfishReleasePending({ commonDir, marker: releaseMarker });
     postCommitStage = "attempt-terminal-association";
     const terminalAssociation = writeNativeGoldfishAttemptTerminalAssociation({ repoRoot: physical, record: drafted.record, attempt });
     postCommitStage = "authority-terminal-release";
     // C73 G12a (1): the host commit has landed; whatever stops the registry writes below (a lock held past the wait, the time budget, a hook ended by the host) must not leave the
     // namespace drifted for every sibling. The marker names what a later process needs to finish them; it is removed once they completed.
-    const releaseMarker = { pendingSha256: pending.sha256, observationSha256: stored.sha256, dispatchId: state.binding.dispatchId, commit: committed.commit, runner: state.runner, sessionId: state.sessionId, toolUseId: state.toolUseId,
-      published: { target: published.target, sha256: published.sha256 }, terminalAssociation: { target: terminalAssociation.target, sha256: terminalAssociation.sha256 } };
-    writeNativeGoldfishReleasePending({ commonDir, marker: { ...releaseMarker, state: "releasing", pid: process.pid } });
+    releaseMarker = { ...releaseMarker, terminalAssociation: { target: terminalAssociation.target, sha256: terminalAssociation.sha256 }, phase: "releasing" };
+    writeNativeGoldfishReleasePending({ commonDir, marker: releaseMarker });
     let delivery;
     try { delivery=publishNativeAuthorityTerminal({physical,commonDir,pending,state,stored,published,terminalAssociation,record:drafted.record,lockWait:postCommitLockWait()}); }
-    catch (error) { writeNativeGoldfishReleasePending({ commonDir, marker: { ...releaseMarker, state: "lost", pid: process.pid } }); throw error; }
+    catch (error) { writeNativeGoldfishReleasePending({ commonDir, marker: { ...releaseMarker, state: "lost" } }); throw error; }
     clearNativeGoldfishReleasePending({ commonDir, pendingSha256: pending.sha256 });
     // C29 K-38: the briefed slice id rides along, so the stop outcome states which slice the commit evidence releases instead of assuming it.
     const deliveryResult = state.delivery?{...delivery,pendingSha256:pending.sha256,...(typeof state.delivery.sliceId==='string'?{sliceId:state.delivery.sliceId}:{})}:null;
@@ -879,7 +886,10 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
     return { attempt, terminalAssociation, testFirstEvidence, testFirstBriefed: testFirstBriefedFromBinding(state.binding), gitleaks, ...(followUps.length > 0 ? { followUps } : {}), ...(!concurrent && admission?.siblingOwnedPaths ? { siblingOwnedPaths: admission.siblingOwnedPaths } : {}),...(deliveryResult?{delivery:deliveryResult}:{}), ...(checks?{checks}:{}), status: "authored-commit-recorded", code: "NGHF-AUTHORED-RECORD-VERIFIED",
       commit: committed.commit, record: { target: published.target, sha256: published.sha256,
         authorship: "host-observed-local" } };
-  } catch(error) { return { ...fail(`NGHF-${postCommitStage.toUpperCase()}-EXCEPTION`), causeCode:error?.code??null, causeMessage:error?.message??null, stage:postCommitStage, causeReason:causeReason(error), commit: committed.commit }; }
+  } catch(error) {
+    // C74 W9: a stop that raised after its marker was written is over: mark it lost, so the next reader finishes it without waiting for the pid to go.
+    if (releaseMarker) writeNativeGoldfishReleasePending({ commonDir, marker: { ...releaseMarker, state: "lost" } });
+    return { ...fail(`NGHF-${postCommitStage.toUpperCase()}-EXCEPTION`), causeCode:error?.code??null, causeMessage:error?.message??null, stage:postCommitStage, causeReason:causeReason(error), commit: committed.commit }; }
 }
 
 // The published dispatch record is immutable and carries no item-check verdict, so the verdict is published beside it as
@@ -945,7 +955,7 @@ export function inspectNativeGoldfishAuthorityTerminal({repository,terminalHandl
 // and by a commit that meets the drift this leaves; never throws, and a marker it cannot finish stays for the next reader. The same inspection and the same writes as the stop's own release run, on a
 // terminal handle rebuilt from the marker's public references (re-read and re-verified there); only a dispatch whose host commit is on HEAD is finished, and the item checks are left to their owner.
 export function finishLostNativeAuthorityReleases({repository,lockWait=null,exceptPendingSha256=null}){
-  const finished=[];
+  const finished=[],left=[];finished.left=left;
   for(const marker of listNativeGoldfishReleasePending({commonDir:repository.commonDir})){
     if(marker.pendingSha256===exceptPendingSha256)continue;
     try{
@@ -954,8 +964,17 @@ export function finishLostNativeAuthorityReleases({repository,lockWait=null,exce
       let pending=null;try{pending=internals.readPrivate(repository.commonDir,internals.key('pending',marker.runner,`${marker.sessionId}\0${marker.toolUseId}`));}catch{pending=null;}
       const [inventory]=readNativeManagedInventory(repository,'native-goldfish');
       if(pending===null||pending.sha256!==marker.pendingSha256||inventory.entries.some(row=>row.relativePath===`authority-terminal-${marker.pendingSha256}.json`)){clearNativeGoldfishReleasePending({commonDir:repository.commonDir,pendingSha256:marker.pendingSha256});continue;}
+      // C74 W9: a marker of an early phase (the stop failed before its release stage) can name no association yet: its slot holds the admission reference. What the finisher can prove it finishes:
+      // the record is re-read by the digest the marker holds, and the association is written exactly as the stop would have; with no record there is nothing to prove and the marker stays.
+      let terminalAssociation=marker.terminalAssociation;
+      if(marker.phase!==undefined&&marker.phase!=='releasing'){
+        let record=null;try{record=validateDispatchRecord(nativeTerminalPublicRead(repository.primaryRoot,marker.published));}catch{record=null;}
+        if(record===null){left.push({dispatchId:marker.dispatchId,reason:'record-not-published'});continue;}
+        try{terminalAssociation=writeNativeGoldfishAttemptTerminalAssociation({repoRoot:repository.primaryRoot,record,attempt:marker.terminalAssociation});}
+        catch{left.push({dispatchId:marker.dispatchId,reason:'association-not-provable'});continue;}
+      }
       const terminalHandle=Object.freeze({});
-      nativeAuthorityTerminals.set(terminalHandle,{repository,pendingSha256:marker.pendingSha256,state:pending.value,stored:{sha256:marker.observationSha256},published:marker.published,terminalAssociation:marker.terminalAssociation});
+      nativeAuthorityTerminals.set(terminalHandle,{repository,pendingSha256:marker.pendingSha256,state:pending.value,stored:{sha256:marker.observationSha256},published:marker.published,terminalAssociation:{target:terminalAssociation.target,sha256:terminalAssociation.sha256}});
       prepareNativeGoldfishAuthorityTerminal({repository,pendingSha256:marker.pendingSha256,lockWait,finishLost:false});
       completeNativeGoldfishAuthority({repository,terminalHandle,lockWait,skipChecks:true});
       clearNativeGoldfishReleasePending({commonDir:repository.commonDir,pendingSha256:marker.pendingSha256});

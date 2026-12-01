@@ -91,7 +91,7 @@ function armedDispatches(root) {
 /** One real stop in its own process: own controlled-method runtime, admits its own launch, waits for the start gate, then stops. All stops of a round wait for each other after the
  * terminal preparation and reach the commit lock together. With `lose` the registry lock is held (by this very process, judged live) from the terminal release on, for as long
  * as the release waits (a short explicit budget), exactly as a busy sibling held it live: the host commit has landed, the release gives up. The lock is dropped when the stop returns. */
-function stopChild({ root, tag, others, dir, launchPath, returnedPath, lose = false, waitForLoss = false }) {
+function stopChild({ root, tag, others, dir, launchPath, returnedPath, lose = false, waitForLoss = false, early = null }) {
   const url = (name) => JSON.stringify(new URL(name, import.meta.url).href);
   const waitOthers = others.map((other) => `wait(join(dir,'prepared-${other}'),60000);`).join("");
   const script = `import {existsSync,readFileSync,writeFileSync,unlinkSync} from 'node:fs';import {join} from 'node:path';import {createHash} from 'node:crypto';import {hostname} from 'node:os';`
@@ -121,7 +121,8 @@ function stopChild({ root, tag, others, dir, launchPath, returnedPath, lose = fa
     + `prepareTerminal:args=>{const done=prepareNativeGoldfishAuthorityTerminal(args);writeFileSync(join(dir,'prepared-'+tag),'1');${waitOthers}${waitForLoss ? "wait(join(dir,'lost-done'),60000);" : ""}return done;},`
     // With a lost release in the round the siblings commit only after the loss happened: that is what the live run did (the siblings met the drifted namespace afterwards).
     + `commit:request=>{Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,300);return commitAdmittedNativeGoldfishReturn(request);},`
-    + `writeRecord:request=>{const written=writeHostObservedNativeGoldfishDispatchRecord(request);recorded=true;return written;}`
+    // C74 W9: `early` injects a failure between the private observation and the release stage: 'before' raises before the record is written, 'after' raises once it is written.
+    + `writeRecord:request=>{if(${JSON.stringify(early)}==='before')throw new Error('injected-before-record');const written=writeHostObservedNativeGoldfishDispatchRecord(request);if(${JSON.stringify(early)}==='after')throw new Error('injected-after-record');recorded=true;return written;}`
     + `${lose ? ",lockWait" : ""}}));`
     + `}catch(error){result={thrown:String(error?.code??error?.message),reason:error?.reason??null};}`
     + `try{if(planted)unlinkSync(lockPath);}catch{}`
@@ -131,11 +132,11 @@ function stopChild({ root, tag, others, dir, launchPath, returnedPath, lose = fa
 }
 
 /** Every launch stops for real, each in its own process; returns the results in launch order. `lost` names the launch indexes whose terminal release meets a held lock. */
-async function parallelStops(root, launches, round, lost = []) {
+async function parallelStops(root, launches, round, lost = [], early = null) {
   const dir = mkdtempSync(join(nativeContractFixtureParent(), "native-goldfish-parallel-markers-")), tags = launches.map((_, index) => `${round}t${index}`);
   const children = launches.map((one, index) => {
     writeFileSync(join(dir, `launch-${index}.json`), JSON.stringify(one.input)); writeFileSync(join(dir, `returned-${index}.json`), JSON.stringify(one.returned));
-    return stopChild({ root, tag: tags[index], others: tags.filter((_, other) => other !== index), dir, launchPath: join(dir, `launch-${index}.json`), returnedPath: join(dir, `returned-${index}.json`), lose: lost.includes(index), waitForLoss: lost.length > 0 && !lost.includes(index) });
+    return stopChild({ root, tag: tags[index], others: tags.filter((_, other) => other !== index), dir, launchPath: join(dir, `launch-${index}.json`), returnedPath: join(dir, `returned-${index}.json`), lose: lost.includes(index), waitForLoss: lost.length > 0 && !lost.includes(index), early });
   });
   const exits = children.map((child) => new Promise((resolve) => child.once("exit", resolve)));
   try {
@@ -202,6 +203,43 @@ const cases = [
     assert.deepEqual(registryProblems(inspected), [], inspected.text);
     assert.deepEqual(armedDispatches(root), [], "the lost dispatch's member is not armed any more");
     assert.deepEqual(pendingMarkers(root), [], "the marker was removed when the next stop finished the release");
+  }) },
+
+  { id: "NGPS1C", name: "C74 W9: a stop that fails between its private observation and the release stage leaves an early-phase release-pending marker, and the next stop heals the drift (no drift, no armed member, no marker left)", run: () => fixture(async ({ root }) => {
+    const { launch } = setup(root);
+    const lone = [launch(0)];
+    const [failed] = await parallelStops(root, lone, "e1", [], "after");
+    assert.equal(failed.stage, "v4-publication", `the stop failed before its release stage: ${JSON.stringify(failed)}`);
+    assert.equal(landed(root, lone[0].id).length, 1, "its host commit landed");
+    const markers = pendingMarkers(root);
+    assert.equal(markers.length, 1, "the early failure left a marker, as a failure inside the release does");
+    const marker = JSON.parse(readFileSync(join(root, ".git/agent-pipeline/run/native-goldfish-release-pending", markers[0]), "utf8"));
+    assert.equal(marker.phase, "observed", "the marker says how far the stop got: the private observation was stored, the record was not confirmed written");
+    assert.equal(marker.state, "lost", "the failed stop marked its own marker lost, no pid wait needed");
+    const next = [launch(1), launch(2)];
+    const results = await parallelStops(root, next, "e2");
+    results.forEach((result, index) => assert.equal(result.status, "authored-commit-recorded", `${next[index].id}: ${JSON.stringify(result)}`));
+    const inspected = inspectRegistry(root);
+    assert.deepEqual(registryProblems(inspected), [], inspected.text);
+    assert.deepEqual(armedDispatches(root), [], "no member of the early-failed dispatch stays armed");
+    assert.deepEqual(pendingMarkers(root), [], "the marker was removed when the next stop finished the release");
+  }) },
+
+  { id: "NGPS1D", name: "C74 W9: an early-phase marker whose record was never written is not finished (the marker stays, the finisher says why); a live stop's marker is never finishable in any phase", run: () => fixture(async ({ root }) => {
+    const { launch } = setup(root);
+    const lone = [launch(0)];
+    const [failed] = await parallelStops(root, lone, "f1", [], "before");
+    assert.equal(landed(root, lone[0].id).length, 1, `its host commit landed: ${JSON.stringify(failed)}`);
+    assert.equal(pendingMarkers(root).length, 1, "the early failure left a marker");
+    const { finishLostNativeAuthorityReleases } = await import("./native-goldfish-host-finalizer.mjs");
+    const finished = finishLostNativeAuthorityReleases({ repository: inspectSignedDescriptorCustodyRepository(root) });
+    assert.deepEqual([...finished], [], "nothing was finished: the record the release needs was never written");
+    assert.equal(finished.left?.[0]?.reason, "record-not-published", "the finisher says it left the marker to the existing repair route");
+    assert.equal(pendingMarkers(root).length, 1, "the marker stays for the repair route");
+    for (const phase of ["observed", "record-published", "releasing"]) {
+      assert.equal(releasePendingIsFinishable({ state: "releasing", phase, pid: process.pid }), false, `${phase}: a live pid is never finished`);
+      assert.equal(releasePendingIsFinishable({ state: "releasing", phase, pid: 2147483646 }), true, `${phase}: a gone pid is`);
+    }
   }) },
 
   { id: "NGPS2", name: "C73 G12a (2): the terminal prepare looks a CAS miss at again on a fresh read, bounded; any other refusal, and a CAS that never clears, are raised", run: () => {
@@ -299,6 +337,7 @@ const cases = [
     const dir = join(common, "agent-pipeline/run/native-goldfish-host-commit");
     assert.deepEqual(readdirSync(dir).filter((entry) => entry.endsWith(".tmp")), [], "no temporary is left");
   }) },
+
 ];
 
 const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
