@@ -431,7 +431,9 @@ const TEST_SUITES = [
   // Registered in the same commit that created them. An unregistered suite is not a test
   // Verify forgot to run -- it is a test that protects nothing, and the gap is invisible
   // precisely because the file exists and passes when run by hand.
-  { name: "critical-action-authorization-tests", file: join(libDir, "critical-action-authorization.test.mjs") },
+  { name: "critical-action-authorization-push-tests", file: join(libDir, "critical-action-authorization.push.test.mjs") }, // C74 W8: split of critical-action-authorization-tests under the file-size bound
+  { name: "critical-action-authorization-deploy-residual-tests", file: join(libDir, "critical-action-authorization.deploy-residual.test.mjs") },
+  { name: "critical-action-authorization-closed-feature-tests", file: join(libDir, "critical-action-authorization.closed-feature.test.mjs") },
   { name: "commit-message-policy-tests", file: join(libDir, "commit-message-policy.test.mjs") , caseCompletion: { schema: "pipeline.verify-case-completion-policy.v1", caseIds: ["CMP001", "CMP002", "CMP003", "CMP004", "CMP005", "CMP006", "CMP007", "CMP008", "CMP009", "CMP010", "CMP011", "CMP012", "CMP013", "CMP014", "CMP015", "CMP016", "CMP017", "CMP018", "CMP019", "CMP020", "CMP021", "CMP022", "CMP023", "CMP024", "CMP025", "CMP026", "CMP027", "CMP028", "CMP029", "CMP030", "CMP031", "CMP032", "CMP033", "CMP034", "CMP035", "CMP036", "CMP037", "CMP038", "CMP039", "CMP040"], maxBytes: 65_536 } },
   { name: "dispatch-budget-core-tests", file: join(libDir, "dispatch-budget-core.test.mjs"), caseCompletion: { schema: "pipeline.verify-case-completion-policy.v1", caseIds: Array.from({ length: 11 }, (_, index) => `DBC${String(index + 1).padStart(2, "0")}`), maxBytes: 65_536 } },
   { name: "dispatch-budget-calibration-tests", file: join(libDir, "dispatch-budget-calibration.test.mjs") },

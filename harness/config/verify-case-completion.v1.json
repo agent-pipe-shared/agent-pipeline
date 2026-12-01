@@ -494,8 +494,20 @@
       "reason": "backlog/items/2026-09-04-an-uncaught-assertion-silently-truncates-a-test-file-so-later-cases-never-run.md"
     },
     {
-      "name": "critical-action-authorization-tests",
-      "path": "plugins/pipeline-core/lib/critical-action-authorization.test.mjs",
+      "name": "critical-action-authorization-closed-feature-tests",
+      "path": "plugins/pipeline-core/lib/critical-action-authorization.closed-feature.test.mjs",
+      "disposition": "legacy-process-only",
+      "reason": "backlog/items/2026-09-04-an-uncaught-assertion-silently-truncates-a-test-file-so-later-cases-never-run.md"
+    },
+    {
+      "name": "critical-action-authorization-deploy-residual-tests",
+      "path": "plugins/pipeline-core/lib/critical-action-authorization.deploy-residual.test.mjs",
+      "disposition": "legacy-process-only",
+      "reason": "backlog/items/2026-09-04-an-uncaught-assertion-silently-truncates-a-test-file-so-later-cases-never-run.md"
+    },
+    {
+      "name": "critical-action-authorization-push-tests",
+      "path": "plugins/pipeline-core/lib/critical-action-authorization.push.test.mjs",
       "disposition": "legacy-process-only",
       "reason": "backlog/items/2026-09-04-an-uncaught-assertion-silently-truncates-a-test-file-so-later-cases-never-run.md"
     },
