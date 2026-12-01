@@ -2274,7 +2274,8 @@
           "SC43",
           "SC44",
           "SC45",
-          "SC46"
+          "SC46",
+          "SC47"
         ],
         "maxBytes": 65536
       },
@@ -4108,10 +4109,13 @@
           "NGPS0",
           "NGPS1",
           "NGPS1B",
+          "NGPS1C",
+          "NGPS1D",
           "NGPS2",
           "NGPS3",
           "NGPS4",
-          "NGPS5"
+          "NGPS5",
+          "NGPS6"
         ],
         "maxBytes": 65536
       }
