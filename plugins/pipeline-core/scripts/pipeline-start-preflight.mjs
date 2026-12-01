@@ -564,7 +564,7 @@ export function main(options = {}) {
   };
   // C19-G5: the typed runbook link (start path, preflight step) is the last key, once per session, and always when the preflight is not ready.
   const linked = attachRunbookLink(envelope, { pathId: "start", step: "preflight", refused: pipelineStartPreflightExitCode(result) !== 0, rootDir: process.cwd() });
-  process.stdout.write(`${JSON.stringify(withPrintedPayload(compactReadyEnvelope(linked, { rootDir: process.cwd() })))}\n`);
+  (options?.write ?? ((text) => process.stdout.write(text)))(`${JSON.stringify(withPrintedPayload(compactReadyEnvelope(linked, { rootDir: process.cwd() })))}\n`);
   if (result.statusScope === "pipeline-governance-activation") return pipelineStartPreflightExitCode(result);
   // Antigravity-only: the structured field above already carries this, but a
   // human watching the terminal reads stderr, not a JSON blob -- so the same
@@ -698,12 +698,13 @@ function observeOperatorLabel() {
 }
 
 /** Process entry only (not exported): observe the readiness report, then hand it to the synchronous `main`. */
-async function runEntry(argv = process.argv.slice(2)) {
+async function runEntry(write, argv = process.argv.slice(2)) {
   const environmentReadiness = await observeEnvironmentReadiness();
   const agyStartHint = await observeAgyStartHintField();
   const role = parseRoleArgument(argv);
   const modelRoleBootstrap = await observeModelRoleBootstrapReadback(role);
   return main({
+    write,
     environmentReadiness,
     agyStartHint,
     nodeSandbox: observeNodeSandboxProbe(),
@@ -763,14 +764,28 @@ async function observeModelRoleBootstrapReadback(role) {
   }
 }
 
+/**
+ * C74 W5 (intake F:25): the process entry never ends with an empty stdout. A Codex agent read an empty stdout after about 15 s and could not parse it, so every exit path
+ * prints exactly one typed JSON line: the result itself, or (when the run threw, or ended without printing) a typed failure line. A progress sentence would go to stderr.
+ * Fail closed as before: a failure is a non-zero exit, never a silent success. Never throws.
+ */
+export async function runPreflightProcessEntry({ run = runEntry, stdout = (text) => process.stdout.write(text), stderr = (text) => process.stderr.write(text) } = {}) {
+  let printed = false;
+  const failureLine = (status, code) => { try { stdout(`${JSON.stringify({ schema: SCHEMA, status, code })}\n`); } catch { /* stdout unavailable */ } };
+  try {
+    const code = await run((text) => { printed = true; stdout(text); });
+    if (printed) return code;
+    failureLine("preflight-no-output", "PIPELINE-START-PREFLIGHT-NO-OUTPUT");
+    return code === 0 ? 1 : code;
+  } catch (error) {
+    const code = String(error?.code ?? error?.name ?? "error");
+    try { stderr(`PIPELINE-START-PREFLIGHT-FAILED: ${code}\n`); } catch { /* stderr unavailable */ }
+    if (!printed) failureLine("preflight-failed", code);
+    return 1;
+  }
+}
+
 if (isDirectInvocation(import.meta.url)) {
-  runEntry().then(
-    (code) => { process.exitCode = code; },
-    (error) => {
-      // Fail closed: an entry that could not complete is a non-zero exit, never a silent success.
-      try { process.stderr.write(`PIPELINE-START-PREFLIGHT-FAILED: ${error?.code ?? error?.name ?? "error"}\n`); } catch { /* stderr unavailable */ }
-      process.exitCode = 1;
-    },
-  );
+  runPreflightProcessEntry().then((code) => { process.exitCode = code; });
 }
 

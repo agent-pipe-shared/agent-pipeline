@@ -17,7 +17,7 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test from "node:test";
@@ -33,6 +33,7 @@ import {
   observePipelineStartPreflight,
   pipelineStartPreflightExitCode,
 } from "./pipeline-start-preflight.mjs";
+import * as preflightEntry from "./pipeline-start-preflight.mjs";
 
 const PRD_PATH = "docs/prd.md";
 const SPEC_PATH = "docs/spec.md";
@@ -328,6 +329,122 @@ test("an active governance scope calls the observer once with the resolved root;
       assert.deepEqual(result, twin);
     }
   });
+});
+
+// C74 W5 (AC-264 closest binding; intake C62/C29/C50): a Critic child reuses the parent's bound continuity read instead of repeating the 8-12 s read.
+// The cases come from the finding ("every Critic child runs its own full start preflight"), not from the implementation: reuse only for a digest-bound
+// result of the same root, ruleset identity and plugin version; every change of those, and every unbound or damaged file, forces the full read.
+const REUSE_FILE = "scratch/preflight-continuity-reuse.json";
+const advisoryProjection = () => ({
+  schema: "pipeline.architecture-effective-decisions.v1", area: "project",
+  status: "advisory", code: "ARCH-DECISION-EFFECTIVE-LEGACY-WARNING",
+  projectionSha256: "a".repeat(64), decisions: [], activeExceptions: [],
+  findings: [{ code: "legacy-decision-without-sidecar", path: "docs/adr/legacy.md" }],
+});
+function countingOptions(counter, extra = {}) {
+  return { inspectEffectiveArchitectureDecisionsFn: () => { counter.count += 1; return advisoryProjection(); }, ...extra };
+}
+function withScratchProject(run) {
+  return withProject((root) => { mkdirSync(join(root, "scratch"), { recursive: true }); return run(root); });
+}
+const readReuse = (root) => JSON.parse(readFileSync(join(root, REUSE_FILE), "utf8"));
+
+test("C74-W5-REUSE: a Critic child reuses the ready parent's digest-bound continuity read and runs no second one", () => {
+  withScratchProject((root) => {
+    const counter = { count: 0 };
+    const parent = preflight(root, countingOptions(counter));
+    assert.equal(parent.status, "ready");
+    assert.equal(counter.count, 1, "the parent reads once");
+    assert.ok(existsSync(join(root, REUSE_FILE)), "the parent leaves the bound result");
+    const child = preflight(root, { ...countingOptions(counter), role: "critic" });
+    assert.equal(counter.count, 1, "the Critic child ran no continuity read of its own");
+    assert.deepEqual(child.effectiveDecisions, parent.effectiveDecisions);
+    assert.equal(child.status, "ready");
+  });
+});
+
+test("C74-W5-REUSE-INVALID: a changed ruleset identity, plugin version or root, a stale, unbound, damaged or foreign file, and any other role force the full read", () => {
+  const cases = [
+    ["ruleset identity", (root) => ({ observe: () => ({ ...readyObservation(), plugin: { ...readyObservation().plugin, contentSha256: "e".repeat(64) } }) })],
+    ["plugin version", () => ({ read: () => JSON.stringify({ version: "0.4.6+other" }) })],
+    ["age beyond the bound", () => ({ continuityReuseNowFn: () => Date.now() + 3 * 60 * 60 * 1000 })],
+    ["role goldfish", () => ({ role: "goldfish" })],
+    ["role elephant", () => ({ role: "elephant" })],
+  ];
+  for (const [label, override] of cases) {
+    withScratchProject((root) => {
+      const counter = { count: 0 };
+      preflight(root, countingOptions(counter));
+      preflight(root, { ...countingOptions(counter), role: "critic", ...override(root) });
+      assert.equal(counter.count, 2, `${label}: the child read in full`);
+    });
+  }
+  const mutations = [
+    ["unbound (no digest)", (record) => { delete record.sha256; return record; }],
+    ["tampered payload", (record) => { record.payload.effectiveDecisions.status = "ready"; return record; }],
+    ["different root", (record) => { record.binding.root = `${record.binding.root}-other`; return record; }],
+    ["parent not ready", (record) => { record.parentStatus = "hook-refresh-required"; return record; }],
+  ];
+  for (const [label, mutate] of mutations) {
+    withScratchProject((root) => {
+      const counter = { count: 0 };
+      preflight(root, countingOptions(counter));
+      writeFileSync(join(root, REUSE_FILE), JSON.stringify(mutate(readReuse(root))));
+      preflight(root, { ...countingOptions(counter), role: "critic" });
+      assert.equal(counter.count, 2, `${label}: the child read in full`);
+    });
+  }
+  for (const [label, text] of [["garbage", "{not json"], ["empty", ""], ["a non-object", "[1]"]]) {
+    withScratchProject((root) => {
+      const counter = { count: 0 };
+      writeFileSync(join(root, REUSE_FILE), text);
+      preflight(root, { ...countingOptions(counter), role: "critic" });
+      assert.equal(counter.count, 1, `${label}: no reuse and no failure`);
+    });
+  }
+});
+
+test("C74-W5-REUSE-WRITE: only a ready non-Critic run leaves the bound result, and only where scratch/ already exists", () => {
+  withScratchProject((root) => {
+    preflight(root, { ...countingOptions({ count: 0 }), role: "critic" });
+    assert.equal(existsSync(join(root, REUSE_FILE)), false, "a Critic run never leaves one");
+    preflight(root, { ...countingOptions({ count: 0 }), requireProjectOnboardingReadyFn: ({ intent }) => (intent === "bootstrap" ? notReady("bootstrap", "kickoff-required")() : readyGate(intent)) });
+    assert.equal(existsSync(join(root, REUSE_FILE)), false, "a run that is not ready never leaves one");
+  });
+  withProject((root) => {
+    const result = preflight(root, countingOptions({ count: 0 }));
+    assert.equal(result.status, "ready");
+    assert.equal(existsSync(join(root, "scratch")), false, "no scratch/ is created for it");
+  });
+});
+
+// C74 W5 (intake F:25, scratch/c72b/findings.md line 25): a Codex agent read an EMPTY stdout from the start preflight after about 15 s. Whatever the entry does, its stdout ends
+// as exactly one parseable JSON line; a progress sentence, when there is one, goes to stderr.
+test("C74-W5-NEVER-EMPTY: every exit path of the process entry prints one parseable JSON line, a thrown error included", async () => {
+  const exits = [
+    ["a normal result", async (write) => { write(`${JSON.stringify({ schema: "pipeline.start-preflight.v1", status: "ready" })}\n`); return 0; }],
+    ["a refused result", async (write) => { write(`${JSON.stringify({ schema: "pipeline.start-preflight.v1", status: "plugin-attestation-required" })}\n`); return 1; }],
+    ["a result whose printing already failed", async () => { throw Object.assign(new Error("boom"), { code: "ERR_BOOM" }); }],
+    ["a rejection without an error object", async () => Promise.reject(undefined)],
+    ["a synchronous throw", () => { throw new TypeError("sync"); }],
+    ["a run that printed nothing and returned", async () => 0],
+  ];
+  for (const [label, run] of exits) {
+    const out = [];
+    const err = [];
+    const code = await preflightEntry.runPreflightProcessEntry({ run, stdout: (text) => out.push(text), stderr: (text) => err.push(text) });
+    const lines = out.join("").split("\n").filter((line) => line !== "");
+    assert.equal(lines.length, 1, `${label}: exactly one stdout line (${JSON.stringify(out)})`);
+    const parsed = JSON.parse(lines[0]);
+    assert.equal(parsed.schema, "pipeline.start-preflight.v1", label);
+    assert.equal(typeof parsed.status, "string", label);
+    assert.ok([0, 1].includes(code), `${label}: exit code ${code}`);
+    if (label.includes("throw") || label.includes("rejection") || label.includes("failed") || label.includes("nothing")) {
+      assert.equal(parsed.status, label.includes("nothing") ? "preflight-no-output" : "preflight-failed", label);
+      assert.equal(code, 1, label);
+      assert.ok(err.join("").includes("PIPELINE-START-PREFLIGHT-FAILED") || label.includes("nothing") || err.length > 0, `${label}: the stderr sentence stays`);
+    }
+  }
 });
 
 test("observeContinuityAuthorityDrift fails open and reuses the shared projection for its verdict", () => {

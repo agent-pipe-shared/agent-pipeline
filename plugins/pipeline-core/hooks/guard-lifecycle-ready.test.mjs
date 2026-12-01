@@ -4601,6 +4601,41 @@ test("NVA-V4-PUSHDRIVER: push-init.mjs is admitted in exactly its own argv shape
   } finally { rmSync(path, { recursive: true, force: true }); }
 });
 
+// C74 W5 (AC-264 closest binding; intake F:127): the read-only `--target --root <root> [--by <name>]` form of push-init.mjs is admitted, and nothing wider.
+test("C74-W5-PUSHINIT-TARGET: push-init.mjs --target is admitted as its own read-only form and combines with nothing", () => {
+  const path = root();
+  try {
+    markGovernedFixture(path);
+    writeFileSync(join(path, "pipeline.user.yaml"), "marker\n");
+    const nonReady = { projectDir: path, requireProjectOnboardingReadyFn() { deny("portable-seed-required"); } };
+    const base = `node '${PUSH_INIT_SCRIPT}'`;
+    for (const command of [`${base} --target --root '${path}'`, `${base} --target --root '${path}' --by 'tester'`, `${base} --root '${path}' --by 'tester' --target`]) {
+      assert.equal(isSanctionedLifecycleCommand(command, path), true, command);
+      assert.deepEqual(evaluateLifecycleReadyGuard(bash(command), nonReady), { exitCode: 0, stderr: "" }, command);
+    }
+    for (const command of [
+      `${base} --target`,
+      `${base} --target --root '${join(path, "other")}'`,
+      `${base} --target --root '${path}' --by '--remote'`,
+      `${base} --target --root '${path}' --by ''`,
+      `${base} --target --target --root '${path}'`,
+      `${base} --target --root '${path}' --remote 'origin'`,
+      `${base} --target --root '${path}' --destination 'refs/heads/main'`,
+      `${base} --target --root '${path}' --remote 'origin' --destination 'refs/heads/main'`,
+      `${base} --target --root '${path}' --by 'tester' --remote 'origin' --destination 'refs/heads/main'`,
+      `${base} --target --root '${path}' --checkpoint`,
+      `${base} --target --root '${path}' --base 'HEAD~1'`,
+      `${base} --target --root '${path}' --candidate 'HEAD'`,
+      `${base} --target --root '${path}' --record-ref 'refs/heads/rec'`,
+      `${base} --target --root '${path}' --transport-kind 'configured-default'`,
+      `${base} --target --root '${path}' --step-cap 5`,
+    ]) {
+      assert.equal(isSanctionedLifecycleCommand(command, path), false, command);
+      assert.equal(evaluateLifecycleReadyGuard(bash(command), nonReady).exitCode, 2, command);
+    }
+  } finally { rmSync(path, { recursive: true, force: true }); }
+});
+
 // NVA-V4-PUSHDRIVER: the closure proof for push-init.mjs's admission -- buildPushInitArgv()'s
 // OWN emitted argv (never a hand-typed copy) fed straight into the guard's real admission
 // function, mirroring NVA-CODEXARGV-1 (AC-3) above exactly.

@@ -161,6 +161,8 @@ export function sanctionedPushInitArgs(args, root) {
   const isDestinationValue = (value) => typeof value === "string" && /^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u.test(value);
   const isRemoteValue = (value) => typeof value === "string" && /^[A-Za-z0-9._-]{1,80}$/u.test(value);
   const nonEmptyNotFlagValue = (value) => typeof value === "string" && value.trim() !== "" && !value.startsWith("--");
+  // C74 W5 (F:127): `--target --root <root> [--by <name>]` is the read-only form that answers the push target from the repository's own configuration; nothing else combines with it.
+  if (args.includes("--target")) return matchFlagSpec(args, { required: { "--target": true }, requiredValue: { "--root": (value) => value === root }, optionalValue: { "--by": nonEmptyNotFlagValue } });
   const matched = matchFlagSpec(args, {
     requiredValue: {
       "--root": (value) => value === root,

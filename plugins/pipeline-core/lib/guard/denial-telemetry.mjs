@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { renderProjectOnboardingAction } from "../project-onboarding-v3.mjs";
 import { observeReturnedActionDenial, resetLifecycleDenial } from "../lifecycle-denial-loop.mjs";
-import { readOnboardingIntakeCheckpoint } from "../onboarding-continuity.mjs";
+import { createRequire } from "node:module";
 import { resolveGitCommonDir } from "../guard-dispatch-budget-core.mjs";
 import { ensureAgentPipelineRoot, ensureHardenedPrivateDirectory } from "../hardened-private-directory.mjs";
 import { REPAIR_MAP_SCRIPT } from "./constants.mjs";
@@ -232,6 +232,13 @@ function lifecycleLoopScope(input, dependencies) {
   if (!["orchestrator", "subagent"].includes(identity.kind)) return null;
   return {sessionId: input.session_id, agentId: identity.kind === "subagent" ? identity.agentId : null};
 }
+
+// C74 W5: onboarding-continuity.mjs (a large import graph) is read at the first denial that needs it, not by every hook call (same synchronous pattern as lib/governance-scope.mjs).
+let lazyReadOnboardingIntakeCheckpoint = null;
+const readOnboardingIntakeCheckpoint = (options) => {
+  if (lazyReadOnboardingIntakeCheckpoint === null) lazyReadOnboardingIntakeCheckpoint = createRequire(import.meta.url)("../onboarding-continuity.mjs").readOnboardingIntakeCheckpoint;
+  return lazyReadOnboardingIntakeCheckpoint(options);
+};
 
 function lifecycleLoopState(observed, root, dependencies) {
   const checkpoint = (dependencies.readOnboardingIntakeCheckpointFn ?? readOnboardingIntakeCheckpoint)({

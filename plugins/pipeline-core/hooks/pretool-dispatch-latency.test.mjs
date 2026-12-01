@@ -12,6 +12,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { test } from "node:test";
@@ -88,7 +89,8 @@ test("LAT-1 a call loads no guard file of a row its tool does not name (the five
 });
 
 test("LAT-4 a light call does not resolve the onboarding-continuity import graph (C74 W3, B13/D2: the governance scope observation needs none of it)", { skip: typeof process.getBuiltinModule("node:module")?.registerHooks === "function" ? false : "module.registerHooks is unavailable" }, () => {
-  // Only the tools whose table row has neither lifecycle-ready nor slicing: those two reach lib/guard/denial-telemetry.mjs:8, which still imports onboarding-continuity.mjs statically (a follow-up outside this slice).
+  // Only the tools whose table row has neither lifecycle-ready nor slicing. C74 W5: lib/guard/denial-telemetry.mjs now loads onboarding-continuity.mjs at its first denial only, but a Read or Bash call
+  // (lifecycle-ready) still resolves it: lib/guard/evaluate.mjs:7 and command-catalogue.mjs:10 import project-onboarding-v3.mjs statically, and the readiness inspection every governed call runs needs it. Follow-up outside this slice.
   for (const tool of ["SendMessage", "WebFetch"]) {
     const log = join(WORK, `loads-light-${tool}.log`);
     const { run } = runDispatcher(tool, { env: { PTL_LOAD_LOG: log }, preload: TRACE_PRELOAD });
@@ -97,6 +99,14 @@ test("LAT-4 a light call does not resolve the onboarding-continuity import graph
     assert.ok(loaded.has("governance-scope.mjs"), `${tool}: the call still observes the governance scope (the trace sees it)`);
     for (const heavy of ["onboarding-continuity.mjs", "codex-onboarding-runtime.mjs"]) assert.ok(!loaded.has(heavy), `${tool}: ${heavy} is only for an enrollment decision, not for a scope observation`);
   }
+});
+
+test("LAT-5 the denial telemetry loads the onboarding graph at its first use, and the lazy reader is the real one (C74 W5)", () => {
+  const source = readFileSync(join(HOOKS_DIR, "..", "lib", "guard", "denial-telemetry.mjs"), "utf8");
+  assert.ok(!/^import\s[^;]*onboarding-continuity\.mjs/mu.test(source), "no static import of onboarding-continuity.mjs");
+  assert.match(source, /createRequire\(import\.meta\.url\)\("\.\.\/onboarding-continuity\.mjs"\)\.readOnboardingIntakeCheckpoint/u);
+  const real = createRequire(import.meta.url)("../lib/onboarding-continuity.mjs");
+  assert.equal(typeof real.readOnboardingIntakeCheckpoint, "function", "the name the lazy reader resolves exists on the module");
 });
 
 test("LAT-2 the dispatcher reports its own latency per runner in an opt-in file, and writes nothing without it", () => {

@@ -5,7 +5,8 @@
  * Moved byte-exact out of scripts/pipeline-start-preflight.mjs (candidate 33 layer order: lib imports
  * only lib); the script keeps its command line and re-exports every name it exported before.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -130,6 +131,32 @@ export function staleHookStatusLine(stale) {
   return `refresh hooks / initialize runtime: the installed plugin is newer than the hook snapshot (${stale.map((entry) => entry.id).join(", ")}); the coordinator runs the one refresh command named in staleHookSnapshots, then repeats the refused step`;
 }
 
+// C74 W5 (C62/C29/C50): a Critic child reuses its ready Elephant parent's continuity read, from one digest-bound record under scratch/; same root, loaded ruleset identity and plugin version, and young. Anything else reads in full.
+export const CONTINUITY_REUSE_FILE = "scratch/preflight-continuity-reuse.json";
+const REUSE_SCHEMA = "pipeline.preflight-continuity-reuse.v1";
+const REUSE_MAX_AGE_MS = 60 * 60 * 1000;
+const reusable = (projection) => projection?.schema === "pipeline.architecture-decision-bootstrap-observation.v1" && ["ready", "advisory"].includes(projection.status);
+const reuseDigest = ({ sha256: _omitted, ...record }) => createHash("sha256").update(JSON.stringify(record)).digest("hex");
+function continuityReuseBinding({ cwd, version, rulesetSource }) {
+  const identity = rulesetSource?.loadedIdentity;
+  return version && identity?.status === "available" && typeof identity.value === "string" && identity.value !== "" ? { root: resolve(cwd), version, rulesetIdentity: identity.value } : null;
+}
+function readContinuityReuse({ binding, cwd, nowMs }) {
+  try {
+    const record = binding === null ? null : JSON.parse(readFileSync(resolve(cwd, CONTINUITY_REUSE_FILE), "utf8"));
+    const age = nowMs - record?.observedAtMs;
+    return record?.schema === REUSE_SCHEMA && record.parentStatus === "ready" && record.sha256 === reuseDigest(record) && JSON.stringify(record.binding) === JSON.stringify(binding)
+      && age >= 0 && age <= REUSE_MAX_AGE_MS && reusable(record.payload?.effectiveDecisions) ? record.payload.effectiveDecisions : null;
+  } catch { return null; }
+}
+function writeContinuityReuse({ binding, cwd, nowMs, effectiveDecisions }) {
+  try {
+    if (binding === null || !reusable(effectiveDecisions) || !existsSync(resolve(cwd, "scratch"))) return;
+    const record = { schema: REUSE_SCHEMA, binding, observedAtMs: nowMs, parentStatus: "ready", payload: { effectiveDecisions } };
+    writeFileSync(resolve(cwd, CONTINUITY_REUSE_FILE), `${JSON.stringify({ ...record, sha256: reuseDigest(record) })}\n`, "utf8");
+  } catch { /* a missing record only costs the next Critic child its full read */ }
+}
+
 export function observePipelineStartPreflight(rawOptions = {}) {
   const {
     env = process.env,
@@ -161,6 +188,7 @@ export function observePipelineStartPreflight(rawOptions = {}) {
     observe,
     currentSessionId = null,
     role = "elephant",
+    continuityReuseNowFn = Date.now,
     runModelRoleBootstrapFn,
     attestationReceiptDirectory = undefined,
     _reboundToInstalledView = false,
@@ -317,23 +345,9 @@ export function observePipelineStartPreflight(rawOptions = {}) {
   // no such mechanism (`hostControlBinding`/`observeCodexAppServer` are
   // Codex-only), so this must also gate on `runner`, not WSL presence alone.
   const executionBoundary = wsl && runner === "codex" ? "host-authorized-wsl" : "default";
-  // Captures the exact origin/content observation `evaluateSelfApplicationAttestation`
-  // (unmodified, imported read-only) resolves and calls internally, without a
-  // second, independent invocation of the real observer: `observe` (below) is
-  // an already-existing extension point of that function -- production code
-  // never supplies one and always falls through to its own runner-based
-  // default, so this wrapper reproduces that exact default-selection
-  // (`observe ?? (runner === "codex" ? observeCodexPublicCoreIdentity :
-  // observePublicCoreIdentity)`) itself, then forwards unmodified to it and
-  // records the return value as a side effect. `evaluateSelfApplicationAttestation`
-  // therefore receives a non-nullish `observe` on every call and always takes
-  // that branch of its own `observe ?? (...)` selection -- functionally
-  // identical to what it would have selected itself, so its pass/fail
-  // semantics (`attestationFailed`) are unchanged; only the discarded
-  // internal `normalized`/`observation` data is now additionally retained
-  // here for `rulesetSource`. `capturedObservation` stays `null` exactly when
-  // the function's own gate (`version && pluginRootHasSelfApplicationGit`)
-  // never attempted an observation at all.
+  // Captures the origin/content observation `evaluateSelfApplicationAttestation` resolves internally, without a second invocation: the wrapper reproduces its
+  // default `observe ?? (runner === "codex" ? observeCodexPublicCoreIdentity : observePublicCoreIdentity)` selection, forwards unmodified and records the return
+  // value for `rulesetSource` (pass/fail semantics unchanged). `capturedObservation` stays `null` when its own gate (`version && pluginRootHasSelfApplicationGit`) never observed.
   let capturedObservation = null;
   const resolvedObserveForAttestation = observe
     ?? (runner === "codex" ? observeCodexPublicCoreIdentity : observePublicCoreIdentity);
@@ -563,13 +577,7 @@ export function observePipelineStartPreflight(rawOptions = {}) {
         : installedIdentity?.source === "remote"
           ? "marketplace-public"
           : "unavailable";
-    // The strongest available identity: the real content hash the
-    // self-application attestation already derived above, when it derived
-    // one; honestly `unavailable` for every other topology (no fabricated
-    // git/content hash is invented for a marketplace-installed or
-    // local-development copy -- see the linked backlog item for the
-    // out-of-scope question of whether those topologies should eventually
-    // get a stronger mechanism).
+    // The strongest available identity: the content hash the self-application attestation derived, else honestly `unavailable` (nothing is fabricated for other topologies).
     const installedReceiptIdentity = installedPluginAttestation.status === "verified"
       ? installedPluginAttestation.request.installedContentSha256
       : null;
@@ -640,28 +648,11 @@ export function observePipelineStartPreflight(rawOptions = {}) {
   const installedPluginRoot = candidateInstalledRoot ? resolve(candidateInstalledRoot) : null;
   const dutyNotRuntimeLive = observeDutyNotRuntimeLive({ checkoutPluginRoot, installedPluginRoot, read });
   const concurrentSessionWarning = observeConcurrentSessionWarning({ startPath: cwd, currentSessionId });
-  // Check project readiness for both executable bootstrap states. A plugin
-  // refresh is advisory, so it must not hide the project's onboarding action.
-  // This is exactly the branch that used to
-  // unconditionally name the bare `inspect`, for a project that had not yet been
-  // asked whether IT is ready. A project that already IS onboarding-ready keeps this
-  // unchanged (falls through to the pre-existing `inspect` action below); only a
-  // project this readily-observable check can affirmatively place at a non-ready
-  // status gets pointed at the driver instead. Anything this check cannot cleanly
-  // decide (an unresolvable root, a malformed observation, an invalid runner) falls
-  // back to the pre-existing behaviour rather than guessing -- the same
-  // fail-toward-the-status-quo posture every sibling observation in this file takes.
+  // Check project readiness for both executable bootstrap states (a plugin refresh is advisory and must not hide the onboarding action). Only a project affirmatively
+  // at a non-ready status is pointed at the driver; anything undecidable keeps the pre-existing `inspect` action (fail toward the status quo).
   let projectOnboardingNotReady = false;
-  // FLAPP1-R1: `bootstrap` is the preflight's default question, but it is not the one the
-  // lifecycle guard asks: guard-lifecycle-ready evaluates `intent: "session"` on every governed
-  // call, and the two intents differ (a bare cleanup residue is invisible to `bootstrap` and
-  // blocking for `session`). A project that is bootstrap-ready but not session-ready would
-  // otherwise get the plain ready action below while the guard stands at `partial`. So once
-  // the bootstrap probe has succeeded, ask the session question too; anything other than a
-  // clean answer -- a PORG-NOT-READY denial or the probe itself failing -- counts as "not
-  // session-ready" (fail closed: unknown readiness is never reported as the plain ready path),
-  // and the action below becomes the read-only `inspect --intent session`, which re-asks the
-  // same question and surfaces the typed way forward (or the real error) to the agent.
+  // FLAPP1-R1: the lifecycle guard asks `intent: "session"`, which differs from the default `bootstrap` question (a bare cleanup residue blocks only `session`). So once the bootstrap probe
+  // succeeded, ask the session question too; anything but a clean answer counts as "not session-ready" (fail closed) and the action becomes the read-only `inspect --intent session`.
   let sessionReadinessNotReady = false;
   let sessionReadiness = null;
   if (status === "ready" || status === "plugin-refresh-required") {
@@ -741,7 +732,10 @@ export function observePipelineStartPreflight(rawOptions = {}) {
   // unresolved ADR estate into implementation authority. Every runner sees
   // the same source projection without making bootstrap a new hard gate.
   let effectiveDecisions;
-  try {
+  const reuseBinding = continuityReuseBinding({ cwd, version, rulesetSource });
+  const reusedDecisions = role === "critic" ? readContinuityReuse({ binding: reuseBinding, cwd, nowMs: continuityReuseNowFn() }) : null;
+  if (reusedDecisions !== null) effectiveDecisions = reusedDecisions;
+  else try {
     const projection = inspectEffectiveArchitectureDecisionsFn({ rootDir: resolve(cwd), area: "project" });
     const localCodes = {
       ready: "ARCH-DECISION-EFFECTIVE-READY",
@@ -966,19 +960,10 @@ export function observePipelineStartPreflight(rawOptions = {}) {
     // pre-existing caller whose `cwd` never resolves to a real repository (several of this
     // file's own pre-existing tests use exactly that fixture shape).
     ...(prePushHookObservation.state !== "repository-unresolved" ? { prePushHook: prePushHookObservation } : {}),
-    // NVA-PREPUSHVISIBLE-1 (c): SAME omission condition as `prePushHook` immediately above,
-    // deliberately reusing `prePushHookObservation`'s already-computed state rather than a
-    // second one of `unseenRemotePush`'s own -- both observations resolve the identical
-    // rootDir/cwd via `git rev-parse`, so an unresolvable repository folds both of them the
-    // same way, and this keeps the envelope's key set unchanged for every pre-existing caller
-    // whose `cwd` never resolves to a real repository (several of this file's own pre-existing
-    // tests use exactly that fixture shape). "not-checked" for an otherwise-resolvable
-    // repository (no upstream configured, or no log yet) stays fully visible -- it is itself
-    // an informative outcome, unlike the unresolvable-repository case this omits. Purely
-    // advisory either way: see `observeUnseenPushToRemote`'s own doc comment -- never gates
-    // `status` or the exit code.
+    // NVA-PREPUSHVISIBLE-1 (c): SAME omission condition as `prePushHook` above (both resolve the same root via `git rev-parse`; "not-checked" for a resolvable repository stays visible). Purely advisory: never gates `status` or the exit code.
     ...(prePushHookObservation.state !== "repository-unresolved" ? { prePushHookUnseenRemotePush: unseenRemotePush } : {}),
   };
+  if (role === "elephant" && result.status === "ready" && !projectOnboardingNotReady && !sessionReadinessNotReady) writeContinuityReuse({ binding: reuseBinding, cwd, nowMs: continuityReuseNowFn(), effectiveDecisions });
   const fullEnvelope = {
     ...result,
     cloneProvisioning,
