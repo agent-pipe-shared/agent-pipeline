@@ -9,6 +9,8 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, unlinkSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { devNull } from "node:os";
 import { Worker } from "node:worker_threads";
 import { join } from "node:path";
@@ -278,6 +280,24 @@ const cases = [
     assert.equal(await scanDuring(() => writeFileSync(temp, "{}\n", { mode: 0o600 }), () => unlinkSync(temp)), "ok", "a visible temporary of a sibling publication is read again, not refused as an unknown entry");
     assert.equal(await scanDuring(() => {}, () => {}), "ok", "the same reader reads the settled namespace");
     } finally { await worker.terminate(); }
+  }) },
+
+  { id: "NGPS6", name: "C74 W2-A: the temporary directory entry of an exclusive-create publication is removed right after the link step, so the final file has one directory entry (nlink 1) during the whole readback, not only when writeExclusive returns", run: () => fixture(({ root }) => {
+    const common = join(root, ".git");
+    const name = `authority-owner-${createHash("sha256").update("window").digest("hex")}.json`;
+    const seen = [];
+    const realRead = fs.readFileSync, realLink = fs.linkSync;
+    // Observe the final file's link count at the moment the readback starts (the first read of the opened target after the link step).
+    fs.linkSync = (...args) => { const out = realLink(...args); seen.push({ step: "link", nlink: fs.lstatSync(args[1]).nlink }); return out; };
+    fs.readFileSync = (target, ...rest) => { if (typeof target === "number") seen.push({ step: "readback", nlink: fs.fstatSync(target).nlink }); return realRead(target, ...rest); };
+    syncBuiltinESMExports();
+    try { nativeState.nativeGoldfishHostStateInternals.writeExclusive(common, name, { schema: "pipeline.native-goldfish-authority-owner.v1", pendingSha256: "1".repeat(64) }); }
+    finally { fs.linkSync = realLink; fs.readFileSync = realRead; syncBuiltinESMExports(); }
+    const readback = seen.find((row) => row.step === "readback");
+    assert.ok(readback, "the readback ran");
+    assert.equal(readback.nlink, 1, "the temporary entry is already gone when the readback starts: a parallel reader's private-ownership check (nlink 1) accepts the file");
+    const dir = join(common, "agent-pipeline/run/native-goldfish-host-commit");
+    assert.deepEqual(readdirSync(dir).filter((entry) => entry.endsWith(".tmp")), [], "no temporary is left");
   }) },
 ];
 

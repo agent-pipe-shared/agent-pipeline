@@ -163,6 +163,8 @@ export function writeExclusive(commonDir, name, value, subdirs = SUBDIRS) {
     fsyncSync(tempFd);
     const source = fstatSync(tempFd);
     linkSync(join(path, temp), join(path, name));
+    // The final file keeps a second directory entry only for this instant: a parallel reader's private-ownership check (nlink 1) must not see the temporary during the readback.
+    unlinkSync(join(path, temp));
     targetFd = openSync(join(path, name), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     const published = fstatSync(targetFd);
     if (source.dev !== published.dev || source.ino !== published.ino || published.size !== bytes.length) throw new Error("NGHS-PUBLISH");

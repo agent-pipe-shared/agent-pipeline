@@ -472,7 +472,9 @@ export function acquireRegistryLock(repo,lockSchema,heldReason){
     try{if(isWin())nativeLock=nativeLockCreate(abs,bytes);else fd=openSync(abs,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);}
     catch(error){
       discardHelperTemps(repo,LOCK_PATH,bytes);
-      if(retired>=2||races>=64||(!isWin()&&error?.code!=='EEXIST'))fail('SDC-LOCK-HELD',heldReason);
+      // C74 W2-A: a create error that is not an existing lock (read-only or sandboxed file system) is not a held lock: name the real cause.
+      if(!isWin()&&error?.code!=='EEXIST')fail('SDC-AUTHORITY-UNAVAILABLE',`registry-lock-create-failed: ${String(error?.code??'unknown').replace(/[^A-Z0-9_]/g,'?').slice(0,20)} (no lock is held; the file system refused creating the registry lock, so waiting or healing does not help: check that the repository's .git directory is writable)`);
+      if(retired>=2||races>=64)fail('SDC-LOCK-HELD',heldReason);
       const observed=observeLock(repo),waitedMs=Date.now()-started;
       if(observed.status==='absent'){races+=1;continue;}
       if(observed.owner==='dead'){retireLock(repo,observed,'the recorded owner process is gone');retired+=1;continue;}

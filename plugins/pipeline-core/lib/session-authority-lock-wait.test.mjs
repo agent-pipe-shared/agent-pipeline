@@ -4,6 +4,8 @@
 // gone is not waited on; and retired-lock directories are bounded in number (newest N kept for forensics).
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -144,6 +146,38 @@ test("C66-TL-1 a lock whose owner is provably gone is moved aside by the reader,
   assert.equal(existsSync(join(aside, "registry.lock")), true, "retained, never deleted");
   assert.equal(existsSync(join(aside, "retire.json")), true);
   assert.deepEqual(defaultRetireRegistryLock(root), { status: "absent" }, "a second reader finds nothing to retire");
+}));
+
+// C74 W2-A (CX2, AC-264): a lock that cannot be CREATED for a reason other than an existing lock (read-only or sandboxed file system) must not
+// read as "someone holds the lock": the reason names the real cause and that no lock is held; only EEXIST stays SDC-LOCK-HELD.
+function refuseLockCreate(code, run) {
+  const real = fs.openSync;
+  fs.openSync = (path, ...rest) => {
+    if (String(path).endsWith("registry.lock")) throw Object.assign(new Error(`${code}: simulated`), { code });
+    return real(path, ...rest);
+  };
+  syncBuiltinESMExports();
+  try { return run(); } finally { fs.openSync = real; syncBuiltinESMExports(); }
+}
+const boundaryFault = (repository) => { try { withSessionAuthorityBoundary({ repository }, () => "entered"); } catch (error) { return error; } return null; };
+
+for (const code of ["EROFS", "EACCES", "EPERM"]) {
+  test(`C74-W2A-${code} a registry lock that cannot be created (${code}) says so and that no lock is held, not SDC-LOCK-HELD`, linuxOnly, () => fixture(({ repository }) => {
+    const fault = refuseLockCreate(code, () => boundaryFault(repository));
+    assert.ok(fault, "the boundary must refuse");
+    assert.notEqual(fault.code, "SDC-LOCK-HELD");
+    assert.equal(fault.code, "SDC-AUTHORITY-UNAVAILABLE");
+    assert.match(fault.reason, new RegExp(`registry-lock-create-failed: ${code}`, "u"));
+    assert.match(fault.reason, /no lock is held/u);
+    assert.equal(existsSync(lockPathOf(repository)), false, "nothing was created");
+  }));
+}
+
+test("C74-W2A-EEXIST an existing lock stays SDC-LOCK-HELD (registry-lock-held)", linuxOnly, () => fixture(({ repository }) => {
+  writeLiveLock(repository);
+  const fault = boundaryFault(repository);
+  assert.equal(fault?.code, "SDC-LOCK-HELD");
+  assert.equal(fault.reason, "registry-lock-held");
 }));
 
 test("C66-TL-2 a live owner, an old but live owner, a foreign-host owner and an owner-less lock are kept untouched", linuxOnly, () => fixture(({ root, repository }) => {
