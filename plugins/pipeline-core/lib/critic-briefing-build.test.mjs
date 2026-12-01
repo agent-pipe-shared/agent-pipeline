@@ -564,3 +564,29 @@ test("C72 W2-K2 C55 the briefing and the envelope name the loaded ruleset id, no
     assert.equal(text.includes("c".repeat(12)), false, `${runner}: the candidate-derived id is gone`);
   }
 });
+
+// C74 W1 (B27, AC-264): an Antigravity envelope binds the installed plugin view's content id (12 characters, like the ruleset), so a briefing built against one plugin view
+// is not the same text, and not the same generator stamp, as one built against another. Other runners carry no such row.
+const viewRender = (runner, extra = {}) => renderCriticBriefings({ preflight: k2Preflight(), templateText: TEMPLATE, commits: [BASE, HEAD], runner, root: runner === "antigravity" ? "/work/repo" : null, projectName: "p", rulesetId: "d".repeat(64), ...extra }).briefings[0].text;
+
+test("C74 W1 B27 the Antigravity envelope names the plugin view id, a different view gives a different envelope and stamp", () => {
+  const one = viewRender("antigravity", { pluginViewId: "e".repeat(64) });
+  const other = viewRender("antigravity", { pluginViewId: "f".repeat(64) });
+  assert.ok(one.includes(`plugin-view: ${"e".repeat(12)}\n`), "the row carries the 12 character view id");
+  assert.equal(one.includes("e".repeat(13)), false, "never the long value");
+  assert.notEqual(one, other);
+  const stamp = (text) => text.split("\n").find((line) => line.includes("pipeline-agy-critic-envelope:"));
+  assert.notEqual(stamp(one), stamp(other), "the generator stamp covers the row");
+  assert.equal(viewRender("claude", { pluginViewId: "e".repeat(64) }).includes("plugin-view:"), false, "only Antigravity has the row");
+});
+
+test("C74 W1 B27 the plugin view id is read from the observed plugin root when no caller holds one, and an unreadable view leaves the row out", () => {
+  const rulesetDeps = { observe: () => ({ pluginRoot: "/installed/plugin", rulesetSource: {} }), snapshot: (root) => ({ contentSha256: root === "/installed/plugin" ? "9".repeat(64) : "0".repeat(64) }) };
+  assert.ok(viewRender("antigravity", { rulesetDeps }).includes(`plugin-view: ${"9".repeat(12)}`));
+  assert.equal(viewRender("antigravity", { rulesetDeps: { observe: () => { throw new Error("no plugin"); } } }).includes("plugin-view:"), false);
+});
+
+test("C74 W1 B27 the paths-only contamination rules admit the plugin-view row", () => {
+  const envelope = viewRender("antigravity", { pluginViewId: "e".repeat(64) });
+  assert.deepEqual(dispatchFindings({ subagentType: "critic", prompt: envelope, transport: "antigravity" }).findings.filter(({ code }) => code.startsWith("DISPATCH-CONTAMINATION-")), []);
+});

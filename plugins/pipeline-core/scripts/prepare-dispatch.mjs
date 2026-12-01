@@ -7,7 +7,7 @@
  * commits, pushes, signs or approves. The single scripts keep working and stay the fallback (references/happy-path.md).
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { argumentFindings } from "../lib/argument-findings.mjs";
@@ -80,7 +80,7 @@ critic-round prepare --delta (a delta round, round 2 and later): first runs crit
   (the driver makes its evidence commits itself) and --confirm-full-round; it then prepares the round over the flags the driver's launch carries. A driver stop keeps its step, code and next steps ("delta"); run the identical command again after it.
 wave: prepares every *.package.json of one scratch/ directory (at most 32, in name order) in one call, each through the whole goldfish path; the output is the goldfish batch with verb "wave": batch[i].next is that slice's spawn call and a stopped slice keeps its own stop.
 goldfish runner: the runner is the "runner" field of the package (or, when it names none, the Antigravity model alias of its modelId); a package that names none on a Codex or Antigravity host stops (PREP-RUNNER-NOT-IN-PACKAGE), on an unknown host the answer carries PREP-RUNNER-DEFAULTED.
-  Warnings DBG-BUDGET-UNENFORCED and DBG-EFFORT-ROUTE-DIFFERS are shown once per call: the repeats of a batch or wave are named in "warningsRepeated".
+  Warnings DBG-BUDGET-UNENFORCED and DBG-EFFORT-ROUTE-DIFFERS are shown once per session (and once per call): the repeats of a batch or wave are named in "warningsRepeated".
 critic-fill: the Claude route to hand a Critic its briefing as a verified pointer instead of retyping the ~12k-token file. --briefing is a draft the critic verb wrote
   (scratch/critic-briefing/<folder>/critic[-<part>].briefing.md); every <FILL ...> slot needs one --fill NAME=value: MODEL_ID takes the concrete model id (one token, never
   inherit) and EFFORT one of low, medium, high, xhigh, max. A value for no slot, an open slot, a value outside that vocabulary and a draft with a Codex slot are
@@ -162,12 +162,31 @@ function resolveRunner(pkg, env) {
 
 // C73 G5 (AG6c): these two warnings of a build repeat for every slice of a wave; one call shows each once and names the repeats. Keyed by what makes them differ (the runner of the budget notice, the route text of the effort notice).
 const ONCE_PER_CALL_WARNINGS = new Set(["DBG-BUDGET-UNENFORCED", "DBG-EFFORT-ROUTE-DIFFERS"]);
-function onceWarnings(warnings, seen) {
+// C74 W1 (AG6c): and once per SESSION. The marker is one flat private file under the repository's control directory (the pattern of lib/runbook-link.mjs), created exclusively on the first sighting; every uncertainty
+// (no session id, no repository, an unwritable control directory) fails toward showing the warning.
+const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+function firstSessionSighting(key, { root, env }) {
+  const sessionId = [env?.CLAUDE_CODE_SESSION_ID, env?.CODEX_SESSION_ID, env?.CODEX_THREAD_ID].find((value) => typeof value === "string" && SESSION_ID.test(value));
+  if (sessionId === undefined || typeof root !== "string") return true;
+  try {
+    const common = resolveGitCommonDir(root);
+    if (common === null) return true;
+    const directory = join(common, "agent-pipeline");
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    const digest = (text) => createHash("sha256").update(text).digest("hex");
+    closeSync(openSync(join(directory, `prepare-warning-shown-${digest(sessionId).slice(0, 32)}-${digest(key).slice(0, 16)}`), "wx", 0o600));
+    return true;
+  } catch (error) { return error?.code !== "EEXIST"; }
+}
+
+function onceWarnings(warnings, seen, session = null) {
   const shown = [], repeated = [];
   for (const warning of warnings) {
     if (!ONCE_PER_CALL_WARNINGS.has(warning?.code)) { shown.push(warning); continue; }
     const key = `${warning.code}|${warning.runner ?? warning.message}`;
-    if (!seen.has(key)) { seen.add(key); shown.push(warning); } else if (!repeated.includes(warning.code)) repeated.push(warning.code);
+    if (seen.has(key)) { if (!repeated.includes(warning.code)) repeated.push(warning.code); continue; }
+    seen.add(key);
+    if (session === null || firstSessionSighting(key, session)) shown.push(warning); else if (!repeated.includes(warning.code)) repeated.push(warning.code);
   }
   return { shown, repeated };
 }
@@ -241,7 +260,7 @@ export function prepareGoldfishDispatch({ root, packagePath, out = null, noGoldf
   const briefing = out ?? `scratch/${basename(packagePath).replace(/\.json$/u, "").replace(/\.package$/u, "")}.briefing.md`;
   const built = step("dispatch-briefing.mjs", ["build", "--package", packagePath, "--out", briefing, "--root", root]);
   if (built.exit !== 0 || built.value?.ok !== true) return stopped(verb, "build", asReason(built), "PREP-BUILD-FAILED");
-  const { shown, repeated } = onceWarnings(built.value.warnings ?? [], deps.warningsSeen ?? new Set());
+  const { shown, repeated } = onceWarnings(built.value.warnings ?? [], deps.warningsSeen ?? new Set(), { root, env: deps.env ?? process.env });
   const runner = resolved.runner;
   const warnings = resolved.defaulted === true ? [...shown, { code: "PREP-RUNNER-DEFAULTED", message: "the package names no runner and the environment names none, so the briefing was built for claude; add \"runner\" to the package when this is another runner" }] : shown;
   // C73 S4d (3): the build bound a module slice; from correction round 4 on the answer carries ONE report-only notice (never a stop; status, exit and call stay as they are).

@@ -148,6 +148,30 @@ test("C72 W3-E2 (1): a real refusal keeps its non-zero exit: a foreign proof (st
   assert.equal(present.code, 0); assert.equal(present.out.status, "proof-present");
 });
 
+// C74 W1 (AG6d; AC-264 is the closest existing accepted criterion, Spec unchanged): the FIRST output of a wait carries the signing command the Stop reason carries (the same builder), before the wait starts.
+test("C74 W1 AG6d: the wait's first output line is the signing command for the proof, written before the first observation; the JSON result on stdout is unchanged", () => {
+  const root = freshRoot();
+  const events = [];
+  let text = "";
+  const code = proofWaitScript.runProofWait(["--root", root, "--proof", "scratch/x-proof-1.json", "--timeout", "1"], (line) => { text += line; },
+    { now: (() => { let tick = 1_700_000_000_000; return () => { tick += 600; return tick - 600; }; })(), pause: () => {}, observe: () => { events.push("observe"); return { state: "absent" }; }, notice: (line) => events.push(line) });
+  assert.equal(code, 0);
+  assert.ok(events.length >= 2 && events[0] !== "observe", "the notice comes before the first observation");
+  const sign = commandText(signedProofWait.signCommandForProof(root, "scratch/x-proof-1.json"));
+  assert.ok(events[0].includes(sign), "the line carries the very text the Stop reason builds from signCommandForProof");
+  assert.ok(events[0].trimEnd().endsWith(sign), "the command is the last thing on the line, copyable as it is");
+  assert.equal(JSON.parse(text).status, "awaiting-signature", "stdout stays one JSON object");
+});
+
+test("C74 W1 AG6d: a proof the PO cannot sign with sign-intent (a critical mirror) or an unusable reference prints no signing line", () => {
+  const root = freshRoot();
+  for (const proof of ["scratch/critical-proof-1.json", "../escape.json"]) {
+    const lines = [];
+    proofWaitScript.runProofWait(["--root", root, "--proof", proof, "--timeout", "1"], () => {}, { now: (() => { let tick = 1_700_000_000_000; return () => { tick += 600; return tick - 600; }; })(), pause: () => {}, observe: () => ({ state: "absent" }), notice: (line) => lines.push(line) });
+    assert.deepEqual(lines, [], proof);
+  }
+});
+
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { proofReferenceProblem } from "./signed-proof-wait.mjs";

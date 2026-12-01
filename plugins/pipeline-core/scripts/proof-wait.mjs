@@ -14,7 +14,7 @@
 import { realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
-import { isProofSubjectSha256, PROOF_WAIT_DEFAULT_SECONDS, PROOF_WAIT_MAX_SECONDS, PROOF_WAIT_SCHEMA, waitForSignedProof } from "../lib/signed-proof-wait.mjs";
+import { commandText, isProofSubjectSha256, normalizeProofReference, signCommandForProof, PROOF_WAIT_DEFAULT_SECONDS, PROOF_WAIT_MAX_SECONDS, PROOF_WAIT_SCHEMA, waitForSignedProof } from "../lib/signed-proof-wait.mjs";
 
 function parse(argv) {
   const flags = {};
@@ -46,7 +46,13 @@ export function runProofWait(argv, out = (line) => process.stdout.write(line), d
   let root;
   try { root = realpathSync(resolve(parsed.flags.root)); if (!statSync(root).isDirectory()) throw new Error("not a directory"); }
   catch { return emit({ status: "refused", code: "PROOF-WAIT-ROOT", reason: "--root is not a directory", repair: "pass the project root the signing step printed" }, 2); }
-  const result = waitForSignedProof({ root, proof: parsed.flags.proof, timeoutSeconds: parsed.flags.timeout, subjectSha256: parsed.flags.subject ?? null, ...deps });
+  // C74 W1 (AG6d): the first output of the wait is the signing command, from the builder the Stop reason uses (hooks/proof-wait-stop-check.mjs), on stderr so stdout stays the one JSON object. A proof sign-intent cannot sign (a critical mirror) prints none.
+  const { notice = (line) => process.stderr.write(`${line}\n`), ...waitDeps } = deps;
+  try {
+    const sign = signCommandForProof(root, normalizeProofReference(parsed.flags.proof));
+    if (sign !== null) notice(`proof-wait: the PO signs ${parsed.flags.proof} with this one command in their own terminal: ${commandText(sign)}`);
+  } catch { /* an unusable reference is refused by the wait itself, with its own repair */ }
+  const result = waitForSignedProof({ root, proof: parsed.flags.proof, timeoutSeconds: parsed.flags.timeout, subjectSha256: parsed.flags.subject ?? null, ...waitDeps });
   // C72 W3-E2 (B10): a timeout is no failure, the PO has not signed yet; only a real refusal (stale, invalid, bad arguments, bad root) exits 2.
   return emit(result, result.status === "proof-present" || result.status === "awaiting-signature" ? 0 : 2);
 }

@@ -1558,6 +1558,24 @@ test("C73 G5 AG6c: a warning of the build that every slice of a wave repeats (bu
   assert.equal(twice.warnings.length, 3, "a later call shows them again: there is no session key to keep them across calls");
 });
 
+// C74 W1 (AG6c, AC-264): the repeated build warnings are shown once per SESSION: a marker under the repository's private control directory keyed by the session id; no session id, no repository or an unwritable
+// control directory fails toward showing them.
+test("C74 W1 AG6c: a warning shown to a session in one call is not shown again to the same session in a later call, and the repeat is named", () => {
+  const repo = mkdtempSync(join(tmpdir(), "prep-ag6c-"));
+  try {
+    assert.equal(spawnSync("git", ["init", "-q", repo], { encoding: "utf8" }).status, 0);
+    const call = (env) => prepareGoldfishDispatch({ ...input, root: repo }, { ...packageFile({ runner: "claude" }), env, runCommand: G5_READY().runCommand });
+    const first = call({ CLAUDE_CODE_SESSION_ID: "session-one" });
+    assert.deepEqual(first.warnings.map((entry) => entry.code), ["W", "DBG-BUDGET-UNENFORCED", "DBG-EFFORT-ROUTE-DIFFERS"], "the session's first sighting shows all of them");
+    const second = call({ CLAUDE_CODE_SESSION_ID: "session-one" });
+    assert.deepEqual(second.warnings, [{ code: "W" }], "the same session does not see them again");
+    assert.deepEqual(second.warningsRepeated, ["DBG-BUDGET-UNENFORCED", "DBG-EFFORT-ROUTE-DIFFERS"], "nothing is dropped silently");
+    assert.equal(call({ CLAUDE_CODE_SESSION_ID: "session-two" }).warnings.length, 3, "another session is shown them");
+    assert.equal(call({}).warnings.length, 3, "no session id: fails toward showing");
+    assert.equal(call({}).warnings.length, 3, "and stays so");
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+
 const WAVE_DIR = "scratch/wave-1";
 const waveRun = (extra, deps = {}) => runPrepareDispatch(["wave", "--root", ROOT, ...extra], { readDir: () => ["b.package.json", "notes.txt", "a.package.json"], ...packageFile({ runner: "claude" }), runCommand: G5_READY().runCommand, ...deps });
 
