@@ -25,7 +25,7 @@ import { deriveCriticDeltaTargets } from "../lib/critic-delta-targets.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { buildDesignReviewBriefing } from "../lib/design-review-briefing.mjs";
 import { BRIEFING_PACKAGE_FIELDS_HELP, briefingPackageSkeleton } from "../lib/dispatch-briefing-build.mjs";
-import { moduleCorrectionNotice } from "../lib/module-dispatch-scope.mjs";
+import { fileNoticeStore, moduleCorrectionNotice } from "../lib/module-dispatch-scope.mjs";
 import { closeCriticRound, prepareCriticRound } from "./critic-round-cli.mjs";
 
 export const DISPATCH_PREPARATION_SCHEMA = "pipeline.dispatch-preparation.v1";
@@ -264,7 +264,8 @@ export function prepareGoldfishDispatch({ root, packagePath, out = null, noGoldf
   const runner = resolved.runner;
   const warnings = resolved.defaulted === true ? [...shown, { code: "PREP-RUNNER-DEFAULTED", message: "the package names no runner and the environment names none, so the briefing was built for claude; add \"runner\" to the package when this is another runner" }] : shown;
   // C73 S4d (3): the build bound a module slice; from correction round 4 on the answer carries ONE report-only notice (never a stop; status, exit and call stay as they are).
-  const correction = moduleCorrectionNotice(parsedPackage.module, parsedPackage.id);
+  // C74 (W4b follow-up): with the root's marker store the notice is shown once per round, the same rule as the delta round.
+  const correction = moduleCorrectionNotice(parsedPackage.module, parsedPackage.id, fileNoticeStore(root));
   const common = { runner, briefing, sha256: built.value.sha256 ?? null, warnings, ...(repeated.length === 0 ? {} : { warningsRepeated: repeated }), ...(correction === null ? {} : { correctionNotice: correction }), ...(beforeDispatch === null ? {} : { beforeDispatch }) };
   if (runner === "codex") {
     const prepared = step("codex-native-dispatch-prepare.mjs", ["prepare", "--root", root, "--briefing", briefing]);
