@@ -107,7 +107,6 @@
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { readPushTargetFacts } from "../lib/finish-feature-close-messages.mjs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -121,7 +120,7 @@ import { LEGACY_STATE, NEUTRAL_STATE, resolveAuthorityArtifactPath, resolveProje
 import { VERIFY_EVIDENCE_DEFAULT_PATH } from "../lib/verify-evidence-path.mjs";
 import { boundedCopySafeCommand } from "../lib/copy-safe-command.mjs";
 import { gateConfig, loadManifest } from "../lib/manifest.mjs";
-import { classifyPushDestination, validCheckpointIntent } from "../lib/push-destination-policy.mjs";
+import { classifyPushDestination, readPushTargetFacts, validCheckpointIntent } from "../lib/push-destination-policy.mjs";
 import { pipelineOwnedRemedy } from "../lib/pipeline-owned-files.mjs";
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 import { PROOF_WAIT_GIVE_UP } from "../lib/signed-proof-wait.mjs";

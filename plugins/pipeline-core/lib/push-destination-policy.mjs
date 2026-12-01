@@ -91,3 +91,23 @@ export function validCheckpointIntent(value) {
     && value.length <= 280
     && /^[\x20-\x7e]+$/u.test(value);
 }
+
+/**
+ * C74 W4b (F:127): the configured push target and the exact push-chain command, read from the repository's own git configuration only (the current branch, its configured upstream remote and merge ref, else the one remote
+ * there is). A Codex close used to probe the target (push-init --help, a repository view, ls-remote) before the push chain; this answers it with local reads. `rawGit` answers a trimmed string or null, as the close's own reader does.
+ * Answers `{ status: "configured", remote, destination, command, probes }` or `{ status: "unconfigured", reason, remotes }`; never throws.
+ * It lives in this import-free module because push-init.mjs is a never-liftable kernel file (guard-maintenance-window-kernel-closure GMWKC01): the close messages re-export it.
+ */
+export function readPushTargetFacts({ root, rawGit, by = null }) {
+  try {
+    const remotes = String(rawGit(["remote"]) ?? "").split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
+    const branch = rawGit(["symbolic-ref", "--short", "-q", "HEAD"]);
+    if (typeof branch !== "string" || branch === "") return { status: "unconfigured", reason: "HEAD is not on a branch, so no push destination is configured", remotes };
+    const upstream = rawGit(["config", "--get", `branch.${branch}.remote`]);
+    const remote = typeof upstream === "string" && remotes.includes(upstream) ? upstream : remotes.length === 1 ? remotes[0] : null;
+    if (remote === null) return { status: "unconfigured", reason: remotes.length === 0 ? "no remote is configured" : "several remotes and no upstream configured for the branch: name the remote", remotes };
+    const merge = rawGit(["config", "--get", `branch.${branch}.merge`]);
+    const destination = typeof merge === "string" && merge.startsWith("refs/heads/") && remote === upstream ? merge : `refs/heads/${branch}`;
+    return { status: "configured", remote, destination, command: `node <plugin-root>/scripts/push-init.mjs --root ${root} --by ${by ?? "<name>"} --remote ${remote} --destination ${destination}`, probes: "none: read from the repository's own git configuration" };
+  } catch { return { status: "unconfigured", reason: "the git configuration could not be read", remotes: [] }; }
+}
