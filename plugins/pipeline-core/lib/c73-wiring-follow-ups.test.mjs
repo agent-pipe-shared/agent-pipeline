@@ -6,7 +6,9 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -116,6 +118,67 @@ test("G6: the audit-bundle doc says a signed override keeps its verified public 
 test("S4d and R2 stay delivered: the delta skeleton answer forwards prefilled and newSincePreviousRound, the ignore seed carries the proof-wait marker", () => {
   assert.match(source("lib", "feature-package-registration.mjs"), /status: "delta-skeleton-written"[^\n]*newSincePreviousRound: written\.newSincePreviousRound, prefilled: written\.prefilled/u);
   assert.match(source("lib", "project-onboarding-v3-c34-1.mjs"), /"\/\.claude\/\.proof-wait-stop-\*\.json"/u);
+});
+
+// C74 W4a (AC-264 is the closest accepted criterion).
+function inGitFolder(body) {
+  const raw = mkdtempSync(join(tmpdir(), "c74-w4a-"));
+  try {
+    const root = realpathSync(raw);
+    assert.equal(spawnSync("git", ["init", "-q"], { cwd: root, encoding: "utf8" }).status, 0);
+    return body(root);
+  } finally { rmSync(raw, { recursive: true, force: true }); }
+}
+const RMP = join(PLUGIN, "scripts", "repository-mode-promote.mjs");
+const MARK = join(PLUGIN, "scripts", "onboarding-consent-mark.mjs");
+const run = (script, args) => spawnSync(process.execPath, [script, ...args], { encoding: "utf8" });
+
+test("C74-W4A-RMP-HELP: --help prints the usage and exits 0; every other bad argument list keeps exit 2", () => {
+  for (const flag of ["--help", "-h"]) {
+    const help = run(RMP, [flag]);
+    assert.equal(help.status, 0, `${flag}: ${help.stdout}${help.stderr}`);
+    const printed = JSON.parse(help.stdout);
+    assert.equal(printed.code, "RMP-USAGE");
+    assert.match(printed.message, /--root <project-root> --to remote-tracked/u);
+  }
+  for (const args of [[], ["--bogus"], ["--help", "--root", "x"], ["--root", "/nonexistent-c74-w4a", "--to", "remote-tracked"]]) {
+    const bad = run(RMP, args);
+    assert.equal(bad.status, 2, `${args.join(" ")}: ${bad.stdout}`);
+    assert.equal(JSON.parse(bad.stdout).code, "RMP-USAGE");
+  }
+});
+
+test("C74-W4A-REOPEN: a recorded decline names the re-open route; following it reaches the consent question and a yes can be recorded", async () => {
+  const { sanctionedOnboardingConsentMarkArgs } = await import("./guard/sanctioned-args-scripts.mjs");
+  const { onboardingConsentQuestion } = await import("./onboarding-consent-scope.mjs");
+  inGitFolder((root) => {
+    const first = run(MARK, ["record", "--root", root, "--session-id", "onboarding", "--answer", "no", "--quote", "nein danke"]);
+    assert.equal(first.status, 0, first.stderr);
+    const declined = JSON.parse(first.stdout);
+    assert.equal(declined.folder, "declined");
+    const route = declined.reopen;
+    assert.ok(route && typeof route === "object", "the decline record carries the re-open route");
+    assert.match(route.when, /user's own later request/u);
+    assert.equal(route.startAction.argv[0].endsWith("onboarding-init.mjs"), true);
+    assert.deepEqual(route.startAction.argv.slice(1), ["--root", root]);
+    assert.equal(route.consentQuestion.text, onboardingConsentQuestion({ language: "en" }).text, "the question is the one the preflight relays");
+    assert.ok(route.consentQuestion.textByLanguage?.de, "and it exists in German too");
+    const yes = route.consentRecordAction.argv;
+    assert.equal(sanctionedOnboardingConsentMarkArgs(yes.slice(1), root), true, "the guard admits the carried yes command");
+    const filled = yes.map((part) => part === "<the-user-answer-verbatim>" ? "ja, doch" : part);
+    const recorded = run(filled[0], filled.slice(1));
+    assert.equal(recorded.status, 0, recorded.stderr);
+    assert.equal(JSON.parse(recorded.stdout).answer, "yes");
+    const again = JSON.parse(run(MARK, ["record", "--root", root, "--session-id", "onboarding", "--answer", "no", "--quote", "nein danke"]).stdout);
+    assert.equal(again.alreadyRecorded, true);
+    assert.ok(again.reopen, "a repeated decline prints the route too");
+  });
+});
+
+test("C74-W4A-REOPEN: the recovery reference and the decline status text name the route", () => {
+  const recovery = source("skills", "pipeline-start", "references", "onboarding-recovery.md").replace(/\s+/gu, " ");
+  assert.match(recovery, /Re-open route: only when the user themselves later ask to use the Pipeline in this folder, run the `reopen\.startAction` the decline record printed/u);
+  assert.match(recovery, /relay `reopen\.consentQuestion` again/u);
 });
 
 test("DBG-DEEP-TIER-UNJUSTIFIED: a goldfish-deep package without a reserved class warns and names the implementor tier; never a refusal", async () => {

@@ -80,7 +80,11 @@ Goldfish and no question again. Work natively: never refuse to build, and never
 search for a rule that forbids it (none exists after a decline). Status
 `pipeline-governance-declined` with no `nextAction` is the same state in a later
 session: work natively and do not ask. Only the user's own later request to use
-the Pipeline changes it.
+the Pipeline changes it. Re-open route: only when the user themselves later ask to use
+the Pipeline in this folder, run the `reopen.startAction` the decline record
+printed (it is the ordinary onboarding start), relay `reopen.consentQuestion`
+again as the only question, and record the yes with `reopen.consentRecordAction`;
+never offer or repeat it yourself.
 
 ## Required tools: install together, or record a deferral
 

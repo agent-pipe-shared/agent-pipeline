@@ -132,7 +132,8 @@ function main(argv) {
   const args = parseArgs(argv);
   if (args === null) {
     process.stdout.write(`${JSON.stringify({ schema: SCHEMA, status: "usage", code: "RMP-USAGE", message: "usage: node repository-mode-promote.mjs --root <project-root> --to remote-tracked (each flag once, root an existing directory)" })}\n`);
-    return 2;
+    // C74 W4a: asking for help is not an error; only that one flag, alone, exits 0. Every other bad argument list keeps exit 2.
+    return argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h") ? 0 : 2;
   }
   const result = promoteRepositoryMode(args);
   process.stdout.write(`${JSON.stringify(result)}\n`);

@@ -15,9 +15,11 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 
 import {
+  onboardingConsentQuestion,
   ONBOARDING_CONSENT_COVERED_STEPS,
   ONBOARDING_CONSENT_MARK_SCHEMA_V1,
   ONBOARDING_CONSENT_MARK_SCHEMA_V2,
@@ -187,6 +189,23 @@ export function readActivationResume({ rootDir, runner, now = Date.now() } = {})
   } catch { return { status: "invalid" }; }
 }
 
+/**
+ * C74 W4a (AC-264, S12 follow-up): the route back after a decline, printed WITH the decline record (never stored in it) because the declined preflight carries no
+ * question and no action. Only the user's own later request starts it; it is the ordinary onboarding start (onboarding-init re-enrolls a declined folder that has no
+ * enrollment history) followed by the same consent question and the same yes record as a first start. Nothing here lowers or widens what the consent covers.
+ */
+export function declineReopenRoute(rootDir) {
+  const root = resolve(rootDir);
+  const here = dirname(fileURLToPath(import.meta.url));
+  return {
+    when: "only the user's own later request to use the Pipeline in this folder; never offered, repeated or suggested by the agent",
+    startAction: { kind: "command", executable: process.execPath, argv: [join(here, "onboarding-init.mjs"), "--root", root], mutation: true, requiresConfirmation: false, executionBoundary: "host" },
+    consentQuestion: onboardingConsentQuestion(),
+    consentRecordAction: { kind: "command", executable: process.execPath, argv: [join(here, "onboarding-consent-mark.mjs"), "record", "--root", root, "--session-id", "onboarding", "--answer", "yes", "--quote", "<the-user-answer-verbatim>"], mutation: true, requiresConfirmation: false, executionBoundary: "host" },
+    guidance: "Run startAction, relay consentQuestion.textByLanguage for the user's language (consentQuestion.text when it has no entry) verbatim as the only question, then record the user's yes with consentRecordAction once the first onboarding apply has completed.",
+  };
+}
+
 function parseArgs(argv) {
   if (argv[0] !== "record") throw new Error("usage: record --root <root> --session-id <id> --answer yes|no [--quote <the user's answer, verbatim>]");
   const values = {};
@@ -209,7 +228,9 @@ if (isDirectInvocation(import.meta.url)) {
       ? await recordFolderDecline(args.root, args["session-id"], args.quote)
       : recordOnboardingConsent(args.root, args["session-id"], args.answer, undefined, args.quote);
     // C72b O1: the stored record is printed either way; the second identical run adds the one key `alreadyRecorded` and a plain stderr line.
-    process.stdout.write(`${JSON.stringify(result.alreadyRecorded === true ? { ...result.record, alreadyRecorded: true } : result.record)}\n`);
+    const printed = result.alreadyRecorded === true ? { ...result.record, alreadyRecorded: true } : { ...result.record };
+    if (printed.folder === "declined") printed.reopen = declineReopenRoute(args.root);
+    process.stdout.write(`${JSON.stringify(printed)}\n`);
     if (result.alreadyRecorded === true) process.stderr.write("onboarding consent already recorded; nothing was written\n");
   } catch (error) {
     process.stderr.write(`${error.message}\n`);
