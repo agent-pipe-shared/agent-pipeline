@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PO apply script for candidate 74: 14 held patches exported from the build clone chain df6f7a970..25abea92c
+# PO apply script for candidate 74: 15 held patches exported from the build clone chain df6f7a970..30be3f7b2
 # by scripts/export-held-chain.mjs, each applied as one commit with its original subject, then the derived files in ONE follow-up commit.
 # Run from the repository root with a clean tree: bash <this script>
 # Idempotent: a patch whose exact subject is already in the history of HEAD is skipped. `git apply --index` stages exactly the
@@ -28,6 +28,7 @@ step 11-6e1c5e80b 'test: C74 W8 split the critical-action-authorization suite in
 step 12-925a31cc0 'fix: C74 W7b the Antigravity hook writes the latency line, the once-per-session warning works without a session id, the PowerShell-5 refusal offers no && chain, the triage limit counts every entry'
 step 13-e8edee302 'fix: C74 register the two new W7b suites and pass the earlier-accepted and open-check lines to the triage limit'
 step 14-25abea92c 'fix: C74 the two new W7b suites are named in the capability inventory'
+step 15-30be3f7b2 'fix: C74 W9 a native stop that fails before its release leaves a phased marker the finisher heals (G12a gap)'
 
 cp "$H/verify-case-completion-augmentations.v1.json" harness/config/verify-case-completion-augmentations.v1.json
 git add -- harness/config/verify-case-completion-augmentations.v1.json
