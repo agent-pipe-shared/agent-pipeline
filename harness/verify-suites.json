@@ -5481,6 +5481,18 @@
       "nonOverlapNote": "Unique cases: the dismissal lifetime of the security-triage receipt; the Critic evidence-carry suites pin the closed document shape"
     },
     {
+      "name": "grammar-denials-core-tests",
+      "file": "plugins/pipeline-core/lib/grammar-denials-core.test.mjs",
+      "invariantPinned": "A grammar refusal on a host that refuses the && chain (Antigravity on Windows PowerShell 5) never lists the && chain among the admitted shapes; elsewhere the list is unchanged (C74 W7b, AG1, AC-264)",
+      "nonOverlapNote": "Unique cases: the host-dependent admitted-shapes remedy of the grammar-denials core; the guard suites pin the refusal decisions themselves"
+    },
+    {
+      "name": "close-acceptance-record-tests",
+      "file": "plugins/pipeline-core/lib/close-acceptance-record.test.mjs",
+      "invariantPinned": "The acceptance drops a stale Verify-pending open check in every wording its producers emit, one pinned case per sourced wording (C74 W7b, CX9, AC-264)",
+      "nonOverlapNote": "Unique cases: the sourced stale-check wordings of refreshOpenChecks; finish-feature pins the close flow around it"
+    },
+    {
       "name": "pipeline-state-approve-push-proof-path-tests",
       "file": "plugins/pipeline-core/scripts/pipeline-state-approve-push-proof-path.test.mjs",
       "invariantPinned": "approve-push names which proof flag does not match the printed scratch-mirror path instead of the false cause inside-repository, carries flag names only and admits nothing refused before (C73 G10a, AC-264)",
