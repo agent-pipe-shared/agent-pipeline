@@ -87,6 +87,18 @@ test("LAT-1 a call loads no guard file of a row its tool does not name (the five
   }
 });
 
+test("LAT-4 a light call does not resolve the onboarding-continuity import graph (C74 W3, B13/D2: the governance scope observation needs none of it)", { skip: typeof process.getBuiltinModule("node:module")?.registerHooks === "function" ? false : "module.registerHooks is unavailable" }, () => {
+  // Only the tools whose table row has neither lifecycle-ready nor slicing: those two reach lib/guard/denial-telemetry.mjs:8, which still imports onboarding-continuity.mjs statically (a follow-up outside this slice).
+  for (const tool of ["SendMessage", "WebFetch"]) {
+    const log = join(WORK, `loads-light-${tool}.log`);
+    const { run } = runDispatcher(tool, { env: { PTL_LOAD_LOG: log }, preload: TRACE_PRELOAD });
+    assert.ok(run.status !== null && run.status <= 2, `${tool}: the dispatcher ran (${run.status}) ${run.stderr.slice(0, 300)}`);
+    const loaded = new Set(readFileSync(log, "utf8").split("\n").filter(Boolean).map((url) => basename(fileURLToPath(url))));
+    assert.ok(loaded.has("governance-scope.mjs"), `${tool}: the call still observes the governance scope (the trace sees it)`);
+    for (const heavy of ["onboarding-continuity.mjs", "codex-onboarding-runtime.mjs"]) assert.ok(!loaded.has(heavy), `${tool}: ${heavy} is only for an enrollment decision, not for a scope observation`);
+  }
+});
+
 test("LAT-2 the dispatcher reports its own latency per runner in an opt-in file, and writes nothing without it", () => {
   const file = join(WORK, "latency.jsonl");
   const { run } = runDispatcher("SendMessage", { env: { PIPELINE_HOOK_LATENCY_FILE: file } });

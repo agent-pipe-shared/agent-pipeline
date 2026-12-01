@@ -8,8 +8,7 @@ import {dirname,isAbsolute,join,parse,resolve,sep} from 'node:path';
 import {homedir} from 'node:os';
 import {discoverRepository} from './worktree-lifecycle.mjs';
 import {hasCodexGitControlMount} from './codex-host-layout.mjs';
-import {resolveOnboardingIntakeScope} from './codex-onboarding-runtime.mjs';
-import {resolveIntakeCheckpointPaths} from './onboarding-continuity.mjs';
+import {createRequire} from 'node:module';
 import {parseYaml} from './yaml-lite.mjs';
 import {validatePipelineUserV3} from './runner-profiles-v3.mjs';
 import {codexCustomAgentSeed,planRuntimeProjectionV3} from './runtime-projection-v3.mjs';
@@ -22,6 +21,10 @@ import {captureIdentities,lookup as receiptLookup,record as receiptRecord} from 
 export const GOVERNANCE_SCOPE_SCHEMA='pipeline.governance-scope.v1';
 export const GOVERNANCE_ENROLLMENT_SCHEMA='pipeline.governance-enrollment.v1';
 export const GOVERNANCE_DECISION_PLAN_SCHEMA='pipeline.governance-decision-plan.v1';
+// C74 W3 (B13/D2): these two modules are the ~250 ms of this file's import graph and only an enrollment decision reads them (enrollmentHistory), never a scope observation,
+// so they load at first use; synchronous, because every caller of enrollmentHistory is (the same lazy pattern as guard-devplan-policy.mjs).
+let lazyEnrollmentModules=null;
+const enrollmentModules=()=>{if(lazyEnrollmentModules===null){const load=createRequire(import.meta.url);lazyEnrollmentModules={...load('./codex-onboarding-runtime.mjs'),...load('./onboarding-continuity.mjs')};}return lazyEnrollmentModules;};
 const MAX=262144;
 const CONTROLLERS=new WeakSet();
 // Non-authoritative in-process diagnostics do not widen the scope schema or enrollment authority.
@@ -197,7 +200,7 @@ function legacyObservation(ctx,budget){
 // history takes the retirement/fresh-consent route; absence is rechecked at CAS.
 function enrollmentHistory(ctx){
   const paths=['project/pipeline-state.json','.claude/pipeline-state.json','.agent-pipeline/onboarding-consent.json','.claude/.runtime/agent-pipeline/onboarding','.agent-pipeline/enrollment-git-creation-barrier.json','.agent-pipeline/enrollment-git-creation.json'].map(path=>join(ctx.root,path));
-  if(ctx.common||ctx.hostControlIdentity){const mode=ctx.common?'local':'host-managed',selected=resolveOnboardingIntakeScope(ctx.root,mode,{create:false}),intake=resolveIntakeCheckpointPaths({rootDir:ctx.root,repositoryCapability:mode});paths.push(intake.checkpoint,join(selected.directory,'enrollment-retirement.json'),join(selected.directory,'enrollment-retirement-archives'));}
+  if(ctx.common||ctx.hostControlIdentity){const mode=ctx.common?'local':'host-managed',selected=enrollmentModules().resolveOnboardingIntakeScope(ctx.root,mode,{create:false}),intake=enrollmentModules().resolveIntakeCheckpointPaths({rootDir:ctx.root,repositoryCapability:mode});paths.push(intake.checkpoint,join(selected.directory,'enrollment-retirement.json'),join(selected.directory,'enrollment-retirement-archives'));}
   const budget={used:0},retained=[];
   for(const path of [...new Set(paths)]){const st=physical(path,{missing:true});if(st===null)continue;
     if(st.isDirectory())retained.push({path,identity:identity(st)});
