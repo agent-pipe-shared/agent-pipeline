@@ -1,0 +1,41 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-ci-a2 --test-timeout=120000 plugins/pipeline-core/lib/governance-event-store.test.mjs --private-tmp --private-home
+label: red
+exitCode: 0
+head: e280f8f5fbaece835b3fc61e7611b2ef1ac57b0a
+tree: 14bf27e84fa8f175478eac0473ebfd7a14e63be9
+dirty: false
+--- stdout ---
+✖ C76 CI-G8: a symlink alias into the repository is refused as in-repository and creates nothing inside it (33.482136ms)
+✖ C76 CI-G8: a store root spelled through a symlinked ancestor of the repository is refused as in-repository (44.531051ms)
+✖ C76 CI-G8: a store root that is a symlink outside the repository is still refused, and nothing is created through it (31.298077ms)
+✖ C76 CI-G8: the containment comparison folds case and separators on win32 and never lets a sibling prefix pass (2.628161ms)
+✖ failing tests:
+✖ C76 CI-G8: a symlink alias into the repository is refused as in-repository and creates nothing inside it (33.482136ms)
+✖ C76 CI-G8: a store root spelled through a symlinked ancestor of the repository is refused as in-repository (44.531051ms)
+✖ C76 CI-G8: a store root that is a symlink outside the repository is still refused, and nothing is created through it (31.298077ms)
+✖ C76 CI-G8: the containment comparison folds case and separators on win32 and never lets a sibling prefix pass (2.628161ms)
+✔ ADR-0076 committed global human_approval: chat records a terminal- and proof-free explicit attribution bound to the observed fork (419.327131ms)
+✔ ADR-0072 / K-AC-05 Finding 3 the read path re-checks a recorded disposition against the conflicting entries that actually exist now (488.727293ms)
+✔ existing repository identity: actual sanctioned v2 mint and pure observer share stable identity without writes (95.312146ms)
+  AssertionError [ERR_ASSERTION]: The validation function is expected to return "true". Received false
+  GovernanceEventStoreError: Symbolic links are forbidden in governance storage.
+    actual: GovernanceEventStoreError: Symbolic links are forbidden in governance storage.
+  AssertionError [ERR_ASSERTION]: The validation function is expected to return "true". Received false
+  GovernanceEventStoreError: Symbolic links are forbidden in governance storage.
+    actual: GovernanceEventStoreError: Symbolic links are forbidden in governance storage.
+  AssertionError [ERR_ASSERTION]: Missing expected rejection: a symlinked store root is refused before anything is created through it
+    actual: undefined,
+    expected: { code: 'ENOENT' },
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  + 'undefined'
+  - 'function'
+    actual: 'undefined',
+    expected: 'function',
+ℹ tests 67
+ℹ pass 61
+ℹ fail 4
+ℹ skipped 2
+exit 1
+
+--- stderr ---
