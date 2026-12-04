@@ -1,0 +1,233 @@
+diff --git a/harness/config/sync-spawn-stdin-baseline.json b/harness/config/sync-spawn-stdin-baseline.json
+index c80ba8a69..48b83880d 100644
+--- a/harness/config/sync-spawn-stdin-baseline.json
++++ b/harness/config/sync-spawn-stdin-baseline.json
+@@ -181,7 +181,6 @@
+     "plugins/pipeline-core/scripts/measure-tofu-push-e2e.mjs": 2,
+     "plugins/pipeline-core/scripts/migrate-backlog-state.mjs": 1,
+     "plugins/pipeline-core/scripts/observation-governance-bootstrap.mjs": 1,
+-    "plugins/pipeline-core/scripts/onboarding-init.mjs": 1,
+     "plugins/pipeline-core/scripts/pipeline-state-c34-1.mjs": 1,
+     "plugins/pipeline-core/scripts/pipeline-state-c34-12.mjs": 2,
+     "plugins/pipeline-core/scripts/pipeline-state-c34-3.mjs": 2,
+diff --git a/harness/scripts/check-verify-case-completion.test.mjs b/harness/scripts/check-verify-case-completion.test.mjs
+index db9c39980..ea7527414 100644
+--- a/harness/scripts/check-verify-case-completion.test.mjs
++++ b/harness/scripts/check-verify-case-completion.test.mjs
+@@ -187,12 +187,12 @@ check("VCR01", "the repository registry covers all arrays and pins the observed
+     ["architecture-close-disposition-tests","plugins/pipeline-core/lib/architecture-close-disposition.test.mjs","top-level-assertions",25], // C72b R1 (QG-04: extension only, measured with the unchanged classifier): 16->25, outgrown by C72
+     ["architecture-entry-required-source-tests","harness/scripts/architecture-entry-required-source.test.mjs","top-level-assertions",13],
+     ["architecture-prospective-companion-tests","plugins/pipeline-core/lib/architecture-prospective-companion.test.mjs","top-level-assertions",22], // C72b R1 (QG-04: extension only, measured with the unchanged classifier): 21->22
+-    ["architecture-prospective-materialization-tests","plugins/pipeline-core/lib/architecture-prospective-materialization.test.mjs","top-level-assertions",87], // C72b R1 (QG-04: extension only, measured with the unchanged classifier): 69->87 // cand. 28 (QG-04: extension only, measured): 60->62, the cases the plan gates and the reopen route added; C31b: 62->69, the three-round review chain case (APM020) and its fixture setup
++    ["architecture-prospective-materialization-tests","plugins/pipeline-core/lib/architecture-prospective-materialization.test.mjs","top-level-assertions",128], // C76 FV-A (QG-04: extension only, measured with the unchanged classifier on the C75 Full Verify): 87->128, the cases C75 added to this file; before: C72b R1 (QG-04: extension only, measured with the unchanged classifier): 69->87 // cand. 28 (QG-04: extension only, measured): 60->62, the cases the plan gates and the reopen route added; C31b: 62->69, the three-round review chain case (APM020) and its fixture setup
+     ["audit-pack-command-admission-tests","plugins/pipeline-core/lib/guard/audit-pack-command-admission.test.mjs","top-level-assertions",30],
+     ["audit-pack-tests","plugins/pipeline-core/scripts/audit-pack.test.mjs","top-level-assertions",66], // cand. 60 (QG-04: extension only, measured with the unchanged classifier): 51->66, SBOM close-record cases AUDPK006/AUDPK007
+     ["bootstrap-acknowledgement-mode-tests","plugins/pipeline-core/scripts/bootstrap-acknowledgement-mode.test.mjs","top-level-assertions",15],
+     ["bound-design-line-endings-tests","plugins/pipeline-core/lib/bound-design-line-endings.test.mjs","top-level-assertions",22],
+-    ["c73-guard-follow-ups-tests","plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs","top-level-assertions",67], // C73 G7 (QG-04: extension only): new suite, measured with the unchanged classifier
++    ["c73-guard-follow-ups-tests","plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs","top-level-assertions",112], // C76 FV-A (QG-04: extension only, measured with the unchanged classifier on the C75 Full Verify): 67->112, the cases C75 added to this file; before: C73 G7 (QG-04: extension only): new suite, measured with the unchanged classifier
+     ["claude-intake-prompt-capture-tests","plugins/pipeline-core/lib/claude-intake-prompt-capture.test.mjs","top-level-assertions",70], // C72b R1 (QG-04: extension only, measured with the unchanged classifier): 69->70
+     ["claude-intake-prompt-hook-tests","plugins/pipeline-core/hooks/claude-intake-prompt-capture.test.mjs","top-level-assertions",25],
+     ["claude-intake-reference-admission-tests","plugins/pipeline-core/hooks/claude-intake-reference-admission.test.mjs","top-level-assertions",6],
+@@ -209,7 +209,7 @@ check("VCR01", "the repository registry covers all arrays and pins the observed
+     ["critic-generic-batch-tests","plugins/pipeline-core/lib/critic-generic-batch.test.mjs","top-level-assertions",174], // C73 (QG-04: extension only, measured): 171->174; before: C67C S2 (QG-04: extension only, measured): 163->171; before: cand. 30k (QG-04: extension only, measured with the unchanged classifier): 157->163; before: cand. 20 w252 (QG-04: extension only), measured
+     // C67C S2 (QG-04): critic-packet-release-tests left this list, not a lost case: C66 CD1 (8f21027a3) added node:test cases to it, so the
+     // classifier no longer reports it vulnerable (its 21 pinned sites row is removed; the registry row and the suite stay).
+-    ["critic-packet-release-tests","plugins/pipeline-core/lib/critic-packet-release.test.mjs","node-test-single",31], // C70 Y1B (2026-11-29, QG-04: measured with the corrected classifier): null -> node-test-single 31. The suite imports `test as nodeTest` and registers its cases through registerTestCaseCompletion; its regex /["':]\/[a-z]|.../u opened a string state in the unflagged mask and hid the one nodeTest call. The registry row stays `required` (it already uses the completion protocol).
++    ["critic-packet-release-tests","plugins/pipeline-core/lib/critic-packet-release.test.mjs","node-test-single",34], // C76 FV-A (QG-04: extension only, measured with the unchanged classifier on the C75 Full Verify): 31->34, the cases C75 added to this file; before: C70 Y1B (2026-11-29, QG-04: measured with the corrected classifier): null -> node-test-single 31. The suite imports `test as nodeTest` and registers its cases through registerTestCaseCompletion; its regex /["':]\/[a-z]|.../u opened a string state in the unflagged mask and hid the one nodeTest call. The registry row stays `required` (it already uses the completion protocol).
+     ["current-session-artifact-cross-runner-tests","plugins/pipeline-core/lib/current-session-artifact-cross-runner.test.mjs","top-level-assertions",11],
+     ["current-session-artifact-export-tests","plugins/pipeline-core/lib/current-session-artifact-export.test.mjs","top-level-assertions",20],
+     ["darwin-native-process-observer-tests","plugins/pipeline-core/lib/darwin-native-process-observer.test.mjs","top-level-assertions",24],
+@@ -218,8 +218,8 @@ check("VCR01", "the repository registry covers all arrays and pins the observed
+     ["design-approval-route-tests","plugins/pipeline-core/lib/design-approval-route.test.mjs","top-level-assertions",66],
+     ["design-authoring-tests","plugins/pipeline-core/lib/design-authoring.test.mjs","top-level-assertions",67], // cand. 33 (QG-04: extension only, measured with the unchanged classifier): 51->67, the cut-rule and size-fact guidance assertions inside DAU001 and DAU002
+     ["design-course-command-admission-tests","plugins/pipeline-core/hooks/design-course-command-admission.test.mjs","top-level-assertions",44],
+-    ["design-course-coordinator-tests","plugins/pipeline-core/scripts/design-course-coordinator.test.mjs","top-level-assertions",10], // C67C S2 (QG-04: extension only, measured): 6->10
+-    ["design-course-session-tests","plugins/pipeline-core/scripts/design-course-session.test.mjs","top-level-assertions",66],
++    ["design-course-coordinator-tests","plugins/pipeline-core/scripts/design-course-coordinator.test.mjs","top-level-assertions",12], // C76 FV-A (QG-04: extension only, measured with the unchanged classifier on the C75 Full Verify): 10->12, the cases C75 added to this file; before: C67C S2 (QG-04: extension only, measured): 6->10
++    ["design-course-session-tests","plugins/pipeline-core/scripts/design-course-session.test.mjs","top-level-assertions",82], // C76 FV-A (QG-04: extension only, measured with the unchanged classifier on the C75 Full Verify): 66->82, the cases C75 added to this file
+     ["design-workflow-candidate-binding-codex-tests","plugins/pipeline-core/lib/design-workflow-candidate-binding-codex.test.mjs","top-level-assertions",16],
+     ["design-workflow-candidate-binding-tests","plugins/pipeline-core/lib/design-workflow-candidate-binding.test.mjs","top-level-assertions",13],
+     ["design-workflow-package-builder-tests","plugins/pipeline-core/lib/design-workflow-package-builder.test.mjs","top-level-assertions",28],
+@@ -229,8 +229,8 @@ check("VCR01", "the repository registry covers all arrays and pins the observed
+     ["fanout-governor-tests","plugins/pipeline-core/lib/fanout-governor.test.mjs","top-level-assertions",274], // cand. 60 (QG-04: extension only, measured): 273->274
+     ["fanout-ledger-tests","plugins/pipeline-core/lib/fanout-ledger.test.mjs","top-level-assertions",62],
+     ["g17-publication-observation-tests","plugins/pipeline-core/lib/g17-publication-observation.test.mjs","top-level-assertions",31],
+-    ["g23-quoted-pipeline-reads-tests","plugins/pipeline-core/lib/guard/g23-quoted-pipeline-reads.test.mjs","top-level-assertions",30], // cand. 28 (QG-04: extension only, measured): 19->30
+-    ["g23-read-help-tests","plugins/pipeline-core/lib/guard/g23-read-help.test.mjs","top-level-assertions",96], // C73 (QG-04: extension only, measured): 90->96; before: C72b R1 (QG-04: extension only, measured with the unchanged classifier): 51->90
++    ["g23-quoted-pipeline-reads-tests","plugins/pipeline-core/lib/guard/g23-quoted-pipeline-reads.test.mjs","top-level-assertions",33], // C76 FV-A (QG-04: extension only, measured with the unchanged classifier on the C75 Full Verify): 30->33, the cases C75 added to this file; before: cand. 28 (QG-04: extension only, measured): 19->30
++    ["g23-read-help-tests","plugins/pipeline-core/lib/guard/g23-read-help.test.mjs","top-level-assertions",103], // C76 FV-A (QG-04: extension only, measured with the unchanged classifier on the C75 Full Verify): 96->103, the cases C75 added to this file; before: C73 (QG-04: extension only, measured): 90->96; before: C72b R1 (QG-04: extension only, measured with the unchanged classifier): 51->90
+     ["g29-public-handover-admission-tests","plugins/pipeline-core/lib/guard/g29-public-handover-admission.test.mjs","top-level-assertions",3],
+     ["g6-aggregate-native-boundaries-tests","plugins/pipeline-core/hooks/g6-aggregate-native-boundaries.test.mjs","top-level-assertions",6],
+     ["git-hook-runtime-snapshot-fast-verify-tests","plugins/pipeline-core/lib/git-hook-runtime-snapshot-fast-verify.test.mjs","top-level-assertions",57],
+@@ -253,7 +253,7 @@ check("VCR01", "the repository registry covers all arrays and pins the observed
+     ["model-family-approval-request-tests","plugins/pipeline-core/scripts/model-family-approval-request.test.mjs","top-level-assertions",49],
+     ["native-goldfish-host-parallel-admission-tests","plugins/pipeline-core/lib/native-goldfish-host-parallel-admission.test.mjs","top-level-assertions",29], // cand. 19i w236/w240 (QG-04: extension only): new suite, measured with the unchanged classifier
+     ["native-goldfish-host-parallel-stops-tests","plugins/pipeline-core/lib/native-goldfish-host-parallel-stops.test.mjs","top-level-assertions",77], // C74 W9 (QG-04: extension only): 61 -> 77, the two new cases NGPS1C and NGPS1D (early-phase release marker); C74 W2 (QG-04: extension only): 58 -> 61, the new NGPS6 case; C73b N1: 54 -> 58, the new NGPS5 case; before: C73 G12a new suite, measured with the unchanged classifier
+-    ["native-goldfish-host-state-fanout-tests","plugins/pipeline-core/lib/native-goldfish-host-state-fanout.test.mjs","top-level-assertions",97], // C72b R1 (QG-04: extension only, measured with the unchanged classifier): 89->97; before: C67C S2 (QG-04: extension only, measured): 82->89; before: cand. 21 (QG-04: extension only): NGFO01 gained the bounded Windows race retry; cand. 20 w252 G20-4 release retry cases (QG-04: extension only), measured; cand. 19l w250 (QG-04: extension only): NGFO01 gained the binding-change retry and terminal-round cases, measured with the unchanged classifier
++    ["native-goldfish-host-state-fanout-tests","plugins/pipeline-core/lib/native-goldfish-host-state-fanout.test.mjs","top-level-assertions",115], // C76 FV-A (QG-04: extension only, measured with the unchanged classifier on the C75 Full Verify): 97->115, the cases C75 added to this file; before: C72b R1 (QG-04: extension only, measured with the unchanged classifier): 89->97; before: C67C S2 (QG-04: extension only, measured): 82->89; before: cand. 21 (QG-04: extension only): NGFO01 gained the bounded Windows race retry; cand. 20 w252 G20-4 release retry cases (QG-04: extension only), measured; cand. 19l w250 (QG-04: extension only): NGFO01 gained the binding-change retry and terminal-round cases, measured with the unchanged classifier
+     ["native-goldfish-host-stop-pair-tests","plugins/pipeline-core/lib/native-goldfish-host-stop-pair.test.mjs","top-level-assertions",166], // C73 (QG-04: extension only, measured): 163->166; before: C72b R1 (QG-04: extension only, measured with the unchanged classifier): 115->163, outgrown by C72 and the C72b F1 cases; before: cand. 30k (QG-04: extension only, measured with the unchanged classifier): 111->115, NGSPK14A (an unsettled sibling keeps refusing by name); before: cand. 28 (QG-04: extension only, measured): 71->99, NGSP2R and NGSP9C2-NGSP9C4 (the recovery route and the mixed history); before: cand. 19j w242/w244, 19k w245/w246 (QG-04: extension only): new suite, measured with the unchanged classifier; 19k added NGSP6-NGSP9D
+     ["native-goldfish-host-stop-read-scope-tests","plugins/pipeline-core/lib/native-goldfish-host-stop-read-scope.test.mjs","top-level-assertions",46], // cand. 19i w237/w240 (QG-04: extension only): new suite, measured with the unchanged classifier
+     ["native-platform-process-observer-tests","plugins/pipeline-core/lib/native-platform-process-observer.test.mjs","top-level-assertions",20],
+@@ -289,8 +289,8 @@ check("VCR01", "the repository registry covers all arrays and pins the observed
+     ["shell-grammar-capability-placement-tests","harness/scripts/shell-grammar-capability-placement.test.mjs","top-level-assertions",22], // cand. 33 (QG-04: extension only, measured with the unchanged classifier, C33-FV-RED-B1): 21->22
+     ["signed-quality-package-single-link-tests","plugins/pipeline-core/lib/signed-quality-package-single-link.test.mjs","top-level-assertions",28],
+     ["signed-spec-descriptor-tests","plugins/pipeline-core/lib/signed-spec-descriptor.test.mjs","top-level-assertions",28], // C72b R1 (QG-04: extension only, measured with the unchanged classifier): 26->28
+-    ["slice-queue-cli-tests","plugins/pipeline-core/scripts/slice-queue.test.mjs","top-level-assertions",332], // C74 W4b (QG-04: extension only, measured with the unchanged classifier): 329->332, the progress readback case SC47; before: C72b R1 (QG-04: extension only, measured with the unchanged classifier): 270->329; before: C70 V (QG-04: extension only, measured): 250->270, the verb-naming and absent-queue repair cases SC35 and SC36; before: C69 I1 (QG-04: extension only, measured with the unchanged classifier): 241->250, the serial-depth case for done slices (SC34); before: C68B (QG-04: extension only, measured with the unchanged classifier): 207->241, outgrown by the C67 T27 slice-queue dependency hand-out (f5cd88112) and the C68 integration base c20789b27; before: C67C S2 (QG-04: extension only, measured): 197->207; before: cand. 33 (QG-04: extension only, measured with the unchanged classifier): 132->197, the `wave` verb cases
+-    ["slice-queue-tests","plugins/pipeline-core/lib/slice-queue.test.mjs","top-level-assertions",380], // C72b R1 (QG-04: extension only, measured with the unchanged classifier): 356->380; before: C68B (QG-04: extension only, measured with the unchanged classifier): 330->356, outgrown by the C68 integration base c20789b27 (D17/D18)
++    ["slice-queue-cli-tests","plugins/pipeline-core/scripts/slice-queue.test.mjs","top-level-assertions",358], // C76 FV-A (QG-04: extension only, measured with the unchanged classifier on the C75 Full Verify): 332->358, the cases C75 added to this file; before: C74 W4b (QG-04: extension only, measured with the unchanged classifier): 329->332, the progress readback case SC47; before: C72b R1 (QG-04: extension only, measured with the unchanged classifier): 270->329; before: C70 V (QG-04: extension only, measured): 250->270, the verb-naming and absent-queue repair cases SC35 and SC36; before: C69 I1 (QG-04: extension only, measured with the unchanged classifier): 241->250, the serial-depth case for done slices (SC34); before: C68B (QG-04: extension only, measured with the unchanged classifier): 207->241, outgrown by the C67 T27 slice-queue dependency hand-out (f5cd88112) and the C68 integration base c20789b27; before: C67C S2 (QG-04: extension only, measured): 197->207; before: cand. 33 (QG-04: extension only, measured with the unchanged classifier): 132->197, the `wave` verb cases
++    ["slice-queue-tests","plugins/pipeline-core/lib/slice-queue.test.mjs","top-level-assertions",384], // C76 FV-A (QG-04: extension only, measured with the unchanged classifier on the C75 Full Verify): 380->384, the cases C75 added to this file; before: C72b R1 (QG-04: extension only, measured with the unchanged classifier): 356->380; before: C68B (QG-04: extension only, measured with the unchanged classifier): 330->356, outgrown by the C68 integration base c20789b27 (D17/D18)
+     ["stop-fanout-tests","plugins/pipeline-core/hooks/stop-fanout.test.mjs","top-level-assertions",96], // cand. 60 (QG-04: extension only, measured): 94->96
+     ["verify-case-completion-augmentation-policy-tests","harness/scripts/check-verify-case-completion-augmentation-policy.test.mjs","top-level-assertions",8],
+     ["verify-run-record-tests","plugins/pipeline-core/lib/verify-run-record.test.mjs","top-level-assertions",24],
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state-part-3.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state-part-3.mjs
+index d2664a923..93f7f69ad 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state-part-3.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state-part-3.mjs
+@@ -28,7 +28,7 @@ import { agyReservationNamesSlice, governedCheckHandles, itemCheckSnapshot, nati
+ // unchanged between the integrating commit and the candidate (and the working tree), (2) a terminal dispatch record of that dispatch covers every path of the integrating commit,
+ // (3) the caller marks the result derived (nativeRegistry "unreadable", the label below). This only reads: no member is released, no integration record is written, no reservation is cleared.
+ export const DERIVED_DELIVERY_LABEL='delivered (derived from commits)';
+-const deriveGit=(root,args)=>spawnSync('git',['--literal-pathspecs','-C',root,...args],{env:agyHostGitEnvironment(),shell:false,timeout:30000,maxBuffer:16*1024*1024,encoding:'utf8'});
++const deriveGit=(root,args)=>spawnSync('git',['--literal-pathspecs','-C',root,...args],{env:agyHostGitEnvironment(),shell:false,timeout:30000,maxBuffer:16*1024*1024,encoding:'utf8',stdio:['ignore','pipe','pipe']});
+ 
+ /** Condition 1: every check path and dependency is a blob at the integrating commit, and `git diff --quiet` shows no change from it to the candidate or from the candidate to the working tree. Anything else fails closed. */
+ function checkerUnchangedSince({root,integrating,candidate,checks}){
+diff --git a/plugins/pipeline-core/lib/pins/onboarding-test-runner-reports-async-pass-before-settlement.test.mjs b/plugins/pipeline-core/lib/pins/onboarding-test-runner-reports-async-pass-before-settlement.test.mjs
+index dd5502078..4dfce06a8 100644
+--- a/plugins/pipeline-core/lib/pins/onboarding-test-runner-reports-async-pass-before-settlement.test.mjs
++++ b/plugins/pipeline-core/lib/pins/onboarding-test-runner-reports-async-pass-before-settlement.test.mjs
+@@ -20,7 +20,7 @@
+ import assert from "node:assert/strict";
+ import { after, before, describe, it } from "node:test";
+ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+-import { dirname, join, resolve } from "node:path";
++import { basename, dirname, join, resolve } from "node:path";
+ import { fileURLToPath, pathToFileURL } from "node:url";
+ 
+ const here = dirname(fileURLToPath(import.meta.url));
+@@ -178,11 +178,19 @@ describe("A2: the original installed-plugin scanner fixture completes with the c
+   it("every relative import reachable from the copied scanner modules is itself in the copy list", () => {
+     const copied = new Set(parseCopyMap().map((rel) => resolve(libDir, rel)));
+     const missing = [];
++    // QG-04 restatement (C76 FV-A, measured on the C75 Full Verify): scripts/toolchain-preflight.mjs reaches po-human-approval.mjs
++    // (two call sites) and check-clone-provisioning.mjs only through `await import(...)` inside its report functions, which the
++    // scan path (security-scan-cli-support -> openRequiredScannerFindings) does not call; the fixture's COPY_MAP comment states the same
++    // (its dynamic imports are lazy and not on the scan path). Exactly those two lazy specs of that one file are exempt; every
++    // other relative import, static or dynamic, of every copied module is still required to be in the copy list.
++    const LAZY_NOT_ON_SCAN_PATH = new Map([["toolchain-preflight.mjs", new Set(["./po-human-approval.mjs", "./check-clone-provisioning.mjs"])]]);
+     for (const file of copied) {
+       if (!file.endsWith(".mjs")) continue;
+       const source = readFileSync(file, "utf8");
+       const specs = [...source.matchAll(/(?:from\s*|import\s*\(\s*|import\s+)["'](\.{1,2}\/[^"']+)["']/gu)].map((m) => m[1]);
++      const lazy = LAZY_NOT_ON_SCAN_PATH.get(basename(file));
+       for (const spec of specs) {
++        if (lazy?.has(spec)) continue;
+         const target = resolve(dirname(file), spec);
+         if (!copied.has(target)) missing.push(`${file.slice(repoRoot.length + 1)} -> ${spec}`);
+       }
+diff --git a/plugins/pipeline-core/lib/run-audit-manifest.mjs b/plugins/pipeline-core/lib/run-audit-manifest.mjs
+index 522bcbcce..ee2f8aad5 100644
+--- a/plugins/pipeline-core/lib/run-audit-manifest.mjs
++++ b/plugins/pipeline-core/lib/run-audit-manifest.mjs
+@@ -50,7 +50,7 @@ const verifyRepair = (run) => `node ${SCRIPT} verify --bundle audit-bundles/${ru
+ // C75 AD (PO tile 2026-12-03, A8): the revisions after the first (a rebuild after the push adds the late receipts) are kept in the repository's PRIVATE git directory, `<git common dir>/agent-pipeline/run-audit-manifests/<feature>/<commit>/run-audit-manifest-NNN.json`,
+ // never in the working tree: the committed first revision stays byte for byte, no commit follows the push and no signed approval is touched. In the store a revision sits beside the first one under its own name and is content-addressed like it.
+ const REVISION_FILE = /^run-audit-manifest-([0-9]{3})\.json$/u; const revisionName = (revision) => `run-audit-manifest-${String(revision).padStart(3, "0")}.json`;
+-function gitCommonDir(repo) { const run = spawnSync("git", ["-C", repo, "rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8", shell: false, timeout: 15_000 }); const text = run.status === 0 ? String(run.stdout).trim() : ""; return text === "" ? null : text; }
++function gitCommonDir(repo) { const run = spawnSync("git", ["-C", repo, "rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8", shell: false, timeout: 15_000, stdio: ["ignore", "pipe", "pipe"] }); const text = run.status === 0 ? String(run.stdout).trim() : ""; return text === "" ? null : text; }
+ const localRevisionDir = (common, run) => join(common, "agent-pipeline", "run-audit-manifests", run.feature, run.commit);
+ function localRevisions(common, run) {
+   if (common === null) return [];
+@@ -150,7 +150,7 @@ function followUpReceipts(run) {
+   return found;
+ }
+ // Only a definite "this commit is not an ancestor of the pushed one" (exit 1) skips a bundle: a commit this repository does not know (exit 128) cannot be judged and is not skipped.
+-const notInPushedHistory = (repo, run, publication) => publication !== null && typeof publication?.commit === "string" && spawnSync("git", ["-C", repo, "merge-base", "--is-ancestor", run.commit, publication.commit], { shell: false, timeout: 15_000 }).status === 1;
++const notInPushedHistory = (repo, run, publication) => publication !== null && typeof publication?.commit === "string" && spawnSync("git", ["-C", repo, "merge-base", "--is-ancestor", run.commit, publication.commit], { shell: false, timeout: 15_000, stdio: ["ignore", "pipe", "pipe"] }).status === 1;
+ function reviseRun({ repo, common, run, publication }) {
+   if (notInPushedHistory(repo, run, publication)) return { revision: localRevisions(common, run).at(-1)?.revision ?? 1, state: "skipped" };
+   const first = parseRunAuditManifest(readFileSync(join(run.dir, RUN_AUDIT_MANIFEST_FILE)));
+diff --git a/plugins/pipeline-core/scripts/onboarding-init.mjs b/plugins/pipeline-core/scripts/onboarding-init.mjs
+index 618081799..731ec41f3 100644
+--- a/plugins/pipeline-core/scripts/onboarding-init.mjs
++++ b/plugins/pipeline-core/scripts/onboarding-init.mjs
+@@ -3,6 +3,7 @@
+ // Usage: node plugins/pipeline-core/scripts/onboarding-init.mjs --root <project-dir> [--runner claude|codex|antigravity] [--step-cap <n>]
+ 
+ import { spawnSync } from "node:child_process";
++import { spawnSyncClosed } from "../lib/sync-process.mjs";
+ import { performance } from "node:perf_hooks";
+ import { readFileSync, existsSync as actorExistsSync } from "node:fs";
+ import { join, resolve } from "node:path";
+@@ -73,7 +74,7 @@ function reachableNode(executable) {
+ function probeExecutionRoute(executable) {
+   const base = String(executable).split(/[\\/]/u).pop().toLowerCase();
+   if (executable !== process.execPath && base !== "node" && base !== "node.exe") return { ok: true };
+-  const result = spawnSync(reachableNode(executable), ["--version"], { encoding: "utf8", shell: false, timeout: 10_000, windowsHide: true });
++  const result = spawnSync(reachableNode(executable), ["--version"], { encoding: "utf8", shell: false, timeout: 10_000, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+   const code = result?.error?.code;
+   return (result?.status === null || result?.status === undefined) && HOST_ROUTE_CODES.has(code) ? { ok: false, code } : { ok: true };
+ }
+@@ -290,7 +291,7 @@ function gitConfigReader(env) {
+   const base = env ?? process.env;
+   const home = base.PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE;
+   const gitEnv = typeof home === "string" && home.length > 0 ? { ...base, HOME: home, USERPROFILE: home } : base;
+-  return { spawnSync: (command, args, options) => spawnSync(command, args, { ...options, env: gitEnv }) };
++  return { spawnSync: (command, args, options) => spawnSyncClosed(command, args, { ...options, env: gitEnv }) };
+ }
+ 
+ function normalizeOnboardingDriverOutput(output, root, env = null) {
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md b/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
+index 3fc27d30a..24d88135e 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
+@@ -155,20 +155,11 @@ The single steps below are what it runs, for a recovery or when a stop names one
+ 
+ ## 5. Push
+ 
+-Owner: `docs/push-release-flow.md`.
+-
+-1. `push-init.mjs --root <repo> --by <name> --remote <remote> --destination refs/heads/<branch>`: stops at the signature and prints the line for the PO.
+-2. PO terminal: `po-human-approval.mjs authorize-critical ... --kind push --subject-sha256 <hash> --expires-at <ISO-8601>` (the PO types the passphrase). In `chat` mode there is no proof file.
+-3. `pipeline-state.mjs approve-push --by <name> --remote <remote> --destination refs/heads/<branch>` with the proof flags in signature mode.
+-4. `git push <remote> <branch>:refs/heads/<branch>` (full refspec; never force). A stop at the runner's own prompt is the runner's gate, not a Pipeline refusal.
++Owner: `docs/push-release-flow.md`. The four steps are in `references/release.md`.
+ 
+ ## 6. Release (a consumer project: one version tag, the last step)
+ 
+-Owner: `docs/push-release-flow.md`, section "Releasing a consumer project". A consumer's release is the annotated tag `v<VERSION>` on the closed, pushed feature.
+-
+-1. Before the Critic round, with the feature: `RELEASE-NOTES.md` gets a `## v<VERSION>` entry (closed feature id, title, acceptance criteria met). `VERSION` is tracked (onboarding creates it as `0.1.0`; an older project: `release-preflight-cli.mjs --init-version --root <repo>`, then commit).
+-2. `node "${PIPELINE_PLUGIN_ROOT}/scripts/release-preflight-cli.mjs" --root <repo> --base <registered base commit> --lifecycle specs/<feature>/lifecycle.json`. It stops at the first missing step and prints the repair command; in `signature` mode it prints the PO's exact signing command (`RPC-CONSUMER-PO-APPROVAL`), in `chat` mode the run records the approval. This is the one release approval of the whole path.
+-3. Its `nextActions`: `git tag -a v<VERSION> -m "version tag" <commit>`, then `git push <remote> refs/tags/v<VERSION>` (the push guard admits exactly that tag).
++The three steps (notes, preflight, tag) are in `references/release.md`.
+ 
+ ## What differs per runner (only rows with a source)
+ 
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/release.md b/plugins/pipeline-core/skills/pipeline-start/references/release.md
+new file mode 100644
+index 000000000..9652696e1
+--- /dev/null
++++ b/plugins/pipeline-core/skills/pipeline-start/references/release.md
+@@ -0,0 +1,20 @@
++# Push and release steps (moved out of the happy-path guide)
++
++Moved out of `happy-path.md` (sections 5 and 6) to keep that guide under its per-file byte bound; the text is unchanged.
++
++## Push (happy-path section 5)
++
++Owner: `docs/push-release-flow.md`.
++
++1. `push-init.mjs --root <repo> --by <name> --remote <remote> --destination refs/heads/<branch>`: stops at the signature and prints the line for the PO.
++2. PO terminal: `po-human-approval.mjs authorize-critical ... --kind push --subject-sha256 <hash> --expires-at <ISO-8601>` (the PO types the passphrase). In `chat` mode there is no proof file.
++3. `pipeline-state.mjs approve-push --by <name> --remote <remote> --destination refs/heads/<branch>` with the proof flags in signature mode.
++4. `git push <remote> <branch>:refs/heads/<branch>` (full refspec; never force). A stop at the runner's own prompt is the runner's gate, not a Pipeline refusal.
++
++## Release of a consumer project: one version tag, the last step (happy-path section 6)
++
++Owner: `docs/push-release-flow.md`, section "Releasing a consumer project". A consumer's release is the annotated tag `v<VERSION>` on the closed, pushed feature.
++
++1. Before the Critic round, with the feature: `RELEASE-NOTES.md` gets a `## v<VERSION>` entry (closed feature id, title, acceptance criteria met). `VERSION` is tracked (onboarding creates it as `0.1.0`; an older project: `release-preflight-cli.mjs --init-version --root <repo>`, then commit).
++2. `node "${PIPELINE_PLUGIN_ROOT}/scripts/release-preflight-cli.mjs" --root <repo> --base <registered base commit> --lifecycle specs/<feature>/lifecycle.json`. It stops at the first missing step and prints the repair command; in `signature` mode it prints the PO's exact signing command (`RPC-CONSUMER-PO-APPROVAL`), in `chat` mode the run records the approval. This is the one release approval of the whole path.
++3. Its `nextActions`: `git tag -a v<VERSION> -m "version tag" <commit>`, then `git push <remote> refs/tags/v<VERSION>` (the push guard admits exactly that tag).
