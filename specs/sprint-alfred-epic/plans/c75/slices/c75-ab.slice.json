@@ -1,0 +1,49 @@
+{
+  "id": "C75-AB-THE-PO-DECIDES-ACCEPTED-SECURITY-FINDINGS-IN-THE-ACCEPTANCE-AND-OPEN-ITEMS-REACH-THE-BACKLOG",
+  "wave": "c75",
+  "slug": "ab-the-po-decides-accepted-security-findings-in-the-acceptance-and-open-items-reach-the-backlog",
+  "title": "C75 AB (Claude 070_15 V2, V9, V4 part): the PO decides accepted security findings on the signed acceptance, open items reach the backlog, and the acceptance card states the proof-wait order",
+  "goal": "Three findings of the Claude Windows greenfield report, checked against the code:\n\n1. V2 (P1), PO tile 2026-12-03. The agent wrote `accepted-with-reason` security triage receipts itself (Elephant stage-0 commit 28 s before the push). The receipts (lib/security-triage-receipt.mjs) have NO decider field, so it was self-acquittal. Tile: the PO decides accepted findings IN THE ACCEPTANCE. The agent still proposes each triage with its reason (the existing --record-triage route and batch triage stay). Every receipt with decision accepted-with-reason (or any non-fix decision) is PROPOSED until the PO's signed acceptance covers it. The acceptance card (lib/close-acceptance-record.mjs, its question/target text and the acceptance request) lists each such finding: id, rule, file, reason. The signed acceptance binds them by digest. After the signature the receipts read as decided by the PO (a `decidedBy` field: `po-acceptance` plus the acceptance proof digest). A receipt the acceptance does not cover never counts as decided: close and push name it as an open item and never as accepted. No extra signature or ceremony; the acceptance stays one act. Receipts of the old shape (no decider) read as `decidedBy: unrecorded` and are listed on the card the same way.\n2. V9: scripts/finish-feature.mjs ~846 writes the backlog items for the open Critic minors only when `backlog/items/` already exists (`existsSync(resolve(root, \"backlog\", \"items\"))`). The Claude project has backlog/README.md and no items folder, so nothing reached the backlog. Fix: create `backlog/items/` when it is missing (only when `backlog/` exists or the project's calibration names a backlog). Every named open item of the acceptance also becomes one backlog item in the same close commit: the device or browser check (R-16 / C75 Y), proposed or PO-accepted security findings, and an unconfirmed boundary edge (C75 L2). Same file shape and naming as the open-minor items (`*-open-<kind>-*.md`), and the same pathspec in the close commit.\n3. V4 part: the acceptance signature step had one GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN retry (and the push had four). The push driver already states the order (scripts/push-init.mjs ~800 humanGate). The acceptance card / acceptance signature step of finish-feature must state the same order in one sentence: first the signing command into the visible message text, then start the wait.\n\nscripts/finish-feature.mjs is at 999 lines: move logic into an existing support module (finish-feature-support.mjs or a lib module) so it stays at or below 1000.\n\nCases (RED first): an accepted-with-reason receipt is listed on the acceptance card and reads proposed before and decidedBy po-acceptance after; an uncovered receipt is an open item at close and push; an old-shape receipt is decidedBy unrecorded and listed; backlog/items/ is created and holds open-minor and acceptance open-item files in the close commit; no backlog/ means no folder is created; the acceptance card text contains the proof-wait order.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-ab",
+  "base": "33d66962c8f1212455bfb12d4f77c256db26f5c1",
+  "agentType": "goldfish-deep",
+  "modelWhy": "deep tier: class-high risk (security acceptance semantics bound to the signed acceptance) with test authorship",
+  "write": [
+    "plugins/pipeline-core/lib/security-triage-receipt.mjs and its test",
+    "plugins/pipeline-core/lib/close-acceptance-record.mjs and its test",
+    "plugins/pipeline-core/scripts/finish-feature.mjs, plugins/pipeline-core/scripts/finish-feature-support.mjs and plugins/pipeline-core/scripts/finish-feature.test.mjs",
+    "plugins/pipeline-core/scripts/security-scan.mjs (triage output text only) and its test",
+    "plugins/pipeline-core/scripts/push-prepare.mjs or the push readback that lists open items (only to name an uncovered receipt as an open item) and its test",
+    "the skill reference that explains security triage (plugins/pipeline-core/skills/pipeline-start/references/*.md, text only)"
+  ],
+  "context": [
+    "plugins/pipeline-core/lib/security-triage-receipt.mjs",
+    "plugins/pipeline-core/lib/close-acceptance-record.mjs",
+    "plugins/pipeline-core/scripts/finish-feature.mjs (~700-760 triage stop, ~840-870 backlog)",
+    "plugins/pipeline-core/scripts/push-init.mjs (~800 humanGate, read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the whole C75 chain A-Z, the architecture fix and the derived refresh.",
+    "Other dispatches run at the same time in their own clones: AA (state-path guard), AC (ADR draft retirement), AD (audit bundle, manifest after push: lib/audit-bundle.mjs, lib/run-audit-manifest.mjs, push driver post-push step), AG (usage ledger), AH (Windows registry). Do not touch their files; AD may touch the push driver, so keep your push change to the open-item listing.",
+    "Every production file stays at or below 1000 lines; scripts/finish-feature.mjs is at 999.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> --test-timeout=120000 <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with the Bash timeout 600000 ms; never edit while a suite runs; never poll background output. finish-feature.test.mjs (228 tests) runs several minutes.",
+    "A node:test suite whose case list grows needs its case-completion row; the coordinator refreshes the rows after integration, so name each new case in the notes.",
+    "The held patch is saved against the clone base with save-patch and the check-root argument scratch/clones/c75b; its check test applies it to scratch/clones/c75b (the chain clone), not to the real HEAD."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-ab --test-timeout=120000 plugins/pipeline-core/lib/security-triage-receipt.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-ab --test-timeout=120000 plugins/pipeline-core/lib/close-acceptance-record.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-ab --test-timeout=120000 plugins/pipeline-core/scripts/finish-feature.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never add a second signature ceremony; the acceptance stays one signed act.",
+    "Never let the agent mark a finding as decided by the PO without the signed acceptance covering its digest.",
+    "Never unblock a blocking finding through triage (unchanged rule)."
+  ],
+  "stops": [
+    "A needed change lies in a file outside this write scope: name file, line and change in the notes, deliver the rest and hand back outcome succeeded."
+  ],
+  "budgetRationale": "receipt decider state bound to the acceptance digest, card listing, open-item routing at close and push, backlog folder and items, one card sentence",
+  "estimatedToolCalls": 160
+}

@@ -1,0 +1,635 @@
+diff --git a/plugins/pipeline-core/lib/close-acceptance-record.mjs b/plugins/pipeline-core/lib/close-acceptance-record.mjs
+index b6d8a5a10..2af2b4cc1 100644
+--- a/plugins/pipeline-core/lib/close-acceptance-record.mjs
++++ b/plugins/pipeline-core/lib/close-acceptance-record.mjs
+@@ -10,7 +10,7 @@
+  */
+ import { createHash } from "node:crypto";
+ import { spawnSyncClosed as spawnSync } from "./sync-process.mjs"; // stdin closed (C70 Q/R)
+-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
++import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+ import { dirname, resolve } from "node:path";
+ import { canonical, createPoApprovalIntent, verifyPoApprovalProof } from "./po-approval-proof.mjs";
+ import { criticalActionSha256, criticalActionSubjectSha256 } from "./critical-action-approval-request.mjs";
+@@ -18,7 +18,7 @@ import { criticDispositionLines, criticDispositionSentence, isCriticDisposition,
+ import { featureRangeBase, parseCommitPaths } from "./close-commit-split.mjs";
+ import { readHumanApprovalMode } from "./critical-human-proof-policy-read.mjs";
+ import { readCriticalHumanProofPolicy } from "./critical-human-proof-policy.mjs";
+-import { MAX_ACCEPTED_TRIAGE_ENTRIES } from "./security-triage-receipt.mjs"; // C73 S5a follow-up: the signed open-check list and the triage limit are one number
++import { MAX_ACCEPTED_TRIAGE_ENTRIES, TRIAGE_DISMISSAL_PREFIX, proposedFindingLine } from "./security-triage-receipt.mjs"; // C73 S5a follow-up: the signed open-check list and the triage limit are one number
+ import { ACCEPTANCE_BEGIN, ACCEPTANCE_END, CHAT_RECORD_TYPE, SIGNED_RECORD_TYPE, parseAcceptanceRecord } from "./close-acceptance-record-read.mjs";
+ 
+ // C70 U: the section markers and the parser live in the read-only module (a kernel path reads the record without importing this writer); re-exported unchanged, so no caller changes.
+@@ -156,11 +156,40 @@ export function acceptanceYesAnswersText(form) {
+   return `${quote(ACCEPTANCE_YES_CORE[language])}${language === "de" ? " oder eine andere eindeutig zustimmende Antwort wie " : ", or another plainly positive answer such as "}${quote(ACCEPTANCE_YES_EXAMPLES[language])}`;
+ }
+ 
++/**
++ * C75 AB (Claude 070_15 V2; PO tile 2026-12-03): the security findings the agent only PROPOSED to accept, named where the human decides (id, rule, file, reason); at most 8 are shown, the rest counted. `by` is what decides them
++ * ("answer" in the chat question, "signature" at the signing stop). Empty text for none, so a close without a dismissal keeps its text.
++ */
++export function proposedFindingsSentence(rows, language = "en", by = "answer") {
++  if (!Array.isArray(rows) || rows.length === 0) return "";
++  const shown = rows.slice(0, 8).map(proposedFindingLine).join("; "); const more = rows.length > 8 ? ` (+${rows.length - 8})` : "";
++  return language === "de" ? `Sicherheitsbefunde, vom Agenten vorgeschlagen, über die Ihre ${by === "signature" ? "Signatur" : "Antwort"} entscheidet: ${shown}${more}.` : `Security findings proposed by the agent, which your ${by} decides: ${shown}${more}.`;
++}
++/**
++ * C75 AB: the digest that names an acceptance in a decided receipt (`decidedBy.acceptanceSha256`): the proof digest of a signed acceptance, a digest of the candidate and the literal answer for an attribution record. Null when a signature has no proof digest.
++ */
++export function acceptanceDecisionDigest({ basis, authority = null, candidate, answer } = {}) {
++  if (basis === "signature") return SHA.test(authority?.proofSha256 ?? "") ? authority.proofSha256 : null;
++  return sha256Hex(Buffer.from(`${candidate}\n${answer}`, "utf8"));
++}
++/** The 16-character decision digests of every recorded acceptance of the project (any feature), for a reader that verifies a receipt's decidedBy claim against an acceptance record that exists. */
++export function acceptedDecisionDigests(root) {
++  let features = []; try { features = readdirSync(resolve(root, "specs")); } catch { return []; }
++  return features.flatMap((id) => {
++    if (!FEATURE.test(id)) return [];
++    const record = readAcceptanceRecord(root, id); if (record === null) return [];
++    const digest = record.basis === "signature" ? record.signature?.proof : acceptanceDecisionDigest({ basis: "attribution", candidate: record.candidate, answer: record.answer })?.slice(0, 16);
++    return typeof digest === "string" && digest.length >= 16 ? [digest] : [];
++  });
++}
++
+ /** The one sentence the agent asks the human in the chat, in the project's language (the form's language); it names the clear yes answers. */
+-export function acceptanceQuestion({ featureId, candidate, openChecks, form = ACCEPTANCE_YES_FORMS.en, verifyPassed = false, criticDisposition = null }) {
++export function acceptanceQuestion({ featureId, candidate, openChecks, form = ACCEPTANCE_YES_FORMS.en, verifyPassed = false, criticDisposition = null, proposedFindings = [] }) {
+   // C30G-E1: the question is asked after the candidate Verify, and says so (verifyPassed); a caller that did not run the Verify keeps the text as it was.
+   // C68 D1: a reduced-assurance Critic disposition is named in the question, so the answer accepts it knowingly; a full native Critic adds nothing.
+-  const disposition = criticDispositionSentence(criticDisposition, formLanguage(form) === "de" ? "de" : "en");
++  // C75 AB: the findings the agent only proposed to accept are named here, so the answer decides them knowingly.
++  const language = formLanguage(form) === "de" ? "de" : "en";
++  const disposition = [criticDispositionSentence(criticDisposition, language), proposedFindingsSentence(proposedFindings, language)].filter((part) => part !== "").join(" ");
+   if (formLanguage(form) === "de") {
+     return `Nehmen Sie das Feature-Paket ${featureId} beim Kandidaten ${candidate} ab? ${verifyPassed ? "Der Kandidaten-Verify für diesen Kandidaten ist bestanden. " : ""}Der durchgeführte Close gilt als menschliche Abnahme dieses Feature-Pakets. ${disposition === "" ? "" : `${disposition} `}Noch offene Prüfungen: ${openChecks.join("; ")}. Zur Abnahme antworten Sie mit einer dieser Formen: ${acceptanceYesAnswersText(form)}; steht eine dieser Formen als erster Satz, darf danach Ihr nächster Auftrag folgen (er wird festgehalten, nicht als Teil der Abnahme gelesen); jede andere Antwort ist keine Abnahme.`;
+   }
+@@ -236,6 +265,8 @@ export function createFeatureAcceptanceRequest({ featureId, candidate, criticCou
+   return { schema: FEATURE_ACCEPTANCE_REQUEST_SCHEMA, intentSha256: approvalIntent.sha256, approvalIntent, featureId, criticCourseKey, openChecks: [...openChecks], startedNote: note, candidate: { commit: candidate.commit, tree: candidate.tree }, ...(disposition === null ? {} : { criticDisposition: orderedCriticDisposition(disposition) }) };
+ }
+ 
++// C75 AB (V2): the card line that says who decides the dismissed findings listed among the open checks: the agent only proposed them (derived from the signed open checks alone, so no request digest changes).
++const DISMISSAL_DECISION_LINE = Object.freeze({ en: "signing decides the dismissed security findings listed above: the agent only proposed them", de: "Mit der Signatur entscheiden Sie über die oben genannten zurückgestellten Sicherheitsbefunde: der Agent hat sie nur vorgeschlagen" });
+ /** What the signer is shown, derived from the request alone and only when it re-derives to the digest being signed; null otherwise (the signature then refuses). */
+ export function describeFeatureAcceptanceRequest(record, intentSha256) {
+   if (!(exact(record, REQUEST_KEYS) || exact(record, REQUEST_KEYS_WITH_DISPOSITION)) || record.schema !== FEATURE_ACCEPTANCE_REQUEST_SCHEMA || record.intentSha256 !== intentSha256) return null;
+@@ -252,6 +283,7 @@ export function describeFeatureAcceptanceRequest(record, intentSha256) {
+       ...criticDispositionLines(record.criticDisposition),
+       "the close ran the candidate Verify before asking and it passed (a statement of the close; the proof does not bind the Verify result)",
+       ...record.openChecks.map((check) => `open check: ${check}`),
++      ...(record.openChecks.some((check) => check.startsWith(TRIAGE_DISMISSAL_PREFIX)) ? [DISMISSAL_DECISION_LINE.en] : []),
+       record.startedNote === null ? "how it was really started: no note was given" : `how it was really started (the agent's note): ${record.startedNote}`,
+       "this accepts ONLY this feature at this candidate; the open checks above stay open; it approves no push, publication or release",
+     ],
+@@ -339,6 +371,7 @@ export function describeMergedAcceptanceRequest(record, intentSha256) {
+       : t(`how it was really started (the agent's statement, not verified): ${a.startedNote}`, `wie es wirklich gestartet wurde (Aussage des Agenten, nicht geprüft): ${a.startedNote}`),
+     t(`what to test - acceptance criteria (spec sha256 ${a.criteria.specSha256}):`, `Was zu testen ist - Abnahmekriterien (Spec sha256 ${a.criteria.specSha256}):`), ...a.criteria.rows.map((row) => `  ${row.id}: ${row.text}`),
+     ...a.openChecks.map((check) => t(`what to test - open check: ${check}`, `Was zu testen ist - offene Prüfung: ${check}`)),
++    ...(a.openChecks.some((check) => check.startsWith(TRIAGE_DISMISSAL_PREFIX)) ? [t(DISMISSAL_DECISION_LINE.en, DISMISSAL_DECISION_LINE.de)] : []),
+     ...criticDispositionLines(a.criticDisposition),
+     t(`the candidate Verify (a statement of the close; the proof does not bind the Verify result): ${a.verified}`, `Kandidaten-Verify (Aussage des Abschlusses; der Nachweis bindet das Verify-Ergebnis nicht): ${a.verified}`),
+     t(`push target: remote ${record.subject.remote}, destination ${record.subject.destination}; threat model ${record.subject.threatModel.path} (sha256 ${record.subject.threatModel.sha256})`, `Push-Ziel: Remote ${record.subject.remote}, Ziel ${record.subject.destination}; Threat-Model ${record.subject.threatModel.path} (sha256 ${record.subject.threatModel.sha256})`),
+diff --git a/plugins/pipeline-core/lib/close-acceptance-record.test.mjs b/plugins/pipeline-core/lib/close-acceptance-record.test.mjs
+index 8d0c8000f..6d348ca8b 100644
+--- a/plugins/pipeline-core/lib/close-acceptance-record.test.mjs
++++ b/plugins/pipeline-core/lib/close-acceptance-record.test.mjs
+@@ -73,3 +73,38 @@ test("C75 L2 R-16: a browser product whose browser capability is not ready carri
+   assert.deepEqual(openChecksOf([], { browserProduct: true, browserCapabilityState: "ready" }), [STANDING_OPEN_CHECK]);
+   assert.deepEqual(openChecksOf([], { browserProduct: false, browserCapabilityState: "unavailable" }), [STANDING_OPEN_CHECK]);
+ });
++
++// C75 AB (Claude 070_15 V2; PO tile 2026-12-03; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged): the acceptance decides the findings the agent only proposed.
++const FINDING_ROWS = [{ findingId: "sf-0123456789abcdef", rule: "pipeline-default-dom-sink", path: "src/a.js", reason: "bound parameters", decidedBy: "agent-proposal" }];
++test("C75 AB: the acceptance question lists each proposed security finding (id, rule, file, reason) and says the answer decides it; without one it is unchanged", async () => {
++  const { acceptanceQuestion, ACCEPTANCE_YES_FORMS } = await import("./close-acceptance-record.mjs");
++  const base = { featureId: "feature-abc", candidate: "a".repeat(40), openChecks: [STANDING_OPEN_CHECK] };
++  const plain = acceptanceQuestion(base);
++  assert.equal(acceptanceQuestion({ ...base, proposedFindings: [] }), plain, "no proposed finding: the text of before");
++  const en = acceptanceQuestion({ ...base, proposedFindings: FINDING_ROWS });
++  assert.match(en, /sf-0123456789abcdef \(pipeline-default-dom-sink in src\/a\.js\): bound parameters/u);
++  assert.match(en, /proposed by the agent.*your answer decides/u);
++  const de = acceptanceQuestion({ ...base, form: ACCEPTANCE_YES_FORMS.de, proposedFindings: FINDING_ROWS });
++  assert.match(de, /sf-0123456789abcdef \(pipeline-default-dom-sink in src\/a\.js\): bound parameters/u);
++  assert.match(de, /vom Agenten vorgeschlagen.*Ihre Antwort entscheidet/u);
++});
++
++test("C75 AB: the signing cards say that signing decides the dismissed security findings listed as open checks, and say nothing of it without one", async () => {
++  const { createFeatureAcceptanceRequest, describeFeatureAcceptanceRequest } = await import("./close-acceptance-record.mjs");
++  const dismissal = "dismissed security finding sf-0123456789abcdef (accepted-with-reason): bound parameters";
++  const request = (openChecks) => createFeatureAcceptanceRequest({ featureId: "feature-abc", candidate: { commit: "a".repeat(40), tree: "b".repeat(40) }, criticCourseKey: null, openChecks });
++  const withFinding = request([dismissal, STANDING_OPEN_CHECK]); const without = request([STANDING_OPEN_CHECK]);
++  const card = describeFeatureAcceptanceRequest(withFinding, withFinding.intentSha256).lines;
++  assert.ok(card.some((line) => /signing decides the dismissed security findings listed above/u.test(line) && /agent only proposed/u.test(line)), card.join("\n"));
++  assert.equal(describeFeatureAcceptanceRequest(without, without.intentSha256).lines.some((line) => /dismissed security findings/u.test(line)), false);
++});
++
++test("C75 AB: the decision digest of an acceptance is its proof digest for a signature and a digest of candidate and literal answer for an attribution record", async () => {
++  const { acceptanceDecisionDigest } = await import("./close-acceptance-record.mjs");
++  const proofSha256 = "c".repeat(64);
++  assert.equal(acceptanceDecisionDigest({ basis: "signature", authority: { proofSha256 }, candidate: "a".repeat(40), answer: "x" }), proofSha256);
++  const chat = acceptanceDecisionDigest({ basis: "attribution", candidate: "a".repeat(40), answer: "yes" });
++  assert.match(chat, /^[a-f0-9]{64}$/u);
++  assert.notEqual(chat, acceptanceDecisionDigest({ basis: "attribution", candidate: "a".repeat(40), answer: "yes, accepted" }));
++  assert.equal(acceptanceDecisionDigest({ basis: "signature", authority: null, candidate: "a".repeat(40), answer: "x" }), null);
++});
+diff --git a/plugins/pipeline-core/lib/security-triage-receipt.mjs b/plugins/pipeline-core/lib/security-triage-receipt.mjs
+index 54d8da5c9..f388cfc1f 100644
+--- a/plugins/pipeline-core/lib/security-triage-receipt.mjs
++++ b/plugins/pipeline-core/lib/security-triage-receipt.mjs
+@@ -8,7 +8,7 @@
+ // receipt is an open item that the close reports (security-completeness-gate.mjs `securityTriageOpenItems`). The file is the project's own record
+ // under project/, not evidence the scan overwrites; the reader accepts only the closed shape this writer produces.
+ import { createHash } from "node:crypto";
+-import { lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
++import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+ import { dirname, join } from "node:path";
+ 
+ export const SECURITY_TRIAGE_RECEIPTS_PATH = "project/security-triage-receipts.json";
+@@ -72,8 +72,32 @@ const requiredInEvidence = (root) => { const { findings, execution } = evidenceD
+ export const TRIAGE_DISMISSAL_LIFETIME_DAYS = 90;
+ const DAY_MS = 24 * 60 * 60 * 1000;
+ const isoInstant = (value) => typeof value === "string" && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
++/**
++ * C75 AB (Claude 070_15 V2; PO tile 2026-12-03): who decided a dismissal. The writer records the agent's PROPOSAL (`decidedBy: { by: "agent-proposal" }`; a row of the old shape has no decider and reads "unrecorded"). Only the PO's
++ * acceptance decides: the close writes the decision beside the acceptance record, `specs/<feature>/evidence/security-triage-decisions.json` (a path the accepted-candidate follow-up rule already admits; the receipts file, a project file
++ * outside it, is not touched), one entry per dismissal whose acceptance line the answered or signed open checks carry: `{ findingId, lineSha256 (the line), decidedBy: { by: "po-acceptance", basis, acceptanceSha256 } }`. A dismissal then READS as
++ * decidedBy po-acceptance. The entry is only a claim: a reader counts it against an acceptance digest it verified itself (`proposedDismissalRows`), and a dismissal whose line changed since (another reason) is not covered. No second ceremony.
++ */
++const DIGEST_RE = /^[a-f0-9]{64}$/u;
++export const DECISION_BASES = Object.freeze(["signature", "attribution"]);
++export const TRIAGE_DECISIONS_SCHEMA = "pipeline.security-triage-decisions.v1";
++export const triageDecisionsPath = (featureId) => `specs/${featureId}/evidence/security-triage-decisions.json`;
++const exactKeys = (value, keys) => value !== null && typeof value === "object" && !Array.isArray(value) && Object.keys(value).sort().join(",") === keys;
++const validDecidedBy = (value) => value === undefined || (exactKeys(value, "by") && value.by === "agent-proposal");
++const validDecision = (entry) => exactKeys(entry, "decidedBy,findingId,lineSha256") && ID_RE.test(entry.findingId) && DIGEST_RE.test(entry.lineSha256) && exactKeys(entry.decidedBy, "acceptanceSha256,basis,by")
++  && entry.decidedBy.by === "po-acceptance" && DECISION_BASES.includes(entry.decidedBy.basis) && DIGEST_RE.test(entry.decidedBy.acceptanceSha256);
++const lineSha256 = (line) => createHash("sha256").update(String(line)).digest("hex");
++const readDecisionFile = (root, featureId) => {
++  try { const document = JSON.parse(readFileSync(join(root, triageDecisionsPath(featureId)), "utf8")); return document?.schema === TRIAGE_DECISIONS_SCHEMA && Array.isArray(document.decisions) ? document.decisions.filter(validDecision) : []; } catch { return []; }
++};
++/** The valid decisions of every feature of the project, keyed by finding id and acceptance line digest. */
++function readDecisions(root) {
++  const byKey = new Map(); let features = []; try { features = readdirSync(join(root, "specs")); } catch { return byKey; }
++  for (const id of features) for (const entry of readDecisionFile(root, id)) byKey.set(`${entry.findingId}\0${entry.lineSha256}`, entry.decidedBy);
++  return byKey;
++}
+ const validReceipt = (entry) => entry !== null && typeof entry === "object" && ID_RE.test(entry.findingId ?? "") && TRIAGE_DECISIONS.includes(entry.decision)
+-  && typeof entry.reason === "string" && entry.reason.trim() !== "" && entry.reason.length <= MAX_REASON && (entry.expiresAt === undefined || isoInstant(entry.expiresAt));
++  && typeof entry.reason === "string" && entry.reason.trim() !== "" && entry.reason.length <= MAX_REASON && (entry.expiresAt === undefined || isoInstant(entry.expiresAt)) && validDecidedBy(entry.decidedBy);
+ /** True for a dismissal whose lifetime bound has passed at `now`; a fixed row and a row without a bound never are. */
+ const dismissalExpired = (entry, now) => entry.decision === "accepted-with-reason" && typeof entry.expiresAt === "string" && Date.parse(entry.expiresAt) <= now.getTime();
+ /** The LATEST valid receipt of each finding: the file only appends, so the last row is the standing decision. */
+@@ -230,14 +254,60 @@ export function recordTriageList({ root, entries, now = new Date() }) {
+   const known = requiredInEvidence(root).map(securityFindingId);
+   for (const { id } of entries) if (!known.includes(id)) throw new TriageError("TRIAGE-UNKNOWN-FINDING", `${id} is not a finding of ${EVIDENCE_PATH} that needs a receipt (${known.length === 0 ? "none does" : `known: ${known.join(", ")}`}); nothing was recorded.`);
+   const expiresAt = (decision) => (decision === "accepted-with-reason" ? new Date(now.getTime() + TRIAGE_DISMISSAL_LIFETIME_DAYS * DAY_MS).toISOString() : null); // C73 G10a: a dismissal carries its lifetime bound
+-  const receipts = entries.map(({ id, decision, reason }) => ({ findingId: id, decision, reason: reason.trim(), recordedAt: now.toISOString(), ...(expiresAt(decision) === null ? {} : { expiresAt: expiresAt(decision) }) }));
++  const receipts = entries.map(({ id, decision, reason }) => ({ findingId: id, decision, reason: reason.trim(), recordedAt: now.toISOString(), ...(expiresAt(decision) === null ? {} : { expiresAt: expiresAt(decision), decidedBy: { by: "agent-proposal" } }) })); // C75 AB: a dismissal is the agent's proposal until the acceptance decides it
++  appendReceipts(root, receipts);
++  return receipts;
++}
++function appendReceipts(root, receipts) {
+   const path = join(root, SECURITY_TRIAGE_RECEIPTS_PATH);
+   mkdirSync(dirname(path), { recursive: true });
+   const document = { schema: SECURITY_TRIAGE_RECEIPT_SCHEMA, receipts: [...readTriageReceipts(root).receipts, ...receipts] };
+   const staged = `${path}.pending`;
+   writeFileSync(staged, `${JSON.stringify(document, null, 2)}\n`);
+   renameSync(staged, path);
+-  return receipts;
++}
++
++/** The standing dismissals of the current scan, each with its finding (null without readable scan evidence) and the acceptance line of its group. */
++const standingDismissals = (root, now) => [...dismissalGroups(root, now).values()].flatMap((group) => group.members.map((entry) => ({ entry, finding: group.finding, line: groupLine(group) })));
++const verifiedClaim = (claim, acceptedDigests) => acceptedDigests.some((digest) => typeof digest === "string" && digest.length >= 16 && claim.acceptanceSha256.startsWith(digest));
++/**
++ * C75 AB: the standing dismissals the PO's acceptance has NOT decided, one row each (id, rule, file, reason, `decidedBy`: "agent-proposal", "unrecorded" for a row of the old shape, or "po-acceptance-unverified" for a claim that
++ * names no acceptance digest of `acceptedDigests`, the full or 16-character digests the caller verified). A decided one (the claim matches a verified digest) is not listed. Same scope as the acceptance lines: expired and retired dismissals are none.
++ */
++export function proposedDismissalRows(root, options = {}) { return standingDismissalRows(root, options).filter((row) => row.decidedBy !== "po-acceptance"); }
++/** Every standing dismissal as a row, decided ones included (`decidedBy` "po-acceptance" only for a claim that matches a digest of `acceptedDigests`). */
++export function standingDismissalRows(root, { now = new Date(), acceptedDigests = [] } = {}) {
++  const decisions = readDecisions(root);
++  return standingDismissals(root, now).map(({ entry, finding, line }) => {
++    const claim = decisions.get(`${entry.findingId}\0${lineSha256(line)}`) ?? null;
++    return { findingId: entry.findingId, rule: finding?.rule ?? null, path: finding?.path ?? null, reason: oneLine(entry.reason),
++      decidedBy: claim !== null ? (verifiedClaim(claim, acceptedDigests) ? "po-acceptance" : "po-acceptance-unverified") : (entry.decidedBy?.by ?? "unrecorded") };
++  }).sort((a, b) => (a.findingId < b.findingId ? -1 : 1));
++}
++/** One proposed finding as the acceptance card and the open items name it: id, rule, file, reason. */
++export const proposedFindingLine = (row) => `${row.findingId} (${row.rule ?? "unknown rule"} in ${row.path ?? "an unknown file"}): ${row.reason}`;
++/** The open-item sentence for dismissals no acceptance decided (the close result and the push report), or null for none. They are named as open, never as accepted. */
++export function undecidedDismissalSentence(rows, max = 5) {
++  if (!Array.isArray(rows) || rows.length === 0) return null;
++  return `${rows.length} dismissal receipt${rows.length === 1 ? "" : "s"} of security findings ${rows.length === 1 ? "is" : "are"} not decided by a signed acceptance of the PO (an open item, not accepted): ${rows.slice(0, max).map(proposedFindingLine).join("; ")}${rows.length > max ? ` (+${rows.length - max} more)` : ""}`;
++}
++/**
++ * C75 AB: the acceptance of `featureId` has been given (`basis` signature or attribution, `acceptanceSha256` its decision digest); every standing dismissal whose acceptance LINE is in `coveredLines` (the signed or answered open checks)
++ * is decided by it: its entry is written to the feature's decision file (entries of the same finding and line are replaced; the receipts file is untouched). A dismissal the list does not carry stays what it was.
++ * Returns the finding ids newly decided; nothing is written when there are none.
++ */
++export function recordPoAcceptance({ root, featureId, acceptanceSha256, basis, coveredLines, now = new Date() }) {
++  if (!DIGEST_RE.test(acceptanceSha256 ?? "") || !DECISION_BASES.includes(basis) || typeof featureId !== "string" || !/^[a-z][a-z0-9-]{2,63}$/u.test(featureId)) throw new TriageError("TRIAGE-DECISION-INPUT", "A decision needs a feature id, the digest of the acceptance (64 hex digits) and its basis (signature or attribution).");
++  const covered = new Set(Array.isArray(coveredLines) ? coveredLines : []);
++  const decidedBy = { by: "po-acceptance", basis, acceptanceSha256 };
++  const fresh = standingDismissals(root, now).filter(({ line }) => covered.has(line)).map(({ entry, line }) => ({ findingId: entry.findingId, lineSha256: lineSha256(line), decidedBy }));
++  const kept = readDecisionFile(root, featureId); const known = new Map(kept.map((entry) => [`${entry.findingId}\0${entry.lineSha256}`, entry]));
++  const changed = fresh.filter((entry) => JSON.stringify(known.get(`${entry.findingId}\0${entry.lineSha256}`)?.decidedBy) !== JSON.stringify(decidedBy));
++  if (changed.length === 0) return [];
++  for (const entry of fresh) known.set(`${entry.findingId}\0${entry.lineSha256}`, entry);
++  const path = join(root, triageDecisionsPath(featureId)); mkdirSync(dirname(path), { recursive: true });
++  writeFileSync(path, `${JSON.stringify({ schema: TRIAGE_DECISIONS_SCHEMA, decisions: [...known.values()] }, null, 2)}\n`);
++  return [...new Set(changed.map((entry) => entry.findingId))];
+ }
+ 
+ const BATCH_FILE_MAX_BYTES = 256 * 1024;
+diff --git a/plugins/pipeline-core/lib/security-triage-receipt.test.mjs b/plugins/pipeline-core/lib/security-triage-receipt.test.mjs
+index d18f4a3c8..d8fdab39f 100644
+--- a/plugins/pipeline-core/lib/security-triage-receipt.test.mjs
++++ b/plugins/pipeline-core/lib/security-triage-receipt.test.mjs
+@@ -202,3 +202,49 @@ test("C75 K (R-13): readTriageBatchFile reads only an existing repo-relative fil
+   for (const bad of ["{nope", "{}", "[]", "[1]", [{ id: ids[0], decision: "fixed", reason: "ok", extra: 1 }], [{ id: ids[0], decision: "fixed" }], [{ id: 5, decision: "fixed", reason: "ok" }]]) refuses(put("bad.json", bad));
+   for (const path of ["../x.json", "/etc/passwd", "evidence/security-latest.json", "scratch/missing.json", "scratch", "", undefined, "scratch/../evidence/security-latest.json", "scratch\\..\\x.json"]) refuses(path);
+ });
++
++// ---- C75 AB (Claude 070_15 V2; PO tile 2026-12-03; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged): the PO decides an accepted finding in the signed acceptance ----
++// A receipt records the agent's PROPOSAL (decidedBy agent-proposal; a receipt of the old shape reads "unrecorded"). It reads decided only when the acceptance covers it: the close writes the decision beside the acceptance record
++// (specs/<feature>/evidence/security-triage-decisions.json, a path the follow-up rule admits; the receipts file stays untouched), and a reader counts that claim only against an acceptance digest the caller verified.
++const DIGEST = "a".repeat(64);
++const proposed = (root, extra = {}) => lib.proposedDismissalRows(root, { now: T0, ...extra }).map((entry) => `${entry.findingId}|${entry.rule}|${entry.path}|${entry.reason}|${entry.decidedBy}`).sort();
++
++test("C75 AB: a recorded dismissal reads proposed (id, rule, file, reason) before the acceptance and decidedBy po-acceptance after it; a fixed receipt is never listed", (t) => {
++  const root = project(t);
++  lib.recordTriageReceipts({ root, findingIds: [ids[0]], decision: "accepted-with-reason", reason: "bound parameters", now: T0 });
++  lib.recordTriageReceipts({ root, findingIds: [ids[1]], decision: "fixed", reason: "replaced", now: T0 });
++  assert.deepEqual(lib.readTriageReceipts(root).receipts.map((entry) => entry.decidedBy ?? null), [{ by: "agent-proposal" }, null], "a dismissal records who proposed it; a fixed receipt needs no decision");
++  assert.deepEqual(proposed(root), [`${ids[0]}|pipeline-default-dom-sink|src/a.js|bound parameters|agent-proposal`]);
++  const receiptsBefore = readFileSync(join(root, lib.SECURITY_TRIAGE_RECEIPTS_PATH), "utf8");
++  const decide = () => lib.recordPoAcceptance({ root, featureId: "feature-abc", acceptanceSha256: DIGEST, basis: "signature", coveredLines: lib.dismissalCheckLines(root, T0), now: T0 });
++  assert.deepEqual(decide(), [ids[0]]);
++  const stored = JSON.parse(readFileSync(join(root, lib.triageDecisionsPath("feature-abc")), "utf8"));
++  assert.deepEqual({ schema: stored.schema, decisions: stored.decisions.map((entry) => [entry.findingId, entry.decidedBy]) }, { schema: lib.TRIAGE_DECISIONS_SCHEMA, decisions: [[ids[0], { by: "po-acceptance", basis: "signature", acceptanceSha256: DIGEST }]] });
++  assert.equal(lib.standingDismissalRows(root, { now: T0, acceptedDigests: [DIGEST] })[0].decidedBy, "po-acceptance", "the dismissal now reads as decided by the PO's acceptance");
++  assert.deepEqual(proposed(root, { acceptedDigests: [DIGEST] }), [], "decided by the verified acceptance");
++  assert.equal(readFileSync(join(root, lib.SECURITY_TRIAGE_RECEIPTS_PATH), "utf8"), receiptsBefore, "the receipts file (a project file the follow-up rule does not admit) is untouched");
++  assert.deepEqual(decide(), [], "a decided dismissal is not decided twice");
++  lib.recordTriageReceipts({ root, findingIds: [ids[0]], decision: "accepted-with-reason", reason: "another reason", now: T0 });
++  assert.deepEqual(proposed(root, { acceptedDigests: [DIGEST] }), [`${ids[0]}|pipeline-default-dom-sink|src/a.js|another reason|agent-proposal`], "a dismissal whose line changed since the acceptance is not covered by it");
++});
++
++test("C75 AB: a decidedBy claim never counts without the verified acceptance digest, and a receipt the acceptance does not cover stays open", (t) => {
++  const root = project(t);
++  lib.recordTriageReceipts({ root, findingIds: ids, decision: "accepted-with-reason", reason: "bound parameters", now: T0 });
++  const lines = lib.dismissalCheckLines(root, T0);
++  const [coveredLine] = lines.filter((line) => line.includes(ids[0]));
++  assert.deepEqual(lib.recordPoAcceptance({ root, featureId: "feature-abc", acceptanceSha256: DIGEST, basis: "attribution", coveredLines: [coveredLine, "an unrelated open check"], now: T0 }), [ids[0]]);
++  assert.deepEqual(proposed(root, { acceptedDigests: [DIGEST] }), [`${ids[1]}|pipeline-default-sql-string-build|src/db.js|bound parameters|agent-proposal`], "the uncovered receipt is an open item");
++  assert.ok(proposed(root).some((line) => line.startsWith(ids[0]) && line.endsWith("po-acceptance-unverified")), "a claim without a verified digest is not a decision");
++  assert.deepEqual(proposed(root, { acceptedDigests: ["b".repeat(64)] }).filter((line) => line.startsWith(ids[0])).map((line) => line.split("|").at(-1)), ["po-acceptance-unverified"], "another acceptance's digest does not decide it");
++});
++
++test("C75 AB: a receipt of the old shape (no decider) reads unrecorded and is listed; an expired or retired dismissal is not; a malformed decidedBy drops the row", (t) => {
++  const root = project(t);
++  writeRows(root, [row(ids[0], "accepted-with-reason"), row(ids[1], "accepted-with-reason", { decidedBy: { by: "somebody" } })]);
++  assert.deepEqual(lib.readTriageReceipts(root), { receipts: [row(ids[0], "accepted-with-reason")], dropped: 1 });
++  assert.deepEqual(proposed(root), [`${ids[0]}|pipeline-default-dom-sink|src/a.js|reviewed|unrecorded`]);
++  writeRows(root, [row(ids[0], "accepted-with-reason", { recordedAt: T0.toISOString(), expiresAt: new Date(T0.getTime() - DAY).toISOString() }), row(sfOf(99), "accepted-with-reason")]);
++  assert.deepEqual(proposed(root), [], "an expired dismissal and one whose finding left the scan are no standing dismissal");
++});
++const sfOf = (n) => lib.securityFindingId({ tool: "semgrep", rule: `gone-${n}`, path: "src/gone.js", line: n });
+diff --git a/plugins/pipeline-core/scripts/finish-feature-support.mjs b/plugins/pipeline-core/scripts/finish-feature-support.mjs
+index f4b1abecb..8bb3e6315 100644
+--- a/plugins/pipeline-core/scripts/finish-feature-support.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature-support.mjs
+@@ -17,7 +17,9 @@ import { readHumanApprovalMode } from "../lib/critical-human-proof-policy-read.m
+ import { readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy.mjs";
+ import { readConsumerVerifyConfiguration } from "../lib/consumer-verify.mjs";
+ import { discardConsumedUntrackedResumeHint as discardConsumedResumeHintFromLib } from "../lib/pipeline-owned-files.mjs";
+-import { MERGED_EXPIRY_MS, createMergedAcceptanceRequest } from "../lib/close-acceptance-record.mjs";
++import { MERGED_EXPIRY_MS, STANDING_OPEN_CHECK, acceptanceDecisionDigest, acceptedDecisionDigests, createMergedAcceptanceRequest, proposedFindingsSentence, readAcceptanceRecord } from "../lib/close-acceptance-record.mjs";
++import { TRIAGE_DISMISSAL_PREFIX, proposedDismissalRows, recordPoAcceptance, standingDismissalRows, undecidedDismissalSentence } from "../lib/security-triage-receipt.mjs";
++import { minorsFromOpenChecks, recordOpenMinors, writeMinorBacklogItems } from "../lib/open-minors.mjs";
+ import { scanAcceptedCriterionRows } from "../lib/critic-accepted-contract-core.mjs";
+ import { inspectAdrDraftBindings } from "../lib/architecture-effective-decisions.mjs";
+ import { PUSH_THREAT_MODEL_DEFAULT_PATH } from "./pipeline-state-c34-1.mjs";
+@@ -59,6 +61,46 @@ export const closeSignatureWait = (root, proofPath, poCommand, gapLine = null) =
+   return gapLine === null ? wait : { ...wait, poNow: `Report-only quality gaps, ${gapLine}.\n${wait.poNow}` };
+ };
+ 
++// C75 AB (V4 part): the order the push driver states (scripts/push-init.mjs humanGate), in one sentence at the acceptance signing stop: one wait started before the command was in the visible text cost a GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN retry.
++export const PROOF_WAIT_ORDER = "Order matters: first write awaitSignature.poNow, with its command lines, into your message text; only then start awaitSignature.waitAction (a wait started before the command is in your visible text is refused with GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN).";
++
++// C75 AB (V2; PO tile 2026-12-03): the findings the agent only proposed, named at the signing stop (empty without one); the acceptance decides them.
++export const proposedFindingsStopSentence = (root) => { const sentence = proposedFindingsSentence(proposedDismissalRows(root), "en", "signature"); return sentence === "" ? "" : ` ${sentence}`; };
++/** The accepted acceptance decides every standing dismissal whose line its open checks carry: the po-acceptance claim (basis, decision digest) is written to the feature's decision file under evidence/, which the close commit sweeps. Returns the finding ids decided; never throws. */
++export function decideTriageByAcceptance({ root, featureId, accepted }) {
++  const basis = accepted?.basis === "signature" ? "signature" : "attribution";
++  const digest = acceptanceDecisionDigest({ basis, authority: accepted?.authority ?? null, candidate: accepted?.candidate, answer: accepted?.answer });
++  try { return digest === null ? [] : recordPoAcceptance({ root, featureId, acceptanceSha256: digest, basis, coveredLines: accepted.openChecks }); } catch { return []; }
++}
++/** The close names the dismissals no acceptance of the project decided as an open item (never as accepted): one sentence, or null. */
++export const undecidedTriageOpenItem = (root) => undecidedDismissalSentence(proposedDismissalRows(root, { acceptedDigests: acceptedDecisionDigests(root) }));
++
++/**
++ * C75 AB (V9): the open items of the recorded acceptance become backlog items in the one close commit: the open checks (device or browser check, an unconfirmed boundary edge: whatever the acceptance names; the standing check and the
++ * dismissal lines stay out) as `open-minor-ochk` items and, in the handover, as open entries (C67-TD T29); and every standing security dismissal as an `open-minor-security` item that says who decided it (the kind stays `open-minor`: the
++ * accepted-candidate follow-up rule admits exactly `backlog/items/*-open-minor-*.md` among the close's own paths, and one pathspec serves both). Done whenever the project keeps a handover or a backlog/ folder (backlog/items/ is created
++ * when missing), no longer only when the handover exists; a project with neither gets no folder.
++ */
++export function recordAcceptanceOpenItems({ root, featureId, handoverPath, created = new Date().toISOString().slice(0, 10) }) {
++  const hasHandover = existsSync(resolve(root, handoverPath));
++  if (!hasHandover && !existsSync(resolve(root, "backlog"))) return;
++  const checks = (readAcceptanceRecord(root, featureId)?.openChecks ?? []).filter((check) => check !== STANDING_OPEN_CHECK && !check.startsWith(TRIAGE_DISMISSAL_PREFIX)); // a dismissal line is signed content, not a pending manual check (C72 W1-F1)
++  const entries = minorsFromOpenChecks({ featureId, checks });
++  if (entries.length > 0) { if (hasHandover) recordOpenMinors({ root, handoverPath, entries }); writeMinorBacklogItems({ root, entries, reportPath: null, created }); }
++  const rows = standingDismissalRows(root, { acceptedDigests: acceptedDecisionDigests(root) });
++  if (rows.length === 0) return;
++  const dir = resolve(root, "backlog", "items"); mkdirSync(dir, { recursive: true });
++  const existing = readdirSync(dir);
++  for (const row of rows) {
++    if (existing.some((name) => name.endsWith(`-open-minor-security-${row.findingId}.md`))) continue;
++    const decided = row.decidedBy === "po-acceptance" ? "decided by the PO's acceptance" : "proposed by the agent; no acceptance of the PO has decided it (an open item, not accepted)";
++    const text = `---\nschema: pipeline.backlog-item.v1\nid: pipeline.open-security-${row.findingId}\ntype: defect\nowner: pipeline\nstatus: open\ncreated: ${created}\nsource: "security finding ${row.findingId} dismissed with a reason at the close of ${featureId}; ${decided}"\nsprint: none\ndone_when: manual\n---\n\n`
++      + `# Dismissed security finding ${row.findingId}\n\n## Description\n\n${row.rule ?? "unknown rule"} in ${row.path ?? "an unknown file"}: ${row.reason}\n\n## Triggering situation\n\nThe finding was dismissed (accepted-with-reason) and is ${decided}. The dismissal expires; the finding stays to be fixed or re-decided.\n\n`
++      + "## Affected artifact\n\nThe file named above, in the delivered result of the closed feature.\n\n## Proposal\n\nNone yet.\n\n## Triage (filled in by the Elephant of the next Pipeline session)\n\n- **Decision:**\n- **Rationale:**\n- **Assignment (if accepted):**\n- **Date:**\n";
++    writeFileSync(resolve(dir, `${created}-open-minor-security-${row.findingId}.md`), text, { encoding: "utf8", flag: "wx" });
++  }
++}
++
+ // P3: the same five dispositions the coordinator accepts (the driver used to know only three and refused the rest before the coordinator spoke).
+ export const IMPACT = new Set(["architecture-conforms", "architecture-changed", "architecture-decision-added", "architecture-decision-superseded", "architecture-summary-updated", "no-architecture-impact"]);
+ 
+diff --git a/plugins/pipeline-core/scripts/finish-feature.mjs b/plugins/pipeline-core/scripts/finish-feature.mjs
+index 6a4bc693b..6e8e44ff4 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.mjs
+@@ -13,19 +13,19 @@ import { ensurePrivateDirectory, writePrivateJsonAtomic } from "../lib/private-b
+ import { criticDispositionForPacket } from "../lib/critic-acknowledgement.mjs";
+ import { criticDispositionSentence, sameCriticDisposition } from "../lib/close-critic-disposition.mjs";
+ import { MERGED_ACCEPTANCE_REQUEST_SCHEMA, describeMergedAcceptanceRequest, verifyMergedAcceptanceProof } from "../lib/close-acceptance-record.mjs";
+-import { FEATURE_ACCEPTANCE_CODES, STANDING_OPEN_CHECK, closeBrowserBasis, featureRangeChangedPaths, acceptanceQuestion, acceptanceTarget, acceptanceYesAnswersText, acceptanceYesForm, createFeatureAcceptanceRequest, isAcceptanceYes, openChecksOf, readAcceptanceRecord, refreshOpenChecks, verifyFeatureAcceptanceProof, writeAcceptanceRecord, writeDeclineRecord } from "../lib/close-acceptance-record.mjs";
++import { FEATURE_ACCEPTANCE_CODES, closeBrowserBasis, featureRangeChangedPaths, acceptanceQuestion, acceptanceTarget, acceptanceYesAnswersText, acceptanceYesForm, createFeatureAcceptanceRequest, isAcceptanceYes, openChecksOf, readAcceptanceRecord, refreshOpenChecks, verifyFeatureAcceptanceProof, writeAcceptanceRecord, writeDeclineRecord } from "../lib/close-acceptance-record.mjs";
+ import { readConsumedCandidateResult } from "../lib/critic-packet-preflight-read.mjs";
+ import { residualAcceptanceVerifiedForPacket } from "../lib/critic-verify-readiness.mjs";
+ import { UNREVIEWED_ENTRY_STATE, describeLapsedFinding } from "../lib/critic-lapsed-findings.mjs";
+ import { CLOSE_COMMIT_SPLIT_SCHEMA, describeCommitSplit, featureRangeCommitSplit } from "../lib/close-commit-split.mjs";
+-import { minorsFromOpenChecks, openMinorsCloseLine, recordOpenMinors, summarizeOpenMinors, writeMinorBacklogItems } from "../lib/open-minors.mjs";
++import { openMinorsCloseLine, summarizeOpenMinors } from "../lib/open-minors.mjs";
+ import { adrMaterializationStop, commitWithRebind, dirtyEntriesOf, earlyCloseStop, holdCloseOwnOutputs, reconciledMinorsOfEveryRound, recordEveryRoundMinors, withIdentityDriftHeal } from "../lib/close-own-output.mjs";
+ import { pendingChosenAdrMaterialization } from "./pipeline-state-c34-14.mjs";
+ import { securityCapabilityPlanFacts } from "./security-scan.mjs";
+ import { closeSecurityScope, closeSecurityCoverage, describeCloseSecurityScope, closeFollowUpSentence } from "../lib/security-close-status.mjs";
+ import { projectEvidenceIgnoreFinding } from "../lib/project-onboarding-v3-c34-1.mjs";
+ import { securityTriageOpenItems, securityTriageVerdict } from "../lib/security-completeness-gate.mjs";
+-import { MAX_ACCEPTED_TRIAGE_ENTRIES, TRIAGE_DISMISSAL_PREFIX, dismissalCheckLines, triageLimitSentence, triageReceiptRows } from "../lib/security-triage-receipt.mjs";
++import { MAX_ACCEPTED_TRIAGE_ENTRIES, dismissalCheckLines, proposedDismissalRows, triageLimitSentence, triageReceiptRows } from "../lib/security-triage-receipt.mjs";
+ import { declaredRepositoryMode } from "./repository-freshness.mjs";
+ import { exportCriticRoundFromJournal } from "./session-critic-finalizer.mjs";
+ import { FOLLOWUP_EVIDENCE } from "../lib/critical-action-authorization.mjs";
+@@ -35,7 +35,7 @@ import { readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy
+ import { loadResidualAcceptanceDepsForPacket } from "../lib/critic-verify-readiness.mjs";
+ import { gateChangeWayOutText, gateDefinitionRuleFor } from "../lib/gate-definition-changes.mjs";
+ import { diagnoseResultCloseBinding } from "./pipeline-state.mjs";
+-import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_RECORD_FILES, SECURITY_RECORD_PATH, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, binderEvidenceOf, buildMergedOffer, chosenUnmaterializedAdrDrafts, telemetryInputFacts, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectMissingProjectAdrs, detectOpenAdrDrafts, detectUncoveredDispatchChecks, discardConsumedUntrackedResumeHint, fail, flagPairs, holdOutputs, ignoredLockfileWarningsOf, isCloseHeldOutput, mergedAcceptanceFacts, oneShotStdout, parse, unmetPrerequisitesAfterTriage, parseOneShot, poSignBlock, putBackOutputs, readFeatureState, readJsonFile, restoreBeforeAcceptanceStop, sha256Hex, stageOneShotCommit, statePathFor, telemetryRunFacts, trustAnchorsOf, uncoveredChecksSummary, withEntryRefusalText, withStageProgress, writeRepoJson } from "./finish-feature-support.mjs";
++import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, PROOF_WAIT_ORDER, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_RECORD_FILES, SECURITY_RECORD_PATH, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, binderEvidenceOf, buildMergedOffer, chosenUnmaterializedAdrDrafts, decideTriageByAcceptance, proposedFindingsStopSentence, recordAcceptanceOpenItems, undecidedTriageOpenItem, telemetryInputFacts, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectMissingProjectAdrs, detectOpenAdrDrafts, detectUncoveredDispatchChecks, discardConsumedUntrackedResumeHint, fail, flagPairs, holdOutputs, ignoredLockfileWarningsOf, isCloseHeldOutput, mergedAcceptanceFacts, oneShotStdout, parse, unmetPrerequisitesAfterTriage, parseOneShot, poSignBlock, putBackOutputs, readFeatureState, readJsonFile, restoreBeforeAcceptanceStop, sha256Hex, stageOneShotCommit, statePathFor, telemetryRunFacts, trustAnchorsOf, uncoveredChecksSummary, withEntryRefusalText, withStageProgress, writeRepoJson } from "./finish-feature-support.mjs";
+ 
+ import { RERUN_KEEPS_VERIFY, collectCriticReports, decideVerifyReuse, lifecycleFileOf as lifecycleFileFor, packetOfAuditRequestIn, pushEvidenceStepOf, readHeldVerify, verifyStatementOf } from "../lib/finish-feature-verify-reuse.mjs";
+ import { cleanTreeRouteOf, closeFollowUpOf, closeQualityGaps, commitPaths, dirtyNamesOf, fixCodeInsteadLine, qualityGapsOf, readCloseStatus, readPushTargetFacts, readRepositoryModeFacts, stageZeroCommitsWithoutTest, testFirstBriefedWithoutEvidence, writeDispatchProjection, writeGateChangesRecord, writeReleasedRoundsRecord } from "../lib/finish-feature-close-messages.mjs";
+@@ -577,7 +577,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+       // (VEP-CVL-CARRY-RANGE; a human had to reset). Only a tree whose every dirty path is such an output, with an evidence file proving an earlier attempt, is rolled back; the stages write the same again.
+       // C22: the acceptance record is such an output too (the answer is already held in `recorded` / `accepted`, and written again after the package moves below).
+       // C30G-E1: the call that asked the question stopped after its Verify, so its Verify evidence and package move are exactly such leftovers; the rollback runs before the decline as well, so a decline never commits them.
+-      const ownOutputs = new Set([packageManifest, auditRequestPath, closeRequestPath, verifyPath, acceptanceTarget(root, featureId).path, `specs/${featureId}/acceptance.md`, `${evidenceDir}/human-acceptance.md`, `${evidenceDir}/${SIGNATURE_EVIDENCE.request}`, `${evidenceDir}/${SIGNATURE_EVIDENCE.proof}`, `${evidenceDir}/dispatch-projection.json`, ...["security-latest.json", "security-latest.v2.json", "security-latest.v2.verdict.json", "security-latest.diagnostics.json"].map((name) => `evidence/${name}`), ...SBOM_OUTPUTS.map((name) => `${evidenceDir}/sbom/${name}`)]);
++      const ownOutputs = new Set([packageManifest, auditRequestPath, closeRequestPath, verifyPath, acceptanceTarget(root, featureId).path, `specs/${featureId}/acceptance.md`, `${evidenceDir}/human-acceptance.md`, `${evidenceDir}/${SIGNATURE_EVIDENCE.request}`, `${evidenceDir}/${SIGNATURE_EVIDENCE.proof}`, `${evidenceDir}/security-triage-decisions.json`, `${evidenceDir}/dispatch-projection.json`, ...["security-latest.json", "security-latest.v2.json", "security-latest.v2.verdict.json", "security-latest.diagnostics.json"].map((name) => `evidence/${name}`), ...SBOM_OUTPUTS.map((name) => `${evidenceDir}/sbom/${name}`)]);
+       const leftovers = runner("git", ["status", "--porcelain=v1", "--untracked-files=all"]);
+       const dirtyOutputs = leftovers?.status === 0 ? String(leftovers.stdout ?? "").split("\n").filter((line) => line !== "").map((line) => ({ tracked: !line.startsWith("??"), path: line.slice(3) })) : [];
+       // A decline discards exactly the own outputs even beside a foreign dirty path (never that path): its commit sweeps specs/<feature>, and the asking call's Verify evidence and package move must not travel in it.
+@@ -734,7 +734,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+       if (triage !== null) return stopResult("security-triage", "ONESHOT-SECURITY-TRIAGE-PENDING", triage.message.split("\n")[0],
+         `nothing is signed or recorded, and no acceptance is offered before this. ${triageLimit === null ? "" : `${triageLimit}. `}Record a receipt for each open finding (it never unblocks a blocking finding; one --record-triage call takes several ids with one decision and reason), commit only project/security-triage-receipts.json, and leave everything else uncommitted:\n${triage.items.join("\n")}\nthen rerun the identical command: ${rerun(again)}${named}; the rerun verifies the new candidate again and then asks for the acceptance, whose card lists the receipts.\n${fixCode}\nStill unmet after this stop: ${unmetPrerequisitesAfterTriage(signatureMode).slice(1).map((entry) => `${entry.code} (${entry.what})`).join("; ")}.`, { securityTriageOpen: triage.items, unmetPrerequisites: unmetPrerequisitesAfterTriage(signatureMode) });
+       // C73 S5a: the report-only gaps (briefed test-first without RED, stage-0 without a test, README skeleton) stay a hint, never a gate, and are named where the human decides: one `signing accepts:` line.
+-      const gaps = accepted === null ? closeQualityGaps({ root, featureId, runner }) : null; const gapSentence = gaps === null ? "" : ` Report-only quality gaps, ${gaps.line}.`; const gapKey = gaps === null ? {} : { qualityGaps: gaps.items };
++      const gaps = accepted === null ? closeQualityGaps({ root, featureId, runner }) : null; const gapSentence = (gaps === null ? "" : ` Report-only quality gaps, ${gaps.line}.`) + (accepted === null && signatureMode ? proposedFindingsStopSentence(root) : ""); const gapKey = gaps === null ? {} : { qualityGaps: gaps.items };
+       if (accepted === null && signatureMode) {
+         // C33-ACC-S3: the signature stop, written like the question after the Verify (its repair says the same about the uncommitted outputs). Every refusal of a proof prints the same two commands again.
+         if (signaturePending === null) return stopResult("acceptance", "ONESHOT-HEAD-UNREADABLE", "The candidate tree (HEAD^{tree}) could not be read, so the signature request cannot be bound to it.", `diagnose the repository read-only with \`git rev-parse --verify HEAD^{tree}\` and \`git fsck --no-dangling\`, repair what they name, then rerun the identical command: ${rerun(again)}${named}`);
+@@ -749,21 +749,21 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+         if (mergedStop) { // C70 Z: ONE signature, a product acceptance first; the test list is shown to the PO before the wait (the guard requires it on every runner)
+           const testList = describeMergedAcceptanceRequest(request, request.intentSha256).lines;
+           return stopResult("acceptance", code, `${lead}Product acceptance of the feature package ${featureId} at candidate ${candidateHead} needs the PO's signature (this project's approval mode is signature): the PO tests the result and accepts it, and the same signature allows the close's own commits to be pushed to ${request.subject.remote} ${request.subject.destination} until ${request.action.expiresAt}. The candidate Verify has passed for this candidate. ${criticDispositionSentence(criticDisposition)}${criticDisposition === null ? "" : " "}Checks still open: ${mergedChecks.join("; ")}.${gapSentence}`,
+-            `${refused === null ? "" : `${refused} `}${verifyStatement} The evidence is written but not committed (${verifyPath}; the feature package manifest moved to completed): do not commit it and do not change the tree. ${RERUN_KEEPS_VERIFY} so leave the tree as it is. Tell the human in one line how you really started or opened the delivered result and what it showed (or that you could not and why); if you want that line in the signed card, rerun this command first with --started-note "<that one line>" (and --open-check "<check>" for a check you know is missing), which prints a new request. This is ONE signature and the PO's act, never the agent's: it is the PO's product acceptance first and it also allows the push. In ONE visible chat message, first print the test list (the result's testList lines, verbatim: how to start the product, the acceptance criteria and every open check) and state signaturePurpose to the PO, then hand the PO awaitSignature.poNow (containing the copy-safe sign-intent block in poCommand, never re-typed or joined into one line -- it signs the request ${requestPath} and writes the proof to ${proofPath}); the guard refuses the wait until that message shows the signing command and the test list. Then start awaitSignature.waitAction (proof-wait.mjs --proof ${proofPath}, never asking the PO to report back), and once ${proofPath} is present rerun the identical command with the proof added: ${rerun(again)}${named}${noteArg} --acceptance-proof ${proofPath}. If the human does not accept, no signature is needed: rerun the identical command with ${rerun(again)}${named} --human-decline "<the human's literal answer>"; the feature then returns to a correction round without reopening the design. The signature names this candidate commit and tree: do not commit or change the tree between the signature and the rerun.`,
++            `${refused === null ? "" : `${refused} `}${verifyStatement} The evidence is written but not committed (${verifyPath}; the feature package manifest moved to completed): do not commit it and do not change the tree. ${RERUN_KEEPS_VERIFY} so leave the tree as it is. Tell the human in one line how you really started or opened the delivered result and what it showed (or that you could not and why); if you want that line in the signed card, rerun this command first with --started-note "<that one line>" (and --open-check "<check>" for a check you know is missing), which prints a new request. This is ONE signature and the PO's act, never the agent's: it is the PO's product acceptance first and it also allows the push. In ONE visible chat message, first print the test list (the result's testList lines, verbatim: how to start the product, the acceptance criteria and every open check) and state signaturePurpose to the PO, then hand the PO awaitSignature.poNow (containing the copy-safe sign-intent block in poCommand, never re-typed or joined into one line -- it signs the request ${requestPath} and writes the proof to ${proofPath}); the guard refuses the wait until that message shows the signing command and the test list. ${PROOF_WAIT_ORDER} Then start awaitSignature.waitAction (proof-wait.mjs --proof ${proofPath}, never asking the PO to report back), and once ${proofPath} is present rerun the identical command with the proof added: ${rerun(again)}${named}${noteArg} --acceptance-proof ${proofPath}. If the human does not accept, no signature is needed: rerun the identical command with ${rerun(again)}${named} --human-decline "<the human's literal answer>"; the feature then returns to a correction round without reopening the design. The signature names this candidate commit and tree: do not commit or change the tree between the signature and the rerun.`,
+             { acceptanceRequest: requestPath, poCommand, signaturePurpose: acceptancePurpose, awaitSignature, verify: verifyReport, testList, ...gapKey });
+         }
+         return stopResult("acceptance", code, `${lead}Product acceptance of the feature package ${featureId} at candidate ${candidateHead} needs the PO's signature (this project's approval mode is signature). The candidate Verify has passed for this candidate. ${criticDispositionSentence(criticDisposition)}${criticDisposition === null ? "" : " "}Checks still open: ${askedChecks.join("; ")}.${gapSentence}`,
+-          `${refused === null ? "" : `${refused} `}${verifyStatement} The evidence is written but not committed (${verifyPath}; the feature package manifest moved to completed): do not commit it and do not change the tree. ${RERUN_KEEPS_VERIFY} so leave the tree as it is. Tell the human in one line how you really started or opened the delivered result and what it showed (or that you could not and why); if you want that line in the signed card, rerun this command first with --started-note "<that one line>" (and --open-check "<check>" for a check you know is missing), which prints a new request. The signature is the PO's, never the agent's: first state signaturePurpose to the PO, then hand the PO awaitSignature.poNow (containing the copy-safe sign-intent block in poCommand, never re-typed or joined into one line -- it signs the request ${requestPath}, shows the feature, the candidate, the open checks and the note, and writes the proof to ${proofPath}), start awaitSignature.waitAction (proof-wait.mjs --proof ${proofPath}, never asking the PO to report back), and once ${proofPath} is present rerun the identical command with the proof added: ${rerun(again)}${named}${noteArg} --acceptance-proof ${proofPath}. If the human does not accept, no signature is needed: rerun the identical command with ${rerun(again)}${named} --human-decline "<the human's literal answer>"; the feature then returns to a correction round without reopening the design. The signature names this candidate commit and tree: do not commit or change the tree between the signature and the rerun.`,
++          `${refused === null ? "" : `${refused} `}${verifyStatement} The evidence is written but not committed (${verifyPath}; the feature package manifest moved to completed): do not commit it and do not change the tree. ${RERUN_KEEPS_VERIFY} so leave the tree as it is. Tell the human in one line how you really started or opened the delivered result and what it showed (or that you could not and why); if you want that line in the signed card, rerun this command first with --started-note "<that one line>" (and --open-check "<check>" for a check you know is missing), which prints a new request. The signature is the PO's, never the agent's: first state signaturePurpose to the PO, then hand the PO awaitSignature.poNow (containing the copy-safe sign-intent block in poCommand, never re-typed or joined into one line -- it signs the request ${requestPath}, shows the feature, the candidate, the open checks and the note, and writes the proof to ${proofPath}). ${PROOF_WAIT_ORDER} Then start awaitSignature.waitAction (proof-wait.mjs --proof ${proofPath}, never asking the PO to report back), and once ${proofPath} is present rerun the identical command with the proof added: ${rerun(again)}${named}${noteArg} --acceptance-proof ${proofPath}. If the human does not accept, no signature is needed: rerun the identical command with ${rerun(again)}${named} --human-decline "<the human's literal answer>"; the feature then returns to a correction round without reopening the design. The signature names this candidate commit and tree: do not commit or change the tree between the signature and the rerun.`,
+           { acceptanceRequest: requestPath, poCommand, signaturePurpose: acceptancePurpose, awaitSignature, verify: verifyReport, ...gapKey });
+       }
+       if (accepted === null) {
+-        return stopResult("acceptance", "ONESHOT-ACCEPTANCE-REQUIRED", acceptanceQuestion({ featureId, candidate: candidateHead, openChecks: askedChecks, form: yesForm, verifyPassed: true, criticDisposition }),
++        return stopResult("acceptance", "ONESHOT-ACCEPTANCE-REQUIRED", acceptanceQuestion({ featureId, candidate: candidateHead, openChecks: askedChecks, form: yesForm, verifyPassed: true, criticDisposition, proposedFindings: proposedDismissalRows(root) }),
+           `${verifyStatement} The evidence is written but not committed (${verifyPath}; the feature package manifest moved to completed): do not commit it. ${RERUN_KEEPS_VERIFY} so leave the tree as it is. In the same message, say in one line how you really started or opened the delivered result and what it showed, whatever kind of result it is, or say plainly that you could not and why, and then also name it with --open-check. Ask the human exactly this one sentence in the chat (reason above), then ${bothWays} If a check you know about is missing from the sentence (for example a real device check), first rerun with --open-check "<check>" so the sentence names it, then ask. The answer is recorded in the feature's acceptance record as an attribution record; nothing is signed.${gaps === null ? "" : ` In that same message name the report-only quality gaps this acceptance accepts: ${gaps.items.join("; ")}.`}`, { verify: verifyReport, ...gapKey });
+       }
+       // C22 (CGR-06): after the Verify and the package moves, so the Verify ran on the tree the candidate names; the record then travels in the one close commit (specs/<feature>).
+       stages.push("acceptance-record");
+       const { signed, ...record } = accepted;
+-      writeAcceptanceRecord({ root, featureId, record, ...(deps.nowFn === undefined ? {} : { now: deps.nowFn }) });
++      writeAcceptanceRecord({ root, featureId, record, ...(deps.nowFn === undefined ? {} : { now: deps.nowFn }) }); decideTriageByAcceptance({ root, featureId, accepted }); // C75 AB: the accepted acceptance decides the dismissals its open checks carry (decision file under evidence/)
+       // C33-ACC-S3: a signed acceptance travels with its request and its proof in the feature's evidence folder (the close commit sweeps specs/<feature>); a rerun reads them again where the record is read.
+       if (signed !== undefined) { writeRepoJson(root, `${evidenceDir}/${SIGNATURE_EVIDENCE.request}`, signed.request); writeRepoJson(root, `${evidenceDir}/${SIGNATURE_EVIDENCE.proof}`, signed.proof); }
+       const criticReports = collectCriticReports({ root, evidenceDir, packet, exportCriticRoundFn: deps.exportCriticRoundFn ?? exportCriticRoundFromJournal });
+@@ -843,6 +843,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+     // C29 (C2): an ignore line added on the close's postimage stop travels in the same one close commit, so the freeze and the final scan see it.
+     ...(existsSync(resolve(root, ".gitleaksignore")) ? [".gitleaksignore"] : []),
+     // C66-CM F28: the backlog items the close wrote for the open minors travel in the same commit (also on a rerun in a new process).
++    // (C75 AB: the security dismissals' items are `open-minor-security` items, so this one pathspec carries them too.)
+     ...(existsSync(resolve(root, "backlog", "items")) ? ["backlog/items/*-open-minor-*.md"] : [])], `chore(close): close feature ${closedFeatureId}`);
+   const closeFollowUp = () => closeFollowUpOf({ root, closedFeatureId, runner, rawGit, common, commitOf, failedText });
+   let phase = observed.value.coordinator?.phase;
+@@ -871,13 +872,10 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+         resolvedMinors = resolved.length;
+         if (entries.length > 0) recordEveryRoundMinors({ root, handoverPath, entries });
+       } catch { /* the close line below reports only what the handover really lists */ }
+-      // C67-TD T29: the pending manual checks of the recorded acceptance (the standing check every close names is left out) are tracked the same way, so they survive the close as items.
+-      try {
+-        const checkEntries = minorsFromOpenChecks({ featureId: closedFeatureId, checks: (readAcceptanceRecord(root, closedFeatureId)?.openChecks ?? []).filter((check) => check !== STANDING_OPEN_CHECK && !check.startsWith(TRIAGE_DISMISSAL_PREFIX)) }); // C72 W1-F1: a dismissal line is signed content of the acceptance, not a pending manual check
+-        if (checkEntries.length > 0) { recordOpenMinors({ root, handoverPath, entries: checkEntries }); writeMinorBacklogItems({ root, entries: checkEntries, reportPath: null }); }
+-      } catch { /* the close line below reports only what the handover really lists */ }
+-      openMinors = openMinorsCloseLine(summarizeOpenMinors({ root, handoverPath }), handoverPath, resolvedMinors);
+     }
++    // C67-TD T29, C75 AB (V9): the open items of the recorded acceptance (the pending manual checks, not the standing one; every security dismissal) are tracked too, so they survive the close as backlog items; also in a project with a backlog/ folder and no handover.
++    try { recordAcceptanceOpenItems({ root, featureId: closedFeatureId, handoverPath }); } catch { /* the close line below reports only what the handover really lists */ }
++    if (existsSync(resolve(root, handoverPath))) openMinors = openMinorsCloseLine(summarizeOpenMinors({ root, handoverPath }), handoverPath, resolvedMinors);
+     // C22 (CGR-05): hash what exists. Measured, the project-defined files are the calibrated handover and the telemetry ledger the close-feature skill names (telemetry/costs.md); a project has no defined
+     // file for backlog, history or retrospective (the backlog is a directory), so those keep the marked empty digest (PO rule 2026-11-01). Only resultSha256 and pipelineStateSha256 are compared by the coordinator.
+     const digestOf = (relative) => { try { return sha256Hex(readFileSync(resolve(root, relative))); } catch { return EMPTY_SHA256; } };
+@@ -960,7 +958,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+     // C68 D6 (VEP-DRIFT): a project-owned .gitignore without /evidence/ is named with the exact line to add; no .gitignore at all (onboarding seeds one) or an unreadable one says nothing.
+     let evidenceIgnoreGap = null; try { const ignorePath = resolve(root, ".gitignore"); evidenceIgnoreGap = existsSync(ignorePath) ? projectEvidenceIgnoreFinding(readFileSync(ignorePath, "utf8")) : null; } catch { evidenceIgnoreGap = null; }
+     // C68 D6 (A14/X7): an untriaged medium DOM-injection-sink finding is an open item (it stays below the block threshold, so it never blocks the close).
+-    let securityTriageOpen = []; try { securityTriageOpen = securityTriageOpenItems({ projectDir: root }); } catch { securityTriageOpen = []; }
++    let securityTriageOpen = []; try { securityTriageOpen = securityTriageOpenItems({ projectDir: root }); const undecided = undecidedTriageOpenItem(root); if (undecided !== null) securityTriageOpen = [...securityTriageOpen, undecided]; } catch { securityTriageOpen = []; } // C75 AB: a dismissal no acceptance decided is an open item, never accepted
+     return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "closed-local", featureId: closedFeatureId, lifecycleId: id, stages, closeStatus, securityScope, commits, ...(qualityGaps === null ? {} : { qualityGaps: qualityGaps.items }), ...(stageZeroWithoutTest === null ? {} : { stageZeroWithoutTest }), ...(testFirstOpen === null ? {} : { testFirstOpen }), ...(repositoryMode === null ? {} : { repositoryMode }), ...(remoteSetup === null ? {} : { remoteSetup }), ...(pushTarget === null ? {} : { pushTarget }), ...(dispatchCheckCoverage === null ? {} : { dispatchCheckCoverage }), ...(adrCoverage === null ? {} : { adrCoverage }), ...(adrDrafts === null ? {} : { adrDrafts }), ...(evidenceIgnoreGap === null ? {} : { evidenceIgnoreGap }), ...(securityTriageOpen.length === 0 ? {} : { securityTriageOpen }), ...pushEvidenceStep(closedFeatureId),
+       ...(followUp === null ? {} : { followUp }),
+       ...(followUp?.status === "committed" ? { next: "The evidence follow-up is committed. Run pushEvidence.command when it is present: the final Verify at HEAD (pushEvidence) runs AFTER this commit, because the commit moved HEAD; then push-init." }
+diff --git a/plugins/pipeline-core/scripts/finish-feature.test.mjs b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+index e08fd4401..41a2a7926 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.test.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+@@ -3826,13 +3826,84 @@ test("C72 W1-F1 B30: on the chat path the dismissals are listed in the question
+     const result = oneShotClose({ ...f.input, openChecks: ["real-device check of the tile grid"] }, { runCommand: withScanEvidence(f, [fakeFinding(30)]) });
+     assert.equal(result.status, "commit-required", JSON.stringify(result).slice(0, 400));
+     assert.ok(readAcceptanceRecord(f.root, "feature-abc").openChecks.some((check) => check.startsWith(`${DISMISSAL_PREFIX} ${fakeId(30)}`)), "listed in the record");
+-    const items = result.commit.paths.filter((path) => path.startsWith("backlog/items/"));
+-    assert.equal(items.length, 1, `only the real manual check becomes an item: ${items}`);
++    // C75 AB (PO tile 2026-12-03; restated in place, same subject: the dismissal is still never an OPEN-CHECK item): the filter names the open-check kind (ochk), because a dismissed finding now ALSO becomes its own `open-minor-security` item.
++    const items = result.commit.paths.filter((path) => path.startsWith("backlog/items/") && path.includes("-open-minor-ochk-"));
++    assert.equal(items.length, 1, `only the real manual check becomes an open-check item: ${items}`);
+     assert.doesNotMatch(readFileSync(join(f.root, items[0]), "utf8"), /dismissed security finding/u);
+     assert.doesNotMatch(readFileSync(join(f.root, "docs/state.md"), "utf8"), /dismissed security finding/u);
+   } finally { rmSync(f.root, { recursive: true, force: true }); }
+ });
+ 
++// ---- C75 AB (Claude 070_15 V2, V9, V4 part; PO tile 2026-12-03; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged) ----
++const DECISIONS_FILE = "specs/feature-abc/evidence/security-triage-decisions.json";
++const decisionsOn = (f) => JSON.parse(readFileSync(join(f.root, DECISIONS_FILE), "utf8")).decisions;
++const securityItemsOf = (result) => result.commit.paths.filter((path) => /^backlog\/items\/.*-open-minor-security-/u.test(path));
++test("C75 AB V2: signature mode: the signing stop lists the proposed finding and states the proof-wait order; the signed acceptance decides the receipt (decidedBy po-acceptance + the proof digest), and the close commit carries the receipt file and one security backlog item", async () => {
++  const f = signatureFixture({ handover: true });
++  try {
++    const id = fakeId(41);
++    await writeReceipts(f, [receiptOf(id)]);
++    const deps = { runCommand: withScanEvidence(f, [fakeFinding(41)]) };
++    const asked = oneShotClose(f.input, deps);
++    assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(asked).slice(0, 400));
++    assert.match(asked.stop.reason, new RegExp(`${id} \\(fixture-rule-41 in src/fixture-41\\.js\\): the query binds its parameters`, "u"), "the card lists id, rule, file and reason");
++    assert.match(asked.stop.reason, /proposed by the agent[\s\S]*signature decides/u);
++    assert.match(asked.stop.repair, /first write awaitSignature\.poNow[^.]*into your message text[\s\S]*only then start awaitSignature\.waitAction[\s\S]*GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "the proof-wait order, as the push driver states it");
++    assert.equal(existsSync(join(f.root, DECISIONS_FILE)), false, "nothing is decided before the signature");
++    const signed = signAcceptance(f, requestPathOf(asked.stop));
++    const passed = oneShotClose({ ...f.input, acceptanceProof: signed.proofPath }, deps);
++    assert.equal(passed.status, "commit-required", JSON.stringify(passed).slice(0, 500));
++    const [decided] = decisionsOn(f); const record = readAcceptanceRecord(f.root, "feature-abc");
++    assert.deepEqual({ findingId: decided.findingId, by: decided.decidedBy.by, basis: decided.decidedBy.basis }, { findingId: id, by: "po-acceptance", basis: "signature" });
++    assert.ok(decided.decidedBy.acceptanceSha256.startsWith(record.signature.proof), "bound to the digest of the signed proof");
++    assert.ok(passed.commit.paths.includes(DECISIONS_FILE), `the decision travels in the one close commit: ${passed.commit.paths}`);
++    assert.equal(passed.commit.paths.includes("project/security-triage-receipts.json"), false, "the receipts file (outside the follow-up rule's close-own paths) is not part of the close commit");
++    const items = securityItemsOf(passed); assert.equal(items.length, 1, passed.commit.paths.join(", "));
++    const text = readFileSync(join(f.root, items[0]), "utf8");
++    assert.ok(text.includes(id) && text.includes("fixture-rule-41") && text.includes("src/fixture-41.js") && /decided by the PO/u.test(text), text);
++    assert.equal(passed.securityTriageOpen, undefined, "a receipt the acceptance covered is no open item");
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++test("C75 AB V2: chat path: the acceptance question lists the proposed finding, and the recorded answer decides it as an attribution (not a signature)", async () => {
++  const { acceptanceDecisionDigest } = await import("../lib/close-acceptance-record.mjs");
++  const f = oneShotFixture({ handover: true, acceptance: false });
++  try {
++    const id = fakeId(42);
++    await writeReceipts(f, [receiptOf(id)]);
++    const deps = { runCommand: withScanEvidence(f, [fakeFinding(42)]) };
++    const asked = oneShotClose(f.input, deps);
++    assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-REQUIRED", JSON.stringify(asked).slice(0, 400));
++    assert.match(asked.stop.reason, new RegExp(`${id} \\(fixture-rule-42 in src/fixture-42\\.js\\): the query binds its parameters`, "u"));
++    const done = oneShotClose({ ...f.input, humanAcceptance: "yes, I accept" }, deps);
++    assert.equal(done.status, "commit-required", JSON.stringify(done).slice(0, 500));
++    const [decided] = decisionsOn(f); const record = readAcceptanceRecord(f.root, "feature-abc");
++    assert.deepEqual(decided.decidedBy, { by: "po-acceptance", basis: "attribution", acceptanceSha256: acceptanceDecisionDigest({ basis: "attribution", candidate: record.candidate, answer: record.answer }) });
++    assert.ok(done.commit.paths.includes(DECISIONS_FILE));
++    assert.equal(securityItemsOf(done).length, 1);
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++test("C75 AB V9: a project with backlog/ but no items folder and no handover gets backlog/items/ with the open-check item inside the one close commit; with no backlog/ and no handover no folder is created", async () => {
++  const withBacklog = oneShotFixture();
++  try {
++    mkdirSync(join(withBacklog.root, "backlog"), { recursive: true }); writeFileSync(join(withBacklog.root, "backlog/README.md"), "# Backlog\n");
++    withBacklog.git("add", "--", "backlog/README.md"); withBacklog.git("commit", "-q", "-m", "docs(backlog): the backlog folder");
++    assert.equal(existsSync(join(withBacklog.root, "docs/state.md")), false); assert.equal(existsSync(join(withBacklog.root, "backlog/items")), false);
++    const result = oneShotClose({ ...withBacklog.input, openChecks: ["real-device check of the tile grid"] }, { runCommand: withBacklog.runner });
++    assert.equal(result.status, "commit-required", JSON.stringify(result).slice(0, 400));
++    const items = result.commit.paths.filter((path) => path.startsWith("backlog/items/"));
++    assert.equal(items.length, 1, result.commit.paths.join(", "));
++    assert.match(items[0], /-open-minor-ochk-feature-abc-/u);
++    assert.ok(readFileSync(join(withBacklog.root, items[0]), "utf8").includes("real-device check of the tile grid"));
++  } finally { rmSync(withBacklog.root, { recursive: true, force: true }); }
++  const none = oneShotFixture();
++  try {
++    const result = oneShotClose({ ...none.input, openChecks: ["real-device check of the tile grid"] }, { runCommand: none.runner });
++    assert.equal(result.status, "commit-required", JSON.stringify(result).slice(0, 400));
++    assert.equal(existsSync(join(none.root, "backlog")), false, "no backlog and no handover: no folder is created");
++    assert.equal(result.commit.paths.some((path) => path.startsWith("backlog/")), false);
++  } finally { rmSync(none.root, { recursive: true, force: true }); }
++});
++
+ // C35: the title of a backlog item the close writes carries the kind and the id only; the finding's or check's own text (which may name a person) stays in the description.
+ test("C72 W1-F1 C35: backlog items written at the close have a neutral title (kind and id); the summary text is kept in the description", async () => {
+   const { writeMinorBacklogItems } = await import("../lib/open-minors.mjs");
+diff --git a/plugins/pipeline-core/scripts/push-prepare.mjs b/plugins/pipeline-core/scripts/push-prepare.mjs
+index 833c5efad..75dd9b606 100644
+--- a/plugins/pipeline-core/scripts/push-prepare.mjs
++++ b/plugins/pipeline-core/scripts/push-prepare.mjs
+@@ -30,6 +30,8 @@ import { deriveRegisteredCourseBases } from "../lib/critic-course-admission.mjs"
+ import { describeCriticCarry, readCarriedForwardReadback } from "../lib/critic-evidence-carry.mjs";
+ import { requiresPublicationReview } from "../lib/publication-review-requirement.mjs";
+ import { criticalActionAuthority } from "../lib/critical-action-authorization-read.mjs";
++import { acceptedDecisionDigests } from "../lib/close-acceptance-record.mjs";
++import { proposedDismissalRows, undecidedDismissalSentence } from "../lib/security-triage-receipt.mjs";
+ import { authorizeRecordedPush, isConsumerReleaseProject, isMergedFollowUpRecord, withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
+ import { DESTINATION_RE, REMOTE_RE, buildPushChain, remoteCommit, renderPushChain } from "../lib/push-prepare-core.mjs";
+ import { PIPELINE_STATE_SCRIPT_PATH, PUSH_THREAT_MODEL_PATH, checkEvidenceFreshness, checkWorkingTreeClean, gitOutput, parseArgs, rawGitStatus, readCandidateSource, readCandidateState, readJson, resolveHeadCommit, resolveVerifyRemedyPlan } from "./push-prepare-cli-support.mjs";
+@@ -754,6 +756,8 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
+   if (modelCheck?.ok === true && modelCheck.code === PUSH_THREAT_MODEL_TEMPLATE_STATE) notices.push({ id: modelCheck.id, code: modelCheck.code, message: modelCheck.message });
+   const modeNotice = repositoryModeNotice(dir, { remote, destination }, deps);
+   if (modeNotice !== null) notices.push(modeNotice);
++  // C75 AB (V2): a dismissal receipt no recorded acceptance of the project decided is an open item, never accepted (advice, like the notices above; the push gate is untouched).
++  try { const undecided = undecidedDismissalSentence(proposedDismissalRows(dir, { acceptedDigests: acceptedDecisionDigests(dir) })); if (undecided !== null) notices.push({ id: "security-triage", code: "SECURITY-TRIAGE-NOT-DECIDED", message: undecided }); } catch { /* advice only */ }
+   if (notices.length > 0) report.notices = notices;
+   // C72b C1 (C28): what is missing before the signature, as one ordered chain (additive; printed by printReport, also when the report is not ready).
+   const chain = slim ? null : pushPreparationChain(dir, { by, remote, destination, modeNotice, modelCheck, checks, chatMode }, deps);
+diff --git a/plugins/pipeline-core/scripts/push-prepare.test.mjs b/plugins/pipeline-core/scripts/push-prepare.test.mjs
+index 5f8a13e0f..57de534b8 100644
+--- a/plugins/pipeline-core/scripts/push-prepare.test.mjs
++++ b/plugins/pipeline-core/scripts/push-prepare.test.mjs
+@@ -2002,6 +2002,32 @@ test("AC-108: the export never runs while a recorded approval is outstanding for
+   assert.equal(gitAtFold(root, "rev-parse", "HEAD").stdout.trim(), head);
+ });
+ 
++// C75 AB (Claude 070_15 V2; PO tile 2026-12-03; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged): a dismissal receipt the signed acceptance does not cover is named as an open item before the push, never as accepted.
++test("C75 AB: the push report names an undecided dismissal receipt as an open item (notice, not a refusal) and names nothing once an acceptance of this project decided it", async () => {
++  const receipt = await import("../lib/security-triage-receipt.mjs");
++  const { acceptanceDecisionDigest, writeAcceptanceRecord } = await import("../lib/close-acceptance-record.mjs");
++  const root = mkdtempSync(join(tmpdir(), "ab-push-"));
++  try {
++    for (const args of [["init", "-q", "-b", "main"], ["remote", "add", "origin", "https://example.invalid/project.git"]]) assert.equal(spawnSync("git", ["-C", root, ...args], { encoding: "utf8" }).status, 0);
++    mkdirSync(join(root, "project"), { recursive: true }); mkdirSync(join(root, "evidence"), { recursive: true });
++    writeFileSync(join(root, "project", "pipeline.json"), JSON.stringify({ project: "p", repositoryMode: "remote-tracked" }));
++    const finding = { tool: "semgrep", rule: "pipeline-default-dom-sink", severity: "high", path: "src/a.js", line: 3 };
++    writeFileSync(join(root, "evidence", "security-latest.json"), JSON.stringify({ findings: [finding], execution: null }));
++    const [written] = receipt.recordTriageReceipts({ root, findingIds: [receipt.securityFindingId(finding)], decision: "accepted-with-reason", reason: "bound parameters" });
++    const prepare = () => pushPrepareReport(["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"], readyDeps({ dir: root }), { foldPendingApprovalWrite: false });
++    const open = prepare();
++    assert.equal(open.report.ready, true, "a notice is never a refusal");
++    const [notice] = open.report.notices.filter((entry) => entry.code === "SECURITY-TRIAGE-NOT-DECIDED");
++    assert.ok(notice, JSON.stringify(open.report.notices));
++    assert.ok(notice.message.includes(written.findingId) && notice.message.includes("pipeline-default-dom-sink") && notice.message.includes("src/a.js") && notice.message.includes("bound parameters"), notice.message);
++    assert.match(notice.message, /open item[\s\S]*not accepted/u);
++    const record = { candidate: "a".repeat(40), answer: "yes, I accept", openChecks: ["any manual or real-device check of the product, which this close does not run"] };
++    writeAcceptanceRecord({ root, featureId: "feature-abc", record });
++    receipt.recordPoAcceptance({ root, featureId: "feature-abc", acceptanceSha256: acceptanceDecisionDigest({ basis: "attribution", ...record }), basis: "attribution", coveredLines: receipt.dismissalCheckLines(root) });
++    assert.equal(prepare().report.notices?.some((entry) => entry.code === "SECURITY-TRIAGE-NOT-DECIDED") ?? false, false, "decided by the project's recorded acceptance");
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
+ // AC-108 (closest accepted criterion), CGR-19 (candidate 22): the calibrated repository mode is written once at onboarding and nothing read it, so a
+ // project that says local-only was pushed. The report now names one notice; it is advice: ready does not move, nothing is written, nothing is refused.
+ test("CGR-19: a calibrated local-only mode against a configured push remote is named once with the sanctioned correction; nothing is written or refused", () => {
+diff --git a/plugins/pipeline-core/scripts/security-scan.mjs b/plugins/pipeline-core/scripts/security-scan.mjs
+index b338071d0..e3f2a48f5 100644
+--- a/plugins/pipeline-core/scripts/security-scan.mjs
++++ b/plugins/pipeline-core/scripts/security-scan.mjs
+@@ -920,6 +920,7 @@ export async function main(argv = process.argv.slice(2)) {
+       for (const receipt of receipts) process.stdout.write(`${JSON.stringify(receipt)}\n`);
+       const limit = receipts.some((receipt) => receipt.decision === "accepted-with-reason") ? triageLimitExceededSentence(rootDir) : null; // C73 S5a: a receipt past the acceptance limit is recorded, and the limit is named at once
+       if (limit !== null) process.stderr.write(`warning: ${limit}\n`);
++      if (receipts.some((receipt) => receipt.decision === "accepted-with-reason")) process.stderr.write("note: an accepted-with-reason receipt is only your proposal; the PO decides it in the signed acceptance of the close, which lists it (C75 AB).\n"); // PO tile 2026-12-03
+       process.exitCode = 0;
+     } catch (error) {
+       process.stderr.write(`error: ${error?.code ?? "TRIAGE-ERROR"}: ${error?.message ?? error}\n`);

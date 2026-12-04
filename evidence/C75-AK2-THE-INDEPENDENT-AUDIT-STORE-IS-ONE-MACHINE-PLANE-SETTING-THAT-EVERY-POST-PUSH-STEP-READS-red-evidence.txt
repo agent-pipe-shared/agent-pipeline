@@ -1,0 +1,30 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-ak2 --test-timeout=120000 plugins/pipeline-core/lib/machine-plane.test.mjs --private-tmp --private-home
+label: red-machine-plane
+exitCode: 0
+head: 37d91b105106014c7b09bcacf232dffdaa1ad6e8
+tree: 45043a746ce2283e5569bc786523157a64098d8e
+dirty: true
+--- stdout ---
+✖ C75 AK2: the optional auditStore key accepts null and an absolute directory outside any repository, and refuses a relative, a dot-segment, a control-character, a non-string and an in-repository path (2.592574ms)
+✖ C75 AK2: a stored auditStore reads back valid, and an invalid stored value makes the plane invalid (never a throw) (3.449591ms)
+✖ failing tests:
+✖ C75 AK2: the optional auditStore key accepts null and an absolute directory outside any repository, and refuses a relative, a dot-segment, a control-character, a non-string and an in-repository path (2.592574ms)
+✖ C75 AK2: a stored auditStore reads back valid, and an invalid stored value makes the plane invalid (never a throw) (3.449591ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  +   code: 'MP-UNKNOWN-KEY',
+  +   detail: 'auditStore',
+  +   ok: false
+  -   ok: true
+    actual: { ok: false, code: 'MP-UNKNOWN-KEY', detail: 'auditStore' },
+    expected: { ok: true },
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    actual: 'invalid',
+    expected: 'valid',
+ℹ tests 34
+ℹ pass 32
+ℹ fail 2
+ℹ skipped 0
+exit 1
+
+--- stderr ---

@@ -858,7 +858,10 @@ test("in-process driver follows returned actions and preserves the Codex legacy-
   };
   const generatedArchitectureDraftSeen = new Set();
   const freshDriver = (cwd, runner, env, signerPrivateKey, beforePlanApproval = null) => {
-    const designWorkflowDeps = {};
+    // C75 GW-17: the plan gate now names every scanner the close will require; this fixture machine may hold none, so the person deferred them
+    // on this machine (the C28e record the plan gate still honours outside a critical calibration; the driver itself runs on an injected step runner,
+    // so its default scanner probe is off and the onboarding stop of GW-17 does not apply). A machine that has them reads them as ready.
+    const designWorkflowDeps = { readToolDeferral: () => ({ deferredAt: "2026-08-30T12:00:00.000Z", answer: "later" }) };
     const run = publicDriverRun(cwd, [], designWorkflowDeps);
     let driven = driveOnboardingInit({
       rootDir: cwd,

@@ -800,6 +800,9 @@ test("ADR-0100 consumer leg: replace-verify-command -- configure-verify --replac
   assert.deepEqual([printed.signatureCommand.subject.previousCommand, printed.signatureCommand.subject.verifyCommand], [previous[0], REPLACED_VERIFY]);
   assert.deepEqual(printed.signatureCommand.subject.entries.map((entry) => entry.path).sort(), [".claude/pipeline.json", "project/pipeline.json"], "one signature covers both tiers");
   assert.deepEqual(verifyTiers(fixture.root), previous, "nothing is written before the signature");
+  // C75 O2 (R-4; AC-264 closest accepted criterion): the signing card carries the validity of the very expiry the printed command carries.
+  assert.match(printed.poNow, /The command can be signed until .* after that it is void/u);
+  assert.ok(printed.poNow.includes(new Date(printed.signatureCommand.expiresAt).toISOString()), "the validity line carries the command's own expiry");
 
   // 2. The PO's terminal runs the printed line unchanged; the verb derives the same subject from the test-run receipt.
   const prompts = [];

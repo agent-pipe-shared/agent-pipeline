@@ -1,0 +1,151 @@
+diff --git a/plugins/pipeline-core/lib/controlled-method-dispatch-observation.mjs b/plugins/pipeline-core/lib/controlled-method-dispatch-observation.mjs
+index 948c056df033112ddaa2d76c78a61ce81652385f..6c2a11576cd132742464fcd7b4868e371a6db03d 100644
+--- a/plugins/pipeline-core/lib/controlled-method-dispatch-observation.mjs
++++ b/plugins/pipeline-core/lib/controlled-method-dispatch-observation.mjs
+@@ -61,6 +61,7 @@ function observe(methodDispatchHandle,root){
+   for(const ref of value.evidenceRefs)boundRead(root,ref);
+   const diagnostic=parseStrictJson(boundRead(root,value.diagnosticRef).bytes);
+   const diagnosticObservation=validateCriticDiagnostic(diagnostic,{root,candidate:value.reviewCandidate,spec:attempt.specRef});
++  // C75 O2: `fullVerify.status === 'not-run'` says the full Verify was NOT run for this diagnostic: only the targeted syntax check ran (its own exit code is the one result here), and the record carries no full-Verify result; the separate full-Verify proof stays pending ('full-verify').
+   if(!equal(terminal.outcome,{kind:'diagnostic-captured',exitCode:diagnostic.targeted.exitCode})||diagnostic.fullVerify.status!=='not-run'||diagnostic.targeted.label!=='controlled-method-syntax'||!diagnostic.pending.includes('independent-critic')||!diagnostic.pending.includes('full-verify'))fail('CMO-DIAGNOSTIC');
+   const course=readCriticCourseAdmission({repoRoot:root,featureId:value.featureId,baseCommit:value.reviewBaseCommit,candidateCommit:value.reviewCandidate.commit,registrationCommit:value.registrationCommit,requestedMode:'full',acceptedReference:preparation.acceptedRef,criterionLocator:null,deltaRequestPath:null});
+   if(course.decision?.status!=='admitted'||course.decision.mode!=='full')fail('CMO-COURSE-UNAVAILABLE');
+diff --git a/plugins/pipeline-core/lib/human-guard-override-c34-6-core.mjs b/plugins/pipeline-core/lib/human-guard-override-c34-6-core.mjs
+index 86f28161657950bd3d30478cdb0adbdcd046ecbb..6b05e18d777fb0cb52ae1ff3a02984a2360c5b9f 100644
+--- a/plugins/pipeline-core/lib/human-guard-override-c34-6-core.mjs
++++ b/plugins/pipeline-core/lib/human-guard-override-c34-6-core.mjs
+@@ -451,7 +451,7 @@ export function prepareHumanGuardOverrideForSignature({
+     operatorCommandCount: 1,
+     proofPath,
+     // G20-30: the agent's own bounded wait on that one proof file (the PO reports nothing back); only when a proof path exists.
+-    ...(proofPath === null ? {} : awaitSignatureFields({ root: planned.root, proofPath })),
++    ...(proofPath === null ? {} : awaitSignatureFields({ root: planned.root, proofPath, expiresAt: planned.expiresAt })),
+     authorizeBySignatureCommand: proofPath === null ? null : {
+       executable: process.execPath,
+       argv: [
+diff --git a/plugins/pipeline-core/lib/human-guard-override.test.mjs b/plugins/pipeline-core/lib/human-guard-override.test.mjs
+index 35bd722e949a79b51a1582c4f7b12e8b08545c1a..5b237c75b676ec46975c6bf91a1e47b5b02bedd0 100644
+--- a/plugins/pipeline-core/lib/human-guard-override.test.mjs
++++ b/plugins/pipeline-core/lib/human-guard-override.test.mjs
+@@ -925,6 +925,9 @@ test("NVA-SIGENTRY-1: describeHumanGuardOverrideSelection() resolves the exact m
+       });
+       assert.equal(withDirectory.proofPath, join(keyDirectory, `proof-${armed.intent.sha256}.json`));
+       assert.equal(withDirectory.reportBackRequired, false);
++      // C75 O2 (R-4; AC-264 closest accepted criterion): the signing card names the window it already computed, never another value.
++      assert.match(withDirectory.poNow, /The command can be signed until .* after that it is void/u);
++      assert.ok(withDirectory.poNow.includes(new Date(withDirectory.expiresAt).toISOString()), "the validity line carries the request's own expiry");
+       assert.deepEqual(withDirectory.waitAction.argv.slice(1, 5), ["--root", withDirectory.root, "--proof", withDirectory.proofPath]);
+     }
+ 
+diff --git a/plugins/pipeline-core/lib/project-onboarding-v3-c34-5.mjs b/plugins/pipeline-core/lib/project-onboarding-v3-c34-5.mjs
+index 0efc7432fe8bb31eac0c25cc97d3c93648ae30de..ac83c313a32ea9ff524833a27ce6caac32dcf4f3 100644
+--- a/plugins/pipeline-core/lib/project-onboarding-v3-c34-5.mjs
++++ b/plugins/pipeline-core/lib/project-onboarding-v3-c34-5.mjs
+@@ -368,7 +368,7 @@ export function collectAuthorIdentityAction(missing) {
+     ],
+     mutation: false,
+     requiresConfirmation: false,
+-    guidance: `this repository cannot name a commit author (${missing.join(" and ")} unset); ask the PO once now for the author name and email, then hold the answered values -- do not set them yet -- and apply them via git config user.name "<name>" and git config user.email "<email>" in THIS repository's local config only, immediately before authoring this repository's first commit, never sooner -- never --global, and never a value the PO did not type`,
++    guidance: `this repository cannot name a commit author (${missing.join(" and ")} unset); ask the PO once now for the author name and email -- where the local or global git configuration holds a value it is proposed as the default (reviewedDefaults, requiresConfirmation) and used only after the PO confirms it -- then hold the confirmed or typed values -- do not set them yet -- and apply them via git config user.name "<name>" and git config user.email "<email>" in THIS repository's local config only, immediately before authoring this repository's first commit, never sooner -- never --global, and never a value the PO did not type or confirm`,
+     expected: { schema: PLAN_SCHEMA, statuses: ["applied"] },
+   };
+ }
+diff --git a/plugins/pipeline-core/lib/verify-replacement.mjs b/plugins/pipeline-core/lib/verify-replacement.mjs
+index 31aa750d770aea38520fe1e0b0ca8c218f25b73c..a8d15e2706db470122414170bb57e4fcad2bde35 100644
+--- a/plugins/pipeline-core/lib/verify-replacement.mjs
++++ b/plugins/pipeline-core/lib/verify-replacement.mjs
+@@ -224,7 +224,7 @@ export function runConfigureVerifyReplaceRoute({ dir, rest, base, now, deps }, i
+         const rendered = authorizeCriticalActionCommand({ kind, repoRoot: root, featureId, plan: base.activeFeature?.planPath, spec: base.continuity?.authority?.spec?.path, subjectSha256, expiresAt });
+         const mirrorCommon = defaultGitCommonDir(dir);
+         const mirror = mirrorCommon.ok ? criticalScratchArtifactPaths(dir, mirrorCommon.path, kind) : null;
+-        const waiting = mirror === null ? null : awaitSignatureFields({ root, proofPath: `scratch/${basename(mirror.proof)}`, subjectSha256, signCommand: rendered });
++        const waiting = mirror === null ? null : awaitSignatureFields({ root, proofPath: `scratch/${basename(mirror.proof)}`, subjectSha256, signCommand: rendered, expiresAt });
+         console.log(JSON.stringify({ schema: "pipeline.verify-replacement-signing.v1", status: "signature-required", code: "CRITICAL-PROOF-FLAGS-PROOF-REQUIRED",
+           signatureCommand: { ...rendered, kind, subjectSha256, subject, candidate, expiresAt, requiresPoApproval: true, executionBoundary: "attended-external-terminal", executed: false },
+           ...(waiting === null ? {} : { ...waiting, afterSigning: `${waiting.afterSigning.replace("then read the next step from the same inspect readback", "then run recordCommand unchanged and commit the printed calibration files")}` }),
+diff --git a/plugins/pipeline-core/scripts/critical-action-signature-round-trip.test.mjs b/plugins/pipeline-core/scripts/critical-action-signature-round-trip.test.mjs
+index 64fa88ebe6d806226f7f55a97dae9c6c465e3eba..25f75f6c12a95f181d0168c369b636415a3ac3ba 100644
+--- a/plugins/pipeline-core/scripts/critical-action-signature-round-trip.test.mjs
++++ b/plugins/pipeline-core/scripts/critical-action-signature-round-trip.test.mjs
+@@ -800,6 +800,9 @@ test("ADR-0100 consumer leg: replace-verify-command -- configure-verify --replac
+   assert.deepEqual([printed.signatureCommand.subject.previousCommand, printed.signatureCommand.subject.verifyCommand], [previous[0], REPLACED_VERIFY]);
+   assert.deepEqual(printed.signatureCommand.subject.entries.map((entry) => entry.path).sort(), [".claude/pipeline.json", "project/pipeline.json"], "one signature covers both tiers");
+   assert.deepEqual(verifyTiers(fixture.root), previous, "nothing is written before the signature");
++  // C75 O2 (R-4; AC-264 closest accepted criterion): the signing card carries the validity of the very expiry the printed command carries.
++  assert.match(printed.poNow, /The command can be signed until .* after that it is void/u);
++  assert.ok(printed.poNow.includes(new Date(printed.signatureCommand.expiresAt).toISOString()), "the validity line carries the command's own expiry");
+ 
+   // 2. The PO's terminal runs the printed line unchanged; the verb derives the same subject from the test-run receipt.
+   const prompts = [];
+diff --git a/plugins/pipeline-core/scripts/push-prepare.mjs b/plugins/pipeline-core/scripts/push-prepare.mjs
+index f0b07cda374fe05f94de3fc31cee5d9ff4fec435..833c5efad90eb420e9b260f0c649e06c860198c9 100644
+--- a/plugins/pipeline-core/scripts/push-prepare.mjs
++++ b/plugins/pipeline-core/scripts/push-prepare.mjs
+@@ -876,7 +876,7 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
+   // (the PO reports nothing back) and then runs the approve-push line below. G20-76: the mirror name is one fixed fingerprint per
+   // repository, so the wait carries the prepared subject and ends only for a proof whose request carries exactly it.
+   const proofRelative = relative(dir, artifacts.proof).split(sep).join("/");
+-  const awaitFields = /^scratch\//u.test(proofRelative) ? awaitSignatureFields({ root: resolve(dir), proofPath: proofRelative, subjectSha256: isProofSubjectSha256(subjectSha256) ? subjectSha256 : null, signCommand: authorizeCommand }) : null;
++  const awaitFields = /^scratch\//u.test(proofRelative) ? awaitSignatureFields({ root: resolve(dir), proofPath: proofRelative, subjectSha256: isProofSubjectSha256(subjectSha256) ? subjectSha256 : null, signCommand: authorizeCommand, expiresAt }) : null;
+   if (awaitFields !== null) report.awaitSignature = awaitFields;
+   return {
+     ok: true,
+diff --git a/plugins/pipeline-core/scripts/push-prepare.test.mjs b/plugins/pipeline-core/scripts/push-prepare.test.mjs
+index 84e452f5118d3088aaf42d69e9b39ccf9939ebd6..5f8a13e0ff69ec56c6b9ff2b3b107e5190dfc9cf 100644
+--- a/plugins/pipeline-core/scripts/push-prepare.test.mjs
++++ b/plugins/pipeline-core/scripts/push-prepare.test.mjs
+@@ -919,6 +919,8 @@ test("G20-30 pushPrepareReport: the signing step names the scratch proof and the
+   assert.deepEqual(wait.waitAction.argv.slice(1, 5), ["--root", FIXTURE_DIR, "--proof", wait.proofPath]);
+   assert.match(result.lines.awaitProof, /report\.awaitSignature\.waitAction \(proof-wait\.mjs\)/u);
+   assert.doesNotMatch(result.lines.awaitProof, /tell me|let me know|report back to/iu);
++  // C75 O2 (R-4; AC-264 closest accepted criterion, Spec unchanged): the card says how long the signing command stays valid, from the expiry the command itself carries.
++  assert.match(result.report.awaitSignature.poNow, /The command can be signed until .* after that it is void/u);
+ });
+ 
+ // C20e G20-76: the scratch mirror names are one fixed fingerprint per repository, so an older signature's mirror can sit at the proof path;
+diff --git a/plugins/pipeline-core/scripts/usage-ledger.mjs b/plugins/pipeline-core/scripts/usage-ledger.mjs
+index 0fbe4e6ea5fbfe7e6d5d6e96037e71600ff88d09..18b9dc1bc6abf56d4fc623cc7e095dd73586ab8c 100644
+--- a/plugins/pipeline-core/scripts/usage-ledger.mjs
++++ b/plugins/pipeline-core/scripts/usage-ledger.mjs
+@@ -71,9 +71,12 @@ function readTranscriptRecords(file, failMessage, lineCap = Infinity) {
+ // half is an ESTIMATE from the labelled list-price table (LIST_PRICES_PATH), always printed as "approx" with the table's asOf date and
+ // never as exact; with no usable model or no listed price it stays unavailable and says why. A file without a usable token record prints
+ // the same sentence as an empty `--row` and exits 0 (a missing row never fails a close).
+-//   antigravity  the step reader sums input, output and cache-read tokens per model step; the transcript names no model, so the model is
+-//                the `--model` argument, else the project's configured implement route; cache-read tokens are counted IN ADDITION to
+-//                input (whether input already includes them is not measured, so this is an upper bound).
++//   antigravity  the step reader sums input, output and cache-read tokens per model step; the model is the one the steps record
++//                (`model source: observed in the transcript`; several distinct models are all named and nothing is priced), and only
++//                a transcript whose steps record none falls back to the `--model` argument, else the project's configured implement
++//                route. A declared model of another family than the observed one prints `Warning MODEL-DRIFT`, a warning and never
++//                a block. Cache-read tokens are counted IN ADDITION to input (whether input already includes them is not measured,
++//                so this is an upper bound).
+ //   codex        the last complete cumulative `total_token_usage` of the rollout (the repository's own rule, runner-transcript-recovery
+ //                `codexUsage`), the model from `turn_context`; Codex defines `input_tokens` to include `cached_input_tokens`, so the
+ //                uncached part is input minus cached.
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/transcript-forensics.md b/plugins/pipeline-core/skills/pipeline-start/references/transcript-forensics.md
+index 65149e607870b5ddcf6b457b9271df5f949320f9..209ea66b7ec02f875f2d403efa78dad99c7a8657 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/transcript-forensics.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/transcript-forensics.md
+@@ -63,8 +63,9 @@ The one sanctioned read-only route (C73 S7), for the current runner and THIS pro
+   `--session <id>` it prints a digest of that session: whole-session counts (`recordCount`, `toolCallCount`, `toolsByName`, `refusalsByCode`, first and last time, turn count, child
+   sessions with their record counts) and one window of records, `--max-lines` of them (default 200, at most 500) from record number `--from-line` (1-based, over the merged segments in
+   their stored order); `window.nextFromLine` says where the next call starts. A record carries only its number, kind, role, time, tool names and refusal codes.
+-- The runner is the one the environment names (exactly one of Claude and Codex); `--runner` names it when the environment does not. Antigravity is typed `antigravity-brain-not-listable`:
+-  its brain is reached only through `export`, which consumes a single-use host handoff.
++- The runner is the one the environment names; `--runner` names it when the environment does not. Antigravity is listed from the per-user brain (physical `transcript.jsonl` files, newest first, at most 400 examined):
++  a conversation belongs to this project when its transcript names the project root, and a child when a kept conversation's own subagent descriptor names it. The typed answers are
++  `antigravity-brain-not-listable` (the brain directory is unreadable), `no-project-matching-transcript` and `requested-session-unavailable` (a conversation the listing does not hold is never read).
+ - A refusal code is counted only in its exact form, paired with its result: the guard's `BLOCKED (<hook>): <CODE>` or a script's typed `refused`/`blocked`/`unavailable` object, in an error
+   result (Claude) or a function-call output (Codex). A code in prose, in a document the session loaded, or in a success note is never counted.
+ - It takes no `--exclude-session`, binds no identity, writes nothing, returns no content of any other project's session and reads no credentials. (Codex keeps one store for every
+@@ -201,6 +202,7 @@ and prints per role (`main`, `goldfish`, `critic`, `readiness`, `unclassified`;
+ face value, anything else is named under `unclassified`) the sessions, steps, tool calls, refusals, tokens and active time, then the refusals by code and
+ the completeness with its reasons. Active time is the sum of the gaps of at most 600 s between records of a session (a longer gap is idle or human
+ wait); it is not the `netRunMs` of `--timeline`, which needs the full records. A figure the audit digest does not carry is `n/a`, never zero: a Claude
+-child session is known by agent type, record count and time span only, and a Codex digest records no role, so its sessions are `unclassified`.
+-Antigravity is typed unavailable by the audit route. A PII check scans the finished output for home paths, the account's user name and e-mail
++child session is known by agent type, record count and time span only. A Codex rollout with no parent is `main`; a spawned Codex child is classified by the role its own
++`session_meta` names (face value), and a child naming none stays `unclassified` (`no-agent-type`). An Antigravity run sums the main conversation and its listed children by the
++role of the subagent descriptor; its tokens, steps and active time are `n/a` and the run names `antigravity-child-sessions-not-recorded` as an incompleteness reason. A PII check scans the finished output for home paths, the account's user name and e-mail
+ shapes; on a hit nothing is printed and the refusal names the class and the count only.

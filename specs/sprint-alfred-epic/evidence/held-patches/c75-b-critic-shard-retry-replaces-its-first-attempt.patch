@@ -1,0 +1,499 @@
+diff --git a/plugins/pipeline-core/lib/critic-round.mjs b/plugins/pipeline-core/lib/critic-round.mjs
+index 970dd9ceb..89b81aa05 100644
+--- a/plugins/pipeline-core/lib/critic-round.mjs
++++ b/plugins/pipeline-core/lib/critic-round.mjs
+@@ -200,17 +200,18 @@ function noRecordMessage(round, root, folder) {
+ }
+ 
+ /**
+- * C72 W2-K1 (CGB-CONFLICT): the typed release of a round's own stuck packet, the same mode that recovers it: ONLY a packet that holds no usable Critic output (no Source return, no child return, no capture)
+- * is released, so the recovery of an existing output always wins over throwing the round away. Never throws. @returns {{ ok: true, status: string } | { ok: false, code: string, message: string }}
++ * C72 W2-K1 (CGB-CONFLICT): the typed release of a round's own stuck packet. C75-B R-1: it releases a packet that already holds Critic output (Source returns, child returns, captures) too; the outputs are parked with
++ * the packet as evidence and counted in `keptOutputs`. The plain close without the release option still recovers an output. Never throws. @returns {{ ok: true, status: string } | { ok: false, code: string, message: string }}
+  */
+ export function releaseRoundPacket({ root, round, spawn = spawnSync } = {}) {
+   try {
+     const controlRoot = controlRootOf(root, spawn);
+     if (controlRoot === null) return { ok: false, code: "CRR-GIT-DIR", message: "the Git directory of the repository could not be read; repair: run from the repository root" };
+     const output = readdirSync(join(controlRoot, round.packetId)).filter((name) => name === "source-return.json" || /^source-return-[a-f0-9]{64}\.json$/u.test(name) || CAPTURE_NAME.test(name));
+-    if (output.length > 0) return { ok: false, code: "CRR-RELEASE-HAS-OUTPUT", message: `the packet holds ${output.length} runner-captured Critic output file(s); release is only for a packet without usable output; repair: run the identical close command without the release option, it recovers that output` };
+-    const released = releaseCriticPacket({ controlRoot, packetId: round.packetId, reason: "round close release: the packet holds no Critic output" });
+-    return { ok: true, status: released.status };
++    // C75-B R-1 (PO tile 2026-12-02): an aborted full round has ONE release route that works when outputs already exist. The release parks the whole packet, outputs included, as evidence (never deleted) and
++    // reports how many it kept; it no longer refuses on them (CRR-RELEASE-HAS-OUTPUT sent the caller back to a close that was the very thing that had stopped).
++    const released = releaseCriticPacket({ controlRoot, packetId: round.packetId, reason: output.length === 0 ? "round close release: the packet holds no Critic output" : `round close release: the packet holds ${output.length} Critic output file(s), kept with it as evidence` });
++    return { ok: true, status: released.status, keptOutputs: output.length };
+   } catch (error) { return { ok: false, code: String(error?.code ?? "CRR-RELEASE-FAILED"), message: "the packet could not be released; repair: session-critic-finalizer.mjs release, or run a new round" }; }
+ }
+ 
+diff --git a/plugins/pipeline-core/lib/critic-split.mjs b/plugins/pipeline-core/lib/critic-split.mjs
+index 4cbfa1174..a1e173418 100644
+--- a/plugins/pipeline-core/lib/critic-split.mjs
++++ b/plugins/pipeline-core/lib/critic-split.mjs
+@@ -527,9 +527,38 @@ const cites = (text, path) => {
+   return false;
+ };
+ 
++// C75-B R-1 (PO tile 2026-12-02): a retry of one shard carries a COUNTER, `attempt: N`, declared in the verdict's own scope marker (`scope:<entryId> attempt:2 ...`). The marker is part of the Critic's
++// returned verdict, so the Source return seals it; the first marker of an entry stays `scope:<entryId>` (attempt 1). A later declared attempt REPLACES the earlier attempt of its entry in the merge, whatever runner
++// recorded it (no child identity needed); the replaced attempt stays in the packet as evidence and the merge names it (`superseded`). An undeclared or an equal counter is still a duplicate.
++const ATTEMPT_MARKER = /^scope:[a-z][a-z0-9-]* attempt:([2-9])(?=[\s.,:;]|$)/u;
++export const declaredAttempt = (verdict) => {
++  const text = verdict?.trajectory_evidence;
++  const found = typeof text === "string" ? ATTEMPT_MARKER.exec(text) : null;
++  return found === null ? 1 : Number(found[1]);
++};
++export const splitRetryMarker = (entryId, attempt = 2) => `scope:${entryId} attempt:${attempt}`;
++/**
++ * The returns that count after the declared retries: for each entry with several returns, exactly ONE of them declaring the highest counter (above 1) replaces every other return of that entry.
++ * Two returns at the highest counter, or none declaring more than 1, change nothing (the merge then refuses the duplicate). Items are `{ entryId, verdict }` (children or Source return records). Pure.
++ * @returns `{ items, superseded: [{ entryId, attempt, replacedByAttempt }] }`
++ */
++export function supersedeEarlierAttempts(items) {
++  const byEntry = new Map();
++  for (const item of items) byEntry.set(item?.entryId, [...(byEntry.get(item?.entryId) ?? []), item]);
++  const dropped = new Set(), superseded = [];
++  for (const [entryId, list] of byEntry) {
++    if (list.length < 2) continue;
++    const attempts = list.map((item) => declaredAttempt(item?.verdict));
++    const top = Math.max(...attempts);
++    if (top < 2 || attempts.filter((attempt) => attempt === top).length !== 1) continue;
++    list.forEach((item, index) => { if (attempts[index] !== top) { dropped.add(item); superseded.push({ entryId, attempt: attempts[index], replacedByAttempt: top }); } });
++  }
++  return { items: items.filter((item) => !dropped.has(item)), superseded };
++}
++
+ // C33-T29: the route that runs first for an UNUSABLE child return of one entry (a fresh Critic of that entry replaces it, see `splitChildUnusable` and `settleSplitReturns`);
+-// the release of the packet and a new round of the batch is the last resort.
+-export const splitFreshCriticRoute = (entryId) => `start a fresh Critic for exactly entry ${entryId} with its unchanged briefing and merge again`;
++// the release of the packet and a new round of the batch is the last resort. C75-B R-1: `attempt` is the counter the fresh Critic declares (the next one after the refused return); that declaration works on every runner.
++export const splitFreshCriticRoute = (entryId, attempt = 2) => `start a fresh Critic for exactly entry ${entryId} with its unchanged briefing and merge again (tell it to begin trajectory_evidence with "${splitRetryMarker(entryId, attempt)}": a declared retry replaces the earlier attempt)`;
+ // C66 WP-7: where the briefing is the defect (a wrong commit reference, a violation the child named), the same entry is run again in the same packet once the briefing is regenerated.
+ export const splitRerunRoute = (entryId) => `repair the briefing (fill it again from the generated Critic briefing so every reference is the one the preflight printed), then run exactly entry ${entryId} again in this same packet with the repaired generated briefing and merge again`;
+ // An unusable-child refusal also carries the entry id (a plain return property, nothing stored), so the finalizer can name the route first in its short detail line.
+@@ -537,7 +566,8 @@ const unusableFail = (entry, code, what, repair) => ({ ...fail(code, what, repai
+ 
+ /** The two shapes of a child verdict that no merge can use, shared by the merge and by `splitChildUnusable`; each returns a refusal result or null. */
+ function childFormProblem(entry, verdict) {
+-  if (!validateAgainstSchema(verdict, VERDICT_SCHEMA).valid) return unusableFail(entry, "CSM-CHILD-INVALID", `the child verdict of entry ${entry.id} is not a Critic verdict`, `${splitFreshCriticRoute(entry.id)} (its return replaces this one), or pass the Critic's returned JSON verbatim`);
++  const fresh = splitFreshCriticRoute(entry.id, Math.min(declaredAttempt(verdict) + 1, 9));
++  if (!validateAgainstSchema(verdict, VERDICT_SCHEMA).valid) return unusableFail(entry, "CSM-CHILD-INVALID", `the child verdict of entry ${entry.id} is not a Critic verdict`, `${fresh} (its return replaces this one), or pass the Critic's returned JSON verbatim`);
+   const contradiction = verdictPassContradiction(verdict);
+   if (contradiction !== null) {
+     // C66 WP-7 (S4 change A): a briefing violation means the briefing is the defect, so neither a resume nor a fresh Critic with the unchanged briefing helps: repair it and rerun this one entry.
+@@ -545,7 +575,7 @@ function childFormProblem(entry, verdict) {
+       const named = verdict.briefing_violations.slice(0, 3).map((text) => JSON.stringify(String(text).slice(0, 200))).join("; ");
+       return { ...unusableFail(entry, "CSM-CHILD-INVALID", `the child verdict of entry ${entry.id} says pass true against its own ${contradiction}`, `the child named the briefing violation ${named}; ${splitRerunRoute(entry.id)} (its return replaces this one); a FAIL verdict is never relabelled`), cause: "briefing-violation" };
+     }
+-    return unusableFail(entry, "CSM-CHILD-INVALID", `the child verdict of entry ${entry.id} says pass true against its own ${contradiction}`, `resume that Critic and have it return its verdict again with pass false or without that entry, then pass the new return verbatim; a hand-edited file matches no Source return; where that Critic cannot be resumed, ${splitFreshCriticRoute(entry.id)} (its return replaces this one)`);
++    return unusableFail(entry, "CSM-CHILD-INVALID", `the child verdict of entry ${entry.id} says pass true against its own ${contradiction}`, `resume that Critic and have it return its verdict again with pass false or without that entry, then pass the new return verbatim; a hand-edited file matches no Source return; where that Critic cannot be resumed, ${fresh} (its return replaces this one)`);
+   }
+   // C66 CD1 (3): a child that failed ONLY because no stripped authorship projection was among its evidence judged nothing about the code: the briefing is the defect, so it is the same repairable
+   // packet-level case as a briefing violation (same cause, so the merge script names no resume), not a lost round. A finding of severity blocker or major keeps the child a FAIL.
+@@ -565,7 +595,7 @@ function childScopeProblem(split, entry, verdict) {
+   const others = split.entries.filter((other) => other.id !== entry.id);
+   for (const finding of verdict.findings) {
+     if (!entry.paths.some((path) => cites(finding.evidence, path)) && others.some((other) => other.paths.some((path) => cites(finding.evidence, path)))) {
+-      return unusableFail(entry, "CSM-CHILD-OUT-OF-SCOPE", `a finding of entry ${entry.id} cites only paths of another entry (${JSON.stringify(finding.evidence.slice(0, 80))})`, `${splitFreshCriticRoute(entry.id)} (its return replaces this unusable one; the Critic of the entry that owns the path takes the finding in the next round); a child reviews only its own entry's paths, and a repeat inside this packet is a duplicate (CSM-CHILD-DUPLICATE) when the earlier return is usable; the last resort is to ${NEXT_ROUND}`);
++      return unusableFail(entry, "CSM-CHILD-OUT-OF-SCOPE", `a finding of entry ${entry.id} cites only paths of another entry (${JSON.stringify(finding.evidence.slice(0, 80))})`, `${splitFreshCriticRoute(entry.id, Math.min(declaredAttempt(verdict) + 1, 9))} (its return replaces this unusable one; the Critic of the entry that owns the path takes the finding in the next round); a child reviews only its own entry's paths, and a repeat inside this packet is a duplicate (CSM-CHILD-DUPLICATE) when the earlier return is usable; the last resort is to ${NEXT_ROUND}`);
+     }
+   }
+   return null;
+@@ -606,13 +636,15 @@ export function mergeSplitVerdicts(split, children, exception = null, options =
+     if (excepted.length > 0 && split.entries.every((entry) => excepted.includes(entry.id))) return fail("CPE-ENTRIES-ALL", "the exception names every entry of the split", "use the scope round, or let at least one entry be reviewed by its own Critic");
+     if (!Array.isArray(children)) return fail("CSM-CHILD-MISSING", "no child verdicts were given", "pass one --child <entryId>=<verdict file> per split entry");
+     const byEntry = new Map();
+-    for (const { entryId, verdict } of children) {
++    // C75-B R-1: a return that declares a later attempt replaces the earlier attempt(s) of its entry before the duplicate check below; the replaced ones are returned as `superseded`.
++    const { items: counted, superseded } = supersedeEarlierAttempts(children);
++    for (const { entryId, verdict } of counted) {
+       if (excepted.includes(entryId)) {
+         if (splitChildUnusable(split, entryId, verdict) === null) return fail("CPE-ENTRY-HAS-RETURN", `entry ${entryId} already has a valid return and cannot be named by a PO exception`, "name only entries without a usable return, or drop the exception for this entry");
+         continue;
+       }
+       if (!split.entries.some((entry) => entry.id === entryId)) return fail("CSM-CHILD-UNKNOWN", `entry ${JSON.stringify(String(entryId).slice(0, 40))} is not an entry of the split (${split.entries.map((entry) => entry.id).join(", ")})`, "use only the entry ids of the printed split");
+-      if (byEntry.has(entryId)) return fail("CSM-CHILD-DUPLICATE", `two child verdicts were given for entry ${entryId}`, `one Critic per entry decides (a fresh Critic's return replaces an earlier one only when that earlier return is unusable); ${NEXT_ROUND}`);
++      if (byEntry.has(entryId)) return fail("CSM-CHILD-DUPLICATE", `two child verdicts were given for entry ${entryId}`, `one Critic per entry decides (a fresh Critic's return replaces an earlier one only when that earlier return is unusable or when it declares a later attempt: a retry of entry ${entryId} begins its trajectory_evidence with "${splitRetryMarker(entryId)}"); ${NEXT_ROUND}`);
+       byEntry.set(entryId, verdict);
+     }
+     const covered = split.entries.filter((entry) => !excepted.includes(entry.id));
+@@ -641,12 +673,16 @@ export function mergeSplitVerdicts(split, children, exception = null, options =
+     const open = unreviewedEntries.length > 0;
+     // C66 TF1 (1): a round with an unreviewed entry is never a pass and never "consistent": the worst trajectory of the usable children, at least "not verifiable", and the entries named in the evidence.
+     const worst = ordered.map((verdict) => verdict.trajectory_verdict).sort((left, right) => TRAJECTORY_RANK[right] - TRAJECTORY_RANK[left])[0];
+-    return { ok: true, findingIds: [...seen.keys()], ...(excepted.length === 0 ? {} : { excepted: [...excepted] }),
++    // C75-B R-1: the replacement is named in the merged evidence from the SURVIVING returns alone (a declared counter above 1), so the finalizer's own re-derivation from the kept records gives the same verdict.
++    const retried = reviewed.map((entry) => ({ entry, attempt: declaredAttempt(byEntry.get(entry.id)) })).filter(({ attempt }) => attempt > 1)
++      .map(({ entry, attempt }) => `entry ${entry.id} (the declared attempt ${attempt} replaces its earlier attempt, which stays in the packet as evidence)`);
++    return { ok: true, findingIds: [...seen.keys()], ...(excepted.length === 0 ? {} : { excepted: [...excepted] }), ...(superseded.length === 0 ? {} : { superseded }),
+       ...(open ? { unreviewed: unreviewedEntries.map((entry) => ({ entryId: entry.id, paths: [...entry.paths] })) } : {}), verdict: {
+       findings,
+       deliberately_not_flagged: unique(ordered.flatMap((verdict) => verdict.deliberately_not_flagged)),
+       trajectory_verdict: open && TRAJECTORY_RANK[worst] < TRAJECTORY_RANK["not verifiable"] ? "not verifiable" : worst,
+-      trajectory_evidence: [...ordered.map((verdict) => verdict.trajectory_evidence), ...(open ? [`unreviewed entries (no usable return): ${unreviewedEntries.map((entry) => entry.id).join(", ")}`] : [])].join("\n"),
++      trajectory_evidence: [...ordered.map((verdict) => verdict.trajectory_evidence), ...(open ? [`unreviewed entries (no usable return): ${unreviewedEntries.map((entry) => entry.id).join(", ")}`] : []),
++        ...(retried.length === 0 ? [] : [`superseded attempts: ${retried.join("; ")}`])].join("\n"),
+       briefing_violations: unique(ordered.flatMap((verdict) => verdict.briefing_violations)),
+       pass: !open && ordered.every((verdict) => verdict.pass),
+     } };
+diff --git a/plugins/pipeline-core/scripts/critic-round-cli.mjs b/plugins/pipeline-core/scripts/critic-round-cli.mjs
+index 94f472088..a478894e2 100644
+--- a/plugins/pipeline-core/scripts/critic-round-cli.mjs
++++ b/plugins/pipeline-core/scripts/critic-round-cli.mjs
+@@ -47,7 +47,7 @@ function validatePrepareFlags(options, runner, host) {
+ }
+ 
+ const roundFlags = (options) => [["--effort", options.effort], ["--session-label", options.sessionLabel], ["--agent-type", options.agentType], ["--route-id", options.routeId], ["--adapter", options.adapter], ["--provider", options.provider]]
+-  .flatMap(([flag, value]) => (value === undefined ? [] : [flag, value]));
++  .flatMap(([flag, value]) => (value === undefined ? [] : [flag, value])).concat(options.confirmFullRound === true ? ["--confirm-full-round"] : []); // C75-B R-1: the identical rerun keeps the confirmation
+ 
+ /** The `critic` preparation's own rerun, rewritten so that the identical command after the evidence commit is this verb (every flag kept, the check command last). */
+ function rerunAsRound(prepared, options, host) {
+@@ -165,7 +165,11 @@ function prepareCriticRoundUnlocked(options, deps, host) {
+   const runner = criticRunnerFromEnv(deps.env ?? process.env);
+   const invalid = validatePrepareFlags(options, runner, host);
+   if (invalid !== null) return invalid;
+-  if (options.delta !== true && (options.deltaInput !== undefined || options.commit === true || options.confirmFullRound === true)) return argumentRefusal(host, "prepare", "--delta-input, --commit and --confirm-full-round belong to --delta (a delta round, which runs the delta round driver first); add --delta or remove them");
++  // C75-B R-1 (PO tile 2026-12-02): `--confirm-full-round` also works on a plain round (it only writes `confirmFullRound: true` into the admit request below); `--delta-input` and `--commit` still belong to --delta, and the refusal prints the exact form.
++  if (options.delta !== true && (options.deltaInput !== undefined || options.commit === true)) {
++    const given = [...(options.deltaInput === undefined ? [] : ["--delta-input"]), ...(options.commit === true ? ["--commit"] : [])].join(" and ");
++    return argumentRefusal(host, "prepare", `${given} belong to --delta (a delta round, which runs the delta round driver first); the working form is: node ${HERE.replace(/\\/gu, "/")}/prepare-dispatch.mjs critic-round prepare --root ${root} --spec <spec> --base <ref> --candidate <full commit id> --delta --delta-input <path> --label <name>${options.commit === true ? " --commit" : ""}${options.confirmFullRound === true ? " --confirm-full-round" : ""} -- <check command>; for a plain round remove ${given}`);
++  }
+   if (options.delta === true) {
+     const delta = deltaRound(options, deps, host);
+     if (delta.refusal !== undefined) return delta.refusal;
+@@ -229,6 +233,8 @@ function prepareCriticRoundUnlocked(options, deps, host) {
+   setIfOpen(request, "sessionId", sessionId);
+   setIfOpen(request, "verdictPath", defaults?.verdictPath ?? `${folderPath}/verdict.json`);
+   setIfOpen(request, "event", null);
++  // C75-B R-1: the plain round's confirmation of a new FULL round after a released round that kept usable returns (SCF-PARTIAL-ROUND-FULL-REPEAT) is written here, so no hand edit of the scratch request is needed.
++  if (options.confirmFullRound === true) request.confirmFullRound = true;
+   const route = { routeId: options.routeId ?? defaults?.route?.routeId, runner, adapter: options.adapter ?? defaults?.route?.adapter, provider: options.provider ?? defaults?.route?.provider, modelTier: options.modelId, effortTier: options.effort };
+   for (const [key, value] of Object.entries(route)) setIfOpen(request.route, key, value);
+   (deps.writeFile ?? nodeFs.writeFileSync)(requestTarget, `${JSON.stringify(request, null, 2)}\n`, "utf8");
+@@ -243,7 +249,7 @@ function prepareCriticRoundUnlocked(options, deps, host) {
+       // C72 W4-K4 (B21): the review unit is owned by an earlier, stuck packet of this round: the repair is the typed release, printed as the exact command (it releases only a packet that holds no Critic output).
+       if (admit.output?.code === "CGB-CONFLICT") {
+         return refuse(host, "admit", "prepare", "CGB-CONFLICT", String(admit.output?.detail ?? "the review unit is owned by another packet").slice(0, 1500),
+-          `if the owner is this round's own stuck packet and it holds no Critic output, release it with node ${HERE.replace(/\\/gu, "/")}/prepare-dispatch.mjs ${VERB} close --root ${root} --folder ${folder} --release and run the identical prepare command again (a packet that holds a Critic output is recovered by the plain close command, never released)`);
++          `if the owner is this round's own stuck packet and it is stuck, release it with node ${HERE.replace(/\\/gu, "/")}/prepare-dispatch.mjs ${VERB} close --root ${root} --folder ${folder} --release and run the identical prepare command again (a packet that holds Critic output is released too: its outputs stay with it as evidence, and the plain close command without --release still recovers an output instead; if the prepare then refuses SCF-PARTIAL-ROUND-FULL-REPEAT, add --confirm-full-round to the same command)`);
+       }
+       return refuse(host, "admit", "prepare", String(admit.output?.code ?? "SCF-INTERNAL"), String(admit.output?.detail ?? "the admission returned no usable result").slice(0, 1500),
+         `fix the cause the code names (the request stays at ${next.requestPath}) and run the identical command again: it reuses this round's packet id. If the round was already finalized, run the close command: it answers with the recorded outcome`);
+@@ -271,7 +277,8 @@ export function closeCriticRound(options, deps, host) {
+   if (options.release === true) {
+     const released = releaseRoundPacket({ root, round: state });
+     if (!released.ok) return refuse(host, "release", "close", released.code, released.message, "run the identical close command without the release option");
+-    return host.outcome(VERB, "ready", { packetId: state.packetId, released: true, next: { note: "the stuck packet no longer owns the review unit: run the prepare command again; it admits a fresh packet under this folder. A new dispatch of the Critic is the last resort, and now it is needed" } });
++    // C75-B R-1: a packet that held Critic output is released too; `keptOutputs` says how many outputs stayed with it as evidence. A new FULL round after such a release is admitted with `--confirm-full-round` on the prepare command.
++    return host.outcome(VERB, "ready", { packetId: state.packetId, released: true, keptOutputs: released.keptOutputs, next: { note: `the stuck packet no longer owns the review unit${released.keptOutputs > 0 ? ` (its ${released.keptOutputs} Critic output file(s) stay with it as evidence and are not part of the next round)` : ""}: run the prepare command again${released.keptOutputs > 0 ? " (if it then refuses SCF-PARTIAL-ROUND-FULL-REPEAT because the release kept usable returns, add --confirm-full-round to the same command)" : ""}; it admits a fresh packet under this folder. A new dispatch of the Critic is the last resort, and now it is needed` } });
+   }
+   // A finished round answers with what it recorded (exit 0); the finalizer would refuse the replay.
+   const recorded = (deps.recordedOutcome ?? recordedRoundOutcome)({ root, packetId: state.packetId });
+diff --git a/plugins/pipeline-core/scripts/critic-split-merge.mjs b/plugins/pipeline-core/scripts/critic-split-merge.mjs
+index 4e7eafb56..96fea92cb 100644
+--- a/plugins/pipeline-core/scripts/critic-split-merge.mjs
++++ b/plugins/pipeline-core/scripts/critic-split-merge.mjs
+@@ -51,7 +51,10 @@ function childrenFromPacket(root, packetId) {
+   if (split === undefined) throw new MergeUsageError(`the Source returns of packet ${packetId} do not bind one admitted split; repair: pass --split <split file> and one --child <entryId>=<verdict file> per entry`, "CSM-PACKET-SPLIT");
+   // CGR-09: a resumed child's later return replaces its earlier one; C33-T29: so does a fresh Critic's return an earlier UNUSABLE one (the same shared function the finalizer calls);
+   // two different children for one entry, the earlier one usable, still reach the merge as duplicates and are refused there.
+-  return { split, problems, children: settleSplitReturns(records, split).map((record) => ({ entryId: record.entryId, verdict: record.verdict })) };
++  // C75-B R-1: the runner the packet was admitted on (packet.json `route.runner`, null when unreadable) decides which repair route the refusal names.
++  let runner = null;
++  try { const named = JSON.parse(readFileSync(join(packetsRoot, packetId, "packet.json"), "utf8"))?.route?.runner; runner = typeof named === "string" ? named : null; } catch { runner = null; }
++  return { split, problems, runner, children: settleSplitReturns(records, split).map((record) => ({ entryId: record.entryId, verdict: record.verdict })) };
+ }
+ 
+ /** C23: the recorded reasons as one clause of a refusal; empty when no Critic left one. The step they call for is `missingChildRoute`. */
+@@ -70,6 +73,15 @@ const MISSING_CHILD_ROUTE_TAIL = " Where the repair does not apply (or on a runn
+ const PARTIAL_ROUTE = " Or merge only the usable children with --partial: each entry without a usable return is recorded as unreviewed and is reviewed in the next delta round; that round is never a pass. The finalize request then carries acceptPartial: true.";
+ const FREE_TEXT_REFUSED =". A returned Critic cannot be sent a correction in free text (DISPATCH-BUDGET-CRITIC-RESUME-NOT-GENERATED: the budget guard refuses every message to a Critic that is not generated).";
+ 
++/**
++ * C75-B R-1 (links 1-2 of the cascade): the repair route of the runner the packet was admitted on. Codex and Antigravity have no per-agent budget counter, so the grant and the resume message are not offered at all there;
++ * the one route is the declared retry. Claude (and a packet whose runner cannot be read, and the hand-fed form) keeps `repairRoute`, which names both routes by runner.
++ */
++function repairRouteFor(code, root, runner) {
++  if (runner !== "codex" && runner !== "antigravity") return repairRoute(code, root);
++  return ` Repair route on ${runner} (no per-agent budget counter, so no grant and no resume message): start a fresh Critic for that entry with its unchanged briefing, tell it to begin trajectory_evidence with "scope:<entry id> attempt:2" (the library message above names the exact marker), and merge again; its return replaces the earlier attempt.`;
++}
++
+ /**
+  * C33-CRR1 (PO 2026-11-20): the generated repair resume of ONE Critic whose final message failed the verdict schema. The grant carries the code as its reason (closed set in
+  * lib/dispatch-budget-notice.mjs), the budget guard admits exactly the text the grant prints, and a Critic gets at most one such repair. It does not apply to a Critic that stopped
+@@ -103,8 +115,8 @@ function readJsonFile(root, path, label) {
+ /** What follows the library message of a refusal: the repair route of the two schema codes; the packet route also names the problems and the fresh-Critic and acknowledgement facts. */
+ function mergeRepairSuffix(code, input, root, cause) {
+   if (cause === "briefing-violation") return ""; // C66 WP-7: the library message already names the repair (briefing, then rerun of that entry); a resume cannot fix a defective briefing
+-  if (code === "CSM-CHILD-MISSING") return input.problems !== undefined ? `${input.problems}${FREE_TEXT_REFUSED}${repairRoute(code, root)}${MISSING_CHILD_ROUTE_TAIL}${PARTIAL_ROUTE}` : `${repairRoute(code, root)}${PARTIAL_ROUTE}`;
+-  if (code === "CSM-CHILD-INVALID" || code === "CSM-CHILD-OUT-OF-SCOPE") return repairRoute(code, root);
++  if (code === "CSM-CHILD-MISSING") return input.problems !== undefined ? `${input.problems}${FREE_TEXT_REFUSED}${repairRouteFor(code, root, input.runner)}${MISSING_CHILD_ROUTE_TAIL}${PARTIAL_ROUTE}` : `${repairRouteFor(code, root, input.runner)}${PARTIAL_ROUTE}`;
++  if (code === "CSM-CHILD-INVALID" || code === "CSM-CHILD-OUT-OF-SCOPE") return repairRouteFor(code, root, input.runner);
+   return "";
+ }
+ 
+@@ -169,7 +181,7 @@ export function runCriticSplitMergeCli(argv) {
+       try { fd = openSync(out, "wx", 0o644); } catch { throw new MergeUsageError(`--out must name a new file in an existing directory of the repository; repair: ${USAGE}`); }
+       try { writeSync(fd, `${JSON.stringify(merged.verdict)}\n`); } finally { closeSync(fd); }
+     }
+-    return { exitCode: 0, stderr: "", stdout: `${JSON.stringify({ schema: CRITIC_SPLIT_MERGE_RESULT_SCHEMA, status: "merged", verdict: merged.verdict, ...(merged.unreviewed === undefined ? {} : { unreviewedEntries: merged.unreviewed }),
++    return { exitCode: 0, stderr: "", stdout: `${JSON.stringify({ schema: CRITIC_SPLIT_MERGE_RESULT_SCHEMA, status: "merged", verdict: merged.verdict, ...(merged.unreviewed === undefined ? {} : { unreviewedEntries: merged.unreviewed }), ...(merged.superseded === undefined ? {} : { supersededAttempts: merged.superseded }),
+       verdictSha256: createHash("sha256").update(`${JSON.stringify(merged.verdict, null, 2)}\n`).digest("hex"), verdictPath: flags.out ?? null })}\n` };
+   } catch (error) {
+     const code = error instanceof MergeUsageError ? error.code : "CSM-INTERNAL";
+diff --git a/plugins/pipeline-core/scripts/critic-split-merge.test.mjs b/plugins/pipeline-core/scripts/critic-split-merge.test.mjs
+index 9414271e3..863b5fdc2 100644
+--- a/plugins/pipeline-core/scripts/critic-split-merge.test.mjs
++++ b/plugins/pipeline-core/scripts/critic-split-merge.test.mjs
+@@ -254,14 +254,17 @@ test("C70-I the packet form refuses a packet without any return with the typed o
+ 
+ // C73 S4b (4) (AC-264): a split round whose children are still running is pending, not missing. The packet holds the records of the children that returned; a child that returned without
+ // a record leaves a recorded problem, so the absence of both means its Critic has not returned yet.
+-const packetFixture = (root, { records, problem = false }) => {
++const packetFixture = (root, { records, problem = false, returns = [], runner = null }) => {
+   assert.equal(spawnSync("git", ["-C", root, "init", "-q"]).status, 0);
+   const packetId = "7".repeat(32);
+   const dir = join(root, ".git", "agent-pipeline", "critic-packets", packetId);
+   mkdirSync(dir, { recursive: true });
+   const own = { mode: 0o600 }; // the packet directory holds private files only
+   writeFileSync(join(dir, "split.json"), JSON.stringify(SPLIT), own);
++  if (runner !== null) writeFileSync(join(dir, "packet.json"), JSON.stringify({ route: { runner } }), own);
+   for (const id of records) writeFileSync(join(dir, `source-return-${createHash("sha256").update(id).digest("hex")}.json`), JSON.stringify({ splitSha256: splitLib.criticSplitDigest(SPLIT), entryId: id, verdict: t29Usable(id) }), own);
++  // C75-B R-1: several returns of one entry, as a runner that reports no child identity records them (no childSha256), ordered by issuedAtMs.
++  returns.forEach(({ entryId, verdict, tag }, index) => writeFileSync(join(dir, `source-return-${createHash("sha256").update(`${entryId}-${tag}`).digest("hex")}.json`), JSON.stringify({ splitSha256: splitLib.criticSplitDigest(SPLIT), entryId, issuedAtMs: 1000 + index, verdict }), own));
+   if (problem) writeFileSync(join(dir, "return-problem-unknown.json"), JSON.stringify({ reason: "its final message was empty", atMs: 1 }), own);
+   return packetId;
+ };
+@@ -288,3 +291,63 @@ test("C73-S4b (4) the packet merge answers pending for a child whose Critic has
+     assert.equal(JSON.parse(rejected.stderr).code, "CSM-CHILD-MISSING", "a Critic that returned without a record is missing, not pending");
+   });
+ });
++
++// C75-B R-1 (greenfield 070_15, PO tile 2026-12-02; AC-264 is the closest accepted criterion): a retry of one shard declares `attempt: 2` (a counter) in its scope marker and REPLACES the earlier attempt of
++// that entry in the merge; the replaced attempt is named as superseded; an undeclared or equal attempt stays a duplicate, so the shopping ban is not lifted by this route.
++const r1Retry = (entryId, attempt, overrides = {}) => t29Verdict(entryId, { trajectory_evidence: `scope:${entryId} attempt:${attempt} read the diff of ${entryId}`, ...overrides });
++test("C75-B R-1 a declared later attempt replaces the earlier attempt of its entry; the replaced one is named superseded; undeclared or equal attempts stay duplicates", () => {
++  assert.equal(typeof splitLib.declaredAttempt, "function", "the shared pure counter reader exists");
++  assert.equal(splitLib.declaredAttempt(r1Retry("api", 2)), 2);
++  assert.equal(splitLib.declaredAttempt(t29Usable("api")), 1, "no declaration is attempt 1");
++  const first = { entryId: "api", verdict: t29Usable("api", "first") }, retry = { entryId: "api", verdict: r1Retry("api", 2, { deliberately_not_flagged: ["usable second"] }) }, core = { entryId: "core", verdict: t29Usable("core") };
++  const merged = splitLib.mergeSplitVerdicts(SPLIT, [first, retry, core]);
++  assert.equal(merged.ok, true, JSON.stringify(merged));
++  assert.deepEqual(merged.superseded, [{ entryId: "api", attempt: 1, replacedByAttempt: 2 }]);
++  assert.ok(merged.verdict.deliberately_not_flagged.includes("usable second") && !merged.verdict.deliberately_not_flagged.includes("usable first"), "only the later attempt is merged");
++  assert.match(merged.verdict.trajectory_evidence, /superseded attempts: entry api \(the declared attempt 2 replaces its earlier attempt/u, "the merge names the replacement in the evidence");
++  assert.equal(splitLib.criticSplitDigest(splitLib.mergeSplitVerdicts(SPLIT, [retry, core]).verdict), splitLib.criticSplitDigest(merged.verdict), "the finalizer's derivation from the surviving return alone gives the same verdict");
++  assert.equal(splitLib.mergeSplitVerdicts(SPLIT, [retry, first, core]).ok, true, "the order of the returns does not matter, the declared counter does");
++  // the shopping ban stays: no declaration, an equal counter, or a counter that is not higher
++  assert.equal(splitLib.mergeSplitVerdicts(SPLIT, [first, { entryId: "api", verdict: t29Usable("api", "second") }, core]).code, "CSM-CHILD-DUPLICATE");
++  assert.equal(splitLib.mergeSplitVerdicts(SPLIT, [{ entryId: "api", verdict: r1Retry("api", 2) }, retry, core]).code, "CSM-CHILD-DUPLICATE", "two attempt 2 returns are duplicates");
++  // a declared later attempt that is itself unusable is refused as unusable and names the next attempt
++  const bad = splitLib.mergeSplitVerdicts(SPLIT, [first, { entryId: "api", verdict: r1Retry("api", 2, { pass: false, findings: [t29Finding("src/core/m.mjs:1")] }) }, core]);
++  assert.equal(bad.code, "CSM-CHILD-OUT-OF-SCOPE");
++  assert.match(bad.message, /scope:api attempt:3/u, "the next retry declares the next counter");
++  const dup = splitLib.mergeSplitVerdicts(SPLIT, [first, { entryId: "api", verdict: t29Usable("api", "second") }, core]);
++  assert.match(dup.message, /scope:api attempt:2/u, "the duplicate refusal names the declared retry");
++  assert.match(scopeRoute(), /scope:api attempt:2/u);
++});
++const scopeRoute = () => splitLib.mergeSplitVerdicts(SPLIT, [{ entryId: "api", verdict: t29OutOfScope("api") }, { entryId: "core", verdict: t29Usable("core") }]).message;
++
++test("C75-B R-1 the packet merge takes a declared retry of a runner without child identity: attempt 2 replaces attempt 1, stdout names it, a plain second return is still a duplicate", () => {
++  withRoot((root) => {
++    const packetId = packetFixture(root, { records: ["core"], returns: [{ entryId: "api", verdict: t29OutOfScope("api"), tag: "a" }, { entryId: "api", verdict: r1Retry("api", 2), tag: "b" }] });
++    const result = runCriticSplitMergeCli(["--root", root, "--packet", packetId]);
++    assert.equal(result.exitCode, 0, result.stderr);
++    const body = JSON.parse(result.stdout);
++    assert.deepEqual(body.supersededAttempts, [{ entryId: "api", attempt: 1, replacedByAttempt: 2 }]);
++    assert.match(body.verdict.trajectory_evidence, /superseded attempts: entry api/u);
++  });
++  withRoot((root) => {
++    const packetId = packetFixture(root, { records: ["core"], returns: [{ entryId: "api", verdict: t29Usable("api", "a"), tag: "a" }, { entryId: "api", verdict: t29Usable("api", "b"), tag: "b" }] });
++    assert.equal(JSON.parse(runCriticSplitMergeCli(["--root", root, "--packet", packetId]).stderr).code, "CSM-CHILD-DUPLICATE");
++  });
++});
++
++// C75-B R-1 (links 1-2 of the cascade): the repair of an unusable child names the route of the runner the packet was admitted on (packet.json route.runner), not both.
++test("C75-B R-1 the packet merge names only the repair route of the packet's own runner; an unreadable runner keeps both routes", () => {
++  const unusable = (runner) => withRoot((root) => {
++    const packetId = packetFixture(root, { records: ["core"], returns: [{ entryId: "api", verdict: t29OutOfScope("api"), tag: "a" }], runner });
++    const body = JSON.parse(runCriticSplitMergeCli(["--root", root, "--packet", packetId]).stderr);
++    assert.equal(body.code, "CSM-CHILD-OUT-OF-SCOPE", JSON.stringify(body));
++    return body.message;
++  });
++  for (const runner of ["antigravity", "codex"]) {
++    const message = unusable(runner);
++    assert.match(message, /start a fresh Critic for exactly entry api/u, runner);
++    assert.doesNotMatch(message, /dispatch-budget-grant|SendMessage/u, `${runner} has no per-agent counter, so no grant and no resume`);
++  }
++  assert.match(unusable("claude"), /dispatch-budget-grant[\s\S]*SendMessage[\s\S]*fresh Critic/u, "Claude keeps the one-resume repair, then the fresh Critic");
++  assert.match(unusable(null), /On Codex and Antigravity/u, "no readable runner: both routes, as before");
++});
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+index d25acbc3d..9851b88ae 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+@@ -1192,6 +1192,9 @@ test("C70-K critic-round prepare reuses the existing critic preparation unchange
+   assert.deepEqual(result.rerun.argv.slice(1, 3), ["critic-round", "prepare"]);
+   for (const flag of ["--model-id", "--effort", "--session-label", "--route-id", "--adapter", "--provider"]) assert.ok(result.rerun.argv.includes(flag), `the rerun keeps ${flag}`);
+   assert.deepEqual(result.rerun.argv.slice(-4), ["--", "node", "--test", "x.test.mjs"]);
++  // C75-B R-1: the confirmation of a new full round is one of the flags the identical rerun keeps (it was unreachable on a plain round before).
++  const confirmed = runPrepareDispatch(["critic-round", "prepare", ...K_BASE_FLAGS, ...K_CLAUDE, "--confirm-full-round", "--label", "suite", "--", "node", "--test", "x.test.mjs"], { ...noFiles, env: K_ENV.claude, runCommand: steps.runCommand, admitCli: () => assert.fail("no admission before the evidence commit") });
++  assert.ok(confirmed.rerun.argv.includes("--confirm-full-round"), "the rerun keeps --confirm-full-round");
+ });
+ 
+ test("C70-K critic-round prepare on Codex: the route defaults come from the existing helper, the agent type is explicit and no message is printed", () => {
+@@ -1689,12 +1692,19 @@ test("C73 G5 AG7b: --delta needs its evidence name, input file and check command
+   const none = kDelta([...deltaBase, "--delta", ...K_CLAUDE], driverSays({}));
+   assert.equal(none.result.stop.code, "PREP-ARGUMENT");
+   for (const needed of ["--delta-input", "--label", "check command"]) assert.ok(none.result.stop.reason.includes(needed), `names ${needed}: ${none.result.stop.reason}`);
+-  for (const alone of [["--delta-input", "scratch/i.json"], ["--commit"], ["--confirm-full-round"]]) {
++  // C75-B R-1 (last link of the cascade; PO tile 2026-12-02): `--confirm-full-round` is no longer delta-only. A new FULL round after a released round that kept usable returns needs `confirmFullRound: true` in its admit
++  // request (SCF-PARTIAL-ROUND-FULL-REPEAT), and the only route was a hand edit of the scratch request: the flag now writes it. This case used to list the lone flag among the refused ones; the other two still refuse.
++  for (const alone of [["--delta-input", "scratch/i.json"], ["--commit"]]) {
+     const refused = kDelta([...deltaBase, ...K_CLAUDE, ...alone], driverSays({}));
+     assert.equal(refused.result.stop.code, "PREP-ARGUMENT", alone.join(" "));
+     assert.ok(refused.result.stop.reason.includes("--delta"), alone.join(" "));
++    assert.match(refused.result.stop.reason, /--delta --delta-input <path> --label <name>[^\n]*-- <check command>/u, `the refusal names the exact working form: ${refused.result.stop.reason}`);
+     assert.deepEqual(refused.steps.calls, [], alone.join(" "));
+   }
+   assert.deepEqual(none.steps.calls, []);
++  const confirmed = kPrepare([...K_CLAUDE, "--confirm-full-round"]);
++  assert.equal(confirmed.result.status, "ready", JSON.stringify(confirmed.result.stop ?? confirmed.result));
++  assert.equal(confirmed.request().confirmFullRound, true, "the plain round's admit request carries the confirmation, no hand edit");
++  assert.equal(Object.hasOwn(kPrepare(K_CLAUDE).request(), "confirmFullRound"), false, "without the flag the request is unchanged");
+   assert.match(PREPARE_DISPATCH_HELP, /critic-round prepare[^\n]*\n[^\n]*--delta --delta-input <path>/u);
+ });
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
+index b40cd46dc..3ec9fc07f 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
+@@ -13,8 +13,8 @@ import { isSafeTaskId } from "../lib/dispatch-record.mjs";
+ import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
+ import { republishGenericCriticBatchIndex, inspectGenericCriticBatchRecovery, recoverGenericCriticBatchEmptyStore, inspectFeatureCourseTakeover, supersedeFeatureCourseTakeover } from "../lib/critic-generic-batch.mjs";
+ import { admittedPacketForRange, keptReturnsOfReleasedPackets, releaseCriticPacket } from "../lib/critic-packet-release.mjs";
+-import { readAdmittedSplit } from "../lib/critic-source-return.mjs";
+-import { admittedSplitCoverageProblem, buildCriticSplit, criticSplitDigest, isDeltaCriticResult } from "../lib/critic-split.mjs";
++import { readAdmittedSplit, readCriticSplitSourceReturns, settleSplitReturns } from "../lib/critic-source-return.mjs";
++import { admittedSplitCoverageProblem, buildCriticSplit, criticSplitDigest, isDeltaCriticResult, supersedeEarlierAttempts } from "../lib/critic-split.mjs";
+ import { deriveCriticDeltaTargets, readPacketDeltaScope, writePacketDeltaScope, constrainDeltaVerdictToDiffHunks } from "../lib/critic-delta-targets.mjs";
+ import { GOVERNANCE_REVIEW_SOURCE_SCHEMA, buildGovernanceReviewAction, buildGovernanceReviewRetry, preflightGovernanceReviewActionOutput, writeGovernanceReviewAction } from "../lib/governance-review-action.mjs";
+ import { preflightCriticDispatch } from "./critic-dispatch-preflight.mjs";
+@@ -263,7 +263,7 @@ export function admitSessionCriticReview(options, deps = {}) {
+     const kept = keptReturnsOfReleasedPackets({ controlRoot, specPath: preflight.spec?.path ?? null });
+     if (kept.length > 0) {
+       const packets = [...new Set(kept.map(({ packetId: id }) => id))];
+-      fail("SCF-PARTIAL-ROUND-FULL-REPEAT", `released packet ${packets.join(", ")} kept ${kept.length} usable Critic return(s) (entries ${[...new Set(kept.map(({ entryId }) => entryId))].join(", ")}) of this spec; a new full round would discard them. Repair: continue that review as a delta round over the corrected paths (register-feature-package.mjs --add-delta-request) when its round is registered, or, when a full round is meant, say so with "confirmFullRound": true in this admit request`);
++      fail("SCF-PARTIAL-ROUND-FULL-REPEAT", `released packet ${packets.join(", ")} kept ${kept.length} usable Critic return(s) (entries ${[...new Set(kept.map(({ entryId }) => entryId))].join(", ")}) of this spec; a new full round would discard them. Repair: continue that review as a delta round over the corrected paths (register-feature-package.mjs --add-delta-request) when its round is registered, or, when a full round is meant, say so with --confirm-full-round on the critic-round prepare command (it writes "confirmFullRound": true into the admit request), or with "confirmFullRound": true in this admit request`);
+     }
+   }
+   const prior = admittedPacketForRange({
+@@ -505,10 +505,13 @@ export function finalizeSessionCriticReview(options, deps = {}) {
+     splitContext = { split, splitSha256: admitted.admission.splitSha256, verdict: effectiveVerdict, acceptPartial: options.acceptPartial === true, ...(exception?.request.scope.kind === "entries" ? { poExceptionEntries: exception.request.scope.entries } : {}) };
+   }
+   // C33A: a round exception has no Critic to attribute; an entries exception still gates every other entry's own return (splitOriginGate) and then carries the po-exception label.
++  // C75-B R-1: the origin gate reads the child returns through `readSplitSourceReturnsFn`; a return that declares a later attempt (`scope:<entry> attempt:N`) replaces the earlier return(s) of its entry here, the same
++  // shared rule and the same ORDER the merge script applies (settleSplitReturns, then lib/critic-split.mjs supersedeEarlierAttempts), so the gate re-derives the same merge. The superseded records stay in the packet untouched.
++  const gateDeps = splitContext === null ? deps : { ...deps, readSplitSourceReturnsFn: (query) => supersedeEarlierAttempts(settleSplitReturns((deps.readSplitSourceReturnsFn ?? ((q) => readCriticSplitSourceReturns({ controlRoot, packetId: q.packetId })))(query) ?? [], splitContext.split)).items };
+   const independence = poRound ? Object.freeze({ independence: "po-exception", origin: "po-exception", nativeAttestation: false })
+     : originGate({ packetId, packetDigest: prepared.packetDigest,
+       claimant: { runner: options.route?.runner, adapter: options.route?.adapter },
+-      sessionId: id, verdictSha256: sha256(canonicalJson(assertVerdict(effectiveVerdict))) }, options, deps, controlRoot, splitContext);
++      sessionId: id, verdictSha256: sha256(canonicalJson(assertVerdict(effectiveVerdict))) }, options, gateDeps, controlRoot, splitContext);
+   if (exception !== null && independence.independence !== "po-exception") fail("SCF-PO-EXCEPTION-SCOPE");
+   const result = buildResult({ packet: prepared.packet, packetDigest: prepared.packetDigest, session: id, verdict: effectiveVerdict, independence: independence.independence,
+     splitSha256: splitContext?.splitSha256, unreviewedEntries: independence.unreviewedEntries, ...(exception === null ? {} : { poException: criticPoExceptionResultFields(exception) }) });
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+index 221f0a616..5bb8c846c 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+@@ -1994,6 +1994,8 @@ test("C33A PR-2 a second packet over a range an open or released admitted packet
+     writeFileSync(auditPath, `${JSON.stringify({ ...audit, keptReturns: [{ entryId: "a", verdictSha256: "a".repeat(64), pass: false, findingCount: 1, severities: ["major"] }] })}\n`);
+     const refusal = (extra) => { try { admitSessionCriticReview({ ...fx.request, packetId: second, ...extra }); return null; } catch (error) { return error; } };
+     assert.equal(refusal({})?.code, "SCF-PARTIAL-ROUND-FULL-REPEAT", "a usable return of a released round is never discarded by a silent second full round");
++    const fullRepeat = refusal({});
++    assert.match(`${fullRepeat.message} ${fullRepeat.detail ?? ""}`, /--confirm-full-round/u, "C75-B R-1: the refusal names the flag of the round command, not only the hand edit of the admit request");
+     assert.equal(refusal({ confirmFullRound: true })?.code, "SCF-RANGE-ALREADY-ADMITTED", "the confirmation lifts only this gate; every other admission check still applies");
+     assert.equal(existsSync(join(controlRoot, second)), false, "neither refusal writes a packet");
+     // C50: a released packet whose preflightSha256/splitSha256 changed (e.g. after an exclusion fix) or a correction-diff delta round is not deadlocked.
+@@ -3681,6 +3683,43 @@ test("C33-T29 a USABLE first return plus a second child for the same entry is st
+   } finally { cleanup(fx); }
+ });
+ 
++// C75-B R-1: the same two returns as the case above, but the second child DECLARES itself attempt 2 (scope:api attempt:2): it replaces the first in the merge script and in the finalizer's own re-derivation,
++// both returns stay in the packet as evidence, and the merged verdict names the replacement.
++test("C75-B R-1 a declared attempt 2 of another child replaces a USABLE attempt 1 in the merge script and the finalizer; both Source returns stay in the packet", () => {
++  const fx = g2072Fixture();
++  try {
++    const admitted = g2072Admit(fx);
++    t29Issue(fx, [["agent-api-1", g2072Child("api")], ["agent-core", g2072Child("core")], ["agent-shared", g2072Child("shared")], ["agent-api-2", g2072Child("api", { trajectory_evidence: "scope:api attempt:2 read the diff of api", deliberately_not_flagged: ["reviewed api retry"] })]]);
++    assert.equal(g2072Records(admitted).length, 4, "four returns, two for api");
++    const merged = t29Merge(fx, admitted);
++    assert.equal(merged.status, 0, merged.stderr);
++    const body = JSON.parse(merged.stdout);
++    assert.deepEqual(body.supersededAttempts, [{ entryId: "api", attempt: 1, replacedByAttempt: 2 }]);
++    writeFileSync(join(fx.root, "evidence", "critic-verdict.json"), `${JSON.stringify(body.verdict)}\n`);
++    const result = t29Finalize(fx, admitted);
++    assert.equal(result.exitCode, 0, JSON.stringify(result.output));
++    assert.equal(result.output.independence, "source-issued-origin");
++    assert.match(body.verdict.trajectory_evidence, /superseded attempts: entry api/u);
++  } finally { cleanup(fx); }
++});
++
++// C75-B R-1 (order of the two rules): the merge script settles the returns (a fresh usable Critic replaces unusable ones) and THEN applies the declared counter; the finalizer's gate must apply them in the same order,
++// or the two derivations disagree. Three different Critics for one entry: an unusable first, an unusable declared attempt 2, then a plain usable one: the usable one is merged and finalized by both.
++test("C75-B R-1 the merge script and the finalizer settle unusable returns before the declared counter: an unusable attempt 2 followed by a plain usable return finalizes", () => {
++  const fx = g2072Fixture();
++  try {
++    const admitted = g2072Admit(fx);
++    const unusableRetry = g2072Child("api", { trajectory_evidence: "scope:api attempt:2 read the diff of api", pass: false, deliberately_not_flagged: ["unusable retry"], findings: [g2072Finding({ evidence: "src/core/m0.mjs:1" })] });
++    t29Issue(fx, [["agent-api-1", t29Unusable("api", "a")], ["agent-core", g2072Child("core")], ["agent-shared", g2072Child("shared")], ["agent-api-2", unusableRetry], ["agent-api-3", g2072Child("api", { deliberately_not_flagged: ["reviewed api plain"] })]]);
++    const merged = t29Merge(fx, admitted);
++    assert.equal(merged.status, 0, merged.stderr);
++    writeFileSync(join(fx.root, "evidence", "critic-verdict.json"), `${JSON.stringify(JSON.parse(merged.stdout).verdict)}\n`);
++    const result = t29Finalize(fx, admitted);
++    assert.equal(result.exitCode, 0, JSON.stringify(result.output));
++    assert.equal(result.output.independence, "source-issued-origin");
++  } finally { cleanup(fx); }
++});
++
+ test("C33-T29 two unusable returns plus a later fresh usable one merge; a later unusable return replaces nothing and the entry stays unusable", () => {
+   const fx = g2072Fixture();
+   try {
+@@ -4090,14 +4129,20 @@ test("C72-K1 B21 admit: the same route is already-admitted; another route re-bin
+   } finally { cleanup(fx); }
+ });
+ 
+-test("C72-K1 CGB-CONFLICT: a stuck packet without Critic output is released by the close itself; a packet that holds an output is never released, it is recovered", () => {
++// C75-B R-1 (PO tile 2026-12-02, restating the former CRR-RELEASE-HAS-OUTPUT assertion of this case): an aborted full round has ONE release route that works when outputs already exist. The release parks the
++// packet WITH its outputs as evidence (never deleted) and reports how many it kept; the plain close without --release still recovers an output.
++test("C72-K1 CGB-CONFLICT / C75-B R-1: a stuck packet without Critic output is released by the close itself; a packet that holds an output is released too and its outputs stay as evidence", () => {
+   const fx = fixture();
+   try {
+     const round = k1Round(fx);
+     assert.equal(checkCriticVerdictAtStop({ commonDir: round.commonDir, input: k1Stop(fx, criticReturn()) }).status, "valid-captured");
+     const kept = closeCriticRound({ root: fx.root, folder: "f1", release: true }, {}, K1_ROUND_HOST);
+-    assert.equal(kept.stop.code, "CRR-RELEASE-HAS-OUTPUT", JSON.stringify(kept));
+-    assert.equal(existsSync(round.packetDir), true, "the packet with an output stays");
++    assert.equal(kept.status, "ready", JSON.stringify(kept));
++    assert.equal(kept.released, true);
++    assert.equal(kept.keptOutputs, 1, "the release names how many outputs it kept as evidence");
++    assert.equal(existsSync(round.packetDir), false, "the released packet no longer owns the review unit");
++    const parked = join(round.commonDir, "agent-pipeline", "critic-packets", "released", "6".repeat(32));
++    assert.ok(readdirSync(parked).some((name) => /^critic-return-capture-[a-f0-9]{64}\.json$/u.test(name)), "the captured output is parked with the packet, never deleted");
+   } finally { cleanup(fx); }
+   const fy = fixture();
+   try {
+diff --git a/plugins/pipeline-core/skills/critic-review/SKILL.md b/plugins/pipeline-core/skills/critic-review/SKILL.md
+index b5cae2600..57d9eb6e2 100644
+--- a/plugins/pipeline-core/skills/critic-review/SKILL.md
++++ b/plugins/pipeline-core/skills/critic-review/SKILL.md
+@@ -119,7 +119,7 @@ refusal before a packet is reserved. Order:
+ 7. Commit the manifest and the request file the verb names.
+ 8. Rerun `critic-dispatch-preflight.mjs` for round 2 with the arguments the verb prints.
+ 
+-A delta round is reached after a finalized or partly finalized round (its lineage registered in step 3; a split round whose usable child returns were merged with `critic-split-merge.mjs --partial` (the finalize request then carries `"acceptPartial": true`) lists its unreviewed entries, and the next delta round reviews them against the full round-1 range); a round released with usable Source returns keeps them as lineage (the release audit names them), so a new FULL round for that spec is admitted only with `"confirmFullRound": true` in the admit request, and a delta round whose changed paths all lie inside the prior round's finding set is one Critic entry, not a module split.
++A delta round is reached after a finalized or partly finalized round (its lineage registered in step 3; a split round whose usable child returns were merged with `critic-split-merge.mjs --partial` (the finalize request then carries `"acceptPartial": true`) lists its unreviewed entries, and the next delta round reviews them against the full round-1 range); a round released with usable Source returns keeps them as lineage (the release audit names them), so a new FULL round for that spec is admitted only with `"confirmFullRound": true` in the admit request (the round command writes it for you: add `--confirm-full-round` to `critic-round prepare`), and a delta round whose changed paths all lie inside the prior round's finding set is one Critic entry, not a module split.
+ 
+ Request files for the takeover verbs are regular `.json` files in the repository scratch:
+ inspect `{"schema":"pipeline.session-critic-course-takeover-inspect-request.v1","featureId":"<feature>"}`;

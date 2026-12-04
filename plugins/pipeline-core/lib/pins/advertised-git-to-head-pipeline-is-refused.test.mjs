@@ -88,7 +88,9 @@ test("P2 a real refusal renders every advertised shape and example", async () =>
   assert.ok(rendered.length > 0);
   // The declarations live in lib/grammar-denials-core.mjs; the guard file is a re-export facade, so read both.
   const source = readFileSync(join(guardDir, "grammar-denials.mjs"), "utf8") + readFileSync(join(guardDir, "..", "grammar-denials-core.mjs"), "utf8");
-  assert.match(source, /grammarShapeLines\(\)/u, "refusal text must be rendered from the shape table");
+  // Restated by C75 FV-5 (QG-04, intent kept: the refusal is rendered from the shape table): C74 W7b passes `{ andChain }` to the renderer, so the
+  // call is matched by its name and opening parenthesis, not by an empty argument list.
+  assert.match(source, /\.\.\.grammarShapeLines\(/u, "refusal text must be rendered from the shape table");
   assert.equal(guard("git log ; git status"), false, "control: a composed command is still refused");
 });
 

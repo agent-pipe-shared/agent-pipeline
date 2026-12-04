@@ -356,7 +356,7 @@ export function findUnclaimedCodexPending({ commonDir, sessionId, dispatchId, bi
 }
 
 /** Codex's SubagentStart lacks tool_use_id: permit only one exact waiting native dispatch. */
-export function bindNativeCodexStart({ commonDir, input, nowEpochMs = Date.now() } = {}) {
+export function bindNativeCodexStart({ commonDir, input, nowEpochMs = Date.now(), publish = publishNativeCodexAuthorityAssociation, lockWait = null } = {}) {
   if (!ID.test(input?.session_id ?? "") || !ID.test(input?.agent_id ?? "")
     || input?.hook_event_name !== "SubagentStart" || !Number.isSafeInteger(nowEpochMs) || nowEpochMs < 0) return fail("NGHS-CODEX-START-INPUT");
   // G20-63: no private directory yet means no dispatch was ever prepared in this repository: that is "unbound", not a hook exception.
@@ -394,13 +394,38 @@ export function bindNativeCodexStart({ commonDir, input, nowEpochMs = Date.now()
   }
   if (candidates.length === 0) return { ...fail("NGHS-CODEX-START-UNBOUND"), ...(nearMisses.length > 0 ? { nearMisses } : {}) };
   if (candidates.length !== 1) return fail("NGHS-CODEX-START-AMBIGUOUS");
-  const pending = candidates[0];
+  return publishCodexAssociation({ commonDir, input, pending: candidates[0], observedAgentType, nowEpochMs, publish, lockWait });
+}
+
+// C75 M1 (R-17): the write-once agent association. The publish enters the registry boundary, which a sibling's start or stop may hold for a whole cycle (the Claude stop's read
+// and the launch publish already wait for it); a lock refusal raised before the boundary opened is waited for within the per-wait budget, any other fault is the one typed code.
+function publishCodexAssociation({ commonDir, input, pending, observedAgentType, nowEpochMs, publish, lockWait }) {
   const association = { schema: "pipeline.native-goldfish-host-agent-binding.v1", runner: "codex",
     sessionId: input.session_id, agentId: input.agent_id,
     pendingFile: pending.filename, pendingSha256: digest(Buffer.from(`${JSON.stringify(pending.value, null, 2)}\n`, "utf8")),
-    agentType: pending.value.binding?.adapterVersion === 2 ? observedAgentType : expectedRole, createdAtMs: nowEpochMs };
-  try { return publishNativeCodexAuthorityAssociation(commonDir, key("agent", "codex", `${input.session_id}\0${input.agent_id}`), association); }
-  catch { return fail("NGHS-CODEX-ASSOCIATION-WRITE"); }
+    agentType: pending.value.binding?.adapterVersion === 2 ? observedAgentType : observedAgentType.replace(/^pipeline-core:/u, ""), createdAtMs: nowEpochMs };
+  try {
+    return retryWhileSessionAuthorityLockHeld((entered) => publish(commonDir, key("agent", "codex", `${input.session_id}\0${input.agent_id}`), association, entered),
+      { budgetMs: nativeStopWaitBudgetMs(), ...(lockWait ?? {}), retryBindingChange: true });
+  } catch { return fail("NGHS-CODEX-ASSOCIATION-WRITE"); }
+}
+
+/** C75 M1 (R-17): the resume of a Codex stop whose child has no agent association (its start met a lock past the budget, or never ran). It is the start rule minus the bind window
+ * (the stop comes after it), plus the child's own return contract: the stop must carry an agent type and a model, equal to the prepared binding; `dispatchId` and `candidateCommit`
+ * are the two the child's contract names and must be the binding's; the pending state must be the unclaimed state of THIS session and dispatch. Anything the stop does not carry
+ * is NOT assumed: the bind does not happen and the typed refusal stands. The association it writes records only what the stop observed. */
+export function bindNativeCodexLate({ commonDir, input, dispatchId, candidateCommit, nowEpochMs = Date.now(), publish = publishNativeCodexAuthorityAssociation, lockWait = null } = {}) {
+  if (input?.hook_event_name !== "SubagentStop" || !ID.test(input?.session_id ?? "") || !ID.test(input?.agent_id ?? "") || !ID.test(dispatchId ?? "") || !OID.test(candidateCommit ?? "")) return fail("NGHS-CODEX-LATE-INPUT");
+  if (typeof input.agent_type !== "string" || input.agent_type === "" || typeof input.model !== "string" || input.model === "") return fail("NGHS-CODEX-LATE-FACTS");
+  const found = findUnclaimedCodexPending({ commonDir, sessionId: input.session_id, dispatchId });
+  if (!found.ok) return fail("NGHS-CODEX-LATE-NONE");
+  let pending;
+  try { pending = { filename: found.filename, value: readPrivate(commonDir, found.filename).value }; } catch { return fail("NGHS-CODEX-LATE-NONE"); }
+  const second = pending.value.binding?.adapterVersion === 2;
+  const expectedType = second ? pending.value.binding.nativeAgentType : pending.value.binding?.agentType;
+  if (expectedType !== (second ? input.agent_type : input.agent_type.replace(/^pipeline-core:/u, "")) || pending.value.binding?.model !== input.model
+    || pending.value.binding?.candidateCommit !== candidateCommit) return fail("NGHS-CODEX-LATE-MISMATCH");
+  return publishCodexAssociation({ commonDir, input, pending, observedAgentType: input.agent_type, nowEpochMs, publish, lockWait });
 }
 
 /** Read the pending Claude or Codex dispatch selected by the exact stop event. */
@@ -795,13 +820,14 @@ export function recheckConfiguredNativeRoute(state) {
   return Object.freeze(actual);
 }
 
-function publishNativeCodexAuthorityAssociation(commonDir,name,association){
+function publishNativeCodexAuthorityAssociation(commonDir,name,association,entered={value:false}){
   const pending=readPrivate(commonDir,association.pendingFile),repository=inspectSignedDescriptorCustodyRepository(pending.value.root);
   if(!nativeManagedRegistryPresent(repository))return writeExclusive(commonDir,name,association);
   const owner=nativeAuthorityOwner(repository);nativeAuthorityScan(owner);const operation=owner.operations.get(association.pendingFile);
   if(!operation||operation.pendingSha256!==association.pendingSha256)throw nativeManagedFault('native-start-recovery-required');
   const port=createNativeGoldfishAuthorityProducerPort({repository});
   return withSessionAuthorityBoundary({repository},boundary=>{
+    entered.value=true;
     recoverNativeAuthorityOperation({repository,owner,operation,port,boundary});
     const stored=writeExclusive(commonDir,name,association);operation.phase='running';
     const advanced=advanceSessionAuthorityMember({boundary,producerPort:port,memberHandle:operation.memberHandle,expectedMemberRef:operation.memberRef,operationHandle:operation.handle});operation.memberRef=advanced.memberRef;return stored;
@@ -880,7 +906,7 @@ export function resolveGovernedItemQueue({ root } = {}) {
  * Only a refusal raised before the callback ran is retried; the same code is rethrown when the budget ends. */
 const WINDOWS_AUTHORITY_RACE_RETRIES=4;
 
-export function retryWhileSessionAuthorityLockHeld(attempt,{budgetMs=10000,sleep=ms=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms),now=()=>Date.now(),onWait=null,retryBindingChange=false}={}) {
+export function retryWhileSessionAuthorityLockHeld(attempt,{budgetMs=10000,sleep=ms=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms),now=()=>Date.now(),onWait=null,retryBindingChange=false,random=Math.random}={}) {
   const deadline=now()+budgetMs;let delay=25,windowsRaces=0;
   for(;;){
     const entered={value:false};
@@ -898,10 +924,14 @@ export function retryWhileSessionAuthorityLockHeld(attempt,{budgetMs=10000,sleep
       // Live 2026-11-08 (native Windows, five starts in one reply): two launches were refused WIN-AUTH-CAS / WIN-AUTH-OPEN before their boundary opened, while a
       // sibling rewrote the registry. Seen from outside the lock that is a concurrent replace, so a few retries bind the new file; a lasting cause still surfaces.
       const windowsRace=error?.code==='SDC-AUTHORITY-UNAVAILABLE'&&(error?.reason==='WIN-AUTH-CAS'||error?.reason==='WIN-AUTH-OPEN')&&windowsRaces<WINDOWS_AUTHORITY_RACE_RETRIES;
-      if(!(transient||windowsRace)||entered.value||now()+delay>deadline)throw error;
+      // C75 AH (Claude 070_15 V7): five parallel launches retried WIN-AUTH-OPEN / WIN-AUTH-CAS together at 25 to 200 ms, a window shorter than the PowerShell start that holds the path.
+      // A Windows race now waits a widened, jittered 100 ms x 2^n (0.5x to 1.5x, so parallel launches drift apart), still only while the wait fits the budget; the retry count (four) is unchanged
+      // and the final refusal carries how many retries it spent (`windowsRetries`), so the next Windows run can tell contention from a lasting cause.
+      const wait=transient?delay:Math.round(100*2**windowsRaces*(0.5+Math.min(Math.max(Number(random())||0,0),0.999999)));
+      if(!(transient||windowsRace)||entered.value||now()+wait>deadline){if(windowsRaces>0){try{error.windowsRetries=windowsRaces;}catch{/* a frozen error keeps its text */}}throw error;}
       if(!transient)windowsRaces+=1;
-      if(typeof onWait==='function'){try{onWait(error,delay);}catch{/* a diagnostic never changes the wait */}}
-      sleep(delay);delay=Math.min(delay*2,1000);
+      if(typeof onWait==='function'){try{onWait(error,wait);}catch{/* a diagnostic never changes the wait */}}
+      sleep(wait);delay=Math.min(delay*2,1000);
     }
   }
 }

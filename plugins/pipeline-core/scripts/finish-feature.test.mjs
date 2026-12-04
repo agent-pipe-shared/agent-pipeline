@@ -1427,6 +1427,57 @@ test("C33-ACC-S1: the chat acceptance record is stored byte for byte as it is re
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
+// C75 O1 R-16 wiring (AC-264 is the closest existing accepted criterion; PO tile R-16): for a browser product (the Spec requires browser-e2e evidence or names the reserved browser-smoke check) on a host whose browser capability is not ready,
+// the device/browser check is a named open item with an owner in the acceptance question, which the signed or chat record then carries. It is never a block: the stop is the ordinary acceptance question.
+test("C75 O1 R-16: a browser product without the browser capability names the browser/device check, with its owner, in the acceptance question; a ready capability or a non-browser Spec names none", () => {
+  const asked = (spec, state) => {
+    const f = oneShotFixture({ acceptance: false });
+    try {
+      onTheChatPath(f);
+      const result = oneShotClose(f.input, { runCommand: f.runner, readSpecFn: () => spec, browserCapability: () => ({ state, code: "BCR-TEST" }) });
+      assert.deepEqual({ status: result.status, stage: result.stage, code: result.stop.code }, { status: "stopped", stage: "acceptance", code: "ONESHOT-ACCEPTANCE-REQUIRED" }, JSON.stringify(result).slice(0, 400));
+      return result.stop.reason;
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
+  };
+  const named = asked("| AC-1 | works | evidence class: browser-e2e |\n", "package-missing");
+  assert.match(named, /Checks still open: browser\/device check of the product is not run here \(browser capability: package-missing\); owner: \S+; any manual or real-device check of the product, which this close does not run\./u, named);
+  for (const [spec, state] of [["| AC-1 | works | browser-e2e |\n", "ready"], ["| AC-1 | works | unit test |\n", "package-missing"]]) {
+    assert.equal(asked(spec, state).includes("browser/device check"), false, `${state}: ${spec}`);
+  }
+});
+
+// C75 Y (AC-264 is the closest existing accepted criterion; PO tile 2026-12-03, Codex report P2: the tablet check stayed open after the reader rounds): a feature whose diff changes user documentation (README, docs/ except docs/adr/) in a browser product
+// (any Spec of the project requires browser-e2e evidence or names the reserved browser-smoke check) opens the SAME named browser/device item with its owner. It never blocks; an unknown or unreadable state yields no item.
+test("C75 Y: a user-documentation change of a browser product (an earlier Spec requires browser evidence) names the browser/device check with its owner, a ready capability included; no other change, no browser product or an unreadable state names none", () => {
+  const BROWSER = "| AC-1 | works | evidence class: browser-e2e |\n", PLAIN = "| AC-1 | works | unit test |\n";
+  const asked = ({ paths, specs = { "earlier-browser-feature": BROWSER }, state = "package-missing", list = ["earlier-browser-feature", "later-plain-feature"] }) => {
+    const f = oneShotFixture({ acceptance: false });
+    try {
+      onTheChatPath(f);
+      const result = oneShotClose(f.input, {
+        runCommand: f.runner, readSpecFn: (root, id) => specs[id] ?? PLAIN,
+        listSpecFeaturesFn: () => { if (list instanceof Error) throw list; return list; },
+        changedPathsFn: () => { if (paths instanceof Error) throw paths; return paths; },
+        browserCapability: () => ({ state, code: "BCR-TEST" }),
+      });
+      assert.deepEqual({ status: result.status, stage: result.stage, code: result.stop.code }, { status: "stopped", stage: "acceptance", code: "ONESHOT-ACCEPTANCE-REQUIRED" }, JSON.stringify(result).slice(0, 400));
+      return result.stop.reason;
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
+  };
+  for (const paths of [["README.md", "src/app.js"], ["docs/usage.md"], ["docs/guide/start.md"], ["packages/web/README.md"]]) {
+    assert.match(asked({ paths }), /Checks still open: browser\/device check of the product is not run here \(browser capability: package-missing\); owner: \S+; any manual or real-device check of the product, which this close does not run\./u, JSON.stringify(paths));
+  }
+  const none = (label, options) => assert.equal(asked(options).includes("browser/device check"), false, label);
+  none("source only", { paths: ["src/app.js", "specs/x/spec.md"] });
+  none("an ADR only", { paths: ["docs/adr/0001-x.md"] });
+  none("no browser product", { paths: ["README.md"], specs: { "earlier-browser-feature": PLAIN } });
+  // A ready capability only shows the host could run a browser; no reader of browser evidence of THIS candidate exists, and a documentation change does not make the own Spec's evidence run, so the item stays named.
+  assert.match(asked({ paths: ["README.md"], state: "ready" }), /Checks still open: browser\/device check of the product is not run here \(browser capability: ready\); owner: \S+; any manual or real-device check/u);
+  none("changed paths unreadable", { paths: new Error("git failed") });
+  none("spec list unreadable", { paths: ["README.md"], list: new Error("no specs directory") });
+  none("a browser product, no paths", { paths: [] });
+});
+
 test("C33-ACC-S1: the stops of the existing flow keep their code, stage and exact text: no active feature, the question after the Verify, and a non-yes answer; none of them writes an acceptance", () => {
   const closed = oneShotFixture({ closed: true });
   try {
@@ -3775,11 +3826,82 @@ test("C72 W1-F1 B30: on the chat path the dismissals are listed in the question 
     const result = oneShotClose({ ...f.input, openChecks: ["real-device check of the tile grid"] }, { runCommand: withScanEvidence(f, [fakeFinding(30)]) });
     assert.equal(result.status, "commit-required", JSON.stringify(result).slice(0, 400));
     assert.ok(readAcceptanceRecord(f.root, "feature-abc").openChecks.some((check) => check.startsWith(`${DISMISSAL_PREFIX} ${fakeId(30)}`)), "listed in the record");
-    const items = result.commit.paths.filter((path) => path.startsWith("backlog/items/"));
-    assert.equal(items.length, 1, `only the real manual check becomes an item: ${items}`);
+    // C75 AB (PO tile 2026-12-03; restated in place, same subject: the dismissal is still never an OPEN-CHECK item): the filter names the open-check kind (ochk), because a dismissed finding now ALSO becomes its own `open-minor-security` item.
+    const items = result.commit.paths.filter((path) => path.startsWith("backlog/items/") && path.includes("-open-minor-ochk-"));
+    assert.equal(items.length, 1, `only the real manual check becomes an open-check item: ${items}`);
     assert.doesNotMatch(readFileSync(join(f.root, items[0]), "utf8"), /dismissed security finding/u);
     assert.doesNotMatch(readFileSync(join(f.root, "docs/state.md"), "utf8"), /dismissed security finding/u);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+// ---- C75 AB (Claude 070_15 V2, V9, V4 part; PO tile 2026-12-03; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged) ----
+const DECISIONS_FILE = "specs/feature-abc/evidence/security-triage-decisions.json";
+const decisionsOn = (f) => JSON.parse(readFileSync(join(f.root, DECISIONS_FILE), "utf8")).decisions;
+const securityItemsOf = (result) => result.commit.paths.filter((path) => /^backlog\/items\/.*-open-minor-security-/u.test(path));
+test("C75 AB V2: signature mode: the signing stop lists the proposed finding and states the proof-wait order; the signed acceptance decides the receipt (decidedBy po-acceptance + the proof digest), and the close commit carries the receipt file and one security backlog item", async () => {
+  const f = signatureFixture({ handover: true });
+  try {
+    const id = fakeId(41);
+    await writeReceipts(f, [receiptOf(id)]);
+    const deps = { runCommand: withScanEvidence(f, [fakeFinding(41)]) };
+    const asked = oneShotClose(f.input, deps);
+    assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(asked).slice(0, 400));
+    assert.match(asked.stop.reason, new RegExp(`${id} \\(fixture-rule-41 in src/fixture-41\\.js\\): the query binds its parameters`, "u"), "the card lists id, rule, file and reason");
+    assert.match(asked.stop.reason, /proposed by the agent[\s\S]*signature decides/u);
+    assert.match(asked.stop.repair, /first write awaitSignature\.poNow[^.]*into your message text[\s\S]*only then start awaitSignature\.waitAction[\s\S]*GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "the proof-wait order, as the push driver states it");
+    assert.equal(existsSync(join(f.root, DECISIONS_FILE)), false, "nothing is decided before the signature");
+    const signed = signAcceptance(f, requestPathOf(asked.stop));
+    const passed = oneShotClose({ ...f.input, acceptanceProof: signed.proofPath }, deps);
+    assert.equal(passed.status, "commit-required", JSON.stringify(passed).slice(0, 500));
+    const [decided] = decisionsOn(f); const record = readAcceptanceRecord(f.root, "feature-abc");
+    assert.deepEqual({ findingId: decided.findingId, by: decided.decidedBy.by, basis: decided.decidedBy.basis }, { findingId: id, by: "po-acceptance", basis: "signature" });
+    assert.ok(decided.decidedBy.acceptanceSha256.startsWith(record.signature.proof), "bound to the digest of the signed proof");
+    assert.ok(passed.commit.paths.includes(DECISIONS_FILE), `the decision travels in the one close commit: ${passed.commit.paths}`);
+    assert.equal(passed.commit.paths.includes("project/security-triage-receipts.json"), false, "the receipts file (outside the follow-up rule's close-own paths) is not part of the close commit");
+    const items = securityItemsOf(passed); assert.equal(items.length, 1, passed.commit.paths.join(", "));
+    const text = readFileSync(join(f.root, items[0]), "utf8");
+    assert.ok(text.includes(id) && text.includes("fixture-rule-41") && text.includes("src/fixture-41.js") && /decided by the PO/u.test(text), text);
+    assert.equal(passed.securityTriageOpen, undefined, "a receipt the acceptance covered is no open item");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+test("C75 AB V2: chat path: the acceptance question lists the proposed finding, and the recorded answer decides it as an attribution (not a signature)", async () => {
+  const { acceptanceDecisionDigest } = await import("../lib/close-acceptance-record.mjs");
+  const f = oneShotFixture({ handover: true, acceptance: false });
+  try {
+    const id = fakeId(42);
+    await writeReceipts(f, [receiptOf(id)]);
+    const deps = { runCommand: withScanEvidence(f, [fakeFinding(42)]) };
+    const asked = oneShotClose(f.input, deps);
+    assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-REQUIRED", JSON.stringify(asked).slice(0, 400));
+    assert.match(asked.stop.reason, new RegExp(`${id} \\(fixture-rule-42 in src/fixture-42\\.js\\): the query binds its parameters`, "u"));
+    const done = oneShotClose({ ...f.input, humanAcceptance: "yes, I accept" }, deps);
+    assert.equal(done.status, "commit-required", JSON.stringify(done).slice(0, 500));
+    const [decided] = decisionsOn(f); const record = readAcceptanceRecord(f.root, "feature-abc");
+    assert.deepEqual(decided.decidedBy, { by: "po-acceptance", basis: "attribution", acceptanceSha256: acceptanceDecisionDigest({ basis: "attribution", candidate: record.candidate, answer: record.answer }) });
+    assert.ok(done.commit.paths.includes(DECISIONS_FILE));
+    assert.equal(securityItemsOf(done).length, 1);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+test("C75 AB V9: a project with backlog/ but no items folder and no handover gets backlog/items/ with the open-check item inside the one close commit; with no backlog/ and no handover no folder is created", async () => {
+  const withBacklog = oneShotFixture();
+  try {
+    mkdirSync(join(withBacklog.root, "backlog"), { recursive: true }); writeFileSync(join(withBacklog.root, "backlog/README.md"), "# Backlog\n");
+    withBacklog.git("add", "--", "backlog/README.md"); withBacklog.git("commit", "-q", "-m", "docs(backlog): the backlog folder");
+    assert.equal(existsSync(join(withBacklog.root, "docs/state.md")), false); assert.equal(existsSync(join(withBacklog.root, "backlog/items")), false);
+    const result = oneShotClose({ ...withBacklog.input, openChecks: ["real-device check of the tile grid"] }, { runCommand: withBacklog.runner });
+    assert.equal(result.status, "commit-required", JSON.stringify(result).slice(0, 400));
+    const items = result.commit.paths.filter((path) => path.startsWith("backlog/items/"));
+    assert.equal(items.length, 1, result.commit.paths.join(", "));
+    assert.match(items[0], /-open-minor-ochk-feature-abc-/u);
+    assert.ok(readFileSync(join(withBacklog.root, items[0]), "utf8").includes("real-device check of the tile grid"));
+  } finally { rmSync(withBacklog.root, { recursive: true, force: true }); }
+  const none = oneShotFixture();
+  try {
+    const result = oneShotClose({ ...none.input, openChecks: ["real-device check of the tile grid"] }, { runCommand: none.runner });
+    assert.equal(result.status, "commit-required", JSON.stringify(result).slice(0, 400));
+    assert.equal(existsSync(join(none.root, "backlog")), false, "no backlog and no handover: no folder is created");
+    assert.equal(result.commit.paths.some((path) => path.startsWith("backlog/")), false);
+  } finally { rmSync(none.root, { recursive: true, force: true }); }
 });
 
 // C35: the title of a backlog item the close writes carries the kind and the id only; the finding's or check's own text (which may name a person) stays in the description.
@@ -4019,6 +4141,8 @@ test("W3-CL2 B23: a required security capability that cannot run is named before
     assert.deepEqual({ stage: stopped.stage, code: stopped.stop.code }, { stage: "security-capabilities", code: "ONESHOT-SECURITY-CAPABILITY-MISSING" }, JSON.stringify(stopped).slice(0, 400));
     assert.match(stopped.stop.reason, /cap\.sast/u); assert.match(stopped.stop.reason, /semgrep is not installed/u);
     assert.match(stopped.stop.repair, /nothing was written/u);
+    // C75 GW-17: the repair names the readiness command that prints this machine's fix, and an untrusted location is not told to reinstall.
+    assert.match(stopped.stop.repair, /toolchain-preflight\.mjs --environment-readiness/u); assert.match(stopped.stop.repair, /trusted tool roots, not a new install/u);
     assert.deepEqual(f.calls, [], "no Verify, no package move: the stop is early");
     assert.equal(f.git("status", "--porcelain", "--untracked-files=all").trim(), "");
   } finally { rmSync(f.root, { recursive: true, force: true }); }

@@ -1,0 +1,20 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-r plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs --private-tmp --private-home
+label: red-gmwkc01
+exitCode: 0
+head: 5ecc114005d4a19516e654a51bd65014e33aef6a
+tree: 6e5f942165e928d616f9d5a1d582ddc0f716c5d4
+dirty: true
+--- stdout ---
+✖ plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs (879.382128ms)
+✖ failing tests:
+✖ plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs (879.382128ms)
+FAIL GMWKC01 NEVER_LIFTABLE_KERNEL_PATHS is transitively closed under first-party relative imports: AssertionError [ERR_ASSERTION]: NEVER_LIFTABLE_KERNEL_PATHS is not transitively closed (4 violation(s)):
+PASS GMWKC09 a computed dynamic-import site is ONE site whose every alternative is walked (in-memory fixtures + the live toolchain-preflight entry)
+PASS GMWKC06 generated consumer adapter's declared edge names its actual plugin dispatcher
+ℹ tests 1
+ℹ pass 0
+ℹ fail 1
+ℹ skipped 0
+exit 1
+
+--- stderr ---

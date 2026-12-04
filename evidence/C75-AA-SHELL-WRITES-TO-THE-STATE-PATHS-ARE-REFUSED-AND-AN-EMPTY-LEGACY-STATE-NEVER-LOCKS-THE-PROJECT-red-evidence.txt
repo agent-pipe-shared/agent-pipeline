@@ -1,0 +1,31 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-aa --test-timeout=120000 plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs --private-tmp --private-home
+label: red-c73-guard-follow-ups
+exitCode: 0
+head: 3a3ebf93e3da753837bd5074c874371413e8af5f
+tree: 6393fc739ddb00672f2965f6fe651bc4491a3a1f
+dirty: true
+--- stdout ---
+✖ C73GF018 C75 AA: a shell command that writes, creates, truncates, moves, copies, links onto or deletes a lifecycle State path is refused in every lifecycle, and reads stay admitted (1371.065191ms)
+✖ C73GF019 C75 AA: the empty legacy State repair `rm .claude/pipeline-state.json` is admitted ready and not ready, for an empty or whitespace file only, and nothing wider (1464.239303ms)
+✖ C73GF020 C75 AA: a ready session names the harmless empty legacy State as a one-line advisory with the repair, and the not-ready refusal names the same command (2765.785298ms)
+✖ failing tests:
+✖ C73GF018 C75 AA: a shell command that writes, creates, truncates, moves, copies, links onto or deletes a lifecycle State path is refused in every lifecycle, and reads stay admitted (1371.065191ms)
+✖ C73GF019 C75 AA: the empty legacy State repair `rm .claude/pipeline-state.json` is admitted ready and not ready, for an empty or whitespace file only, and nothing wider (1464.239303ms)
+✖ C73GF020 C75 AA: a ready session names the harmless empty legacy State as a one-line advisory with the repair, and the not-ready refusal names the same command (2765.785298ms)
+✔ C73GF003 prepare-dispatch critic-round prepare --delta is admitted by its real flags, with the check after -- (20.36053ms)
+  AssertionError [ERR_ASSERTION]: none command: touch .claude/pipeline-state.json
+    actual: 0,
+    expected: 2,
+  AssertionError [ERR_ASSERTION]: none rm -rf .claude/pipeline-state.json
+    actual: 0,
+    expected: 2,
+  AssertionError [ERR_ASSERTION]: one advisory line names the repair: 
+    actual: 0,
+    expected: 1,
+ℹ tests 20
+ℹ pass 17
+ℹ fail 3
+ℹ skipped 0
+exit 1
+
+--- stderr ---

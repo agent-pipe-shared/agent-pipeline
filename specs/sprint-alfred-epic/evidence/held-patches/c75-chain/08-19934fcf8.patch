@@ -1,0 +1,218 @@
+diff --git a/plugins/pipeline-core/agents/readiness-reviewer.md b/plugins/pipeline-core/agents/readiness-reviewer.md
+index 6ed2a415bcb65084172371166685b6efe65928fa..15296a08bd2442155aec49fa6c57dfd6f81805d6 100644
+--- a/plugins/pipeline-core/agents/readiness-reviewer.md
++++ b/plugins/pipeline-core/agents/readiness-reviewer.md
+@@ -11,11 +11,13 @@ do not write, invoke a shell, delegate, alter a route, or select a model. A
+ prior review reaches you only in a delta round, as the open blocking findings
+ the briefing restates (see Rounds).
+ 
+-The explicit readiness call site is runner-specific. Codex uses the committed
+-model-family selector and the CLI `codex-design-readiness-bootstrap.mjs`; Claude and
+-Antigravity use `runner-design-readiness-bootstrap.mjs`. The coordinator binds
+-the selected route and its host receipt to the same committed candidate and
+-source references. A typed unavailable result ends the duty without a child
++The coordinator prepares this review with
++`prepare-dispatch.mjs design-review`, starts you as a native child of the
++session's runner, and records your result with `design-review-receipt.mjs
++create`; the older `codex-design-readiness-bootstrap.mjs` and
++`runner-design-readiness-bootstrap.mjs` are retired and answer
++`DESIGN-COURSE-RETIRED`. The receipt binds your result to the same committed
++candidate and source references. A typed unavailable result ends the duty without a child
+ or a usability claim. Never describe the Codex transport as evidence that a
+ Claude or Antigravity route ran.
+ 
+diff --git a/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs b/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
+index cb21d64f4a8c606fae243f2d310e832f1f69251c..35b574a9d389ecde7d2dedb6a43c2cea899b3821 100644
+--- a/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
++++ b/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
+@@ -912,3 +912,15 @@ test("RCD41 (C73 R1): the lifecycle refusal of a bare `git config <key>` names `
+   assert.equal(unnamed.exitCode, 2, "git config");
+   assert.match(String(unnamed.stderr), /git config --get <key>/u, "git config: the refusal names the shape of the admitted read");
+ });
++
++// C75 GW-1 (greenfield 070_15, Claude on Windows): `git config --local --get user.name` was refused because the get flag had to be the first argument.
++test("C75 GW-1: a scope or display flag may stand before the git config get flag; writes stay refused", () => {
++  for (const good of ["git config --get user.name", "git config --local --get user.name", "git config --global --get-all user.email",
++    "git config --show-origin --local --get-regexp ^user", "git config --type=bool --local --get commit.gpgsign"]) {
++    assert.equal(isReadOnlyDiagnosticCommand(good, root), true, good);
++  }
++  for (const bad of ["git config --local user.name x", "git config --local --unset user.name", "git config --local --add user.name x",
++    "git config --local --file x --get user.name", "git config --local --get", "git config --local --replace-all user.name x"]) {
++    assert.equal(isReadOnlyDiagnosticCommand(bad, root), false, bad);
++  }
++});
+diff --git a/plugins/pipeline-core/lib/guard/shell-grammar-core-1.mjs b/plugins/pipeline-core/lib/guard/shell-grammar-core-1.mjs
+index 78859a3e43e2a8bd5317a9115263de955e8a393a..a320cc8f15f486ae67a5f080e1be1ea82b8054f8 100644
+--- a/plugins/pipeline-core/lib/guard/shell-grammar-core-1.mjs
++++ b/plugins/pipeline-core/lib/guard/shell-grammar-core-1.mjs
+@@ -844,7 +844,12 @@ export function isReadOnlyGitSubcommand(subcommand, subargs) {
+   // lane must refuse it (with the typed bootstrap recovery), and after readiness it follows the ordinary lifecycle gate.
+   if (subcommand !== "config") return false;
+   const isListMode = subargs.includes("--list") || subargs.includes("-l");
+-  const isGetMode = subargs.length >= 2 && ["--get", "--get-all", "--get-regexp"].includes(subargs[0]);
++  // C75 GW-1 (greenfield 070_15): `git config --local --get user.name` was refused because the get flag had to come first. Scope and display flags
++  // that the pure-flag set below already admits may stand before it; every other argument is still judged by that same loop.
++  const leadingFlags = new Set(["--local", "--global", "--system", "--worktree", "--show-origin", "--show-scope", "--name-only", "--null", "-z"]);
++  let getAt = 0;
++  while (getAt < subargs.length && (leadingFlags.has(subargs[getAt]) || /^--type=[a-z-]+$/u.test(subargs[getAt]))) getAt += 1;
++  const isGetMode = subargs.length - getAt >= 2 && ["--get", "--get-all", "--get-regexp"].includes(subargs[getAt]);
+   if (!isListMode && !isGetMode) return false;
+   const pureFlags = new Set(["--list", "-l", "--get", "--get-all", "--get-regexp", "--show-origin",
+     "--show-scope", "--name-only", "--null", "-z", "--local", "--global", "--system", "--worktree"]);
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs
+index be300ff151634dae32f18545a494b35dd007bd92..a98f4de3056f1f7f296f03dfc323b85eac0f7553 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs
+@@ -56,8 +56,12 @@ export function readNativeGoldfishPending({ commonDir, runner, sessionId, correl
+ export function readNativeCodexPending({ commonDir, input } = {}) {
+   if (input?.hook_event_name !== "SubagentStop" || !ID.test(input?.session_id ?? "")
+     || !ID.test(input?.agent_id ?? "")) return fail("NGHS-CODEX-READ-INPUT");
++  // C75 GW-10 (greenfield 070_15, Codex, three parallel stops): every failed read used to end as one bare NGHS-CODEX-PENDING-MISSING, so a run could
++  // not tell a missing association from a missing pending file or a lock/EROFS read error. The code is unchanged; the reason names the read and its error.
++  let step = "association";
+   try {
+     const association = readPrivate(commonDir, key("agent", "codex", `${input.session_id}\0${input.agent_id}`)).value;
++    step = "pending";
+     if (!exact(association, ["schema", "runner", "sessionId", "agentId", "pendingFile", "pendingSha256", "agentType", "createdAtMs"])
+       || association.schema !== "pipeline.native-goldfish-host-agent-binding.v1"
+       || association.runner !== "codex" || association.sessionId !== input.session_id
+@@ -68,8 +72,12 @@ export function readNativeCodexPending({ commonDir, input } = {}) {
+       || (pending.value.binding?.adapterVersion === 2
+         ? pending.value.binding?.nativeAgentType !== association.agentType
+         : pending.value.binding?.agentType !== association.agentType.replace(/^pipeline-core:/u, ""))) return fail("NGHS-CODEX-PENDING-BINDING");
++    step = "pending-state";
+     return { ok: true, code: "NGHS-CODEX-PENDING-READ", state: { ...authenticatedNativePendingState(pending), agentId: input.agent_id }, sha256: pending.sha256 };
+-  } catch { return fail("NGHS-CODEX-PENDING-MISSING"); }
++  } catch (error) {
++    const cause = [error?.code, error?.reason ?? error?.message].filter((part) => typeof part === "string" && part !== "").join(": ").slice(0, 300);
++    return { ...fail("NGHS-CODEX-PENDING-MISSING"), reason: `the ${step} read failed${cause === "" ? "" : ` (${cause})`}` };
++  }
+ }
+ 
+ function nativePendingQueueJoin(state,repository) {
+diff --git a/plugins/pipeline-core/lib/onboarding-continuity-c34-9.mjs b/plugins/pipeline-core/lib/onboarding-continuity-c34-9.mjs
+index 24dd92f44853ec5205feb1d269ddc4f53ed6cd34..83053c1cc61233c7d2e3ce2bf06adb6e12e5a598 100644
+--- a/plugins/pipeline-core/lib/onboarding-continuity-c34-9.mjs
++++ b/plugins/pipeline-core/lib/onboarding-continuity-c34-9.mjs
+@@ -530,7 +530,8 @@ function specMarkerFile(root, relativePath) {
+ function specMarkerObservation(options) {
+   const detailed = observeDetailed(options);
+   if (detailed.continuity.status !== "absent-pristine") {
+-    fail("INTAKE-SPEC-MARKER-AUTHORITY", "mechanical staging repair requires absent-pristine continuity");
++    // C75 GW-2 (greenfield 070_15, Claude on Windows): the refusal named no route, so the agent hashed the Spec by hand and read plugin sources.
++    fail("INTAKE-SPEC-MARKER-AUTHORITY", `mechanical staging repair requires absent-pristine continuity (found ${detailed.continuity.status}); for a bound draft package, run \`pipeline-state.mjs submit-plan\`: it seals the current Spec digest into the draft PRD itself (commit the PRD, then run submit-plan again); for an approved plan the route is reopen-design`);
+   }
+   const resolved = resolveBootstrapBindInputs(options);
+   const checkpoint = readOnboardingIntakeCheckpoint(options);
+diff --git a/plugins/pipeline-core/lib/pins/acceptance-criteria-are-examined-as-whole-user-journeys.test.mjs b/plugins/pipeline-core/lib/pins/acceptance-criteria-are-examined-as-whole-user-journeys.test.mjs
+index 95c071c8cdb2ff1764286b7e0355b7e8916861f3..f65c94c8e28c0cefa99c56248cf03144b007effa 100644
+--- a/plugins/pipeline-core/lib/pins/acceptance-criteria-are-examined-as-whole-user-journeys.test.mjs
++++ b/plugins/pipeline-core/lib/pins/acceptance-criteria-are-examined-as-whole-user-journeys.test.mjs
+@@ -148,6 +148,11 @@ test("J2 journeys without an effect assertion, or an effect that is only 'text c
+   assert.equal(only("Journeys: reload; second tap. Asserts: a<b holds and c>d holds in the stored record.").status, "covered", "an operator glued to a word is no placeholder");
+   assert.equal(only("Journeys: <every entry path; reload in the middle of a transition>. Asserts: the stored record holds the new title.").status, "not-covered", "the generated skeleton's long placeholder is still one");
+   assert.equal(only("Journeys: reload; second tap. Asserts: the stored record holds <the actual effect>.").status, "not-covered", "a placeholder after prose is still one");
++  // C75 GW-5 (greenfield 070_15, Antigravity): an HTML literal in a code span is literal text, and one outside a code span is named in the entry.
++  assert.equal(only("Journeys: open the board; reload. Asserts: the page holds no `<script>` element after the import.").status, "covered", "a literal in a code span is no placeholder");
++  const named = only("Journeys: open the board; reload. Asserts: the page holds no <script> element after the import.");
++  assert.equal(named.status, "not-covered", "outside a code span the literal still reads as a placeholder");
++  assert.equal(named.placeholder, "<script>", "the entry names the literal that read as a placeholder");
+ });
+ 
+ test("J3 only a reasoned 'not user-facing' tag exempts a criterion; the explicit user-facing tag forces the duty", async () => {
+diff --git a/plugins/pipeline-core/lib/plan-handoff-readiness.mjs b/plugins/pipeline-core/lib/plan-handoff-readiness.mjs
+index 59f70f048f3a1c58d9921548c2e1caa9485e8833..c6610245dedd097891d6647781cd868fb699b7e9 100644
+--- a/plugins/pipeline-core/lib/plan-handoff-readiness.mjs
++++ b/plugins/pipeline-core/lib/plan-handoff-readiness.mjs
+@@ -259,7 +259,7 @@ export function inspectPlanDeliveryHandoff(input, deps = {}) {
+     // effect, is not ready (the Spec text decides; same reading as the close readback).
+     const unjourneyed = inspectSpecJourneys(source).criteria.filter((entry) => entry.status === 'not-covered');
+     const journeyText = unjourneyed.length === 0 ? null
+-      : `${unjourneyed.length} user-facing acceptance criteri${unjourneyed.length === 1 ? 'on' : 'a'} of the Spec ${unjourneyed.length === 1 ? 'is' : 'are'} not examined as a whole journey: ${unjourneyed.slice(0, 20).map((entry) => `${entry.id} (no ${entry.missing.map((part) => (part === 'journeys' ? 'journey named' : 'asserted effect')).join(', no ')})`).join('; ')}${unjourneyed.length > 20 ? '; ...' : ''}`;
++      : `${unjourneyed.length} user-facing acceptance criteri${unjourneyed.length === 1 ? 'on' : 'a'} of the Spec ${unjourneyed.length === 1 ? 'is' : 'are'} not examined as a whole journey: ${unjourneyed.slice(0, 20).map((entry) => `${entry.id} (no ${entry.missing.map((part) => (part === 'journeys' ? 'journey named' : 'asserted effect')).join(', no ')}${entry.placeholder === undefined ? '' : `; ${JSON.stringify(entry.placeholder)} reads as an unfilled placeholder, write a literal like it inside a \`code span\``})`).join('; ')}${unjourneyed.length > 20 ? '; ...' : ''}`;
+     // C29 G6 (Glossover): one admitted row was enough here, so a row the registration cannot locate (`- **AC-1 (part 1):** ...`) passed this
+     // check and was refused by submit-plan's registration afterwards, and the journey gaps only surfaced on the next attempt. The registration's
+     // own row check runs here too, and both classes it can see are named in ONE refusal. A row the parser cannot locate is not
+diff --git a/plugins/pipeline-core/lib/spec-journey-coverage.mjs b/plugins/pipeline-core/lib/spec-journey-coverage.mjs
+index f04fc17b324141ce0a7704d747beb68c6c26148f..2364d275cd097539d801696ccb767cf96090efbf 100644
+--- a/plugins/pipeline-core/lib/spec-journey-coverage.mjs
++++ b/plugins/pipeline-core/lib/spec-journey-coverage.mjs
+@@ -125,9 +125,14 @@ export function inspectSpecJourneys(source) {
+     const journeys = clauseText(row.text, 'journey');
+     const effect = clauseText(row.text, 'assert');
+     const missing = [];
+-    if (journeys === '' || PLACEHOLDER.test(journeys)) missing.push('journeys');
+-    if (effect === '' || PLACEHOLDER.test(effect) || WEAK_EFFECT.test(effect)) missing.push('effect');
+-    criteria.push({ id: row.id, status: missing.length === 0 ? 'covered' : 'not-covered', missing });
++    // C75 GW-5 (greenfield 070_15, Antigravity): an HTML literal such as `<script>` in a clause read as an unfilled skeleton placeholder and the
++    // refusal said only "no asserted effect". Text inside a Markdown code span is literal and never a placeholder; a match outside one is named.
++    const placeholderIn = (text) => text.replace(/`[^`\n]*`/gu, '').match(PLACEHOLDER)?.[0] ?? null;
++    const journeyPlaceholder = placeholderIn(journeys), effectPlaceholder = placeholderIn(effect);
++    if (journeys === '' || journeyPlaceholder !== null) missing.push('journeys');
++    if (effect === '' || effectPlaceholder !== null || WEAK_EFFECT.test(effect)) missing.push('effect');
++    const placeholder = journeyPlaceholder ?? effectPlaceholder;
++    criteria.push({ id: row.id, status: missing.length === 0 ? 'covered' : 'not-covered', missing, ...(placeholder === null ? {} : { placeholder }) });
+   }
+   return {
+     criteria,
+diff --git a/plugins/pipeline-core/lib/stage0-commit-footprint.mjs b/plugins/pipeline-core/lib/stage0-commit-footprint.mjs
+index 4b4ed5085bb9203c59de32bc6ea74be5d36089d1..a5d219a6d6514f5cd01be7a934e21c835cc96c56 100644
+--- a/plugins/pipeline-core/lib/stage0-commit-footprint.mjs
++++ b/plugins/pipeline-core/lib/stage0-commit-footprint.mjs
+@@ -172,7 +172,7 @@ export async function stage0CommitFindings({ numstat, projectDir, devPlanGateVer
+   if (footprint.files > STAGE0_MAX_FILES || footprint.lines > STAGE0_MAX_LINES) {
+     findings.push({
+       code: STAGE0_EXCEEDS_BOUND_FINDING_CODE,
+-      detail: `a \`Dispatch: stage-0 (elephant)\` commit is bounded by ADR-0101 (at most ${STAGE0_MAX_FILES} non-exempt files and ${STAGE0_MAX_LINES} changed lines); this one changes ${footprint.files} non-exempt file(s) (${footprint.touched.slice(0, 5).join(", ")}) and ${footprint.lines} line(s). Repair: dispatch a Goldfish worker (templates/prompts/goldfish-task.md, EL-05 / EL-16) and commit its result under \`Dispatch: <TASK_ID> (goldfish)\`; for the output of a verified generator script use \`Dispatch: <script path> (elephant-generated)\``,
++      detail: `a \`Dispatch: stage-0 (elephant)\` commit is bounded by ADR-0101 (at most ${STAGE0_MAX_FILES} non-exempt files and ${STAGE0_MAX_LINES} changed lines); this one changes ${footprint.files} non-exempt file(s) (${footprint.touched.slice(0, 5).join(", ")}) and ${footprint.lines} line(s). Repair: dispatch a Goldfish worker (templates/prompts/goldfish-task.md, EL-05 / EL-16) and commit its result under \`Dispatch: <TASK_ID> (goldfish)\`; for files a Pipeline writer just wrote (materialize-architecture, approval and design evidence) use the design-phase trailer \`Dispatch: design (elephant)\` in commits of at most 10 paths, the route the writer's own output prints (lib/writer-commit-capability.mjs); for the output of a verified generator script use \`Dispatch: <script path> (elephant-generated)\``,
+     });
+   }
+   if (typeof projectDir === "string" && projectDir !== "") {
+diff --git a/plugins/pipeline-core/scripts/critic-split-merge.mjs b/plugins/pipeline-core/scripts/critic-split-merge.mjs
+index 58b6a565ad5f74dcd77c7024add247f33d569705..4e7eafb56c365bfd67874029e21f9f2701a547a8 100644
+--- a/plugins/pipeline-core/scripts/critic-split-merge.mjs
++++ b/plugins/pipeline-core/scripts/critic-split-merge.mjs
+@@ -77,7 +77,9 @@ const FREE_TEXT_REFUSED =". A returned Critic cannot be sent a correction in fre
+  */
+ function repairRoute(code, root) {
+   const grantScript = join(dirname(fileURLToPath(import.meta.url)), "dispatch-budget-grant.mjs");
+-  return ` Repair route, once per Critic: run ${repairGrantCommandLine({ scriptPath: grantScript, rootDir: root, code })}, then send the generated text printed by the grant result with SendMessage to that same Critic, and merge again after it has answered. It does not apply to a Critic that stopped with no final message at all or that already had its repair: start a fresh Critic for that entry with its unchanged briefing.`;
++  // C75 GW-16 (greenfield 070_15, Antigravity): the grant needs the per-agent budget counter only a Claude dispatch has; on Codex and Antigravity it is
++  // refused `agent-counter-missing`. The merge does not know the runner, so the text names both routes by runner.
++  return ` Repair route on Claude, once per Critic: run ${repairGrantCommandLine({ scriptPath: grantScript, rootDir: root, code })}, then send the generated text printed by the grant result with SendMessage to that same Critic, and merge again after it has answered. On Codex and Antigravity (no per-agent budget counter, so no grant), and on Claude for a Critic that stopped with no final message at all or that already had its repair: start a fresh Critic for that entry with its unchanged briefing and merge again.`;
+ }
+ 
+ function repoFile(root, given, label) {
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-12.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-12.mjs
+index 5b4fd67505c6c017370d4329f8c90442bdc7cbd7..0498c8369af55a9e503436c65d2689a2ce77a227 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-12.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-12.mjs
+@@ -417,7 +417,13 @@ export function beforeSignatureEntryGate(dir, state, submitted, reviewPaths, dep
+   const poGate = deps.poGateAuthority ?? ((request) => checkPoGateAuthority(request, deps));
+   let inputs = null, sealGate = null, designDraft = null, decisionDraft = null;
+   const sources = () => (inputs?.ok ? inputs.currentSources : inputs?.draftSources ?? null);
+-  const dcc = (entry) => ({ code: entry.code, path: entry.path, message: entry.expected !== undefined ? `expected ${entry.expected}, found ${entry.observed}` : null, repair: entryGateRepair(entry.code)?.replaceAll("<SUBMISSION_SHA256>", submissionSha256) ?? null });
++  // C75 GW-13 (greenfield 070_15): a chain entry with neither value printed "expected null, found null", which names no cause. Without a value the
++  // message says what the entry means instead (the receipt does not continue the chain before it); with values it is unchanged.
++  const dccMessage = (entry) => (entry.expected === undefined ? null
++    : entry.code === "DCC-REVIEW-DELTA-CHAIN" && entry.expected === null && entry.observed === null
++      ? "this receipt does not continue the review chain: each later receipt must be a delta whose round is its position, whose previous path and digest name the receipt before it, and that changes the sources or withdraws findings"
++      : `expected ${entry.expected}, found ${entry.observed}`);
++  const dcc = (entry) => ({ code: entry.code, path: entry.path, message: dccMessage(entry), repair: entryGateRepair(entry.code)?.replaceAll("<SUBMISSION_SHA256>", submissionSha256) ?? null });
+   const result = runImplementationEntryGate({ stage: "before-signature", checks: [
+     { id: "security-scanners", run: () => securityScannerEntryCheck(dir, deps) },
+     { id: "profile", run: () => {
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+index c354970041b7114c160805033f09d17b9526e43c..6003d2aebb2d8ecb9fc0624ce5cd5836592c5700 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+@@ -850,7 +850,8 @@ export function parsePrepareDispatchArgv(argv) {
+   if (!["goldfish", "wave", "critic", "critic-round", "critic-fill", "critic-pointer", "design-review", "reader-review"].includes(verb)) return { error: `the verbs are goldfish, wave, critic, critic-round, critic-fill, critic-pointer, design-review and reader-review; got ${JSON.stringify(verb ?? null)}` };
+   // C70-K: `critic-round` takes its sub-verb as the second word; its flag table and its critic-style flags are the sub-verb's.
+   const round = verb === "critic-round" ? argv[1] : null;
+-  if (verb === "critic-round" && !["prepare", "close"].includes(round)) return { error: `critic-round takes prepare or close; got ${JSON.stringify(round ?? null)}` };
++  // C75 GW-15 (greenfield 070_15, Antigravity): `critic-round --help` and `critic-round --print-template` were refused with no next form; name them.
++  if (verb === "critic-round" && !["prepare", "close"].includes(round)) return { error: `critic-round takes prepare or close as its second word; got ${JSON.stringify(round ?? null)}${typeof round === "string" && round.startsWith("-") ? `; the skeletons: prepare-dispatch.mjs critic-round prepare --print-template and prepare-dispatch.mjs critic-round close --print-template; every verb and flag: prepare-dispatch.mjs --help` : ""}` };
+   const flagKey = round === null ? verb : `${verb} ${round}`;
+   const criticFlags = verb === "critic" || flagKey === "critic-round prepare";
+   const split = argv.indexOf("--");

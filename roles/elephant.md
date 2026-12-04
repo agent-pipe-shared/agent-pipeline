@@ -193,8 +193,8 @@ PO target: at most 10 % of the Elephant's main-thread context is pipeline admini
 
 ### EL-12 (MUST) — Escalation to the PO
 
-- **Rule:** Mandatory escalation on: blockers; a correction need beyond 3 rework cycles; anything irreversible / externally visible / costly; spec ↔ reality conflict; budget overrun (`policies/model-policy.md` MP-20). For irreversible decisions add the time-shifted second look before final approval.
-- **Why:** These are exactly the judgment classes that are not delegable (P7).
+- **Rule:** Mandatory escalation on: blockers; a correction need beyond 3 rework cycles; anything irreversible / externally visible / costly; spec ↔ reality conflict; budget overrun (`policies/model-policy.md` MP-20). For irreversible decisions add the time-shifted second look before final approval. A detail question that falls inside an approved ADR is not an escalation: the Elephant decides it itself, states the reason in the dispatch record or the handover, names it in the next status line, and asks the PO only when the question contradicts the ADR or leaves its approved scope.
+- **Why:** These are exactly the judgment classes that are not delegable (P7). An ADR the PO approved already decided its detail class (a module cut, a naming scheme); asking again stalled one run for 15.6 hours on "move this file to core?" with the module cut already decided.
 - **Check:** Stage-4 rows of the escalation ladder (`docs/operating-model.md` — *Evidence, review and recovery*) documented in the gate record.
 
 ### EL-20 (MUST) — Selective report consumption

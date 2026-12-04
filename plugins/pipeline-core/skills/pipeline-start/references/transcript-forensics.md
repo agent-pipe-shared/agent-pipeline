@@ -63,8 +63,9 @@ The one sanctioned read-only route (C73 S7), for the current runner and THIS pro
   `--session <id>` it prints a digest of that session: whole-session counts (`recordCount`, `toolCallCount`, `toolsByName`, `refusalsByCode`, first and last time, turn count, child
   sessions with their record counts) and one window of records, `--max-lines` of them (default 200, at most 500) from record number `--from-line` (1-based, over the merged segments in
   their stored order); `window.nextFromLine` says where the next call starts. A record carries only its number, kind, role, time, tool names and refusal codes.
-- The runner is the one the environment names (exactly one of Claude and Codex); `--runner` names it when the environment does not. Antigravity is typed `antigravity-brain-not-listable`:
-  its brain is reached only through `export`, which consumes a single-use host handoff.
+- The runner is the one the environment names; `--runner` names it when the environment does not. Antigravity is listed from the per-user brain (physical `transcript.jsonl` files, newest first, at most 400 examined):
+  a conversation belongs to this project when its transcript names the project root, and a child when a kept conversation's own subagent descriptor names it. The typed answers are
+  `antigravity-brain-not-listable` (the brain directory is unreadable), `no-project-matching-transcript` and `requested-session-unavailable` (a conversation the listing does not hold is never read).
 - A refusal code is counted only in its exact form, paired with its result: the guard's `BLOCKED (<hook>): <CODE>` or a script's typed `refused`/`blocked`/`unavailable` object, in an error
   result (Claude) or a function-call output (Codex). A code in prose, in a document the session loaded, or in a success note is never counted.
 - It takes no `--exclude-session`, binds no identity, writes nothing, returns no content of any other project's session and reads no credentials. (Codex keeps one store for every
@@ -201,6 +202,7 @@ and prints per role (`main`, `goldfish`, `critic`, `readiness`, `unclassified`; 
 face value, anything else is named under `unclassified`) the sessions, steps, tool calls, refusals, tokens and active time, then the refusals by code and
 the completeness with its reasons. Active time is the sum of the gaps of at most 600 s between records of a session (a longer gap is idle or human
 wait); it is not the `netRunMs` of `--timeline`, which needs the full records. A figure the audit digest does not carry is `n/a`, never zero: a Claude
-child session is known by agent type, record count and time span only, and a Codex digest records no role, so its sessions are `unclassified`.
-Antigravity is typed unavailable by the audit route. A PII check scans the finished output for home paths, the account's user name and e-mail
+child session is known by agent type, record count and time span only. A Codex rollout with no parent is `main`; a spawned Codex child is classified by the role its own
+`session_meta` names (face value), and a child naming none stays `unclassified` (`no-agent-type`). An Antigravity run sums the main conversation and its listed children by the
+role of the subagent descriptor; its tokens, steps and active time are `n/a` and the run names `antigravity-child-sessions-not-recorded` as an incompleteness reason. A PII check scans the finished output for home paths, the account's user name and e-mail
 shapes; on a hit nothing is printed and the refusal names the class and the count only.

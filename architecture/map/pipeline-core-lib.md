@@ -146,6 +146,22 @@ publicContracts:
   - plugins/pipeline-core/lib/agy-native-goldfish.mjs
   - plugins/pipeline-core/lib/evidence-carry-forward-reader.mjs
   - plugins/pipeline-core/lib/critic-packet-checkout.mjs
+  - plugins/pipeline-core/lib/run-audit-manifest.mjs
+  - plugins/pipeline-core/lib/audit-store-resolve.mjs
+  - plugins/pipeline-core/lib/feature-close-audit-executor.mjs
+  - plugins/pipeline-core/lib/publication-close-journal-core.mjs
+  - plugins/pipeline-core/lib/onboarding-init-first-form.mjs
+  - plugins/pipeline-core/lib/onboarding-writability-probe.mjs
+  - plugins/pipeline-core/lib/browser-capability-readback.mjs
+  - plugins/pipeline-core/lib/onboarding-consent-scope.mjs
+  - plugins/pipeline-core/lib/design-review-receipt.mjs
+  - plugins/pipeline-core/lib/usage-ledger-core.mjs
+  - plugins/pipeline-core/lib/usage-counting-rule.mjs
+  - plugins/pipeline-core/lib/close-acceptance-record.mjs
+  - plugins/pipeline-core/lib/open-minors.mjs
+  - plugins/pipeline-core/lib/grammar-denials-core.mjs
+  - plugins/pipeline-core/lib/guard-command-grammar-core.mjs
+  - plugins/pipeline-core/lib/protected-test-paths.mjs
 allowedDependencies: []
 authorityEffects:
   - read-write-workspace
@@ -256,6 +272,20 @@ Entry points declared by C72 W6-CB2 (each is imported by hooks, scripts or harne
 - `agy-native-goldfish.mjs`: the native Goldfish model check used by the Antigravity hooks and the record writer.
 - `evidence-carry-forward-reader.mjs`: the carried-forward evidence read used by the push gate and its prepare script.
 - `critic-packet-checkout.mjs`: the one place that writes the ruleset identity order; the briefing script imports it directly because the `critic-briefing-build.mjs` facade loads the governance scope at import, which the briefing `--help` run may not do.
+
+Entry points declared by C75:
+- `run-audit-manifest.mjs`: the run audit manifest export, readback and release facts, used by the audit-bundle and release-preflight scripts (C75 W).
+- `audit-store-resolve.mjs`: the one audit store resolver (flag, machine-plane setting, environment, none) the push init and every post-push step read; its own kernel-safe module (C75 AK2).
+- `feature-close-audit-executor.mjs`, `publication-close-journal-core.mjs`: the kept open items of the audit bundle's build receipt and the private close journal directory they live in, read by the feature close to name the test-first gaps (C75 AJ).
+- `onboarding-init-first-form.mjs`, `onboarding-writability-probe.mjs`: the one prefilled first form and the writability probe of the onboarding driver (C75 X).
+- `browser-capability-readback.mjs`: the browser capability readback the close and the Verify read (C75 L2/Y).
+- `onboarding-consent-scope.mjs`: the one consent scope text and its coverage check, read by onboarding and the Codex dispatch prepare.
+- `design-review-receipt.mjs`: the design-review receipt the plan submission and the receipt script share.
+- `usage-ledger-core.mjs`: the usage-ledger core read by the ledger script, the transcript recovery and the close (no subprocess).
+- `usage-counting-rule.mjs`: the one counting rule (c75-ag-v1) for tool calls, guard refusals, script stops and net time, read by the ledger script and the transcript recovery (C75 AG).
+- `close-acceptance-record.mjs`, `open-minors.mjs`: the acceptance record with its PO triage decisions and the open-minor backlog items, read by the close and the push prepare (C75 AB).
+- `grammar-denials-core.mjs`: the admitted grammar text and its compact card, read by the guard, the briefing builders and the start preflight (C75 AF).
+- `guard-command-grammar-core.mjs`, `protected-test-paths.mjs`: the PowerShell cmdlet classifier and the shell write-target extraction the guard lanes share, including the State path lane (C75 AA).
 
 ## Verification
 - `node --test plugins/pipeline-core/scripts/module-inventory.test.mjs` (module ownership of the map)

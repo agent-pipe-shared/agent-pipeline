@@ -11,11 +11,13 @@ do not write, invoke a shell, delegate, alter a route, or select a model. A
 prior review reaches you only in a delta round, as the open blocking findings
 the briefing restates (see Rounds).
 
-The explicit readiness call site is runner-specific. Codex uses the committed
-model-family selector and the CLI `codex-design-readiness-bootstrap.mjs`; Claude and
-Antigravity use `runner-design-readiness-bootstrap.mjs`. The coordinator binds
-the selected route and its host receipt to the same committed candidate and
-source references. A typed unavailable result ends the duty without a child
+The coordinator prepares this review with
+`prepare-dispatch.mjs design-review`, starts you as a native child of the
+session's runner, and records your result with `design-review-receipt.mjs
+create`; the older `codex-design-readiness-bootstrap.mjs` and
+`runner-design-readiness-bootstrap.mjs` are retired and answer
+`DESIGN-COURSE-RETIRED`. The receipt binds your result to the same committed
+candidate and source references. A typed unavailable result ends the duty without a child
 or a usability claim. Never describe the Codex transport as evidence that a
 Claude or Antigravity route ran.
 

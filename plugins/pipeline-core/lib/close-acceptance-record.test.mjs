@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { refreshOpenChecks } from "./close-acceptance-record.mjs";
+import { openChecksOf, refreshOpenChecks, STANDING_OPEN_CHECK } from "./close-acceptance-record.mjs";
 
 // [wording, where a producer emits it]
 const PRODUCER_WORDINGS = [
@@ -33,4 +33,78 @@ test("C74 W7b CX9: a check that says anything else, or is another kind of check,
   for (const check of KEPT) assert.deepEqual(refreshOpenChecks([check]), { checks: [check], dropped: [] }, check);
   assert.deepEqual(refreshOpenChecks(null), { checks: null, dropped: [] });
   assert.deepEqual(refreshOpenChecks([]), { checks: [], dropped: [] });
+});
+
+// C75 Y (AC-264 is the closest existing accepted criterion; PO tile 2026-12-03): a user-documentation change of a browser product opens the same named browser/device item.
+test("C75 Y: the user-documentation classifier names README files and docs/ except ADRs; the browser-product rule needs a changed user document AND a browser Spec in the project", async () => {
+  const record = await import("./close-acceptance-record.mjs");
+  assert.equal(typeof record.isUserDocumentationPath, "function");
+  assert.equal(typeof record.closeBrowserBasis, "function");
+  assert.deepEqual(record.openChecksOf([], { browserProduct: true, browserCapabilityState: "ready", browserEvidenceUnproven: true }).length, 2, "a documentation basis names the item whatever the capability");
+  assert.deepEqual(record.openChecksOf([], { browserProduct: true, browserCapabilityState: "ready" }), [STANDING_OPEN_CHECK], "the Spec basis keeps its ready exemption");
+  for (const path of ["README.md", "README", "README.txt", "readme.md", "docs/usage.md", "docs/guide/start.md", "docs/img/tablet.png", "apps/web/README.md"]) assert.equal(record.isUserDocumentationPath(path), true, path);
+  for (const path of ["src/app.js", "docs/adr/0001-x.md", "docs/adr/sub/y.md", "specs/f/spec.md", "READMEX.md", "docs", "backlog/items/a.md", "", null, 7]) assert.equal(record.isUserDocumentationPath(path), false, String(path));
+  const BROWSER = "| AC-1 | works | browser-e2e |\n", SMOKE = "Verify with command:browser-smoke\n", PLAIN = "| AC-1 | works | unit test |\n";
+  const ask = ({ own = PLAIN, others = {}, paths = ["README.md"], list } = {}) => record.closeBrowserBasis({
+    featureId: "own-feature", readSpec: (id) => (id === "own-feature" ? own : others[id] ?? PLAIN), listFeatures: () => list ?? ["own-feature", ...Object.keys(others)], changedPaths: () => paths,
+  });
+  assert.equal(ask({ own: BROWSER, paths: [] }), "spec", "the own Spec alone decides as before, whatever changed");
+  assert.equal(ask({ own: SMOKE, paths: ["src/a.js"] }), "spec");
+  assert.equal(ask({ others: { earlier: BROWSER } }), "documentation", "an earlier Spec of the project plus a user document");
+  assert.equal(ask({ others: { earlier: SMOKE }, paths: ["docs/usage.md"] }), "documentation");
+  assert.equal(ask({ others: { earlier: BROWSER }, paths: ["src/a.js", "docs/adr/0002-y.md"] }), null, "no user document changed");
+  assert.equal(ask({ others: { earlier: PLAIN } }), null, "no browser Spec anywhere");
+  assert.equal(ask({ others: { earlier: BROWSER }, paths: null }), null);
+  assert.equal(record.closeBrowserBasis({ featureId: "own-feature", readSpec: () => { throw new Error("x"); }, listFeatures: () => ["a"], changedPaths: () => ["README.md"] }), null, "an unreadable Spec is no item");
+  assert.equal(record.closeBrowserBasis({ featureId: "own-feature", readSpec: () => BROWSER, listFeatures: () => { throw new Error("x"); }, changedPaths: () => ["README.md"] }), "spec", "the own Spec needs no listing");
+  assert.equal(record.closeBrowserBasis({ featureId: "own-feature", readSpec: (id) => (id === "own-feature" ? PLAIN : BROWSER), listFeatures: () => { throw new Error("x"); }, changedPaths: () => ["README.md"] }), null, "an unreadable listing is no item");
+});
+
+// C75 L2 R-16 (AC-264 is the closest existing accepted criterion): a browser product without the browser capability never passes its device/browser check silently.
+test("C75 L2 R-16: a browser product whose browser capability is not ready carries a named open check with an owner; a ready one and a non-browser product do not", () => {
+  assert.deepEqual(openChecksOf(["a"]), ["a", STANDING_OPEN_CHECK], "no option: the list is exactly as before");
+  const missing = openChecksOf(["a"], { browserProduct: true, browserCapabilityState: "unavailable", owner: "the PO" });
+  assert.equal(missing.length, 3);
+  assert.match(missing[1], /browser\/device check/u);
+  assert.match(missing[1], /unavailable/u);
+  assert.match(missing[1], /owner: the PO/u);
+  assert.equal(missing[2], STANDING_OPEN_CHECK);
+  assert.match(openChecksOf([], { browserProduct: true })[0], /unobserved.*owner: the product owner/u, "an unobserved capability is named, with the default owner");
+  assert.deepEqual(openChecksOf([], { browserProduct: true, browserCapabilityState: "ready" }), [STANDING_OPEN_CHECK]);
+  assert.deepEqual(openChecksOf([], { browserProduct: false, browserCapabilityState: "unavailable" }), [STANDING_OPEN_CHECK]);
+});
+
+// C75 AB (Claude 070_15 V2; PO tile 2026-12-03; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged): the acceptance decides the findings the agent only proposed.
+const FINDING_ROWS = [{ findingId: "sf-0123456789abcdef", rule: "pipeline-default-dom-sink", path: "src/a.js", reason: "bound parameters", decidedBy: "agent-proposal" }];
+test("C75 AB: the acceptance question lists each proposed security finding (id, rule, file, reason) and says the answer decides it; without one it is unchanged", async () => {
+  const { acceptanceQuestion, ACCEPTANCE_YES_FORMS } = await import("./close-acceptance-record.mjs");
+  const base = { featureId: "feature-abc", candidate: "a".repeat(40), openChecks: [STANDING_OPEN_CHECK] };
+  const plain = acceptanceQuestion(base);
+  assert.equal(acceptanceQuestion({ ...base, proposedFindings: [] }), plain, "no proposed finding: the text of before");
+  const en = acceptanceQuestion({ ...base, proposedFindings: FINDING_ROWS });
+  assert.match(en, /sf-0123456789abcdef \(pipeline-default-dom-sink in src\/a\.js\): bound parameters/u);
+  assert.match(en, /proposed by the agent.*your answer decides/u);
+  const de = acceptanceQuestion({ ...base, form: ACCEPTANCE_YES_FORMS.de, proposedFindings: FINDING_ROWS });
+  assert.match(de, /sf-0123456789abcdef \(pipeline-default-dom-sink in src\/a\.js\): bound parameters/u);
+  assert.match(de, /vom Agenten vorgeschlagen.*Ihre Antwort entscheidet/u);
+});
+
+test("C75 AB: the signing cards say that signing decides the dismissed security findings listed as open checks, and say nothing of it without one", async () => {
+  const { createFeatureAcceptanceRequest, describeFeatureAcceptanceRequest } = await import("./close-acceptance-record.mjs");
+  const dismissal = "dismissed security finding sf-0123456789abcdef (accepted-with-reason): bound parameters";
+  const request = (openChecks) => createFeatureAcceptanceRequest({ featureId: "feature-abc", candidate: { commit: "a".repeat(40), tree: "b".repeat(40) }, criticCourseKey: null, openChecks });
+  const withFinding = request([dismissal, STANDING_OPEN_CHECK]); const without = request([STANDING_OPEN_CHECK]);
+  const card = describeFeatureAcceptanceRequest(withFinding, withFinding.intentSha256).lines;
+  assert.ok(card.some((line) => /signing decides the dismissed security findings listed above/u.test(line) && /agent only proposed/u.test(line)), card.join("\n"));
+  assert.equal(describeFeatureAcceptanceRequest(without, without.intentSha256).lines.some((line) => /dismissed security findings/u.test(line)), false);
+});
+
+test("C75 AB: the decision digest of an acceptance is its proof digest for a signature and a digest of candidate and literal answer for an attribution record", async () => {
+  const { acceptanceDecisionDigest } = await import("./close-acceptance-record.mjs");
+  const proofSha256 = "c".repeat(64);
+  assert.equal(acceptanceDecisionDigest({ basis: "signature", authority: { proofSha256 }, candidate: "a".repeat(40), answer: "x" }), proofSha256);
+  const chat = acceptanceDecisionDigest({ basis: "attribution", candidate: "a".repeat(40), answer: "yes" });
+  assert.match(chat, /^[a-f0-9]{64}$/u);
+  assert.notEqual(chat, acceptanceDecisionDigest({ basis: "attribution", candidate: "a".repeat(40), answer: "yes, accepted" }));
+  assert.equal(acceptanceDecisionDigest({ basis: "signature", authority: null, candidate: "a".repeat(40), answer: "x" }), null);
 });

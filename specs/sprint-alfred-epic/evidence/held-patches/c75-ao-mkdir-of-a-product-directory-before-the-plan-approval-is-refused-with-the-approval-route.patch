@@ -1,0 +1,129 @@
+diff --git a/plugins/pipeline-core/hooks/guard-devplan.test.mjs b/plugins/pipeline-core/hooks/guard-devplan.test.mjs
+index 8b1ec9cc7..a6f955609 100644
+--- a/plugins/pipeline-core/hooks/guard-devplan.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-devplan.test.mjs
+@@ -1448,6 +1448,54 @@ for (const [lifecycle, state] of [["draft", UNAPPROVED_STATE], ["approved", APPR
+   verifyAE("C75-AE draft lifecycle still admits `touch scratch/probe.txt`", scratch.exitCode === ALLOW, `exit ${scratch.exitCode}: ${String(scratch.stderr).slice(0, 200)}`);
+ }
+ 
++// ---- C75 AO (greenfield 070_15 Claude report, PO tile 2026-12-03 evening, follow-up of AE; AC-264 is the closest existing accepted criterion): a bare `mkdir` of a product directory is a write ----
++// `mkdir app/...` was not classified as a write by the shared shell-write extraction, so it slipped through before the plan approval (the Windows run met this lane seven times). Now `mkdir` (with -p, -m MODE) names its
++// directories as write targets: refused in a draft lifecycle with AE's approval route, admitted for scratch/, .claude/ and specs/ (the exempt prefixes) and for every directory once the plan is approved.
++for (const lifecycle of ["draft", "implementation"]) {
++  const dir = freshDir(`c75ao-${lifecycle}`);
++  writeManifest(dir, MANIFEST_BLOCKING);
++  if (lifecycle === "draft") writeState(dir, UNAPPROVED_STATE);
++  else { // the DP06b fixture: an approved design in the implementation phase with its bound design approval
++    writeAuthorityDocs(dir);
++    writeState(dir, v2AuthorityState({ repositoryFingerprint: "7".repeat(64) }));
++    writeAdvisorTransaction(dir);
++  }
++  const ready = { projectDir: dir, requireProjectOnboardingReadyFn: () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }) };
++  const printedBy = (command, tool_name = "Bash") => evaluateLifecycleReadyGuard({ tool_name, tool_input: { command } }, ready);
++  const verifyAO = (id, ok, detail) => {
++    if (checkFilter !== "" && !id.includes(checkFilter)) return;
++    if (ok) { pass++; console.log(`PASS  ${id}`); } else { failures.push(`${id}: ${detail}`); console.log(`FAIL  ${id}`); }
++  };
++  const productMkdirs = [["mkdir app", "app"], ["mkdir -p src/app", "src/app"], ["mkdir -m 755 app", "app"], ["mkdir -p -m 755 src/app", "src/app"], ["mkdir --mode=755 app", "app"], ["mkdir -p app/core app/ui", "app/core"]];
++  for (const [command, target] of productMkdirs) {
++    const printed = printedBy(command);
++    const text = String(printed.stderr);
++    const hit = devPlanShellRefusalHit(command, dir);
++    if (lifecycle === "draft") {
++      verifyAO(`C75-AO draft lifecycle refuses \`${command}\` with the approval route`, printed.exitCode === BLOCK && text.includes("GUARD-DEVPLAN-SHELL") && text.includes("lifecycle is \"draft\"")
++        && /no product files or directories are created before the plan approval/iu.test(text) && /vertical-slice Goldfish builds the scaffold/u.test(text) && /Next action:[^\n]*approve-plan/u.test(text), `exit ${printed.exitCode}: ${text.slice(0, 400)}`);
++      verifyAO(`C75-AO draft lifecycle refusal of \`${command}\` names the directory \`${target}\`, never the mode value`, hit?.verdict === "block" && hit.candidate === target, JSON.stringify(hit)?.slice(0, 300));
++    } else {
++      verifyAO(`C75-AO implementation lifecycle (plan approved, phase set) admits \`${command}\``, printed.exitCode === ALLOW && !text.includes("GUARD-DEVPLAN"), `exit ${printed.exitCode}: ${text.slice(0, 300)}`);
++    }
++  }
++  // The admitted exceptions, in both lifecycles: the always-safe scratch/ and worktree directories, the exempt prefixes, an absolute spelling inside the root, and a chain the grammar admits.
++  for (const command of ["mkdir scratch", "mkdir -p scratch", "mkdir -p scratch/x", "mkdir -m 755 scratch/x", "mkdir -p -m 755 scratch/x/y", "mkdir -p .claude/worktrees/x", "mkdir -p specs/x", "mkdir -p docs/x", `mkdir -p ${dir}/scratch/x`,
++    "mkdir -p scratch/x && ls -la scratch/x"]) {
++    const printed = printedBy(command);
++    verifyAO(`C75-AO ${lifecycle} lifecycle still admits \`${command.replaceAll(dir, "<root>")}\``, printed.exitCode === ALLOW && !String(printed.stderr).includes("GUARD-DEVPLAN"), `exit ${printed.exitCode}: ${String(printed.stderr).slice(0, 300)}`);
++  }
++  // PowerShell: the New-Item directory form was and stays a product write (the classifier names the cmdlet and its path).
++  for (const command of ["New-Item -ItemType Directory -Path app", "New-Item -Path src/app -ItemType Directory -Force"]) {
++    const hit = devPlanShellRefusalHit(command, dir, {}, "PowerShell");
++    if (lifecycle === "draft") {
++      verifyAO(`C75-AO draft lifecycle refuses the PowerShell form \`${command}\``, hit?.verdict === "block" && /lifecycle is "draft"/u.test(String(hit.reason)), JSON.stringify(hit)?.slice(0, 300));
++    } else {
++      verifyAO(`C75-AO implementation lifecycle admits the PowerShell form \`${command}\``, hit === null || hit?.verdict !== "block", JSON.stringify(hit)?.slice(0, 300));
++    }
++  }
++}
++
+ // ---- C71-G (ADR-0119 addendum 2026-11-29, AC-264): the admitted `node scratch/<name>.mjs` is read before it runs and refused when it writes outside scratch/ ----
+ // Measured shape (Windows greenfield 070_12, W1): a scratch script that appends to a product file while no feature was active was admitted.
+ {
+diff --git a/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs b/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
+index d3cd34779..9d2c67e50 100644
+--- a/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
++++ b/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
+@@ -64,7 +64,7 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
+       root,
+       toolName,
+       platform: dependencies.platform ?? process.platform,
+-    })];
++    }), ...mkdirWriteTargets(command, root, dependencies.platform ?? process.platform)];
+     // C72 W2-G1 (C53): a PowerShell write cmdlet is a write on every runner, whichever shell tool carries it (Antigravity and Codex map theirs to `Bash`, and the POSIX
+     // extractor does not know a cmdlet). The shared classifier names every path the cmdlet writes; the refusal names the cmdlet and the path as written (`-WhatIf` is no exemption).
+     const cmdletTargets = classifyPowerShellCmdlets(command, root).filter((hit) => hit.kind === "write").flatMap((hit) => hit.targets.map((target) => ({
+@@ -181,7 +181,9 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
+       });
+     }
+     let advisory = null;
+-    for (const { candidate, lane, forceLifecycleGate = false, note = null, whenPathAdmitted = null } of targets) {
++    for (const { candidate, lane, forceLifecycleGate = false, note = null, whenPathAdmitted = null, directoryCreate = false } of targets) {
++      // C75 AO: the bare root of an exempt prefix (`mkdir scratch`, `mkdir -p scratch`) is the directory the prefix `scratch/` stands for: the decision on `scratch/` is the decision on it.
++      if (directoryCreate && verdictFn({ filePath: `${candidate.replace(/\/+$/u, "")}/`, projectDir: root }).verdict !== "block") continue;
+       // C73 S1b: a script at a product path is project code an agent cannot plant without a feature (ADR-0119 Decision 4, pinned by F23-g); the second look only reaches a script at a path the gate admits.
+       if (whenPathAdmitted !== null) {
+         const own = verdictFn({ filePath: whenPathAdmitted, projectDir: root });
+@@ -658,6 +660,25 @@ function opaquePackageManagerCandidate(words) {
+   return null;
+ }
+ 
++// C75 AO (PO tile 2026-12-03): a bare `mkdir` creates the directories it names, so a product directory before the plan approval is a write like `touch app/x`. Only THIS lane names them: the shared extraction
++// (lib/protected-test-paths.mjs) stays unchanged on purpose, because `mkdir` in its WRITE_EXECUTABLES would also widen that module's unparsed-command fallback (a command that merely names the word beside a protected path).
++// The operands are the non-flag words, `--`-aware; the value of `-m MODE` / `--mode MODE` (`mkdir -m 755 app`) is an option value, never a directory.
++function mkdirWriteTargets(command, root, platform) {
++  const parsed = parseGuardCommand(command, root, { platform });
++  if (parsed.parseStatus !== "accepted") return [];
++  const targets = [];
++  for (const segment of parsed.segments) {
++    if (basename(segment.executable).toLowerCase().replace(/\.exe$/u, "") !== "mkdir") continue;
++    const argv = segment.argv;
++    for (let index = 0; index < argv.length; index += 1) {
++      if (argv[index] === "--") { targets.push(...argv.slice(index + 1).map((candidate) => ({ candidate, lane: "write-command", directoryCreate: true }))); break; }
++      if (argv[index] === "--mode" || /^-[A-Za-z]*m$/u.test(argv[index])) index += 1;
++      else if (!argv[index].startsWith("-")) targets.push({ candidate: argv[index], lane: "write-command", directoryCreate: true });
++    }
++  }
++  return targets;
++}
++
+ function powerShellDevPlanWriteTargets(command, root, extracted) {
+   const parsed = parseGuardCommand(command, root, { platform: "win32" });
+   if (parsed.parseStatus !== "accepted" || parsed.segments.length !== 1) return extracted;
+diff --git a/plugins/pipeline-core/lib/protected-test-paths.test.mjs b/plugins/pipeline-core/lib/protected-test-paths.test.mjs
+index 31a7f9a5f..81a2c88d3 100644
+--- a/plugins/pipeline-core/lib/protected-test-paths.test.mjs
++++ b/plugins/pipeline-core/lib/protected-test-paths.test.mjs
+@@ -575,3 +575,15 @@ test("G24-D3-F1: the shell/candidate path (protectedTestPathShellHit) matches do
+   });
+   assert.equal(neighbour, null);
+ });
++
++// C75 AO (AC-264, PO tile 2026-12-03): the dev-plan shell lane names the directories `mkdir` creates itself (lib/guard/devplan-shell-lane.mjs); the shared extraction does not list `mkdir` as a writer.
++test("C75-AO: a command that only names mkdir beside a protected path it reads is no write (the unparsed fallback does not widen)", () => {
++  for (const command of [
++    "mkdir scratch/x ; rg -n x plugins/pipeline-core/hooks/guard-git.mjs",
++    "echo mkdir ; node --test plugins/pipeline-core/hooks/guard-git.mjs | tail -3",
++    "mkdir scratch/x && node --test plugins/pipeline-core/hooks/guard-git.mjs | tail -3",
++    "rg -n mkdir plugins/pipeline-core/hooks/guard-git.mjs | head -5",
++  ]) {
++    assert.equal(protectedTestPathShellHit({ command, rules: GUARD_RULES, root: "/repo" }), null, command);
++  }
++});

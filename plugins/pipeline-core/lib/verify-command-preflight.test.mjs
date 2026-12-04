@@ -30,10 +30,11 @@ const snapshot = (root) => JSON.stringify(readdirSync(root, { recursive: true })
   try { return [name, readFileSync(join(root, name), "utf8")]; } catch { return [name, null]; }
 }));
 
-test("VCP-01 the existing single-directory refusal is unchanged byte for byte, and files and globs still pass", () => {
+test("VCP-01 the single-directory refusal keeps its text and names the per-test timeout spelling (C75 V, R-10), and files and globs still pass", () => {
   const root = fixture();
   try {
-    const expected = (command, dir) => `Error: --verify-command "${command}" passes a directory to \`node --test\`, which fails on Node 24 ("Cannot find module"). Use a glob or explicit test files instead, e.g. \`node --test "${dir}/**/*.test.mjs"\`.`;
+    // Restated under QG-04 (C75 V, R-10 rest): the first half is the unchanged text; the proposal now also names the same glob with `--test-timeout=120000`, so one hanging test fails fast with its own name.
+    const expected = (command, dir) => `Error: --verify-command "${command}" passes a directory to \`node --test\`, which fails on Node 24 ("Cannot find module"). Use a glob or explicit test files instead, e.g. \`node --test "${dir}/**/*.test.mjs"\`; give the run a per-test timeout so one hanging test fails fast with its own name: \`node --test --test-timeout=120000 "${dir}/**/*.test.mjs"\`.`;
     assert.equal(verifyCommandConfigurationProblem("node --test tests/", root), expected("node --test tests/", "tests"));
     assert.equal(verifyCommandConfigurationProblem("node --test tests", root), expected("node --test tests", "tests"));
     assert.equal(verifyCommandConfigurationProblem('node --test "tests"', root), expected('node --test "tests"', "tests"));
@@ -89,6 +90,8 @@ for (const [id, command, scripts, name] of [
       assert.ok(problem.includes(`package.json script "${name}"`), problem);
       assert.ok(problem.includes(`\`${scripts[name]}\``), problem);
       assert.ok(problem.includes('node --test "tests/**/*.test.mjs"'), problem);
+      // Restated under QG-04 (C75 V, R-10 rest): the proposal of the script repair names the per-test timeout spelling next to the plain glob.
+      assert.ok(problem.includes('node --test --test-timeout=120000 "tests/**/*.test.mjs"'), problem);
       assert.ok(problem.includes("Node 24"), problem);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });

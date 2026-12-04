@@ -413,8 +413,9 @@ test("G20-30: the design approval's signing step names the exact proof path and 
   assert.equal(waited.out.status, "awaiting-signature");
   assert.equal(waited.out.code, "PROOF-WAIT-TIMEOUT");
   assert.equal(waited.out.waitClass, "po-wait", "C29-C9: the CLI result agents and timelines read carries the PO-wait label"); assert.ok(Number.isSafeInteger(waited.out.waitedSeconds) && waited.out.waitedSeconds >= 0);
-  assert.match(waited.out.repair, /sign-intent/u, "the one recovery names the signing command the PO already has, then the same wait again");
-  assert.match(waited.out.repair, /proof-wait\.mjs/u);
+  // C75 R-4 restated in place (PO tile 2026-12-02): the recovery names the signing command the PO already has and ends the polling; no second wait.
+  assert.match(waited.out.repair, /sign-intent/u, "the one recovery names the signing command the PO already has");
+  assert.match(waited.out.repair, /Polling ends after this one timeout/u);
   const refusedPath = waitForProofCli(f.root, "../outside.json", 1);
   assert.equal(refusedPath.status, 2);
   assert.equal(refusedPath.out.code, "PROOF-WAIT-ARGS", "a proof reference outside scratch/ is refused by type");
@@ -888,7 +889,9 @@ test("G20-76: awaitSignatureFields adds --subject after --timeout only when it i
   assert.deepEqual(plain.waitAction.argv.slice(1), ["--root", "/p", "--proof", "scratch/critical-push-proof-0123456789ab.json", "--timeout", "570"], "no subject: the argv is unchanged");
   assert.doesNotMatch(plain.afterSigning, /subject/iu);
   assert.match(plain.afterSigning, /PROOF-WAIT-TIMEOUT only means[\s\S]*never that it happens automatically/u);
-  assert.equal(commandText({ executable: "C:\\Program Files\\nodejs\\node.exe", argv: ["x.mjs"] }, "win32").startsWith("& \""), true, "PowerShell needs the call operator before a quoted executable");
+  // Restated by C75 GW-14 (QG-04, intent kept: PowerShell needs the call operator before a quoted executable): win32 now single-quotes, which C74 W7b AG6a
+  // (no `& "`) already asked of every PowerShell form.
+  assert.equal(commandText({ executable: "C:\\Program Files\\nodejs\\node.exe", argv: ["x.mjs"] }, "win32").startsWith("& 'C:\\Program Files\\nodejs\\node.exe'"), true, "PowerShell needs the call operator before a quoted executable");
   assert.equal(commandText({ executable: "node", argv: ["x.mjs"] }, "win32"), "node x.mjs");
   const bound = awaitSignatureFields({ root: "/p", proofPath: "scratch/critical-push-proof-0123456789ab.json", subjectSha256: subject });
   assert.deepEqual(bound.waitAction.argv.slice(1, 5), ["--root", "/p", "--proof", "scratch/critical-push-proof-0123456789ab.json"], "the first four argv entries keep their place");
@@ -904,13 +907,14 @@ test("C29-C9: the signature wait is silent and its time is PO wait: a timeout do
   const proof = "scratch/critical-push-proof-0123456789ab.json";
   const timeout = waitForSignedProof({ root: "/p", proof, timeoutSeconds: 3, now, pause, observe: () => ({ state: "absent" }) });
   assert.equal(timeout.code, "PROOF-WAIT-TIMEOUT"); assert.equal(timeout.waitClass, PROOF_WAIT_CLASS); assert.equal(PROOF_WAIT_CLASS, "po-wait"); assert.equal(timeout.waitedSeconds, 3);
-  assert.match(timeout.repair, /already has the one signing command[\s\S]*do not repeat it and post no status message[\s\S]*proof-wait\.mjs/u);
+  // C75 R-4 restated in place (PO tile 2026-12-02): after the timeout the polling ends; the repair no longer starts the same wait again.
+  assert.match(timeout.repair, /already has the one signing command[\s\S]*do not repeat it and post no status message[\s\S]*Polling ends after this one timeout/u);
   assert.doesNotMatch(timeout.repair, /ask the PO/u, "a timeout never asks the PO again");
   let seen = 0; clock = 2_000_000;
   const present = waitForSignedProof({ root: "/p", proof, timeoutSeconds: 10, now, pause, observe: () => (++seen > 4 ? { state: "present" } : { state: "absent" }) });
   assert.equal(present.status, "proof-present"); assert.equal(present.waitClass, "po-wait"); assert.equal(present.waitedSeconds, 2);
   const fields = awaitSignatureFields({ root: "/p", proofPath: proof });
-  assert.match(fields.afterSigning, /silently: no status message and no repeated signing command between waits/u);
+  assert.match(fields.afterSigning, /the wait is not started a second time and there is no status message or repeated signing command/u, "C75 R-4: one window, still silent");
   assert.match(fields.afterSigning, /is PO wait, never active agent time/u);
   // C33: the command must reach the PO before the wait starts: the sentence is the last text before the wait and the wait runs as a background
   // call whose exit wakes the next turn; a runner without that wake keeps the in-turn wait. The fragment the callers rewrite stays verbatim.
@@ -918,10 +922,11 @@ test("C29-C9: the signature wait is silent and its time is PO wait: a timeout do
   assert.match(fields.afterSigning, /make the sentence the last text before the wait and start waitAction right after it as a background shell call[\s\S]*once more as the final text of the message[\s\S]*then read the next step from the same inspect readback\. A runner without such a wake/u);
   // C32 (Codex greenfield report): one bounded rule for every gate. The silent repeat has a number of windows and then one line; the instruction,
   // the timeout repair and the push driver's humanGate all carry the same sentence, so they cannot disagree.
-  assert.ok(PROOF_WAIT_MAX_WINDOWS >= 2 && PROOF_WAIT_MAX_WINDOWS <= 6);
+  // C75 R-4 restated in place (PO tile 2026-12-02): polling ends after ONE timeout; the next session or turn checks the proof itself.
+  assert.equal(PROOF_WAIT_MAX_WINDOWS, 1);
   assert.ok(fields.afterSigning.includes(PROOF_WAIT_GIVE_UP), "the instruction names the window limit");
   assert.ok(timeout.repair.includes(PROOF_WAIT_GIVE_UP), "the timeout repair names the same limit");
-  assert.match(PROOF_WAIT_GIVE_UP, new RegExp(`at most ${PROOF_WAIT_MAX_WINDOWS} windows in all.*end the turn with one line`, "u"));
+  assert.match(PROOF_WAIT_GIVE_UP, /Polling ends after this one timeout.*end the turn with one line/u);
 });
 
 test("C29-P2-6: every signing step carries one fixed 'Now from you' sentence naming its one command, handed over once before the wait", () => {
@@ -963,7 +968,7 @@ test("C67 TS2: the signing instruction keeps text first, names the background st
   assert.ok(order < background && background < repeat && repeat < fragment, "text first, then the background start, then the final repeat, then the next-turn readback");
   assert.match(text, /once that call has started, write the same poNow sentence, including its command lines, once more as the final text of the message, with no tool call after it, and end the turn/iu);
   assert.match(text, /only permitted repeat/u, "the second copy is the one permitted repeat");
-  assert.match(text, /no repeated signing command between waits/u, "the silent-wait rule still holds for every later window");
+  assert.match(text, /no status message or repeated signing command/u, "C75 R-4 restated: the silent-wait rule holds for the one window");
   assert.doesNotMatch(text, /end the turn without further text/u, "the old ending contradicts the final repeat");
   assert.ok(text.includes(PROOF_WAIT_GIVE_UP), "the bounded wait stays");
   // The two callers rewrite exactly that fragment, byte for byte.

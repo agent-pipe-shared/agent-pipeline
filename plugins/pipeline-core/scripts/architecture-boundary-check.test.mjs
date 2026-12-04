@@ -2741,7 +2741,17 @@ test("C71E-01 two modules coupled through window.familyStore are unverified, nam
   assert.equal(result.sharedGlobals.length, 1);
   assert.deepEqual(result.sharedGlobals[0], { root: "window", property: "familyStore", writers: ["src/lib/store.js"], readers: ["src/app/ui.js"] });
   assert.equal(exitCodeForBoundaryCheck(result), 0);
+  // C75 L2 R-18: the unconfirmed edge is a named open item (never a block) that says what would confirm it.
+  assert.equal(result.openItems.length, 1);
+  assert.equal(result.openItems[0].kind, "unconfirmed-boundary-edge");
+  assert.equal(result.openItems[0].edge, "window.familyStore");
+  assert.deepEqual(result.openItems[0].writers, ["src/lib/store.js"]);
+  assert.deepEqual(result.openItems[0].readers, ["src/app/ui.js"]);
+  assert.match(result.openItems[0].confirmedBy, /static import/u);
+  assert.match(result.openItems[0].confirmedBy, /contract test/u);
   const run = spawnSync(process.execPath, [SCRIPT, "--root", root], { encoding: "utf8" });
+  assert.match(run.stdout, /open item/u);
+  assert.match(run.stdout, /contract test/u);
   assert.match(run.stdout, /unverified/u);
   assert.match(run.stdout, /window\.familyStore/u);
   assert.match(run.stdout, /src\/lib\/store\.js/u);
@@ -2762,6 +2772,7 @@ test("C71E-03 a property only one module touches, or a write and read in one mod
   const single = checkArchitectureBoundaries({ rootDir: fixture({ files: sharedGlobalFiles("window.a = 1;\n", "window.b = 2;\n") }) });
   assert.equal(single.status, "pass");
   assert.equal(single.sharedGlobals, undefined);
+  assert.equal(single.openItems, undefined, "no unconfirmed edge, no open item");
   const sameModule = checkArchitectureBoundaries({ rootDir: fixture({ files: { "src/app/a.js": "window.x = 1;\n", "src/app/b.js": "const y = window.x;\nexport { y };\n" } }) });
   assert.equal(sameModule.status, "pass");
   const lookalike = checkArchitectureBoundaries({ rootDir: fixture({ files: sharedGlobalFiles("this.window.x = 1;\n", "const y = mywindow.x;\nexport { y };\n") }) });

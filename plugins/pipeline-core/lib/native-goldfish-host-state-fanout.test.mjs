@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { registerTestCaseCompletion } from "./test-case-completion.mjs";
 import { candidateAdvancedDisjointly, itemReservationRepair, NATIVE_TERMINAL_SIBLING_RACES, nativeBoundaryRounds, orderAndCoverAdmittedSlice, retryWhileSessionAuthorityLockHeld } from "./native-goldfish-host-state.mjs";
 import { ITEM_QUEUE_SCHEMA, validateSliceQueue } from "./slice-queue.mjs";
+import * as deadline from "./admission-deadline.mjs";
 
 const BASE = "a".repeat(40);
 const NEXT = "b".repeat(40);
@@ -288,6 +289,43 @@ const cases = [
     assert.match(fault, /siblingDispatchId:siblingId,offendingPaths:shown/u, "the sibling and the paths are typed on the error");
     assert.match(fault, /message:`native-concurrent-foreign-observation sibling \$\{siblingId\} \$\{what\}`/u, "the message names the sibling and the path(s)");
     assert.match(fault, /repair:`/u, "the refusal carries its own repair instead of the registry-wide inspect");
+  } },
+  // C75 AH (AC-264, Claude 070_15 V7): five parallel launches on Windows retried WIN-AUTH-OPEN / WIN-AUTH-CAS in lockstep (25 to 200 ms, no jitter), a window shorter than one
+  // PowerShell start. The wait is wider and jittered per refusal, bounded by the budget, and the final refusal carries how many retries it spent.
+  { id: "NGFO12", name: "C75 AH: a WIN-AUTH-CAS / WIN-AUTH-OPEN race waits with widened, jittered backoff, stays inside the budget and the final refusal carries the retry count", run: () => {
+    for (const reason of ["WIN-AUTH-CAS", "WIN-AUTH-OPEN"]) {
+      const refusal = () => { const e = new Error(reason); e.code = "SDC-AUTHORITY-UNAVAILABLE"; e.reason = reason; throw e; };
+      const waits = random => { const slept = []; assert.throws(() => retryWhileSessionAuthorityLockHeld(refusal, { sleep: ms => slept.push(ms), random }), error => error.reason === reason && error.windowsRetries === 4, `${reason} carries the retry count`); return slept; };
+      const low = waits(() => 0), high = waits(() => 0.999);
+      assert.equal(low.length, 4, "the retry count is unchanged");
+      assert.equal(high.length, 4);
+      low.forEach((ms, i) => { assert.ok(ms >= 50 * 2 ** i, `${reason} wait ${i} (${ms}) starts above half of the widened base`); assert.ok(high[i] > ms, `${reason} wait ${i} depends on the jitter`); });
+      assert.ok(high.reduce((a, b) => a + b, 0) <= 10000, "the total stays inside the default budget");
+      assert.ok(low[3] >= 400, "the last wait is wider than the old 200 ms ceiling");
+      let clock = 0;
+      assert.throws(() => retryWhileSessionAuthorityLockHeld(refusal, { budgetMs: 300, sleep: ms => { clock += ms; }, now: () => clock, random: () => 0.999 }), error => error.reason === reason);
+      assert.ok(clock <= 300, "a wait that would pass the budget is never taken");
+    }
+  } },
+  { id: "NGFO13", name: "C75 AH: the admission deadline counts its checks by class, reports the remaining time, and the slow refusal names the exact heal route", run: () => {
+    try {
+      deadline.clearAdmissionDeadline();
+      assert.equal(deadline.admissionDeadlineRemainingMs(1000), Infinity, "no deadline means no bound to report");
+      deadline.setAdmissionDeadline({ startMs: 1000, budgetMs: 10000 });
+      assert.equal(deadline.admissionDeadlineRemainingMs(2000), 4000, "start + budget - margin - now");
+      deadline.assertAdmissionDeadline(2000);
+      deadline.assertAdmissionDeadline(2000, "registry-read");
+      deadline.assertAdmissionDeadline(2000, "native-observation");
+      assert.throws(() => deadline.assertAdmissionDeadline(10000, "native-observation"), error => {
+        assert.equal(error.code, "GUARD-DISPATCH-SLOW");
+        assert.match(error.reason, /after 9\.0s \(4 checks: registry-read 2, native-observation 2\)/u, "the check classes are named");
+        assert.match(error.reason, /^GUARD-DISPATCH-SLOW: the admission was still reading the session-authority registry after/u, "the pinned phrase is kept");
+        assert.match(error.repair, /session-authority-repair\.mjs inspect --root <root>/u);
+        assert.match(error.repair, /routine-repair\.mjs run heal --root <root> --reason "<why>" --no-goldfish-running/u, "the exact heal command");
+        assert.match(error.repair, /while a Goldfish still runs/u, "the heal precondition is stated");
+        return true;
+      });
+    } finally { deadline.clearAdmissionDeadline(); }
   } },
 ];
 

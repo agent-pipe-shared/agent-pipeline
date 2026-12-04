@@ -20,6 +20,7 @@ import { createDesignApprovalBinding } from "../design-approval-binding.mjs";
 import { DESIGN_REVIEW_MAX_ROUNDS, createDesignReviewReceipt, summarizeDesignReviewReceipt } from "../design-review-receipt.mjs";
 import { canonical } from "../po-approval-proof.mjs";
 import { createReceiptFromDisk } from "../../scripts/design-review-receipt.mjs";
+import { writeCurrentDesignReviewReceipt } from "../design-review-receipt-test-support.mjs";
 import { run, statePath } from "../../scripts/pipeline-state.mjs";
 
 const sha = (text) => createHash("sha256").update(text).digest("hex");
@@ -118,6 +119,8 @@ function submittedRoot(spec, { governed = true, legacySubmission = false, expect
   const plan = `<!-- po-language: en -->\n<!-- technical-spec-sha256: ${sha(spec)} -->\n# PRD\n${FEATURE}\n`;
   writeFileSync(join(root, planPath), plan);
   writeFileSync(join(root, specPath), spec);
+  // C75 Q (GW-12): submit-plan of a feature plan needs a design review receipt over the current PRD and Spec bytes, so the later source checks this fixture exercises are reached.
+  writeCurrentDesignReviewReceipt({ root, featureId: FEATURE, prdPath: planPath, specPath });
   const evidence = { schema: "pipeline.po-gate-authority-evidence.v1", humanFacing: "en", sourceSha256: "1".repeat(64), runtimeSha256: "2".repeat(64), receiptSha256: "3".repeat(64), repositoryFingerprint: "4".repeat(64) };
   const continuity = { schema: "pipeline.continuity.v0", featureId: FEATURE, revision: 0, runtime: { humanFacingLanguage: "en", activeDuty: "Coordinator", sessionCleanup: null },
     authority: { prd: { path: planPath, sha256: sha(plan) }, spec: { path: specPath, sha256: sha(spec) }, result: null },

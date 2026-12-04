@@ -1,0 +1,353 @@
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state-part-3.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state-part-3.mjs
+index 567ddf659faa13c8cfb18d0ef37bce11dc57d6cb..d2664a9230b5e0d604d9233c780b9d1b38e3b2f6 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state-part-3.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state-part-3.mjs
+@@ -5,8 +5,11 @@ import { nativeManagedDigest, nativeManagedFault, nativeManagedCurrentOwner, rea
+ import { withSessionAuthorityBoundary, refreshSourceOwnedDispatchAuthorityMember, inspectSourceOwnedSessionAuthorityProducerRecord, inspectSourceOwnedSessionAuthorityMemberRecord, healSessionAuthorityDrift } from "./session-authority-registry.mjs";
+ import { planSettledPending } from "./settled-pending-plan.mjs";
+ import { inspectSignedDescriptorCustodyRepository } from "./worktree-lifecycle.mjs";
+-import { mkdirSync, realpathSync, renameSync } from "node:fs";
++import { mkdirSync, realpathSync, renameSync, lstatSync, readFileSync } from "node:fs";
++import { spawnSync } from "node:child_process";
+ import { dirname, join, resolve } from "node:path";
++import { agyHostGitEnvironment } from "./agy-host-commit-admission.mjs";
++import { isOwnRedEvidencePath } from "./dispatch-briefing-build.mjs";
+ import { createAgyFamilyDispatchAuthorityProducerPort } from "./agy-session-dispatch.mjs";
+ import { readAgyAuthorityInventory } from "./agy-host-observed-store.mjs";
+ import { parseStrictJson } from "./governance-event.mjs";
+@@ -15,10 +18,61 @@ import { isMaintenanceDelivery } from "./native-goldfish-host-return.mjs";
+ import { maintenanceScopeRefusal } from "./maintenance-delivery.mjs";
+ import { sliceQueueLocation, readSliceQueueSource, writeWorkingQueue } from "./slice-queue-location.mjs";
+ import { SLICE_QUEUE_MAX_BYTES, checkCancelClass, validateSliceQueue, normalizeScope, scopesOverlap } from "./slice-queue.mjs";
+-import { isSafeTaskId } from "./dispatch-record.mjs";
++import { DISPATCH_RECORD_SCHEMA, coveringPath, declaredCommits, declaredPaths, isNoDeliveryOutcome, isSafeTaskId, isTerminalOutcome } from "./dispatch-record.mjs";
+ import { fileURLToPath } from "node:url";
+ import { ID, INTEGRATED_ASIDE_SUFFIX, NATIVE_TERMINAL_SIBLING_RACES, SHA, SLICE_QUEUE_SCRIPT, cancelClassArg, cancelClassTeaching, createNativeGoldfishAuthorityProducerPort, deliveryBinding, digest, effectiveNativePendingState, exact, integratedAsideDirectory, nativeAuthorityOwner, nativeAuthorityScan, nativeScopeAmendments, orphanReservationRepair, recoverNativeAuthorityOperation, resolveGovernedItemQueue, retryWhileSessionAuthorityLockHeld, writeExclusive } from "./native-goldfish-host-state-part-1.mjs";
+-import { agyReservationNamesSlice, governedCheckHandles, itemCheckSnapshot, nativeAuthorityScanCurrent, ownerFault, readNativeReservedItemScopes, readOrchestratorCommitIntegratedSlices, readSettledItemSliceIds, reservationFault, sessionAuthorityRegistryAbsent, writeGovernedQueue } from "./native-goldfish-host-state-part-2.mjs";
++import { agyReservationNamesSlice, governedCheckHandles, itemCheckSnapshot, nativeAuthorityScanCurrent, ownerFault, readNativeReservedItemScopes, readOrchestratorCommitIntegratedSlices, readSettledItemSliceIds, reservationFault, scanOrchestratorCommitIntegration, sessionAuthorityRegistryAbsent, writeGovernedQueue } from "./native-goldfish-host-state-part-2.mjs";
++
++// C75 I (T-S7; draft ADR "a wave status derived from commits may release dependent slices"): when the session-authority registry cannot be read (fault classes c to e),
++// the commit evidence still says which slices landed. A slice counts as integrated from it only when ALL of three conditions hold: (1) its check sources and their dependencies are
++// unchanged between the integrating commit and the candidate (and the working tree), (2) a terminal dispatch record of that dispatch covers every path of the integrating commit,
++// (3) the caller marks the result derived (nativeRegistry "unreadable", the label below). This only reads: no member is released, no integration record is written, no reservation is cleared.
++export const DERIVED_DELIVERY_LABEL='delivered (derived from commits)';
++const deriveGit=(root,args)=>spawnSync('git',['--literal-pathspecs','-C',root,...args],{env:agyHostGitEnvironment(),shell:false,timeout:30000,maxBuffer:16*1024*1024,encoding:'utf8'});
++
++/** Condition 1: every check path and dependency is a blob at the integrating commit, and `git diff --quiet` shows no change from it to the candidate or from the candidate to the working tree. Anything else fails closed. */
++function checkerUnchangedSince({root,integrating,candidate,checks}){
++  if(!Array.isArray(checks)||checks.length===0)return false;
++  const paths=[...new Set(checks.flatMap(check=>[check?.path,...(Array.isArray(check?.dependencies)?check.dependencies:[])]))].sort();
++  if(paths.some(path=>typeof path!=='string'||path===''||path.startsWith('-')||path.startsWith(':')||/[\u0000-\u001f]/u.test(path)))return false;
++  const tree=deriveGit(root,['ls-tree','-z',integrating,'--',...paths]);
++  if(tree.error||tree.status!==0)return false;
++  const blobs=new Set(tree.stdout.split('\0').map(row=>/^\d+ blob [0-9a-f]+\t(.+)$/u.exec(row)?.[1]).filter(Boolean));
++  if(paths.some(path=>!blobs.has(path)))return false;
++  return [[integrating,candidate],[candidate]].every(revisions=>{const diff=deriveGit(root,['diff','--quiet',...revisions,'--',...paths]);return !diff.error&&diff.status===0;});
++}
++
++/** Condition 2: the dispatch record of the slice's dispatch is terminal (and an authored delivery), names this commit when it names any, declares its paths, and covers every path the commit changed. */
++function terminalRecordCoversCommit({root,sliceId,commit}){
++  if(!isSafeTaskId(sliceId))return false;
++  let record;
++  try{
++    const path=join(root,'evidence',`dispatch-record-${sliceId}.json`),entry=lstatSync(path);
++    if(!entry.isFile()||entry.isSymbolicLink()||entry.size<1||entry.size>2*1024*1024)return false;
++    record=JSON.parse(readFileSync(path,'utf8'));
++  }catch{return false;}
++  if(record===null||typeof record!=='object'||Array.isArray(record)||(record.taskId!==undefined&&record.taskId!==sliceId))return false;
++  if(!isTerminalOutcome(record.outcome)||isNoDeliveryOutcome(record.outcome)||(record.outcomeClassification!==undefined&&record.outcomeClassification?.kind!=='authored-commit'))return false;
++  const named=declaredCommits(record),declared=declaredPaths(record);
++  if(declared===null||(named!==null&&!named.some(entry=>{const sha=entry.trim().toLowerCase();return sha.length>=7&&(commit.startsWith(sha)||sha.startsWith(commit));})))return false;
++  const changed=deriveGit(root,['show','--no-renames','--name-only','--format=','-z',commit]);
++  if(changed.error||changed.status!==0)return false;
++  const paths=changed.stdout.split('\0').filter(Boolean);
++  // The one path beyond the record's claim a native host commit may carry is the dispatch's own RED evidence file (the verifier's predicate, never a blanket exemption).
++  const ownEvidence=path=>record.schema===DISPATCH_RECORD_SCHEMA&&record.outcomeClassification?.kind==='authored-commit'&&['claude','codex'].includes(record.runner)&&isOwnRedEvidencePath(path,sliceId)&&!declared.includes(path);
++  const claimed=paths.filter(path=>!ownEvidence(path));
++  return claimed.length>0&&claimed.every(path=>coveringPath(path,declared)!==null);
++}
++
++/** The slices the commit evidence integrates under all of conditions 1 and 2 (only direct evidence: a slice superseded without a commit of its own is not derived). Pure read; never throws a git fault, it fails closed. */
++export function deriveCommitIntegratedSlices({repository,governed}){
++  const root=repository.primaryRoot,candidate=repository.candidate.commit;
++  const scan=scanOrchestratorCommitIntegration({root,candidateCommit:candidate,slices:governed.normalized.slices});
++  return [...scan.commits].filter(([sliceId,commit])=>{
++    const row=governed.normalized.slices.find(item=>item.id===sliceId);
++    return Boolean(row)&&checkerUnchangedSince({root,integrating:commit,candidate,checks:row.delivery?.checks})&&terminalRecordCoversCommit({root,sliceId,commit});
++  }).map(([sliceId])=>sliceId);
++}
+ 
+ /** PF-45: cancels a never-started slice of the governed item queue and releases the slices that wait on it.
+  * Never started means no native dispatch state and no unreleased AGY reservation names the slice, and no
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state.mjs
+index 7514ea91be2e49bded6cc1508645e66e41a4b7a6..03d67bb0654783e24b6685456a7e9f367ab94e9e 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state.mjs
+@@ -28,11 +28,11 @@ import { fileURLToPath } from "node:url";
+ import { ID, MAINTENANCE_RED_CHECK_SCRIPT, NATIVE_GOLDFISH_CONFIGURED_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_ITEM_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_SUBAGENT_STOP_COMPLETION_ROUTE, QUEUE_ROW_RETAINED_NOTICE, SHA, SLICE_QUEUE_SCRIPT, admissionDeadlineWindows, admissionMemos, cancelClassArg, cancelClassTeaching, changedItemDependencies, codexBindWindowMs, configuredNativeCodexRoute, continuationPredecessorRefusal, createNativeGoldfishAuthorityProducerPort, deliveryBinding, digest, effectiveNativePendingState, exact, fail, findUnclaimedCodexPending, git, heldDependencyReason, itemNotReadyReason, key, nativeAuthorityOperations, nativeAuthorityOwner, nativeAuthorityScan, nativeConcurrentAuthorities, nativeItemTerminals, nativeStopTimeBudgetFault, nativeStopWaitBudgetMs, recoverNativeAuthorityOperation, resolveGovernedItemQueue, restoreWrittenQueueRows, retainedIntegratedAside, retryWhileSessionAuthorityLockHeld, safeCorrelation, safeRunner, toolFields, validItemCheckpoint, writeExclusive } from "./native-goldfish-host-state-part-1.mjs";
+ import { NATIVE_BOUNDARY_REBIND_LIMIT, NATIVE_INTEGRATION_RETRY_BUDGET_MS, REPAIR_SCRIPT, candidateAdvancedDisjointly, createAdmissionCheckpoint, governedCheckHandles, itemCheckSnapshot, lockHeldStartRepair, memoPerAdmission, mintNativeConcurrentAuthority, nativeAuthorityScanCurrent, nativeBoundaryRounds, nativeItemQualifications, orderAndCoverAdmittedSlice, ownerFault, queueMovedBySiblingOnly, readNativeIntegratedSlices, readOrchestratorCommitIntegratedSlices, readSettledItemSliceIds, reservationFault, rollbackOwnQueueRow, scanOrchestratorCommitIntegration, sessionAuthorityRegistryAbsent, staleApprovalRepair, withCurrentRepositoryBoundary, writeGovernedQueue } from "./native-goldfish-host-state-part-2.mjs";
+ import { lostReleaseHooks } from "./native-goldfish-stop-outcome.mjs";
+-import { inFlightSiblingOwningPath, inspectGovernedItemDeliveryChecks, integrationRefusalRetryClass, retireIntegratedNativePending } from "./native-goldfish-host-state-part-3.mjs";
++import { DERIVED_DELIVERY_LABEL, deriveCommitIntegratedSlices, inFlightSiblingOwningPath, inspectGovernedItemDeliveryChecks, integrationRefusalRetryClass, retireIntegratedNativePending } from "./native-goldfish-host-state-part-3.mjs";
+ 
+ export { HOST_STOP_RESERVE_MS, NATIVE_GOLDFISH_CODEX_PREPARED_START_BINDING_TTL_MS, NATIVE_GOLDFISH_CODEX_START_BINDING_TTL_MS, NATIVE_GOLDFISH_CONFIGURED_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_ITEM_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_PREPARE_FAILURE_SCHEMA, NATIVE_GOLDFISH_STOP_LOCK_WAIT_MS, NATIVE_GOLDFISH_STOP_WAIT_CEILING_MS, NATIVE_GOLDFISH_SUBAGENT_STOP_COMPLETION_ROUTE, NATIVE_TERMINAL_SIBLING_RACES, admissionDeadlineWindows, bindNativeCodexStart, continuationPredecessorRefusal, declaredStopTimeoutMs, createNativeGoldfishAuthorityProducerPort, findUnclaimedCodexPending, heldDependencyReason, hostCommitLanded, nativeGoldfishHostStateInternals, nativePendingBindingSha256, nativeStopWaitBudgetMs, readNativeGoldfishPrepareFailure, recordNativeGoldfishPrepareFailure, resolveGovernedItemQueue, restoreWrittenQueueRows, retryWhileSessionAuthorityLockHeld, sessionAuthorityLockFacts, withNativeStopReadMemo } from "./native-goldfish-host-state-part-1.mjs";
+ export { NATIVE_INTEGRATION_RETRY_BUDGET_MS, candidateAdvancedDisjointly, createAdmissionCheckpoint, importGovernedHandoverQueue, inspectNativeGoldfishItemDelivery, inspectNativeMemberRecords, inspectSourceOwnedNativeConcurrentAuthority, inspectSourceOwnedNativeConfiguredObservation, inspectSourceOwnedNativeConfiguredRoute, isOwnedNativeGoldfishAuthorityProducerPort, itemDeliveryUnobservedLine, itemReservationRepair, memoPerAdmission, nativeBoundaryRounds, orderAndCoverAdmittedSlice, prepareNativeGoldfishAuthorityTerminal, readNativeCodexPending, readNativeGoldfishPending, readNativeIntegratedSlices, readNativeReleasedItemReservations, readNativeReservedItemScopes, readOrchestratorCommitIntegratedSlices, readSettledItemSliceIds, sessionAuthorityRegistryAbsent, settledItemSlices, staleApprovalRepair, withSourceOwnedNativeConcurrentCommit } from "./native-goldfish-host-state-part-2.mjs";
+-export { NATIVE_INTEGRATION_RACE_REFUSALS, amendNativeGoldfishItemWriteScope, cancelUnstartedGovernedItemSlice, inFlightSiblingOwningPath, inspectGovernedItemDeliveryChecks, integrationRefusalRetryClass } from "./native-goldfish-host-state-part-3.mjs";
++export { DERIVED_DELIVERY_LABEL, NATIVE_INTEGRATION_RACE_REFUSALS, amendNativeGoldfishItemWriteScope, cancelUnstartedGovernedItemSlice, inFlightSiblingOwningPath, inspectGovernedItemDeliveryChecks, integrationRefusalRetryClass } from "./native-goldfish-host-state-part-3.mjs";
+ 
+ // Names each held dependency with the cause that actually holds it (Critic F1): only a deliverable,
+ // non-cancelled slice can be released by a "Dispatch: <slice> (goldfish)" commit.
+@@ -47,8 +47,11 @@ export function heldDependencyRepair() {
+ }
+ 
+ // The held-dependency refusal, spelled once for the queue preparation, the launch admission and the read-only check; `queueNotWritten` is the sentence the preparation adds when it refuses before it publishes a row.
+-function heldDependencyRefusal(held, slices, { queueNotWritten = false } = {}) {
+-  return { ...fail("NGHS-ITEM-INTEGRATION-DEPENDENCY-HELD"), reason: `${heldDependencyReason(held, slices)}${queueNotWritten ? "; the queue was not written" : ""}`, repair: heldDependencyRepair() };
++// C75 I (T-S7): `readiness.registryFault` is set when the readiness was derived from commits because the registry could not be read; a dependency still held then also names that registry repair.
++function heldDependencyRefusal(held, slices, { queueNotWritten = false, readiness = null } = {}) {
++  const registry = readiness?.registryFault;
++  return { ...fail("NGHS-ITEM-INTEGRATION-DEPENDENCY-HELD"), reason: `${heldDependencyReason(held, slices)}${queueNotWritten ? "; the queue was not written" : ""}${registry ? "; the session registry could not be read, and these dependencies were not proven from commits" : ""}`,
++    repair: registry ? `${heldDependencyRepair()}. The session registry could not be read (${String(registry.code)}); to read it again: ${registry.repair}` : heldDependencyRepair() };
+ }
+ 
+ /**
+@@ -64,7 +67,7 @@ function governedItemAdmissionRefusal({ named, slices, binding, observeReadiness
+     const readiness = observeReadiness();
+     if (readiness.status === "observed") {
+       const held = item.dependsOn.filter(id => !readiness.integrated.includes(id));
+-      if (held.length > 0) return { refusal: heldDependencyRefusal(held, slices, { queueNotWritten }) };
++      if (held.length > 0) return { refusal: heldDependencyRefusal(held, slices, { queueNotWritten, readiness }) };
+     } else if (unobserved === "refuse") return { refusal: integrationReadinessRefusal(readiness) };
+   }
+   if (item.delivery.baseCommit !== binding.candidateCommit) return { refusal: fail("NGHS-ITEM-BASE-MISMATCH") };
+@@ -583,7 +586,7 @@ export function prepareGovernedItemQueue({root,itemDelivery,candidate,writeScope
+       const dependsOn=raw.slices.find(row=>row.id===itemDelivery.sliceId).dependsOn??[];
+       const readiness=dependsOn.length?observeGovernedItemIntegrationReadiness({root:physical}):null;
+       const held=readiness?.status==='observed'?dependsOn.filter(id=>!readiness.integrated.includes(id)):[];
+-      if(held.length>0){const refusal=heldDependencyRefusal(held,raw.slices,{queueNotWritten:true});return {status:'refused',code:refusal.code,reason:refusal.reason,repair:refusal.repair};}
++      if(held.length>0){const refusal=heldDependencyRefusal(held,raw.slices,{queueNotWritten:true,readiness});return {status:'refused',code:refusal.code,reason:refusal.reason,repair:refusal.repair};}
+       // Approval, requester, candidate and preimage are checked again immediately
+       // before publishing a fresh inode. Existing linked bytes remain unchanged.
+       const after=observeCurrentPlanApprovalForCalibration({rootDir:physical});
+@@ -836,15 +839,24 @@ export function observeGovernedItemIntegrationReadiness({root,admissionDeadline=
+     const repository=inspectSignedDescriptorCustodyRepository(root);
+     // PF-41: a repository whose session-authority registry was never created holds no native
+     // integration record, so commit evidence alone decides; every other registry fault still refuses.
+-    let native,nativeRegistry='read';
++    let native,nativeRegistry='read',registryFault=null;
+     // C19I-W236: the admission's readiness read waits for a sibling launch's registry lock within the admission deadline (only a lock met before the read ran is retried).
+     // C71-Q: the read-only pre-dispatch check (`lockFree`) reads the registry through the lock-free read scope and takes no lock.
+     try{native=lockFree?withSessionAuthorityReadScope({repository},boundary=>readNativeIntegratedSlices({governed,repository,boundary,checkSource:'worktree'}).integrated).result
+       :retryPublishWhileLockHeld(entered=>withSessionAuthorityBoundary({repository},boundary=>{entered.value=true;return readNativeIntegratedSlices({governed,repository,boundary,checkSource:'worktree'}).integrated;}),admissionDeadline,publishRetry);}
+-    catch(error){if(!sessionAuthorityRegistryAbsent(error))throw error;native=[];nativeRegistry='absent';}
+-    const integrated=[...new Set([...native,...readOrchestratorCommitIntegratedSlices({root:repository.primaryRoot,candidateCommit:repository.candidate.commit,slices:governed.normalized.slices})])];
+-    const handle=Object.freeze({});itemReadinessHandles.set(handle,{queueSha256:nativeManagedDigest(governed.queue),integrated,observedAt:Date.now()});
+-    return {status:'observed',code:'SQ-ITEM-INTEGRATION-READBACK',handle,integrated:[...integrated],nativeRegistry};
++    catch(error){
++      if(sessionAuthorityRegistryAbsent(error)){native=[];nativeRegistry='absent';}
++      // C75 I (T-S7): a registry that cannot be read (fault classes c to e; never the lock faults a and b, which wait and retry) is derived from commits under three conditions
++      // (deriveCommitIntegratedSlices). When nothing is proven the original refusal stands unchanged, so the registry repair prompt is kept.
++      else if(derivableRegistryFault(error)){nativeRegistry='unreadable';registryFault=error;}
++      else throw error;
++    }
++    const derived=nativeRegistry==='unreadable'?deriveCommitIntegratedSlices({repository,governed}):[];
++    if(nativeRegistry==='unreadable'&&derived.length===0)throw registryFault;
++    const integrated=nativeRegistry==='unreadable'?[...derived]:[...new Set([...native,...readOrchestratorCommitIntegratedSlices({root:repository.primaryRoot,candidateCommit:repository.candidate.commit,slices:governed.normalized.slices})])];
++    const handle=Object.freeze({});itemReadinessHandles.set(handle,{queueSha256:nativeManagedDigest(governed.queue),integrated,derived,observedAt:Date.now()});
++    return {status:'observed',code:'SQ-ITEM-INTEGRATION-READBACK',handle,integrated:[...integrated],nativeRegistry,
++      ...(derived.length>0?{derived:[...derived],deliveryLabel:DERIVED_DELIVERY_LABEL,registryFault:{code:registryFault.code??'SQ-ITEM-INTEGRATION-READBACK-UNAVAILABLE',reason:registryFault.reason??registryFault.message,repair:typeof registryFault.repair==='string'?registryFault.repair:readinessUnavailableRepair()}}:{})};
+   }catch(error){
+     // C73 G12a (5): a check file that differs from the commit inside the write scope of a dispatch that is still running is that dispatch's own edit, not a weakened checker: name the sibling.
+     const sibling=error?.reason==='item-check-source-not-candidate'&&typeof error.checkPath==='string'?inFlightSiblingOwningPath(root,error.checkPath):null;
+@@ -859,6 +871,19 @@ export function readGovernedItemIntegrationReadiness(handle,queue) {
+   return held&&Date.now()-held.observedAt<10000&&held.queueSha256===nativeManagedDigest(queue)?[...held.integrated]:[];
+ }
+ 
++/** C75 I (T-S7): the slices of that same observation that count as integrated only because they were derived from commits (label DERIVED_DELIVERY_LABEL), under the same freshness rule. */
++export function readGovernedItemDerivedIntegration(handle,queue) {
++  const held=itemReadinessHandles.get(handle);
++  return held&&Date.now()-held.observedAt<10000&&held.queueSha256===nativeManagedDigest(queue)?[...held.derived]:[];
++}
++
++/** C75 I (T-S7): a registry read fault the queue may derive from commits: fault classes c to e of the C73 S7 analysis. A held or dead-owner lock (a, b) waits and retries; the checker-changed, sandbox-blind and admission-deadline refusals keep their own meaning. */
++function derivableRegistryFault(error) {
++  if(error?.code==='SDC-LOCK-HELD'||(error?.code==='SDC-AUTHORITY-UNAVAILABLE'&&error?.reason==='state-push-owner-unavailable'))return false;
++  const text=`${error?.code??''} ${error?.reason??''} ${error?.message??''}`;
++  return !(/item-check|GUARD-DISPATCH-SLOW|admission-deadline/iu.test(text)||SANDBOX_BLIND.test(text));
++}
++
+ // PF-86: the commit-evidence git read needs no registry boundary, so it runs BEFORE the lock and is adopted inside the boundary
+ // only when the queue digest and the candidate commit still match (its validity key); otherwise it is re-read under the boundary.
+ export function prescanCommitIntegratedSlices({repository,governed,read=readOrchestratorCommitIntegratedSlices}){
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs
+index 733f46011094aa40e617231de6cc7ad61e0436c2..da99b9a8509a2b2ca7b83861450fec9f15ff60d4 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs
+@@ -2511,6 +2511,108 @@ const cases = [
+     assert.ok(calls >= 3, `the shared function is defined once and called by the host path and the read-only check (${calls} occurrences)`);
+   } },
+ 
++  // C75 I (T-S7, AC-264 closest accepted criterion; draft ADR "a wave status derived from commits may release dependent slices"): on a registry read fault of classes c to e the
++  // queue still computes the commit evidence and counts a slice as integrated only when the checker is unchanged since the integrating commit, a terminal dispatch record covers
++  // that commit, and the result is marked derived; a derived slice releases its dependents; nothing is written; a class a or b fault still waits.
++  { id: "NGHSZ01", name: "C75 I (T-S7): on an unreadable registry (class c, class d) a slice meeting all three conditions is integrated, labelled derived, releases its dependent, and nothing is written", run: () => {
++    for (const [label, damage] of DERIVED_REGISTRY_DAMAGE) fixture(({ root }) => {
++      const wave = derivedWaveFixture(root), queuePath = queueFile(root), queue = wave.addDependent();
++      damage(wave.repository);
++      const treeBefore = wave.q.tree(), queueBefore = readFileSync(queuePath, "utf8");
++      const observed = wave.observe();
++      assert.equal(observed.status, "observed", `${label}: ${JSON.stringify(observed)}`);
++      assert.equal(observed.nativeRegistry, "unreadable", label);
++      assert.deepEqual(observed.integrated, ["ITEM-AC-1"], label);
++      assert.deepEqual(observed.derived, ["ITEM-AC-1"], `${label}: the derived slices are named apart from the registry-proven ones`);
++      assert.equal(observed.deliveryLabel, "delivered (derived from commits)", label);
++      assert.equal(hostState.DERIVED_DELIVERY_LABEL, "delivered (derived from commits)", "the label is one exported definition");
++      assert.deepEqual(hostState.readGovernedItemDerivedIntegration(observed.handle, queue), ["ITEM-AC-1"], `${label}: the queue projection can tell the derived slice from a registry-proven one`);
++      assert.equal(typeof observed.registryFault?.code, "string", `${label}: the fault that made the read derived travels with the result`);
++      assert.match(observed.registryFault.repair ?? "", /session-authority-repair\.mjs inspect --root/u, `${label}: the registry repair prompt is kept`);
++      assert.equal(readyAndLive({ queue, records: [], live: [], integrationReadiness: observed.handle }).ready.includes("DEPENDENT"), true, `${label}: the derived slice releases its dependent`);
++      assert.deepEqual(wave.q.tree(), treeBefore, `${label}: the derivation only reads (no registry file, record or reservation was written or cleared)`);
++      assert.equal(readFileSync(queuePath, "utf8"), queueBefore, `${label}: the queue is untouched`);
++    });
++  } },
++
++  { id: "NGHSZ02", name: "C75 I (T-S7): the same wave with a readable registry is unchanged (read, no derived marker, no label)", run: () => fixture(({ root }) => {
++    const wave = derivedWaveFixture(root), observed = wave.observe();
++    assert.equal(observed.status, "observed", JSON.stringify(observed));
++    assert.equal(observed.nativeRegistry, "read");
++    assert.deepEqual(observed.integrated, ["ITEM-AC-1"]);
++    assert.equal(observed.derived, undefined, "nothing is derived while the registry reads");
++    assert.equal(observed.deliveryLabel, undefined);
++    assert.equal(observed.registryFault, undefined);
++    assert.deepEqual(hostState.readGovernedItemDerivedIntegration(observed.handle, JSON.parse(readFileSync(queueFile(root), "utf8"))), []);
++    assert.equal(wave.q.inspect("ITEM-AC-2").status, "clear", "the read-only admission releases the dependent exactly as before");
++  }) },
++
++  { id: "NGHSZ03", name: "C75 I (T-S7): each of the three conditions broken alone (checker changed, record missing, unterminal, not covering, other commit, no paths, unparseable) keeps the dependent blocked", run: () => {
++    const broken = [
++      ["the checker changed in a commit after landing", (wave) => { writeFileSync(join(wave.root, "src/change.test.mjs"), "import test from 'node:test';test('weakened checker',()=>{});\n"); wave.git("add", "src/change.test.mjs"); wave.git("commit", "-q", "-m", "weaken the checker"); }],
++      ["the checker edited in the working tree", (wave) => { writeFileSync(join(wave.root, "src/change.test.mjs"), "import test from 'node:test';test('weakened checker',()=>{});\n"); }],
++      ["no dispatch record", (wave) => { rmSync(wave.recordPath); }],
++      ["a record that is not terminal", (wave) => { wave.writeRecord({ ...wave.goodRecord, outcome: "in-progress" }); }],
++      ["a record that does not cover the commit's paths", (wave) => { wave.writeRecord({ ...wave.goodRecord, report: { changedFiles: ["src/other.mjs - not this commit"] } }); }],
++      ["a record that names another commit", (wave) => { wave.writeRecord({ ...wave.goodRecord, commits: ["0".repeat(40)] }); }],
++      ["a record without a machine-readable path list", (wave) => { wave.writeRecord({ ...wave.goodRecord, report: "a bare string" }); }],
++      ["an unparseable record", (wave) => { writeFileSync(wave.recordPath, "{ not json"); }],
++    ];
++    for (const [label, breakIt] of broken) for (const [damageLabel, damage] of DERIVED_REGISTRY_DAMAGE) fixture(({ root }) => {
++      const wave = derivedWaveFixture(root), queue = wave.addDependent();
++      breakIt(wave);
++      damage(wave.repository);
++      const observed = wave.observe(), where = `${label} (${damageLabel})`;
++      assert.equal(observed.nativeRegistry === "unreadable" && observed.integrated?.includes("ITEM-AC-1"), false, `${where}: the slice must not count as integrated: ${JSON.stringify(observed)}`);
++      assert.equal(observed.derived?.includes("ITEM-AC-1") ?? false, false, where);
++      assert.equal(observed.status, "refused", `${where}: nothing is derived, so the registry refusal stands: ${JSON.stringify(observed)}`);
++      assert.match(integrationReadinessRefusal(observed).repair, /session-authority-repair\.mjs inspect --root/u, `${where}: the registry repair prompt is kept`);
++      assert.equal(observed.handle, undefined, `${where}: no readiness handle exists, so nothing can release the dependent`);
++      assert.equal(readyAndLive({ queue, records: [], live: [], integrationReadiness: observed.handle }).ready.includes("DEPENDENT"), false, `${where}: the dependent is not released`);
++    });
++  } },
++
++  { id: "NGHSZ04", name: "C75 I (T-S7): a lock fault (class a live holder, class b dead holder) never derives, even when the three conditions hold", run: () => {
++    for (const kill of [false, true]) fixture(({ root }) => {
++      const wave = derivedWaveFixture(root);
++      const child = holdRegistryLock(root, 8000);
++      try {
++        if (kill) { child.kill("SIGKILL"); sleepMs(300); }
++        const observed = wave.q.runtime.run(() => observeGovernedItemIntegrationReadiness({ root, admissionDeadline: { startMs: Date.now() - 299900, budgetMs: 300000 } }));
++        const where = kill ? "class b (dead holder)" : "class a (live holder)";
++        assert.notEqual(observed.nativeRegistry, "unreadable", `${where}: ${JSON.stringify(observed)}`);
++        assert.equal(observed.derived, undefined, where);
++        if (observed.status === "refused") assert.equal(observed.code, "SDC-LOCK-HELD", `${where}: ${JSON.stringify(observed)}`);
++        if (!kill) assert.equal(observed.status, "refused", `${where}: a live holder waits and retries, it does not derive`);
++      } finally { child.kill("SIGKILL"); }
++    });
++  } },
++
++  { id: "NGHSZ05", name: "C75 I (T-S7): in a mixed wave only the proven slice is integrated; the fault and its repair prompt travel with the result and the unproven slice's dependent stays blocked", run: () => fixture(({ root }) => {
++    const { original, repository, runtime } = d177Setup(root, false);
++    const left = d177Item(runtime, root, original, "LEFT", "change", original.criterionLocator), right = d177Item(runtime, root, original, "RIGHT", "second", original.criterionLocators["AC-2"]);
++    assert.equal(left.prepared.ok && right.prepared.ok, true, JSON.stringify([left.prepared, right.prepared]));
++    const git = (...args) => { const r = spawnSync("git", ["-C", root, ...args], { encoding: "utf8" }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
++    for (const [id, file] of [["LEFT", "change"], ["RIGHT", "second"]]) { writeFileSync(join(root, `src/${file}.mjs`), `delivered by ${id}\n`); git("add", `src/${file}.mjs`); git("commit", "-q", "-m", `delivery ${id}`, "-m", `AI-Assisted: true\nDispatch: ${id} (goldfish)\nCommit-Act: orchestrator`); }
++    writeFileSync(join(root, "evidence/dispatch-record-LEFT.json"), JSON.stringify({ taskId: "LEFT", outcome: "completed", model: "sonnet", rulesetSha: "c".repeat(64), report: { changedFiles: ["src/change.mjs - delivery"] } }));
++    const queuePath = queueFile(root), queue = JSON.parse(readFileSync(queuePath, "utf8"));
++    queue.slices.push({ id: "AFTER-RIGHT", title: "Waits for RIGHT", state: "ready", dependsOn: ["RIGHT"], writeScope: ["src/dependent.mjs"], tier: "implementor", commitMode: "diff-only", loadClass: "light", delivery: { itemId: "AC-3", criteria: ["AC-3"], baseCommit: original.candidate.commit } });
++    writeFileSync(queuePath, JSON.stringify(queue, null, 2) + "\n");
++    writeFileSync(join(repository.commonDir, "agent-pipeline/session-authority/catalogue.json"), "{ not json");
++    const observed = runtime.run(() => observeGovernedItemIntegrationReadiness({ root }));
++    assert.equal(observed.status, "observed", JSON.stringify(observed));
++    assert.deepEqual([observed.nativeRegistry, observed.integrated, observed.derived], ["unreadable", ["LEFT"], ["LEFT"]]);
++    assert.match(observed.registryFault.repair, /session-authority-repair\.mjs inspect --root/u);
++    assert.equal(readyAndLive({ queue, records: [], live: [], integrationReadiness: observed.handle }).ready.includes("AFTER-RIGHT"), false, "RIGHT is not proven, so its dependent stays blocked");
++    const after = (sliceId, itemId, locator, file) => runtime.run(() => hostState.inspectGovernedItemAdmission({ root, candidate: original.candidate, writeScope: [`src/${file}.mjs`],
++      itemDelivery: { schema: "pipeline.item-delivery-briefing.v1", sliceId, itemId, criterionLocator: locator, checks: [{ id: "original-criterion", path: `src/${file}.test.mjs`, dependencies: [`src/${file}.mjs`, `src/${file}.test.mjs`] }] } }));
++    assert.equal(after("LEFT-AFTER", "LEFT", original.criterionLocator, "change").status, "clear", "the read-only admission releases the dependent of the derived slice");
++    const held = after("RIGHT-AFTER", "RIGHT", original.criterionLocators["AC-2"], "second");
++    assert.equal(held.status, "refused", JSON.stringify(held));
++    assert.equal(held.code, "NGHS-ITEM-INTEGRATION-DEPENDENCY-HELD");
++    assert.match(held.repair, /session-authority-repair\.mjs inspect --root/u, "the held dependency also names the registry repair");
++  }) },
++
+ ];
+ 
+ /** C71-Q fixture: an approved item course in a real repository; `prepare` is the host's queue preparation, `inspect` the read-only check, `hostPrepare` the whole launch admission. */
+@@ -2524,7 +2626,7 @@ function governedItemQHarness(root) {
+   const delivery = (sliceId) => ({ schema: "pipeline.item-delivery-briefing.v1", sliceId, itemId: "AC-1", criterionLocator: original.criterionLocator, checks: [{ id: "criterion-one", path: "src/change.test.mjs", dependencies: ["src/change.mjs", "src/change.test.mjs"] }] });
+   const listing = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => entry.isDirectory() ? listing(join(dir, entry.name)).map((name) => `${entry.name}/${name}`) : [`${entry.name}:${statSync(join(dir, entry.name)).size}`]).sort();
+   let launches = 0;
+-  return { original, delivery,
++  return { original, delivery, runtime,
+     tree: () => listing(join(repository.commonDir, "agent-pipeline")),
+     prepare: (sliceId, writeScope = ["src/change.mjs"]) => runtime.run(() => prepareGovernedItemQueue({ root, itemDelivery: delivery(sliceId), candidate: original.candidate, writeScope })),
+     inspect: (sliceId, writeScope = ["src/change.mjs"]) => runtime.run(() => hostState.inspectGovernedItemAdmission({ root, itemDelivery: delivery(sliceId), candidate: original.candidate, writeScope })),
+@@ -2543,6 +2645,49 @@ function governedItemQHarness(root) {
+     } };
+ }
+ 
++const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
++
++/** C75 I fixture: two ways a registry stops reading (the fault classes c and d of the C73 S7 analysis), applied to the repository of a wave fixture. */
++const DERIVED_REGISTRY_DAMAGE = [
++  ["class c: a corrupt catalogue", (repository) => writeFileSync(join(repository.commonDir, "agent-pipeline/session-authority/catalogue.json"), "{ not json")],
++  ["class d: a producer record the catalogue names is missing", (repository) => rmSync(join(repository.commonDir, "agent-pipeline/session-authority/producers/native-goldfish.json"))],
++];
++
++/** C75 I fixture: ITEM-AC-1 landed as an orchestrator commit (`Dispatch: ITEM-AC-1 (goldfish)`) with a terminal dispatch record covering its paths, in a repository whose registry exists; ITEM-AC-2 would depend on it. */
++function derivedWaveFixture(root) {
++  const q = governedItemQHarness(root), repository = inspectSignedDescriptorCustodyRepository(root);
++  assert.equal(initializeSessionAuthorityRegistry({ repository }, createSessionAuthorityParticipantPorts({ repository })).status, "initialized");
++  assert.equal(q.prepare("ITEM-AC-1").status, "required");
++  const git = (...args) => { const run = spawnSync("git", ["-C", root, ...args], { encoding: "utf8" }); assert.equal(run.status, 0, run.stderr); return run.stdout.trim(); };
++  writeFileSync(join(root, "src/change.mjs"), "delivered by ITEM-AC-1\n");
++  git("add", "src/change.mjs"); git("commit", "-q", "-m", "fixture delivery", "-m", "AI-Assisted: true\nDispatch: ITEM-AC-1 (goldfish)\nCommit-Act: orchestrator");
++  const integrating = git("rev-parse", "HEAD"), recordPath = join(root, "evidence/dispatch-record-ITEM-AC-1.json");
++  const goodRecord = { taskId: "ITEM-AC-1", outcome: "completed", model: "sonnet", rulesetSha: "c".repeat(64), commits: [integrating], report: { changedFiles: ["src/change.mjs - fixture delivery"] } };
++  const writeRecord = (value) => writeFileSync(recordPath, JSON.stringify(value));
++  writeRecord(goodRecord);
++  const addDependent = () => {
++    const queuePath = queueFile(root), queue = JSON.parse(readFileSync(queuePath, "utf8"));
++    queue.slices.push({ id: "DEPENDENT", title: "Waiting dependency fixture", state: "ready", dependsOn: ["ITEM-AC-1"], writeScope: ["src/dependent.mjs"], tier: "implementor", commitMode: "diff-only", loadClass: "light", delivery: { itemId: "AC-2", criteria: ["AC-2"], baseCommit: q.original.candidate.commit } });
++    writeFileSync(queuePath, JSON.stringify(queue, null, 2) + "\n");
++    return queue;
++  };
++  return { root, q, repository, git, integrating, recordPath, goodRecord, writeRecord, addDependent, observe: () => q.runtime.run(() => observeGovernedItemIntegrationReadiness({ root })) };
++}
++
++/** C75 I fixture: another process holds the registry lock for `ms` (a live holder; killed with SIGKILL it leaves a lock whose owner is dead). */
++function holdRegistryLock(root, ms) {
++  const marker = join(root, "fixture-host", `held-${Date.now()}`);
++  mkdirSync(join(root, "fixture-host"), { recursive: true });
++  const script = `import {inspectSignedDescriptorCustodyRepository} from ${JSON.stringify(new URL("./worktree-lifecycle.mjs", import.meta.url).href)};`
++    + `import {withSessionAuthorityBoundary} from ${JSON.stringify(new URL("./session-authority-registry.mjs", import.meta.url).href)};`
++    + `import {writeFileSync} from 'node:fs';const repository=inspectSignedDescriptorCustodyRepository(${JSON.stringify(root)});`
++    + `withSessionAuthorityBoundary({repository},()=>{writeFileSync(${JSON.stringify(marker)},'held');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,${ms});});`;
++  const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: "ignore" });
++  const until = Date.now() + 20000; while (!existsSync(marker) && Date.now() < until) sleepMs(25);
++  assert.ok(existsSync(marker), "the sibling took the lock");
++  return child;
++}
++
+ /** G20-65 fixture: real commits of documents; the check is `{id, path, document, dependencies}` over them. */
+ function documentCheckHarness(root){
+   const git=(...args)=>assert.equal(spawnSync('git',['-C',root,'-c','user.name=Fixture','-c','user.email=fixture@example.invalid','-c',`core.hooksPath=${devNull}`,'-c','commit.gpgsign=false',...args]).status,0,args.join(' '));

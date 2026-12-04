@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: SUL-1.0
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +11,11 @@ import { MODULE_SLICE_PROPOSAL_SCHEMA, proposeSlicesFromModules } from "./module
 import { run as runProposal } from "../scripts/module-slice-proposal.mjs";
 import { runCli } from "../scripts/slice-queue.mjs";
 import * as proposalLib from "./module-slice-proposal.mjs";
-import { scopesOverlap } from "./slice-queue.mjs";
+import * as queueLib from "./slice-queue.mjs";
+import { scopesOverlap, validateSliceQueue } from "./slice-queue.mjs";
+
+// Reached through the namespace so a missing export fails the case that states it instead of the whole file at link time.
+const SERIAL_DEPTH_DEFINITION = queueLib.SERIAL_DEPTH_DEFINITION;
 
 const roots = [];
 test.after(() => { for (const dir of roots) rmSync(dir, { recursive: true, force: true }); });
@@ -238,6 +243,41 @@ test("MSP10: the script refuses a plan deeper than the cap with MSP-SERIAL-DEPTH
   assert.match(both.output.reason, /--max-serial-depth <1-16> is invalid \(got "x"\)/u);
   assert.match(both.output.usage, /^usage: module-slice-proposal\.mjs --prd /u);
   assert.match(runProposal([]).output.reason, /^--prd <repository-relative path> is missing$/u);
+  // C75 N1 (T-D1, AC-264 closest accepted criterion; PO tile "serial depth over the cap is approved in chat"): every depth refusal names the ONE approval command (plan digest and depth in it); with the PO's chat approval
+  // of exactly this plan and this depth the proposal goes on; a changed plan or a greater depth is another subject and is refused again with its own command. An explicit cap below the default stays honoured.
+  assert.match(refused.output.planSha256, /^[a-f0-9]{64}$/u);
+  const command = `node <plugin-root>/scripts/slice-queue.mjs approve-serial-depth --plan-sha256 ${refused.output.planSha256} --depth 4 --po-confirmed-in-chat --by "<the name the PO gives>"`;
+  assert.equal(refused.output.approveCommand, command);
+  assert.ok(refused.output.repair.includes(command), "the repair carries the same one command");
+  const raisedBefore = runProposal(["--prd", "specs/prd.md", "--max-serial-depth", "4", "--root", dir]);
+  assert.equal(raisedBefore.output.code, "MSP-SERIAL-DEPTH-PO-REQUIRED");
+  assert.equal(raisedBefore.output.approveCommand, command, "the PO-REQUIRED refusal names the same one command");
+  for (const args of [["init", "-q"], ["config", "user.name", "Fixture"], ["config", "user.email", "fixture@example.invalid"], ["config", "commit.gpgsign", "false"], ["commit", "--allow-empty", "-q", "-m", "fixture"]]) assert.equal(spawnSync("git", ["-C", dir, ...args]).status, 0, args.join(" "));
+  assert.equal(queueLib.recordSerialDepthApproval({ root: dir, planSha256: refused.output.planSha256, depth: 3, by: "Pat" }).code, "SQ-SERIAL-DEPTH-APPROVAL-INPUT", "a depth within the cap needs no approval and is not recorded");
+  assert.equal(runProposal(["--prd", "specs/prd.md", "--root", dir]).exit, 3, "nothing is recorded yet");
+  const recorded = queueLib.recordSerialDepthApproval({ root: dir, planSha256: refused.output.planSha256, depth: 4, by: "Pat" });
+  assert.equal(recorded.ok, true, JSON.stringify(recorded));
+  assert.equal(recorded.approval.mode, "chat-attributed-unattested");
+  assert.equal(recorded.approval.criticalProof, null, "an attribution record, never a proof");
+  const approved = runProposal(["--prd", "specs/prd.md", "--root", dir]);
+  assert.equal(approved.exit, 0, JSON.stringify(approved.output));
+  assert.equal(approved.output.addCommands.length, 4);
+  assert.deepEqual([approved.output.serialDepthApproval.mode, approved.output.serialDepthApproval.approvedBy, approved.output.serialDepthApproval.depth], ["chat-attributed-unattested", "Pat", 4]);
+  assert.equal(runProposal(["--prd", "specs/prd.md", "--max-serial-depth", "4", "--root", dir]).exit, 0, "with the record the larger cap goes on too");
+  assert.equal(runProposal(["--prd", "specs/prd.md", "--max-serial-depth", "2", "--root", dir]).output.code, "MSP-SERIAL-DEPTH-EXCEEDED", "an explicit cap below the default is honoured even with a record");
+  designPrd(dir, [...CHAIN4, { id: "m5", dependencies: ["m4"] }]);
+  const deeper = runProposal(["--prd", "specs/prd.md", "--root", dir]);
+  assert.equal(deeper.exit, 3, "a greater depth makes the record stale");
+  assert.equal(deeper.output.serialDepth, 5);
+  assert.notEqual(deeper.output.planSha256, refused.output.planSha256);
+  assert.match(deeper.output.approveCommand, / --depth 5 /u);
+  designPrd(dir, ["n1", "n2", "n3", "n4"].map((id, index) => ({ id, dependencies: index === 0 ? [] : [`n${index}`] })));
+  const other = runProposal(["--prd", "specs/prd.md", "--root", dir]);
+  assert.equal(other.exit, 3, "another plan of the same depth is not covered");
+  assert.notEqual(other.output.planSha256, refused.output.planSha256);
+  designPrd(dir, CHAIN4);
+  assert.equal(runProposal(["--prd", "specs/prd.md", "--root", dir]).exit, 0, "the original plan is covered again");
+  assert.equal(runProposal(["--prd", "specs/prd.md", "--root", dir, "--done", "m1"]).exit, 0, "a delivered module shrinks the chain below the cap: no approval needed");
   // bundling is the repair the refusal names: the same four modules with overlapping paths are one slice and pass the default cap
   designPrd(dir, CHAIN4.map((entry) => ({ ...entry, ownedPaths: [`src/${entry.id}/**`, "src/shared/**"] })));
   const bundled = runProposal(["--prd", "specs/prd.md", "--root", dir]);
@@ -278,13 +318,16 @@ test("MSP11: the add commands of a bundle build a queue the library accepts with
   assert.deepEqual(derived.writeScope, proposeSlicesFromModules(bundle).slices[0].writeScope, "the first member of a bundle derives the bundle's union scope");
 });
 
-test("MSP12: the three guidance references say that slices writing the same file are one slice, name serialDepth, the cap of 3 and --max-serial-depth", () => {
+// QG-04 restatement (C75 T, PO tile T-D1): the cap is lifted by the PO's chat approval (`slice-queue.mjs approve-serial-depth`), never by `--max-serial-depth` alone;
+// all three references must name the verb and none may keep the flag as the way to raise the cap. The other assertions are unchanged.
+test("MSP12: the three guidance references say that slices writing the same file are one slice, name serialDepth, the cap of 3 and approve-serial-depth (T-D1)", () => {
   for (const name of ["happy-path.md", "design-course.md", "implementation-continuation.md"]) {
     const text = readFileSync(join(import.meta.dirname, "..", "skills", "pipeline-start", "references", name), "utf8").replace(/\s+/gu, " ");
     assert.match(text, /same file are one (?:slice|module)/u, name);
     assert.match(text, /serialDepth/u, name);
     assert.match(text, /cap is 3/u, name);
-    assert.match(text, /--max-serial-depth <n>/u, name);
+    assert.match(text, /approve-serial-depth/u, name);
+    assert.doesNotMatch(text, /rais(?:ed|es)[^.]*with `--max-serial-depth <n>`/u, `${name}: the flag is no longer the documented route to raise the cap`);
     assert.match(text, /provider-before-consumer/u, name);
   }
 });
@@ -496,4 +539,88 @@ test("MDS5: the proposal tool and the briefing reader agree on the cut and on th
   assert.equal(readPrdModules(dir, "specs/no-design.md").code, "ARCHITECTURE-DESIGN-PACKAGE-REQUIRED");
   assert.equal(readPrdModules(dir, "../outside.md").code, "DBG-MODULE-PLAN-UNREADABLE");
   assert.equal(readPrdModules(dir, "specs/absent.md").code, "DBG-MODULE-PLAN-UNREADABLE");
+});
+
+// C75 G R-23 (greenfield 070_15, Codex; AC-264 is the closest accepted criterion, PRD and Spec unchanged): the queue and the architecture proposal counted the chain
+// Storage -> Shopping -> Meals -> App differently. Both call one function, but the queue excludes the slices that are done, while the proposal could not be told which modules
+// are. The definition is stated once (slice-queue-support) and both sides apply it: the proposal takes `doneModules` (script: `--done`), and both refusals carry the text.
+const chainModules = () => CHAIN4.map(({ id, dependencies = [] }) => mod(id, [`src/${id}/**`], dependencies));
+
+test("MSP14: the proposal and the queue count serial depth by one stated definition: done slices are not counted, on either side", () => {
+  assert.equal(typeof SERIAL_DEPTH_DEFINITION, "string");
+  assert.match(SERIAL_DEPTH_DEFINITION, /not done or cancelled/u);
+  assert.match(SERIAL_DEPTH_DEFINITION, /bundle/u);
+  assert.match(SERIAL_DEPTH_DEFINITION, /releases/u);
+  const all = proposeSlicesFromModules(chainModules());
+  assert.equal(all.serialDepth, 4);
+  assert.equal(all.serialDepthDefinition, SERIAL_DEPTH_DEFINITION);
+  const rest = proposeSlicesFromModules(chainModules(), { doneModules: ["m1"] });
+  assert.equal(rest.serialDepth, 3, "a done module no longer serializes anything");
+  assert.deepEqual(rest.criticalPath, ["slice-m2", "slice-m3", "slice-m4"]);
+  assert.equal(proposeSlicesFromModules(chainModules(), { doneModules: ["m1", "m2", "m3", "m4"] }).serialDepth, 0);
+  assert.equal(proposeSlicesFromModules(chainModules(), { doneModules: ["nope"] }).code, "MSP-INPUT");
+  assert.equal(proposeSlicesFromModules(chainModules(), { doneModules: "m1" }).code, "MSP-INPUT");
+  // The queue measures the same chain by the same rule: depth 4 over four open slices, depth 3 once slice-m1 is done.
+  const queuePath = join(tempDir(), "slice-queue.json");
+  for (const [index, { argv }] of all.addCommands.slice(0, 3).entries()) assert.equal(runCli([...argv, "--queue", queuePath, ...(index === 0 ? ["--init-feature", "demo"] : [])]).exit, 0);
+  const refused = runCli([...all.addCommands[3].argv, "--queue", queuePath]);
+  assert.equal(refused.exit, 3, JSON.stringify(refused.output));
+  assert.equal(refused.output.code, "SQ-SERIAL-DEPTH");
+  assert.equal(refused.output.serialDepth, 4);
+  assert.equal(refused.output.serialDepthDefinition, SERIAL_DEPTH_DEFINITION, "the queue refusal states the same definition");
+  const queue = JSON.parse(readFileSync(queuePath, "utf8"));
+  const fourth = { ...structuredClone(queue.slices.at(-1)), id: "slice-m4", title: "Implement module m4", dependsOn: ["slice-m3"], writeScope: ["src/m4/**"] };
+  queue.slices.push(fourth);
+  const depthOf = (options) => validateSliceQueue(queue, options).warnings.find((warning) => warning.code === "SQ-SERIAL-DEPTH")?.serialDepth ?? 0;
+  assert.equal(depthOf({}), 4);
+  assert.equal(depthOf({ terminalIds: ["slice-m1"] }), 0, "with slice-m1 done the queue is back at the cap of 3, exactly the proposal's count over the open modules");
+  const dir = tempDir();
+  designPrd(dir, CHAIN4);
+  const open = runProposal(["--prd", "specs/prd.md", "--root", dir]);
+  assert.equal(open.exit, 3, JSON.stringify(open.output));
+  assert.equal(open.output.code, "MSP-SERIAL-DEPTH-EXCEEDED");
+  assert.equal(open.output.serialDepthDefinition, SERIAL_DEPTH_DEFINITION, "the script refusal states the same definition");
+  const reproposed = runProposal(["--prd", "specs/prd.md", "--done", "m1", "--root", dir]);
+  assert.equal(reproposed.exit, 0, JSON.stringify(reproposed.output));
+  assert.equal(reproposed.output.serialDepth, 3);
+  assert.equal(runProposal(["--prd", "specs/prd.md", "--done", "m9", "--root", dir]).exit, 3, "an unknown done module is refused, never ignored");
+  assert.equal(runProposal(["--prd", "specs/prd.md", "--done", "m1", "--done", "m2", "--root", dir]).exit, 2, "a repeated flag is a usage error");
+});
+
+// C75 G R-19 (greenfield 070_15, Codex; PO tile: early app shell, no own PO gate): the first integrated, testable path appeared after eight implementation jobs.
+// The plan reports the integrating slice (the one slice nothing depends on) and how many open slices precede it beyond the foundation (wave 0); more than one is
+// not a refusal, it is a named notice with the repair, so the check never stops a plan and never asks the PO for anything.
+test("MSP15: the proposal checks that a thin end-to-end shell follows the foundation; a late shell is reported with its repair and never refuses", () => {
+  const late = proposeSlicesFromModules(chainModules());
+  assert.equal(late.earlyShell.applicable, true);
+  assert.equal(late.earlyShell.ok, false);
+  assert.equal(late.earlyShell.shellSlice, "slice-m4");
+  assert.deepEqual(late.earlyShell.foundation, ["slice-m1"]);
+  assert.deepEqual(late.earlyShell.beforeShell, ["slice-m2", "slice-m3"]);
+  assert.match(late.earlyShell.repair, /thin shell/u);
+  assert.match(late.earlyShell.repair, /no PO gate/u);
+  assert.equal(late.ok, true, "the notice never refuses");
+  assert.deepEqual(late.warnings, [], "it is its own field, not a shared-surface warning");
+  const early = proposeSlicesFromModules([mod("base", ["src/base/**"]), mod("meals", ["src/meals/**"], ["base"]), mod("app", ["src/app/**"], ["meals", "base"])]);
+  assert.deepEqual(early.earlyShell, { applicable: true, ok: true, shellSlice: "slice-app", foundation: ["slice-base"], beforeShell: ["slice-meals"] }, "foundation, one module, then the shell");
+  // Not applicable: independent modules, two integrating slices, fewer than three slices.
+  for (const modules of [[mod("a", ["src/a/**"]), mod("b", ["src/b/**"]), mod("c", ["src/c/**"])], [mod("base", ["src/base/**"]), mod("x", ["src/x/**"], ["base"]), mod("y", ["src/y/**"], ["base"])], [mod("a", ["src/a/**"]), mod("b", ["src/b/**"], ["a"])]]) {
+    const proposal = proposeSlicesFromModules(modules);
+    assert.equal(proposal.earlyShell.applicable, false, JSON.stringify(proposal.earlyShell));
+    assert.equal(typeof proposal.earlyShell.reason, "string");
+  }
+  assert.deepEqual(Object.keys(late).slice(-1), ["addCommands"], "the depth and shell fields are printed before the add commands");
+  // The script prints it and keeps exit 0 on a late shell.
+  const dir = tempDir();
+  designPrd(dir, [{ id: "base" }, { id: "left", dependencies: ["base"] }, { id: "right", dependencies: ["base"] }, { id: "top", dependencies: ["left", "right"] }]);
+  const printed = runProposal(["--prd", "specs/prd.md", "--root", dir]);
+  assert.equal(printed.exit, 0, JSON.stringify(printed.output));
+  assert.equal(printed.output.earlyShell.ok, false);
+  assert.equal(printed.output.earlyShell.shellSlice, "slice-top");
+  // The guidance names the rule where the plan is cut.
+  for (const name of ["happy-path.md", "design-course.md"]) {
+    const text = readFileSync(join(import.meta.dirname, "..", "skills", "pipeline-start", "references", name), "utf8").replace(/\s+/gu, " ");
+    assert.match(text, /early shell/u, name);
+    assert.match(text, /earlyShell/u, name);
+  }
 });

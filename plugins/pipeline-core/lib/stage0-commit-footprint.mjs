@@ -172,7 +172,7 @@ export async function stage0CommitFindings({ numstat, projectDir, devPlanGateVer
   if (footprint.files > STAGE0_MAX_FILES || footprint.lines > STAGE0_MAX_LINES) {
     findings.push({
       code: STAGE0_EXCEEDS_BOUND_FINDING_CODE,
-      detail: `a \`Dispatch: stage-0 (elephant)\` commit is bounded by ADR-0101 (at most ${STAGE0_MAX_FILES} non-exempt files and ${STAGE0_MAX_LINES} changed lines); this one changes ${footprint.files} non-exempt file(s) (${footprint.touched.slice(0, 5).join(", ")}) and ${footprint.lines} line(s). Repair: dispatch a Goldfish worker (templates/prompts/goldfish-task.md, EL-05 / EL-16) and commit its result under \`Dispatch: <TASK_ID> (goldfish)\`; for the output of a verified generator script use \`Dispatch: <script path> (elephant-generated)\``,
+      detail: `a \`Dispatch: stage-0 (elephant)\` commit is bounded by ADR-0101 (at most ${STAGE0_MAX_FILES} non-exempt files and ${STAGE0_MAX_LINES} changed lines); this one changes ${footprint.files} non-exempt file(s) (${footprint.touched.slice(0, 5).join(", ")}) and ${footprint.lines} line(s). Repair: dispatch a Goldfish worker (templates/prompts/goldfish-task.md, EL-05 / EL-16) and commit its result under \`Dispatch: <TASK_ID> (goldfish)\`; for files a Pipeline writer just wrote (materialize-architecture, approval and design evidence) use the design-phase trailer \`Dispatch: design (elephant)\` in commits of at most 10 paths, the route the writer's own output prints (lib/writer-commit-capability.mjs); for the output of a verified generator script use \`Dispatch: <script path> (elephant-generated)\``,
     });
   }
   if (typeof projectDir === "string" && projectDir !== "") {

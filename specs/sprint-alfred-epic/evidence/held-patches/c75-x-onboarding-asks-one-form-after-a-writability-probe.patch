@@ -1,0 +1,587 @@
+diff --git a/plugins/pipeline-core/lib/onboarding-init-first-form.mjs b/plugins/pipeline-core/lib/onboarding-init-first-form.mjs
+new file mode 100644
+index 000000000..b766c02d5
+--- /dev/null
++++ b/plugins/pipeline-core/lib/onboarding-init-first-form.mjs
+@@ -0,0 +1,83 @@
++// SPDX-License-Identifier: SUL-1.0
++
++/**
++ * C75 X (R-14 rest, PO tile 2026-12-03): the driver's first round is ONE form. Its consent values, intake answers, approval choice, Git author and
++ * Pipeline actor label come in one question and are recorded in one apply. This module adds what the one form still lacked:
++ *
++ *  - the actor label is part of the form whenever the form is the first round, also when `git config` already resolves the author (the
++ *    author is then not asked again, but the actor label used to be missing and would have needed a later question of its own);
++ *  - `git config` (repository-local first, then global) is shown as a PROPOSAL for the author and the actor label: `reviewedDefaults` entries
++ *    with `requiresConfirmation: true`, mirrored as `proposed` on the matching `fieldsAtOnce` entry. A proposal is never put into the
++ *    command and never recorded unless the human confirms or corrects it (EL-36); `default` stays what it was (null, or "none" for the actor).
++ *
++ * Pure apart from the read-only `git config --get` calls of `proposedGitAuthor`; nothing is written.
++ */
++import { spawnSync } from "node:child_process";
++import { proposedGitAuthor, withAuthorPrefill } from "./project-onboarding-v3-author-identity.mjs";
++
++const ACTOR_INPUT = Object.freeze({ name: "pipelineActorLabel", encoding: "utf8", trim: true, minBytes: 1, maxBytes: 320, singleLine: true, rejectNul: true });
++const PROPOSED_FIELDS = new Set(["gitAuthorName", "gitAuthorEmail", "pipelineActorLabel"]);
++const ACTOR_GUIDANCE_WITH_AUTHOR = "Ask once, together with the Git author, for the Pipeline actor label (or none) that names who performs submit, present, close and push; it is attribution only and never an approval.";
++const ACTOR_GUIDANCE_ALONE = "The Git author is already resolved from git config and is not asked again; ask once, in this same question, for the Pipeline actor label (or none) that names who performs submit, present, close and push; it is attribution only and never an approval.";
++
++/** The first-round form: it asks the approval choice and its command carries `--human-approval`. */
++function approvalArgvIndex(action) {
++  const inputs = action?.inputs;
++  const argv = action?.applyAction?.argv;
++  if (!Array.isArray(inputs) || !Array.isArray(argv)) return -1;
++  return inputs.some((input) => input?.name === "humanApprovalMode") || inputs.some((input) => input?.name === "gitAuthorName") ? argv.indexOf("--human-approval") : -1;
++}
++
++/** Adds the optional actor label (and its `--pipeline-actor <PO_PIPELINE_ACTOR>` operand) to the first-round form once; an author input, where there is one, is its template. */
++export function withPipelineActorAsk(action) {
++  const approvalAt = approvalArgvIndex(action);
++  if (approvalAt < 0 || action.inputs.some((input) => input?.name === "pipelineActorLabel")) return action;
++  const gitInput = action.inputs.find((input) => input?.name === "gitAuthorName");
++  let actorInput = { ...ACTOR_INPUT };
++  if (gitInput) {
++    actorInput = { ...gitInput, name: "pipelineActorLabel" };
++    for (const key of Object.keys(actorInput)) {
++      if (key !== "name" && typeof actorInput[key] === "string") {
++        actorInput[key] = actorInput[key].replaceAll("gitAuthorName", "pipelineActorLabel").replaceAll("--git-author-name", "--pipeline-actor");
++      }
++    }
++    if ("maxBytes" in actorInput) actorInput.maxBytes = 320;
++  }
++  const argv = action.applyAction.argv;
++  return {
++    ...action,
++    inputs: [...action.inputs, actorInput],
++    guidance: `${action.guidance ?? ""} ${gitInput ? ACTOR_GUIDANCE_WITH_AUTHOR : ACTOR_GUIDANCE_ALONE}`,
++    applyAction: { ...action.applyAction, argv: [...argv.slice(0, approvalAt), "--pipeline-actor", "<PO_PIPELINE_ACTOR>", ...argv.slice(approvalAt)] },
++  };
++}
++
++/** Shows what `git config` already holds as proposals to confirm: the author where the form asks it, and the actor label. Idempotent; any other action is returned as it is. */
++export function withProposedAuthorAndActor(action, root, fs = { spawnSync }) {
++  if (approvalArgvIndex(action) < 0) return action;
++  const defaults = action.reviewedDefaults ?? {};
++  let next = action;
++  if (defaults.gitAuthorName === undefined && defaults.gitAuthorEmail === undefined) next = withAuthorPrefill(next, root, fs);
++  if (!next.inputs.some((input) => input?.name === "pipelineActorLabel") || next.reviewedDefaults?.pipelineActorLabel !== undefined) return next;
++  const name = proposedGitAuthor(root, fs).name;
++  if (name === null) return next;
++  return {
++    ...next,
++    reviewedDefaults: { ...(next.reviewedDefaults ?? {}), pipelineActorLabel: { ...name, requiresConfirmation: true } },
++    guidance: `${next.guidance ?? ""} git config holds a name (see reviewedDefaults.pipelineActorLabel): show it as the proposed actor label and use it only after the human confirms or corrects it; without an answer the label stays none.`,
++  };
++}
++
++/** Mirrors each proposal that needs confirmation onto its `fieldsAtOnce` entry as `proposed` (the field's `default` is not changed). Run after `withFieldsAtOnce`. */
++export function withProposalsInFields(action) {
++  if (!Array.isArray(action?.fieldsAtOnce) || action.reviewedDefaults === undefined || action.reviewedDefaults === null) return action;
++  return {
++    ...action,
++    fieldsAtOnce: action.fieldsAtOnce.map((field) => {
++      const proposal = PROPOSED_FIELDS.has(field.name) ? action.reviewedDefaults[field.name] : undefined;
++      return proposal?.requiresConfirmation === true && typeof proposal.value === "string"
++        ? { ...field, proposed: { value: proposal.value, source: proposal.source }, requiresConfirmation: true }
++        : field;
++    }),
++  };
++}
+diff --git a/plugins/pipeline-core/lib/onboarding-writability-probe.mjs b/plugins/pipeline-core/lib/onboarding-writability-probe.mjs
+new file mode 100644
+index 000000000..682ff005a
+--- /dev/null
++++ b/plugins/pipeline-core/lib/onboarding-writability-probe.mjs
+@@ -0,0 +1,99 @@
++// SPDX-License-Identifier: SUL-1.0
++
++/**
++ * C75 X (PO tile 2026-12-03; Codex greenfield: two tool results carried EPERM and the sealing step had to run again over the host).
++ *
++ * Before the onboarding presents its first form to the PO, one probe checks that the folders the installation will write are writable: the
++ * project's `.git` (index, objects, refs), the Pipeline's private state folder under `.git/agent-pipeline` (the registry lives there),
++ * the state folder `project/` and `scratch/`. The probe creates one file named `.pipeline-write-probe-*` in each folder and removes it at
++ * once; it writes nothing else. A refusal with EPERM, EACCES or EROFS is a typed stop that names the cause per path and the repair for
++ * the runner, so no answer the PO gives afterwards is lost to a later EPERM. Every other error (a missing folder, a full disk) adds
++ * nothing: the probe only reports what it can judge. An all-writable probe returns no cause and prints nothing.
++ *
++ * Two deliberate limits. The registry folder `.git/agent-pipeline/session-authority` is not probed itself: the registry rejects an unknown
++ * entry there and a concurrent reader could see the probe file; its parent `.git/agent-pipeline` is the Pipeline's own state folder. And a
++ * host-managed repository keeps `.git` reserved for the host by design (it is read-only on purpose), so only `project/` and `scratch/` are probed there.
++ */
++import { randomBytes } from "node:crypto";
++import { statSync, unlinkSync, writeFileSync } from "node:fs";
++import { join, relative, sep } from "node:path";
++
++export const WRITE_PROBE_PREFIX = ".pipeline-write-probe-";
++export const WRITABILITY_OUTCOME = "writability-required";
++const REFUSED_CODES = new Set(["EPERM", "EACCES", "EROFS"]);
++const MEANING = Object.freeze({
++  EROFS: "the file system is read-only here (a read-only mount, or the runner's read-only view of this folder)",
++  EACCES: "permission denied (the folder's mode or ownership, or the runner's own write permission)",
++  EPERM: "the write is not permitted (the runner's sandbox or a file-system protection)",
++});
++
++function defaultWriteProbe(directory) {
++  const file = join(directory, `${WRITE_PROBE_PREFIX}${process.pid}-${randomBytes(4).toString("hex")}`);
++  writeFileSync(file, "", { flag: "wx", mode: 0o600 });
++  unlinkSync(file);
++}
++
++function directoryExists(path) {
++  try { return statSync(path).isDirectory(); } catch { return false; }
++}
++
++function pathExists(path) {
++  try { statSync(path); return true; } catch { return false; }
++}
++
++/** The folders to probe, in a fixed order, each once: `{ target, dir }`. A folder that does not exist yet is covered by the nearest one the run creates it in. */
++export function writabilityTargets(root, { hostManaged = false, isDir = directoryExists, present = pathExists } = {}) {
++  const list = [];
++  const add = (target, dir) => { if (!list.some((entry) => entry.dir === dir)) list.push({ target, dir }); };
++  const git = join(root, ".git");
++  if (!hostManaged) {
++    if (isDir(git)) {
++      add("git", git);
++      for (const part of ["objects", "refs"]) if (isDir(join(git, part))) add(`git-${part}`, join(git, part));
++      if (isDir(join(git, "agent-pipeline"))) add("registry", join(git, "agent-pipeline"));
++    } else if (!present(git)) {
++      add("git", root);
++    }
++  }
++  if (isDir(join(root, "project"))) add("state", join(root, "project"));
++  add("scratch", isDir(join(root, "scratch")) ? join(root, "scratch") : root);
++  return list;
++}
++
++/** The refusals the probe finds: `[{ target, path (repository-relative), cause, meaning }]`, empty when everything is writable. Never throws. */
++export function probeOnboardingWritability({ root, hostManaged = false, writeProbe = defaultWriteProbe, isDir, present } = {}) {
++  const causes = [];
++  for (const { target, dir } of writabilityTargets(root, { hostManaged, isDir, present })) {
++    try { writeProbe(dir); } catch (error) {
++      const cause = error?.code;
++      if (REFUSED_CODES.has(cause)) causes.push({ target, path: relative(root, dir).split(sep).join("/") || ".", cause, meaning: MEANING[cause] });
++    }
++  }
++  return causes;
++}
++
++const REPAIR = Object.freeze({
++  codex: "Rerun this same command escalated, outside the Codex sandbox, from its first call (the onboarding consent covers the Pipeline's own scripts); a read-only view of these folders is the sandbox's, and the escalated run repairs it. Do not retry inside the sandbox.",
++  claude: "Give Claude Code write permission for the listed paths (add the project folder to the session's permitted write locations, or fix the folder's file mode or ownership), then rerun the same command.",
++  antigravity: "Give the Antigravity workspace write permission for the listed paths (the workspace permission, or fix the folder's file mode or ownership), then rerun the same command.",
++});
++const REPAIR_GENERIC = "Make the listed paths writable for the user that runs the onboarding (file mode, ownership or the runner's permission), then rerun the same command.";
++
++/**
++ * The one typed stop, shaped like the driver's other stops. It takes the place of the first question: `core` is the driver result that would have
++ * presented the form (its steps are kept, its asks are not), and `retryArgv` is the exact command to run again (Codex gets it as the host-boundary action).
++ */
++export function writabilityStop({ core, causes, root, runner = null, schema, retryArgv = null }) {
++  return {
++    schema, runner, root, outcome: WRITABILITY_OUTCOME, stepCap: core.stepCap, stepsExecuted: core.stepsExecuted, steps: core.steps,
++    writability: {
++      causes,
++      repair: REPAIR[runner] ?? REPAIR_GENERIC,
++      guidance: "No question has been asked yet: repair the listed paths first, then rerun the same command. The answers the PO gives after this are not lost to a later EPERM.",
++      ...(runner === "codex" && Array.isArray(retryArgv)
++        ? { retryAction: { kind: "command", executable: process.execPath, argv: retryArgv, mutation: false, requiresConfirmation: false, executionBoundary: "host", expected: { schema } } }
++        : {}),
++    },
++    final: null,
++  };
++}
+diff --git a/plugins/pipeline-core/scripts/onboarding-init.mjs b/plugins/pipeline-core/scripts/onboarding-init.mjs
+index 7a56ddeb9..618081799 100644
+--- a/plugins/pipeline-core/scripts/onboarding-init.mjs
++++ b/plugins/pipeline-core/scripts/onboarding-init.mjs
+@@ -9,6 +9,8 @@ import { join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { printOnboardingInitResult } from "../lib/onboarding-driver-output.mjs";
++import { withPipelineActorAsk, withProposalsInFields, withProposedAuthorAndActor } from "../lib/onboarding-init-first-form.mjs";
++import { probeOnboardingWritability, writabilityStop } from "../lib/onboarding-writability-probe.mjs";
+ import { resolveInitialAnswersState } from "../lib/onboarding-initial-answers-state.mjs";
+ import { heldIdentityChoice, normalizePipelineActorAssignment, writePipelineActorAssignment } from "../lib/pipeline-actor-assignment.mjs";
+ import { narrowOwnNewPrivateState, windowsPrivateStateCause } from "../lib/windows-authority-readiness.mjs";
+@@ -268,36 +270,36 @@ function persistedInitialPushApproval(root, repositoryCapability = "local") {
+     : null;
+ }
+ 
+-function withPipelineActorAsk(action) {
+-  const inputs = action?.inputs;
+-  const argv = action?.applyAction?.argv;
+-  if (!Array.isArray(inputs) || !Array.isArray(argv)) return action;
+-  const gitInput = inputs.find((input) => input?.name === "gitAuthorName");
+-  if (!gitInput || inputs.some((input) => input?.name === "pipelineActorLabel")) return action;
+-  const approvalAt = argv.indexOf("--human-approval");
+-  if (approvalAt < 0) return action;
+-  const actorInput = { ...gitInput, name: "pipelineActorLabel" };
+-  for (const key of Object.keys(actorInput)) {
+-    if (key !== "name" && typeof actorInput[key] === "string") {
+-      actorInput[key] = actorInput[key].replaceAll("gitAuthorName", "pipelineActorLabel").replaceAll("--git-author-name", "--pipeline-actor");
+-    }
++/**
++ * C75 X (PO tile 2026-12-03): where the first form would be shown and no initial answer is recorded yet, a probe checks that Git, the Pipeline's state folder, `project/` and
++ * `scratch/` are writable (create and remove one file each). A refusal stops here, before the PO answers anything, with the cause per path and the repair for this runner.
++ * A host-managed repository keeps `.git` reserved by design, so only its project and scratch folders are probed. Returns null where nothing is refused.
++ */
++function writabilityStopFor(core, root, options, exists) {
++  if (!FIRST_ROUND_OUTCOMES.includes(core.outcome)) return null;
++  for (const capability of ["local", "host-managed"]) {
++    try { if (exists(resolveInitialAnswersState(root, capability).receipt)) return null; } catch { /* no receipt state yet: nothing was answered */ }
+   }
+-  if ("maxBytes" in actorInput) actorInput.maxBytes = 320;
+-  const nextArgv = [...argv.slice(0, approvalAt), "--pipeline-actor", "<PO_PIPELINE_ACTOR>", ...argv.slice(approvalAt)];
+-  return {
+-    ...action,
+-    inputs: [...inputs, actorInput],
+-    guidance: `${action.guidance ?? ""} Ask once, together with the Git author, for the Pipeline actor label (or none) that names who performs submit, present, close and push; it is attribution only and never an approval.`,
+-    applyAction: { ...action.applyAction, argv: nextArgv },
+-  };
++  const causes = probeOnboardingWritability({ root, hostManaged: core.final?.repository?.mode === "host-managed", writeProbe: options.writeProbe });
++  const runner = options.runner ?? null;
++  return causes.length === 0 ? null : writabilityStop({ core, causes, root, runner, schema: SCHEMA, retryArgv: [fileURLToPath(import.meta.url), "--root", root, ...(runner ? ["--runner", runner] : [])] });
++}
++
++// C75 X: `git config` is read with the environment the driver's own steps run in (the fixture-home override included), so a proposal never comes from another home.
++function gitConfigReader(env) {
++  const base = env ?? process.env;
++  const home = base.PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE;
++  const gitEnv = typeof home === "string" && home.length > 0 ? { ...base, HOME: home, USERPROFILE: home } : base;
++  return { spawnSync: (command, args, options) => spawnSync(command, args, { ...options, env: gitEnv }) };
+ }
+ 
+-function normalizeOnboardingDriverOutput(output, root) {
++function normalizeOnboardingDriverOutput(output, root, env = null) {
+   const nextAction = output?.nextAction;
+   if (!nextAction || typeof nextAction !== "object" || !Array.isArray(nextAction.pendingAsks)) return output;
+   const pushApproval = persistedInitialPushApproval(root, output?.repository?.mode ?? "local");
++  const gitConfig = gitConfigReader(env);
+   const pendingAsks = nextAction.pendingAsks
+-    .map((action) => withFieldsAtOnce(withPipelineActorAsk(initialAnswersActionWithoutTrustAnchor(action))))
++    .map((action) => withProposalsInFields(withFieldsAtOnce(withProposedAuthorAndActor(withPipelineActorAsk(initialAnswersActionWithoutTrustAnchor(action)), root, gitConfig))))
+     .filter((action) => pushApproval !== "chat" || !isTrustAnchorAction(action));
+   return pendingAsks.length === nextAction.pendingAsks.length
+     && pendingAsks.every((action, index) => action === nextAction.pendingAsks[index])
+@@ -451,6 +453,8 @@ export function driveOnboardingInit(options = {}) {
+   }
+   if (platform === "win32") { try { setLongPaths({ projectRoot: root }); } catch { /* the preflight reports a missing value */ } }
+   const restart = antigravityRestartStop(core, root, hadRepository, exists);
++  const unwritable = restart === null ? writabilityStopFor(core, root, options, exists) : null;
++  if (unwritable !== null) return unwritable;
+   if (restart !== null) {
+     // C72b O1: the human restarts Antigravity once; the record lets the same command after it continue without repeating the inspection.
+     let resumeRecorded = false;
+@@ -560,7 +564,7 @@ function driveOnboardingInitCore({ rootDir, runner = null, stepCap = DEFAULT_STE
+       };
+     }
+ 
+-    const output = normalizeOnboardingDriverOutput(stepResult.output, root);
++    const output = normalizeOnboardingDriverOutput(stepResult.output, root, env);
+     const nextAction = output && typeof output === "object" ? output.nextAction : undefined;
+ 
+     // A mutation's advertised contract is the point at which a driver must
+diff --git a/plugins/pipeline-core/scripts/onboarding-init.test.mjs b/plugins/pipeline-core/scripts/onboarding-init.test.mjs
+index ba0e28de2..749a18d84 100644
+--- a/plugins/pipeline-core/scripts/onboarding-init.test.mjs
++++ b/plugins/pipeline-core/scripts/onboarding-init.test.mjs
+@@ -24,7 +24,7 @@ import assert from "node:assert/strict";
+ import { spawn, spawnSync } from "node:child_process";
+ import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+-import { join } from "node:path";
++import { join, sep } from "node:path";
+ import test, { after } from "node:test";
+ import { createHash, generateKeyPairSync } from "node:crypto";
+ import { fileURLToPath } from "node:url";
+@@ -2784,6 +2784,268 @@ test("C72b O1: the Antigravity restart stop leaves a record that reports only a
+   } finally { for (const dir of [root, existing, home]) dispose(dir); }
+ });
+ 
++// C75 X (R-14 rest, PO tile 2026-12-03; AC-264 is the closest accepted criterion): the first round is ONE form that carries the consent values, the intake answers and the
++// author and actor with the git-config proposals to confirm, and a writability probe runs before the first question. Case ids: C75-X form 1..4, C75-X probe 1..6.
++function withIsolatedGitConfig(body, globalText = null) {
++  const dir = freshRoot();
++  const globalFile = join(dir, "global-gitconfig");
++  writeFileSync(globalFile, globalText ?? "");
++  const keep = { GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM };
++  process.env.GIT_CONFIG_GLOBAL = globalFile;
++  process.env.GIT_CONFIG_NOSYSTEM = "1";
++  try { return body(); } finally {
++    for (const [key, value] of Object.entries(keep)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
++    dispose(dir);
++  }
++}
++const gitLocal = (root, key, value) => assert.equal(spawnSync("git", ["-C", root, "config", "--local", key, value], { encoding: "utf8" }).status, 0);
++const onlyForms = (result) => (result.pendingAsks ?? []).filter((ask) => ask.kind === "collect-input");
++const fieldOf = (ask, name) => ask.fieldsAtOnce.find((field) => field.name === name);
++
++test("C75-X form 1: a git config that holds only the name proposes it inside the ONE first form, still to be confirmed, and nothing is written", () => {
++  withIsolatedGitConfig(() => {
++    const root = gitFreshRoot();
++    const home = freshHome();
++    try {
++      gitLocal(root, "user.name", "Proposed Person");
++      const result = driveOnboardingInit({ rootDir: root, runner: "claude", env: { ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home } });
++      const forms = onlyForms(result);
++      assert.equal(forms.length, 1, "author, actor, consent and intake answers are ONE question");
++      const ask = forms[0];
++      assert.deepEqual(ask.inputs.map((input) => input.name), ["gitAuthorName", "gitAuthorEmail", "humanApprovalMode", "advisorExportConsent", "language", "profile", "pipelineActorLabel"]);
++      assert.notEqual(ask.precedingApplyAction, undefined, "the intake consent rides in the same form");
++      assert.deepEqual(ask.reviewedDefaults.gitAuthorName, { value: "Proposed Person", source: "git-config-local", requiresConfirmation: true });
++      assert.equal(ask.reviewedDefaults.gitAuthorEmail, undefined, "nothing is proposed that git config does not hold");
++      assert.deepEqual(fieldOf(ask, "gitAuthorName"), { name: "gitAuthorName", default: null, proposed: { value: "Proposed Person", source: "git-config-local" }, requiresConfirmation: true });
++      assert.equal(fieldOf(ask, "gitAuthorEmail").proposed, undefined);
++      assert.deepEqual(fieldOf(ask, "pipelineActorLabel"), { name: "pipelineActorLabel", default: "none", proposed: { value: "Proposed Person", source: "git-config-local" }, requiresConfirmation: true });
++      assert.match(ask.guidance, /confirms or corrects/u);
++      assert.equal(ask.applyAction.argv.includes("Proposed Person"), false, "a proposal is never written into the command");
++      assert.ok(ask.applyAction.argv.includes("<PO_GIT_AUTHOR_NAME>") && ask.applyAction.argv.includes("<PO_PIPELINE_ACTOR>"), "the placeholders stay for the PO's answer");
++      assert.equal(existsSync(join(root, ".git", "agent-pipeline", "onboarding-initial-answers.json")), false, "no answer is recorded by showing the form");
++      assert.equal(spawnSync("git", ["-C", root, "config", "--local", "user.email"], { encoding: "utf8" }).status, 1);
++    } finally { dispose(root); dispose(home); }
++  });
++});
++
++test("C75-X form 2: an identity git config already resolves still gets the actor label in the same form, proposed and confirmed, and the answer is recorded in one apply", () => {
++  withIsolatedGitConfig(() => {
++    const root = gitFreshRoot();
++    const home = freshHome();
++    try {
++      gitLocal(root, "user.name", "Config Person");
++      gitLocal(root, "user.email", "config@example.invalid");
++      const env = { ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home };
++      const forms = onlyForms(driveOnboardingInit({ rootDir: root, runner: "claude", env }));
++      assert.equal(forms.length, 1);
++      const ask = forms[0];
++      assert.deepEqual(ask.inputs.map((input) => input.name), ["humanApprovalMode", "advisorExportConsent", "language", "profile", "pipelineActorLabel"]);
++      assert.match(ask.guidance, /already resolved from git config and is not asked again/u, "the guidance says why the author is absent");
++      const argv = ask.applyAction.argv;
++      assert.equal(argv.includes("--git-author-name"), false, "the resolved identity is not asked again");
++      assert.equal(argv[argv.indexOf("--pipeline-actor") + 1], "<PO_PIPELINE_ACTOR>");
++      assert.ok(argv.indexOf("--pipeline-actor") < argv.indexOf("--human-approval"));
++      assert.deepEqual(fieldOf(ask, "pipelineActorLabel"), { name: "pipelineActorLabel", default: "none", proposed: { value: "Config Person", source: "git-config-local" }, requiresConfirmation: true });
++      // The answered form is applied exactly as its command says (flags and values of the returned argv, the PO's answers for the placeholders).
++      const answers = new Map([["<signature|chat>", "chat"], ["<approved|declined>", "declined"], ["<de|en>", "en"], ["<PO_PIPELINE_ACTOR>", "Confirmed Actor"]]);
++      const flags = new Map();
++      argv.map((value) => answers.get(value) ?? value).forEach((value, index, all) => { if (value.startsWith("--")) flags.set(value, all[index + 1]); });
++      const applied = applyInitialOnboardingAnswers({ rootDir: root, runner: "claude", env, pushApproval: flags.get("--human-approval"), language: flags.get("--language"), advisorExportConsent: flags.get("--advisor-export-consent"), pipelineActor: flags.get("--pipeline-actor") });
++      assert.equal(applied.ok, true, JSON.stringify(applied));
++      const recorded = JSON.parse(readFileSync(join(root, ".git", "agent-pipeline", "pipeline-actor-assignment.json"), "utf8"));
++      assert.equal(recorded.label, "Confirmed Actor", "the confirmed value, not the proposal, is what is recorded");
++      // Answered: a later driver call skips the probe (the PO has answered; a read-only re-entry is not stopped).
++      const probed = [];
++      const later = driveOnboardingInit({ rootDir: root, runner: "claude", env, run: firstRoundRun(), writeProbe: (dir) => { probed.push(dir); throw refused("EPERM"); } });
++      assert.deepEqual(probed, [], "no probe after the initial answers are recorded");
++      assert.equal(later.outcome, "collect-input", "the later round that asks only what the first could not know is not stopped");
++    } finally { dispose(root); dispose(home); }
++  });
++});
++
++test("C75-X form 3: a proposal also comes from the global git config, and with no git config nothing is proposed or filled (EL-36)", () => {
++  const home = freshHome();
++  try {
++    withIsolatedGitConfig(() => {
++      const root = gitFreshRoot();
++      try {
++        const ask = onlyForms(driveOnboardingInit({ rootDir: root, runner: "claude", env: { ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home } }))[0];
++        assert.deepEqual(fieldOf(ask, "pipelineActorLabel"), { name: "pipelineActorLabel", default: "none", proposed: { value: "Global Person", source: "git-config-global" }, requiresConfirmation: true });
++      } finally { dispose(root); }
++    }, "[user]\n\tname = Global Person\n\temail = global@example.invalid\n");
++    withIsolatedGitConfig(() => {
++      const root = gitFreshRoot();
++      try {
++        const forms = onlyForms(driveOnboardingInit({ rootDir: root, runner: "claude", env: { ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home } }));
++        assert.equal(forms.length, 1);
++        const ask = forms[0];
++        assert.equal(ask.reviewedDefaults.gitAuthorName, undefined);
++        assert.equal(ask.reviewedDefaults.pipelineActorLabel, undefined);
++        for (const field of ask.fieldsAtOnce) assert.equal(Object.hasOwn(field, "proposed"), false, `${field.name}: no proposal without a configured value`);
++        assert.equal(fieldOf(ask, "pipelineActorLabel").default, "none");
++        assert.equal(fieldOf(ask, "gitAuthorName").default, null);
++      } finally { dispose(root); }
++    });
++  } finally { dispose(home); }
++});
++
++test("C75-X form 4: a rerun in the middle (reload) renders the same one form byte for byte, with the proposals", () => {
++  withIsolatedGitConfig(() => {
++    const root = gitFreshRoot();
++    const home = freshHome();
++    try {
++      gitLocal(root, "user.name", "Proposed Person");
++      const env = { ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home };
++      const first = onlyForms(driveOnboardingInit({ rootDir: root, runner: "codex", env }));
++      const second = onlyForms(driveOnboardingInit({ rootDir: root, runner: "codex", env }));
++      assert.equal(first.length, 1);
++      assert.equal(JSON.stringify(second), JSON.stringify(first));
++      assert.ok(first[0].inputs.some((input) => input.name === "projectDescription"), "the codex intake text is in the same form");
++    } finally { dispose(root); dispose(home); }
++  });
++});
++
++const refused = (code) => Object.assign(new Error(`probe refused: ${code}`), { code });
++const probeFiles = (root) => readdirSync(root, { recursive: true }).map(String).filter((name) => name.includes(".pipeline-write-probe-"));
++// A synthetic first round: the one read-only inspect shows the repository mode and asks the first form (the probe runs where this form would be shown).
++const firstRoundRun = (mode = "local") => () => respond({ schema: "pipeline.synthetic.v1", status: "in-progress", repository: { mode }, nextAction: { kind: "collect-input", input: { name: "firstRound" } } });
++
++test("C75-X probe 1: an unwritable Git, registry or scratch folder is ONE typed stop in place of the first form, naming the cause per path and the repair for the runner", () => {
++  const root = gitFreshRoot();
++  try {
++    mkdirSync(join(root, ".git", "agent-pipeline", "session-authority"), { recursive: true });
++    mkdirSync(join(root, "scratch"));
++    const seen = [];
++    const writeProbe = (dir) => {
++      seen.push(dir);
++      if (dir.endsWith("agent-pipeline")) throw refused("EACCES");
++      if (dir.endsWith("scratch")) throw refused("EROFS");
++    };
++    for (const runner of ["codex", "claude", "antigravity"]) {
++      const result = driveOnboardingInit({ rootDir: root, runner, run: firstRoundRun(), writeProbe });
++      assert.equal(result.outcome, "writability-required", runner);
++      assert.equal(result.stepsExecuted, 1, `${runner}: only the read-only inspect ran`);
++      assert.equal(result.pendingAsks, undefined, `${runner}: no question is shown before the stop`);
++      assert.equal(result.collectInput, undefined, `${runner}: the form is not shown`);
++      assert.deepEqual(result.writability.causes.map(({ target, path, cause }) => ({ target, path, cause })), [
++        { target: "registry", path: ".git/agent-pipeline", cause: "EACCES" },
++        { target: "scratch", path: "scratch", cause: "EROFS" },
++      ], runner);
++      assert.match(result.writability.causes[1].meaning, /read-only/u);
++      assert.doesNotMatch(JSON.stringify({ ...result.writability, retryAction: undefined }), new RegExp(root.replaceAll("\\", "\\\\").replace(/[.*+?^${}()|[\]]/gu, "\\$&"), "u"), "causes and repair name repository-relative paths only");
++      if (runner === "codex") {
++        assert.match(result.writability.repair, /escalated/u);
++        assert.equal(result.writability.retryAction.executionBoundary, "host");
++        assert.ok(result.writability.retryAction.argv.includes("--root") && result.writability.retryAction.argv.includes("codex"));
++      } else {
++        assert.match(result.writability.repair, /permission/iu);
++        assert.doesNotMatch(result.writability.repair, /escalated/u);
++        assert.equal(result.writability.retryAction, undefined);
++      }
++    }
++    assert.equal(seen.length > 0 && seen.some((dir) => dir.endsWith("session-authority")), false, "the registry folder itself is never given a probe file (it rejects unknown entries)");
++  } finally { dispose(root); }
++});
++
++test("C75-X probe 2: all folders writable prints nothing, writes nothing that stays, and the first form is reached as before", () => {
++  withIsolatedGitConfig(() => {
++    const root = gitFreshRoot();
++    const home = freshHome();
++    try {
++      mkdirSync(join(root, "scratch"));
++      const result = driveOnboardingInit({ rootDir: root, runner: "claude", env: { ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home } });
++      assert.equal(result.outcome, "pending-asks", JSON.stringify(result).slice(0, 400));
++      assert.equal(result.writability, undefined);
++      assert.deepEqual(probeFiles(root), [], "every probe file is removed");
++      assert.equal(onlyForms(result).length, 1);
++      // The probe runs once, only inside the folders that exist (a synthetic step runner keeps the real driver out of this check).
++      mkdirSync(join(root, "project"), { recursive: true });
++      mkdirSync(join(root, ".git", "agent-pipeline", "session-authority"), { recursive: true });
++      const probed = [];
++      const again = driveOnboardingInit({ rootDir: root, runner: "claude", run: firstRoundRun(), writeProbe: (dir) => probed.push(dir.slice(root.length + 1).replaceAll("\\", "/")) });
++      assert.equal(again.outcome, "collect-input", "an all-writable probe changes nothing in the result");
++      assert.equal(again.writability, undefined);
++      assert.deepEqual(probed, [".git", ".git/objects", ".git/refs", ".git/agent-pipeline", "project", "scratch"]);
++    } finally { dispose(root); dispose(home); }
++  });
++});
++
++test("C75-X probe 3: a read-only registry folder (.git/agent-pipeline) and a read-only scratch folder are found by the real probe (create and remove one file), with the typed stop", {
++  skip: process.platform === "win32" || (typeof process.getuid === "function" && process.getuid() === 0) ? "needs a POSIX user that is not root" : false,
++}, () => {
++  const root = gitFreshRoot();
++  const registry = join(root, ".git", "agent-pipeline");
++  try {
++    mkdirSync(registry);
++    mkdirSync(join(root, "scratch"));
++    chmodSync(registry, 0o555);
++    chmodSync(join(root, "scratch"), 0o555);
++    const result = driveOnboardingInit({ rootDir: root, runner: "codex", run: firstRoundRun() });
++    assert.equal(result.outcome, "writability-required");
++    assert.deepEqual(result.writability.causes.map(({ target, path, cause }) => [target, path, cause]), [["registry", ".git/agent-pipeline", "EACCES"], ["scratch", "scratch", "EACCES"]]);
++  } finally { chmodSync(registry, 0o755); chmodSync(join(root, "scratch"), 0o755); dispose(root); }
++});
++
++test("C75-X probe 7: the Antigravity restart stop comes before the probe, and the probe stop follows on the rerun", () => {
++  const root = freshRoot();
++  try {
++    const run = () => { mkdirSync(join(root, ".git"), { recursive: true }); return firstRoundRun()(); };
++    const refuse = () => { throw refused("EPERM"); };
++    const first = driveOnboardingInit({ rootDir: root, runner: "antigravity", run, writeProbe: refuse });
++    assert.equal(first.outcome, "runner-restart-required", "the call that created the repository names the restart first");
++    assert.equal(first.writability, undefined);
++    const second = driveOnboardingInit({ rootDir: root, runner: "antigravity", run, writeProbe: refuse });
++    assert.equal(second.outcome, "writability-required");
++  } finally { dispose(root); }
++});
++
++test("C75-X probe 4: a folder that is not a repository yet probes the project folder once; other errors than EPERM, EACCES and EROFS add nothing", () => {
++  const root = freshRoot();
++  try {
++    const probed = [];
++    const ok = driveOnboardingInit({ rootDir: root, runner: "codex", run: firstRoundRun(), writeProbe: (dir) => probed.push(dir) });
++    assert.equal(ok.writability, undefined);
++    assert.deepEqual(probed, [root]);
++    for (const code of ["ENOSPC", "ENOENT"]) {
++      const other = driveOnboardingInit({ rootDir: root, runner: "codex", run: firstRoundRun(), writeProbe: () => { throw refused(code); } });
++      assert.equal(other.outcome, "collect-input", code);
++    }
++    const stopped = driveOnboardingInit({ rootDir: root, runner: "claude", run: firstRoundRun(), writeProbe: () => { throw refused("EPERM"); } });
++    assert.deepEqual(stopped.writability.causes.map(({ target, path, cause }) => [target, path, cause]), [["git", ".", "EPERM"]]);
++  } finally { dispose(root); }
++});
++
++test("C75-X probe 5: a host-managed repository keeps its reserved .git out of the probe and still reaches its one form", () => {
++  const root = freshRoot();
++  const home = freshHome();
++  try {
++    for (const name of [".git", ".codex"]) {
++      mkdirSync(join(root, name));
++      chmodSync(join(root, name), 0o555);
++    }
++    const env = withConflictingAmbientRunner({ ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home }, "codex");
++    const probed = [];
++    const first = driveOnboardingInit({ rootDir: root, runner: "codex", env, writeProbe: (dir) => probed.push(dir) });
++    assert.equal(first.outcome, "pending-asks", JSON.stringify(first).slice(0, 400));
++    assert.equal(first.writability, undefined);
++    assert.ok(probed.length > 0 && probed.every((dir) => !dir.includes(`${sep}.git`) && !dir.includes(`${sep}.codex`)), `never the host's .git or .codex: ${probed.join(", ")}`);
++    assert.deepEqual(readdirSync(join(root, ".git")), []);
++  } finally { dispose(root); dispose(home); }
++});
++
++test("C75-X probe 6: the probe leaves the repository exactly as it was, even when it fails", () => {
++  const root = gitFreshRoot();
++  try {
++    mkdirSync(join(root, "scratch"));
++    const names = () => readdirSync(root, { recursive: true }).map(String).sort();
++    const before = names();
++    driveOnboardingInit({ rootDir: root, runner: "codex", run: firstRoundRun() });
++    assert.deepEqual(names(), before);
++    driveOnboardingInit({ rootDir: root, runner: "codex", run: firstRoundRun(), writeProbe: () => { throw refused("EPERM"); } });
++    assert.deepEqual(names(), before);
++  } finally { dispose(root); }
++});
++
+ test("DEFAULT_STEP_CAP is a small, positive constant", () => {
+   assert.ok(Number.isInteger(DEFAULT_STEP_CAP));
+   assert.ok(DEFAULT_STEP_CAP > 0);
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md b/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md
+index f3ef4597b..ead1aab86 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md
+@@ -66,6 +66,15 @@ via `git config user.name "<name>"` / `git config user.email "<email>"` in
+ THIS repository's local config only, immediately before the first commit,
+ never sooner — never `--global`, never an untyped value.
+ 
++The driver asks the first round as ONE form: the consent values, the intake answers, the approval
++choice, the Git author and the Pipeline actor label in one question (`fieldsAtOnce` lists every field).
++Where `git config` already holds a name or an email, the form carries it as `proposed` (with
++`requiresConfirmation: true`): show it, use it only after the human confirms or corrects it, and
++never fill the actor label yourself. Before the form, one writability probe runs; its stop is the
++outcome `writability-required` with the cause per path and the repair for your runner (Codex: the
++escalated rerun the consent covers; Claude and Antigravity: the permission fix). Nothing is asked
++until that stop is repaired, so no answer is lost to a later EPERM.
++
+ **Before this consent exists:** never create a deliverable file — reading,
+ explaining, answering are fine, artifacts are not, even in the turn you say
+ you will wait for a yes. This holds only while the question is open (asked,

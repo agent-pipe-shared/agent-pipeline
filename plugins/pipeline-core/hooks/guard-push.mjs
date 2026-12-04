@@ -18,7 +18,7 @@ import { CHECKPOINT_LANE, classifyPushDestination, validCheckpointIntent } from 
 import { reportScratchCustody } from "../lib/scratch-custody-report.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
-import { attestationFailureDiagnostic, attestedMainPublication, checkAnonymousPublicPush, commandAfterDocumentedOverridePrefix, fallbackProjectDir, gitInvocationIndex, isForgedOverridePrefix, manifestFindingText, matchAdapters, pipelineStateScriptRef, projectManifestRelPath, projectStateRelPath, provenInlineProgramNotPush, provenNonPushMarkerCandidate, provenReadOnlySearch, publicationCommandFromInvocation, publicationReferenceMatches, readPublicationMode, resolveSourceCommit, splitShellSegments, validatePublicationAuthorization } from "./guard-push-part-1.mjs";
+import { attestationFailureDiagnostic, attestedMainPublication, checkAnonymousPublicPush, commandAfterDocumentedOverridePrefix, fallbackProjectDir, gitInvocationIndex, isForgedOverridePrefix, manifestFindingText, matchAdapters, namedSshIdentityRefusal, pipelineStateScriptRef, projectManifestRelPath, projectStateRelPath, provenInlineProgramNotPush, provenNonPushMarkerCandidate, provenReadOnlySearch, publicationCommandFromInvocation, publicationReferenceMatches, readPublicationMode, resolveSourceCommit, splitShellSegments, validatePublicationAuthorization } from "./guard-push-part-1.mjs";
 import { buildScratchOrphanAdvisory, checkReleaseTagAncestry, collectTriggerPatterns, commandCarriesNamedMarker, portableCleanupBaselineFailure, resolveEvidenceProject, resolvePushedTagRef, resolvedPushSourceRef, runDeployBranch, sameRealDirectory } from "./guard-push-part-2.mjs";
 import { evaluateProtectedPushGate } from "./guard-push-part-3.mjs";
 
@@ -215,10 +215,17 @@ function parsePushBinding(rawCmd) {
 
   let i = 1;
   let gitC = null;
-  if (tokens[i] === "-C") {
-    gitC = tokens[i + 1];
-    if (!gitC) return { ok: false, reason: "git -C requires one repository path" };
-    i += 2;
+  // C75 M2 (R-20): ONE `-c core.sshCommand=<value>` may sit beside `-C`, in either order. It is only parsed here; `namedSshIdentityRefusal` decides whether the value is the recorded identity.
+  let sshCommand;
+  for (;;) {
+    if (tokens[i] === "-C" && gitC === null) {
+      gitC = tokens[i + 1];
+      if (!gitC) return { ok: false, reason: "git -C requires one repository path" };
+      i += 2;
+    } else if (tokens[i] === "-c" && sshCommand === undefined && tokens[i + 1]?.startsWith("core.sshCommand=")) {
+      sshCommand = tokens[i + 1].slice("core.sshCommand=".length);
+      i += 2;
+    } else break;
   }
   if (tokens[i]?.toLowerCase() !== "push") {
     return { ok: false, reason: "only git [-C <path>] push is accepted; other global repository overrides are ambiguous" };
@@ -261,7 +268,7 @@ function parsePushBinding(rawCmd) {
   if (destination === null) {
     destination = resolveImplicitPushDestination(projectDir, remote, source);
   }
-  return { ok: true, projectDir, source, destination, remote, refspec };
+  return { ok: true, projectDir, source, destination, remote, refspec, ...(sshCommand === undefined ? {} : { sshCommand }) };
 }
 
 /**
@@ -715,6 +722,11 @@ if (!pushGate || pushGate.mode === "off") {
   if (invalidityNote) emit(1, [invalidityNote]);
   allowExit();
 }
+
+// C75 M2 (R-20): where a push gate is active, a push that names its SSH identity is admitted past this check only when the value is the identity recorded for its remote; the push itself is then judged
+// exactly like the plain form. Placed behind the gate-off exit on purpose: a repository with no push gate refuses nothing newly.
+const sshIdentityRefusal = pushBinding.ok ? namedSshIdentityRefusal(pushBinding, procCtx) : null;
+if (sshIdentityRefusal !== null) emit(2, [`BLOCKED (guard-push, plugin pipeline-core): ${sshIdentityRefusal.code}: ${sshIdentityRefusal.reason}`, sshIdentityRefusal.repair]);
 
 if (pushDestination.lane === CHECKPOINT_LANE) {
   // PUSHSIG (design 3.3): in `signature` mode a checkpoint push additionally needs a current

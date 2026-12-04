@@ -57,6 +57,9 @@
     "write-scope": {
       "layer": 6
     },
+    "state-path-shell-write": {
+      "layer": 6
+    },
     "read-scope": {
       "layer": 9
     },

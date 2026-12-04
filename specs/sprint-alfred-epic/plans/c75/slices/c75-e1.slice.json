@@ -1,0 +1,60 @@
+{
+  "id": "C75-E1-GIT-READS-ADMITTED-PUSH-DETECTION-PRECISE-INLINE-INTERPRETERS-REFUSED",
+  "wave": "c75",
+  "slug": "e1-git-reads-admitted-push-detection-precise-inline-interpreters-refused",
+  "title": "C75 E1 (T-GREP, T-PUSHB, T-PY): git grep with an escaped pattern and an unquoted <sha>^{tree} are admitted, only a real git push counts as a push, and an inline interpreter program is refused on every runner with the admitted route",
+  "goal": "Three PO tiles of 2026-12-02 (specs/sprint-alfred-epic/plans/c75/intake.md, section A rows T-GREP, T-PUSHB, T-PY and section H rows of the same names).\n\nT-GREP: admit `git grep` with a backslash inside a double-quoted pattern, and an unquoted `<sha>^{tree}` argument, as read-only git (Ruling 81 option B; background in specs/sprint-alfred-epic/evidence/held-patches/c73-s2-the-read-forms-every-runner-reached-for-are-admitted.notes.md item 2). Pins both ways: the admitted forms pass, a write or an expansion that the shell would perform stays refused.\n\nT-PUSHB: `commandIsGitPush` (lib/git-cmd-core.mjs and its callers in hooks/guard-push*.mjs and the Codex/Antigravity pretool guards) counts only a real `git push` invocation, also nested (`bash -c`, `sh -c`, a `&&` chain, PowerShell), as a push; `git commit -m \"$(date)\"`, a message or pattern that merely contains the word push, and similar option-B false positives are not pushes (background: held-patches c73-r1-...notes.md and c72-w1h-...notes.md). Pins in both directions, and the push recovery route of the override planner still finds a real push.\n\nT-PY: in a READY session the lifecycle guard refuses an inline interpreter program (`python -c`, `python3 -c`, `node -e`, `node --eval`, `node -p`, `perl -e`, `ruby -e`, PowerShell `-Command` with a script block running another interpreter) on every runner, not only guard-push; the refusal names the admitted route (write the program to a file under scratch/ and run that file, which the scratch-script scan then checks). Background: held-patches c73-r1-...notes.md item 4.\n\nRED first for each tile. Verify each claimed current behaviour before you change it and record the measured before/after in the notes.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-e1",
+  "base": "5b06abdc7765e494e29e00dae040f7e66421097e",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier, authoring guardrail / hook / canon code: the closed shell grammar and push detection on every runner",
+  "write": [
+    "plugins/pipeline-core/lib/git-cmd-core.mjs",
+    "plugins/pipeline-core/lib/git-cmd.mjs",
+    "plugins/pipeline-core/lib/git-cmd.test.mjs",
+    "plugins/pipeline-core/lib/git-cmd-push-classifier.test.mjs",
+    "plugins/pipeline-core/hooks/guard-push.mjs",
+    "plugins/pipeline-core/hooks/guard-push-part-1.mjs",
+    "plugins/pipeline-core/hooks/guard-push.test.mjs",
+    "plugins/pipeline-core/hooks/guard-push-v2.test.mjs",
+    "plugins/pipeline-core/hooks/codex-pretool-guard.mjs",
+    "plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs",
+    "plugins/pipeline-core/lib/human-guard-override-c34-3-core.mjs",
+    "plugins/pipeline-core/lib/guard/evaluate.mjs",
+    "plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs",
+    "plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs",
+    "plugins/pipeline-core/lib/pins/ (only pins that assert the old behaviour of these three tiles, restated in place with the tile named)"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c75/intake.md (read only: rows T-GREP, T-PUSHB, T-PY in sections A and H)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c73-r1-the-read-grammar-admits-the-forms-reviewers-need-and-the-base-reds-are-restated.notes.md",
+    "specs/sprint-alfred-epic/evidence/held-patches/c73-s2-the-read-forms-every-runner-reached-for-are-admitted.notes.md",
+    "specs/sprint-alfred-epic/evidence/held-patches/c72-w1h-the-push-guard-lets-read-only-git-and-plain-commit-messages-through.notes.md"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the C75 chain.",
+    "Another dispatch (E2) works at the same time on the refusal texts in lib/guard/devplan-shell-lane.mjs, lib/guard/read-scope.mjs, lib/guard/read-command-diagnosis.mjs, lib/guard/powershell-dialect.mjs and the start preflight: do not edit those files.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> <file> --private-tmp`, one suite at a time; the guard suites are heavy, never start a second one before the first has returned.",
+    "Every production file stays at or below 1000 lines.",
+    "A suite whose case list grows needs its case-completion row; prefer adding assertions to existing cases, and report any new case id in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-e1 plugins/pipeline-core/lib/git-cmd.test.mjs --private-tmp",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-e1 plugins/pipeline-core/lib/git-cmd-push-classifier.test.mjs --private-tmp",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-e1 plugins/pipeline-core/hooks/guard-push.test.mjs --private-tmp",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-e1 plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs --private-tmp",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-e1 plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs --private-tmp"
+  ],
+  "forbidden": [
+    "Never widen an admitted shape beyond the tile: no new write admitted, no shell expansion admitted, no push stops being a push.",
+    "Do not edit the files named for the E2 dispatch."
+  ],
+  "stops": [
+    "A tile needs one of the E2 files or a file outside `write`: deliver the other tiles, name the file, line and change in the notes and hand back outcome succeeded."
+  ],
+  "budgetRationale": "three grammar tiles across the push classifier and the lifecycle guard with pins both ways",
+  "estimatedToolCalls": 160
+}

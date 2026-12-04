@@ -24,13 +24,14 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import test, { after } from "node:test";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 import { DEFAULT_RUN_BUDGET_MS, DEFAULT_STEP_CAP, SCHEMA, applyInitialOnboardingAnswers, applyTrustAnchorBootstrap, driveOnboardingInit, main } from "./onboarding-init.mjs";
 import { isSanctionedLifecycleCommand } from "../hooks/guard-lifecycle-ready.mjs";
+import { printOnboardingInitResult } from "../lib/onboarding-driver-output.mjs";
 import { applyOnboardingIntakeConsent, readOnboardingIntakeCheckpoint } from "../lib/onboarding-continuity.mjs";
 import { resolveInitialAnswersState } from "../lib/onboarding-initial-answers-state.mjs";
 import { projectConfirmedIntakeLanguage } from "../lib/onboarding-later-language.mjs";
@@ -430,6 +431,28 @@ test("Windows rights step: an insecure state folder stands beside the first-roun
     const linux = driveOnboardingInit({ rootDir: root, runner: "claude", env, platform: "linux", privateStateCause: insecure });
     assert.equal(calls, before, "other platforms never run the probe");
     assert.equal(linux.pendingAsks.some((entry) => entry.name === "windowsPrivateStateRights"), false);
+    // C75 GW-17: an open required scanner stands beside the first-round questions on every platform, with the machine's repair verbatim and the
+    // deferral command; the Windows rights step stays last; nothing open, a probe that throws, and the fixture-home default add nothing.
+    assert.equal(linux.pendingAsks.some((entry) => entry.name === "requiredTool"), false, "a fixture home never probes this machine's scanners");
+    const open = () => [{ tool: "osv-scanner", findingId: "scanner-osv-scanner", status: "attended", cause: "osv-scanner prerequisite status: untrusted_path",
+      repair: { kind: "attended-prerequisite", summary: "osv-scanner is installed at X:\\tools\\osv-scanner.exe, but that location is not trusted.", toolClass: "required", installDoc: "docs/toolchain.md#osv-scanner", deferred: false } }];
+    const withTool = driveOnboardingInit({ rootDir: root, runner: "claude", env, platform: "linux", privateStateCause: insecure, openRequiredTools: open });
+    const toolAsk = withTool.pendingAsks.find((entry) => entry.name === "requiredTool");
+    assert.ok(toolAsk, JSON.stringify(withTool.pendingAsks));
+    assert.equal(toolAsk.tool, "osv-scanner");
+    assert.equal(toolAsk.summary, "osv-scanner is installed at X:\\tools\\osv-scanner.exe, but that location is not trusted.", "the repair is carried verbatim, not turned into an install");
+    assert.equal(toolAsk.installDoc, "docs/toolchain.md#osv-scanner");
+    // C75 GW-17 (PO tile 2026-12-02): the ask carries no deferral action; the onboarding waits until the tool is ready.
+    assert.equal(toolAsk.deferAction, undefined, "no deferral action: a deferral does not lift the stop");
+    assert.match(toolAsk.guidance, /never runs an installer/u); assert.match(toolAsk.guidance, /onboarding (?:does not finish|waits) until/u);
+    assert.equal(withTool.final.nextAction.pendingAsks.some((entry) => entry.name === "requiredTool"), true, "the printed copy carries it too");
+    const both = driveOnboardingInit({ rootDir: root, runner: "claude", env, platform: "win32", privateStateCause: insecure, openRequiredTools: open });
+    assert.equal(both.pendingAsks.at(-1).name, "windowsPrivateStateRights", "the Windows rights step stays last");
+    assert.equal(both.pendingAsks.some((entry) => entry.name === "requiredTool"), true);
+    for (const probe of [() => [], () => { throw new Error("probe failed"); }]) {
+      const quiet = driveOnboardingInit({ rootDir: root, runner: "claude", env, platform: "linux", privateStateCause: insecure, openRequiredTools: probe });
+      assert.equal(quiet.pendingAsks.some((entry) => entry.name === "requiredTool"), false);
+    }
   } finally {
     for (const dir of [root, home]) rmSync(dir, { recursive: true, force: true });
   }
@@ -1636,7 +1659,8 @@ test("new-key recovery refuses malformed or foreign authority receipts before se
 test("driveOnboardingInit: stops at the first published ask (pendingAsks or collect-input) without inventing any of its values", () => {
   const root = freshRoot();
   try {
-    const result = driveOnboardingInit({ rootDir: root, runner: "claude" });
+    // C75 GW-17: this machine's scanners are not this case's subject; their requiredTool asks (no inputs) are pinned in the Windows rights case.
+    const result = driveOnboardingInit({ rootDir: root, runner: "claude", openRequiredTools: () => [] });
     assert.equal(result.schema, SCHEMA);
     // A fresh repository's first stop is now the pendingAsks published on the
     // `apply-portable-seed` command step (author identity/push-approval/verify-contract) --
@@ -1867,6 +1891,27 @@ test("driveOnboardingInit: re-anchors after a published command succeeds with pl
     assert.equal(result.steps[1].faultCode, null);
     assert.equal(result.steps[1].outputKind, "plain-success");
     assert.equal(result.steps[2].argv[1], "inspect", "plain command success must re-enter only through public inspect");
+    // C75 GW-17 (PO tile 2026-12-02): where the driver's own result would be ready, an open required scanner stops the onboarding. The stop lists each tool
+    // with the readiness repair verbatim (an untrusted location is told to be trusted, not installed), its install doc and the rerun instruction; a
+    // deferral recorded on this machine does not lift it; the printed form keeps the outcome; exit code 0 (a question for the human, as pending-asks).
+    calls = 0;
+    const openFinding = (deferred) => () => [{ tool: "osv-scanner", findingId: "scanner-osv-scanner", status: "attended", cause: "osv-scanner prerequisite status: untrusted_path",
+      repair: { kind: "attended-prerequisite", summary: "osv-scanner is installed at X:\\tools\\osv-scanner.exe, but that location is not trusted: trust this directory.", toolClass: "required", installDoc: "docs/toolchain.md#osv-scanner", deferred } }];
+    for (const deferred of [false, true]) {
+      calls = 0;
+      const stopped = driveOnboardingInit({ rootDir: root, runner: "claude", run, openRequiredTools: openFinding(deferred) });
+      assert.equal(stopped.outcome, "required-tools-missing", JSON.stringify(stopped));
+      assert.equal(stopped.requiredTools.length, 1);
+      assert.equal(stopped.requiredTools[0].tool, "osv-scanner");
+      assert.equal(stopped.requiredTools[0].summary, "osv-scanner is installed at X:\\tools\\osv-scanner.exe, but that location is not trusted: trust this directory.");
+      assert.equal(stopped.requiredTools[0].installDoc, "docs/toolchain.md#osv-scanner");
+      assert.equal(stopped.requiredTools[0].deferAction, undefined, "no deferral action: a deferral does not lift the stop");
+      assert.match(stopped.nextStep, /rerun the same driver command/iu);
+      assert.match(stopped.nextStep, /never installs/iu);
+      assert.equal(printOnboardingInitResult(stopped).outcome, "required-tools-missing", "the printed form keeps the outcome");
+    }
+    calls = 0;
+    assert.equal(driveOnboardingInit({ rootDir: root, runner: "claude", run, openRequiredTools: () => [] }).outcome, "ready", "nothing open: ready");
   } finally {
     dispose(root);
   }
@@ -2737,6 +2782,268 @@ test("C72b O1: the Antigravity restart stop leaves a record that reports only a 
     spawnSync("git", ["init", "--initial-branch=main"], { cwd: existing, encoding: "utf8" });
     assert.equal(driveOnboardingInit({ rootDir: existing, runner: "antigravity", env }).activationResume, undefined, "a repository that already existed leaves no record");
   } finally { for (const dir of [root, existing, home]) dispose(dir); }
+});
+
+// C75 X (R-14 rest, PO tile 2026-12-03; AC-264 is the closest accepted criterion): the first round is ONE form that carries the consent values, the intake answers and the
+// author and actor with the git-config proposals to confirm, and a writability probe runs before the first question. Case ids: C75-X form 1..4, C75-X probe 1..6.
+function withIsolatedGitConfig(body, globalText = null) {
+  const dir = freshRoot();
+  const globalFile = join(dir, "global-gitconfig");
+  writeFileSync(globalFile, globalText ?? "");
+  const keep = { GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM };
+  process.env.GIT_CONFIG_GLOBAL = globalFile;
+  process.env.GIT_CONFIG_NOSYSTEM = "1";
+  try { return body(); } finally {
+    for (const [key, value] of Object.entries(keep)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    dispose(dir);
+  }
+}
+const gitLocal = (root, key, value) => assert.equal(spawnSync("git", ["-C", root, "config", "--local", key, value], { encoding: "utf8" }).status, 0);
+const onlyForms = (result) => (result.pendingAsks ?? []).filter((ask) => ask.kind === "collect-input");
+const fieldOf = (ask, name) => ask.fieldsAtOnce.find((field) => field.name === name);
+
+test("C75-X form 1: a git config that holds only the name proposes it inside the ONE first form, still to be confirmed, and nothing is written", () => {
+  withIsolatedGitConfig(() => {
+    const root = gitFreshRoot();
+    const home = freshHome();
+    try {
+      gitLocal(root, "user.name", "Proposed Person");
+      const result = driveOnboardingInit({ rootDir: root, runner: "claude", env: { ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home } });
+      const forms = onlyForms(result);
+      assert.equal(forms.length, 1, "author, actor, consent and intake answers are ONE question");
+      const ask = forms[0];
+      assert.deepEqual(ask.inputs.map((input) => input.name), ["gitAuthorName", "gitAuthorEmail", "humanApprovalMode", "advisorExportConsent", "language", "profile", "pipelineActorLabel"]);
+      assert.notEqual(ask.precedingApplyAction, undefined, "the intake consent rides in the same form");
+      assert.deepEqual(ask.reviewedDefaults.gitAuthorName, { value: "Proposed Person", source: "git-config-local", requiresConfirmation: true });
+      assert.equal(ask.reviewedDefaults.gitAuthorEmail, undefined, "nothing is proposed that git config does not hold");
+      assert.deepEqual(fieldOf(ask, "gitAuthorName"), { name: "gitAuthorName", default: null, proposed: { value: "Proposed Person", source: "git-config-local" }, requiresConfirmation: true });
+      assert.equal(fieldOf(ask, "gitAuthorEmail").proposed, undefined);
+      assert.deepEqual(fieldOf(ask, "pipelineActorLabel"), { name: "pipelineActorLabel", default: "none", proposed: { value: "Proposed Person", source: "git-config-local" }, requiresConfirmation: true });
+      assert.match(ask.guidance, /confirms or corrects/u);
+      assert.equal(ask.applyAction.argv.includes("Proposed Person"), false, "a proposal is never written into the command");
+      assert.ok(ask.applyAction.argv.includes("<PO_GIT_AUTHOR_NAME>") && ask.applyAction.argv.includes("<PO_PIPELINE_ACTOR>"), "the placeholders stay for the PO's answer");
+      assert.equal(existsSync(join(root, ".git", "agent-pipeline", "onboarding-initial-answers.json")), false, "no answer is recorded by showing the form");
+      assert.equal(spawnSync("git", ["-C", root, "config", "--local", "user.email"], { encoding: "utf8" }).status, 1);
+    } finally { dispose(root); dispose(home); }
+  });
+});
+
+test("C75-X form 2: an identity git config already resolves still gets the actor label in the same form, proposed and confirmed, and the answer is recorded in one apply", () => {
+  withIsolatedGitConfig(() => {
+    const root = gitFreshRoot();
+    const home = freshHome();
+    try {
+      gitLocal(root, "user.name", "Config Person");
+      gitLocal(root, "user.email", "config@example.invalid");
+      const env = { ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home };
+      const forms = onlyForms(driveOnboardingInit({ rootDir: root, runner: "claude", env }));
+      assert.equal(forms.length, 1);
+      const ask = forms[0];
+      assert.deepEqual(ask.inputs.map((input) => input.name), ["humanApprovalMode", "advisorExportConsent", "language", "profile", "pipelineActorLabel"]);
+      assert.match(ask.guidance, /already resolved from git config and is not asked again/u, "the guidance says why the author is absent");
+      const argv = ask.applyAction.argv;
+      assert.equal(argv.includes("--git-author-name"), false, "the resolved identity is not asked again");
+      assert.equal(argv[argv.indexOf("--pipeline-actor") + 1], "<PO_PIPELINE_ACTOR>");
+      assert.ok(argv.indexOf("--pipeline-actor") < argv.indexOf("--human-approval"));
+      assert.deepEqual(fieldOf(ask, "pipelineActorLabel"), { name: "pipelineActorLabel", default: "none", proposed: { value: "Config Person", source: "git-config-local" }, requiresConfirmation: true });
+      // The answered form is applied exactly as its command says (flags and values of the returned argv, the PO's answers for the placeholders).
+      const answers = new Map([["<signature|chat>", "chat"], ["<approved|declined>", "declined"], ["<de|en>", "en"], ["<PO_PIPELINE_ACTOR>", "Confirmed Actor"]]);
+      const flags = new Map();
+      argv.map((value) => answers.get(value) ?? value).forEach((value, index, all) => { if (value.startsWith("--")) flags.set(value, all[index + 1]); });
+      const applied = applyInitialOnboardingAnswers({ rootDir: root, runner: "claude", env, pushApproval: flags.get("--human-approval"), language: flags.get("--language"), advisorExportConsent: flags.get("--advisor-export-consent"), pipelineActor: flags.get("--pipeline-actor") });
+      assert.equal(applied.ok, true, JSON.stringify(applied));
+      const recorded = JSON.parse(readFileSync(join(root, ".git", "agent-pipeline", "pipeline-actor-assignment.json"), "utf8"));
+      assert.equal(recorded.label, "Confirmed Actor", "the confirmed value, not the proposal, is what is recorded");
+      // Answered: a later driver call skips the probe (the PO has answered; a read-only re-entry is not stopped).
+      const probed = [];
+      const later = driveOnboardingInit({ rootDir: root, runner: "claude", env, run: firstRoundRun(), writeProbe: (dir) => { probed.push(dir); throw refused("EPERM"); } });
+      assert.deepEqual(probed, [], "no probe after the initial answers are recorded");
+      assert.equal(later.outcome, "collect-input", "the later round that asks only what the first could not know is not stopped");
+    } finally { dispose(root); dispose(home); }
+  });
+});
+
+test("C75-X form 3: a proposal also comes from the global git config, and with no git config nothing is proposed or filled (EL-36)", () => {
+  const home = freshHome();
+  try {
+    withIsolatedGitConfig(() => {
+      const root = gitFreshRoot();
+      try {
+        const ask = onlyForms(driveOnboardingInit({ rootDir: root, runner: "claude", env: { ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home } }))[0];
+        assert.deepEqual(fieldOf(ask, "pipelineActorLabel"), { name: "pipelineActorLabel", default: "none", proposed: { value: "Global Person", source: "git-config-global" }, requiresConfirmation: true });
+      } finally { dispose(root); }
+    }, "[user]\n\tname = Global Person\n\temail = global@example.invalid\n");
+    withIsolatedGitConfig(() => {
+      const root = gitFreshRoot();
+      try {
+        const forms = onlyForms(driveOnboardingInit({ rootDir: root, runner: "claude", env: { ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home } }));
+        assert.equal(forms.length, 1);
+        const ask = forms[0];
+        assert.equal(ask.reviewedDefaults.gitAuthorName, undefined);
+        assert.equal(ask.reviewedDefaults.pipelineActorLabel, undefined);
+        for (const field of ask.fieldsAtOnce) assert.equal(Object.hasOwn(field, "proposed"), false, `${field.name}: no proposal without a configured value`);
+        assert.equal(fieldOf(ask, "pipelineActorLabel").default, "none");
+        assert.equal(fieldOf(ask, "gitAuthorName").default, null);
+      } finally { dispose(root); }
+    });
+  } finally { dispose(home); }
+});
+
+test("C75-X form 4: a rerun in the middle (reload) renders the same one form byte for byte, with the proposals", () => {
+  withIsolatedGitConfig(() => {
+    const root = gitFreshRoot();
+    const home = freshHome();
+    try {
+      gitLocal(root, "user.name", "Proposed Person");
+      const env = { ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home };
+      const first = onlyForms(driveOnboardingInit({ rootDir: root, runner: "codex", env }));
+      const second = onlyForms(driveOnboardingInit({ rootDir: root, runner: "codex", env }));
+      assert.equal(first.length, 1);
+      assert.equal(JSON.stringify(second), JSON.stringify(first));
+      assert.ok(first[0].inputs.some((input) => input.name === "projectDescription"), "the codex intake text is in the same form");
+    } finally { dispose(root); dispose(home); }
+  });
+});
+
+const refused = (code) => Object.assign(new Error(`probe refused: ${code}`), { code });
+const probeFiles = (root) => readdirSync(root, { recursive: true }).map(String).filter((name) => name.includes(".pipeline-write-probe-"));
+// A synthetic first round: the one read-only inspect shows the repository mode and asks the first form (the probe runs where this form would be shown).
+const firstRoundRun = (mode = "local") => () => respond({ schema: "pipeline.synthetic.v1", status: "in-progress", repository: { mode }, nextAction: { kind: "collect-input", input: { name: "firstRound" } } });
+
+test("C75-X probe 1: an unwritable Git, registry or scratch folder is ONE typed stop in place of the first form, naming the cause per path and the repair for the runner", () => {
+  const root = gitFreshRoot();
+  try {
+    mkdirSync(join(root, ".git", "agent-pipeline", "session-authority"), { recursive: true });
+    mkdirSync(join(root, "scratch"));
+    const seen = [];
+    const writeProbe = (dir) => {
+      seen.push(dir);
+      if (dir.endsWith("agent-pipeline")) throw refused("EACCES");
+      if (dir.endsWith("scratch")) throw refused("EROFS");
+    };
+    for (const runner of ["codex", "claude", "antigravity"]) {
+      const result = driveOnboardingInit({ rootDir: root, runner, run: firstRoundRun(), writeProbe });
+      assert.equal(result.outcome, "writability-required", runner);
+      assert.equal(result.stepsExecuted, 1, `${runner}: only the read-only inspect ran`);
+      assert.equal(result.pendingAsks, undefined, `${runner}: no question is shown before the stop`);
+      assert.equal(result.collectInput, undefined, `${runner}: the form is not shown`);
+      assert.deepEqual(result.writability.causes.map(({ target, path, cause }) => ({ target, path, cause })), [
+        { target: "registry", path: ".git/agent-pipeline", cause: "EACCES" },
+        { target: "scratch", path: "scratch", cause: "EROFS" },
+      ], runner);
+      assert.match(result.writability.causes[1].meaning, /read-only/u);
+      assert.doesNotMatch(JSON.stringify({ ...result.writability, retryAction: undefined }), new RegExp(root.replaceAll("\\", "\\\\").replace(/[.*+?^${}()|[\]]/gu, "\\$&"), "u"), "causes and repair name repository-relative paths only");
+      if (runner === "codex") {
+        assert.match(result.writability.repair, /escalated/u);
+        assert.equal(result.writability.retryAction.executionBoundary, "host");
+        assert.ok(result.writability.retryAction.argv.includes("--root") && result.writability.retryAction.argv.includes("codex"));
+      } else {
+        assert.match(result.writability.repair, /permission/iu);
+        assert.doesNotMatch(result.writability.repair, /escalated/u);
+        assert.equal(result.writability.retryAction, undefined);
+      }
+    }
+    assert.equal(seen.length > 0 && seen.some((dir) => dir.endsWith("session-authority")), false, "the registry folder itself is never given a probe file (it rejects unknown entries)");
+  } finally { dispose(root); }
+});
+
+test("C75-X probe 2: all folders writable prints nothing, writes nothing that stays, and the first form is reached as before", () => {
+  withIsolatedGitConfig(() => {
+    const root = gitFreshRoot();
+    const home = freshHome();
+    try {
+      mkdirSync(join(root, "scratch"));
+      const result = driveOnboardingInit({ rootDir: root, runner: "claude", env: { ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home } });
+      assert.equal(result.outcome, "pending-asks", JSON.stringify(result).slice(0, 400));
+      assert.equal(result.writability, undefined);
+      assert.deepEqual(probeFiles(root), [], "every probe file is removed");
+      assert.equal(onlyForms(result).length, 1);
+      // The probe runs once, only inside the folders that exist (a synthetic step runner keeps the real driver out of this check).
+      mkdirSync(join(root, "project"), { recursive: true });
+      mkdirSync(join(root, ".git", "agent-pipeline", "session-authority"), { recursive: true });
+      const probed = [];
+      const again = driveOnboardingInit({ rootDir: root, runner: "claude", run: firstRoundRun(), writeProbe: (dir) => probed.push(dir.slice(root.length + 1).replaceAll("\\", "/")) });
+      assert.equal(again.outcome, "collect-input", "an all-writable probe changes nothing in the result");
+      assert.equal(again.writability, undefined);
+      assert.deepEqual(probed, [".git", ".git/objects", ".git/refs", ".git/agent-pipeline", "project", "scratch"]);
+    } finally { dispose(root); dispose(home); }
+  });
+});
+
+test("C75-X probe 3: a read-only registry folder (.git/agent-pipeline) and a read-only scratch folder are found by the real probe (create and remove one file), with the typed stop", {
+  skip: process.platform === "win32" || (typeof process.getuid === "function" && process.getuid() === 0) ? "needs a POSIX user that is not root" : false,
+}, () => {
+  const root = gitFreshRoot();
+  const registry = join(root, ".git", "agent-pipeline");
+  try {
+    mkdirSync(registry);
+    mkdirSync(join(root, "scratch"));
+    chmodSync(registry, 0o555);
+    chmodSync(join(root, "scratch"), 0o555);
+    const result = driveOnboardingInit({ rootDir: root, runner: "codex", run: firstRoundRun() });
+    assert.equal(result.outcome, "writability-required");
+    assert.deepEqual(result.writability.causes.map(({ target, path, cause }) => [target, path, cause]), [["registry", ".git/agent-pipeline", "EACCES"], ["scratch", "scratch", "EACCES"]]);
+  } finally { chmodSync(registry, 0o755); chmodSync(join(root, "scratch"), 0o755); dispose(root); }
+});
+
+test("C75-X probe 7: the Antigravity restart stop comes before the probe, and the probe stop follows on the rerun", () => {
+  const root = freshRoot();
+  try {
+    const run = () => { mkdirSync(join(root, ".git"), { recursive: true }); return firstRoundRun()(); };
+    const refuse = () => { throw refused("EPERM"); };
+    const first = driveOnboardingInit({ rootDir: root, runner: "antigravity", run, writeProbe: refuse });
+    assert.equal(first.outcome, "runner-restart-required", "the call that created the repository names the restart first");
+    assert.equal(first.writability, undefined);
+    const second = driveOnboardingInit({ rootDir: root, runner: "antigravity", run, writeProbe: refuse });
+    assert.equal(second.outcome, "writability-required");
+  } finally { dispose(root); }
+});
+
+test("C75-X probe 4: a folder that is not a repository yet probes the project folder once; other errors than EPERM, EACCES and EROFS add nothing", () => {
+  const root = freshRoot();
+  try {
+    const probed = [];
+    const ok = driveOnboardingInit({ rootDir: root, runner: "codex", run: firstRoundRun(), writeProbe: (dir) => probed.push(dir) });
+    assert.equal(ok.writability, undefined);
+    assert.deepEqual(probed, [root]);
+    for (const code of ["ENOSPC", "ENOENT"]) {
+      const other = driveOnboardingInit({ rootDir: root, runner: "codex", run: firstRoundRun(), writeProbe: () => { throw refused(code); } });
+      assert.equal(other.outcome, "collect-input", code);
+    }
+    const stopped = driveOnboardingInit({ rootDir: root, runner: "claude", run: firstRoundRun(), writeProbe: () => { throw refused("EPERM"); } });
+    assert.deepEqual(stopped.writability.causes.map(({ target, path, cause }) => [target, path, cause]), [["git", ".", "EPERM"]]);
+  } finally { dispose(root); }
+});
+
+test("C75-X probe 5: a host-managed repository keeps its reserved .git out of the probe and still reaches its one form", () => {
+  const root = freshRoot();
+  const home = freshHome();
+  try {
+    for (const name of [".git", ".codex"]) {
+      mkdirSync(join(root, name));
+      chmodSync(join(root, name), 0o555);
+    }
+    const env = withConflictingAmbientRunner({ ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home }, "codex");
+    const probed = [];
+    const first = driveOnboardingInit({ rootDir: root, runner: "codex", env, writeProbe: (dir) => probed.push(dir) });
+    assert.equal(first.outcome, "pending-asks", JSON.stringify(first).slice(0, 400));
+    assert.equal(first.writability, undefined);
+    assert.ok(probed.length > 0 && probed.every((dir) => !dir.includes(`${sep}.git`) && !dir.includes(`${sep}.codex`)), `never the host's .git or .codex: ${probed.join(", ")}`);
+    assert.deepEqual(readdirSync(join(root, ".git")), []);
+  } finally { dispose(root); dispose(home); }
+});
+
+test("C75-X probe 6: the probe leaves the repository exactly as it was, even when it fails", () => {
+  const root = gitFreshRoot();
+  try {
+    mkdirSync(join(root, "scratch"));
+    const names = () => readdirSync(root, { recursive: true }).map(String).sort();
+    const before = names();
+    driveOnboardingInit({ rootDir: root, runner: "codex", run: firstRoundRun() });
+    assert.deepEqual(names(), before);
+    driveOnboardingInit({ rootDir: root, runner: "codex", run: firstRoundRun(), writeProbe: () => { throw refused("EPERM"); } });
+    assert.deepEqual(names(), before);
+  } finally { dispose(root); }
 });
 
 test("DEFAULT_STEP_CAP is a small, positive constant", () => {

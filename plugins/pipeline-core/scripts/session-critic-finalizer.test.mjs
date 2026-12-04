@@ -1994,6 +1994,8 @@ test("C33A PR-2 a second packet over a range an open or released admitted packet
     writeFileSync(auditPath, `${JSON.stringify({ ...audit, keptReturns: [{ entryId: "a", verdictSha256: "a".repeat(64), pass: false, findingCount: 1, severities: ["major"] }] })}\n`);
     const refusal = (extra) => { try { admitSessionCriticReview({ ...fx.request, packetId: second, ...extra }); return null; } catch (error) { return error; } };
     assert.equal(refusal({})?.code, "SCF-PARTIAL-ROUND-FULL-REPEAT", "a usable return of a released round is never discarded by a silent second full round");
+    const fullRepeat = refusal({});
+    assert.match(`${fullRepeat.message} ${fullRepeat.detail ?? ""}`, /--confirm-full-round/u, "C75-B R-1: the refusal names the flag of the round command, not only the hand edit of the admit request");
     assert.equal(refusal({ confirmFullRound: true })?.code, "SCF-RANGE-ALREADY-ADMITTED", "the confirmation lifts only this gate; every other admission check still applies");
     assert.equal(existsSync(join(controlRoot, second)), false, "neither refusal writes a packet");
     // C50: a released packet whose preflightSha256/splitSha256 changed (e.g. after an exclusion fix) or a correction-diff delta round is not deadlocked.
@@ -3083,6 +3085,8 @@ test("G20-69 an unfilled placeholder is refused by name, and the printed generic
     assert.equal(unfilled.output.code, "SCF-REQUEST-PLACEHOLDER");
     for (const name of ["projectId", "sessionId", "route.*", "verdictPath", "event", "review.genericBatchRef.*"]) assert.ok(unfilled.output.detail.includes(name), `${name}: ${unfilled.output.detail}`);
     assert.equal(unfilled.output.detail.includes("taskId"), false, "only the open placeholders are named");
+    // C75 P: the refusal also carries its repair text (what to replace, and by what)
+    assert.match(unfilled.output.detail, /replace each whole "<FILL path: hint>" string in the request file with the real value its hint names/u);
     request.projectId = "pipeline";
     request.sessionId = "session-g2069-1";
     request.route = options(fx).route;
@@ -3681,6 +3685,53 @@ test("C33-T29 a USABLE first return plus a second child for the same entry is st
   } finally { cleanup(fx); }
 });
 
+// C75-B R-1: the same two returns as the case above, but the second child DECLARES itself attempt 2 (scope:api attempt:2): it replaces the first in the merge script and in the finalizer's own re-derivation,
+// both returns stay in the packet as evidence, and the merged verdict names the replacement.
+test("C75-B R-1 a declared attempt 2 of another child replaces a USABLE attempt 1 in the merge script and the finalizer; both Source returns stay in the packet", async () => {
+  const { runRunnerSwitchCli } = await import("./runner-switch.mjs");
+  const fx = g2072Fixture();
+  try {
+    const admitted = g2072Admit(fx);
+    t29Issue(fx, [["agent-api-1", g2072Child("api")], ["agent-core", g2072Child("core")], ["agent-shared", g2072Child("shared")], ["agent-api-2", g2072Child("api", { trajectory_evidence: "scope:api attempt:2 read the diff of api", deliberately_not_flagged: ["reviewed api retry"] })]]);
+    assert.equal(g2072Records(admitted).length, 4, "four returns, two for api");
+    // C75 P R-1: the summaries of the packet (runner switch inspect and prepare-rebind) read the retry as a replacement, not as a duplicate pair for api
+    const inspected = runRunnerSwitchCli(["inspect", "--root", fx.root, "--to", "antigravity"]);
+    assert.equal(inspected.exitCode, 0, inspected.stderr);
+    const [open] = JSON.parse(inspected.stdout).rebindWithPoApproval;
+    assert.deepEqual(open.settledEntries.map((entry) => entry.entryId), ["api", "core", "shared"], "one settled return per entry");
+    assert.deepEqual(open.missingEntries, []);
+    const prepared = runRunnerSwitchCli(["prepare-rebind", "--root", fx.root, "--packet", admitted.packetId, "--to", "antigravity", "--session-id", "agy-session-p-1", "--reason", "C75 P: the retry replaces attempt 1 in the summary."]);
+    assert.equal(prepared.exitCode, 0, prepared.stderr);
+    assert.equal(JSON.parse(prepared.stdout).settledEntryCount, 3);
+    const merged = t29Merge(fx, admitted);
+    assert.equal(merged.status, 0, merged.stderr);
+    const body = JSON.parse(merged.stdout);
+    assert.deepEqual(body.supersededAttempts, [{ entryId: "api", attempt: 1, replacedByAttempt: 2 }]);
+    writeFileSync(join(fx.root, "evidence", "critic-verdict.json"), `${JSON.stringify(body.verdict)}\n`);
+    const result = t29Finalize(fx, admitted);
+    assert.equal(result.exitCode, 0, JSON.stringify(result.output));
+    assert.equal(result.output.independence, "source-issued-origin");
+    assert.match(body.verdict.trajectory_evidence, /superseded attempts: entry api/u);
+  } finally { cleanup(fx); }
+});
+
+// C75-B R-1 (order of the two rules): the merge script settles the returns (a fresh usable Critic replaces unusable ones) and THEN applies the declared counter; the finalizer's gate must apply them in the same order,
+// or the two derivations disagree. Three different Critics for one entry: an unusable first, an unusable declared attempt 2, then a plain usable one: the usable one is merged and finalized by both.
+test("C75-B R-1 the merge script and the finalizer settle unusable returns before the declared counter: an unusable attempt 2 followed by a plain usable return finalizes", () => {
+  const fx = g2072Fixture();
+  try {
+    const admitted = g2072Admit(fx);
+    const unusableRetry = g2072Child("api", { trajectory_evidence: "scope:api attempt:2 read the diff of api", pass: false, deliberately_not_flagged: ["unusable retry"], findings: [g2072Finding({ evidence: "src/core/m0.mjs:1" })] });
+    t29Issue(fx, [["agent-api-1", t29Unusable("api", "a")], ["agent-core", g2072Child("core")], ["agent-shared", g2072Child("shared")], ["agent-api-2", unusableRetry], ["agent-api-3", g2072Child("api", { deliberately_not_flagged: ["reviewed api plain"] })]]);
+    const merged = t29Merge(fx, admitted);
+    assert.equal(merged.status, 0, merged.stderr);
+    writeFileSync(join(fx.root, "evidence", "critic-verdict.json"), `${JSON.stringify(JSON.parse(merged.stdout).verdict)}\n`);
+    const result = t29Finalize(fx, admitted);
+    assert.equal(result.exitCode, 0, JSON.stringify(result.output));
+    assert.equal(result.output.independence, "source-issued-origin");
+  } finally { cleanup(fx); }
+});
+
 test("C33-T29 two unusable returns plus a later fresh usable one merge; a later unusable return replaces nothing and the entry stays unusable", () => {
   const fx = g2072Fixture();
   try {
@@ -4090,14 +4141,20 @@ test("C72-K1 B21 admit: the same route is already-admitted; another route re-bin
   } finally { cleanup(fx); }
 });
 
-test("C72-K1 CGB-CONFLICT: a stuck packet without Critic output is released by the close itself; a packet that holds an output is never released, it is recovered", () => {
+// C75-B R-1 (PO tile 2026-12-02, restating the former CRR-RELEASE-HAS-OUTPUT assertion of this case): an aborted full round has ONE release route that works when outputs already exist. The release parks the
+// packet WITH its outputs as evidence (never deleted) and reports how many it kept; the plain close without --release still recovers an output.
+test("C72-K1 CGB-CONFLICT / C75-B R-1: a stuck packet without Critic output is released by the close itself; a packet that holds an output is released too and its outputs stay as evidence", () => {
   const fx = fixture();
   try {
     const round = k1Round(fx);
     assert.equal(checkCriticVerdictAtStop({ commonDir: round.commonDir, input: k1Stop(fx, criticReturn()) }).status, "valid-captured");
     const kept = closeCriticRound({ root: fx.root, folder: "f1", release: true }, {}, K1_ROUND_HOST);
-    assert.equal(kept.stop.code, "CRR-RELEASE-HAS-OUTPUT", JSON.stringify(kept));
-    assert.equal(existsSync(round.packetDir), true, "the packet with an output stays");
+    assert.equal(kept.status, "ready", JSON.stringify(kept));
+    assert.equal(kept.released, true);
+    assert.equal(kept.keptOutputs, 1, "the release names how many outputs it kept as evidence");
+    assert.equal(existsSync(round.packetDir), false, "the released packet no longer owns the review unit");
+    const parked = join(round.commonDir, "agent-pipeline", "critic-packets", "released", "6".repeat(32));
+    assert.ok(readdirSync(parked).some((name) => /^critic-return-capture-[a-f0-9]{64}\.json$/u.test(name)), "the captured output is parked with the packet, never deleted");
   } finally { cleanup(fx); }
   const fy = fixture();
   try {

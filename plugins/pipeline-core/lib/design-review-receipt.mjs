@@ -578,6 +578,31 @@ export function summarizeDesignReviewReceipt(input) {
 }
 
 /**
+ * C75 G (GW-12): is there a design review of THIS feature's current PRD and Spec, for `submit-plan`? Definition of "current": a receipt of the
+ * feature whose recorded PRD digest and Spec digest equal the digests of the files as they are now (companions are not compared here: a change to
+ * one is carried into the approval by the binding, decision Z). The path is not compared, so a feature folder moved after the review still counts.
+ * `candidates` are `{ path, bytes }` of any files that may be receipts; those that do not parse, or belong to another feature, are ignored.
+ * Never a dead end: when receipts exist but none is current, the verdict names the next round, and once the last policy round has been made
+ * (nothing more can be reviewed) the plan is admitted, the PO signs the open state knowingly (the binding carries it).
+ * @returns {{ ok: true, path: string, current: boolean } | { ok: false, code: "DRR-NONE" } | { ok: false, code: "DRR-STALE", latestPath: string, nextRound: number }}
+ */
+export function assessSubmissionDesignReview(input) {
+  const candidates = isObject(input) && Array.isArray(input.candidates) ? input.candidates : [];
+  const mine = [];
+  for (const candidate of candidates) {
+    const parsed = isObject(candidate) ? parseDesignReviewReceipt(candidate.bytes) : refuse("DRR-SHAPE");
+    if (parsed.ok && parsed.receipt.featureId === input?.featureId) mine.push({ path: candidate.path, receipt: parsed.receipt });
+  }
+  if (mine.length === 0) return refuse("DRR-NONE");
+  const current = mine.find((entry) => isObject(input.prd) && isObject(input.spec)
+    && entry.receipt.sources.prd.sha256 === input.prd.sha256 && entry.receipt.sources.spec.sha256 === input.spec.sha256);
+  if (current) return { ok: true, path: current.path, current: true };
+  const latest = mine.reduce((best, entry) => (entry.receipt.round > best.receipt.round ? entry : best));
+  if (latest.receipt.round >= DESIGN_REVIEW_POLICY_ROUNDS) return { ok: true, path: latest.path, current: false };
+  return { ok: false, code: "DRR-STALE", latestPath: latest.path, nextRound: latest.receipt.round + 1 };
+}
+
+/**
  * Compare the sources a receipt was written against with the current sources. Equal canonical
  * forms pass. Any difference (digest, path, added, removed or absent companion) is
  * DRR-SOURCE-DRIFT; `nextRound` is the receipt's round plus one (L3: a delta may follow any

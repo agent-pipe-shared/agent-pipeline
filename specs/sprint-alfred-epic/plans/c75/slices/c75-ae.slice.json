@@ -1,0 +1,45 @@
+{
+  "id": "C75-AE-READS-OUTSIDE-THE-ROOT-FOLLOW-ONE-RULE-AND-REFUSALS-NAME-SCRATCH-AND-THE-SCAFFOLD-ROUTE",
+  "wave": "c75",
+  "slug": "ae-reads-outside-the-root-follow-one-rule-and-refusals-name-scratch-and-the-scaffold-route",
+  "title": "C75 AE (Claude 070_15 V12, PO tiles 2026-12-03): reads outside the root follow one rule, the cross-repository refusal names scratch/, and the draft-lifecycle refusal names the scaffold route",
+  "goal": "Three findings of the Claude Windows greenfield report:\n\n1. V12, inconsistent read guards. On one transcript file outside the project, `sed -n` was refused with GUARD-READ-SCOPE-OUTSIDE-ROOT while `rg` on the same file was admitted. A native Read of one exact file in a sibling repository was refused with GUARD-READ-TARGET although the refusal message recommends exactly that route. Reproduce both with guard cases. Make reads outside the project root follow ONE rule across shell read commands (rg, grep, sed -n, cat, head, tail) and the native Read tool. Either all of them are refused outside the root, with the transcript-recovery route named, or the same narrow class is admitted for all. Choose the rule the existing read-scope policy intends: read lib/guard read-scope code and passive-read-policy, and justify the choice in the notes. Every read refusal names only routes that would actually be admitted for that target.\n2. Runner scratchpad, PO tile 2026-12-03, corrected by the PO to the recommended option: writes outside the repository, including the runner's own scratchpad, stay refused as GUARD-CROSS-REPO-MUTATION. The refusal text must name `scratch/` in the repository as the place for temporary files, in one sentence. Also add one line to the skill reference the bootstrap points at for scratch space (references/scratch-and-directory.md) saying that a runner-provided scratchpad outside the repository is not a write target and `scratch/` is the route.\n3. Scaffold before approval, PO tile 2026-12-03: no scaffold before the plan approval. The draft-lifecycle refusal (GUARD-DEVPLAN-SHELL '... lifecycle is draft', for example `mkdir app/...`; the Claude run hit it 7 times) must say plainly that no product files or directories are created before the plan approval. Once approved, the vertical-slice Goldfish builds the scaffold. It names the approval step as the next action. The refusal itself stays.\n\nCases (RED first): sed, rg, grep, cat on the same outside file get the same decision; a native Read outside the root gets the same decision; every outside-read refusal names only an admitted route; the cross-repository refusal names scratch/; the draft mkdir refusal names the approval route and still refuses.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-ae",
+  "base": "d19d2aaa20302443b0c8a3d921ef98e8455d5a0d",
+  "agentType": "goldfish-deep",
+  "modelWhy": "deep tier: authoring guardrail / hook code (read-scope rule unification and refusal texts) with test authorship",
+  "write": [
+    "plugins/pipeline-core/lib/guard/** read-scope, read-target and passive-read modules, the cross-repository mutation refusal text, lib/guard/devplan-shell-lane.mjs (refusal text only), and their existing tests",
+    "plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs, guard-devplan.test.mjs (new cases; restate under QG-04 only where the tile changes an asserted text)",
+    "plugins/pipeline-core/skills/pipeline-start/references/scratch-and-directory.md (one line)"
+  ],
+  "context": [
+    "plugins/pipeline-core/lib/guard/denial-route.mjs",
+    "plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs",
+    "plugins/pipeline-core/lib/passive-read-policy.mjs"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip plus C75 AA (commit d19d2aaa: state-path shell writes refused via lib/guard/state-path-shell-write.mjs, empty legacy state harmless, lifecycle-gate admits rm of the blank file). Build on AA; do not undo it.",
+    "One other dispatch may still run in its own clone: AH (Windows authority registry, host commit). Packages AB, AC, AD, AF and AG are finished and will be integrated after you; AF added a grammar card generator to lib/grammar-denials-core.mjs, so leave that file alone.",
+    "Every production file stays at or below 1000 lines; lib/guard/evaluate.mjs is at 874.",
+    "Protected test files hooks/guard-push.test.mjs, guard-push-v2.test.mjs and guard-git.test.mjs are not yours to change.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> --test-timeout=120000 <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with the Bash timeout 600000 ms; never edit while a suite runs; never poll background output. guard-lifecycle-ready.test.mjs is large: run it once at the end.",
+    "A node:test suite whose case list grows needs its case-completion row; the coordinator refreshes the rows after integration, so name each new case in the notes.",
+    "The held patch is saved against the clone base with save-patch and the check-root argument scratch/clones/c75b; its check test applies it to scratch/clones/c75b (the chain clone), not to the real HEAD."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-ae --test-timeout=120000 plugins/pipeline-core/hooks/guard-devplan.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-ae --test-timeout=120000 plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never admit a write outside the repository.",
+    "Never admit a product file or directory before the plan approval.",
+    "Never widen reads to credential or transcript-store targets the policy refuses today without stating the policy reason."
+  ],
+  "stops": [
+    "A needed change lies in a file outside this write scope: name file, line and change in the notes, deliver the rest and hand back outcome succeeded."
+  ],
+  "budgetRationale": "read-scope unification across shell and native reads with route-honest messages, two refusal texts, one skill line",
+  "estimatedToolCalls": 150
+}

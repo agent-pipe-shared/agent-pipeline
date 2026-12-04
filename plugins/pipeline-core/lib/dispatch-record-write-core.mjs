@@ -6,7 +6,10 @@ import { inspectSourceOwnedNativeConfiguredRoute, readNativeCodexPending, readNa
 import { execFileSync } from "node:child_process";
 import { randomBytes, createHash } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, realpathSync, statSync, unlinkSync, writeSync } from "node:fs";
-import { basename, dirname, relative, resolve } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, join, relative, resolve } from "node:path";
+import { antigravityBrainRoot } from "./agy-native-goldfish.mjs";
+import { observedModelsOfStepRecords } from "./usage-ledger-core.mjs";
 import { readAgyChildWorktreeRecords } from "./agy-host-observed-store.mjs";
 import { inspectSignedDescriptorCustodyRepository } from "./worktree-lifecycle.mjs";
 import { MODEL_ASSURANCE_DECLARED_UNOBSERVED, MODEL_ASSURANCE_OBSERVED, DISPATCH_RECORD_SCHEMA, PREVIOUS_DISPATCH_RECORD_SCHEMA, assertTerminalLogForWrite, isTerminalOutcome, normalizeDispatchRecordPath, validateDispatchRecord } from "./dispatch-record.mjs";
@@ -230,6 +233,29 @@ export function hostObservedModelOfDispatch(root, taskId, dependencies = {}) {
   return typeof model === "string" ? { status: "observed", model } : { status: "unobserved" };
 }
 
+const OBSERVED_CONVERSATION_ID_RE = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
+const CONVERSATION_TRANSCRIPT_MAX_BYTES = 64 * 1024 * 1024;
+
+/**
+ * C75-C (R-2, AC-264): the model the Antigravity child's own brain transcript records (`model` on its PLANNER_RESPONSE steps; the parser is usage-ledger-core's), for the
+ * conversation id the attested request names. Exactly one distinct model is an observation; none, several, an unreadable transcript or a malformed id is not, and the caller keeps
+ * `declared-unobserved`. Never throws. `dependencies.readConversationTranscriptRecords(conversationId)` is the test seam; the default reads the per-user brain transcript.
+ */
+export function observedModelOfConversation(conversationId, dependencies = {}) {
+  if (typeof conversationId !== "string" || !OBSERVED_CONVERSATION_ID_RE.test(conversationId)) return { status: "none" };
+  let records;
+  try {
+    records = (dependencies.readConversationTranscriptRecords ?? ((id) => {
+      const path = join(antigravityBrainRoot(homedir()), id, ".system_generated", "logs", "transcript.jsonl");
+      const stat = lstatSync(path);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > CONVERSATION_TRANSCRIPT_MAX_BYTES) throw new Error("not a physical transcript");
+      return readFileSync(path, "utf8").split("\n").filter((line) => line.trim() !== "").flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } });
+    }))(conversationId);
+  } catch { return { status: "unreadable" }; }
+  const models = observedModelsOfStepRecords(Array.isArray(records) ? records : []);
+  return models.length === 1 ? { status: "observed", model: models[0] } : { status: models.length === 0 ? "unobserved" : "ambiguous" };
+}
+
 function publishDispatchRecord(root, targetPath, inputRecord, dependencies,
   { hostObservedAgy = false, hostObservedNativeGoldfish = false, orchestratorAttestedRoute = false } = {}) {
   const record = validateDispatchRecord(inputRecord);
@@ -240,7 +266,8 @@ function publishDispatchRecord(root, targetPath, inputRecord, dependencies,
   if (orchestratorAttested) verifyOrchestratorAttestedDelivery(root, record, dependencies);
   if (orchestratorAttested && record.attestation.modelAssurance === MODEL_ASSURANCE_OBSERVED) {
     // C72 W6-OM: `observed` is a claim about the host's own record of THIS dispatch; a claim the store does not carry is refused, never taken on the caller's word.
-    const seen = hostObservedModelOfDispatch(root, record.taskId, dependencies);
+    // C75-C: an observation taken from the child's own brain transcript names its conversation (`observedConversationId`) and is re-derived from that transcript, never from the store.
+    const seen = record.attestation.observedConversationId === undefined ? hostObservedModelOfDispatch(root, record.taskId, dependencies) : observedModelOfConversation(record.attestation.observedConversationId, dependencies);
     if (seen.status !== "observed" || seen.model !== record.attestation.observedModel) fail("record-observed-model", `attestation says observed, but the host-owned child worktree records do not carry exactly one observation of this dispatch with that model (${seen.status})`);
   }
   const modelCheck = compareForProject(root, record);
@@ -375,7 +402,7 @@ function nativeDispatchAttempt({ repoRoot, runner, input, expectedPendingSha256 
   const root = physicalRoot(repoRoot);
   const commonDir = resolveGitCommonDir(root);
   const pending = runner === "codex" && input?.hook_event_name === "SubagentStop"
-    ? readNativeCodexPending({ commonDir, input })
+    ? readNativeCodexPending({ commonDir, input, resolveLostAssociation: false })
     : runner === "claude" && input?.hook_event_name === "PostToolUse" && ["Agent", "Task"].includes(input.tool_name)
       ? readNativeGoldfishPending({ commonDir, runner, sessionId: input.session_id, correlationId: input.tool_use_id }) : null;
   if (!pending?.ok || pending.state.root !== root || pending.state.commonDir !== commonDir
@@ -460,7 +487,7 @@ export function writeNativeGoldfishAttemptTerminalAssociation({ repoRoot, record
   const receipt = observed.receipt;
   const pending = checked.runner === "codex"
     ? readNativeCodexPending({ commonDir, input: { hook_event_name: "SubagentStop",
-      session_id: receipt.sessionId, agent_id: receipt.agentId } })
+      session_id: receipt.sessionId, agent_id: receipt.agentId }, resolveLostAssociation: false })
     : readNativeGoldfishPending({ commonDir, runner: checked.runner,
       sessionId: receipt.sessionId, correlationId: receipt.toolUseId });
   if (!pending.ok) fail("attempt-terminal-binding","original private pending invocation unavailable");

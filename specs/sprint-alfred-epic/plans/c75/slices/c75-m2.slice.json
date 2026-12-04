@@ -1,0 +1,54 @@
+{
+  "id": "C75-M2-THE-PUSH-STEP-TAKES-THE-RECORDED-SSH-IDENTITY-AS-A-NAMED-PARAMETER",
+  "wave": "c75",
+  "slug": "m2-the-push-step-takes-the-recorded-ssh-identity-as-a-named-parameter",
+  "title": "C75 M2 (R-20): the push step takes the SSH identity recorded at push-init as a named parameter, and checks the target and the readback in the same step",
+  "goal": "PO tile R-20 (specs/sprint-alfred-epic/plans/c75/intake.md: section I row R-20 and the tile table row 'R-20 push auth'): in the Codex greenfield the push needed a temporary SSH config and a narrower hand-made form. The tile: the push step takes the SSH identity as a named parameter and checks target and readback in the same step.\n\nToday `scripts/push-init.mjs` already records `--transport-kind ssh-key --transport-reference <path of the private key file>` (never the key's content); the printed push step does not use it, and guard-push refuses a transport override on the command line or in GIT_SSH_COMMAND (see lib/adapter-guard-evaluate.test.mjs GP-SSH-ENV around line 633-714 and lib/git-cmd-core.mjs around line 407).\n\n1. Trace the push step end to end (push-init record -> the printed push command -> guard-push admission -> publication readback; docs/push-release-flow.md layers 4-5) and name it in the notes.\n2. When the recorded transport is ssh-key with a reference, the printed push command carries that identity as one named, exact form (for example `git -c core.sshCommand=\"ssh -i <recorded path> -o IdentitiesOnly=yes\" push <remote> <source>:refs/heads/<branch>`; choose the form the guard can prove), and guard-push admits exactly that form only when the identity equals the recorded reference of the approved candidate, the remote and refspec match the approval, and nothing else is overridden; any other identity, an unrecorded one or an extra override keeps today's refusal.\n3. The same step checks the target (the remote URL resolves to the approved remote identity) and the readback (the remote ref equals the candidate after the push) and prints one result; a failed readback is a typed result with its repair, never a silent success.\n\nRED first. hooks/guard-push.test.mjs is a protected test path (TP-5): put new guard cases in another existing guard-push suite (guard-push-v2 or a pins file) and name any needed change to the protected file in the notes.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-m2",
+  "base": "16ecb5ee3a3c07e9827dd0011adf01d05d011c11",
+  "agentType": "goldfish-deep",
+  "modelWhy": "deep tier: guard-push admission of a transport override bound to an approved candidate (guard / hook / canon code, security boundary)",
+  "write": [
+    "plugins/pipeline-core/scripts/push-init.mjs",
+    "plugins/pipeline-core/scripts/push-init.test.mjs",
+    "plugins/pipeline-core/hooks/guard-push-part-1.mjs and the other non-test guard-push part files",
+    "plugins/pipeline-core/hooks/guard-push-v2.test.mjs (or the existing non-protected guard-push suite that fits; name it)",
+    "plugins/pipeline-core/lib/git-cmd-core.mjs",
+    "plugins/pipeline-core/lib/git-cmd.test.mjs",
+    "the publication readback script and its test, if the readback lives there (name them)",
+    "docs/push-release-flow.md (the transport paragraph around lines 642-652 and the layer-4 push command, only to name the new form)",
+    "plugins/pipeline-core/skills/pipeline-start/references/push-approval.md (the transport section only)",
+    "plugins/pipeline-core/lib/pins/ (only pins that assert the old behaviour, restated in place with R-20 named)"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c75/intake.md (read only: row R-20 and the tile row 'R-20 push auth')",
+    "specs/sprint-alfred-epic/evidence/held-patches/c75-e1-git-reads-admitted-push-detection-precise-inline-interpreters-refused.notes.md (read only: C75 E1 changed the push classifier in git-cmd-core.mjs)",
+    "docs/push-release-flow.md"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the C75 chain and the C75 packages A, B, C, D, E1, E2, F, G, I, J, K, L1, L2.",
+    "Other dispatches run at the same time: lib/verdict-receipt.mjs, lib/guard/lifecycle-gate.mjs, lib/guard/command-catalogue*.mjs, the native-goldfish host state files, codex-native-dispatch-prepare, the architecture fitness and finish-feature files, guard-dispatch and dispatch-briefing are not yours: do not edit them.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> <file> --private-tmp --private-home`, one suite at a time, in the foreground (guard-push suites take several minutes: use a timeout up to 600000 ms).",
+    "Every production file stays at or below 1000 lines.",
+    "No machine path or private key name in any file: tests use fixture paths.",
+    "A suite whose case list grows needs its case-completion row; prefer adding assertions to existing cases, and report any new case id in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-m2 plugins/pipeline-core/scripts/push-init.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-m2 plugins/pipeline-core/lib/git-cmd.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-m2 plugins/pipeline-core/lib/adapter-guard-evaluate.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never admit an identity other than the one recorded for the approved candidate; never read, print or copy a key's content.",
+    "The approval proof stays separate from the transport credential (docs/push-release-flow.md 'The Git transport credential is not the PO approval proof').",
+    "No force-push form, no hook skip, no new PO gate."
+  ],
+  "stops": [
+    "The guard cannot prove the bound form without changing the protected hooks/guard-push.test.mjs: deliver the rest with the cases in another suite, name the protected change in the notes and hand back outcome succeeded.",
+    "An item needs a file named as not yours: deliver the rest, name the file, line and change in the notes and hand back outcome succeeded."
+  ],
+  "budgetRationale": "one traced flow, one bound admission in guard-push, one combined target-and-readback step",
+  "estimatedToolCalls": 160
+}

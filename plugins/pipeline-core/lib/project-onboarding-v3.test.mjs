@@ -18,6 +18,7 @@ import { createProjectUninstallController } from "./project-uninstall.mjs";
 import { fixture as projectUninstallFixture } from "./project-uninstall.fixture.mjs";
 import {derivePlanLifecycle,CURRENT_APPROVAL_SCHEMA,PLAN_SUBMISSION_SCHEMA,sha256CanonicalJson} from "./plan-spec-state-v2.mjs";
 import {recordConsentGiven} from "./onboarding-consent-marker.mjs";
+import { recordToolDeferral } from "./toolchain-deferrals.mjs";
 import { GIT_NULL_DEVICE } from "./git-null-device.mjs";
 import { DEFAULT_EXEMPT_PREFIXES, isOnboardingScaffoldPath } from "./guard-devplan-policy.mjs";
 import { initialGreenfieldProjectDocTargets } from "./architecture-map-scaffold.mjs";
@@ -105,6 +106,7 @@ import { requireProjectOnboardingReady } from "./project-onboarding-ready-gate.m
 import { materializeArchitectureDesignFixture } from "./architecture-design-test-fixture.mjs";
 import { inspectArchitectureEntryReadiness } from "./architecture-entry-readiness.mjs";
 import { createDesignReviewReceipt } from "./design-review-receipt.mjs";
+import { writeCurrentDesignReviewReceipt } from "./design-review-receipt-test-support.mjs";
 import { createTestCaseCompletionRecorder } from "./test-case-completion.mjs";
 // C68 D6: loaded as a namespace so that a missing export fails only the one case that reads it, not every case of the suite.
 const c68D6Onboarding = await import("./project-onboarding-v3-c34-1.mjs");
@@ -536,14 +538,27 @@ function commitBaselineCalibration(rootDir) {
 // admission, which makes the write refuse with SDC-AUTHORITY-UNAVAILABLE. The
 // verify-command phase entry is therefore run with only `dir` and `now`; its
 // standard error is read from the console, as the CLI writes it there.
+//
+// QG-04 restatement (C75 GW-17): this route cannot take an injected deferral reader, so the C28e deferral the plan gate reads (the person's
+// "later" for the scanners this fixture machine may lack) is recorded in a disposable fixture home that stands in for the machine's home
+// for the one call, through the real recordToolDeferral. The plan-gate check is untouched; a machine that has the scanners never consults it.
 function setPhaseWithVerifyCommand(rootDir, verifyCommand, now) {
   const stderr = [];
   const originalError = console.error;
+  const fixtureHome = mkdtempSync(join(tmpdir(), "project-onboarding-deferral-home-"));
+  const originalHome = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  for (const tool of ["gitleaks", "osv-scanner", "semgrep"]) recordToolDeferral(tool, "later", { homedirFn: () => fixtureHome });
   console.error = (...values) => { stderr.push(values.join(" ")); };
+  process.env.HOME = fixtureHome;
+  process.env.USERPROFILE = fixtureHome;
   let code;
   try {
     code = pipelineStateRun(["set-phase", "--phase", "implementation", "--verify-command", verifyCommand], { dir: rootDir, now });
-  } finally { console.error = originalError; }
+  } finally {
+    console.error = originalError;
+    for (const [name, value] of Object.entries(originalHome)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
+    rmSync(fixtureHome, { recursive: true, force: true });
+  }
   return { code, stderr: stderr.join("\n") };
 }
 function registerApprovedFeaturePackage(rootDir) {
@@ -649,6 +664,11 @@ export const fakeDeps = {
 // accepted-contract verifier admits it only when the committed
 // pipeline.user.yaml selects global chat, which would change the very projection
 // source NVA-R40-PROJDRIFT examines, so signature mode is the faithful choice.
+// QG-04 restatement (C75 GW-17): the plan gate now names every scanner the close will require (gitleaks, semgrep), and a fixture machine
+// (--private-home, a CI worker) may hold none. The fixture records the C28e deferral the onboarding's requiredTool ask offers, so these
+// cases read the same on a machine with or without the scanners (the route project-onboarding-e2e.test.mjs takes). The plan-gate check
+// itself is untouched; a machine that has the scanners reads them as ready and never consults the deferral.
+const C75_FIXTURE_TOOL_DEFERRAL = () => ({ deferredAt: "2026-08-30T12:00:00.000Z", answer: "later" });
 const DESIGN_REVIEW_FIXTURE_SIGNERS = new Map();
 function materializeDesignReviewReceiptFixture({ rootDir, featureId, planPath, specPath, round = 1 }) {
   const parent = dirname(specPath);
@@ -920,6 +940,12 @@ export function completeKickoff(path, goal = "Build a safe project", deps = fake
 export function acknowledgePoGatePlan(rootDir, planPath) {
   const path = join(rootDir, planPath);
   writeFileSync(path, `${readFileSync(path, "utf8")}${PO_GATE_PRD_ACKNOWLEDGEMENT_MARKER}\n`);
+}
+
+// C75 Q (GW-12): submit-plan of a feature plan needs a design review receipt over the current PRD and Spec bytes. Feature id and paths come from State.
+function writeCurrentReceiptForActiveFeature(rootDir) {
+  const current = JSON.parse(readFileSync(join(rootDir, "project", "pipeline-state.json"), "utf8"));
+  return writeCurrentDesignReviewReceipt({ root: rootDir, featureId: current.activeFeature.id, prdPath: current.activeFeature.planPath, specPath: current.continuity.authority.spec.path });
 }
 
 function assertSingleLineAction(action, expected) {
@@ -5024,6 +5050,7 @@ test("a real fresh local kickoff is immediately a valid canonical PO authority",
     const kickoffPlanPath = JSON.parse(readFileSync(join(path, "project/pipeline-state.json"), "utf8")).activeFeature.planPath;
     acknowledgePoGatePlan(path, kickoffPlanPath);
     materializeArchitectureDesignFixture({ rootDir: path, planPath: kickoffPlanPath, decisionRef: "TEST-KICKOFF-AUTHORITY", admitSpecCriterion: true });
+    writeCurrentReceiptForActiveFeature(path); // C75 Q (GW-12): the PRD and Spec are final, so the design review receipt over them precedes submit-plan
     const stderr = [];
     const exit = pipelineStateRun(["submit-plan", "--by", "coordinator", "--profile", "feature"], {
       dir: path,
@@ -5073,6 +5100,7 @@ test("kickoff choosing a language different from the portable-seed default reach
     const kickoffPlanPath = JSON.parse(readFileSync(join(path, "project/pipeline-state.json"), "utf8")).activeFeature.planPath;
     acknowledgePoGatePlan(path, kickoffPlanPath);
     materializeArchitectureDesignFixture({ rootDir: path, planPath: kickoffPlanPath, decisionRef: "TEST-KICKOFF-LANGUAGE", admitSpecCriterion: true });
+    writeCurrentReceiptForActiveFeature(path); // C75 Q (GW-12): the PRD and Spec are final, so the design review receipt over them precedes submit-plan
     const stderr = [];
     const exit = pipelineStateRun(["submit-plan", "--by", "coordinator", "--profile", "feature"], {
       dir: path,
@@ -5149,6 +5177,7 @@ test("promoting a PRD whose language differs from kickoff's own answer reaches a
     // promotion and before submit-plan -- the same order the sibling cases above use after kickoff
     // apply -- instead of before promotion, where it predated the final tree.
     materializeArchitectureDesignFixture({ rootDir: path, planPath: prdPath, decisionRef: "TEST-PROMO-LANG-DESIGN", admitSpecCriterion: true });
+    writeCurrentReceiptForActiveFeature(path); // C75 Q (GW-12): the PRD and Spec are final, so the design review receipt over them precedes submit-plan
     const stderr = [];
     const exit = pipelineStateRun(["submit-plan", "--by", "coordinator", "--profile", "feature"], {
       dir: path,
@@ -5443,6 +5472,7 @@ test("the seeded dev-plan gate refuses implementation before approval and admits
         // real approval mode and real HEAD candidate (see the QG-04 note above
         // materializeDesignReviewReceiptFixture).
         designAdvisoryAdmission: () => ({ ok: true, id: "0".repeat(64), mode: "direct" }),
+        readToolDeferral: C75_FIXTURE_TOOL_DEFERRAL,
       });
       return { code, stderr: stderr.join("") };
     };
@@ -5546,6 +5576,7 @@ for (const runner of ["claude", "codex", "antigravity"]) {
           // Keep this handover test's concern to public lifecycle handoff.
           // The signature/global receipt contract has its own all-runner test.
           designAdvisoryAdmission: () => ({ ok: true, id: "0".repeat(64), mode: "direct" }),
+          readToolDeferral: C75_FIXTURE_TOOL_DEFERRAL,
         });
         return { code, stderr: stderr.join("") };
       };
@@ -5752,6 +5783,7 @@ test("NVA-R40-PROJDRIFT: set-phase --phase implementation does not itself cause 
         // materializeDesignReviewReceiptFixture), so pipeline.user.yaml stays
         // untouched until the edit this case exists to examine.
         designAdvisoryAdmission: () => ({ ok: true, id: "0".repeat(64), mode: "direct" }),
+        readToolDeferral: C75_FIXTURE_TOOL_DEFERRAL,
       });
       return { code, stderr: stderr.join("") };
     };
@@ -6222,6 +6254,20 @@ test("the fixture's own security-scan.mjs call graph, deployed with no repo root
       ["./security-close-status.mjs", ["plugins", "pipeline-core", "lib", "security-close-status.mjs"]],
       // QG-04 restatement (candidate 30f, G3B): the plan-gate scanner refusal names the install route through the toolchain registry, so the close-status module's import closure grew by it (no local imports of its own).
       ["./toolchain-registry.mjs", ["plugins", "pipeline-core", "lib", "toolchain-registry.mjs"]],
+      // QG-04 restatement (C75 GW-17/A): security-scan-cli-support.mjs imports scripts/toolchain-preflight.mjs, so the import closure of this fixture grew by it and its static local imports (traced by following every local import; its dynamic imports are lazy and not on the scan path).
+      ["../scripts/toolchain-preflight.mjs", ["plugins", "pipeline-core", "scripts", "toolchain-preflight.mjs"]],
+      ["./sbom-close.mjs", ["plugins", "pipeline-core", "lib", "sbom-close.mjs"]],
+      ["./sbom-node-adapter.mjs", ["plugins", "pipeline-core", "lib", "sbom-node-adapter.mjs"]],
+      ["./sbom-manifest.mjs", ["plugins", "pipeline-core", "lib", "sbom-manifest.mjs"]],
+      ["./sbom-lockfile-readers.mjs", ["plugins", "pipeline-core", "lib", "sbom-lockfile-readers.mjs"]],
+      ["./entrypoint.mjs", ["plugins", "pipeline-core", "lib", "entrypoint.mjs"]],
+      ["./toolchain-deferrals.mjs", ["plugins", "pipeline-core", "lib", "toolchain-deferrals.mjs"]],
+      ["./machine-plane.mjs", ["plugins", "pipeline-core", "lib", "machine-plane.mjs"]],
+      ["../scripts/security-readiness/gitleaks-readiness.mjs", ["plugins", "pipeline-core", "scripts", "security-readiness", "gitleaks-readiness.mjs"]],
+      ["../scripts/security-readiness/probe-retry.mjs", ["plugins", "pipeline-core", "scripts", "security-readiness", "probe-retry.mjs"]],
+      ["../scripts/security-readiness/osv-scanner-readiness.mjs", ["plugins", "pipeline-core", "scripts", "security-readiness", "osv-scanner-readiness.mjs"]],
+      ["../scripts/security-readiness/semgrep-readiness.mjs", ["plugins", "pipeline-core", "scripts", "security-readiness", "semgrep-readiness.mjs"]],
+      ["../scripts/security-readiness/trivy-readiness.mjs", ["plugins", "pipeline-core", "scripts", "security-readiness", "trivy-readiness.mjs"]],
       ["./security-evidence-evaluator.mjs", ["plugins", "pipeline-core", "lib", "security-evidence-evaluator.mjs"]],
       ["./security-capability-plan-builder.mjs", ["plugins", "pipeline-core", "lib", "security-capability-plan-builder.mjs"]],
       ["./security-policy-resolver.mjs", ["plugins", "pipeline-core", "lib", "security-policy-resolver.mjs"]],

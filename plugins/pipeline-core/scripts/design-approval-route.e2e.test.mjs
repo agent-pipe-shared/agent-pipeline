@@ -642,7 +642,9 @@ async function buildSubmittedFeature(prefix, { fallback, move = false, changeByt
   const initialized = cli(fx, ["continuity-init", "--expected-revision", "absent", "--request-file", requestRel, "--lock-token", randomBytes(24).toString("hex")]);
   if (initialized.status !== 0) throw new Error(`fixture continuity-init failed: ${initialized.stderr}`);
   const submitted = cli(fx, ["submit-plan", "--by", "coordinator", "--profile", "feature"]);
-  if (submitted.status !== 0) throw new Error(`fixture submit-plan --profile feature failed: ${submitted.stderr}`);
+  // C75 G (GW-12): a changed byte after the review is now refused at the submission itself (PLAN-SUBMIT-REVIEW-STALE), the same cause one step earlier; the fixture hands that refusal to the case.
+  if (submitted.status !== 0 && !(changeByte && /PLAN-SUBMIT-REVIEW-STALE/u.test(submitted.stderr))) throw new Error(`fixture submit-plan --profile feature failed: ${submitted.stderr}`);
+  fx.submitted = submitted;
   return fx;
 }
 
@@ -1096,10 +1098,13 @@ test("rebind 1: present-plan after a byte-identical feature-folder move builds a
 
 test("rebind 2: the same move plus one changed PRD byte still refuses with the existing typed review-chain code", async (t) => {
   const fx = await buildSubmittedFeature("rebind-changed", { move: true, changeByte: true });
+  // C75 G (GW-12; restated, QG-04): the changed byte is refused one step earlier now, at submit-plan, with the typed stale-review code and the next round named. The present-plan refusal below
+  // (no presentation, no request) stays asserted for the same state; its own typed review-chain codes are pinned by the unit cases of the receipt chain, which this change does not touch.
+  assert.notEqual(fx.submitted.status, 0, "the stale receipt is refused at submit-plan");
+  assert.match(fx.submitted.stderr, /PLAN-SUBMIT-REVIEW-STALE.*--previous/su, `the submission names the stale review and the next round; stderr: ${fx.submitted.stderr}`);
   let out;
   try { out = await presentOwned(fx); } catch (error) { const limitation = hostLimitationOf(error); if (limitation === null) throw error; t.skip(`HOST-LIMITATION ${limitation.reason}`); return; }
   assert.notEqual(out.present.status, 0, "a moved folder with a changed byte is refused");
-  assert.match(out.present.stderr, /SDC-AUTHORITY-UNAVAILABLE.{0,20}companion-presentation-original-receipts|DCC-REVIEW-RECEIPT-BINDING|DAB-REVIEW-CHAIN/su, `a typed refusal naming the companion receipt check or the review-chain code; stderr: ${out.present.stderr}`);
   assert.doesNotMatch(out.present.stdout, /design-approval-request|sign/iu, "no success output is produced");
   assert.equal(out.request, null, "no request is produced");
   assert.equal(readState(fx.dir).planPresentation, undefined, "no presentation was recorded");

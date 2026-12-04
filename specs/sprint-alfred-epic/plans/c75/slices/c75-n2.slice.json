@@ -1,0 +1,47 @@
+{
+  "id": "C75-N2-DESIGN-SIGNING-CARDS-SHOW-THEIR-VALIDITY-AND-PIPELINE-WRITTEN-RECEIPTS-ARE-OWNED",
+  "wave": "c75",
+  "slug": "n2-design-signing-cards-show-their-validity-and-pipeline-written-receipts-are-owned",
+  "title": "C75 N2 (R-4, T-AG8, R-17 and T-LAT follow-ups): the design and lifecycle signing cards show their validity, Pipeline-written review receipts are owned in fitness class 1, an inspect-only Codex pending read never binds, and the verify-suite row names the 15-minute fact",
+  "goal": "Follow-ups of C75 D, O1, O2, M1 and H.\n\n1. R-4 (PO tile: the signing card shows its validity): the lifecycle callers of `awaitSignatureFields` (lib/signed-proof-wait.mjs) in scripts/pipeline-state-c34-6.mjs (around lines 200, 294, 338, 379), -c34-12.mjs (around lines 86, 169, 252, 322) and -c34-13.mjs (around line 791) pass no `expiresAt`, so their cards show no validity line. Pass the real expiry each request already carries (never invent one; a caller without a real expiry stays without the line and is named in the notes).\n2. T-AG8 (PO tile: Pipeline-written specs files count as Pipeline-owned in fitness class 1): C75 O1 added only specs/<f>/design/critic-review-unit.json (lib/architecture-fitness-evaluators.mjs, class-1 skip around line 182). Derive the remaining Pipeline-written specs files from their writers and add exactly those: the design-review receipts written by scripts/design-review-receipt.mjs (around lines 449 and 511, flag wx), specs/<f>/lifecycle.json (written by the feature-package registration; find the writer), and threat-model.json if a Pipeline writer exists. A hand-written file stays counted; specs/<f>/plan.json has no Pipeline writer and stays counted.\n3. R-17 follow-up: lib/dispatch-record-write-core.mjs (around lines 405 and 489) calls `readNativeCodexPending` with defaults; since C75 M1 that read may wait for the lock and late-bind a lost association. An inspect-only record-writer read must be bind-free: pass `resolveLostAssociation: false` there and prove it with an assertion.\n4. T-LAT follow-up: harness/verify-suites.json row `verdict-receipt-tests` (around lines 5160-5163) pins the text 'at most four hours'; since C75 H the onboarding-readiness fact lives 15 minutes: make the invariant text name both lifetimes.\n\nRED first for items 1-3.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-n2",
+  "base": "5f320950e2882ef6a86b3443b52b82b414657ebe",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implementor tier: one field through named callers, a derived file list, one option and one text, all at named lines",
+  "write": [
+    "plugins/pipeline-core/scripts/pipeline-state-c34-6.mjs",
+    "plugins/pipeline-core/scripts/pipeline-state-c34-12.mjs",
+    "plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs",
+    "the pipeline-state suite that covers these cards (name it; assertions only)",
+    "plugins/pipeline-core/lib/architecture-fitness-evaluators.mjs",
+    "plugins/pipeline-core/scripts/architecture-fitness.test.mjs",
+    "plugins/pipeline-core/lib/dispatch-record-write-core.mjs",
+    "the dispatch-record write test that covers the Codex read (name it; assertions only)",
+    "harness/verify-suites.json (the verdict-receipt-tests row text only)"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/ (read only: the c75-d, c75-o1, c75-o2, c75-m1 and c75-h notes)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the C75 chain and the C75 packages A-M3, O1, O2.",
+    "Other dispatches run at the same time: lib/slice-queue*, scripts/slice-queue.mjs, module-slice-proposal, the lifecycle chat-approval record files, lib/guard/*, hooks/*, lib/spec-journey-coverage.mjs and session-critic-finalizer are not yours: do not edit them.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with a timeout up to 600000 ms; never move a suite to the background and never edit while a suite runs.",
+    "Every production file stays at or below 1000 lines.",
+    "A suite whose case list grows needs its case-completion row; prefer adding assertions to existing cases, and report any new case id in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes.",
+    "The held patch is saved against the clone base with save-patch and its check test applies it to scratch/clones/c75b (the chain clone), not to the real HEAD."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-n2 plugins/pipeline-core/scripts/architecture-fitness.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-n2 plugins/pipeline-core/scripts/pipeline-state.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never invent an expiry; never count a hand-written spec file as Pipeline-owned."
+  ],
+  "stops": [
+    "An item needs a file named as not yours: deliver the rest, name the file, line and change in the notes and hand back outcome succeeded."
+  ],
+  "budgetRationale": "nine callers of one field, a writer-derived file list, one read option and one registry text",
+  "estimatedToolCalls": 140
+}

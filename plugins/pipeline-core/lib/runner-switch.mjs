@@ -28,6 +28,7 @@ import { localOperatorAnchorFor, trustAnchorsFor } from "./critical-action-autho
 import { readPrivateApprovals, resolveCriticalApprovalCommonDir, writeCriticalApproval } from "./critical-action-authorization.mjs";
 import { PACKET_ID, RECORD_SCHEMA, SESSION_ADMISSION_SCHEMA, SESSION_PACKET_BINDING_SCHEMA, SESSION_REVIEW_TTL_SECONDS, STATE_SCHEMA, bindingsFor, canonicalJson, currentState, packetContext, recordBody, sha256 } from "./critic-packet-preflight-read.mjs";
 import { CRITIC_SOURCE_RETURN_FILE, CRITIC_SPLIT_SOURCE_RETURN_SCHEMA, readAdmittedSplit, readCriticSourceReturn, readCriticSplitSourceReturns, settleSplitReturns } from "./critic-source-return.mjs";
+import { supersedeEarlierAttempts } from "./critic-split.mjs";
 import { resolveV3DutyRoute } from "./critic-route-v3.mjs";
 import { sha256Canonical } from "./review-economy.mjs";
 
@@ -112,7 +113,7 @@ function inspectOpenCriticPackets(controlRoot, toRunner) {
       let missingEntries = [];
       if (split !== null && split !== undefined) {
         const rawReturns = readCriticSplitSourceReturns({ controlRoot, packetId });
-        const settled = settleSplitReturns(rawReturns, split);
+        const settled = supersedeEarlierAttempts(settleSplitReturns(rawReturns, split)).items; // C75 P R-1: a declared retry replaces its earlier attempt, the same order as the merge
         settledEntries = settled.map((r) => ({ entryId: r.entryId, verdictSha256: r.verdictSha256 })).sort((a, b) => a.entryId.localeCompare(b.entryId));
         const have = new Set(settledEntries.map((e) => e.entryId));
         missingEntries = split.entries.filter((e) => !have.has(e.id)).map((e) => e.id);
@@ -178,7 +179,7 @@ export function prepareRunnerSwitchPacketRebind({ rootDir, packetId, toRunner, t
   const admission = JSON.parse(readFileSync(join(packetDir, "session-admission.json"), "utf8"));
   const split = admission.splitSha256 === undefined ? null : readAdmittedSplit(packetDir, admission.splitSha256);
   const settledEntries = split !== null && split !== undefined
-    ? settleSplitReturns(readCriticSplitSourceReturns({ controlRoot, packetId }), split).map((r) => ({ entryId: r.entryId, verdictSha256: r.verdictSha256 }))
+    ? supersedeEarlierAttempts(settleSplitReturns(readCriticSplitSourceReturns({ controlRoot, packetId }), split)).items.map((r) => ({ entryId: r.entryId, verdictSha256: r.verdictSha256 }))
     : (() => { const s = readCriticSourceReturn({ controlRoot, packetId }); return s === null ? [] : [{ entryId: "single", verdictSha256: s.verdictSha256 }]; })();
   const { state: projectState } = readProjectState(root);
   const featureId = projectState?.activeFeature?.id ?? "unscoped-review";
@@ -387,6 +388,7 @@ export function applyRunnerSwitchPacketRebind({ rootDir, requestPath, proofPath 
     const split = readAdmittedSplit(packetDir, oldAdmission.splitSha256);
     const existingFiles = readdirSync(packetDir).filter((f) => /^source-return-[a-f0-9]{64}\.json$/u.test(f));
     const rawRecords = existingFiles.map((f) => ({ file: f, record: JSON.parse(readFileSync(join(packetDir, f), "utf8")) }));
+    // Settle only (C75 P R-1): the rebind keeps every record this loop does not drop, so the superseded attempt stays in the packet as evidence; the merge and the finalizer supersede it.
     const settled = settleSplitReturns(rawRecords.map((x) => x.record), split);
     const keepSha = new Set(settled.map((r) => r.verdictSha256));
     for (const { file, record } of rawRecords) {

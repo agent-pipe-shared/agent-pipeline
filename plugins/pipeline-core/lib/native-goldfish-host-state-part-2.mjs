@@ -14,13 +14,13 @@ import { readAgyAuthorityInventory } from "./agy-host-observed-store.mjs";
 import { parseStrictJson } from "./governance-event.mjs";
 import { NATIVE_CONCURRENT_HOST_COMMIT_BASELINE_SCHEMA, agyHostGitEnvironment, declaredRedEvidencePaths, undeclaredObservedPaths } from "./agy-host-commit-admission.mjs";
 import { observeCurrentPlanApprovalForCalibration, stateRelativePath } from "./pipeline-state-plan-approval-core.mjs";
-import { isMaintenanceDelivery, validateItemDeliveryBriefing } from "./native-goldfish-host-return.mjs";
+import { NATIVE_GOLDFISH_RETURN_SCHEMA, isMaintenanceDelivery, validateItemDeliveryBriefing } from "./native-goldfish-host-return.mjs";
 import { sliceQueueLocation, readSliceQueueSource, readBoundedFile, writeWorkingQueue, takeHandoverQueue } from "./slice-queue-location.mjs";
 import { ITEM_QUEUE_SCHEMA, SLICE_QUEUE_MAX_BYTES, validateSliceQueue, scopesOverlap, DEFAULT_CRITICAL_PATH_PATTERNS } from "./slice-queue.mjs";
 import { isSafeTaskId } from "./dispatch-record.mjs";
 import { readNativeGoldfishStopOutcome } from "./native-goldfish-stop-outcome.mjs";
 import { fileURLToPath } from "node:url";
-import { ID, INTEGRATED_ASIDE_SUFFIX, NATIVE_TERMINAL_SIBLING_RACES, OID, SHA, SLICE_QUEUE_SCRIPT, admissionMemos, cancelClassArg, cancelClassTeaching, createNativeGoldfishAuthorityProducerPort, deliveryBinding, digest, effectiveNativePendingState, exact, fail, git, integratedAsideDirectory, key, nativeAuthorityOwner, nativeAuthorityPorts, nativeAuthorityScan, nativeConcurrentAuthorities, nativePendingRegistryState, nativePendingStateUnderReadScope, nativeScopeAmendments, nativeStateSchema, nativeStopWaitBudgetMs, readPrivate, recheckConfiguredNativeRoute, recoverNativeAuthorityOperation, resolveGovernedItemQueue, retryWhileSessionAuthorityLockHeld, safeCorrelation, safeRunner, sessionAuthorityLockFacts, withStopReadScope } from "./native-goldfish-host-state-part-1.mjs";
+import { bindNativeCodexLate, ID, INTEGRATED_ASIDE_SUFFIX, NATIVE_TERMINAL_SIBLING_RACES, OID, SHA, SLICE_QUEUE_SCRIPT, admissionMemos, cancelClassArg, cancelClassTeaching, createNativeGoldfishAuthorityProducerPort, deliveryBinding, digest, effectiveNativePendingState, exact, fail, git, integratedAsideDirectory, key, nativeAuthorityOwner, nativeAuthorityPorts, nativeAuthorityScan, nativeConcurrentAuthorities, nativePendingRegistryState, nativePendingStateUnderReadScope, nativeScopeAmendments, nativeStateSchema, nativeStopWaitBudgetMs, readPrivate, recheckConfiguredNativeRoute, recoverNativeAuthorityOperation, resolveGovernedItemQueue, retryWhileSessionAuthorityLockHeld, safeCorrelation, safeRunner, sessionAuthorityLockFacts, withStopReadScope } from "./native-goldfish-host-state-part-1.mjs";
 
 // w237 (O10): the read is a READ. An item-delivery state is authenticated against the registry under withSessionAuthorityReadScope (the catalogue
 // generation read before and after, no exclusive lock), so a sibling hook holding the lock no longer blocks it and the stop no longer holds the lock
@@ -53,23 +53,63 @@ export function readNativeGoldfishPending({ commonDir, runner, sessionId, correl
 }
 
 /** Resolve Codex's SubagentStop only through its write-once agent-start binding. */
-export function readNativeCodexPending({ commonDir, input } = {}) {
+// C75 M1 (R-17, greenfield 070_15: three Codex stops side by side, one NGHS-CODEX-PENDING-MISSING although the child ran cleanly). The ways this read ends as "missing", from the code:
+// (1) the child's start left no association (its launch publish met a registry lock past the budget, or the start hook never ran); (2) the pending file is gone (a settled-pending
+// heal moved it aside, an operator removed it); (3) a read fault (NGHS-RACE while a sibling's save links the file, EROFS, a corrupt record); (4) the registry lock a SIBLING STOP holds:
+// the authentication of an item-delivery state enters the registry boundary, and this read, unlike the Claude stop's (D177, E5), did not wait for it, so the second and third of three
+// parallel stops ended here. The pending save itself is atomic already (writeExclusive: a dot-named temporary, fsync, link, unlink), so no reader meets a partial file.
+// Now (4) is waited for exactly like the Claude read (same read scope, same bounded wait, `lock` named when it outlasts the budget), (1) is resolved from the child's own return
+// contract (bindNativeCodexLate), and (2) and (3) keep the typed refusal and the commit-recovery route: nothing is reconstructed, the launch baseline lives only in that file.
+function stopContractFacts(input) {
+  const text = input?.last_assistant_message;
+  if (typeof text !== "string" || !text.includes(NATIVE_GOLDFISH_RETURN_SCHEMA)) return null;
+  try { const value = parseStrictJson(text); return value?.schema === NATIVE_GOLDFISH_RETURN_SCHEMA && ID.test(value.dispatchId ?? "") && OID.test(value.candidateCommit ?? "") ? { dispatchId: value.dispatchId, candidateCommit: value.candidateCommit } : null; } catch { return null; }
+}
+
+// `resolveLostAssociation: false` keeps the read strictly read-only (no late bind): for a reader that only inspects, e.g. dispatch-record-write-core.mjs (its two calls pass the
+// default today; in the finalizer's flow the association exists by then because the stop's own read ran first).
+export function readNativeCodexPending({ commonDir, input, read = readPrivate, lockWait, generationOf = null, resolveLostAssociation = true } = {}) {
   if (input?.hook_event_name !== "SubagentStop" || !ID.test(input?.session_id ?? "")
     || !ID.test(input?.agent_id ?? "")) return fail("NGHS-CODEX-READ-INPUT");
+  const clock = typeof lockWait?.now === "function" ? lockWait.now : Date.now, startedMs = clock();
+  let marked = false, stored = null;
+  // C75 GW-10 (greenfield 070_15, Codex, three parallel stops): every failed read used to end as one bare NGHS-CODEX-PENDING-MISSING, so a run could
+  // not tell a missing association from a missing pending file or a lock/EROFS read error. The code is unchanged; the reason names the read and its error.
+  let step = "association";
+  const associationName = key("agent", "codex", `${input.session_id}\0${input.agent_id}`);
+  const readAssociation = () => {
+    try { return read(commonDir, associationName).value; }
+    catch (error) {
+      const facts = error?.code === "ENOENT" && resolveLostAssociation !== false ? stopContractFacts(input) : null;
+      if (facts === null || !bindNativeCodexLate({ commonDir, input, ...facts, lockWait }).ok) throw error;
+      return read(commonDir, associationName).value;
+    }
+  };
   try {
-    const association = readPrivate(commonDir, key("agent", "codex", `${input.session_id}\0${input.agent_id}`)).value;
-    if (!exact(association, ["schema", "runner", "sessionId", "agentId", "pendingFile", "pendingSha256", "agentType", "createdAtMs"])
-      || association.schema !== "pipeline.native-goldfish-host-agent-binding.v1"
-      || association.runner !== "codex" || association.sessionId !== input.session_id
-      || association.agentId !== input.agent_id || !SHA.test(association.pendingSha256 ?? "")) return fail("NGHS-CODEX-ASSOCIATION");
-    const pending = readPrivate(commonDir, association.pendingFile);
-    if (pending.sha256 !== association.pendingSha256 || !nativeStateSchema(pending.value.schema)
-      || pending.value.runner !== "codex" || pending.value.sessionId !== input.session_id
-      || (pending.value.binding?.adapterVersion === 2
-        ? pending.value.binding?.nativeAgentType !== association.agentType
-        : pending.value.binding?.agentType !== association.agentType.replace(/^pipeline-core:/u, ""))) return fail("NGHS-CODEX-PENDING-BINDING");
-    return { ok: true, code: "NGHS-CODEX-PENDING-READ", state: { ...authenticatedNativePendingState(pending), agentId: input.agent_id }, sha256: pending.sha256 };
-  } catch { return fail("NGHS-CODEX-PENDING-MISSING"); }
+    return retryWhileSessionAuthorityLockHeld((entered) => {
+      step = "association";
+      const association = readAssociation();
+      step = "pending";
+      if (!exact(association, ["schema", "runner", "sessionId", "agentId", "pendingFile", "pendingSha256", "agentType", "createdAtMs"])
+        || association.schema !== "pipeline.native-goldfish-host-agent-binding.v1"
+        || association.runner !== "codex" || association.sessionId !== input.session_id
+        || association.agentId !== input.agent_id || !SHA.test(association.pendingSha256 ?? "")) return fail("NGHS-CODEX-ASSOCIATION");
+      const pending = stored = read(commonDir, association.pendingFile);
+      if (pending.sha256 !== association.pendingSha256 || !nativeStateSchema(pending.value.schema)
+        || pending.value.runner !== "codex" || pending.value.sessionId !== input.session_id
+        || (pending.value.binding?.adapterVersion === 2
+          ? pending.value.binding?.nativeAgentType !== association.agentType
+          : pending.value.binding?.agentType !== association.agentType.replace(/^pipeline-core:/u, ""))) return fail("NGHS-CODEX-PENDING-BINDING");
+      step = "pending-state";
+      return { ok: true, code: "NGHS-CODEX-PENDING-READ", state: { ...authenticatedNativePendingState(pending, entered, { readScope: true, generationOf, lockWait }), agentId: input.agent_id }, sha256: pending.sha256 };
+    }, { budgetMs: nativeStopWaitBudgetMs(), ...(lockWait ?? {}), retryBindingChange: true, onWait: () => { if (!marked) { marked = true; admissionProgress("lock-wait"); } } });
+  } catch (error) {
+    const lock = sessionAuthorityLockFacts(error, { waitedMs: clock() - startedMs, root: stored?.value?.root });
+    if (lock) admissionProgress("lock-held");
+    const text = typeof (error?.reason ?? error?.message) === "string" ? (error.reason ?? error.message) : "";
+    const cause = (typeof error?.code === "string" && !text.startsWith(error.code) ? `${error.code}: ${text}` : text).slice(0, 300);
+    return { ...fail("NGHS-CODEX-PENDING-MISSING"), reason: `the ${step} read failed${cause === "" ? "" : ` (${cause})`}`, ...(lock ? { lock } : {}) };
+  }
 }
 
 function nativePendingQueueJoin(state,repository) {

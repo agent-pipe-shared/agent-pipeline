@@ -1,0 +1,14 @@
+diff --git a/docs/product-capability-inventory.json b/docs/product-capability-inventory.json
+index d2e2b65a4b58c2fb169067cb96313ef7e613e1d7..19e7dbc297549ea041af785482874c76fd5c37c4 100644
+--- a/docs/product-capability-inventory.json
++++ b/docs/product-capability-inventory.json
+@@ -2525,7 +2525,8 @@
+         "verify-phase:harness/scripts/verify.mjs:governance-replay-view-tests",
+         "verify-phase:harness/scripts/verify.mjs:governance-replay-viewer-tests",
+         "verify-phase:harness/scripts/verify.mjs:human-approval-trace-command-tests",
+-        "verify-phase:harness/scripts/verify.mjs:human-approval-trace-tests"
++        "verify-phase:harness/scripts/verify.mjs:human-approval-trace-tests",
++        "verify-phase:harness/scripts/verify.mjs:run-audit-manifest-tests"
+       ],
+       "runners": [
+         "host-only"

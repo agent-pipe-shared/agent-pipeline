@@ -1,0 +1,22 @@
+diff --git a/plugins/pipeline-core/lib/guard/command-catalogue.mjs b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+index 930bdf2c2003440284e3fef8af68c1cdba1a597f..0aaaf5e7fefe8b6e97d5fcc13c109fb0818ea273 100644
+--- a/plugins/pipeline-core/lib/guard/command-catalogue.mjs
++++ b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+@@ -132,7 +132,7 @@ export const SCRIPTS_ANSWERING_HELP = new Map([
+   // so they are listed here; audit-bundle and finish-feature leave the list below (a script is on one list only).
+   ...["antigravity-native-dispatch-prepare", "architecture-adoption", "architecture-baseline", "architecture-fitness", "architecture-measure", "audit-bundle", "audit-index", "audit-proof-followup", "bind-adr-proposals", "check-evidence-drift", "codex-native-dispatch-prepare", "commit-pipeline-owned", "create-adr", "critic-bare", "critic-delta-round", "critic-dispatch-preflight", "critic-split-merge", "design-review-receipt", "dispatch-briefing", "dispatch-budget-grant", "dispatch-model-exception", "finish-feature", "land-wave", "maintenance-red-check", "module-slice-proposal", "onboarding-init",
+     "pipeline-state", "prepare-dispatch", "plan-runtime-projection-v2", "plan-runtime-projection-v3", "po-human-approval", "project-authority-migration", "project-onboarding-v3", "project-uninstall", "proof-wait",
+-    "publication-readback", "push-init", "report-interruptions", "runner-profile-migration-v2", "runner-profile-migration-v3", "runner-switch", "scratch-sweep", "security-scan", "settings-allowlist-merge", "slice-queue", "toolchain-defer", "usage-ledger", "v3-bootstrap-authority",
++    "publication-readback", "push-init", "report-interruptions", "repository-mode-promote", "runner-profile-migration-v2", "runner-profile-migration-v3", "runner-switch", "scratch-sweep", "security-scan", "settings-allowlist-merge", "slice-queue", "toolchain-defer", "usage-ledger", "v3-bootstrap-authority",
+     "validate-runner-profiles-v2", "wait-host-commit"].map((name) => [`${name}.mjs`, BOTH_HELP_FLAGS]),
+   ...["check-backlog-done-predicate", "check-protected-delta", "close-coordinator", "codex-host-advisor-route", "critic-diagnostic-evidence", "critic-export-consent", "handover-rotate",
+     "publish-evidence-run", "reconcile-backlog-delivery", "register-feature-package", "repair-map", "rotate-handover-sections", "run-codex-critic-isolation",
+@@ -155,7 +155,7 @@ export const SCRIPTS_PRINTING_USAGE_ON_HELP = new Set(["advisor-capability-prefl
+   "onboarding-consent", "onboarding-consent-mark", "organization-policy", "phoenix-authority-approval", "po-approval-gate", "po-approval-request",
+   "po-gate-profile-repair", "pre-commit-hook-install", "pre-push-hook-install", "private-overlay-activation", "project-reset", "public-baseline-diagnose",
+   "publication-gate-evidence", "push-batch-executor", "push-gate-satisfiability", "push-prepare", "reconcile-backlog-ledger", "recover-sentinel-backlog",
+-  "refresh-mandatory-hooks", "release-preflight-cli", "remote-provisional-approval", "repository-freshness", "repository-mode-promote", "resume-hint",
++  "refresh-mandatory-hooks", "release-preflight-cli", "remote-provisional-approval", "repository-freshness", "resume-hint",
+   "routine-repair", "ruleset-freshness", "ruleset-freshness-host", "runner-capabilities", "sbom-discovery", "scratch-custody-check",
+   "security-gate-configure", "session-authority-repair", "session-capability-diagnose", "session-cleanup", "session-power", "session-power-address-repair",
+   "signing-ceremony", "toolchain-preflight", "worktree-create"].map((name) => `${name}.mjs`));

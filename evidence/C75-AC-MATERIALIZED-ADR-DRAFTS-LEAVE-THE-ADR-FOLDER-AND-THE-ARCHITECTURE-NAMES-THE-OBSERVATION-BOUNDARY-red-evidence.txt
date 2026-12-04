@@ -1,0 +1,30 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-ac --test-timeout=120000 plugins/pipeline-core/lib/architecture-prospective-materialization.test.mjs --private-tmp --private-home
+label: red
+exitCode: 0
+head: 3a3ebf93e3da753837bd5074c874371413e8af5f
+tree: 6393fc739ddb00672f2965f6fe651bc4491a3a1f
+dirty: false
+--- stdout ---
+✖ APM022 C75 AC V10: materialize-architecture moves the materialized draft pair byte for byte into docs/adr/materialized and every binding still resolves (31254.515457ms)
+✖ APM023 C75 AC V10: a draft that was never materialized stays in docs/adr (31316.005956ms)
+✖ APM024 C75 AC V10: create-adr --refresh ignores docs/adr/materialized (20074.464927ms)
+✖ failing tests:
+✖ APM022 C75 AC V10: materialize-architecture moves the materialized draft pair byte for byte into docs/adr/materialized and every binding still resolves (31254.515457ms)
+✖ APM023 C75 AC V10: a draft that was never materialized stays in docs/adr (31316.005956ms)
+✖ APM024 C75 AC V10: create-adr --refresh ignores docs/adr/materialized (20074.464927ms)
+✔ APM002 selected proposal and presented request create no accepted output before actual approval (5842.913505ms)
+✔ APM005 manifest must be an actual original candidate blob, not just an ancestor-foreign or uncommitted file (7913.249257ms)
+  AssertionError [ERR_ASSERTION]: docs/adr/draft-method-egm.md left docs/adr
+    actual: false,
+    expected: true,
+  AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+    actual: false,
+    expected: true,
+  Error: ENOENT: no such file or directory, open '<repo-root>/scratch/agent-out/c75-ac/scratch/architecture-prospective-method-3860900/unit-5rr2GU/docs/adr/materialized/draft-method-egm.md'
+ℹ tests 24
+ℹ pass 21
+ℹ fail 3
+ℹ skipped 0
+exit 1
+
+--- stderr ---

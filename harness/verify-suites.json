@@ -5159,7 +5159,7 @@
     {
       "name": "verdict-receipt-tests",
       "file": "plugins/pipeline-core/lib/verdict-receipt.test.mjs",
-      "invariantPinned": "The verdict receipt is bound to path, file id and ctime (content: size and mtime), is plain JSON in the private tree, lives at most four hours and is refused to an agent's Edit, Write and shell (ADR-0127 Decision 3, addendum 2026-11-29); the DACL variant is on since the Windows ctime bench of 2026-11-29 moved on every ACL, owner and inherited-ACE change, and an ACL write misses its old entry in every process through the moved ctime",
+      "invariantPinned": "The verdict receipt is bound to path, file id and ctime (content: size and mtime), is plain JSON in the private tree, lives at most four hours (the onboarding-readiness fact lives 15 minutes, ADR-0127 addendum) and is refused to an agent's Edit, Write and shell (ADR-0127 Decision 3, addendum 2026-11-29); the DACL variant is on since the Windows ctime bench of 2026-11-29 moved on every ACL, owner and inherited-ACE change, and an ACL write misses its old entry in every process through the moved ctime",
       "nonOverlapNote": "Unique cases: lib/verdict-receipt.mjs; the gate-strength and private-state-write suites pin their own guards, this one the receipt record, lookup and purge"
     },
     {
@@ -5251,6 +5251,12 @@
       "file": "plugins/pipeline-core/lib/pins/critic-round-recovery-walks-the-real-chain.test.mjs",
       "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/lib/pins/critic-round-recovery-walks-the-real-chain.test.mjs",
       "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/pins/critic-round-recovery-walks-the-real-chain.test.mjs"
+    },
+    {
+      "name": "pin-c75-af-wait-order-adr-decisions-and-status-line-eta-tests",
+      "file": "plugins/pipeline-core/lib/pins/c75-af-wait-order-adr-decisions-and-status-line-eta.test.mjs",
+      "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/lib/pins/c75-af-wait-order-adr-decisions-and-status-line-eta.test.mjs",
+      "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/pins/c75-af-wait-order-adr-decisions-and-status-line-eta.test.mjs"
     },
     {
       "name": "pin-hidden-push-shapes-are-refused-on-every-runner-tests",
@@ -5461,6 +5467,12 @@
       "file": "plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs",
       "invariantPinned": "The closed shell grammar admits the verbs C73 added by their exact argv, refuses && on an Antigravity Windows host, and the refusal and PO-command texts fit the runner (C73 G7a, AC-264)",
       "nonOverlapNote": "Unique cases: the C73 G7a grammar and denial-text follow-ups; the command-catalogue and denial-route suites pin the general behaviour"
+    },
+    {
+      "name": "run-audit-manifest-tests",
+      "file": "plugins/pipeline-core/lib/run-audit-manifest.test.mjs",
+      "invariantPinned": "The audit-bundle step writes one versioned, data-minimised run audit manifest (identical bytes on a rerun, no host path or user name) that the verifier checks; export copies it and its receipts into a store outside the repository without overwriting different bytes; readback gives one verdict (match, mismatch, missing); the guard admits the two verbs by their exact argv; the release shows the verdict (C75 W, AC-264)",
+      "nonOverlapNote": "Unique cases: the run audit manifest, its export and readback and their guard shapes; audit-bundle.test.mjs pins the bundle itself"
     },
     {
       "name": "native-goldfish-host-parallel-stops-tests",

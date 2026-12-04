@@ -254,14 +254,17 @@ test("C70-I the packet form refuses a packet without any return with the typed o
 
 // C73 S4b (4) (AC-264): a split round whose children are still running is pending, not missing. The packet holds the records of the children that returned; a child that returned without
 // a record leaves a recorded problem, so the absence of both means its Critic has not returned yet.
-const packetFixture = (root, { records, problem = false }) => {
+const packetFixture = (root, { records, problem = false, returns = [], runner = null }) => {
   assert.equal(spawnSync("git", ["-C", root, "init", "-q"]).status, 0);
   const packetId = "7".repeat(32);
   const dir = join(root, ".git", "agent-pipeline", "critic-packets", packetId);
   mkdirSync(dir, { recursive: true });
   const own = { mode: 0o600 }; // the packet directory holds private files only
   writeFileSync(join(dir, "split.json"), JSON.stringify(SPLIT), own);
+  if (runner !== null) writeFileSync(join(dir, "packet.json"), JSON.stringify({ route: { runner } }), own);
   for (const id of records) writeFileSync(join(dir, `source-return-${createHash("sha256").update(id).digest("hex")}.json`), JSON.stringify({ splitSha256: splitLib.criticSplitDigest(SPLIT), entryId: id, verdict: t29Usable(id) }), own);
+  // C75-B R-1: several returns of one entry, as a runner that reports no child identity records them (no childSha256), ordered by issuedAtMs.
+  returns.forEach(({ entryId, verdict, tag }, index) => writeFileSync(join(dir, `source-return-${createHash("sha256").update(`${entryId}-${tag}`).digest("hex")}.json`), JSON.stringify({ splitSha256: splitLib.criticSplitDigest(SPLIT), entryId, issuedAtMs: 1000 + index, verdict }), own));
   if (problem) writeFileSync(join(dir, "return-problem-unknown.json"), JSON.stringify({ reason: "its final message was empty", atMs: 1 }), own);
   return packetId;
 };
@@ -287,4 +290,64 @@ test("C73-S4b (4) the packet merge answers pending for a child whose Critic has 
     assert.equal(rejected.exitCode, 1);
     assert.equal(JSON.parse(rejected.stderr).code, "CSM-CHILD-MISSING", "a Critic that returned without a record is missing, not pending");
   });
+});
+
+// C75-B R-1 (greenfield 070_15, PO tile 2026-12-02; AC-264 is the closest accepted criterion): a retry of one shard declares `attempt: 2` (a counter) in its scope marker and REPLACES the earlier attempt of
+// that entry in the merge; the replaced attempt is named as superseded; an undeclared or equal attempt stays a duplicate, so the shopping ban is not lifted by this route.
+const r1Retry = (entryId, attempt, overrides = {}) => t29Verdict(entryId, { trajectory_evidence: `scope:${entryId} attempt:${attempt} read the diff of ${entryId}`, ...overrides });
+test("C75-B R-1 a declared later attempt replaces the earlier attempt of its entry; the replaced one is named superseded; undeclared or equal attempts stay duplicates", () => {
+  assert.equal(typeof splitLib.declaredAttempt, "function", "the shared pure counter reader exists");
+  assert.equal(splitLib.declaredAttempt(r1Retry("api", 2)), 2);
+  assert.equal(splitLib.declaredAttempt(t29Usable("api")), 1, "no declaration is attempt 1");
+  const first = { entryId: "api", verdict: t29Usable("api", "first") }, retry = { entryId: "api", verdict: r1Retry("api", 2, { deliberately_not_flagged: ["usable second"] }) }, core = { entryId: "core", verdict: t29Usable("core") };
+  const merged = splitLib.mergeSplitVerdicts(SPLIT, [first, retry, core]);
+  assert.equal(merged.ok, true, JSON.stringify(merged));
+  assert.deepEqual(merged.superseded, [{ entryId: "api", attempt: 1, replacedByAttempt: 2 }]);
+  assert.ok(merged.verdict.deliberately_not_flagged.includes("usable second") && !merged.verdict.deliberately_not_flagged.includes("usable first"), "only the later attempt is merged");
+  assert.match(merged.verdict.trajectory_evidence, /superseded attempts: entry api \(the declared attempt 2 replaces its earlier attempt/u, "the merge names the replacement in the evidence");
+  assert.equal(splitLib.criticSplitDigest(splitLib.mergeSplitVerdicts(SPLIT, [retry, core]).verdict), splitLib.criticSplitDigest(merged.verdict), "the finalizer's derivation from the surviving return alone gives the same verdict");
+  assert.equal(splitLib.mergeSplitVerdicts(SPLIT, [retry, first, core]).ok, true, "the order of the returns does not matter, the declared counter does");
+  // the shopping ban stays: no declaration, an equal counter, or a counter that is not higher
+  assert.equal(splitLib.mergeSplitVerdicts(SPLIT, [first, { entryId: "api", verdict: t29Usable("api", "second") }, core]).code, "CSM-CHILD-DUPLICATE");
+  assert.equal(splitLib.mergeSplitVerdicts(SPLIT, [{ entryId: "api", verdict: r1Retry("api", 2) }, retry, core]).code, "CSM-CHILD-DUPLICATE", "two attempt 2 returns are duplicates");
+  // a declared later attempt that is itself unusable is refused as unusable and names the next attempt
+  const bad = splitLib.mergeSplitVerdicts(SPLIT, [first, { entryId: "api", verdict: r1Retry("api", 2, { pass: false, findings: [t29Finding("src/core/m.mjs:1")] }) }, core]);
+  assert.equal(bad.code, "CSM-CHILD-OUT-OF-SCOPE");
+  assert.match(bad.message, /scope:api attempt:3/u, "the next retry declares the next counter");
+  const dup = splitLib.mergeSplitVerdicts(SPLIT, [first, { entryId: "api", verdict: t29Usable("api", "second") }, core]);
+  assert.match(dup.message, /scope:api attempt:2/u, "the duplicate refusal names the declared retry");
+  assert.match(scopeRoute(), /scope:api attempt:2/u);
+});
+const scopeRoute = () => splitLib.mergeSplitVerdicts(SPLIT, [{ entryId: "api", verdict: t29OutOfScope("api") }, { entryId: "core", verdict: t29Usable("core") }]).message;
+
+test("C75-B R-1 the packet merge takes a declared retry of a runner without child identity: attempt 2 replaces attempt 1, stdout names it, a plain second return is still a duplicate", () => {
+  withRoot((root) => {
+    const packetId = packetFixture(root, { records: ["core"], returns: [{ entryId: "api", verdict: t29OutOfScope("api"), tag: "a" }, { entryId: "api", verdict: r1Retry("api", 2), tag: "b" }] });
+    const result = runCriticSplitMergeCli(["--root", root, "--packet", packetId]);
+    assert.equal(result.exitCode, 0, result.stderr);
+    const body = JSON.parse(result.stdout);
+    assert.deepEqual(body.supersededAttempts, [{ entryId: "api", attempt: 1, replacedByAttempt: 2 }]);
+    assert.match(body.verdict.trajectory_evidence, /superseded attempts: entry api/u);
+  });
+  withRoot((root) => {
+    const packetId = packetFixture(root, { records: ["core"], returns: [{ entryId: "api", verdict: t29Usable("api", "a"), tag: "a" }, { entryId: "api", verdict: t29Usable("api", "b"), tag: "b" }] });
+    assert.equal(JSON.parse(runCriticSplitMergeCli(["--root", root, "--packet", packetId]).stderr).code, "CSM-CHILD-DUPLICATE");
+  });
+});
+
+// C75-B R-1 (links 1-2 of the cascade): the repair of an unusable child names the route of the runner the packet was admitted on (packet.json route.runner), not both.
+test("C75-B R-1 the packet merge names only the repair route of the packet's own runner; an unreadable runner keeps both routes", () => {
+  const unusable = (runner) => withRoot((root) => {
+    const packetId = packetFixture(root, { records: ["core"], returns: [{ entryId: "api", verdict: t29OutOfScope("api"), tag: "a" }], runner });
+    const body = JSON.parse(runCriticSplitMergeCli(["--root", root, "--packet", packetId]).stderr);
+    assert.equal(body.code, "CSM-CHILD-OUT-OF-SCOPE", JSON.stringify(body));
+    return body.message;
+  });
+  for (const runner of ["antigravity", "codex"]) {
+    const message = unusable(runner);
+    assert.match(message, /start a fresh Critic for exactly entry api/u, runner);
+    assert.doesNotMatch(message, /dispatch-budget-grant|SendMessage/u, `${runner} has no per-agent counter, so no grant and no resume`);
+  }
+  assert.match(unusable("claude"), /dispatch-budget-grant[\s\S]*SendMessage[\s\S]*fresh Critic/u, "Claude keeps the one-resume repair, then the fresh Critic");
+  assert.match(unusable(null), /On Codex and Antigravity/u, "no readable runner: both routes, as before");
 });

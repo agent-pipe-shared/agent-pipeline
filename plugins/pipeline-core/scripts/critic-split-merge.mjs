@@ -51,7 +51,10 @@ function childrenFromPacket(root, packetId) {
   if (split === undefined) throw new MergeUsageError(`the Source returns of packet ${packetId} do not bind one admitted split; repair: pass --split <split file> and one --child <entryId>=<verdict file> per entry`, "CSM-PACKET-SPLIT");
   // CGR-09: a resumed child's later return replaces its earlier one; C33-T29: so does a fresh Critic's return an earlier UNUSABLE one (the same shared function the finalizer calls);
   // two different children for one entry, the earlier one usable, still reach the merge as duplicates and are refused there.
-  return { split, problems, children: settleSplitReturns(records, split).map((record) => ({ entryId: record.entryId, verdict: record.verdict })) };
+  // C75-B R-1: the runner the packet was admitted on (packet.json `route.runner`, null when unreadable) decides which repair route the refusal names.
+  let runner = null;
+  try { const named = JSON.parse(readFileSync(join(packetsRoot, packetId, "packet.json"), "utf8"))?.route?.runner; runner = typeof named === "string" ? named : null; } catch { runner = null; }
+  return { split, problems, runner, children: settleSplitReturns(records, split).map((record) => ({ entryId: record.entryId, verdict: record.verdict })) };
 }
 
 /** C23: the recorded reasons as one clause of a refusal; empty when no Critic left one. The step they call for is `missingChildRoute`. */
@@ -71,13 +74,24 @@ const PARTIAL_ROUTE = " Or merge only the usable children with --partial: each e
 const FREE_TEXT_REFUSED =". A returned Critic cannot be sent a correction in free text (DISPATCH-BUDGET-CRITIC-RESUME-NOT-GENERATED: the budget guard refuses every message to a Critic that is not generated).";
 
 /**
+ * C75-B R-1 (links 1-2 of the cascade): the repair route of the runner the packet was admitted on. Codex and Antigravity have no per-agent budget counter, so the grant and the resume message are not offered at all there;
+ * the one route is the declared retry. Claude (and a packet whose runner cannot be read, and the hand-fed form) keeps `repairRoute`, which names both routes by runner.
+ */
+function repairRouteFor(code, root, runner) {
+  if (runner !== "codex" && runner !== "antigravity") return repairRoute(code, root);
+  return ` Repair route on ${runner} (no per-agent budget counter, so no grant and no resume message): start a fresh Critic for that entry with its unchanged briefing, tell it to begin trajectory_evidence with "scope:<entry id> attempt:2" (the library message above names the exact marker), and merge again; its return replaces the earlier attempt.`;
+}
+
+/**
  * C33-CRR1 (PO 2026-11-20): the generated repair resume of ONE Critic whose final message failed the verdict schema. The grant carries the code as its reason (closed set in
  * lib/dispatch-budget-notice.mjs), the budget guard admits exactly the text the grant prints, and a Critic gets at most one such repair. It does not apply to a Critic that stopped
  * with no final message at all, nor to one that already had its repair: those get a fresh Critic. The command names `<agent id of that Critic>` where only the Critic's own record knows it.
  */
 function repairRoute(code, root) {
   const grantScript = join(dirname(fileURLToPath(import.meta.url)), "dispatch-budget-grant.mjs");
-  return ` Repair route, once per Critic: run ${repairGrantCommandLine({ scriptPath: grantScript, rootDir: root, code })}, then send the generated text printed by the grant result with SendMessage to that same Critic, and merge again after it has answered. It does not apply to a Critic that stopped with no final message at all or that already had its repair: start a fresh Critic for that entry with its unchanged briefing.`;
+  // C75 GW-16 (greenfield 070_15, Antigravity): the grant needs the per-agent budget counter only a Claude dispatch has; on Codex and Antigravity it is
+  // refused `agent-counter-missing`. The merge does not know the runner, so the text names both routes by runner.
+  return ` Repair route on Claude, once per Critic: run ${repairGrantCommandLine({ scriptPath: grantScript, rootDir: root, code })}, then send the generated text printed by the grant result with SendMessage to that same Critic, and merge again after it has answered. On Codex and Antigravity (no per-agent budget counter, so no grant), and on Claude for a Critic that stopped with no final message at all or that already had its repair: start a fresh Critic for that entry with its unchanged briefing and merge again.`;
 }
 
 function repoFile(root, given, label) {
@@ -101,8 +115,8 @@ function readJsonFile(root, path, label) {
 /** What follows the library message of a refusal: the repair route of the two schema codes; the packet route also names the problems and the fresh-Critic and acknowledgement facts. */
 function mergeRepairSuffix(code, input, root, cause) {
   if (cause === "briefing-violation") return ""; // C66 WP-7: the library message already names the repair (briefing, then rerun of that entry); a resume cannot fix a defective briefing
-  if (code === "CSM-CHILD-MISSING") return input.problems !== undefined ? `${input.problems}${FREE_TEXT_REFUSED}${repairRoute(code, root)}${MISSING_CHILD_ROUTE_TAIL}${PARTIAL_ROUTE}` : `${repairRoute(code, root)}${PARTIAL_ROUTE}`;
-  if (code === "CSM-CHILD-INVALID" || code === "CSM-CHILD-OUT-OF-SCOPE") return repairRoute(code, root);
+  if (code === "CSM-CHILD-MISSING") return input.problems !== undefined ? `${input.problems}${FREE_TEXT_REFUSED}${repairRouteFor(code, root, input.runner)}${MISSING_CHILD_ROUTE_TAIL}${PARTIAL_ROUTE}` : `${repairRouteFor(code, root, input.runner)}${PARTIAL_ROUTE}`;
+  if (code === "CSM-CHILD-INVALID" || code === "CSM-CHILD-OUT-OF-SCOPE") return repairRouteFor(code, root, input.runner);
   return "";
 }
 
@@ -167,7 +181,7 @@ export function runCriticSplitMergeCli(argv) {
       try { fd = openSync(out, "wx", 0o644); } catch { throw new MergeUsageError(`--out must name a new file in an existing directory of the repository; repair: ${USAGE}`); }
       try { writeSync(fd, `${JSON.stringify(merged.verdict)}\n`); } finally { closeSync(fd); }
     }
-    return { exitCode: 0, stderr: "", stdout: `${JSON.stringify({ schema: CRITIC_SPLIT_MERGE_RESULT_SCHEMA, status: "merged", verdict: merged.verdict, ...(merged.unreviewed === undefined ? {} : { unreviewedEntries: merged.unreviewed }),
+    return { exitCode: 0, stderr: "", stdout: `${JSON.stringify({ schema: CRITIC_SPLIT_MERGE_RESULT_SCHEMA, status: "merged", verdict: merged.verdict, ...(merged.unreviewed === undefined ? {} : { unreviewedEntries: merged.unreviewed }), ...(merged.superseded === undefined ? {} : { supersededAttempts: merged.superseded }),
       verdictSha256: createHash("sha256").update(`${JSON.stringify(merged.verdict, null, 2)}\n`).digest("hex"), verdictPath: flags.out ?? null })}\n` };
   } catch (error) {
     const code = error instanceof MergeUsageError ? error.code : "CSM-INTERNAL";

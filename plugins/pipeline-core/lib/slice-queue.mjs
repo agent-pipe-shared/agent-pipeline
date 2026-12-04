@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: SUL-1.0
 
 import { readFileSync, statSync } from "node:fs";
-import { readGovernedItemIntegrationReadiness } from "./native-goldfish-host-state.mjs";
+import { DERIVED_DELIVERY_LABEL, readGovernedItemDerivedIntegration, readGovernedItemIntegrationReadiness } from "./native-goldfish-host-state.mjs";
+import { readPrivateApprovals, resolveCriticalApprovalCommonDir, writeCriticalApproval } from "./critical-action-authorization.mjs";
+import { readMachineOperatorLabel } from "./machine-plane.mjs";
+import { spawnSyncClosed } from "./sync-process.mjs";
 import { validateItemDeliveryBriefing } from "./native-goldfish-host-return.mjs";
 import { isSafeTaskId, isTerminalOutcome } from "./dispatch-record.mjs";
-import { CANCEL_CLASSES, COMMIT_MODES, CONTROL_CHARS, DEFAULT_CRITICAL_PATH_PATTERNS, DEFAULT_KEYS, DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_SERIAL_DEPTH, DEFAULT_SHARED_SURFACES, DEFAULT_STALE_AFTER_MINUTES, FEATURE, GLOB_CHARS, HANDBACK_CLASSIFICATIONS, HANDBACK_OUTCOMES, ISO_UTC, ITEM_QUEUE_SCHEMA, LIMIT_KEYS, LOAD_CLASSES, MAX_QUEUE_BYTES, MAX_SCOPE_LENGTH, MINUTE_MS, SLICE_KEYS, SLICE_QUEUE_SCHEMA, SLICE_STATES, SLICE_TIERS, TEST_LOOKING, TOP_KEYS, UNCLASSIFIED_CANCEL, bracketsClosed, checkCancelClass, classEnd, expandBraces, foldsCase, isLine, isObject, isSliceId, parseTime, resolveNow, toIdList, validRedProof, sliceSerialDepth } from "./slice-queue-support.mjs";
+import { SERIAL_DEPTH_DEFINITION, CANCEL_CLASSES, COMMIT_MODES, CONTROL_CHARS, DEFAULT_CRITICAL_PATH_PATTERNS, DEFAULT_KEYS, DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_SERIAL_DEPTH, DEFAULT_SHARED_SURFACES, DEFAULT_STALE_AFTER_MINUTES, FEATURE, GLOB_CHARS, HANDBACK_CLASSIFICATIONS, HANDBACK_OUTCOMES, ISO_UTC, ITEM_QUEUE_SCHEMA, LIMIT_KEYS, LOAD_CLASSES, MAX_QUEUE_BYTES, MAX_SCOPE_LENGTH, MAX_SERIAL_DEPTH_LIMIT, MINUTE_MS, SLICE_KEYS, SLICE_QUEUE_SCHEMA, SLICE_STATES, SLICE_TIERS, TEST_LOOKING, TOP_KEYS, UNCLASSIFIED_CANCEL, bracketsClosed, checkCancelClass, classEnd, expandBraces, foldsCase, isLine, isObject, isSliceId, parseTime, resolveNow, toIdList, validRedProof, sliceSerialDepth, SERIAL_DEPTH_APPROVAL_KIND, SERIAL_DEPTH_APPROVAL_LABEL, serialDepthApprovalCovering } from "./slice-queue-support.mjs";
 
-export { CANCEL_CLASSES, CANCEL_CLASS_HELP, COMMIT_MODES, DEFAULT_CRITICAL_PATH_PATTERNS, DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_SERIAL_DEPTH, DEFAULT_SHARED_SURFACES, DEFAULT_STALE_AFTER_MINUTES, HANDBACK_CLASSIFICATIONS, HANDBACK_OUTCOMES, ITEM_QUEUE_SCHEMA, LOAD_CLASSES, MAX_SERIAL_DEPTH_LIMIT, SLICE_QUEUE_MAX_BYTES, SLICE_QUEUE_SCHEMA, SLICE_STATES, SLICE_TIERS, UNCLASSIFIED_CANCEL, checkCancelClass, sliceSerialDepth, validRedProof } from "./slice-queue-support.mjs";
+export { SERIAL_DEPTH_APPROVAL_KIND, serialDepthApprovalCommand, serialDepthApprovalCovering, serialDepthApprovalOffer, serialDepthPlanSha256 } from "./slice-queue-support.mjs";
+export { CANCEL_CLASSES, CANCEL_CLASS_HELP, COMMIT_MODES, DEFAULT_CRITICAL_PATH_PATTERNS, DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_SERIAL_DEPTH, DEFAULT_SHARED_SURFACES, DEFAULT_STALE_AFTER_MINUTES, HANDBACK_CLASSIFICATIONS, HANDBACK_OUTCOMES, ITEM_QUEUE_SCHEMA, LOAD_CLASSES, MAX_SERIAL_DEPTH_LIMIT, SERIAL_DEPTH_DEFINITION, SLICE_QUEUE_MAX_BYTES, SLICE_QUEUE_SCHEMA, SLICE_STATES, SLICE_TIERS, UNCLASSIFIED_CANCEL, checkCancelClass, sliceSerialDepth, validRedProof } from "./slice-queue-support.mjs";
 
 function normalizeAlternative(alt) {
   if (alt.trim() === "") return { error: "scope has an empty alternative" };
@@ -644,7 +648,7 @@ export function validateSliceQueue(input, options = {}) {
   const serialCap = Number.isSafeInteger(options.maxSerialDepth) && options.maxSerialDepth >= 1 ? options.maxSerialDepth : DEFAULT_MAX_SERIAL_DEPTH;
   const serial = sliceSerialDepth(entries);
   if (serial.depth > serialCap) {
-    warn("SQ-SERIAL-DEPTH", `the queue runs ${serial.depth} slices one after the other (cap ${serialCap}): ${serial.criticalPath.join(" -> ")}; repair: bundle slices of this chain that write the same file into one slice, or, when the chain is a real provider-before-consumer order, put the chain to the PO (a depth above ${DEFAULT_MAX_SERIAL_DEPTH} is the PO's to approve; add --max-serial-depth above it is refused for an agent)`, { serialDepth: serial.depth, maxSerialDepth: serialCap, criticalPath: serial.criticalPath });
+    warn("SQ-SERIAL-DEPTH", `the queue runs ${serial.depth} slices one after the other (cap ${serialCap}): ${serial.criticalPath.join(" -> ")}; repair: bundle slices of this chain that write the same file into one slice, or, when the chain is a real provider-before-consumer order, put the chain to the PO (a depth above ${DEFAULT_MAX_SERIAL_DEPTH} is the PO's to approve; add --max-serial-depth above it is refused for an agent)`, { serialDepth: serial.depth, maxSerialDepth: serialCap, criticalPath: serial.criticalPath, serialDepthDefinition: SERIAL_DEPTH_DEFINITION });
   }
   // ---- warnings (non-terminal slices only)
   for (const entry of active) {
@@ -721,6 +725,45 @@ function isHandBack(record) {
 }
 
 /**
+ * C75 N1 (T-D1): the covering serial-depth approval of `{ planSha256, depth }` recorded for the repository at `root`, or null (no approval, another plan, another depth, no store).
+ * Reads the one private approval store; never throws.
+ */
+export function readSerialDepthApproval(root, subject) {
+  try {
+    const common = resolveCriticalApprovalCommonDir(root);
+    return common === null ? null : serialDepthApprovalCovering(readPrivateApprovals(common, SERIAL_DEPTH_APPROVAL_KIND), subject);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * C75 N1 (T-D1): records the PO's chat approval of one serial depth for one plan digest in the private approval store, labelled chat-attributed-unattested.
+ * `by` is the PO's own name (or the label recorded once for this machine); without one, or with an invalid subject, nothing is written.
+ * @returns `{ ok: true, approval }` or `{ ok: false, code, reason, repair }`
+ */
+export function recordSerialDepthApproval({ root, planSha256, depth, by, now = new Date() }) {
+  const refuse = (code, reason, repair) => ({ ok: false, code, reason, repair });
+  if (!/^[a-f0-9]{64}$/u.test(String(planSha256))) return refuse("SQ-SERIAL-DEPTH-APPROVAL-INPUT", "--plan-sha256 must be the 64-hex plan digest the refusal printed", "copy the command the refusal printed, unchanged");
+  if (!Number.isInteger(depth) || depth <= DEFAULT_MAX_SERIAL_DEPTH || depth > MAX_SERIAL_DEPTH_LIMIT) return refuse("SQ-SERIAL-DEPTH-APPROVAL-INPUT", `--depth must be an integer above ${DEFAULT_MAX_SERIAL_DEPTH} and at most ${MAX_SERIAL_DEPTH_LIMIT} (a depth within the cap needs no approval)`, "copy the command the refusal printed, unchanged");
+  const approvedBy = typeof by === "string" && by.trim() !== "" ? by.trim() : readMachineOperatorLabel();
+  if (typeof approvedBy !== "string" || approvedBy === "") return refuse("SQ-SERIAL-DEPTH-APPROVAL-BY", "the approval records the PO's own name and none was given or recorded for this machine; nothing was written", "ask the PO for the name to record and pass it as --by");
+  const common = resolveCriticalApprovalCommonDir(root);
+  const head = common === null ? null : spawnSyncClosed("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8", timeout: 5000 });
+  const forCommit = head?.status === 0 ? String(head.stdout).trim() : "";
+  if (common === null || !/^[a-f0-9]{40,64}$/u.test(forCommit)) return refuse("SQ-SERIAL-DEPTH-APPROVAL-REPO", "no git repository with a commit was found for the approval store; nothing was written", "run the command from the repository root, or pass --root <repository>");
+  const approval = { kind: SERIAL_DEPTH_APPROVAL_KIND, mode: "chat-attributed-unattested", label: SERIAL_DEPTH_APPROVAL_LABEL, approvedBy, approvedAt: now.toISOString(), forCommit, planSha256, depth,
+    humanApproval: { mode: "chat-attributed-unattested", kind: SERIAL_DEPTH_APPROVAL_KIND, by: approvedBy }, criticalProof: null };
+  const stored = writeCriticalApproval({ gitCommonDir: common, kind: SERIAL_DEPTH_APPROVAL_KIND, approval });
+  return stored.ok ? { ok: true, approval } : refuse(stored.code, "the approval store did not take the record; nothing was recorded", "rerun the command; when it repeats, run routine-repair.mjs inspect");
+}
+
+/** C75 N1 (T-S7 follow-up): where a done slice's delivery comes from: the commit evidence alone (a damaged registry) or the integration record. */
+export function deliveryLabel(id, derivedIds) {
+  return derivedIds.includes(id) ? DERIVED_DELIVERY_LABEL : "delivered (integration record)";
+}
+
+/**
  * Derives per-slice status from a RAW queue plus injected facts. Input:
  *   `queue`      the parsed queue (as `loadSliceQueue(...).raw`)
  *   `records`    dispatch-record-like `{ taskId, sliceId?, outcome, outcomeClassification?, mtimeMs? }`;
@@ -754,6 +797,8 @@ export function readyAndLive(input, options = {}) {
   // Legacy terminal outcomes remain historical facts. They cannot certify a
   // v2 delivery, integration or acceptance, including injected terminalIds.
   const doneIds = new Set(itemOwned ? readGovernedItemIntegrationReadiness(source.integrationReadiness,source.queue) : [...toIdList(options.terminalIds), ...toIdList(source.terminalIds)]);
+  // C75 N1 (T-S7 follow-up): the slices of that same readiness that count as done only because they were derived from commits.
+  const derivedIds = itemOwned ? readGovernedItemDerivedIntegration(source.integrationReadiness, source.queue) : [];
   for (const [id, records] of recordsBySlice) {
     if (!itemOwned && records.some((record) => isTerminalOutcome(record.outcome) && !isHandBack(record))) doneIds.add(id);
   }
@@ -800,6 +845,7 @@ export function readyAndLive(input, options = {}) {
     }
     if (doneIds.has(entry.id)) {
       summary.status = "done";
+      summary.delivery = deliveryLabel(entry.id, derivedIds);
       continue;
     }
     const terminalMs = terminalRecords.length > 0 && terminalRecords.every((record) => Number.isFinite(record.mtimeMs))
@@ -880,4 +926,32 @@ export function readyAndLive(input, options = {}) {
     else if (summary.status === "blocked") result.blocked.push({ sliceId: entry.id, reasons: summary.reasons });
   }
   return result;
+}
+
+/**
+ * C75 AF V13 (the PO asked twice "when are you done"): the slices done and open of a status, and a rough remaining time, for the status line. Pure read of two inputs the caller already holds: the
+ * `readyAndLive` status (`slices`, `counts`) and the session ledger events. The duration of a finished slice is its last `launch` to its `finish` (a `reap` is not a finish) in the ledger, counted only for a
+ * slice the queue holds as `done`; a slice done from commit evidence has no pair and is not counted. The estimate is the median duration times the open slices (ready, live, held, blocked), marked
+ * `(estimate)`; it is null with fewer than two measured slices, with nothing open, or when an event is unreadable. It is never a gate and never refuses.
+ */
+export function sliceProgress({ slices, counts, events }) {
+  const open = counts.ready + counts.live + counts.held + counts.blocked;
+  const progress = (durations) => {
+    const sorted = [...durations.values()].sort((a, b) => a - b);
+    const middle = sorted.length >> 1;
+    const median = sorted.length === 0 ? 0 : sorted.length % 2 === 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+    const minutes = Math.max(1, Math.round((median * open) / 60_000));
+    const estimate = sorted.length < 2 || open === 0 ? null : minutes >= 120 ? `~${(minutes / 60).toFixed(1)} h (estimate)` : `~${minutes} min (estimate)`;
+    return { done: counts.done, open, finishedWithDuration: sorted.length, estimate };
+  };
+  const done = new Set(slices.filter((entry) => entry.status === "done").map((entry) => entry.id));
+  const launched = new Map();
+  const durations = new Map();
+  for (const event of Array.isArray(events) ? events : []) {
+    const at = Date.parse(event?.at);
+    if (!done.has(event?.sliceId) || !Number.isFinite(at)) continue;
+    if (event.type === "launch") launched.set(event.sliceId, at);
+    else if (event.type === "finish" && event.how !== "reap" && launched.has(event.sliceId) && at >= launched.get(event.sliceId)) durations.set(event.sliceId, at - launched.get(event.sliceId));
+  }
+  return progress(durations);
 }

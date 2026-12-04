@@ -179,6 +179,127 @@ test("an inline interpreter program that names git next to a marker but no push 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+// C75 M2 (R-20; AC-264 is the closest existing accepted criterion, Spec unchanged). The push step names the SSH identity recorded at push-init as ONE exact form,
+// `git -c core.sshCommand="ssh -i <recorded key path> -o IdentitiesOnly=yes" push <remote> <source>:refs/heads/<branch>`. The guard admits THAT form past its identity check only when the
+// value equals the identity recorded for the remote of the push; any other identity, an unrecorded one, a second override, an environment override or a calibrated anonymous-public repository
+// keeps a refusal that names its code and its repair. This suite hosts the cases because hooks/guard-push.test.mjs and guard-push-v2.test.mjs are protected test paths (TP-5).
+// The cases live in this file's active-gate fixture; "admitted" means the identity check passes (no GUARD-PUSH-SSH-IDENTITY code and no "other global repository overrides"
+// refusal); the push itself is then judged by the same gates as the plain form, which the last case compares.
+function runWithHome(command, dir, home, extraEnv = {}) {
+  const res = spawnSync(process.execPath, [GUARD], {
+    input: JSON.stringify({ tool_name: "Bash", tool_input: { command } }),
+    encoding: "utf8",
+    cwd: dir,
+    env: { ...process.env, CLAUDE_PROJECT_DIR: dir, HOME: home, USERPROFILE: home, GIT_SSH_COMMAND: undefined, GIT_SSH: undefined, ...extraEnv },
+    stdio: ["pipe", "pipe", "pipe"],
+    timeout: 20000,
+  });
+  return { code: res.status, stderr: res.stderr ?? "" };
+}
+
+test("C75 M2 (R-20): the named SSH identity passes the identity check only when it is the one recorded for the remote; every other form keeps a typed refusal", async () => {
+  const { recordPushTransport } = await import("../lib/machine-plane.mjs");
+  const dir = activeGateRepo();
+  const home = mkdtempSync(join(tmpdir(), "r20-guard-home-"));
+  try {
+    const key = join(home, ".ssh", "id_fixture_key");
+    mkdirSync(join(home, ".ssh"), { recursive: true });
+    writeFileSync(key, "");
+    recordPushTransport("origin", { kind: "ssh-key", reference: key }, { homedirFn: () => home });
+    const identity = `ssh -i ${key} -o IdentitiesOnly=yes`;
+    const dest = "HEAD:refs/heads/feat/r20";
+    const named = (value, tail = `push origin ${dest}`, before = "") => `git -c core.sshCommand="${value}" ${before}${tail}`;
+    const noIdentityCode = /GUARD-PUSH-SSH-IDENTITY/u;
+    const today = /other global repository overrides|push target is not unambiguous/u;
+
+    // The exact recorded identity passes the identity check and is judged like the plain push; a -C before push does not change that.
+    for (const command of [named(identity), `git -c core.sshCommand="${identity}" -C ${dir} push origin ${dest}`, `git -C ${dir} -c core.sshCommand="${identity}" push origin ${dest}`]) {
+      const admitted = runWithHome(command, dir, home);
+      assert.doesNotMatch(admitted.stderr, noIdentityCode, `${command}\n${admitted.stderr}`);
+      assert.doesNotMatch(admitted.stderr, today, `${command}\n${admitted.stderr}`);
+    }
+    const plain = runWithHome(`git push origin ${dest}`, dir, home);
+    assert.equal(plain.code, 2, "the plain push is refused by the unchanged gates (no approval in the fixture)");
+    const admitted = runWithHome(named(identity), dir, home);
+    assert.equal(admitted.code, plain.code, "the named form is judged by the same gates, with the same outcome as the plain form");
+
+    // Any other identity, a loosened form or an extra override is refused with the identity code and a repair; nothing echoes the key path or the remote.
+    const refused = [
+      [named(`ssh -i ${join(home, ".ssh", "id_other")} -o IdentitiesOnly=yes`), "another key path"],
+      [named(`ssh -i ${key}`), "no IdentitiesOnly"],
+      [named(`ssh -i ${key} -o IdentitiesOnly=yes -o StrictHostKeyChecking=no`), "an extra ssh option"],
+      [named(`ssh -o IdentitiesOnly=yes -i ${key}`), "the options in another order"],
+      [named(`${identity} `), "a trailing space"],
+      [`git -c core.sshCommand="${identity}" push upstream ${dest}`, "a remote with no recorded identity"],
+    ];
+    for (const [command, why] of refused) {
+      const { code, stderr } = runWithHome(command, dir, home);
+      assert.equal(code, 2, `${why}: ${command}\n${stderr}`);
+      assert.match(stderr, noIdentityCode, `${why}\n${stderr}`);
+      assert.match(stderr, /repair|record|push-init/iu, `${why}: the refusal names its repair`);
+      assert.equal(stderr.includes(key), false, `${why}: the key path is never echoed`);
+    }
+    // A second -c, any other global option, a config-env spelling and a prefix assignment never reach the identity check: today's refusal.
+    for (const command of [
+      `git -c core.sshCommand="${identity}" -c credential.helper=x push origin ${dest}`,
+      `git -c core.sshCommand="${identity}" -c core.sshCommand="${identity}" push origin ${dest}`,
+      `git -c credential.helper=x push origin ${dest}`,
+      `git --config-env=core.sshCommand=VAR push origin ${dest}`,
+      `GIT_SSH_COMMAND="${identity}" git push origin ${dest}`,
+      `git -c core.sshCommand="${identity}" push --force origin ${dest}`,
+      `git -c core.sshCommand="${identity}" push origin +${dest}`,
+    ]) {
+      const { code, stderr } = runWithHome(command, dir, home);
+      assert.equal(code, 2, `${command}\n${stderr}`);
+      assert.ok(stderr.length > 0, command);
+    }
+    // The environment may not carry a second identity next to the named one.
+    for (const extra of [{ GIT_SSH_COMMAND: "ssh -i wrong-key" }, { GIT_SSH: "ssh" }]) {
+      const { code, stderr } = runWithHome(named(identity), dir, home, extra);
+      assert.equal(code, 2, stderr);
+      assert.match(stderr, /GUARD-PUSH-SSH-IDENTITY-OVERRIDE/u, stderr);
+    }
+    // Another recorded transport kind, or no machine record at all, never admits the form.
+    recordPushTransport("origin", { kind: "credential-helper", reference: "gh" }, { homedirFn: () => home });
+    const helper = runWithHome(named(identity), dir, home);
+    assert.equal(helper.code, 2);
+    assert.match(helper.stderr, /GUARD-PUSH-SSH-IDENTITY-UNRECORDED/u, helper.stderr);
+    const emptyHome = mkdtempSync(join(tmpdir(), "r20-guard-empty-home-"));
+    try {
+      const none = runWithHome(named(identity), dir, emptyHome);
+      assert.equal(none.code, 2);
+      assert.match(none.stderr, /GUARD-PUSH-SSH-IDENTITY-UNRECORDED/u, none.stderr);
+    } finally { rmSync(emptyHome, { recursive: true, force: true }); }
+    // Where no push gate is configured nothing is newly refused: the check sits behind the gate-off exit, so a named identity (even another one) gets the plain push's verdict.
+    rmSync(join(dir, ".claude", "pipeline.yaml"));
+    const noGatePlain = runWithHome(`git push origin ${dest}`, dir, home);
+    assert.equal(noGatePlain.code, 0, noGatePlain.stderr);
+    for (const value of [identity, `ssh -i ${join(home, ".ssh", "id_other")} -o IdentitiesOnly=yes`]) {
+      const noGate = runWithHome(named(value), dir, home);
+      assert.equal(noGate.code, 0, noGate.stderr);
+      assert.doesNotMatch(noGate.stderr, noIdentityCode);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
+});
+
+test("C75 M2 (R-20): a repository calibrated for the anonymous-public SSH host alias never takes a command-line SSH identity", async () => {
+  const { recordPushTransport } = await import("../lib/machine-plane.mjs");
+  const { LEGACY_CALIBRATION } = await import("../lib/project-authority.mjs");
+  const dir = activeGateRepo();
+  const home = mkdtempSync(join(tmpdir(), "r20-guard-calibrated-home-"));
+  try {
+    const key = join(home, ".ssh", "id_fixture_key");
+    mkdirSync(join(home, ".ssh"), { recursive: true });
+    writeFileSync(key, "");
+    recordPushTransport("origin", { kind: "ssh-key", reference: key }, { homedirFn: () => home });
+    mkdirSync(join(dir, "project"), { recursive: true });
+    writeFileSync(join(dir, LEGACY_CALIBRATION), JSON.stringify({ publicPushIdentity: { schema: "malformed-on-purpose" } }));
+    const { code, stderr } = runWithHome(`git -c core.sshCommand="ssh -i ${key} -o IdentitiesOnly=yes" push origin HEAD:refs/heads/feat/r20`, dir, home);
+    assert.equal(code, 2, stderr);
+    assert.match(stderr, /GUARD-PUSH-SSH-IDENTITY-CALIBRATED/u, stderr);
+  } finally { rmSync(dir, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
+});
+
 test("a git read refused for a backslash says so, and the spelling it names passes", () => {
   const dir = activeGateRepo();
   try {

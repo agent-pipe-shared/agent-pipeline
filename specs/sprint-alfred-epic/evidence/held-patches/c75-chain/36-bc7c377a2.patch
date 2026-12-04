@@ -1,0 +1,29 @@
+diff --git a/docs/guard-maintenance-window-threat-model.md b/docs/guard-maintenance-window-threat-model.md
+index 3391af7ed5cf0a58cf81098f5c1cc0db71b7c1f0..a7b9e1c3548ef3e67d8621074abe8fca3c52fc6b 100644
+--- a/docs/guard-maintenance-window-threat-model.md
++++ b/docs/guard-maintenance-window-threat-model.md
+@@ -154,6 +154,7 @@ below assumes it holds and is written to catch a change that would break it.
+   `lib/architecture-fitness-evaluators.mjs`, `lib/architecture-fitness-core.mjs`, `lib/architecture-remedy.mjs` (candidate 33, L3-arch part 2: the fitness evaluators in two parts and the remedy code),
+   `lib/publication-close-journal-core.mjs`, `lib/push-gate-satisfiability-core.mjs`, `lib/capture-evidence-core.mjs`,
+   `lib/dispatch-record-write-core.mjs`, `lib/dispatch-authorship-verify-core.mjs`, `lib/po-human-approval-core.mjs` (candidate 33, L3-pub group 1: the code of the publication, push-gate, evidence, dispatch-record and approval scripts),
++  `lib/usage-ledger-core.mjs` (C75 R: imported by the kernel file `lib/dispatch-record-write-core.mjs` since C75 C, which reads the model a child's own transcript records from its step parser), `lib/runner-usage-v1.mjs` (C75 R: `lib/usage-ledger-core.mjs` imports its attribution limits), `lib/route-receipt.mjs` (C75 R: `lib/runner-usage-v1.mjs` imports the route-receipt adapters and validator), `lib/routing-projection.mjs` (C75 R: `lib/route-receipt.mjs` imports the runner-assignment projection and direct-route validator),
+   `lib/pre-push-hook-install-core.mjs`, `lib/commit-msg-hook-install-core.mjs`, `lib/settings-allowlist-merge-core.mjs`, `lib/v3-bootstrap-authority-core.mjs`,
+   `lib/codex-sandbox-select-core.mjs`, `lib/codex-app-server-health-core.mjs`, `lib/repository-mode-promote-core.mjs`, `lib/check-private-identifiers-core.mjs`,
+   `lib/continuity-status-core.mjs`, `lib/session-power-controller-core.mjs`, `lib/check-spec-retention-core.mjs`, `lib/rigor-floor-core.mjs`,
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-a.mjs b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-a.mjs
+index 59bb5e830d41036076978e4533e4dcc902f9cf82..8fc189064a3031bdd57d85606e487664453c6f34 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-a.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-a.mjs
+@@ -193,6 +193,12 @@ export const KERNEL_PATHS_A = Object.freeze([
+   "plugins/pipeline-core/lib/dispatch-record-write-core.mjs",
+   "plugins/pipeline-core/lib/dispatch-authorship-verify-core.mjs",
+   "plugins/pipeline-core/lib/po-human-approval-core.mjs",
++  // C75 R (GMWKC01, AC-264): the usage-ledger chain that the kernel file lib/dispatch-record-write-core.mjs has loaded statically since C75 C
++  // (line 12: `observedModelsOfStepRecords` from ./usage-ledger-core.mjs, used by observedModelOfConversation to re-derive an attested model from the child's own transcript).
++  "plugins/pipeline-core/lib/usage-ledger-core.mjs",
++  "plugins/pipeline-core/lib/runner-usage-v1.mjs",
++  "plugins/pipeline-core/lib/route-receipt.mjs",
++  "plugins/pipeline-core/lib/routing-projection.mjs",
+   // Candidate 33 (L3-pub group 2): the code of the kernel-listed hook installers, settings merge, bootstrap authority, sandbox select, app-server health,
+   // repository-mode promotion, private-identifier check, continuity status, session-power controller, spec retention, rigor floor, interruption report and
+   // gitleaks adapter scripts, now imported from lib (the scripts keep every export and their CLI).

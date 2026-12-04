@@ -5,6 +5,14 @@ import { closeSync, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { USAGE_ATTRIBUTION_LIMITS } from "./runner-usage-v1.mjs";
 
+// C75 AG: the one counting rule (calls by id, guard refusals and script stops apart, net time on one merged timeline). Its name and text are here so this kernel-closure module imports nothing new;
+// the rule itself (`countingFacts`) is lib/usage-counting-rule.mjs, which imports this module, and its callers pass the facts in (buildTimeline) or read them from the digest (runUnitsOfDigest).
+export const COUNTING_RULE = "c75-ag-v1";
+
+export const COUNTING_IDLE_GAP_MS = 600000;
+
+export const COUNTING_RULE_TEXT = `net time = active agent time on one merged timeline of the main and subagent transcripts; excluded: every wait on the human (a turn end, a question or an approval prompt up to the next human message, a blocking signature wait and its polling) and every gap over ${COUNTING_IDLE_GAP_MS / 60000} minutes`;
+
 export const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // Composite map-key separator: project dir names and Windows paths can never
@@ -50,7 +58,7 @@ const TIMELINE_SCHEMA = "pipeline.usage-timeline.v1";
 export const TIMELINE_MAX_BYTES = 512 * 1024 * 1024;
 
 // A refusal code: upper-case words joined by hyphens, each starting with a letter (so UTF-8 or SHA-256 never match).
-const REFUSAL_CODE_RE = /\b[A-Z][A-Z0-9]*(?:-[A-Z][A-Z0-9]*)+\b/;
+export const REFUSAL_CODE_RE = /\b[A-Z][A-Z0-9]*(?:-[A-Z][A-Z0-9]*)+\b/;
 
 export const isTimelineObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 
@@ -80,9 +88,9 @@ function timelineResultText(content) {
 // ({"status": "refused" | "blocked", ..., "code": "<CODE>"}) name the code exactly. Only without either form does a Claude
 // error result fall back to its first code; a Codex output without either form is not counted, because its text also carries
 // success and warning codes (measured on a real rollout: GHCR-COMMITTED, DBG-BUDGET-UNENFORCED were counted as refusals).
-const HOOK_DENIAL_RE = /BLOCKED \([^)\n]*\):\s*([A-Z][A-Z0-9]*(?:-[A-Z][A-Z0-9]*)+)/;
+export const HOOK_DENIAL_RE = /BLOCKED \([^)\n]*\):\s*([A-Z][A-Z0-9]*(?:-[A-Z][A-Z0-9]*)+)/;
 
-const TYPED_REFUSAL_RE = /\\?"status\\?"\s*:\s*\\?"(?:refused|blocked)\\?"[\s\S]{0,400}?\\?"code\\?"\s*:\s*\\?"([A-Z][A-Z0-9]*(?:-[A-Z][A-Z0-9]*)+)\\?"/;
+export const TYPED_REFUSAL_RE = /\\?"status\\?"\s*:\s*\\?"(?:refused|blocked)\\?"[\s\S]{0,400}?\\?"code\\?"\s*:\s*\\?"([A-Z][A-Z0-9]*(?:-[A-Z][A-Z0-9]*)+)\\?"/;
 
 function timelineRefusal(text, requireMarker) {
   const exact = HOOK_DENIAL_RE.exec(text) ?? TYPED_REFUSAL_RE.exec(text);
@@ -166,7 +174,7 @@ export function detectTimelineFormat(records) {
 
 // C29 (Codex run 3, C9): a proof-wait.mjs result in a tool output carries the time it waited on a human signature, labelled po-wait.
 // That time sits inside an agent turn, so without this it would count as active run time. Only the closed schema line counts.
-function timelineProofWaitMs(text) {
+export function timelineProofWaitMs(text) {
   if (typeof text !== "string" || !text.includes("pipeline.signed-proof-wait.v1")) return null;
   for (const line of text.split(/\r?\n/u)) {
     const trimmed = line.trim();
@@ -413,6 +421,28 @@ export function antigravityStepTimelineEvents(records) {
   return events;
 }
 
+// C75-C (R-2, AC-264): the OBSERVED model of an Antigravity brain transcript = the distinct `model` names its PLANNER_RESPONSE steps record (the field
+// the step reader above already carries), sorted; [] when no step names a well-formed one. A name is compared by family: tier/effort suffix dropped, case folded.
+const OBSERVED_MODEL_RE = /^[A-Za-z0-9._-]{1,80}$/u;
+const MODEL_FAMILY_SUFFIX_RE = /(?:-tiered)?-(?:minimal|low|medium|high|xhigh|max)$/u;
+export function observedModelsOfStepRecords(records) {
+  const names = new Set();
+  for (const event of antigravityStepTimelineEvents(records)) if (event.kind === "response" && typeof event.model === "string" && OBSERVED_MODEL_RE.test(event.model)) names.add(event.model);
+  return [...names].sort();
+}
+export function modelFamilyKey(name) {
+  let key = String(name).toLowerCase();
+  while (MODEL_FAMILY_SUFFIX_RE.test(key)) key = key.replace(MODEL_FAMILY_SUFFIX_RE, "");
+  return key;
+}
+// Declared ({model, source} or null) against observed (a list): a drift is any observed family other than the declared one. A warning text, never a refusal; null when nothing drifts.
+export function modelDriftWarning(declared, observed) {
+  if (declared === null || observed.length === 0) return null;
+  const family = modelFamilyKey(declared.model);
+  if (observed.every((name) => modelFamilyKey(name) === family)) return null;
+  return `Warning MODEL-DRIFT: declared ${declared.model} (model source: ${declared.source}), observed ${observed.join(", ")} in the transcript; ${observed.length === 1 ? "the observed model is the one priced" : "no model is priced"}; a warning, never a block.`;
+}
+
 // C66 TG (T12): a very large rollout is read up to this many non-empty lines; the rest is counted, never parsed.
 export const TIMELINE_MAX_LINES = 100000;
 
@@ -536,7 +566,7 @@ function renderRoleSummary(timeline) {
   return lines;
 }
 
-export function buildTimeline(format, records, actor, malformed, partial = null, roles = null) {
+export function buildTimeline(format, records, actor, malformed, partial = null, roles = null, counting = null) {
   const runner = format === "antigravity-steps" ? "antigravity" : format;
   const events = format === "claude" ? claudeTimelineEvents(records) : format === "codex" ? codexTimelineEvents(records)
     : format === "antigravity-steps" ? antigravityStepTimelineEvents(records) : antigravityTimelineEvents(records);
@@ -599,10 +629,8 @@ export function buildTimeline(format, records, actor, malformed, partial = null,
     else union.push([...window]);
   }
   const questionWaitMs = inTurns(union) - windowMs;
-  const humanWaitMs = observed && waitKnown ? waitTotal + signatureWaitMs + questionWaitMs : null;
-  const refusals = {};
-  for (const event of events) if (event.kind === "refusal") refusals[event.code] = (refusals[event.code] ?? 0) + 1;
-  const refusalCount = Object.values(refusals).reduce((sum, count) => sum + count, 0);
+  // C75 AG: calls, refusals (guard and script, apart) and net time are the ONE counting rule's `counting` facts (usage-counting-rule.mjs `countingFacts`, over this file and the subagent files merged into it, passed in by the caller); the turn arithmetic above stays the per-turn view.
+  const refusals = counting?.refusalsByCode ?? {};
   const responses = events.filter((event) => event.kind === "response" && event.listed).map((event) => ({
     at: event.ms === null ? null : new Date(event.ms).toISOString(), actor, model: event.model,
     usage: event.usage && { inputTokens: event.usage.input, outputTokens: event.usage.output, cacheWriteTokens: event.usage.cacheWrite, cacheReadTokens: event.usage.cacheRead },
@@ -623,7 +651,7 @@ export function buildTimeline(format, records, actor, malformed, partial = null,
     }
     : null;
   return {
-    schema: TIMELINE_SCHEMA, runner, malformedLines: malformed,
+    schema: TIMELINE_SCHEMA, runner, countingRule: counting?.countingRule ?? null, malformedLines: malformed,
     // C66 TG (T12): null = the file was read whole; else the typed partial note (inherited child records dropped, lines beyond the cap unread).
     partial,
     // C66 TG2: null = no role source for this format (never a guess).
@@ -633,11 +661,10 @@ export function buildTimeline(format, records, actor, malformed, partial = null,
     turnTiming,
     questionWaitMs: observed ? questionWaitMs : null, // C71 D (W11): an added field, so `totals` and `waitClasses` keep their closed shape
     totals: {
-      grossMs, humanWaitMs, signatureWaitMs: observed ? signatureWaitMs : null,
-      // netMs keeps its meaning (gross minus human wait) so earlier forensic scripts read the same figure, now also without an agent-side
-      // stall; the idle time outside the turns is still inside it. netRunMs is the corrected figure: the turn durations minus signature wait.
-      netMs: grossMs !== null && humanWaitMs !== null ? grossMs - humanWaitMs - (childrenRecorded ? unattendedTotal : 0) : null,
-      refusals: observed ? refusalCount : null, humanTurns: observed ? humanTurns.length : null,
+      grossMs, humanWaitMs: counting?.humanWaitMs ?? null, signatureWaitMs: observed ? signatureWaitMs : null,
+      // C75 AG: netMs and humanWaitMs are the counting rule's (active agent time on one merged timeline; every wait on the human and every gap over ten minutes excluded), the figure `--run` prints as active time.
+      netMs: counting?.netMs ?? null,
+      guardRefusals: counting?.guardRefusals ?? null, scriptStops: counting?.scriptStops ?? null, toolCalls: counting?.toolCalls ?? null, humanTurns: observed ? humanTurns.length : null,
     },
     // Added fields only (C66 WP-1): `totals` keeps its closed shape. null = n/a, never a guess.
     waitClasses: {
@@ -675,7 +702,8 @@ export function renderTimeline(timeline) {
     if (timeline.partial.inheritedRecordsSkipped > 0) lines.push("", `Inherited parent records skipped: ${timeline.partial.inheritedRecordsSkipped} (everything before the child's own task_started).`);
   }
   const totals = timeline.totals;
-  lines.push("", `TOTAL: run time gross ${secs(totals.grossMs)} | human wait ${secs(totals.humanWaitMs)}${totals.signatureWaitMs ? ` (of it signature wait ${secs(totals.signatureWaitMs)})` : ""} | run time net ${secs(totals.netMs)} | refusals ${na(totals.refusals)} | human turns ${na(totals.humanTurns)}`);
+  lines.push("", `TOTAL: run time gross ${secs(totals.grossMs)} | human wait ${secs(totals.humanWaitMs)}${totals.signatureWaitMs ? ` (of it signature wait ${secs(totals.signatureWaitMs)})` : ""} | run time net ${secs(totals.netMs)} | guard refusals ${na(totals.guardRefusals)} | script stops ${na(totals.scriptStops)} | tool calls ${na(totals.toolCalls)} | human turns ${na(totals.humanTurns)}`);
+  lines.push(timeline.countingRule === null || timeline.countingRule === undefined ? "Counting rule: n/a (this format records no tool call)" : `Counting rule: ${timeline.countingRule} (${COUNTING_RULE_TEXT}; a tool call is counted once by its id, a guard refusal and a script stop apart)`);
   if (timeline.turnTiming !== null && timeline.turnTiming !== undefined) {
     const tt = timeline.turnTiming;
     lines.push(`Turn timing: pre-first-turn ${secs(tt.preFirstTurnMs)} | active turns ${secs(tt.activeTurnMs)} | post-last-turn ${secs(tt.postLastTurnMs)}`);
@@ -782,23 +810,30 @@ export function runUnitsOfDigest(runner, digest, childCap) {
   const summary = digest.summary;
   const records = Array.isArray(digest.records) ? digest.records : [];
   const stamps = records.map((entry) => timelineMs(entry.at)).filter((ms) => ms !== null);
-  const refusalTotal = Object.values(summary.refusalsByCode ?? {}).reduce((sum, count) => sum + count, 0);
+  // C75 AG: the counting facts the audit route computed from the session's raw records (the one rule `c75-ag-v1`); a digest without them (an older audit, or a hand-built one) keeps its own figures, names no rule, and has no refusal split.
+  const counting = isTimelineObject(summary.counting) && summary.counting.countingRule === COUNTING_RULE ? summary.counting : null;
+  // C75-C (R-22): a Codex session is classified from its own session_meta (`summary.sessionRole`): no parent = the main session, a spawned child = the role it names (face value),
+  // a spawned child naming none stays unclassified. A digest without the field (an older audit) keeps the earlier reading.
+  const sessionRole = runner !== "claude" && isTimelineObject(summary.sessionRole) ? summary.sessionRole : null;
+  const ownRole = sessionRole === null ? null : !sessionRole.child ? { role: "main", agentType: null } : { role: roleOfAgentType(sessionRole.agentType), agentType: typeof sessionRole.agentType === "string" ? sessionRole.agentType : "no-agent-type" };
   const own = {
-    role: runner === "claude" ? "main" : "unclassified", agentType: runner === "claude" ? null : "role-not-in-audit-digest",
+    id: typeof digest.sessionId === "string" ? digest.sessionId : null, own: true,
+    role: ownRole?.role ?? (runner === "claude" ? "main" : "unclassified"), agentType: ownRole === null ? (runner === "claude" ? null : "role-not-in-audit-digest") : ownRole.agentType,
     records: summary.recordCount, steps: runner === "claude" && summary.usage?.status === "available" ? summary.usage.observations : null,
-    toolCalls: summary.toolCallCount, refusals: refusalTotal - (summary.childRefusalCount ?? 0), tokens: runTokens(runner, summary.usage),
-    activeMs: activeMsOfStamps(stamps), grossMs: spanMs(summary.firstTimestamp, summary.lastTimestamp),
+    toolCalls: counting ? counting.toolCalls : summary.toolCallCount, guardRefusals: counting ? counting.guardRefusals : null, scriptStops: counting ? counting.scriptStops : null, tokens: runTokens(runner, summary.usage),
+    activeMs: counting ? counting.netMs : activeMsOfStamps(stamps), grossMs: spanMs(summary.firstTimestamp, summary.lastTimestamp),
   };
   const kids = Array.isArray(summary.childSessions) ? summary.childSessions : [];
   const units = [own, ...kids.map((child) => ({
+    id: typeof child.childId === "string" ? child.childId : null, own: false,
     role: roleOfAgentType(child.agentType), agentType: typeof child.agentType === "string" ? child.agentType : "no-agent-type", records: child.recordCount,
-    steps: null, toolCalls: null, refusals: null, tokens: null, activeMs: null, grossMs: spanMs(child.firstTimestamp, child.lastTimestamp),
+    steps: null, toolCalls: null, guardRefusals: null, scriptStops: null, tokens: null, activeMs: null, grossMs: spanMs(child.firstTimestamp, child.lastTimestamp),
   }))];
   const reasons = [...(summary.completeness === "partial" ? summary.incompleteReasons ?? [] : [])];
   if (kids.length > 0) reasons.push("child-session-details-not-in-audit");
   if (typeof summary.childSessions === "string") reasons.push(summary.childSessions);
   if (kids.length >= childCap) reasons.push("child-list-capped");
-  return { units, refusalsByCode: summary.refusalsByCode ?? {}, reasons };
+  return { units, refusalsByCode: counting ? counting.refusalsByCode : summary.refusalsByCode ?? {}, reasons, countingRule: counting ? COUNTING_RULE : null };
 }
 
 // list: the audit route's session list result; entries: [{ units, refusalsByCode, reasons } | { unavailable: <reason> }] one per read session.
@@ -808,25 +843,30 @@ export function buildRunSummary(runner, list, entries) {
   if (list.metadataComplete === false) reasons.add("candidate-bound-reached");
   const units = [];
   const refusalsByCode = {};
+  // C75-C (R-22): a Codex child rollout is listed as a session of its own AND as a child of its parent; the session's own unit (it carries the digest) wins, the child entry of the same id is dropped.
+  const ownIds = new Set(entries.flatMap((entry) => (entry.units ?? []).filter((unit) => unit.own === true && unit.id).map((unit) => unit.id)));
   for (const entry of entries) {
     if (entry.unavailable !== undefined) { reasons.add(`session-unavailable:${entry.unavailable}`); continue; }
-    units.push(...entry.units);
+    units.push(...entry.units.filter((unit) => !(unit.own === false && unit.id && ownIds.has(unit.id))));
     for (const reason of entry.reasons) reasons.add(reason);
     for (const [code, count] of Object.entries(entry.refusalsByCode)) refusalsByCode[code] = (refusalsByCode[code] ?? 0) + count;
   }
   const rollup = (list) => ({
     sessions: list.length, records: list.reduce((sum, unit) => sum + unit.records, 0), steps: sumNullable(list.map((unit) => unit.steps)), toolCalls: sumNullable(list.map((unit) => unit.toolCalls)),
-    refusals: sumNullable(list.map((unit) => unit.refusals)), tokens: list.map((unit) => unit.tokens).reduce(addTokens, null),
+    guardRefusals: sumNullable(list.map((unit) => unit.guardRefusals)), scriptStops: sumNullable(list.map((unit) => unit.scriptStops)), tokens: list.map((unit) => unit.tokens).reduce(addTokens, null),
     activeMs: sumNullable(list.map((unit) => unit.activeMs)), grossMs: sumNullable(list.map((unit) => unit.grossMs)),
   });
   const sortedCodes = Object.fromEntries(Object.entries(refusalsByCode).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)));
+  // C75 AG: the rule is named only when every session read was counted by it.
+  const read = entries.filter((entry) => entry.unavailable === undefined);
+  const countingRule = read.length > 0 && read.every((entry) => entry.countingRule === COUNTING_RULE) ? COUNTING_RULE : null;
   return {
-    schema: RUN_SCHEMA, runner, sessionsListed: list.total ?? entries.length, sessionsRead: entries.filter((entry) => entry.unavailable === undefined).length,
+    schema: RUN_SCHEMA, runner, countingRule, sessionsListed: list.total ?? entries.length, sessionsRead: entries.filter((entry) => entry.unavailable === undefined).length,
     roles: RUN_ROLES.map((role) => ({ role, ...rollup(units.filter((unit) => unit.role === role)) })),
     total: rollup(units), refusalsByCode: sortedCodes,
     unclassifiedAgentTypes: [...new Set(units.filter((unit) => unit.role === "unclassified").map((unit) => unit.agentType))].sort(),
     completeness: reasons.size === 0 ? "complete" : "partial", incompleteReasons: [...reasons].sort(),
-    activeTimeRule: `sum of the gaps of at most ${RUN_IDLE_GAP_MS / 1000} s between consecutive records of a session; a longer gap is idle or human wait`,
+    activeTimeRule: countingRule === null ? `sum of the gaps of at most ${RUN_IDLE_GAP_MS / 1000} s between consecutive records of a session; a longer gap is idle or human wait (no counting rule: the digest carries no counting facts)` : COUNTING_RULE_TEXT,
     pii: "unchecked",
   };
 }
@@ -856,7 +896,7 @@ export function renderRunSummary(run) {
   const secs = (ms) => (ms === null ? "n/a" : `${(ms / 1000).toFixed(1)} s`);
   const na = (value) => (value === null ? "n/a" : String(value));
   const tokens = (value) => (value === null ? "n/a" : `in ${na(value.input)} / out ${na(value.output)} / cache-write ${na(value.cacheWrite)} / cache-read ${na(value.cacheRead)}`);
-  const row = (name, entry) => `- ${name} | sessions ${entry.sessions} | steps ${na(entry.steps)} | tool calls ${na(entry.toolCalls)} | refusals ${na(entry.refusals)} | tokens ${tokens(entry.tokens)} | active ${secs(entry.activeMs)} | records ${entry.records} | gross ${secs(entry.grossMs)}`;
+  const row = (name, entry) => `- ${name} | sessions ${entry.sessions} | steps ${na(entry.steps)} | tool calls ${na(entry.toolCalls)} | guard refusals ${na(entry.guardRefusals)} | script stops ${na(entry.scriptStops)} | tokens ${tokens(entry.tokens)} | active ${secs(entry.activeMs)} | records ${entry.records} | gross ${secs(entry.grossMs)}`;
   const lines = [`# Run summary (${run.runner})`, "", `Sessions listed ${run.sessionsListed}, read ${run.sessionsRead} | completeness ${run.completeness}${run.incompleteReasons.length > 0 ? ` (${run.incompleteReasons.join(", ")})` : ""}`, "", "Roles:"];
   for (const entry of run.roles) lines.push(row(entry.role, entry));
   lines.push(row("total", run.total), "", "Refusals by code:");
@@ -864,7 +904,7 @@ export function renderRunSummary(run) {
   if (codes.length === 0) lines.push("- none");
   for (const [code, count] of codes) lines.push(`- ${code}: ${count}`);
   if (run.unclassifiedAgentTypes.length > 0) lines.push("", `Unclassified agent types: ${run.unclassifiedAgentTypes.join(", ")}`);
-  lines.push("", `Active time: ${run.activeTimeRule}. A figure the audit digest does not carry is n/a, never zero.`, `PII check: ${run.pii}`);
+  lines.push("", `Counting rule: ${run.countingRule ?? "n/a"}`, `Active time: ${run.activeTimeRule}. A figure the audit digest does not carry is n/a, never zero.`, `PII check: ${run.pii}`);
   return lines.join("\n");
 }
 

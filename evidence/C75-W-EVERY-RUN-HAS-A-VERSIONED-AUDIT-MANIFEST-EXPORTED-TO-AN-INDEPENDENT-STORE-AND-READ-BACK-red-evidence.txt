@@ -1,0 +1,55 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-w --test-timeout=120000 plugins/pipeline-core/lib/run-audit-manifest.test.mjs --private-tmp --private-home
+label: red
+exitCode: 0
+head: 95a558fdd258c3cd023e3c09ddfe4da348dd5bd9
+tree: ab0d7b6cbcfe925d97c0a9dfa02a426d967187e9
+dirty: false
+--- stdout ---
+✖ RAM1 the bundle step writes one versioned run audit manifest beside manifest.json, bound to its own digest and to the bundle's receipts (32.43647ms)
+✖ RAM2 a rerun over the same inputs gives identical bytes, and the manifest holds no host path, user name or transcript text (37.047475ms)
+✖ RAM3 the runner's ledger facts fill roles and phases; a figure the ledger lacks is null with a reason; a host path in the facts is dropped, never written (22.911861ms)
+✖ RAM4 the builder lists critic rounds and refuses nothing it can degrade; the verifier finds a manifest that does not hold, and a bundle without one stays verifiable (1.511621ms)
+✖ RAM5 export copies the manifest and the receipts it lists into a store outside the repository, content-addressed and never overwritten (20.136661ms)
+✖ RAM6 export refuses a store inside the repository (also through a symlink), a relative store and a repository without a run manifest, each with a repair (24.463789ms)
+✖ RAM7 readback recomputes every receipt from the store and from the repository: match, mismatch with the differing entries, missing (22.650058ms)
+✖ RAM8 the CLI prints one verdict and exits 0 for a match, 1 for anything else, 2 for a refusal (149.097711ms)
+✖ RAM9 the guard admits export and readback by their exact argv (this root, an absolute store outside it) and refuses every other shape (2.929443ms)
+✖ RAM10 the release shows the readback verdict as a check: not run names its repair, a match is shown, a mismatch is a named open item (1.34273ms)
+✖ failing tests:
+✖ RAM1 the bundle step writes one versioned run audit manifest beside manifest.json, bound to its own digest and to the bundle's receipts (32.43647ms)
+✖ RAM2 a rerun over the same inputs gives identical bytes, and the manifest holds no host path, user name or transcript text (37.047475ms)
+✖ RAM3 the runner's ledger facts fill roles and phases; a figure the ledger lacks is null with a reason; a host path in the facts is dropped, never written (22.911861ms)
+✖ RAM4 the builder lists critic rounds and refuses nothing it can degrade; the verifier finds a manifest that does not hold, and a bundle without one stays verifiable (1.511621ms)
+✖ RAM5 export copies the manifest and the receipts it lists into a store outside the repository, content-addressed and never overwritten (20.136661ms)
+✖ RAM6 export refuses a store inside the repository (also through a symlink), a relative store and a repository without a run manifest, each with a repair (24.463789ms)
+✖ RAM7 readback recomputes every receipt from the store and from the repository: match, mismatch with the differing entries, missing (22.650058ms)
+✖ RAM8 the CLI prints one verdict and exits 0 for a match, 1 for anything else, 2 for a refusal (149.097711ms)
+✖ RAM9 the guard admits export and readback by their exact argv (this root, an absolute store outside it) and refuses every other shape (2.929443ms)
+✖ RAM10 the release shows the readback verdict as a check: not run names its repair, a match is shown, a mismatch is a named open item (1.34273ms)
+  AssertionError [ERR_ASSERTION]: the bundle step wrote run-audit-manifest.json
+    actual: false,
+    expected: true,
+  Error: ENOENT: no such file or directory, open '<home>/.cache/tin-c75-w-U583Xi/ram-repo-e8buGW/audit-bundles/bundle-fixture/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/run-audit-manifest.json'
+  Error: ENOENT: no such file or directory, open '<home>/.cache/tin-c75-w-U583Xi/ram-repo-PgUceq/audit-bundles/bundle-fixture/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/run-audit-manifest.json'
+  Error: Usage: audit-bundle.mjs plan|build|verify …
+  AssertionError [ERR_ASSERTION]: ABC-ARGUMENT: Usage: audit-bundle.mjs plan|build|verify …
+  + actual - expected
+  + 'ABC-ARGUMENT'
+  - 'RAM-STORE-INSIDE-REPO'
+      at expectedException (node:assert:578:17)
+    actual: 'ABC-ARGUMENT',
+    expected: 'RAM-STORE-INSIDE-REPO',
+  Error: Usage: audit-bundle.mjs plan|build|verify …
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    actual: 2,
+    expected: 0,
+  AssertionError [ERR_ASSERTION]: export --root <repo-root>/scratch/agent-out/c75-w --to <home>/.cache/tin-c75-w-U583Xi/ram-evidence-store
+    actual: false,
+    expected: true,
+ℹ tests 10
+ℹ pass 0
+ℹ fail 10
+ℹ skipped 0
+exit 1
+
+--- stderr ---

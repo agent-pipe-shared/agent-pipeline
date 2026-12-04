@@ -34,6 +34,7 @@ import {
   applyOnboardingKickoff,
 } from "../lib/onboarding-continuity.mjs";
 import { mkdtempTestScratch } from "../lib/test-tmpdir.mjs";
+import { writeCurrentDesignReviewReceipt } from "../lib/design-review-receipt-test-support.mjs";
 
 function tempRoot(name, { withStateMd = true } = {}) {
   const root = mkdtempTestScratch(`observer-conformance-${name}-`);
@@ -235,6 +236,7 @@ test("conformance: submit-plan verb produces state accepted by both observers", 
     mkdirSync(join(root, "specs", featureId), { recursive: true });
     writeFileSync(join(root, planPath), `# PRD for ${featureId}\n\nRequirements.\n`);
     writeFileSync(join(root, specPath), `# Spec for ${featureId}\n\nDetails.\n`);
+    writeCurrentDesignReviewReceipt({ root, featureId, prdPath: planPath, specPath }); // C75 Q (GW-12): a feature submission needs a current review receipt
 
     const deps = createDeps(root, featureId, planPath, specPath);
     assert.equal(run(["set-feature", "--id", featureId, "--plan-path", planPath], deps), 0);
@@ -261,6 +263,7 @@ test("conformance: cancel-submitted-plan returns the active feature to a state a
     mkdirSync(join(root, "specs", featureId), { recursive: true });
     writeFileSync(join(root, planPath), `# PRD for ${featureId}\n\nRequirements.\n`);
     writeFileSync(join(root, specPath), `# Spec for ${featureId}\n\nDetails.\n`);
+    writeCurrentDesignReviewReceipt({ root, featureId, prdPath: planPath, specPath }); // C75 Q (GW-12): a feature submission needs a current review receipt
     const deps = createDeps(root, featureId, planPath, specPath);
     assert.equal(run(["set-feature", "--id", featureId, "--plan-path", planPath], deps), 0);
     initContinuity(root, featureId, planPath, specPath, deps);

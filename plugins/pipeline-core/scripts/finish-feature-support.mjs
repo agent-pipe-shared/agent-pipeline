@@ -5,7 +5,9 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { ignoredLockfileWarnings } from "../lib/sbom-close.mjs";
 import { durableApprovalReferences } from "../lib/durable-evidence.mjs";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { readKeptOpenItems } from "../lib/feature-close-audit-executor.mjs";
+import { publicationClosePaths } from "../lib/publication-close-journal-core.mjs";
 // C70: the synchronous git reads and writes here go through the helper, which never gives the child a stdin pipe.
 import { spawnSyncClosed as spawnSync } from "../lib/sync-process.mjs";
 import { fileURLToPath } from "node:url";
@@ -17,7 +19,9 @@ import { readHumanApprovalMode } from "../lib/critical-human-proof-policy-read.m
 import { readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy.mjs";
 import { readConsumerVerifyConfiguration } from "../lib/consumer-verify.mjs";
 import { discardConsumedUntrackedResumeHint as discardConsumedResumeHintFromLib } from "../lib/pipeline-owned-files.mjs";
-import { MERGED_EXPIRY_MS, createMergedAcceptanceRequest } from "../lib/close-acceptance-record.mjs";
+import { MERGED_EXPIRY_MS, STANDING_OPEN_CHECK, acceptanceDecisionDigest, acceptedDecisionDigests, createMergedAcceptanceRequest, proposedFindingsSentence, readAcceptanceRecord } from "../lib/close-acceptance-record.mjs";
+import { TRIAGE_DISMISSAL_PREFIX, proposedDismissalRows, recordPoAcceptance, standingDismissalRows, undecidedDismissalSentence } from "../lib/security-triage-receipt.mjs";
+import { minorsFromOpenChecks, recordOpenMinors, writeMinorBacklogItems } from "../lib/open-minors.mjs";
 import { scanAcceptedCriterionRows } from "../lib/critic-accepted-contract-core.mjs";
 import { inspectAdrDraftBindings } from "../lib/architecture-effective-decisions.mjs";
 import { PUSH_THREAT_MODEL_DEFAULT_PATH } from "./pipeline-state-c34-1.mjs";
@@ -58,6 +62,46 @@ export const closeSignatureWait = (root, proofPath, poCommand, gapLine = null) =
   const wait = awaitSignatureFields({ root, proofPath, subjectSha256: null, signCommand: poCommand });
   return gapLine === null ? wait : { ...wait, poNow: `Report-only quality gaps, ${gapLine}.\n${wait.poNow}` };
 };
+
+// C75 AB (V4 part): the order the push driver states (scripts/push-init.mjs humanGate), in one sentence at the acceptance signing stop: one wait started before the command was in the visible text cost a GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN retry.
+export const PROOF_WAIT_ORDER = "Order matters: first write awaitSignature.poNow, with its command lines, into your message text; only then start awaitSignature.waitAction (a wait started before the command is in your visible text is refused with GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN).";
+
+// C75 AB (V2; PO tile 2026-12-03): the findings the agent only proposed, named at the signing stop (empty without one); the acceptance decides them.
+export const proposedFindingsStopSentence = (root) => { const sentence = proposedFindingsSentence(proposedDismissalRows(root), "en", "signature"); return sentence === "" ? "" : ` ${sentence}`; };
+/** The accepted acceptance decides every standing dismissal whose line its open checks carry: the po-acceptance claim (basis, decision digest) is written to the feature's decision file under evidence/, which the close commit sweeps. Returns the finding ids decided; never throws. */
+export function decideTriageByAcceptance({ root, featureId, accepted }) {
+  const basis = accepted?.basis === "signature" ? "signature" : "attribution";
+  const digest = acceptanceDecisionDigest({ basis, authority: accepted?.authority ?? null, candidate: accepted?.candidate, answer: accepted?.answer });
+  try { return digest === null ? [] : recordPoAcceptance({ root, featureId, acceptanceSha256: digest, basis, coveredLines: accepted.openChecks }); } catch { return []; }
+}
+/** The close names the dismissals no acceptance of the project decided as an open item (never as accepted): one sentence, or null. */
+export const undecidedTriageOpenItem = (root) => undecidedDismissalSentence(proposedDismissalRows(root, { acceptedDigests: acceptedDecisionDigests(root) }));
+
+/**
+ * C75 AB (V9): the open items of the recorded acceptance become backlog items in the one close commit: the open checks (device or browser check, an unconfirmed boundary edge: whatever the acceptance names; the standing check and the
+ * dismissal lines stay out) as `open-minor-ochk` items and, in the handover, as open entries (C67-TD T29); and every standing security dismissal as an `open-minor-security` item that says who decided it (the kind stays `open-minor`: the
+ * accepted-candidate follow-up rule admits exactly `backlog/items/*-open-minor-*.md` among the close's own paths, and one pathspec serves both). Done whenever the project keeps a handover or a backlog/ folder (backlog/items/ is created
+ * when missing), no longer only when the handover exists; a project with neither gets no folder.
+ */
+export function recordAcceptanceOpenItems({ root, featureId, handoverPath, created = new Date().toISOString().slice(0, 10) }) {
+  const hasHandover = existsSync(resolve(root, handoverPath));
+  if (!hasHandover && !existsSync(resolve(root, "backlog"))) return;
+  const checks = (readAcceptanceRecord(root, featureId)?.openChecks ?? []).filter((check) => check !== STANDING_OPEN_CHECK && !check.startsWith(TRIAGE_DISMISSAL_PREFIX)); // a dismissal line is signed content, not a pending manual check (C72 W1-F1)
+  const entries = minorsFromOpenChecks({ featureId, checks });
+  if (entries.length > 0) { if (hasHandover) recordOpenMinors({ root, handoverPath, entries }); writeMinorBacklogItems({ root, entries, reportPath: null, created }); }
+  const rows = standingDismissalRows(root, { acceptedDigests: acceptedDecisionDigests(root) });
+  if (rows.length === 0) return;
+  const dir = resolve(root, "backlog", "items"); mkdirSync(dir, { recursive: true });
+  const existing = readdirSync(dir);
+  for (const row of rows) {
+    if (existing.some((name) => name.endsWith(`-open-minor-security-${row.findingId}.md`))) continue;
+    const decided = row.decidedBy === "po-acceptance" ? "decided by the PO's acceptance" : "proposed by the agent; no acceptance of the PO has decided it (an open item, not accepted)";
+    const text = `---\nschema: pipeline.backlog-item.v1\nid: pipeline.open-security-${row.findingId}\ntype: defect\nowner: pipeline\nstatus: open\ncreated: ${created}\nsource: "security finding ${row.findingId} dismissed with a reason at the close of ${featureId}; ${decided}"\nsprint: none\ndone_when: manual\n---\n\n`
+      + `# Dismissed security finding ${row.findingId}\n\n## Description\n\n${row.rule ?? "unknown rule"} in ${row.path ?? "an unknown file"}: ${row.reason}\n\n## Triggering situation\n\nThe finding was dismissed (accepted-with-reason) and is ${decided}. The dismissal expires; the finding stays to be fixed or re-decided.\n\n`
+      + "## Affected artifact\n\nThe file named above, in the delivered result of the closed feature.\n\n## Proposal\n\nNone yet.\n\n## Triage (filled in by the Elephant of the next Pipeline session)\n\n- **Decision:**\n- **Rationale:**\n- **Assignment (if accepted):**\n- **Date:**\n";
+    writeFileSync(resolve(dir, `${created}-open-minor-security-${row.findingId}.md`), text, { encoding: "utf8", flag: "wx" });
+  }
+}
 
 // P3: the same five dispositions the coordinator accepts (the driver used to know only three and refused the rest before the coordinator spoke).
 export const IMPACT = new Set(["architecture-conforms", "architecture-changed", "architecture-decision-added", "architecture-decision-superseded", "architecture-summary-updated", "no-architecture-impact"]);
@@ -371,8 +415,9 @@ export function telemetryInputFacts(root) {
 export function telemetryRunFacts(root, { audit = auditRunnerTranscripts, env = process.env } = {}) {
   const read = runSummaryOfAudit(audit, { rootDir: root, env }, AUDIT_LIST_CAP);
   if (read.status !== "available" || read.run.sessionsRead === 0) return null;
-  const { runner, total, completeness, incompleteReasons } = read.run;
-  return { runner, sessions: total.sessions, toolCalls: total.toolCalls, refusals: total.refusals, tokens: total.tokens, activeMs: total.activeMs, completeness, ...(incompleteReasons.length === 0 ? {} : { incompleteReasons }) };
+  // C75 AG: the same counting rule as `usage-ledger --run` and `--timeline` (named here), a guard refusal and a script stop apart, never one unlabelled refusal sum.
+  const { runner, total, completeness, incompleteReasons, countingRule } = read.run;
+  return { runner, countingRule, sessions: total.sessions, toolCalls: total.toolCalls, guardRefusals: total.guardRefusals, scriptStops: total.scriptStops, tokens: total.tokens, activeMs: total.activeMs, completeness, ...(incompleteReasons.length === 0 ? {} : { incompleteReasons }) };
 }
 
 /**
@@ -403,6 +448,20 @@ export function binderEvidenceOf(root) {
   const verifyLatest = (() => { try { return lstatSync(resolve(root, "evidence/verify-latest.json")).isFile(); } catch { return false; } })();
   const approvals = durableApprovalReferences(root);
   return { ...(addenda.length === 0 ? {} : { criticAddendumPaths: addenda }), ...(verifyLatest ? { verifyLatestPath: "evidence/verify-latest.json" } : {}), ...(approvals.length === 0 ? {} : { approvalRecordPaths: approvals }) };
+}
+
+/**
+ * C75 AJ (follow-up of AD): the report-only open items of the audit bundle's build receipt (the README's test-first gaps), kept privately beside the feature-close receipt by the executor.
+ * `null` when there are none or they cannot be read; `{ items, notice }` otherwise. An open item, never a gate: nothing here can refuse or stop the close.
+ */
+export function bundleOpenItemsOf({ root, lifecycleId }) {
+  try {
+    if (typeof lifecycleId !== "string" || !/^[A-Za-z0-9._-]{1,100}$/u.test(lifecycleId)) return null;
+    const git = spawnSync("git", ["-C", root, "rev-parse", "--git-common-dir"], { encoding: "utf8", timeout: 10000 });
+    if (git.status !== 0) return null;
+    const items = readKeptOpenItems(join(publicationClosePaths(realpathSync(resolve(root, String(git.stdout).trim())), lifecycleId).directory, "evidence"));
+    return items.length === 0 ? null : { items, notice: `Open audit bundle items (report-only, nothing is refused): ${items.join("; ")}.` };
+  } catch { return null; }
 }
 
 // C72 W1-F1 (C36): the default stdout of `--one-shot` is compact: every key a caller reads stays (status, stop, next, commit.paths and message, stages, lifecycle ids, pushEvidence, followUp, message), the report parts that only a

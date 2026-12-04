@@ -734,7 +734,10 @@ function parseCli(argv) {
   return { kind: argv[2], codexPath: argv[4], observedHelperPath: argv.length === 9 ? argv[6] : null, receiptPath: argv[argv.length - 1] };
 }
 
-if (isDirectInvocation(import.meta.url)) {
+if (isDirectInvocation(import.meta.url) && process.argv.length === 3 && (process.argv[2] === "--help" || process.argv[2] === "-h")) {
+  // `--help` or `-h` as the only argument: print the usage and probe nothing (no sandbox, no receipt).
+  process.stdout.write(`${usage()}\n`);
+} else if (isDirectInvocation(import.meta.url)) {
   try {
     const receipt = await runCodexSandboxPreflight({ ...parseCli(process.argv.slice(2)), onDiagnostic: (value) => process.stderr.write(`${JSON.stringify({ schema: `${PREFLIGHT_SCHEMA}.diagnostic`, ...value })}\n`) });
     process.stdout.write(`${JSON.stringify({ schema: PREFLIGHT_SCHEMA, eligibility: receipt.eligibility, terminalCode: receipt.terminalCode })}\n`);

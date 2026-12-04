@@ -1,0 +1,49 @@
+{
+  "id": "C75-AF-A-GRAMMAR-CARD-AT-START-THE-PROOF-WAIT-ORDER-IN-THE-SKILL-ADR-SCOPED-DECISIONS-AND-AN-ETA",
+  "wave": "c75",
+  "slug": "af-a-grammar-card-at-start-the-proof-wait-order-in-the-skill-adr-scoped-decisions-and-an-eta",
+  "title": "C75 AF (Claude 070_15 V4, V6, V13, PO tiles 2026-12-03): a compact grammar card at start and in every briefing, the proof-wait order in the skill, decisions inside an approved ADR, and a rough ETA in the status line",
+  "goal": "Four PO tiles on the Claude Windows greenfield report (2026-12-03):\n\n1. V4 grammar card. The admitted shell grammar is printed only after the first refusal; the Claude run had about 13 read-guard refusals in the main thread and 47 errors across the Critics. Build ONE compact grammar card: at most 12 lines, generated from the same source as the full grammar text the guard prints (find that source: the refusal text listing 'The complete admitted grammar, with bounds and exact spellings', lib/guard/...), so it cannot drift. Then: (a) the bootstrap answer carries it once (the pipeline-start preflight's ready output or the SKILL.md block the bootstrap prints; keep the bootstrap payload budget lib/bootstrap-payload-budget.mjs green); (b) every Goldfish briefing built by dispatch-briefing (lib/dispatch-briefing-build.mjs) and every Critic briefing (lib/critic-briefing-build.mjs or the critic-review template path) carries it in its obligations section. A test pins that the card equals the generated text and stays at or below 12 lines.\n2. V4 proof-wait order. GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN cost 8 retries (design 3, push 4, acceptance 1). The order is stated in the push driver's humanGate (scripts/push-init.mjs ~800) and lib/guard/po-commands.mjs ~353, but not in the skill. Add it in one short paragraph to plugins/pipeline-core/skills/pipeline-start/references/push-approval.md, and to the design-approval signing step wherever the skill or happy-path.md describes it: first write the signing command into your visible message text, then start the wait in the same turn; a refused wait is reissued unchanged at once. (The acceptance card itself is package AB's; do not touch close-acceptance-record or finish-feature.)\n3. V6 decisions inside an approved ADR. The Claude Elephant asked the PO 'move pwa.js to core?' with AskUserQuestion; ADR-0003 already decided the module cut; 15.6 h stall. Tile: the Elephant decides detail questions that fall inside an approved ADR itself, states the reason in the dispatch record or handover, names it in the next status line, and asks the PO only when the question contradicts the ADR or leaves the approved scope. Write it as one rule in roles/elephant.md (canon; next free EL id; keep its wording short) AND regenerate every generated copy (the SKILL.md role-prohibitions block is generated from roles/elephant.md by the repository's own generator: find it; never hand-edit the block). If the generator's selection excludes the new id, add the rule text to the elephant section of the skill reference that covers design and implementation continuation instead and say so in the notes.\n4. V13 ETA. The PO asked twice 'when are you done / how long'. The non-blocking status line after each Goldfish return and Critic round exists (find its producer: rg 'status line' in plugins/pipeline-core/lib and scripts, the 070_10 tile 'status line yes'). Add: slices done / open from the slice queue (lib/slice-queue.mjs), and a rough remaining time computed from the median duration of the finished slices of this feature times the open slices, marked `estimate` (for example `~45 min (estimate)`); no ETA when fewer than two slices finished. Pure read; no new state.\n\nCases (RED first): the card equals the generated grammar and has at most 12 lines; bootstrap output and both briefing kinds contain it; push-approval.md and the design signing text contain the order; the new EL rule is in roles/elephant.md and every generated copy is in sync (the generator's own check test); the status line shows done/open and an estimate after two finished slices and none before.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-af",
+  "base": "33d66962c8f1212455bfb12d4f77c256db26f5c1",
+  "agentType": "goldfish-deep",
+  "modelWhy": "deep tier: authoring canon text (roles/elephant.md rule with generated copies) and briefing obligations, with test authorship",
+  "write": [
+    "the grammar text source module under plugins/pipeline-core/lib/guard/ (export a card generator only; never change what the guard admits) and its test",
+    "plugins/pipeline-core/lib/dispatch-briefing-build.mjs, plugins/pipeline-core/lib/critic-briefing-build.mjs (obligations section only) and their tests",
+    "plugins/pipeline-core/scripts/pipeline-start-preflight.mjs or the SKILL.md bootstrap block that prints at start, and plugins/pipeline-core/lib/bootstrap-payload-budget.mjs tests if the budget pin needs restating",
+    "plugins/pipeline-core/skills/pipeline-start/references/push-approval.md, happy-path.md, design-course.md (text only)",
+    "roles/elephant.md and every file its generator writes (run the generator; never hand-edit generated blocks), plugins/pipeline-core/roles copies if vendored",
+    "the status-line producer module and lib/slice-queue.mjs (read helpers only) and their tests"
+  ],
+  "context": [
+    "plugins/pipeline-core/lib/guard/po-commands.mjs (~353)",
+    "plugins/pipeline-core/scripts/push-init.mjs (~800, read only)",
+    "roles/elephant.md",
+    "plugins/pipeline-core/skills/pipeline-start/SKILL.md (generated role block)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the whole C75 chain A-Z, the architecture fix and the derived refresh.",
+    "Other dispatches run at the same time in their own clones: AA (guard state paths and lifecycle gate: keep your guard change to a card generator export), AB (acceptance card and finish-feature), AC (ADR draft move), AD (audit bundle and push post-step), AG (usage ledger), AH (Windows registry). AE (read guards and refusal messages) follows later.",
+    "Every production file stays at or below 1000 lines; the SKILL.md start skill has a size pin (lib/pins/start-skill-fits-the-reattach-window.test.mjs) and the bootstrap a payload budget: keep both green.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> --test-timeout=120000 <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with the Bash timeout 600000 ms; never edit while a suite runs; never poll background output.",
+    "A node:test suite whose case list grows needs its case-completion row; the coordinator refreshes the rows after integration, so name each new case in the notes.",
+    "The held patch is saved against the clone base with save-patch and the check-root argument scratch/clones/c75b; its check test applies it to scratch/clones/c75b (the chain clone), not to the real HEAD."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-af --test-timeout=120000 plugins/pipeline-core/scripts/dispatch-briefing.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-af --test-timeout=120000 plugins/pipeline-core/lib/pins/start-skill-fits-the-reattach-window.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never change what the guard admits or refuses.",
+    "Never hand-edit a generated block; run its generator.",
+    "Never let the ETA become a gate or a new state file."
+  ],
+  "stops": [
+    "A needed change lies in a file outside this write scope: name file, line and change in the notes, deliver the rest and hand back outcome succeeded.",
+    "A test file named in targeted does not exist: use the existing suite that covers that module and name it."
+  ],
+  "budgetRationale": "one generated card wired into bootstrap and two briefing builders, two skill paragraphs, one canon rule with regeneration, one status-line read",
+  "estimatedToolCalls": 170
+}

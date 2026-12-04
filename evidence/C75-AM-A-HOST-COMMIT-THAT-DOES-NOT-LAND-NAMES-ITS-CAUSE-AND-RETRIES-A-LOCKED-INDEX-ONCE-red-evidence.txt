@@ -1,0 +1,44 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-am --test-timeout=120000 plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs --private-tmp --private-home
+label: red-admission
+exitCode: 0
+head: 37d91b105106014c7b09bcacf232dffdaa1ad6e8
+tree: 45043a746ce2283e5569bc786523157a64098d8e
+dirty: false
+--- stdout ---
+✖ AHC38 C75 AM: an index.lock that clears on the second attempt is retried once and the host commit lands (95.370237ms)
+✖ AHC39 C75 AM: a lock that stays gives a drift record naming index-locked and 3 attempts, within the bound, and the lock is never removed (89.43962ms)
+✖ AHC40 C75 AM: a lock that appears after the admission (the add fails, nothing staged) is retried; without a lock the same failure is not (93.459374ms)
+✖ AHC41 C75 AM: staged paths owned by a running sibling name that sibling and are retried; staged paths nobody owns are named but not retried (148.255775ms)
+✖ AHC42 C75 AM: a staged path no running sibling owns, an overlapping HEAD move, a rewritten history and unmerged paths are named by class and never retried (98.115987ms)
+✖ AHC43 C75 AM: a HEAD that moved over an allowed path is head-moved-overlapping with the moved paths and the owning sibling; a rewritten history is unknown; neither is retried (117.371584ms)
+✖ AHC44 C75 AM: the drift record is a closed, bounded field set: unknown causes, host paths, oversized lists and malformed ids are dropped (0.960825ms)
+✖ failing tests:
+✖ AHC38 C75 AM: an index.lock that clears on the second attempt is retried once and the host commit lands (95.370237ms)
+✖ AHC39 C75 AM: a lock that stays gives a drift record naming index-locked and 3 attempts, within the bound, and the lock is never removed (89.43962ms)
+✖ AHC40 C75 AM: a lock that appears after the admission (the add fails, nothing staged) is retried; without a lock the same failure is not (93.459374ms)
+✖ AHC41 C75 AM: staged paths owned by a running sibling name that sibling and are retried; staged paths nobody owns are named but not retried (148.255775ms)
+✖ AHC42 C75 AM: a staged path no running sibling owns, an overlapping HEAD move, a rewritten history and unmerged paths are named by class and never retried (98.115987ms)
+✖ AHC43 C75 AM: a HEAD that moved over an allowed path is head-moved-overlapping with the moved paths and the owning sibling; a rewritten history is unknown; neither is retried (117.371584ms)
+✖ AHC44 C75 AM: the drift record is a closed, bounded field set: unknown causes, host paths, oversized lists and malformed ids are dropped (0.960825ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  + undefined
+  - {
+  -   attempts: 1,
+  -   cause: 'index-staged-foreign',
+  -   headExpected: 'a68dc7d2a4ea6f9ced2ae297afb420666582c4c0',
+  -   headObserved: 'a68dc7d2a4ea6f9ced2ae297afb420666582c4c0',
+  -   paths: [
+  -     'src/sib.mjs'
+  -   ],
+  -   sibling: 'AM-SIB-1'
+  - }
+    actual: undefined,
+    expected: { cause: 'index-staged-foreign', paths: [ 'src/sib.mjs' ], sibling: 'AM-SIB-1', headExpected: 'a68dc7d2a4ea6f9ced2ae297afb420666582c4c0', headObserved: 'a68dc7d2a4ea6f9ced2ae297afb420666582c4c0', attempts: 1 },
+ℹ tests 44
+ℹ pass 37
+ℹ fail 7
+ℹ skipped 0
+exit 1
+
+--- stderr ---

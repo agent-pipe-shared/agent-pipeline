@@ -6,6 +6,7 @@ import { closeSync, existsSync, fsyncSync, openSync, readFileSync, writeSync } f
 import { dirname, join } from "node:path";
 import { ensurePrivateDirectory } from "./private-boundary.mjs";
 import { remoteCommit } from "./push-prepare-core.mjs";
+import { resolveSecurityRemoteIdentity } from "./security-remote-identity.mjs";
 
 export const PUBLICATION_READBACK_RECORD_SCHEMA = "pipeline.publication-readback.v1";
 export const RESULT_SCHEMA = "pipeline.publication-readback-result.v1";
@@ -47,11 +48,20 @@ const refused = (code, reason, repair) => ({ exitCode: 1, result: { schema: RESU
 const lineFor = (record) => `**Publication:** ${record.destination} on remote ${record.remote} holds ${record.remoteCommit.slice(0, 12)}, read back ${record.recordedAt} (${record.status}).`;
 const DAMAGED_REPAIR = "Do not edit the file. Compare it with the remote by hand and report it; the record is append-only, so there is no repair command.";
 
-/** @param {{root: string, remote: string, destination: string}} input `deps` ({ now, lsRemoteSpawn }) is for tests. */
-export function recordPublicationReadback({ root, remote, destination }, deps = {}) {
+/**
+ * C75 M2 (R-20): `candidate` (a full commit id, optional) is the commit the push was meant to publish; HEAD when absent. `targetSha256` (optional) is the push-destination identity the
+ * push was prepared for (the digest `resolveSecurityRemoteIdentity` derives, never the URL); a remote whose effective push URL no longer resolves to it is refused before anything is read or written.
+ * @param {{root: string, remote: string, destination: string, candidate?: string, targetSha256?: string}} input `deps` ({ now, lsRemoteSpawn }) is for tests.
+ */
+export function recordPublicationReadback({ root, remote, destination, candidate, targetSha256 }, deps = {}) {
   const remotes = String(git(root, ["remote"]) ?? "").split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
   if (!remotes.includes(remote)) return refused("PRB-REMOTE-UNKNOWN", `this repository has no remote named "${remote}"`, "use a name from git remote");
-  const head = git(root, ["rev-parse", "--verify", "HEAD^{commit}"]);
+  if (targetSha256 !== undefined) {
+    const identity = resolveSecurityRemoteIdentity(root, remote);
+    if (!identity.ok || identity.repositorySha256 !== targetSha256) return refused("PRB-TARGET-MISMATCH", `the effective push URL of remote "${remote}" does not resolve to the target this push was prepared for; nothing was read or written`, "check `git remote get-url --push <remote>` against the repository the push was approved for, report the difference to the PO and do not push again until it is resolved");
+  }
+  const head = candidate === undefined ? git(root, ["rev-parse", "--verify", "HEAD^{commit}"]) : git(root, ["rev-parse", "--verify", `${candidate}^{commit}`]);
+  if (candidate !== undefined && head !== candidate) return refused("PRB-CANDIDATE-UNKNOWN", "the named candidate is not a commit of this repository; nothing was written", "pass the full id of the commit that was pushed (git rev-parse HEAD at push time)");
   const path = recordsPath(root);
   if (head === null || path === null) return refused("PRB-REPOSITORY-UNREADABLE", "HEAD or the Git directory could not be read", "repair the repository, then run this again");
   const held = remoteCommit(root, remote, destination, deps);
@@ -65,7 +75,11 @@ export function recordPublicationReadback({ root, remote, destination }, deps = 
   const record = same ? last : { schema: PUBLICATION_READBACK_RECORD_SCHEMA, recordedAt: (deps.now ?? (() => new Date()))().toISOString(), remote, destination, head, remoteCommit: held, status, previousSha256: existing.lastDigest };
   if (!same) appendLine(path, JSON.stringify(record));
   const meaning = status === "confirmed" ? "The remote holds HEAD." : status === "local-ahead" ? "The remote holds an ancestor of HEAD; the local commits after it are not published." : "The remote holds a commit that is not HEAD and not one of its ancestors: check what was pushed.";
-  return { exitCode: status === "differs" ? 1 : 0, result: { schema: RESULT_SCHEMA, status, record, unchanged: same, handoverLine: lineFor(record),
+  // A named candidate must BE on the remote: anything else is a failed readback (typed, with its repair), never a quiet success. Without one, local-ahead keeps its old meaning (exit 0).
+  const failure = status === "confirmed" ? null : candidate !== undefined
+    ? { code: "PRB-CANDIDATE-NOT-ON-REMOTE", repair: "the remote does not hold the pushed candidate: check that the push really happened and was not rejected, then run the push again unchanged, or report the difference to the PO" }
+    : status === "differs" ? { code: "PRB-REMOTE-DIFFERS", repair: "the remote holds a commit that is neither HEAD nor its ancestor: fetch and compare it by hand, report it to the PO and do not push again before it is understood" } : null;
+  return { exitCode: failure === null ? 0 : 1, result: { schema: RESULT_SCHEMA, status, record, unchanged: same, handoverLine: lineFor(record), target: { remote, destination, identity: targetSha256 === undefined ? "not-checked" : "matches-approved" }, ...(failure ?? {}),
     message: `${meaning} Recorded privately outside the working tree, so no commit is needed. Take handoverLine into the next handover you write anyway; never make a commit only for it, least of all after the freeze.` } };
 }
 

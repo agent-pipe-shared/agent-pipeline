@@ -162,6 +162,8 @@ function unfilledTemplateMarkers(source) {
   return found;
 }
 
+// C75 P (R-7 root fix): the tag masking (a real HTML tag is no placeholder) moved to spec-journey-coverage.mjs, which now applies it itself, so the hand-off, the close readback and the briefing share ONE rule.
+
 /** 'present' | 'absent' for a deliverable path; null when the path can never be a delivered test file. */
 function checkState(root, path) {
   const parts = path.split('/');
@@ -259,7 +261,7 @@ export function inspectPlanDeliveryHandoff(input, deps = {}) {
     // effect, is not ready (the Spec text decides; same reading as the close readback).
     const unjourneyed = inspectSpecJourneys(source).criteria.filter((entry) => entry.status === 'not-covered');
     const journeyText = unjourneyed.length === 0 ? null
-      : `${unjourneyed.length} user-facing acceptance criteri${unjourneyed.length === 1 ? 'on' : 'a'} of the Spec ${unjourneyed.length === 1 ? 'is' : 'are'} not examined as a whole journey: ${unjourneyed.slice(0, 20).map((entry) => `${entry.id} (no ${entry.missing.map((part) => (part === 'journeys' ? 'journey named' : 'asserted effect')).join(', no ')})`).join('; ')}${unjourneyed.length > 20 ? '; ...' : ''}`;
+      : `${unjourneyed.length} user-facing acceptance criteri${unjourneyed.length === 1 ? 'on' : 'a'} of the Spec ${unjourneyed.length === 1 ? 'is' : 'are'} not examined as a whole journey: ${unjourneyed.slice(0, 20).map((entry) => `${entry.id} (no ${entry.missing.map((part) => (part === 'journeys' ? 'journey named' : 'asserted effect')).join(', no ')}${entry.placeholder === undefined ? '' : `; ${JSON.stringify(entry.placeholder)} reads as an unfilled placeholder, write a literal like it inside a \`code span\``})`).join('; ')}${unjourneyed.length > 20 ? '; ...' : ''}`;
     // C29 G6 (Glossover): one admitted row was enough here, so a row the registration cannot locate (`- **AC-1 (part 1):** ...`) passed this
     // check and was refused by submit-plan's registration afterwards, and the journey gaps only surfaced on the next attempt. The registration's
     // own row check runs here too, and both classes it can see are named in ONE refusal. A row the parser cannot locate is not

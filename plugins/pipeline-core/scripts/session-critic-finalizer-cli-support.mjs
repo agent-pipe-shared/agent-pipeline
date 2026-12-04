@@ -12,7 +12,7 @@ import { spawnSync } from "node:child_process";
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 import { reserveFeatureCriticReviewUnitOwnership, readCriticReviewUnit } from "../lib/critic-generic-batch.mjs";
 import { CRITIC_SPLIT_SOURCE_RETURN_SCHEMA, readCriticSourceReturn, readCriticSplitSourceReturns, settleSplitReturns } from "../lib/critic-source-return.mjs";
-import { SPLIT_NEXT_ROUND_REPAIR, attributeVerdict, criticSplitDigest, mergeSplitVerdicts, splitFreshCriticRoute } from "../lib/critic-split.mjs";
+import { SPLIT_NEXT_ROUND_REPAIR, attributeVerdict, criticSplitDigest, mergeSplitVerdicts, splitFreshCriticRoute, supersedeEarlierAttempts } from "../lib/critic-split.mjs";
 import { selectModelRoleForTask } from "./model-role-dispatch-select.mjs";
 import { COURSE_EVIDENCE_GAP_CODES, courseEvidenceGapText, locateCourseEvidenceGap, resolveRegisteredCriticCourseIdentity } from "../lib/critic-course-admission.mjs";
 import { canonicalJson, inspectClaimedSessionAdmission, sha256 } from "./critic-packet-preflight.mjs";
@@ -216,6 +216,8 @@ function splitOriginGate(query, context, deps, controlRoot) {
   // CGR-09: a resumed child (same recorded child identity) that returned again is a resumption; only its latest return stands. Anything else stays a duplicate below.
   // C33-T29: the same shared rule as the merge script: a fresh Critic's later return also replaces earlier UNUSABLE returns of its entry (never a usable one).
   records = settleSplitReturns(records, context.split);
+  // C75 P R-1: a declared retry (`attempt:N`) replaces its earlier attempt before the duplicate check below, the same order as the merge script (idempotent after the finalizer's own wrapping).
+  records = supersedeEarlierAttempts(records).items;
   // C67 TF1C: acceptPartial with no usable return at all is no partial round (TF1: at least one usable child); it must not slip through the fallback below.
   if (records.length === 0 && context.acceptPartial === true) {
     fail("SCF-SPLIT-CHILD-MISSING", splitChildMissingMessage(context.split.entries.filter((entry) => !(context.poExceptionEntries ?? []).includes(entry.id)).map((entry) => entry.id)));

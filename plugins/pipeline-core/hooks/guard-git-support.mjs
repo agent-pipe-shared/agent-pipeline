@@ -11,6 +11,7 @@ import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 import { UNION_BLOCKERS, RAW_BLOCKERS, PRENORM_BLOCKERS } from "./git-dangerous-policy.mjs";
 import { RECURSIVE_DELETE_RULE_ID } from "./recursive-delete-policy.mjs";
 import { msysToWindows, sameNativePath } from "../lib/path-spelling.mjs";
+import { namedSshIdentityRefusal } from "./guard-push-part-1.mjs";
 
 // The plugin root this guard is itself running from -- same self-location resolution
 // guard-lifecycle-ready.mjs / guard-human-override.mjs already use (`resolve(dirname(
@@ -251,9 +252,21 @@ function parseAttestablePush(rawCmd) {
   // A `-C <path>` is tolerated here ONLY because overrideTarget() proves separately that
   // every git invocation in the command names the one coordinator root; any other global
   // repository override is refused below with the rest of the option surface.
-  if (tokens[i] === "-C") i += 2;
+  // C75 M3 (R-20): ONE `-c core.sshCommand=<value>` may sit beside `-C`, in either order (the loop shape of guard-push `parsePushBinding`). It is only parsed here;
+  // admitSignedPush admits the push only when the value is the identity recorded for the remote. Every other `-c`, a second one, `--config-env` and a prefix assignment stay refused.
+  let sawC = false;
+  let sshCommand;
+  for (;;) {
+    if (tokens[i] === "-C" && !sawC) {
+      sawC = true;
+      i += 2;
+    } else if (tokens[i] === "-c" && sshCommand === undefined && tokens[i + 1]?.startsWith("core.sshCommand=")) {
+      sshCommand = tokens[i + 1].slice("core.sshCommand=".length);
+      i += 2;
+    } else break;
+  }
   if (tokens[i]?.toLowerCase() !== "push") {
-    return { ok: false, reason: "only `git [-C <path>] push` can be matched against an approval" };
+    return { ok: false, reason: "only `git [-C <path>] [-c core.sshCommand=<recorded identity>] push` can be matched against an approval" };
   }
   i += 1;
   const positionals = [];
@@ -274,7 +287,7 @@ function parseAttestablePush(rawCmd) {
   if (!remote || !source || !destination || source.startsWith("+")) {
     return { ok: false, reason: "the refspec is deleting, forced, or source-ambiguous" };
   }
-  return { ok: true, remote, source, destination };
+  return { ok: true, remote, source, destination, ...(sshCommand === undefined ? {} : { sshCommand }) };
 }
 
 export async function admitSignedPush(gCtx) {
@@ -288,6 +301,14 @@ export async function admitSignedPush(gCtx) {
       admitted: false,
       note: `Signed-approval route: not applicable — command target and audit target are not one confirmed physical project. ${gCtx.routeHint}`,
     };
+  }
+  // C75 M3 (R-20): a push that names its SSH identity is admitted only when guard-push's own identity check passes for it: the value is byte for byte the identity
+  // recorded for this remote, no GIT_SSH/GIT_SSH_COMMAND in the adapter's env, no anonymous-public calibration.
+  if (binding.sshCommand !== undefined) {
+    const refusal = namedSshIdentityRefusal({ remote: binding.remote, projectDir: target.root, sshCommand: binding.sshCommand }, { env: gCtx.env });
+    if (refusal !== null) {
+      return { admitted: false, note: `Signed-approval route: refused (${refusal.code}) — ${refusal.reason} ${refusal.repair}` };
+    }
   }
   const commit = gitObjectId(target.root, ["rev-parse", "--verify", "--end-of-options", `${binding.source}^{commit}`]);
   const tree = commit === null ? null : gitObjectId(target.root, ["rev-parse", "--verify", "--end-of-options", `${commit}^{tree}`]);

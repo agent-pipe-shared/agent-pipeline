@@ -226,7 +226,10 @@ function validateRecord(record, { legacy, v3 = false }) {
       // C72 W6-OM: a second value, `observed`, only for an Antigravity record and only with the observed model id beside it; `declared-unobserved` carries none.
       const modelAssurance = Object.hasOwn(record.attestation ?? {}, "modelAssurance");
       const observedModel = Object.hasOwn(record.attestation ?? {}, "observedModel");
-      exactKeys(record.attestation, ["schema", "assurance", "briefingSha256", "handbackSha256", ...(modelAssurance ? ["modelAssurance"] : []), ...(observedModel ? ["observedModel"] : [])], "attestation");
+      // C75-C (R-2): `observedConversationId` (optional) names the Antigravity conversation whose own brain transcript the observed model was read from; it exists only beside observedModel.
+      const observedConversation = Object.hasOwn(record.attestation ?? {}, "observedConversationId");
+      exactKeys(record.attestation, ["schema", "assurance", "briefingSha256", "handbackSha256", ...(modelAssurance ? ["modelAssurance"] : []), ...(observedModel ? ["observedModel"] : []), ...(observedConversation ? ["observedConversationId"] : [])], "attestation");
+      if (observedConversation && (!observedModel || typeof record.attestation.observedConversationId !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu.test(record.attestation.observedConversationId))) fail("record-attestation", "attestation observedConversationId is a conversation id and exists only beside observedModel");
       if (modelAssurance && (![MODEL_ASSURANCE_DECLARED_UNOBSERVED, MODEL_ASSURANCE_OBSERVED].includes(record.attestation.modelAssurance) || record.runner === "claude" || typeof record.runner !== "string")) fail("record-attestation", `attestation modelAssurance is only ${MODEL_ASSURANCE_DECLARED_UNOBSERVED} or ${MODEL_ASSURANCE_OBSERVED} and only for a runner other than claude`);
       if (observedModel !== (modelAssurance && record.attestation.modelAssurance === MODEL_ASSURANCE_OBSERVED)) fail("record-attestation", `attestation observedModel exists exactly when modelAssurance is ${MODEL_ASSURANCE_OBSERVED}`);
       if (observedModel && (record.runner !== "antigravity" || !isObservedModelId(record.attestation.observedModel))) fail("record-attestation", "attestation observedModel is a model id and only for an antigravity record");

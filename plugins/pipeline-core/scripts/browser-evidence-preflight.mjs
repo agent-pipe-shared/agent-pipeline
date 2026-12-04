@@ -123,7 +123,7 @@ export function preflightBrowserEvidence({ rootDir = process.cwd(), requiredEvid
   }
   if (requiredEvidence !== "browser-e2e") {
     if (fallbackEvidence !== null) {
-      return unavailable("BEP-FALLBACK-UNUSED", "a fallback is valid only when browser-e2e is required", { requiredEvidence, fallbackEvidence });
+      return unavailable("BEP-FALLBACK-UNUSED", `a fallback is valid only when browser-e2e is required: --fallback-evidence ${fallbackEvidence} was given with --required-evidence ${requiredEvidence}, which needs no browser, and a fallback replaces only a browser-e2e run that cannot be produced; repair: drop --fallback-evidence (a ${requiredEvidence} run needs none), or, when the acceptance needs a real browser, rerun with --required-evidence browser-e2e (the default) so the fallback is the declared weaker substitute, recorded as degraded and never as a browser run`, { requiredEvidence, fallbackEvidence });
     }
     return Object.freeze({
       schema: BROWSER_EVIDENCE_PREFLIGHT_SCHEMA,
@@ -248,7 +248,11 @@ export function parseBrowserEvidencePreflightArgs(argv) {
   return values;
 }
 
+const USAGE = "usage: browser-evidence-preflight.mjs [--root <project-dir>] [--required-evidence static|offline-behaviour|browser-e2e] [--fallback-evidence static|offline-behaviour] (flag/value pairs; reads only, probes a local Playwright Chromium, runs no product test and installs nothing; prints one JSON line, exit 0 ready, 1 browser evidence unavailable, 2 degraded or invalid input)";
+
 export function main(argv = process.argv.slice(2)) {
+  // `--help` or `-h` as the only argument: print the usage and probe nothing.
+  if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) { process.stdout.write(`${USAGE}\n`); return 0; }
   const parsed = parseBrowserEvidencePreflightArgs(argv);
   const result = parsed === null
     ? unavailable("BEP-INPUT-INVALID", "arguments must be complete, unique flag/value pairs")

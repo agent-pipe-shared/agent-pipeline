@@ -1,0 +1,607 @@
+{
+  "schema": "gf-phase-cost.v1",
+  "runs": [
+    {
+      "runner": "antigravity",
+      "mode": "governed",
+      "partial": false,
+      "firstEvent": "2026-12-01T20:04:30.000Z",
+      "lastEvent": "2026-12-02T06:46:13.000Z",
+      "wallClockMin": 641.7,
+      "humanWaitMin": 454.6,
+      "idleExcludedMin": 0,
+      "netMin": 187.1,
+      "totalTokens": 181570870,
+      "phases": {
+        "setup": {
+          "netMin": 4.5,
+          "tokens": {
+            "input": 151013,
+            "cacheRead": 1204792,
+            "cacheWrite": 0,
+            "output": 17615,
+            "total": 1373420
+          }
+        },
+        "design": {
+          "netMin": 22.6,
+          "tokens": {
+            "input": 354195,
+            "cacheRead": 15399422,
+            "cacheWrite": 0,
+            "output": 78799,
+            "total": 15832416
+          }
+        },
+        "implementation": {
+          "netMin": 92.9,
+          "tokens": {
+            "input": 2584075,
+            "cacheRead": 92300880,
+            "cacheWrite": 0,
+            "output": 714788,
+            "total": 95599743
+          }
+        },
+        "verify": {
+          "netMin": 5.2,
+          "tokens": {
+            "input": 70208,
+            "cacheRead": 3572434,
+            "cacheWrite": 0,
+            "output": 5964,
+            "total": 3648606
+          }
+        },
+        "review": {
+          "netMin": 46.7,
+          "tokens": {
+            "input": 3754374,
+            "cacheRead": 35983412,
+            "cacheWrite": 0,
+            "output": 827781,
+            "total": 40565567
+          }
+        },
+        "close": {
+          "netMin": 15.2,
+          "tokens": {
+            "input": 1042737,
+            "cacheRead": 23478594,
+            "cacheWrite": 0,
+            "output": 29787,
+            "total": 24551118
+          }
+        }
+      },
+      "cacheWriteReported": false,
+      "options": {
+        "idleMinutes": 10,
+        "until": "2026-12-02T06:46:47Z"
+      },
+      "sources": [
+        "main: ~/.gemini/antigravity-cli/brain/d757c9ee-eb08-404a-8ec4-361ae259ecbf/.system_generated/logs/transcript_full.jsonl",
+        "child: ~/.gemini/antigravity-cli/brain/08f1e11d-54ae-40f2-a885-ca2e1ef003fa/.system_generated/logs/transcript_full.jsonl",
+        "child: ~/.gemini/antigravity-cli/brain/1a416153-d199-4b0c-9a47-74527797f6fa/.system_generated/logs/transcript_full.jsonl",
+        "child: ~/.gemini/antigravity-cli/brain/2f900927-649f-4e8c-a1db-64fc45270be9/.system_generated/logs/transcript_full.jsonl",
+        "child: ~/.gemini/antigravity-cli/brain/397bd535-1a33-4f7c-b4c2-e3b0ab69beae/.system_generated/logs/transcript_full.jsonl",
+        "child: ~/.gemini/antigravity-cli/brain/4265333f-0877-4053-9488-072a7a741ede/.system_generated/logs/transcript_full.jsonl",
+        "child: ~/.gemini/antigravity-cli/brain/5428d6aa-47c0-4f0d-8478-0270db490b34/.system_generated/logs/transcript_full.jsonl",
+        "child: ~/.gemini/antigravity-cli/brain/5e327876-93a6-4bd4-b8b3-f36619fbc491/.system_generated/logs/transcript_full.jsonl",
+        "child: ~/.gemini/antigravity-cli/brain/73951f74-dddc-4c79-b6c0-18b3e225f402/.system_generated/logs/transcript_full.jsonl",
+        "child: ~/.gemini/antigravity-cli/brain/73a19b45-313b-44f5-9d59-909e9d099121/.system_generated/logs/transcript_full.jsonl",
+        "child: ~/.gemini/antigravity-cli/brain/7796c22c-12a6-4005-9fb5-67675d95746d/.system_generated/logs/transcript_full.jsonl",
+        "child: ~/.gemini/antigravity-cli/brain/7ebce0db-0994-4499-905f-42886b6aa7e7/.system_generated/logs/transcript_full.jsonl",
+        "child: ~/.gemini/antigravity-cli/brain/8e9c01dd-1e99-41d9-9179-1d9b64595215/.system_generated/logs/transcript_full.jsonl",
+        "child: ~/.gemini/antigravity-cli/brain/93d99b62-d260-418a-a0ce-329c02d921d9/.system_generated/logs/transcript_full.jsonl",
+        "child: ~/.gemini/antigravity-cli/brain/a828da9d-9c22-44ad-8901-328f73ca0b9e/.system_generated/logs/transcript_full.jsonl",
+        "child: ~/.gemini/antigravity-cli/brain/b6f87f6b-b42a-4e03-9bf7-0d49c2ffd783/.system_generated/logs/transcript_full.jsonl",
+        "child: ~/.gemini/antigravity-cli/brain/b7a61de8-3a08-4d17-99ff-1de1bef38c50/.system_generated/logs/transcript_full.jsonl",
+        "child: ~/.gemini/antigravity-cli/brain/c2e89ecc-e5da-418f-8249-fa009fbf4806/.system_generated/logs/transcript_full.jsonl",
+        "child: ~/.gemini/antigravity-cli/brain/c494f9f3-b7b2-40cc-b0ad-1a69081d4034/.system_generated/logs/transcript_full.jsonl",
+        "child: ~/.gemini/antigravity-cli/brain/cb01cb38-b450-4d50-ae6a-c77739e58ad5/.system_generated/logs/transcript_full.jsonl",
+        "child: ~/.gemini/antigravity-cli/brain/cb403a6b-da7a-4523-822d-0a50cec62f1c/.system_generated/logs/transcript_full.jsonl",
+        "child: ~/.gemini/antigravity-cli/brain/d477fb18-f317-4a18-ab45-5c4502c1d4e6/.system_generated/logs/transcript_full.jsonl",
+        "child: ~/.gemini/antigravity-cli/brain/d71bd0b4-5ffa-4db4-a077-f36d3c1909de/.system_generated/logs/transcript_full.jsonl",
+        "child: ~/.gemini/antigravity-cli/brain/dcc9d09a-71d3-4dcc-8a42-f95de6ee9bc5/.system_generated/logs/transcript_full.jsonl",
+        "child: ~/.gemini/antigravity-cli/brain/dd7fcba0-5bae-4256-bf58-b226dc217bb3/.system_generated/logs/transcript_full.jsonl",
+        "child: ~/.gemini/antigravity-cli/brain/df6b5f70-ac92-4061-8abc-ce9461ba4692/.system_generated/logs/transcript_full.jsonl"
+      ]
+    },
+    {
+      "runner": "antigravity",
+      "mode": "native",
+      "partial": false,
+      "firstEvent": "2026-11-03T19:46:16.000Z",
+      "lastEvent": "2026-11-03T19:53:17.000Z",
+      "wallClockMin": 7,
+      "humanWaitMin": 0.3,
+      "idleExcludedMin": 0,
+      "netMin": 6.7,
+      "totalTokens": 354988,
+      "phases": {
+        "setup": {
+          "netMin": 0,
+          "tokens": {
+            "input": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "output": 0,
+            "total": 0
+          }
+        },
+        "design": {
+          "netMin": 0.2,
+          "tokens": {
+            "input": 22788,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "output": 206,
+            "total": 22994
+          }
+        },
+        "implementation": {
+          "netMin": 6.2,
+          "tokens": {
+            "input": 39305,
+            "cacheRead": 105851,
+            "cacheWrite": 0,
+            "output": 36825,
+            "total": 181981
+          }
+        },
+        "verify": {
+          "netMin": 0.3,
+          "tokens": {
+            "input": 7878,
+            "cacheRead": 140658,
+            "cacheWrite": 0,
+            "output": 1477,
+            "total": 150013
+          }
+        },
+        "review": {
+          "netMin": 0,
+          "tokens": {
+            "input": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "output": 0,
+            "total": 0
+          }
+        },
+        "close": {
+          "netMin": 0,
+          "tokens": {
+            "input": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "output": 0,
+            "total": 0
+          }
+        }
+      },
+      "cacheWriteReported": false,
+      "options": {
+        "idleMinutes": 10,
+        "until": "2026-11-03T20:09:37Z"
+      },
+      "sources": [
+        "main: ~/.gemini/antigravity-cli/brain/e3667a51-5233-41c3-82e7-53b4800fcbc3/.system_generated/logs/transcript_full.jsonl"
+      ]
+    },
+    {
+      "runner": "codex",
+      "mode": "governed",
+      "partial": false,
+      "firstEvent": "2026-12-01T20:04:24.886Z",
+      "lastEvent": "2026-12-02T06:45:31.164Z",
+      "wallClockMin": 641.1,
+      "humanWaitMin": 386.8,
+      "idleExcludedMin": 16.1,
+      "netMin": 238.3,
+      "totalTokens": 208278995,
+      "phases": {
+        "setup": {
+          "netMin": 4.9,
+          "tokens": {
+            "input": 137504,
+            "cacheRead": 930304,
+            "cacheWrite": 0,
+            "output": 7060,
+            "total": 1074868
+          }
+        },
+        "design": {
+          "netMin": 13.4,
+          "tokens": {
+            "input": 166526,
+            "cacheRead": 6042240,
+            "cacheWrite": 0,
+            "output": 22388,
+            "total": 6231154
+          }
+        },
+        "implementation": {
+          "netMin": 174.9,
+          "tokens": {
+            "input": 3535093,
+            "cacheRead": 108673920,
+            "cacheWrite": 0,
+            "output": 334475,
+            "total": 112543488
+          }
+        },
+        "verify": {
+          "netMin": 2.4,
+          "tokens": {
+            "input": 51356,
+            "cacheRead": 2624256,
+            "cacheWrite": 0,
+            "output": 5782,
+            "total": 2681394
+          }
+        },
+        "review": {
+          "netMin": 21,
+          "tokens": {
+            "input": 1038052,
+            "cacheRead": 31264512,
+            "cacheWrite": 0,
+            "output": 45899,
+            "total": 32348463
+          }
+        },
+        "close": {
+          "netMin": 21.7,
+          "tokens": {
+            "input": 700847,
+            "cacheRead": 52681984,
+            "cacheWrite": 0,
+            "output": 16797,
+            "total": 53399628
+          }
+        }
+      },
+      "cacheWriteReported": false,
+      "options": {
+        "idleMinutes": 10,
+        "until": "2026-12-02T06:46:06Z"
+      },
+      "sources": [
+        "main: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T21-04-13-01a23335-2e88-7c32-8713-994b541c214c.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T21-04-13-01a23335-2f0b-7ea1-9f53-0c4851a7cb3d.jsonl",
+        "main: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T21-07-35-01a23338-4700-79b2-a62d-919ae56923eb.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T21-07-36-01a23338-474d-7d62-8671-35cbf5640f4d.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T21-18-00-01a23341-cf48-70e2-a9ae-adef9c642c2a.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T21-33-30-01a23350-014b-7380-9bcf-05ed2ac1861b.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T21-33-31-01a23350-016d-73d2-96d7-c8ccad1bbfe0.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T21-46-35-01a2335b-f847-7863-bc00-30833a7adbcc.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T21-46-35-01a2335b-f87d-7f31-9495-cab54c1a458e.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T21-46-58-01a2335c-5512-7221-8dbe-40dd92ec6e52.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T21-46-58-01a2335c-5556-7082-92da-5626d6458e3b.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T21-47-26-01a2335c-c0cb-7952-8a00-9cf121436d57.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T21-47-26-01a2335c-c136-7763-8c48-f2b98152afb7.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T21-55-03-01a23363-bb8d-7253-8e14-88f0bd264878.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T21-55-03-01a23363-bbcf-7a72-a84a-99a1e0cc0083.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T22-11-36-01a23372-e273-7972-a887-2032ebd2f072.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T22-11-36-01a23372-e2d1-7620-be91-6b5c23f1af6e.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T22-12-37-01a23373-ce65-7ad0-aee0-d812d4eea6e2.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T22-12-37-01a23373-cf48-7ff1-bc32-e56b92324606.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T22-29-32-01a23383-4bc0-7360-aced-3f930ed914b2.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T22-29-32-01a23383-4bf4-7142-8fc3-9f940efc109a.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T23-08-17-01a233a6-c597-7901-ac21-55495a24b6ce.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T23-08-17-01a233a6-c5c1-7272-b22e-707535d40817.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T23-22-28-01a233b3-c3d7-7462-a703-106af1632d6b.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T23-23-25-01a233b4-a1a3-7773-84b2-7c5d82e25899.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T23-27-26-01a233b8-4e27-7e83-b9b4-af08f4c4a77c.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T23-27-26-01a233b8-4e40-7181-b0a3-b9ffd8e2b48e.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T23-32-49-01a233bd-3c8b-7981-aaac-4834e9896955.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T23-33-35-01a233bd-f008-7bf2-8419-3592ff123698.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T23-34-45-01a233bf-0201-7a73-9ad2-4ee13a72917b.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T23-34-51-01a233bf-184e-7c61-93a2-b3cd8902cf6a.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T23-34-57-01a233bf-3087-7492-8c6b-468c69049d22.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T23-44-28-01a233c7-e5d8-7302-a6b1-c183663ddfd8.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T23-44-28-01a233c7-e5e9-7c20-998a-80153cbe35e8.jsonl",
+        "child: ~/.codex/sessions/2026/12/01/rollout-2026-12-01T23-54-47-01a233d1-56f4-7d51-a963-2f86f15058c7.jsonl",
+        "child: ~/.codex/sessions/2026/12/02/rollout-2026-12-02T00-27-25-01a233ef-3834-7850-8bff-57720279fbb6.jsonl",
+        "child: ~/.codex/sessions/2026/12/02/rollout-2026-12-02T00-39-43-01a233fa-7a42-7e50-8c71-744fd04242b1.jsonl",
+        "child: ~/.codex/sessions/2026/12/02/rollout-2026-12-02T00-39-43-01a233fa-7a81-7b50-8af6-a1a1d40a2638.jsonl",
+        "child: ~/.codex/sessions/2026/12/02/rollout-2026-12-02T00-53-35-01a23407-2e28-7872-ae27-7e3e013f7403.jsonl",
+        "child: ~/.codex/sessions/2026/12/02/rollout-2026-12-02T04-02-24-01a234b4-0a28-7043-b315-b271f38f44f5.jsonl"
+      ]
+    },
+    {
+      "runner": "codex",
+      "mode": "native",
+      "partial": false,
+      "firstEvent": "2026-11-03T19:45:39.136Z",
+      "lastEvent": "2026-11-03T20:07:57.907Z",
+      "wallClockMin": 22.3,
+      "humanWaitMin": 1,
+      "idleExcludedMin": 0,
+      "netMin": 21.3,
+      "totalTokens": 1691721,
+      "phases": {
+        "setup": {
+          "netMin": 0,
+          "tokens": {
+            "input": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "output": 0,
+            "total": 0
+          }
+        },
+        "design": {
+          "netMin": 2.4,
+          "tokens": {
+            "input": 11195,
+            "cacheRead": 56320,
+            "cacheWrite": 0,
+            "output": 695,
+            "total": 68210
+          }
+        },
+        "implementation": {
+          "netMin": 4,
+          "tokens": {
+            "input": 44572,
+            "cacheRead": 55552,
+            "cacheWrite": 0,
+            "output": 23969,
+            "total": 124093
+          }
+        },
+        "verify": {
+          "netMin": 14.9,
+          "tokens": {
+            "input": 87907,
+            "cacheRead": 1391744,
+            "cacheWrite": 0,
+            "output": 19767,
+            "total": 1499418
+          }
+        },
+        "review": {
+          "netMin": 0,
+          "tokens": {
+            "input": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "output": 0,
+            "total": 0
+          }
+        },
+        "close": {
+          "netMin": 0,
+          "tokens": {
+            "input": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "output": 0,
+            "total": 0
+          }
+        }
+      },
+      "cacheWriteReported": false,
+      "options": {
+        "idleMinutes": 10,
+        "until": "2026-11-03T20:17:14Z"
+      },
+      "sources": [
+        "main: ~/.codex/sessions/2026/11/03/rollout-2026-11-03T20-45-29-01a1a2f1-f980-7412-8613-45bc917a2864.jsonl",
+        "child: ~/.codex/sessions/2026/11/03/rollout-2026-11-03T20-45-29-01a1a2f1-fa27-7c43-853c-c0f4ed2d073d.jsonl"
+      ]
+    },
+    {
+      "runner": "claude",
+      "mode": "governed",
+      "partial": true,
+      "firstEvent": "2026-12-01T20:03:59.647Z",
+      "lastEvent": "2026-12-02T23:14:11.869Z",
+      "wallClockMin": 1630.2,
+      "humanWaitMin": 1112.2,
+      "idleExcludedMin": 21.1,
+      "netMin": 496.8,
+      "totalTokens": 148278742,
+      "phases": {
+        "setup": {
+          "netMin": 3.8,
+          "tokens": {
+            "input": 36,
+            "cacheRead": 1150858,
+            "cacheWrite": 82344,
+            "output": 9115,
+            "total": 1242353
+          }
+        },
+        "design": {
+          "netMin": 58,
+          "tokens": {
+            "input": 344,
+            "cacheRead": 23262553,
+            "cacheWrite": 494202,
+            "output": 119941,
+            "total": 23877040
+          }
+        },
+        "implementation": {
+          "netMin": 329.5,
+          "tokens": {
+            "input": 1046,
+            "cacheRead": 64819923,
+            "cacheWrite": 2101832,
+            "output": 658075,
+            "total": 67580876
+          }
+        },
+        "verify": {
+          "netMin": 2,
+          "tokens": {
+            "input": 8,
+            "cacheRead": 885077,
+            "cacheWrite": 13934,
+            "output": 1023,
+            "total": 900042
+          }
+        },
+        "review": {
+          "netMin": 53.3,
+          "tokens": {
+            "input": 562,
+            "cacheRead": 32192860,
+            "cacheWrite": 1763243,
+            "output": 253922,
+            "total": 34210587
+          }
+        },
+        "close": {
+          "netMin": 50.2,
+          "tokens": {
+            "input": 280,
+            "cacheRead": 19581979,
+            "cacheWrite": 828634,
+            "output": 56951,
+            "total": 20467844
+          }
+        }
+      },
+      "cacheWriteReported": true,
+      "options": {
+        "idleMinutes": 10
+      },
+      "sources": [
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-a050474c8c3a5daa8.jsonl",
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-a0708a8b664bbb4c8.jsonl",
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-a09b09ac8d81fb008.jsonl",
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-a1b1bc53c1a3a6414.jsonl",
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-a217b87593c6e206e.jsonl",
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-a223fe0227eae1bbd.jsonl",
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-a233e895963865ca9.jsonl",
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-a325eae9740b0f385.jsonl",
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-a32f79e8dfc539536.jsonl",
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-a3f0b5ad20fa27e25.jsonl",
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-a4bb35c3a39506818.jsonl",
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-a4ca721b7b90e88ef.jsonl",
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-a4d7de15107636a08.jsonl",
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-a4dd9b89b1c04af57.jsonl",
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-a5470256fd7039a5e.jsonl",
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-a5826b0085fbbc437.jsonl",
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-a5d02f4cfdc408b12.jsonl",
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-a6020681f8d850cb2.jsonl",
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-a70c4a703b5c511dd.jsonl",
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-a771b14e291246b0b.jsonl",
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-a7b78e7c452c1174f.jsonl",
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-a804389f591f83e22.jsonl",
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-a8b072399a5b1214f.jsonl",
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-a964b4bcbf9b3f366.jsonl",
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-aa7ff1726883a00ad.jsonl",
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-ac998cc10a14e7d69.jsonl",
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-acd8ab5e43279416c.jsonl",
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-ad586777d1229258c.jsonl",
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-ad6c916dee4f316a1.jsonl",
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-addb3a86741512498.jsonl",
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-ae0488304ac85c2eb.jsonl",
+        "child: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90/subagents/agent-aef73a06a18bcecb3.jsonl",
+        "main: /mnt/c/Users/<user>/.claude/projects/<project-dir>/ca998e60-d9b4-4a78-b898-fed02bbceb90.jsonl"
+      ]
+    },
+    {
+      "runner": "claude",
+      "mode": "native",
+      "partial": false,
+      "firstEvent": "2026-11-03T19:44:23.809Z",
+      "lastEvent": "2026-11-03T19:59:42.389Z",
+      "wallClockMin": 15.3,
+      "humanWaitMin": 0.8,
+      "idleExcludedMin": 0,
+      "netMin": 14.4,
+      "totalTokens": 5277625,
+      "phases": {
+        "setup": {
+          "netMin": 0,
+          "tokens": {
+            "input": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "output": 0,
+            "total": 0
+          }
+        },
+        "design": {
+          "netMin": 2.4,
+          "tokens": {
+            "input": 6,
+            "cacheRead": 157454,
+            "cacheWrite": 43819,
+            "output": 15818,
+            "total": 217097
+          }
+        },
+        "implementation": {
+          "netMin": 8.7,
+          "tokens": {
+            "input": 28,
+            "cacheRead": 1736303,
+            "cacheWrite": 89043,
+            "output": 86301,
+            "total": 1911675
+          }
+        },
+        "verify": {
+          "netMin": 3.3,
+          "tokens": {
+            "input": 36,
+            "cacheRead": 2974522,
+            "cacheWrite": 160823,
+            "output": 13472,
+            "total": 3148853
+          }
+        },
+        "review": {
+          "netMin": 0,
+          "tokens": {
+            "input": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "output": 0,
+            "total": 0
+          }
+        },
+        "close": {
+          "netMin": 0,
+          "tokens": {
+            "input": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "output": 0,
+            "total": 0
+          }
+        }
+      },
+      "cacheWriteReported": true,
+      "options": {
+        "idleMinutes": 10,
+        "from": "2026-11-03T19:44:10Z",
+        "to": "2026-11-04T00:00:00Z",
+        "until": "2026-11-03T20:05:59Z"
+      },
+      "sources": [
+        "main: /mnt/c/Users/<user>/.claude/projects/<project-dir>/443316ba-a943-496a-82cf-be3dce826b96.jsonl"
+      ]
+    }
+  ],
+  "definitions": {
+    "netTime": "Active agent time. Excluded: every wait on the human (agent turn end or a question/approval prompt until the next human message) and every gap over idleMinutes with no event. Tool runs inside an agent turn count. Parallel agents are not summed: time is the union along one merged event timeline.",
+    "phases": [
+      "setup",
+      "design",
+      "implementation",
+      "verify",
+      "review",
+      "close"
+    ],
+    "tokens": "input = non-cached input, cacheRead, cacheWrite, output; total = their sum. Subagent / child transcripts are counted in the phase running when they acted."
+  }
+}

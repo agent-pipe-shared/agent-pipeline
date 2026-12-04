@@ -13,6 +13,7 @@ import { dirname, join, parse, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as backend from './windows-owned-authority-backend.mjs';
 import * as owner from './session-authority-domain-owner.mjs';
+import * as deadline from './admission-deadline.mjs';
 
 const FACTS = /^[0-9]+:[0-9]+:[0-9]+:[0-9]+:[0-9]+:(?:directory|[0-9]+:[0-9]+):[0-9]+:[0-9]+:(?:directory|[0-9]+:[0-9]+):[a-f0-9]{64}$/u;
 const sha256 = (value) => createHash('sha256').update(value).digest('hex');
@@ -209,7 +210,7 @@ test('NR10 an intermediate component that is a link or not a directory is still 
 
 // ---- C68 A20: a transient native WIN-AUTH-OPEN on a read-only observation is retried, a mutation never is ----
 
-function openRefusingSeam(refusals) {
+function openRefusingSeam(refusals, extraSeam = {}) {
   const dir = join(realpathSync(tmpdir()), `c68-a20-${process.pid}-${Math.random().toString(16).slice(2)}`);
   mkdirSync(dir, { recursive: true });
   const file = join(dir, 'a.txt');
@@ -223,7 +224,7 @@ function openRefusingSeam(refusals) {
     if (request.operation === 'read') return reply({ ok: true, facts: nativeFacts(request.path, false), bytes: readFileSync(request.path).toString('base64'), committed: false });
     return reply({ ok: true, facts: nativeFacts(request.path, false), bytes: null, committed: true });
   };
-  backend.setWindowsOwnedAuthorityBackendTestSeam({ platform: 'win32', spawn, nodeReads: false });
+  backend.setWindowsOwnedAuthorityBackendTestSeam({ platform: 'win32', spawn, nodeReads: false, ...extraSeam });
   backend.resetWindowsOwnedAuthorityBackendMemo();
   return { dir, file, calls, done() { backend.setWindowsOwnedAuthorityBackendTestSeam(undefined); backend.resetWindowsOwnedAuthorityBackendMemo(); rmSync(dir, { recursive: true, force: true }); } };
 }
@@ -251,4 +252,104 @@ test('NR13 (C68 A20) a native mutation refused with WIN-AUTH-OPEN is never repea
     refused(() => backend.createWindowsOwnedAuthorityExclusiveFile({ path: join(seam.dir, 'b.txt'), bytes: Buffer.from('x') }), 'WIN-AUTH-OPEN');
     assert.deepEqual(seam.calls, ['publish']);
   } finally { seam.done(); }
+});
+
+// ---- C75 AH (AC-264, Claude 070_15 V7): parallel dispatch on Windows meets WIN-AUTH-OPEN while a sibling's native start holds the path ----
+
+test('NR14 (C75 AH) the transient native-read retry waits with widened, jittered delays instead of 25 to 75 ms in lockstep', () => {
+  const slept = [];
+  const seam = openRefusingSeam(2, { sleep: (ms) => slept.push(ms), random: () => 0 });
+  try {
+    const read = backend.readWindowsOwnedAuthorityFile({ path: seam.file, maxBytes: 100 });
+    assert.deepEqual(read.bytes, Buffer.from('hello'));
+    assert.deepEqual(seam.calls, ['read', 'read', 'read']);
+    assert.deepEqual(slept, [75, 150], 'base 150 ms times attempt number times a jitter factor of 0.5 to 1.5');
+  } finally { seam.done(); }
+  const high = [];
+  const second = openRefusingSeam(2, { sleep: (ms) => high.push(ms), random: () => 0.999 });
+  try { backend.readWindowsOwnedAuthorityFile({ path: second.file, maxBytes: 100 }); } finally { second.done(); }
+  assert.deepEqual(high, [225, 450], 'a different draw gives different waits, so five launches do not retry together');
+});
+
+test('NR15 (C75 AH) a refusal that outlasts the retries carries the attempt count, the failed path and the Win32 error class', () => {
+  const dir = join(realpathSync(tmpdir()), `c75-ah-diag-${process.pid}-${Math.random().toString(16).slice(2)}`);
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, 'a.txt');
+  writeFileSync(file, 'hello');
+  const spawn = () => ({ status: 1, signal: null, stderr: '', stdout: JSON.stringify({ ok: false, code: 'WIN-AUTH-OPEN', committed: false, path: file, win32: 32 }) });
+  backend.setWindowsOwnedAuthorityBackendTestSeam({ platform: 'win32', spawn, nodeReads: false, sleep: () => {}, random: () => 0.5 });
+  backend.resetWindowsOwnedAuthorityBackendMemo();
+  try {
+    assert.throws(() => backend.readWindowsOwnedAuthorityFile({ path: file, maxBytes: 100 }), (error) => {
+      assert.equal(error.reason, 'WIN-AUTH-OPEN');
+      assert.equal(error.attempts, 4, 'the same bound as before: four attempts');
+      assert.equal(error.osError, 32, 'ERROR_SHARING_VIOLATION as the helper reported it');
+      assert.equal(error.failedPath, file);
+      return true;
+    });
+    assert.deepEqual(backend.lastWindowsAuthorityDiagnostic(), { reason: 'WIN-AUTH-OPEN', path: file, osError: 32, attempts: 4 });
+  } finally { backend.setWindowsOwnedAuthorityBackendTestSeam(undefined); backend.resetWindowsOwnedAuthorityBackendMemo(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('NR16 (C75 AH) the retry total stays under the admission deadline: a wait that would pass it is never taken', () => {
+  const slept = [];
+  // Deterministic: the first wait is taken with no deadline set, and the deadline is armed (300 ms left) inside that sleep, so the second wait (450 ms) cannot fit whatever the machine load.
+  const seam = openRefusingSeam(100, { sleep: (ms) => { slept.push(ms); deadline.setAdmissionDeadline({ startMs: Date.now(), budgetMs: deadline.ADMISSION_DEADLINE_MARGIN_MS + 300 }); }, random: () => 0.999 });
+  try {
+    assert.throws(() => backend.readWindowsOwnedAuthorityFile({ path: seam.file, maxBytes: 100 }), (error) => error.reason === 'WIN-AUTH-OPEN' && error.attempts === 2);
+    assert.deepEqual(slept, [225], 'the 225 ms wait fits into the 300 ms left, the next 450 ms one does not');
+    assert.equal(seam.calls.length, 2);
+  } finally { deadline.clearAdmissionDeadline(); seam.done(); }
+});
+
+test('NR19 (C75 AH) the cleanup path keeps its short, uncapped retry after the admission deadline has passed: a remove whose pre-read is refused once still lands', () => {
+  const dir = join(realpathSync(tmpdir()), `c75-ah-cleanup-${process.pid}-${Math.random().toString(16).slice(2)}`);
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, 'a.txt');
+  writeFileSync(file, 'x');
+  const nativeCalls = [], slept = [];
+  let refusedOnce = false;
+  const spawn = (_executable, _args, options) => {
+    const request = JSON.parse(options.input);
+    nativeCalls.push(request.operation);
+    const reply = (body, status = 0) => ({ status, signal: null, stderr: '', stdout: JSON.stringify(body) });
+    if (request.operation === 'read') {
+      if (!refusedOnce) { refusedOnce = true; return reply({ ok: false, code: 'WIN-AUTH-OPEN', committed: false }, 1); }
+      return reply({ ok: true, facts: nativeFacts(request.path, false), bytes: readFileSync(request.path).toString('base64'), committed: false });
+    }
+    if (request.operation === 'remove') { unlinkSync(request.path); return reply({ ok: true, facts: 'removed', bytes: null, committed: true }); }
+    return reply({ ok: false, code: 'WIN-AUTH-OPERATION', committed: false }, 1);
+  };
+  backend.setWindowsOwnedAuthorityBackendTestSeam({ platform: 'win32', spawn, nodeReads: true, sleep: (ms) => slept.push(ms), random: () => 0.999 });
+  backend.resetWindowsOwnedAuthorityBackendMemo();
+  try {
+    const witness = backend.readWindowsOwnedAuthorityFile({ path: file, maxBytes: 100 });
+    deadline.setAdmissionDeadline({ startMs: Date.now() - 100000, budgetMs: 1000 });
+    const removed = backend.removeWindowsOwnedAuthorityFile({ path: file, expectedSha256: sha256('x'), expectedFacts: witness.nativeFacts });
+    assert.equal(removed.nativeFacts, 'removed');
+    assert.deepEqual(nativeCalls, ['read', 'read', 'remove'], 'the refused pre-read was repeated although the deadline is long past');
+    assert.deepEqual(slept, [25], 'the old short schedule, neither widened nor jittered nor capped');
+    assert.equal(existsSync(file), false);
+  } finally { deadline.clearAdmissionDeadline(); backend.setWindowsOwnedAuthorityBackendTestSeam(undefined); backend.resetWindowsOwnedAuthorityBackendMemo(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('NR17 (C75 AH) the optional win32 key of the failure envelope is bounded: a non-integer, a negative or an oversized code is bad output', () => {
+  const path = join(realpathSync(tmpdir()), 'c75-ah-envelope');
+  for (const win32 of ['32', -1, 1.5, 70000, null]) {
+    const spawn = () => ({ status: 1, signal: null, stderr: '', stdout: JSON.stringify({ ok: false, code: 'WIN-AUTH-OPEN', committed: false, path, win32 }) });
+    backend.setWindowsOwnedAuthorityBackendTestSeam({ platform: 'win32', spawn, nodeReads: false });
+    backend.resetWindowsOwnedAuthorityBackendMemo();
+    try { refused(() => backend.inspectWindowsOwnedAuthorityPath({ path, directory: true }), 'WIN-AUTH-NATIVE-OUTPUT'); }
+    finally { backend.setWindowsOwnedAuthorityBackendTestSeam(undefined); backend.resetWindowsOwnedAuthorityBackendMemo(); }
+  }
+});
+
+test('NR18 (C75 AH) read-only directory opens in the helper allow a concurrent write-capable handle (share read+write); no CreateFileW grants DELETE sharing', () => {
+  const text = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'windows-owned-authority-native.ps1'), 'utf8');
+  const shares = [...text.matchAll(/CreateFileW\(p,[^,]+,([^,]+),IntPtr\.Zero/gu)].map((match) => match[1].trim());
+  assert.ok(shares.length >= 5, 'the helper opens paths in several places');
+  for (const share of shares) assert.match(share, /^(?:[0-3]u?|directory\?3u:1u)$/u, `share mode ${share} never includes DELETE (4)`);
+  assert.match(text, /static SafeFileHandle Open\(string p,bool directory,bool write=false,bool privateOnly=true\)[^\n]*CreateFileW\(p,[^\n]*,directory\?3u:1u,IntPtr\.Zero/u, 'a directory handle is opened with share read+write (a publication parent holds write access)');
+  const above = /public static string AncestorAboveRoot[\s\S]*?using\(h\)return Verify/u.exec(text)?.[0] ?? '';
+  assert.match(above, /CreateFileW\(p,0x80000000u\|0x00020000u,3u?,IntPtr\.Zero/u, 'the ancestor-above-root directory open shares read+write too');
 });

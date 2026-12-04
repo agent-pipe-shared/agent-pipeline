@@ -1,0 +1,398 @@
+diff --git a/plugins/pipeline-core/lib/architecture-design.mjs b/plugins/pipeline-core/lib/architecture-design.mjs
+index 1054ad167..64105bd4a 100644
+--- a/plugins/pipeline-core/lib/architecture-design.mjs
++++ b/plugins/pipeline-core/lib/architecture-design.mjs
+@@ -11,7 +11,8 @@ import { validatePoGateAuthorityForRepository } from "./po-gate-authority.mjs";
+ import { rereadApprovedDesignWorkflowPackage } from "./design-workflow-package.mjs";
+ import { verifyStoredDesignWorkflowPackageSignature } from "./design-workflow-approval.mjs";
+ import { readCriticalHumanProofPolicy } from "./critical-human-proof-policy.mjs";
+-import { inspectApprovedDesignDecisionBindings, retainApprovedDesignArchitectureReference, prepareApprovedArchitectureMaterialization } from "./design-decision-bindings.mjs";
++import { inspectApprovedDesignDecisionBindings, readApprovedDesignDecisionBindingsHandle, retainApprovedDesignArchitectureReference, prepareApprovedArchitectureMaterialization } from "./design-decision-bindings.mjs";
++import { moveMaterializedDrafts } from "./architecture-prospective-materialization.mjs";
+ import { designAdvisoryAdmission } from "./guard-devplan-policy.mjs";
+ import { validateAgainstSchema } from "./schema-lite.mjs";
+ import { initialGreenfieldMapTargets } from "./architecture-map-scaffold.mjs";
+@@ -977,8 +978,12 @@ export function materializeArchitectureDesign(rootDir, { lock, ...inspectDeps }
+     const subset = inspectApprovedDesignDecisionBindings({ rootDir: root, area: "architecture" });
+     if (!subset.ok) return { ok: false, status: "blocked", code: subset.code };
+     if (subset.required) {
++      const approved = readApprovedDesignDecisionBindingsHandle(subset.handle);
++      if (!approved.ok) return { ok: false, status: "blocked", code: approved.code };
+       const retained = retainApprovedDesignArchitectureReference(subset.handle);
+       if (!retained.ok) return { ok: false, status: "blocked", code: retained.code };
++      // C75 AI (V10): the signed ADR drafts of the materialized decisions move to docs/adr/materialized, byte for byte; the signed sha256 still binds them (design-decision-bindings readSources).
++      moveMaterializedDrafts(root, approved.prospective?.decisions.map(row => row.entry.id) ?? []);
+     }
+     if (inventory.prospective.required && readback.inspected.status === "not-required") {
+       return { ...readback.inspected, required: true, status: "materialized", materializationKind: "prospective-adr-only", referencePath: inventory.prospective.referencePath };
+diff --git a/plugins/pipeline-core/lib/architecture-prospective-materialization.test.mjs b/plugins/pipeline-core/lib/architecture-prospective-materialization.test.mjs
+index 211792402..861fca559 100644
+--- a/plugins/pipeline-core/lib/architecture-prospective-materialization.test.mjs
++++ b/plugins/pipeline-core/lib/architecture-prospective-materialization.test.mjs
+@@ -13,7 +13,8 @@ import {acquireContinuityLock, releaseContinuityLock} from '../scripts/pipeline-
+ import {createDesignApprovalRequest} from './design-approval-binding.mjs';
+ import {inspectEffectiveArchitectureDecisions} from './architecture-effective-decisions.mjs';
+ import {canonical} from './po-approval-proof.mjs';
+-import {inspectProspectiveArchitectureManifest,moveMaterializedDrafts} from './architecture-prospective-materialization.mjs';
++import {inspectProspectiveArchitectureManifest,materializedDraftPath,moveMaterializedDrafts} from './architecture-prospective-materialization.mjs';
++import {commitPipelineOwned} from '../scripts/commit-pipeline-owned.mjs';
+ import {compileDecisionSummary} from './architecture-baseline-core.mjs';
+ import {derivePlanLifecycle} from './plan-spec-state-v2.mjs';
+ const cases=[];
+@@ -44,7 +45,8 @@ test('APM001','one genuine committed signed DAB activates exact future ADR and p
+   const prepared=prepareApprovedArchitectureMaterialization(subset.handle);
+   assert(prepared.ok&&prepared.required);assert.equal(prepared.targets.at(-1).path,prepared.referencePath);
+   fxt.must(f,['materialize-architecture']);
+-  assert.deepEqual(immutable.map(name=>output(f,name)),before);
++  // C75 AI (QG-04 restatement): materialize-architecture now moves the signed draft pair to docs/adr/materialized (byte for byte), so the "preserved" bytes of the drafts are read from the moved location; the chat selection and the historic Markdown stay where they were.
++  assert.deepEqual(immutable.map(name=>output(f,materializedDraftPath(name))),before,'every preserved input is read at its current location (a draft at docs/adr/materialized)');
+   assert.equal(JSON.parse(output(f,row.outputs.sidecar.path)).status,'accepted');
+   assert.equal(JSON.parse(output(f,row.predecessor.sidecar.path)).status,'superseded');
+   const effective=readEffectiveDesignArchitectureAuthority({rootDir:f.dir});
+@@ -219,13 +221,14 @@ test('APM021','C72 W4-P3: the shared fixture builds its approved and implementin
+     const status=derivePlanLifecycle(fxt.state(f)).status;
+     assert.equal(status,stage,`${stage}: the lifecycle the fixture claims`);
+     const sidecars=readdirSync(join(f.dir,'docs/adr')).filter(name=>name.endsWith('.json')).length;
+-    assert(sidecars>=3,`${stage}: the accepted ADR, its superseded predecessor and the kept draft sidecars`);
++    // C75 AI (QG-04 restatement, was >=3): the materialized draft pair now moves to docs/adr/materialized, so docs/adr keeps the accepted ADR and its superseded predecessor (2), not the draft sidecar.
++    assert.equal(sidecars,2,`${stage}: the accepted ADR and its superseded predecessor sidecars (the draft moved out)`);
+     assert.equal(compileDecisionSummary(f.dir,{now:fxt.AT}).count,sidecars,`${stage}: the compiled summary counts every sidecar of docs/adr`);
+   }
+ });
+ const movedName=name=>`docs/adr/materialized/${name.slice('docs/adr/'.length)}`;
+ const draftNames=row=>[row.proposedMarkdown.path,row.proposedSidecar.path];
+-// The wiring of moveMaterializedDrafts into materialize-architecture needs one change in lib/design-decision-bindings.mjs (readSources, outside this slice's write scope): see the notes file.
++// moveMaterializedDrafts itself is exercised here (APM022-024); its call from materialize-architecture, the reader fallback and the commit are APM025-029.
+ test('APM022','C75 AC V10: moveMaterializedDrafts moves the draft pair of a materialized decision byte for byte into docs/adr/materialized, and the manifest inspection still resolves the moved bytes',()=>{
+   const f=fxt.makeAggregateFixture({stage:'presented'}),row=f.prospectiveManifest.decisions[0],names=draftNames(row),before=names.map(name=>output(f,name));
+   const reader=name=>{const bytes=output(f,name);return {path:name,bytes,text:bytes.toString(),sha256:fxt.hash(bytes)};};
+@@ -255,4 +258,56 @@ test('APM024','C75 AC V10: create-adr --refresh ignores docs/adr/materialized',(
+   draftNames(row).forEach((name,index)=>{assert.deepEqual(output(f,movedName(name)),before[index]);assert(!existsSync(join(f.dir,name)),`${name} is not recreated in docs/adr`);});
+   assert.deepEqual(readdirSync(join(f.dir,'docs/adr')).filter(name=>name.startsWith('draft-')),[]);
+ });
++const adrDrafts=f=>readdirSync(join(f.dir,'docs/adr')).filter(name=>name.startsWith('draft-'));
++test('APM025','C75 AI V10: an end-to-end materialize-architecture moves the signed draft pair, so docs/adr holds no draft-* of a materialized id and docs/adr/materialized holds byte-identical copies; create-adr --refresh leaves both alone',()=>{
++  const f=fxt.makeAggregateFixture(),row=f.prospectiveManifest.decisions[0],names=draftNames(row),before=names.map(name=>output(f,name));
++  names.forEach(name=>assert(existsSync(join(f.dir,name)),`${name} is a draft before the materialization`));
++  fxt.must(f,['materialize-architecture']);
++  names.forEach((name,index)=>{assert(!existsSync(join(f.dir,name)),`${name} left docs/adr`);assert.deepEqual(output(f,movedName(name)),before[index],`${movedName(name)} is a byte-identical copy`);});
++  assert.deepEqual(adrDrafts(f),[],'docs/adr holds no draft-* for the materialized id');
++  assert.deepEqual(readdirSync(join(f.dir,'docs/adr/materialized')).sort(),names.map(name=>name.slice('docs/adr/'.length)).sort());
++  for(const path of [row.outputs.markdown.path,row.outputs.sidecar.path])assert(existsSync(join(f.dir,path)),`${path} stays the accepted record`);
++  spawnSync(process.execPath,[fileURLToPath(new URL('../scripts/create-adr.mjs',import.meta.url)),'--root',f.dir,'--refresh'],{encoding:'utf8'});
++  names.forEach((name,index)=>{assert.deepEqual(output(f,movedName(name)),before[index]);assert(!existsSync(join(f.dir,name)));});
++});
++test('APM026','C75 AI V10: the pipeline-owned commit of the materialization holds the deleted docs/adr/draft-* paths and the new docs/adr/materialized paths, and leaves docs/adr clean',()=>{
++  const f=fxt.makeAggregateFixture(),row=f.prospectiveManifest.decisions[0],names=draftNames(row),head=fxt.git(f,'rev-parse','HEAD');
++  fxt.must(f,['materialize-architecture']);
++  const committed=commitPipelineOwned(['--root',f.dir,'--agent']);
++  assert.equal(committed.status,'committed',JSON.stringify(committed));
++  const listed=fxt.git(f,'log','--name-status','--no-renames','--format=',`${head}..HEAD`,'--','docs/adr').split('\n').filter(Boolean).sort();
++  assert.deepEqual(listed.filter(line=>line.includes('draft-')),[...names.map(name=>`D\t${name}`),...names.map(name=>`A\t${movedName(name)}`)].sort(),'the deletions and the additions are in the pipeline-owned commit(s)');
++  // The accepted records approve-plan published stay uncommitted by this writer (its own commit step); no draft path and nothing of materialized/ is left dirty.
++  assert.deepEqual(fxt.git(f,'status','--porcelain','--untracked-files=all','--','docs/adr').split('\n').filter(line=>line.includes('draft-')),[],'no moved draft or copy is left dirty');
++  assert(committed.commits.every(group=>names.every(name=>group.paths.includes(name)===group.paths.includes(movedName(name)))),'a deleted draft and its copy are never split across two commits');
++  for(const name of names)assert.notEqual(gitHas(f,`HEAD:${name}`),true,`${name} is no longer tracked`);
++});
++const gitHas=(f,spec)=>fxt.gitResult(f,['cat-file','-e',spec]).status===0;
++test('APM027','C75 AI V10: after the move a second inspect, the effective-authority read and a second materialize of the approved design still pass (the signed sha256 binds the moved bytes)',()=>{
++  const f=fxt.makeAggregateFixture(),names=draftNames(f.prospectiveManifest.decisions[0]);
++  fxt.must(f,['materialize-architecture']);names.forEach(name=>assert(!existsSync(join(f.dir,name))));
++  const again=fxt.inspect(f);assert(again.ok&&again.required,JSON.stringify(again));
++  const effective=readEffectiveDesignArchitectureAuthority({rootDir:f.dir});assert(effective.ok,JSON.stringify(effective));
++  const design=inspectArchitectureDesign(f.dir);assert(design.ok,JSON.stringify(design));
++  fxt.must(f,['materialize-architecture']);assert(fxt.inspect(f).ok);names.forEach(name=>assert(!existsSync(join(f.dir,name))));
++});
++test('APM028','C75 AI V10: a moved draft whose digest no longer matches the signed one is still refused, and so is a draft that is nowhere; restoring the bytes passes again',()=>{
++  const f=fxt.makeAggregateFixture(),row=f.prospectiveManifest.decisions[0],moved=movedName(row.proposedMarkdown.path);
++  fxt.must(f,['materialize-architecture']);const good=output(f,moved);
++  fxt.write(f,moved,Buffer.concat([good,Buffer.from(' ')]));refuse(fxt.inspect(f));refuse(readEffectiveDesignArchitectureAuthority({rootDir:f.dir}));
++  unlinkSync(join(f.dir,moved));refuse(fxt.inspect(f));
++  fxt.write(f,moved,good);assert(fxt.inspect(f).ok,'the exact signed bytes pass again');
++});
++test('APM029','C75 AI V10: the pipeline-owned commit admits exactly the two path classes: a foreign deletion, or a draft whose moved copy no longer carries the armed bytes, is still refused',()=>{
++  const f=fxt.makeAggregateFixture(),row=f.prospectiveManifest.decisions[0],[markdown,sidecar]=draftNames(row);
++  fxt.must(f,['materialize-architecture']);
++  unlinkSync(join(f.dir,'specs/e2e/acceptance.md'));
++  const foreign=commitPipelineOwned(['--root',f.dir,'--agent','--dry-run']);
++  assert.equal(foreign.status,'refused',JSON.stringify(foreign));assert.deepEqual(foreign.others,['specs/e2e/acceptance.md'],'only the foreign deletion blocks; the two draft classes are admitted');
++  fxt.git(f,'checkout','--','specs/e2e/acceptance.md');
++  fxt.write(f,movedName(markdown),'edited after the writer armed it\n');
++  const edited=commitPipelineOwned(['--root',f.dir,'--agent','--dry-run']);
++  assert.equal(edited.status,'refused',JSON.stringify(edited));assert.deepEqual(edited.others,[markdown],'the deletion of a draft whose moved copy was edited is not admitted; the intact pair is');
++  assert(!edited.others.includes(sidecar));
++});
+ registerTestCaseCompletion({cases,fd:3,maxBytes:8192});
+diff --git a/plugins/pipeline-core/lib/design-decision-bindings.mjs b/plugins/pipeline-core/lib/design-decision-bindings.mjs
+index 71ebb1f58..331108e8f 100644
+--- a/plugins/pipeline-core/lib/design-decision-bindings.mjs
++++ b/plugins/pipeline-core/lib/design-decision-bindings.mjs
+@@ -18,7 +18,7 @@ import { derivePlanLifecycle } from './plan-spec-state-v2.mjs';
+ import { validatePoGateAuthorityForRepository, resolvePoGateRepositoryTopology, derivePoGateRepositoryFingerprint } from './po-gate-authority.mjs';
+ import { validateArchitectureDecisionSidecar, loadPhysicalArchitectureMap, inspectArchitectureDecisionAuthoringSources } from './architecture-effective-decisions.mjs';
+ import { inspectArchitectureDecisionContinuity } from './architecture-decision-continuity.mjs';
+-import { inspectProspectiveArchitectureManifest } from "./architecture-prospective-materialization.mjs";
++import { inspectProspectiveArchitectureManifest, materializedDraftPath } from "./architecture-prospective-materialization.mjs";
+ import { validateAdapterContract } from './model-family-discovery.mjs';
+ 
+ export const DESIGN_DECISION_BINDINGS_SCHEMA = 'pipeline.design-decision-bindings.v1';
+@@ -83,6 +83,13 @@ function physical(root, path, limit = 1048576, internal = false) {
+     return { bytes, text, sha256: hash(bytes), identity: identity(before), path };
+   } finally { if (fd !== undefined) closeSync(fd); }
+ }
++// C75 AI: a signed draft companion that materialize-architecture moved to docs/adr/materialized is read from there; a draft that is still at its path is read there (so a drifted one still refuses),
++// and the caller's signed sha256 still binds the exact bytes. `path` stays the signed path; `readPath` is where the bytes were read (reopen reads the same file again).
++function physicalSource(root, path, limit) {
++  if (!path.startsWith('docs/adr/draft-') || existsSync(join(root, path))) return physical(root, path, limit);
++  const moved = physical(root, materializedDraftPath(path), limit);
++  return { ...moved, path, readPath: moved.path };
++}
+ function rootPath(value) {
+   requireValue(typeof value === 'string' && isAbsolute(value), 'DDB-ROOT-INVALID');
+   const root = resolve(value);
+@@ -162,7 +169,7 @@ function draft(root, designPath, expectedDesignSha256, occupied = [], sources =
+   if (binding.schema === "pipeline.design-decision-bindings.v2") {
+     requireValue(sources, "DDB-PROSPECTIVE-SOURCES-REQUIRED");
+     prospective = inspectProspectiveArchitectureManifest({ manifest: binding.prospectiveArchitecture, sources,
+-      read: name => physical(root, name), existing: name => existsSync(join(root, name)) ? physical(root, name) : null });
++      read: name => physicalSource(root, name), existing: name => existsSync(join(root, name)) ? physical(root, name) : null });
+     for (const file of prospective.files) {
+       if (files.some(previous => key(previous.path) === key(file.path))) continue;
+       paths.add(key(file.path)); total += file.bytes.length;
+@@ -231,7 +238,7 @@ function draft(root, designPath, expectedDesignSha256, occupied = [], sources =
+       && modelRequest.subject.assignments.every(row => families.get(`${row.runner}:${row.familyId}`) === row.adapterContractSha256),
+     'DDB-MODEL-CONTRACT-ASSIGNMENT');
+   }
+-  requireValue(files.every(file => { const reopened = physical(root, file.path, file.bytes.length);
++  requireValue(files.every(file => { const reopened = physical(root, file.readPath ?? file.path, file.bytes.length);
+     return reopened.identity === file.identity && reopened.bytes.equals(file.bytes); }), 'DDB-PHYSICAL-DRIFT');
+   return { ok: true, required: true, bindingSha256: digest(binding), files, binding, modelRequest, prospective,
+     disclosure: frozen({ schema: binding.schema,
+@@ -250,7 +257,7 @@ function readSources(root, sources) {
+   const folded = names.map(name => name.toLowerCase());
+   requireValue(new Set(folded).size === folded.length
+     && sources.companions.map(ref => ref.path).join('\0') === sources.companions.map(ref => ref.path).sort().join('\0'), 'DDB-SOURCE-COLLISION');
+-  const files = refs.map(ref => { const file = physical(root, ref.path); requireValue(file.sha256 === ref.sha256, 'DDB-SIGNED-SOURCE-DRIFT'); return file; });
++  const files = refs.map(ref => { const file = physicalSource(root, ref.path); requireValue(file.sha256 === ref.sha256, 'DDB-SIGNED-SOURCE-DRIFT'); return file; });
+   requireValue(files.reduce((sum, file) => sum + file.bytes.length, 0) <= 4194304, 'DDB-SOURCE-BOUNDS');
+   return files;
+ }
+@@ -282,7 +289,7 @@ export function inspectDesignApprovalPreconditions({ rootDir, sources, candidate
+   catch (error) { return refusal(error); }
+ }
+ function reopen(root, files) {
+-  requireValue(files.every(file => { const after = physical(root, file.path, file.bytes.length, file.internal === true);
++  requireValue(files.every(file => { const after = physical(root, file.readPath ?? file.path, file.bytes.length, file.internal === true);
+     return after.identity === file.identity && after.bytes.equals(file.bytes); }), 'DDB-PHYSICAL-DRIFT');
+ }
+ function trust(root) {
+diff --git a/plugins/pipeline-core/lib/guard-devplan-policy.mjs b/plugins/pipeline-core/lib/guard-devplan-policy.mjs
+index 023b0d425..9229c533c 100644
+--- a/plugins/pipeline-core/lib/guard-devplan-policy.mjs
++++ b/plugins/pipeline-core/lib/guard-devplan-policy.mjs
+@@ -51,6 +51,12 @@ function advisorPackageSha256(root, relativePath) {
+   return createHash("sha256").update(readFileSync(target)).digest("hex");
+ }
+ 
++// C75 AI: a signed ADR draft that materialize-architecture moved to docs/adr/materialized is read from there; a draft still at its path is read there. The signed digest still binds the exact bytes.
++function advisorSourceSha256(root, relativePath) {
++  const moved = typeof relativePath === "string" && relativePath.startsWith("docs/adr/draft-") && !existsSync(resolve(root, relativePath));
++  return advisorPackageSha256(root, moved ? relativePath.replace(/^docs\/adr\/draft-/u, "docs/adr/materialized/draft-") : relativePath);
++}
++
+ function currentGitCandidate(root) {
+   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+   const commit = spawnSync("git", ["-C", root, "rev-parse", "HEAD"], {
+@@ -111,7 +117,7 @@ export function designAdvisoryAdmission(state, projectDir, planPath, specPath) {
+         return { ok: false, code: "DAA-DESIGN-SOURCE-DRIFT" };
+       try {
+         for (const source of [sources.prd, sources.spec, ...sources.companions]) {
+-          if (advisorPackageSha256(root, source.path) !== source.sha256)
++          if (advisorSourceSha256(root, source.path) !== source.sha256)
+             return { ok: false, code: "DAA-DESIGN-SOURCE-DRIFT" };
+         }
+       } catch { return { ok: false, code: "DAA-DESIGN-SOURCE-DRIFT" }; }
+diff --git a/plugins/pipeline-core/lib/pipeline-owned-files.mjs b/plugins/pipeline-core/lib/pipeline-owned-files.mjs
+index a7ecc9eaf..4e25e229d 100644
+--- a/plugins/pipeline-core/lib/pipeline-owned-files.mjs
++++ b/plugins/pipeline-core/lib/pipeline-owned-files.mjs
+@@ -57,6 +57,29 @@ function featurePackageFileOwned(root, path) {
+  * never imports a script, so the shared home is here). A record that cannot be read or authenticated, a symlink and an edited file grant nothing.
+  */
+ const MATERIALIZE_WRITER = "pipeline-state.mjs materialize-architecture";
++
++/**
++ * C75 AI (V10): materialize-architecture moves the signed ADR drafts to docs/adr/materialized (lib/architecture-prospective-materialization.mjs materializedDraftPath, which this mirrors). The new copy
++ * is an ordinary written file of the writer's record; the DELETED draft path has no bytes to record, so it is the writer's output only when ALL of this holds: it is a docs/adr/draft-<slug>.md|json path,
++ * it is gone from the work tree, the writer's authenticated record (`armed`, a set of `path NUL sha256`) lists its materialized copy with the digest now on disk, and the draft at HEAD is byte for byte that copy.
++ * Nothing else is admitted by this rule: a deletion without an identical armed copy stays foreign.
++ */
++const MOVED_DRAFT = /^docs\/adr\/draft-[a-z0-9][a-z0-9-]*\.(?:md|json)$/u;
++export const movedDraftTarget = (path) => path.replace(/^docs\/adr\/draft-/u, "docs/adr/materialized/draft-");
++export function deletedMovedDrafts(root, paths, armed, spawn = spawnSync) {
++  return paths.filter((path) => {
++    if (!MOVED_DRAFT.test(path)) return false;
++    try {
++      try { lstatSync(join(root, path)); return false; } catch (error) { if (error?.code !== "ENOENT") return false; }
++      const moved = movedDraftTarget(path), file = join(root, moved), info = lstatSync(file);
++      if (!info.isFile() || info.isSymbolicLink()) return false;
++      const digest = createHash("sha256").update(readFileSync(file)).digest("hex");
++      if (!armed.has(`${moved}\0${digest}`)) return false;
++      const head = spawn("git", ["-C", root, "cat-file", "blob", `HEAD:${path}`], { maxBuffer: 4 * 1024 * 1024, timeout: 15000 });
++      return head?.status === 0 && Buffer.isBuffer(head.stdout) && createHash("sha256").update(head.stdout).digest("hex") === digest;
++    } catch { return false; }
++  });
++}
+ function materializedOutputPaths(root, paths, spawn = spawnSync) {
+   try {
+     const store = writerCommitStoreDir(root, { spawn });
+@@ -71,13 +94,14 @@ function materializedOutputPaths(root, paths, spawn = spawnSync) {
+         for (const entry of record.entries) if (typeof entry?.path === "string" && /^[a-f0-9]{64}$/u.test(entry.sha256 ?? "")) armed.add(`${entry.path}\0${entry.sha256}`);
+       } catch { /* a record that cannot be read or authenticated grants nothing */ }
+     }
+-    return paths.filter((path) => {
++    const written = paths.filter((path) => {
+       try {
+         const file = join(root, path);
+         const info = lstatSync(file);
+         return info.isFile() && !info.isSymbolicLink() && armed.has(`${path}\0${createHash("sha256").update(readFileSync(file)).digest("hex")}`);
+       } catch { return false; }
+     });
++    return [...written, ...deletedMovedDrafts(root, paths.filter((path) => !written.includes(path)), armed, spawn)];
+   } catch { return []; }
+ }
+ 
+diff --git a/plugins/pipeline-core/lib/pipeline-state-accepted-contract-read.mjs b/plugins/pipeline-core/lib/pipeline-state-accepted-contract-read.mjs
+index 3e1c9ac89..3410b61cf 100644
+--- a/plugins/pipeline-core/lib/pipeline-state-accepted-contract-read.mjs
++++ b/plugins/pipeline-core/lib/pipeline-state-accepted-contract-read.mjs
+@@ -151,7 +151,9 @@ export function readAcceptedDeliveryContract({dir,envelopePath} = {}, deps = {})
+     const currentSources = {prd:source(original.prd),spec:source(original.spec),companions:original.companions.map(source)};
+     const receipts = envelope.request.binding.reviewReceipts.map(entry=>({path:entry.path,bytes:read(entry.path)}));
+     // Default runtime also rejects current source drift. Controlled fixture observations replace only public reads.
+-    if (!deps.readCandidateFile && [currentSources.prd,currentSources.spec,...currentSources.companions].some(entry=>physicalRebindFile(dir,entry.path)?.sha256 !== entry.sha256)) return {ok:false,code:"CAC-SOURCE-BINDING-MISMATCH"};
++    // C75 AI: a signed ADR draft that materialize-architecture moved to docs/adr/materialized is read from there (only when the draft path itself is absent); the signed digest still binds the bytes.
++    const currentFile = entry => physicalRebindFile(dir,entry.path.startsWith("docs/adr/draft-") && !existsSync(join(dir,entry.path)) ? entry.path.replace(/^docs\/adr\/draft-/u,"docs/adr/materialized/draft-") : entry.path);
++    if (!deps.readCandidateFile && [currentSources.prd,currentSources.spec,...currentSources.companions].some(entry=>currentFile(entry)?.sha256 !== entry.sha256)) return {ok:false,code:"CAC-SOURCE-BINDING-MISMATCH"};
+     const observedAuthority = deps.readState ? current.state.planApproval?.poGateAuthority : checkPoGateAuthority({repoRoot:dir}, deps)?.value;
+     return verifyAcceptedDeliveryContract({envelope,observations:{repositoryFingerprint:observedAuthority?.repositoryFingerprint,manifestPath:id.manifest,submission:current.state.planSubmission,approval:current.state.planApproval,candidate:{commit:candidateAt.commit,tree:candidateAt.tree},receipts,currentSources,policy,policyBinding:envelope.policyBinding,selectedMode}});
+   } catch { return {ok:false,code:"CAC-SOURCE-UNAVAILABLE"}; }
+diff --git a/plugins/pipeline-core/lib/pipeline-state-plan-approval-core.mjs b/plugins/pipeline-core/lib/pipeline-state-plan-approval-core.mjs
+index 0447ab84f..486735b45 100644
+--- a/plugins/pipeline-core/lib/pipeline-state-plan-approval-core.mjs
++++ b/plugins/pipeline-core/lib/pipeline-state-plan-approval-core.mjs
+@@ -391,7 +391,9 @@ export function observeCurrentPlanApprovalForCalibration({rootDir, phaseEntry =
+     const mode = readHumanApprovalMode(root);
+     if (!mode || !["signature","chat"].includes(mode.mode)) return unavailable("CVCT-MODE-UNAVAILABLE");
+     const refs = [physical.ref];
+-    const retain = path => { const read = calibrationApprovalFile(root,path); refs.push(read.ref); return read; };
++    // C75 AI: a signed ADR draft that materialize-architecture moved to docs/adr/materialized is retained (and re-read by the CAS below) at its moved path; only an ABSENT draft path falls back, the signed digest is checked by the readers above.
++    const sourcePath = path => path.startsWith("docs/adr/draft-") && !existsSync(join(root,path)) ? path.replace(/^docs\/adr\/draft-/u,"docs/adr/materialized/draft-") : path;
++    const retain = path => { const read = calibrationApprovalFile(root,sourcePath(path)); refs.push(read.ref); return read; };
+     retain(state.planSubmission.planPath); retain(state.planSubmission.specPath);
+     if (existsSync(join(root,"pipeline.user.yaml"))) retain("pipeline.user.yaml");
+     let approvalBasis;
+diff --git a/plugins/pipeline-core/scripts/commit-pipeline-owned.mjs b/plugins/pipeline-core/scripts/commit-pipeline-owned.mjs
+index f527c9458..79e426947 100644
+--- a/plugins/pipeline-core/scripts/commit-pipeline-owned.mjs
++++ b/plugins/pipeline-core/scripts/commit-pipeline-owned.mjs
+@@ -22,7 +22,7 @@ import { fileURLToPath } from "node:url";
+ import { argumentFindings } from "../lib/argument-findings.mjs";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { courseEvidenceGapText } from "../lib/critic-course-admission.mjs";
+-import { classifyDirtyTree, porcelainPaths } from "../lib/pipeline-owned-files.mjs";
++import { classifyDirtyTree, deletedMovedDrafts, movedDraftTarget, porcelainPaths } from "../lib/pipeline-owned-files.mjs";
+ import { ignoredWriterOutputs } from "../lib/writer-commit-capability.mjs";
+ import { WRITER_COMMIT_SCHEMA, writerCommitMac, writerCommitStoreDir } from "../lib/protected-test-paths.mjs";
+ import { sha256Canonical } from "../lib/review-economy.mjs";
+@@ -122,16 +122,27 @@ export function materializationOutputPaths(root, paths, spawn = spawnSync) {
+         for (const entry of record.entries) if (typeof entry?.path === "string" && /^[a-f0-9]{64}$/u.test(entry.sha256 ?? "")) armed.add(`${entry.path}\0${entry.sha256}`);
+       } catch { /* a record that cannot be read or authenticated grants nothing */ }
+     }
+-    return paths.filter((path) => {
++    const written = paths.filter((path) => {
+       try {
+         const file = join(root, path);
+         const info = lstatSync(file);
+         return info.isFile() && !info.isSymbolicLink() && armed.has(`${path}\0${createHash("sha256").update(readFileSync(file)).digest("hex")}`);
+       } catch { return false; }
+     });
++    // C75 AI (V10): the deleted docs/adr/draft-* of a moved draft (its identical copy in docs/adr/materialized is in `written` above); the closed rule is lib/pipeline-owned-files.mjs deletedMovedDrafts.
++    return [...written, ...deletedMovedDrafts(root, paths.filter((path) => !written.includes(path)), armed, spawn)];
+   } catch { return []; }
+ }
+ 
++/** C75 AI: the commit groups of the materialization output, at most MATERIALIZED_GROUP_MAX paths each; a deleted draft and its materialized copy are one unit and never split across two commits. */
++export function materializedCommitGroups(paths, max = MATERIALIZED_GROUP_MAX) {
++  const units = new Map();
++  for (const path of paths) { const key = path.startsWith("docs/adr/draft-") ? movedDraftTarget(path) : path; units.set(key, [...(units.get(key) ?? []), path]); }
++  const groups = [];
++  for (const unit of units.values()) { const last = groups.at(-1); if (last !== undefined && last.length + unit.length <= max) last.push(...unit); else groups.push([...unit]); }
++  return groups;
++}
++
+ /** The materialization commit: the design-phase trailer (EL-16) that the writer's own printed route names, for at most MATERIALIZED_GROUP_MAX paths per commit (the number the authorship verifier can check). */
+ export function materializationCommitMessage({ agent }) {
+   return "docs(architecture): materialize the approved architecture design\n\n"
+@@ -248,8 +259,8 @@ export function commitPipelineOwned(argv,{ spawn = spawnSync } = {}) {
+     if (refused) return refused;
+   }
+   // C75 F (R-8): the materialization output follows in its own commits of at most MATERIALIZED_GROUP_MAX paths (the design-phase trailer is checkable up to that number).
+-  for (let from = 0; from < materialized.length; from += MATERIALIZED_GROUP_MAX) {
+-    const refused = commitPaths(materialized.slice(from, from + MATERIALIZED_GROUP_MAX), materializationCommitMessage({ agent: parsed.agent }));
++  for (const group of materializedCommitGroups(materialized)) {
++    const refused = commitPaths(group, materializationCommitMessage({ agent: parsed.agent }));
+     if (refused) return { ...refused, ...(commits.length ? { commits } : {}) };
+   }
+   return { status: "committed", owned, commit: commits[commits.length - 1].commit, ...(materialized.length ? { commits } : {}), ...left, ...warnings };
+diff --git a/plugins/pipeline-core/scripts/commit-pipeline-owned.test.mjs b/plugins/pipeline-core/scripts/commit-pipeline-owned.test.mjs
+index 24ede79ae..43cc7f126 100644
+--- a/plugins/pipeline-core/scripts/commit-pipeline-owned.test.mjs
++++ b/plugins/pipeline-core/scripts/commit-pipeline-owned.test.mjs
+@@ -9,7 +9,7 @@ import { symlinkSync } from "node:fs";
+ import { dirname, join } from "node:path";
+ import test from "node:test";
+ import { courseEvidenceGapText, criticCourseRepair, locateCourseEvidenceGap, resolveRegisteredCriticCourseHistory } from "../lib/critic-course-admission.mjs";
+-import { commitPipelineOwned } from "./commit-pipeline-owned.mjs";
++import { commitPipelineOwned, materializedCommitGroups } from "./commit-pipeline-owned.mjs";
+ import { observeCleanCandidate } from "./po-approval-request.mjs";
+ import { cleanTreeRemedy } from "../lib/pipeline-owned-files.mjs";
+ import { sha256Canonical } from "../lib/review-economy.mjs";
+@@ -595,3 +595,37 @@ test("C75 F R-8: more than ten materialized paths are committed in groups of at
+     assert.equal(f.run("status", "--porcelain").trim(), "");
+   } finally { rmSync(f.root, { recursive: true, force: true }); }
+ });
++
++// C75 AI (V10): materialize-architecture moves the signed ADR drafts to docs/adr/materialized. The new copy is an armed file; the DELETED draft is the writer's output only with an identical armed copy and the same bytes at HEAD.
++test("C75 AI V10: a deleted docs/adr/draft-* is committed with its materialized copy only when the armed copy and the HEAD blob are byte-identical; any other deletion stays foreign", () => {
++  const f = addendumRepo();
++  try {
++    f.put("docs/adr/draft-a.md", "# Draft A\n"); f.put("docs/adr/draft-b.md", "# Draft B\n"); f.put("docs/adr/draft-c.md", "# Draft C\n");
++    f.run("add", "--", "docs/adr"); f.run("commit", "-q", "-m", "seed the signed drafts");
++    for (const name of ["a", "b", "c"]) rmSync(join(f.root, `docs/adr/draft-${name}.md`));
++    f.put("docs/adr/materialized/draft-a.md", "# Draft A\n");
++    f.put("docs/adr/materialized/draft-b.md", "# Draft B changed after the commit\n");
++    armMaterialized(f, ["docs/adr/materialized/draft-a.md", "docs/adr/materialized/draft-b.md"]);
++    // a: identical copy armed and identical at HEAD -> admitted; b: the copy differs from HEAD -> its deletion stays foreign; c: no copy -> foreign
++    const refused = commitPipelineOwned(["--root", f.root, "--agent", "--dry-run"]);
++    assert.equal(refused.code, "CPO-FOREIGN-CHANGES", JSON.stringify(refused));
++    assert.deepEqual(refused.others, ["docs/adr/draft-b.md", "docs/adr/draft-c.md"]);
++    f.run("checkout", "--", "docs/adr/draft-b.md", "docs/adr/draft-c.md"); rmSync(join(f.root, "docs/adr/materialized/draft-b.md"));
++    const dry = commitPipelineOwned(["--root", f.root, "--agent", "--dry-run"]);
++    assert.equal(dry.status, "dry-run", JSON.stringify(dry));
++    assert.deepEqual(dry.materialized, ["docs/adr/draft-a.md", "docs/adr/materialized/draft-a.md"]);
++    const done = commitPipelineOwned(["--root", f.root, "--agent"]);
++    assert.equal(done.status, "committed", JSON.stringify(done));
++    assert.deepEqual(f.run("show", "--name-status", "--no-renames", "--format=", "HEAD").trim().split("\n").sort(), ["A\tdocs/adr/materialized/draft-a.md", "D\tdocs/adr/draft-a.md"]);
++    assert.equal(f.run("status", "--porcelain").trim(), "");
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
++test("C75 AI V10: the materialization commit groups keep a deleted draft and its materialized copy in one commit (at most ten paths per commit)", () => {
++  const pairs = Array.from({ length: 4 }, (_, i) => [`docs/adr/draft-p${i}.json`, `docs/adr/materialized/draft-p${i}.json`]).flat();
++  const paths = [...Array.from({ length: 7 }, (_, i) => `architecture/a-${i}.json`), ...pairs.sort(), ...Array.from({ length: 2 }, (_, i) => `project/z-${i}.json`)].sort();
++  const groups = materializedCommitGroups(paths);
++  assert.deepEqual(groups.flat().sort(), paths);
++  assert(groups.every((group) => group.length <= 10));
++  for (let i = 0; i < 4; i += 1) assert.equal(groups.filter((group) => group.includes(`docs/adr/draft-p${i}.json`) || group.includes(`docs/adr/materialized/draft-p${i}.json`)).length, 1, `pair ${i} is in one commit`);
++});

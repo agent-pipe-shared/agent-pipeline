@@ -9,12 +9,12 @@
 // C20 G20-30 (AC-108): the agent's own bounded wait for the PO's signature. A signing step names the exact proof path; after the PO
 // runs the one signing command the agent runs this, and it returns as soon as that file exists as a well-formed signed proof, so the
 // PO is never asked to "tell me when you have signed". Read-only: it observes one file, never verifies a signature (the import step
-// does that), never prints the file. Every result carries `openForPo` (C66-TI T10): one summary line, this wait's own deadline in local time first, then (C67-TI2, read-only, no lock, at most 5) a pending push challenge and a presented unsigned design approval request from the State; an unreadable State keeps the one-deadline sentence. Prints one JSON `pipeline.signed-proof-wait.v1`. Exit 0: proof-present, or awaiting-signature (code PROOF-WAIT-TIMEOUT: the PO has not signed yet, `repair` carries the identical wait to run again). Exit 2: refused, with a
+// does that), never prints the file. Every result carries `openForPo` (C66-TI T10): one summary line, this wait's own deadline in local time first, then (C67-TI2, read-only, no lock, at most 5) a pending push challenge and a presented unsigned design approval request from the State; an unreadable State keeps the one-deadline sentence. Prints one JSON `pipeline.signed-proof-wait.v1`. Exit 0: proof-present, or awaiting-signature (code PROOF-WAIT-TIMEOUT: the PO has not signed yet; C75 D (R-4): polling ends after this one timeout, `repair` says in one sentence that the step waits for the signature and the next session or turn checks the proof itself with the inspect readback, and `signAndWaitPair` keeps the identical wait). Exit 2: refused, with a
 // typed code (PROOF-WAIT-ARGS | PROOF-WAIT-ROOT | PROOF-WAIT-INVALID | PROOF-WAIT-STALE) and the one recovery in `repair`.
 import { realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
-import { commandText, isProofSubjectSha256, normalizeProofReference, signCommandForProof, PROOF_WAIT_DEFAULT_SECONDS, PROOF_WAIT_MAX_SECONDS, PROOF_WAIT_SCHEMA, waitForSignedProof } from "../lib/signed-proof-wait.mjs";
+import { commandText, isProofSubjectSha256, normalizeProofReference, signCommandForProof, PROOF_WAIT_DEFAULT_SECONDS, PROOF_WAIT_MAX_SECONDS, PROOF_WAIT_SCHEMA, waitForSignedProof, win32ApostropheNotice } from "../lib/signed-proof-wait.mjs";
 
 function parse(argv) {
   const flags = {};
@@ -50,7 +50,7 @@ export function runProofWait(argv, out = (line) => process.stdout.write(line), d
   const { notice = (line) => process.stderr.write(`${line}\n`), ...waitDeps } = deps;
   try {
     const sign = signCommandForProof(root, normalizeProofReference(parsed.flags.proof));
-    if (sign !== null) notice(`proof-wait: the PO signs ${parsed.flags.proof} with this one command in their own terminal: ${commandText(sign)}`);
+    if (sign !== null) notice(`proof-wait: the PO signs ${parsed.flags.proof} with this one command in their own terminal: ${commandText(sign)}${win32ApostropheNotice([sign]) === null ? "" : ` (${win32ApostropheNotice([sign])})`}`);
   } catch { /* an unusable reference is refused by the wait itself, with its own repair */ }
   const result = waitForSignedProof({ root, proof: parsed.flags.proof, timeoutSeconds: parsed.flags.timeout, subjectSha256: parsed.flags.subject ?? null, ...waitDeps });
   // C72 W3-E2 (B10): a timeout is no failure, the PO has not signed yet; only a real refusal (stale, invalid, bad arguments, bad root) exits 2.

@@ -664,6 +664,20 @@ const C73_REL_PATH = (value) => typeof value === "string" && value.length > 0 &&
 const C73_IDENT = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/u;
 const C73_LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 
+/**
+ * C75 W: `audit-bundle.mjs export --root <root> --to <store>` and `audit-bundle.mjs readback --root <root> --from <store>` (the run audit manifest's evidence store). Exactly the two flags of the verb, this root,
+ * and a store that is an absolute path with no dot segment, no backslash and no control character and that is neither the root nor inside it (the script re-checks the physical path, symlinks included).
+ */
+export function sanctionedAuditBundleRunStoreArgs(args, root) {
+  const flag = args[0] === "export" ? "--to" : args[0] === "readback" ? "--from" : null;
+  if (flag === null) return false;
+  const flags = readFlagsStrict(args, 1, { valued: ["--root", flag], switches: [] });
+  const store = flags?.values.get(flag);
+  return flags !== null && flags.values.size === 2 && flags.values.get("--root") === root && typeof store === "string" && store.length <= 400 && /^(?:\/|[A-Za-z]:\/)/u.test(store)
+    && !/[\u0000-\u001f\u007f\\]/u.test(store) && !store.split("/").some((part, index) => part === "." || part === ".." || (part === "" && index > 0 && index < store.split("/").length - 1))
+    && store !== root && !store.startsWith(`${root}/`) && !store.startsWith(`${root}\\`);
+}
+
 /** `usage-ledger.mjs --run --root <root> [--runner claude|codex|antigravity] [--json]` (G9a run mode, read-only). */
 export function sanctionedUsageLedgerRunArgs(args, root) {
   const flags = readFlagsStrict(args, 0, { valued: ["--root", "--runner"], switches: ["--run", "--json"] });
@@ -672,7 +686,7 @@ export function sanctionedUsageLedgerRunArgs(args, root) {
 
 /**
  * `prepare-dispatch.mjs wave --root <root> --dir scratch/<dir> [--no-goldfish-running]` and
- * `prepare-dispatch.mjs critic-round prepare ... --delta --delta-input <path> [--commit] [--confirm-full-round] --label <name> -- <check>`.
+ * `prepare-dispatch.mjs critic-round prepare ... --delta --delta-input <path> [--commit] [--confirm-full-round] --label <name> -- <check>`, and (C75 P) the plain full round with `--confirm-full-round`.
  * Returns false for every other verb, so the caller falls through to the design-review shape.
  */
 export function sanctionedPrepareDispatchRoundArgs(args, root) {
@@ -682,7 +696,8 @@ export function sanctionedPrepareDispatchRoundArgs(args, root) {
   }
   if (args[0] !== "critic-round" || args[1] !== "prepare") return false;
   const split = args.indexOf("--");
-  if (split < 0) return false;
+  // C75 P R-1: the plain full round (no --delta, no check command) is admitted only with --confirm-full-round, the form C75 B prints.
+  if (split < 0) return sanctionedPlainFullRoundArgs(args, root);
   const check = args.slice(split + 1);
   // The check is run by the delta driver: `node` and plain repository-relative words only (no inline code, no absolute or parent path, no shell metacharacter).
   if (check.length < 2 || check.length > 16 || check[0] !== "node" || ["-e", "-p", "--eval", "--print"].includes(check[1])) return false;
@@ -697,8 +712,35 @@ export function sanctionedPrepareDispatchRoundArgs(args, root) {
   if (flags === null || !flags.switches.has("--delta") || flags.values.get("--root") !== root) return false;
   const { values } = flags;
   return ["--spec", "--base", "--candidate", "--delta-input", "--label"].every((flag) => values.has(flag))
-    && C73_REL_PATH(values.get("--spec")) && C73_REL_PATH(values.get("--delta-input")) && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/u.test(values.get("--base")) && !values.get("--base").includes("..")
-    && /^[a-f0-9]{40,64}$/u.test(values.get("--candidate")) && C73_LABEL.test(values.get("--label"))
+    && C73_REL_PATH(values.get("--delta-input")) && C73_LABEL.test(values.get("--label")) && roundRangeAndRouteOk(values);
+}
+
+/** The range and route flags both round shapes share: spec, base, candidate (full commit id), and the optional route identity and effort. */
+function roundRangeAndRouteOk(values) {
+  return C73_REL_PATH(values.get("--spec")) && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/u.test(values.get("--base")) && !values.get("--base").includes("..")
+    && /^[a-f0-9]{40,64}$/u.test(values.get("--candidate"))
     && ["--model-id", "--session-label", "--agent-type", "--route-id", "--adapter", "--provider"].every((flag) => !values.has(flag) || C73_IDENT.test(values.get(flag)))
     && (!values.has("--effort") || ["low", "medium", "high", "xhigh", "max"].includes(values.get("--effort")));
+}
+
+/**
+ * C75 P R-1 (PO tile: attempt 2 replaces attempt 1): `prepare-dispatch.mjs critic-round prepare --root <root> --spec <spec> --base <ref> --candidate <full commit id> --model-id <id> --effort <effort> [route flags] --confirm-full-round`,
+ * the plain full round C75 B prints for SCF-PARTIAL-ROUND-FULL-REPEAT. No --delta, --delta-input, --commit, --label or check command, and no evidence or guardrail flag: those belong to other shapes.
+ */
+function sanctionedPlainFullRoundArgs(args, root) {
+  const flags = readFlagsStrict(args, 2, {
+    valued: ["--root", "--spec", "--base", "--candidate", "--model-id", "--effort", "--session-label", "--agent-type", "--route-id", "--adapter", "--provider"],
+    switches: ["--confirm-full-round"],
+  });
+  if (flags === null || !flags.switches.has("--confirm-full-round") || flags.values.get("--root") !== root) return false;
+  const { values } = flags;
+  return ["--spec", "--base", "--candidate", "--model-id", "--effort"].every((flag) => values.has(flag)) && roundRangeAndRouteOk(values);
+}
+
+/** C75 P R-13 (PO tile: batch triage): `security-scan.mjs --record-triage-file scratch/<list>.json [--root <root>]`, the form C75 K prints; the other flags of the scan and of `--record-triage` stay refused. */
+export function sanctionedSecurityScanTriageFileArgs(args, root) {
+  const flags = readFlagsStrict(args, 0, { valued: ["--record-triage-file", "--root"], switches: [] });
+  if (flags === null || !flags.values.has("--record-triage-file") || (flags.values.has("--root") && flags.values.get("--root") !== root)) return false;
+  const file = flags.values.get("--record-triage-file");
+  return C73_REL_PATH(file) && file.startsWith("scratch/") && file.endsWith(".json");
 }

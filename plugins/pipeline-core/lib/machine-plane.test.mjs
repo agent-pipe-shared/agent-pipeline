@@ -13,6 +13,7 @@
  */
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
@@ -483,4 +484,30 @@ test("resolveLocalOperatorKeyAnchor: a fully valid two-hop chain resolves the ke
     rmSync(home, { recursive: true, force: true });
     rmSync(keyDirectory, { recursive: true, force: true });
   }
+});
+
+// C75 AK2 (PO tile 2026-12-03; closest accepted criterion AC-264): the optional `auditStore` key is the machine's independent evidence store for the run audit manifest. Written before the change.
+test("C75 AK2: the optional auditStore key accepts null and an absolute directory outside any repository, and refuses a relative, a dot-segment, a control-character, a non-string and an in-repository path", () => {
+  const outside = join(tmpdir(), "ak2-evidence-store");
+  assert.deepEqual(validateMachinePlane(validPlane({ auditStore: outside })), { ok: true });
+  assert.deepEqual(validateMachinePlane(validPlane({ auditStore: null })), { ok: true });
+  assert.deepEqual(validateMachinePlane(validPlane()), { ok: true }, "a plane without the key stays valid");
+  for (const bad of ["relative/store", "", `${outside}/../x`, `${outside}\nx`, 7, [outside], join(SCRATCH_ROOT, "ak2-store"), SCRATCH_ROOT]) {
+    assert.deepEqual(validateMachinePlane(validPlane({ auditStore: bad })), { ok: false, code: "MP-AUDIT-STORE", detail: "auditStore" }, String(bad));
+  }
+});
+
+test("C75 AK2: a stored auditStore reads back valid, and an invalid stored value makes the plane invalid (never a throw)", () => {
+  const { home, target } = homeFixture();
+  try {
+    mkdirSync(join(target, ".."), { recursive: true });
+    writeFileSync(target, `${JSON.stringify(validPlane({ auditStore: join(tmpdir(), "ak2-evidence-store") }), null, 2)}\n`);
+    const read = readMachinePlane({ homedirFn: () => home });
+    assert.equal(read.status, "valid"); assert.equal(read.plane.auditStore, join(tmpdir(), "ak2-evidence-store"));
+    // C75 AK2 follow-up (coordinator): the signing path's read-only copy accepts and refuses the same file.
+    assert.equal(readHumanApprovalMachinePlane({ homedirFn: () => home }).status, "valid", "the read-only copy used by the signing path accepts a plane with auditStore");
+    writeFileSync(target, `${JSON.stringify(validPlane({ auditStore: "relative/store" }), null, 2)}\n`);
+    assert.deepEqual(readMachinePlane({ homedirFn: () => home }), { status: "invalid", plane: null, code: "MP-AUDIT-STORE", detail: "auditStore" });
+    assert.equal(readHumanApprovalMachinePlane({ homedirFn: () => home }).status, "invalid", "the read-only copy refuses the same invalid auditStore");
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });

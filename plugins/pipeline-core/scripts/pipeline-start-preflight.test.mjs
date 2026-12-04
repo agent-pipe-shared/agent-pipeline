@@ -3092,6 +3092,12 @@ test("X4-P4: only a fallback or untested route prints a notice; the printed pref
   assert.equal(preflightModule.criticRouteNotice({ status: "fallback", line: "Critic route (codex): NOT isolated" }), "Critic route (codex): NOT isolated");
   assert.equal(preflightModule.criticRouteNotice({ status: "untested", line: "Critic route (codex): untested" }), "Critic route (codex): untested");
   assert.equal(preflightModule.criticRouteNotice(undefined), "");
+  // C75 L2 R-16: the browser capability is one visible line before design decisions, ready or not; nothing is printed when it was not observed.
+  assert.equal(preflightModule.browserCapabilityNotice(undefined), "");
+  assert.equal(preflightModule.browserCapabilityNotice({ state: "ready", code: "ready" }), "Browser capability: ready.");
+  const notReady = preflightModule.browserCapabilityNotice({ state: "unavailable", code: "BEV-NO-RUNNER", notice: "Browser evidence is unavailable here." });
+  assert.match(notReady, /^Browser capability: unavailable \(BEV-NO-RUNNER\)\. Browser evidence is unavailable here\./u);
+  assert.match(notReady, /open item/u, "a browser product's device/browser check is then a named open item");
   const source = readFileSync(new URL("./pipeline-start-preflight.mjs", import.meta.url), "utf8");
   assert.match(source, /options\?\.criticRoute === undefined \? \{\} : \{ criticRoute: options\.criticRoute \}/u, "main carries the status beside the typed result");
   assert.match(source, /observeCriticRouteAtStart\(/u, "the process entry observes it");
@@ -3141,6 +3147,17 @@ test("C70-T-2: only a governed Elephant or role-less bootstrap reads the browser
   assert.equal(calls.length, 0);
   const ready = preflightModule.observeBrowserCapabilityForEntry(undefined, options);
   assert.deepEqual([ready.state, Object.hasOwn(ready, "notice")], ["ready", false]);
+});
+
+// C75 AF V4 (AC-264 is the closest existing accepted criterion): the bootstrap answer carries the compact grammar card once, beside the typed result, for a session that may run the full grammar.
+test("C75 AF V4 a ready or soft-refresh bootstrap answer carries the grammar card; every other status carries none; main spreads it beside the result", async () => {
+  assert.equal(typeof preflightModule.grammarCardField, "function", "the field producer is exported");
+  const core = await import("../lib/grammar-denials-core.mjs");
+  for (const status of ["ready", "plugin-refresh-required"]) assert.deepEqual(preflightModule.grammarCardField(status), { grammarCard: core.GRAMMAR_CARD }, status);
+  for (const status of ["plugin-identity-unavailable", "hook-refresh-required", "pipeline-governance-inactive", undefined]) assert.deepEqual(preflightModule.grammarCardField(status), {}, String(status));
+  assert.ok(core.GRAMMAR_CARD.length <= 12);
+  const source = readFileSync(new URL("./pipeline-start-preflight.mjs", import.meta.url), "utf8");
+  assert.match(source, /\.\.\.grammarCardField\(result\.status\)/u, "main puts the card into the printed envelope");
 });
 
 test("C70-T-3: main carries browserCapability beside the typed result, the entry observes it, and the exit code never reads it", () => {

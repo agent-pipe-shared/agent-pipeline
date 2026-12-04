@@ -1,0 +1,45 @@
+{
+  "id": "C75-AM-A-HOST-COMMIT-THAT-DOES-NOT-LAND-NAMES-ITS-CAUSE-AND-RETRIES-A-LOCKED-INDEX-ONCE",
+  "wave": "c75",
+  "slug": "am-a-host-commit-that-does-not-land-names-its-cause-and-retries-a-locked-index-once",
+  "title": "C75 AM (PO tile 2026-12-03 evening, Claude 070_15 V7 follow-up): a Goldfish host commit that does not land names its cause, paths and sibling, and retries a locked index briefly",
+  "goal": "PO tile 2026-12-03: build the diagnostic for NATIVE-HOST-COMMIT-DRIFT in C75, plus a short bounded retry on a locked index. The real fix follows after the next Windows greenfield.\n\nThe finding (Claude Windows greenfield 070_15): four times the native Goldfish host commit did not land, and the Elephant committed the results itself with `Commit-Act: orchestrator` (one commit text: 'The host commit of this dispatch did not land', code NATIVE-HOST-COMMIT-DRIFT). Five Goldfish ran in parallel. C75 AH (in your clone, notes in the held patches) inferred the cause without tracing it: a sibling's in-flight host commit left the index staged, or HEAD moved in a non-disjoint way. The decision lives in lib/agy-host-commit-admission.mjs (~277-281: head-moved and drift checks) and its consumer: lib/native-goldfish-host-state-part-2.mjs and the finalizer. Trace where NATIVE-HOST-COMMIT-DRIFT is produced.\n\nBuild:\n(1) A drift record. When the host commit refuses or skips with drift, it writes the cause into the stop-failure or drift record that goldfish-host-commit-recover.mjs plan already reads, as one closed field set:\n- cause class: index-locked, index-staged-foreign, head-moved-overlapping, head-moved-disjoint-but-refused, worktree-foreign-change, or unknown;\n- the paths involved (repository-relative, at most 20);\n- the sibling dispatch id when a pending host state of another running dispatch owns the foreign staged paths or the moved HEAD (read the pending-state store the host already keeps);\n- HEAD expected and observed;\n- the attempt count.\nThe plan output prints this cause line first.\n(2) A bounded retry. When the cause is index-locked (index.lock present) or index-staged-foreign by a sibling whose own host commit is in flight, retry the host commit with jittered waits. The total stays under the existing stop deadline, and the bound is at most 3 attempts or about 5 s. Each attempt is recorded. No other cause is retried.\n(3) The recover route's message names the cause class and, for a sibling cause, says to wait for that sibling's stop and rerun wait-host-commit, before recover apply.\n\nCases (RED first, injected git and state as the existing native-goldfish-host-state tests do):\n- an index.lock that clears on attempt 2 commits;\n- a lock that stays gives a drift record with index-locked and 3 attempts;\n- a foreign staged path owned by a sibling's pending state names that sibling;\n- head-moved-overlapping is not retried and is named;\n- recover plan prints the cause line.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-am",
+  "base": "d37859b2cfd0dad32839318503920804eb028bdf",
+  "agentType": "goldfish-deep",
+  "modelWhy": "deep tier: class-high risk (Goldfish host commit and authorship path) with design latitude on the cause classes",
+  "write": [
+    "plugins/pipeline-core/lib/agy-host-commit-admission.mjs and its test",
+    "plugins/pipeline-core/lib/native-goldfish-host-state.mjs, native-goldfish-host-state-part-2.mjs, part-3.mjs (drift record and retry only; part-1 only for the retry call site) and their existing tests",
+    "plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs (if the drift decision lives there) and its test",
+    "plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs (print the cause line) and its test"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c75-ah-parallel-dispatch-on-windows-survives-a-busy-authority-registry-and-the-host-commit-lands.notes.md (read only)",
+    "plugins/pipeline-core/lib/agy-host-commit-admission.mjs (~260-300)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: the whole C75 chain incl. AA-AD, AF-AJ (AH changed native-goldfish-host-state-part-1.mjs retryWhileSessionAuthorityLockHeld) and the coordinator commits.",
+    "Other dispatches run at the same time in their own clones: AE (guard read scope), AI (ADR draft move), AK (audit store setting), AL (session-authority registry memo), AN (onboarding ready gate). Do not touch their files.",
+    "Several native-goldfish-host-state parts are kernel paths: keep lib/guard-maintenance-window-kernel-closure.test.mjs green; create no new module.",
+    "Every production file stays at or below 1000 lines (part-1 is at 975).",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> --test-timeout=120000 <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with the Bash timeout 600000 ms; never edit while a suite runs; never poll background output.",
+    "A node:test suite whose case list grows needs its case-completion row; the coordinator refreshes the rows after integration, so name each new case in the notes.",
+    "The held patch is saved against the clone base with save-patch and the check-root argument scratch/clones/c75b; its check test applies it to scratch/clones/c75b (the chain clone), not to the real HEAD."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-am --test-timeout=120000 plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-am --test-timeout=120000 plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never commit foreign staged paths or unstage a sibling's paths.",
+    "Never retry a head-moved-overlapping or worktree-foreign-change cause.",
+    "Never let the retry exceed the stop deadline; never claim a Windows proof."
+  ],
+  "stops": [
+    "A needed change lies in a file outside this write scope: name file, line and change in the notes, deliver the rest and hand back outcome succeeded."
+  ],
+  "budgetRationale": "trace the drift producer, one closed cause record, one bounded retry, recover message, five injected cases",
+  "estimatedToolCalls": 160
+}

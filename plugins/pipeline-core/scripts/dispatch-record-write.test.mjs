@@ -399,6 +399,11 @@ check("Critic addendum writer rejects drift and cannot overwrite an occupied tar
 });
 
 check("public writer cannot publish authored Claude/Codex v4 without the private native host path", () => {
+  // C75 N2 (R-17 follow-up): the record writer only inspects the Codex pending state; since C75 M1 the default read may wait for the lock and late-bind a lost association, so every call here is bind-free.
+  const coreSource = readFileSync(new URL("../lib/dispatch-record-write-core.mjs", import.meta.url), "utf8");
+  const codexReads = coreSource.match(/readNativeCodexPending\(\{[^;]*?\}\)(?=\s*[:;])/gu) ?? [];
+  assert.equal(codexReads.length, 2, "the two Codex pending reads of the record writer");
+  assert.ok(codexReads.every((call) => /resolveLostAssociation: false/u.test(call)), "an inspect-only Codex pending read never binds a lost association");
   const report = { text: "Native return was delivered.", changedFiles: ["src/native.mjs"] };
   const value = record({
     schema: "pipeline.dispatch-record.v4", taskId: "NATIVE-PUBLIC-1", runner: "codex",
@@ -946,6 +951,14 @@ check("C70-S2 --root is an exact alias of --repo-root: same result, same validat
 const omRecord = (model, sliceId = "NVA-ATT-1") => ({ sliceId, ...(model === null ? {} : { observedModel: { model, observedAt: "2026-11-30T00:00:00.000Z" } }) });
 const omRun = (records, { model = "flash", runner = "antigravity" } = {}) => { const root = cliFixture({ briefing: briefingBody({ runner, model, effort: "medium" }) }); let reads = 0;
   try { const target = runCli(root, { ...gitReaders(), readChildWorktreeRecords: () => { reads += 1; if (records instanceof Error) throw records; return records; } }).target; return { persisted: JSON.parse(readFileSync(join(root, target))), reads }; } finally { rmSync(root, { recursive: true, force: true }); } };
+const OM_CONV = "11111111-1111-4111-8111-111111111111";
+const omTranscriptRun = (models, hostRecords = [], request = { childConversationId: OM_CONV }, { runner = "antigravity", model = "flash" } = {}) => {
+  const root = cliFixture({ briefing: briefingBody({ runner, model, effort: "medium" }), request });
+  try {
+    const receipt = runCli(root, { ...gitReaders(), readChildWorktreeRecords: () => hostRecords, readConversationTranscriptRecords: () => models.map((name, index) => ({ step_index: index, type: "PLANNER_RESPONSE", ...(name === null ? {} : { model: name }) })) });
+    return { receipt, persisted: JSON.parse(readFileSync(join(root, receipt.target))) };
+  } finally { rmSync(root, { recursive: true, force: true }); }
+};
 check("W6-OM attested CLI: exactly one host record of this dispatch with an observed model makes the record say observed; a mismatch is recorded as-is with a typed note", () => {
   const same = omRun([omRecord("gemini-4-neon-tiered-high")]).persisted;
   assert.deepEqual([same.attestation.modelAssurance, same.attestation.observedModel, same.model, same.log.length], ["observed", "gemini-4-neon-tiered-high", "flash", 1]);
@@ -953,6 +966,17 @@ check("W6-OM attested CLI: exactly one host record of this dispatch with an obse
   const other = omRun([omRecord("gemini-4-carbon-high")]).persisted;
   assert.deepEqual([other.attestation.modelAssurance, other.model], ["observed", "flash"], "recorded as-is: nothing corrected, nothing refused");
   assert.deepEqual(other.log[1], { phase: "model-observation", toolUseCount: 0, note: "model-mismatch;declared:flash;observed:gemini-4-carbon-high" });
+  // C75-C (R-2, AC-264 closest criterion): without a host record the child's own brain transcript (the step shape usage-ledger-core's step reader reads: `model` on PLANNER_RESPONSE) is the
+  // observation, named by `observedConversationId`; a drift is a visible, non-blocking warning on the receipt and the same `model-observation` note.
+  const viaTranscript = omTranscriptRun(["gemini-4-carbon-high", "gemini-4-carbon-high"]);
+  assert.deepEqual([viaTranscript.persisted.attestation.modelAssurance, viaTranscript.persisted.attestation.observedModel, viaTranscript.persisted.attestation.observedConversationId, viaTranscript.persisted.model], ["observed", "gemini-4-carbon-high", OM_CONV, "flash"]);
+  assert.equal(viaTranscript.persisted.log[1].note, "model-mismatch;declared:flash;observed:gemini-4-carbon-high");
+  assert.deepEqual([viaTranscript.receipt.modelDrift.blocking, viaTranscript.receipt.modelDrift.declared, viaTranscript.receipt.modelDrift.observed], [false, "flash", "gemini-4-carbon-high"]);
+  assert.match(viaTranscript.receipt.modelDrift.text, /^MODEL-DRIFT: declared flash, observed gemini-4-carbon-high;/u);
+  const noDrift = omTranscriptRun(["gemini-4-neon-tiered-high"]);
+  assert.deepEqual([noDrift.persisted.attestation.modelAssurance, Object.hasOwn(noDrift.receipt, "modelDrift")], ["observed", false]);
+  const hostWins = omTranscriptRun(["gemini-4-carbon-high"], [omRecord("gemini-4-neon-tiered-high")]);
+  assert.deepEqual([hostWins.persisted.attestation.observedModel, Object.hasOwn(hostWins.persisted.attestation, "observedConversationId")], ["gemini-4-neon-tiered-high", false], "a host record is the stronger source");
 });
 check("W6-OM attested CLI: no record, an unobserved record, two records, another dispatch's record, an unreadable store and a non-antigravity runner all stay declared-unobserved", () => {
   for (const records of [[], [omRecord(null)], [omRecord("gemini-4-neon-high"), omRecord(null)], [omRecord("gemini-4-neon-high", "OTHER-1")], new Error("unreadable")]) {
@@ -961,12 +985,24 @@ check("W6-OM attested CLI: no record, an unobserved record, two records, another
   }
   const codex = omRun([omRecord("gemini-4-neon-high")], { runner: "codex", model: "gpt-5.5" });
   assert.deepEqual([codex.persisted.attestation.modelAssurance, codex.reads], ["declared-unobserved", 0], "a runner whose host exposes no observation never reads the store");
+  // C75-C: a transcript that records no model, several models, or a request without (or with a malformed) conversation id leaves the label; a conversation id for another runner is refused.
+  for (const [models, request] of [[[null, null], undefined], [["gemini-4-neon-high", "gemini-4-carbon-high"], undefined], [["gemini-4-neon-high"], {}], [["gemini-4-neon-high"], { childConversationId: "not-a-conversation" }]]) {
+    const { persisted } = omTranscriptRun(models, [], request);
+    assert.deepEqual([persisted.attestation.modelAssurance, Object.hasOwn(persisted.attestation, "observedModel"), Object.hasOwn(persisted.attestation, "observedConversationId")], ["declared-unobserved", false, false], JSON.stringify([models, request]));
+  }
+  refusedWith("attested-request-shape", () => omTranscriptRun(["gemini-4-neon-high"], [], { childConversationId: OM_CONV }, { runner: "codex", model: "gpt-5.5" }));
 });
 check("W6-OM writer: a claimed observed is accepted only when exactly one host record of the task carries that very model", () => {
   const claim = attestedRecord({ runner: "antigravity", model: "flash", attestation: { ...attestedRecord().attestation, modelAssurance: "observed", observedModel: "gemini-4-neon-high" } });
   const write = (records) => { const root = attestedRoot(); try { return writeOrchestratorAttestedDispatchRecord({ repoRoot: root, target: "evidence/dispatch-record-NVA-ATT-1.json", record: claim }, { ...gitReaders(), readChildWorktreeRecords: () => records }); } finally { rmSync(root, { recursive: true, force: true }); } };
   assert.equal(write([omRecord("gemini-4-neon-high")]).taskId, "NVA-ATT-1");
   for (const records of [[], [omRecord(null)], [omRecord("gemini-4-neon-low")], [omRecord("gemini-4-neon-high"), omRecord("gemini-4-neon-high")], [omRecord("gemini-4-neon-high", "OTHER-1")]]) refusedWith("record-observed-model", () => write(records));
+  // C75-C: a claim that names its conversation is re-derived from that conversation's own transcript, never from the store; a record that names a conversation without an observed model is malformed.
+  const fromTranscript = attestedRecord({ runner: "antigravity", model: "flash", attestation: { ...attestedRecord().attestation, modelAssurance: "observed", observedModel: "gemini-4-neon-high", observedConversationId: OM_CONV } });
+  const writeVia = (rows, record = fromTranscript) => { const root = attestedRoot(); try { return writeOrchestratorAttestedDispatchRecord({ repoRoot: root, target: "evidence/dispatch-record-NVA-ATT-1.json", record }, { ...gitReaders(), readChildWorktreeRecords: () => [omRecord("gemini-4-neon-high")], readConversationTranscriptRecords: () => rows }); } finally { rmSync(root, { recursive: true, force: true }); } };
+  assert.equal(writeVia([{ type: "PLANNER_RESPONSE", model: "gemini-4-neon-high" }]).taskId, "NVA-ATT-1");
+  for (const rows of [[], [{ type: "PLANNER_RESPONSE", model: "gemini-4-neon-low" }], [{ type: "PLANNER_RESPONSE", model: "gemini-4-neon-high" }, { type: "PLANNER_RESPONSE", model: "gemini-4-carbon-high" }]]) refusedWith("record-observed-model", () => writeVia(rows));
+  refusedWith("record-attestation", () => writeVia([], attestedRecord({ runner: "antigravity", model: "flash", attestation: { ...attestedRecord().attestation, modelAssurance: "declared-unobserved", observedConversationId: OM_CONV } })));
 });
 
 // QG-04: 46 -> 47 (a Claude record on a configured route), 47 -> 48 (C70-S2: the --root alias), 48 -> 51 (C72 W6-OM: three cases); the corpus is otherwise unchanged.

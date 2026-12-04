@@ -11,7 +11,8 @@ import { consumeHumanGuardOverride, humanGuardRouteUnavailableReason, recordHuma
 import { denialsDeclareNoOverride } from "../human-guard-override-c34-2-core.mjs";
 import { readHumanApprovalMode } from "../critical-human-proof-policy.mjs";
 import { readAuthoritySeal } from "../authority-seal-reader.mjs";
-import { AUTHORITY_RESTORE_SCRIPT, CONTROLLING_NON_READY_STATUSES, INTAKE_LIFECYCLE_STATUSES, PARTIAL_LIFECYCLE_INCIDENT_REPORT_PATH, PARTIAL_LIFECYCLE_SCRATCH_DIR, PLUGIN_ROOT } from "./constants.mjs";
+import { AUTHORITY_RESTORE_SCRIPT, CONTROLLING_NON_READY_STATUSES, INTAKE_LIFECYCLE_STATUSES, PARTIAL_LIFECYCLE_INCIDENT_REPORT_PATH, PARTIAL_LIFECYCLE_SCRATCH_DIR, PIPELINE_STATE_SCRIPT, PLUGIN_ROOT } from "./constants.mjs";
+import { LEGACY_STATE_BLANK_REPAIR_COMMAND } from "../project-authority-read.mjs";
 import { GRAMMAR_DENIAL_GUIDANCE, GRAMMAR_DENIAL_REMEDY, GRAMMAR_DENIAL_REMEDY_SHORT, READ_COMMAND_UNSUPPORTED_CODE, READ_COMMAND_UNSUPPORTED_GUIDANCE, READ_COMMAND_UNSUPPORTED_NOTE, READ_CREDENTIAL_TARGET_CODE, READ_CREDENTIAL_TARGET_GUIDANCE, READ_CREDENTIAL_TARGET_REMEDY, READ_SCOPE_DENIAL_CODE, READ_SCOPE_DENIAL_GUIDANCE, READ_SCOPE_DENIAL_REMEDY } from "./grammar-denials.mjs";
 import { CROSS_REPO_DENIAL_CODE, verdict } from "./verdict.mjs";
 import { REOPEN_DESIGN_PO_STEP, SPEC_ADDENDUM_INSTEAD } from "../reopen-design-po-step.mjs";
@@ -19,7 +20,7 @@ import { REOPEN_DESIGN_PO_STEP, SPEC_ADDENDUM_INSTEAD } from "../reopen-design-p
 export function blocked(
   code = "GUARD-LIFECYCLE-NOT-READY", lifecycleStatus = null, retryActions = [], overrideGuidance = "", rejectedElement = null,
   remediation = null, nearMissHint = null, observationInvalid = false, firstOccurrenceThisSession = true,
-  sessionCapabilityFailurePhase = null,
+  sessionCapabilityFailurePhase = null, outsideReadCause = null,
 ) {
   const typedLifecycleStatus = code === "GUARD-LIFECYCLE-NOT-READY"
     && CONTROLLING_NON_READY_STATUSES.has(lifecycleStatus)
@@ -47,8 +48,14 @@ export function blocked(
     // had a short form pre-restoration and keeps its full, three-line true remedy every time --
     // only the three grammar codes (GUARD-PARSE-UNSUPPORTED / GUARD-OPERATOR-UNAPPROVED /
     // GUARD-REDIRECT-UNAPPROVED) trim on repeat.
+    // C75 AE (V12): when the TARGET is what is refused (a credential, a system path, a glob-character or missing name), the native Read tool refuses it too, so the generic closing lines
+    // that name that tool as the alternative are replaced by lines that name only routes the guard admits for it.
     const remedyLines = readScope
-      ? READ_SCOPE_DENIAL_REMEDY
+      ? (outsideReadCause === null ? READ_SCOPE_DENIAL_REMEDY : [
+        ...READ_SCOPE_DENIAL_REMEDY.slice(0, 3),
+        `This refusal is intended, not a fault of the command: the target is what is refused (${outsideReadCause}), so every read tool refuses the same path and no read route outside the project root is offered for it.`,
+        "A read needs no human override and none is offered. Admitted instead: shell reads of files inside the project root and of the Pipeline plugin's own files.",
+      ])
       : readCredential
         ? READ_CREDENTIAL_TARGET_REMEDY
         : readUnsupported
@@ -282,12 +289,15 @@ export function externalRestartOnly() {
   );
 }
 
-export function protectedStateWriterOnly() {
+// `shellHit` ({ path }) is set by the shell lane (state-path-shell-write.mjs, C75 AA): the same message, plus the sanctioned writer by name and the one repair of an empty legacy file.
+export function protectedStateWriterOnly(shellHit = null) {
   return verdict(
     2,
     "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): "
       + "Pipeline State is writer-owned and must not be edited directly.\n"
-      + "Use the exact sanctioned State or digest-bound lifecycle writer action.\n",
+      + "Use the exact sanctioned State or digest-bound lifecycle writer action.\n"
+      + (shellHit === null ? "" : `This shell command would change ${shellHit.path}. The only writer is node ${PIPELINE_STATE_SCRIPT} (run it with --help for its verbs); reading the file stays admitted.\n`
+        + `A legacy .claude/pipeline-state.json that holds content is retired only through the typed project-authority-migration.mjs retire-legacy-state action. An EMPTY one is removed with exactly: ${LEGACY_STATE_BLANK_REPAIR_COMMAND}\n`),
   );
 }
 

@@ -90,7 +90,9 @@ function closedFixture() {
   const stateFile = join(f.dir, fxt.stateRelative(f)), open = JSON.parse(readFileSync(stateFile, "utf8"));
   const { activeFeature, planApproval, planApproved, ...rest } = open;
   writeFileSync(stateFile, `${JSON.stringify({ ...rest, planApproved: false, closedFeatures: [{ id: activeFeature.id, planPath: activeFeature.planPath, phaseAtClose: activeFeature.phase ?? null, closedAt: fxt.AT, closedBy: "synthetic-po", forCommit: null }] }, null, 2)}\n`);
-  return { f, row, drafts: [row.proposedMarkdown.path, row.proposedSidecar.path].sort(), accepted: row.outputs.markdown.path };
+  // QG-04 (C75 AI, V10): materialization moves the promoted pair byte for byte to docs/adr/materialized/; the retained pair is that moved copy where the draft path is gone.
+  const kept = (path) => (existsSync(join(f.dir, path)) ? path : path.replace("docs/adr/", "docs/adr/materialized/"));
+  return { f, row, drafts: [row.proposedMarkdown.path, row.proposedSidecar.path].sort().map(kept), accepted: row.outputs.markdown.path };
 }
 
 test("C68 retain: no module retires a promoted draft any more (the unused retirement module is gone)", () => {
@@ -116,7 +118,7 @@ test("C68 retain: a retained draft is a signed source, so a retired or an edited
   rmSync(join(f.dir, drafts.find((path) => path.endsWith(".json"))));
   const effective = readEffectiveDesignArchitectureAuthority({ rootDir: f.dir });
   assert.deepEqual([effective.ok, effective.code], [false, "DDB-SOURCE-UNAVAILABLE"]);
-  assert.match(effective.path, /docs\/adr\/draft-method-egm\.json$/u);
+  assert.match(effective.path, /docs\/adr\/(?:materialized\/)?draft-method-egm\.json$/u);
 });
 
 test("C68 retain: a draft the design did not promote is no signed source of it: it neither blocks nor is needed by the closed feature", () => {

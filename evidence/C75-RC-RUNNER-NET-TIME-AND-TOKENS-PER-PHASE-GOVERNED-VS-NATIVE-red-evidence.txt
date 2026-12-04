@@ -1,0 +1,115 @@
+command: node --test --test-timeout=120000 specs/sprint-alfred-epic/evidence/runner-compare/runner-compare.check.test.mjs
+label: red
+exitCode: 1
+head: fd542e90e55064acb555a8cc1c25b62b8b8ffef5
+tree: 1d5cd11a595c810d7c4787f4306fb0fed0bbaa8c
+dirty: true
+--- stdout ---
+✖ gf-phase-cost.mjs --help prints its usage and exits 0 (2.108715ms)
+✖ gf-phase-cost.mjs does not use child_process (1.198757ms)
+✖ raw.json parses and holds six runs, the Claude governed one marked partial (0.403846ms)
+✖ report.md has a governed-vs-native table per runner, the summary table and the method section (0.34256ms)
+✖ project folder names and the user name stay out of report.md outside the method section, and out of raw.json keys (0.292956ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 0
+ℹ fail 5
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 74.17242
+
+✖ failing tests:
+
+test at specs/sprint-alfred-epic/evidence/runner-compare/runner-compare.check.test.mjs:39:1
+✖ gf-phase-cost.mjs --help prints its usage and exits 0 (2.108715ms)
+  AssertionError [ERR_ASSERTION]: scripts/greenfield-watch/gf-phase-cost.mjs is missing
+      at TestContext.<anonymous> (file://<repo-root>/specs/sprint-alfred-epic/evidence/runner-compare/runner-compare.check.test.mjs:40:10)
+      at Test.runInAsyncScope (node:internal/test_runner/test:882:14)
+      at Test.run (node:internal/test_runner/test:1432:25)
+      at Test.start (node:internal/test_runner/test:1292:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:358:17) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at specs/sprint-alfred-epic/evidence/runner-compare/runner-compare.check.test.mjs:48:1
+✖ gf-phase-cost.mjs does not use child_process (1.198757ms)
+  AssertionError [ERR_ASSERTION]: scripts/greenfield-watch/gf-phase-cost.mjs is missing
+      at TestContext.<anonymous> (file://<repo-root>/specs/sprint-alfred-epic/evidence/runner-compare/runner-compare.check.test.mjs:49:10)
+      at Test.runInAsyncScope (node:internal/test_runner/test:882:14)
+      at Test.run (node:internal/test_runner/test:1432:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:1004:18)
+      at Test.postRun (node:internal/test_runner/test:1572:19)
+      at Test.run (node:internal/test_runner/test:1497:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:358:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at specs/sprint-alfred-epic/evidence/runner-compare/runner-compare.check.test.mjs:53:1
+✖ raw.json parses and holds six runs, the Claude governed one marked partial (0.403846ms)
+  AssertionError [ERR_ASSERTION]: missing deliverable: specs/sprint-alfred-epic/evidence/runner-compare/raw.json
+      at readText (file://<repo-root>/specs/sprint-alfred-epic/evidence/runner-compare/runner-compare.check.test.mjs:21:10)
+      at TestContext.<anonymous> (file://<repo-root>/specs/sprint-alfred-epic/evidence/runner-compare/runner-compare.check.test.mjs:54:26)
+      at Test.runInAsyncScope (node:internal/test_runner/test:882:14)
+      at Test.run (node:internal/test_runner/test:1432:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:1004:18)
+      at Test.postRun (node:internal/test_runner/test:1572:19)
+      at Test.run (node:internal/test_runner/test:1497:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1004:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at specs/sprint-alfred-epic/evidence/runner-compare/runner-compare.check.test.mjs:81:1
+✖ report.md has a governed-vs-native table per runner, the summary table and the method section (0.34256ms)
+  AssertionError [ERR_ASSERTION]: missing deliverable: specs/sprint-alfred-epic/evidence/runner-compare/report.md
+      at readText (file://<repo-root>/specs/sprint-alfred-epic/evidence/runner-compare/runner-compare.check.test.mjs:21:10)
+      at TestContext.<anonymous> (file://<repo-root>/specs/sprint-alfred-epic/evidence/runner-compare/runner-compare.check.test.mjs:82:16)
+      at Test.runInAsyncScope (node:internal/test_runner/test:882:14)
+      at Test.run (node:internal/test_runner/test:1432:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:1004:18)
+      at Test.postRun (node:internal/test_runner/test:1572:19)
+      at Test.run (node:internal/test_runner/test:1497:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1004:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+test at specs/sprint-alfred-epic/evidence/runner-compare/runner-compare.check.test.mjs:106:1
+✖ project folder names and the user name stay out of report.md outside the method section, and out of raw.json keys (0.292956ms)
+  AssertionError [ERR_ASSERTION]: missing deliverable: specs/sprint-alfred-epic/evidence/runner-compare/report.md
+      at readText (file://<repo-root>/specs/sprint-alfred-epic/evidence/runner-compare/runner-compare.check.test.mjs:21:10)
+      at TestContext.<anonymous> (file://<repo-root>/specs/sprint-alfred-epic/evidence/runner-compare/runner-compare.check.test.mjs:107:16)
+      at Test.runInAsyncScope (node:internal/test_runner/test:882:14)
+      at Test.run (node:internal/test_runner/test:1432:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:1004:18)
+      at Test.postRun (node:internal/test_runner/test:1572:19)
+      at Test.run (node:internal/test_runner/test:1497:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1004:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: false,
+    expected: true,
+    operator: '==',
+    diff: 'simple'
+  }
+
+--- stderr ---

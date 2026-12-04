@@ -83,7 +83,7 @@ export function runApproveCriticAcknowledgement({ dir, rest, base, now, deps }) 
       // C21C: the signing step mirrors its public artifacts to these exact scratch names, so the agent waits for the proof itself and the PO reports nothing back.
       const mirrorCommon = defaultGitCommonDir(dir);
       const mirror = mirrorCommon.ok ? criticalScratchArtifactPaths(dir, mirrorCommon.path, kind) : null;
-      const waiting = mirror === null ? null : awaitSignatureFields({ root, proofPath: `scratch/${basename(mirror.proof)}`, subjectSha256, signCommand: rendered });
+      const waiting = mirror === null ? null : awaitSignatureFields({ root, proofPath: `scratch/${basename(mirror.proof)}`, subjectSha256, signCommand: rendered, expiresAt });
       console.log(JSON.stringify({ schema: "pipeline.critic-acknowledgement-signing.v1", status: "signature-required", code: "CRITICAL-PROOF-FLAGS-PROOF-REQUIRED",
         signatureCommand: { ...rendered, kind, subjectSha256, subject, candidate, expiresAt, requiresPoApproval: true, executionBoundary: "attended-external-terminal", executed: false },
         ...(waiting === null ? {} : { ...waiting, afterSigning: `${waiting.afterSigning.replace("then read the next step from the same inspect readback", "then run acknowledgeCommand unchanged and the identical close command again")}` }),
@@ -166,7 +166,7 @@ export function runApproveSpecAddendum({ dir, rest, base, now, deps }) {
       const rendered = authorizeCriticalActionCommand({ kind, repoRoot: root, featureId, plan: base.activeFeature?.planPath, spec: base.continuity?.authority?.spec?.path ?? subject.specPath, subjectSha256, expiresAt, addendum: subject.addendumPath });
       const mirrorCommon = defaultGitCommonDir(dir);
       const mirror = mirrorCommon.ok ? criticalScratchArtifactPaths(dir, mirrorCommon.path, kind) : null;
-      const waiting = mirror === null ? null : awaitSignatureFields({ root, proofPath: `scratch/${basename(mirror.proof)}`, subjectSha256, signCommand: rendered });
+      const waiting = mirror === null ? null : awaitSignatureFields({ root, proofPath: `scratch/${basename(mirror.proof)}`, subjectSha256, signCommand: rendered, expiresAt });
       console.log(JSON.stringify({ schema: "pipeline.spec-addendum-signing.v1", status: "signature-required", code: "CRITICAL-PROOF-FLAGS-PROOF-REQUIRED",
         signatureCommand: { ...rendered, kind, subjectSha256, subject, candidate, expiresAt, requiresPoApproval: true, executionBoundary: "attended-external-terminal", executed: false },
         ...(waiting === null ? {} : { ...waiting, afterSigning: `${waiting.afterSigning.replace("then read the next step from the same inspect readback", "then run recordCommand unchanged")}` }),
@@ -249,7 +249,7 @@ export function runApproveGateChangeAcknowledgement({ dir, rest, base, now, deps
       const rendered = authorizeCriticalActionCommand({ kind, repoRoot: root, featureId, plan: base.activeFeature?.planPath, spec: base.continuity?.authority?.spec?.path, subjectSha256, expiresAt });
       const mirrorCommon = defaultGitCommonDir(dir);
       const mirror = mirrorCommon.ok ? criticalScratchArtifactPaths(dir, mirrorCommon.path, kind) : null;
-      const waiting = mirror === null ? null : awaitSignatureFields({ root, proofPath: `scratch/${basename(mirror.proof)}`, subjectSha256, signCommand: rendered });
+      const waiting = mirror === null ? null : awaitSignatureFields({ root, proofPath: `scratch/${basename(mirror.proof)}`, subjectSha256, signCommand: rendered, expiresAt });
       console.log(JSON.stringify({ schema: "pipeline.gate-change-acknowledgement-signing.v1", status: "signature-required", code: "CRITICAL-PROOF-FLAGS-PROOF-REQUIRED",
         signatureCommand: { ...rendered, kind, subjectSha256, subject, candidate, expiresAt, requiresPoApproval: true, executionBoundary: "attended-external-terminal", executed: false },
         ...(waiting === null ? {} : { ...waiting, afterSigning: `${waiting.afterSigning.replace("then read the next step from the same inspect readback", "then run recordCommand unchanged and the identical close command again")}` }),
@@ -319,7 +319,7 @@ export function runApproveMaintenanceRedCheck({ dir, rest, base, now, deps }) {
       const rendered = authorizeCriticalActionCommand({ kind, repoRoot: root, featureId, plan: base.activeFeature?.planPath, spec: base.continuity?.authority?.spec?.path, subjectSha256, expiresAt });
       const mirrorCommon = defaultGitCommonDir(dir);
       const mirror = mirrorCommon.ok ? criticalScratchArtifactPaths(dir, mirrorCommon.path, kind) : null;
-      const waiting = mirror === null ? null : awaitSignatureFields({ root, proofPath: `scratch/${basename(mirror.proof)}`, subjectSha256, signCommand: rendered });
+      const waiting = mirror === null ? null : awaitSignatureFields({ root, proofPath: `scratch/${basename(mirror.proof)}`, subjectSha256, signCommand: rendered, expiresAt });
       console.log(JSON.stringify({ schema: "pipeline.maintenance-red-check-signing.v1", status: "signature-required", code: "CRITICAL-PROOF-FLAGS-PROOF-REQUIRED",
         signatureCommand: { ...rendered, kind, subjectSha256, subject, candidate, expiresAt, requiresPoApproval: true, executionBoundary: "attended-external-terminal", executed: false },
         ...(waiting === null ? {} : { ...waiting, afterSigning: `${waiting.afterSigning.replace("then read the next step from the same inspect readback", "then run recordCommand unchanged and generate the maintenance binding again")}` }),
@@ -417,7 +417,13 @@ export function beforeSignatureEntryGate(dir, state, submitted, reviewPaths, dep
   const poGate = deps.poGateAuthority ?? ((request) => checkPoGateAuthority(request, deps));
   let inputs = null, sealGate = null, designDraft = null, decisionDraft = null;
   const sources = () => (inputs?.ok ? inputs.currentSources : inputs?.draftSources ?? null);
-  const dcc = (entry) => ({ code: entry.code, path: entry.path, message: entry.expected !== undefined ? `expected ${entry.expected}, found ${entry.observed}` : null, repair: entryGateRepair(entry.code)?.replaceAll("<SUBMISSION_SHA256>", submissionSha256) ?? null });
+  // C75 GW-13 (greenfield 070_15): a chain entry with neither value printed "expected null, found null", which names no cause. Without a value the
+  // message says what the entry means instead (the receipt does not continue the chain before it); with values it is unchanged.
+  const dccMessage = (entry) => (entry.expected === undefined ? null
+    : entry.code === "DCC-REVIEW-DELTA-CHAIN" && entry.expected === null && entry.observed === null
+      ? "this receipt does not continue the review chain: each later receipt must be a delta whose round is its position, whose previous path and digest name the receipt before it, and that changes the sources or withdraws findings"
+      : `expected ${entry.expected}, found ${entry.observed}`);
+  const dcc = (entry) => ({ code: entry.code, path: entry.path, message: dccMessage(entry), repair: entryGateRepair(entry.code)?.replaceAll("<SUBMISSION_SHA256>", submissionSha256) ?? null });
   const result = runImplementationEntryGate({ stage: "before-signature", checks: [
     { id: "security-scanners", run: () => securityScannerEntryCheck(dir, deps) },
     { id: "profile", run: () => {

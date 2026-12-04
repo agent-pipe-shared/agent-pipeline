@@ -11,11 +11,12 @@
  * sanctioned command that commits exactly them, `scripts/commit-pipeline-owned.mjs`.
  */
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { RESUME_HINT_PATH, anyResumeHintConsumptionReceipt } from "./resume-hint-receipt.mjs";
+import { WRITER_COMMIT_SCHEMA, writerCommitMac, writerCommitStoreDir } from "./protected-test-paths.mjs";
 import { LEGACY_GUARD_AUDIT, NEUTRAL_GUARD_AUDIT, resolveAuthorityArtifactPath } from "./project-authority.mjs";
 
 export const COMMIT_PIPELINE_OWNED_SCRIPT = fileURLToPath(new URL("../scripts/commit-pipeline-owned.mjs", import.meta.url));
@@ -50,6 +51,60 @@ function featurePackageFileOwned(root, path) {
   } catch { return false; }
 }
 
+/**
+ * C75 L2 (R-8 follow-up): the subset of `paths` the materialization wrote: a path an HMAC-authenticated record of the writer `pipeline-state.mjs materialize-architecture` (the writer-commit store under
+ * the git common directory) lists with the sha256 of the bytes now on disk. The same rule `scripts/commit-pipeline-owned.mjs` applies when it commits them (that script still holds its own copy; a library file
+ * never imports a script, so the shared home is here). A record that cannot be read or authenticated, a symlink and an edited file grant nothing.
+ */
+const MATERIALIZE_WRITER = "pipeline-state.mjs materialize-architecture";
+
+/**
+ * C75 AI (V10): materialize-architecture moves the signed ADR drafts to docs/adr/materialized (lib/architecture-prospective-materialization.mjs materializedDraftPath, which this mirrors). The new copy
+ * is an ordinary written file of the writer's record; the DELETED draft path has no bytes to record, so it is the writer's output only when ALL of this holds: it is a docs/adr/draft-<slug>.md|json path,
+ * it is gone from the work tree, the writer's authenticated record (`armed`, a set of `path NUL sha256`) lists its materialized copy with the digest now on disk, and the draft at HEAD is byte for byte that copy.
+ * Nothing else is admitted by this rule: a deletion without an identical armed copy stays foreign.
+ */
+const MOVED_DRAFT = /^docs\/adr\/draft-[a-z0-9][a-z0-9-]*\.(?:md|json)$/u;
+export const movedDraftTarget = (path) => path.replace(/^docs\/adr\/draft-/u, "docs/adr/materialized/draft-");
+export function deletedMovedDrafts(root, paths, armed, spawn = spawnSync) {
+  return paths.filter((path) => {
+    if (!MOVED_DRAFT.test(path)) return false;
+    try {
+      try { lstatSync(join(root, path)); return false; } catch (error) { if (error?.code !== "ENOENT") return false; }
+      const moved = movedDraftTarget(path), file = join(root, moved), info = lstatSync(file);
+      if (!info.isFile() || info.isSymbolicLink()) return false;
+      const digest = createHash("sha256").update(readFileSync(file)).digest("hex");
+      if (!armed.has(`${moved}\0${digest}`)) return false;
+      const head = spawn("git", ["-C", root, "cat-file", "blob", `HEAD:${path}`], { maxBuffer: 4 * 1024 * 1024, timeout: 15000 });
+      return head?.status === 0 && Buffer.isBuffer(head.stdout) && createHash("sha256").update(head.stdout).digest("hex") === digest;
+    } catch { return false; }
+  });
+}
+function materializedOutputPaths(root, paths, spawn = spawnSync) {
+  try {
+    const store = writerCommitStoreDir(root, { spawn });
+    if (store === null || !existsSync(join(store, "mac.key"))) return [];
+    const keyHex = readFileSync(join(store, "mac.key"), "utf8").trim();
+    if (!/^[a-f0-9]{64}$/u.test(keyHex)) return [];
+    const armed = new Set();
+    for (const name of readdirSync(store).filter((entry) => entry.endsWith(".json")).sort()) {
+      try {
+        const record = JSON.parse(readFileSync(join(store, name), "utf8"));
+        if (record?.schema !== WRITER_COMMIT_SCHEMA || record.writer !== MATERIALIZE_WRITER || !Array.isArray(record.entries) || record.mac !== writerCommitMac(keyHex, record)) continue;
+        for (const entry of record.entries) if (typeof entry?.path === "string" && /^[a-f0-9]{64}$/u.test(entry.sha256 ?? "")) armed.add(`${entry.path}\0${entry.sha256}`);
+      } catch { /* a record that cannot be read or authenticated grants nothing */ }
+    }
+    const written = paths.filter((path) => {
+      try {
+        const file = join(root, path);
+        const info = lstatSync(file);
+        return info.isFile() && !info.isSymbolicLink() && armed.has(`${path}\0${createHash("sha256").update(readFileSync(file)).digest("hex")}`);
+      } catch { return false; }
+    });
+    return [...written, ...deletedMovedDrafts(root, paths.filter((path) => !written.includes(path)), armed, spawn)];
+  } catch { return []; }
+}
+
 /** The paths of `git status --porcelain` (v1) output; a rename yields both its sides. A caller may have trimmed
  * the output, which drops the first line's leading blank status column, so one or two status columns are read. */
 export function porcelainPaths(status) {
@@ -63,10 +118,14 @@ export function porcelainPaths(status) {
 }
 
 /** owned: the Pipeline's own dirty files; others: everything else that is dirty. */
-export function classifyDirtyTree(status, root = null) {
+export function classifyDirtyTree(status, root = null, { withMaterialized = false } = {}) {
   const paths = porcelainPaths(status);
   const owned = (path) => isPipelineOwnedPath(path) || (typeof root === "string" && featurePackageFileOwned(root, path));
-  return { owned: paths.filter(owned), others: paths.filter((path) => !owned(path)) };
+  // C75 L2 (R-8 follow-up): the files the materialization wrote are the Pipeline's own too, where an authenticated writer-commit record lists the path with the digest on disk
+  // (`commit-pipeline-owned.mjs` commits exactly those); a clean-tree refusal (`withMaterialized`, set by the two remedy functions only) no longer calls them foreign. The command's own classification keeps them apart (its materialization step).
+  const rest = paths.filter((path) => !owned(path));
+  const materialized = new Set(withMaterialized && typeof root === "string" && rest.length > 0 ? materializedOutputPaths(root, rest) : []);
+  return { owned: paths.filter((path) => owned(path) || materialized.has(path)), others: rest.filter((path) => !materialized.has(path)) };
 }
 
 /**
@@ -98,7 +157,7 @@ export function discardConsumedUntrackedResumeHint(root, deps = {}) {
 
 /** The remedy a clean-tree refusal names, or null when the dirt is not only the Pipeline's own. */
 export function pipelineOwnedRemedy(status, root) {
-  const { owned, others } = classifyDirtyTree(status, root);
+  const { owned, others } = classifyDirtyTree(status, root, { withMaterialized: true });
   if (!owned.length || others.length) return null;
   return `only the Pipeline's own state files are uncommitted (${owned.join(", ")}); commit exactly them with: node ${COMMIT_PIPELINE_OWNED_SCRIPT} --root ${root} --agent (an agent session: records the AI-Assisted provenance; a PO terminal commit uses --human instead)`;
 }
@@ -108,7 +167,7 @@ export function pipelineOwnedRemedy(status, root) {
 export function cleanTreeRemedy(status, root) {
   const owned = pipelineOwnedRemedy(status, root);
   if (owned !== null) return owned;
-  const { owned: own, others } = classifyDirtyTree(status, root);
+  const { owned: own, others } = classifyDirtyTree(status, root, { withMaterialized: true });
   if (!others.length) return null;
   if (others.length === 1 && !own.length && String(status).split("\n").some((line) => line.trim() === `?? ${RESUME_HINT_PATH}`)) {
     return `the only uncommitted file is ${RESUME_HINT_PATH}, a resume hint that has not been consumed yet: read it with \`node ${RESUME_HINT_SCRIPT} inspect --root ${root}\`, then consume it with \`node ${RESUME_HINT_SCRIPT} consume --session-id onboarding --root ${root}\` (any fixed id works; a later query with the same --session-id onboarding reads the receipt; a consumed, untracked hint is removed by the check itself) or discard it with \`node ${RESUME_HINT_SCRIPT} discard --root ${root}\``;

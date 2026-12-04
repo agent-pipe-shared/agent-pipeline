@@ -54,19 +54,20 @@ export const ONBOARDING_CONSENT_COVERED_STEPS = Object.freeze([
   }),
   Object.freeze({
     id: "hooks",
-    en: "activate and refresh git hooks and the runner's own refresh step",
-    de: "Git-Hooks aktivieren und aktualisieren, dazu den Refresh-Schritt des Runners",
+    en: "refresh git hooks and the runner's own refresh step",
+    de: "Git-Hooks aktualisieren, dazu den Refresh-Schritt des Runners",
     routes: Object.freeze([
       { script: "clone-hook-readiness.mjs", verbs: null },
       { script: "refresh-mandatory-hooks.mjs", verbs: null },
     ]),
   }),
   // C28e (PO tiles 2026-11-12): the required tools are part of the first install. The agent checks them and shows the route; the person installs
-  // in their own terminal or defers, and only the deferral record is a covered action (an old record without this id simply does not cover it).
+  // in their own terminal, and only the deferral record is a covered action (an old record without this id simply does not cover it).
+  // C75 GW-17 (PO tile 2026-12-02): the onboarding waits until each required tool is ready; a deferral no longer lifts that stop.
   Object.freeze({
     id: "toolchain",
-    en: "check the tools needed on this machine (Node.js, Git, gitleaks, osv-scanner, semgrep; Trivy where the project has infrastructure or container files; OpenSSL where you sign) and, for a missing one, show you its install route to run together or record you install it later",
-    de: "die auf diesem Rechner benötigten Werkzeuge prüfen (Node.js, Git, gitleaks, osv-scanner, semgrep; Trivy, wo das Projekt Infrastruktur- oder Container-Dateien hat; OpenSSL dort, wo Sie signieren), und Ihnen für ein fehlendes den Installationsweg zeigen, den wir gemeinsam gehen, oder festhalten, dass Sie es später installieren",
+    en: "check the tools needed on this machine (Node.js, Git, gitleaks, osv-scanner, semgrep; Trivy where the project has infrastructure or container files; OpenSSL where you sign) and, for a missing one, show you its install route to run together; I wait until each tool is ready",
+    de: "die auf diesem Rechner benötigten Werkzeuge prüfen (Node.js, Git, gitleaks, osv-scanner, semgrep; Trivy, wo das Projekt Infrastruktur- oder Container-Dateien hat; OpenSSL dort, wo Sie signieren), und Ihnen für ein fehlendes den Installationsweg zeigen, den wir gemeinsam gehen; ich warte, bis jedes Werkzeug bereit ist",
     routes: Object.freeze([{ script: "toolchain-defer.mjs", verbs: null }]),
     // C30-1: the question shows this step as a lead line with one bullet per tool and a closing bullet; every item is a literal
     // substring of `en`/`de`, so the two renderings cannot drift on the tool list (pinned in onboarding-consent-mark.test.mjs).
@@ -74,24 +75,24 @@ export const ONBOARDING_CONSENT_COVERED_STEPS = Object.freeze([
       en: Object.freeze({
         lead: "check the tools needed on this machine:",
         items: Object.freeze(["Node.js", "Git", "gitleaks", "osv-scanner", "semgrep", "Trivy where the project has infrastructure or container files", "OpenSSL where you sign"]),
-        tail: "for a missing one, I show its install route to run together or record you install it later",
+        tail: "for a missing one, I show its install route to run together; I wait until each tool is ready",
       }),
       de: Object.freeze({
         lead: "die auf diesem Rechner benötigten Werkzeuge prüfen:",
         items: Object.freeze(["Node.js", "Git", "gitleaks", "osv-scanner", "semgrep", "Trivy, wo das Projekt Infrastruktur- oder Container-Dateien hat", "OpenSSL dort, wo Sie signieren"]),
-        tail: "bei einem fehlenden zeige ich den Installationsweg, den wir gemeinsam gehen, oder halte fest, dass Sie es später installieren",
+        tail: "bei einem fehlenden zeige ich den Installationsweg, den wir gemeinsam gehen; ich warte, bis jedes Werkzeug bereit ist",
       }),
     }),
   }),
   Object.freeze({
     id: "onboarding-commits",
-    en: "make onboarding commits",
-    de: "Onboarding-Commits anlegen",
+    en: "onboarding commits",
+    de: "Onboarding-Commits",
     routes: Object.freeze([]),
   }),
   Object.freeze({
     id: "intake-kickoff",
-    en: "write intake and kickoff artifacts",
+    en: "intake and kickoff",
     de: "Intake- und Kickoff-Artefakte schreiben",
     routes: Object.freeze([
       {
@@ -113,8 +114,8 @@ export const ONBOARDING_CONSENT_COVERED_STEPS = Object.freeze([
   }),
   Object.freeze({
     id: "design-review",
-    en: "run design review, readiness and advisor rounds, recording receipts",
-    de: "die Design-Review-, Readiness- und Advisor-Runden durchführen und Belege festhalten",
+    en: "design review, readiness and advisor rounds with receipts",
+    de: "die Design-Review-, Readiness- und Advisor-Runden mit Belegen durchführen",
     routes: Object.freeze([
       { script: "design-review-receipt.mjs", verbs: null },
       { script: "design-course-session.mjs", verbs: null },
@@ -129,7 +130,7 @@ export const ONBOARDING_CONSENT_COVERED_STEPS = Object.freeze([
   Object.freeze({
     id: "prepare-seal",
     en: "prepare the seal plan (prepare-seal)",
-    de: "Siegelplan vorbereiten (prepare-seal)",
+    de: "Siegel vorbereiten (prepare-seal)",
     routes: Object.freeze([{ script: STATE, verbs: ["prepare-seal"] }]),
   }),
   Object.freeze({
@@ -137,6 +138,17 @@ export const ONBOARDING_CONSENT_COVERED_STEPS = Object.freeze([
     en: "present the design for your approval (present-plan)",
     de: "das Design zu Ihrer Freigabe vorlegen (present-plan)",
     routes: Object.freeze([{ script: STATE, verbs: ["present-plan"] }]),
+  }),
+  // C75 T-C9 (PO tile): a Codex dispatch cost about 4 to 8 escalations; the prepare step and the host-commit wait are covered. Only the Goldfish
+  // `prepare` is a route (the Critic round's prepare/close and every approval keep their own gate).
+  Object.freeze({
+    id: "dispatch-prepare",
+    en: "prepare a Goldfish dispatch, wait for its host commit",
+    de: "Goldfish-Dispatch vorbereiten, auf dessen Host-Commit warten",
+    routes: Object.freeze([
+      { script: "prepare-dispatch.mjs", verbs: ["goldfish"] },
+      { script: "wait-host-commit.mjs", verbs: null },
+    ]),
   }),
 ]);
 
@@ -152,8 +164,8 @@ export const ONBOARDING_CONSENT_NOT_COVERED = Object.freeze([
 // its own paragraph, and the exclusions as a closing bullet list. The scope itself is unchanged (ADR-0092, ADR-0103).
 const bulletList = (entries) => entries.map((entry) => `- ${entry}`).join("\n");
 const QUESTION_FRAME = Object.freeze({
-  en: (covered, advisor, excluded) => `Should this project use Agent Pipeline, a structured, verifiable delivery workflow?\n\nIf you say yes, I do these steps without asking again:\n${covered}\n\nYour yes also lets ${advisor}.\n\nYour yes does not cover (your decisions):\n${excluded}`,
-  de: (covered, advisor, excluded) => `Soll dieses Projekt Agent Pipeline nutzen, einen strukturierten, nachprüfbaren Lieferablauf?\n\nWenn Sie ja sagen, führe ich diese Schritte aus, ohne erneut zu fragen:\n${covered}\n\nIhr Ja erlaubt außerdem ${advisor}.\n\nIhr Ja deckt nicht ab (Ihre Entscheidungen):\n${excluded}`,
+  en: (covered, advisor, excluded) => `Should this project use Agent Pipeline, a structured, verifiable delivery workflow?\n\nIf yes, I do these steps without asking again:\n${covered}\n\nYour yes lets ${advisor}.\n\nYour yes does not cover (your decisions):\n${excluded}`,
+  de: (covered, advisor, excluded) => `Soll dieses Projekt Agent Pipeline nutzen, einen strukturierten, nachprüfbaren Lieferablauf?\n\nBei Ja führe ich diese Schritte aus, ohne erneut zu fragen:\n${covered}\n\nIhr Ja erlaubt ${advisor}.\n\nIhr Ja deckt nicht ab (Ihre Entscheidungen):\n${excluded}`,
 });
 
 /** One covered step as a bullet; a step with `bullets` gets a lead line, one sub-bullet per item and a closing sub-bullet. */

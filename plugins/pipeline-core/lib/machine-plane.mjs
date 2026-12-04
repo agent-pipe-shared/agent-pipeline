@@ -35,7 +35,18 @@ const MACHINE_PLANE_KEYS = Object.freeze([
 ]);
 // C27 (PO decision 2026-11-10, EL-36 amended): may be absent, so every machine file written before it stays valid. Attribution only: the label fills `--by`,
 // it never stands in for a signature or a PO decision.
-const OPTIONAL_MACHINE_PLANE_KEYS = Object.freeze(["operatorLabel", "pushTransport"]);
+const OPTIONAL_MACHINE_PLANE_KEYS = Object.freeze(["operatorLabel", "pushTransport", "auditStore"]);
+
+// C75 AK2 (PO tile 2026-12-03): optional `auditStore` = this machine's independent evidence store for the run audit manifest: null, or an absolute directory path with no dot segment, no control character and
+// no repository (no `.git` at the path or above it). Never a file's content. Read through lib/run-audit-manifest.mjs `resolveAuditStore`; the store itself is created on the first export.
+export function validAuditStore(value) {
+  if (value === null) return true;
+  if (typeof value !== "string" || value === "" || value.includes("\0") || /[\x00-\x1f\x7f]/u.test(value) || !isAbsolute(value) || value.split(/[\\/]/u).some((part) => part === "." || part === "..")) return false;
+  for (let probe = value; ; probe = dirname(probe)) {
+    if (existsSync(join(probe, ".git"))) return false;
+    if (dirname(probe) === probe) return true;
+  }
+}
 
 // C28-ONBOARDING-QUESTIONS (PO decision 2026-11-10): optional `pushTransport` = { <remote name>: { kind, reference } }. The transport of a push (which SSH key,
 // or the credential helper) is asked once at the first push setup and kept HERE, machine-local, never in a tracked file; later pushes read it. A name or path
@@ -173,6 +184,7 @@ export function validateMachinePlane(value) {
     return { ok: false, code: "MP-OPERATOR-LABEL", detail: "operatorLabel" };
   }
   if (Object.hasOwn(value, "pushTransport") && !validPushTransport(value.pushTransport)) return { ok: false, code: "MP-PUSH-TRANSPORT", detail: "pushTransport" };
+  if (Object.hasOwn(value, "auditStore") && !validAuditStore(value.auditStore)) return { ok: false, code: "MP-AUDIT-STORE", detail: "auditStore" };
   return { ok: true };
 }
 

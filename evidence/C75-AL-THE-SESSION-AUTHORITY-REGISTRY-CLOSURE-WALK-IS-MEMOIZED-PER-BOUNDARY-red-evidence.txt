@@ -1,0 +1,65 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-al --test-timeout=120000 plugins/pipeline-core/lib/session-authority-registry-fewer-checks.test.mjs --private-tmp --private-home
+label: red
+exitCode: 0
+head: 2469dba937e1705a7849c1e52605b8e0328560b1
+tree: 3934019d3e302ae004c4b44b168c81cd57ab650d
+dirty: true
+--- stdout ---
+✖ C75-AL-1 two state reads in one boundary walk the registry once; the second read is a memo hit (2428.980449ms)
+✖ C75-AL-2 a file added between two reads forces a second full walk and its checks run; a directory change alone forces it too (2280.214114ms)
+✖ C75-AL-2b a name added and removed between two reads changes the directory witness and forces the walk (2187.14984ms)
+✖ C75-AL-3 a write through the registry writer drops the memo even when the walked tree did not change (2253.711409ms)
+✖ C75-AL-4 a new boundary walks again: the memo never outlives the boundary that proved it (2319.800246ms)
+✖ C75-AL-5 the owner and DACL observations run on the first walk and for an unknown file; a memo hit makes none (2368.428232ms)
+✖ failing tests:
+✖ C75-AL-1 two state reads in one boundary walk the registry once; the second read is a memo hit (2428.980449ms)
+✖ C75-AL-2 a file added between two reads forces a second full walk and its checks run; a directory change alone forces it too (2280.214114ms)
+✖ C75-AL-2b a name added and removed between two reads changes the directory witness and forces the walk (2187.14984ms)
+✖ C75-AL-3 a write through the registry writer drops the memo even when the walked tree did not change (2253.711409ms)
+✖ C75-AL-4 a new boundary walks again: the memo never outlives the boundary that proved it (2319.800246ms)
+✖ C75-AL-5 the owner and DACL observations run on the first walk and for an unknown file; a memo hit makes none (2368.428232ms)
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+Next: implementation writes remain refused until you run `set-phase --phase implementation` -- approval and implementation-start are separate deliberate acts.
+  AssertionError [ERR_ASSERTION]: one full walk for three reads of one boundary (-1)
+    actual: -1,
+    expected: 1,
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+    actual: -1,
+    expected: 1,
+  AssertionError [ERR_ASSERTION]: the directory's own identity moved, so the second read walked again
+    actual: -1,
+    expected: 2,
+  AssertionError [ERR_ASSERTION]: the control: the memo answers
+  + actual - expected
+  +   -1,
+  +   false
+  -   1,
+  -   true
+    actual: [ -1, false ],
+    expected: [ 1, true ],
+  AssertionError [ERR_ASSERTION]: each boundary walked once (-1)
+    actual: -1,
+    expected: 2,
+  AssertionError [ERR_ASSERTION]: the memo hit asks the helper for no owner or DACL check
+    actual: 4,
+    expected: 0,
+ℹ tests 14
+ℹ pass 8
+ℹ fail 6
+ℹ skipped 0
+exit 1
+
+--- stderr ---

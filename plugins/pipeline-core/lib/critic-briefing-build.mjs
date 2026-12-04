@@ -18,6 +18,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, posix, relative, resolve } from "node:path";
 import { criticToolBudget } from "./critic-split.mjs";
+import { GRAMMAR_CARD } from "./grammar-denials-core.mjs";
 import { inspectSpecRiskTrace } from "./spec-risk-trace.mjs";
 import { stampCriticBriefing, verifyCriticBriefing } from "./briefing-file-reference.mjs";
 import { observePipelineStartPreflight } from "./pipeline-start-preflight-observe-core.mjs";
@@ -299,6 +300,9 @@ function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPa
     VERDICT_REQUESTED: "yes — pass/fail required",
   };
   let text = criticTemplateBody(templateText);
+  // C75 AF V4 (47 refusals across the Critics of one run): the compact grammar card opens the body, ahead of every template section; a template that lost its first section heading is not the shape the card was placed against.
+  if (!text.includes("## Fail-closed reference boundary")) refuse("CBB-TEMPLATE-MARKER", "the Critic template body has no Fail-closed reference boundary section; the grammar card is placed ahead of the template sections, repair the builder before dispatching");
+  text = `## Obligations: the shell grammar\n\n${GRAMMAR_CARD.join("\n")}\n\n${text}`;
   // Whole-line placeholders: the re-critic pair for a correction round, nothing for a full review; the Advisor line only on demand.
   const lineOf = (name) => new RegExp(`^- \\{\\{${name}:[^}]*\\}\\}\\n`, "mu");
   for (const name of ["RECRITIC_LINE", "REVIEW_ORDINAL_LINE", "ADVISOR_DEMAND_LINE", "RISKS_WITHOUT_BEHAVIOUR_LINE"]) {

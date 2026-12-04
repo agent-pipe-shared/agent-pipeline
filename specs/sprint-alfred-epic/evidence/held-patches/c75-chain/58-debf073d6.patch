@@ -1,0 +1,375 @@
+diff --git a/plugins/pipeline-core/lib/feature-close-audit-executor.mjs b/plugins/pipeline-core/lib/feature-close-audit-executor.mjs
+index d834361504282899da9267f824a9e500f9f659a6..d68921bc51aad16a6be51fc0be063a4818e294c4 100644
+--- a/plugins/pipeline-core/lib/feature-close-audit-executor.mjs
++++ b/plugins/pipeline-core/lib/feature-close-audit-executor.mjs
+@@ -28,14 +28,24 @@ export async function closeRunFacts(root, { audit, env = process.env } = {}) {
+   } catch { return null; }
+ }
+ 
+-export async function executeFeatureCloseAudit({ options, lifecycleId, expectedPlanSha256, activate = false, fault = () => {}, readRunFacts = closeRunFacts } = {}) {
++/** C75 AJ: the open items of the build receipt are kept privately beside the feature-close receipt (best effort, create-only), so a replay and the one-shot close can name them. */
++export const BUNDLE_OPEN_ITEMS_FILE = "bundle-open-items.json";
++function keepOpenItems(evidenceDirectory, items) {
++  if (items.length === 0) return;
++  try { const fd = openSync(join(evidenceDirectory, BUNDLE_OPEN_ITEMS_FILE), "wx", 0o600); try { writeFileSync(fd, `${JSON.stringify({ openItems: items })}\n`); fsyncSync(fd); } finally { closeSync(fd); } } catch { /* an open item is never a gate */ }
++}
++export function readKeptOpenItems(evidenceDirectory) {
++  try { const items = JSON.parse(readFileSync(join(evidenceDirectory, BUNDLE_OPEN_ITEMS_FILE), "utf8")).openItems; return Array.isArray(items) ? items.filter((item) => typeof item === "string").slice(0, 20) : []; } catch { return []; }
++}
++
++export async function executeFeatureCloseAudit({ options, lifecycleId, expectedPlanSha256, activate = false, fault = () => {}, readRunFacts = closeRunFacts, buildBundle = buildAuditBundle } = {}) {
+   const blocked = (code, detail) => ({ status: "blocked", code, detail, featureClosed: false });
+   if (!activate) return blocked("FCA-ACTIVATION-REQUIRED", "Apply only the existing confirmed coordinator action.");
+   if (!/^[A-Za-z0-9._-]{1,100}$/u.test(lifecycleId ?? "") || [".", ".."].includes(lifecycleId)) return blocked("FCA-LIFECYCLE", "Use one exact coordinator lifecycle ID.");
+   const plan = await planFeatureCloseAudit(options);
+   if (!["build-required", "reuse-verified"].includes(plan.status)) return { ...plan, featureClosed: false };
+   if (plan.planSha256 !== expectedPlanSha256) return blocked("FCA-PLAN-DRIFT", "Re-plan the exact candidate, package and policy; nothing was written.");
+-  let receiptPath;
++  let receiptPath; let openItems = [];
+   try {
+     const root = realpathSync(resolve(options.repositoryRoot));
+     const git = spawnSync("git", ["-C", root, "rev-parse", "--git-common-dir"], { encoding: "utf8", timeout: 10000 });
+@@ -51,7 +61,8 @@ export async function executeFeatureCloseAudit({ options, lifecycleId, expectedP
+       if (Object.keys(saved).sort().join() !== "plan,receipt") return blocked("FCA-RECEIPT-COLLISION", "Existing private receipt is not this operation; preserve it.");
+       const verified = validateFeatureCloseAuditReceipt({ repositoryRoot: root, lifecycleId, expectedPlanSha256, plan: saved.plan, receipt: saved.receipt });
+       if (!verified.ok || saved.plan.planSha256 !== plan.planSha256) return blocked("FCA-RECEIPT-COLLISION", "Existing receipt or bundle changed; preserve it and inspect the exact bindings.");
+-      return { status: "replayed", featureClosed: false, receiptPath, receipt: saved.receipt, receiptSha256: verified.receiptSha256 };
++      const kept = readKeptOpenItems(evidenceDirectory);
++      return { status: "replayed", featureClosed: false, receiptPath, receipt: saved.receipt, receiptSha256: verified.receiptSha256, ...(kept.length === 0 ? {} : { openItems: kept }) };
+     }
+     fault("before-build");
+     if (plan.status === "build-required") {
+@@ -67,7 +78,8 @@ export async function executeFeatureCloseAudit({ options, lifecycleId, expectedP
+       let commitSplit; try { commitSplit = featureRangeCommitSplit({ rootDir: root, featureId: options.featureId, head: plan.candidate.commit }); } catch { commitSplit = undefined; }
+       // C75 Z: the run facts of the ledger feed the run audit manifest; an unreadable ledger leaves it null-with-reason and never stops the close.
+       let runFacts; try { runFacts = (await readRunFacts(root)) ?? undefined; } catch { runFacts = undefined; }
+-      await buildAuditBundle({ repositoryRoot: root, outputPath: plan.outputPath, plan: plan.bundlePlan, ...(commitSplit === undefined ? {} : { commitSplit }), ...(runFacts === undefined ? {} : { runFacts }) });
++      const built = await buildBundle({ repositoryRoot: root, outputPath: plan.outputPath, plan: plan.bundlePlan, ...(commitSplit === undefined ? {} : { commitSplit }), ...(runFacts === undefined ? {} : { runFacts }) });
++      openItems = Array.isArray(built?.openItems) ? built.openItems.filter((item) => typeof item === "string") : []; // C75 AJ: the build receipt's report-only open items, never a gate
+     }
+     fault("after-build");
+     const current = await planFeatureCloseAudit(options);
+@@ -89,8 +101,9 @@ export async function executeFeatureCloseAudit({ options, lifecycleId, expectedP
+     const fd = openSync(receiptPath, "wx", 0o600);
+     try { writeFileSync(fd, `${canonicalizeJson({ plan, receipt })}\n`); fsyncSync(fd); } finally { closeSync(fd); }
+     syncPublicationCloseDirectory(evidenceDirectory);
++    keepOpenItems(evidenceDirectory, openItems);
+     fault("after-receipt");
+-    return { status: "verified-pending-close", featureClosed: false, receiptPath, receipt, receiptSha256: verified.receiptSha256 };
++    return { status: "verified-pending-close", featureClosed: false, receiptPath, receipt, receiptSha256: verified.receiptSha256, ...(openItems.length === 0 ? {} : { openItems }) };
+   } catch (error) {
+     const known = error.message?.startsWith("FCA-");
+     const cause = known ? "" : ` Cause: ${error?.code ? `${error.code} ` : ""}${String(error?.message ?? error).slice(0, 300)}`;
+diff --git a/plugins/pipeline-core/lib/feature-close-audit-executor.test.mjs b/plugins/pipeline-core/lib/feature-close-audit-executor.test.mjs
+index 6efc1d8e9558dd89493a13640e8f5adec4e9942f..9809913a8b40393d666f883f97caa950eaa8316d 100644
+--- a/plugins/pipeline-core/lib/feature-close-audit-executor.test.mjs
++++ b/plugins/pipeline-core/lib/feature-close-audit-executor.test.mjs
+@@ -5,6 +5,7 @@ import { existsSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
+ import { join } from "node:path";
+ import { auditFixture } from "./feature-close-audit-test-fixture.mjs";
+ import { planFeatureCloseAudit } from "./feature-close-audit-preflight.mjs";
++import { buildAuditBundle } from "./audit-bundle.mjs";
+ import { executeFeatureCloseAudit, syncAuditBundleFile } from "./feature-close-audit-executor.mjs";
+ import * as executor from "./feature-close-audit-executor.mjs";
+ 
+@@ -104,6 +105,20 @@ test("C75 Z close with an unreadable ledger: the manifest stays null-with-reason
+   }
+ });
+ 
++// C75 AJ (follow-up of AD; closest accepted criterion AC-264): the build receipt's open items (the README's report-only test-first gaps) reach the close result: the executor returns them and keeps them privately beside the receipt
++// so a replay and the one-shot close can read them. An open item, never a gate. Written before the change.
++test("C75 AJ the close names the build receipt's open items next to the receipt, keeps them for a replay, and a build without any adds no key", async t => {
++  const f = auditFixture(t), plan = await planFeatureCloseAudit(f.options);
++  const item = "TEST-FIRST-NO-REASON d1: no RED and no reason recorded (report-only, never a gate); repair: record a no-RED reason in the dispatch record, or attach its RED evidence";
++  const input = { options: f.options, lifecycleId: "close-fixture", expectedPlanSha256: plan.planSha256, activate: true, buildBundle: async (build) => ({ ...(await buildAuditBundle(build)), openItems: [item] }) };
++  const first = await executeFeatureCloseAudit(input);
++  assert.equal(first.status, "verified-pending-close", JSON.stringify(first)); assert.deepEqual(first.openItems, [item], "the close result carries the receipt's open item");
++  const replay = await executeFeatureCloseAudit(input); assert.equal(replay.status, "replayed"); assert.deepEqual(replay.openItems, [item], "a replay still names it");
++  const g = auditFixture(t), planG = await planFeatureCloseAudit(g.options);
++  const plain = await executeFeatureCloseAudit({ options: g.options, lifecycleId: "close-fixture", expectedPlanSha256: planG.planSha256, activate: true });
++  assert.equal(plain.status, "verified-pending-close", JSON.stringify(plain)); assert.equal(Object.hasOwn(plain, "openItems"), false, "no open item, no key");
++});
++
+ test("a failure inside the build names its cause instead of hiding it", async t => {
+   const f = auditFixture(t), plan = await planFeatureCloseAudit(f.options);
+   const failed = await executeFeatureCloseAudit({ options: f.options, lifecycleId: "close-fixture", expectedPlanSha256: plan.planSha256, activate: true,
+diff --git a/plugins/pipeline-core/lib/guard/command-catalogue.mjs b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+index bdcb58653ad457b716872ea3276efa2cbbff08ee..136151224503ce240635f013b89f32d1c2bb91de 100644
+--- a/plugins/pipeline-core/lib/guard/command-catalogue.mjs
++++ b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+@@ -272,6 +272,21 @@ function sanctionedPrepareDispatchDesignReviewArgs(args, root) {
+ // Exactly unique `--root <this root>`, `--required-evidence <class>` and `--fallback-evidence <class>` pairs, in any order, none required: the script's own parser (parseBrowserEvidencePreflightArgs).
+ const USAGE_LEDGER_SCRIPT = fileURLToPath(new URL("../../scripts/usage-ledger.mjs", import.meta.url));
+ const AUDIT_BUNDLE_SCRIPT = fileURLToPath(new URL("../../scripts/audit-bundle.mjs", import.meta.url));
++const PUBLICATION_READBACK_SCRIPT = fileURLToPath(new URL("../../scripts/publication-readback.mjs", import.meta.url));
++// C75 AJ: `publication-readback.mjs record --root <this root> --remote <name> --destination refs/heads/<branch> [--candidate <hex>] [--target-sha256 <hex>] --audit-store <store>` in any order, each flag once. The store is checked by the
++// export's own pin (an absolute path outside the root, no dot segment); without --audit-store the command is not admitted here.
++function sanctionedPublicationReadbackStoreArgs(args, root) {
++  if (args[0] !== "record" || args.length % 2 !== 1) return false;
++  const values = new Map();
++  for (let index = 1; index < args.length; index += 2) {
++    const flag = args[index], value = args[index + 1];
++    if (!["--root", "--remote", "--destination", "--candidate", "--target-sha256", "--audit-store"].includes(flag) || values.has(flag) || typeof value !== "string" || value === "" || value.startsWith("--")) return false;
++    values.set(flag, value);
++  }
++  return values.get("--root") === root && /^[A-Za-z0-9._-]{1,64}$/u.test(values.get("--remote") ?? "") && /^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u.test(values.get("--destination") ?? "")
++    && (!values.has("--candidate") || /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(values.get("--candidate"))) && (!values.has("--target-sha256") || /^[0-9a-f]{64}$/u.test(values.get("--target-sha256")))
++    && values.has("--audit-store") && sanctionedAuditBundleRunStoreArgs(["export", "--root", root, "--to", values.get("--audit-store")], root);
++}
+ const BROWSER_EVIDENCE_PREFLIGHT_SCRIPT =fileURLToPath(new URL("../../scripts/browser-evidence-preflight.mjs", import.meta.url));
+ const BROWSER_EVIDENCE_CLASS = /^(?:static|offline-behaviour|browser-e2e)$/u; // the script's BROWSER_EVIDENCE_CLASSES; the pin lifecycle-refusals-admit-pipeline-reads.test.mjs compares both
+ function sanctionedBrowserEvidencePreflightArgs(args, root) {
+@@ -368,6 +383,7 @@ function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
+   // C20 w260 (G20-29): exactly `sync|check --root <this root>`; sync writes only under audit/ and never overwrites an entry.
+   if (script === DURABLE_EVIDENCE_SCRIPT) return ["sync", "check"].includes(args[0]) && exactRoot(args, root, 1) && args.length === 3;
+   if (script === AUDIT_BUNDLE_SCRIPT) return (args[0] === "readback" || options.notReady !== true) && sanctionedAuditBundleRunStoreArgs(args, root); // C75 W: export (a write outside the repository, ready sessions only, like the other writers) and the read-only readback; plan, build and verify stay refused
++  if (script === PUBLICATION_READBACK_SCRIPT) return options.notReady !== true && sanctionedPublicationReadbackStoreArgs(args, root); // C75 AJ: record with --audit-store writes outside the repository, a ready-session lane like the export; every other form is as before
+   if (script === START_PREFLIGHT_SCRIPT) return args.length === 0;
+   if (script === PRE_PUSH_HOOK_INSTALL_SCRIPT) return args[0] === "--install" && args.length === 1;
+   // ALF-C-P8-02B (AC-167): a freshly reset clone in `draft` must be able to run the two mandatory-hook
+diff --git a/plugins/pipeline-core/lib/run-audit-manifest.test.mjs b/plugins/pipeline-core/lib/run-audit-manifest.test.mjs
+index f6d493c1527dcc6ca6bbc50eccf653f4fbe09772..749a7480af85935457fb412173a55bac4f2592ff 100644
+--- a/plugins/pipeline-core/lib/run-audit-manifest.test.mjs
++++ b/plugins/pipeline-core/lib/run-audit-manifest.test.mjs
+@@ -302,3 +302,35 @@ test("AD6 revision and publication are optional keys of the manifest: an old man
+   assert.equal(ram.validateRunAuditManifest({ ...next, featureId: "other-feature" }).ok, false, "a changed field breaks the own digest");
+   for (const bad of [{ path: "scratch/x.json", kind: "push", sha256: "a".repeat(64) }, { path: "/abs/x", kind: "push", sha256: "a".repeat(64) }]) assert.equal(rewrap({ ...rest, receipts: [...rest.receipts, bad] }).ok, false, "a receipt stays a path in the bundle");
+ });
++
++// C75 AJ (follow-up of AD, PO tile A8; closest accepted criterion AC-264): the push proof is written AFTER the readback record, so the follow-up writers rebuild the manifest again; the readback route carries the store. Written before the change.
++test("AJ1 the proof follow-up raises the revision and lists the proof, a repeat leaves it unchanged, and a failing rebuild is a named open item and never an exception", async () => {
++  const followUp = await import("../scripts/audit-proof-followup.mjs"); assert.equal(typeof followUp.rebuildManifestsAfterFollowUp, "function", "the follow-up writers share one rebuild step");
++  const ram = await import("./run-audit-manifest.mjs"); const { root, bundle, store } = await bundleFixture(); spawnSync("git", ["init", "-q", root]);
++  const publication = { commit: PUSHED, status: "confirmed", recordedAt: PUSHED_AT };
++  assert.equal(ram.rebuildRunAuditManifestsAfterPush({ root, publication, store: null }).runs[0].revision, 2, "the readback record rebuilt revision 2 before the proof existed");
++  const { writeAuditProofFollowUp } = await import("./audit-proof-collection.mjs");
++  assert.equal(writeAuditProofFollowUp({ root, bundleDir: `audit-bundles/${FEATURE}/${COMMIT}`, approvedCommit: PUSHED, proofs: [{ kind: "push", proof: signedProof("2".repeat(64)) }] }).status, "written");
++  const common = gitOut(root, "rev-parse", "--path-format=absolute", "--git-common-dir"); const dir = join(common, "agent-pipeline", "run-audit-manifests", FEATURE, COMMIT);
++  const done = followUp.rebuildManifestsAfterFollowUp({ root, head: PUSHED, store });
++  assert.equal(done.runAuditManifest.runs[0].revision, 3, JSON.stringify(done)); assert.equal(done.runAuditManifest.runs[0].state, "revised");
++  const third = JSON.parse(readFileSync(join(dir, REVISION(3)), "utf8")); assert.ok(third.receipts.some((receipt) => receipt.kind === "push" && /proofs\/.*push\.json$/u.test(receipt.path)), "the push proof is listed");
++  assert.equal(JSON.parse(readFileSync(join(dir, REVISION(2)), "utf8")).receipts.some((receipt) => /proofs\/.*push\.json$/u.test(receipt.path)), false, "revision 2 did not hold it");
++  assert.equal(existsSync(join(storeDir(store), REVISION(3))), true, "the store holds the revision with the proof"); assert.deepEqual(done.openItems ?? [], []);
++  const bytes = readFileSync(join(dir, REVISION(3)));
++  assert.equal(followUp.rebuildManifestsAfterFollowUp({ root, head: PUSHED, store }).runAuditManifest.runs[0].state, "unchanged", "a repeat is idempotent"); assert.equal(existsSync(join(dir, REVISION(4))), false); assert.deepEqual(readFileSync(join(dir, REVISION(3))), bytes);
++  const idle = followUp.rebuildManifestsAfterFollowUp({ root, head: PUSHED, store: null }); assert.match(idle.openItems[0], /^AUDIT-MANIFEST-EXPORT-NOT-RUN /u, "no store: a named open item");
++  const broken = followUp.rebuildManifestsAfterFollowUp({ root: join(root, "absent"), head: PUSHED, store }); assert.match(broken.openItems[0], /^AUDIT-MANIFEST-REBUILD-REFUSED /u, "a failure is an open item, never a throw");
++  const plain = await bundleFixture(); spawnSync("git", ["init", "-q", plain.root]); rmSync(join(plain.bundle, "run-audit-manifest.json")); assert.deepEqual(followUp.rebuildManifestsAfterFollowUp({ root: plain.root, head: PUSHED, store: plain.store }), {}, "a project without a run manifest gets nothing added");
++  assert.equal(verifyAuditBundleSync({ bundleRoot: bundle }).status, "verified");
++});
++
++test("AJ3 the guard admits publication-readback record --audit-store only in the export's pinned shape (this root, an absolute store outside it, a ready session) and no other record shape", () => {
++  const root = process.cwd(); const store = join(tmpdir(), "aj-evidence-store"); const READBACK = fileURLToPath(new URL("../scripts/publication-readback.mjs", import.meta.url)); const node = (args) => `node ${READBACK} ${args}`;
++  const base = `record --root ${root} --remote origin --destination refs/heads/main`;
++  for (const args of [`${base} --audit-store ${store}`, `${base} --candidate ${"a".repeat(40)} --target-sha256 ${"b".repeat(64)} --audit-store ${store}`, `record --audit-store ${store} --destination refs/heads/main --remote origin --root ${root}`]) assert.equal(isSanctionedLifecycleCommand(node(args), root), true, args);
++  for (const args of [base, `inspect --root ${root}`, `inspect --root ${root} --audit-store ${store}`, `${base} --audit-store relative/store`, `${base} --audit-store ${root}`, `${base} --audit-store ${root}/store`, `${base} --audit-store ${store}/../x`, `${base} --audit-store ${store} --audit-store ${store}`,
++    `record --root /elsewhere --remote origin --destination refs/heads/main --audit-store ${store}`, `record --root ${root} --remote origin --audit-store ${store}`, `${base} --destination refs/heads/other --audit-store ${store}`, `${base} --audit-store ${store} --extra`, `${base} --audit-store ${store} stray`, `${base} --audit-store`,
++    `${base} --candidate main --audit-store ${store}`, `${base} --target-sha256 abc --audit-store ${store}`, `${base} --to ${store}`]) assert.equal(isSanctionedLifecycleCommand(node(args), root), false, args);
++  assert.equal(isSanctionedLifecycleCommand(node(`${base} --audit-store ${store}`), root, { notReady: true }), false, "a write outside the repository is a ready-session lane, like the export");
++});
+diff --git a/plugins/pipeline-core/scripts/audit-proof-followup.mjs b/plugins/pipeline-core/scripts/audit-proof-followup.mjs
+index 240fb20ec1a215cd00cb219201eec218ea3eb63f..0c410ccbf26b970e0ae467c3192f78611c94de5b 100644
+--- a/plugins/pipeline-core/scripts/audit-proof-followup.mjs
++++ b/plugins/pipeline-core/scripts/audit-proof-followup.mjs
+@@ -14,9 +14,10 @@ import { prepareAuditProofFollowUp } from "../lib/audit-proof-collection.mjs";
+ import { isConsumerReleaseProject, readPrivateApprovals, resolveCriticalApprovalCommonDir } from "../lib/critical-action-authorization.mjs";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
++import { rebuildRunAuditManifestsAfterPush } from "../lib/run-audit-manifest.mjs";
+ import { armWriterCommitCapability, writerCommitSteps } from "../lib/writer-commit-capability.mjs";
+ 
+-const USAGE = "Usage: audit-proof-followup.mjs --root <root> --remote <remote> --destination refs/heads/<branch>";
++const USAGE = "Usage: audit-proof-followup.mjs --root <root> --remote <remote> --destination refs/heads/<branch> [--audit-store <absolute evidence store directory outside the repository>]";
+ 
+ function latestClosedFeature(root) {
+   const authority = resolveProjectAuthorityPaths({ rootDir: root });
+@@ -28,7 +29,23 @@ function latestClosedFeature(root) {
+   } catch { return null; }
+ }
+ 
+-export function runAuditProofFollowUp({ root: rootInput, remote, destination }) {
++/**
++ * C75 AJ (follow-up of AD, PO tile A8): the push proof is written AFTER the readback record, so the follow-up writers rebuild the run audit manifest once more; the revision then lists the proof
++ * (idempotent: the same content keeps the revision). `store` is the independent evidence store, when one is given. Never throws and never moves an exit code: a failure is a named open item in the
++ * returned `{ runAuditManifest?, openItems? }` (empty when the project has no run manifest).
++ */
++export function rebuildManifestsAfterFollowUp({ root, head, store = null }) {
++  try {
++    const rebuilt = rebuildRunAuditManifestsAfterPush({ root, publication: { commit: head, status: "confirmed", recordedAt: new Date().toISOString() }, store });
++    if (rebuilt.status === "no-run-manifest") return {};
++    const { openItems, ...summary } = rebuilt;
++    return { runAuditManifest: summary, ...(openItems.length === 0 ? {} : { openItems }) };
++  } catch (error) {
++    return { openItems: [`AUDIT-MANIFEST-REBUILD-REFUSED ${error?.code ?? "RAM-FAILED"}: ${String(error?.message ?? error).replace(/\s+/gu, " ").slice(0, 300)}`] };
++  }
++}
++
++export function runAuditProofFollowUp({ root: rootInput, remote, destination, auditStore = null }) {
+   const root = realpathSync(resolve(rootInput));
+   if (!isConsumerReleaseProject(root)) return { status: "not-applicable", reason: "only a consumer project carries a follow-up" };
+   if (!/^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u.test(destination ?? "") || !/^[A-Za-z0-9._-]{1,64}$/u.test(remote ?? "")) return { status: "usage", reason: USAGE };
+@@ -47,7 +64,7 @@ export function runAuditProofFollowUp({ root: rootInput, remote, destination })
+   try { armed = armWriterCommitCapability({ rootDir: root, writer: "audit-proof-followup.mjs", rerun: "audit-proof-followup.mjs (the same command again)", files: prepared.files }); } catch { armed = null; }
+   const message = armed?.message ?? "evidence: approval proofs and final records of the approved commit";
+   const steps = armed?.steps ?? writerCommitSteps(paths, message);
+-  return { status: "written", bundleDir: prepared.bundleDir, paths, commit: { message, steps }, nextActions: [...steps, push] };
++  return { status: "written", bundleDir: prepared.bundleDir, paths, commit: { message, steps }, nextActions: [...steps, push], ...rebuildManifestsAfterFollowUp({ root, head, store: auditStore }) };
+ }
+ 
+ if (isDirectInvocation(import.meta.url)) {
+@@ -55,7 +72,7 @@ if (isDirectInvocation(import.meta.url)) {
+   if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) { process.stdout.write(`${USAGE}\n`); process.exit(0); }
+   const value = (flag) => { const index = argv.indexOf(flag); return index >= 0 ? argv[index + 1] : undefined; };
+   try {
+-    const result = runAuditProofFollowUp({ root: value("--root") ?? process.cwd(), remote: value("--remote") ?? "origin", destination: value("--destination") });
++    const result = runAuditProofFollowUp({ root: value("--root") ?? process.cwd(), remote: value("--remote") ?? "origin", destination: value("--destination"), auditStore: value("--audit-store") ?? null });
+     process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+     if (result.status === "usage") process.exitCode = 2;
+   } catch (error) {
+diff --git a/plugins/pipeline-core/scripts/finish-feature-support.mjs b/plugins/pipeline-core/scripts/finish-feature-support.mjs
+index 9431d38c54710050a4cbd9b485478bbc8d861fa3..03c554a6189bfffaf997b57090d82887db10a3b0 100644
+--- a/plugins/pipeline-core/scripts/finish-feature-support.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature-support.mjs
+@@ -5,7 +5,9 @@ import { createHash } from "node:crypto";
+ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+ import { ignoredLockfileWarnings } from "../lib/sbom-close.mjs";
+ import { durableApprovalReferences } from "../lib/durable-evidence.mjs";
+-import { dirname, isAbsolute, resolve } from "node:path";
++import { dirname, isAbsolute, join, resolve } from "node:path";
++import { readKeptOpenItems } from "../lib/feature-close-audit-executor.mjs";
++import { publicationClosePaths } from "../lib/publication-close-journal-core.mjs";
+ // C70: the synchronous git reads and writes here go through the helper, which never gives the child a stdin pipe.
+ import { spawnSyncClosed as spawnSync } from "../lib/sync-process.mjs";
+ import { fileURLToPath } from "node:url";
+@@ -448,6 +450,20 @@ export function binderEvidenceOf(root) {
+   return { ...(addenda.length === 0 ? {} : { criticAddendumPaths: addenda }), ...(verifyLatest ? { verifyLatestPath: "evidence/verify-latest.json" } : {}), ...(approvals.length === 0 ? {} : { approvalRecordPaths: approvals }) };
+ }
+ 
++/**
++ * C75 AJ (follow-up of AD): the report-only open items of the audit bundle's build receipt (the README's test-first gaps), kept privately beside the feature-close receipt by the executor.
++ * `null` when there are none or they cannot be read; `{ items, notice }` otherwise. An open item, never a gate: nothing here can refuse or stop the close.
++ */
++export function bundleOpenItemsOf({ root, lifecycleId }) {
++  try {
++    if (typeof lifecycleId !== "string" || !/^[A-Za-z0-9._-]{1,100}$/u.test(lifecycleId)) return null;
++    const git = spawnSync("git", ["-C", root, "rev-parse", "--git-common-dir"], { encoding: "utf8", timeout: 10000 });
++    if (git.status !== 0) return null;
++    const items = readKeptOpenItems(join(publicationClosePaths(realpathSync(resolve(root, String(git.stdout).trim())), lifecycleId).directory, "evidence"));
++    return items.length === 0 ? null : { items, notice: `Open audit bundle items (report-only, nothing is refused): ${items.join("; ")}.` };
++  } catch { return null; }
++}
++
+ // C72 W1-F1 (C36): the default stdout of `--one-shot` is compact: every key a caller reads stays (status, stop, next, commit.paths and message, stages, lifecycle ids, pushEvidence, followUp, message), the report parts that only a
+ // reader of details needs move to ONE details file, and the commit steps (which repeat every path of commit.paths twice) are printed once, on stderr, where the close already prints them. `--full-output` restores the whole object on stdout.
+ export const ONE_SHOT_DETAILS_PATH = "scratch/finish-feature-details.json";
+diff --git a/plugins/pipeline-core/scripts/finish-feature.mjs b/plugins/pipeline-core/scripts/finish-feature.mjs
+index 6e8e44ff4497d71a3e1b420df137f004457e6d93..4d6269e9e8fe0bb3828217412a67415b82f35121 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.mjs
+@@ -35,7 +35,7 @@ import { readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy
+ import { loadResidualAcceptanceDepsForPacket } from "../lib/critic-verify-readiness.mjs";
+ import { gateChangeWayOutText, gateDefinitionRuleFor } from "../lib/gate-definition-changes.mjs";
+ import { diagnoseResultCloseBinding } from "./pipeline-state.mjs";
+-import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, PROOF_WAIT_ORDER, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_RECORD_FILES, SECURITY_RECORD_PATH, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, binderEvidenceOf, buildMergedOffer, chosenUnmaterializedAdrDrafts, decideTriageByAcceptance, proposedFindingsStopSentence, recordAcceptanceOpenItems, undecidedTriageOpenItem, telemetryInputFacts, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectMissingProjectAdrs, detectOpenAdrDrafts, detectUncoveredDispatchChecks, discardConsumedUntrackedResumeHint, fail, flagPairs, holdOutputs, ignoredLockfileWarningsOf, isCloseHeldOutput, mergedAcceptanceFacts, oneShotStdout, parse, unmetPrerequisitesAfterTriage, parseOneShot, poSignBlock, putBackOutputs, readFeatureState, readJsonFile, restoreBeforeAcceptanceStop, sha256Hex, stageOneShotCommit, statePathFor, telemetryRunFacts, trustAnchorsOf, uncoveredChecksSummary, withEntryRefusalText, withStageProgress, writeRepoJson } from "./finish-feature-support.mjs";
++import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, PROOF_WAIT_ORDER, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_RECORD_FILES, SECURITY_RECORD_PATH, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, binderEvidenceOf, bundleOpenItemsOf, buildMergedOffer, chosenUnmaterializedAdrDrafts, decideTriageByAcceptance, proposedFindingsStopSentence, recordAcceptanceOpenItems, undecidedTriageOpenItem, telemetryInputFacts, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectMissingProjectAdrs, detectOpenAdrDrafts, detectUncoveredDispatchChecks, discardConsumedUntrackedResumeHint, fail, flagPairs, holdOutputs, ignoredLockfileWarningsOf, isCloseHeldOutput, mergedAcceptanceFacts, oneShotStdout, parse, unmetPrerequisitesAfterTriage, parseOneShot, poSignBlock, putBackOutputs, readFeatureState, readJsonFile, restoreBeforeAcceptanceStop, sha256Hex, stageOneShotCommit, statePathFor, telemetryRunFacts, trustAnchorsOf, uncoveredChecksSummary, withEntryRefusalText, withStageProgress, writeRepoJson } from "./finish-feature-support.mjs";
+ 
+ import { RERUN_KEEPS_VERIFY, collectCriticReports, decideVerifyReuse, lifecycleFileOf as lifecycleFileFor, packetOfAuditRequestIn, pushEvidenceStepOf, readHeldVerify, verifyStatementOf } from "../lib/finish-feature-verify-reuse.mjs";
+ import { cleanTreeRouteOf, closeFollowUpOf, closeQualityGaps, commitPaths, dirtyNamesOf, fixCodeInsteadLine, qualityGapsOf, readCloseStatus, readPushTargetFacts, readRepositoryModeFacts, stageZeroCommitsWithoutTest, testFirstBriefedWithoutEvidence, writeDispatchProjection, writeGateChangesRecord, writeReleasedRoundsRecord } from "../lib/finish-feature-close-messages.mjs";
+@@ -953,17 +953,17 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+     try { adrCoverage = detectMissingProjectAdrs(root); } catch { adrCoverage = null; }
+     const adrDrafts = detectOpenAdrDrafts(root); // C71 A (W15): a listing, never a refusal
+     const stageZeroWithoutTest = stageZeroCommitsWithoutTest({ root, featureId: closedFeatureId, runner }); // C67-TD T11: a warning, never a refusal
+-    const testFirstOpen = testFirstBriefedWithoutEvidence({ root, featureId: closedFeatureId }); // C68 D13 T20: a warning, never a refusal
++    const testFirstOpen = testFirstBriefedWithoutEvidence({ root, featureId: closedFeatureId }), bundleOpenItems = bundleOpenItemsOf({ root, lifecycleId: id }); // C68 D13 T20: a warning, never a refusal; C75 AJ: the build receipt's open items, the same
+     const qualityGaps = qualityGapsOf({ root, stageZero: stageZeroWithoutTest, testFirst: testFirstOpen }); // C73 S5a: the same report-only gaps plus the README skeleton, listed FIRST in the summary
+     // C68 D6 (VEP-DRIFT): a project-owned .gitignore without /evidence/ is named with the exact line to add; no .gitignore at all (onboarding seeds one) or an unreadable one says nothing.
+     let evidenceIgnoreGap = null; try { const ignorePath = resolve(root, ".gitignore"); evidenceIgnoreGap = existsSync(ignorePath) ? projectEvidenceIgnoreFinding(readFileSync(ignorePath, "utf8")) : null; } catch { evidenceIgnoreGap = null; }
+     // C68 D6 (A14/X7): an untriaged medium DOM-injection-sink finding is an open item (it stays below the block threshold, so it never blocks the close).
+     let securityTriageOpen = []; try { securityTriageOpen = securityTriageOpenItems({ projectDir: root }); const undecided = undecidedTriageOpenItem(root); if (undecided !== null) securityTriageOpen = [...securityTriageOpen, undecided]; } catch { securityTriageOpen = []; } // C75 AB: a dismissal no acceptance decided is an open item, never accepted
+-    return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "closed-local", featureId: closedFeatureId, lifecycleId: id, stages, closeStatus, securityScope, commits, ...(qualityGaps === null ? {} : { qualityGaps: qualityGaps.items }), ...(stageZeroWithoutTest === null ? {} : { stageZeroWithoutTest }), ...(testFirstOpen === null ? {} : { testFirstOpen }), ...(repositoryMode === null ? {} : { repositoryMode }), ...(remoteSetup === null ? {} : { remoteSetup }), ...(pushTarget === null ? {} : { pushTarget }), ...(dispatchCheckCoverage === null ? {} : { dispatchCheckCoverage }), ...(adrCoverage === null ? {} : { adrCoverage }), ...(adrDrafts === null ? {} : { adrDrafts }), ...(evidenceIgnoreGap === null ? {} : { evidenceIgnoreGap }), ...(securityTriageOpen.length === 0 ? {} : { securityTriageOpen }), ...pushEvidenceStep(closedFeatureId),
++    return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "closed-local", featureId: closedFeatureId, lifecycleId: id, stages, closeStatus, securityScope, commits, ...(qualityGaps === null ? {} : { qualityGaps: qualityGaps.items }), ...(stageZeroWithoutTest === null ? {} : { stageZeroWithoutTest }), ...(testFirstOpen === null ? {} : { testFirstOpen }), ...(bundleOpenItems === null ? {} : { bundleOpenItems: bundleOpenItems.items }), ...(repositoryMode === null ? {} : { repositoryMode }), ...(remoteSetup === null ? {} : { remoteSetup }), ...(pushTarget === null ? {} : { pushTarget }), ...(dispatchCheckCoverage === null ? {} : { dispatchCheckCoverage }), ...(adrCoverage === null ? {} : { adrCoverage }), ...(adrDrafts === null ? {} : { adrDrafts }), ...(evidenceIgnoreGap === null ? {} : { evidenceIgnoreGap }), ...(securityTriageOpen.length === 0 ? {} : { securityTriageOpen }), ...pushEvidenceStep(closedFeatureId),
+       ...(followUp === null ? {} : { followUp }),
+       ...(followUp?.status === "committed" ? { next: "The evidence follow-up is committed. Run pushEvidence.command when it is present: the final Verify at HEAD (pushEvidence) runs AFTER this commit, because the commit moved HEAD; then push-init." }
+         : followUp?.status === "written-uncommitted" ? { next: "Commit followUp.commit.steps first, then run pushEvidence.command when it is present: the final Verify at HEAD (pushEvidence) runs AFTER that commit, because the commit moves HEAD; then push-init." } : {}),
+-      message: `${qualityGaps === null ? "" : `Open quality gaps (report-only, nothing is refused): ${qualityGaps.items.join("; ")}. `}The feature is closed locally. Technical close: ${phase}. Product acceptance: ${acceptance === null ? "not recorded" : "recorded"}. Push: not done by the close. Status: ${closeStatus.statuses.summary}. ${describeCommitSplit(commits)} ${securitySentence}${repositoryMode === null ? "" : ` The calibration still says local-only although a remote exists (${remotes.join(", ")}): ${repositoryMode.next}`}${remoteSetup === null ? "" : ` The project is local-only and has no remote yet (${remoteSetup.status}): ${remoteSetup.next}`}${pushTarget === null ? "" : ` The configured push target ${pushTarget.remote} ${pushTarget.destination} needs no probing (${pushTarget.probes}); the push chain starts with: ${pushTarget.command}.`}${dispatchCheckCoverage === null ? "" : ` ${dispatchCheckCoverage.notice}`}${stageZeroWithoutTest === null ? "" : ` ${stageZeroWithoutTest.notice}`}${testFirstOpen === null ? "" : ` ${testFirstOpen.notice}`}${adrCoverage === null ? "" : ` ${adrCoverage.notice}`}${adrDrafts === null ? "" : ` ${adrDrafts.notice}`}${evidenceIgnoreGap === null ? "" : ` ${evidenceIgnoreGap.notice}`}${securityTriageOpen.map((line) => ` ${line}`).join("")} Publication, push and release are separate human-gated steps and were not touched. To prepare the push, run pushEvidence.command when it is present, then push-init.${followUp === null ? "" : ` ${closeFollowUpSentence(followUp.status)}`}` });
++      message: `${qualityGaps === null ? "" : `Open quality gaps (report-only, nothing is refused): ${qualityGaps.items.join("; ")}. `}The feature is closed locally. Technical close: ${phase}. Product acceptance: ${acceptance === null ? "not recorded" : "recorded"}. Push: not done by the close. Status: ${closeStatus.statuses.summary}. ${describeCommitSplit(commits)} ${securitySentence}${repositoryMode === null ? "" : ` The calibration still says local-only although a remote exists (${remotes.join(", ")}): ${repositoryMode.next}`}${remoteSetup === null ? "" : ` The project is local-only and has no remote yet (${remoteSetup.status}): ${remoteSetup.next}`}${pushTarget === null ? "" : ` The configured push target ${pushTarget.remote} ${pushTarget.destination} needs no probing (${pushTarget.probes}); the push chain starts with: ${pushTarget.command}.`}${dispatchCheckCoverage === null ? "" : ` ${dispatchCheckCoverage.notice}`}${stageZeroWithoutTest === null ? "" : ` ${stageZeroWithoutTest.notice}`}${testFirstOpen === null ? "" : ` ${testFirstOpen.notice}`}${bundleOpenItems === null ? "" : ` ${bundleOpenItems.notice}`}${adrCoverage === null ? "" : ` ${adrCoverage.notice}`}${adrDrafts === null ? "" : ` ${adrDrafts.notice}`}${evidenceIgnoreGap === null ? "" : ` ${evidenceIgnoreGap.notice}`}${securityTriageOpen.map((line) => ` ${line}`).join("")} Publication, push and release are separate human-gated steps and were not touched. To prepare the push, run pushEvidence.command when it is present, then push-init.${followUp === null ? "" : ` ${closeFollowUpSentence(followUp.status)}`}` });
+   }
+   return stopResult("inspect", "ONESHOT-PHASE-UNEXPECTED", `The close coordinator is in phase ${phase}, which this command does not continue from.`, `inspect it: node ${COORDINATOR} drive --root ${root} --lifecycle ${id} --actor ${JSON.stringify(actor)}`, { resumeLifecycleId: id });
+ }
+diff --git a/plugins/pipeline-core/scripts/push-init.mjs b/plugins/pipeline-core/scripts/push-init.mjs
+index c7e44c113b0a1541913dd91e15a90797175f59bb..8d9798fdab6c150612448da931e0d78734e4cc03 100644
+--- a/plugins/pipeline-core/scripts/push-init.mjs
++++ b/plugins/pipeline-core/scripts/push-init.mjs
+@@ -553,13 +553,16 @@ function withNamedPushIdentity(result, transportField, { root, remote, destinati
+  * of a verified commit that is not HEAD. Advice only: nothing here moves an outcome or a check, and nothing here pushes.
+  */
+ const READY_PUSH_OUTCOMES = Object.freeze(["chat-ready", "signature-required", "merged-ready", "deliver-verified-candidate"]);
+-function withReadbackStep(result, { root, remote, destination, resolveIdentity }) {
++// C75 AJ: an independent evidence store (an absolute directory outside the repository, from the caller's `auditStore` option or the PIPELINE_AUDIT_STORE environment variable) is appended as --audit-store, so the readback also exports and reads back the run audit manifest.
++const usableAuditStore = (store, root) => typeof store === "string" && /^(?:\/|[A-Za-z]:[\\/])/u.test(store) && !/[\u0000-\u001f\u007f]/u.test(store) && store !== root && !store.startsWith(`${root}/`) && !store.startsWith(`${root}\\`);
++function withReadbackStep(result, { root, remote, destination, resolveIdentity, auditStore = null }) {
+   if (!READY_PUSH_OUTCOMES.includes(result.outcome)) return result;
+   let identity = null;
+   try { identity = resolveIdentity(root, remote); } catch { identity = null; }
+   const argv = [fileURLToPath(new URL("./publication-readback.mjs", import.meta.url)), "record", "--root", root, "--remote", remote, "--destination", destination,
+     ...(result.outcome === "deliver-verified-candidate" && typeof result.verifiedCommit === "string" ? ["--candidate", result.verifiedCommit] : []),
+-    ...(identity?.ok === true && typeof identity.repositorySha256 === "string" ? ["--target-sha256", identity.repositorySha256] : [])];
++    ...(identity?.ok === true && typeof identity.repositorySha256 === "string" ? ["--target-sha256", identity.repositorySha256] : []),
++    ...(usableAuditStore(auditStore, root) ? ["--audit-store", auditStore] : [])];
+   return { ...result, readback: { executable: "node", argv, why: "run right after the push, in the same step: it checks the target and that the remote ref equals the pushed candidate and prints one typed result; a failure names its repair and exits 1 (never a silent success)." } };
+ }
+ 
+@@ -569,7 +572,7 @@ export function drivePushInit(options = {}) {
+   if (rest.checkpoint === true || typeof core?.root !== "string" || core.outcome === "usage-error") return core;
+   const transportField = pushTransportField({ root: core.root, by: rest.by, remote: rest.remote, destination: rest.destination, base: rest.base ?? null, candidate: rest.candidate ?? null, recordRef: rest.recordRef ?? null, transport, transportDeps });
+   let result = withReadbackStep(withNamedPushIdentity({ ...core, transport: transportField }, transportField, { root: core.root, remote: rest.remote, destination: rest.destination, transportDeps }),
+-    { root: core.root, remote: rest.remote, destination: rest.destination, resolveIdentity: rest.prepareDeps?.resolveSecurityRemoteIdentity ?? resolveSecurityRemoteIdentity });
++    { root: core.root, remote: rest.remote, destination: rest.destination, resolveIdentity: rest.prepareDeps?.resolveSecurityRemoteIdentity ?? resolveSecurityRemoteIdentity, auditStore: rest.auditStore ?? process.env.PIPELINE_AUDIT_STORE ?? null });
+   if (transportField.code === "PUSH-TRANSPORT-KEY-MISSING") {
+     const keyCheck = { id: "push-transport-key", ok: false, status: "PUSH-TRANSPORT-KEY-MISSING", message: transportField.message, remedy: "pass an existing private key path to --transport-reference, or --transport-kind configured-default" };
+     result = { schema: SCHEMA, root: core.root, outcome: "precondition-unmet", steps: core.steps ?? [], checks: [...(core.checks ?? []), keyCheck], transport: transportField };
+diff --git a/plugins/pipeline-core/scripts/push-init.test.mjs b/plugins/pipeline-core/scripts/push-init.test.mjs
+index ee4a7c8c752aaa55b46f6af2525618495835ecbd..2e5787fc829236795dbea6c9fc1df4ca9d256351 100644
+--- a/plugins/pipeline-core/scripts/push-init.test.mjs
++++ b/plugins/pipeline-core/scripts/push-init.test.mjs
+@@ -1032,6 +1032,19 @@ test("C75 M2 (R-20): a recorded SSH key is named in the printed push line as one
+   } finally { rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
+ });
+ 
++// C75 AJ (follow-up of AD, PO tile A8; closest accepted criterion AC-264): where an independent evidence store is configured, the printed readback command carries --audit-store; without one it is the command it always was. Written before the change.
++test("C75 AJ push-init prints --audit-store in the readback command when a store is configured and omits it otherwise", async () => {
++  const root = freshFixtureRoot(); const store = join(tmpdir(), "aj-push-init-evidence-store");
++  try {
++    const drive = (extra = {}) => drivePushInit({ rootDir: root, by: "tester", remote: "origin", destination: "refs/heads/main", satisfiabilityDeps: satisfiabilityDepsAllGreen(), prepareDeps: prepareDepsAllGreen(), ...extra });
++    const plain = drive(); assert.equal(plain.readback.argv.includes("--audit-store"), false, "no store configured: the command is unchanged");
++    const withStore = drive({ auditStore: store }); assert.equal(withStore.outcome, plain.outcome, "advice only: the outcome never moves");
++    assert.deepEqual(withStore.readback.argv.slice(-2), ["--audit-store", store]);
++    assert.deepEqual(withStore.readback.argv.slice(0, -2), plain.readback.argv, "the store flag is appended, nothing else changed");
++    for (const bad of ["relative/store", "", `${root}/inside`, 7]) assert.equal(drive({ auditStore: bad }).readback.argv.includes("--audit-store"), false, `${bad}: an unusable store is never printed`);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
+ // C73 G2 (CX11; AC-264 is the closest existing accepted criterion, Spec unchanged). Measured in a Codex run: the SSH key failed, HTTPS through the GitHub CLI credential helper worked, and push-init only asked "SSH key or credential helper".
+ // The one read-only probe is `gh auth status`, taken as an exit status only (its text names the account and is never read), bounded in time, and only where the question is asked.
+ test("C73 G2 (CX11): where the GitHub CLI is signed in, the transport question leads with the working credential helper; no gh, a failing gh or a throwing probe leave the question as it was, and the probe never leaks its output", async () => {
+diff --git a/plugins/pipeline-core/scripts/release-preflight-cli.mjs b/plugins/pipeline-core/scripts/release-preflight-cli.mjs
+index bb1a9ffbf11acfabbb6f50a8d2f2890b4f45686c..c26e731f48e44d8395579384cb0a9e7dee64f587 100644
+--- a/plugins/pipeline-core/scripts/release-preflight-cli.mjs
++++ b/plugins/pipeline-core/scripts/release-preflight-cli.mjs
+@@ -64,6 +64,7 @@ import { criticalProofWaiverFor, isWellFormedEd25519PublicKey, readCriticalHuman
+ import { canonical as canonicalPoApprovalProof } from "../lib/po-approval-proof.mjs";
+ import { isConsumerReleaseProject, resolveCriticalApprovalCommonDir, writeCriticalApproval } from "../lib/critical-action-authorization.mjs";
+ import { prepareAuditProofFollowUp } from "../lib/audit-proof-collection.mjs";
++import { rebuildManifestsAfterFollowUp } from "./audit-proof-followup.mjs";
+ import { releaseReadbackFacts } from "../lib/run-audit-manifest.mjs";
+ import { armWriterCommitCapability, writerCommitSteps } from "../lib/writer-commit-capability.mjs";
+ import {
+@@ -727,7 +728,7 @@ export function recordAuditProofFollowUp(root, built, options, approval) {
+     let armed = null;
+     try { armed = armWriterCommitCapability({ rootDir: root, writer: "release-preflight-cli.mjs", rerun: "release-preflight-cli.mjs (the same command again)", files: prepared.files }); } catch { armed = null; }
+     const message = armed?.message ?? "evidence: approval proofs of the approved commit";
+-    return { status: "written", bundleDir: prepared.bundleDir, paths, commit: { message, steps: armed?.steps ?? writerCommitSteps(paths, message) } };
++    return { status: "written", bundleDir: prepared.bundleDir, paths, commit: { message, steps: armed?.steps ?? writerCommitSteps(paths, message) }, ...rebuildManifestsAfterFollowUp({ root, head: approval.forCommit, store: options.auditStorePath ?? null }) }; // C75 AJ: the run manifest revision lists the proof; a failure is an open item here, never a status or an exit code
+   } catch (error) {
+     return { status: "failed", code: error?.code ?? "AB-FOLLOWUP", message: String(error?.message ?? error).slice(0, 200) };
+   }

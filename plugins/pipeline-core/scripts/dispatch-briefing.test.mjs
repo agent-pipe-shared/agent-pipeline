@@ -1071,6 +1071,20 @@ test("C30J-J18 the generated briefing carries the admitted shell shapes once, ev
   assert.match(first, /follow it: it carries the closed shell grammar/u, "the obligations sentence stays the first Read line");
 });
 
+// C75 AF V4 (AC-264 is the closest existing accepted criterion): the compact grammar card, generated from the guard's own table, opens the shapes block of every Goldfish briefing.
+test("C75 AF V4 the generated briefing carries the compact grammar card once, in the shapes block, before the long refusal text", async () => {
+  const { runDispatchBriefing } = await lib();
+  const core = await import("../lib/grammar-denials-core.mjs");
+  assert.equal(typeof core.grammarCard, "function", "the card generator is exported");
+  const { fx, argv } = packageFixture();
+  const { text } = runDispatchBriefing(argv, depsOf(fx));
+  const card = core.GRAMMAR_CARD.join("\n");
+  assert.equal(text.split(card).length, 2, "the card appears exactly once, line for line");
+  assert.ok(core.GRAMMAR_CARD.length <= 12, "at most 12 lines");
+  assert.ok(text.indexOf(SHAPES_HEADING) < text.indexOf(card), "the card is inside the shapes block");
+  assert.ok(text.indexOf(card) < text.indexOf(`\`${core.READ_COMMAND_UNSUPPORTED_CODE}\``), "the card leads the long refusal text");
+});
+
 // C68 D5 (A19; subagents met the closed shell grammar 20x on Claude, 15x on Codex, and one Goldfish tried `node -e`): the block opens with the short list of
 // admitted shapes (read from the guard's exported short remediation) and says that inline Node code is refused and what to do instead.
 test("C68 D5 A19: the shapes block opens with the guard's short list of admitted shapes and says that node -e is refused, before the long refusal text", async () => {
@@ -1119,6 +1133,8 @@ test("C68 D5 R13: a targeted check `node --test <directory>` is refused with DBG
     assert.match(error.message, /Node 24/u);
     assert.match(error.message, /node --test "[^"]*\*\*\/\*\.test\.mjs"/u, "the repair names the glob form");
     assert.match(error.message, /repair: /u);
+    // C75 L1 (R-10): the working spelling the refusal proposes carries a per-test timeout, so one hanging test fails fast with its name.
+    assert.match(error.message, /node --test --test-timeout=120000 "[^"]*\*\*\/\*\.test\.mjs"/u);
   }
   const probe = { exists: () => true, isDirectory: (rel) => rel === "tests" };
   assert.equal(refuses(["node --test tests"], probe)?.code, "DBG-CHECK-NODE-TEST-DIRECTORY", "an existing directory without a trailing slash, judged by the probe the caller supplies");
@@ -1411,6 +1427,10 @@ test("a fresh fix wave uses an existing accepted criterion and a missing origina
   const missing = runDispatchBriefing(argvOf(fx, { "--item": "fresh-fix-wave" }), depsOf(fx));
   assert.equal(missing.code, "DBG-AC-ROW-MISSING");
   assert.match(missing.message, /--criterion AC-<n>/u);
+  // C75 L1 (R-11): the refusal also names the row to add (the table shape, the phrase the row must carry and the Evidence cell) and who may add it.
+  assert.match(missing.message, /\| AC-<n> \| <criterion text containing "Original Alfred item fresh-fix-wave is delivered"> \| backlog\/items\/<file>\.md \|/u);
+  assert.match(missing.message, /design route/u);
+  assert.match(missing.message, /never in a delivery dispatch/u);
   const bound = runDispatchBriefing(argvOf(fx, { "--item": "fresh-fix-wave" }, ["--criterion", "AC-1"]), depsOf(fx));
   assert.equal(bound.ok, true, JSON.stringify(bound));
   assert.equal(bound.binding.itemDelivery.criterionLocator.criterionId, "AC-1");
@@ -3819,6 +3839,9 @@ test("C33b S3 + F3 + F4b: DBG-PACKAGE-PATH-MISSING states both paths and newFile
   const miss = runDispatchBriefing(missArgv, depsOf(missFx));
   assert.equal(miss.code, "DBG-PACKAGE-PATH-MISSING");
   assert.match(miss.message, /list it in both "paths" and "newFiles"/u);
+  // C75 L1 (R-11): the refusal also says how every path is read (repository-relative to --root) and how to find the real spelling.
+  assert.match(miss.message, /relative to the project root \(--root\)/u);
+  assert.match(miss.message, /`rg --files <directory>` lists what exists/u);
 
   const route = registeredFunctionalTaskRoutes().taskRoutes.find((entry) => entry.runner === "antigravity" && entry.taskRoute === "duty.implement");
   const { fx: agyFx, argv: agyArgv } = packageFixture({ modelId: route.nativeTier, runner: "antigravity" });
@@ -4025,6 +4048,10 @@ test("C66 WP-3 (a): the targeted checks carry the bounded capture form with the 
   assert.match(line, /600 s/u);
   assert.match(line, /CAPTURE-TIMEOUT/u);
   assert.match(line, /RED/u);
+  // C75 L1 (R-10, 23 minutes of CAPTURE-TIMEOUT from one hanging test): the line names the per-test timeout, for node:test and for the other runners.
+  assert.match(line, /Per-test timeout: .*one hanging test fails fast with its own name/u);
+  assert.match(line, /`node --test --test-timeout=<ms>`/u);
+  assert.match(line, /vitest `--test-timeout=<ms>`, jest `--testTimeout=<ms>`/u);
   assert.equal(line.includes("--timeout"), false, "no --timeout flag while the package sets no bound");
   const set = packageFixture({ checkTimeoutSeconds: 1200 });
   const builtSet = runDispatchBriefing(set.argv, depsOf(set.fx));
@@ -4268,7 +4295,10 @@ test("C66 TC1 T25 (c): a briefed node --test command without --test-timeout is r
   assert.equal(pkg.targeted[0].includes("--test-timeout"), false, "the package itself is not rewritten");
   const own = packageFixture({ targeted: [`\`node --test --test-timeout=5000 ${CHECK}\` (green)`] });
   const ownBuilt = runDispatchBriefing(own.argv, depsOf(own.fx));
-  assert.equal(ownBuilt.text.split("--test-timeout").length, 2, "a command that already sets the timeout gets no second one");
+  // C75 L1 (QG-04, restated in place): the bounded-form line now names the flag itself (R-10), so the count is taken over the targeted checks block, where the command lines are.
+  const ownBlock = ownBuilt.text.slice(ownBuilt.text.indexOf("- Targeted checks — Goldfish owner:"), ownBuilt.text.indexOf("  Bounded form:"));
+  assert.equal(ownBlock.split("--test-timeout").length - 1, ownBlock.split("--test-timeout=5000").length - 1, "a command that already sets the timeout gets no second one");
+  assert.ok(ownBlock.includes("--test-timeout=5000") && !ownBlock.includes("--test-timeout=120000"), "the targeted check keeps its own timeout and gets no default one");
 });
 
 test("C66 TC1 T25 (c): the Antigravity paragraph tells the agent to set a run_command notification timeout so a hung test cannot hold the session", async () => {

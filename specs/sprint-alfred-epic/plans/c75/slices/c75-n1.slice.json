@@ -1,0 +1,54 @@
+{
+  "id": "C75-N1-A-SERIAL-DEPTH-OVER-THE-CAP-IS-APPROVED-IN-CHAT-AND-THE-QUEUE-NAMES-DERIVED-DELIVERY",
+  "wave": "c75",
+  "slug": "n1-a-serial-depth-over-the-cap-is-approved-in-chat-and-the-queue-names-derived-delivery",
+  "title": "C75 N1 (T-D1, T-S7 follow-up): a serial depth over the cap gets a chat approval kind bound to plan and depth, and the slice queue prints a delivery derived from commits",
+  "goal": "1. PO tile T-D1 (specs/sprint-alfred-epic/plans/c75/intake.md: section A row T-D1, section G row GW-8 and the tile row 'T-D1 serial depth'): `module-slice-proposal` refuses `MSP-SERIAL-DEPTH-PO-REQUIRED` and `slice-queue` refuses `SQ-SERIAL-DEPTH-PO-REQUIRED` when the serial depth exceeds the cap, and there is no route to record the PO's approval (hit live in the Codex greenfield: 4 serial slices, cap 3). Build a serial-depth approval kind: the refusal names exactly one command; the PO confirms in chat; the record is bound to the plan (its digest) and the depth (the exact number approved); with that record the proposal and the queue go on; a changed plan or a greater depth makes the record stale and the refusal returns with the same one command. Use the existing chat-approval record machinery of the lifecycle (find how other chat-mode approvals are recorded and labelled; reuse it, never a new store). The serial-depth definition C75 G made shared (lib/slice-queue-support.mjs SERIAL_DEPTH_DEFINITION) stays the one definition.\n2. C75 I follow-up (T-S7): lib/native-goldfish-host-state.mjs exports `readGovernedItemDerivedIntegration` and the label 'delivered (derived from commits)' (DERIVED_DELIVERY_LABEL). The queue does not print it yet: lib/slice-queue.mjs around line 756 (doneIds from readGovernedItemIntegrationReadiness) and around lines 801-802 (summary.status = 'done') should read readGovernedItemDerivedIntegration(source.integrationReadiness, source.queue) and set summary.delivery to that label (else 'delivered (integration record)'); scripts/slice-queue.mjs around line 353 renders it and prints observed.registryFault.repair once.\n\nRED first for each item.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-n1",
+  "base": "5f320950e2882ef6a86b3443b52b82b414657ebe",
+  "agentType": "goldfish-deep",
+  "modelWhy": "deep tier: design latitude in a new approval kind bound to plan and depth on the lifecycle approval machinery",
+  "write": [
+    "plugins/pipeline-core/lib/slice-queue.mjs",
+    "plugins/pipeline-core/lib/slice-queue-support.mjs",
+    "plugins/pipeline-core/lib/slice-queue.test.mjs",
+    "plugins/pipeline-core/scripts/slice-queue.mjs",
+    "plugins/pipeline-core/scripts/slice-queue.test.mjs",
+    "plugins/pipeline-core/lib/module-slice-proposal.mjs",
+    "plugins/pipeline-core/lib/module-slice-proposal.test.mjs",
+    "plugins/pipeline-core/scripts/module-slice-proposal.mjs",
+    "the lifecycle chat-approval record files that take the new kind and their test (name them in the notes)",
+    "plugins/pipeline-core/lib/guard/command-catalogue-core.mjs (only to admit the one new approval command, if the guard must admit it)",
+    "plugins/pipeline-core/skills/pipeline-start/references/design-course.md (the serial-depth paragraph only)",
+    "plugins/pipeline-core/lib/pins/ (only pins that assert the old dead-end refusal, restated in place with T-D1 named)"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c75/intake.md (read only: rows T-D1 and GW-8 and the tile row 'T-D1 serial depth')",
+    "specs/sprint-alfred-epic/evidence/held-patches/c75-g-submit-plan-needs-a-review-receipt-early-app-shell-one-serial-depth.notes.md (read only)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c75-i-a-wave-status-derived-from-commits-may-release-dependents.notes.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the C75 chain and the C75 packages A-M3, O1, O2.",
+    "Other dispatches run at the same time: scripts/pipeline-state-c34-6.mjs, -c34-12.mjs, -c34-13.mjs, lib/architecture-fitness-evaluators.mjs, lib/dispatch-record-write-core.mjs, harness/verify-suites.json, lib/guard/command-catalogue-core.mjs sanctionedPrepareDispatchRoundArgs and the security-scan admission, lib/spec-journey-coverage.mjs and session-critic-finalizer are not yours: do not edit them (in command-catalogue-core.mjs only add the one new admission, nowhere else).",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with a timeout up to 600000 ms; never move a suite to the background and never edit while a suite runs.",
+    "Every production file stays at or below 1000 lines.",
+    "A suite whose case list grows needs its case-completion row; prefer adding assertions to existing cases, and report any new case id in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes.",
+    "The held patch is saved against the clone base with save-patch and its check test applies it to scratch/clones/c75b (the chain clone), not to the real HEAD."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-n1 plugins/pipeline-core/lib/slice-queue.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-n1 plugins/pipeline-core/scripts/slice-queue.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-n1 plugins/pipeline-core/lib/module-slice-proposal.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "The approval is the PO's: never record it without a PO chat confirmation, never default it, never widen it to another plan or a greater depth.",
+    "No new store and no new signing ceremony (the tile says chat)."
+  ],
+  "stops": [
+    "An item needs a file named as not yours: deliver the rest, name the file, line and change in the notes and hand back outcome succeeded."
+  ],
+  "budgetRationale": "one approval kind with its binding and staleness, two refusals that name it, one printed label",
+  "estimatedToolCalls": 160
+}

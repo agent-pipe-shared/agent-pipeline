@@ -389,6 +389,45 @@ function missingOperandForm(stages, root) {
   return { cause: `the path "${operand}" does not exist, and a pipeline over a missing path is not admitted; read it on its own (that is admitted, and reports the missing file): \`${form}\``, form, actions: [actionOf(stages[0])] };
 }
 
+// C75 E2 R-12 (greenfield 070_15, Antigravity): `wc -l <dir>/*.js` is a shell wildcard in a project path. This guard expands no wildcard, so the whole command is refused although its flags are
+// admitted, and the generic "a flag, a repeated option or a spelling" text named nothing. The intent of a wildcard is "these files": list them with `rg --files <dir>` (narrowed with a second `rg` when
+// the wildcard has a name pattern), then read the explicit paths. A form is printed only after the grammar itself admitted exactly that string; the wildcard command stays refused.
+const GLOB_READERS = new Set(["wc", "cat", "head", "tail", "stat", "file", "ls", "rg", "grep"]);
+const GLOB_CHARACTER = /[*?[]/u;
+function globNameRegex(segment) {
+  if (typeof segment !== "string" || segment === "" || segment.includes("[") || !GLOB_CHARACTER.test(segment)) return null;
+  const literal = (text) => text.replace(/[.+^${}()|\\]/gu, "\\$&");
+  if (/^\*[^*?[]+$/u.test(segment)) return `${literal(segment.slice(1))}$`; // `*.js` is the names that end in `.js`
+  return `(^|/)${segment.split("").map((char) => (char === "*" ? ".*" : char === "?" ? "." : literal(char))).join("")}$`;
+}
+function globOperandDiagnosis(command, root, extraRoots) {
+  let parsed;
+  try { parsed = parseGuardCommand(command, root, { platform: "linux" }); } catch { return null; }
+  if (parsed?.parseStatus !== "accepted" || parsed.segments.length !== 1 || parsed.operators.length !== 0 || parsed.redirects.length !== 0) return null;
+  const { executable, argv } = parsed.segments[0];
+  const name = basename(String(executable));
+  if (!GLOB_READERS.has(name) || isReadOnlyDiagnosticCommand(command, root, extraRoots)) return null;
+  const operands = name === "rg" || name === "grep" ? qp4ReadTargetOperands(name, argv) : argv.filter((word) => !word.startsWith("-"));
+  const glob = operands.find((word) => typeof word === "string" && GLOB_CHARACTER.test(word));
+  if (glob === undefined) return null;
+  const segments = glob.split("/");
+  const at = segments.findIndex((segment) => GLOB_CHARACTER.test(segment));
+  const directory = at === 0 ? "." : segments.slice(0, at).join("/") || "/";
+  const candidate = rawReadCandidatePath(directory, root);
+  if (candidate === null || !pathInside(resolve(root), resolve(candidate))) return null;
+  const regex = at === segments.length - 1 ? globNameRegex(segments[at]) : null;
+  const listing = `rg --files ${shellWord(directory)}`;
+  const narrowed = regex === null ? null : `${listing} | rg ${quote(regex)}`;
+  const form = [narrowed, listing].find((text) => text !== null && isReadOnlyDiagnosticCommand(text, root, extraRoots));
+  if (form === undefined) return null;
+  const stage = readerStages(listing, root)?.[0];
+  return {
+    cause: `the operand "${glob}" is a shell wildcard, and wildcards are not expanded here, so ${name} is refused as a whole although its flags are admitted; `
+      + `list the files with \`${form}\`${form === listing ? "" : " (run the first stage on its own, then filter the output with the second)"} and read the explicit paths it shows`,
+    form, actions: stage === undefined ? [] : [actionOf(stage)],
+  };
+}
+
 /**
  * C71 K: for a refused read built only from reader commands (one command or a `|` pipeline of up to three, no redirect), the cause the refusal can state truthfully and the one admitted
  * form of the same read, as text and as the single action `retryActions` carries (the first stage for a pipeline: an action is one command). Null whenever nothing can be proven.
@@ -396,6 +435,8 @@ function missingOperandForm(stages, root) {
  */
 export function refusedReadDiagnosis(command, root, extraRoots = []) {
   if (typeof command !== "string" || command.trim() === "") return null;
+  const globbed = globOperandDiagnosis(command, root, extraRoots);
+  if (globbed !== null) return globbed;
   const stages = readerStages(command, root);
   if (stages === null || isReadOnlyDiagnosticCommand(command, root, extraRoots)) return null;
   const last = stages[stages.length - 1];

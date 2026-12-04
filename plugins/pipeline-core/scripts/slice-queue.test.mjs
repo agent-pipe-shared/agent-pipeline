@@ -32,13 +32,17 @@ function sandbox() {
   sandboxes.push(dir);
   return dir;
 }
-function cli(cwd, args) {
-  const child = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf8", timeout: 60_000 });
+function cli(cwd, args, env = {}) {
+  const child = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf8", timeout: 60_000, env: { ...process.env, ...env } });
   let json = null;
   try {
     json = JSON.parse(child.stdout);
   } catch { /* leave null: the assertion that needs it fails loudly */ }
   return { status: child.status, json, stdout: child.stdout, stderr: child.stderr };
+}
+/** C75 N1: a repository with one commit, so the private approval store has a git common directory and the approval a commit to name. */
+function gitInit(dir) {
+  for (const args of [["init", "-q"], ["config", "user.name", "Fixture"], ["config", "user.email", "fixture@example.invalid"], ["config", "commit.gpgsign", "false"], ["config", "core.hooksPath", devNull], ["commit", "--allow-empty", "-q", "-m", "fixture"]]) assert.equal(spawnSync("git", ["-C", dir, ...args]).status, 0, args.join(" "));
 }
 const slice = (id, writeScope, extra = {}) => ({
   id, title: `slice ${id}`, state: "ready", writeScope, tier: "implementor", commitMode: "diff-only", loadClass: "light", ...extra,
@@ -548,6 +552,42 @@ check("add: a slice that would raise the serial depth above 3 is refused SQ-SERI
   assert.equal(cli(dir, [...addArgs("D", "d.mjs", "C"), "--max-serial-depth", "3"]).json.code, "SQ-SERIAL-DEPTH", "the default cap spelled out is the ordinary refusal");
   assert.equal(cli(dir, [...addArgs("D", "d.mjs", "C"), "--max-serial-depth", "2"]).json.code, "SQ-SERIAL-DEPTH", "a stricter cap is honoured");
   assert.equal(cli(dir, [...addArgs("Z", "z.mjs"), "--max-serial-depth", "2"]).status, 0, "an add that does not deepen the queue passes under a stricter cap");
+  // C75 N1 (T-D1, AC-264 closest accepted criterion; PO tile "serial depth over the cap is approved in chat"): the refusal names ONE command bound to this queue's plan digest and depth; only the PO's chat
+  // approval recorded by that command (labelled chat-attributed-unattested) lets the add go on; a greater depth or another plan is another subject and is refused again with its own command.
+  const again = cli(dir, addArgs("D", "d.mjs", "C"));
+  assert.equal(again.json.code, "SQ-SERIAL-DEPTH");
+  const command = `node <plugin-root>/scripts/slice-queue.mjs approve-serial-depth --plan-sha256 ${again.json.planSha256} --depth 4 --po-confirmed-in-chat --by "<the name the PO gives>"`;
+  assert.match(again.json.planSha256, /^[a-f0-9]{64}$/u);
+  assert.equal(again.json.approveCommand, command);
+  assert.ok(again.json.repair.includes(command), "the repair carries the same one command");
+  assert.equal(cli(dir, [...addArgs("D", "d.mjs", "C"), "--max-serial-depth", "4"]).json.approveCommand, command, "the PO-REQUIRED refusal names the same one command");
+  const approve = (flags, env = {}) => cli(dir, ["approve-serial-depth", "--plan-sha256", again.json.planSha256, ...flags], env);
+  const noLabel = { HOME: join(dir, "no-home"), USERPROFILE: join(dir, "no-home") };
+  gitInit(dir);
+  const unconfirmed = approve(["--depth", "4", "--by", "Pat"]);
+  assert.equal(unconfirmed.json.code, "SQ-SERIAL-DEPTH-APPROVAL-UNCONFIRMED", "the PO's confirmation in chat is stated, never defaulted");
+  assert.equal(approve(["--depth", "4", "--po-confirmed-in-chat"], noLabel).json.code, "SQ-SERIAL-DEPTH-APPROVAL-BY", "no name given or recorded for this machine: the PO's name is never invented");
+  assert.equal(approve(["--depth", "3", "--po-confirmed-in-chat", "--by", "Pat"]).json.code, "SQ-SERIAL-DEPTH-APPROVAL-INPUT", "a depth within the cap needs no approval");
+  assert.equal(cli(dir, ["approve-serial-depth", "--plan-sha256", "abc", "--depth", "4", "--po-confirmed-in-chat", "--by", "Pat"]).json.code, "SQ-SERIAL-DEPTH-APPROVAL-INPUT", "a malformed digest is refused");
+  assert.equal(cli(dir, addArgs("D", "d.mjs", "C")).json.code, "SQ-SERIAL-DEPTH", "the refused approvals recorded nothing");
+  const approved = approve(["--depth", "4", "--po-confirmed-in-chat", "--by", "Pat"]);
+  assert.equal(approved.status, 0, approved.stdout + approved.stderr);
+  assert.deepEqual([approved.json.mode, approved.json.approvedBy, approved.json.depth, approved.json.planSha256], ["chat-attributed-unattested", "Pat", 4, again.json.planSha256]);
+  const grown = cli(dir, addArgs("D", "d.mjs", "C"));
+  assert.equal(grown.status, 0, grown.stdout + grown.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).slices.map((item) => item.id), ["A", "B", "C", "Z", "D"], "with the record the add landed");
+  const deeper = cli(dir, addArgs("E", "e.mjs", "D"));
+  assert.equal(deeper.json.code, "SQ-SERIAL-DEPTH", "a greater depth makes the record stale");
+  assert.equal(deeper.json.serialDepth, 5);
+  assert.notEqual(deeper.json.planSha256, again.json.planSha256);
+  assert.match(deeper.json.approveCommand, / --depth 5 /u);
+  const other = "specs/other/slice-queue.json";
+  const onOther = (id, scope, dep) => addArgs(id, scope, dep).map((token) => (token === REL ? other : token));
+  for (const [id, scope, dep] of [["W", "w.mjs"], ["X", "x.mjs", "W"], ["Y", "y.mjs", "X"]]) assert.equal(cli(dir, [...onOther(id, scope, dep), ...(id === "W" ? ["--init-feature", "other"] : [])]).status, 0);
+  const otherPlan = cli(dir, onOther("V", "v.mjs", "Y"));
+  assert.equal(otherPlan.json.code, "SQ-SERIAL-DEPTH", "another plan of the same depth is not covered by this record");
+  assert.notEqual(otherPlan.json.planSha256, again.json.planSha256);
+  assert.equal(cli(dir, [...addArgs("Q", "q.mjs", "D"), "--max-serial-depth", "2"]).json.code, "SQ-SERIAL-DEPTH", "an explicit cap below the default stays honoured");
 });
 
 // C72b D1 (B6 feature half, AC-264): `releases` as a queue key and as `add --releases`; the wave and `finish` read the release as the order it is.
@@ -793,6 +833,12 @@ check("C72 W4-RT3 progress: the registry part keeps the typed note of a lock-fre
   assert.deepEqual(plain, { status: "refused", code: "SQ-ITEM-REGISTRY-UNAVAILABLE" });
   const observed = queueCli.progressRegistry({ status: "observed", items: [{ itemId: "AC-1", dispatchId: "S-1", phase: "active", checkpoint: null, pendingSha256: "a".repeat(64) }, { itemId: "AC-2", dispatchId: "S-2", phase: "integrated", checkpoint: null }] });
   assert.deepEqual(observed, { status: "observed", active: [{ itemId: "AC-1", dispatchId: "S-1", phase: "active", checkpoint: null }] });
+  // C75 N1 (T-S7 follow-up, AC-264 closest accepted criterion): the verbs print where each done slice's delivery comes from, and the registry repair once, only for a derived read.
+  const slices = [{ id: "A", status: "done", delivery: "delivered (derived from commits)" }, { id: "B", status: "done", delivery: "delivered (integration record)" }, { id: "C", status: "ready" }];
+  const fault = { code: "SDC-AUTHORITY-UNAVAILABLE", repair: "run the registry repair" };
+  assert.deepEqual(queueCli.deliveryReadback({ slices }, fault), { delivered: [{ sliceId: "A", delivery: "delivered (derived from commits)" }, { sliceId: "B", delivery: "delivered (integration record)" }], registryRepair: "run the registry repair" });
+  assert.deepEqual(queueCli.deliveryReadback({ slices }, undefined), { delivered: [{ sliceId: "A", delivery: "delivered (derived from commits)" }, { sliceId: "B", delivery: "delivered (integration record)" }] });
+  assert.deepEqual(queueCli.deliveryReadback({ slices: [{ id: "C", status: "ready" }] }, fault), {}, "nothing done: nothing printed, not even the repair");
 });
 
 // C74 W4b (C26/C42, AC-264 closest accepted criterion): the progress readback of C72 W3-R1 already answers a running slice; a slice whose finish the ledger recorded is no longer listed as running.

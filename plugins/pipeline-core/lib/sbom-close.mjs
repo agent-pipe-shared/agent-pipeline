@@ -151,6 +151,15 @@ const MANIFEST_NEEDS = Object.freeze({
 const PROJECT_FILE = /\.(?:csproj|fsproj|vbproj)$/u; // a .NET project: its lockfile is packages.lock.json next to it
 const manifestNeeds = (name) => MANIFEST_NEEDS[name] ?? (PROJECT_FILE.test(name) ? ["packages.lock.json"] : undefined);
 const LOCKFILE_NAMES = new Set([...Object.values(MANIFEST_NEEDS).flat(), "packages.lock.json"].filter((name) => name !== "requirements.txt"));
+
+/**
+ * C75 GW-17: whether the tracked files carry a package source at all, by the file names this module reads (a lockfile with a reader or reader pattern, a format
+ * named unsupported, a manifest of `MANIFEST_NEEDS`, a .NET project file), at any depth and without the SBOM's ignored directories (osv-scanner scans those too). The
+ * applicability input `repo.hasPackageSources` of the SCA control comes from it, so a project with no dependency file does not need osv-scanner.
+ */
+export function hasPackageSourceFiles(tracked) {
+  return (Array.isArray(tracked) ? tracked : []).some((path) => typeof path === "string" && (readerFor(path) !== null || UNSUPPORTED_NAMES.has(baseName(path)) || manifestNeeds(baseName(path)) !== undefined));
+}
 function manifestDeclaresDependencies(name, text) {
   if (name === "package.json") { try { const value = JSON.parse(text); return ["dependencies", "devDependencies", "optionalDependencies"].some((key) => hasKeys(value?.[key])); } catch { return false; } }
   if (name === "Cargo.toml") return /^\[(?:[A-Za-z0-9_.-]*\.)?(?:dependencies|dev-dependencies|build-dependencies)\]/mu.test(text);

@@ -1,0 +1,47 @@
+{
+  "id": "C75-AK-THE-INDEPENDENT-AUDIT-STORE-IS-ONE-SETTING-THAT-EVERY-POST-PUSH-STEP-READS",
+  "wave": "c75",
+  "slug": "ak-the-independent-audit-store-is-one-setting-that-every-post-push-step-reads",
+  "title": "C75 AK (PO tile 2026-12-03 evening): the independent audit store is one setting that every post-push step reads",
+  "goal": "PO tile 2026-12-03: the independent evidence store for the run audit manifest becomes a fixed setting, not only an environment variable.\n\nToday (C75 W, AD, AJ, all in your clone) the store comes from a flag on four routes: audit-bundle export --store, publication-readback record --audit-store, release-preflight-cli --audit-store and audit-proof-followup --audit-store. push-init prints --audit-store only when PIPELINE_AUDIT_STORE is set.\n\nBuild:\n(1) One optional setting `evidence.auditStore` (an absolute directory path outside the repository) in the user-level runner config that already holds per-machine settings. Find it: pipeline.user.yaml, read by the existing user-config reader. rg pipeline.user.yaml in plugins/pipeline-core/lib. It is per-machine, never committed to a consumer repository, and it is validated by the same store rule the export already uses (sanctionedAuditBundleRunStoreArgs / the C75 W store validator).\n(2) One resolver in lib/run-audit-manifest.mjs:\n- the explicit flag wins;\n- otherwise the setting;\n- otherwise PIPELINE_AUDIT_STORE (kept for compatibility);\n- otherwise none.\nIt returns {store, source}. An invalid value is a named open item ('audit store setting invalid: <reason>') and never a crash.\n(3) push-init, publication-readback record, release-preflight-cli and audit-proof-followup use the resolver when no flag is given. push-init's printed readback command carries --audit-store <resolved> when one resolves.\n(4) The guard (lib/guard/command-catalogue.mjs) admits `audit-proof-followup.mjs ... --audit-store <dir>` in the same pinned store shape as the export and the readback record (AJ added the readback one: follow its entry). Change nothing else in lib/guard/.\n(5) The setting is named in the push-approval or happy-path skill reference in one line (where the run audit manifest export is described), and in the user-config documentation if such a doc exists.\n\nCases (RED first):\n- resolver precedence (flag over setting over env over none);\n- an invalid setting gives an open item;\n- push-init prints the store from the setting;\n- the guard admits the follow-up flag in the pinned shape and refuses other shapes;\n- a project with no setting behaves as today.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-ak",
+  "base": "d37859b2cfd0dad32839318503920804eb028bdf",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implement tier: one setting and one resolver wired into four named routes, plus one guard entry following an existing one",
+  "write": [
+    "plugins/pipeline-core/lib/run-audit-manifest.mjs and its test",
+    "the user-config reader module (as found) and its existing test",
+    "plugins/pipeline-core/scripts/push-init.mjs, scripts/publication-readback.mjs, scripts/release-preflight-cli.mjs, scripts/audit-proof-followup.mjs and their existing tests",
+    "plugins/pipeline-core/lib/guard/command-catalogue.mjs (one admission entry) and the test that pins the export and readback guard shapes (lib/run-audit-manifest.test.mjs RAM9/AJ3)",
+    "plugins/pipeline-core/skills/pipeline-start/references/push-approval.md or happy-path.md (one line), and the user-config documentation if it exists (one line)"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c75-aj-the-post-push-manifest-revision-covers-the-proof-and-the-close-names-the-test-first-gaps.notes.md (read only)",
+    "plugins/pipeline-core/lib/run-audit-manifest.mjs",
+    "plugins/pipeline-core/lib/guard/command-catalogue.mjs (the publication-readback entry AJ added)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: the whole C75 chain incl. AA-AD, AF-AJ and the coordinator commits.",
+    "Other dispatches run at the same time in their own clones: AE (guard read scope: shell-grammar, read-scope, evaluate, denial-route, verdict, devplan-shell-lane), AI (ADR draft move), AL (session-authority registry), AM (host-commit drift diagnostic), AN (onboarding ready gate). Your only guard file is command-catalogue.mjs.",
+    "lib/guard/command-catalogue.mjs is at 999 lines: keep it at or below 1000 (put a helper into command-catalogue-core.mjs only if it is already the home of the store-shape function, otherwise extend the existing argv function).",
+    "Every production file stays at or below 1000 lines.",
+    "lib/run-audit-manifest.mjs and lib/run-audit-manifest.test.mjs exist in your clone (C75 W/AD/AJ) though not yet in the real repository; run that suite too with the test-in command.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> --test-timeout=120000 <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with the Bash timeout 600000 ms; never edit while a suite runs; never poll background output.",
+    "A node:test suite whose case list grows needs its case-completion row; the coordinator refreshes the rows after integration, so name each new case in the notes.",
+    "The held patch is saved against the clone base with save-patch and the check-root argument scratch/clones/c75b; its check test applies it to scratch/clones/c75b (the chain clone), not to the real HEAD."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-ak --test-timeout=120000 plugins/pipeline-core/scripts/push-init.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never write the setting into a consumer repository or a committed file.",
+    "Never let an unresolvable or invalid store change an exit code or block a push.",
+    "Never admit a store path inside the repository."
+  ],
+  "stops": [
+    "A needed change lies in a file outside this write scope: name file, line and change in the notes, deliver the rest and hand back outcome succeeded."
+  ],
+  "budgetRationale": "one setting, one resolver, four call sites, one guard entry, one skill line",
+  "estimatedToolCalls": 130
+}

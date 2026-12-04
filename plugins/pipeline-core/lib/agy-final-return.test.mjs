@@ -540,10 +540,14 @@ test("AFR18 a store write without a sealed root is a typed refusal and a foreign
     const admitted = assessAgyHostCommit({ baseline: ok.baseline, ...claim });
     assert.equal(admitted.ok, true, JSON.stringify(admitted));
     assert.equal(admitted.code, "AGY-HOST-COMMIT-ADMITTED");
-    assert.deepEqual(assessAgyHostCommit({ baseline: { ...ok.baseline, root: sub }, ...claim }),
+    // Restated 2026-12-03 (C75 AM, QG-04; intent kept: the foreign top level is still the drift refusal with the same detail): the DRIFT result now also
+    // carries the closed drift record; a top-level mismatch has no classified cause, so it is `unknown` with no paths and one attempt.
+    const { drift: topLevelDrift, ...topLevelRefusal } = assessAgyHostCommit({ baseline: { ...ok.baseline, root: sub }, ...claim });
+    assert.deepEqual(topLevelRefusal,
       // Restated 2026-11-02 (candidate 18, C18-1a, QG-04, own hunk; intent kept: the foreign top level is still the drift refusal): the refusal now names
       // the failed comparison in `detail.conditions` so the operator can tell a moved top level from a moved head (diagnostics of the host commit).
       { ok: false, code: "AGY-HOST-COMMIT-DRIFT", detail: { conditions: ["top-level-differs"] } });
+    assert.equal(topLevelDrift.cause, "unknown"); assert.deepEqual(topLevelDrift.paths, []); assert.equal(topLevelDrift.attempts, 1);
     // A nested repository that has no commit yet returns earlier (before any top-level comparison).
     const nestedRoot = join(root, "nested");
     mkdirSync(nestedRoot);

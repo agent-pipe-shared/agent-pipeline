@@ -142,7 +142,7 @@ const SCRIPT_SYNOPSES = Object.freeze([
   "prepare-dispatch.mjs goldfish --root <root> --package <package.json> [--out scratch/<briefing>.md] | critic-round prepare --root <root> --spec <path> --base <ref> --candidate <full commit id> --model-id <id> --effort <effort> | critic-round close --root <root> --folder <folder>",
   "dispatch-briefing.mjs build --package <package.json> [--out scratch/<briefing>.md] [--root <directory>]",
   "wait-host-commit.mjs --root <project-root> --dispatch <dispatch id> --after <ISO time of the launch> [--timeout-seconds <1..170>]",
-  "slice-queue.mjs <verb> [<id>] --queue <path> [--root <dir>] [--session <id>] [--limit <n>] [--reason <why>] [--how <how>]; verbs: validate next wave add defer hold depend cancel pause reap finish report progress requalify",
+  "slice-queue.mjs <verb> [<id>] --queue <path> [--root <dir>] [--session <id>] [--limit <n>] [--reason <why>] [--how <how>]; verbs: validate next wave add defer hold depend cancel pause reap finish report progress requalify approve-serial-depth",
   "land-wave.mjs plan|apply --root <repo> (--wave <manifest file> | --dispatch <id> [--dispatch <id>...], 1..50 ids in landing order) [--expect-sha256 <waveSha256 that plan printed>, required for apply]",
   "agy-native-integrate.mjs plan|apply --root <root> --branch <subagent-...> --allowed-path <p>... [--expect-sha256 <planSha256>, required for apply]",
   "dispatch-record-write.mjs --root <path> (--request | --attested-request | --critic-addendum) <repo-relative-json>",

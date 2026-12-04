@@ -1,0 +1,681 @@
+diff --git a/docs/push-release-flow.md b/docs/push-release-flow.md
+index d9cd728a7fdfc145cd96ceb1fce3f965c016379d..9878f47b8dfd3c273be27190e2c742c9a6d44168 100644
+--- a/docs/push-release-flow.md
++++ b/docs/push-release-flow.md
+@@ -651,6 +651,14 @@ ask the PO one question with context before any further attempt
+ (`plugins/pipeline-core/skills/pipeline-start/references/push-approval.md`,
+ "Git transport credentials are not the PO approval proof").
+ 
++**A recorded SSH key is named in the Layer-5 command (R-20).** When `push-init` recorded `--transport-kind ssh-key
++--transport-reference <key file>` for the remote, the push line it prints is the one exact form `git -c
++core.sshCommand="ssh -i <recorded key path> -o IdentitiesOnly=yes" push <remote> <source>:refs/heads/<branch>`;
++hand it over unchanged. The push guard admits the identity only when it equals the recorded one (any other identity, an
++unrecorded one or an extra override keeps the refusal, with a `GUARD-PUSH-SSH-IDENTITY-*` code and its repair), and the
++push is still judged by the same approval and gates as the plain form. The identity is a transport choice, not the
++approval proof.
++
+ **The push command's refspec must be the full `<source>:refs/heads/<branch>`
+ form**, matching what `approve-push` already recorded via its own
+ `--destination refs/heads/<branch>`. A bare branch name (`git push origin
+diff --git a/plugins/pipeline-core/hooks/guard-push-part-1.mjs b/plugins/pipeline-core/hooks/guard-push-part-1.mjs
+index bbcb2c9b057856e040654452172ad93bd623a290..57a61a141f102a9b88f6ae985443f7c77e43dc34 100644
+--- a/plugins/pipeline-core/hooks/guard-push-part-1.mjs
++++ b/plugins/pipeline-core/hooks/guard-push-part-1.mjs
+@@ -12,6 +12,8 @@ import { parseGuardCommand } from "./guard-command-grammar.mjs";
+ import { CLAUDE_BASH_SHELL_DIALECT_PLATFORM } from "../lib/guard/constants.mjs";
+ import { isReadOnlyDiagnosticCommand, splitTopLevelAndChain } from "../lib/guard/shell-grammar.mjs";
+ import { LEGACY_CALIBRATION, LEGACY_MANIFEST, LEGACY_STATE, NEUTRAL_CALIBRATION, NEUTRAL_MANIFEST, NEUTRAL_STATE, resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
++import { resolveRecordedKeyPath, sshIdentityCommand } from "../lib/git-cmd-core.mjs";
++import { readPushTransport } from "../lib/machine-plane.mjs";
+ 
+ function projectAuthorityRelPath(rootDir, key, neutralPath, legacyPath) {
+   const authority = resolveProjectAuthorityPaths({ rootDir });
+@@ -366,6 +368,37 @@ function authenticatedSshAccount(identity, procCtx) {
+     : { ok: false, reason: "anonymous-public SSH account evidence does not name the calibrated dedicated account" };
+ }
+ 
++/**
++ * C75 M2 (R-20; AC-264 is the closest existing accepted criterion). The push step names the SSH identity recorded at push-init as one exact form,
++ * `git -c core.sshCommand="ssh -i <recorded key path> -o IdentitiesOnly=yes" push <remote> <source>:refs/heads/<branch>`. `parsePushBinding` has already
++ * refused everything else on the command line (a second `-c`, any other global option, a prefix assignment). What is decided here: the value equals, byte for
++ * byte, the identity derived from the transport recorded for THIS remote in the machine-local file; the environment carries no second identity (GIT_SSH,
++ * GIT_SSH_COMMAND); and the repository is not calibrated for the anonymous-public SSH host alias, whose own path must not be overridden. A null result means
++ * "no objection from this check", never "the push is authorized": the approval, the readback and every other gate still judge the push. A refusal never
++ * echoes the key path, the value or the remote (the remote can be a credential-bearing URL).
++ */
++export function namedSshIdentityRefusal(binding, procCtx) {
++  if (binding?.sshCommand === undefined) return null;
++  const refuse = (code, reason, repair) => ({ code, reason, repair });
++  const env = procCtx?.env ?? process.env;
++  if (env.GIT_SSH || env.GIT_SSH_COMMAND) {
++    return refuse("GUARD-PUSH-SSH-IDENTITY-OVERRIDE", "the push names its SSH identity on the command line while GIT_SSH or GIT_SSH_COMMAND is also set: two identities, no unique one.", "Unset GIT_SSH and GIT_SSH_COMMAND for this push, then run the printed push command unchanged (repair: it already carries the recorded identity).");
++  }
++  if (readPublicPushIdentity(binding).enabled) {
++    return refuse("GUARD-PUSH-SSH-IDENTITY-CALIBRATED", "this repository is calibrated for the anonymous-public SSH host alias; a command-line SSH identity would override that path.", "Push with the plain `git push <remote> <source>:refs/heads/<branch>` form; the calibrated SSH host alias selects the identity.");
++  }
++  const home = env.HOME ?? env.USERPROFILE;
++  const recorded = readPushTransport(binding.remote, typeof home === "string" && home !== "" ? { homedirFn: () => home } : {});
++  if (recorded === null || recorded.kind !== "ssh-key" || typeof recorded.reference !== "string") {
++    return refuse("GUARD-PUSH-SSH-IDENTITY-UNRECORDED", "no SSH identity is recorded for this push's remote on this machine (the recorded transport is absent or not an SSH key).", "Record it once with push-init (--transport-kind ssh-key --transport-reference <path to the private key file>), or push with the plain form.");
++  }
++  const expected = sshIdentityCommand(resolveRecordedKeyPath(recorded.reference, binding.projectDir, home));
++  if (expected === null || binding.sshCommand !== expected) {
++    return refuse("GUARD-PUSH-SSH-IDENTITY-MISMATCH", "the SSH identity in the command is not exactly the identity recorded for this push's remote.", "Copy the push command push-init printed unchanged (its pushIdentity field names the recorded form), or record the intended key with push-init first.");
++  }
++  return null;
++}
++
+ export function checkAnonymousPublicPush(binding, aSrcCommit, procCtx) {
+   const calibration = readPublicPushIdentity(binding);
+   if (!calibration.enabled) return [];
+diff --git a/plugins/pipeline-core/hooks/guard-push-read-search.test.mjs b/plugins/pipeline-core/hooks/guard-push-read-search.test.mjs
+index cc048d7b3a3aefe7a78558d6da0254ea7696d931..2657dd957315d15b663158eca30acc43ca7af65e 100644
+--- a/plugins/pipeline-core/hooks/guard-push-read-search.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-push-read-search.test.mjs
+@@ -179,6 +179,127 @@ test("an inline interpreter program that names git next to a marker but no push
+   } finally { rmSync(dir, { recursive: true, force: true }); }
+ });
+ 
++// C75 M2 (R-20; AC-264 is the closest existing accepted criterion, Spec unchanged). The push step names the SSH identity recorded at push-init as ONE exact form,
++// `git -c core.sshCommand="ssh -i <recorded key path> -o IdentitiesOnly=yes" push <remote> <source>:refs/heads/<branch>`. The guard admits THAT form past its identity check only when the
++// value equals the identity recorded for the remote of the push; any other identity, an unrecorded one, a second override, an environment override or a calibrated anonymous-public repository
++// keeps a refusal that names its code and its repair. This suite hosts the cases because hooks/guard-push.test.mjs and guard-push-v2.test.mjs are protected test paths (TP-5).
++// The cases live in this file's active-gate fixture; "admitted" means the identity check passes (no GUARD-PUSH-SSH-IDENTITY code and no "other global repository overrides"
++// refusal); the push itself is then judged by the same gates as the plain form, which the last case compares.
++function runWithHome(command, dir, home, extraEnv = {}) {
++  const res = spawnSync(process.execPath, [GUARD], {
++    input: JSON.stringify({ tool_name: "Bash", tool_input: { command } }),
++    encoding: "utf8",
++    cwd: dir,
++    env: { ...process.env, CLAUDE_PROJECT_DIR: dir, HOME: home, USERPROFILE: home, GIT_SSH_COMMAND: undefined, GIT_SSH: undefined, ...extraEnv },
++    stdio: ["pipe", "pipe", "pipe"],
++    timeout: 20000,
++  });
++  return { code: res.status, stderr: res.stderr ?? "" };
++}
++
++test("C75 M2 (R-20): the named SSH identity passes the identity check only when it is the one recorded for the remote; every other form keeps a typed refusal", async () => {
++  const { recordPushTransport } = await import("../lib/machine-plane.mjs");
++  const dir = activeGateRepo();
++  const home = mkdtempSync(join(tmpdir(), "r20-guard-home-"));
++  try {
++    const key = join(home, ".ssh", "id_fixture_key");
++    mkdirSync(join(home, ".ssh"), { recursive: true });
++    writeFileSync(key, "");
++    recordPushTransport("origin", { kind: "ssh-key", reference: key }, { homedirFn: () => home });
++    const identity = `ssh -i ${key} -o IdentitiesOnly=yes`;
++    const dest = "HEAD:refs/heads/feat/r20";
++    const named = (value, tail = `push origin ${dest}`, before = "") => `git -c core.sshCommand="${value}" ${before}${tail}`;
++    const noIdentityCode = /GUARD-PUSH-SSH-IDENTITY/u;
++    const today = /other global repository overrides|push target is not unambiguous/u;
++
++    // The exact recorded identity passes the identity check and is judged like the plain push; a -C before push does not change that.
++    for (const command of [named(identity), `git -c core.sshCommand="${identity}" -C ${dir} push origin ${dest}`, `git -C ${dir} -c core.sshCommand="${identity}" push origin ${dest}`]) {
++      const admitted = runWithHome(command, dir, home);
++      assert.doesNotMatch(admitted.stderr, noIdentityCode, `${command}\n${admitted.stderr}`);
++      assert.doesNotMatch(admitted.stderr, today, `${command}\n${admitted.stderr}`);
++    }
++    const plain = runWithHome(`git push origin ${dest}`, dir, home);
++    assert.equal(plain.code, 2, "the plain push is refused by the unchanged gates (no approval in the fixture)");
++    const admitted = runWithHome(named(identity), dir, home);
++    assert.equal(admitted.code, plain.code, "the named form is judged by the same gates, with the same outcome as the plain form");
++
++    // Any other identity, a loosened form or an extra override is refused with the identity code and a repair; nothing echoes the key path or the remote.
++    const refused = [
++      [named(`ssh -i ${join(home, ".ssh", "id_other")} -o IdentitiesOnly=yes`), "another key path"],
++      [named(`ssh -i ${key}`), "no IdentitiesOnly"],
++      [named(`ssh -i ${key} -o IdentitiesOnly=yes -o StrictHostKeyChecking=no`), "an extra ssh option"],
++      [named(`ssh -o IdentitiesOnly=yes -i ${key}`), "the options in another order"],
++      [named(`${identity} `), "a trailing space"],
++      [`git -c core.sshCommand="${identity}" push upstream ${dest}`, "a remote with no recorded identity"],
++    ];
++    for (const [command, why] of refused) {
++      const { code, stderr } = runWithHome(command, dir, home);
++      assert.equal(code, 2, `${why}: ${command}\n${stderr}`);
++      assert.match(stderr, noIdentityCode, `${why}\n${stderr}`);
++      assert.match(stderr, /repair|record|push-init/iu, `${why}: the refusal names its repair`);
++      assert.equal(stderr.includes(key), false, `${why}: the key path is never echoed`);
++    }
++    // A second -c, any other global option, a config-env spelling and a prefix assignment never reach the identity check: today's refusal.
++    for (const command of [
++      `git -c core.sshCommand="${identity}" -c credential.helper=x push origin ${dest}`,
++      `git -c core.sshCommand="${identity}" -c core.sshCommand="${identity}" push origin ${dest}`,
++      `git -c credential.helper=x push origin ${dest}`,
++      `git --config-env=core.sshCommand=VAR push origin ${dest}`,
++      `GIT_SSH_COMMAND="${identity}" git push origin ${dest}`,
++      `git -c core.sshCommand="${identity}" push --force origin ${dest}`,
++      `git -c core.sshCommand="${identity}" push origin +${dest}`,
++    ]) {
++      const { code, stderr } = runWithHome(command, dir, home);
++      assert.equal(code, 2, `${command}\n${stderr}`);
++      assert.ok(stderr.length > 0, command);
++    }
++    // The environment may not carry a second identity next to the named one.
++    for (const extra of [{ GIT_SSH_COMMAND: "ssh -i wrong-key" }, { GIT_SSH: "ssh" }]) {
++      const { code, stderr } = runWithHome(named(identity), dir, home, extra);
++      assert.equal(code, 2, stderr);
++      assert.match(stderr, /GUARD-PUSH-SSH-IDENTITY-OVERRIDE/u, stderr);
++    }
++    // Another recorded transport kind, or no machine record at all, never admits the form.
++    recordPushTransport("origin", { kind: "credential-helper", reference: "gh" }, { homedirFn: () => home });
++    const helper = runWithHome(named(identity), dir, home);
++    assert.equal(helper.code, 2);
++    assert.match(helper.stderr, /GUARD-PUSH-SSH-IDENTITY-UNRECORDED/u, helper.stderr);
++    const emptyHome = mkdtempSync(join(tmpdir(), "r20-guard-empty-home-"));
++    try {
++      const none = runWithHome(named(identity), dir, emptyHome);
++      assert.equal(none.code, 2);
++      assert.match(none.stderr, /GUARD-PUSH-SSH-IDENTITY-UNRECORDED/u, none.stderr);
++    } finally { rmSync(emptyHome, { recursive: true, force: true }); }
++    // Where no push gate is configured nothing is newly refused: the check sits behind the gate-off exit, so a named identity (even another one) gets the plain push's verdict.
++    rmSync(join(dir, ".claude", "pipeline.yaml"));
++    const noGatePlain = runWithHome(`git push origin ${dest}`, dir, home);
++    assert.equal(noGatePlain.code, 0, noGatePlain.stderr);
++    for (const value of [identity, `ssh -i ${join(home, ".ssh", "id_other")} -o IdentitiesOnly=yes`]) {
++      const noGate = runWithHome(named(value), dir, home);
++      assert.equal(noGate.code, 0, noGate.stderr);
++      assert.doesNotMatch(noGate.stderr, noIdentityCode);
++    }
++  } finally { rmSync(dir, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
++});
++
++test("C75 M2 (R-20): a repository calibrated for the anonymous-public SSH host alias never takes a command-line SSH identity", async () => {
++  const { recordPushTransport } = await import("../lib/machine-plane.mjs");
++  const { LEGACY_CALIBRATION } = await import("../lib/project-authority.mjs");
++  const dir = activeGateRepo();
++  const home = mkdtempSync(join(tmpdir(), "r20-guard-calibrated-home-"));
++  try {
++    const key = join(home, ".ssh", "id_fixture_key");
++    mkdirSync(join(home, ".ssh"), { recursive: true });
++    writeFileSync(key, "");
++    recordPushTransport("origin", { kind: "ssh-key", reference: key }, { homedirFn: () => home });
++    mkdirSync(join(dir, "project"), { recursive: true });
++    writeFileSync(join(dir, LEGACY_CALIBRATION), JSON.stringify({ publicPushIdentity: { schema: "malformed-on-purpose" } }));
++    const { code, stderr } = runWithHome(`git -c core.sshCommand="ssh -i ${key} -o IdentitiesOnly=yes" push origin HEAD:refs/heads/feat/r20`, dir, home);
++    assert.equal(code, 2, stderr);
++    assert.match(stderr, /GUARD-PUSH-SSH-IDENTITY-CALIBRATED/u, stderr);
++  } finally { rmSync(dir, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
++});
++
+ test("a git read refused for a backslash says so, and the spelling it names passes", () => {
+   const dir = activeGateRepo();
+   try {
+diff --git a/plugins/pipeline-core/hooks/guard-push.mjs b/plugins/pipeline-core/hooks/guard-push.mjs
+index f39e6a88828ef61ec68677266082f4711da83ced..5c9b02e652cedcd5ffb88d6e6e23a1db7c03ef2c 100644
+--- a/plugins/pipeline-core/hooks/guard-push.mjs
++++ b/plugins/pipeline-core/hooks/guard-push.mjs
+@@ -18,7 +18,7 @@ import { CHECKPOINT_LANE, classifyPushDestination, validCheckpointIntent } from
+ import { reportScratchCustody } from "../lib/scratch-custody-report.mjs";
+ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
+ import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
+-import { attestationFailureDiagnostic, attestedMainPublication, checkAnonymousPublicPush, commandAfterDocumentedOverridePrefix, fallbackProjectDir, gitInvocationIndex, isForgedOverridePrefix, manifestFindingText, matchAdapters, pipelineStateScriptRef, projectManifestRelPath, projectStateRelPath, provenInlineProgramNotPush, provenNonPushMarkerCandidate, provenReadOnlySearch, publicationCommandFromInvocation, publicationReferenceMatches, readPublicationMode, resolveSourceCommit, splitShellSegments, validatePublicationAuthorization } from "./guard-push-part-1.mjs";
++import { attestationFailureDiagnostic, attestedMainPublication, checkAnonymousPublicPush, commandAfterDocumentedOverridePrefix, fallbackProjectDir, gitInvocationIndex, isForgedOverridePrefix, manifestFindingText, matchAdapters, namedSshIdentityRefusal, pipelineStateScriptRef, projectManifestRelPath, projectStateRelPath, provenInlineProgramNotPush, provenNonPushMarkerCandidate, provenReadOnlySearch, publicationCommandFromInvocation, publicationReferenceMatches, readPublicationMode, resolveSourceCommit, splitShellSegments, validatePublicationAuthorization } from "./guard-push-part-1.mjs";
+ import { buildScratchOrphanAdvisory, checkReleaseTagAncestry, collectTriggerPatterns, commandCarriesNamedMarker, portableCleanupBaselineFailure, resolveEvidenceProject, resolvePushedTagRef, resolvedPushSourceRef, runDeployBranch, sameRealDirectory } from "./guard-push-part-2.mjs";
+ import { evaluateProtectedPushGate } from "./guard-push-part-3.mjs";
+ 
+@@ -215,10 +215,17 @@ function parsePushBinding(rawCmd) {
+ 
+   let i = 1;
+   let gitC = null;
+-  if (tokens[i] === "-C") {
+-    gitC = tokens[i + 1];
+-    if (!gitC) return { ok: false, reason: "git -C requires one repository path" };
+-    i += 2;
++  // C75 M2 (R-20): ONE `-c core.sshCommand=<value>` may sit beside `-C`, in either order. It is only parsed here; `namedSshIdentityRefusal` decides whether the value is the recorded identity.
++  let sshCommand;
++  for (;;) {
++    if (tokens[i] === "-C" && gitC === null) {
++      gitC = tokens[i + 1];
++      if (!gitC) return { ok: false, reason: "git -C requires one repository path" };
++      i += 2;
++    } else if (tokens[i] === "-c" && sshCommand === undefined && tokens[i + 1]?.startsWith("core.sshCommand=")) {
++      sshCommand = tokens[i + 1].slice("core.sshCommand=".length);
++      i += 2;
++    } else break;
+   }
+   if (tokens[i]?.toLowerCase() !== "push") {
+     return { ok: false, reason: "only git [-C <path>] push is accepted; other global repository overrides are ambiguous" };
+@@ -261,7 +268,7 @@ function parsePushBinding(rawCmd) {
+   if (destination === null) {
+     destination = resolveImplicitPushDestination(projectDir, remote, source);
+   }
+-  return { ok: true, projectDir, source, destination, remote, refspec };
++  return { ok: true, projectDir, source, destination, remote, refspec, ...(sshCommand === undefined ? {} : { sshCommand }) };
+ }
+ 
+ /**
+@@ -716,6 +723,11 @@ if (!pushGate || pushGate.mode === "off") {
+   allowExit();
+ }
+ 
++// C75 M2 (R-20): where a push gate is active, a push that names its SSH identity is admitted past this check only when the value is the identity recorded for its remote; the push itself is then judged
++// exactly like the plain form. Placed behind the gate-off exit on purpose: a repository with no push gate refuses nothing newly.
++const sshIdentityRefusal = pushBinding.ok ? namedSshIdentityRefusal(pushBinding, procCtx) : null;
++if (sshIdentityRefusal !== null) emit(2, [`BLOCKED (guard-push, plugin pipeline-core): ${sshIdentityRefusal.code}: ${sshIdentityRefusal.reason}`, sshIdentityRefusal.repair]);
++
+ if (pushDestination.lane === CHECKPOINT_LANE) {
+   // PUSHSIG (design 3.3): in `signature` mode a checkpoint push additionally needs a current
+   // Ed25519 `push` approval bound to this exact commit, remote and destination. `chat` and
+diff --git a/plugins/pipeline-core/lib/git-cmd-core.mjs b/plugins/pipeline-core/lib/git-cmd-core.mjs
+index 1dba08bff861136971005ae6e16aa242bf756632..2a2818039180f07047d9bfcc6040863554115232 100644
+--- a/plugins/pipeline-core/lib/git-cmd-core.mjs
++++ b/plugins/pipeline-core/lib/git-cmd-core.mjs
+@@ -21,6 +21,27 @@
+  * specs/sprint-alfred-epic/plans/po-decisions-2026-10-06.md row Q12 and po-decisions-2026-10-07.md rows J, S and X.
+  */
+ 
++// ---- C75 M2 (R-20): the SSH identity recorded at push-init as ONE exact named form ------------------------------------------
++// push-init prints this form and guard-push compares the command against it, so both derive the text here and nowhere else. A key path the form cannot carry
++// (a relative path, a space, a quote, a shell character, a backslash outside a drive path) has NO named form: callers say so and never invent a quoted-around variant.
++const SSH_KEY_PATH_RE = /^(?:\/|[A-Za-z]:\/)[A-Za-z0-9._/@+-]+$/u;
++
++/** `ssh -i <path> -o IdentitiesOnly=yes` for an absolute, shell-safe key path; null otherwise. Never reads the key. */
++export function sshIdentityCommand(keyPath) {
++  if (typeof keyPath !== "string") return null;
++  const path = /^[A-Za-z]:\\/u.test(keyPath) ? keyPath.replace(/\\/gu, "/") : keyPath;
++  return SSH_KEY_PATH_RE.test(path) ? `ssh -i ${path} -o IdentitiesOnly=yes` : null;
++}
++
++/** The recorded key reference as an absolute path: `~/` resolves against `home`, a relative reference against `root`; null when it cannot be resolved. Pure: no file is touched. */
++export function resolveRecordedKeyPath(reference, root, home) {
++  if (typeof reference !== "string" || reference === "") return null;
++  const trimmed = (value) => (typeof value === "string" && value !== "" ? value.replace(/[\\/]+$/u, "") : null);
++  if (/^~[\\/]/u.test(reference)) return trimmed(home) === null ? null : `${trimmed(home)}/${reference.slice(2)}`;
++  if (/^(?:\/|[A-Za-z]:[\\/]|\\\\)/u.test(reference)) return reference;
++  return trimmed(root) === null ? null : `${trimmed(root)}/${reference}`;
++}
++
+ /**
+  * Strip quoted segments (double- and single-quoted) from a command string so a
+  * commit MESSAGE that merely mentions a destructive command never trips a
+diff --git a/plugins/pipeline-core/lib/git-cmd.test.mjs b/plugins/pipeline-core/lib/git-cmd.test.mjs
+index 6525e2b0728422e49ef8226f23143e2597580452..2d1bf2d2e0ac4ace47be4a6065e82e42c9a11dda 100644
+--- a/plugins/pipeline-core/lib/git-cmd.test.mjs
++++ b/plugins/pipeline-core/lib/git-cmd.test.mjs
+@@ -1082,6 +1082,33 @@ recordQ12Table("Q12-X: PUSH-NEXT-TO-HEREDOC-CANDIDATE", true, Q12X_PUSH_NEXT_TO_
+ 
+ // The remaining commandIsGitPush tables (Q12-C onward) live in git-cmd-push-classifier.test.mjs.
+ 
++// ---- C75 M2 (R-20): the push step names the recorded SSH identity as one exact form -----------------------------------------
++// Closest existing accepted criterion: AC-264 (Spec unchanged). The helpers below are the ONE place the exact identity text is derived: push-init prints it, guard-push compares
++// the command against it. A path the form cannot carry safely yields null (no named form), never a guessed or quoted-around one.
++{
++  const core = await import("./git-cmd-core.mjs");
++  const exact = core.sshIdentityCommand?.("/keys/id_fixture");
++  record("R20-ID-1  the identity command is exactly `ssh -i <path> -o IdentitiesOnly=yes`", exact === "ssh -i /keys/id_fixture -o IdentitiesOnly=yes", `out=${JSON.stringify(exact)}`);
++  for (const [value, why] of [["rel/id", "a relative path"], ["/k/a b", "a space"], ["/k/a'b", "a single quote"], ['/k/a"b', "a double quote"], ["/k/$x", "a dollar sign"], ["/k/a;b", "a semicolon"], ["/k/`x`", "a backtick"], ["/k/a\\b", "a backslash"], ["","an empty path"], [null, "a non-string"]]) {
++    const out = core.sshIdentityCommand?.(value);
++    record(`R20-ID-2 ${JSON.stringify(value)}  ${why} has no named form`, out === null, `out=${JSON.stringify(out)}`);
++  }
++  const resolved = [
++    [["~/.ssh/id_fixture", "/proj", "/home/fix"], "/home/fix/.ssh/id_fixture", "a home-relative reference resolves against the home directory"],
++    [["keys/id_fixture", "/proj", "/home/fix"], "/proj/keys/id_fixture", "a relative reference resolves against the project root"],
++    [["/abs/id_fixture", "/proj", "/home/fix"], "/abs/id_fixture", "an absolute reference stays as it is"],
++    [["", "/proj", "/home/fix"], null, "an empty reference resolves to nothing"],
++  ];
++  for (const [args, want, why] of resolved) {
++    const out = core.resolveRecordedKeyPath?.(...args);
++    record(`R20-ID-3  ${why}`, out === want, `out=${JSON.stringify(out)} want=${JSON.stringify(want)}`);
++  }
++  const identity = "ssh -i /keys/id_fixture -o IdentitiesOnly=yes";
++  const named = `git -c core.sshCommand="${identity}" push origin HEAD:refs/heads/x`;
++  record("R20-ID-5  the named form is still classified as a push", commandIsGitPush(named) === true, `named=${named}`);
++  record("R20-ID-6  the named form tokenizes to one -c option whose value is the exact identity", JSON.stringify(tokenizeArgv(named)) === JSON.stringify(["git", "-c", `core.sshCommand=${identity}`, "push", "origin", "HEAD:refs/heads/x"]), `tokens=${JSON.stringify(tokenizeArgv(named))}`);
++}
++
+ // ---- Summary ------------------------------------------------------------------------------
+ const total = pass + failures.length;
+ console.log(`\n${pass}/${total} cases passed.`);
+diff --git a/plugins/pipeline-core/lib/publication-readback-core.mjs b/plugins/pipeline-core/lib/publication-readback-core.mjs
+index ea852c5761f6b80dba9692df127a0445866ebca6..e907a5ae750e1524fdf99ef596764726f7ef0f51 100644
+--- a/plugins/pipeline-core/lib/publication-readback-core.mjs
++++ b/plugins/pipeline-core/lib/publication-readback-core.mjs
+@@ -6,6 +6,7 @@ import { closeSync, existsSync, fsyncSync, openSync, readFileSync, writeSync } f
+ import { dirname, join } from "node:path";
+ import { ensurePrivateDirectory } from "./private-boundary.mjs";
+ import { remoteCommit } from "./push-prepare-core.mjs";
++import { resolveSecurityRemoteIdentity } from "./security-remote-identity.mjs";
+ 
+ export const PUBLICATION_READBACK_RECORD_SCHEMA = "pipeline.publication-readback.v1";
+ export const RESULT_SCHEMA = "pipeline.publication-readback-result.v1";
+@@ -47,11 +48,20 @@ const refused = (code, reason, repair) => ({ exitCode: 1, result: { schema: RESU
+ const lineFor = (record) => `**Publication:** ${record.destination} on remote ${record.remote} holds ${record.remoteCommit.slice(0, 12)}, read back ${record.recordedAt} (${record.status}).`;
+ const DAMAGED_REPAIR = "Do not edit the file. Compare it with the remote by hand and report it; the record is append-only, so there is no repair command.";
+ 
+-/** @param {{root: string, remote: string, destination: string}} input `deps` ({ now, lsRemoteSpawn }) is for tests. */
+-export function recordPublicationReadback({ root, remote, destination }, deps = {}) {
++/**
++ * C75 M2 (R-20): `candidate` (a full commit id, optional) is the commit the push was meant to publish; HEAD when absent. `targetSha256` (optional) is the push-destination identity the
++ * push was prepared for (the digest `resolveSecurityRemoteIdentity` derives, never the URL); a remote whose effective push URL no longer resolves to it is refused before anything is read or written.
++ * @param {{root: string, remote: string, destination: string, candidate?: string, targetSha256?: string}} input `deps` ({ now, lsRemoteSpawn }) is for tests.
++ */
++export function recordPublicationReadback({ root, remote, destination, candidate, targetSha256 }, deps = {}) {
+   const remotes = String(git(root, ["remote"]) ?? "").split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
+   if (!remotes.includes(remote)) return refused("PRB-REMOTE-UNKNOWN", `this repository has no remote named "${remote}"`, "use a name from git remote");
+-  const head = git(root, ["rev-parse", "--verify", "HEAD^{commit}"]);
++  if (targetSha256 !== undefined) {
++    const identity = resolveSecurityRemoteIdentity(root, remote);
++    if (!identity.ok || identity.repositorySha256 !== targetSha256) return refused("PRB-TARGET-MISMATCH", `the effective push URL of remote "${remote}" does not resolve to the target this push was prepared for; nothing was read or written`, "check `git remote get-url --push <remote>` against the repository the push was approved for, report the difference to the PO and do not push again until it is resolved");
++  }
++  const head = candidate === undefined ? git(root, ["rev-parse", "--verify", "HEAD^{commit}"]) : git(root, ["rev-parse", "--verify", `${candidate}^{commit}`]);
++  if (candidate !== undefined && head !== candidate) return refused("PRB-CANDIDATE-UNKNOWN", "the named candidate is not a commit of this repository; nothing was written", "pass the full id of the commit that was pushed (git rev-parse HEAD at push time)");
+   const path = recordsPath(root);
+   if (head === null || path === null) return refused("PRB-REPOSITORY-UNREADABLE", "HEAD or the Git directory could not be read", "repair the repository, then run this again");
+   const held = remoteCommit(root, remote, destination, deps);
+@@ -65,7 +75,11 @@ export function recordPublicationReadback({ root, remote, destination }, deps =
+   const record = same ? last : { schema: PUBLICATION_READBACK_RECORD_SCHEMA, recordedAt: (deps.now ?? (() => new Date()))().toISOString(), remote, destination, head, remoteCommit: held, status, previousSha256: existing.lastDigest };
+   if (!same) appendLine(path, JSON.stringify(record));
+   const meaning = status === "confirmed" ? "The remote holds HEAD." : status === "local-ahead" ? "The remote holds an ancestor of HEAD; the local commits after it are not published." : "The remote holds a commit that is not HEAD and not one of its ancestors: check what was pushed.";
+-  return { exitCode: status === "differs" ? 1 : 0, result: { schema: RESULT_SCHEMA, status, record, unchanged: same, handoverLine: lineFor(record),
++  // A named candidate must BE on the remote: anything else is a failed readback (typed, with its repair), never a quiet success. Without one, local-ahead keeps its old meaning (exit 0).
++  const failure = status === "confirmed" ? null : candidate !== undefined
++    ? { code: "PRB-CANDIDATE-NOT-ON-REMOTE", repair: "the remote does not hold the pushed candidate: check that the push really happened and was not rejected, then run the push again unchanged, or report the difference to the PO" }
++    : status === "differs" ? { code: "PRB-REMOTE-DIFFERS", repair: "the remote holds a commit that is neither HEAD nor its ancestor: fetch and compare it by hand, report it to the PO and do not push again before it is understood" } : null;
++  return { exitCode: failure === null ? 0 : 1, result: { schema: RESULT_SCHEMA, status, record, unchanged: same, handoverLine: lineFor(record), target: { remote, destination, identity: targetSha256 === undefined ? "not-checked" : "matches-approved" }, ...(failure ?? {}),
+     message: `${meaning} Recorded privately outside the working tree, so no commit is needed. Take handoverLine into the next handover you write anyway; never make a commit only for it, least of all after the freeze.` } };
+ }
+ 
+diff --git a/plugins/pipeline-core/scripts/publication-readback.mjs b/plugins/pipeline-core/scripts/publication-readback.mjs
+index 9f0603b44543330df7998f2cf39a19f04cfde543..c53f677f52777959a0086c0871677d1e72475b95 100644
+--- a/plugins/pipeline-core/scripts/publication-readback.mjs
++++ b/plugins/pipeline-core/scripts/publication-readback.mjs
+@@ -4,7 +4,7 @@
+  * publication-readback.mjs -- the machine record of what a remote really holds after a push. Codex greenfield report (P2): after the push the tracked handover
+  * still said "Push: not done", and the run built its own forensic readback by hand.
+  *
+- * Usage: node <plugin-root>/scripts/publication-readback.mjs record --root <project-root> --remote <name> --destination refs/heads/<branch>
++ * Usage: node <plugin-root>/scripts/publication-readback.mjs record --root <project-root> --remote <name> --destination refs/heads/<branch> [--candidate <full commit id>] [--target-sha256 <hex>]
+  *        node <plugin-root>/scripts/publication-readback.mjs inspect --root <project-root>
+  *
+  * `record` asks the remote itself (`git ls-remote`, the same reader push-prepare uses), compares its answer with HEAD and appends one line to
+@@ -13,7 +13,9 @@
+  * changed or removed line is detected. The remote's URL is never written, it can carry a credential. An identical repeat of the last line appends nothing.
+  *
+  * Status: `confirmed` (the remote holds HEAD), `local-ahead` (the remote holds an ancestor of HEAD), `differs` (anything else).
+- * Output: ONE JSON line. Exit 0 confirmed, local-ahead or a readable inspect; 1 refused or differs; 2 usage. It never pushes, fetches or changes a ref.
++ * C75 M2 (R-20): `--candidate` names the commit the push was meant to publish (HEAD when absent): the remote must hold exactly it, anything else exits 1 with code PRB-CANDIDATE-NOT-ON-REMOTE and its repair.
++ * `--target-sha256` is the push-destination identity digest push-init printed; a push URL that no longer resolves to it is refused (PRB-TARGET-MISMATCH) before the remote is asked. The result's `target` says which check ran.
++ * Output: ONE JSON line. Exit 0 confirmed, local-ahead (no candidate named) or a readable inspect; 1 refused, differs or a named candidate not on the remote; 2 usage. It never pushes, fetches or changes a ref.
+  */
+ import { realpathSync, statSync } from "node:fs";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+@@ -21,7 +23,7 @@ import { PUBLICATION_READBACK_RECORD_SCHEMA, RESULT_SCHEMA, inspectPublicationRe
+ 
+ export { PUBLICATION_READBACK_RECORD_SCHEMA, inspectPublicationReadback, recordPublicationReadback };
+ const DESTINATION = /^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u;
+-const USAGE = "usage: publication-readback.mjs record --root <project-root> --remote <name> --destination refs/heads/<branch> | publication-readback.mjs inspect --root <project-root>";
++const USAGE = "usage: publication-readback.mjs record --root <project-root> --remote <name> --destination refs/heads/<branch> [--candidate <full commit id>] [--target-sha256 <hex>] | publication-readback.mjs inspect --root <project-root>";
+ 
+ function parse(argv) {
+   const [verb, ...rest] = argv;
+@@ -29,13 +31,16 @@ function parse(argv) {
+   const value = {};
+   for (let index = 0; index < rest.length; index += 2) {
+     const flag = rest[index], next = rest[index + 1];
+-    if (!["--root", ...(verb === "record" ? ["--remote", "--destination"] : [])].includes(flag) || next === undefined || next === "" || Object.hasOwn(value, flag)) return null;
++    if (!["--root", ...(verb === "record" ? ["--remote", "--destination", "--candidate", "--target-sha256"] : [])].includes(flag) || next === undefined || next === "" || Object.hasOwn(value, flag)) return null;
+     value[flag] = next;
+   }
+   if (value["--root"] === undefined || (verb === "record" && (value["--remote"] === undefined || !DESTINATION.test(value["--destination"] ?? "")))) return null;
++  // C75 M2 (R-20): the pushed candidate (a full commit id) and the target identity digest are exact hex values, never a ref name.
++  if (value["--candidate"] !== undefined && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(value["--candidate"])) return null;
++  if (value["--target-sha256"] !== undefined && !/^[0-9a-f]{64}$/u.test(value["--target-sha256"])) return null;
+   let root;
+   try { root = realpathSync(value["--root"]); if (!statSync(root).isDirectory()) return null; } catch { return null; }
+-  return { verb, root, remote: value["--remote"], destination: value["--destination"] };
++  return { verb, root, remote: value["--remote"], destination: value["--destination"], candidate: value["--candidate"], targetSha256: value["--target-sha256"] };
+ }
+ 
+ if (isDirectInvocation(import.meta.url)) {
+diff --git a/plugins/pipeline-core/scripts/publication-readback.test.mjs b/plugins/pipeline-core/scripts/publication-readback.test.mjs
+index 9f8fab1794364adafd4a4f83aa230e1282a62bc2..690393939dac4c425575dc3c016d4f1f5f4e227a 100644
+--- a/plugins/pipeline-core/scripts/publication-readback.test.mjs
++++ b/plugins/pipeline-core/scripts/publication-readback.test.mjs
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: SUL-1.0
+ import assert from "node:assert/strict";
+ import { execFileSync, spawnSync } from "node:child_process";
++import { createHash } from "node:crypto";
+ import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+@@ -80,6 +81,59 @@ test("an unknown remote or an unreadable answer refuses and writes nothing", ()
+   assert.equal(inspectPublicationReadback(context).result.status, "no-record");
+ }));
+ 
++// C75 M2 (R-20; AC-264 closest, Spec unchanged): the push step checks the TARGET and the READBACK in the same step. The readback compares the remote's ref with the pushed candidate (HEAD when none is
++// named), and a failure is a typed result with its repair and a non-zero exit, never a silent success. The target is the push destination identity (the digest `resolveSecurityRemoteIdentity` derives from the
++// effective push URL; the URL itself is never written or printed).
++test("R-20: the candidate and the target are checked in the one record step; every failure is typed with its repair", () => fixture((context) => {
++  const targetOf = (remote) => createHash("sha256").update(context.git("remote", "get-url", "--push", remote)).digest("hex");
++  const candidate = context.head;
++  context.commit("two.txt"); // HEAD moves on after the push: the pushed candidate is still what the remote must hold
++  const ok = recordPublicationReadback({ root: context.root, remote: "publish", destination: DESTINATION, candidate, targetSha256: targetOf("publish") });
++  assert.equal(ok.exitCode, 0, JSON.stringify(ok.result));
++  assert.equal(ok.result.status, "confirmed");
++  assert.equal(ok.result.record.remoteCommit, candidate);
++  assert.deepEqual(ok.result.target, { remote: "publish", destination: DESTINATION, identity: "matches-approved" });
++  assert.equal(JSON.stringify(ok.result).includes("remote.git"), false, "the URL is never printed");
++  // The remote holds an ancestor of the named candidate: the push did not land. Typed, non-zero, with its repair.
++  const newer = context.git("rev-parse", "HEAD");
++  const behind = recordPublicationReadback({ root: context.root, remote: "publish", destination: DESTINATION, candidate: newer });
++  assert.equal(behind.exitCode, 1);
++  assert.equal(behind.result.status, "local-ahead");
++  assert.equal(behind.result.code, "PRB-CANDIDATE-NOT-ON-REMOTE");
++  assert.match(behind.result.repair, /push/u);
++  assert.equal(behind.result.target.identity, "not-checked");
++  // A target that is not the approved identity, or a candidate that is no commit here, refuses before anything is written.
++  const before = readFileSync(context.records, "utf8");
++  const wrongTarget = recordPublicationReadback({ root: context.root, remote: "publish", destination: DESTINATION, candidate, targetSha256: "0".repeat(64) });
++  assert.equal(wrongTarget.exitCode, 1);
++  assert.equal(wrongTarget.result.code, "PRB-TARGET-MISMATCH");
++  assert.match(wrongTarget.result.repair, /remote/u);
++  const unknown = recordPublicationReadback({ root: context.root, remote: "publish", destination: DESTINATION, candidate: "f".repeat(40) });
++  assert.equal(unknown.result.code, "PRB-CANDIDATE-UNKNOWN");
++  assert.equal(readFileSync(context.records, "utf8"), before, "a refused check writes nothing");
++  // Without a candidate nothing changed: HEAD is compared, and a remote holding something else is typed with a repair too.
++  assert.equal(record(context).result.status, "local-ahead");
++  context.git("checkout", "-q", "--orphan", "other");
++  context.commit("other.txt");
++  const differs = record(context);
++  assert.equal(differs.exitCode, 1);
++  assert.equal(differs.result.code, "PRB-REMOTE-DIFFERS");
++  assert.match(differs.result.repair, /remote/u);
++}));
++
++test("R-20: the command line takes --candidate and --target-sha256 as exact hex values and refuses anything else as usage", () => fixture((context) => {
++  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8" });
++  const base = ["record", "--root", context.root, "--remote", "publish", "--destination", DESTINATION];
++  const target = createHash("sha256").update(context.git("remote", "get-url", "--push", "publish")).digest("hex");
++  const done = run(...base, "--candidate", context.head, "--target-sha256", target);
++  assert.equal(done.status, 0, done.stdout);
++  assert.equal(JSON.parse(done.stdout).target.identity, "matches-approved");
++  for (const bad of [["--candidate", "HEAD"], ["--candidate", "abc"], ["--target-sha256", "xyz"], ["--candidate", context.head, "--candidate", context.head]]) {
++    assert.equal(run(...base, ...bad).status, 2, bad.join(" "));
++  }
++  assert.equal(run("inspect", "--root", context.root, "--candidate", context.head).status, 2, "inspect takes no candidate");
++}));
++
+ test("the command line: one JSON line, usage is typed, --help is free", () => fixture((context) => {
+   const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8" });
+   const done = run("record", "--root", context.root, "--remote", "publish", "--destination", DESTINATION);
+diff --git a/plugins/pipeline-core/scripts/push-init.mjs b/plugins/pipeline-core/scripts/push-init.mjs
+index 26023059c84f8a859f8dcb27c91269a909bba371..c7e44c113b0a1541913dd91e15a90797175f59bb 100644
+--- a/plugins/pipeline-core/scripts/push-init.mjs
++++ b/plugins/pipeline-core/scripts/push-init.mjs
+@@ -118,13 +118,14 @@ import { classifyVerifiedDeliveryTail } from "../lib/critic-course-admission.mjs
+ import { withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
+ import { LEGACY_STATE, NEUTRAL_STATE, resolveAuthorityArtifactPath, resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
+ import { VERIFY_EVIDENCE_DEFAULT_PATH } from "../lib/verify-evidence-path.mjs";
+-import { boundedCopySafeCommand } from "../lib/copy-safe-command.mjs";
++import { boundedCopySafeCommand, renderHumanCopySafeCommand } from "../lib/copy-safe-command.mjs";
+ import { gateConfig, loadManifest } from "../lib/manifest.mjs";
+ import { classifyPushDestination, readPushTargetFacts, validCheckpointIntent } from "../lib/push-destination-policy.mjs";
+ import { pipelineOwnedRemedy } from "../lib/pipeline-owned-files.mjs";
+ import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
+ import { PROOF_WAIT_GIVE_UP } from "../lib/signed-proof-wait.mjs";
+ import { PUSH_TRANSPORT_KINDS, readPushTransport, recordPushTransport } from "../lib/machine-plane.mjs";
++import { resolveRecordedKeyPath, sshIdentityCommand } from "../lib/git-cmd-core.mjs";
+ import { resolveSecurityRemoteIdentity } from "../lib/security-remote-identity.mjs";
+ import { assessPushGateSatisfiability as realAssessPushGateSatisfiability } from "./push-gate-satisfiability.mjs";
+ import { pushPrepareReport as realPushPrepareReport, resolveEvidenceProjectDir } from "./push-prepare.mjs";
+@@ -511,12 +512,64 @@ function pushTransportField({ root, by, remote, destination, base, candidate, re
+   };
+ }
+ 
++/**
++ * C75 M2 (R-20): where the recorded transport is an SSH key, every push line this result prints names that identity as ONE exact form
++ * (`git -c core.sshCommand="ssh -i <recorded key path> -o IdentitiesOnly=yes" ...`, derived in lib/git-cmd-core.mjs and compared byte for byte by guard-push).
++ * Advice only: no outcome, check or recovery moves. A key path the form cannot carry keeps today's line and says why in `pushIdentity`; any other transport, or none, adds nothing.
++ */
++function withNamedPushIdentity(result, transportField, { root, remote, destination, transportDeps }) {
++  if (transportField?.kind !== "ssh-key" || !["recorded", "recorded-now"].includes(transportField.status)) return result;
++  const holders = [result, result.followOn].filter((holder) => holder && typeof holder.gitPushLine === "string");
++  const action = Array.isArray(result.pushAction?.argv) ? result.pushAction : null;
++  if (holders.length === 0 && action === null) return result;
++  const home = typeof transportDeps?.homedirFn === "function" ? transportDeps.homedirFn() : homedir();
++  const sshCommand = sshIdentityCommand(resolveRecordedKeyPath(transportField.reference, root, home));
++  const option = sshCommand === null ? null : ["-c", `core.sshCommand=${sshCommand}`];
++  // The lines are rebuilt from the argv push-prepare renders them from (`git push <remote> HEAD:<destination>`), and only when the line to replace is exactly that rendering: any other shape keeps today's line.
++  const render = (argv) => renderHumanCopySafeCommand({ label: "agent push", executable: "git", argv }).text;
++  const plainHead = ["push", remote, `HEAD:${destination}`];
++  const known = option !== null && (action !== null
++    ? result.gitPushLine === boundedCopySafeCommand({ executable: action.executable, argv: action.argv }).command
++    : holders.every((holder) => holder.gitPushLine === render(plainHead)));
++  if (!known) {
++    return { ...result, pushIdentity: { status: "no-named-form", remote: transportField.remote, repair: "the recorded key path cannot be named in the push line (it needs an absolute path of letters, digits and . _ - / @ + only, with no space or quote) or the push line has an unexpected shape: push with the configured route (git remote get-url, ssh -G <host>), or record a key at such a path with push-init --transport-kind ssh-key --transport-reference <path>." } };
++  }
++  const rewritten = { ...result };
++  if (action !== null) {
++    const argv = [...option, ...action.argv];
++    rewritten.pushAction = { ...action, argv };
++    rewritten.gitPushLine = boundedCopySafeCommand({ executable: action.executable, argv }).command;
++  } else {
++    if (typeof result.gitPushLine === "string") rewritten.gitPushLine = render([...option, ...plainHead]);
++    if (typeof result.followOn?.gitPushLine === "string") rewritten.followOn = { ...result.followOn, gitPushLine: render([...option, ...plainHead]) };
++  }
++  return { ...rewritten, pushIdentity: { status: "named", form: "git -c core.sshCommand", sshCommand, remote: transportField.remote } };
++}
++
++/**
++ * C75 M2 (R-20): the push line and its readback are ONE step. A ready result also prints the command that, right after the push, checks the target (the effective push URL still resolves
++ * to the destination identity this push was prepared for) and the readback (the remote ref equals the pushed candidate) and prints one typed result with its repair
++ * (scripts/publication-readback.mjs record). The identity digest is omitted where it cannot be derived (no repository, no unambiguous push URL); the candidate is named only for a delivery
++ * of a verified commit that is not HEAD. Advice only: nothing here moves an outcome or a check, and nothing here pushes.
++ */
++const READY_PUSH_OUTCOMES = Object.freeze(["chat-ready", "signature-required", "merged-ready", "deliver-verified-candidate"]);
++function withReadbackStep(result, { root, remote, destination, resolveIdentity }) {
++  if (!READY_PUSH_OUTCOMES.includes(result.outcome)) return result;
++  let identity = null;
++  try { identity = resolveIdentity(root, remote); } catch { identity = null; }
++  const argv = [fileURLToPath(new URL("./publication-readback.mjs", import.meta.url)), "record", "--root", root, "--remote", remote, "--destination", destination,
++    ...(result.outcome === "deliver-verified-candidate" && typeof result.verifiedCommit === "string" ? ["--candidate", result.verifiedCommit] : []),
++    ...(identity?.ok === true && typeof identity.repositorySha256 === "string" ? ["--target-sha256", identity.repositorySha256] : [])];
++  return { ...result, readback: { executable: "node", argv, why: "run right after the push, in the same step: it checks the target and that the remote ref equals the pushed candidate and prints one typed result; a failure names its repair and exits 1 (never a silent success)." } };
++}
++
+ export function drivePushInit(options = {}) {
+   const { inspectCriticCoverage = inspectPushCriticCoverage, transport = null, transportDeps = {}, ...rest } = options;
+   const core = drivePushInitCore(rest);
+   if (rest.checkpoint === true || typeof core?.root !== "string" || core.outcome === "usage-error") return core;
+   const transportField = pushTransportField({ root: core.root, by: rest.by, remote: rest.remote, destination: rest.destination, base: rest.base ?? null, candidate: rest.candidate ?? null, recordRef: rest.recordRef ?? null, transport, transportDeps });
+-  let result = { ...core, transport: transportField };
++  let result = withReadbackStep(withNamedPushIdentity({ ...core, transport: transportField }, transportField, { root: core.root, remote: rest.remote, destination: rest.destination, transportDeps }),
++    { root: core.root, remote: rest.remote, destination: rest.destination, resolveIdentity: rest.prepareDeps?.resolveSecurityRemoteIdentity ?? resolveSecurityRemoteIdentity });
+   if (transportField.code === "PUSH-TRANSPORT-KEY-MISSING") {
+     const keyCheck = { id: "push-transport-key", ok: false, status: "PUSH-TRANSPORT-KEY-MISSING", message: transportField.message, remedy: "pass an existing private key path to --transport-reference, or --transport-kind configured-default" };
+     result = { schema: SCHEMA, root: core.root, outcome: "precondition-unmet", steps: core.steps ?? [], checks: [...(core.checks ?? []), keyCheck], transport: transportField };
+diff --git a/plugins/pipeline-core/scripts/push-init.test.mjs b/plugins/pipeline-core/scripts/push-init.test.mjs
+index 7182ab94e686860d23baa31caf516154f1fa25ce..ee4a7c8c752aaa55b46f6af2525618495835ecbd 100644
+--- a/plugins/pipeline-core/scripts/push-init.test.mjs
++++ b/plugins/pipeline-core/scripts/push-init.test.mjs
+@@ -972,6 +972,66 @@ test("C28-ONBOARDING-QUESTIONS: the push transport is asked once, remembered mac
+   } finally { rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
+ });
+ 
++// C75 M2 (R-20; AC-264 is the closest existing accepted criterion, Spec unchanged). In the Codex greenfield the push needed a temporary SSH config and a narrower hand-made form although push-init had
++// recorded the key. When the recorded transport is an SSH key, every push line this driver prints carries that identity as ONE named form; any other transport, or none, leaves the line as it was.
++test("C75 M2 (R-20): a recorded SSH key is named in the printed push line as one exact form; no record, another transport or an unsafe key path leaves the line unchanged", async () => {
++  const { recordPushTransport } = await import("../lib/machine-plane.mjs");
++  const root = freshFixtureRoot();
++  const home = realpathSync(mkdtempSync(join(tmpdir(), "r20-transport-home-")));
++  try {
++    const transportDeps = { homedirFn: () => home };
++    const drive = (extra = {}) => drivePushInit({
++      rootDir: root, by: "tester", remote: "origin", destination: "refs/heads/main",
++      satisfiabilityDeps: satisfiabilityDepsAllGreen(), prepareDeps: prepareDepsAllGreen(), transportDeps, ...extra,
++    });
++    const plain = drive();
++    const { renderHumanCopySafeCommand, boundedCopySafeCommand } = await import("../lib/copy-safe-command.mjs");
++    const { tokenizeArgv } = await import("../lib/git-cmd.mjs");
++    const plainLine = plain.followOn.gitPushLine;
++    const render = (argv) => renderHumanCopySafeCommand({ label: "agent push", executable: "git", argv }).text;
++    assert.equal(plainLine, render(["push", "origin", "HEAD:refs/heads/main"]), "the fixture's own push line is the plain agent push block");
++    assert.equal(Object.hasOwn(plain, "pushIdentity"), false, "no record, no named identity");
++    const keyFile = join(home, ".ssh", "id_fixture_key");
++    mkdirSync(dirname(keyFile), { recursive: true });
++    writeFileSync(keyFile, "");
++    const identity = `ssh -i ${keyFile} -o IdentitiesOnly=yes`;
++    const named = drive({ transport: { kind: "ssh-key", reference: keyFile } });
++    assert.equal(named.outcome, "signature-required", "advice only: the outcome never moves");
++    const namedArgv = ["-c", `core.sshCommand=${identity}`, "push", "origin", "HEAD:refs/heads/main"];
++    assert.equal(named.followOn.gitPushLine, render(namedArgv));
++    assert.notEqual(named.followOn.gitPushLine, plainLine);
++    // The single-line form of that exact argv is what the guard reads: one -c option whose value is the exact identity, then push <remote> <source>:<ref>.
++    assert.deepEqual(tokenizeArgv(boundedCopySafeCommand({ executable: "git", argv: namedArgv }).command), ["git", ...namedArgv]);
++    assert.deepEqual(named.pushIdentity, { status: "named", form: "git -c core.sshCommand", sshCommand: identity, remote: "origin" });
++    assert.equal(JSON.stringify(named).includes("PRIVATE KEY"), false, "a key's content is never read");
++    // The same step prints its readback: target identity (where it can be derived) and the pushed candidate are checked by one record command.
++    assert.equal(named.readback.executable, "node");
++    assert.ok(named.readback.argv[0].endsWith("publication-readback.mjs"), JSON.stringify(named.readback));
++    const noIdentity = drive({ prepareDeps: { ...prepareDepsAllGreen(), resolveSecurityRemoteIdentity: () => ({ ok: false, reason: "remote-missing" }) } });
++    assert.deepEqual(noIdentity.readback.argv.slice(1), ["record", "--root", noIdentity.root, "--remote", "origin", "--destination", "refs/heads/main"], "no derivable target identity: the flag is omitted, never invented");
++    const withTarget = drive({ prepareDeps: { ...prepareDepsAllGreen(), resolveSecurityRemoteIdentity: () => ({ ok: true, repositorySha256: "a".repeat(64) }) } });
++    assert.deepEqual(withTarget.readback.argv.slice(-2), ["--target-sha256", "a".repeat(64)]);
++    assert.equal(withTarget.readback.argv.includes("--candidate"), false, "an ordinary push is read back against HEAD");
++    assert.equal(drive().followOn.gitPushLine, named.followOn.gitPushLine, "a later run reads the record back");
++    // A home-relative reference is printed resolved, never as `~`.
++    recordPushTransport("origin", { kind: "ssh-key", reference: "~/.ssh/id_fixture_key" }, transportDeps);
++    assert.equal(drive().pushIdentity.sshCommand, identity);
++    // Another transport, and a key path the form cannot carry, keep today's line and say why in a typed field.
++    recordPushTransport("origin", { kind: "credential-helper", reference: "gh" }, transportDeps);
++    const helper = drive();
++    assert.equal(helper.followOn.gitPushLine, plainLine);
++    assert.equal(Object.hasOwn(helper, "pushIdentity"), false);
++    const spaced = join(home, "key dir", "id_fixture_key");
++    mkdirSync(dirname(spaced), { recursive: true });
++    writeFileSync(spaced, "");
++    recordPushTransport("origin", { kind: "ssh-key", reference: spaced }, transportDeps);
++    const unsafe = drive();
++    assert.equal(unsafe.followOn.gitPushLine, plainLine);
++    assert.equal(unsafe.pushIdentity.status, "no-named-form");
++    assert.match(unsafe.pushIdentity.repair, /configured route|no space/u);
++  } finally { rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
++});
++
+ // C73 G2 (CX11; AC-264 is the closest existing accepted criterion, Spec unchanged). Measured in a Codex run: the SSH key failed, HTTPS through the GitHub CLI credential helper worked, and push-init only asked "SSH key or credential helper".
+ // The one read-only probe is `gh auth status`, taken as an exit status only (its text names the account and is never read), bounded in time, and only where the question is asked.
+ test("C73 G2 (CX11): where the GitHub CLI is signed in, the transport question leads with the working credential helper; no gh, a failing gh or a throwing probe leave the question as it was, and the probe never leaks its output", async () => {
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md b/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md
+index f04624e28f6faccdabf946e568d2e72d00505761..7844927ec338c3c7b270ae3f2bc5a8036bedc300 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md
+@@ -310,6 +310,18 @@ ssh-key|credential-helper|configured-default` and, when the kind needs one,
+ never in a tracked file or the calibrated handover; every later `push-init.mjs`
+ reads it back as `transport` instead of asking again.
+ 
++**A recorded SSH key is named in the printed push line (C75 M2, R-20).** When the recorded kind is `ssh-key`,
++every push line `push-init.mjs` prints is one exact form, `git -c core.sshCommand="ssh -i <recorded key path> -o
++IdentitiesOnly=yes" push <remote> <source>:refs/heads/<branch>`, and its result carries `pushIdentity` (`status`
++`named`, or `no-named-form` with its repair when the key path has a space or a character the form cannot carry).
++Hand that line over unchanged: no temporary SSH config, no narrower hand-made form. `guard-push` admits the identity
++only when it equals, byte for byte, the identity derived from the transport recorded for the push's remote; another key,
++no `IdentitiesOnly`, an extra ssh option, a second `-c`, `GIT_SSH`/`GIT_SSH_COMMAND` or a repository calibrated for the
++anonymous-public host alias is refused with a `GUARD-PUSH-SSH-IDENTITY-*` code and its repair. The identity never
++replaces the approval: the push is judged by the same gates as the plain form. Right after it,
++`publication-readback.mjs record` checks the remote's ref against the pushed candidate (`--candidate <commit>`; HEAD when omitted)
++and prints one typed result.
++
+ ### The two-step shape (superseded as a human step, still supported)
+ 
+ ```

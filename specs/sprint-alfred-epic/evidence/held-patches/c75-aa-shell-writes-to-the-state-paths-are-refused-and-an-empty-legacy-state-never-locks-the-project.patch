@@ -1,0 +1,427 @@
+diff --git a/plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs b/plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs
+index 89abaf4b2..634f7ebd2 100644
+--- a/plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs
++++ b/plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs
+@@ -355,4 +355,121 @@ test("C75 P R-13: security-scan --record-triage-file scratch/<list>.json is admi
+   assert.equal(isSanctionedLifecycleCommand(scan(`--record-triage-file scratch/triage.json`), root, { notReady: true }), false);
+ });
+ 
++// C75 AA (AC-264, Claude 070_15 V1, Spec unchanged): a shell write to a lifecycle State path is refused like the write tool's, in every lifecycle and on every shell lane; an empty legacy State file is
++// removed by exactly `rm .claude/pipeline-state.json`, also while the lifecycle is not ready. Written before the change (cases first); they drive the shared entry every runner's guard spawns.
++const AA_STATES = {
++  none: { schema: "pipeline.state.v0" },
++  draft: { schema: "pipeline.state.v0", activeFeature: { id: "f", planPath: "docs/f.md", phase: "design" }, planApproved: false },
++  implementing: { schema: "pipeline.state.v0", activeFeature: { id: "f", planPath: "docs/f.md", phase: "implementation" }, planApproved: true },
++};
++function aaFixture(prefix, lifecycle, legacy = null) {
++  const dir = governedFixture(prefix);
++  for (const sub of ["scratch", "docs", ".claude"]) mkdirSync(join(dir, sub), { recursive: true });
++  writeFileSync(join(dir, "project", "pipeline.yaml"), "schema: pipeline.manifest.v0\ngates:\n  dev-plan:\n    mode: blocking\n    type: human\n");
++  writeFileSync(join(dir, "project", "pipeline-state.json"), `${JSON.stringify(AA_STATES[lifecycle])}\n`);
++  if (legacy !== null) writeFileSync(join(dir, ".claude", "pipeline-state.json"), legacy);
++  return dir;
++}
++const AA_READY = () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" });
++const AA_NOT_READY = () => { throw new ProjectOnboardingReadyError("PORG-NOT-READY", "not ready", { intent: "session", lifecycleStatus: "migration-required" }); };
++const aaRun = (dir, command, { tool = "Bash", key = "command", ready = AA_READY } = {}) => evaluateLifecycleReadyGuard({ tool_name: tool, tool_input: { [key]: command } }, { projectDir: dir, requireProjectOnboardingReadyFn: ready });
++const AA_STATE_PATHS = [".claude/pipeline-state.json", "project/pipeline-state.json"];
++const AA_REPAIR = "rm .claude/pipeline-state.json";
++
++test("C75 AA: a shell command that writes, creates, truncates, moves, copies, links onto or deletes a lifecycle State path is refused in every lifecycle, and reads stay admitted", () => {
++  for (const lifecycle of Object.keys(AA_STATES)) {
++    const dir = aaFixture(`c75aa-${lifecycle}-`, lifecycle);
++    try {
++      for (const path of AA_STATE_PATHS) {
++        for (const command of [`touch ${path}`, `echo x > ${path}`, `echo x >> ${path}`, `: > ${path}`, `cp scratch/x ${path}`, `mv scratch/x ${path}`, `mv ${path} scratch/x`, `ln -s scratch/x ${path}`, `tee ${path}`,
++          `rm ${path}`, `rm -f ${path}`, `truncate -s 0 ${path}`, `sed -i s/a/b/ ${path}`, `touch ./${path}`, `touch scratch/../${path}`, `touch ${join(dir, path)}`]) {
++          for (const key of ["command", "CommandLine"]) {
++            const result = aaRun(dir, command, { key });
++            assert.equal(result.exitCode, 2, `${lifecycle} ${key}: ${command}`);
++            assert.match(String(result.stderr), /writer-owned/u, `${lifecycle}: ${command}`);
++            assert.match(String(result.stderr), /pipeline-state\.mjs/u, `the message names the sanctioned writer: ${command}`);
++          }
++        }
++        // the PowerShell tool and PowerShell syntax through a Bash tool
++        for (const command of [`Set-Content -Path ${path} -Value x`, `New-Item ${path}`, `Out-File ${path}`, `Add-Content ${path} x`, `Remove-Item ${path}`, `Copy-Item scratch/x ${path}`, `Move-Item scratch/x ${path}`]) {
++          for (const tool of ["PowerShell", "Bash"]) {
++            const result = aaRun(dir, command, { tool });
++            assert.equal(result.exitCode, 2, `${lifecycle} ${tool}: ${command}`);
++            assert.match(String(result.stderr), /writer-owned/u, `${lifecycle} ${tool}: ${command}`);
++          }
++        }
++        // a git verb that rewrites the file
++        for (const command of [`git checkout -- ${path}`, `git restore ${path}`, `git rm ${path}`]) {
++          const result = aaRun(dir, command);
++          assert.equal(result.exitCode, 2, command);
++          assert.match(String(result.stderr), /writer-owned/u, command);
++        }
++      }
++      // reads, a copy OUT of the file, a write elsewhere and the sanctioned writer's own inspect stay admitted
++      writeFileSync(join(dir, ".claude", "pipeline-state.json"), "{}\n"); // a read of an absent file is a different refusal; the controls read a file that exists
++      for (const path of AA_STATE_PATHS) {
++        for (const command of [`cat ${path}`, `rg -n schema ${path}`, `head -5 ${path}`, `wc -l ${path}`, `cp ${path} scratch/copy.json`, `git diff -- ${path}`, `git add -- ${path}`, `touch scratch/note-${lifecycle}.txt`]) {
++          const result = aaRun(dir, command);
++          assert.equal(result.exitCode, 0, `${lifecycle}: ${command}: ${String(result.stderr).slice(0, 300)}`);
++        }
++      }
++      const sanctioned = aaRun(dir, node("pipeline-state.mjs", "inspect"));
++      assert.equal(sanctioned.exitCode, 0, `the sanctioned writer is not refused: ${String(sanctioned.stderr).slice(0, 400)}`);
++    } finally { rmSync(dir, { recursive: true, force: true }); }
++  }
++});
++
++test("C75 AA: the empty legacy State repair `rm .claude/pipeline-state.json` is admitted ready and not ready, for an empty or whitespace file only, and nothing wider", () => {
++  for (const lifecycle of Object.keys(AA_STATES)) {
++    for (const blank of ["", " \n\t"]) {
++      const dir = aaFixture(`c75aa-rm-${lifecycle}-`, lifecycle, blank);
++      try {
++        for (const ready of [AA_READY, AA_NOT_READY]) {
++          for (const command of [AA_REPAIR, `rm -f .claude/pipeline-state.json`, `rm ./.claude/pipeline-state.json`]) {
++            const result = aaRun(dir, command, { ready });
++            assert.equal(result.exitCode, 0, `${lifecycle} ${ready === AA_READY ? "ready" : "not ready"} ${JSON.stringify(blank)}: ${command}: ${result.stderr}`);
++          }
++          // not the exact shape, or the canonical State: refused whatever the legacy file holds
++          for (const command of [`rm -rf .claude/pipeline-state.json`, `rm -r .claude/pipeline-state.json`, `rm .claude/pipeline-state.json project/pipeline-state.json`, `rm project/pipeline-state.json`, `rm -f project/pipeline-state.json`,
++            `rm .claude/pipeline-state.json scratch/x`, `mv .claude/pipeline-state.json scratch/x`, `truncate -s 0 .claude/pipeline-state.json`, `echo x > .claude/pipeline-state.json`, `touch project/pipeline-state.json`]) {
++            const result = aaRun(dir, command, { ready });
++            assert.equal(result.exitCode, 2, `${lifecycle} ${command}`);
++            assert.match(String(result.stderr), /writer-owned|GUARD-LIFECYCLE-NOT-READY/u, command);
++            if (ready === AA_READY) assert.match(String(result.stderr), /writer-owned/u, command);
++          }
++        }
++      } finally { rmSync(dir, { recursive: true, force: true }); }
++    }
++    // a legacy file with content, or none at all, is never admitted for rm
++    for (const legacy of ["{}\n", "x", null]) {
++      const dir = aaFixture(`c75aa-rmx-${lifecycle}-`, lifecycle, legacy);
++      try {
++        for (const ready of [AA_READY, AA_NOT_READY]) {
++          const result = aaRun(dir, AA_REPAIR, { ready });
++          assert.equal(result.exitCode, 2, `${lifecycle} ${JSON.stringify(legacy)}`);
++          if (ready === AA_READY) assert.match(String(result.stderr), /writer-owned/u);
++        }
++      } finally { rmSync(dir, { recursive: true, force: true }); }
++    }
++  }
++});
++
++test("C75 AA: a ready session names the harmless empty legacy State as a one-line advisory with the repair, and the not-ready refusal names the same command", () => {
++  const dir = aaFixture("c75aa-advice-", "none", "");
++  const clean = aaFixture("c75aa-clean-", "none");
++  try {
++    const ready = aaRun(dir, "touch scratch/a.txt");
++    assert.equal(ready.exitCode, 0, ready.stderr);
++    const lines = String(ready.stderr).split("\n").filter((line) => line.includes(AA_REPAIR));
++    assert.equal(lines.length, 1, `one advisory line names the repair: ${ready.stderr}`);
++    assert.match(lines[0], /\.claude\/pipeline-state\.json/u);
++    assert.equal(aaRun(clean, "touch scratch/a.txt").stderr.includes(AA_REPAIR), false, "no leftover, no advisory");
++    const notReady = aaRun(dir, "touch docs/a.txt", { ready: AA_NOT_READY });
++    assert.equal(notReady.exitCode, 2);
++    assert.match(String(notReady.stderr), /GUARD-LIFECYCLE-NOT-READY/u);
++    assert.ok(String(notReady.stderr).includes(AA_REPAIR), "the not-ready refusal names the exact repair command");
++    assert.equal(String(aaRun(clean, "touch docs/a.txt", { ready: AA_NOT_READY }).stderr).includes(AA_REPAIR), false, "without the leftover the refusal does not offer it");
++  } finally { rmSync(dir, { recursive: true, force: true }); rmSync(clean, { recursive: true, force: true }); }
++});
++
+ registerTestCaseCompletion({ cases, fd: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD ?? "3"), maxBytes: 65536 });
+diff --git a/plugins/pipeline-core/lib/guard/denial-route.mjs b/plugins/pipeline-core/lib/guard/denial-route.mjs
+index 3414605a7..6cf8a4f56 100644
+--- a/plugins/pipeline-core/lib/guard/denial-route.mjs
++++ b/plugins/pipeline-core/lib/guard/denial-route.mjs
+@@ -11,7 +11,8 @@ import { consumeHumanGuardOverride, humanGuardRouteUnavailableReason, recordHuma
+ import { denialsDeclareNoOverride } from "../human-guard-override-c34-2-core.mjs";
+ import { readHumanApprovalMode } from "../critical-human-proof-policy.mjs";
+ import { readAuthoritySeal } from "../authority-seal-reader.mjs";
+-import { AUTHORITY_RESTORE_SCRIPT, CONTROLLING_NON_READY_STATUSES, INTAKE_LIFECYCLE_STATUSES, PARTIAL_LIFECYCLE_INCIDENT_REPORT_PATH, PARTIAL_LIFECYCLE_SCRATCH_DIR, PLUGIN_ROOT } from "./constants.mjs";
++import { AUTHORITY_RESTORE_SCRIPT, CONTROLLING_NON_READY_STATUSES, INTAKE_LIFECYCLE_STATUSES, PARTIAL_LIFECYCLE_INCIDENT_REPORT_PATH, PARTIAL_LIFECYCLE_SCRATCH_DIR, PIPELINE_STATE_SCRIPT, PLUGIN_ROOT } from "./constants.mjs";
++import { LEGACY_STATE_BLANK_REPAIR_COMMAND } from "../project-authority-read.mjs";
+ import { GRAMMAR_DENIAL_GUIDANCE, GRAMMAR_DENIAL_REMEDY, GRAMMAR_DENIAL_REMEDY_SHORT, READ_COMMAND_UNSUPPORTED_CODE, READ_COMMAND_UNSUPPORTED_GUIDANCE, READ_COMMAND_UNSUPPORTED_NOTE, READ_CREDENTIAL_TARGET_CODE, READ_CREDENTIAL_TARGET_GUIDANCE, READ_CREDENTIAL_TARGET_REMEDY, READ_SCOPE_DENIAL_CODE, READ_SCOPE_DENIAL_GUIDANCE, READ_SCOPE_DENIAL_REMEDY } from "./grammar-denials.mjs";
+ import { CROSS_REPO_DENIAL_CODE, verdict } from "./verdict.mjs";
+ import { REOPEN_DESIGN_PO_STEP, SPEC_ADDENDUM_INSTEAD } from "../reopen-design-po-step.mjs";
+@@ -282,12 +283,15 @@ export function externalRestartOnly() {
+   );
+ }
+ 
+-export function protectedStateWriterOnly() {
++// `shellHit` ({ path }) is set by the shell lane (state-path-shell-write.mjs, C75 AA): the same message, plus the sanctioned writer by name and the one repair of an empty legacy file.
++export function protectedStateWriterOnly(shellHit = null) {
+   return verdict(
+     2,
+     "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): "
+       + "Pipeline State is writer-owned and must not be edited directly.\n"
+-      + "Use the exact sanctioned State or digest-bound lifecycle writer action.\n",
++      + "Use the exact sanctioned State or digest-bound lifecycle writer action.\n"
++      + (shellHit === null ? "" : `This shell command would change ${shellHit.path}. The only writer is node ${PIPELINE_STATE_SCRIPT} (run it with --help for its verbs); reading the file stays admitted.\n`
++        + `A legacy .claude/pipeline-state.json that holds content is retired only through the typed project-authority-migration.mjs retire-legacy-state action. An EMPTY one is removed with exactly: ${LEGACY_STATE_BLANK_REPAIR_COMMAND}\n`),
+   );
+ }
+ 
+diff --git a/plugins/pipeline-core/lib/guard/evaluate.mjs b/plugins/pipeline-core/lib/guard/evaluate.mjs
+index 36e09fcc8..1a23dcc5b 100644
+--- a/plugins/pipeline-core/lib/guard/evaluate.mjs
++++ b/plugins/pipeline-core/lib/guard/evaluate.mjs
+@@ -18,6 +18,7 @@ import { GRAMMAR_DENIAL_GUIDANCE, READ_COMMAND_UNSUPPORTED_CODE, READ_CREDENTIAL
+ import { EXTERNAL_DIRECTORY_FILTER_HINT, filterRefusedOnExternalDirectory, firstUnadmittedFlag, firstUnadmittedGlobValue, flagSpellingHint, GLOB_FORM_HINT, clusterSpellingHint, lsListingHint, recursiveGrepHint, refusedReadDiagnosis, repeatedFlagHint } from "./read-command-diagnosis.mjs";
+ import { isProjectWritePath } from "./path-containment.mjs";
+ import { grammarRemediation, isReaderOnlyPipeline, isReadOnlyDiagnosticCommand, isRejectedReadFamilyCommand, qp4OperandIsCredentialTarget, qp4OperandResolvesOutsideRoot, rejectedGrammarElement, retryActionsForDeniedCommand, separatedPartsRemediation, win32QuotedDrivePathCommand } from "./shell-grammar.mjs";
++import { stateShellWriteHit } from "./state-path-shell-write.mjs";
+ import { controlPlaneScriptBlocked, controlPlaneScriptHit, controlPlaneShellWriteBlocked, controlPlaneShellWriteHit, gitHooksOrControlPlaneWriteRefusal } from "./control-plane-script-scan.mjs";
+ import { CROSS_REPO_DENIAL_CODE, CROSS_REPO_DENIAL_GUIDANCE, bootstrapAcknowledgementMarkerBlocked, crossRepositoryMutationBlocked, verdict, withLifts } from "./verdict.mjs";
+ import { evaluateBootstrapReceiptGate, recordBootstrapPreflightReceipt } from "./bootstrap-receipt.mjs";
+@@ -429,6 +430,14 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
+     if (controlPlaneHit !== null) return controlPlaneScriptBlocked(controlPlaneHit);
+     const controlPlaneWrite = controlPlaneShellWriteHit((input.tool_input.command ?? input.tool_input.CommandLine), root);
+     if (controlPlaneWrite !== null) return controlPlaneShellWriteBlocked(controlPlaneWrite);
++    // C75 AA (AC-264): a shell write to a lifecycle State path is refused like the write tool's, in every lifecycle, with the sanctioned writer named. The resolved rebase authority's own
++    // narrow command surface keeps the relief the write tool gets (NVA-REBDEAD-1), and only that.
++    const stateWrite = stateShellWriteHit(input.tool_input.command ?? input.tool_input.CommandLine, root, toolName);
++    if (stateWrite !== null) {
++      const rebase = activeRebaseAuthority(root, dependencies);
++      if (rebase === null || !rebaseAuthorityPermitsCommand(rebase, (input.tool_input.command ?? input.tool_input.CommandLine))) return protectedStateWriterOnly(stateWrite);
++      shellLifts.push(verdict(0, `${lifecycleRebaseAdmissionNotice(rebase, "the protected-State writer-only refusal", "command")}\n`));
++    }
+     const gateStrength =gateStrengthShellRefusal((input.tool_input.command ?? input.tool_input.CommandLine), root, dependencies);
+     if (gateStrength !== null) return gateStrength;
+     // Second, and only when gate strength had nothing to say: the test-path authority gate's
+diff --git a/plugins/pipeline-core/lib/guard/lifecycle-gate.mjs b/plugins/pipeline-core/lib/guard/lifecycle-gate.mjs
+index d6360e699..8747c364a 100644
+--- a/plugins/pipeline-core/lib/guard/lifecycle-gate.mjs
++++ b/plugins/pipeline-core/lib/guard/lifecycle-gate.mjs
+@@ -17,6 +17,7 @@ import {
+   LEGACY_CALIBRATION, LEGACY_GUARD_AUDIT, LEGACY_GUARD_CONFIG, LEGACY_MANIFEST, LEGACY_STATE,
+   NEUTRAL_CALIBRATION, NEUTRAL_GUARD_AUDIT, NEUTRAL_GUARD_CONFIG, NEUTRAL_MANIFEST, NEUTRAL_STATE,
+ } from "../project-authority-read.mjs";
++import { LEGACY_STATE_BLANK_REPAIR_COMMAND, isBlankLegacyState, isEmptyLegacyStateRemoval } from "./state-path-shell-write.mjs";
+ import { exactReadyReceipt, verdict } from "./verdict.mjs";
+ import { blocked, externalRestartOnly } from "./denial-route.mjs";
+ import { isBootstrapBindingScratchWrite, isIntakeLifecycleScratchMkdir, isIntakeLifecycleScratchWrite, isPartialLifecycleIncidentReportWrite, isPartialLifecycleScratchDirCreate, isRestartResumeHintCapture, isRestartResumeHintInputWrite, isRestartResumeHintInspect, restartResumeHintNearMissWrite, isHalfMovedRepairCommand, w04IsNonAuthorityRecordWrite } from "./write-scope.mjs";
+@@ -483,6 +484,8 @@ export function evaluateAfterGrammarAdmission(input, root, toolName, dependencie
+     const nextActionLine = runtimeInitializationCommand === null ? bootstrapInspectLine : `${LIFECYCLE_NEXT_ACTION_LINE_PREFIX}${runtimeInitializationCommand}`;
+     return toolName === "Bash"
+       && (isSanctionedLifecycleCommand((input.tool_input.command ?? input.tool_input.CommandLine), root, { notReady: true })
++        // C75 AA: the one repair of an empty legacy State file (it is the file a stray `touch` leaves), admitted whatever made the lifecycle not ready.
++        || isEmptyLegacyStateRemoval((input.tool_input.command ?? input.tool_input.CommandLine), root)
+         || isSanctionedGhReadOnlyDiagnostic((input.tool_input.command ?? input.tool_input.CommandLine), root)
+         || isPreBindReadOnlyQuery((input.tool_input.command ?? input.tool_input.CommandLine), root))
+       ? verdict(0)
+@@ -500,7 +503,7 @@ export function evaluateAfterGrammarAdmission(input, root, toolName, dependencie
+         [restartResumeHintNearMissHint ?? rootIdentityMismatchHint
+           ?? (toolName === "Bash" ? scriptHelpRefusalHint((input.tool_input.command ?? input.tool_input.CommandLine), root) : null)
+           ?? (toolName === "Bash" ? bareGitConfigReadHint((input.tool_input.command ?? input.tool_input.CommandLine), root) : null),
+-        nextActionLine].filter((line) => line !== null && line !== undefined).join("\n") || null,
++        nextActionLine, isBlankLegacyState(root) ? emptyLegacyStateLine() : null].filter((line) => line !== null && line !== undefined).join("\n") || null,
+         invalidObservation,
+         true,
+         sessionCapabilityFailurePhase,
+@@ -544,5 +547,10 @@ export function evaluateAfterGrammarAdmission(input, root, toolName, dependencie
+   if (ownsControllerAdmission && !isSourceOwnedOwningVerificationControllerCommand(
+     input.tool_input.command ?? input.tool_input.CommandLine, root, dependencies,
+   )) return verdict(2, "OSV-CONTROLLER-INVOCATION-INVALID: fixed Controller inputs changed before final admission.\n");
+-  return verdict(0);
++  // C75 AA: a leftover empty legacy State file does not make the lifecycle not ready; it is named once, with its repair. (The ready gate admits no diagnostic of its own for it, so the guard looks.)
++  return isBlankLegacyState(root) ? verdict(0, `${emptyLegacyStateLine()}\n`) : verdict(0);
++}
++
++function emptyLegacyStateLine() {
++  return `Advisory: ${LEGACY_STATE} is an empty leftover (harmless; the neutral State is the one in use). Remove it with exactly: ${LEGACY_STATE_BLANK_REPAIR_COMMAND}`;
+ }
+diff --git a/plugins/pipeline-core/lib/guard/state-path-shell-write.mjs b/plugins/pipeline-core/lib/guard/state-path-shell-write.mjs
+new file mode 100644
+index 000000000..16554ee8e
+--- /dev/null
++++ b/plugins/pipeline-core/lib/guard/state-path-shell-write.mjs
+@@ -0,0 +1,68 @@
++// SPDX-License-Identifier: SUL-1.0
++// C75 AA (AC-264, Claude 070_15 V1): a shell command that writes, creates, truncates, moves onto, copies onto, links onto or deletes a lifecycle State path is refused like the write tool's.
++// The write tool was always refused (evaluate.mjs, protectedStateWriterOnly); a `touch .claude/pipeline-state.json` was admitted, left an empty legacy State beside the neutral one, and locked the
++// project. The write targets come from the ONE shared extraction the test-path and dev-plan shell lanes use (extractShellWriteTargets, plus the PowerShell cmdlet classifier), so every
++// shape those lanes know (redirects, touch, cp, mv, ln, tee, rm, truncate, sed -i, git verbs that rewrite the tree, PowerShell write cmdlets) is covered here too. One exception: the repair of an
++// EMPTY legacy State file, `rm .claude/pipeline-state.json`, which is the only new admission.
++import { realpathSync } from "node:fs";
++import { basename, dirname, join, resolve } from "node:path";
++import { classifyPowerShellCmdlets, powerShellPathWord } from "../guard-command-grammar-core.mjs";
++import { extractShellWriteTargets } from "../protected-test-paths.mjs";
++import { LEGACY_STATE, NEUTRAL_STATE, LEGACY_STATE_BLANK_REPAIR_COMMAND, isBlankLegacyState } from "../project-authority-read.mjs";
++import { simpleWords } from "./shell-grammar.mjs";
++
++export { LEGACY_STATE_BLANK_REPAIR_COMMAND, isBlankLegacyState };
++
++// The physical form of a path that may not exist yet: the nearest existing ancestor resolved through the file system, the rest appended. A symlink in the way cannot hide the State file.
++function canonical(path, depth = 0) {
++  try { return realpathSync(path); } catch {
++    const parent = dirname(path);
++    if (parent === path || depth > 64) return path;
++    return join(canonical(parent, depth + 1), basename(path));
++  }
++}
++const fold = (path) => (process.platform === "win32" ? path.toLowerCase() : path);
++
++function statePathNamed(candidate, root, windowsSpelling) {
++  if (typeof candidate !== "string" || candidate === "" || candidate.includes("\0")) return null;
++  const spelled = windowsSpelling ? powerShellPathWord(candidate, root) : resolve(root, candidate);
++  if (spelled === null) return null;
++  const physical = fold(canonical(spelled));
++  for (const state of [LEGACY_STATE, NEUTRAL_STATE]) {
++    const target = join(root, state);
++    if (fold(resolve(target)) === fold(resolve(spelled)) || fold(canonical(target)) === physical) return state;
++  }
++  return null;
++}
++
++/** True for exactly `rm .claude/pipeline-state.json` or `rm -f .claude/pipeline-state.json` while that file is 0 bytes or only whitespace. Nothing else, and never the neutral State. */
++export function isEmptyLegacyStateRemoval(command, root) {
++  try {
++    const words = simpleWords(command, root);
++    if (!words || words[0] !== "rm" || !(words.length === 2 || (words.length === 3 && words[1] === "-f"))) return false;
++    return resolve(root, words.at(-1)) === join(root, LEGACY_STATE) && isBlankLegacyState(root);
++  } catch { return false; }
++}
++
++/** `{ path, candidate }` for the first write target of the command that is a lifecycle State path, else null. */
++export function stateShellWriteHit(command, root, toolName = "Bash") {
++  if (typeof command !== "string" || command.trim() === "") return null;
++  if (isEmptyLegacyStateRemoval(command, root)) return null;
++  const windows = toolName === "PowerShell";
++  let targets = [];
++  try { targets = extractShellWriteTargets({ command, root, toolName }); } catch { targets = []; }
++  const cmdlets = classifyPowerShellCmdlets(command, root).filter((hit) => hit.kind === "write");
++  for (const target of targets) {
++    // The classifier below names the exact destination of a cmdlet (Copy-Item: its destination only), so a read of the State through one is not a write.
++    if (target.lane === "powershell-write-cmdlet" && cmdlets.length > 0) continue;
++    const state = statePathNamed(target.candidate, root, windows && target.lane !== "unparsed-command");
++    if (state !== null) return { path: state, candidate: target.candidate };
++  }
++  for (const cmdlet of cmdlets) {
++    for (const candidate of cmdlet.targets) {
++      const state = statePathNamed(candidate, root, true);
++      if (state !== null) return { path: state, candidate };
++    }
++  }
++  return null;
++}
+diff --git a/plugins/pipeline-core/lib/guard/write-scope.mjs b/plugins/pipeline-core/lib/guard/write-scope.mjs
+index 2bceac43a..42c4dab94 100644
+--- a/plugins/pipeline-core/lib/guard/write-scope.mjs
++++ b/plugins/pipeline-core/lib/guard/write-scope.mjs
+@@ -29,6 +29,7 @@ function w04BoundAuthorityPaths(root) {
+       if (error?.code === "ENOENT") continue;
+       return null;
+     }
++    if (text.trim() === "") continue; // C75 AA: an empty or whitespace-only State file (a stray `touch`) holds nothing; it is skipped like an absent one
+     let parsed;
+     try { parsed = JSON.parse(text); } catch { return null; }
+     read += 1;
+@@ -98,6 +99,7 @@ function w04BoundFeatureDirectories(root) {
+       if (error?.code === "ENOENT") continue;
+       return null;
+     }
++    if (text.trim() === "") continue; // C75 AA: as above
+     let parsed;
+     try { parsed = JSON.parse(text); } catch { return null; }
+     read += 1;
+diff --git a/plugins/pipeline-core/lib/project-authority-read.mjs b/plugins/pipeline-core/lib/project-authority-read.mjs
+index d2971b3e5..57b0de183 100644
+--- a/plugins/pipeline-core/lib/project-authority-read.mjs
++++ b/plugins/pipeline-core/lib/project-authority-read.mjs
+@@ -100,6 +100,20 @@ export function readLayer(root, manifest, state, calibration, guardConfig, guard
+     calibration: calibrationImage, guardConfig: guardConfigImage, guardAudit: guardAuditImage,
+   };
+ }
++// C75 AA (Claude 070_15 V1): a stray `touch .claude/pipeline-state.json` leaves a legacy lifecycle State file that holds nothing (0 bytes, or only whitespace). It carries no
++// State, so it can never diverge from the neutral one: it is a harmless leftover, never a reason to lock the project. Any other content keeps the retirement route.
++// The one repair is the exact command below; the guard admits that spelling only while the file is blank.
++export const LEGACY_STATE_BLANK_REPAIR_COMMAND = `rm ${LEGACY_STATE}`;
++const BLANK_LEGACY_STATE_MAX_BYTES = 4096;
++export function isBlankLegacyState(root, path = LEGACY_STATE) {
++  try {
++    const full = projectPath(root, path);
++    const info = lstatSync(full);
++    if (!info.isFile() || info.isSymbolicLink() || info.size > BLANK_LEGACY_STATE_MAX_BYTES) return false;
++    return readFileSync(full, "utf8").trim() === "";
++  } catch { return false; }
++}
++
+ export function authority(root) {
+   const neutral = readLayer(
+     root, NEUTRAL_MANIFEST, NEUTRAL_STATE, NEUTRAL_CALIBRATION,
+@@ -128,8 +142,10 @@ export function authority(root) {
+     // Lifecycle State is mutable.  Retaining a legacy copy after the neutral
+     // cutover creates two plausible, eventually divergent sources of truth.
+     // Do not hide that drift behind precedence: require the bounded retirement
+-    // action before any reader proceeds.
+-    if (neutral.state.status === "present" && legacy.state.status === "present") {
++    // action before any reader proceeds.  A legacy file that holds nothing (C75 AA) is no copy at all.
++    const blankLegacyState = legacy.state.status === "present" && isBlankLegacyState(root);
++    const legacyStatePresent = legacy.state.status === "present" && !blankLegacyState;
++    if (neutral.state.status === "present" && legacyStatePresent) {
+       return {
+         status: "migration-required",
+         code: "PA-LEGACY-STATE-RETIREMENT-REQUIRED",
+@@ -145,7 +161,7 @@ export function authority(root) {
+         legacyStateSha256: legacy.state.sha256,
+       };
+     }
+-    if (neutral.state.status === "absent" && legacy.state.status === "present") {
++    if (neutral.state.status === "absent" && legacyStatePresent) {
+       return { status: "mixed", reason: "neutral authority has no neutral State while legacy lifecycle State remains" };
+     }
+     for (const [name, neutralImage, legacyImage] of [
+@@ -167,6 +183,7 @@ export function authority(root) {
+       guardAudit: neutral.guardAudit.status === "present" ? NEUTRAL_GUARD_AUDIT : null,
+       manifestSha256: neutral.manifest.sha256,
+       stateSha256: neutral.state.sha256,
++      ...(blankLegacyState ? { legacyStateLeftover: LEGACY_STATE } : {}),
+     };
+   }
+   if (legacy.status === "ready") {
+diff --git a/plugins/pipeline-core/lib/project-authority.test.mjs b/plugins/pipeline-core/lib/project-authority.test.mjs
+index 747c83cc2..fb7ac1a5c 100644
+--- a/plugins/pipeline-core/lib/project-authority.test.mjs
++++ b/plugins/pipeline-core/lib/project-authority.test.mjs
+@@ -14,7 +14,7 @@ import {
+   NEUTRAL_CALIBRATION, NEUTRAL_GUARD_AUDIT, NEUTRAL_GUARD_CONFIG, NEUTRAL_MANIFEST, NEUTRAL_STATE,
+   inspectProjectAuthorityProvenance, planPendingProjectAuthorityRecovery, planProjectAuthorityMigration, readProjectAuthority,
+   applyProjectAuthoritySessionCleanupRecovery, planProjectAuthoritySessionCleanupRecovery,
+-  AUTHORITY_ARTIFACTS, resolveAuthorityArtifactPath,
++  AUTHORITY_ARTIFACTS, resolveAuthorityArtifactPath, resolveProjectAuthorityPaths,
+   applyVendoredPackageSync, planVendoredPackageSync,
+   projectAuthorityInternals,
+ } from "./project-authority.mjs";
+@@ -683,9 +683,36 @@ try {
+     assert.equal(fallback.label, LEGACY_GUARD_AUDIT);
+     assert.deepEqual(fallback.readPaths, [join(plain, NEUTRAL_GUARD_AUDIT), join(plain, LEGACY_GUARD_AUDIT)]);
+   });
++  // C75 AA (AC-264, Claude 070_15 V1): an empty or whitespace-only legacy lifecycle State file (a stray `touch .claude/pipeline-state.json`) is harmless and never
++  // locks the project; any other legacy content keeps the retirement route. Written before the change.
++  ok("C75 AA an empty or whitespace-only legacy State beside neutral authority reads ready and is named a leftover; any other content still requires retirement", () => {
++    for (const blank of ["", " \n", "\t\r\n  \n"]) {
++      const base = root(); neutral(base, { schema: "pipeline.state.v0" }); write(base, LEGACY_STATE, blank);
++      const current = readProjectAuthority({ rootDir: base });
++      assert.equal(current.status, "ready", JSON.stringify(blank));
++      assert.equal(current.source, "neutral");
++      assert.equal(current.state, NEUTRAL_STATE, "the neutral State stays the one read");
++      assert.equal(current.legacyStateLeftover, LEGACY_STATE, "the harmless leftover is named");
++      assert.equal(resolveProjectAuthorityPaths({ rootDir: base }).state, NEUTRAL_STATE);
++    }
++    // the same leftover with no neutral State at all is not "mixed" either
++    const lone = root(); neutral(lone, { schema: "pipeline.state.v0" }); rmSync(join(lone, NEUTRAL_STATE)); write(lone, LEGACY_STATE, "");
++    assert.equal(readProjectAuthority({ rootDir: lone }).status, "ready");
++    // any other content, even valid empty JSON, keeps today's route
++    for (const content of ["{}", "{\"schema\":\"pipeline.state.v0\"}\n", "x", "\u0000"]) {
++      const base = root(); neutral(base, { schema: "pipeline.state.v0" }); write(base, LEGACY_STATE, content);
++      const current = readProjectAuthority({ rootDir: base });
++      assert.equal(current.status, "migration-required", JSON.stringify(content));
++      assert.equal(current.code, "PA-LEGACY-STATE-RETIREMENT-REQUIRED");
++      assert.equal(current.legacyStateLeftover, undefined);
++    }
++    // a legacy manifest-only project with a blank legacy State is still a legacy-source project (no neutral authority): unchanged
++    const legacyOnly = root(); legacy(legacyOnly, { state: false }); write(legacyOnly, LEGACY_STATE, "");
++    assert.equal(readProjectAuthority({ rootDir: legacyOnly }).source, "legacy");
++  });
+ } finally { for (const entry of roots) rmSync(entry, { recursive: true, force: true }); }
+ 
+-assert.equal(cases.length, 38, "the complete project authority corpus must be registered before execution begins");
++assert.equal(cases.length, 39, "the complete project authority corpus must be registered before execution begins");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

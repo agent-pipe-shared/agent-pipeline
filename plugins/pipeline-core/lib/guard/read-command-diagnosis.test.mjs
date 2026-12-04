@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { firstUnadmittedFlag, firstUnadmittedGlobValue, flagSpellingHint, GLOB_FORM_HINT, clusterSpellingHint, lsListingHint, repeatedFlagHint } from "./read-command-diagnosis.mjs";
 import * as diagnosis from "./read-command-diagnosis.mjs";
 import { isReadOnlyDiagnosticCommand } from "./shell-grammar.mjs";
+import { missingProjectTargetDenialText } from "./read-scope.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
 
@@ -98,7 +99,12 @@ test("RCD12: the outside-root read refusal says it is intended and names the nat
   assert.equal(result.exitCode, 2);
   assert.match(String(result.stderr), /GUARD-READ-SCOPE-OUTSIDE-ROOT/u);
   assert.match(String(result.stderr), /This refusal is intended, not a fault of the command/u);
-  assert.match(String(result.stderr), /native Read tool/u);
+  // QG-04 restatement (C75 AE, V12; PO tiles 2026-12-03, AC-264 the closest accepted criterion): /etc/hostname is a system path the passive read policy refuses for EVERY reader, the native Read
+  // tool included. The text used to name that tool as the alternative for "one exact file elsewhere", a route the guard refuses for this very target; it now names only routes that are admitted.
+  // The intent of the case (an intended, stated, still-standing refusal that says what is admitted instead) is unchanged.
+  assert.doesNotMatch(String(result.stderr), /native Read tool/u, "the refusal does not offer a route the guard refuses for this target");
+  assert.match(String(result.stderr), /no read route outside the project root is offered for it/u);
+  assert.match(String(result.stderr), /shell reads of files inside the project root/u);
 });
 
 test("RCD13: an attached flag value gets the separate-argument spelling, other flags get none", () => {
@@ -708,6 +714,42 @@ test("RCD33 (C72b R2): a glob read under the plugin root says globs are not expa
   }
 });
 
+// C75 E2 R-12 (greenfield 070_15, Antigravity): `wc -l <dir>/*.js` (a shell glob in a project path) was refused with the generic "a flag, a repeated option or a spelling" text. The refusal stays (globs are
+// not expanded here) but names the glob as the cause and the one admitted form of the same intent: list the files, then read the explicit paths.
+test("RCD43 (C75 E2 R-12): a glob operand in a project read is named as the cause with the admitted listing form, in text and in retryActions, and the command stays refused", async (t) => {
+  const project = governedProject(t, { "docs/a.md": "needle\n", "src/b.md": "needle\n", "lib/c.md": "needle\n", "README.md": "needle\n" });
+  for (const [command, listing] of [["wc -l docs/*.md", "rg --files docs"], ["cat src/*.md", "rg --files src"], ["head -n 5 lib/c?.md", "rg --files lib"], ["rg -n needle docs/*.md", "rg --files docs"], ["wc -l *.md", "rg --files ."]]) {
+    const refused = await guardVerdict(project, "Bash", command);
+    const text = String(refused.stderr);
+    assert.equal(refused.exitCode, 2, `${command}: stays refused`);
+    assert.match(text, /GUARD-READ-COMMAND-UNSUPPORTED/u, command);
+    assert.match(text, /shell wildcard/u, `${command}: the glob is named as the cause`);
+    assert.match(text, /not expanded/u, command);
+    assert.ok(text.includes(listing), `${command}: names ${listing}`);
+    const [action] = retryActionsOf(refused.stderr);
+    assert.ok(action && `${action.executable} ${action.argv.join(" ")}` === listing, `${command}: the one typed action is the listing`);
+    assert.equal((await guardVerdict(project, "Bash", listing)).exitCode, 0, `${command}: the listing form is admitted`);
+  }
+  assert.equal((await guardVerdict(project, "Bash", "rg --files docs | rg '\\.md$'")).exitCode, 0, "the narrowed listing the text prints is admitted");
+  // A pattern that holds a wildcard is no glob operand, a quoted literal path is not rewritten, and an admitted command is never diagnosed.
+  for (const admitted of ["rg -n 'a*b' docs", "cat docs/a.md", "wc -l docs/a.md"]) {
+    assert.equal((await guardVerdict(project, "Bash", admitted)).exitCode, 0, admitted);
+    assert.equal(diagnosis.refusedReadDiagnosis(admitted, project), null, `${admitted}: nothing is diagnosed`);
+  }
+  // A glob that leaves the project is no in-project glob: it keeps the outside-root refusal.
+  assert.match(String((await guardVerdict(project, "Bash", "wc -l /etc/*.conf")).stderr), /GUARD-READ-SCOPE-OUTSIDE-ROOT/u);
+});
+
+// C75 E2 R-20 (greenfield 070_15, Codex): a read of a target that does not exist yet was answered "check the spelling or create it first", which is no instruction for a READ. The text now says the read can
+// follow the step that creates the file. The outside-root refusal already names the native Read tool for one exact file elsewhere (RCD12) and the missing plugin file names the listing (RCD33).
+test("RCD44 (C75 E2 R-20): the missing-project-target refusal says a read can follow the step that creates the file, and no longer tells the reader to create it", () => {
+  const text = missingProjectTargetDenialText("docs/not-yet-written.md", join(root, "scratch", "no-such-project"));
+  assert.match(text, /GUARD-READ-TARGET-MISSING/u);
+  assert.match(text, /if a step you have not run yet creates it, read it after that step/u);
+  assert.match(text, /otherwise check the spelling/u);
+  assert.doesNotMatch(text, /create it first/u);
+});
+
 // C73 S2 (AC-264 closest criterion; greenfield 070_15, Claude F-2/P-A, 13 transcript passes). One case per form the three runners reached for. Every verdict below is measured through the
 // real guard (evaluateLifecycleReadyGuard) in two lifecycle states: BOUND (a ready gate) and UNBOUND (the consent-given marker only, no ready gate, i.e. before the bind).
 const C73_PLUGIN_ROOT = realpathSync(join(dirname(fileURLToPath(import.meta.url)), "..", ".."));
@@ -911,4 +953,16 @@ test("RCD41 (C73 R1): the lifecycle refusal of a bare `git config <key>` names `
   const unnamed = await guardUnbound(project, "Bash", { command: "git config" });
   assert.equal(unnamed.exitCode, 2, "git config");
   assert.match(String(unnamed.stderr), /git config --get <key>/u, "git config: the refusal names the shape of the admitted read");
+});
+
+// C75 GW-1 (greenfield 070_15, Claude on Windows): `git config --local --get user.name` was refused because the get flag had to be the first argument.
+test("C75 GW-1: a scope or display flag may stand before the git config get flag; writes stay refused", () => {
+  for (const good of ["git config --get user.name", "git config --local --get user.name", "git config --global --get-all user.email",
+    "git config --show-origin --local --get-regexp ^user", "git config --type=bool --local --get commit.gpgsign"]) {
+    assert.equal(isReadOnlyDiagnosticCommand(good, root), true, good);
+  }
+  for (const bad of ["git config --local user.name x", "git config --local --unset user.name", "git config --local --add user.name x",
+    "git config --local --file x --get user.name", "git config --local --get", "git config --local --replace-all user.name x"]) {
+    assert.equal(isReadOnlyDiagnosticCommand(bad, root), false, bad);
+  }
 });

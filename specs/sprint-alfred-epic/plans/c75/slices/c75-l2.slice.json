@@ -1,0 +1,55 @@
+{
+  "id": "C75-L2-FITNESS-IN-A-GREENFIELD-OPEN-ITEMS-NAMED-AND-THE-MATERIALIZATION-PRINTS-ITS-ROUTE",
+  "wave": "c75",
+  "slug": "l2-fitness-in-a-greenfield-open-items-named-and-the-materialization-prints-its-route",
+  "title": "C75 L2 (R-15, T-AG8, R-18, R-16, R-8 follow-up): fitness classes 9-10 are not-applicable in a greenfield, Pipeline-written specs files are pipeline-owned in class 1, unconfirmed boundary edges and a missing browser check are named open items, and the materialization prints the pipeline-owned commit route",
+  "goal": "Report items and PO tiles (specs/sprint-alfred-epic/plans/c75/intake.md: section I rows R-15, R-16, R-18 and the paragraph 'PO tiles 2026-12-02 on section I'; section A and H rows T-AG8).\n\nR-15: `architecture-fitness` reports classes 9-10 `unavailable` (exit 1) in a greenfield instead of `not-applicable`. Verify what those classes need (history, a baseline) and report `not-applicable` with its reason when the project has no such input yet; a real failure stays a failure.\n\nT-AG8 (PO tile): Pipeline-written `specs/` files (plan.json, lifecycle.json, review and evidence files the Pipeline writes) count as Pipeline-owned in fitness class 1; an existing case pins `specs/f/plan.json` as unresolved: restate it under QG-04 with the tile named (background: specs/sprint-alfred-epic/evidence/held-patches/c73-g6-the-antigravity-adapter-keeps-its-override-proof-and-prints-windows-forms.notes.md).\n\nR-18 (PO tile): dynamic module access (`globalThis.modules`) stays 'unconfirmed' in the boundary check (scripts/architecture-boundary-check.mjs). Unconfirmed boundary edges become a named open item in the Verify result and the acceptance (no block): find where Verify and the acceptance record list open items and add the edges there with what would confirm them (a static import or a contract test).\n\nR-16 (PO tile): the start check reports the browser capability (scripts/pipeline-start-preflight.mjs already reads it at bootstrap; make it a visible line before design decisions, if it is not), and for a browser product without that capability the device/browser check is a named open item with an owner in the acceptance record (lib/close-acceptance-record.mjs), never silently passed.\n\nR-8 follow-up: the materialization step's printed next step (lib/writer-commit-capability.mjs `writerCommitRoute` around line 112, called at lib/architecture-design.mjs around line 943) still prints the hand git route; since C75 F, `scripts/commit-pipeline-owned.mjs` commits the materialized files (an authenticated writer-commit record lists them with their digests). Print the exact commit-pipeline-owned command there, and make lib/pipeline-owned-files.mjs `cleanTreeRemedy` stop calling those files foreign.\n\nRED first for each item.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-l2",
+  "base": "1ee69320b4ed8aadc29b95da273a376efe5144ce",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implementor tier: five clearly briefed items, each a status, a list entry or a printed route",
+  "write": [
+    "plugins/pipeline-core/scripts/architecture-fitness.mjs",
+    "plugins/pipeline-core/scripts/architecture-fitness.test.mjs",
+    "plugins/pipeline-core/scripts/architecture-boundary-check.mjs",
+    "plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs",
+    "plugins/pipeline-core/lib/close-acceptance-record.mjs",
+    "plugins/pipeline-core/lib/close-acceptance-record.test.mjs",
+    "plugins/pipeline-core/scripts/pipeline-start-preflight.mjs",
+    "plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs",
+    "the Verify result writer that lists open items and its test (name them in the notes)",
+    "plugins/pipeline-core/lib/writer-commit-capability.mjs",
+    "plugins/pipeline-core/lib/architecture-design.mjs",
+    "plugins/pipeline-core/lib/architecture-design.test.mjs",
+    "plugins/pipeline-core/lib/pipeline-owned-files.mjs",
+    "plugins/pipeline-core/lib/pins/ (only pins that assert the old behaviour of these items, restated in place with the item named)"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c75/intake.md (read only: rows R-15, R-16, R-18, T-AG8, section H and the paragraph 'PO tiles 2026-12-02 on section I')",
+    "specs/sprint-alfred-epic/evidence/held-patches/c75-f-materialization-and-critic-records-commit-through-the-pipeline-owned-route.notes.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the C75 chain and the C75 packages A, B, C, D, E2, F, K.",
+    "Other dispatches run at the same time: lib/guard/*, hooks/*, lib/git-cmd*.mjs, scripts/pipeline-state-*.mjs, the native-goldfish host state files, lib/slice-queue*, scripts/slice-queue.mjs, module-slice-proposal, the onboarding files, lib/dispatch-briefing-build.mjs, the browser-evidence preflight and capture-evidence are not yours: do not edit them.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> <file> --private-tmp --private-home`, one suite at a time.",
+    "Every production file stays at or below 1000 lines.",
+    "A suite whose case list grows needs its case-completion row; prefer adding assertions to existing cases, and report any new case id in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-l2 plugins/pipeline-core/scripts/architecture-fitness.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-l2 plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-l2 plugins/pipeline-core/lib/close-acceptance-record.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-l2 plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-l2 plugins/pipeline-core/lib/architecture-design.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "An open item never blocks (PO tiles R-16 and R-18); a real fitness failure stays a failure."
+  ],
+  "stops": [
+    "An item needs a file named as not yours: deliver the rest, name the file, line and change in the notes and hand back outcome succeeded."
+  ],
+  "budgetRationale": "five small items over fitness, boundary, acceptance, the start check and one printed route",
+  "estimatedToolCalls": 140
+}

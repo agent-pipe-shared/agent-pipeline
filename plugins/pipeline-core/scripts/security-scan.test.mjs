@@ -1773,6 +1773,8 @@ gates:
     type: automated
 `,
   );
+  // C75 GW-17: cap.sca is required only where the project carries package sources, so this consumer carries one (the case is about the plan's source and the three required capabilities).
+  writeFileSync(join(rootDir, "package-lock.json"), "{}\n");
   commitFixture(rootDir);
   const { evidence, exitCode, evidenceV2, verdictV2 } = await runSecurityScan({ rootDir, env: {}, spawnFn: fixtureSpawnFn, timeoutMs: 5000 });
   // C72 W2-SEC (C46, PO decision 2026-11-29): a consumer without its own catalogue uses the catalogue the plugin ships and the v2 verdict is the exit authority, so a
@@ -2468,6 +2470,44 @@ security:
   assertEqual("C73 S5a: the ninth accepted receipt still records (exit 0) and warns that the acceptance admits at most 8", [overLimit.status, /at most 8/u.test(overLimit.stderr), /warning/iu.test(overLimit.stderr)], [0, true, true]);
   const fixedOne = cliIn(manyRoot)(["--record-triage", manyIds[9], "--decision", "fixed", "--reason", "replaced by textContent"]);
   assertEqual("C73 S5a: a receipt that is `fixed` is no dismissal and never warns", [fixedOne.status, fixedOne.stderr.includes("at most 8")], [0, false]);
+
+  // (5) C75 K (R-13): one call over a list with ONE REASON PER FINDING (--record-triage-file <json under scratch/>): the same single receipts, one atomic write, one bad entry refuses the whole list and names it
+  const listFile = (dir, name, entries) => { mkdirSync(join(dir, "scratch"), { recursive: true }); writeFileSync(join(dir, "scratch", name), typeof entries === "string" ? entries : JSON.stringify(entries)); return `scratch/${name}`; };
+  const listRoot = rootWith("triage-list-root", batchFindings);
+  const reasons = ["constant of bundle A", "constant of bundle B", "constant of bundle C"];
+  const listed = cliIn(listRoot)(["--record-triage-file", listFile(listRoot, "triage.json", ids.map((id, index) => ({ id, decision: index === 2 ? "fixed" : "accepted-with-reason", reason: reasons[index] })))]);
+  assertEqual("C75 K: --record-triage-file records every listed finding (exit 0), one stdout line per receipt", [listed.status, listed.stdout.trim().split("\n").length], [0, 3]);
+  assertEqual("C75 K: each finding keeps ITS OWN decision and reason in its own single-receipt row", (receiptsOf(listRoot) ?? []).map((row) => [row.findingId, row.decision, row.reason, row.expiresAt !== undefined]), ids.map((id, index) => [id, index === 2 ? "fixed" : "accepted-with-reason", reasons[index], index !== 2]));
+  assertEqual("C75 K: after the list no finding is open", triage.untriagedFindings(listRoot).length, 0);
+  const badRoot = rootWith("triage-list-bad-root", batchFindings);
+  const badUnknown = cliIn(badRoot)(["--record-triage-file", listFile(badRoot, "a.json", [{ id: ids[0], decision: "fixed", reason: "ok" }, { id: stranger, decision: "fixed", reason: "ok" }])]);
+  assertEqual("C75 K: an unknown id in the list refuses the whole list, names the id, writes nothing", [badUnknown.status, /TRIAGE-UNKNOWN-FINDING/u.test(badUnknown.stderr), badUnknown.stderr.includes(stranger), receiptsOf(badRoot)], [2, true, true, null]);
+  const badReason = cliIn(badRoot)(["--record-triage-file", listFile(badRoot, "b.json", [{ id: ids[0], decision: "fixed", reason: "ok" }, { id: ids[1], decision: "fixed", reason: "  " }])]);
+  assertEqual("C75 K: a blank reason of one entry refuses the whole list and names that finding", [badReason.status, /TRIAGE-REASON/u.test(badReason.stderr), badReason.stderr.includes(ids[1]), receiptsOf(badRoot)], [2, true, true, null]);
+  const badLong = cliIn(badRoot)(["--record-triage-file", listFile(badRoot, "c.json", [{ id: ids[0], decision: "fixed", reason: "x".repeat(2001) }])]);
+  assertEqual("C75 K: an oversized reason is refused in the list as in the single form", [badLong.status, /TRIAGE-REASON/u.test(badLong.stderr), receiptsOf(badRoot)], [2, true, null]);
+  const badDecision = cliIn(badRoot)(["--record-triage-file", listFile(badRoot, "d.json", [{ id: ids[0], decision: "ignore", reason: "ok" }])]);
+  assertEqual("C75 K: an unknown decision in the list is refused", [badDecision.status, /TRIAGE-DECISION/u.test(badDecision.stderr), receiptsOf(badRoot)], [2, true, null]);
+  const dup = cliIn(badRoot)(["--record-triage-file", listFile(badRoot, "e.json", [{ id: ids[0], decision: "fixed", reason: "one" }, { id: ids[0], decision: "fixed", reason: "two" }])]);
+  assertEqual("C75 K: the same id twice in one list is refused whole (two reasons for one finding are ambiguous)", [dup.status, /TRIAGE-FINDING-ID/u.test(dup.stderr), receiptsOf(badRoot)], [2, true, null]);
+  for (const [label, content] of [["not json", "{nope"], ["not an array", "{}"], ["empty array", "[]"], ["entry with an extra key", [{ id: ids[0], decision: "fixed", reason: "ok", extra: 1 }]], ["entry without a reason", [{ id: ids[0], decision: "fixed" }]]]) {
+    const refusedFile = cliIn(badRoot)(["--record-triage-file", listFile(badRoot, "f.json", content)]);
+    assertEqual(`C75 K: a list file that is ${label} is refused (exit 2, TRIAGE-BATCH-FILE), nothing written`, [refusedFile.status, /TRIAGE-BATCH-FILE/u.test(refusedFile.stderr), receiptsOf(badRoot)], [2, true, null]);
+  }
+  for (const outside of ["../escape.json", "evidence/security-latest.json", "scratch/missing.json"]) {
+    const refusedPath = cliIn(badRoot)(["--record-triage-file", outside]);
+    assertEqual(`C75 K: the list file ${outside} is refused (only an existing repo-relative file under scratch/)`, [refusedPath.status, /TRIAGE-BATCH-FILE/u.test(refusedPath.stderr), receiptsOf(badRoot)], [2, true, null]);
+  }
+  const mixed = cliIn(badRoot)(["--record-triage-file", listFile(badRoot, "g.json", [{ id: ids[0], decision: "fixed", reason: "ok" }]), "--decision", "fixed"]);
+  assertEqual("C75 K: the list form takes no --decision, --reason or --record-triage (usage error, exit 1)", [mixed.status, receiptsOf(badRoot)], [1, null]);
+  assertTrue("C75 K: the usage text names the list form", scanModule.SECURITY_SCAN_HELP.includes("--record-triage-file"), scanModule.SECURITY_SCAN_HELP);
+  const overListRoot = rootWith("triage-list-limit-root", manyFindings);
+  const overList = cliIn(overListRoot)(["--record-triage-file", listFile(overListRoot, "h.json", manyIds.slice(0, 9).map((id) => ({ id, decision: "accepted-with-reason", reason: REASON })))]);
+  assertEqual("C75 K: nine dismissals in one list record and warn about the acceptance limit exactly like the batch form", [overList.status, /at most 8/u.test(overList.stderr)], [0, true]);
+  // the pending lines name the list form when more than one finding is pending, and only then
+  assertTrue("C75 K: several pending findings: the pending lines name the one-reason-per-finding list form", scanModule.formatPendingTriageLines(fewRoot).join("\n").includes("--record-triage-file scratch/"), scanModule.formatPendingTriageLines(fewRoot).join("\n"));
+  const oneRoot = rootWith("triage-one-root", findingsOf(1));
+  assertTrue("C75 K: one pending finding: the list form is not mentioned", !scanModule.formatPendingTriageLines(oneRoot).join("\n").includes("--record-triage-file"), scanModule.formatPendingTriageLines(oneRoot).join("\n"));
 }
 
 // ---- C73 G10a (C46 rest; AC-264 closest, PRD and Spec unchanged): passed, not applicable, skipped and missing are four separate answers -------------------------------------------
@@ -2489,6 +2529,34 @@ security:
   assertEqual("C73 G10a: an empty answer reads none, never a blank, and a verdict without skippedCapabilities reads as before", clean, "Security coverage -- passed: cap.sast; not applicable: none; skipped (tool unavailable): none; required but missing: none");
   assertEqual("C73 G10a: no coverage record, no line", typeof scanModule.formatSecurityCoverageLine === "function" ? scanModule.formatSecurityCoverageLine({}) : "missing", null);
   assertEqual("C73 G10a: no verdict, no lines (unchanged)", scanModule.formatV2CoverageLines(null), []);
+}
+
+// ===============================================================================================
+// C75 GW-17 (PO tile 2026-12-02): cap.sca (osv-scanner) is required only where the project carries package sources.
+// The plugin catalogue gates the SCA control `when-true:repo.hasPackageSources`; the input comes from the tracked files
+// (the names lib/sbom-close.mjs reads), so a project without any dependency file no longer needs osv-scanner at the
+// plan gate, the close pre-check or the scan, while a project with one still does; files that cannot be listed leave the input absent.
+// ===============================================================================================
+{
+  const gateYaml = "schema: pipeline.manifest.v0\n\ngates:\n  security:\n    mode: blocking\n    type: automated\n";
+  const absentEnv = { PIPELINE_GITLEAKS_PATH: join(BIN_DIR, "absent-gitleaks"), PIPELINE_OSV_SCANNER_PATH: join(BIN_DIR, "absent-osv-scanner"), PIPELINE_SEMGREP_PATH: join(BIN_DIR, "absent-semgrep") };
+  const plain = makeRootDir("c75-gw17-no-package-sources");
+  writeManifest(plain, gateYaml); writeFileSync(join(plain, "README.md"), "no dependency file\n"); commitFixture(plain);
+  const plainFacts = scanModule.securityCapabilityPlanFacts(plain, { env: absentEnv });
+  assertEqual("C75 GW-17: no dependency file: the capability plan facts do not require cap.sca", [plainFacts.active, plainFacts.required], [true, ["cap.sast", "cap.secrets"]]);
+  assertEqual("C75 GW-17: no dependency file: osv-scanner is not named as missing", plainFacts.missing.map((item) => item.capabilityId), ["cap.sast", "cap.secrets"]);
+  const sourced = makeRootDir("c75-gw17-package-sources");
+  writeManifest(sourced, gateYaml); mkdirSync(join(sourced, "web")); writeFileSync(join(sourced, "web", "package-lock.json"), "{}\n"); commitFixture(sourced);
+  const sourcedFacts = scanModule.securityCapabilityPlanFacts(sourced, { env: absentEnv });
+  assertEqual("C75 GW-17: a tracked lockfile (any depth): cap.sca stays required and missing without osv-scanner", [sourcedFacts.required, sourcedFacts.missing.map((item) => item.capabilityId)], [["cap.sast", "cap.sca", "cap.secrets"], ["cap.sast", "cap.sca", "cap.secrets"]]);
+  const unlisted = makeRootDir("c75-gw17-unlisted");
+  writeManifest(unlisted, gateYaml); writeFileSync(join(unlisted, "README.md"), "not a git work tree\n");
+  assertEqual("C75 GW-17: files that cannot be listed leave the input absent, so cap.sca stays required (fail closed)", scanModule.securityCapabilityPlanFacts(unlisted, { env: absentEnv }).required, ["cap.sast", "cap.sca", "cap.secrets"]);
+  // The scan itself: osv-scanner missing, no dependency file -> cap.sca is not applicable (not a missing required capability); with a lockfile it is missing.
+  const plainScan = await runSecurityScan({ rootDir: plain, env: absentEnv, spawnFn: fixtureSpawnFn, timeoutMs: 5000 });
+  assertEqual("C75 GW-17: scan without a dependency file: cap.sca is not required, so it is not a missing required capability", plainScan.verdictV2?.coverage?.requiredCapabilityMissing?.map((item) => item.capabilityId).sort(), ["cap.sast", "cap.secrets"]);
+  const sourcedScan = await runSecurityScan({ rootDir: sourced, env: absentEnv, spawnFn: fixtureSpawnFn, timeoutMs: 5000 });
+  assertEqual("C75 GW-17: scan with a lockfile: cap.sca is still a missing required capability without osv-scanner", sourcedScan.verdictV2?.coverage?.requiredCapabilityMissing?.map((item) => item.capabilityId).sort(), ["cap.sast", "cap.sca", "cap.secrets"]);
 }
 
 // ---- Summary -------------------------------------------------------------------------------------

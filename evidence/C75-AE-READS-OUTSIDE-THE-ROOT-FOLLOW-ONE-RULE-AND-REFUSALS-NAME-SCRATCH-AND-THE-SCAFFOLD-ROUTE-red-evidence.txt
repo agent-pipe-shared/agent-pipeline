@@ -1,0 +1,161 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-ae plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs --name C75-AE --full --private-tmp --private-home
+label: red-lifecycle-ready-cases
+exitCode: 0
+head: 71289e694fed9d8e6a3217f452166134f18dc049
+tree: e0663a7516946964c8c886bf917f9b8cd79c3a95
+dirty: false
+--- stdout ---
+✖ C75-AE V12 an outside-read refusal names the native Read tool only when that tool admits the very same target (52.811751ms)
+✖ C75-AE V12 a spelling fault on an ordinary outside file is a spelling refusal, never a scope refusal, and the transcript hint is printed only for a transcript that is really refused (44.89435ms)
+✖ C75-AE V12 the native Read refusal of an exact outside file names the real cause and does not tell the caller to do what it just did (26.116223ms)
+✖ C75-AE the cross-repository refusal names scratch/ in the repository as the place for temporary files, on the Write lane and the shell lane (45.261448ms)
+✖ failing tests:
+✖ C75-AE V12 an outside-read refusal names the native Read tool only when that tool admits the very same target (52.811751ms)
+✖ C75-AE V12 a spelling fault on an ordinary outside file is a spelling refusal, never a scope refusal, and the transcript hint is printed only for a transcript that is really refused (44.89435ms)
+✖ C75-AE V12 the native Read refusal of an exact outside file names the real cause and does not tell the caller to do what it just did (26.116223ms)
+✖ C75-AE the cross-repository refusal names scratch/ in the repository as the place for temporary files, on the Write lane and the shell lane (45.261448ms)
+  AssertionError [ERR_ASSERTION]: cat <home>/.cache/tin-c75-ae-SKZycB/guard-lifecycle-ready-EfKCM6/vault/id_rsa names the native Read tool, which refuses the same target:
+  Recomposing the same read -- splitting it, adding operators, redirects or line continuation -- cannot lift this refusal.
+    actual: 2,
+    expected: 0,
+  AssertionError [ERR_ASSERTION]: BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-READ-SCOPE-OUTSIDE-ROOT: The bounded read-only diagnostic pipeline reads a path outside the project root.
+  Recomposing the same read -- splitting it, adding operators, redirects or line continuation -- cannot lift this refusal.
+    actual: `BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-READ-SCOPE-OUTSIDE-ROOT: The bounded read-only diagnostic pipeline reads a path outside the project root.\nThe pipeline is not the objection: the identical bounded rg-to-rg / rg-to-head / rg-to-tail pipeline is admitted when every read target resolves inside the project root.\nRecomposing the same read -- splitting it, adding operators, redirects or line continuation -- cannot lift this refusal.\nRe-target the read inside the project root: the identical bounded pipeline AND the identical single, un-piped read are both admitted once every read target resolves inside the project root.\nThis refusal is intended, not a fault of the command: shell reads are kept inside the project root. For one exact file outside the root, the native Read tool with that file path is the alternative; it applies its own read-scope rules.\nA read needs no human override and none is offered. Admitted instead: shell reads of files inside the project root and of the Pipeline plugin's own files, and the native Read tool for one exact file elsewhere.\n{"schema":"pipeline.guard-retry-actions.v1","retryActions":[]}\n`,
+    expected: /GUARD-READ-COMMAND-UNSUPPORTED:/u,
+  AssertionError [ERR_ASSERTION]: BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-READ-TARGET: use an exact passive path outside protected credential roots.
+    actual: 'BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-READ-TARGET: use an exact passive path outside protected credential roots.\nName one exact file path, without a wildcard: use the Read tool with file_path set to that file (plugin files are read this way, e.g. file_path <plugin root>/scripts/example.mjs), or Grep with path set to that one file. A glob pattern (Glob, or a Grep glob over a directory of plugin files) is not admitted; list the plugin directory by exact path and read each file you need.\nProtected roots: credential stores under the home directory (.ssh, .aws, .gnupg, .kube, .docker, .azure, ...), the machine and repository PO key-directory pointers, system pseudo-files, and secret-named files (id_*, credentials, *.pem, *.key, ...). A project directory that is not a protected root is not what was refused: native Grep takes one exact file, or one non-hidden project directory whose tree holds no secret-named file and no .git (guardrail SEC-11), so the project root itself is out; name a subdirectory, or list the directory with Glob (path = the directory, pattern * or *.ext) and then Grep or Read the exact file you need; where the runner offers a Bash tool, rg -n <pattern> <dir> is admitted inside the project, the root included.\n',
+    expected: /glob character/u,
+  AssertionError [ERR_ASSERTION]: names scratch/ in one sentence:
+    actual: 'BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-CROSS-REPO-MUTATION: A governed consumer session may write only inside its own physical project root.\nPipeline source, another repository, marketplace metadata, cachebuster updates, and plugin installation require a separate session rooted at the exact target plus their own explicit PO authorization.\nTo create or change a file inside this project (a scratch note, a draft), use the Write tool with the project-relative path: no shell redirect or here-doc is needed for it.\n\nNo human override route is offered for this exact write; the guard attempted to plan one.\nReason: planning the route failed with code=HGO-GIT.\n',
+    expected: /temporary files[^.\n]*`scratch\/`/u,
+ℹ tests 5
+ℹ pass 1
+ℹ fail 4
+ℹ skipped 0
+✔ C75-AE V12 sed, rg, grep, cat, head, tail, wc and the native Read and Grep tools take ONE decision on the same outside or glob-character target (1630.484568ms)
+✖ C75-AE V12 an outside-read refusal names the native Read tool only when that tool admits the very same target (52.811751ms)
+✖ C75-AE V12 a spelling fault on an ordinary outside file is a spelling refusal, never a scope refusal, and the transcript hint is printed only for a transcript that is really refused (44.89435ms)
+✖ C75-AE V12 the native Read refusal of an exact outside file names the real cause and does not tell the caller to do what it just did (26.116223ms)
+✖ C75-AE the cross-repository refusal names scratch/ in the repository as the place for temporary files, on the Write lane and the shell lane (45.261448ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 1
+ℹ fail 4
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2399.65433
+
+✖ failing tests:
+
+test at plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs:14440:1
+✖ C75-AE V12 an outside-read refusal names the native Read tool only when that tool admits the very same target (52.811751ms)
+  AssertionError [ERR_ASSERTION]: cat <home>/.cache/tin-c75-ae-SKZycB/guard-lifecycle-ready-EfKCM6/vault/id_rsa names the native Read tool, which refuses the same target:
+  BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-READ-SCOPE-OUTSIDE-ROOT: The bounded read-only diagnostic pipeline reads a path outside the project root.
+  The pipeline is not the objection: the identical bounded rg-to-rg / rg-to-head / rg-to-tail pipeline is admitted when every read target resolves inside the project root.
+  Recomposing the same read -- splitting it, adding operators, redirects or line continuation -- cannot lift this refusal.
+  Re-target the read inside the project root: the identical bounded pipeline AND the identical single, un-piped read are both admitted once every read target resolves inside the project root.
+  This refusal is intended, not a fault of the command: shell reads are kept inside the project root. For one exact file outside the root, the native Read tool with that file path is the alternative; it applies its own read-scope rules.
+  A read needs no human override and none is offered. Admitted instead: shell reads of files inside the project root and of the Pipeline plugin's own files, and the native Read tool for one exact file elsewhere.
+  {"schema":"pipeline.guard-retry-actions.v1","retryActions":[]}
+  
+  
+  2 !== 0
+  
+      at file://<repo-root>/scratch/agent-out/c75-ae/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs:14453:62
+      at qp4WithoutAppDataRoots (file://<repo-root>/scratch/agent-out/c75-ae/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs:12544:16)
+      at TestContext.<anonymous> (file://<repo-root>/scratch/agent-out/c75-ae/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs:14443:5)
+      at Test.runInAsyncScope (node:internal/test_runner/test:882:14)
+      at Test.run (node:internal/test_runner/test:1432:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:1004:18)
+      at Test.postRun (node:internal/test_runner/test:1572:19)
+      at Test.run (node:internal/test_runner/test:1497:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:358:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 2,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs:14467:1
+✖ C75-AE V12 a spelling fault on an ordinary outside file is a spelling refusal, never a scope refusal, and the transcript hint is printed only for a transcript that is really refused (44.89435ms)
+  AssertionError [ERR_ASSERTION]: BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-READ-SCOPE-OUTSIDE-ROOT: The bounded read-only diagnostic pipeline reads a path outside the project root.
+  The pipeline is not the objection: the identical bounded rg-to-rg / rg-to-head / rg-to-tail pipeline is admitted when every read target resolves inside the project root.
+  Recomposing the same read -- splitting it, adding operators, redirects or line continuation -- cannot lift this refusal.
+  Re-target the read inside the project root: the identical bounded pipeline AND the identical single, un-piped read are both admitted once every read target resolves inside the project root.
+  This refusal is intended, not a fault of the command: shell reads are kept inside the project root. For one exact file outside the root, the native Read tool with that file path is the alternative; it applies its own read-scope rules.
+  A read needs no human override and none is offered. Admitted instead: shell reads of files inside the project root and of the Pipeline plugin's own files, and the native Read tool for one exact file elsewhere.
+  {"schema":"pipeline.guard-retry-actions.v1","retryActions":[]}
+  
+      at file://<repo-root>/scratch/agent-out/c75-ae/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs:14475:16
+      at qp4WithoutAppDataRoots (file://<repo-root>/scratch/agent-out/c75-ae/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs:12544:16)
+      at TestContext.<anonymous> (file://<repo-root>/scratch/agent-out/c75-ae/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs:14470:5)
+      at Test.runInAsyncScope (node:internal/test_runner/test:882:14)
+      at Test.run (node:internal/test_runner/test:1432:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:1004:18)
+      at Test.postRun (node:internal/test_runner/test:1572:19)
+      at Test.run (node:internal/test_runner/test:1497:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1004:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: `BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-READ-SCOPE-OUTSIDE-ROOT: The bounded read-only diagnostic pipeline reads a path outside the project root.\nThe pipeline is not the objection: the identical bounded rg-to-rg / rg-to-head / rg-to-tail pipeline is admitted when every read target resolves inside the project root.\nRecomposing the same read -- splitting it, adding operators, redirects or line continuation -- cannot lift this refusal.\nRe-target the read inside the project root: the identical bounded pipeline AND the identical single, un-piped read are both admitted once every read target resolves inside the project root.\nThis refusal is intended, not a fault of the command: shell reads are kept inside the project root. For one exact file outside the root, the native Read tool with that file path is the alternative; it applies its own read-scope rules.\nA read needs no human override and none is offered. Admitted instead: shell reads of files inside the project root and of the Pipeline plugin's own files, and the native Read tool for one exact file elsewhere.\n{"schema":"pipeline.guard-retry-actions.v1","retryActions":[]}\n`,
+    expected: /GUARD-READ-COMMAND-UNSUPPORTED:/u,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+test at plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs:14492:1
+✖ C75-AE V12 the native Read refusal of an exact outside file names the real cause and does not tell the caller to do what it just did (26.116223ms)
+  AssertionError [ERR_ASSERTION]: BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-READ-TARGET: use an exact passive path outside protected credential roots.
+  Name one exact file path, without a wildcard: use the Read tool with file_path set to that file (plugin files are read this way, e.g. file_path <plugin root>/scripts/example.mjs), or Grep with path set to that one file. A glob pattern (Glob, or a Grep glob over a directory of plugin files) is not admitted; list the plugin directory by exact path and read each file you need.
+  Protected roots: credential stores under the home directory (.ssh, .aws, .gnupg, .kube, .docker, .azure, ...), the machine and repository PO key-directory pointers, system pseudo-files, and secret-named files (id_*, credentials, *.pem, *.key, ...). A project directory that is not a protected root is not what was refused: native Grep takes one exact file, or one non-hidden project directory whose tree holds no secret-named file and no .git (guardrail SEC-11), so the project root itself is out; name a subdirectory, or list the directory with Glob (path = the directory, pattern * or *.ext) and then Grep or Read the exact file you need; where the runner offers a Bash tool, rg -n <pattern> <dir> is admitted inside the project, the root included.
+  
+      at file://<repo-root>/scratch/agent-out/c75-ae/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs:14499:14
+      at qp4WithoutAppDataRoots (file://<repo-root>/scratch/agent-out/c75-ae/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs:12544:16)
+      at TestContext.<anonymous> (file://<repo-root>/scratch/agent-out/c75-ae/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs:14495:5)
+      at Test.runInAsyncScope (node:internal/test_runner/test:882:14)
+      at Test.run (node:internal/test_runner/test:1432:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:1004:18)
+      at Test.postRun (node:internal/test_runner/test:1572:19)
+      at Test.run (node:internal/test_runner/test:1497:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1004:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 'BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-READ-TARGET: use an exact passive path outside protected credential roots.\nName one exact file path, without a wildcard: use the Read tool with file_path set to that file (plugin files are read this way, e.g. file_path <plugin root>/scripts/example.mjs), or Grep with path set to that one file. A glob pattern (Glob, or a Grep glob over a directory of plugin files) is not admitted; list the plugin directory by exact path and read each file you need.\nProtected roots: credential stores under the home directory (.ssh, .aws, .gnupg, .kube, .docker, .azure, ...), the machine and repository PO key-directory pointers, system pseudo-files, and secret-named files (id_*, credentials, *.pem, *.key, ...). A project directory that is not a protected root is not what was refused: native Grep takes one exact file, or one non-hidden project directory whose tree holds no secret-named file and no .git (guardrail SEC-11), so the project root itself is out; name a subdirectory, or list the directory with Glob (path = the directory, pattern * or *.ext) and then Grep or Read the exact file you need; where the runner offers a Bash tool, rg -n <pattern> <dir> is admitted inside the project, the root included.\n',
+    expected: /glob character/u,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+test at plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs:14512:1
+✖ C75-AE the cross-repository refusal names scratch/ in the repository as the place for temporary files, on the Write lane and the shell lane (45.261448ms)
+  AssertionError [ERR_ASSERTION]: names scratch/ in one sentence:
+  BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-CROSS-REPO-MUTATION: A governed consumer session may write only inside its own physical project root.
+  Pipeline source, another repository, marketplace metadata, cachebuster updates, and plugin installation require a separate session rooted at the exact target plus their own explicit PO authorization.
+  To create or change a file inside this project (a scratch note, a draft), use the Write tool with the project-relative path: no shell redirect or here-doc is needed for it.
+  
+  No human override route is offered for this exact write; the guard attempted to plan one.
+  Reason: planning the route failed with code=HGO-GIT.
+  
+      at file://<repo-root>/scratch/agent-out/c75-ae/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs:14525:16
+      at qp4WithoutAppDataRoots (file://<repo-root>/scratch/agent-out/c75-ae/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs:12544:16)
+      at TestContext.<anonymous> (file://<repo-root>/scratch/agent-out/c75-ae/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs:14515:5)
+      at Test.runInAsyncScope (node:internal/test_runner/test:882:14)
+      at Test.run (node:internal/test_runner/test:1432:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:1004:18)
+      at Test.postRun (node:internal/test_runner/test:1572:19)
+      at Test.run (node:internal/test_runner/test:1497:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:1004:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 'BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-CROSS-REPO-MUTATION: A governed consumer session may write only inside its own physical project root.\nPipeline source, another repository, marketplace metadata, cachebuster updates, and plugin installation require a separate session rooted at the exact target plus their own explicit PO authorization.\nTo create or change a file inside this project (a scratch note, a draft), use the Write tool with the project-relative path: no shell redirect or here-doc is needed for it.\n\nNo human override route is offered for this exact write; the guard attempted to plan one.\nReason: planning the route failed with code=HGO-GIT.\n',
+    expected: /temporary files[^.\n]*`scratch\/`/u,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+exit 1
+
+--- stderr ---

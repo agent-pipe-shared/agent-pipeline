@@ -151,7 +151,9 @@ export function readAcceptedDeliveryContract({dir,envelopePath} = {}, deps = {})
     const currentSources = {prd:source(original.prd),spec:source(original.spec),companions:original.companions.map(source)};
     const receipts = envelope.request.binding.reviewReceipts.map(entry=>({path:entry.path,bytes:read(entry.path)}));
     // Default runtime also rejects current source drift. Controlled fixture observations replace only public reads.
-    if (!deps.readCandidateFile && [currentSources.prd,currentSources.spec,...currentSources.companions].some(entry=>physicalRebindFile(dir,entry.path)?.sha256 !== entry.sha256)) return {ok:false,code:"CAC-SOURCE-BINDING-MISMATCH"};
+    // C75 AI: a signed ADR draft that materialize-architecture moved to docs/adr/materialized is read from there (only when the draft path itself is absent); the signed digest still binds the bytes.
+    const currentFile = entry => physicalRebindFile(dir,entry.path.startsWith("docs/adr/draft-") && !existsSync(join(dir,entry.path)) ? entry.path.replace(/^docs\/adr\/draft-/u,"docs/adr/materialized/draft-") : entry.path);
+    if (!deps.readCandidateFile && [currentSources.prd,currentSources.spec,...currentSources.companions].some(entry=>currentFile(entry)?.sha256 !== entry.sha256)) return {ok:false,code:"CAC-SOURCE-BINDING-MISMATCH"};
     const observedAuthority = deps.readState ? current.state.planApproval?.poGateAuthority : checkPoGateAuthority({repoRoot:dir}, deps)?.value;
     return verifyAcceptedDeliveryContract({envelope,observations:{repositoryFingerprint:observedAuthority?.repositoryFingerprint,manifestPath:id.manifest,submission:current.state.planSubmission,approval:current.state.planApproval,candidate:{commit:candidateAt.commit,tree:candidateAt.tree},receipts,currentSources,policy,policyBinding:envelope.policyBinding,selectedMode}});
   } catch { return {ok:false,code:"CAC-SOURCE-UNAVAILABLE"}; }

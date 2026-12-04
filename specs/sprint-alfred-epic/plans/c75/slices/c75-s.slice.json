@@ -1,0 +1,41 @@
+{
+  "id": "C75-S-THE-ONBOARDING-SUITE-DEFERS-THE-SCANNERS-ITS-FIXTURE-MACHINE-LACKS-AND-COPIES-THE-TOOLCHAIN-PREFLIGHT",
+  "wave": "c75",
+  "slug": "s-the-onboarding-suite-defers-the-scanners-its-fixture-machine-lacks-and-copies-the-toolchain-preflight",
+  "title": "C75 S (GW-17 and C75 A follow-up): project-onboarding-v3 reads the same with or without real scanners, and SECGATE-2 copies the toolchain preflight the scan CLI now imports",
+  "goal": "plugins/pipeline-core/lib/project-onboarding-v3.test.mjs is red on the C75 chain clone and green on the clone before the C75 GW-17 and C75 A commits (measured by C75 Q, specs/sprint-alfred-epic/evidence/held-patches/c75-q-test-fixtures-submit-their-plan-with-a-current-design-review-receipt.notes.md). Two causes, both test-side:\n\n1. Under --private-home (what Verify's workers use) the public onboarding handover cases for codex, claude and antigravity, NVA-R40-PROJDRIFT and the seeded dev-plan gate meet present-plan with 2 open points, both SEC-CLOSE-SCANNER-NOT-EXECUTED (gitleaks and semgrep binary_missing). The plan gate names a required scanner the close will refuse since C75 GW-17 (commit 'fix: C75 GW-17 a required scanner the close will refuse is named at onboarding and at the plan gate'). The same fallout in project-onboarding-e2e.test.mjs was fixed by commit 'test: C75 GW-17 a synthetic onboarding chain probes no real scanner, and the greenfield E2E defers the scanners its fixture machine lacks': the fixture records the C28e deferral for the scanners the plan gate names, so it reads the same on a machine with or without them. Read that commit (git log --grep 'synthetic onboarding chain' in the clone) and apply the SAME route to these five cases. Never weaken the plan-gate check, never stub the scanner readiness in production code.\n\n2. SECGATE-2 fails with 'Cannot find module scripts/toolchain-preflight.mjs' imported by scripts/security-scan-cli-support.mjs (line 14, added by a C75 package). The case's hand-kept COPY_MAP (about line 6201) does not copy it. Add toolchain-preflight.mjs and every module it imports transitively that the COPY_MAP lacks.\n\nThe suite must be green under --private-home AND with the real HOME.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-s",
+  "base": "82f7c3111378df97def514406722e9e56de4188b",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implementor tier: a known fixture route repeated in one suite plus a copy-map completion",
+  "write": [
+    "plugins/pipeline-core/lib/project-onboarding-v3.test.mjs"
+  ],
+  "context": [
+    "plugins/pipeline-core/scripts/project-onboarding-e2e.test.mjs (read only: the C28e deferral route of the GW-17 commit)",
+    "plugins/pipeline-core/scripts/security-scan-cli-support.mjs (read only)",
+    "plugins/pipeline-core/scripts/toolchain-preflight.mjs (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the C75 chain and all C75 packages A-R and Q.",
+    "No other dispatch runs at the same time.",
+    "No production file is yours: if a red needs a production change, name file, line and change in the notes and leave it.",
+    "The suite runs 12 shards serially and takes about 13 minutes per run; --name does not narrow it. Run it with `node scripts/clone-slice/test-in.mjs <clone> plugins/pipeline-core/lib/project-onboarding-v3.test.mjs --private-tmp --private-home` in the FOREGROUND with timeout 600000 ms; if the harness moves it to the background, wait for it to finish before any edit, and never start a second run while one is going.",
+    "A suite whose case list grows needs its case-completion row; do not add case ids, restate in place.",
+    "The held patch is saved against the clone base with save-patch; its check test applies it to the repository root."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-s plugins/pipeline-core/lib/project-onboarding-v3.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-s plugins/pipeline-core/lib/project-onboarding-v3.test.mjs --private-tmp"
+  ],
+  "forbidden": [
+    "Never weaken the plan-gate scanner check or stub scanner readiness in production code.",
+    "Never change a case's assertion to accept the scanner refusal."
+  ],
+  "stops": [
+    "A red needs a production change: name file, line and change in the notes, deliver the rest and hand back outcome succeeded."
+  ],
+  "budgetRationale": "one suite, two known causes, two long runs",
+  "estimatedToolCalls": 90
+}

@@ -9,16 +9,43 @@ import { canonicalizeJson } from "./governance-event.mjs";
 import { planFeatureCloseAudit } from "./feature-close-audit-preflight.mjs";
 import { publicationClosePaths, syncPublicationCloseDirectory } from "./publication-close-journal-core.mjs";
 import { ensurePrivateDirectory } from "./private-boundary.mjs";
+import { runSummaryOfAudit } from "./usage-ledger-core.mjs";
+import { AUDIT_LIST_CAP } from "./runner-transcript-recovery-cli-support.mjs";
 import { auditHash, makeFeatureCloseAuditReceipt, physicalAuditPath, validateFeatureCloseAuditReceipt } from "./feature-close-audit-receipt.mjs";
 
-export async function executeFeatureCloseAudit({ options, lifecycleId, expectedPlanSha256, activate = false, fault = () => {} } = {}) {
+/**
+ * C75 Z (C75 W open item 1): the run facts of the usage ledger for the bundle's run audit manifest, `{ runner, ledger }`, read through the ledger's exported core with no subprocess and
+ * no second transcript reader (the call `finish-feature-support.mjs` `telemetryRunFacts` makes). `null` when the ledger is not readable here or holds no session: the manifest then
+ * keeps its typed null-with-reason figures, and nothing here ever stops the close. The phase times have no source in the state the executor reads, so none are passed.
+ * The transcript audit route lives in scripts/ (a module lib may not import), so the caller passes it as `audit`; without it the reader answers `null`.
+ */
+export async function closeRunFacts(root, { audit, env = process.env } = {}) {
+  try {
+    if (typeof audit !== "function") return null;
+    const read = runSummaryOfAudit(audit, { rootDir: root, env }, AUDIT_LIST_CAP);
+    if (read.status !== "available" || read.run.sessionsRead === 0) return null;
+    return { runner: read.run.runner, ledger: read.run };
+  } catch { return null; }
+}
+
+/** C75 AJ: the open items of the build receipt are kept privately beside the feature-close receipt (best effort, create-only), so a replay and the one-shot close can name them. */
+export const BUNDLE_OPEN_ITEMS_FILE = "bundle-open-items.json";
+function keepOpenItems(evidenceDirectory, items) {
+  if (items.length === 0) return;
+  try { const fd = openSync(join(evidenceDirectory, BUNDLE_OPEN_ITEMS_FILE), "wx", 0o600); try { writeFileSync(fd, `${JSON.stringify({ openItems: items })}\n`); fsyncSync(fd); } finally { closeSync(fd); } } catch { /* an open item is never a gate */ }
+}
+export function readKeptOpenItems(evidenceDirectory) {
+  try { const items = JSON.parse(readFileSync(join(evidenceDirectory, BUNDLE_OPEN_ITEMS_FILE), "utf8")).openItems; return Array.isArray(items) ? items.filter((item) => typeof item === "string").slice(0, 20) : []; } catch { return []; }
+}
+
+export async function executeFeatureCloseAudit({ options, lifecycleId, expectedPlanSha256, activate = false, fault = () => {}, readRunFacts = closeRunFacts, buildBundle = buildAuditBundle } = {}) {
   const blocked = (code, detail) => ({ status: "blocked", code, detail, featureClosed: false });
   if (!activate) return blocked("FCA-ACTIVATION-REQUIRED", "Apply only the existing confirmed coordinator action.");
   if (!/^[A-Za-z0-9._-]{1,100}$/u.test(lifecycleId ?? "") || [".", ".."].includes(lifecycleId)) return blocked("FCA-LIFECYCLE", "Use one exact coordinator lifecycle ID.");
   const plan = await planFeatureCloseAudit(options);
   if (!["build-required", "reuse-verified"].includes(plan.status)) return { ...plan, featureClosed: false };
   if (plan.planSha256 !== expectedPlanSha256) return blocked("FCA-PLAN-DRIFT", "Re-plan the exact candidate, package and policy; nothing was written.");
-  let receiptPath;
+  let receiptPath; let openItems = [];
   try {
     const root = realpathSync(resolve(options.repositoryRoot));
     const git = spawnSync("git", ["-C", root, "rev-parse", "--git-common-dir"], { encoding: "utf8", timeout: 10000 });
@@ -34,7 +61,8 @@ export async function executeFeatureCloseAudit({ options, lifecycleId, expectedP
       if (Object.keys(saved).sort().join() !== "plan,receipt") return blocked("FCA-RECEIPT-COLLISION", "Existing private receipt is not this operation; preserve it.");
       const verified = validateFeatureCloseAuditReceipt({ repositoryRoot: root, lifecycleId, expectedPlanSha256, plan: saved.plan, receipt: saved.receipt });
       if (!verified.ok || saved.plan.planSha256 !== plan.planSha256) return blocked("FCA-RECEIPT-COLLISION", "Existing receipt or bundle changed; preserve it and inspect the exact bindings.");
-      return { status: "replayed", featureClosed: false, receiptPath, receipt: saved.receipt, receiptSha256: verified.receiptSha256 };
+      const kept = readKeptOpenItems(evidenceDirectory);
+      return { status: "replayed", featureClosed: false, receiptPath, receipt: saved.receipt, receiptSha256: verified.receiptSha256, ...(kept.length === 0 ? {} : { openItems: kept }) };
     }
     fault("before-build");
     if (plan.status === "build-required") {
@@ -48,7 +76,10 @@ export async function executeFeatureCloseAudit({ options, lifecycleId, expectedP
       // C22B (CGR-13): the README states the product and evidence commits of the feature range apart. It is a read of the history at the candidate, printed in the README only
       // (never in the plan, the manifest or the receipt), and a range that cannot be read is typed unavailable and never stops the build.
       let commitSplit; try { commitSplit = featureRangeCommitSplit({ rootDir: root, featureId: options.featureId, head: plan.candidate.commit }); } catch { commitSplit = undefined; }
-      await buildAuditBundle({ repositoryRoot: root, outputPath: plan.outputPath, plan: plan.bundlePlan, ...(commitSplit === undefined ? {} : { commitSplit }) });
+      // C75 Z: the run facts of the ledger feed the run audit manifest; an unreadable ledger leaves it null-with-reason and never stops the close.
+      let runFacts; try { runFacts = (await readRunFacts(root)) ?? undefined; } catch { runFacts = undefined; }
+      const built = await buildBundle({ repositoryRoot: root, outputPath: plan.outputPath, plan: plan.bundlePlan, ...(commitSplit === undefined ? {} : { commitSplit }), ...(runFacts === undefined ? {} : { runFacts }) });
+      openItems = Array.isArray(built?.openItems) ? built.openItems.filter((item) => typeof item === "string") : []; // C75 AJ: the build receipt's report-only open items, never a gate
     }
     fault("after-build");
     const current = await planFeatureCloseAudit(options);
@@ -70,8 +101,9 @@ export async function executeFeatureCloseAudit({ options, lifecycleId, expectedP
     const fd = openSync(receiptPath, "wx", 0o600);
     try { writeFileSync(fd, `${canonicalizeJson({ plan, receipt })}\n`); fsyncSync(fd); } finally { closeSync(fd); }
     syncPublicationCloseDirectory(evidenceDirectory);
+    keepOpenItems(evidenceDirectory, openItems);
     fault("after-receipt");
-    return { status: "verified-pending-close", featureClosed: false, receiptPath, receipt, receiptSha256: verified.receiptSha256 };
+    return { status: "verified-pending-close", featureClosed: false, receiptPath, receipt, receiptSha256: verified.receiptSha256, ...(openItems.length === 0 ? {} : { openItems }) };
   } catch (error) {
     const known = error.message?.startsWith("FCA-");
     const cause = known ? "" : ` Cause: ${error?.code ? `${error.code} ` : ""}${String(error?.message ?? error).slice(0, 300)}`;

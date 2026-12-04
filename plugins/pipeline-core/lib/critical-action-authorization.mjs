@@ -215,7 +215,9 @@ const CRITICAL_APPROVAL_SLOTS = Object.freeze({ push: "pushApproval", "feature-p
   "replace-verify-command": "verifyReplacementApproval",
   // G20-42: the consumer release approval (release-preflight-cli.mjs writes it for a ready record; guard-push reads it for the version tag push).
   "release-preflight": "releasePreflightApproval",
-  "runner-switch-packet-rebind": "runnerSwitchPacketRebindApproval" });
+  "runner-switch-packet-rebind": "runnerSwitchPacketRebindApproval",
+  // C75 N1 (T-D1): the PO's chat approval of one serial depth above the cap for one plan digest (lib/slice-queue.mjs); read per subject, not through the slot overlay.
+  "approve-serial-depth": "serialDepthApproval" });
 
 export function criticalApprovalStoreRoot(gitCommonDir) {
   return join(resolve(gitCommonDir), "agent-pipeline", "critical-approvals");

@@ -1,0 +1,484 @@
+diff --git a/plugins/pipeline-core/lib/critic-briefing-build.mjs b/plugins/pipeline-core/lib/critic-briefing-build.mjs
+index ba57decd7d67f2a462b005d89c6e681fe3a1a59a..07d787b36e1b67fd734666f54b76935228b70c05 100644
+--- a/plugins/pipeline-core/lib/critic-briefing-build.mjs
++++ b/plugins/pipeline-core/lib/critic-briefing-build.mjs
+@@ -18,6 +18,7 @@ import { createHash } from "node:crypto";
+ import { existsSync, readFileSync } from "node:fs";
+ import { isAbsolute, posix, relative, resolve } from "node:path";
+ import { criticToolBudget } from "./critic-split.mjs";
++import { GRAMMAR_CARD } from "./grammar-denials-core.mjs";
+ import { inspectSpecRiskTrace } from "./spec-risk-trace.mjs";
+ import { stampCriticBriefing, verifyCriticBriefing } from "./briefing-file-reference.mjs";
+ import { observePipelineStartPreflight } from "./pipeline-start-preflight-observe-core.mjs";
+@@ -299,6 +300,9 @@ function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPa
+     VERDICT_REQUESTED: "yes — pass/fail required",
+   };
+   let text = criticTemplateBody(templateText);
++  // C75 AF V4 (47 refusals across the Critics of one run): the compact grammar card opens the body, ahead of every template section; a template that lost its first section heading is not the shape the card was placed against.
++  if (!text.includes("## Fail-closed reference boundary")) refuse("CBB-TEMPLATE-MARKER", "the Critic template body has no Fail-closed reference boundary section; the grammar card is placed ahead of the template sections, repair the builder before dispatching");
++  text = `## Obligations: the shell grammar\n\n${GRAMMAR_CARD.join("\n")}\n\n${text}`;
+   // Whole-line placeholders: the re-critic pair for a correction round, nothing for a full review; the Advisor line only on demand.
+   const lineOf = (name) => new RegExp(`^- \\{\\{${name}:[^}]*\\}\\}\\n`, "mu");
+   for (const name of ["RECRITIC_LINE", "REVIEW_ORDINAL_LINE", "ADVISOR_DEMAND_LINE", "RISKS_WITHOUT_BEHAVIOUR_LINE"]) {
+diff --git a/plugins/pipeline-core/lib/critic-briefing-build.test.mjs b/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
+index 25146e7d79511afbdc581f640702dee7618b91fe..7e22f27d018c269868f5a9299604ca9e0de03d42 100644
+--- a/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
++++ b/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
+@@ -132,6 +132,27 @@ test("a template without the hint line is refused with the template-shape code,
+   assert.throws(() => renderCriticBriefings({ preflight: preflight(), templateText: stripped, commits: [BASE, HEAD], runner: "claude", root: null, projectName: "p" }), { code: "CBB-TEMPLATE-MARKER" });
+ });
+ 
++// C75 AF V4 (AC-264 is the closest existing accepted criterion): 47 refusals across the Critics of one run. The compact grammar card, generated from the guard's own table, opens the body of
++// every full-text Critic briefing (Claude and Codex), once; the Antigravity paths-only envelope is unchanged.
++test("C75 AF V4 the Critic body carries the compact grammar card once at its start; the Antigravity envelope does not", async () => {
++  const core = await import("./grammar-denials-core.mjs");
++  assert.equal(typeof core.grammarCard, "function", "the card generator is exported");
++  const card = core.GRAMMAR_CARD.join("\n");
++  for (const runner of ["claude", "codex"]) {
++    const text = withRoot("# Spec\n", (root) => briefing(root, { runner }));
++    assert.equal(text.split(card).length, 2, `${runner}: the card appears once, line for line`);
++    assert.ok(text.indexOf(card) < text.indexOf("## Fail-closed reference boundary"), `${runner}: the card comes before the template's first section`);
++    assert.deepEqual(dispatchFindings({ subagentType: "critic", prompt: text }).findings.filter((finding) => finding.code.startsWith("DISPATCH-CONTAMINATION-")), [], `${runner}: the card trips no contamination check`);
++  }
++  assert.equal(withRoot("# Spec\n", (root) => briefing(root, { runner: "antigravity" })).includes(card), false, "the paths-only envelope carries no card");
++});
++
++test("C75 AF V4 a template whose first section heading is gone is refused with the template-shape code, not given a card in the wrong place", () => {
++  const stripped = TEMPLATE.replaceAll("## Fail-closed reference boundary", "## Reference boundary");
++  assert.ok(stripped !== TEMPLATE, "the template carries the heading");
++  assert.throws(() => renderCriticBriefings({ preflight: preflight(), templateText: stripped, commits: [BASE, HEAD], runner: "claude", root: null, projectName: "p" }), { code: "CBB-TEMPLATE-MARKER" });
++});
++
+ test("the vendored template copy stays byte-identical to the canonical one", () => {
+   assert.equal(readFileSync(fileURLToPath(VENDORED_URL), "utf8"), readFileSync(fileURLToPath(CANONICAL_URL), "utf8"));
+ });
+diff --git a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+index 56b83eab20685b2e677b44f36470e5bc8a25bf6f..cf2fb0f191cdfabca19fcbf7a39df1d83617c215 100644
+--- a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
++++ b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+@@ -19,7 +19,7 @@ import { join } from "node:path";
+ import { DISPATCH_ADMISSION_BRIEFING_RUNNERS, GENERATED_PATHS_MAX, NATIVE_GOLDFISH_BRANCH_DIRECTIVE, NATIVE_GOLDFISH_HOST_DIRECTIVE, generatedPathCovers, isGeneratedPathList, parseNativeGoldfishBriefing } from "./native-goldfish-host-return.mjs";
+ import { resolveAuthorityArtifactPath } from "./project-authority.mjs";
+ import {
+-  GRAMMAR_DENIAL_GUIDANCE, GRAMMAR_DENIAL_REMEDY, GRAMMAR_DENIAL_REMEDY_SHORT, READ_COMMAND_UNSUPPORTED_CODE, READ_COMMAND_UNSUPPORTED_GUIDANCE, READ_COMMAND_UNSUPPORTED_NOTE,
++  GRAMMAR_CARD, GRAMMAR_DENIAL_GUIDANCE, GRAMMAR_DENIAL_REMEDY, GRAMMAR_DENIAL_REMEDY_SHORT, READ_COMMAND_UNSUPPORTED_CODE, READ_COMMAND_UNSUPPORTED_GUIDANCE, READ_COMMAND_UNSUPPORTED_NOTE,
+   READ_SCOPE_DENIAL_CODE, READ_SCOPE_DENIAL_GUIDANCE, READ_SCOPE_DENIAL_REMEDY, READ_TARGET_CODE, READ_TARGET_EXACT_FILE_ADVICE,
+ } from "./grammar-denials-core.mjs";
+ 
+@@ -668,6 +668,9 @@ export function admittedShellShapesBlock() {
+   return [
+     "**Admitted shell shapes (read from the guard's own grammar; the text its refusals print):**",
+     "",
++    // C75 AF V4: the compact card, generated from the same table, ahead of the long text.
++    ...GRAMMAR_CARD,
++    "",
+     // C68 D5 (A19): the short list the guard prints on a repeat refusal, up front. Inline Node code is refused; the guard's own remediation (grammarRemediation in
+     // lib/guard/shell-grammar.mjs, outside this layer) names the route this sentence states; the briefing suite pins the two together.
+     GRAMMAR_DENIAL_REMEDY_SHORT[2],
+diff --git a/plugins/pipeline-core/lib/grammar-denials-core.mjs b/plugins/pipeline-core/lib/grammar-denials-core.mjs
+index 8620f6239dc8079a3804e7b5e4ea467f2e6e19f2..7e9ce930a018dc4765aa03dd8b06bc4f814cdd7a 100644
+--- a/plugins/pipeline-core/lib/grammar-denials-core.mjs
++++ b/plugins/pipeline-core/lib/grammar-denials-core.mjs
+@@ -226,6 +226,20 @@ export const grammarDenialRemedy = ({ andChain = true } = {}) => [
+ // C74 W7b (AG1): in a process that is an Antigravity Windows host (PowerShell 5.1: `&&` is a parser error) the list leaves the `&&` chain out; every other process prints it as before.
+ export const GRAMMAR_DENIAL_REMEDY = grammarDenialRemedy({ andChain: !hostRefusesAndChainShape() });
+ 
++/**
++ * C75 AF V4: the compact grammar card, at most 12 lines (11 with the `&&` chain, 10 without it), for the places that cannot wait for the first refusal: the bootstrap answer and every
++ * Goldfish and Critic briefing. It is built from the same table as the full text above (the `example` of each shape and the test-run alternative, in the same order and under the
++ * same `&&` filter), so it cannot drift; it names no bound, the full list with every bound prints on the first refusal. Pinned by grammar-denials-core.test.mjs.
++ */
++export function grammarCard({ andChain = true } = {}) {
++  return [
++    "Shell grammar card (one simple command per tool call; no `;`, no redirects, no line continuation, no inline Node code; the full list with its bounds prints on the first refusal):",
++    ...ADMITTED_GRAMMAR_SHAPES.filter((shape) => andChain || !/"&&"-chained/u.test(shape.spelling)).map((shape) => `- ${shape.example}`),
++    `- ${GRAMMAR_CD_TEST_ALTERNATIVE_EXAMPLE} (a test run, as its own tool call)`,
++  ];
++}
++export const GRAMMAR_CARD = grammarCard({ andChain: !hostRefusesAndChainShape() });
++
+ // Restored by NVA-B-READCONTAIN-1 (pipeline.read-scope-single-command-root-check). Every line
+ // here is executable advice that actually clears THIS refusal: a single, un-piped read
+ // command is ALSO root-checked, so line 3 does not claim it is admitted "without a
+diff --git a/plugins/pipeline-core/lib/grammar-denials-core.test.mjs b/plugins/pipeline-core/lib/grammar-denials-core.test.mjs
+index 788fd8e57ba9100ff8f933efab9c3aa8237f5776..3a829ea55be8787880bca65f535fab79358c2d6a 100644
+--- a/plugins/pipeline-core/lib/grammar-denials-core.test.mjs
++++ b/plugins/pipeline-core/lib/grammar-denials-core.test.mjs
+@@ -37,3 +37,33 @@ test("C74 W7b AG1: the exported list of this process is the full one on a host t
+   assert.equal(hostRefusesAndChainShape(), false, "this test host is not an Antigravity Windows host");
+   assert.deepEqual(GRAMMAR_DENIAL_REMEDY, grammarDenialRemedy());
+ });
++
++// C75 AF V4 (AC-264 is the closest existing accepted criterion; PRD and Spec unchanged): the admitted grammar was printed only after the first refusal (about 13 read-guard refusals in
++// one main thread, 47 errors across the Critics). ONE compact card, generated from the same table as the full text, goes out at the start and in every briefing. A namespace import: a
++// missing export fails one case with an assertion, never the whole file at load.
++const FULL_SHAPE_EXAMPLE = /^- .* \(e\.g\. "(.+)"\)\.$/u;
++const examplesOfFullText = (lines) => lines.filter((line) => FULL_SHAPE_EXAMPLE.test(line)).map((line) => FULL_SHAPE_EXAMPLE.exec(line)[1]);
++const cardExamples = (card) => card.filter((line) => line.startsWith("- ")).map((line) => line.slice(2).replace(/ \(a test run, as its own tool call\)$/u, ""));
++
++test("C75 AF V4 the grammar card is at most 12 lines and every example on it is read from the same table the full refusal text prints", async () => {
++  const core = await import("./grammar-denials-core.mjs");
++  assert.equal(typeof core.grammarCard, "function", "the card generator is exported");
++  const card = core.grammarCard();
++  assert.ok(Array.isArray(card) && card.length >= 2 && card.length <= 12, `the card has ${card?.length} lines`);
++  const full = grammarDenialRemedy();
++  const fromFullText = [...examplesOfFullText(full), /e\.g\. "([^"]+)"\.$/u.exec(full[1])[1]];
++  assert.deepEqual(cardExamples(card), fromFullText, "the card's examples are the full text's examples, in order, plus the test-run alternative");
++  assert.ok(card.every((line) => !/\{\{|<FILL/u.test(line)), "no placeholder");
++  assert.ok(/no inline Node code/u.test(card.join("\n")), "the card says that inline Node code is not admitted");
++});
++
++test("C75 AF V4 on a host that refuses `&&` the card leaves the chain example out, and only that line", async () => {
++  const core = await import("./grammar-denials-core.mjs");
++  assert.equal(typeof core.grammarCard, "function", "the card generator is exported");
++  const withChain = core.grammarCard();
++  const without = core.grammarCard({ andChain: false });
++  assert.equal(without.length, withChain.length - 1, "exactly one line is gone");
++  assert.ok(!without.some((line) => /&&/u.test(line)), "no line offers `&&`");
++  assert.ok(withChain.some((line) => /&&/u.test(line)), "the default card names the chain");
++  assert.deepEqual(core.GRAMMAR_CARD, core.grammarCard(), "the exported card of this process is the default one on a host that admits the chain");
++});
+diff --git a/plugins/pipeline-core/lib/pins/c75-af-wait-order-adr-decisions-and-status-line-eta.test.mjs b/plugins/pipeline-core/lib/pins/c75-af-wait-order-adr-decisions-and-status-line-eta.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..d4f56cbcef3deee62d29be694f28bca66fe5d0ef
+--- /dev/null
++++ b/plugins/pipeline-core/lib/pins/c75-af-wait-order-adr-decisions-and-status-line-eta.test.mjs
+@@ -0,0 +1,100 @@
++// SPDX-License-Identifier: SUL-1.0
++// C75 AF (Claude 070_15 report V4, V6, V13; PO tiles 2026-12-03; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged):
++//   V4  the proof-wait order (command in the visible text first, then the wait, a refused wait reissued unchanged) stated in the skill, not only in two producers;
++//   V6  a detail question inside an approved ADR is decided by the Elephant, not put to the PO (15.6 h stall on "move pwa.js to core?" with ADR-0003 already deciding the cut);
++//   V13 the status line carries slices done/open and a rough remaining time marked `estimate`, from the finished slices of the feature, read-only.
++// Namespace imports: a missing export fails one case with an assertion, never the whole file at load.
++import assert from "node:assert/strict";
++import { readFileSync } from "node:fs";
++import test from "node:test";
++import { fileURLToPath } from "node:url";
++import * as queueLib from "../slice-queue.mjs";
++
++const read = (relative) => readFileSync(fileURLToPath(new URL(relative, import.meta.url)), "utf8");
++const REFERENCES = "../../skills/pipeline-start/references/";
++
++test("C75 AF V4 push-approval.md and the design-approval signing step state the proof-wait order", () => {
++  for (const file of ["push-approval.md", "happy-path.md"]) {
++    const text = read(`${REFERENCES}${file}`).replace(/\s+/gu, " ");
++    assert.match(text, /first write the signing command into your visible message text, then start the wait in the same turn/u, `${file}: the order`);
++    assert.match(text, /a refused wait is reissued unchanged at once/u, `${file}: the refused wait`);
++  }
++  assert.match(read(`${REFERENCES}push-approval.md`).replace(/\s+/gu, " "), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "push-approval.md names the refusal the order prevents");
++});
++
++test("C75 AF V6 roles/elephant.md carries the rule for decisions inside an approved ADR, and the vendored copy is the same file", () => {
++  const canon = read("../../../../roles/elephant.md");
++  const section = canon.slice(canon.indexOf("### EL-12 (MUST)"), canon.indexOf("### EL-12 (MUST)") + 3000).replace(/\s+/gu, " ");
++  assert.match(section, /detail question that falls inside an approved ADR/u);
++  assert.match(section, /decides it itself, states the reason in the dispatch record or the handover/u);
++  assert.match(section, /names it in the next status line/u);
++  assert.match(section, /asks the PO only when the question contradicts the ADR or leaves its approved scope/u);
++  assert.equal(read("../../roles/elephant.md"), canon, "plugins/pipeline-core/roles/elephant.md is byte-identical to roles/elephant.md");
++});
++
++const MIN = 60_000;
++const T0 = Date.parse("2026-12-03T08:00:00.000Z");
++const at = (minute) => new Date(T0 + minute * MIN).toISOString();
++const launch = (sliceId, minute) => ({ type: "launch", sliceId, at: at(minute) });
++const finish = (sliceId, minute, how = "elephant") => ({ type: "finish", sliceId, at: at(minute), how });
++const slice = (id, status) => ({ id, status });
++const counts = (overrides = {}) => ({ ready: 0, live: 0, held: 0, blocked: 0, done: 0, cancelled: 0, ...overrides });
++
++test("C75 AF V13 the progress of a queue names done and open slices, and a rough remaining time marked estimate after two finished slices", () => {
++  assert.equal(typeof queueLib.sliceProgress, "function", "the pure progress reader is exported");
++  const events = [launch("a", 0), finish("a", 40), launch("b", 5), finish("b", 55), launch("c", 10), finish("c", 70)];
++  const slices = [slice("a", "done"), slice("b", "done"), slice("c", "done"), slice("d", "ready")];
++  const one = queueLib.sliceProgress({ slices, counts: counts({ done: 3, ready: 1 }), events });
++  assert.deepEqual(one, { done: 3, open: 1, finishedWithDuration: 3, estimate: "~50 min (estimate)" }, "median 50 min times 1 open slice");
++  const three = queueLib.sliceProgress({ slices, counts: counts({ done: 3, ready: 1, live: 1, blocked: 1 }), events });
++  assert.equal(three.open, 3);
++  assert.equal(three.estimate, "~2.5 h (estimate)", "150 min reads as hours from 120 min on");
++});
++
++test("C75 AF V13 fewer than two finished slices, or nothing open, give no estimate and still name done and open", () => {
++  assert.equal(typeof queueLib.sliceProgress, "function");
++  const slices = [slice("a", "done"), slice("b", "ready"), slice("c", "ready")];
++  const lone = queueLib.sliceProgress({ slices, counts: counts({ done: 1, ready: 2 }), events: [launch("a", 0), finish("a", 30)] });
++  assert.deepEqual(lone, { done: 1, open: 2, finishedWithDuration: 1, estimate: null });
++  assert.deepEqual(queueLib.sliceProgress({ slices, counts: counts({ done: 1, ready: 2 }), events: [] }), { done: 1, open: 2, finishedWithDuration: 0, estimate: null }, "no ledger events");
++  const drained = queueLib.sliceProgress({ slices: [slice("a", "done"), slice("b", "done")], counts: counts({ done: 2 }), events: [launch("a", 0), finish("a", 30), launch("b", 0), finish("b", 30)] });
++  assert.equal(drained.open, 0);
++  assert.equal(drained.estimate, null, "nothing open, nothing to estimate");
++});
++
++test("C75 AF V13 only a done slice with a launch and a completed finish counts; a reap, a slice done from commits and a cancelled slice do not; a relaunch uses its last pair", () => {
++  assert.equal(typeof queueLib.sliceProgress, "function");
++  const slices = [slice("a", "done"), slice("b", "done"), slice("derived", "done"), slice("gone", "cancelled"), slice("reaped", "done"), slice("next", "ready")];
++  const events = [
++    launch("a", 0), finish("a", 100, "reap"), launch("a", 200), finish("a", 230), // relaunched: the last pair, 30 min
++    launch("b", 0), finish("b", 50),
++    launch("gone", 0), finish("gone", 500),
++    launch("reaped", 0), finish("reaped", 5, "reap"),
++    finish("derived", 1), // a finish with no launch: no duration
++  ];
++  const result = queueLib.sliceProgress({ slices, counts: counts({ done: 4, cancelled: 1, ready: 1 }), events });
++  assert.equal(result.finishedWithDuration, 2, "a and b only");
++  assert.equal(result.estimate, "~40 min (estimate)", "median of 30 and 50 is 40 min, one open slice");
++});
++
++test("C75 AF V13 a damaged event list never throws and never refuses: no estimate", () => {
++  assert.equal(typeof queueLib.sliceProgress, "function");
++  const slices = [slice("a", "done"), slice("b", "done"), slice("n", "ready")];
++  const damaged = [{ type: "launch", sliceId: "a", at: "not a time" }, { type: "finish", sliceId: "a", at: at(3) }, launch("b", 10), finish("b", 5), null, "x", { type: "finish" }];
++  const result = queueLib.sliceProgress({ slices, counts: counts({ done: 2, ready: 1 }), events: damaged });
++  assert.deepEqual(result, { done: 2, open: 1, finishedWithDuration: 0, estimate: null });
++  for (const events of [undefined, null, "events", 7]) assert.equal(queueLib.sliceProgress({ slices, counts: counts({ done: 2, ready: 1 }), events }).estimate, null);
++});
++
++test("C75 AF V13 the report verb carries the progress, the continuation reference tells the status line to quote it, and nothing writes state", () => {
++  const verb = read("../../scripts/slice-queue.mjs");
++  const report = verb.slice(verb.indexOf("function verbReport"), verb.indexOf("/** C72 W3-R1: the last `log` entry"));
++  assert.match(report, /sliceProgress\(\{ slices: status\.slices, counts: status\.counts, events: ledgerEvents \}\)/u, "report computes the progress from the status and the ledger events it already reads");
++  assert.match(report, /counts: status\.counts, progress,/u, "report answers queue.progress");
++  assert.doesNotMatch(report, /writeFileSync|appendEvent|ledgerAppend|writeWorkingQueue/u, "the progress is a pure read");
++  const continuation = read(`${REFERENCES}implementation-continuation.md`).replace(/\s+/gu, " ");
++  assert.match(continuation, /`slice-queue\.mjs report --queue/u);
++  assert.match(continuation, /`queue\.progress`/u);
++  assert.match(continuation, /\(estimate\)/u);
++  assert.match(continuation, /fewer than two/u);
++});
+diff --git a/plugins/pipeline-core/lib/slice-queue.mjs b/plugins/pipeline-core/lib/slice-queue.mjs
+index 35b0563f4e23430b775c749ea6362e65a29399ad..01e310da494184057348b47c1a95e5d0ffd39a7b 100644
+--- a/plugins/pipeline-core/lib/slice-queue.mjs
++++ b/plugins/pipeline-core/lib/slice-queue.mjs
+@@ -927,3 +927,31 @@ export function readyAndLive(input, options = {}) {
+   }
+   return result;
+ }
++
++/**
++ * C75 AF V13 (the PO asked twice "when are you done"): the slices done and open of a status, and a rough remaining time, for the status line. Pure read of two inputs the caller already holds: the
++ * `readyAndLive` status (`slices`, `counts`) and the session ledger events. The duration of a finished slice is its last `launch` to its `finish` (a `reap` is not a finish) in the ledger, counted only for a
++ * slice the queue holds as `done`; a slice done from commit evidence has no pair and is not counted. The estimate is the median duration times the open slices (ready, live, held, blocked), marked
++ * `(estimate)`; it is null with fewer than two measured slices, with nothing open, or when an event is unreadable. It is never a gate and never refuses.
++ */
++export function sliceProgress({ slices, counts, events }) {
++  const open = counts.ready + counts.live + counts.held + counts.blocked;
++  const progress = (durations) => {
++    const sorted = [...durations.values()].sort((a, b) => a - b);
++    const middle = sorted.length >> 1;
++    const median = sorted.length === 0 ? 0 : sorted.length % 2 === 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
++    const minutes = Math.max(1, Math.round((median * open) / 60_000));
++    const estimate = sorted.length < 2 || open === 0 ? null : minutes >= 120 ? `~${(minutes / 60).toFixed(1)} h (estimate)` : `~${minutes} min (estimate)`;
++    return { done: counts.done, open, finishedWithDuration: sorted.length, estimate };
++  };
++  const done = new Set(slices.filter((entry) => entry.status === "done").map((entry) => entry.id));
++  const launched = new Map();
++  const durations = new Map();
++  for (const event of Array.isArray(events) ? events : []) {
++    const at = Date.parse(event?.at);
++    if (!done.has(event?.sliceId) || !Number.isFinite(at)) continue;
++    if (event.type === "launch") launched.set(event.sliceId, at);
++    else if (event.type === "finish" && event.how !== "reap" && launched.has(event.sliceId) && at >= launched.get(event.sliceId)) durations.set(event.sliceId, at - launched.get(event.sliceId));
++  }
++  return progress(durations);
++}
+diff --git a/plugins/pipeline-core/roles/elephant.md b/plugins/pipeline-core/roles/elephant.md
+index 73bf521f9302e4e7e97e68362cd862be1b6e9ba2..1edf52e772c2eaab1e4b640202db009d7b795294 100644
+--- a/plugins/pipeline-core/roles/elephant.md
++++ b/plugins/pipeline-core/roles/elephant.md
+@@ -193,8 +193,8 @@ PO target: at most 10 % of the Elephant's main-thread context is pipeline admini
+ 
+ ### EL-12 (MUST) — Escalation to the PO
+ 
+-- **Rule:** Mandatory escalation on: blockers; a correction need beyond 3 rework cycles; anything irreversible / externally visible / costly; spec ↔ reality conflict; budget overrun (`policies/model-policy.md` MP-20). For irreversible decisions add the time-shifted second look before final approval.
+-- **Why:** These are exactly the judgment classes that are not delegable (P7).
++- **Rule:** Mandatory escalation on: blockers; a correction need beyond 3 rework cycles; anything irreversible / externally visible / costly; spec ↔ reality conflict; budget overrun (`policies/model-policy.md` MP-20). For irreversible decisions add the time-shifted second look before final approval. A detail question that falls inside an approved ADR is not an escalation: the Elephant decides it itself, states the reason in the dispatch record or the handover, names it in the next status line, and asks the PO only when the question contradicts the ADR or leaves its approved scope.
++- **Why:** These are exactly the judgment classes that are not delegable (P7). An ADR the PO approved already decided its detail class (a module cut, a naming scheme); asking again stalled one run for 15.6 hours on "move this file to core?" with the module cut already decided.
+ - **Check:** Stage-4 rows of the escalation ladder (`docs/operating-model.md` — *Evidence, review and recovery*) documented in the gate record.
+ 
+ ### EL-20 (MUST) — Selective report consumption
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+index 312d4bd49975b4b37292f477b3343b4972561233..a638c9a3a6a99c7cdb3bff0280b1d6fd5390311e 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+@@ -1071,6 +1071,20 @@ test("C30J-J18 the generated briefing carries the admitted shell shapes once, ev
+   assert.match(first, /follow it: it carries the closed shell grammar/u, "the obligations sentence stays the first Read line");
+ });
+ 
++// C75 AF V4 (AC-264 is the closest existing accepted criterion): the compact grammar card, generated from the guard's own table, opens the shapes block of every Goldfish briefing.
++test("C75 AF V4 the generated briefing carries the compact grammar card once, in the shapes block, before the long refusal text", async () => {
++  const { runDispatchBriefing } = await lib();
++  const core = await import("../lib/grammar-denials-core.mjs");
++  assert.equal(typeof core.grammarCard, "function", "the card generator is exported");
++  const { fx, argv } = packageFixture();
++  const { text } = runDispatchBriefing(argv, depsOf(fx));
++  const card = core.GRAMMAR_CARD.join("\n");
++  assert.equal(text.split(card).length, 2, "the card appears exactly once, line for line");
++  assert.ok(core.GRAMMAR_CARD.length <= 12, "at most 12 lines");
++  assert.ok(text.indexOf(SHAPES_HEADING) < text.indexOf(card), "the card is inside the shapes block");
++  assert.ok(text.indexOf(card) < text.indexOf(`\`${core.READ_COMMAND_UNSUPPORTED_CODE}\``), "the card leads the long refusal text");
++});
++
+ // C68 D5 (A19; subagents met the closed shell grammar 20x on Claude, 15x on Codex, and one Goldfish tried `node -e`): the block opens with the short list of
+ // admitted shapes (read from the guard's exported short remediation) and says that inline Node code is refused and what to do instead.
+ test("C68 D5 A19: the shapes block opens with the guard's short list of admitted shapes and says that node -e is refused, before the long refusal text", async () => {
+diff --git a/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs b/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs
+index a9147752529af266c35cd8ee809e8e38c5ff803c..a4435881765b583d091b6c3b39d87a933f76af13 100644
+--- a/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs
+@@ -12,6 +12,7 @@ import { inspectObservationGovernanceBootstrap, OBSERVATION_GOVERNANCE_BOOTSTRAP
+ import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { BOOTSTRAP_PAYLOAD_MAX_BYTES } from "../lib/bootstrap-payload-budget.mjs";
++import { GRAMMAR_CARD } from "../lib/grammar-denials-core.mjs";
+ import { attachRunbookLink } from "../lib/runbook-link.mjs";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
+@@ -446,6 +447,14 @@ export function observeHostSkillCatalogReadback({
+   }
+ }
+ 
++/**
++ * C75 AF V4: the compact shell grammar card (lib/grammar-denials-core.mjs, generated from the guard's own table, at most 12 lines) rides beside the typed result of a session that may run the
++ * full grammar (`ready`, or the soft `plugin-refresh-required`); a non-ready session runs the narrower read-only lane and gets none. Once per bootstrap; it decides no status, action or exit code.
++ */
++export function grammarCardField(status) {
++  return status === "ready" || status === "plugin-refresh-required" ? { grammarCard: GRAMMAR_CARD } : {};
++}
++
+ /**
+  * Candidate 28c (PO tile 2026-11-11, context baseline): a `ready` (or soft `plugin-refresh-required`) envelope stays in the model's context
+  * until the next compaction, and most of its ~11 KB are all-green diagnostics. On `ready` the full
+@@ -552,6 +561,7 @@ export function main(options = {}) {
+     ...(Object.keys(bootstrapHousekeeping).length === 0 ? {} : { bootstrapHousekeeping }),
+     ...(closeAndPushCapability === undefined ? {} : { closeAndPushCapability }),
+     ...(bootstrapFacts === undefined ? {} : { bootstrapFacts }),
++    ...grammarCardField(result.status),
+     ...(environmentReadiness === undefined ? {} : { environmentReadiness }),
+     ...(agyStartHint === undefined || agyStartHint === null ? {} : { agyStartHint }),
+     ...(options?.nodeSandbox === undefined ? {} : { nodeSandbox: options.nodeSandbox }),
+diff --git a/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs b/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
+index 0f56aebdda984fabfcd231c4c4b1a2657c507a19..9f930d013aec462df42c424d44ed94757b10ba48 100644
+--- a/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
+@@ -3149,6 +3149,17 @@ test("C70-T-2: only a governed Elephant or role-less bootstrap reads the browser
+   assert.deepEqual([ready.state, Object.hasOwn(ready, "notice")], ["ready", false]);
+ });
+ 
++// C75 AF V4 (AC-264 is the closest existing accepted criterion): the bootstrap answer carries the compact grammar card once, beside the typed result, for a session that may run the full grammar.
++test("C75 AF V4 a ready or soft-refresh bootstrap answer carries the grammar card; every other status carries none; main spreads it beside the result", async () => {
++  assert.equal(typeof preflightModule.grammarCardField, "function", "the field producer is exported");
++  const core = await import("../lib/grammar-denials-core.mjs");
++  for (const status of ["ready", "plugin-refresh-required"]) assert.deepEqual(preflightModule.grammarCardField(status), { grammarCard: core.GRAMMAR_CARD }, status);
++  for (const status of ["plugin-identity-unavailable", "hook-refresh-required", "pipeline-governance-inactive", undefined]) assert.deepEqual(preflightModule.grammarCardField(status), {}, String(status));
++  assert.ok(core.GRAMMAR_CARD.length <= 12);
++  const source = readFileSync(new URL("./pipeline-start-preflight.mjs", import.meta.url), "utf8");
++  assert.match(source, /\.\.\.grammarCardField\(result\.status\)/u, "main puts the card into the printed envelope");
++});
++
+ test("C70-T-3: main carries browserCapability beside the typed result, the entry observes it, and the exit code never reads it", () => {
+   const source = readFileSync(new URL("./pipeline-start-preflight.mjs", import.meta.url), "utf8");
+   assert.match(source, /options\?\.browserCapability === undefined \? \{\} : \{ browserCapability: options\.browserCapability \}/u);
+diff --git a/plugins/pipeline-core/scripts/slice-queue.mjs b/plugins/pipeline-core/scripts/slice-queue.mjs
+index 9649203053afc2397ecac6cf2c1c7c5c26bcb9d4..c16f39fd26ab85873088ec6a3fd35577f26bc33c 100644
+--- a/plugins/pipeline-core/scripts/slice-queue.mjs
++++ b/plugins/pipeline-core/scripts/slice-queue.mjs
+@@ -58,7 +58,7 @@ import { resolveModelRoleHostSessionIdentity } from "../lib/model-role-host-iden
+ import { sessionAuthorityRepairCommand } from "./session-authority-repair.mjs";
+ import { retireDispatchMember } from "../lib/routine-repair.mjs";
+ import { appendEvent, FANOUT_FINISH_HOWS, FanoutLedgerError, liveSlices, readEvents } from "../lib/fanout-ledger.mjs";
+-import { CANCEL_CLASS_HELP, CANCEL_CLASSES, checkCancelClass, COMMIT_MODES, DEFAULT_MAX_SERIAL_DEPTH, loadSliceQueue, LOAD_CLASSES, MAX_SERIAL_DEPTH_LIMIT, readSerialDepthApproval, readyAndLive, recordSerialDepthApproval, scopesOverlap, SERIAL_DEPTH_DEFINITION, serialDepthApprovalOffer, serialDepthPlanSha256, SLICE_QUEUE_MAX_BYTES, SLICE_QUEUE_SCHEMA, SLICE_TIERS, sliceSerialDepth, UNCLASSIFIED_CANCEL, validateSliceQueue } from "../lib/slice-queue.mjs";
++import { CANCEL_CLASS_HELP, CANCEL_CLASSES, checkCancelClass, COMMIT_MODES, DEFAULT_MAX_SERIAL_DEPTH, loadSliceQueue, LOAD_CLASSES, MAX_SERIAL_DEPTH_LIMIT, readSerialDepthApproval, readyAndLive, recordSerialDepthApproval, scopesOverlap, SERIAL_DEPTH_DEFINITION, serialDepthApprovalOffer, serialDepthPlanSha256, SLICE_QUEUE_MAX_BYTES, sliceProgress, SLICE_QUEUE_SCHEMA, SLICE_TIERS, sliceSerialDepth, UNCLASSIFIED_CANCEL, validateSliceQueue } from "../lib/slice-queue.mjs";
+ import { PARALLEL_DISPATCH_BLOCKED_CODES, PARALLEL_DISPATCH_INPUT_SCHEMA, planParallelDispatch } from "../lib/parallel-dispatch-planner.mjs";
+ import { verticalSliceWaveGate } from "./dispatch-briefing.mjs";
+ 
+@@ -770,13 +770,18 @@ function verbReport({ flags }) {
+   const loaded = loadRaw(resolve(flags.queue));
+   if (loaded.status !== "valid") throw invalidQueue(loaded);
+   const { status, target, now, registryFault } = deriveStatus(flags, loaded);
++  let ledgerEvents = [];
+   const ledger = target === null ? null : ledgerCall(() => {
+     const read = readEvents(target.commonDir, target.runner, target.sessionId);
++    ledgerEvents = read.events;
+     return { skippedLines: read.skipped, ...summariseLedger(read.events, now) };
+   });
+   // D75: how many slices ended for which reason; a slice cancelled before classes existed is counted `unclassified`.
+   const cancelClasses = Object.fromEntries([...CANCEL_CLASSES, UNCLASSIFIED_CANCEL].map((name) => [name, loaded.queue.slices.filter((entry) => entry.state === "cancelled" && entry.cancelClass === name).length]));
+-  return { queue: { feature: loaded.queue.feature, size: loaded.queue.slices.length, counts: status.counts, ready: status.ready.length, cancelClasses, ...deliveryReadback(status, registryFault), ...sourceReadback(loaded) }, ledger };
++  // C75 AF V13: the status line's slices done/open and rough remaining time (`estimate`); a pure read of the status and the events above, no new state, null estimate on any fault.
++  let progress;
++  try { progress = sliceProgress({ slices: status.slices, counts: status.counts, events: ledgerEvents }); } catch { progress = { done: status.counts.done, open: null, finishedWithDuration: 0, estimate: null }; }
++  return { queue: { feature: loaded.queue.feature, size: loaded.queue.slices.length, counts: status.counts, progress, ready: status.ready.length, cancelClasses, ...deliveryReadback(status, registryFault), ...sourceReadback(loaded) }, ledger };
+ }
+ 
+ /** C72 W3-R1: the last `log` entry of a dispatch record (phase, tool-use count, optional note), or null when there is no record or no entry. */
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md b/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
+index 36036675141df4d4a83fd4bc0f7062fa4a77721a..3fc27d30abe20756ec8eb53d15a92ec366c49c2f 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
+@@ -56,7 +56,8 @@ That paragraph is the chat mode. In signature mode (default unless `gates.human_
+    required. It needs a bootstrap acknowledgement receipt and a prior `present-plan` for this exact submission. **No further syntax documented**: follow
+    the action `pipeline-state.mjs inspect` returns. Whenever you wait for a PO signature (this one, a push, a residual acceptance), the
+    same message gives the PO the exact signing command, relayed verbatim from the tool output that printed it; never announce that you
+-   wait for a signature without it. **For a draft package this one signature is the seal:** the approval writes the PRD and Spec digests into the State in the
++   wait for a signature without it. Order: first write the signing command into your visible message text, then start the wait in the
++   same turn; a refused wait is reissued unchanged at once (`push-approval.md`). **For a draft package this one signature is the seal:** the approval writes the PRD and Spec digests into the State in the
+    same transaction. A project bound before this change (`bound-unapproved`) stays locked until its approval; `pipeline-state.mjs reopen-design --by <name>` is executable in
+    every state (it voids a prepared seal plan, unlocks a bound package, releases a sealed one) and is named as the exit by the refusals about a draft or bound package.
+    It is the PO's own step in the PO's own terminal: the guard refuses it from an agent (`PO-REOPEN-HUMAN-ONLY`) and admits only the preview `reopen-design --by <name> --dry-run`. A correction of the approved Spec during implementation needs no reopen: it is a Spec addendum with one PO approval (ADR-0095).
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md b/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md
+index 07fd1b905b74f2c2386b1dd23b7422150ad8b3de..e8698325714bc581cadc231b950b885dfef25bc5 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md
+@@ -94,7 +94,20 @@ internal alternatives within the accepted scope without asking again; record
+ material choices and return results for acceptance. Ask only where
+ alternatives materially change accepted scope, criteria, priority, risk,
+ cost, an external or irreversible consequence, or configured decision gate.
+-Never turn routine uncertainty into serial PO approvals.
++Never turn routine uncertainty into serial PO approvals. A detail question that
++falls inside an approved ADR (for example which module of an already decided cut
++a function belongs to) is decided by the Elephant itself under `roles/elephant.md`
++EL-12: state the reason in the dispatch record or the handover, name it in the
++next status line, and ask the PO only when the question contradicts the ADR or
++leaves its approved scope.
++
++The status line after each Goldfish return and Critic round also carries the
++slices done and open and a rough remaining time: quote `queue.progress` of
++`slice-queue.mjs report --queue <path>` (`done`, `open`, and `estimate`, for
++example `~45 min (estimate)`). The estimate is the median duration of the
++feature's finished slices times the open slices; with fewer than two finished
++slices there is no estimate and the line says only done and open. It is a read,
++never a gate.
+ 
+ To read the result of the registered verify command while a feature is approved
+ without touching the live work tree, run the installed
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md b/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md
+index 7844927ec338c3c7b270ae3f2bc5a8036bedc300..048f157f59d77f7d5ea36a3af4771758fc05f25b 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md
+@@ -21,6 +21,12 @@ signed, in local time first, then UTC. The waited time is labelled PO
+ wait (`waitClass: "po-wait"`), never active agent time. A new commit voids the
+ prepared approval.
+ 
++**Order, for every signing step (design, push, acceptance):** first write the
++signing command into your visible message text, then start the wait in the same
++turn; a refused wait is reissued unchanged at once. A wait started before the
++command stands in your text is refused with `GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN`;
++it cost eight retries in one run.
++
+ > **Changed under [ADR-0061](../../../../../docs/adr/0061-uniform-human-approval-ceremony.md).**
+ > In `signature` mode the human's part is now **one command, the word
+ > `approve`, and the passphrase** — `authorize-critical` collapsed the old
+diff --git a/roles/elephant.md b/roles/elephant.md
+index 73bf521f9302e4e7e97e68362cd862be1b6e9ba2..1edf52e772c2eaab1e4b640202db009d7b795294 100644
+--- a/roles/elephant.md
++++ b/roles/elephant.md
+@@ -193,8 +193,8 @@ PO target: at most 10 % of the Elephant's main-thread context is pipeline admini
+ 
+ ### EL-12 (MUST) — Escalation to the PO
+ 
+-- **Rule:** Mandatory escalation on: blockers; a correction need beyond 3 rework cycles; anything irreversible / externally visible / costly; spec ↔ reality conflict; budget overrun (`policies/model-policy.md` MP-20). For irreversible decisions add the time-shifted second look before final approval.
+-- **Why:** These are exactly the judgment classes that are not delegable (P7).
++- **Rule:** Mandatory escalation on: blockers; a correction need beyond 3 rework cycles; anything irreversible / externally visible / costly; spec ↔ reality conflict; budget overrun (`policies/model-policy.md` MP-20). For irreversible decisions add the time-shifted second look before final approval. A detail question that falls inside an approved ADR is not an escalation: the Elephant decides it itself, states the reason in the dispatch record or the handover, names it in the next status line, and asks the PO only when the question contradicts the ADR or leaves its approved scope.
++- **Why:** These are exactly the judgment classes that are not delegable (P7). An ADR the PO approved already decided its detail class (a module cut, a naming scheme); asking again stalled one run for 15.6 hours on "move this file to core?" with the module cut already decided.
+ - **Check:** Stage-4 rows of the escalation ladder (`docs/operating-model.md` — *Evidence, review and recovery*) documented in the gate record.
+ 
+ ### EL-20 (MUST) — Selective report consumption

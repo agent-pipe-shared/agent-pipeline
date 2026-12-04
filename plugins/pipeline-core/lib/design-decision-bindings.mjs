@@ -18,7 +18,7 @@ import { derivePlanLifecycle } from './plan-spec-state-v2.mjs';
 import { validatePoGateAuthorityForRepository, resolvePoGateRepositoryTopology, derivePoGateRepositoryFingerprint } from './po-gate-authority.mjs';
 import { validateArchitectureDecisionSidecar, loadPhysicalArchitectureMap, inspectArchitectureDecisionAuthoringSources } from './architecture-effective-decisions.mjs';
 import { inspectArchitectureDecisionContinuity } from './architecture-decision-continuity.mjs';
-import { inspectProspectiveArchitectureManifest } from "./architecture-prospective-materialization.mjs";
+import { inspectProspectiveArchitectureManifest, materializedDraftPath } from "./architecture-prospective-materialization.mjs";
 import { validateAdapterContract } from './model-family-discovery.mjs';
 
 export const DESIGN_DECISION_BINDINGS_SCHEMA = 'pipeline.design-decision-bindings.v1';
@@ -82,6 +82,13 @@ function physical(root, path, limit = 1048576, internal = false) {
     requireValue(Buffer.from(text, 'utf8').equals(bytes), 'DDB-UTF8-INVALID');
     return { bytes, text, sha256: hash(bytes), identity: identity(before), path };
   } finally { if (fd !== undefined) closeSync(fd); }
+}
+// C75 AI: a signed draft companion that materialize-architecture moved to docs/adr/materialized is read from there; a draft that is still at its path is read there (so a drifted one still refuses),
+// and the caller's signed sha256 still binds the exact bytes. `path` stays the signed path; `readPath` is where the bytes were read (reopen reads the same file again).
+function physicalSource(root, path, limit) {
+  if (!path.startsWith('docs/adr/draft-') || existsSync(join(root, path))) return physical(root, path, limit);
+  const moved = physical(root, materializedDraftPath(path), limit);
+  return { ...moved, path, readPath: moved.path };
 }
 function rootPath(value) {
   requireValue(typeof value === 'string' && isAbsolute(value), 'DDB-ROOT-INVALID');
@@ -162,7 +169,7 @@ function draft(root, designPath, expectedDesignSha256, occupied = [], sources = 
   if (binding.schema === "pipeline.design-decision-bindings.v2") {
     requireValue(sources, "DDB-PROSPECTIVE-SOURCES-REQUIRED");
     prospective = inspectProspectiveArchitectureManifest({ manifest: binding.prospectiveArchitecture, sources,
-      read: name => physical(root, name), existing: name => existsSync(join(root, name)) ? physical(root, name) : null });
+      read: name => physicalSource(root, name), existing: name => existsSync(join(root, name)) ? physical(root, name) : null });
     for (const file of prospective.files) {
       if (files.some(previous => key(previous.path) === key(file.path))) continue;
       paths.add(key(file.path)); total += file.bytes.length;
@@ -231,7 +238,7 @@ function draft(root, designPath, expectedDesignSha256, occupied = [], sources = 
       && modelRequest.subject.assignments.every(row => families.get(`${row.runner}:${row.familyId}`) === row.adapterContractSha256),
     'DDB-MODEL-CONTRACT-ASSIGNMENT');
   }
-  requireValue(files.every(file => { const reopened = physical(root, file.path, file.bytes.length);
+  requireValue(files.every(file => { const reopened = physical(root, file.readPath ?? file.path, file.bytes.length);
     return reopened.identity === file.identity && reopened.bytes.equals(file.bytes); }), 'DDB-PHYSICAL-DRIFT');
   return { ok: true, required: true, bindingSha256: digest(binding), files, binding, modelRequest, prospective,
     disclosure: frozen({ schema: binding.schema,
@@ -250,7 +257,7 @@ function readSources(root, sources) {
   const folded = names.map(name => name.toLowerCase());
   requireValue(new Set(folded).size === folded.length
     && sources.companions.map(ref => ref.path).join('\0') === sources.companions.map(ref => ref.path).sort().join('\0'), 'DDB-SOURCE-COLLISION');
-  const files = refs.map(ref => { const file = physical(root, ref.path); requireValue(file.sha256 === ref.sha256, 'DDB-SIGNED-SOURCE-DRIFT'); return file; });
+  const files = refs.map(ref => { const file = physicalSource(root, ref.path); requireValue(file.sha256 === ref.sha256, 'DDB-SIGNED-SOURCE-DRIFT'); return file; });
   requireValue(files.reduce((sum, file) => sum + file.bytes.length, 0) <= 4194304, 'DDB-SOURCE-BOUNDS');
   return files;
 }
@@ -282,7 +289,7 @@ export function inspectDesignApprovalPreconditions({ rootDir, sources, candidate
   catch (error) { return refusal(error); }
 }
 function reopen(root, files) {
-  requireValue(files.every(file => { const after = physical(root, file.path, file.bytes.length, file.internal === true);
+  requireValue(files.every(file => { const after = physical(root, file.readPath ?? file.path, file.bytes.length, file.internal === true);
     return after.identity === file.identity && after.bytes.equals(file.bytes); }), 'DDB-PHYSICAL-DRIFT');
 }
 function trust(root) {

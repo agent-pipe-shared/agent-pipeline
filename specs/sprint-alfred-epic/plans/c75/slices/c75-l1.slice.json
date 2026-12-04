@@ -1,0 +1,55 @@
+{
+  "id": "C75-L1-HANDOFF-PLACEHOLDER-TIMEOUT-HINTS-AND-PLUGIN-VIEW-GATE",
+  "wave": "c75",
+  "slug": "l1-handoff-placeholder-timeout-hints-and-plugin-view-gate",
+  "title": "C75 L1 (R-7, R-10, R-11, T-B27): a real HTML tag is no placeholder, the verify proposal and briefing carry a per-test timeout, thin refusal hints name their repair, and the dispatch gate refuses a briefing whose plugin view differs from the installed one",
+  "goal": "Report items and a PO tile (specs/sprint-alfred-epic/plans/c75/intake.md: section I rows R-7, R-10, R-11; section A row T-B27 and section H row T-B27).\n\nR-7: `PLR-HANDOFF-NO-JOURNEY` (lib/plan-handoff-readiness.mjs) read `<script type=\"module\">` inside an acceptance criterion as a `<...>` placeholder. A real HTML or XML tag (a known element name, optionally with attributes, or a closing tag) is not a placeholder; a template placeholder such as `<project root>` or `<TODO>` still is. GW-5 (in your clone) already exempts code spans; keep that.\n\nR-10: one hanging test in a fix slice cost 23 minutes until `CAPTURE-TIMEOUT`. The verify command the Pipeline proposes and the Goldfish briefing's bounded check form carry a per-test timeout (`node --test --test-timeout=<ms>` for node:test, or the runner's equivalent where the proposal knows the runner), so one hanging test fails fast with its name. Find the proposal (grep the verify-command proposal and lib/dispatch-briefing-build.mjs `CAPTURE-TIMEOUT`).\n\nR-11: the first greenfield package hit `DBG-PACKAGE-PATH-MISSING` / `DBG-AC-ROW-MISSING`, `SCF-REQUEST-PLACEHOLDER` (`--task-id`) and `BEP-FALLBACK-UNUSED` with thin hints. Verify each text (lib/dispatch-briefing-build.mjs, scripts/dispatch-briefing-support-2.mjs, scripts/session-critic-finalizer.mjs, scripts/browser-evidence-preflight.mjs) and make each name the exact repair (the missing path or row and how to add it; which placeholder to replace with what; what the unused fallback means and the step that uses it).\n\nT-B27 (PO tile): the dispatch gate refuses when the briefing's plugin view (the Antigravity `pluginViewId` the Critic and Goldfish briefings carry, lib/critic-briefing-build.mjs `loadedPluginViewId`) differs from the installed one, and names the refresh command; a briefing without a plugin view (Claude, Codex) is unaffected. Find the dispatch gate for Antigravity dispatches (hooks/guard-dispatch*.mjs and the Antigravity pretool path) and state where the comparison lives in the notes; never fully blocking: the refusal names the refresh and the rebuild of the briefing.\n\nRED first for each item.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-l1",
+  "base": "1ee69320b4ed8aadc29b95da273a376efe5144ce",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier, authoring guardrail / hook / canon code: a new dispatch-gate refusal (T-B27) beside three text items",
+  "write": [
+    "plugins/pipeline-core/lib/plan-handoff-readiness.mjs",
+    "plugins/pipeline-core/lib/dispatch-briefing-build.mjs",
+    "plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs",
+    "plugins/pipeline-core/scripts/dispatch-briefing.test.mjs",
+    "plugins/pipeline-core/scripts/session-critic-finalizer.mjs (the SCF-REQUEST-PLACEHOLDER text only)",
+    "plugins/pipeline-core/scripts/browser-evidence-preflight.mjs",
+    "plugins/pipeline-core/scripts/browser-evidence-preflight.test.mjs",
+    "plugins/pipeline-core/scripts/capture-evidence.mjs",
+    "plugins/pipeline-core/lib/capture-evidence-core.mjs",
+    "plugins/pipeline-core/scripts/capture-evidence.test.mjs",
+    "the verify-command proposal file and its test (name them in the notes)",
+    "plugins/pipeline-core/hooks/guard-dispatch.mjs and the hooks/guard-dispatch*.test.mjs suite that covers the new refusal",
+    "plugins/pipeline-core/lib/critic-briefing-build.mjs (read the plugin view only if needed)",
+    "the plan-handoff-readiness test file (name it in the notes)"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c75/intake.md (read only: rows R-7, R-10, R-11, T-B27 and section H)",
+    "specs/sprint-alfred-epic/plans/c74/handover-second-pc-2026-11-30.md (read only: the B27 sentence)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the C75 chain and the C75 packages A, B, C, D, E2, F, K.",
+    "Other dispatches run at the same time: lib/guard/*, hooks/guard-push*.mjs, the Codex and Antigravity pretool guards, lib/git-cmd*.mjs, scripts/pipeline-state-*.mjs, the native-goldfish host state files, lib/slice-queue*, scripts/slice-queue.mjs, module-slice-proposal and the onboarding files are not yours: do not edit them.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> <file> --private-tmp`, one suite at a time.",
+    "Every production file stays at or below 1000 lines.",
+    "A suite whose case list grows needs its case-completion row; prefer adding assertions to existing cases, and report any new case id in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-l1 plugins/pipeline-core/scripts/dispatch-briefing.test.mjs --private-tmp",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-l1 plugins/pipeline-core/scripts/browser-evidence-preflight.test.mjs --private-tmp",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-l1 plugins/pipeline-core/scripts/capture-evidence.test.mjs --private-tmp",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-l1 plugins/pipeline-core/hooks/guard-dispatch.test.mjs --private-tmp"
+  ],
+  "forbidden": [
+    "Never stop treating a real template placeholder as one; never refuse a Claude or Codex dispatch for a plugin view it does not carry."
+  ],
+  "stops": [
+    "The plugin-view comparison needs a file named as not yours: deliver the other items, name the file, line and change in the notes and hand back outcome succeeded."
+  ],
+  "budgetRationale": "three text items and one dispatch-gate refusal, each with a RED case",
+  "estimatedToolCalls": 150
+}

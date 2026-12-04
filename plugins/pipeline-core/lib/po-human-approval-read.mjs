@@ -9,14 +9,24 @@
  */
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { resolveRepoScopedDirectory } from "./po-key-directory.mjs";
 
 export const MACHINE_PLANE_SCHEMA = "pipeline.machine-plane.v1";
 const MACHINE_PLANE_KEYS = Object.freeze([
   "schema", "poKeyDirectory", "pushApprovalDefault", "routing", "language", "session", "usage", "updatedAt",
 ]);
-const OPTIONAL_MACHINE_PLANE_KEYS = Object.freeze(["operatorLabel", "pushTransport"]);
+const OPTIONAL_MACHINE_PLANE_KEYS = Object.freeze(["operatorLabel", "pushTransport", "auditStore"]);
+
+// C75 AK2: read-only copy of machine-plane.mjs `validAuditStore` (the two must accept the same file, or a plane with the key reads invalid on the signing path).
+function validAuditStore(value) {
+  if (value === null) return true;
+  if (typeof value !== "string" || value === "" || value.includes("\0") || /[\x00-\x1f\x7f]/u.test(value) || !isAbsolute(value) || value.split(/[\\/]/u).some((part) => part === "." || part === "..")) return false;
+  for (let probe = value; ; probe = dirname(probe)) {
+    if (existsSync(join(probe, ".git"))) return false;
+    if (dirname(probe) === probe) return true;
+  }
+}
 
 // C28-ONBOARDING-QUESTIONS: read-only copy of machine-plane.mjs `validPushTransport` (this path keeps its own closed validator; the two must accept the same file).
 function validPushTransport(value) {
@@ -132,6 +142,7 @@ export function validateMachinePlane(value) {
     return { ok: false, code: "MP-OPERATOR-LABEL", detail: "operatorLabel" };
   }
   if (Object.hasOwn(value, "pushTransport") && !validPushTransport(value.pushTransport)) return { ok: false, code: "MP-PUSH-TRANSPORT", detail: "pushTransport" };
+  if (Object.hasOwn(value, "auditStore") && !validAuditStore(value.auditStore)) return { ok: false, code: "MP-AUDIT-STORE", detail: "auditStore" };
   return { ok: true };
 }
 

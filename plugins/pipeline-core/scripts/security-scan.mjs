@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { loadManifestSafe } from "../lib/manifest.mjs";
 import { buildScannerDiagnostics, observeLocalRules } from "../lib/security-scanner-diagnostics.mjs";
 import { publishScannerDiagnostics } from "../lib/security-scanner-diagnostics-publication.mjs";
-import { recordTriageReceipts, triageLimitExceededSentence, triageLimitSentence, untriagedFindings } from "../lib/security-triage-receipt.mjs";
+import { readTriageBatchFile, recordTriageList, recordTriageReceipts, triageLimitExceededSentence, triageLimitSentence, untriagedFindings } from "../lib/security-triage-receipt.mjs";
 import { resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
 import { resolveSecurityGateMode } from "../lib/security-completeness-gate.mjs";
 import { deriveReportStatus, elementsOfCompletedScan, formatSecurityCloseStatus, isCriticalStakes, markNotRunScans, readCalibrationStakes, readScannerExceptions, securityCloseWarnings } from "../lib/security-close-status.mjs";
@@ -21,7 +21,7 @@ import { blockingTrivyFindingFilter, formatTrivyBaselineLines, TRIVY_BASELINE_SC
 import { evaluateAllCapabilities, aggregateVerdict, projectRunOutcomeToControlResult, validateSecurityEvidenceV2, SECURITY_EVIDENCE_V2_SCHEMA, FINDING_SEVERITIES } from "../lib/security-evidence-evaluator.mjs";
 import { buildCapabilityPlan } from "../lib/security-capability-plan-builder.mjs";
 import { resolveApplicableControls } from "../lib/security-policy-resolver.mjs";
-import { DEFAULT_CONTROL_CATALOG_PATH, DEFAULT_TIMEOUT_MS, capabilityPlanFacts, SCANNER_DEFS, buildAdapterConfig, canonicalJson, cleanupCandidateSnapshot, describePlanSource, describeRuleSet, fileSha256, formatRuleSetLines, formatSecurityCoverageLine, formatV2CoverageLines, isNonEmptyStr, infrastructureInputFromFiles, isScannerEnabled, materializeCandidate, observeCandidate, relativizeEvidencePaths, resolveBlockOn, resolveCommit, resolveEvidenceRoot, resolveGovernancePoliciesPath, resolveProjectName, runChildProcessPreflight, sameCandidate, scannerEntry, securityPolicyBinding, semgrepBaselineStep, sha256, suiteCapabilityIds, trivyBaselineStep } from "./security-scan-cli-support.mjs";
+import { DEFAULT_CONTROL_CATALOG_PATH, DEFAULT_TIMEOUT_MS, capabilityPlanFacts, SCANNER_DEFS, buildAdapterConfig, canonicalJson, cleanupCandidateSnapshot, describePlanSource, describeRuleSet, fileSha256, formatRuleSetLines, formatSecurityCoverageLine, formatV2CoverageLines, isNonEmptyStr, infrastructureInputFromFiles, isScannerEnabled, packageSourcesInputFromFiles, materializeCandidate, observeCandidate, relativizeEvidencePaths, resolveBlockOn, resolveCommit, resolveEvidenceRoot, resolveGovernancePoliciesPath, resolveProjectName, runChildProcessPreflight, sameCandidate, scannerEntry, securityPolicyBinding, semgrepBaselineStep, sha256, suiteCapabilityIds, trivyBaselineStep } from "./security-scan-cli-support.mjs";
 
 export { describePlanSource, formatRuleSetLines, resolveEvidenceRoot, runChildProcessPreflight, sameCandidate } from "./security-scan-cli-support.mjs";
 // C72 W2-SEC (C46) + C73 G10a: the v2 coverage lists and the one-line security status live in the support file (this file is at its line bound); they are the same exports as before.
@@ -116,16 +116,17 @@ function observedApplicabilityInputs(capabilityDefs, rootDir = null) {
   else if (iac?.status === "PASS" || iac?.status === "FINDINGS") inputs["repo.hasInfrastructureFiles"] = true;
   else if (iac === undefined && rootDir !== null) Object.assign(inputs, infrastructureInputFromFiles(rootDir)); // C72 W3-CL2 (4a): Trivy was not attempted (disabled), the project's own files still say whether cap.iac applies
   const sca = capabilityDefs.find(({ contract }) => contract.capabilityId === "cap.sca")?.entry;
-  if (!sca) return inputs;
 
-  // Only the adapter's completed, exact no-source signal may exempt SCA.
-  // A missing binary, a crash, malformed output, or any unfamiliar result
-  // leaves the input absent so the resolver remains fail-closed (`unknown`).
-  if (sca.status === "SKIPPED" && sca.classification === "success"
+  // The adapter's completed, exact no-source signal keeps priority (as the IaC branch above). C75 GW-17 (PO tile 2026-12-02): where the adapter did not
+  // complete (a missing binary, a crash, malformed output, disabled), the project's own tracked files decide whether it carries package sources at
+  // all, so a project without any dependency file does not need osv-scanner. Files that cannot be listed leave the input absent (fail closed, `unknown`).
+  if (sca?.status === "SKIPPED" && sca.classification === "success"
     && typeof sca.reason === "string" && sca.reason.startsWith("no package sources in project")) {
     inputs["repo.hasPackageSources"] = false;
-  } else if (sca.status === "PASS" || sca.status === "FINDINGS") {
+  } else if (sca?.status === "PASS" || sca?.status === "FINDINGS") {
     inputs["repo.hasPackageSources"] = true;
+  } else if (rootDir !== null) {
+    Object.assign(inputs, packageSourcesInputFromFiles(rootDir));
   }
   return inputs;
 }
@@ -830,7 +831,8 @@ export function formatPendingTriageLines(root) {
     ...(limit === null ? [] : [`  ${limit}`]),
     ...pending.slice(0, 20).map((entry) => `  ${entry.id} ${entry.tool} ${entry.severity} ${entry.rule} ${entry.path ?? "?"}${entry.line ? `:${entry.line}` : ""}`),
     ...(pending.length > 20 ? [`  ... and ${pending.length - 20} more`] : []),
-    "  record each with: node <plugin-root>/scripts/security-scan.mjs --record-triage <id> [<id> ...] --decision accepted-with-reason|fixed --reason <text> (several ids share one decision and reason)"];
+    "  record each with: node <plugin-root>/scripts/security-scan.mjs --record-triage <id> [<id> ...] --decision accepted-with-reason|fixed --reason <text> (several ids share one decision and reason)",
+    ...(pending.length > 1 ? ["  or, with ONE REASON PER FINDING in one call: write scratch/triage.json as [{\"id\":\"<id>\",\"decision\":\"accepted-with-reason|fixed\",\"reason\":\"<text>\"}, ...] and run: node <plugin-root>/scripts/security-scan.mjs --record-triage-file scratch/triage.json (one bad entry refuses the whole list and names it)"] : [])];
 }
 
 function parseArgs(argv) {
@@ -860,12 +862,15 @@ function parseArgs(argv) {
       const ids = []; while (i + 1 < argv.length && !argv[i + 1].startsWith("--")) ids.push(argv[++i]);
       if (ids.length === 0) throw new Error("--record-triage needs at least one finding id");
       opts.recordTriage = [...(opts.recordTriage ?? []), ...ids];
+    } else if (a === "--record-triage-file") {
+      opts.recordTriageFile = argv[++i] ?? ""; // C75 K (R-13): a list with one decision and reason per finding (the lib reads and checks the file)
     } else if (a === "--decision" || a === "--reason") {
       opts[a.slice(2)] = argv[++i] ?? "";
     } else {
       throw new Error(`unknown argument: ${a}`);
     }
   }
+  if (opts.recordTriageFile !== undefined && (opts.recordTriage !== undefined || opts.decision !== undefined || opts.reason !== undefined)) throw new Error("--record-triage-file carries its own decision and reason per finding; it takes no --record-triage, --decision or --reason");
   if ((opts.recordTriage !== undefined) !== (opts.decision !== undefined) || (opts.recordTriage !== undefined) !== (opts.reason !== undefined)) {
     throw new Error("--record-triage <finding-id> [<finding-id> ...] needs --decision accepted-with-reason|fixed and --reason <text>, all three together");
   }
@@ -878,6 +883,7 @@ function parseArgs(argv) {
 export const SECURITY_SCAN_HELP = `Usage: security-scan.mjs [--root <dir>] [--timeout-ms <ms>] [--scan-mode snapshot|shared-tree] [--out-dir scratch/<dir>] [--remote <name>]
        security-scan.mjs --close-postimages <feature-id> [--root <dir>] [--timeout-ms <ms>]
        security-scan.mjs --record-triage <finding-id> [<finding-id> ...] --decision accepted-with-reason|fixed --reason <text> [--root <dir>]
+       security-scan.mjs --record-triage-file scratch/<list>.json [--root <dir>]   (JSON array of {"id","decision","reason"}: one reason per finding)
        security-scan.mjs --help | -h
 
 Runs the configured security scanners (gitleaks, osv-scanner, semgrep, license-check, trivy) against a clean candidate snapshot
@@ -907,12 +913,14 @@ export async function main(argv = process.argv.slice(2)) {
     return;
   }
 
-  if (opts.recordTriage !== undefined) {
+  if (opts.recordTriage !== undefined || opts.recordTriageFile !== undefined) {
     // C68 D6 (A14/X7): records the triage receipt of one medium finding named by the current evidence; runs no scan and writes no evidence.
     try {
-      for (const receipt of recordTriageReceipts({ root: rootDir, findingIds: opts.recordTriage, decision: opts.decision, reason: opts.reason })) process.stdout.write(`${JSON.stringify(receipt)}\n`);
-      const limit = opts.decision === "accepted-with-reason" ? triageLimitExceededSentence(rootDir) : null; // C73 S5a: a receipt past the acceptance limit is recorded, and the limit is named at once
+      const receipts = opts.recordTriageFile !== undefined ? recordTriageList({ root: rootDir, entries: readTriageBatchFile(rootDir, opts.recordTriageFile) }) : recordTriageReceipts({ root: rootDir, findingIds: opts.recordTriage, decision: opts.decision, reason: opts.reason });
+      for (const receipt of receipts) process.stdout.write(`${JSON.stringify(receipt)}\n`);
+      const limit = receipts.some((receipt) => receipt.decision === "accepted-with-reason") ? triageLimitExceededSentence(rootDir) : null; // C73 S5a: a receipt past the acceptance limit is recorded, and the limit is named at once
       if (limit !== null) process.stderr.write(`warning: ${limit}\n`);
+      if (receipts.some((receipt) => receipt.decision === "accepted-with-reason")) process.stderr.write("note: an accepted-with-reason receipt is only your proposal; the PO decides it in the signed acceptance of the close, which lists it (C75 AB).\n"); // PO tile 2026-12-03
       process.exitCode = 0;
     } catch (error) {
       process.stderr.write(`error: ${error?.code ?? "TRIAGE-ERROR"}: ${error?.message ?? error}\n`);

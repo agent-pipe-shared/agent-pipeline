@@ -9,6 +9,15 @@ import { rebaseAuthorityPermitsCommand, rebaseAuthorityPermitsPath } from "../re
 import { writeTargetPath } from "../tool-write-target.mjs";
 import { HOST_INIT_CROSS_VIEW_STATUSES, INTAKE_LIFECYCLE_STATUSES, LAUNCH_SCRIPT, PLUGIN_ROOT, REBASE_READINESS_LIFECYCLE_STATUSES, RESTART_RESUME_HINT_INPUT_PATH, SCRATCH_LIFECYCLE_STATUSES, WRITE_TOOLS } from "./constants.mjs";
 import { join } from "node:path";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
+import { captureIdentities, lookup as receiptLookup, record as receiptRecord } from "../verdict-receipt.mjs";
+import { ONBOARDING_SOURCE_PATH } from "../onboarding-scaffold-paths.mjs";
+import { consentMarkerPath } from "../onboarding-consent-marker.mjs";
+import {
+  LEGACY_CALIBRATION, LEGACY_GUARD_AUDIT, LEGACY_GUARD_CONFIG, LEGACY_MANIFEST, LEGACY_STATE,
+  NEUTRAL_CALIBRATION, NEUTRAL_GUARD_AUDIT, NEUTRAL_GUARD_CONFIG, NEUTRAL_MANIFEST, NEUTRAL_STATE,
+} from "../project-authority-read.mjs";
+import { LEGACY_STATE_BLANK_REPAIR_COMMAND, isBlankLegacyState, isEmptyLegacyStateRemoval } from "./state-path-shell-write.mjs";
 import { exactReadyReceipt, verdict } from "./verdict.mjs";
 import { blocked, externalRestartOnly } from "./denial-route.mjs";
 import { isBootstrapBindingScratchWrite, isIntakeLifecycleScratchMkdir, isIntakeLifecycleScratchWrite, isPartialLifecycleIncidentReportWrite, isPartialLifecycleScratchDirCreate, isRestartResumeHintCapture, isRestartResumeHintInputWrite, isRestartResumeHintInspect, restartResumeHintNearMissWrite, isHalfMovedRepairCommand, w04IsNonAuthorityRecordWrite } from "./write-scope.mjs";
@@ -68,12 +77,71 @@ function sleepSyncDefault(milliseconds) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 }
 
+// C75 H (PO tile T-LAT, ADR-0127 addendum 2026-12-02, AC-264): the full `inspectProjectOnboardingV3` ran on every governed call. A READY result of it is now an
+// `onboarding-readiness` verdict receipt, trusted for 15 minutes while the plugin version, the runner, HEAD and the identity (path, file id, ctime, size, mtime) of every
+// bound onboarding input are unchanged: the onboarding source, the project authority files (manifest, state, calibration, guard config and audit, both layouts), the handover the
+// calibration names, the consent marker (present or absent) and the private onboarding history. Anything the binding cannot see (git configuration, the App-Server and permission
+// readbacks) is covered by the lifetime only (the accepted window of addendum item 4). Every doubt is the full inspection: a layout other than a `.git` directory, an unreadable or
+// unparseable input, a miss of any kind. A refusal (non-ready, invalid, unavailable) is never recorded and never replaced by a receipt: only the exact ready receipt is reused,
+// and exactReadyReceipt() still judges it below. The identity is captured BEFORE the inspection, so a consent marker that the inspection clears is never recorded as bound.
+const BOUND_SAFE_PATH = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/u;
+const BOUND_REF = /^refs\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/u;
+// onboarding/ -> scopes/ -> <key>/ -> intake-checkpoint-evidence/ -> <file> is depth 4; tickets/ and the evidence directory grow, hence the headroom. A tree over either bound binds nothing (full inspection).
+const HISTORY_MAX_ENTRIES = 128;
+const HISTORY_MAX_DEPTH = 5;
+
+function historyPaths(path, found = [], depth = 0) {
+  if (found.length >= HISTORY_MAX_ENTRIES || depth > HISTORY_MAX_DEPTH) throw new Error("onboarding history too large to bind");
+  found.push(path);
+  let info;
+  try { info = lstatSync(path); } catch (error) { if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return found; throw error; }
+  if (info.isDirectory() && !info.isSymbolicLink()) for (const name of readdirSync(path).sort()) historyPaths(join(path, name), found, depth + 1);
+  return found;
+}
+
+function onboardingReadinessBinding(root, dependencies) {
+  try {
+    const runner = dependencies.runner;
+    if (typeof root !== "string" || typeof runner !== "string" || runner.length === 0) return null;
+    const git = join(root, ".git");
+    const gitInfo = lstatSync(git);
+    if (!gitInfo.isDirectory() || gitInfo.isSymbolicLink()) return null;
+    const head = readFileSync(join(git, "HEAD"), "utf8").trim();
+    const ref = /^ref: (\S+)$/u.exec(head)?.[1] ?? null;
+    if (ref === null ? !/^[0-9a-f]{40,64}$/u.test(head) : !BOUND_REF.test(ref) || ref.split("/").some((part) => part === "." || part === "..")) return null;
+    let handover = null;
+    for (const calibration of [NEUTRAL_CALIBRATION, LEGACY_CALIBRATION]) {
+      try { handover = JSON.parse(readFileSync(join(root, calibration), "utf8")).handover; break; } catch (error) { if (error?.code !== "ENOENT") return null; }
+    }
+    if (typeof handover !== "string" || !BOUND_SAFE_PATH.test(handover) || handover.split("/").some((part) => part === "." || part === "..")) return null;
+    const paths = [
+      join(git, "HEAD"), ...(ref === null ? [] : [join(git, ref)]), join(git, "packed-refs"),
+      join(root, ONBOARDING_SOURCE_PATH), join(root, handover), consentMarkerPath(root),
+      ...[NEUTRAL_MANIFEST, NEUTRAL_STATE, NEUTRAL_CALIBRATION, NEUTRAL_GUARD_CONFIG, NEUTRAL_GUARD_AUDIT,
+        LEGACY_MANIFEST, LEGACY_STATE, LEGACY_CALIBRATION, LEGACY_GUARD_CONFIG, LEGACY_GUARD_AUDIT].map((path) => join(root, path)),
+      ...historyPaths(join(git, "agent-pipeline", "onboarding")),
+    ];
+    const identity = captureIdentities(paths, { content: true });
+    // ADR-0127 addendum item 5: the inspection clears a present consent marker, so a present marker is never bound; the full inspection runs (and clears it).
+    if (identity === null || identity.some((element) => element.path === consentMarkerPath(root) && element.type !== "absent")) return null;
+    const subject = [root, git, runner, "session"];
+    const treeRoot = join(git, "agent-pipeline");
+    const now = Number.isFinite(dependencies.verdictReceipt?.now) ? dependencies.verdictReceipt.now : Date.now();
+    const hit = receiptLookup("onboarding-readiness", subject, identity, { treeRoot, now });
+    return { subject, identity, treeRoot, now, hit: hit === null ? null : { ...hit.result } };
+  } catch { return null; }
+}
+
 function readSessionReadiness(root, dependencies) {
-  return (dependencies.requireProjectOnboardingReadyFn ?? requireProjectOnboardingReady)({
+  const binding = onboardingReadinessBinding(root, dependencies);
+  if (binding?.hit) return binding.hit;
+  const ready = (dependencies.requireProjectOnboardingReadyFn ?? requireProjectOnboardingReady)({
     rootDir: root,
     intent: "session",
     runner: dependencies.runner,
   });
+  if (binding) receiptRecord("onboarding-readiness", binding.subject, binding.identity, { treeRoot: binding.treeRoot, result: ready, now: binding.now });
+  return ready;
 }
 
 function readSessionReadinessWithBoundedReread(root, dependencies) {
@@ -416,6 +484,8 @@ export function evaluateAfterGrammarAdmission(input, root, toolName, dependencie
     const nextActionLine = runtimeInitializationCommand === null ? bootstrapInspectLine : `${LIFECYCLE_NEXT_ACTION_LINE_PREFIX}${runtimeInitializationCommand}`;
     return toolName === "Bash"
       && (isSanctionedLifecycleCommand((input.tool_input.command ?? input.tool_input.CommandLine), root, { notReady: true })
+        // C75 AA: the one repair of an empty legacy State file (it is the file a stray `touch` leaves), admitted whatever made the lifecycle not ready.
+        || isEmptyLegacyStateRemoval((input.tool_input.command ?? input.tool_input.CommandLine), root)
         || isSanctionedGhReadOnlyDiagnostic((input.tool_input.command ?? input.tool_input.CommandLine), root)
         || isPreBindReadOnlyQuery((input.tool_input.command ?? input.tool_input.CommandLine), root))
       ? verdict(0)
@@ -433,7 +503,7 @@ export function evaluateAfterGrammarAdmission(input, root, toolName, dependencie
         [restartResumeHintNearMissHint ?? rootIdentityMismatchHint
           ?? (toolName === "Bash" ? scriptHelpRefusalHint((input.tool_input.command ?? input.tool_input.CommandLine), root) : null)
           ?? (toolName === "Bash" ? bareGitConfigReadHint((input.tool_input.command ?? input.tool_input.CommandLine), root) : null),
-        nextActionLine].filter((line) => line !== null && line !== undefined).join("\n") || null,
+        nextActionLine, isBlankLegacyState(root) ? emptyLegacyStateLine() : null].filter((line) => line !== null && line !== undefined).join("\n") || null,
         invalidObservation,
         true,
         sessionCapabilityFailurePhase,
@@ -477,5 +547,10 @@ export function evaluateAfterGrammarAdmission(input, root, toolName, dependencie
   if (ownsControllerAdmission && !isSourceOwnedOwningVerificationControllerCommand(
     input.tool_input.command ?? input.tool_input.CommandLine, root, dependencies,
   )) return verdict(2, "OSV-CONTROLLER-INVOCATION-INVALID: fixed Controller inputs changed before final admission.\n");
-  return verdict(0);
+  // C75 AA: a leftover empty legacy State file does not make the lifecycle not ready; it is named once, with its repair. (The ready gate admits no diagnostic of its own for it, so the guard looks.)
+  return isBlankLegacyState(root) ? verdict(0, `${emptyLegacyStateLine()}\n`) : verdict(0);
+}
+
+function emptyLegacyStateLine() {
+  return `Advisory: ${LEGACY_STATE} is an empty leftover (harmless; the neutral State is the one in use). Remove it with exactly: ${LEGACY_STATE_BLANK_REPAIR_COMMAND}`;
 }

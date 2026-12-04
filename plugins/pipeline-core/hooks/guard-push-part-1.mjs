@@ -7,11 +7,13 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { authorizeRecordedPush, followUpRefusalSuffix, withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
 import { USER_SOURCE_PATH, criticalProofWaiverFor, readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy.mjs";
-import { tokenizeArgv, refMatchesPattern, commandIsGitPush } from "../lib/git-cmd.mjs";
+import { tokenizeArgv, refMatchesPattern } from "../lib/git-cmd.mjs";
 import { parseGuardCommand } from "./guard-command-grammar.mjs";
 import { CLAUDE_BASH_SHELL_DIALECT_PLATFORM } from "../lib/guard/constants.mjs";
 import { isReadOnlyDiagnosticCommand, splitTopLevelAndChain } from "../lib/guard/shell-grammar.mjs";
 import { LEGACY_CALIBRATION, LEGACY_MANIFEST, LEGACY_STATE, NEUTRAL_CALIBRATION, NEUTRAL_MANIFEST, NEUTRAL_STATE, resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
+import { resolveRecordedKeyPath, sshIdentityCommand } from "../lib/git-cmd-core.mjs";
+import { readPushTransport } from "../lib/machine-plane.mjs";
 
 function projectAuthorityRelPath(rootDir, key, neutralPath, legacyPath) {
   const authority = resolveProjectAuthorityPaths({ rootDir });
@@ -116,128 +118,9 @@ export function isForgedOverridePrefix(command) {
 }
 
 // ---- Ruling 157 (GREP-PUSH-F): second-stage proof for a marker-only push candidate --------------------------
-// `commandIsGitPush` stays deliberately broad (the Q12 option-B marker rule, pinned by lib/git-cmd.test.mjs): a git word next to a
-// parenthesis, brace, dollar sign or backtick is a CANDIDATE, routed here. Before this proof existed the candidate fell straight
-// through to `parsePushBinding`, which can only parse a push and so refused `git commit -m "... (goldfish)"` and
-// `git grep -n "(a|b)"` as "only git [-C <path>] push is accepted". The proof below admits a candidate ONLY when the whole
-// command is provably one plain `git <commit|grep|log|show|diff|status> ...` whose markers are all inert data. Anything not
-// proven keeps today's behaviour (the candidate is refused), so an unproven shape can never become a missed push.
-//   - one simple command: printable ASCII only, no backslash (decision S), no newline or here-document, no unquoted
-//     parenthesis, brace, dollar sign, backtick, `; & | < > # * ? [ ] !`, no unterminated quote; words 0 and 1 are the unquoted literals `git` and one
-//     of the six subcommands, so no global option (`-c`, `-C`, `--git-dir`) and no alias form is ever admitted;
-//   - single quotes hold everything literally; inside double quotes `( ) { }` are literal while `$NAME`, `$( )` and a backtick
-//     pair are active: `$NAME` is a plain variable, `${`, `$'`, `$((` and a bare `$` are not proven, and EVERY substitution body
-//     must be a plain read (a small allow-list program or `git <read-only subcommand>`, a body charset with no quote, `$`, `;`,
-//     `|`, `&`, `<` or `>`) that `commandIsGitPush` itself does not classify as a push;
-//   - `git grep -O` / `--open-files-in-pager` runs a command, so it is never admitted.
-// K153 / G11: the read-only object readers (`rev-parse`, `rev-list`, `cat-file`, `ls-tree`) join the set, so a braced revision
-// such as `"HEAD^{tree}"` inside double quotes (literal there) is proven a plain read instead of a hidden push target. Every
-// other condition above is unchanged: an unquoted brace, a chain, a pipe and a push-classified substitution body still fail.
-// K-32 (Glossover, 29c): `add` joins the set, and one leading `--literal-pathspecs` is admitted before the subcommand, so the
-// Goldfish commit steps for a framework route path (`'src/app/(payload)/[...slug]/route.ts'`, single-quoted) are proven non-push.
-// A marker character still has to sit inside quotes; an unquoted one fails exactly as before.
-const NON_PUSH_MARKER_SUBCOMMANDS = new Set(["add", "commit", "grep", "log", "show", "diff", "status", "rev-parse", "rev-list", "cat-file", "ls-tree", "diff-tree"]);
-
-const NON_PUSH_BODY_GIT_SUBCOMMANDS = new Set(["merge-base", "rev-parse", "log", "show", "diff", "status", "rev-list", "describe", "ls-files", "symbolic-ref"]);
-
-const NON_PUSH_BODY_PROGRAMS = new Set(["date", "pwd", "whoami", "hostname", "uname", "basename", "dirname", "id"]);
-
-const NON_PUSH_UNQUOTED_RE = /^[A-Za-z0-9_./:@%+,=^~-]$/u;
-
-const NON_PUSH_BODY_RE = /^[A-Za-z0-9_./:@%+,=^~ -]+$/u;
-
-function substitutionBodyIsPlain(body) {
-  if (!NON_PUSH_BODY_RE.test(body)) return false;
-  const words = body.trim().split(/ +/u);
-  if (words[0] === "git") {
-    if (!NON_PUSH_BODY_GIT_SUBCOMMANDS.has(words[1] ?? "")) return false;
-  } else if (!NON_PUSH_BODY_PROGRAMS.has(words[0])) return false;
-  return !commandIsGitPush(body);
-}
-
-// PO decision 2026-11-09 (CGR-08): 29 Critic refusals in one greenfield run. Exactly this one read is admitted unquoted; the whole text must match,
-// so a chain, a pipe, a substitution or another brace form still takes the strict path below. Bash and zsh leave a brace with no comma literal.
-// C72 W1-H (AC-264): the same read for several operands (`rev-parse A^{tree} B~1^{tree}`): every operand is one revision word ending in exactly `^{tree}`.
-const REV_PARSE_TREE_READ_RE = /^git rev-parse(?: [A-Za-z0-9_][A-Za-z0-9_./@~-]*\^\{tree\})+$/u;
-
-export function provenNonPushMarkerCandidate(text) {
-  if (typeof text !== "string" || text === "" || text.length > 4096) return false;
-  if (REV_PARSE_TREE_READ_RE.test(text)) return true;
-  // C68 D2 (X13): a backslash is literal INSIDE single quotes (the scan below keeps those spans whole); outside them, and inside double quotes, it escapes and stays unproven.
-  if (/[^\x20-\x7e\t]/u.test(text)) return false;
-  const words = [];
-  const bodies = [];
-  let cur = null;
-  let i = 0;
-  while (i < text.length) {
-    const ch = text[i];
-    if (ch === " " || ch === "\t") {
-      if (cur !== null) words.push(cur);
-      cur = null;
-      i += 1;
-      continue;
-    }
-    cur ??= { text: "", quoted: false };
-    if (ch === "'") {
-      const close = text.indexOf("'", i + 1);
-      if (close === -1) return false;
-      cur.text += text.slice(i + 1, close);
-      cur.quoted = true;
-      i = close + 1;
-    } else if (ch === '"') {
-      cur.quoted = true;
-      i += 1;
-      for (;;) {
-        if (i >= text.length) return false;
-        const c = text[i];
-        if (c === '"') { i += 1; break; }
-        if (c === "\\") return false;
-        if (c === "`") {
-          const close = text.indexOf("`", i + 1);
-          if (close === -1) return false;
-          bodies.push(text.slice(i + 1, close));
-          i = close + 1;
-        } else if (c === "$") {
-          if (text[i + 1] === "(") {
-            const close = text.indexOf(")", i + 2);
-            if (close === -1) return false;
-            bodies.push(text.slice(i + 2, close));
-            i = close + 1;
-          } else {
-            const name = /^[A-Za-z_][A-Za-z0-9_]*/u.exec(text.slice(i + 1));
-            // C72 W1-H (AC-264): a `$` that starts no expansion is data inside double quotes: before a space or the closing quote, or as `$5`, `$?`, `$$`,
-            // `$#`, `$@`, `$*`, `$!`, `$-` (a positional or special parameter runs no command). `${`, `$((`, `$'` and every other follower stay unproven.
-            const special = /^[0-9?#@*!$-]/u.test(text[i + 1] ?? "");
-            if (name === null && !special && text[i + 1] !== " " && text[i + 1] !== '"') return false;
-            cur.text += "$";
-            i += 1 + (name === null ? (special ? 1 : 0) : name[0].length);
-          }
-        } else {
-          cur.text += c;
-          i += 1;
-        }
-      }
-    } else if (NON_PUSH_UNQUOTED_RE.test(ch)) {
-      cur.text += ch;
-      i += 1;
-    } else return false;
-  }
-  if (cur !== null) words.push(cur);
-  if (words.length < 2 || words[0].quoted || words[0].text !== "git") return false;
-  // C68 D2 (X13): one optional `-C <path>` and one optional `--literal-pathspecs` may precede the subcommand, in either order.
-  let at = 1;
-  for (let step = 0; step < 2; step += 1) {
-    const word = words[at];
-    if (word === undefined || word.quoted) break;
-    if (word.text === "--literal-pathspecs") at += 1;
-    else if (word.text === "-C" && words[at + 1] !== undefined && !words[at + 1].text.startsWith("-")) at += 2;
-    else break;
-  }
-  const subcommand = words[at];
-  if (subcommand === undefined || subcommand.quoted || !NON_PUSH_MARKER_SUBCOMMANDS.has(subcommand.text)) return false;
-  if (words.some((word) => word.text.startsWith("-O") || word.text.startsWith("--open-files-in-pager"))) return false;
-  return bodies.every(substitutionBodyIsPlain);
-}
+// The proof moved to lib/git-cmd-core.mjs and is exported by lib/git-cmd.mjs (C75 E1, T-PUSHB): `commandIsGitPush` itself now lifts its candidate verdict for a command this proof admits, so such a
+// command no longer reaches this hook at all. The call below stays as the second stage for a caller that hands this hook a command anyway; the name and the verdicts are unchanged.
+export { provenNonPushMarkerCandidate } from "../lib/git-cmd.mjs";
 
 // C23-SHELL-READ-TOIL (AC-108): a read-only search such as `rg -n "(git -C|worktree)" docs` names git next to a marker only inside its pattern,
 // and was refused as a possible hidden push with advice ("use rg") that was exactly what had been run. The proof below is the second stage
@@ -483,6 +366,37 @@ function authenticatedSshAccount(identity, procCtx) {
   return output.includes(`Hi ${identity.sshAccount}!`)
     ? { ok: true }
     : { ok: false, reason: "anonymous-public SSH account evidence does not name the calibrated dedicated account" };
+}
+
+/**
+ * C75 M2 (R-20; AC-264 is the closest existing accepted criterion). The push step names the SSH identity recorded at push-init as one exact form,
+ * `git -c core.sshCommand="ssh -i <recorded key path> -o IdentitiesOnly=yes" push <remote> <source>:refs/heads/<branch>`. `parsePushBinding` has already
+ * refused everything else on the command line (a second `-c`, any other global option, a prefix assignment). What is decided here: the value equals, byte for
+ * byte, the identity derived from the transport recorded for THIS remote in the machine-local file; the environment carries no second identity (GIT_SSH,
+ * GIT_SSH_COMMAND); and the repository is not calibrated for the anonymous-public SSH host alias, whose own path must not be overridden. A null result means
+ * "no objection from this check", never "the push is authorized": the approval, the readback and every other gate still judge the push. A refusal never
+ * echoes the key path, the value or the remote (the remote can be a credential-bearing URL).
+ */
+export function namedSshIdentityRefusal(binding, procCtx) {
+  if (binding?.sshCommand === undefined) return null;
+  const refuse = (code, reason, repair) => ({ code, reason, repair });
+  const env = procCtx?.env ?? process.env;
+  if (env.GIT_SSH || env.GIT_SSH_COMMAND) {
+    return refuse("GUARD-PUSH-SSH-IDENTITY-OVERRIDE", "the push names its SSH identity on the command line while GIT_SSH or GIT_SSH_COMMAND is also set: two identities, no unique one.", "Unset GIT_SSH and GIT_SSH_COMMAND for this push, then run the printed push command unchanged (repair: it already carries the recorded identity).");
+  }
+  if (readPublicPushIdentity(binding).enabled) {
+    return refuse("GUARD-PUSH-SSH-IDENTITY-CALIBRATED", "this repository is calibrated for the anonymous-public SSH host alias; a command-line SSH identity would override that path.", "Push with the plain `git push <remote> <source>:refs/heads/<branch>` form; the calibrated SSH host alias selects the identity.");
+  }
+  const home = env.HOME ?? env.USERPROFILE;
+  const recorded = readPushTransport(binding.remote, typeof home === "string" && home !== "" ? { homedirFn: () => home } : {});
+  if (recorded === null || recorded.kind !== "ssh-key" || typeof recorded.reference !== "string") {
+    return refuse("GUARD-PUSH-SSH-IDENTITY-UNRECORDED", "no SSH identity is recorded for this push's remote on this machine (the recorded transport is absent or not an SSH key).", "Record it once with push-init (--transport-kind ssh-key --transport-reference <path to the private key file>), or push with the plain form.");
+  }
+  const expected = sshIdentityCommand(resolveRecordedKeyPath(recorded.reference, binding.projectDir, home));
+  if (expected === null || binding.sshCommand !== expected) {
+    return refuse("GUARD-PUSH-SSH-IDENTITY-MISMATCH", "the SSH identity in the command is not exactly the identity recorded for this push's remote.", "Copy the push command push-init printed unchanged (its pushIdentity field names the recorded form), or record the intended key with push-init first.");
+  }
+  return null;
 }
 
 export function checkAnonymousPublicPush(binding, aSrcCommit, procCtx) {

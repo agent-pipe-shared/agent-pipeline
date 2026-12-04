@@ -575,3 +575,15 @@ test("G24-D3-F1: the shell/candidate path (protectedTestPathShellHit) matches do
   });
   assert.equal(neighbour, null);
 });
+
+// C75 AO (AC-264, PO tile 2026-12-03): the dev-plan shell lane names the directories `mkdir` creates itself (lib/guard/devplan-shell-lane.mjs); the shared extraction does not list `mkdir` as a writer.
+test("C75-AO: a command that only names mkdir beside a protected path it reads is no write (the unparsed fallback does not widen)", () => {
+  for (const command of [
+    "mkdir scratch/x ; rg -n x plugins/pipeline-core/hooks/guard-git.mjs",
+    "echo mkdir ; node --test plugins/pipeline-core/hooks/guard-git.mjs | tail -3",
+    "mkdir scratch/x && node --test plugins/pipeline-core/hooks/guard-git.mjs | tail -3",
+    "rg -n mkdir plugins/pipeline-core/hooks/guard-git.mjs | head -5",
+  ]) {
+    assert.equal(protectedTestPathShellHit({ command, rules: GUARD_RULES, root: "/repo" }), null, command);
+  }
+});

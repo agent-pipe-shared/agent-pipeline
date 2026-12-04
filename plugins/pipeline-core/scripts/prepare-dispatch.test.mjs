@@ -1192,6 +1192,9 @@ test("C70-K critic-round prepare reuses the existing critic preparation unchange
   assert.deepEqual(result.rerun.argv.slice(1, 3), ["critic-round", "prepare"]);
   for (const flag of ["--model-id", "--effort", "--session-label", "--route-id", "--adapter", "--provider"]) assert.ok(result.rerun.argv.includes(flag), `the rerun keeps ${flag}`);
   assert.deepEqual(result.rerun.argv.slice(-4), ["--", "node", "--test", "x.test.mjs"]);
+  // C75-B R-1: the confirmation of a new full round is one of the flags the identical rerun keeps (it was unreachable on a plain round before).
+  const confirmed = runPrepareDispatch(["critic-round", "prepare", ...K_BASE_FLAGS, ...K_CLAUDE, "--confirm-full-round", "--label", "suite", "--", "node", "--test", "x.test.mjs"], { ...noFiles, env: K_ENV.claude, runCommand: steps.runCommand, admitCli: () => assert.fail("no admission before the evidence commit") });
+  assert.ok(confirmed.rerun.argv.includes("--confirm-full-round"), "the rerun keeps --confirm-full-round");
 });
 
 test("C70-K critic-round prepare on Codex: the route defaults come from the existing helper, the agent type is explicit and no message is printed", () => {
@@ -1689,12 +1692,19 @@ test("C73 G5 AG7b: --delta needs its evidence name, input file and check command
   const none = kDelta([...deltaBase, "--delta", ...K_CLAUDE], driverSays({}));
   assert.equal(none.result.stop.code, "PREP-ARGUMENT");
   for (const needed of ["--delta-input", "--label", "check command"]) assert.ok(none.result.stop.reason.includes(needed), `names ${needed}: ${none.result.stop.reason}`);
-  for (const alone of [["--delta-input", "scratch/i.json"], ["--commit"], ["--confirm-full-round"]]) {
+  // C75-B R-1 (last link of the cascade; PO tile 2026-12-02): `--confirm-full-round` is no longer delta-only. A new FULL round after a released round that kept usable returns needs `confirmFullRound: true` in its admit
+  // request (SCF-PARTIAL-ROUND-FULL-REPEAT), and the only route was a hand edit of the scratch request: the flag now writes it. This case used to list the lone flag among the refused ones; the other two still refuse.
+  for (const alone of [["--delta-input", "scratch/i.json"], ["--commit"]]) {
     const refused = kDelta([...deltaBase, ...K_CLAUDE, ...alone], driverSays({}));
     assert.equal(refused.result.stop.code, "PREP-ARGUMENT", alone.join(" "));
     assert.ok(refused.result.stop.reason.includes("--delta"), alone.join(" "));
+    assert.match(refused.result.stop.reason, /--delta --delta-input <path> --label <name>[^\n]*-- <check command>/u, `the refusal names the exact working form: ${refused.result.stop.reason}`);
     assert.deepEqual(refused.steps.calls, [], alone.join(" "));
   }
   assert.deepEqual(none.steps.calls, []);
+  const confirmed = kPrepare([...K_CLAUDE, "--confirm-full-round"]);
+  assert.equal(confirmed.result.status, "ready", JSON.stringify(confirmed.result.stop ?? confirmed.result));
+  assert.equal(confirmed.request().confirmFullRound, true, "the plain round's admit request carries the confirmation, no hand edit");
+  assert.equal(Object.hasOwn(kPrepare(K_CLAUDE).request(), "confirmFullRound"), false, "without the flag the request is unchanged");
   assert.match(PREPARE_DISPATCH_HELP, /critic-round prepare[^\n]*\n[^\n]*--delta --delta-input <path>/u);
 });

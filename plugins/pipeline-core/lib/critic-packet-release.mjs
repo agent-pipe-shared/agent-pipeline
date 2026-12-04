@@ -13,7 +13,7 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdir
 import { join, resolve } from "node:path";
 import { hardenWindowsPrivateDirectory } from "./windows-private-state.mjs";
 import { readAdmittedSplit, readCriticSplitSourceReturns, settleSplitReturns } from "./critic-source-return.mjs";
-import { splitChildUnusable } from "./critic-split.mjs";
+import { splitChildUnusable, supersedeEarlierAttempts } from "./critic-split.mjs";
 
 export const CRITIC_PACKET_RELEASE_AUDIT_SCHEMA = "pipeline.critic-packet-release-audit.v1";
 export const CRITIC_PACKET_RELEASE_RESULT_SCHEMA = "pipeline.critic-packet-release.v1";
@@ -46,7 +46,8 @@ function usableSplitReturns(root, packetId) {
     const admission = JSON.parse(readFileSync(join(dir, "session-admission.json"), "utf8"));
     const split = readAdmittedSplit(dir, admission?.splitSha256);
     if (split === undefined || split === null) return [];
-    return settleSplitReturns(readCriticSplitSourceReturns({ controlRoot: root, packetId }), split)
+    // C75 P R-1: a declared retry replaces its earlier attempt here too, the same order as the merge (settle, then supersede).
+    return supersedeEarlierAttempts(settleSplitReturns(readCriticSplitSourceReturns({ controlRoot: root, packetId }), split)).items
       .filter((record) => /^[a-f0-9]{64}$/u.test(record?.verdictSha256 ?? "") && splitChildUnusable(split, record.entryId, record.verdict) === null)
       .map(({ entryId, verdictSha256, verdict }) => ({ entryId, verdictSha256, pass: verdict.pass, findingCount: verdict.findings.length, severities: verdict.findings.map(({ severity }) => severity) }));
   } catch { return []; }

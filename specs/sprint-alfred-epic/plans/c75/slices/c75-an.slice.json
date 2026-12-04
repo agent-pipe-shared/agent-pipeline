@@ -1,0 +1,42 @@
+{
+  "id": "C75-AN-INSPECT-NAMES-AN-EMPTY-LEGACY-STATE-LEFTOVER-WITH-ITS-ONE-REPAIR",
+  "wave": "c75",
+  "slug": "an-inspect-names-an-empty-legacy-state-leftover-with-its-one-repair",
+  "title": "C75 AN (PO tile 2026-12-03 evening, follow-up of AA): onboarding inspect names an empty legacy State leftover with its one repair",
+  "goal": "PO tile 2026-12-03: an empty legacy State file must also show in the onboarding inspect result, not only through the guard.\n\nC75 AA (in your clone) made an empty or whitespace-only `.claude/pipeline-state.json` beside the neutral authority harmless: lib/project-authority-read.mjs marks it legacyStateLeftover and LEGACY_STATE_BLANK_REPAIR_COMMAND names the repair. The guard prints an advisory. inspect could not show it, because the ready gate (lib/project-onboarding-ready-gate.mjs ~339, READY_WARNING_VALIDATORS) admits only two warning codes. An unknown code on a ready result becomes PORG-INVALID-OBSERVATION, which is the same lockout.\n\nBuild:\n(1) A third admitted ready-gate warning code, `PORG-LEGACY-STATE-EMPTY-LEFTOVER` (or the naming scheme the existing two codes use). Its validator checks that the entry names exactly the legacy path and the exact repair command, and that the file really is blank under root (use isBlankLegacyState).\n(2) The producer that builds the ready observation (lib/project-onboarding-v3-c34-7.mjs ~576 per AA, or wherever the existing two warnings are produced) adds that warning when legacyStateLeftover is set.\n(3) `project-onboarding-v3.mjs inspect` prints it as one advisory line with the repair. The result stays ready, never non-ready.\n(4) Any consumer that enumerates READY_GATE_WARNING_CODES (pins, docs, a skill reference) is updated.\n\nCases (RED first):\n- an empty legacy file beside neutral authority gives ready plus the new warning with the repair;\n- a non-empty legacy file keeps the migration route;\n- a forged warning entry with another path or command is PORG-INVALID-OBSERVATION;\n- no legacy file gives no warning.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-an",
+  "base": "d37859b2cfd0dad32839318503920804eb028bdf",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implement tier: one admitted warning code following two existing ones, one producer line, cases",
+  "write": [
+    "plugins/pipeline-core/lib/project-onboarding-ready-gate.mjs and its test",
+    "the ready-observation producer module (project-onboarding-v3-c34-7.mjs or as found) and its existing test",
+    "any pin, doc or skill reference that enumerates the ready-gate warning codes"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c75-aa-shell-writes-to-the-state-paths-are-refused-and-an-empty-legacy-state-never-locks-the-project.notes.md (read only)",
+    "plugins/pipeline-core/lib/project-onboarding-ready-gate.mjs (~330-360)",
+    "plugins/pipeline-core/lib/project-authority-read.mjs (isBlankLegacyState, LEGACY_STATE_BLANK_REPAIR_COMMAND)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: the whole C75 chain incl. AA-AD, AF-AJ and the coordinator commits.",
+    "Other dispatches run at the same time in their own clones: AE (guard read scope), AI (ADR draft move), AK (audit store setting), AL (session-authority registry), AM (host-commit drift). Do not touch lib/guard/** or their files.",
+    "Every production file stays at or below 1000 lines.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> --test-timeout=120000 <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with the Bash timeout 600000 ms; never edit while a suite runs; never poll background output.",
+    "A node:test suite whose case list grows needs its case-completion row; the coordinator refreshes the rows after integration, so name each new case in the notes.",
+    "The held patch is saved against the clone base with save-patch and the check-root argument scratch/clones/c75b; its check test applies it to scratch/clones/c75b (the chain clone), not to the real HEAD."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-an --test-timeout=120000 plugins/pipeline-core/lib/project-authority.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never turn the warning into a non-ready status or a gate.",
+    "Never admit a warning entry that names another path or another command."
+  ],
+  "stops": [
+    "A needed change lies in a file outside this write scope: name file, line and change in the notes, deliver the rest and hand back outcome succeeded."
+  ],
+  "budgetRationale": "one admitted warning code, one producer, one inspect line, four cases",
+  "estimatedToolCalls": 110
+}

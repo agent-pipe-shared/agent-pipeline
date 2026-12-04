@@ -5,8 +5,11 @@ import { nativeManagedDigest, nativeManagedFault, nativeManagedCurrentOwner, rea
 import { withSessionAuthorityBoundary, refreshSourceOwnedDispatchAuthorityMember, inspectSourceOwnedSessionAuthorityProducerRecord, inspectSourceOwnedSessionAuthorityMemberRecord, healSessionAuthorityDrift } from "./session-authority-registry.mjs";
 import { planSettledPending } from "./settled-pending-plan.mjs";
 import { inspectSignedDescriptorCustodyRepository } from "./worktree-lifecycle.mjs";
-import { mkdirSync, realpathSync, renameSync } from "node:fs";
+import { mkdirSync, realpathSync, renameSync, lstatSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
+import { agyHostGitEnvironment } from "./agy-host-commit-admission.mjs";
+import { isOwnRedEvidencePath } from "./dispatch-briefing-build.mjs";
 import { createAgyFamilyDispatchAuthorityProducerPort } from "./agy-session-dispatch.mjs";
 import { readAgyAuthorityInventory } from "./agy-host-observed-store.mjs";
 import { parseStrictJson } from "./governance-event.mjs";
@@ -15,10 +18,61 @@ import { isMaintenanceDelivery } from "./native-goldfish-host-return.mjs";
 import { maintenanceScopeRefusal } from "./maintenance-delivery.mjs";
 import { sliceQueueLocation, readSliceQueueSource, writeWorkingQueue } from "./slice-queue-location.mjs";
 import { SLICE_QUEUE_MAX_BYTES, checkCancelClass, validateSliceQueue, normalizeScope, scopesOverlap } from "./slice-queue.mjs";
-import { isSafeTaskId } from "./dispatch-record.mjs";
+import { DISPATCH_RECORD_SCHEMA, coveringPath, declaredCommits, declaredPaths, isNoDeliveryOutcome, isSafeTaskId, isTerminalOutcome } from "./dispatch-record.mjs";
 import { fileURLToPath } from "node:url";
 import { ID, INTEGRATED_ASIDE_SUFFIX, NATIVE_TERMINAL_SIBLING_RACES, SHA, SLICE_QUEUE_SCRIPT, cancelClassArg, cancelClassTeaching, createNativeGoldfishAuthorityProducerPort, deliveryBinding, digest, effectiveNativePendingState, exact, integratedAsideDirectory, nativeAuthorityOwner, nativeAuthorityScan, nativeScopeAmendments, orphanReservationRepair, recoverNativeAuthorityOperation, resolveGovernedItemQueue, retryWhileSessionAuthorityLockHeld, writeExclusive } from "./native-goldfish-host-state-part-1.mjs";
-import { agyReservationNamesSlice, governedCheckHandles, itemCheckSnapshot, nativeAuthorityScanCurrent, ownerFault, readNativeReservedItemScopes, readOrchestratorCommitIntegratedSlices, readSettledItemSliceIds, reservationFault, sessionAuthorityRegistryAbsent, writeGovernedQueue } from "./native-goldfish-host-state-part-2.mjs";
+import { agyReservationNamesSlice, governedCheckHandles, itemCheckSnapshot, nativeAuthorityScanCurrent, ownerFault, readNativeReservedItemScopes, readOrchestratorCommitIntegratedSlices, readSettledItemSliceIds, reservationFault, scanOrchestratorCommitIntegration, sessionAuthorityRegistryAbsent, writeGovernedQueue } from "./native-goldfish-host-state-part-2.mjs";
+
+// C75 I (T-S7; draft ADR "a wave status derived from commits may release dependent slices"): when the session-authority registry cannot be read (fault classes c to e),
+// the commit evidence still says which slices landed. A slice counts as integrated from it only when ALL of three conditions hold: (1) its check sources and their dependencies are
+// unchanged between the integrating commit and the candidate (and the working tree), (2) a terminal dispatch record of that dispatch covers every path of the integrating commit,
+// (3) the caller marks the result derived (nativeRegistry "unreadable", the label below). This only reads: no member is released, no integration record is written, no reservation is cleared.
+export const DERIVED_DELIVERY_LABEL='delivered (derived from commits)';
+const deriveGit=(root,args)=>spawnSync('git',['--literal-pathspecs','-C',root,...args],{env:agyHostGitEnvironment(),shell:false,timeout:30000,maxBuffer:16*1024*1024,encoding:'utf8'});
+
+/** Condition 1: every check path and dependency is a blob at the integrating commit, and `git diff --quiet` shows no change from it to the candidate or from the candidate to the working tree. Anything else fails closed. */
+function checkerUnchangedSince({root,integrating,candidate,checks}){
+  if(!Array.isArray(checks)||checks.length===0)return false;
+  const paths=[...new Set(checks.flatMap(check=>[check?.path,...(Array.isArray(check?.dependencies)?check.dependencies:[])]))].sort();
+  if(paths.some(path=>typeof path!=='string'||path===''||path.startsWith('-')||path.startsWith(':')||/[\u0000-\u001f]/u.test(path)))return false;
+  const tree=deriveGit(root,['ls-tree','-z',integrating,'--',...paths]);
+  if(tree.error||tree.status!==0)return false;
+  const blobs=new Set(tree.stdout.split('\0').map(row=>/^\d+ blob [0-9a-f]+\t(.+)$/u.exec(row)?.[1]).filter(Boolean));
+  if(paths.some(path=>!blobs.has(path)))return false;
+  return [[integrating,candidate],[candidate]].every(revisions=>{const diff=deriveGit(root,['diff','--quiet',...revisions,'--',...paths]);return !diff.error&&diff.status===0;});
+}
+
+/** Condition 2: the dispatch record of the slice's dispatch is terminal (and an authored delivery), names this commit when it names any, declares its paths, and covers every path the commit changed. */
+function terminalRecordCoversCommit({root,sliceId,commit}){
+  if(!isSafeTaskId(sliceId))return false;
+  let record;
+  try{
+    const path=join(root,'evidence',`dispatch-record-${sliceId}.json`),entry=lstatSync(path);
+    if(!entry.isFile()||entry.isSymbolicLink()||entry.size<1||entry.size>2*1024*1024)return false;
+    record=JSON.parse(readFileSync(path,'utf8'));
+  }catch{return false;}
+  if(record===null||typeof record!=='object'||Array.isArray(record)||(record.taskId!==undefined&&record.taskId!==sliceId))return false;
+  if(!isTerminalOutcome(record.outcome)||isNoDeliveryOutcome(record.outcome)||(record.outcomeClassification!==undefined&&record.outcomeClassification?.kind!=='authored-commit'))return false;
+  const named=declaredCommits(record),declared=declaredPaths(record);
+  if(declared===null||(named!==null&&!named.some(entry=>{const sha=entry.trim().toLowerCase();return sha.length>=7&&(commit.startsWith(sha)||sha.startsWith(commit));})))return false;
+  const changed=deriveGit(root,['show','--no-renames','--name-only','--format=','-z',commit]);
+  if(changed.error||changed.status!==0)return false;
+  const paths=changed.stdout.split('\0').filter(Boolean);
+  // The one path beyond the record's claim a native host commit may carry is the dispatch's own RED evidence file (the verifier's predicate, never a blanket exemption).
+  const ownEvidence=path=>record.schema===DISPATCH_RECORD_SCHEMA&&record.outcomeClassification?.kind==='authored-commit'&&['claude','codex'].includes(record.runner)&&isOwnRedEvidencePath(path,sliceId)&&!declared.includes(path);
+  const claimed=paths.filter(path=>!ownEvidence(path));
+  return claimed.length>0&&claimed.every(path=>coveringPath(path,declared)!==null);
+}
+
+/** The slices the commit evidence integrates under all of conditions 1 and 2 (only direct evidence: a slice superseded without a commit of its own is not derived). Pure read; never throws a git fault, it fails closed. */
+export function deriveCommitIntegratedSlices({repository,governed}){
+  const root=repository.primaryRoot,candidate=repository.candidate.commit;
+  const scan=scanOrchestratorCommitIntegration({root,candidateCommit:candidate,slices:governed.normalized.slices});
+  return [...scan.commits].filter(([sliceId,commit])=>{
+    const row=governed.normalized.slices.find(item=>item.id===sliceId);
+    return Boolean(row)&&checkerUnchangedSince({root,integrating:commit,candidate,checks:row.delivery?.checks})&&terminalRecordCoversCommit({root,sliceId,commit});
+  }).map(([sliceId])=>sliceId);
+}
 
 /** PF-45: cancels a never-started slice of the governed item queue and releases the slices that wait on it.
  * Never started means no native dispatch state and no unreleased AGY reservation names the slice, and no

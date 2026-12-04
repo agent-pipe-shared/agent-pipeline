@@ -10,7 +10,7 @@ import { openSync } from "node:fs";
 import { registerTestCaseCompletion } from "../lib/test-case-completion.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { DESIGN_COURSE_RETIRED, RETIRED_DESIGN_ROUTE_HINT } from "../lib/retired-design-codes.mjs";
-import { buildDesignCourseProducerAction, executeDesignCourseProducer, inspectDesignCourseSubmission, main, runDesignCourseV2 } from "./design-course-session.mjs";
+import { buildDesignCourseProducerAction, executeDesignCourseProducer, inspectDesignCourseSession, inspectDesignCourseSubmission, main, runDesignCourseV2 } from "./design-course-session.mjs";
 
 export const completionCases = [];
 function test(name, run) { completionCases.push({ id: `K3C${String(completionCases.length + 1).padStart(3, "0")}`, name, run }); }
@@ -45,18 +45,26 @@ test("Advisor command selection stays on the canonical producer for all runners"
   }
 });
 
-test("readiness uses the existing runner producer and requires Codex's host descriptor", () => {
+// QG-04 restatement (C75 Z; AC-264 closest, Spec unchanged; Codex report #268). Intent kept: the readiness stage of the design course names the producer of every runner and the Codex host binding.
+// ADR-0085 retired the two readiness bootstrap scripts, so a producer action naming one was a route to a refusal (a Codex agent ran it and asked it for --help). The readiness stage now answers a
+// typed result naming the live route (`prepare-dispatch.mjs design-review`, the native `readiness-reviewer` child, `design-review-receipt.mjs create`) for every runner, builds no producer and no argv,
+// and needs no Codex descriptor. The advisor stage and its producer are unchanged (K3C001). The retired scripts stay retired and unchanged.
+test("readiness names the live review route for every runner and never a retired producer", () => {
   const common = { ...base, stage: "readiness", readinessDispatchId: "ready-1", receiptPath: "evidence/readiness.json",
     preparationPath: "evidence/preparation.json", queueRevision: 0 };
-  for (const runner of ["claude", "antigravity"]) {
-    assert.match(buildDesignCourseProducerAction({ ...common, runner }).producer,
-      /runner-design-readiness-bootstrap\.mjs$/u);
+  for (const runner of ["claude", "antigravity", "codex"]) {
+    const route = buildDesignCourseProducerAction({ ...common, runner });
+    assert.equal(route.schema, "pipeline.design-course-readiness-route.v1", runner);
+    assert.equal(route.status, "readiness-route-live");
+    assert.equal(route.runner, runner);
+    assert.match(route.route.prepare, /prepare-dispatch\.mjs design-review /u);
+    assert.match(route.route.receipt, /design-review-receipt\.mjs create /u);
+    assert.equal(route.producer, undefined, "no producer script is named");
+    assert.equal(route.argv, undefined);
+    assert.equal(route.mutation, false);
+    assert.equal(route.implementationAuthority, false);
+    assert.doesNotMatch(JSON.stringify(route), /design-readiness-(?:bootstrap|host)/u, runner);
   }
-  assert.throws(() => buildDesignCourseProducerAction({ ...common, runner: "codex" }),
-    (error) => error.code === "DESIGN-COURSE-CODEX-HOST-DESCRIPTOR-REQUIRED");
-  const codex = buildDesignCourseProducerAction({ ...common, runner: "codex", sessionId: "session-1", descriptorSha256: "c".repeat(64) });
-  assert.match(codex.producer, /codex-design-readiness-bootstrap\.mjs$/u);
-  assert.ok(codex.argv.includes("session-1"));
 });
 
 test("native Advisor exception requires hash-matched terminal no-child evidence", () => {
@@ -480,6 +488,40 @@ test("R7-3: a git-ignored preparation path is refused as a bound path", async ()
     assert.deepEqual(gitRequests, [], "the retirement precedes every Git probe, including the bound-path ignore check");
     assert.equal(producerRuns, 0);
     assert.equal(existsSync(join(fixture, ...preparationPath.split("/"))), false);
+  } finally { rmSync(fixture, { recursive: true, force: true }); }
+});
+
+// C75 Z (AC-264 closest, Spec unchanged; Codex report #268): the readiness stage of the session, end to end through the inspection and the executor, never reaches a retired script.
+test("C75 Z: the readiness stage of the session answers the typed live-route result for every runner and offers no action to run", () => {
+  const { fixture, refs, fakeGit } = r73Fixture();
+  try {
+    for (const runner of ["claude", "codex", "antigravity"]) {
+      const result = inspectDesignCourseSession({ root: fixture, pluginRoot, runner, stage: "readiness", featureId: R73_FEATURE,
+        authoringDispatchId: "author-x", outputPrefix: `specs/${R73_FEATURE}/evidence/design-course/${runner}`, sources: refs }, { execFileSync: fakeGit });
+      assert.equal(result.status, "readiness-route-live", runner);
+      assert.equal(result.action, undefined, "nothing to execute: the readiness review is a native child, not a producer script");
+      assert.equal(result.readiness.status, "readiness-route-live");
+      assert.match(result.readiness.route.prepare, /prepare-dispatch\.mjs design-review /u);
+      assert.match(result.readiness.route.receipt, /design-review-receipt\.mjs create /u);
+      assert.equal(result.implementationAuthority, false);
+      assert.equal(result.approvalCountBeforeFinalPackage, 0);
+      assert.doesNotMatch(JSON.stringify(result), /design-readiness-(?:bootstrap|host)/u, runner);
+    }
+  } finally { rmSync(fixture, { recursive: true, force: true }); }
+});
+
+test("C75 Z: a readiness action naming a retired producer is refused by the executor and nothing is spawned", () => {
+  const { fixture, current } = r73Fixture();
+  try {
+    let spawned = 0;
+    for (const [runner, script] of [["claude", "runner-design-readiness-bootstrap.mjs"], ["codex", "codex-design-readiness-bootstrap.mjs"]]) {
+      const legacy = { schema: "pipeline.design-course-producer-action.v1", runner, stage: "readiness", pluginRoot, producer: join(pluginRoot, "scripts", script),
+        executable: process.execPath, argv: [], cwd: fixture, shell: false, mutation: true, requiresConfirmation: true, implementationAuthority: false,
+        expectedCandidate: current, expected: { statuses: ["DESIGN-READINESS-RECEIPT-PUBLISHED"], receiptPath: "evidence/readiness.json", dispatchId: "ready-1" } };
+      assert.throws(() => executeDesignCourseProducer(legacy, { execFileSync: () => fixture, readCandidate: () => current, spawnSync: () => { spawned += 1; return { status: 0, stdout: "{}", stderr: "" }; } }),
+        (error) => error.code === "DESIGN-COURSE-ACTION-INVALID", runner);
+    }
+    assert.equal(spawned, 0);
   } finally { rmSync(fixture, { recursive: true, force: true }); }
 });
 

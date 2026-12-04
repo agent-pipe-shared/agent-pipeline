@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import { applyHeldGitAuthor } from "./held-git-author.mjs";
 import { resolveInitialAnswersState } from "./onboarding-initial-answers-state.mjs";
-import { PROJECT_ONBOARDING_INITIAL_ANSWERS_RECEIPT_SCHEMA } from "./project-onboarding-v3-author-identity.mjs";
+import { PROJECT_ONBOARDING_INITIAL_ANSWERS_RECEIPT_SCHEMA, proposedGitAuthor, withAuthorPrefill } from "./project-onboarding-v3-author-identity.mjs";
 
 function withRepository(run) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "held-author-")));
@@ -59,4 +59,31 @@ test("nothing is invented when no answer is held, and a failing Git never stops 
   assert.deepEqual(applyHeldGitAuthor(root, { initialAnswersReceipt: () => null, readOnboardingIntakeCheckpoint: () => ({ status: "absent" }) }), { status: "nothing-held" });
   assert.equal(local(root, "user.name"), "");
   assert.deepEqual(applyHeldGitAuthor(root, { spawn: () => { throw new Error("no git"); } }), { status: "unavailable" });
+}));
+
+// C75 R-14: the author question is prefilled from `git config` (local first, then global) and is still confirmed by the human; nothing is written.
+test("R-14: the author question carries the configured name and mail as reviewed defaults that need the human's confirmation, and writes nothing", () => withRepository((root) => {
+  const globalFile = join(root, "global-gitconfig");
+  writeFileSync(globalFile, "[user]\n\tname = Global Name\n\temail = global@example.invalid\n");
+  execFileSync("git", ["config", "--local", "user.name", "Local Name"], { cwd: root });
+  const fs = { environment: {}, spawnSync: (cmd, args, options) => spawnSync(cmd, args, { ...options, env: { ...process.env, GIT_CONFIG_GLOBAL: globalFile, GIT_CONFIG_NOSYSTEM: "1" } }) };
+  assert.deepEqual(proposedGitAuthor(root, fs), { name: { value: "Local Name", source: "git-config-local" }, email: { value: "global@example.invalid", source: "git-config-global" } });
+  const action = { kind: "collect-input", inputs: [{ name: "gitAuthorName" }, { name: "gitAuthorEmail" }], mutation: false, requiresConfirmation: false };
+  const asked = withAuthorPrefill(action, root, fs);
+  assert.deepEqual(asked.inputs, action.inputs, "both fields are still asked");
+  assert.deepEqual(asked.reviewedDefaults.gitAuthorName, { value: "Local Name", source: "git-config-local", requiresConfirmation: true });
+  assert.deepEqual(asked.reviewedDefaults.gitAuthorEmail, { value: "global@example.invalid", source: "git-config-global", requiresConfirmation: true });
+  assert.match(asked.guidance ?? "", /confirm/u);
+  assert.equal(asked.mutation, false);
+  assert.equal(local(root, "user.email"), "", "the proposed value is not written to the repository");
+  // Another reviewed default of the action stays; an action that does not ask for the author, or a config that holds nothing, is returned as it is.
+  const withLanguage = withAuthorPrefill({ ...action, reviewedDefaults: { language: { value: "de" } } }, root, fs);
+  assert.equal(withLanguage.reviewedDefaults.language.value, "de");
+  const other = { kind: "collect-input", inputs: [{ name: "goal" }] };
+  assert.equal(withAuthorPrefill(other, root, fs), other);
+  const empty = { environment: {}, spawnSync: () => ({ status: 1, stdout: "" }) };
+  assert.equal(withAuthorPrefill(action, root, empty), action);
+  // A value that is not a single plain line is never proposed.
+  const odd = { environment: {}, spawnSync: () => ({ status: 0, stdout: `${"x".repeat(400)}\n` }) };
+  assert.deepEqual(proposedGitAuthor(root, odd), { name: null, email: null });
 }));

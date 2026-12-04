@@ -269,6 +269,19 @@ try {
     assert.equal(JSON.parse(readFileSync(join(context.base, path), "utf8")).status, "blocked");
   });
 
+  // C75 W: the release shows the run audit manifest's readback against the independent evidence store as a check; the closed, hash-bound record is not changed by it.
+  check("RPC-W the release CLI names the audit manifest readback as a check and shows its verdict, a non-match as an open item", () => {
+    const context = fixture({ consentStatus: "declined" });
+    const idle = JSON.parse(runCli(context, "idle.json").stdout);
+    assert.equal(idle.auditManifestReadback.status, "not-run"); assert.match(idle.auditManifestReadback.repair, /audit-bundle\.mjs export --root .*readback --root /su); assert.match(idle.openItems[0], /^AUDIT-MANIFEST-READBACK-NOT-RUN /u);
+    const other = fixture({ consentStatus: "declined" }); // a second run in the first repository would see the first run's output file as an unclean tree
+    const shown = spawnSync(process.execPath, [CLI_PATH, "--preflight-id", "fixture-preflight", "--base", other.baseCommit, "--consent", "consent.json", "--lifecycle", "lifecycle.json", "--retention-policy", POLICY, "--out", "shown.json", "--root", other.base, "--audit-store", join(externalDir(), "store")], { encoding: "utf8" });
+    assert.equal(shown.status, 0, shown.stderr);
+    const out = JSON.parse(shown.stdout);
+    assert.equal(out.auditManifestReadback.status, "run"); assert.equal(out.auditManifestReadback.verdict, "missing"); assert.match(out.openItems[0], /^AUDIT-MANIFEST-READBACK-MISSING /u);
+    assert.deepEqual([out.status, out.reasons], [idle.status, idle.reasons], "the record's status and reasons do not depend on the readback");
+  });
+
   for (const path of [".", "..", "../escaped-preflight.json"]) {
     check(`RPC-path CLI refuses output boundary ${path}`, () => {
       const result = runCli(fixture({ consentStatus: "declined" }), path);

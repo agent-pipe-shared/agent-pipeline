@@ -1,0 +1,37 @@
+diff --git a/plugins/pipeline-core/scripts/toolchain-preflight.mjs b/plugins/pipeline-core/scripts/toolchain-preflight.mjs
+index 4d9978ece6f86e3bdb90e4d12e35dfdc5d8d82da..b2f65b9227c9820033ec469d1bbf9997d5ce015d 100644
+--- a/plugins/pipeline-core/scripts/toolchain-preflight.mjs
++++ b/plugins/pipeline-core/scripts/toolchain-preflight.mjs
+@@ -65,6 +65,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ 
+ import { loadManifest } from "../lib/manifest.mjs";
++import { resolveSecurityGateMode } from "../lib/security-completeness-gate.mjs";
+ import { resolveAuthorityArtifactPath } from "../lib/project-authority.mjs";
+ import { probeGitleaks } from "./security-readiness/gitleaks-readiness.mjs";
+ import { probeOsvScanner } from "./security-readiness/osv-scanner-readiness.mjs";
+@@ -252,8 +253,9 @@ export const CLOSE_DEFAULT_ENABLED_SCANNERS = Object.freeze(["gitleaks", "osv-sc
+ export function manifestWithCloseScannerDefaults(manifestResult) {
+   if (manifestResult?.status !== "ok" || manifestResult.manifest === null || typeof manifestResult.manifest !== "object") return manifestResult;
+   const manifest = manifestResult.manifest;
+-  // The close's capability plan is active only with a declared security gate (capabilityPlanFacts); without one nothing is filled.
+-  if (manifest.gates?.security === undefined) return manifestResult;
++  // The close's capability plan is active only with a declared security gate whose mode resolves to blocking (capabilityPlanFacts,
++  // resolveSecurityGateMode); otherwise nothing is filled.
++  if (manifest.gates?.security === undefined || resolveSecurityGateMode(manifest) !== "blocking") return manifestResult;
+   const scanners = { ...(manifest.security?.scanners ?? {}) };
+   for (const tool of CLOSE_DEFAULT_ENABLED_SCANNERS) {
+     if (typeof scanners[tool]?.enabled !== "boolean") scanners[tool] = { ...(scanners[tool] ?? {}), enabled: true };
+diff --git a/plugins/pipeline-core/scripts/toolchain-preflight.test.mjs b/plugins/pipeline-core/scripts/toolchain-preflight.test.mjs
+index ce989aa3d442cabd370b103235e6f4b1f5ad4379..6964a730548e1c65a9defb1b7d32471946a9c5db 100644
+--- a/plugins/pipeline-core/scripts/toolchain-preflight.test.mjs
++++ b/plugins/pipeline-core/scripts/toolchain-preflight.test.mjs
+@@ -1000,6 +1000,8 @@ check("J19d: the environment readiness finding of an installed but untrusted sca
+     assert.deepEqual(filled.manifest.security.scanners, { semgrep: { enabled: false, rules_dir: "r" }, gitleaks: { enabled: true }, "osv-scanner": { enabled: true }, trivy: { enabled: true } });
+     const noGate = { status: "ok", manifest: { gates: {} } };
+     assert.equal(toolchainModule.manifestWithCloseScannerDefaults(noGate), noGate, "without a security gate the close plans nothing, so nothing is filled");
++    const advisory = { status: "ok", manifest: { gates: { security: { mode: "advisory" } } } };
++    assert.equal(toolchainModule.manifestWithCloseScannerDefaults(advisory), advisory, "a non-blocking gate plans nothing at the close either");
+     assert.deepEqual(toolchainModule.manifestWithCloseScannerDefaults({ status: "absent", errors: [], warnings: [] }), { status: "absent", errors: [], warnings: [] });
+   });
+ });

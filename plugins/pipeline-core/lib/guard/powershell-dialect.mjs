@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 // Guard module "powershell-dialect" (layer 5), split out of guard-lifecycle-ready.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve, win32 } from "node:path";
 import { pathInside } from "./path-containment.mjs";
 import { classifyPowerShellCmdlets, parseGuardCommand, powerShellPathWord } from "../guard-command-grammar-core.mjs";
@@ -176,7 +176,44 @@ function powerShellRepeatTrim(result, input, root, dependencies) {
   return verdict(2, `${result.stderr.slice(0, start)}The complete admitted PowerShell forms were already printed on an earlier grammar refusal in this context window; reuse one of them, for example the working example above.\n${result.stderr.slice(end)}`);
 }
 
+// C75 E2 (GW-9, greenfield 070_15, Claude on Windows; PO tile "hard stop"). Claude Code offers only the PowerShell tool when it does not detect Git Bash; that lane admits read-only git and a few read-only
+// Pipeline verbs, so design work done there ends at the first commit (30 minutes in, in the measured run). The start preflight cannot see which tools a session has; this lane sees the tool name, so the stop
+// lives here: a Claude PowerShell call on win32 BEFORE the start is ready is refused with the exact repair. Never a dead end: the text names the Bash route for a session that has the tool, and the one setting
+// plus the new session for one that has not. `CLAUDE_CODE_GIT_BASH_PATH` naming an existing file means Claude Code has Bash, so the ordinary lane judges the call.
+export const CLAUDE_BASH_TOOL_MISSING_CODE = "GUARD-CLAUDE-BASH-TOOL-MISSING";
+const CLAUDE_BASH_SETTING = "CLAUDE_CODE_GIT_BASH_PATH";
+function claudeBashCandidates(env, exists) {
+  const candidates = [];
+  for (const directory of String(env.PATH ?? env.Path ?? "").split(win32.delimiter).filter((entry) => entry !== "")) {
+    if (!exists(win32.join(directory, "git.exe"))) continue;
+    candidates.push(win32.join(win32.dirname(directory), "bin", "bash.exe"), win32.join(win32.dirname(win32.dirname(directory)), "bin", "bash.exe"));
+  }
+  for (const base of [env.ProgramFiles, env.ProgramW6432, env["ProgramFiles(x86)"], "C:\\Program Files"]) if (typeof base === "string" && base !== "") candidates.push(win32.join(base, "Git", "bin", "bash.exe"));
+  if (typeof env.LOCALAPPDATA === "string" && env.LOCALAPPDATA !== "") candidates.push(win32.join(env.LOCALAPPDATA, "Programs", "Git", "bin", "bash.exe"));
+  return candidates.filter((candidate, index) => candidates.indexOf(candidate) === index && exists(candidate));
+}
+
+function claudeWithoutBashStop(root, dependencies) {
+  if (dependencies?.runner !== "claude" || (dependencies?.platform ?? process.platform) !== "win32") return null;
+  const env = dependencies?.env ?? process.env;
+  const exists = dependencies?.existsFn ?? existsSync;
+  const safely = (probe) => { try { return probe(); } catch { return false; } };
+  const configured = env[CLAUDE_BASH_SETTING];
+  if (typeof configured === "string" && configured !== "" && safely(() => exists(configured))) return null;
+  if (sessionIsReady(root, dependencies)) return null;
+  const [found] = safely(() => claudeBashCandidates(env, exists)) || [];
+  const path = found ?? "<path of bash.exe of your Git for Windows installation>";
+  return verdict(2, `BLOCKED (guard-lifecycle-ready, plugin pipeline-core): ${CLAUDE_BASH_TOOL_MISSING_CODE}: this Claude session on Windows works through the PowerShell tool before the Pipeline start is ready. `
+    + "A Pipeline session runs through the Bash tool (Git Bash): the PowerShell lane admits only read-only git and a few read-only Pipeline verbs, so design work started here ends at the first commit.\n"
+    + "If this session has a Bash tool, send this same command through it. If it has none, Claude Code did not detect Git Bash; stop here and repair it once, before any design work:\n"
+    + `1. Add this to the Claude settings (user settings.json, or the project's .claude/settings.local.json)${found === undefined ? ", with the path of the bash.exe of your Git for Windows installation (usually <git root>\\bin\\bash.exe)" : ` (bash.exe found on this machine: ${found})`}${typeof configured === "string" && configured !== "" ? `; ${CLAUDE_BASH_SETTING} is set to ${configured}, which does not exist` : ""}:\n`
+    + `   "env": { "${CLAUDE_BASH_SETTING}": ${JSON.stringify(path)} }\n`
+    + "2. Start a new Claude session (or resume this one), then run /pipeline-core:pipeline-start again.\n");
+}
+
 export function powerShellScopeVerdict(input, root, dependencies) {
+  const stop = claudeWithoutBashStop(root, dependencies);
+  if (stop !== null) return stop;
   return powerShellRepeatTrim(powerShellScopeVerdictFull(input, root, dependencies), input, root, dependencies);
 }
 

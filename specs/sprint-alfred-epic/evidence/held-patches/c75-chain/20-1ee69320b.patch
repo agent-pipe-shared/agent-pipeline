@@ -1,0 +1,433 @@
+diff --git a/plugins/pipeline-core/hooks/guard-devplan.test.mjs b/plugins/pipeline-core/hooks/guard-devplan.test.mjs
+index c33105eb78be1aca046fc37df4cfa2fc0acb0d0a..11159ec43f7d5cd963b5604ead632f49a3af50bc 100644
+--- a/plugins/pipeline-core/hooks/guard-devplan.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-devplan.test.mjs
+@@ -1321,6 +1321,57 @@ console.log("PASS  private Advisor transaction and exact final-approval matrix i
+     if (hit?.verdict === "block" && !String(hit.reason).includes("native Read tool")) { pass++; console.log(`PASS  ${id}`); }
+     else { failures.push(`${id}: ${JSON.stringify(hit)?.slice(0, 300)}`); console.log(`FAIL  ${id}`); }
+   }
++  // C75 E2 (greenfield 070_15, R-6 and GW-11). R-6: the read-only forms of the architecture boundary check that the design course prints (`--preview-prd`, the plain check) run in the design
++  // phase; the two writers of the script (`--write-policy`, `--record-contract-bypass-baseline`) and every other spelling stay refused. GW-11: a Pipeline script spelled outside its admitted shapes
++  // (an `inspect` with `--root`, an `approve-plan` with flags it does not take, a doubled-backslash Windows path) is refused as a spelling, never framed as a write, and names the nearest admitted form.
++  {
++    const verifyE2 = (id, ok, detail) => {
++      if (checkFilter !== "" && !id.includes(checkFilter)) return;
++      if (ok) { pass++; console.log(`PASS  ${id}`); } else { failures.push(`${id}: ${detail}`); console.log(`FAIL  ${id}`); }
++    };
++    const ready = { projectDir: dir, requireProjectOnboardingReadyFn: () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }) };
++    const printedBy = (command) => evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command } }, ready);
++    const label = (args) => args.join(" ").replaceAll(dir, "<root>");
++    const boundary = (args) => run("architecture-boundary-check.mjs", args);
++    for (const args of [["--root", dir, "--preview-prd", prd], ["--preview-prd", prd], ["--root", dir, "--preview-prd", prd, "--json"], ["--preview-prd", prd, "--root", dir, "--json"], ["--root", dir, "--json"], ["--root", dir]]) {
++      const hit = devPlanShellRefusalHit(boundary(args), dir);
++      const printed = printedBy(boundary(args));
++      verifyE2(`C75-E2 R-6 the design phase admits the read-only boundary check (${label(args)})`, hit === null && printed.exitCode === ALLOW && !String(printed.stderr).includes("GUARD-DEVPLAN"), `${JSON.stringify(hit)?.slice(0, 200)} / exit ${printed.exitCode}: ${String(printed.stderr).slice(0, 160)}`);
++    }
++    for (const args of [["--root", dir, "--write-policy"], ["--write-policy"], ["--root", dir, "--record-contract-bypass-baseline"], ["--preview-prd", prd, "--write-policy"], ["--root", join(dir, "foreign"), "--preview-prd", prd],
++      ["--preview-prd", "../outside.md"], ["--preview-prd", join(dir, prd)], ["--preview-prd", "specs/feature/prd.txt"], ["--preview-prd"], ["--json", "--json"], ["--root", dir, "extra"], ["--root", dir, "--preview-prd", prd, "--root", dir]]) {
++      const hit = devPlanShellRefusalHit(boundary(args), dir);
++      const printed = printedBy(boundary(args));
++      verifyE2(`C75-E2 R-6 the design phase still refuses the boundary check spelling (${label(args)})`, hit?.verdict === "block" && printed.exitCode === BLOCK && String(printed.stderr).includes("GUARD-DEVPLAN-SHELL"), `${JSON.stringify(hit)?.slice(0, 200)} / exit ${printed.exitCode}`);
++    }
++    const stateRun = (args) => run("pipeline-state.mjs", args);
++    const notAWrite = (text) => !/shell write to a dev-plan-gated path|Why: implementation is written only once/u.test(text) && !/emit-signature-digest|authorize-by-signature/u.test(text);
++    {
++      const printed = printedBy(stateRun(["inspect", "--root", dir]));
++      const text = String(printed.stderr);
++      verifyE2("C75-E2 GW-11 `pipeline-state.mjs inspect --root <dir>` is refused as a spelling and names `inspect` with no argument",
++        printed.exitCode === BLOCK && text.includes("GUARD-DEVPLAN-SHELL") && text.includes("not one of the admitted shapes") && /inspect` takes no argument/u.test(text) && /pipeline-state\.mjs inspect`/u.test(text) && notAWrite(text), text.slice(0, 400));
++    }
++    {
++      const printed = printedBy(stateRun(["approve-plan", "--by", "po", "--proof", "scratch/proof.json"]));
++      const text = String(printed.stderr);
++      verifyE2("C75-E2 GW-11 `approve-plan --by <name> --proof <file>` is refused as a spelling and names the admitted flags",
++        printed.exitCode === BLOCK && text.includes("not one of the admitted shapes") && text.includes("takes no --proof") && text.includes("approve-plan --by <name>") && text.includes("--design-approval-request scratch/design-approval-request-<64 hex>.json") && notAWrite(text), text.slice(0, 400));
++    }
++    {
++      const winRoot = "D:\\proj\\app";
++      const doubled = 'node "D:\\\\proj\\\\plug\\\\scripts\\\\pipeline-state.mjs" inspect --root "D:\\\\proj\\\\app"';
++      const hit = devPlanShellRefusalHit(doubled, winRoot, { platform: "win32", devPlanGateVerdictFn: () => ({ verdict: "block", reason: 'Feature "f" lifecycle is "draft".\nFile: .pipeline-opaque-execution', lifecycleStatus: "draft" }) });
++      const text = String(hit?.helpHint ?? "");
++      verifyE2("C75-E2 GW-11 a doubled-backslash Windows path is refused as a spelling and names the single-quoted and forward-slash spellings",
++        hit?.verdict === "block" && hit.lane === "opaque-script-execution" && /not one of the admitted shapes/u.test(text) && text.includes("'D:\\dir\\file'") && text.includes("D:/dir/file") && notAWrite(text), JSON.stringify(hit)?.slice(0, 400));
++    }
++    {
++      // The ordinary refusal of a real write keeps its framing: a Pipeline script this table does not know is still reported as before.
++      const hit = devPlanShellRefusalHit(`node ${join(dir, "..", "outside-script.mjs")}`, dir);
++      verifyE2("C75-E2 GW-11 a script outside the project keeps the unchanged refusal (no spelling hint)", hit?.verdict === "block" && hit.helpHint === undefined, JSON.stringify(hit)?.slice(0, 300));
++    }
++  }
+ }
+ 
+ // ---- C71-G (ADR-0119 addendum 2026-11-29, AC-264): the admitted `node scratch/<name>.mjs` is read before it runs and refused when it writes outside scratch/ ----
+diff --git a/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs b/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
+index 1f02c1f79c1204baf13096aa5fa0a34cea8d5a6a..99e9f2e60c56964bb462dbe7c3bf02ddc68697f5 100644
+--- a/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
++++ b/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
+@@ -12,7 +12,9 @@ import { DEVPLAN_SHELL_DENIAL_CODE, NO_ACTIVE_FEATURE_ADVISORY_CODE, devPlanGate
+ import { extractShellWriteTargets } from "../protected-test-paths.mjs";
+ import { classifyPowerShellCmdlets, parseGuardCommand } from "../guard-command-grammar-core.mjs";
+ import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, PIPELINE_STATE_SCRIPT, PLUGIN_ROOT, SETTINGS_ALLOWLIST_MERGE_SCRIPT } from "./constants.mjs";
+-import { isReadOnlyDiagnosticCommand, simpleWords } from "./shell-grammar.mjs";
++import { fileURLToPath } from "node:url";
++import { relativeUnderRoot } from "../path-spelling.mjs";
++import { isReadOnlyDiagnosticCommand, matchFlagSpec, simpleWords } from "./shell-grammar.mjs";
+ import { verdict } from "./verdict.mjs";
+ import { SCRATCH_SCRIPT_PRODUCT_WRITE_CODE, SCRATCH_SCRIPT_WRITE_LANE, UNRESOLVED_WRITE_PLACEHOLDER, scratchScriptReadRefusal, scratchScriptWriteOutcome } from "./scratch-script-write-scan.mjs";
+ import { resolveSanctionedScriptInvocation } from "./sanctioned-args-scripts.mjs";
+@@ -71,7 +73,7 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
+     const targets = [...cmdletTargets, ...(toolName === "PowerShell"
+       ? powerShellDevPlanWriteTargets(command, root, extracted)
+       : extracted)];
+-    const words = toolName === "Bash" ? simpleWords(command, root) : null;
++    const words = toolName === "Bash" ? simpleWords(command, root, { platform: dependencies.platform ?? process.platform }) : null;
+     // C73 S1: restoring committed bytes and removing scratch files write no product code the repository does not already hold; both are admitted in every lifecycle state.
+     if (words !== null && (isRestoreToCommittedBytes(words, root) || isScratchRemoval(words, root))) return null;
+     const observedOnboarding = toolName === "Bash"
+@@ -122,6 +124,8 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
+     if (artifactPublication !== null) targets.push({
+       candidate: artifactPublication.outputPath, lane: "bound-artifact-publication",
+     });
++    // C75 E2 (R-6): the read-only forms of the boundary check the design course prints (`--preview-prd`, the plain check) run in the design phase.
++    const boundaryCheckRead = invocation !== null && isBoundaryCheckReadOnlyRun(invocation, root, dependencies);
+     const ownedVerification = toolName === "Bash"
+       && (isSourceOwnedContinuityVerificationCommand(command, root, dependencies)
+         || isSourceOwnedOwningVerificationControllerCommand(command, root, dependencies));
+@@ -145,7 +149,7 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
+       targets.push(...scratchWrite.targets);
+     }
+     if (words !== null && !draftScratchScript
+-      && !ownedVerification
++      && !ownedVerification && !boundaryCheckRead
+       && !(invocation !== null && isSanctionedLifecycleCommand(command, root, lifecycleOptions))
+       && artifactPublication === null
+       && !observedReadOnlyOnboardingPlanner
+@@ -237,7 +241,8 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
+         const reason = typeof named === "string"
+           ? `${named}${note === null ? "" : `\n${note}`}${inlineRoute}${absoluteNode ? "\nUse the bare `node` (not an absolute path to it): `node scratch/<name>.mjs` is the admitted draft-phase scratch-script shape." : ""}${isDispatchBriefingDraftCall ? "\nDo NOT request a PO override for `dispatch-briefing.mjs` in draft: for a design review (`readiness-reviewer`), run `node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <repo> --feature <id> --prd <prd> --spec <spec>` (admitted in draft without an override; auto-fills `Ruleset-SHA`) or use the 7-character suffix of the preflight `version` as `Ruleset-SHA:`." : ""}`
+           : named;
+-        const helpHint = lane === "opaque-script-execution" && toolName === "Bash" ? scriptHelpRefusalHint(command, root, lifecycleOptions) : null;
++        // C75 E2 (GW-11): a spelling outside the admitted shapes of a Pipeline script is no write; it is answered as a spelling (no signature is offered), with the nearest admitted form.
++        const helpHint = lane === "opaque-script-execution" && toolName === "Bash" ? (scriptHelpRefusalHint(command, root, lifecycleOptions) ?? scriptSpellingHint(words, invocation, root)) : null;
+         return { ...result, ...(reason === undefined ? {} : { reason }), candidate, lane, ...(helpHint === null ? {} : { helpHint }) };
+       }
+       // D117 / BI: the first advisory is remembered, a later block still wins, and one command yields ONE advisory.
+@@ -261,6 +266,48 @@ function pipelineScriptName(word) {
+   return null;
+ }
+ 
++// C75 E2 (R-6, greenfield 070_15): `architecture-boundary-check.mjs` is read-only except for its two writers (`--write-policy`, `--record-contract-bypass-baseline`). The design course and happy-path.md
++// print `--preview-prd <repo-relative PRD>` (before the PO signs the design) and the plain check; they ran into the opaque-script refusal. Exactly the script of THIS plugin and exactly
++// `[--root <this root>] [--json] [--preview-prd <repo-relative .md>]`, each at most once, any order: no other flag (the writers stay refused), no other root, no absolute or `..` PRD path.
++const PLUGIN_SCRIPTS_DIR = join(PLUGIN_ROOT, "scripts");
++const BOUNDARY_PRD_PATH = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\.md$/u;
++function isBoundaryCheckReadOnlyRun(invocation, root, options = {}) {
++  const name = relativeUnderRoot(invocation.script, PLUGIN_SCRIPTS_DIR, { platform: options.platform ?? process.platform, lstatFn: options.lstatFn });
++  if (name !== "architecture-boundary-check.mjs") return false;
++  return matchFlagSpec(invocation.args, {
++    optional: { "--json": true },
++    optionalValue: { "--root": (value) => value === root, "--preview-prd": (value) => BOUNDARY_PRD_PATH.test(value ?? "") && !value.split("/").includes("..") },
++  });
++}
++
++// C75 E2 (GW-11, greenfield 070_15): a Pipeline script run in a spelling that is not one of the closed shapes this gate admits (a doubled-backslash Windows path, `inspect --root <dir>`, flags `approve-plan` does not take) was
++// framed as "a shell write to a dev-plan-gated path". It is a spelling problem: say so, print the nearest admitted form, and offer no signature (the repair is a respelling). Null for every other command.
++const NOT_ADMITTED_SPELLING = "this spelling is not one of the admitted shapes; it is refused as a spelling, not recognised as a write, and no signature is involved";
++const APPROVE_PLAN_FLAGS = new Set(["--by", "--design-approval-request", "--design-workflow-approval-request", "--bootstrap-acknowledgement-receipt", "--mini-plan-approval-request"]);
++function scriptSpellingHint(words, invocation, root) {
++  if (!Array.isArray(words)) return null;
++  // The tokenizer keeps both backslashes of a double-quoted Windows path (the printed `"X:\\dir\\x.mjs"` of a JSON-quoting renderer), so the path no longer names the script or root it means.
++  // Only the script operand and a word that names the root once collapsed count: any other argument holding such a text is not this mistake and keeps its refusal.
++  if (words.some((word, index) => /[A-Za-z]:\\\\/u.test(String(word)) && (index === 1 || String(word).replaceAll("\\\\", "\\") === root))) {
++    return `a Windows path in this command is written with doubled backslashes, which this guard reads literally, so it names neither the script nor the root it means: ${NOT_ADMITTED_SPELLING}. `
++      + "Write each path once, in single quotes with single backslashes ('D:\\dir\\file') or with forward slashes (D:/dir/file).";
++  }
++  if (invocation?.script !== PIPELINE_STATE_SCRIPT) return null;
++  const [verb, ...rest] = invocation.args;
++  if (verb === "inspect" && rest.length > 0) {
++    return `\`pipeline-state.mjs inspect\` takes no argument (it reads the project from the current directory; \`${rest[0]}\` is not one of its flags): ${NOT_ADMITTED_SPELLING}. `
++      + "The admitted form, run from the project root: `node <plugin-root>/scripts/pipeline-state.mjs inspect`.";
++  }
++  if (verb === "approve-plan") {
++    const unknown = rest.filter((word) => word.startsWith("--") && !APPROVE_PLAN_FLAGS.has(word));
++    return `\`approve-plan\` ${unknown.length > 0 ? `takes no ${unknown.join(", ")} (the PO proof is read by the writer from the request, never given as a flag)` : "was given arguments it does not accept in this combination"}: ${NOT_ADMITTED_SPELLING}. `
++      + "The admitted forms: `approve-plan --by <name>`; `approve-plan [--by <name>] --design-approval-request scratch/design-approval-request-<64 hex>.json` (the request file the plan inspection names, an existing file); "
++      + "`approve-plan --by <name> --design-workflow-approval-request scratch/design-workflow-approval-request-<64 hex>.json`; "
++      + "`approve-plan --bootstrap-acknowledgement-receipt scratch/bootstrap-plan-acknowledgement-receipt-<64 hex>.json`; `approve-plan --mini-plan-approval-request scratch/mini-plan-approval-request-<64 hex>.json`.";
++  }
++  return null;
++}
++
+ function isNodeInterpreterWord(word) {
+   if (word === "node") return true;
+   return typeof word === "string" && isAbsolute(word) && ["node", "node.exe"].includes(basename(word).toLowerCase());
+diff --git a/plugins/pipeline-core/lib/guard/powershell-dialect.mjs b/plugins/pipeline-core/lib/guard/powershell-dialect.mjs
+index 38304b5a1ed6227b1f94086d9d6cad1b42904903..96f1a04d19a69668842ffa6c4f4e22c129a5a98d 100644
+--- a/plugins/pipeline-core/lib/guard/powershell-dialect.mjs
++++ b/plugins/pipeline-core/lib/guard/powershell-dialect.mjs
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: SUL-1.0
+ // Guard module "powershell-dialect" (layer 5), split out of guard-lifecycle-ready.mjs; declarations moved verbatim (s2-guard-split-plan.md).
+ 
+-import { realpathSync } from "node:fs";
++import { existsSync, realpathSync } from "node:fs";
+ import { basename, dirname, join, resolve, win32 } from "node:path";
+ import { pathInside } from "./path-containment.mjs";
+ import { classifyPowerShellCmdlets, parseGuardCommand, powerShellPathWord } from "../guard-command-grammar-core.mjs";
+@@ -176,7 +176,44 @@ function powerShellRepeatTrim(result, input, root, dependencies) {
+   return verdict(2, `${result.stderr.slice(0, start)}The complete admitted PowerShell forms were already printed on an earlier grammar refusal in this context window; reuse one of them, for example the working example above.\n${result.stderr.slice(end)}`);
+ }
+ 
++// C75 E2 (GW-9, greenfield 070_15, Claude on Windows; PO tile "hard stop"). Claude Code offers only the PowerShell tool when it does not detect Git Bash; that lane admits read-only git and a few read-only
++// Pipeline verbs, so design work done there ends at the first commit (30 minutes in, in the measured run). The start preflight cannot see which tools a session has; this lane sees the tool name, so the stop
++// lives here: a Claude PowerShell call on win32 BEFORE the start is ready is refused with the exact repair. Never a dead end: the text names the Bash route for a session that has the tool, and the one setting
++// plus the new session for one that has not. `CLAUDE_CODE_GIT_BASH_PATH` naming an existing file means Claude Code has Bash, so the ordinary lane judges the call.
++export const CLAUDE_BASH_TOOL_MISSING_CODE = "GUARD-CLAUDE-BASH-TOOL-MISSING";
++const CLAUDE_BASH_SETTING = "CLAUDE_CODE_GIT_BASH_PATH";
++function claudeBashCandidates(env, exists) {
++  const candidates = [];
++  for (const directory of String(env.PATH ?? env.Path ?? "").split(win32.delimiter).filter((entry) => entry !== "")) {
++    if (!exists(win32.join(directory, "git.exe"))) continue;
++    candidates.push(win32.join(win32.dirname(directory), "bin", "bash.exe"), win32.join(win32.dirname(win32.dirname(directory)), "bin", "bash.exe"));
++  }
++  for (const base of [env.ProgramFiles, env.ProgramW6432, env["ProgramFiles(x86)"], "C:\\Program Files"]) if (typeof base === "string" && base !== "") candidates.push(win32.join(base, "Git", "bin", "bash.exe"));
++  if (typeof env.LOCALAPPDATA === "string" && env.LOCALAPPDATA !== "") candidates.push(win32.join(env.LOCALAPPDATA, "Programs", "Git", "bin", "bash.exe"));
++  return candidates.filter((candidate, index) => candidates.indexOf(candidate) === index && exists(candidate));
++}
++
++function claudeWithoutBashStop(root, dependencies) {
++  if (dependencies?.runner !== "claude" || (dependencies?.platform ?? process.platform) !== "win32") return null;
++  const env = dependencies?.env ?? process.env;
++  const exists = dependencies?.existsFn ?? existsSync;
++  const safely = (probe) => { try { return probe(); } catch { return false; } };
++  const configured = env[CLAUDE_BASH_SETTING];
++  if (typeof configured === "string" && configured !== "" && safely(() => exists(configured))) return null;
++  if (sessionIsReady(root, dependencies)) return null;
++  const [found] = safely(() => claudeBashCandidates(env, exists)) || [];
++  const path = found ?? "<path of bash.exe of your Git for Windows installation>";
++  return verdict(2, `BLOCKED (guard-lifecycle-ready, plugin pipeline-core): ${CLAUDE_BASH_TOOL_MISSING_CODE}: this Claude session on Windows works through the PowerShell tool before the Pipeline start is ready. `
++    + "A Pipeline session runs through the Bash tool (Git Bash): the PowerShell lane admits only read-only git and a few read-only Pipeline verbs, so design work started here ends at the first commit.\n"
++    + "If this session has a Bash tool, send this same command through it. If it has none, Claude Code did not detect Git Bash; stop here and repair it once, before any design work:\n"
++    + `1. Add this to the Claude settings (user settings.json, or the project's .claude/settings.local.json)${found === undefined ? ", with the path of the bash.exe of your Git for Windows installation (usually <git root>\\bin\\bash.exe)" : ` (bash.exe found on this machine: ${found})`}${typeof configured === "string" && configured !== "" ? `; ${CLAUDE_BASH_SETTING} is set to ${configured}, which does not exist` : ""}:\n`
++    + `   "env": { "${CLAUDE_BASH_SETTING}": ${JSON.stringify(path)} }\n`
++    + "2. Start a new Claude session (or resume this one), then run /pipeline-core:pipeline-start again.\n");
++}
++
+ export function powerShellScopeVerdict(input, root, dependencies) {
++  const stop = claudeWithoutBashStop(root, dependencies);
++  if (stop !== null) return stop;
+   return powerShellRepeatTrim(powerShellScopeVerdictFull(input, root, dependencies), input, root, dependencies);
+ }
+ 
+diff --git a/plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs b/plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs
+index e26c7ec1e6f74c748f650ffb6d50cfcfb25eab4e..d3f74f999584a70621f4421205d166bb43988b6c 100644
+--- a/plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs
++++ b/plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs
+@@ -389,6 +389,45 @@ function missingOperandForm(stages, root) {
+   return { cause: `the path "${operand}" does not exist, and a pipeline over a missing path is not admitted; read it on its own (that is admitted, and reports the missing file): \`${form}\``, form, actions: [actionOf(stages[0])] };
+ }
+ 
++// C75 E2 R-12 (greenfield 070_15, Antigravity): `wc -l <dir>/*.js` is a shell wildcard in a project path. This guard expands no wildcard, so the whole command is refused although its flags are
++// admitted, and the generic "a flag, a repeated option or a spelling" text named nothing. The intent of a wildcard is "these files": list them with `rg --files <dir>` (narrowed with a second `rg` when
++// the wildcard has a name pattern), then read the explicit paths. A form is printed only after the grammar itself admitted exactly that string; the wildcard command stays refused.
++const GLOB_READERS = new Set(["wc", "cat", "head", "tail", "stat", "file", "ls", "rg", "grep"]);
++const GLOB_CHARACTER = /[*?[]/u;
++function globNameRegex(segment) {
++  if (typeof segment !== "string" || segment === "" || segment.includes("[") || !GLOB_CHARACTER.test(segment)) return null;
++  const literal = (text) => text.replace(/[.+^${}()|\\]/gu, "\\$&");
++  if (/^\*[^*?[]+$/u.test(segment)) return `${literal(segment.slice(1))}$`; // `*.js` is the names that end in `.js`
++  return `(^|/)${segment.split("").map((char) => (char === "*" ? ".*" : char === "?" ? "." : literal(char))).join("")}$`;
++}
++function globOperandDiagnosis(command, root, extraRoots) {
++  let parsed;
++  try { parsed = parseGuardCommand(command, root, { platform: "linux" }); } catch { return null; }
++  if (parsed?.parseStatus !== "accepted" || parsed.segments.length !== 1 || parsed.operators.length !== 0 || parsed.redirects.length !== 0) return null;
++  const { executable, argv } = parsed.segments[0];
++  const name = basename(String(executable));
++  if (!GLOB_READERS.has(name) || isReadOnlyDiagnosticCommand(command, root, extraRoots)) return null;
++  const operands = name === "rg" || name === "grep" ? qp4ReadTargetOperands(name, argv) : argv.filter((word) => !word.startsWith("-"));
++  const glob = operands.find((word) => typeof word === "string" && GLOB_CHARACTER.test(word));
++  if (glob === undefined) return null;
++  const segments = glob.split("/");
++  const at = segments.findIndex((segment) => GLOB_CHARACTER.test(segment));
++  const directory = at === 0 ? "." : segments.slice(0, at).join("/") || "/";
++  const candidate = rawReadCandidatePath(directory, root);
++  if (candidate === null || !pathInside(resolve(root), resolve(candidate))) return null;
++  const regex = at === segments.length - 1 ? globNameRegex(segments[at]) : null;
++  const listing = `rg --files ${shellWord(directory)}`;
++  const narrowed = regex === null ? null : `${listing} | rg ${quote(regex)}`;
++  const form = [narrowed, listing].find((text) => text !== null && isReadOnlyDiagnosticCommand(text, root, extraRoots));
++  if (form === undefined) return null;
++  const stage = readerStages(listing, root)?.[0];
++  return {
++    cause: `the operand "${glob}" is a shell wildcard, and wildcards are not expanded here, so ${name} is refused as a whole although its flags are admitted; `
++      + `list the files with \`${form}\`${form === listing ? "" : " (run the first stage on its own, then filter the output with the second)"} and read the explicit paths it shows`,
++    form, actions: stage === undefined ? [] : [actionOf(stage)],
++  };
++}
++
+ /**
+  * C71 K: for a refused read built only from reader commands (one command or a `|` pipeline of up to three, no redirect), the cause the refusal can state truthfully and the one admitted
+  * form of the same read, as text and as the single action `retryActions` carries (the first stage for a pipeline: an action is one command). Null whenever nothing can be proven.
+@@ -396,6 +435,8 @@ function missingOperandForm(stages, root) {
+  */
+ export function refusedReadDiagnosis(command, root, extraRoots = []) {
+   if (typeof command !== "string" || command.trim() === "") return null;
++  const globbed = globOperandDiagnosis(command, root, extraRoots);
++  if (globbed !== null) return globbed;
+   const stages = readerStages(command, root);
+   if (stages === null || isReadOnlyDiagnosticCommand(command, root, extraRoots)) return null;
+   const last = stages[stages.length - 1];
+diff --git a/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs b/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
+index 35b574a9d389ecde7d2dedb6a43c2cea899b3821..10a3031849533037df2ec8885919d5466f8bfcf6 100644
+--- a/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
++++ b/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
+@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
+ import { firstUnadmittedFlag, firstUnadmittedGlobValue, flagSpellingHint, GLOB_FORM_HINT, clusterSpellingHint, lsListingHint, repeatedFlagHint } from "./read-command-diagnosis.mjs";
+ import * as diagnosis from "./read-command-diagnosis.mjs";
+ import { isReadOnlyDiagnosticCommand } from "./shell-grammar.mjs";
++import { missingProjectTargetDenialText } from "./read-scope.mjs";
+ 
+ const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
+ 
+@@ -708,6 +709,42 @@ test("RCD33 (C72b R2): a glob read under the plugin root says globs are not expa
+   }
+ });
+ 
++// C75 E2 R-12 (greenfield 070_15, Antigravity): `wc -l <dir>/*.js` (a shell glob in a project path) was refused with the generic "a flag, a repeated option or a spelling" text. The refusal stays (globs are
++// not expanded here) but names the glob as the cause and the one admitted form of the same intent: list the files, then read the explicit paths.
++test("RCD43 (C75 E2 R-12): a glob operand in a project read is named as the cause with the admitted listing form, in text and in retryActions, and the command stays refused", async (t) => {
++  const project = governedProject(t, { "docs/a.md": "needle\n", "src/b.md": "needle\n", "lib/c.md": "needle\n", "README.md": "needle\n" });
++  for (const [command, listing] of [["wc -l docs/*.md", "rg --files docs"], ["cat src/*.md", "rg --files src"], ["head -n 5 lib/c?.md", "rg --files lib"], ["rg -n needle docs/*.md", "rg --files docs"], ["wc -l *.md", "rg --files ."]]) {
++    const refused = await guardVerdict(project, "Bash", command);
++    const text = String(refused.stderr);
++    assert.equal(refused.exitCode, 2, `${command}: stays refused`);
++    assert.match(text, /GUARD-READ-COMMAND-UNSUPPORTED/u, command);
++    assert.match(text, /shell wildcard/u, `${command}: the glob is named as the cause`);
++    assert.match(text, /not expanded/u, command);
++    assert.ok(text.includes(listing), `${command}: names ${listing}`);
++    const [action] = retryActionsOf(refused.stderr);
++    assert.ok(action && `${action.executable} ${action.argv.join(" ")}` === listing, `${command}: the one typed action is the listing`);
++    assert.equal((await guardVerdict(project, "Bash", listing)).exitCode, 0, `${command}: the listing form is admitted`);
++  }
++  assert.equal((await guardVerdict(project, "Bash", "rg --files docs | rg '\\.md$'")).exitCode, 0, "the narrowed listing the text prints is admitted");
++  // A pattern that holds a wildcard is no glob operand, a quoted literal path is not rewritten, and an admitted command is never diagnosed.
++  for (const admitted of ["rg -n 'a*b' docs", "cat docs/a.md", "wc -l docs/a.md"]) {
++    assert.equal((await guardVerdict(project, "Bash", admitted)).exitCode, 0, admitted);
++    assert.equal(diagnosis.refusedReadDiagnosis(admitted, project), null, `${admitted}: nothing is diagnosed`);
++  }
++  // A glob that leaves the project is no in-project glob: it keeps the outside-root refusal.
++  assert.match(String((await guardVerdict(project, "Bash", "wc -l /etc/*.conf")).stderr), /GUARD-READ-SCOPE-OUTSIDE-ROOT/u);
++});
++
++// C75 E2 R-20 (greenfield 070_15, Codex): a read of a target that does not exist yet was answered "check the spelling or create it first", which is no instruction for a READ. The text now says the read can
++// follow the step that creates the file. The outside-root refusal already names the native Read tool for one exact file elsewhere (RCD12) and the missing plugin file names the listing (RCD33).
++test("RCD44 (C75 E2 R-20): the missing-project-target refusal says a read can follow the step that creates the file, and no longer tells the reader to create it", () => {
++  const text = missingProjectTargetDenialText("docs/not-yet-written.md", join(root, "scratch", "no-such-project"));
++  assert.match(text, /GUARD-READ-TARGET-MISSING/u);
++  assert.match(text, /if a step you have not run yet creates it, read it after that step/u);
++  assert.match(text, /otherwise check the spelling/u);
++  assert.doesNotMatch(text, /create it first/u);
++});
++
+ // C73 S2 (AC-264 closest criterion; greenfield 070_15, Claude F-2/P-A, 13 transcript passes). One case per form the three runners reached for. Every verdict below is measured through the
+ // real guard (evaluateLifecycleReadyGuard) in two lifecycle states: BOUND (a ready gate) and UNBOUND (the consent-given marker only, no ready gate, i.e. before the bind).
+ const C73_PLUGIN_ROOT = realpathSync(join(dirname(fileURLToPath(import.meta.url)), "..", ".."));
+diff --git a/plugins/pipeline-core/lib/guard/read-scope.mjs b/plugins/pipeline-core/lib/guard/read-scope.mjs
+index ed6dceb7e6c4cd72cede443cae65b3d44184c35b..c20877c6e0de3d724d45ef38e397d7e3177c1d9f 100644
+--- a/plugins/pipeline-core/lib/guard/read-scope.mjs
++++ b/plugins/pipeline-core/lib/guard/read-scope.mjs
+@@ -812,7 +812,7 @@ export function missingProjectTargetDenialText(raw, root, pluginRoots = BOUNDED_
+   return "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-READ-TARGET-MISSING: the target does not exist inside the project (nothing to read at that path); "
+     + (copy
+       ? `this project has no copy, but the Pipeline plugin ships this file: read ${copy} (a canon pointer such as templates/prompts/... means the plugin copy when the project has none).\n`
+-      : "check the spelling or create it first.\n");
++      : "if a step you have not run yet creates it, read it after that step; otherwise check the spelling.\n");
+ }
+ 
+ /**
+diff --git a/plugins/pipeline-core/lib/pins/missing-canon-pointer-names-the-plugin-copy.test.mjs b/plugins/pipeline-core/lib/pins/missing-canon-pointer-names-the-plugin-copy.test.mjs
+index 31fa4e843192ac144c80aee558646f898a3be4d1..da91e5dbd0468dbb55c90538674fb9faf223ce42 100644
+--- a/plugins/pipeline-core/lib/pins/missing-canon-pointer-names-the-plugin-copy.test.mjs
++++ b/plugins/pipeline-core/lib/pins/missing-canon-pointer-names-the-plugin-copy.test.mjs
+@@ -45,8 +45,9 @@ test("anything the plugin does not ship keeps the previous text", () => fixture(
+     join(project, "..", "plugin", "templates", "prompts", "agent-obligations.md"), // outside the project
+   ]) {
+     assert.equal(pluginCopyOfMissingProjectPath(raw, project, [plugin]), null, raw);
++    // C75 E2 (R-20) restated (QG-04): the old closing sentence "check the spelling or create it first" told a READ to create the file; it now says the read can follow the step that creates it.
+     assert.equal(missingProjectTargetDenialText(raw, project, [plugin]),
+-      "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-READ-TARGET-MISSING: the target does not exist inside the project (nothing to read at that path); check the spelling or create it first.\n", raw);
++      "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-READ-TARGET-MISSING: the target does not exist inside the project (nothing to read at that path); if a step you have not run yet creates it, read it after that step; otherwise check the spelling.\n", raw);
+   }
+ }));
+ 
+diff --git a/plugins/pipeline-core/lib/powershell-bash-guard-parity.test.mjs b/plugins/pipeline-core/lib/powershell-bash-guard-parity.test.mjs
+index a95217b8193517cf2ac8cda58a3215640d98a905..b2fdf5d012685e964e3451341c9f7293943333d5 100644
+--- a/plugins/pipeline-core/lib/powershell-bash-guard-parity.test.mjs
++++ b/plugins/pipeline-core/lib/powershell-bash-guard-parity.test.mjs
+@@ -202,3 +202,45 @@ test("a native read of a project directory that is not a protected root states w
+   assert.match(refused.stderr, /Protected roots:/u, refused.stderr);
+   assert.match(refused.stderr, /Get-Content docs\/a\.md|Get-Content -LiteralPath docs\/a\.md/u);
+ }));
++
++// C75 E2 (GW-9, greenfield 070_15, Claude on Windows; PO tile "hard stop"): Claude Code without a detected Git Bash offers only the PowerShell tool. The PowerShell lane admits read-only git and a few read-only
++// Pipeline verbs, so the session did ~30 minutes of design work and ended at the first commit. The stop lives in the PowerShell lane (the one place that sees the tool name; the start preflight cannot see
++// which tools the session has): a Claude PowerShell call on win32 before the start is ready is refused with the exact repair, unless CLAUDE_CODE_GIT_BASH_PATH already names an existing file.
++const GW9_BASH = "D:\\Tools\\Git\\bin\\bash.exe";
++const GW9_GIT = "D:\\Tools\\Git\\ucrt64\\bin\\git.exe";
++const gw9 = (extra = {}) => ({ runner: "claude", platform: "win32", env: { PATH: "C:\\Windows\\System32;D:\\Tools\\Git\\ucrt64\\bin" }, existsFn: (path) => [GW9_BASH, GW9_GIT].includes(path), ...extra });
++const gw9Call = (root, command, deps, ready = NOT_READY) => evaluateLifecycleReadyGuard({ tool_name: "PowerShell", tool_input: { command } }, { projectDir: root, requireProjectOnboardingReadyFn: ready, ...deps });
++
++test("C75-E2 GW-9: a Claude PowerShell call on Windows before the start is ready is stopped with the exact CLAUDE_CODE_GIT_BASH_PATH repair, probed from the git on PATH", () => withRoot(({ root }) => {
++  for (const command of [`node "${scripts("pipeline-start-preflight.mjs")}"`, "node --version", "Get-ChildItem -Force docs"]) {
++    const stopped = gw9Call(root, command, gw9());
++    assert.equal(stopped.exitCode, 2, command);
++    assert.match(stopped.stderr, /GUARD-CLAUDE-BASH-TOOL-MISSING/u, command);
++    assert.match(stopped.stderr, /Bash tool/u);
++    assert.match(stopped.stderr, /new Claude session/u);
++    assert.match(stopped.stderr, /settings/u);
++    // The printed settings line is JSON: it parses back to the probed path (<git root>\bin\bash.exe of the git on PATH), backslashes escaped.
++    const line = /("env": \{ "CLAUDE_CODE_GIT_BASH_PATH": "(?:[^"\\]|\\.)*" \})/u.exec(stopped.stderr);
++    assert.ok(line, `the exact settings line is printed: ${stopped.stderr}`);
++    assert.equal(JSON.parse(`{${line[1]}}`).env.CLAUDE_CODE_GIT_BASH_PATH, GW9_BASH);
++  }
++  // The default Git for Windows install is probed too; with nothing found the line names the placeholder, still the same setting.
++  const standard = "C:\\Program Files\\Git\\bin\\bash.exe";
++  const found = gw9Call(root, "node --version", gw9({ env: { PATH: "C:\\Windows\\System32", ProgramFiles: "C:\\Program Files" }, existsFn: (path) => path === standard }));
++  assert.equal(JSON.parse(`{${/("env": \{ "CLAUDE_CODE_GIT_BASH_PATH": "(?:[^"\\]|\\.)*" \})/u.exec(found.stderr)[1]}}`).env.CLAUDE_CODE_GIT_BASH_PATH, standard);
++  const none = gw9Call(root, "node --version", gw9({ env: { PATH: "C:\\Windows\\System32" }, existsFn: () => false }));
++  assert.equal(none.exitCode, 2);
++  assert.match(none.stderr, /"CLAUDE_CODE_GIT_BASH_PATH": "<path of bash\.exe/u);
++}));
++
++test("C75-E2 GW-9: the stop never fires where Bash is known or the call is not the Claude Windows start", () => withRoot(({ root }) => {
++  // A valid CLAUDE_CODE_GIT_BASH_PATH: Claude Code has its Bash tool; the PowerShell call is judged by the ordinary lane.
++  assert.equal(gw9Call(root, "node --version", gw9({ env: { PATH: "", CLAUDE_CODE_GIT_BASH_PATH: GW9_BASH } })).exitCode, 0);
++  // A ready start, another runner, another platform and a session with no runner: the ordinary lane.
++  assert.equal(gw9Call(root, "node --version", gw9(), READY).exitCode, 0);
++  for (const deps of [gw9({ runner: "codex" }), gw9({ platform: "linux" }), gw9({ runner: undefined })]) assert.equal(gw9Call(root, "node --version", deps).exitCode, 0, JSON.stringify(Object.keys(deps)));
++  // A configured path that does not exist is no Bash: the stop still fires and names the repair.
++  const stale = gw9Call(root, "node --version", gw9({ env: { PATH: "C:\\Windows\\System32;D:\\Tools\\Git\\ucrt64\\bin", CLAUDE_CODE_GIT_BASH_PATH: "D:\\gone\\bash.exe" } }));
++  assert.equal(stale.exitCode, 2);
++  assert.match(stale.stderr, /GUARD-CLAUDE-BASH-TOOL-MISSING/u);
++}));
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md b/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md
+index 7cd032e05203dff12a9bca0142073cad716011c4..bda15bde0aa06f0b79d49b722f91775bce2b200a 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md
+@@ -249,6 +249,15 @@ inherited from above the repository, `pendingAsks` carries a
+ `windowsPrivateStateRights` step with the commands. Show it with the other
+ questions. The human runs it, the agent never does.
+ 
++## Claude on Windows without a Bash tool
++
++Claude Code offers only the PowerShell tool when it does not detect Git Bash, and the PowerShell lane admits only read-only git and a few read-only
++Pipeline verbs: design work started there ends at the first commit. A Claude PowerShell call on Windows before the start is ready is therefore refused
++with `GUARD-CLAUDE-BASH-TOOL-MISSING` (a session that has a Bash tool sends the same command through it). A session with no Bash tool stops at the
++start: add `"env": { "CLAUDE_CODE_GIT_BASH_PATH": "<path of bash.exe>" }` to the Claude settings (the refusal prints the line with the bash.exe it found
++next to the git on PATH or in the default Git for Windows install, backslashes escaped), start a new Claude session, and run the start again. A valid
++`CLAUDE_CODE_GIT_BASH_PATH` means Claude Code has its Bash tool and nothing is stopped.
++
+ ## Antigravity restart after the repository was created
+ 
+ Driver outcome `runner-restart-required` means this onboarding created the

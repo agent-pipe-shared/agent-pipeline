@@ -1,0 +1,44 @@
+{
+  "id": "C75-O1-PIPELINE-WRITTEN-SPECS-FILES-ARE-OWNED-AND-THE-BROWSER-OPEN-ITEM-REACHES-THE-CLOSE",
+  "wave": "c75",
+  "slug": "o1-pipeline-written-specs-files-are-owned-and-the-browser-open-item-reaches-the-close",
+  "title": "C75 O1 (T-AG8, R-16 wiring, R-8 pin): Pipeline-written specs files are pipeline-owned in fitness class 1, finish-feature passes the browser capability to the acceptance record, and the greenfield-route pin names the pipeline-owned commit",
+  "goal": "Follow-ups of C75 L2 (specs/sprint-alfred-epic/evidence/held-patches/c75-l2-fitness-in-a-greenfield-open-items-named-and-the-materialization-prints-its-route.notes.md).\n\n1. T-AG8 (PO tile: Pipeline-written `specs/` files, i.e. plan.json, lifecycle.json, review and evidence files the Pipeline writes, count as Pipeline-owned in fitness class 1): the class-1 record-only skip lives in plugins/pipeline-core/lib/architecture-fitness-evaluators.mjs around line 182 (`isRecordOnlyPath`); extend it to exactly those Pipeline-written files (derive the list from the writers, do not guess a glob) and restate the pin in plugins/pipeline-core/scripts/architecture-fitness.test.mjs around lines 350-352 under QG-04 naming the tile. A hand-written spec file (spec.md, prd.md) stays counted.\n2. R-16 wiring (PO tile: for a browser product without the browser capability the device/browser check is a named open item with an owner in the acceptance record): plugins/pipeline-core/scripts/finish-feature.mjs around lines 543, 555 and 600 calls `openChecksOf` without the browser product flag, the capability state and an owner; pass them (C75 L2 added the option to lib/close-acceptance-record.mjs), so the open item really reaches the close.\n3. R-8 pin: plugins/pipeline-core/lib/architecture-public-greenfield-route.test.mjs case G20-36 around lines 120-130 asserts the old hand git route (`git add` / `git commit -F`) in the materialization commit step; C75 L2 prints the `commit-pipeline-owned.mjs` command there. Restate the assertion under QG-04 with R-8 named.\n\nRED first for items 1 and 2.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-o1",
+  "base": "16ecb5ee3a3c07e9827dd0011adf01d05d011c11",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implementor tier: three clearly briefed follow-ups with named files and lines",
+  "write": [
+    "plugins/pipeline-core/lib/architecture-fitness-evaluators.mjs",
+    "plugins/pipeline-core/scripts/architecture-fitness.test.mjs",
+    "plugins/pipeline-core/scripts/finish-feature.mjs",
+    "the finish-feature test that covers the acceptance open checks (name it in the notes)",
+    "plugins/pipeline-core/lib/architecture-public-greenfield-route.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c75-l2-fitness-in-a-greenfield-open-items-named-and-the-materialization-prints-its-route.notes.md (read only)",
+    "specs/sprint-alfred-epic/plans/c75/intake.md (read only: rows T-AG8 and R-16)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the C75 chain and the C75 packages A, B, C, D, E1, E2, F, G, I, J, K, L1, L2.",
+    "Other dispatches run at the same time: lib/verdict-receipt.mjs, lib/guard/*, hooks/*, scripts/push-*.mjs, lib/git-cmd*.mjs, the native-goldfish host state files, codex-native-dispatch-prepare, finish-feature-support.mjs, guard-dispatch and dispatch-briefing are not yours: do not edit them.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> <file> --private-tmp --private-home`, one suite at a time, in the foreground.",
+    "Every production file stays at or below 1000 lines.",
+    "A suite whose case list grows needs its case-completion row; prefer adding assertions to existing cases, and report any new case id in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-o1 plugins/pipeline-core/scripts/architecture-fitness.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-o1 plugins/pipeline-core/lib/architecture-public-greenfield-route.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-o1 plugins/pipeline-core/lib/close-acceptance-record.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "An open item never blocks (PO tile R-16); a hand-written spec file stays counted in class 1."
+  ],
+  "stops": [
+    "An item needs a file named as not yours: deliver the rest, name the file, line and change in the notes and hand back outcome succeeded."
+  ],
+  "budgetRationale": "three follow-ups with named files and lines",
+  "estimatedToolCalls": 110
+}

@@ -1652,6 +1652,61 @@ const cases = [
     assert.equal(dropped.code, "SDC-AUTHORITY-CAS", JSON.stringify(dropped));
     assert.equal(dropped.causeReason, null, "a message-shaped reason is still dropped");
   }, "claude", 1, "goldfish-implementor", { background: true }) },
+  // NGHF82 -- C75 AM (AC-264 closest accepted criterion; PO tile 2026-12-03): a stop whose host commit does not land because of a drift names the cause in its result AND its stop-failure record
+  // (a closed `drift` record, read back by the hook reader); a transient cause (an index.lock) is retried within the bound and lands when it clears; a cause nobody will clear is refused at once.
+  { id: "NGHF82", name: "C75 AM: a held index.lock is retried 3 times and recorded as index-locked; a staged stray is recorded without a retry; a lock that clears on the second attempt lands the commit", run: () => fixture(({ root, commonDir, binding, dependencies, facts, git, writeMeta, stopInput }) => {
+    writeMeta("agent-bg", { spawnDepth: 1, agentType: "goldfish-implementor", toolUseId: "tool-claude" });
+    const lock = join(root, ".git", "index.lock"), sleeps = [];
+    let onSleep = () => {};
+    const seamed = { ...dependencies, lockWait: { sleep: (ms) => { sleeps.push(ms); onSleep(); }, random: () => 0.5 } };
+    const stop = () => finalizeNativeGoldfishHostReturn({ runner: "claude", root, input: stopInput(binding, finalText(binding)) }, seamed);
+    writeFileSync(lock, "");
+    const held = stop();
+    assert.equal(held.code, "NATIVE-HOST-COMMIT-DRIFT", JSON.stringify(held));
+    assert.equal(held.drift.cause, "index-locked");
+    assert.equal(held.drift.attempts, 3);
+    assert.equal(sleeps.length, 2, "three attempts, two waits");
+    assert.equal(facts.commits, 0);
+    const recorded = JSON.parse(readFileSync(join(diagDir(commonDir), diagEntries(commonDir).find((name) => name.startsWith("stop-failure-"))), "utf8"));
+    assert.deepEqual(recorded.drift, held.drift, "the stop-failure record carries the cause");
+    assert.equal(readNativeGoldfishStopFailure({ commonDir }).drift.cause, "index-locked", "the hook reader returns it");
+    assert.equal(JSON.stringify(recorded).includes(root), false);
+    // A staged stray nobody owns: named, not retried.
+    rmSync(lock);
+    writeFileSync(join(root, "src/stray.mjs"), "export const stray=1;\n");
+    git("add", "src/stray.mjs");
+    sleeps.length = 0;
+    const stray = stop();
+    assert.equal(stray.code, "NATIVE-HOST-COMMIT-DRIFT", JSON.stringify(stray));
+    assert.deepEqual([stray.drift.cause, stray.drift.paths, stray.drift.attempts, sleeps.length], ["index-staged-foreign", ["src/stray.mjs"], 1, 0]);
+    assert.equal(readNativeGoldfishStopFailure({ commonDir }).drift.cause, "index-staged-foreign");
+    // A lock that clears during the first wait: the second attempt admits and the commit lands.
+    git("reset", "-q", "--", "src/stray.mjs");
+    rmSync(join(root, "src/stray.mjs"));
+    writeFileSync(lock, "");
+    sleeps.length = 0;
+    onSleep = () => rmSync(lock, { force: true });
+    const landed = stop();
+    assert.equal(landed.status, "authored-commit-recorded", JSON.stringify(landed));
+    assert.equal(sleeps.length, 1);
+    assert.equal(facts.commits, 1);
+  }, "claude", 1, "goldfish-implementor", { background: true }) },
+  // NGHF83 -- C75 AM: the retry of a commit attempt re-admits. A lock that takes the add (nothing staged) clears during the wait because a sibling's host commit landed on disjoint paths and moved HEAD:
+  // the second attempt must admit against the moved HEAD (a stale admission would end in PRIOR-ADMISSION-DRIFT with no cause) and commit on it, beside the sibling's commit.
+  { id: "NGHF83", name: "C75 AM: a commit-stage retry re-admits against the HEAD a sibling's commit moved during the wait, and lands on it", run: () => fixture(({ root, binding, dependencies, facts, git, writeMeta, stopInput }) => {
+    writeMeta("agent-bg", { spawnDepth: 1, agentType: "goldfish-implementor", toolUseId: "tool-claude" });
+    const lock = join(root, ".git", "index.lock"), sleeps = [];
+    let calls = 0;
+    const seamed = { ...dependencies,
+      commit: (request) => { calls += 1; if (calls === 1) writeFileSync(lock, ""); return dependencies.commit(request); },
+      lockWait: { random: () => 0.5, sleep: (ms) => { sleeps.push(ms); rmSync(lock, { force: true }); writeFileSync(join(root, "src/sibling.mjs"), "export const s=1;\n"); git("add", "src/sibling.mjs"); git("commit", "-qm", "sibling host commit"); } } };
+    const done = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input: stopInput(binding, finalText(binding)) }, seamed);
+    assert.equal(done.status, "authored-commit-recorded", JSON.stringify(done));
+    assert.equal(calls, 2, "the first commit call failed at the add, the second landed");
+    assert.equal(sleeps.length, 1);
+    assert.equal(git("show", "--name-only", "--format=", "HEAD"), "src/change.mjs");
+    assert.equal(git("show", "--name-only", "--format=", "HEAD~1"), "src/sibling.mjs", "the sibling's commit is the parent: this one was made on the moved HEAD");
+  }, "claude", 1, "goldfish-implementor", { background: true }) },
 ];
 
 const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined

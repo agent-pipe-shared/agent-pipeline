@@ -109,7 +109,7 @@ function hostCommitOnHead(root, dispatch, after) {
     if (typeof root !== "string" || root === "" || !DISPATCH.test(dispatch ?? "") || !Number.isFinite(afterSeconds)) return null;
     const wanted = `Dispatch: ${dispatch} (goldfish)`;
     // Git narrows the log to the commits that carry the line (a plain substring match), so a long history never overflows the bounded read; the exact-line match below decides.
-    const run = spawnSync("git", ["-C", root, "log", "HEAD", "--first-parent", "--fixed-strings", `--grep=${wanted}`, "--max-count=100", "--format=%H%x1f%ct%x1f%B%x1e"], { encoding: "utf8", timeout: 10_000, maxBuffer: 8 * 1024 * 1024 });
+    const run = spawnSync("git", ["-C", root, "log", "HEAD", "--first-parent", "--fixed-strings", `--grep=${wanted}`, "--max-count=100", "--format=%H%x1f%ct%x1f%B%x1e"], { encoding: "utf8", timeout: 10_000, maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
     if (run.error || run.status !== 0) return null;
     for (const entry of run.stdout.split("\x1e")) {
       const [commit, seconds, ...body] = entry.replace(/^\s+/u, "").split("\x1f");

@@ -12,7 +12,7 @@
  * guard that silently read the process's own cwd/env instead of the context the adapter passes would differ from its spawned twin.
  */
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,6 +20,10 @@ import { delimiter, dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { criticalActionSha256, criticalActionSubjectSha256 } from "./critical-action-approval-request.mjs";
+import { guardOverrideLedger } from "./guard-override-ledger.mjs";
+import { createPoApprovalIntent } from "./po-approval-proof.mjs";
+import { LEGACY_CALIBRATION } from "./project-authority.mjs";
 import { applyGovernanceScopeDecision, planGovernanceScopeDecision } from "./governance-scope.mjs";
 import { recordConsentGiven } from "./onboarding-consent-marker.mjs";
 import { resolveInitialAnswersState } from "./onboarding-initial-answers-state.mjs";
@@ -689,7 +693,15 @@ test("GP-CHILD-ENV the children guard-push starts get ctx.env: a fake ssh that i
   const input = { tool_name: "Bash", tool_input: { command: fixture.command } };
   const answered = await mod.evaluatePreToolUse(input, { raw: JSON.stringify(input), env: gpEnv("codex", fixture), cwd: fixture.root });
   assert.equal(answered.stderr.includes(SSH_ACCOUNT_LINE), false, `the fake ssh of ctx.env's PATH must answer the probe: ${answered.stderr}`);
-  const unanswered = await mod.evaluatePreToolUse(input, { raw: JSON.stringify(input), env: { ...gpEnv("codex", fixture), PATH: process.env.PATH }, cwd: fixture.root });
+  // Restated by C75 FV-6 (QG-04, intent kept: without the answering fake on ctx.env's PATH the probe fails): the non-vacuity half used the host PATH,
+  // so a host whose own ssh config holds the fixture's alias with a working key answered the probe and turned the case red. It now gets an ssh that
+  // fails, ahead of the host PATH, so the result no longer depends on the machine.
+  const failingBin = join(fixture.root, "failing-ssh-bin");
+  mkdirSync(failingBin, { recursive: true });
+  writeFileSync(join(failingBin, "ssh"), "#!/bin/sh\necho \"Permission denied (publickey).\" >&2\nexit 255\n");
+  chmodSync(join(failingBin, "ssh"), 0o755);
+  writeFileSync(join(failingBin, "ssh.cmd"), "@echo off\r\necho Permission denied (publickey). 1>&2\r\nexit /b 255\r\n");
+  const unanswered = await mod.evaluatePreToolUse(input, { raw: JSON.stringify(input), env: { ...gpEnv("codex", fixture), PATH: `${failingBin}${delimiter}${process.env.PATH}` }, cwd: fixture.root });
   assert.equal(unanswered.stderr.includes(SSH_ACCOUNT_LINE), true, `non-vacuity: without the fake ssh on PATH the probe fails: ${unanswered.stderr}`);
 });
 
@@ -722,4 +734,183 @@ test("GP-SPAWN-ENV every git or ssh child guard-push starts is given an env (sou
     }
     assert.ok(count > 0, `${file}: the pin found no spawnSync call to check`);
   }
+});
+
+// ---------------------------------------------------------------- C75 M3 (R-20): GG-03 admits the signed push that carries exactly the recorded SSH identity
+// AC-264 is the closest existing accepted criterion (Spec unchanged). The cases need a real signed push approval, so the fixture below is the one of hooks/guard-git.test.mjs
+// (a protected test path, TP-1, hence hosted here): a real Ed25519 key, a real detached proof, a real repository. "Admitted" means GG-03 is lifted by the approval AND the
+// push carries the one identity recorded for its remote; the three runners (Claude's spawn route, Codex's and Antigravity's in-process route) must answer alike.
+const M3_KEY_REFERENCE = "po-key-1";
+const M3_DESTINATION = "refs/heads/main";
+const m3Canonical = (value) => Array.isArray(value) ? `[${value.map(m3Canonical).join(",")}]`
+  : value !== null && typeof value === "object" ? `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${m3Canonical(value[k])}`).join(",")}}` : JSON.stringify(value);
+function m3SignedPushProject() {
+  const root = gitProject();
+  const git = (...args) => execFileSync("git", ["-c", "user.email=f@example.invalid", "-c", "user.name=F", "-c", "commit.gpgsign=false", ...args], { cwd: root, encoding: "utf8" }).trim();
+  mkdirSync(join(root, "project"), { recursive: true });
+  mkdirSync(join(root, "specs", "demo"), { recursive: true });
+  const threatBody = "# threat model\n";
+  writeFileSync(join(root, "specs", "demo", "threat-model.md"), threatBody);
+  const threatModel = { path: "specs/demo/threat-model.md", sha256: createHash("sha256").update(threatBody).digest("hex") };
+  writeFileSync(join(root, "seed.txt"), "seed\n");
+  git("add", "--", "seed.txt");
+  git("commit", "--quiet", "-m", "seed");
+  const candidate = { commit: git("rev-parse", "HEAD"), tree: git("rev-parse", "HEAD^{tree}") };
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const publicPem = publicKey.export({ type: "spki", format: "pem" }).toString();
+  writeFileSync(join(root, "project", "critical-human-proof.json"), JSON.stringify({
+    schema: "pipeline.critical-human-proof-policy.v1", requiredKinds: ["push", "deploy", "publication"],
+    trustAnchor: { keyReference: M3_KEY_REFERENCE, publicKeySha256: createHash("sha256").update(publicPem).digest("hex") },
+  }));
+  const action = {
+    kind: "push",
+    subjectSha256: criticalActionSubjectSha256({ kind: "push", candidate, subject: { sourceCommit: candidate.commit, remote: "origin", destination: M3_DESTINATION, threatModel } }),
+    expiresAt: "2099-01-01T00:00:00.000Z",
+  };
+  const intent = createPoApprovalIntent({
+    kind: "critical-action", featureId: "demo-feature", planSha256: "c".repeat(64), specSha256: "d".repeat(64), candidate,
+    policyRevision: "critical-human-proof-v1", subjectSha256: criticalActionSha256(action), decision: "approved",
+  });
+  const proof = {
+    schema: "pipeline.po-approval-proof.v1", intentSha256: intent.sha256, keyReference: M3_KEY_REFERENCE, publicKey: publicPem,
+    signatureBase64: sign(null, Buffer.from(intent.sha256, "utf8"), privateKey).toString("base64"),
+  };
+  const record = {
+    approvedBy: "Human", approvedAt: "2026-08-07T00:00:00.000Z", forCommit: candidate.commit,
+    criticalProof: { proofSha256: createHash("sha256").update(m3Canonical(proof)).digest("hex"), intentSha256: intent.sha256, action, proof },
+    remote: "origin", destination: M3_DESTINATION, threatModel,
+  };
+  writeFileSync(join(root, "project", "pipeline-state.json"), JSON.stringify({
+    activeFeature: { id: "demo-feature" },
+    planApproval: { poGateAuthority: { planSha256: "c".repeat(64), specSha256: "d".repeat(64) } },
+    pushApproval: { lastApproved: record },
+    criticalProofConsumption: [{ proofSha256: record.criticalProof.proofSha256, kind: "push", consumedAt: "2026-08-07T00:00:00.000Z" }],
+  }));
+  return root;
+}
+const m3SignedEntries = (root) => {
+  try {
+    return readFileSync(guardOverrideLedger(realpathSync(root)).path, "utf8").split("\n").filter((line) => line.trim() !== "").map((line) => JSON.parse(line)).filter((entry) => entry.route === "signed-push-approval");
+  } catch { return []; }
+};
+
+test("C75 M3 (R-20): GG-03 lifts a signed push that carries exactly the recorded SSH identity, on every runner; every other identity form keeps its refusal", async () => {
+  const { recordPushTransport } = await import("./machine-plane.mjs");
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "adapter-guard-eval-m3-home-")));
+  cleanup.push(home);
+  const key = join(home, ".ssh", "id_fixture_key");
+  mkdirSync(join(home, ".ssh"), { recursive: true });
+  writeFileSync(key, "");
+  recordPushTransport("origin", { kind: "ssh-key", reference: key }, { homedirFn: () => home });
+  const identity = `ssh -i ${key} -o IdentitiesOnly=yes`;
+  const dest = `HEAD:${M3_DESTINATION}`;
+  const named = (value, tail = `push origin ${dest}`, before = "") => `git -c core.sshCommand="${value}" ${before}${tail}`;
+  const envFor = (adapterName, root, extra = {}) => {
+    const env = { ...ADAPTERS[adapterName](root), HOME: home, USERPROFILE: home };
+    delete env.GIT_SSH; delete env.GIT_SSH_COMMAND; delete env.PIPELINE_GUARD_OVERRIDE;
+    return { ...env, ...extra };
+  };
+  const LIFTED = "GG-03 lifted by a verified push approval";
+
+  // Non-vacuity: the fixture's plain signed push is admitted, and its ledger entry is the one the named form must also write.
+  const plainRoot = m3SignedPushProject();
+  const plain = spawnRoute("guard-git.mjs", bash(`git push origin ${dest}`), plainRoot, envFor("codex", plainRoot));
+  assert.equal(plain.status, 0, `non-vacuity: the plain signed push is admitted: ${plain.stderr}`);
+  assert.ok(plain.stderr.includes(LIFTED), plain.stderr);
+
+  // The exact recorded identity, in three spellings (before -C, after -C, alone): admitted by the spawn route and by both in-process routes with one answer.
+  for (const adapterName of Object.keys(ADAPTERS)) {
+    for (const command of [named(identity), `git -c core.sshCommand="${identity}" -C __ROOT__ push origin ${dest}`, `git -C __ROOT__ -c core.sshCommand="${identity}" push origin ${dest}`]) {
+      const root = m3SignedPushProject();
+      const raw = bash(command.replaceAll("__ROOT__", root));
+      const env = envFor(adapterName, root);
+      const spawned = spawnRoute("guard-git.mjs", raw, root, env);
+      assert.equal(spawned.status, 0, `${adapterName}: the named signed push is admitted: ${command}\n${spawned.stderr}`);
+      assert.ok(spawned.stderr.includes(LIFTED), spawned.stderr);
+      assert.equal(m3SignedEntries(root).length, 1, "the admission wrote its one audit entry");
+      const inProcess = await runAdapterGuard({ guardFile: "guard-git.mjs", raw, projectRoot: root, env, timeoutMs: 60_000, spawnGuard: noSpawn });
+      sameAnswer(`${adapterName} guard-git named signed push`, inProcess, spawned, root);
+      assert.equal(m3SignedEntries(root).length, 2, "the in-process route wrote its own audit entry");
+    }
+  }
+
+  // End to end: guard-push judges the named form exactly like the plain one in the same repository (no identity code, same exit status), with and without a push gate.
+  for (const gated of [false, true]) {
+    const root = m3SignedPushProject();
+    if (gated) writePushGate(root);
+    const env = envFor("codex", root);
+    const push = (command) => spawnRoute("guard-push.mjs", bash(command), root, env);
+    const plainPush = push(`git push origin ${dest}`);
+    const namedPush = push(named(identity));
+    // Pinned, not only compared: without a gate both are admitted; with a gate a push to main is stopped by the publication boundary for the plain and the named form alike
+    // (raw Bash never publishes main: unchanged by this item), and the named form passed the identity check first (no identity code below).
+    assert.equal(plainPush.status, gated ? 2 : 0, plainPush.stderr);
+    if (gated) {
+      assert.ok(plainPush.stderr.includes("publication boundary"), plainPush.stderr);
+      assert.ok(namedPush.stderr.includes("publication boundary"), namedPush.stderr);
+    }
+    assert.equal(namedPush.status, plainPush.status, `gated=${gated}: the named form gets the plain push's verdict\n${namedPush.stderr}\n--- plain:\n${plainPush.stderr}`);
+    assert.doesNotMatch(namedPush.stderr, /GUARD-PUSH-SSH-IDENTITY|other global repository overrides/u, namedPush.stderr);
+  }
+
+  // Wrong forms are refused by GG-03 with the approval left unused: nothing is lifted and no audit entry is written, on the spawn route and on both in-process routes.
+  const refusedRoot = m3SignedPushProject();
+  const refused = [
+    [named(`ssh -i ${join(home, ".ssh", "id_other")} -o IdentitiesOnly=yes`), {}, "GUARD-PUSH-SSH-IDENTITY-MISMATCH", "another key"],
+    [named(`ssh -i ${key}`), {}, "GUARD-PUSH-SSH-IDENTITY-MISMATCH", "no IdentitiesOnly"],
+    [named(`ssh -i ${key} -o IdentitiesOnly=yes -o StrictHostKeyChecking=no`), {}, "GUARD-PUSH-SSH-IDENTITY-MISMATCH", "an extra ssh option"],
+    [named(`ssh -o IdentitiesOnly=yes -i ${key}`), {}, "GUARD-PUSH-SSH-IDENTITY-MISMATCH", "the options in another order"],
+    [named(""), {}, "GUARD-PUSH-SSH-IDENTITY-MISMATCH", "an empty value"],
+    [`git -c core.sshCommand="${identity}" push upstream ${dest}`, {}, "GUARD-PUSH-SSH-IDENTITY-UNRECORDED", "a remote with no recorded identity"],
+    [named(identity), { GIT_SSH_COMMAND: "ssh -i wrong-key" }, "GUARD-PUSH-SSH-IDENTITY-OVERRIDE", "an environment override"],
+    [named(identity), { GIT_SSH: "ssh" }, "GUARD-PUSH-SSH-IDENTITY-OVERRIDE", "an environment ssh program"],
+    [`git -c core.sshCommand="${identity}" -c credential.helper=x push origin ${dest}`, {}, "not applicable", "a second, other -c"],
+    [`git -c core.sshCommand="${identity}" -c core.sshCommand="${identity}" push origin ${dest}`, {}, "not applicable", "a second core.sshCommand"],
+    [`git -c credential.helper=x push origin ${dest}`, {}, "not applicable", "another -c alone"],
+    [`GIT_SSH_COMMAND="${identity}" git push origin ${dest}`, {}, "GG-03", "a prefix assignment"],
+    [named(identity, `push --force origin ${dest}`), {}, "GG-01", "a force push under the named identity"],
+    [named(identity, `push origin +${dest}`), {}, "Rule ID: GG-","a forced refspec under the named identity"],
+  ];
+  for (const [command, extra, needle, why] of refused) {
+    for (const adapterName of Object.keys(ADAPTERS)) {
+      const env = envFor(adapterName, refusedRoot, extra);
+      const raw = bash(command);
+      const spawned = spawnRoute("guard-git.mjs", raw, refusedRoot, env);
+      assert.equal(spawned.status, 2, `${why} (${adapterName}): ${command}\n${spawned.stderr}`);
+      assert.ok(spawned.stderr.includes(needle), `${why} (${adapterName}) names ${needle}\n${spawned.stderr}`);
+      assert.equal(spawned.stderr.includes(LIFTED), false, why);
+      // guard-git always prints the blocked command; what must not echo the key path is the refusal text this route adds.
+      assert.equal(spawned.stderr.split("\n").filter((line) => line.includes("Signed-approval route")).some((line) => line.includes(key)), false, `${why}: the refusal note never echoes the key path`);
+      const inProcess = await runAdapterGuard({ guardFile: "guard-git.mjs", raw, projectRoot: refusedRoot, env, timeoutMs: 60_000, spawnGuard: noSpawn });
+      sameAnswer(`${adapterName} guard-git ${why}`, inProcess, spawned, refusedRoot);
+    }
+  }
+  // `--config-env` is no GG-03 shape at all (its rule needs `git push` after the global options are normalized, and that option is not one it strips): guard-git has never judged it and
+  // still does not lift anything for it; guard-push refuses it ("other global repository overrides") in a gated repository, so the form never reaches the remote through either hook.
+  const configEnv = bash(`git --config-env=core.sshCommand=VAR push origin ${dest}`);
+  const configEnvGit = spawnRoute("guard-git.mjs", configEnv, refusedRoot, envFor("codex", refusedRoot));
+  assert.equal(configEnvGit.stderr.includes(LIFTED), false, configEnvGit.stderr);
+  const gatedRoot = m3SignedPushProject();
+  writePushGate(gatedRoot);
+  const configEnvPush = spawnRoute("guard-push.mjs", configEnv, gatedRoot, envFor("codex", gatedRoot));
+  assert.equal(configEnvPush.status, 2, configEnvPush.stderr);
+  assert.equal(m3SignedEntries(refusedRoot).length, 0, "no refused form wrote an authorization record");
+
+  // Another recorded transport kind or no machine record never admits the form.
+  recordPushTransport("origin", { kind: "credential-helper", reference: "gh" }, { homedirFn: () => home });
+  const helperRoot = m3SignedPushProject();
+  const helper = spawnRoute("guard-git.mjs", bash(named(identity)), helperRoot, envFor("codex", helperRoot));
+  assert.equal(helper.status, 2, helper.stderr);
+  assert.ok(helper.stderr.includes("GUARD-PUSH-SSH-IDENTITY-UNRECORDED"), helper.stderr);
+  assert.equal(m3SignedEntries(helperRoot).length, 0);
+
+  // A repository calibrated for the anonymous-public SSH host alias never takes a command-line identity (the check reads the calibration of the confirmed target root).
+  recordPushTransport("origin", { kind: "ssh-key", reference: key }, { homedirFn: () => home });
+  const calibratedRoot = m3SignedPushProject();
+  mkdirSync(dirname(join(calibratedRoot, LEGACY_CALIBRATION)), { recursive: true });
+  writeFileSync(join(calibratedRoot, LEGACY_CALIBRATION),JSON.stringify({ publicPushIdentity: { schema: "malformed-on-purpose" } }));
+  const calibrated = spawnRoute("guard-git.mjs", bash(named(identity)), calibratedRoot, envFor("codex", calibratedRoot));
+  assert.equal(calibrated.status, 2, calibrated.stderr);
+  assert.ok(calibrated.stderr.includes("GUARD-PUSH-SSH-IDENTITY-CALIBRATED"), calibrated.stderr);
+  assert.equal(m3SignedEntries(calibratedRoot).length, 0);
 });

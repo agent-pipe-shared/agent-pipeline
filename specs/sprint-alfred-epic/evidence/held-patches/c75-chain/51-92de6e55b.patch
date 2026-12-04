@@ -1,0 +1,166 @@
+diff --git a/plugins/pipeline-core/lib/architecture-design.mjs b/plugins/pipeline-core/lib/architecture-design.mjs
+index 68d5d5a49b2877e93e53fd84851706fe2e8f8f38..1054ad167548945797b5fab3fb0a873d97886577 100644
+--- a/plugins/pipeline-core/lib/architecture-design.mjs
++++ b/plugins/pipeline-core/lib/architecture-design.mjs
+@@ -282,7 +282,8 @@ export function parseArchitectureDesign(prd) {
+ 
+ export function architectureDesignTargets(input) {
+   const targets = [{ path: "architecture/map/index.md", bytes: "# Architecture Navigation Map Index\n\nOKF v0.1 concept bundle.\n\n[Generated architecture overview](overview.html) is a derived human view; edit the concepts, not the HTML.\n\n## Governed Modules\n\n"
+-    + input.modules.map(module => `- [${module.id}](${module.id}.md): ${module.responsibility}`).join("\n") + "\n" }];
++    + input.modules.map(module => `- [${module.id}](${module.id}.md): ${module.responsibility}`).join("\n") + "\n"
++    + "\n## AI observation boundary\n\nThe Pipeline's observation governance decides what an agent may record publicly about this project and how that record is sanitized (no secrets, raw logs, private paths or remotes). It is a reference to the shipped rules, not a rule of this project: [capture-observation](skills/capture-observation/SKILL.md) (relative to the plugin root).\n" }];
+   for (const module of input.modules) {
+     const lines = Object.entries({ ...module, type: "Governed Module" }).map(([key, value]) => Array.isArray(value)
+       ? (value.length ? `${key}:\n${value.map(item => `  - ${JSON.stringify(item)}`).join("\n")}` : `${key}: []`)
+diff --git a/plugins/pipeline-core/lib/architecture-design.test.mjs b/plugins/pipeline-core/lib/architecture-design.test.mjs
+index 05673e3e9860f3a1fe3d87e546611400ad8319b1..bf8c14d3ec23bc2f45949177502304d6736180da 100644
+--- a/plugins/pipeline-core/lib/architecture-design.test.mjs
++++ b/plugins/pipeline-core/lib/architecture-design.test.mjs
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: SUL-1.0
+ import assert from "node:assert/strict";
+ import test from "node:test";
+-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, unlinkSync } from "node:fs";
++import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, unlinkSync } from "node:fs";
+ import { join } from "node:path";
+ import { tmpdir } from "node:os";
+ import { parseArchitectureDesign, architectureDesignTargets, architectureDraftRepairGuidance, materializeArchitectureDesign, publishArchitectureDesignTargets } from "./architecture-design.mjs";
+@@ -51,6 +51,17 @@ test("architecture package explicitly carries bounded modules and renders only d
+     assert.equal(checkArchitectureOverview(root).ok, true, "materialized human view must match exact map sources");
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
++test("C75 AC V11: the generated consumer map index names the AI observation boundary and links the shipped observation governance document", () => {
++  const index = architectureDesignTargets(design()).find(target => target.path === "architecture/map/index.md").bytes;
++  const section = /^## AI observation boundary\n([\s\S]*?)(?=\n## |(?![\s\S]))/mu.exec(index);
++  assert(section, "the index carries an 'AI observation boundary' section");
++  assert.match(section[1], /publicly/u);
++  assert.match(section[1], /sanitiz/iu);
++  const link = /\]\((skills\/capture-observation\/SKILL\.md)\)/u.exec(section[1]);
++  assert(link, "the section links the observation governance document relative to the plugin root");
++  assert(existsSync(join(import.meta.dirname, "..", link[1])), "the linked document ships in the plugin");
++  assert(index.indexOf("## Governed Modules") < index.indexOf("## AI observation boundary"), "the module list keeps its place");
++});
+ test("closed package refuses missing, duplicate, brownfield, broad, escaping and debt-bearing input", () => {
+   assert.throws(() => parseArchitectureDesign("# Draft"), /PACKAGE-REQUIRED/u);
+   assert.throws(() => parseArchitectureDesign(prd(design()) + prd(design())), /PACKAGE-REQUIRED/u);
+diff --git a/plugins/pipeline-core/lib/architecture-effective-decisions.mjs b/plugins/pipeline-core/lib/architecture-effective-decisions.mjs
+index 11e60acfc3f05b9e896796a7a3e65d870f7ce0af..c5a7a293b3d461ac7235fbc5f9ed515f190ac680 100644
+--- a/plugins/pipeline-core/lib/architecture-effective-decisions.mjs
++++ b/plugins/pipeline-core/lib/architecture-effective-decisions.mjs
+@@ -312,7 +312,7 @@ function boundManifestRows(root, featureDirs) {
+ /**
+  * The ADR proposals under docs/adr and what became of each: `{ slug, path, state, acceptedId }`. A proposal is a draft-<slug>.md whose sidecar is a valid
+  * `proposed` record of the same id (hand-written notes and accepted drafts are not proposals). State:
+- *   materialized  an accepted or superseded docs/adr/NNNN-<slug> record exists (the draft stays on disk as history; never unbound again)
++ *   materialized  an accepted or superseded docs/adr/NNNN-<slug> record exists (a draft materialized by materialize-architecture moves to docs/adr/materialized and is no longer listed; one that is still here stays "materialized")
+  *   bound         a binding manifest below `featureDirs` lists the draft with its CURRENT digest (an edit after binding means unbound)
+  *   discarded     docs/adr/discarded/draft-<slug>.json records a discard of the CURRENT draft bytes (an edited or recreated draft is not exempt)
+  *   unbound       none of the above
+diff --git a/plugins/pipeline-core/lib/architecture-prospective-materialization.mjs b/plugins/pipeline-core/lib/architecture-prospective-materialization.mjs
+index 13a59d42f7553617138086bf4996b98f2165a969..6180c142f26ac10dbc0aa0f240b0b461f7b7f3ff 100644
+--- a/plugins/pipeline-core/lib/architecture-prospective-materialization.mjs
++++ b/plugins/pipeline-core/lib/architecture-prospective-materialization.mjs
+@@ -1,6 +1,8 @@
+ // SPDX-License-Identifier: SUL-1.0
+-/** Pure prospective content validation. It grants no approval or write authority. */
++/** Pure prospective content validation. It grants no approval or write authority; the one file operation is moveMaterializedDrafts, run by the materializer after the accepted records exist. */
+ import { createHash } from 'node:crypto';
++import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync } from 'node:fs';
++import { dirname, join } from 'node:path';
+ import { canonicalizeJson, parseStrictJson } from './governance-event.mjs';
+ import { validateArchitectureDecisionSidecar } from './architecture-effective-decisions.mjs';
+ export const PROSPECTIVE_ARCHITECTURE_SCHEMA = 'pipeline.architecture-prospective-materialization.v1';
+@@ -17,6 +19,24 @@ export const prospectiveJson = json;
+ /** A draft that still carries a create-adr template line has not been written yet; signing it would freeze a placeholder. */
+ export const PLACEHOLDER_LINE = /^REPLACE:/mu;
+ 
++/** Where the pair of a draft goes once its accepted NNNN record exists (mirrors create-adr's docs/adr/discarded history). */
++export const materializedDraftPath = path => path.replace(/^docs\/adr\/draft-/u, 'docs/adr/materialized/draft-');
++/** Moves the draft .md and .json of each materialized decision id (`NNNN-<slug>`) into docs/adr/materialized, byte for byte; a draft that is not there is left alone. Returns the moved source paths. */
++export function moveMaterializedDrafts(rootDir, ids) {
++  const moved = [];
++  for (const id of ids) {
++    need(/^\d{4}-[a-z0-9][a-z0-9-]*$/u.test(id), 'MOVE-ID');
++    for (const extension of ['md', 'json']) {
++      const from = `docs/adr/draft-${id.slice(5)}.${extension}`, source = join(rootDir, from), target = join(rootDir, materializedDraftPath(from));
++      if (!existsSync(source)) continue;
++      mkdirSync(dirname(target), { recursive: true });
++      if (existsSync(target)) { need(readFileSync(target).equals(readFileSync(source)), 'MOVE-TARGET-DRIFT', from); unlinkSync(source); } else renameSync(source, target);
++      moved.push(from);
++    }
++  }
++  return moved;
++}
++
+ /** The accepted records one row publishes. The inspector below and the binding generator both call this, so they cannot drift. */
+ export function deriveAcceptedRecords({ id, proposed, markdownText, choice }) {
+   const acceptedMarkdown = `# ADR-${id}: ${proposed.title}\n\nAccepted through the canonical aggregate design approval.\n\n## Approved proposal, preserved verbatim\n\n${markdownText}`;
+@@ -49,7 +69,9 @@ export function inspectProspectiveArchitectureManifest({ manifest, sources, read
+   const files = [], paths = new Set(), targets = [], decisions = [];
+   const get = ref => {
+     need(refOK(ref) && sources.companions.some(source => source.path === ref.path && source.sha256 === ref.sha256), 'INPUT-COMPANION-REQUIRED', typeof ref?.path === 'string' ? ref.path : null);
+-    const file = read(ref.path); need(file.sha256 === ref.sha256, 'INPUT-DRIFT'); files.push(file); return file;
++    // A materialized draft lives in docs/adr/materialized; the signed digest still binds its exact bytes.
++    let file; try { file = read(ref.path); } catch (error) { if (!ref.path.startsWith('docs/adr/draft-')) throw error; try { file = read(materializedDraftPath(ref.path)); } catch { throw error; } }
++    need(file.sha256 === ref.sha256, 'INPUT-DRIFT'); files.push(file); return file;
+   };
+   const manifestFile = get(manifest), value = parseStrictJson(manifestFile.bytes);
+   need(own(value, ['schema', 'decisions']) && value.schema === PROSPECTIVE_ARCHITECTURE_SCHEMA
+diff --git a/plugins/pipeline-core/lib/architecture-prospective-materialization.test.mjs b/plugins/pipeline-core/lib/architecture-prospective-materialization.test.mjs
+index f51a1a8daa1672e61391337d434fbb3668e10478..21179240267068b555523d3dc7f56554e7b4cfe6 100644
+--- a/plugins/pipeline-core/lib/architecture-prospective-materialization.test.mjs
++++ b/plugins/pipeline-core/lib/architecture-prospective-materialization.test.mjs
+@@ -3,6 +3,8 @@
+ import assert from 'node:assert/strict';
+ import {existsSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync} from 'node:fs';
+ import {join} from 'node:path';
++import {spawnSync} from 'node:child_process';
++import {fileURLToPath} from 'node:url';
+ import * as fxt from './architecture-prospective-materialization.fixture.mjs';
+ import {registerTestCaseCompletion} from './test-case-completion.mjs';
+ import {parseDesignDecisionBindings, prepareApprovedArchitectureMaterialization, readEffectiveDesignArchitectureAuthority} from './design-decision-bindings.mjs';
+@@ -11,6 +13,7 @@ import {acquireContinuityLock, releaseContinuityLock} from '../scripts/pipeline-
+ import {createDesignApprovalRequest} from './design-approval-binding.mjs';
+ import {inspectEffectiveArchitectureDecisions} from './architecture-effective-decisions.mjs';
+ import {canonical} from './po-approval-proof.mjs';
++import {inspectProspectiveArchitectureManifest,moveMaterializedDrafts} from './architecture-prospective-materialization.mjs';
+ import {compileDecisionSummary} from './architecture-baseline-core.mjs';
+ import {derivePlanLifecycle} from './plan-spec-state-v2.mjs';
+ const cases=[];
+@@ -220,4 +223,36 @@ test('APM021','C72 W4-P3: the shared fixture builds its approved and implementin
+     assert.equal(compileDecisionSummary(f.dir,{now:fxt.AT}).count,sidecars,`${stage}: the compiled summary counts every sidecar of docs/adr`);
+   }
+ });
++const movedName=name=>`docs/adr/materialized/${name.slice('docs/adr/'.length)}`;
++const draftNames=row=>[row.proposedMarkdown.path,row.proposedSidecar.path];
++// The wiring of moveMaterializedDrafts into materialize-architecture needs one change in lib/design-decision-bindings.mjs (readSources, outside this slice's write scope): see the notes file.
++test('APM022','C75 AC V10: moveMaterializedDrafts moves the draft pair of a materialized decision byte for byte into docs/adr/materialized, and the manifest inspection still resolves the moved bytes',()=>{
++  const f=fxt.makeAggregateFixture({stage:'presented'}),row=f.prospectiveManifest.decisions[0],names=draftNames(row),before=names.map(name=>output(f,name));
++  const reader=name=>{const bytes=output(f,name);return {path:name,bytes,text:bytes.toString(),sha256:fxt.hash(bytes)};};
++  const sources=fxt.sourceSet(f); // the signed digests, taken before the move
++  const inspect=()=>inspectProspectiveArchitectureManifest({manifest:f.descriptor.prospectiveArchitecture,sources,read:reader,existing:name=>existsSync(join(f.dir,name))?reader(name):null});
++  assert.equal(inspect().decisions[0].entry.id,row.id);
++  assert.deepEqual(moveMaterializedDrafts(f.dir,[row.id]),names);
++  names.forEach((name,index)=>{assert(!existsSync(join(f.dir,name)),`${name} left docs/adr`);assert.deepEqual(output(f,movedName(name)),before[index],`${movedName(name)} keeps the draft bytes`);});
++  assert.equal(inspect().decisions[0].entry.id,row.id,'the signed digests still bind the moved bytes');
++  assert.deepEqual(moveMaterializedDrafts(f.dir,[row.id]),[],'a second run moves nothing');
++  names.forEach((name,index)=>assert.deepEqual(output(f,movedName(name)),before[index]));
++});
++test('APM023','C75 AC V10: a draft that was never materialized stays in docs/adr, and a changed moved copy is refused',()=>{
++  const f=fxt.makeAggregateFixture({stage:'presented'}),row=f.prospectiveManifest.decisions[0];
++  fxt.write(f,'docs/adr/draft-never-bound.md','# Other proposal\n');fxt.write(f,'docs/adr/draft-never-bound.json','{}\n');
++  moveMaterializedDrafts(f.dir,[row.id]);
++  assert.equal(output(f,'docs/adr/draft-never-bound.md').toString(),'# Other proposal\n');assert(existsSync(join(f.dir,'docs/adr/draft-never-bound.json')));
++  assert(!existsSync(join(f.dir,'docs/adr/materialized/draft-never-bound.md')));
++  fxt.write(f,row.proposedMarkdown.path,'recreated draft\n');
++  assert.throws(()=>moveMaterializedDrafts(f.dir,[row.id]),/DDB-PROSPECTIVE-MOVE-TARGET-DRIFT/u);assert.equal(output(f,row.proposedMarkdown.path).toString(),'recreated draft\n');
++  assert.throws(()=>moveMaterializedDrafts(f.dir,['../escape']),/DDB-PROSPECTIVE-MOVE-ID/u);
++});
++test('APM024','C75 AC V10: create-adr --refresh ignores docs/adr/materialized',()=>{
++  const f=fxt.makeAggregateFixture({stage:'presented'}),row=f.prospectiveManifest.decisions[0];moveMaterializedDrafts(f.dir,[row.id]);
++  const before=draftNames(row).map(name=>output(f,movedName(name)));
++  spawnSync(process.execPath,[fileURLToPath(new URL('../scripts/create-adr.mjs',import.meta.url)),'--root',f.dir,'--refresh'],{encoding:'utf8'});
++  draftNames(row).forEach((name,index)=>{assert.deepEqual(output(f,movedName(name)),before[index]);assert(!existsSync(join(f.dir,name)),`${name} is not recreated in docs/adr`);});
++  assert.deepEqual(readdirSync(join(f.dir,'docs/adr')).filter(name=>name.startsWith('draft-')),[]);
++});
+ registerTestCaseCompletion({cases,fd:3,maxBytes:8192});

@@ -27,7 +27,8 @@ function denyListMirror(cmd) {
 }
 
 const MARKER_CANDIDATES = {
-  "A1 dollar": "git commit -m \"$(date)\"",
+  // C75 E1 T-PUSHB (PO tile 2026-12-02), restated in place: the quoted `git commit -m "$(date)"` is proven plain now and is pinned as NOT a candidate in A5 below; the dollar marker stays pinned by the unquoted form.
+  "A1 dollar": "git diff $(git merge-base HEAD main)",
   "A1 backtick": "git `echo status`",
   "A1 backslash": "git p\\ush origin main",
   "A1 open paren": "git status (x",
@@ -98,8 +99,12 @@ test("A5 removal evidenced: git-cmd.mjs holds no unreferenced top-level helper a
   assert.deepEqual(dead, [], "a declared helper is never used (leftover shape-specific check)");
   assert.match(src, /Rejected Ruling 157 grants no quoted-substitution exemption/u);
   // The one marker gate decides, quoted or not: the shapes the removed checks #5/#6 handled stay candidates.
-  for (const cmd of ['git commit -m "$(date)"', 'git log --grep="$(date)"', "git diff -- \"$NAME\""]) {
+  // C75 E1 T-PUSHB (PO tile 2026-12-02), restated in place: the marker gate still decides the UNQUOTED shapes; a quoted marker inside ONE provably plain git command (`provenNonPushMarkerCandidate`) is no candidate.
+  for (const cmd of ['git commit -m $(date)', 'git log --grep=$(date)', "git diff -- $NAME", 'git commit -m "$(date)" $(git push origin main)', 'git commit -m "$(git push origin main)"']) {
     assert.equal(commandIsGitPush(cmd), true, cmd);
+  }
+  for (const cmd of ['git commit -m "$(date)"', 'git log --grep="$(date)"', "git diff -- \"$NAME\""]) {
+    assert.equal(commandIsGitPush(cmd), false, cmd);
   }
 });
 

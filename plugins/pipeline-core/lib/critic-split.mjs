@@ -527,9 +527,38 @@ const cites = (text, path) => {
   return false;
 };
 
+// C75-B R-1 (PO tile 2026-12-02): a retry of one shard carries a COUNTER, `attempt: N`, declared in the verdict's own scope marker (`scope:<entryId> attempt:2 ...`). The marker is part of the Critic's
+// returned verdict, so the Source return seals it; the first marker of an entry stays `scope:<entryId>` (attempt 1). A later declared attempt REPLACES the earlier attempt of its entry in the merge, whatever runner
+// recorded it (no child identity needed); the replaced attempt stays in the packet as evidence and the merge names it (`superseded`). An undeclared or an equal counter is still a duplicate.
+const ATTEMPT_MARKER = /^scope:[a-z][a-z0-9-]* attempt:([2-9])(?=[\s.,:;]|$)/u;
+export const declaredAttempt = (verdict) => {
+  const text = verdict?.trajectory_evidence;
+  const found = typeof text === "string" ? ATTEMPT_MARKER.exec(text) : null;
+  return found === null ? 1 : Number(found[1]);
+};
+export const splitRetryMarker = (entryId, attempt = 2) => `scope:${entryId} attempt:${attempt}`;
+/**
+ * The returns that count after the declared retries: for each entry with several returns, exactly ONE of them declaring the highest counter (above 1) replaces every other return of that entry.
+ * Two returns at the highest counter, or none declaring more than 1, change nothing (the merge then refuses the duplicate). Items are `{ entryId, verdict }` (children or Source return records). Pure.
+ * @returns `{ items, superseded: [{ entryId, attempt, replacedByAttempt }] }`
+ */
+export function supersedeEarlierAttempts(items) {
+  const byEntry = new Map();
+  for (const item of items) byEntry.set(item?.entryId, [...(byEntry.get(item?.entryId) ?? []), item]);
+  const dropped = new Set(), superseded = [];
+  for (const [entryId, list] of byEntry) {
+    if (list.length < 2) continue;
+    const attempts = list.map((item) => declaredAttempt(item?.verdict));
+    const top = Math.max(...attempts);
+    if (top < 2 || attempts.filter((attempt) => attempt === top).length !== 1) continue;
+    list.forEach((item, index) => { if (attempts[index] !== top) { dropped.add(item); superseded.push({ entryId, attempt: attempts[index], replacedByAttempt: top }); } });
+  }
+  return { items: items.filter((item) => !dropped.has(item)), superseded };
+}
+
 // C33-T29: the route that runs first for an UNUSABLE child return of one entry (a fresh Critic of that entry replaces it, see `splitChildUnusable` and `settleSplitReturns`);
-// the release of the packet and a new round of the batch is the last resort.
-export const splitFreshCriticRoute = (entryId) => `start a fresh Critic for exactly entry ${entryId} with its unchanged briefing and merge again`;
+// the release of the packet and a new round of the batch is the last resort. C75-B R-1: `attempt` is the counter the fresh Critic declares (the next one after the refused return); that declaration works on every runner.
+export const splitFreshCriticRoute = (entryId, attempt = 2) => `start a fresh Critic for exactly entry ${entryId} with its unchanged briefing and merge again (tell it to begin trajectory_evidence with "${splitRetryMarker(entryId, attempt)}": a declared retry replaces the earlier attempt)`;
 // C66 WP-7: where the briefing is the defect (a wrong commit reference, a violation the child named), the same entry is run again in the same packet once the briefing is regenerated.
 export const splitRerunRoute = (entryId) => `repair the briefing (fill it again from the generated Critic briefing so every reference is the one the preflight printed), then run exactly entry ${entryId} again in this same packet with the repaired generated briefing and merge again`;
 // An unusable-child refusal also carries the entry id (a plain return property, nothing stored), so the finalizer can name the route first in its short detail line.
@@ -537,7 +566,8 @@ const unusableFail = (entry, code, what, repair) => ({ ...fail(code, what, repai
 
 /** The two shapes of a child verdict that no merge can use, shared by the merge and by `splitChildUnusable`; each returns a refusal result or null. */
 function childFormProblem(entry, verdict) {
-  if (!validateAgainstSchema(verdict, VERDICT_SCHEMA).valid) return unusableFail(entry, "CSM-CHILD-INVALID", `the child verdict of entry ${entry.id} is not a Critic verdict`, `${splitFreshCriticRoute(entry.id)} (its return replaces this one), or pass the Critic's returned JSON verbatim`);
+  const fresh = splitFreshCriticRoute(entry.id, Math.min(declaredAttempt(verdict) + 1, 9));
+  if (!validateAgainstSchema(verdict, VERDICT_SCHEMA).valid) return unusableFail(entry, "CSM-CHILD-INVALID", `the child verdict of entry ${entry.id} is not a Critic verdict`, `${fresh} (its return replaces this one), or pass the Critic's returned JSON verbatim`);
   const contradiction = verdictPassContradiction(verdict);
   if (contradiction !== null) {
     // C66 WP-7 (S4 change A): a briefing violation means the briefing is the defect, so neither a resume nor a fresh Critic with the unchanged briefing helps: repair it and rerun this one entry.
@@ -545,7 +575,7 @@ function childFormProblem(entry, verdict) {
       const named = verdict.briefing_violations.slice(0, 3).map((text) => JSON.stringify(String(text).slice(0, 200))).join("; ");
       return { ...unusableFail(entry, "CSM-CHILD-INVALID", `the child verdict of entry ${entry.id} says pass true against its own ${contradiction}`, `the child named the briefing violation ${named}; ${splitRerunRoute(entry.id)} (its return replaces this one); a FAIL verdict is never relabelled`), cause: "briefing-violation" };
     }
-    return unusableFail(entry, "CSM-CHILD-INVALID", `the child verdict of entry ${entry.id} says pass true against its own ${contradiction}`, `resume that Critic and have it return its verdict again with pass false or without that entry, then pass the new return verbatim; a hand-edited file matches no Source return; where that Critic cannot be resumed, ${splitFreshCriticRoute(entry.id)} (its return replaces this one)`);
+    return unusableFail(entry, "CSM-CHILD-INVALID", `the child verdict of entry ${entry.id} says pass true against its own ${contradiction}`, `resume that Critic and have it return its verdict again with pass false or without that entry, then pass the new return verbatim; a hand-edited file matches no Source return; where that Critic cannot be resumed, ${fresh} (its return replaces this one)`);
   }
   // C66 CD1 (3): a child that failed ONLY because no stripped authorship projection was among its evidence judged nothing about the code: the briefing is the defect, so it is the same repairable
   // packet-level case as a briefing violation (same cause, so the merge script names no resume), not a lost round. A finding of severity blocker or major keeps the child a FAIL.
@@ -565,7 +595,7 @@ function childScopeProblem(split, entry, verdict) {
   const others = split.entries.filter((other) => other.id !== entry.id);
   for (const finding of verdict.findings) {
     if (!entry.paths.some((path) => cites(finding.evidence, path)) && others.some((other) => other.paths.some((path) => cites(finding.evidence, path)))) {
-      return unusableFail(entry, "CSM-CHILD-OUT-OF-SCOPE", `a finding of entry ${entry.id} cites only paths of another entry (${JSON.stringify(finding.evidence.slice(0, 80))})`, `${splitFreshCriticRoute(entry.id)} (its return replaces this unusable one; the Critic of the entry that owns the path takes the finding in the next round); a child reviews only its own entry's paths, and a repeat inside this packet is a duplicate (CSM-CHILD-DUPLICATE) when the earlier return is usable; the last resort is to ${NEXT_ROUND}`);
+      return unusableFail(entry, "CSM-CHILD-OUT-OF-SCOPE", `a finding of entry ${entry.id} cites only paths of another entry (${JSON.stringify(finding.evidence.slice(0, 80))})`, `${splitFreshCriticRoute(entry.id, Math.min(declaredAttempt(verdict) + 1, 9))} (its return replaces this unusable one; the Critic of the entry that owns the path takes the finding in the next round); a child reviews only its own entry's paths, and a repeat inside this packet is a duplicate (CSM-CHILD-DUPLICATE) when the earlier return is usable; the last resort is to ${NEXT_ROUND}`);
     }
   }
   return null;
@@ -606,13 +636,15 @@ export function mergeSplitVerdicts(split, children, exception = null, options = 
     if (excepted.length > 0 && split.entries.every((entry) => excepted.includes(entry.id))) return fail("CPE-ENTRIES-ALL", "the exception names every entry of the split", "use the scope round, or let at least one entry be reviewed by its own Critic");
     if (!Array.isArray(children)) return fail("CSM-CHILD-MISSING", "no child verdicts were given", "pass one --child <entryId>=<verdict file> per split entry");
     const byEntry = new Map();
-    for (const { entryId, verdict } of children) {
+    // C75-B R-1: a return that declares a later attempt replaces the earlier attempt(s) of its entry before the duplicate check below; the replaced ones are returned as `superseded`.
+    const { items: counted, superseded } = supersedeEarlierAttempts(children);
+    for (const { entryId, verdict } of counted) {
       if (excepted.includes(entryId)) {
         if (splitChildUnusable(split, entryId, verdict) === null) return fail("CPE-ENTRY-HAS-RETURN", `entry ${entryId} already has a valid return and cannot be named by a PO exception`, "name only entries without a usable return, or drop the exception for this entry");
         continue;
       }
       if (!split.entries.some((entry) => entry.id === entryId)) return fail("CSM-CHILD-UNKNOWN", `entry ${JSON.stringify(String(entryId).slice(0, 40))} is not an entry of the split (${split.entries.map((entry) => entry.id).join(", ")})`, "use only the entry ids of the printed split");
-      if (byEntry.has(entryId)) return fail("CSM-CHILD-DUPLICATE", `two child verdicts were given for entry ${entryId}`, `one Critic per entry decides (a fresh Critic's return replaces an earlier one only when that earlier return is unusable); ${NEXT_ROUND}`);
+      if (byEntry.has(entryId)) return fail("CSM-CHILD-DUPLICATE", `two child verdicts were given for entry ${entryId}`, `one Critic per entry decides (a fresh Critic's return replaces an earlier one only when that earlier return is unusable or when it declares a later attempt: a retry of entry ${entryId} begins its trajectory_evidence with "${splitRetryMarker(entryId)}"); ${NEXT_ROUND}`);
       byEntry.set(entryId, verdict);
     }
     const covered = split.entries.filter((entry) => !excepted.includes(entry.id));
@@ -641,12 +673,16 @@ export function mergeSplitVerdicts(split, children, exception = null, options = 
     const open = unreviewedEntries.length > 0;
     // C66 TF1 (1): a round with an unreviewed entry is never a pass and never "consistent": the worst trajectory of the usable children, at least "not verifiable", and the entries named in the evidence.
     const worst = ordered.map((verdict) => verdict.trajectory_verdict).sort((left, right) => TRAJECTORY_RANK[right] - TRAJECTORY_RANK[left])[0];
-    return { ok: true, findingIds: [...seen.keys()], ...(excepted.length === 0 ? {} : { excepted: [...excepted] }),
+    // C75-B R-1: the replacement is named in the merged evidence from the SURVIVING returns alone (a declared counter above 1), so the finalizer's own re-derivation from the kept records gives the same verdict.
+    const retried = reviewed.map((entry) => ({ entry, attempt: declaredAttempt(byEntry.get(entry.id)) })).filter(({ attempt }) => attempt > 1)
+      .map(({ entry, attempt }) => `entry ${entry.id} (the declared attempt ${attempt} replaces its earlier attempt, which stays in the packet as evidence)`);
+    return { ok: true, findingIds: [...seen.keys()], ...(excepted.length === 0 ? {} : { excepted: [...excepted] }), ...(superseded.length === 0 ? {} : { superseded }),
       ...(open ? { unreviewed: unreviewedEntries.map((entry) => ({ entryId: entry.id, paths: [...entry.paths] })) } : {}), verdict: {
       findings,
       deliberately_not_flagged: unique(ordered.flatMap((verdict) => verdict.deliberately_not_flagged)),
       trajectory_verdict: open && TRAJECTORY_RANK[worst] < TRAJECTORY_RANK["not verifiable"] ? "not verifiable" : worst,
-      trajectory_evidence: [...ordered.map((verdict) => verdict.trajectory_evidence), ...(open ? [`unreviewed entries (no usable return): ${unreviewedEntries.map((entry) => entry.id).join(", ")}`] : [])].join("\n"),
+      trajectory_evidence: [...ordered.map((verdict) => verdict.trajectory_evidence), ...(open ? [`unreviewed entries (no usable return): ${unreviewedEntries.map((entry) => entry.id).join(", ")}`] : []),
+        ...(retried.length === 0 ? [] : [`superseded attempts: ${retried.join("; ")}`])].join("\n"),
       briefing_violations: unique(ordered.flatMap((verdict) => verdict.briefing_violations)),
       pass: !open && ordered.every((verdict) => verdict.pass),
     } };

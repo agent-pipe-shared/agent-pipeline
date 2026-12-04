@@ -1,0 +1,61 @@
+{
+  "id": "C75-A-REQUIRED-SCANNERS-STOP-THE-ONBOARDING-AND-SCA-NEEDS-PACKAGE-SOURCES",
+  "wave": "c75",
+  "slug": "a-required-scanners-stop-the-onboarding-and-sca-needs-package-sources",
+  "title": "C75 A (GW-17): an open required scanner stops the onboarding driver, and cap.sca (osv-scanner) is required only when the project carries package sources",
+  "goal": "Finding GW-17 (specs/sprint-alfred-epic/plans/c75/intake.md, row GW-17, and section H, PO tiles 2026-12-02). A Windows greenfield ran onboarding, plan approval and implementation with an osv-scanner the preflight had already reported as installed at an untrusted location; only the one-shot close stopped on it (ONESHOT-SECURITY-CAPABILITY-MISSING), hours later. Your clone already carries a first answer (commits 55a834ee6, 7943696a9, 1c3714c82, 5b06abdc7; read `git -C <clone> log -4 -p` first): `openRequiredScannerFindings` and `manifestWithCloseScannerDefaults` in scripts/toolchain-preflight.mjs, the `requiredTool` first-round ask in scripts/onboarding-init.mjs (`withRequiredToolAsks`), the plan entry check in scripts/pipeline-state-c34-5.mjs reading the manifest the close's way, and the close stop text in lib/close-own-output.mjs. The PO then decided two things that change it:\n\n1. ONBOARDING STOPS. An open required scanner (a `scanner-*` finding of status `attended` whose tool class is `required`) no longer gets an install-now-or-defer question: the onboarding driver does not report `ready` while one is open. Where the driver's own result would be `ready`, it returns a new outcome (name it, e.g. `required-tools-missing`) that lists each open tool with the readiness repair verbatim (`repair.summary`, so an untrusted location says 'trust this directory', never 'install'), its `installDoc`, and the instruction to rerun the same driver command once the human has done the step in their own terminal (the agent never installs and never writes the trusted-roots file). A machine-local deferral does NOT lift this stop. The first-round asks stay so the human sees the step early, but without the deferral action and with the new wording. The consent text (lib/onboarding-consent-scope.mjs, the `toolchain` entry in English and German: 'or record you install it later') and skills/pipeline-start/references/onboarding-recovery.md (section 'Required tools: install together, or record a deferral') say the onboarding waits until each required tool is ready. Decide and state in the notes the driver's exit code for the new outcome and keep `printOnboardingInitResult` printing it. A fixture home or an injected step runner keeps the default probe off (existing rule in driveOnboardingInit). Never fully blocking: the stop names a step the human can run.\n\n2. cap.sca ONLY WITH PACKAGE SOURCES. The plugin control catalogue already gates the SCA control `when-true:repo.hasPackageSources`, but nothing supplies that input unless osv-scanner itself ran, so a project without any dependency file still needs osv-scanner (plan gate, close pre-check, scan). Add one file-based input `repo.hasPackageSources` computed from the tracked files with the lockfile and manifest names lib/sbom-close.mjs already knows (`SBOM_READERS`, `MANIFEST_NEEDS`, the .NET project-file pattern; export one predicate from there, do not copy the list) and use it: (a) in scripts/security-scan-cli-support.mjs `capabilityPlanFacts` next to `infrastructureInputFromFiles` (the pattern to follow), (b) in scripts/security-scan.mjs `observedApplicabilityInputs` when the osv adapter did not complete (the existing exact no-source signal keeps priority, as the cap.iac branch does), (c) in `manifestWithCloseScannerDefaults` and `openRequiredScannerFindings`: osv-scanner counts as close-required only when package sources exist (an explicit `enabled: true` still probes). A tree whose files cannot be listed leaves the input absent (fail-closed, as today).\n\nRED first for each part: a driver run whose core result is ready while an injected open finding exists (today: outcome ready); a project with no dependency file and no osv-scanner whose capability plan facts today list cap.sca as missing.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-a",
+  "base": "5b06abdc7765e494e29e00dae040f7e66421097e",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: onboarding readiness and security-gate applicability, with design latitude on the new outcome",
+  "write": [
+    "plugins/pipeline-core/scripts/onboarding-init.mjs",
+    "plugins/pipeline-core/scripts/onboarding-init.test.mjs",
+    "plugins/pipeline-core/lib/onboarding-driver-output.mjs",
+    "plugins/pipeline-core/scripts/toolchain-preflight.mjs",
+    "plugins/pipeline-core/scripts/toolchain-preflight.test.mjs",
+    "plugins/pipeline-core/scripts/security-scan.mjs",
+    "plugins/pipeline-core/scripts/security-scan-cli-support.mjs",
+    "plugins/pipeline-core/scripts/security-scan.test.mjs",
+    "plugins/pipeline-core/lib/sbom-close.mjs",
+    "plugins/pipeline-core/lib/sbom-close.test.mjs",
+    "plugins/pipeline-core/scripts/pipeline-state-c34-5.mjs",
+    "plugins/pipeline-core/lib/onboarding-consent-scope.mjs",
+    "plugins/pipeline-core/lib/onboarding-consent-scope.test.mjs",
+    "plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md",
+    "plugins/pipeline-core/scripts/project-onboarding-e2e.test.mjs",
+    "plugins/pipeline-core/scripts/finish-feature.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c75/intake.md (read only: row GW-17, sections H and I row R-24)",
+    "plugins/pipeline-core/governance/security-controls/catalog.json (read only: the SCA control's applicability)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the C75 chain and the four GW-17 commits named in the goal.",
+    "Other dispatches run at the same time in their own clones with disjoint write scopes.",
+    "Run every test with `node scripts/clone-slice/test-in.mjs <clone> <file> --private-tmp --private-home`: --private-home gives the run an empty HOME as the Full Verify does, so this machine's installed scanners do not hide a fixture that reaches the plan gate. A test that passes only with the real HOME is a defect of the fixture or the change.",
+    "The plan-gate refusal of a scanner the close requires is a PO decision (2026-11-16) and stays; a fixture that reaches present-plan or set-phase on a machine without scanners records a deferral the C28e way (see the change in project-onboarding-e2e.test.mjs in your clone) or carries package sources only when it needs osv.",
+    "Every production file stays at or below 1000 lines.",
+    "A suite whose case list grows needs its case-completion row; prefer adding assertions to existing cases, and report any new case id in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-a plugins/pipeline-core/scripts/onboarding-init.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-a plugins/pipeline-core/scripts/toolchain-preflight.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-a plugins/pipeline-core/scripts/security-scan.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-a plugins/pipeline-core/lib/sbom-close.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-a plugins/pipeline-core/lib/onboarding-consent-scope.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-a plugins/pipeline-core/scripts/finish-feature.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-a plugins/pipeline-core/scripts/project-onboarding-e2e.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never run an installer, never write a trusted-tool-roots file, never read the real HOME's tool directories in a test."
+  ],
+  "stops": [
+    "A test outside `write` turns red under --private-home because of this change: do not edit it; list the file, the case and the refusal text in the notes and hand back outcome succeeded (the Elephant settles the fixture fallout across the suite)."
+  ],
+  "budgetRationale": "two coupled changes over the onboarding driver, the security applicability input and their tests",
+  "estimatedToolCalls": 140
+}

@@ -1,0 +1,43 @@
+{
+  "id": "C75-AC-MATERIALIZED-ADR-DRAFTS-LEAVE-THE-ADR-FOLDER-AND-THE-ARCHITECTURE-NAMES-THE-OBSERVATION-BOUNDARY",
+  "wave": "c75",
+  "slug": "ac-materialized-adr-drafts-leave-the-adr-folder-and-the-architecture-names-the-observation-boundary",
+  "title": "C75 AC (Claude 070_15 V10, V11): a materialized ADR draft moves out of docs/adr, and the consumer architecture names the AI observation boundary",
+  "goal": "Two findings of the Claude Windows greenfield report, checked against the code and the consumer project:\n\n1. V10: after `pipeline-state.mjs materialize-architecture` (lib/architecture-prospective-materialization.mjs) the consumer's docs/adr holds the accepted records `0001-*.{md,json}` .. `0004-*` AND still every `draft-<slug>.{md,json}` they were made from. The reader sees duplicates (verified in the project: four drafts beside four numbered ADRs). Fix: when the materializer writes the accepted NNNN record of a draft, it moves that draft's .md and .json, byte for byte, into `docs/adr/materialized/draft-<slug>.{md,json}`. That mirrors create-adr's `docs/adr/discarded/` history. The move happens in the same pipeline-owned commit as the accepted record (the materializer already commits its own output through the pipeline-owned commit route since C75 L2). Before moving, find every reader that resolves a draft by its `docs/adr/draft-*` path after materialisation: bind-adr-proposals, design-review receipt bindings, architecture-effective-decisions, close-quality-readback, finish-feature-support chosenUnmaterializedAdrDrafts, create-adr --refresh. Make each read the moved location, or the accepted record, where it needs the bytes after materialisation, so no digest binding breaks. A draft that was never materialized stays where it is. create-adr --refresh and the discard route ignore `materialized/`.\n2. V11, PO tile 2026-12-03: the report found the AI observation boundary nowhere in the consumer's ADRs, map or contracts. The tile says it means the Pipeline's existing observation governance, and a reference is enough. Add to the consumer architecture the Pipeline generates (the map index or overview that lib/architecture-design.mjs writes for a consumer, or the consumer architecture template) one short section, 'AI observation boundary'. It says what the observation governance governs (what an agent may record publicly about the project, and how it is sanitized) and links the observation-governance document the plugin ships. Find that document with rg 'observation governance' over plugins/pipeline-core/docs and skills. No new rule, check or gate.\n\nCases (RED first): materialize moves both draft files into materialized/ with identical bytes in the same commit; a never-materialized draft stays; every reader you changed still resolves its binding after the move; create-adr --refresh skips materialized/; the generated consumer architecture contains the observation-boundary section with a resolvable link.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-ac",
+  "base": "33d66962c8f1212455bfb12d4f77c256db26f5c1",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implementor tier: clearly briefed file move plus reader updates and one generated text section",
+  "write": [
+    "plugins/pipeline-core/lib/architecture-prospective-materialization.mjs and its test",
+    "every reader of materialized drafts named in the goal (lib/architecture-effective-decisions.mjs, lib/close-quality-readback.mjs, scripts/create-adr.mjs, scripts/bind-adr-proposals.mjs, scripts/finish-feature-support.mjs chosenUnmaterializedAdrDrafts only) and their existing tests",
+    "plugins/pipeline-core/lib/architecture-design.mjs (the consumer map text only) or the consumer architecture template, and its test"
+  ],
+  "context": [
+    "plugins/pipeline-core/scripts/create-adr.mjs (header lines 1-30)",
+    "plugins/pipeline-core/lib/architecture-prospective-materialization.mjs",
+    "plugins/pipeline-core/lib/architecture-design.mjs (~284-310)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the whole C75 chain A-Z, the architecture fix and the derived refresh.",
+    "Other dispatches run at the same time in their own clones: AA (guard state paths), AB (security triage, finish-feature.mjs and finish-feature-support.mjs backlog/acceptance), AD (audit bundle), AG (usage ledger), AH (Windows registry). AB also edits scripts/finish-feature-support.mjs: change only chosenUnmaterializedAdrDrafts there, in as few lines as possible.",
+    "Every production file stays at or below 1000 lines.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> --test-timeout=120000 <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with the Bash timeout 600000 ms; never edit while a suite runs; never poll background output.",
+    "A node:test suite whose case list grows needs its case-completion row; the coordinator refreshes the rows after integration, so name each new case in the notes.",
+    "The held patch is saved against the clone base with save-patch and the check-root argument scratch/clones/c75b; its check test applies it to scratch/clones/c75b (the chain clone), not to the real HEAD."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-ac --test-timeout=120000 plugins/pipeline-core/lib/architecture-prospective-materialization.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-ac --test-timeout=120000 plugins/pipeline-core/lib/architecture-design.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never delete draft bytes; move them byte for byte.",
+    "Never add a rule, check or gate for the observation boundary."
+  ],
+  "stops": [
+    "A needed change lies in a file outside this write scope: name file, line and change in the notes, deliver the rest and hand back outcome succeeded."
+  ],
+  "budgetRationale": "one move in the materializer, a reader sweep with binding checks, one generated text section",
+  "estimatedToolCalls": 120
+}

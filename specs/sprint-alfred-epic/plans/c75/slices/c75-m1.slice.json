@@ -1,0 +1,47 @@
+{
+  "id": "C75-M1-THE-CODEX-PENDING-RECORD-IS-SAVED-ATOMICALLY-AND-RESOLVED-ON-RESUME",
+  "wave": "c75",
+  "slug": "m1-the-codex-pending-record-is-saved-atomically-and-resolved-on-resume",
+  "title": "C75 M1 (R-17, T-C9 follow-up): the Codex Goldfish pending record is written atomically and a missing one is resolved on resume, and the Codex prepare output carries the onboarding consent justification",
+  "goal": "Report item R-17 (specs/sprint-alfred-epic/plans/c75/intake.md: section I row R-17 and section G row GW-10): in a Codex greenfield a Goldfish return was lost because the Codex pending record was missing at stop (`NGHF-PENDING-UNAVAILABLE` / `NGHS-CODEX-PENDING-MISSING`); the Elephant recovered from the commit with a weaker attestation. C74 only made the reason name the failing read (plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs `readNativeCodexPending`, around lines 56-73).\n\n1. Verify the pending-record write path (who writes it, when, how: find the writer from the reader) and name in the notes every way it can be missing at stop (never written, written non-atomically and read half, removed by a sibling heal, a lock or EROFS).\n2. Save it atomically (write to a temporary file in the same directory, then rename; never a partial file visible to the reader) and make the stop/resume path resolve a missing or unreadable record when the evidence allows it: the dispatch's own launch facts (briefing digest, candidate, dispatch id) still bind the child, so the host commit proceeds with the full attestation instead of the commit-recovery route. Where the evidence does not allow it, the existing typed refusal and recovery stay.\n3. T-C9 follow-up (PO tile: the onboarding consent covers the Codex prepare and the host-commit wait): plugins/pipeline-core/scripts/codex-native-dispatch-prepare.mjs around line 178 prints `hostCommitWaitCommand` as a plain string and does not pass its output through `coverOnboardingOutput` (lib/onboarding-consent-scope.mjs, step `dispatch-prepare` added by C75 J), so no escalation justification is printed: wire it.\n\nRED first for each item.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-m1",
+  "base": "16ecb5ee3a3c07e9827dd0011adf01d05d011c11",
+  "agentType": "goldfish-deep",
+  "modelWhy": "deep tier: root-cause analysis of a lost host-state record with design latitude in how a missing record is resolved without weakening the attestation",
+  "write": [
+    "plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs",
+    "the Codex pending-record writer and its test (find it from the reader; name them in the notes)",
+    "plugins/pipeline-core/scripts/codex-native-dispatch-prepare.mjs",
+    "the existing test that covers codex-native-dispatch-prepare.mjs (find it with rg; name it in the notes)",
+    "plugins/pipeline-core/lib/pins/ (only pins that assert the old behaviour of these items, restated in place with the item named)"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c75/intake.md (read only: rows R-17 and GW-10)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c75-i-a-wave-status-derived-from-commits-may-release-dependents.notes.md (read only: C75 I changed native-goldfish-host-state.mjs and part-3)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c75-j-onboarding-consent-covers-codex-prepare-author-prefilled-no-tty-block.notes.md (read only: the dispatch-prepare consent step)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the C75 chain and the C75 packages A, B, C, D, E1, E2, F, G, I, J, K, L1, L2.",
+    "Other dispatches run at the same time: lib/verdict-receipt.mjs, lib/guard/*, hooks/*, scripts/push-*.mjs, the architecture fitness and finish-feature files, guard-dispatch and dispatch-briefing are not yours: do not edit them.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> <file> --private-tmp --private-home`, one suite at a time, in the foreground.",
+    "Every production file stays at or below 1000 lines (native-goldfish-host-state.mjs is near the cap: put new code in a part file).",
+    "A suite whose case list grows needs its case-completion row; prefer adding assertions to existing cases, and report any new case id in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-m1 plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-m1 plugins/pipeline-core/lib/native-goldfish-host-parallel-admission.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "A resolved record never claims more than the launch facts prove; no host commit without the child's own binding.",
+    "No new PO gate."
+  ],
+  "stops": [
+    "The writer lives in a file named as not yours: deliver the rest, name the file, line and change in the notes and hand back outcome succeeded."
+  ],
+  "budgetRationale": "one root-cause trace, an atomic write, a resume resolution and one printed justification",
+  "estimatedToolCalls": 150
+}

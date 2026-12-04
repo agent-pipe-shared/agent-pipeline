@@ -21,7 +21,7 @@
     "harness/scripts/wire-dispatch-budget-hook.mjs": 1,
     "harness/scripts/wire-slicing-hook.mjs": 2,
     "plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs": 1,
-    "plugins/pipeline-core/hooks/codex-pretool-guard.mjs": 2,
+    "plugins/pipeline-core/hooks/codex-pretool-guard.mjs": 1,
     "plugins/pipeline-core/hooks/guard-devplan.mjs": 1,
     "plugins/pipeline-core/hooks/guard-git-support.mjs": 1,
     "plugins/pipeline-core/hooks/guard-git.mjs": 6,

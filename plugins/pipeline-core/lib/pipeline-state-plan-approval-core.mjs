@@ -391,7 +391,9 @@ export function observeCurrentPlanApprovalForCalibration({rootDir, phaseEntry = 
     const mode = readHumanApprovalMode(root);
     if (!mode || !["signature","chat"].includes(mode.mode)) return unavailable("CVCT-MODE-UNAVAILABLE");
     const refs = [physical.ref];
-    const retain = path => { const read = calibrationApprovalFile(root,path); refs.push(read.ref); return read; };
+    // C75 AI: a signed ADR draft that materialize-architecture moved to docs/adr/materialized is retained (and re-read by the CAS below) at its moved path; only an ABSENT draft path falls back, the signed digest is checked by the readers above.
+    const sourcePath = path => path.startsWith("docs/adr/draft-") && !existsSync(join(root,path)) ? path.replace(/^docs\/adr\/draft-/u,"docs/adr/materialized/draft-") : path;
+    const retain = path => { const read = calibrationApprovalFile(root,sourcePath(path)); refs.push(read.ref); return read; };
     retain(state.planSubmission.planPath); retain(state.planSubmission.specPath);
     if (existsSync(join(root,"pipeline.user.yaml"))) retain("pipeline.user.yaml");
     let approvalBasis;

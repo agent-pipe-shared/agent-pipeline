@@ -312,7 +312,7 @@ function boundManifestRows(root, featureDirs) {
 /**
  * The ADR proposals under docs/adr and what became of each: `{ slug, path, state, acceptedId }`. A proposal is a draft-<slug>.md whose sidecar is a valid
  * `proposed` record of the same id (hand-written notes and accepted drafts are not proposals). State:
- *   materialized  an accepted or superseded docs/adr/NNNN-<slug> record exists (the draft stays on disk as history; never unbound again)
+ *   materialized  an accepted or superseded docs/adr/NNNN-<slug> record exists (a draft materialized by materialize-architecture moves to docs/adr/materialized and is no longer listed; one that is still here stays "materialized")
  *   bound         a binding manifest below `featureDirs` lists the draft with its CURRENT digest (an edit after binding means unbound)
  *   discarded     docs/adr/discarded/draft-<slug>.json records a discard of the CURRENT draft bytes (an edited or recreated draft is not exempt)
  *   unbound       none of the above

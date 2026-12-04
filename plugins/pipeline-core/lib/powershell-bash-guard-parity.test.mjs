@@ -202,3 +202,45 @@ test("a native read of a project directory that is not a protected root states w
   assert.match(refused.stderr, /Protected roots:/u, refused.stderr);
   assert.match(refused.stderr, /Get-Content docs\/a\.md|Get-Content -LiteralPath docs\/a\.md/u);
 }));
+
+// C75 E2 (GW-9, greenfield 070_15, Claude on Windows; PO tile "hard stop"): Claude Code without a detected Git Bash offers only the PowerShell tool. The PowerShell lane admits read-only git and a few read-only
+// Pipeline verbs, so the session did ~30 minutes of design work and ended at the first commit. The stop lives in the PowerShell lane (the one place that sees the tool name; the start preflight cannot see
+// which tools the session has): a Claude PowerShell call on win32 before the start is ready is refused with the exact repair, unless CLAUDE_CODE_GIT_BASH_PATH already names an existing file.
+const GW9_BASH = "D:\\Tools\\Git\\bin\\bash.exe";
+const GW9_GIT = "D:\\Tools\\Git\\ucrt64\\bin\\git.exe";
+const gw9 = (extra = {}) => ({ runner: "claude", platform: "win32", env: { PATH: "C:\\Windows\\System32;D:\\Tools\\Git\\ucrt64\\bin" }, existsFn: (path) => [GW9_BASH, GW9_GIT].includes(path), ...extra });
+const gw9Call = (root, command, deps, ready = NOT_READY) => evaluateLifecycleReadyGuard({ tool_name: "PowerShell", tool_input: { command } }, { projectDir: root, requireProjectOnboardingReadyFn: ready, ...deps });
+
+test("C75-E2 GW-9: a Claude PowerShell call on Windows before the start is ready is stopped with the exact CLAUDE_CODE_GIT_BASH_PATH repair, probed from the git on PATH", () => withRoot(({ root }) => {
+  for (const command of [`node "${scripts("pipeline-start-preflight.mjs")}"`, "node --version", "Get-ChildItem -Force docs"]) {
+    const stopped = gw9Call(root, command, gw9());
+    assert.equal(stopped.exitCode, 2, command);
+    assert.match(stopped.stderr, /GUARD-CLAUDE-BASH-TOOL-MISSING/u, command);
+    assert.match(stopped.stderr, /Bash tool/u);
+    assert.match(stopped.stderr, /new Claude session/u);
+    assert.match(stopped.stderr, /settings/u);
+    // The printed settings line is JSON: it parses back to the probed path (<git root>\bin\bash.exe of the git on PATH), backslashes escaped.
+    const line = /("env": \{ "CLAUDE_CODE_GIT_BASH_PATH": "(?:[^"\\]|\\.)*" \})/u.exec(stopped.stderr);
+    assert.ok(line, `the exact settings line is printed: ${stopped.stderr}`);
+    assert.equal(JSON.parse(`{${line[1]}}`).env.CLAUDE_CODE_GIT_BASH_PATH, GW9_BASH);
+  }
+  // The default Git for Windows install is probed too; with nothing found the line names the placeholder, still the same setting.
+  const standard = "C:\\Program Files\\Git\\bin\\bash.exe";
+  const found = gw9Call(root, "node --version", gw9({ env: { PATH: "C:\\Windows\\System32", ProgramFiles: "C:\\Program Files" }, existsFn: (path) => path === standard }));
+  assert.equal(JSON.parse(`{${/("env": \{ "CLAUDE_CODE_GIT_BASH_PATH": "(?:[^"\\]|\\.)*" \})/u.exec(found.stderr)[1]}}`).env.CLAUDE_CODE_GIT_BASH_PATH, standard);
+  const none = gw9Call(root, "node --version", gw9({ env: { PATH: "C:\\Windows\\System32" }, existsFn: () => false }));
+  assert.equal(none.exitCode, 2);
+  assert.match(none.stderr, /"CLAUDE_CODE_GIT_BASH_PATH": "<path of bash\.exe/u);
+}));
+
+test("C75-E2 GW-9: the stop never fires where Bash is known or the call is not the Claude Windows start", () => withRoot(({ root }) => {
+  // A valid CLAUDE_CODE_GIT_BASH_PATH: Claude Code has its Bash tool; the PowerShell call is judged by the ordinary lane.
+  assert.equal(gw9Call(root, "node --version", gw9({ env: { PATH: "", CLAUDE_CODE_GIT_BASH_PATH: GW9_BASH } })).exitCode, 0);
+  // A ready start, another runner, another platform and a session with no runner: the ordinary lane.
+  assert.equal(gw9Call(root, "node --version", gw9(), READY).exitCode, 0);
+  for (const deps of [gw9({ runner: "codex" }), gw9({ platform: "linux" }), gw9({ runner: undefined })]) assert.equal(gw9Call(root, "node --version", deps).exitCode, 0, JSON.stringify(Object.keys(deps)));
+  // A configured path that does not exist is no Bash: the stop still fires and names the repair.
+  const stale = gw9Call(root, "node --version", gw9({ env: { PATH: "C:\\Windows\\System32;D:\\Tools\\Git\\ucrt64\\bin", CLAUDE_CODE_GIT_BASH_PATH: "D:\\gone\\bash.exe" } }));
+  assert.equal(stale.exitCode, 2);
+  assert.match(stale.stderr, /GUARD-CLAUDE-BASH-TOOL-MISSING/u);
+}));

@@ -1,0 +1,44 @@
+{
+  "id": "C75-AA-SHELL-WRITES-TO-THE-STATE-PATHS-ARE-REFUSED-AND-AN-EMPTY-LEGACY-STATE-NEVER-LOCKS-THE-PROJECT",
+  "wave": "c75",
+  "slug": "aa-shell-writes-to-the-state-paths-are-refused-and-an-empty-legacy-state-never-locks-the-project",
+  "title": "C75 AA (Claude 070_15 V1): a shell write to a lifecycle state path is refused, and an empty legacy state file never locks the project",
+  "goal": "Claude Windows greenfield report V1 (P1, critical), confirmed against the code. During its guard test the agent ran `touch .claude/pipeline-state.json` in a ready project with no active feature. The shell command was ADMITTED and created an empty file. Readiness then turned to `migration-required` (`a mutable legacy lifecycle State remains beside canonical neutral authority`, lib/project-onboarding-v3-c34-7.mjs ~576, PA-LEGACY-STATE-RETIREMENT-REQUIRED). From then on GUARD-LIFECYCLE-NOT-READY refused EVERY Bash call, including the `rm` that would clean it up. The offered `project-authority-migration.mjs` retire-legacy-state apply was refused by the host's auto-mode classifier, so only the human could repair it (`! rm .claude/pipeline-state.json`). That breaks the never-fully-blocking rule.\n\nLook at lib/guard/evaluate.mjs ~553: it protects `.claude/pipeline-state.json` and `project/pipeline-state.json` only for write TOOLS (protectedStateWriterOnly). lib/guard/write-scope.mjs ~26/~95 lists both paths too.\n\nBuild all three:\n1. Any shell command that writes, creates, truncates, moves onto, copies onto, links onto or deletes either state path is refused with the same protected-state message as the write tool. Shapes include touch, a redirect `>`/`>>`, cp/mv/ln, tee, a PowerShell write cmdlet, and `rm` (except the repair in 3). It applies in every lifecycle, with and without an active feature, on the bash and the PowerShell lanes and in the Codex/Antigravity adapters that share the guard. The message names the sanctioned writer (pipeline-state.mjs).\n2. A legacy `.claude/pipeline-state.json` of 0 bytes (or only whitespace) beside a complete canonical neutral authority is classified as harmless, not as `migration-required`. Readiness stays ready and names the leftover as a one-line advisory with its repair. Any other legacy content keeps today's migration route unchanged.\n3. Repair: `rm .claude/pipeline-state.json` (exact path, plain rm, no flags beyond -f) is admitted while that file is 0 bytes or only whitespace, also while the lifecycle is not ready because of it. The advisory and the GUARD-LIFECYCLE-NOT-READY text name exactly this command. A non-empty legacy file is never admitted for rm; it keeps the migration route.\n\nCases (cases first, RED before the fix): touch/redirect/cp/mv/tee/rm on each path refused in no-feature, draft and implementing; the PowerShell lane; an empty legacy file reads as ready with the advisory; a non-empty legacy file still reads as migration-required; rm of the empty legacy file admitted while not ready; rm of a non-empty file refused; rm of project/pipeline-state.json refused.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-aa",
+  "base": "33d66962c8f1212455bfb12d4f77c256db26f5c1",
+  "agentType": "goldfish-deep",
+  "modelWhy": "deep tier: authoring guardrail / hook code (state-path write protection, lifecycle-gate repair admission) and its tests",
+  "write": [
+    "plugins/pipeline-core/lib/guard/** (the bash and PowerShell write-target classification, lifecycle-gate.mjs, evaluate.mjs, write-scope.mjs, as needed) and their existing tests",
+    "plugins/pipeline-core/lib/project-onboarding-v3-c34-7.mjs and the project-authority module that decides PA-LEGACY-STATE-RETIREMENT-REQUIRED, and their existing tests",
+    "plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs or a new focused test file next to the changed module (register it in harness/verify-suites.json)"
+  ],
+  "context": [
+    "plugins/pipeline-core/lib/guard/evaluate.mjs (~553)",
+    "plugins/pipeline-core/lib/guard/write-scope.mjs",
+    "plugins/pipeline-core/lib/guard/lifecycle-gate.mjs",
+    "plugins/pipeline-core/lib/project-onboarding-v3-c34-7.mjs (~560-585)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the whole C75 chain A-Z, the architecture fix and the derived refresh.",
+    "Other dispatches run at the same time in their own clones: AB (security triage, close backlog, acceptance card), AC (ADR draft retirement, architecture template), AD (audit bundle test-first table, manifest after push), AG (usage-ledger counting rule), AH (Windows authority registry and host commit). AE (read guards, scaffold and scratchpad messages) follows after you; keep your guard changes to the write and lifecycle paths.",
+    "Every production file stays at or below 1000 lines; lib/guard/evaluate.mjs is at 874.",
+    "Protected test files hooks/guard-push.test.mjs, guard-push-v2.test.mjs and guard-git.test.mjs are not yours to change.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> --test-timeout=120000 <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with the Bash timeout 600000 ms; never edit while a suite runs; never poll background output. guard-lifecycle-ready.test.mjs is large: run it once at the end.",
+    "A node:test suite whose case list grows needs its case-completion row; the coordinator refreshes the rows after integration, so name each new case in the notes.",
+    "The held patch is saved against the clone base with save-patch and the check-root argument scratch/clones/c75b; its check test applies it to scratch/clones/c75b (the chain clone), not to the real HEAD."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-aa --test-timeout=120000 plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never admit a write to a state path outside the sanctioned writer; the only new admission is rm of an EMPTY legacy .claude/pipeline-state.json.",
+    "Never weaken an existing refusal case; restate under QG-04 only where the tile changes the expected text."
+  ],
+  "stops": [
+    "A needed change lies in a file outside this write scope: name file, line and change in the notes, deliver the rest and hand back outcome succeeded."
+  ],
+  "budgetRationale": "write-target classification for several shapes and lanes, one readiness classification, one repair admission, cases on three surfaces",
+  "estimatedToolCalls": 150
+}

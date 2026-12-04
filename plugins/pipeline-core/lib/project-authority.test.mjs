@@ -14,7 +14,7 @@ import {
   NEUTRAL_CALIBRATION, NEUTRAL_GUARD_AUDIT, NEUTRAL_GUARD_CONFIG, NEUTRAL_MANIFEST, NEUTRAL_STATE,
   inspectProjectAuthorityProvenance, planPendingProjectAuthorityRecovery, planProjectAuthorityMigration, readProjectAuthority,
   applyProjectAuthoritySessionCleanupRecovery, planProjectAuthoritySessionCleanupRecovery,
-  AUTHORITY_ARTIFACTS, resolveAuthorityArtifactPath,
+  AUTHORITY_ARTIFACTS, resolveAuthorityArtifactPath, resolveProjectAuthorityPaths,
   applyVendoredPackageSync, planVendoredPackageSync,
   projectAuthorityInternals,
 } from "./project-authority.mjs";
@@ -683,9 +683,36 @@ try {
     assert.equal(fallback.label, LEGACY_GUARD_AUDIT);
     assert.deepEqual(fallback.readPaths, [join(plain, NEUTRAL_GUARD_AUDIT), join(plain, LEGACY_GUARD_AUDIT)]);
   });
+  // C75 AA (AC-264, Claude 070_15 V1): an empty or whitespace-only legacy lifecycle State file (a stray `touch .claude/pipeline-state.json`) is harmless and never
+  // locks the project; any other legacy content keeps the retirement route. Written before the change.
+  ok("C75 AA an empty or whitespace-only legacy State beside neutral authority reads ready and is named a leftover; any other content still requires retirement", () => {
+    for (const blank of ["", " \n", "\t\r\n  \n"]) {
+      const base = root(); neutral(base, { schema: "pipeline.state.v0" }); write(base, LEGACY_STATE, blank);
+      const current = readProjectAuthority({ rootDir: base });
+      assert.equal(current.status, "ready", JSON.stringify(blank));
+      assert.equal(current.source, "neutral");
+      assert.equal(current.state, NEUTRAL_STATE, "the neutral State stays the one read");
+      assert.equal(current.legacyStateLeftover, LEGACY_STATE, "the harmless leftover is named");
+      assert.equal(resolveProjectAuthorityPaths({ rootDir: base }).state, NEUTRAL_STATE);
+    }
+    // the same leftover with no neutral State at all is not "mixed" either
+    const lone = root(); neutral(lone, { schema: "pipeline.state.v0" }); rmSync(join(lone, NEUTRAL_STATE)); write(lone, LEGACY_STATE, "");
+    assert.equal(readProjectAuthority({ rootDir: lone }).status, "ready");
+    // any other content, even valid empty JSON, keeps today's route
+    for (const content of ["{}", "{\"schema\":\"pipeline.state.v0\"}\n", "x", "\u0000"]) {
+      const base = root(); neutral(base, { schema: "pipeline.state.v0" }); write(base, LEGACY_STATE, content);
+      const current = readProjectAuthority({ rootDir: base });
+      assert.equal(current.status, "migration-required", JSON.stringify(content));
+      assert.equal(current.code, "PA-LEGACY-STATE-RETIREMENT-REQUIRED");
+      assert.equal(current.legacyStateLeftover, undefined);
+    }
+    // a legacy manifest-only project with a blank legacy State is still a legacy-source project (no neutral authority): unchanged
+    const legacyOnly = root(); legacy(legacyOnly, { state: false }); write(legacyOnly, LEGACY_STATE, "");
+    assert.equal(readProjectAuthority({ rootDir: legacyOnly }).source, "legacy");
+  });
 } finally { for (const entry of roots) rmSync(entry, { recursive: true, force: true }); }
 
-assert.equal(cases.length, 38, "the complete project authority corpus must be registered before execution begins");
+assert.equal(cases.length, 39, "the complete project authority corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

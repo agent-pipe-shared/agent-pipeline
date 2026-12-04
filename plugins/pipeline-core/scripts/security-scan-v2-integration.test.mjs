@@ -114,6 +114,9 @@ function makeGitFixture(label, { license = false, catalog = true, gateMode = nul
     writeFileSync(join(rootDir, ".claude", "pipeline.json"), JSON.stringify({ project: "v2-fixture" }));
   }
   writeFileSync(join(rootDir, "README.md"), "candidate bytes\n");
+  // C75 GW-17 (PO tile 2026-12-02): cap.sca applies only to a project with package sources. These fixtures pin a
+  // project that needs the SCA scanner, so each carries one tracked lockfile; the expectations stay unchanged.
+  writeFileSync(join(rootDir, "package-lock.json"), `${JSON.stringify({ name: "v2-fixture", lockfileVersion: 3, packages: {} })}\n`);
   if (license) writeLicenseFiles(rootDir);
   commitFixture(rootDir);
   return rootDir;

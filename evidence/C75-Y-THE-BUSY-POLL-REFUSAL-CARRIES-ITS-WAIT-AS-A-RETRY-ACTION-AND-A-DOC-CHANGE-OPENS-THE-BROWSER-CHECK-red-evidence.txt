@@ -1,0 +1,62 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-y --test-timeout=120000 plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs --private-tmp --private-home
+label: red-guard-busy-poll
+exitCode: 0
+head: fd542e90e55064acb555a8cc1c25b62b8b8ffef5
+tree: 1d5cd11a595c810d7c4787f4306fb0fed0bbaa8c
+dirty: true
+--- stdout ---
+not ok - C75-Y: a busy-poll refusal whose wait command is not known, or for several live workers, carries exactly one wait_agent retry action with the 240000 floor and the worker names
+not ok - C75-Y: a busy-poll refusal for one live worker with a known wait command carries exactly one typed retry action, that wait command, and keeps its prose
+not ok - shards returned incomplete or duplicate coverage (56/53)
+not ok 52 - C75-Y: a busy-poll refusal for one live worker with a known wait command carries exactly one typed retry action, that wait command, and keeps its prose
+not ok 53 - C75-Y: a busy-poll refusal whose wait command is not known, or for several live workers, carries exactly one wait_agent retry action with the 240000 floor and the worker names
+✖ plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs (257339.635729ms)
+✖ failing tests:
+✖ plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs (257339.635729ms)
+not ok - C75-Y: a busy-poll refusal whose wait command is not known, or for several live workers, carries exactly one wait_agent retry action with the 240000 floor and the worker names
+AssertionError [ERR_ASSERTION]: BLOCKED (codex-pretool-guard, plugin pipeline-core): GUARD-ORCHESTRATOR-BUSY-POLL: Bound Goldfish worker(s) actively running (Y poll one). Stop polling the working tree between short waits (3 passive probes while live); call wait_agent with timeout_ms >= 240000 (4 minutes) and wait for the worker to finish or return a checkpoint. A wait_agent that returns at that cap with the worker still running is normal: call wait_agent again; a probe of the working tree shows nothing the worker's hand-back will not.
+not ok - C75-Y: a busy-poll refusal for one live worker with a known wait command carries exactly one typed retry action, that wait command, and keeps its prose
+AssertionError [ERR_ASSERTION]: BLOCKED (codex-pretool-guard, plugin pipeline-core): GUARD-ORCHESTRATOR-BUSY-POLL: Bound Goldfish worker(s) actively running (Y-BUSY-POLL). Stop polling the working tree between short waits (3 passive probes while live); call wait_agent with timeout_ms >= 240000 (4 minutes) and wait for the worker to finish or return a checkpoint. A wait_agent that returns at that cap with the worker still running is normal: call wait_agent again; a probe of the working tree shows nothing the worker's hand-back will not.
+not ok - shards returned incomplete or duplicate coverage (56/53)
+ok 1 - Codex manifest matches the repository version and has a native hook descriptor
+ok 2 - Codex build-metadata stamp admits timestamp-and-OID and rejects malformed forms
+ok 3 - descriptor uses quoted PLUGIN_ROOT with Windows parity for both routing families
+ok 4 - Human override Git observation keeps a bounded cold-repository budget
+ok 5 - lifecycle guard timeout derives from adapter budget and preserves recovery reserve
+ok 6 - push guard gets a bounded share sized above the recorded run while other guards retain defaults
+ok 7 - production adapter gives a slow push guard its dedicated share
+ok 8 - Bash, apply_patch, Edit and Write each reach their intended guard family
+ok 9 - multiple Bash guard denials are aggregated into one Codex decision
+ok 10 - F1: codex adapter recognizes every push shape guard-push.mjs itself recognizes, via shared normalization
+ok 11 - F1: the shared-normalization fix does not widen push detection to non-push commands
+ok 12 - F1 round 2: codex adapter recognizes the directPush and shellWrapperPush shapes guard-push.mjs itself recognizes
+ok 13 - F1 round 3: codex adapter recognizes the escaped-value and unrecognized-global-option push shapes lib/git-cmd.mjs now classifies
+ok 14 - bounded rg-to-rg search filtering remains read-only without an override loop
+ok 15 - attended Human override admits only the exact next tool call and is then consumed
+ok 16 - ADR-0059 Decision 4: the continuation names the configured mode's own final step, in both modes
+ok 17 - Pipeline Author Repair selects one exact source root and consumes one patch
+ok 18 - AC-262: the human-terminal signing refusal tells the agent to hand over the command and prepare itself
+ok 19 - AC-262: an Author Repair denial names who acts next next to the unchanged route
+ok 20 - AC-262: every external-operator-required route prints who acts next before the unchanged JSON
+ok 21 - local plugin-cache installation offers the human-gated HGO route without an audit retry loop
+ok 22 - a safe Bash local-plugin-install denial does not expose the original command outside HGO
+ok 23 - a secret-bearing Bash cross-repository-boundary denial never carries the secret verbatim
+ok 24 - override persistence failure remains a sanitized fail-closed denial
+ok 25 - Codex routes a documented Git override prefix to the Push-Gate's actual command
+ok 26 - ordinary ungoverned shell commands do not start heavyweight guards
+ok 27 - runtime-only V3 targets activate lifecycle enforcement in the outer adapter
+ok 28 - Codex outer adapter admits only the exact pre-ready V4 recovery diagnostics
+ok 29 - C73 S7b: the outer Codex adapter admits the transcript audit verb and land-wave --dispatch as their exact shapes and refuses each neighbour
+ok 30 - Codex native cwd wins over a stale inherited CLAUDE_PROJECT_DIR
+ok 31 - governed bootstrap can read only its loaded pipeline-start skill and current directory
+ok 32 - Codex adapter records a dispatched agent's receipt from the prescribed bootstrap before its first absolute-path Write
+ok 33 - outer Codex routing admits the exact bounded diagnostic pipeline while non-ready
+ok 34 - lifecycle readiness is additive and aggregates with existing write guards
+ok 35 - Codex adapter blocks consumer-to-source drift for Edit, apply_patch and plugin mutation
+ℹ tests 1
+ℹ pass 0
+ℹ fail 1
+ℹ skipped 0
+exit 1
+
+--- stderr ---

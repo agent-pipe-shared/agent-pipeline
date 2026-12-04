@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: SUL-1.0
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -17,6 +17,7 @@ import {
   validForeignCleanupResidueWarning,
 } from "./project-onboarding-ready-gate.mjs";
 import { planOrphanDescriptorArchive } from "./session-cleanup-recovery.mjs";
+import * as onboardingModule from "./project-onboarding-v3.mjs";
 import {
   CLEANUP_RECOVERY_DEFERRED_GUIDANCE,
   CLEANUP_RECOVERY_DEFERRED_MESSAGE,
@@ -1220,6 +1221,66 @@ test("the ready gate admits exactly the warning codes the producer can put on a 
   const pushes = producer.match(/\.warnings\.push\(/gu) ?? [];
   assert.equal(pushes.length, 1, "only pushReadyWarning itself may push onto a ready observation's warnings");
   const literals = [...producer.matchAll(/"\$\.authority\.sessionCleanup",\s*"([a-z_]+)"/gu)].map((match) => match[1]);
+  // C75 AN: the legacy-State leftover warning is not a session-cleanup entry; it is produced by its own builder (named literal below).
   const ready = literals.filter((code) => READY_RESULT_WARNING_CODES.includes(code));
+  if (/code: "legacy_state_empty_leftover"/u.test(producer)) ready.push("legacy_state_empty_leftover");
   assert.deepEqual([...new Set(ready)].sort(), [...READY_RESULT_WARNING_CODES].sort(), "every admitted code is still produced");
+});
+
+// C75 AN (AC-264, follow-up of AA): an empty legacy State leftover beside neutral authority reads ready (AA) and must also show in the
+// onboarding inspect result: a third admitted ready warning with the one repair. Never a non-ready status, never another path or command.
+const LEGACY_STATE_FILE = ".claude/pipeline-state.json";
+const LEGACY_STATE_REPAIR = `rm ${LEGACY_STATE_FILE}`;
+function legacyLeftoverWarning() {
+  return onboardingModule.legacyStateEmptyLeftoverWarning({ status: "ready", source: "neutral", legacyStateLeftover: LEGACY_STATE_FILE });
+}
+function writeLegacyState(rootDir, content) {
+  mkdirSync(join(rootDir, ".claude"), { recursive: true });
+  writeFileSync(join(rootDir, LEGACY_STATE_FILE), content);
+}
+
+test("C75 AN the producer names an empty legacy State leftover with its one repair, and only then", () => {
+  const warning = legacyLeftoverWarning();
+  assert.equal(warning.code, "legacy_state_empty_leftover");
+  assert.equal(warning.severity, "warning");
+  assert.equal(warning.path, LEGACY_STATE_FILE);
+  assert.equal(warning.repairCommand, LEGACY_STATE_REPAIR);
+  assert.ok(warning.message.includes(LEGACY_STATE_REPAIR), "the one advisory line carries the repair");
+  assert.ok(!warning.message.includes("\n"), "one line");
+  // no leftover (no legacy file, or a non-empty one that keeps the migration route) gives no warning
+  assert.equal(onboardingModule.legacyStateEmptyLeftoverWarning({ status: "ready", source: "neutral" }), null);
+  assert.equal(onboardingModule.legacyStateEmptyLeftoverWarning({ status: "migration-required", code: "PA-LEGACY-STATE-RETIREMENT-REQUIRED" }), null);
+  assert.ok(READY_RESULT_WARNING_CODES.includes("legacy_state_empty_leftover"));
+  assert.ok(READY_GATE_WARNING_CODES.includes("legacy_state_empty_leftover"));
+});
+
+test("C75 AN a ready observation carrying the exact legacy-leftover warning stays ready; a forged one is PORG-INVALID-OBSERVATION", () => {
+  const path = root();
+  try {
+    const gate = (diagnostics) => requireProjectOnboardingReady({
+      rootDir: path, intent: "session", runner: "claude",
+      inspect: () => ({ ...readyResultWithPushApprovalKeys(path, "session", "claude"), diagnostics }),
+    });
+    writeLegacyState(path, " \n");
+    const warning = legacyLeftoverWarning();
+    assert.equal(gate([warning]).status, "ready");
+    assert.equal(gate([warning, foreignResidueWarning(realpathSync(path))]).status, "ready", "beside another admitted warning");
+    const invalid = {
+      "another path": [{ ...warning, path: ".claude/pipeline-calibration.json" }],
+      "another command": [{ ...warning, repairCommand: "rm -rf .claude" }],
+      "another message": [{ ...warning, message: "remove it" }],
+      "an error severity": [{ ...warning, severity: "error" }],
+      "an extra key": [{ ...warning, nextAction: null }],
+      "doubled": [warning, warning],
+    };
+    for (const [label, diagnostics] of Object.entries(invalid)) {
+      assert.throws(() => gate(diagnostics), (error) => error instanceof ProjectOnboardingReadyError
+        && error.code === "PORG-INVALID-OBSERVATION", label);
+    }
+    // the file must really be blank under the root the gate checks
+    writeLegacyState(path, "{\"stage\":\"legacy\"}\n");
+    assert.throws(() => gate([warning]), (error) => error.code === "PORG-INVALID-OBSERVATION", "a non-empty legacy file");
+    rmSync(join(path, LEGACY_STATE_FILE));
+    assert.throws(() => gate([warning]), (error) => error.code === "PORG-INVALID-OBSERVATION", "no legacy file");
+  } finally { rmSync(path, { recursive: true, force: true }); }
 });

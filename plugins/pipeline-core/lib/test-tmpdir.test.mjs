@@ -78,7 +78,7 @@ const created = [];
   check("TT04 base override places the fixture under <base>/scratch/test-tmp/",
     nested.startsWith(join(fakeRepoRoot, "scratch", "test-tmp")), nested);
   check("TT04 base override does not write directly into the base directory",
-    relative(fakeRepoRoot, nested).split("/").length === 3, nested);
+    relative(fakeRepoRoot, nested).split(/[\\/]/u).length === 3, nested);
 }
 
 {

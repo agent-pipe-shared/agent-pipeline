@@ -47,7 +47,14 @@ test("a read of the plugin's own files is never reported as outside the project 
 }));
 
 test("a target truly outside the project keeps the scope refusal, and a missing plugin file keeps its own text", () => fixture(({ outside, guard }) => {
-  const outsideRead = guard(`rg -n "a" ${join(outside, "ordinary.txt")} --max-columns 620`);
+  // QG-04 restatement (C75 AE, V12; PO tiles 2026-12-03, AC-264 the closest accepted criterion): ordinary.txt is an ordinary outside file, which the passive read policy admits for every reader (D96), so
+  // with the over-limit flag the flag is the fault and the code is the spelling one (the same principle this file already pins for the plugin's own files above). A target that really is refused,
+  // the credential-named file of the fixture, keeps the scope refusal; the case's intent (a truly outside target keeps the scope refusal) is unchanged.
+  const flagOnly = guard(`rg -n "a" ${join(outside, "ordinary.txt")} --max-columns 620`);
+  assert.equal(flagOnly.exitCode, 2);
+  assert.match(flagOnly.stderr, /GUARD-READ-COMMAND-UNSUPPORTED/u);
+  assert.doesNotMatch(flagOnly.stderr, /GUARD-READ-SCOPE-OUTSIDE-ROOT/u);
+  const outsideRead = guard(`rg -n "a" ${join(outside, "id_rsa")} --max-columns 620`);
   assert.equal(outsideRead.exitCode, 2);
   assert.match(outsideRead.stderr, /GUARD-READ-SCOPE-OUTSIDE-ROOT/u);
   const pluginRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)));

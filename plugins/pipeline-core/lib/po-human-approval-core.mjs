@@ -14,7 +14,7 @@ import { signatureHandoverPurpose } from "./critical-action-approval-card.mjs";
 import { boundedCopySafeCommandForBash } from "./human-command-render.mjs";
 import { canonical as canonicalIntentJson, createPoApprovalIntent } from "./po-approval-proof.mjs";
 import { own, text } from "./po-human-approval-read.mjs";
-import { awaitSignatureFields } from "./signed-proof-wait.mjs";
+import { awaitSignatureFields, signingValiditySentence } from "./signed-proof-wait.mjs";
 
 export function resolveRepoSignatureLanguage(repoRoot) {
   if (typeof repoRoot !== "string" || repoRoot === "") return "en";
@@ -199,7 +199,8 @@ export function authorizeCriticalReleasePreflightCommand(input = {}) {
 export function prepareAuthorizeCriticalLine({ kind, candidate, subject, ...rest } = {}) {
   const subjectSha256 = criticalActionSubjectSha256({ kind, candidate, subject });
   const signaturePurpose = signaturePurposeForRepo(rest.repoRoot, kind);
-  return { ...authorizeCriticalActionCommand({ kind, subjectSha256, ...rest }), kind, subjectSha256, subject, candidate, signaturePurpose };
+  // C75 D (R-4): the card names how long the command stays valid (the --expires-at it carries), local time first, then UTC.
+  return { ...authorizeCriticalActionCommand({ kind, subjectSha256, ...rest }), kind, subjectSha256, subject, candidate, signaturePurpose, validity: signingValiditySentence(rest.expiresAt) };
 }
 
 function renderAuthorizeCriticalCommand(name, {
@@ -349,8 +350,8 @@ export function runnerSwitchRebindSignBlock({ root, requestPath }) {
  * C72 W4-E3 (B10): a sign-intent request's signing block and its exact wait as ONE pair (awaitSignatureFields, the helper every other signing step prints through).
  * The proof sit beside the request under the name sign-intent itself writes: `request-` read as `proof-`. `poCommand` stays the bare block the PO's terminal shows.
  */
-export function signBlockWithWait({ root, requestPath, signBlock }) {
-  return { poCommand: signBlock, ...awaitSignatureFields({ root, proofPath: requestPath.replace("request-", "proof-"), signCommand: signBlock }) };
+export function signBlockWithWait({ root, requestPath, signBlock, expiresAt = null }) {
+  return { poCommand: signBlock, ...awaitSignatureFields({ root, proofPath: requestPath.replace("request-", "proof-"), signCommand: signBlock, expiresAt }) };
 }
 
 export function runnerSwitchRebindSignFields({ root, requestPath }) {

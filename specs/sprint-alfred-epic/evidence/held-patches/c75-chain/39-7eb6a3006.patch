@@ -1,0 +1,69 @@
+diff --git a/plugins/pipeline-core/lib/module-slice-proposal.test.mjs b/plugins/pipeline-core/lib/module-slice-proposal.test.mjs
+index c942021e3c41e4df310b35529f10fe18c47e7864..a46136adedc20410cb7a4dca7fa793f4f0a73ab5 100644
+--- a/plugins/pipeline-core/lib/module-slice-proposal.test.mjs
++++ b/plugins/pipeline-core/lib/module-slice-proposal.test.mjs
+@@ -318,13 +318,16 @@ test("MSP11: the add commands of a bundle build a queue the library accepts with
+   assert.deepEqual(derived.writeScope, proposeSlicesFromModules(bundle).slices[0].writeScope, "the first member of a bundle derives the bundle's union scope");
+ });
+ 
+-test("MSP12: the three guidance references say that slices writing the same file are one slice, name serialDepth, the cap of 3 and --max-serial-depth", () => {
++// QG-04 restatement (C75 T, PO tile T-D1): the cap is lifted by the PO's chat approval (`slice-queue.mjs approve-serial-depth`), never by `--max-serial-depth` alone;
++// all three references must name the verb and none may keep the flag as the way to raise the cap. The other assertions are unchanged.
++test("MSP12: the three guidance references say that slices writing the same file are one slice, name serialDepth, the cap of 3 and approve-serial-depth (T-D1)", () => {
+   for (const name of ["happy-path.md", "design-course.md", "implementation-continuation.md"]) {
+     const text = readFileSync(join(import.meta.dirname, "..", "skills", "pipeline-start", "references", name), "utf8").replace(/\s+/gu, " ");
+     assert.match(text, /same file are one (?:slice|module)/u, name);
+     assert.match(text, /serialDepth/u, name);
+     assert.match(text, /cap is 3/u, name);
+-    assert.match(text, /--max-serial-depth <n>/u, name);
++    assert.match(text, /approve-serial-depth/u, name);
++    assert.doesNotMatch(text, /rais(?:ed|es)[^.]*with `--max-serial-depth <n>`/u, `${name}: the flag is no longer the documented route to raise the cap`);
+     assert.match(text, /provider-before-consumer/u, name);
+   }
+ });
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs
+index 45a97b1726c810d0b4c746249f024add0c993c66..59112c2a85c065d1b6b1aa38a5ef85fcb05eeeb8 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs
+@@ -2601,7 +2601,9 @@ const cases = [
+       assert.deepEqual(hostState.readGovernedItemDerivedIntegration(observed.handle, queue), ["ITEM-AC-1"], `${label}: the queue projection can tell the derived slice from a registry-proven one`);
+       assert.equal(typeof observed.registryFault?.code, "string", `${label}: the fault that made the read derived travels with the result`);
+       assert.match(observed.registryFault.repair ?? "", /session-authority-repair\.mjs inspect --root/u, `${label}: the registry repair prompt is kept`);
+-      assert.equal(readyAndLive({ queue, records: [], live: [], integrationReadiness: observed.handle }).ready.includes("DEPENDENT"), true, `${label}: the derived slice releases its dependent`);
++      const status = readyAndLive({ queue, records: [], live: [], integrationReadiness: observed.handle });
++      assert.equal(status.ready.includes("DEPENDENT"), true, `${label}: the derived slice releases its dependent`);
++      assert.equal(status.slices.find((entry) => entry.id === "ITEM-AC-1")?.delivery, "delivered (derived from commits)", `${label}: the derived label reaches the queue summary end to end`);
+       assert.deepEqual(wave.q.tree(), treeBefore, `${label}: the derivation only reads (no registry file, record or reservation was written or cleared)`);
+       assert.equal(readFileSync(queuePath, "utf8"), queueBefore, `${label}: the queue is untouched`);
+     });
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md b/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
+index d105b98958ab766054118b147b3a2c5339726964..36036675141df4d4a83fd4bc0f7062fa4a77721a 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
+@@ -84,7 +84,7 @@ That paragraph is the chat mode. In signature mode (default unless `gates.human_
+    (the readiness question about decomposition), never split one module by file.
+    `module-slice-proposal.mjs --prd <plan path>` prints that cut read-only: the waves, `serialDepth` and `criticalPath`, the modules it bundles into one slice
+    because their owned paths overlap, and the `slice-queue.mjs add` arguments; it writes no queue. Slices that write the same file are one slice. Read `serialDepth`
+-   here or from `slice-queue.mjs wave` before the first dispatch; the cap is 3, raised for a real provider-before-consumer order with `--max-serial-depth <n>`.
++   here or from `slice-queue.mjs wave` before the first dispatch; the cap is 3. A real provider-before-consumer order deeper than 3 needs the PO's chat approval of exactly that plan and depth: after the PO confirmed it, run `slice-queue.mjs approve-serial-depth --plan-sha256 <digest> --depth <n> --po-confirmed-in-chat` (bound to plan and depth); `--max-serial-depth` alone lifts nothing.
+    One definition on both sides (C75 G, R-23): the queue and the proposal count the longest `dependsOn` chain over the slices that are not done or cancelled
+    (`serialDepthDefinition`); after a slice is delivered, `module-slice-proposal.mjs --done <module ids>` leaves it out the same way.
+    An early shell (C75 G, R-19; no own PO gate): the plan should reach a thin end-to-end path (a shell plus one module, reload, one error state, its own automatic
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md b/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md
+index 16e074e058dae6951c2788bdee8d14cd12af20d2..07fd1b905b74f2c2386b1dd23b7422150ad8b3de 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md
+@@ -15,8 +15,11 @@ returns the independent ready slices to dispatch together (see "Fan-out is the
+ default" in that file); serial is a recorded deviation (`defer` with a reason).
+ Slices that write the same file are one slice. Read `serialDepth` from
+ `module-slice-proposal.mjs` or `slice-queue.mjs wave` before the first dispatch;
+-the cap is 3, and a real provider-before-consumer order raises it with
+-`--max-serial-depth <n>`.
++the cap is 3. A real provider-before-consumer order deeper than 3 needs the
++PO's chat approval of exactly that plan and depth: after the PO confirmed it,
++run `slice-queue.mjs approve-serial-depth --plan-sha256 <digest> --depth <n>
++--po-confirmed-in-chat` (bound to plan and depth); `--max-serial-depth` alone
++lifts nothing.
+ When a ready wave has two or more independent slices on disjoint write scopes
+ (such as sibling domain modules after a shared foundation slice is integrated),
+ dispatch the ready wave in parallel worktrees on every runner that supports

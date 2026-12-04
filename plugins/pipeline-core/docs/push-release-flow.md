@@ -651,6 +651,14 @@ ask the PO one question with context before any further attempt
 (`plugins/pipeline-core/skills/pipeline-start/references/push-approval.md`,
 "Git transport credentials are not the PO approval proof").
 
+**A recorded SSH key is named in the Layer-5 command (R-20).** When `push-init` recorded `--transport-kind ssh-key
+--transport-reference <key file>` for the remote, the push line it prints is the one exact form `git -c
+core.sshCommand="ssh -i <recorded key path> -o IdentitiesOnly=yes" push <remote> <source>:refs/heads/<branch>`;
+hand it over unchanged. The push guard admits the identity only when it equals the recorded one (any other identity, an
+unrecorded one or an extra override keeps the refusal, with a `GUARD-PUSH-SSH-IDENTITY-*` code and its repair), and the
+push is still judged by the same approval and gates as the plain form. The identity is a transport choice, not the
+approval proof.
+
 **The push command's refspec must be the full `<source>:refs/heads/<branch>`
 form**, matching what `approve-push` already recorded via its own
 `--destination refs/heads/<branch>`. A bare branch name (`git push origin

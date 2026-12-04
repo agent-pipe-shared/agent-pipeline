@@ -15,8 +15,11 @@ returns the independent ready slices to dispatch together (see "Fan-out is the
 default" in that file); serial is a recorded deviation (`defer` with a reason).
 Slices that write the same file are one slice. Read `serialDepth` from
 `module-slice-proposal.mjs` or `slice-queue.mjs wave` before the first dispatch;
-the cap is 3, and a real provider-before-consumer order raises it with
-`--max-serial-depth <n>`.
+the cap is 3. A real provider-before-consumer order deeper than 3 needs the
+PO's chat approval of exactly that plan and depth: after the PO confirmed it,
+run `slice-queue.mjs approve-serial-depth --plan-sha256 <digest> --depth <n>
+--po-confirmed-in-chat` (bound to plan and depth); `--max-serial-depth` alone
+lifts nothing.
 When a ready wave has two or more independent slices on disjoint write scopes
 (such as sibling domain modules after a shared foundation slice is integrated),
 dispatch the ready wave in parallel worktrees on every runner that supports
@@ -91,7 +94,20 @@ internal alternatives within the accepted scope without asking again; record
 material choices and return results for acceptance. Ask only where
 alternatives materially change accepted scope, criteria, priority, risk,
 cost, an external or irreversible consequence, or configured decision gate.
-Never turn routine uncertainty into serial PO approvals.
+Never turn routine uncertainty into serial PO approvals. A detail question that
+falls inside an approved ADR (for example which module of an already decided cut
+a function belongs to) is decided by the Elephant itself under `roles/elephant.md`
+EL-12: state the reason in the dispatch record or the handover, name it in the
+next status line, and ask the PO only when the question contradicts the ADR or
+leaves its approved scope.
+
+The status line after each Goldfish return and Critic round also carries the
+slices done and open and a rough remaining time: quote `queue.progress` of
+`slice-queue.mjs report --queue <path>` (`done`, `open`, and `estimate`, for
+example `~45 min (estimate)`). The estimate is the median duration of the
+feature's finished slices times the open slices; with fewer than two finished
+slices there is no estimate and the line says only done and open. It is a read,
+never a gate.
 
 To read the result of the registered verify command while a feature is approved
 without touching the live work tree, run the installed

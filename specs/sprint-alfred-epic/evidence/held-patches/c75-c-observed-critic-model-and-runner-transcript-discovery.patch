@@ -1,0 +1,653 @@
+diff --git a/plugins/pipeline-core/lib/agy-native-goldfish.mjs b/plugins/pipeline-core/lib/agy-native-goldfish.mjs
+index 96158b433..e4f984f0c 100644
+--- a/plugins/pipeline-core/lib/agy-native-goldfish.mjs
++++ b/plugins/pipeline-core/lib/agy-native-goldfish.mjs
+@@ -166,6 +166,51 @@ export function evaluateNativeChildCall(input, { routeSource } = {}) {
+   };
+ }
+ 
++// C75-C (R-3, AC-264 closest accepted criterion): the discovery the audit route / `usage-ledger --run` needs for Antigravity. The brain of the per-user home is
++// `<home>/.gemini/antigravity/brain/<conversation id>/.system_generated/logs/transcript.jsonl` (the layout lib/current-session-artifact-export.mjs validates); a conversation
++// belongs to a project when its transcript names the project root, and a child belongs to it when a kept conversation's own subagent descriptor names it (the role is the
++// descriptor's typeName). The binding by root text is a measured-by-fixture reading, not a host-recorded workspace field: the brain records none (not measured on a live store).
++const BRAIN_CONVERSATION_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
++const BRAIN_EXAMINED_CAP = 400;
++const BRAIN_TRANSCRIPT_MAX_BYTES = 64 * 1024 * 1024;
++export const antigravityBrainRoot = (home) => join(home, ".gemini", "antigravity", "brain");
++
++/** `{ status: "unavailable", reason }` (the brain directory cannot be listed) or `{ status: "available", conversations: [{ conversationId, filePath, mtimeMs, role: { child, agentType } }], boundReached }`, newest first. Reads, never writes. */
++export function listAntigravityBrain({ brainRoot, projectRoots }) {
++  let names;
++  try { names = readdirSync(brainRoot, { withFileTypes: true }).filter((entry) => entry.isDirectory() && BRAIN_CONVERSATION_ID.test(entry.name)).map((entry) => entry.name); }
++  catch { return { status: "unavailable", reason: "antigravity-brain-not-listable" }; }
++  const physical = [];
++  for (const id of names) {
++    const filePath = join(brainRoot, id, ".system_generated", "logs", "transcript.jsonl");
++    try {
++      const stat = lstatSync(filePath);
++      if (stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1 && stat.size <= BRAIN_TRANSCRIPT_MAX_BYTES) physical.push({ conversationId: id, filePath, mtimeMs: stat.mtimeMs });
++    } catch { /* no transcript for this conversation */ }
++  }
++  physical.sort((left, right) => right.mtimeMs - left.mtimeMs || (left.conversationId < right.conversationId ? -1 : 1));
++  const examined = physical.slice(0, BRAIN_EXAMINED_CAP);
++  const needles = [...new Set(projectRoots.filter((root) => typeof root === "string" && root !== "").flatMap((root) => [root, JSON.stringify(root).slice(1, -1)]))];
++  const mine = new Map();
++  for (const entry of examined) {
++    let text;
++    try { text = readFileSync(entry.filePath, "utf8"); } catch { continue; }
++    if (needles.some((needle) => text.includes(needle))) mine.set(entry.conversationId, { ...entry, role: { child: false, agentType: null } });
++  }
++  for (const parentId of [...mine.keys()]) {
++    const directory = subagentDirectory(brainRoot, parentId);
++    let files = [];
++    try { files = readdirSync(directory); } catch { /* no subagent descriptors */ }
++    for (const name of files) {
++      const childId = name.endsWith(".json") ? name.slice(0, -".json".length) : "";
++      const entry = BRAIN_CONVERSATION_ID.test(childId) ? examined.find((candidate) => candidate.conversationId === childId) : undefined;
++      const descriptor = entry === undefined ? null : readDescriptor(join(directory, name), childId);
++      if (descriptor !== null) mine.set(childId, { ...entry, role: { child: true, agentType: descriptor.typeName } });
++    }
++  }
++  return { status: "available", conversations: [...mine.values()], boundReached: physical.length > examined.length };
++}
++
+ /** Tracked files with uncommitted changes (staged or not) in a git working tree; [] when git cannot say, since this is a hygiene check. */
+ function uncommittedTrackedPaths(root) {
+   const res = spawnSync("git", ["status", "--porcelain", "--untracked-files=no"], { cwd: root, encoding: "utf8", shell: false, timeout: 15_000 });
+diff --git a/plugins/pipeline-core/lib/dispatch-record-write-core.mjs b/plugins/pipeline-core/lib/dispatch-record-write-core.mjs
+index f8e875d56..a8e451317 100644
+--- a/plugins/pipeline-core/lib/dispatch-record-write-core.mjs
++++ b/plugins/pipeline-core/lib/dispatch-record-write-core.mjs
+@@ -6,7 +6,10 @@ import { inspectSourceOwnedNativeConfiguredRoute, readNativeCodexPending, readNa
+ import { execFileSync } from "node:child_process";
+ import { randomBytes, createHash } from "node:crypto";
+ import { closeSync, constants, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, realpathSync, statSync, unlinkSync, writeSync } from "node:fs";
+-import { basename, dirname, relative, resolve } from "node:path";
++import { homedir } from "node:os";
++import { basename, dirname, join, relative, resolve } from "node:path";
++import { antigravityBrainRoot } from "./agy-native-goldfish.mjs";
++import { observedModelsOfStepRecords } from "./usage-ledger-core.mjs";
+ import { readAgyChildWorktreeRecords } from "./agy-host-observed-store.mjs";
+ import { inspectSignedDescriptorCustodyRepository } from "./worktree-lifecycle.mjs";
+ import { MODEL_ASSURANCE_DECLARED_UNOBSERVED, MODEL_ASSURANCE_OBSERVED, DISPATCH_RECORD_SCHEMA, PREVIOUS_DISPATCH_RECORD_SCHEMA, assertTerminalLogForWrite, isTerminalOutcome, normalizeDispatchRecordPath, validateDispatchRecord } from "./dispatch-record.mjs";
+@@ -230,6 +233,29 @@ export function hostObservedModelOfDispatch(root, taskId, dependencies = {}) {
+   return typeof model === "string" ? { status: "observed", model } : { status: "unobserved" };
+ }
+ 
++const OBSERVED_CONVERSATION_ID_RE = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
++const CONVERSATION_TRANSCRIPT_MAX_BYTES = 64 * 1024 * 1024;
++
++/**
++ * C75-C (R-2, AC-264): the model the Antigravity child's own brain transcript records (`model` on its PLANNER_RESPONSE steps; the parser is usage-ledger-core's), for the
++ * conversation id the attested request names. Exactly one distinct model is an observation; none, several, an unreadable transcript or a malformed id is not, and the caller keeps
++ * `declared-unobserved`. Never throws. `dependencies.readConversationTranscriptRecords(conversationId)` is the test seam; the default reads the per-user brain transcript.
++ */
++export function observedModelOfConversation(conversationId, dependencies = {}) {
++  if (typeof conversationId !== "string" || !OBSERVED_CONVERSATION_ID_RE.test(conversationId)) return { status: "none" };
++  let records;
++  try {
++    records = (dependencies.readConversationTranscriptRecords ?? ((id) => {
++      const path = join(antigravityBrainRoot(homedir()), id, ".system_generated", "logs", "transcript.jsonl");
++      const stat = lstatSync(path);
++      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > CONVERSATION_TRANSCRIPT_MAX_BYTES) throw new Error("not a physical transcript");
++      return readFileSync(path, "utf8").split("\n").filter((line) => line.trim() !== "").flatMap((line) => { try { return [JSON.parse(line)]; } catch { return []; } });
++    }))(conversationId);
++  } catch { return { status: "unreadable" }; }
++  const models = observedModelsOfStepRecords(Array.isArray(records) ? records : []);
++  return models.length === 1 ? { status: "observed", model: models[0] } : { status: models.length === 0 ? "unobserved" : "ambiguous" };
++}
++
+ function publishDispatchRecord(root, targetPath, inputRecord, dependencies,
+   { hostObservedAgy = false, hostObservedNativeGoldfish = false, orchestratorAttestedRoute = false } = {}) {
+   const record = validateDispatchRecord(inputRecord);
+@@ -240,7 +266,8 @@ function publishDispatchRecord(root, targetPath, inputRecord, dependencies,
+   if (orchestratorAttested) verifyOrchestratorAttestedDelivery(root, record, dependencies);
+   if (orchestratorAttested && record.attestation.modelAssurance === MODEL_ASSURANCE_OBSERVED) {
+     // C72 W6-OM: `observed` is a claim about the host's own record of THIS dispatch; a claim the store does not carry is refused, never taken on the caller's word.
+-    const seen = hostObservedModelOfDispatch(root, record.taskId, dependencies);
++    // C75-C: an observation taken from the child's own brain transcript names its conversation (`observedConversationId`) and is re-derived from that transcript, never from the store.
++    const seen = record.attestation.observedConversationId === undefined ? hostObservedModelOfDispatch(root, record.taskId, dependencies) : observedModelOfConversation(record.attestation.observedConversationId, dependencies);
+     if (seen.status !== "observed" || seen.model !== record.attestation.observedModel) fail("record-observed-model", `attestation says observed, but the host-owned child worktree records do not carry exactly one observation of this dispatch with that model (${seen.status})`);
+   }
+   const modelCheck = compareForProject(root, record);
+diff --git a/plugins/pipeline-core/lib/dispatch-record.mjs b/plugins/pipeline-core/lib/dispatch-record.mjs
+index 27c617bb8..5c61286b8 100644
+--- a/plugins/pipeline-core/lib/dispatch-record.mjs
++++ b/plugins/pipeline-core/lib/dispatch-record.mjs
+@@ -226,7 +226,10 @@ function validateRecord(record, { legacy, v3 = false }) {
+       // C72 W6-OM: a second value, `observed`, only for an Antigravity record and only with the observed model id beside it; `declared-unobserved` carries none.
+       const modelAssurance = Object.hasOwn(record.attestation ?? {}, "modelAssurance");
+       const observedModel = Object.hasOwn(record.attestation ?? {}, "observedModel");
+-      exactKeys(record.attestation, ["schema", "assurance", "briefingSha256", "handbackSha256", ...(modelAssurance ? ["modelAssurance"] : []), ...(observedModel ? ["observedModel"] : [])], "attestation");
++      // C75-C (R-2): `observedConversationId` (optional) names the Antigravity conversation whose own brain transcript the observed model was read from; it exists only beside observedModel.
++      const observedConversation = Object.hasOwn(record.attestation ?? {}, "observedConversationId");
++      exactKeys(record.attestation, ["schema", "assurance", "briefingSha256", "handbackSha256", ...(modelAssurance ? ["modelAssurance"] : []), ...(observedModel ? ["observedModel"] : []), ...(observedConversation ? ["observedConversationId"] : [])], "attestation");
++      if (observedConversation && (!observedModel || typeof record.attestation.observedConversationId !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu.test(record.attestation.observedConversationId))) fail("record-attestation", "attestation observedConversationId is a conversation id and exists only beside observedModel");
+       if (modelAssurance && (![MODEL_ASSURANCE_DECLARED_UNOBSERVED, MODEL_ASSURANCE_OBSERVED].includes(record.attestation.modelAssurance) || record.runner === "claude" || typeof record.runner !== "string")) fail("record-attestation", `attestation modelAssurance is only ${MODEL_ASSURANCE_DECLARED_UNOBSERVED} or ${MODEL_ASSURANCE_OBSERVED} and only for a runner other than claude`);
+       if (observedModel !== (modelAssurance && record.attestation.modelAssurance === MODEL_ASSURANCE_OBSERVED)) fail("record-attestation", `attestation observedModel exists exactly when modelAssurance is ${MODEL_ASSURANCE_OBSERVED}`);
+       if (observedModel && (record.runner !== "antigravity" || !isObservedModelId(record.attestation.observedModel))) fail("record-attestation", "attestation observedModel is a model id and only for an antigravity record");
+diff --git a/plugins/pipeline-core/lib/usage-ledger-core.mjs b/plugins/pipeline-core/lib/usage-ledger-core.mjs
+index f596d8d5b..f9ed2d511 100644
+--- a/plugins/pipeline-core/lib/usage-ledger-core.mjs
++++ b/plugins/pipeline-core/lib/usage-ledger-core.mjs
+@@ -413,6 +413,28 @@ export function antigravityStepTimelineEvents(records) {
+   return events;
+ }
+ 
++// C75-C (R-2, AC-264): the OBSERVED model of an Antigravity brain transcript = the distinct `model` names its PLANNER_RESPONSE steps record (the field
++// the step reader above already carries), sorted; [] when no step names a well-formed one. A name is compared by family: tier/effort suffix dropped, case folded.
++const OBSERVED_MODEL_RE = /^[A-Za-z0-9._-]{1,80}$/u;
++const MODEL_FAMILY_SUFFIX_RE = /(?:-tiered)?-(?:minimal|low|medium|high|xhigh|max)$/u;
++export function observedModelsOfStepRecords(records) {
++  const names = new Set();
++  for (const event of antigravityStepTimelineEvents(records)) if (event.kind === "response" && typeof event.model === "string" && OBSERVED_MODEL_RE.test(event.model)) names.add(event.model);
++  return [...names].sort();
++}
++export function modelFamilyKey(name) {
++  let key = String(name).toLowerCase();
++  while (MODEL_FAMILY_SUFFIX_RE.test(key)) key = key.replace(MODEL_FAMILY_SUFFIX_RE, "");
++  return key;
++}
++// Declared ({model, source} or null) against observed (a list): a drift is any observed family other than the declared one. A warning text, never a refusal; null when nothing drifts.
++export function modelDriftWarning(declared, observed) {
++  if (declared === null || observed.length === 0) return null;
++  const family = modelFamilyKey(declared.model);
++  if (observed.every((name) => modelFamilyKey(name) === family)) return null;
++  return `Warning MODEL-DRIFT: declared ${declared.model} (model source: ${declared.source}), observed ${observed.join(", ")} in the transcript; ${observed.length === 1 ? "the observed model is the one priced" : "no model is priced"}; a warning, never a block.`;
++}
++
+ // C66 TG (T12): a very large rollout is read up to this many non-empty lines; the rest is counted, never parsed.
+ export const TIMELINE_MAX_LINES = 100000;
+ 
+@@ -783,14 +805,20 @@ export function runUnitsOfDigest(runner, digest, childCap) {
+   const records = Array.isArray(digest.records) ? digest.records : [];
+   const stamps = records.map((entry) => timelineMs(entry.at)).filter((ms) => ms !== null);
+   const refusalTotal = Object.values(summary.refusalsByCode ?? {}).reduce((sum, count) => sum + count, 0);
++  // C75-C (R-22): a Codex session is classified from its own session_meta (`summary.sessionRole`): no parent = the main session, a spawned child = the role it names (face value),
++  // a spawned child naming none stays unclassified. A digest without the field (an older audit) keeps the earlier reading.
++  const sessionRole = runner !== "claude" && isTimelineObject(summary.sessionRole) ? summary.sessionRole : null;
++  const ownRole = sessionRole === null ? null : !sessionRole.child ? { role: "main", agentType: null } : { role: roleOfAgentType(sessionRole.agentType), agentType: typeof sessionRole.agentType === "string" ? sessionRole.agentType : "no-agent-type" };
+   const own = {
+-    role: runner === "claude" ? "main" : "unclassified", agentType: runner === "claude" ? null : "role-not-in-audit-digest",
++    id: typeof digest.sessionId === "string" ? digest.sessionId : null, own: true,
++    role: ownRole?.role ?? (runner === "claude" ? "main" : "unclassified"), agentType: ownRole === null ? (runner === "claude" ? null : "role-not-in-audit-digest") : ownRole.agentType,
+     records: summary.recordCount, steps: runner === "claude" && summary.usage?.status === "available" ? summary.usage.observations : null,
+     toolCalls: summary.toolCallCount, refusals: refusalTotal - (summary.childRefusalCount ?? 0), tokens: runTokens(runner, summary.usage),
+     activeMs: activeMsOfStamps(stamps), grossMs: spanMs(summary.firstTimestamp, summary.lastTimestamp),
+   };
+   const kids = Array.isArray(summary.childSessions) ? summary.childSessions : [];
+   const units = [own, ...kids.map((child) => ({
++    id: typeof child.childId === "string" ? child.childId : null, own: false,
+     role: roleOfAgentType(child.agentType), agentType: typeof child.agentType === "string" ? child.agentType : "no-agent-type", records: child.recordCount,
+     steps: null, toolCalls: null, refusals: null, tokens: null, activeMs: null, grossMs: spanMs(child.firstTimestamp, child.lastTimestamp),
+   }))];
+@@ -808,9 +836,11 @@ export function buildRunSummary(runner, list, entries) {
+   if (list.metadataComplete === false) reasons.add("candidate-bound-reached");
+   const units = [];
+   const refusalsByCode = {};
++  // C75-C (R-22): a Codex child rollout is listed as a session of its own AND as a child of its parent; the session's own unit (it carries the digest) wins, the child entry of the same id is dropped.
++  const ownIds = new Set(entries.flatMap((entry) => (entry.units ?? []).filter((unit) => unit.own === true && unit.id).map((unit) => unit.id)));
+   for (const entry of entries) {
+     if (entry.unavailable !== undefined) { reasons.add(`session-unavailable:${entry.unavailable}`); continue; }
+-    units.push(...entry.units);
++    units.push(...entry.units.filter((unit) => !(unit.own === false && unit.id && ownIds.has(unit.id))));
+     for (const reason of entry.reasons) reasons.add(reason);
+     for (const [code, count] of Object.entries(entry.refusalsByCode)) refusalsByCode[code] = (refusalsByCode[code] ?? 0) + count;
+   }
+diff --git a/plugins/pipeline-core/scripts/dispatch-record-write.mjs b/plugins/pipeline-core/scripts/dispatch-record-write.mjs
+index a7f7d91d4..5367f0628 100644
+--- a/plugins/pipeline-core/scripts/dispatch-record-write.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-record-write.mjs
+@@ -13,7 +13,7 @@ import { criticDispositionAddendumPath, validateCriticDispositionAddendum } from
+ import { parseStrictJson } from "../lib/governance-event.mjs";
+ import { criticAddendumBindingFinding, evaluateRepositoryCriticSkipCoverage, walkDispatchRecords } from "./check-critic-skip-coverage.mjs";
+ import { CRITIC_REQUIRED_SCHEMA, criticDisposition } from "../lib/critic-skip-decision.mjs";
+-import { writeDispatchRecord, writeOrchestratorAttestedDispatchRecord, hostObservedModelOfDispatch, fail, exactKeys, physicalRoot, readPhysicalRequest, decodeJson, gitText, publishExclusiveBytes } from "../lib/dispatch-record-write-core.mjs";
++import { writeDispatchRecord, writeOrchestratorAttestedDispatchRecord, hostObservedModelOfDispatch, observedModelOfConversation, fail, exactKeys, physicalRoot, readPhysicalRequest, decodeJson, gitText, publishExclusiveBytes } from "../lib/dispatch-record-write-core.mjs";
+ export {
+   writeDispatchRecord,
+   writeDispatchRecordObject,
+@@ -118,7 +118,8 @@ export function runAttestedRequest({ repoRoot, attestedRequestPath }, dependenci
+   const root = physicalRoot(repoRoot);
+   let request;
+   try { request = decodeJson(readPhysicalRequest(root, attestedRequestPath, dependencies)); } catch (error) { if (error?.code) throw error; fail("attested-request-shape", "attested request is not JSON"); }
+-  try { exactKeys(request, ["schema", "briefingPath", "handbackPath", "commits"], "attested request"); } catch { fail("attested-request-shape", "attested request is not a closed object"); }
++  // C75-C (R-2): `childConversationId` (optional, an Antigravity child's conversation id) lets the writer read the model the child's own brain transcript records.
++  try { exactKeys(request, ["schema", "briefingPath", "handbackPath", "commits", ...(Object.hasOwn(request ?? {}, "childConversationId") ? ["childConversationId"] : [])], "attested request"); } catch { fail("attested-request-shape", "attested request is not a closed object"); }
+   if (request.schema !== ATTESTED_REQUEST_SCHEMA) fail("attested-request-shape", `attested request schema must be ${ATTESTED_REQUEST_SCHEMA}`);
+   const briefingPath = attestedInputPath(request.briefingPath, "briefingPath");
+   const handbackPath = attestedInputPath(request.handbackPath, "handbackPath");
+@@ -152,8 +153,13 @@ export function runAttestedRequest({ repoRoot, attestedRequestPath }, dependenci
+   const branchLog = block.runner === "antigravity" ? readAgyBranchIntegrationLog(root, block.dispatchId, request.commits) : null;
+   // C72 W6-OM (C54): only an Antigravity record can say `observed`, and only from the host-owned child worktree record of THIS dispatch (never read for another runner); a mismatch with the
+   // declared model is recorded as-is with a typed note, never corrected and never refused. Any read problem leaves the declared-unobserved label.
+-  const seen = block.runner === "antigravity" ? hostObservedModelOfDispatch(root, block.dispatchId, dependencies) : { status: "none" };
++  // C75-C (R-2): without a host record, the child's own brain transcript (the conversation id the request names) is the observation; both routes say `observed`, the transcript one names its conversation.
++  const hostSeen = block.runner === "antigravity" ? hostObservedModelOfDispatch(root, block.dispatchId, dependencies) : { status: "none" };
++  if (Object.hasOwn(request, "childConversationId") && (block.runner !== "antigravity" || typeof request.childConversationId !== "string")) fail("attested-request-shape", "childConversationId is a conversation id string and only for an antigravity briefing");
++  const transcriptSeen = hostSeen.status !== "observed" && Object.hasOwn(request, "childConversationId") ? observedModelOfConversation(request.childConversationId, dependencies) : { status: "none" };
++  const seen = hostSeen.status === "observed" ? hostSeen : transcriptSeen;
+   const observedModel = seen.status === "observed" ? seen.model : null;
++  const observedConversationId = transcriptSeen.status === "observed" ? request.childConversationId : null;
+   const mismatch = observedModel !== null && nativeModelCheck(observedModel, { value: block.model }).status === "mismatch";
+   const record = {
+     schema: DISPATCH_RECORD_SCHEMA, runner: block.runner, taskId: block.dispatchId, agentType: block.agentType, model: block.model, effort: block.effort,
+@@ -163,7 +169,7 @@ export function runAttestedRequest({ repoRoot, attestedRequestPath }, dependenci
+       { phase: "orchestrator-attested", toolUseCount: 0, note: block.runner === "claude"
+         ? "tool-use count and worker model not observed"
+         : observedModel !== null
+-          ? "tool-use count not observed; the worker model is the one the Antigravity host observed for the child (attestation.observedModel); model and effort in the record are the briefing's declaration"
++          ? "tool-use count not observed; the worker model is the one observed for the child, from the Antigravity host record or the child's own brain transcript (attestation.observedModel); model and effort in the record are the briefing's declaration"
+           : "tool-use count and worker model not observed; model and effort are the briefing's declaration, not an observation" },
+       ...(mismatch ? [{ phase: "model-observation", toolUseCount: 0, note: `model-mismatch;declared:${block.model};observed:${observedModel}` }] : []),
+       ...(branchLog === null ? [] : [branchLog]),
+@@ -174,15 +180,18 @@ export function runAttestedRequest({ repoRoot, attestedRequestPath }, dependenci
+     // model), the record says so in its own attestation instead of being refused; it never claims a host observation.
+     attestation: { schema: "pipeline.dispatch-orchestrator-attestation.v1", assurance: "orchestrator-attested",
+       briefingSha256: createHash("sha256").update(briefingBytes).digest("hex"), handbackSha256: createHash("sha256").update(handbackBytes).digest("hex"),
+-      ...(block.runner === "claude" ? {} : observedModel !== null ? { modelAssurance: MODEL_ASSURANCE_OBSERVED, observedModel } : { modelAssurance: MODEL_ASSURANCE_DECLARED_UNOBSERVED }) },
++      ...(block.runner === "claude" ? {} : observedModel !== null ? { modelAssurance: MODEL_ASSURANCE_OBSERVED, observedModel, ...(observedConversationId === null ? {} : { observedConversationId }) } : { modelAssurance: MODEL_ASSURANCE_DECLARED_UNOBSERVED }) },
+   };
+   const receipt = writeOrchestratorAttestedDispatchRecord({ repoRoot: root, target: `evidence/dispatch-record-${record.taskId}.json`, record }, dependencies);
+   // D212 (N33 D) early detection, AFTER the write and never instead of it: every attested record is Critic-required, so name the
+   // missing coverage and the next command now rather than first at the feature close. Advisory only; it cannot refuse or throw.
+   const advisory = criticCoverageAdvisory(listUncoveredCriticRecords({ root, taskIds: [record.taskId], coverageOptions: dependencies.coverageOptions ?? {} }));
+-  return advisory === null ? receipt : { ...receipt, criticCoverageAdvisory: advisory };
++  // C75-C (R-2): a drift between the declared and the observed model is a visible warning on the receipt (the record already carries the `model-observation` log note); never a refusal.
++  const drift = mismatch ? { schema: MODEL_DRIFT_WARNING_SCHEMA, blocking: false, declared: block.model, observed: observedModel, text: `MODEL-DRIFT: declared ${block.model}, observed ${observedModel}; the record keeps the declaration and names the observation; a warning, never a block.` } : null;
++  return { ...receipt, ...(drift === null ? {} : { modelDrift: drift }), ...(advisory === null ? {} : { criticCoverageAdvisory: advisory }) };
+ }
+ 
++export const MODEL_DRIFT_WARNING_SCHEMA = "pipeline.model-drift-warning.v1";
+ export const CRITIC_COVERAGE_ADVISORY_SCHEMA = "pipeline.critic-coverage-advisory.v1";
+ /** The one spelling of the command that publishes the addendum; the feature close (close-coordinator.mjs) and the close-feature skill name the same command. */
+ export const CRITIC_ADDENDUM_COMMAND = "node <plugin-root>/scripts/dispatch-record-write.mjs --repo-root <repo-root> --critic-addendum <request.json>";
+diff --git a/plugins/pipeline-core/scripts/dispatch-record-write.test.mjs b/plugins/pipeline-core/scripts/dispatch-record-write.test.mjs
+index e88f2fd99..dda27145f 100644
+--- a/plugins/pipeline-core/scripts/dispatch-record-write.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-record-write.test.mjs
+@@ -946,6 +946,14 @@ check("C70-S2 --root is an exact alias of --repo-root: same result, same validat
+ const omRecord = (model, sliceId = "NVA-ATT-1") => ({ sliceId, ...(model === null ? {} : { observedModel: { model, observedAt: "2026-11-30T00:00:00.000Z" } }) });
+ const omRun = (records, { model = "flash", runner = "antigravity" } = {}) => { const root = cliFixture({ briefing: briefingBody({ runner, model, effort: "medium" }) }); let reads = 0;
+   try { const target = runCli(root, { ...gitReaders(), readChildWorktreeRecords: () => { reads += 1; if (records instanceof Error) throw records; return records; } }).target; return { persisted: JSON.parse(readFileSync(join(root, target))), reads }; } finally { rmSync(root, { recursive: true, force: true }); } };
++const OM_CONV = "11111111-1111-4111-8111-111111111111";
++const omTranscriptRun = (models, hostRecords = [], request = { childConversationId: OM_CONV }, { runner = "antigravity", model = "flash" } = {}) => {
++  const root = cliFixture({ briefing: briefingBody({ runner, model, effort: "medium" }), request });
++  try {
++    const receipt = runCli(root, { ...gitReaders(), readChildWorktreeRecords: () => hostRecords, readConversationTranscriptRecords: () => models.map((name, index) => ({ step_index: index, type: "PLANNER_RESPONSE", ...(name === null ? {} : { model: name }) })) });
++    return { receipt, persisted: JSON.parse(readFileSync(join(root, receipt.target))) };
++  } finally { rmSync(root, { recursive: true, force: true }); }
++};
+ check("W6-OM attested CLI: exactly one host record of this dispatch with an observed model makes the record say observed; a mismatch is recorded as-is with a typed note", () => {
+   const same = omRun([omRecord("gemini-4-neon-tiered-high")]).persisted;
+   assert.deepEqual([same.attestation.modelAssurance, same.attestation.observedModel, same.model, same.log.length], ["observed", "gemini-4-neon-tiered-high", "flash", 1]);
+@@ -953,6 +961,17 @@ check("W6-OM attested CLI: exactly one host record of this dispatch with an obse
+   const other = omRun([omRecord("gemini-4-carbon-high")]).persisted;
+   assert.deepEqual([other.attestation.modelAssurance, other.model], ["observed", "flash"], "recorded as-is: nothing corrected, nothing refused");
+   assert.deepEqual(other.log[1], { phase: "model-observation", toolUseCount: 0, note: "model-mismatch;declared:flash;observed:gemini-4-carbon-high" });
++  // C75-C (R-2, AC-264 closest criterion): without a host record the child's own brain transcript (the step shape usage-ledger-core's step reader reads: `model` on PLANNER_RESPONSE) is the
++  // observation, named by `observedConversationId`; a drift is a visible, non-blocking warning on the receipt and the same `model-observation` note.
++  const viaTranscript = omTranscriptRun(["gemini-4-carbon-high", "gemini-4-carbon-high"]);
++  assert.deepEqual([viaTranscript.persisted.attestation.modelAssurance, viaTranscript.persisted.attestation.observedModel, viaTranscript.persisted.attestation.observedConversationId, viaTranscript.persisted.model], ["observed", "gemini-4-carbon-high", OM_CONV, "flash"]);
++  assert.equal(viaTranscript.persisted.log[1].note, "model-mismatch;declared:flash;observed:gemini-4-carbon-high");
++  assert.deepEqual([viaTranscript.receipt.modelDrift.blocking, viaTranscript.receipt.modelDrift.declared, viaTranscript.receipt.modelDrift.observed], [false, "flash", "gemini-4-carbon-high"]);
++  assert.match(viaTranscript.receipt.modelDrift.text, /^MODEL-DRIFT: declared flash, observed gemini-4-carbon-high;/u);
++  const noDrift = omTranscriptRun(["gemini-4-neon-tiered-high"]);
++  assert.deepEqual([noDrift.persisted.attestation.modelAssurance, Object.hasOwn(noDrift.receipt, "modelDrift")], ["observed", false]);
++  const hostWins = omTranscriptRun(["gemini-4-carbon-high"], [omRecord("gemini-4-neon-tiered-high")]);
++  assert.deepEqual([hostWins.persisted.attestation.observedModel, Object.hasOwn(hostWins.persisted.attestation, "observedConversationId")], ["gemini-4-neon-tiered-high", false], "a host record is the stronger source");
+ });
+ check("W6-OM attested CLI: no record, an unobserved record, two records, another dispatch's record, an unreadable store and a non-antigravity runner all stay declared-unobserved", () => {
+   for (const records of [[], [omRecord(null)], [omRecord("gemini-4-neon-high"), omRecord(null)], [omRecord("gemini-4-neon-high", "OTHER-1")], new Error("unreadable")]) {
+@@ -961,12 +980,24 @@ check("W6-OM attested CLI: no record, an unobserved record, two records, another
+   }
+   const codex = omRun([omRecord("gemini-4-neon-high")], { runner: "codex", model: "gpt-5.5" });
+   assert.deepEqual([codex.persisted.attestation.modelAssurance, codex.reads], ["declared-unobserved", 0], "a runner whose host exposes no observation never reads the store");
++  // C75-C: a transcript that records no model, several models, or a request without (or with a malformed) conversation id leaves the label; a conversation id for another runner is refused.
++  for (const [models, request] of [[[null, null], undefined], [["gemini-4-neon-high", "gemini-4-carbon-high"], undefined], [["gemini-4-neon-high"], {}], [["gemini-4-neon-high"], { childConversationId: "not-a-conversation" }]]) {
++    const { persisted } = omTranscriptRun(models, [], request);
++    assert.deepEqual([persisted.attestation.modelAssurance, Object.hasOwn(persisted.attestation, "observedModel"), Object.hasOwn(persisted.attestation, "observedConversationId")], ["declared-unobserved", false, false], JSON.stringify([models, request]));
++  }
++  refusedWith("attested-request-shape", () => omTranscriptRun(["gemini-4-neon-high"], [], { childConversationId: OM_CONV }, { runner: "codex", model: "gpt-5.5" }));
+ });
+ check("W6-OM writer: a claimed observed is accepted only when exactly one host record of the task carries that very model", () => {
+   const claim = attestedRecord({ runner: "antigravity", model: "flash", attestation: { ...attestedRecord().attestation, modelAssurance: "observed", observedModel: "gemini-4-neon-high" } });
+   const write = (records) => { const root = attestedRoot(); try { return writeOrchestratorAttestedDispatchRecord({ repoRoot: root, target: "evidence/dispatch-record-NVA-ATT-1.json", record: claim }, { ...gitReaders(), readChildWorktreeRecords: () => records }); } finally { rmSync(root, { recursive: true, force: true }); } };
+   assert.equal(write([omRecord("gemini-4-neon-high")]).taskId, "NVA-ATT-1");
+   for (const records of [[], [omRecord(null)], [omRecord("gemini-4-neon-low")], [omRecord("gemini-4-neon-high"), omRecord("gemini-4-neon-high")], [omRecord("gemini-4-neon-high", "OTHER-1")]]) refusedWith("record-observed-model", () => write(records));
++  // C75-C: a claim that names its conversation is re-derived from that conversation's own transcript, never from the store; a record that names a conversation without an observed model is malformed.
++  const fromTranscript = attestedRecord({ runner: "antigravity", model: "flash", attestation: { ...attestedRecord().attestation, modelAssurance: "observed", observedModel: "gemini-4-neon-high", observedConversationId: OM_CONV } });
++  const writeVia = (rows, record = fromTranscript) => { const root = attestedRoot(); try { return writeOrchestratorAttestedDispatchRecord({ repoRoot: root, target: "evidence/dispatch-record-NVA-ATT-1.json", record }, { ...gitReaders(), readChildWorktreeRecords: () => [omRecord("gemini-4-neon-high")], readConversationTranscriptRecords: () => rows }); } finally { rmSync(root, { recursive: true, force: true }); } };
++  assert.equal(writeVia([{ type: "PLANNER_RESPONSE", model: "gemini-4-neon-high" }]).taskId, "NVA-ATT-1");
++  for (const rows of [[], [{ type: "PLANNER_RESPONSE", model: "gemini-4-neon-low" }], [{ type: "PLANNER_RESPONSE", model: "gemini-4-neon-high" }, { type: "PLANNER_RESPONSE", model: "gemini-4-carbon-high" }]]) refusedWith("record-observed-model", () => writeVia(rows));
++  refusedWith("record-attestation", () => writeVia([], attestedRecord({ runner: "antigravity", model: "flash", attestation: { ...attestedRecord().attestation, modelAssurance: "declared-unobserved", observedConversationId: OM_CONV } })));
+ });
+ 
+ // QG-04: 46 -> 47 (a Claude record on a configured route), 47 -> 48 (C70-S2: the --root alias), 48 -> 51 (C72 W6-OM: three cases); the corpus is otherwise unchanged.
+diff --git a/plugins/pipeline-core/scripts/runner-transcript-recovery.mjs b/plugins/pipeline-core/scripts/runner-transcript-recovery.mjs
+index a53792dec..cf35cb1b3 100644
+--- a/plugins/pipeline-core/scripts/runner-transcript-recovery.mjs
++++ b/plugins/pipeline-core/scripts/runner-transcript-recovery.mjs
+@@ -11,6 +11,8 @@ import { isCredentialReadTarget } from "../lib/passive-read-policy.mjs";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { repositoryPathIdentityOrSelf } from "../lib/repository-path-identity.mjs";
+ import { fileURLToPath } from "node:url";
++import { codexRolloutRole } from "../lib/usage-ledger-core.mjs";
++import { antigravityBrainRoot, listAntigravityBrain } from "../lib/agy-native-goldfish.mjs";
+ import { AUDIT_DEFAULT_LINES, AUDIT_LIST_CAP, AUDIT_MAX_LINES, READ_PAGE_BOUND_BYTES, auditCurrentSessionId, auditDigest, auditRunnerFromEnvironment, ANTIGRAVITY_RUNNER, ANTIGRAVITY_USAGE_KEYS, CLAUDE_RUNNER, CLAUDE_USAGE_KEYS, CODEX_RUNNER, CODEX_USAGE_KEYS, EXPORT_SEGMENT_ORDER, ISO_TIMESTAMP, MAX_CANDIDATES, MAX_METADATA_LINES, MAX_NAME_INDEX_FILES, SAFE_ID, SAFE_LABEL, SCHEMA, candidateMetadata, claimedSessionConflict, codexUsage, isCounter, listRunnerTranscripts, metadataIdentity, noUsage, observedCounters, parseJsonLines, pathInside, priorProjectMatchingCandidates, readRunnerTranscript, readRunnerTranscriptBounded, readRunnerTranscriptWindow, readTranscriptBytes, readTranscriptMetadataBytes, realDirectory, recoverRunnerTranscript, regularJsonlFiles, resolveCodexSessionsDirectory, summedUsage, unavailable } from "../lib/runner-transcript-recovery-cli-support.mjs";
+ 
+ export { listRunnerTranscripts, readRunnerTranscript, readRunnerTranscriptWindow, recoverRunnerTranscript } from "../lib/runner-transcript-recovery-cli-support.mjs";
+@@ -720,6 +722,28 @@ function snapshotSession(runner, sessionId, options) {
+   return { snapshots, found };
+ }
+ 
++/** C75-C (R-3): the project's Antigravity conversations from the per-user brain (`options.antigravityBrainRoot` is the test seam), or `{ unavailable }`. */
++function antigravityListing(options) {
++  const root = realDirectory(options.rootDir);
++  if (root === null) return { unavailable: unavailable(ANTIGRAVITY_RUNNER, "project-root-unavailable") };
++  const home = (typeof options.homedirFn === "function" ? options.homedirFn : homedir)();
++  const listed = listAntigravityBrain({ brainRoot: options.antigravityBrainRoot ?? antigravityBrainRoot(home), projectRoots: [root, options.rootDir] });
++  if (listed.status !== "available") return { unavailable: unavailable(ANTIGRAVITY_RUNNER, listed.reason) };
++  if (listed.conversations.length === 0) return { unavailable: unavailable(ANTIGRAVITY_RUNNER, "no-project-matching-transcript") };
++  return { ...listed, conversations: [...listed.conversations].sort((left, right) => right.mtimeMs - left.mtimeMs || (left.conversationId < right.conversationId ? -1 : 1)) };
++}
++
++/** The physically checked snapshot of one listed Antigravity conversation (one transcript file), or `{ unavailable }`; a conversation the listing does not hold is never read. */
++function snapshotAntigravityConversation(sessionId, conversations) {
++  const match = conversations.find((entry) => entry.conversationId === sessionId);
++  if (match === undefined) return { unavailable: unavailable(ANTIGRAVITY_RUNNER, "requested-session-unavailable") };
++  try {
++    const snapshots = snapshotExportSegments({ segments: [{ filePath: match.filePath, sessionId }], sessionId,
++      authenticate: (filePath) => (artifactPathIsPhysical(filePath, "file") ? { sessionId } : null), refreshedPaths: () => [match.filePath] });
++    return { snapshots, found: {} };
++  } catch { return { unavailable: unavailable(ANTIGRAVITY_RUNNER, "requested-session-unavailable") }; }
++}
++
+ /**
+  * C73 S7: the one read-only audit route over the transcripts of THIS project on the current runner (Claude: the per-project directory of the config dir; Codex: the sessions whose
+  * session_meta names this working directory). No claimed session, no identity bound, nothing written, no handoff consumed; the current session is listed and marked. Without `sessionId`
+@@ -730,11 +754,17 @@ export function auditRunnerTranscripts({ sessionId, fromLine = 1, maxLines = AUD
+   const env = options.env ?? process.env;
+   const runner = typeof options.runner === "string" && options.runner !== "" ? options.runner : auditRunnerFromEnvironment(env);
+   if (runner === null) return unavailable("unknown", "runner-not-resolvable");
+-  if (runner === ANTIGRAVITY_RUNNER) return unavailable(runner, "antigravity-brain-not-listable");
+-  if (runner !== CLAUDE_RUNNER && runner !== CODEX_RUNNER) return unavailable(runner, "runner-transcript-source-unavailable");
++  // C75-C (R-3): Antigravity is listed from the per-user brain (`listAntigravityBrain`); a brain that cannot be listed stays the typed `antigravity-brain-not-listable`.
++  const agy = runner === ANTIGRAVITY_RUNNER ? antigravityListing(options) : null;
++  if (agy?.unavailable) return agy.unavailable;
++  if (agy === null && runner !== CLAUDE_RUNNER && runner !== CODEX_RUNNER) return unavailable(runner, "runner-transcript-source-unavailable");
+   const scoped = { ...options, runner, env, includeCurrent: true, excludeSession: undefined };
+-  const current = auditCurrentSessionId(runner, env);
++  const current = agy === null ? auditCurrentSessionId(runner, env) : null;
+   const markCurrent = (id) => (current === null ? null : id === current);
++  if (sessionId === undefined && agy !== null) {
++    return { schema: SCHEMA, status: "available", runner, metadataComplete: agy.boundReached !== true, total: agy.conversations.length, truncated: agy.conversations.length > AUDIT_LIST_CAP,
++      sessions: agy.conversations.slice(0, AUDIT_LIST_CAP).map((entry) => ({ sessionId: entry.conversationId, current: null, segmentCount: 1, lastModified: isoOrNull(entry.mtimeMs) })) };
++  }
+   if (sessionId === undefined) {
+     const found = exportCandidates(scoped);
+     if (found.unavailable) return found.unavailable.reason === "no-prior-project-matching-transcript" ? unavailable(runner, "no-project-matching-transcript") : found.unavailable;
+@@ -749,7 +779,7 @@ export function auditRunnerTranscripts({ sessionId, fromLine = 1, maxLines = AUD
+       sessions: sessions.slice(0, AUDIT_LIST_CAP).map(({ sessionId: id, segmentCount, lastMs }) => ({ sessionId: id, current: markCurrent(id), segmentCount, lastModified: isoOrNull(lastMs) })),
+     };
+   }
+-  const taken = snapshotSession(runner, sessionId, scoped);
++  const taken = agy === null ? snapshotSession(runner, sessionId, scoped) : snapshotAntigravityConversation(sessionId, agy.conversations);
+   if (taken.unavailable) return taken.unavailable;
+   const described = describeExport({ runner, sessionId, snapshots: taken.snapshots, options: scoped, found: taken.found });
+   const segments = taken.snapshots.map((snapshot) => {
+@@ -764,7 +794,11 @@ export function auditRunnerTranscripts({ sessionId, fromLine = 1, maxLines = AUD
+   return {
+     schema: SCHEMA, status: "available", runner, sessionId, current: markCurrent(sessionId),
+     summary: { ...digest.summary, segmentCount: described.segmentCount, turnCount: described.turns.count, firstTimestamp: described.firstTimestamp, lastTimestamp: described.lastTimestamp,
+-      completeness: described.completeness, incompleteReasons: described.incompleteReasons, unparsedLineCount: described.unparsedLineCount, usage: described.usage, childSessions: children },
++      completeness: described.completeness, incompleteReasons: described.incompleteReasons, unparsedLineCount: described.unparsedLineCount, usage: described.usage, childSessions: children,
++      // C75-C (R-22): what the rollout's own session_meta records about this session (a child, and the agent role it names); only for Codex, whose digest records no role otherwise.
++      // Antigravity: the same two facts from the listing (the descriptor of the parent that spawned it).
++      ...(runner === CODEX_RUNNER ? { sessionRole: (({ child, role }) => ({ child, agentType: role }))(codexRolloutRole(segments.flatMap((segment) => segment.records))) }
++        : agy === null ? {} : { sessionRole: agy.conversations.find((entry) => entry.conversationId === sessionId).role }) },
+     window: digest.window, records: digest.records,
+   };
+ }
+diff --git a/plugins/pipeline-core/scripts/runner-transcript-recovery.test.mjs b/plugins/pipeline-core/scripts/runner-transcript-recovery.test.mjs
+index 0385247bc..88b8759f4 100644
+--- a/plugins/pipeline-core/scripts/runner-transcript-recovery.test.mjs
++++ b/plugins/pipeline-core/scripts/runner-transcript-recovery.test.mjs
+@@ -759,9 +759,61 @@ test("C73 G9a audit digest: refusals and tool calls inside child sessions are co
+   assert.equal(joined.records.length, 2, "the window lists the session's own records only");
+ });
+ 
++// C75-C (R-3, AC-264 closest accepted criterion, Spec unchanged): the audit route lists the Antigravity brain of the per-user home (`<home>/.gemini/antigravity/brain/<conversation>/.system_generated/
++// logs/transcript.jsonl`, the layout of lib/current-session-artifact-export.mjs) and keeps the conversations whose transcript names THIS project's root, plus the children a kept conversation's own
++// subagent descriptors (`.system_generated/subagents/<child>.json`, the file lib/agy-native-goldfish.mjs reads) name. The fixture's shape is built from those two readers only.
++const AGY_MAIN = "11111111-1111-4111-8111-111111111111";
++const AGY_CHILD = "22222222-2222-4222-8222-222222222222";
++const AGY_FOREIGN = "33333333-3333-4333-8333-333333333333";
++const agyStepRows = (project, mentions) => [
++  { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: "2026-09-01T10:00:00.000Z", content: "start" },
++  { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-09-01T10:00:02.000Z", input_tokens: 10, output_tokens: 2, cache_read_tokens: 1, model: "gemini-3.8-flash-medium", tool_calls: [{ name: "run_command", args: { CommandLine: "ls" } }] },
++  { step_index: 2, source: "MODEL", type: "GENERIC", status: "DONE", created_at: "2026-09-01T10:00:03.000Z", content: mentions ? `working in ${project}` : "elsewhere" },
++];
++function agyBrainFixture(fixture, project, foreign) {
++  const home = join(fixture, "agy-home");
++  const brain = join(home, ".gemini", "antigravity", "brain");
++  const write = (id, rows) => {
++    const logs = join(brain, id, ".system_generated", "logs");
++    mkdirSync(logs, { recursive: true });
++    writeFileSync(join(logs, "transcript.jsonl"), `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`);
++  };
++  write(AGY_MAIN, agyStepRows(project, true));
++  write(AGY_CHILD, agyStepRows(project, false));
++  write(AGY_FOREIGN, agyStepRows(foreign, true));
++  const subagents = join(brain, AGY_MAIN, ".system_generated", "subagents");
++  mkdirSync(subagents, { recursive: true });
++  writeFileSync(join(subagents, `${AGY_CHILD}.json`), JSON.stringify({ conversationId: AGY_CHILD, subagentDescriptor: { typeName: "pipeline-core:critic", role: "reviewer" }, state: "DONE", spawnStepIndex: 1 }));
++  return { home, env: { HOME: home, USERPROFILE: home } };
++}
++
++test("C75-C audit (Antigravity): the brain is listed for THIS project only, children carry the role their descriptor names, nothing prints a path; an unlistable or unmatched brain is typed", () => {
++  withExportFixture(({ fixture, project, foreign }) => {
++    const { home, env } = agyBrainFixture(fixture, project, foreign);
++    const listed = auditRun(["--root", project, "--runner", "antigravity"], env);
++    assert.equal(listed.status, "available", JSON.stringify(listed));
++    assert.deepEqual([listed.runner, listed.total, listed.sessions.map((entry) => entry.sessionId).sort()], ["antigravity", 2, [AGY_MAIN, AGY_CHILD].sort()]);
++    const main = auditRun(["--root", project, "--runner", "antigravity", "--session", AGY_MAIN], env);
++    assert.equal(main.status, "available", JSON.stringify(main));
++    assert.deepEqual([main.summary.recordCount, main.summary.sessionRole], [3, { child: false, agentType: null }]);
++    const child = auditRun(["--root", project, "--runner", "antigravity", "--session", AGY_CHILD], env);
++    assert.deepEqual(child.summary.sessionRole, { child: true, agentType: "critic" });
++    assert.equal(auditRun(["--root", project, "--runner", "antigravity", "--session", AGY_FOREIGN], env).reason, "requested-session-unavailable", "another project's conversation is never digested");
++    for (const text of [JSON.stringify(listed), JSON.stringify(main), JSON.stringify(child)]) for (const needle of [project, home, "working in"]) assert.equal(text.includes(needle), false, "no path and no text");
++    const other = join(fixture, "other-project");
++    mkdirSync(other);
++    assert.equal(auditRun(["--root", other, "--runner", "antigravity"], env).reason, "no-project-matching-transcript");
++    const empty = join(fixture, "empty-home");
++    mkdirSync(empty);
++    assert.equal(auditRun(["--root", project, "--runner", "antigravity"], { HOME: empty, USERPROFILE: empty }).reason, "antigravity-brain-not-listable");
++  });
++});
++
+ test("C73 S7 audit: Antigravity and an unresolvable or ambiguous runner are typed, never guessed", () => {
+-  withExportFixture(({ project, claudeHome, codexHome }) => {
+-    assert.deepEqual(auditRun(["--root", project, "--runner", "antigravity"], {}), { schema: SCHEMA, status: "unavailable", runner: "antigravity", reason: "antigravity-brain-not-listable" });
++  withExportFixture(({ fixture, project, claudeHome, codexHome }) => {
++    const noBrain = join(fixture, "no-brain-home"); // an empty per-user home: this case never reads a real machine's brain
++    mkdirSync(noBrain);
++    assert.deepEqual(auditRun(["--root", project, "--runner", "antigravity"], { HOME: noBrain, USERPROFILE: noBrain }), { schema: SCHEMA, status: "unavailable", runner: "antigravity", reason: "antigravity-brain-not-listable" });
+     assert.deepEqual(auditRun(["--root", project], {}), { schema: SCHEMA, status: "unavailable", runner: "unknown", reason: "runner-not-resolvable" });
+     assert.deepEqual(auditRun(["--root", project], { CLAUDE_CODE_SESSION_ID: "a-session", CODEX_SESSION_ID: "b-session", CODEX_THREAD_ID: "b-session", CLAUDE_CONFIG_DIR: claudeHome, CODEX_HOME: codexHome }),
+       { schema: SCHEMA, status: "unavailable", runner: "unknown", reason: "runner-not-resolvable" });
+diff --git a/plugins/pipeline-core/scripts/usage-ledger.mjs b/plugins/pipeline-core/scripts/usage-ledger.mjs
+index 81a7efee0..0fbe4e6ea 100644
+--- a/plugins/pipeline-core/scripts/usage-ledger.mjs
++++ b/plugins/pipeline-core/scripts/usage-ledger.mjs
+@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
+ import path from "node:path";
+ import { USAGE_ATTRIBUTION_LIMITS, UsageIngestionError, summarizeUsageAttribution } from "../lib/runner-usage-v1.mjs";
+ import { readProjectRouting } from "../lib/runner-profiles-v3.mjs";
+-import { KEY_SEP, SESSION_ID_RE, TIMELINE_MAX_BYTES, TIMELINE_MAX_LINES, actorFromSegments, skipInheritedCodexRecords, antigravityStepTimelineEvents, bucketOfAgentType, buildRoleSummary, buildRunSummary, buildTimeline, claudePhaseMarkers, codexRolloutRole, detectTimelineFormat, isTimelineObject, piiHits, readMeteringBundle, renderRunSummary, renderTimeline, rows, runUnitsOfDigest, usage } from "../lib/usage-ledger-core.mjs";
++import { KEY_SEP, SESSION_ID_RE, TIMELINE_MAX_BYTES, TIMELINE_MAX_LINES, actorFromSegments, skipInheritedCodexRecords, antigravityStepTimelineEvents, modelDriftWarning, observedModelsOfStepRecords, bucketOfAgentType, buildRoleSummary, buildRunSummary, buildTimeline, claudePhaseMarkers, codexRolloutRole, detectTimelineFormat, isTimelineObject, piiHits, readMeteringBundle, renderRunSummary, renderTimeline, rows, runUnitsOfDigest, usage } from "../lib/usage-ledger-core.mjs";
+ import { AUDIT_LIST_CAP } from "../lib/runner-transcript-recovery-cli-support.mjs";
+ 
+ // Default price file lives next to this script (repo-relative by construction,
+@@ -148,7 +148,14 @@ function antigravityRowLines(records, modelArg) {
+   const sum = (key) => steps.reduce((total, event) => total + (event.usage[key] ?? 0), 0);
+   const counts = { input: sum("input"), output: sum("output"), cached: sum("cacheRead") };
+   const head = (key) => `- ${key}: ${fmtDe(counts.input)} in / ${fmtDe(counts.output)} out / n/a cache-write / ${fmtDe(counts.cached)} cache-read -> `;
+-  const resolved = antigravityRowModel(modelArg);
++  const declared = antigravityRowModel(modelArg);
++  const observed = observedModelsOfStepRecords(records);
++  const drift = modelDriftWarning(declared, observed);
++  if (observed.length > 1) { // C75-C (R-2): several models in one transcript, no per-model split of the steps
++    return [`${head(`${observed.join(", ")} (model source: observed in the transcript)`)}$ unavailable (several models in one transcript, no per-model split)`, "TOTAL: n/a (no model with known price)", ...(drift === null ? [] : [drift]), "",
++      `Notes: token row from an Antigravity transcript, ${fmtDe(steps.length)} model step(s) summed; the transcript records ${observed.length} models, so no price applies; cache-write is not recorded.`];
++  }
++  const resolved = observed.length === 1 ? { model: observed[0], source: "observed in the transcript" } : declared;
+   if (resolved === null) {
+     return [
+       `${head("antigravity-unrecorded")}$ unavailable (model not recorded; pass --model <name>)`,
+@@ -161,9 +168,10 @@ function antigravityRowLines(records, modelArg) {
+   return [
+     `${head(`${resolved.model} (model source: ${resolved.source})`)}${half.cell}`,
+     half.priced ? half.total : "TOTAL: n/a (no model with known price)",
++    ...(drift === null ? [] : [drift]),
+     "",
+     half.priced
+-      ? `Notes: token row from an Antigravity transcript, ${fmtDe(steps.length)} model step(s) summed; ${ESTIMATE_NOTE(half.asOf)}; the transcript records no model, so the model comes from the ${resolved.source}; whether input already includes cached tokens is not measured, so they are counted in addition (upper bound); cache-write is not recorded.`
++      ? `Notes: token row from an Antigravity transcript, ${fmtDe(steps.length)} model step(s) summed; ${ESTIMATE_NOTE(half.asOf)}; ${observed.length === 1 ? "the model is the one the transcript records" : `the transcript records no model, so the model comes from the ${resolved.source}`}; whether input already includes cached tokens is not measured, so they are counted in addition (upper bound); cache-write is not recorded.`
+       : `Notes: token row from an Antigravity transcript, ${fmtDe(steps.length)} model step(s) summed; no list price applies to the model, so no dollar figure is computed; cache-write is not recorded.`,
+   ];
+ }
+diff --git a/plugins/pipeline-core/scripts/usage-ledger.test.mjs b/plugins/pipeline-core/scripts/usage-ledger.test.mjs
+index d3f990391..52dac7ab8 100644
+--- a/plugins/pipeline-core/scripts/usage-ledger.test.mjs
++++ b/plugins/pipeline-core/scripts/usage-ledger.test.mjs
+@@ -851,6 +851,44 @@ test("C31-B11 usage-ledger --model is refused for a Codex row and for a malforme
+   }
+ });
+ 
++// C75-C (R-2, AC-264): the Antigravity brain transcript carries `model` on every PLANNER_RESPONSE step (the field the step reader of usage-ledger-core
++// already reads for the timeline). The row reads it as the OBSERVED model; a declared model (--model, else the configured route) that differs is a
++// visible warning, never a refusal.
++const agyModelSteps = (model, ...triples) => agyUsageSteps(...triples).map((step) => ({ ...step, model }));
++test("C75-C usage-ledger --row --antigravity-transcript takes the model from the steps (source observed), warns on drift from --model, never blocks", () => {
++  const { dir, file } = timelineFile(agyModelSteps("gemini-3.8-flash-medium", [1_500_000, 600_000, 400_000], [500_000, 400_000, 600_000]));
++  try {
++    const observed = run(["--row", "S1/C75", "--antigravity-transcript", file], { cwd: dir });
++    assert.equal(observed.status, 0, observed.stderr);
++    assert.match(observed.stdout, /^- gemini-3\.8-flash-medium \(model source: observed in the transcript\): 2\.000\.000 in \/ 1\.000\.000 out \/ n\/a cache-write \/ 1\.000\.000 cache-read -> approx \$10,65 /m);
++    assert.doesNotMatch(observed.stdout, /records no model|antigravity-unrecorded|pass --model|MODEL-DRIFT/);
++    const same = run(["--row", "S1/C75", "--antigravity-transcript", file, "--model", "gemini-3.8-flash-high"], { cwd: dir });
++    assert.equal(same.status, 0, same.stderr);
++    assert.doesNotMatch(same.stdout, /MODEL-DRIFT/, "the same family under another effort suffix is no drift");
++    const drift = run(["--row", "S1/C75", "--antigravity-transcript", file, "--model", "gemini-3.1-pro"], { cwd: dir });
++    assert.equal(drift.status, 0, "a drift never blocks");
++    assert.match(drift.stdout, /^Warning MODEL-DRIFT: declared gemini-3\.1-pro \(model source: argument\), observed gemini-3\.8-flash-medium in the transcript; the observed model is the one priced; a warning, never a block\.$/m);
++    assert.match(drift.stdout, /^- gemini-3\.8-flash-medium \(model source: observed in the transcript\): /m);
++    assert.doesNotMatch(drift.stdout, new RegExp(escapeRe(dir)));
++  } finally {
++    rmSync(dir, { recursive: true, force: true });
++  }
++});
++
++test("C75-C usage-ledger --row --antigravity-transcript with several observed models names them, prices none and warns against the declared model", () => {
++  const steps = [...agyModelSteps("gemini-3.8-flash-medium", [1000, 100, 10]), ...agyModelSteps("gemini-4-argon-medium", [2000, 200, 20]).map((step, index) => ({ ...step, step_index: 2 + index, created_at: "2026-11-19T10:01:00Z" }))];
++  const { dir, file } = timelineFile(steps);
++  try {
++    const result = run(["--row", "S1/C75", "--antigravity-transcript", file, "--model", "gemini-3.8-flash-medium"], { cwd: dir });
++    assert.equal(result.status, 0, result.stderr);
++    assert.match(result.stdout, /^- gemini-3\.8-flash-medium, gemini-4-argon-medium \(model source: observed in the transcript\): 3\.000 in \/ 30 out \/ n\/a cache-write \/ 300 cache-read -> \$ unavailable \(several models in one transcript, no per-model split\)$/m);
++    assert.match(result.stdout, /^Warning MODEL-DRIFT: declared gemini-3\.8-flash-medium \(model source: argument\), observed gemini-3\.8-flash-medium, gemini-4-argon-medium in the transcript; /m);
++    assert.match(result.stdout, /^TOTAL: n\/a \(no model with known price\)$/m);
++  } finally {
++    rmSync(dir, { recursive: true, force: true });
++  }
++});
++
+ test("C31-B11 the default Claude --row output stays byte-identical", () => {
+   const root = buildFixture();
+   try {
+@@ -1575,7 +1613,10 @@ test("C73 G9a --run: a hit of the PII check (here the user name as a label) refu
+   }
+ });
+ 
+-test("C73 G9a --run (codex): sessions of the working directory are summed; the audit digest records no role, so they are unclassified, never guessed", () => {
++// C75-C (R-22, AC-264) restates this C73 G9a case under QG-04: the PO tile of 2026-12-02 replaced "the audit digest records no role, so every Codex session is
++// unclassified" by a classification from what the rollout's own session_meta carries. A rollout whose session_meta names no parent is the main session
++// (the same reading as the timeline's role buckets); the sums, tool calls and refusals of this case are unchanged.
++test("C73 G9a --run (codex): sessions of the working directory are summed; a top-level rollout is the main session, none is guessed into a role", () => {
+   const fx = runFixture();
+   try {
+     const directory = join(fx.env.CODEX_HOME, "sessions", "2026", "09");
+@@ -1589,17 +1630,67 @@ test("C73 G9a --run (codex): sessions of the working directory are summed; the a
+     const data = JSON.parse(result.stdout);
+     assert.equal(data.runner, "codex");
+     const roles = runRoles(data);
+-    assert.equal(roles.unclassified.sessions, 2);
+-    assert.equal(roles.unclassified.toolCalls, 3);
+-    assert.equal(roles.main.sessions, 0);
++    assert.equal(roles.main.sessions, 2);
++    assert.equal(roles.main.toolCalls, 3);
++    assert.equal(roles.unclassified.sessions, 0);
+     assert.deepEqual(data.refusalsByCode, { "GUARD-PARSE-UNSUPPORTED": 1 });
+-    assert.deepEqual(data.unclassifiedAgentTypes, ["role-not-in-audit-digest"]);
++    assert.deepEqual(data.unclassifiedAgentTypes, []);
+     assert.equal(result.stdout.includes(fx.base), false);
+   } finally {
+     rmSync(fx.base, { recursive: true, force: true });
+   }
+ });
+ 
++test("C75-C --run (codex): a spawned child rollout is classified by the role its own session_meta records, counted once, and one without a role stays unclassified and named", () => {
++  const fx = runFixture();
++  try {
++    const directory = join(fx.env.CODEX_HOME, "sessions", "2026", "09");
++    const call = (clock, id) => ({ timestamp: runStamp(clock), type: "response_item", payload: { type: "function_call", name: "exec_command", call_id: id, arguments: SECRET_MARKER } });
++    const rollout = (name, sessionId, clock, records, extra = {}) => runWrite(join(directory, name), [{ type: "session_meta", timestamp: runStamp(clock), payload: { cwd: fx.project, session_id: sessionId, ...extra } }, ...records]);
++    const spawned = (role) => ({ source: { subagent: { thread_spawn: { parent_thread_id: "codex-main", depth: 1, ...(role === null ? {} : { agent_role: role }) } } } });
++    rollout("rollout-main.jsonl", "codex-main", "10:00:00", [call("10:00:05", "c1")]);
++    rollout("rollout-gf.jsonl", "codex-gf", "10:01:00", [call("10:01:05", "c2"), call("10:01:06", "c3")], spawned("goldfish-deep"));
++    rollout("rollout-critic.jsonl", "codex-critic", "10:02:00", [call("10:02:05", "c4")], spawned("critic"));
++    rollout("rollout-norole.jsonl", "codex-norole", "10:03:00", [call("10:03:05", "c5")], spawned(null));
++    const result = run(["--run", "--root", fx.project, "--runner", "codex", "--json"], { env: { ...fx.env, USER: "someone-else-entirely", USERNAME: "someone-else-entirely" } });
++    assert.equal(result.status, 0, result.stderr);
++    const data = JSON.parse(result.stdout);
++    const roles = runRoles(data);
++    assert.deepEqual([roles.main.sessions, roles.goldfish.sessions, roles.critic.sessions, roles.readiness.sessions, roles.unclassified.sessions], [1, 1, 1, 0, 1]);
++    assert.deepEqual([roles.main.toolCalls, roles.goldfish.toolCalls, roles.critic.toolCalls, roles.unclassified.toolCalls], [1, 2, 1, 1], "each child rollout's own digest is its figure");
++    assert.equal(data.total.sessions, 4, "a child listed as a session and as the parent's child is one unit");
++    assert.deepEqual(data.unclassifiedAgentTypes, ["no-agent-type"]);
++  } finally {
++    rmSync(fx.base, { recursive: true, force: true });
++  }
++});
++
++test("C75-C --run (antigravity): the brain of the per-user home is listed for this project, the main conversation and its descriptor-named child are classified, and the gaps are named", () => {
++  const fx = runFixture();
++  try {
++    const brain = join(fx.env.HOME, ".gemini", "antigravity", "brain");
++    const ids = { main: "11111111-1111-4111-8111-111111111111", child: "22222222-2222-4222-8222-222222222222", foreign: "33333333-3333-4333-8333-333333333333" };
++    const rows = (mention) => [
++      { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: runStamp("10:00:00"), content: "start" },
++      agyStep(1, runStamp("10:00:02"), "PLANNER_RESPONSE", { input_tokens: 10, output_tokens: 2, cache_read_tokens: 1, model: "gemini-3.8-flash-medium" }),
++      agyStep(2, runStamp("10:00:03"), "GENERIC", { content: mention }),
++    ];
++    for (const [id, mention] of [[ids.main, `in ${fx.project}`], [ids.child, "elsewhere"], [ids.foreign, "in /somewhere/else"]]) runWrite(join(brain, id, ".system_generated", "logs", "transcript.jsonl"), rows(mention));
++    runWrite(join(brain, ids.main, ".system_generated", "subagents", `${ids.child}.json`), [{ conversationId: ids.child, subagentDescriptor: { typeName: "pipeline-core:critic", role: "reviewer" }, state: "DONE", spawnStepIndex: 1 }]);
++    const result = run(["--run", "--root", fx.project, "--runner", "antigravity", "--json"], { env: { ...fx.env, USERPROFILE: fx.env.HOME, USER: "someone-else-entirely", USERNAME: "someone-else-entirely" } });
++    assert.equal(result.status, 0, result.stderr);
++    const data = JSON.parse(result.stdout);
++    const roles = runRoles(data);
++    assert.deepEqual([data.runner, data.sessionsListed, data.sessionsRead], ["antigravity", 2, 2]);
++    assert.deepEqual([roles.main.sessions, roles.critic.sessions, roles.unclassified.sessions], [1, 1, 0], "the foreign conversation is not this project's");
++    assert.equal(data.completeness, "partial");
++    assert.ok(data.incompleteReasons.includes("antigravity-child-sessions-not-recorded"), JSON.stringify(data.incompleteReasons));
++    for (const needle of [fx.base, fx.project, ids.main, ids.child, ids.foreign]) assert.equal(result.stdout.includes(needle), false, "no path and no conversation id");
++  } finally {
++    rmSync(fx.base, { recursive: true, force: true });
++  }
++});
++
+ test("C73 G9a --run: an invalid invocation, an unreadable root and an unlisted runner are refused with a typed line; the other modes stay exclusive", () => {
+   const fx = runFixture();
+   try {

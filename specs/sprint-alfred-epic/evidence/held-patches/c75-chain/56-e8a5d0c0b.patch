@@ -1,0 +1,37 @@
+diff --git a/architecture/map/pipeline-core-lib.md b/architecture/map/pipeline-core-lib.md
+index 8766834d3f82539ec1cf20924cf17ce070bf615e..a7262ee53f8857ed391b75f9a9d92f7864e8d0ac 100644
+--- a/architecture/map/pipeline-core-lib.md
++++ b/architecture/map/pipeline-core-lib.md
+@@ -153,6 +153,7 @@ publicContracts:
+   - plugins/pipeline-core/lib/onboarding-consent-scope.mjs
+   - plugins/pipeline-core/lib/design-review-receipt.mjs
+   - plugins/pipeline-core/lib/usage-ledger-core.mjs
++  - plugins/pipeline-core/lib/usage-counting-rule.mjs
+ allowedDependencies: []
+ authorityEffects:
+   - read-write-workspace
+@@ -271,6 +272,7 @@ Entry points declared by C75:
+ - `onboarding-consent-scope.mjs`: the one consent scope text and its coverage check, read by onboarding and the Codex dispatch prepare.
+ - `design-review-receipt.mjs`: the design-review receipt the plan submission and the receipt script share.
+ - `usage-ledger-core.mjs`: the usage-ledger core read by the ledger script, the transcript recovery and the close (no subprocess).
++- `usage-counting-rule.mjs`: the one counting rule (c75-ag-v1) for tool calls, guard refusals, script stops and net time, read by the ledger script and the transcript recovery (C75 AG).
+ 
+ ## Verification
+ - `node --test plugins/pipeline-core/scripts/module-inventory.test.mjs` (module ownership of the map)
+diff --git a/harness/verify-suites.json b/harness/verify-suites.json
+index 546bee59b9ca04087ebf0023b5229f00a1120037..46946c96af7019a93750525ac66acca86d899747 100644
+--- a/harness/verify-suites.json
++++ b/harness/verify-suites.json
+@@ -5252,6 +5252,12 @@
+       "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/lib/pins/critic-round-recovery-walks-the-real-chain.test.mjs",
+       "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/pins/critic-round-recovery-walks-the-real-chain.test.mjs"
+     },
++    {
++      "name": "pin-c75-af-wait-order-adr-decisions-and-status-line-eta-tests",
++      "file": "plugins/pipeline-core/lib/pins/c75-af-wait-order-adr-decisions-and-status-line-eta.test.mjs",
++      "invariantPinned": "Regression and invariant coverage for plugins/pipeline-core/lib/pins/c75-af-wait-order-adr-decisions-and-status-line-eta.test.mjs",
++      "nonOverlapNote": "Unique test suite for plugins/pipeline-core/lib/pins/c75-af-wait-order-adr-decisions-and-status-line-eta.test.mjs"
++    },
+     {
+       "name": "pin-hidden-push-shapes-are-refused-on-every-runner-tests",
+       "file": "plugins/pipeline-core/lib/pins/hidden-push-shapes-are-refused-on-every-runner.test.mjs",

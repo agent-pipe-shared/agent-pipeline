@@ -336,7 +336,10 @@ const GREP_PINS_R2_ACCEPT_TABLE = [
 // ALF-C-I19 re-base: these quoted-marker shapes were once expected plain (a quoted-data exemption that Ruling 157 rejected and
 // the source no longer carries). Under the decided Q12 allowlist a marker anywhere with a git word is a candidate routed to
 // guard-push, which refuses every non-exact push form; the accepted cost is a false positive, never a missed push.
-recordQ12Table("GREP-PINS-R2: QUOTED-MARKER-CANDIDATE", true, GREP_PINS_R2_ACCEPT_TABLE);
+// C75 E1 T-PUSHB (PO tile 2026-12-02), restated in place: this table asserted `true` (candidate) for twelve single commands whose markers are quoted data. The tile makes exactly these no candidate: the marker
+// rule is lifted for one command that `provenNonPushMarkerCandidate` proves plain (the proof guard-push applied as its second stage and refused to push on). The table is now asserted `false`; the DENY table below
+// and the tables of lib/git-cmd.test.mjs (Q12-T-PUSHB-STILL-CANDIDATE) keep every real, nested, chained, aliased, piped or substituted push a candidate.
+recordQ12Table("GREP-PINS-R2: QUOTED-MARKER-NOT-CANDIDATE", false, GREP_PINS_R2_ACCEPT_TABLE);
 const GREP_PINS_R2_DENY_TABLE = [
   ["git push origin main", "literal real push stays a candidate"],
   ["git push 'origin' 'main'", "quoted real push operands stay candidates"],
@@ -376,8 +379,11 @@ const AC238_NESTED_QUOTE_SUBSTITUTION_TABLE = [
 recordQ12Table("AC238-NESTED-QUOTE-SUBSTITUTION", true, AC238_NESTED_QUOTE_SUBSTITUTION_TABLE);
 // ACCEPTED false positives: benign, but routed to the push gate by design (fail closed). Pinned so a later narrowing is a
 // deliberate decision, not a silent behaviour change.
+// C75 E1 T-PUSHB: the row `git diff "$(git merge-base HEAD main)"` left this table (a quoted plain-read substitution in ONE git diff is proven plain now) and is pinned as not a candidate right below.
+recordQ12Table("AC238-QUOTED-SUBSTITUTION-NOT-CANDIDATE", false, [
+  ['git diff "$(git merge-base HEAD main)"', "T-PUSHB: git diff with a quoted substituted merge-base is no push"],
+]);
 const AC238_ACCEPTED_FALSE_POSITIVE_TABLE = [
-  ['git diff "$(git merge-base HEAD main)"', "ACCEPTED false positive: git diff with a substituted merge-base"],
   ["git commit -m \"$(cat <<'EOF'\nfix: explain the git push gate\nEOF\n)\"", "ACCEPTED false positive: heredoc commit message inside a quoted substitution containing a boundary git word"],
 ];
 recordQ12Table("AC238-ACCEPTED-FP", true, AC238_ACCEPTED_FALSE_POSITIVE_TABLE);

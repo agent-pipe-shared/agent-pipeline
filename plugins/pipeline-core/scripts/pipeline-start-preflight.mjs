@@ -12,6 +12,7 @@ import { inspectObservationGovernanceBootstrap, OBSERVATION_GOVERNANCE_BOOTSTRAP
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BOOTSTRAP_PAYLOAD_MAX_BYTES } from "../lib/bootstrap-payload-budget.mjs";
+import { GRAMMAR_CARD } from "../lib/grammar-denials-core.mjs";
 import { attachRunbookLink } from "../lib/runbook-link.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
@@ -447,6 +448,14 @@ export function observeHostSkillCatalogReadback({
 }
 
 /**
+ * C75 AF V4: the compact shell grammar card (lib/grammar-denials-core.mjs, generated from the guard's own table, at most 12 lines) rides beside the typed result of a session that may run the
+ * full grammar (`ready`, or the soft `plugin-refresh-required`); a non-ready session runs the narrower read-only lane and gets none. Once per bootstrap; it decides no status, action or exit code.
+ */
+export function grammarCardField(status) {
+  return status === "ready" || status === "plugin-refresh-required" ? { grammarCard: GRAMMAR_CARD } : {};
+}
+
+/**
  * Candidate 28c (PO tile 2026-11-11, context baseline): a `ready` (or soft `plugin-refresh-required`) envelope stays in the model's context
  * until the next compaction, and most of its ~11 KB are all-green diagnostics. On `ready` the full
  * envelope is written to the session's bound scratch directory (`fullEnvelope` names it) and the printed
@@ -552,6 +561,7 @@ export function main(options = {}) {
     ...(Object.keys(bootstrapHousekeeping).length === 0 ? {} : { bootstrapHousekeeping }),
     ...(closeAndPushCapability === undefined ? {} : { closeAndPushCapability }),
     ...(bootstrapFacts === undefined ? {} : { bootstrapFacts }),
+    ...grammarCardField(result.status),
     ...(environmentReadiness === undefined ? {} : { environmentReadiness }),
     ...(agyStartHint === undefined || agyStartHint === null ? {} : { agyStartHint }),
     ...(options?.nodeSandbox === undefined ? {} : { nodeSandbox: options.nodeSandbox }),
@@ -585,6 +595,10 @@ export function main(options = {}) {
   const routeNotice = criticRouteNotice(options?.criticRoute);
   if (routeNotice !== "") {
     try { process.stderr.write(`${routeNotice}\n`); } catch { /* stderr unavailable; the JSON field on stdout still carries the status */ }
+  }
+  const browserNotice = browserCapabilityNotice(options?.browserCapability);
+  if (browserNotice !== "") {
+    try { process.stderr.write(`${browserNotice}\n`); } catch { /* stderr unavailable; the JSON field on stdout still carries the capability */ }
   }
   const agyNotice = agyRefreshNotice(agyStartHint);
   if (agyNotice !== "") {
@@ -645,6 +659,18 @@ export function observeCriticRouteAtStart({
 /** The plain stderr sentence for a route that is not known to isolate; empty for a sandboxed or native route, so a healthy start prints nothing extra. */
 export function criticRouteNotice(status) {
   return (status?.status === "fallback" || status?.status === "untested") && typeof status.line === "string" ? status.line : "";
+}
+
+/**
+ * C75 L2 R-16: the browser capability as one plain stderr line, before any design decision (the typed `browserCapability` field alone sat in the JSON blob). Empty when it was not observed.
+ * A capability that is not ready also names the consequence: for a browser product the device/browser check is an open item with an owner in the acceptance, never a silent pass.
+ */
+export function browserCapabilityNotice(capability) {
+  if (typeof capability?.state !== "string") return "";
+  if (capability.state === "ready") return "Browser capability: ready.";
+  const code = typeof capability.code === "string" && capability.code !== "" ? ` (${capability.code})` : "";
+  const notice = typeof capability.notice === "string" && capability.notice !== "" ? ` ${capability.notice}` : "";
+  return `Browser capability: ${capability.state}${code}.${notice} For a browser product the device/browser check stays an open item with an owner in the acceptance record.`;
 }
 
 /**

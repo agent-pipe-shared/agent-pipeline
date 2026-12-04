@@ -1,0 +1,81 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-z plugins/pipeline-core/lib/guard/g23-read-help.test.mjs plugins/pipeline-core/lib/feature-close-audit-executor.test.mjs plugins/pipeline-core/lib/architecture-public-greenfield-route.test.mjs plugins/pipeline-core/scripts/design-course-coordinator.test.mjs plugins/pipeline-core/scripts/design-course-session.test.mjs plugins/pipeline-core/lib/pins/claude-design-readiness-cannot-start-on-windows.test.mjs plugins/pipeline-core/lib/pins/codex-bootstrap-in-the-typed-next-action.test.mjs --private-tmp --private-home
+label: c75-z-red
+exitCode: 0
+head: 3ecceb9d611164cc870ddc445f1ea6c586dfccf7
+tree: 07f19734f9b377f074545a0d7714beffdd38510f
+dirty: true
+--- stdout ---
+✖ C75 Z the unused writerCommitRoute export is gone; pipelineOwnedCommitRoute and writerCommitSteps remain (4.303622ms)
+✖ C75 Z close with a readable ledger: the run audit manifest names the runner and the token counters, and the close still verifies and replays (2.931496ms)
+✖ G23C012 C75 Z: browser-evidence-preflight answers both help flags with its usage and is on the answering list only (5.753835ms)
+✖ G23C013 C75 Z: codex-critic-launch-route answers both help flags with its usage and is on the answering list only (1.989458ms)
+✖ G23C014 C75 Z: codex-sandbox-preflight answers both help flags with its usage and is on the answering list only (1.608223ms)
+✖ G23C015 C75 Z: design-size-budget answers both help flags with its usage and is on the answering list only (1.754501ms)
+✖ K5-10: the readiness stage of every runner names the live review route, no producer and no argv (5.331225ms)
+✖ typed readiness route: codex readiness resolves to the live review route, not to the retired Codex bootstrap (11.598978ms)
+✖ refuted premise: the fresh-host bootstrap typed next action does not fold in the Codex bootstrap (157.67254ms)
+✖ K19002 the readiness route names prepare-dispatch.mjs design-review and design-review-receipt.mjs create, in the coordinator and in the reviewer definition, and no retired readiness script (6.779279ms)
+✖ K3C002 readiness names the live review route for every runner and never a retired producer (3.726688ms)
+✖ K3C010 C75 Z: the readiness stage of the session answers the typed live-route result for every runner and offers no action to run (21.822053ms)
+✖ K3C011 C75 Z: a readiness action naming a retired producer is refused by the executor and nothing is spawned (5.458767ms)
+✖ failing tests:
+✖ C75 Z the unused writerCommitRoute export is gone; pipelineOwnedCommitRoute and writerCommitSteps remain (4.303622ms)
+✖ C75 Z close with a readable ledger: the run audit manifest names the runner and the token counters, and the close still verifies and replays (2.931496ms)
+✖ G23C012 C75 Z: browser-evidence-preflight answers both help flags with its usage and is on the answering list only (5.753835ms)
+✖ G23C013 C75 Z: codex-critic-launch-route answers both help flags with its usage and is on the answering list only (1.989458ms)
+✖ G23C014 C75 Z: codex-sandbox-preflight answers both help flags with its usage and is on the answering list only (1.608223ms)
+✖ G23C015 C75 Z: design-size-budget answers both help flags with its usage and is on the answering list only (1.754501ms)
+✖ K5-10: the readiness stage of every runner names the live review route, no producer and no argv (5.331225ms)
+✖ typed readiness route: codex readiness resolves to the live review route, not to the retired Codex bootstrap (11.598978ms)
+✖ refuted premise: the fresh-host bootstrap typed next action does not fold in the Codex bootstrap (157.67254ms)
+✖ K19002 the readiness route names prepare-dispatch.mjs design-review and design-review-receipt.mjs create, in the coordinator and in the reviewer definition, and no retired readiness script (6.779279ms)
+✖ K3C002 readiness names the live review route for every runner and never a retired producer (3.726688ms)
+✖ K3C010 C75 Z: the readiness stage of the session answers the typed live-route result for every runner and offers no action to run (21.822053ms)
+✖ K3C011 C75 Z: a readiness action naming a retired producer is refused by the executor and nothing is spawned (5.458767ms)
+✔ K3C006 confirmed course reaches one unsigned final package through actual producer-result contracts (17.392154ms)
+  AssertionError [ERR_ASSERTION]: no caller since C75 L2: the export is removed
+  + actual - expected
+  + [Function: writerCommitRoute]
+  - undefined
+    expected: undefined,
+  AssertionError [ERR_ASSERTION]: the close reads the ledger through one exported reader
+  + actual - expected
+  + 'undefined'
+  - 'function'
+    actual: 'undefined',
+    expected: 'function',
+  AssertionError [ERR_ASSERTION]: browser-evidence-preflight.mjs is listed with both help flags
+  + actual - expected
+  + undefined
+  - [
+  -   '--help',
+  -   '-h'
+  - ]
+    actual: undefined,
+    expected: [ '--help', '-h' ],
+  AssertionError [ERR_ASSERTION]: codex-critic-launch-route.mjs is listed with both help flags
+  + actual - expected
+  + undefined
+  - [
+  -   '--help',
+  -   '-h'
+  - ]
+    actual: undefined,
+    expected: [ '--help', '-h' ],
+  AssertionError [ERR_ASSERTION]: codex-sandbox-preflight.mjs is listed with both help flags
+  + actual - expected
+  + undefined
+  - [
+  -   '--help',
+  -   '-h'
+  - ]
+    actual: undefined,
+    expected: [ '--help', '-h' ],
+  AssertionError [ERR_ASSERTION]: design-size-budget.mjs is listed with both help flags
+ℹ tests 65
+ℹ pass 52
+ℹ fail 13
+ℹ skipped 0
+exit 1
+
+--- stderr ---

@@ -128,7 +128,10 @@ test("C72 W3-E2 (1): a wait that timed out reports awaiting-signature with exit 
   assert.equal(out.status, "awaiting-signature");
   assert.equal(out.code, "PROOF-WAIT-TIMEOUT", "the typed code stays, readers of it keep working");
   assert.equal(out.waitClass, "po-wait");
-  assert.ok(out.repair.includes(commandText(signedProofWait.proofWaitCommand(root, "scratch/x-proof-1.json", 1))), "the identical wait command is printed");
+  // C75 D (R-4, AC-264 closest accepted criterion): polling ends after ONE timeout; the identical wait stays in the block for the PO or a later turn, the repair does not ask for another window.
+  assert.ok(out.signAndWaitPair.includes(commandText(signedProofWait.proofWaitCommand(root, "scratch/x-proof-1.json", 1))), "the identical wait command is printed in the block");
+  assert.doesNotMatch(out.repair, /wait silently again|started the same way as the first wait/u, "no restart loop after a timeout");
+  assert.match(out.repair, /ends after this one timeout[\s\S]*waits for the PO's signature[\s\S]*end the turn[\s\S]*next session or turn[\s\S]*inspect readback/u);
   const direct = waitForSignedProof({ root, proof: "scratch/x-proof-1.json", timeoutSeconds: 0, observe: () => ({ state: "absent" }) });
   assert.equal(direct.status, "awaiting-signature");
 });
@@ -268,8 +271,44 @@ test("C73 G2 (CX5): the signing instruction names the Codex route: one foregroun
 test("C73 G2 (B10 rest, AG6d): every printed timeout says awaiting-signature with exit 0, and the one final copy of the signing text stays for the PO's final message", () => {
   const fields = awaitSignatureFields({ root: "/p", proofPath: "scratch/acceptance-proof-0123456789abcdef.json", seconds: 570 });
   assert.match(fields.afterSigning, /PROOF-WAIT-TIMEOUT only means the file is not there yet \(status awaiting-signature, exit code 0\)/u);
+  // C75 D (R-4): one timeout ends the polling, in one sentence, on every printer of the wait.
+  assert.doesNotMatch(fields.afterSigning, /run waitAction again|windows in all/u, "no instruction to restart the wait after a timeout");
+  assert.match(fields.afterSigning, /ends after this one timeout[\s\S]*waits for the PO's signature[\s\S]*end the turn[\s\S]*next session or turn[\s\S]*inspect readback/u);
+  assert.equal(signedProofWait.PROOF_WAIT_MAX_WINDOWS, 1);
+  // C75 D (R-4): the signing card names how long its command stays valid, local time first, then UTC.
+  const card = awaitSignatureFields({ root: "/p", proofPath: "scratch/acceptance-proof-0123456789abcdef.json", signCommand: "node sign-this", expiresAt: "2026-12-03T10:00:00.000Z", timeZone: "Europe/Berlin" });
+  assert.match(card.poNow, /can be signed until 2026-12-03 11:00 local time \(Europe\/Berlin\), which is 2026-12-03 10:00 UTC/u);
+  assert.ok(card.poNow.indexOf("until 2026-12-03") < card.poNow.indexOf("node sign-this"), "the validity comes before the command lines");
+  assert.doesNotMatch(awaitSignatureFields({ root: "/p", proofPath: "scratch/acceptance-proof-0123456789abcdef.json", signCommand: "node sign-this" }).poNow, /can be signed until/u, "no expiry known, none invented");
+  // C75 D (GW-14 edge): a win32 root holding an apostrophe keeps the JSON form, which the guard reads with doubled backslashes: the card names that cause and the way on.
+  const quoted = { executable: process.execPath, argv: ["X:\\work\\it's app", "x"] };
+  assert.match(commandText(quoted, "win32"), /\\\\work/u, "the JSON form still doubles the backslash");
+  const apostrophe = awaitSignatureFields({ root: "X:\\work\\it's app", proofPath: "scratch/design-approval-proof-0123456789abcdef.json", signCommand: quoted, platform: "win32" });
+  for (const shown of [apostrophe.poNow, apostrophe.signAndWaitPair]) {
+    assert.match(shown, /PROOF-WAIT-APOSTROPHE-PATH[\s\S]*folder name[\s\S]*apostrophe[\s\S]*rename or move the project folder[\s\S]*shell (opened )?in that folder/u);
+  }
+  assert.doesNotMatch(awaitSignatureFields({ root: "/home/u/it's app", proofPath: "scratch/design-approval-proof-0123456789abcdef.json", signCommand: "x", platform: "linux" }).signAndWaitPair, /PROOF-WAIT-APOSTROPHE-PATH/u);
+  assert.doesNotMatch(awaitSignatureFields({ root: "X:\\work\\demo app", proofPath: "scratch/design-approval-proof-0123456789abcdef.json", signCommand: "x", platform: "win32" }).signAndWaitPair, /PROOF-WAIT-APOSTROPHE-PATH/u);
   assert.match(fields.afterSigning, /write the same poNow sentence, including its command lines, once more as the final text of the message, with no tool call after it/u, "AG6d: the final-text copy (C67 TS2) is the delivered half; the wait's own first output is a follow-up");
   const out = waitForSignedProof({ root: "/p", proof: "scratch/acceptance-proof-0123456789abcdef.json", timeoutSeconds: 0, observe: () => ({ state: "absent" }) });
   assert.equal(out.status, "awaiting-signature");
   assert.equal(out.code, "PROOF-WAIT-TIMEOUT");
+});
+
+// C75 GW-14 (greenfield 070_15, Claude on Windows, 2026-12-01): the printed proof wait was refused by the guard that demands it. On win32 the guard
+// reads a command in the windows-direct dialect, where a JSON double-quoted root keeps every backslash doubled, so it never matched the exact
+// `--root <root>` argv. The win32 rendering single-quotes such a part; the guard's own win32 parse must give back exactly the printed argv.
+test("C75 GW-14 the win32 proof wait parses back to its exact argv in the guard's win32 dialect", async () => {
+  const { parseGuardCommand } = await import("./guard-command-grammar-core.mjs");
+  const { proofWaitCommand } = await import("./signed-proof-wait.mjs");
+  const root = "X:\\work\\demo app_070";
+  const action = proofWaitCommand(root, "scratch/design-approval-proof-0123456789abcdef.json", 570);
+  const printed = commandText(action, "win32");
+  assert.ok(printed.includes("'X:\\work\\demo app_070'"), printed);
+  assert.ok(!printed.includes("\\\\"), `no doubled backslash in the printed form: ${printed}`);
+  const parsed = parseGuardCommand(printed, root, { platform: "win32" });
+  assert.equal(parsed.parseStatus, "accepted", printed);
+  assert.deepEqual([...parsed.segments[0].argv], action.argv, "the guard reads back exactly the argv the renderer printed");
+  const linux = commandText(proofWaitCommand("/home/u/proj", "scratch/design-approval-proof-0123456789abcdef.json", 570), "linux");
+  assert.ok(!linux.includes("'"), `POSIX output is unchanged: ${linux}`);
 });

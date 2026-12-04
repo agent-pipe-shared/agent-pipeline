@@ -1,0 +1,46 @@
+{
+  "id": "C75-AD-THE-BUNDLE-SHOWS-TEST-FIRST-PER-DISPATCH-AND-THE-RUN-MANIFEST-IS-REBUILT-AFTER-THE-PUSH",
+  "wave": "c75",
+  "slug": "ad-the-bundle-shows-test-first-per-dispatch-and-the-run-manifest-is-rebuilt-after-the-push",
+  "title": "C75 AD (Claude 070_15 V3, PO tile A8): the audit bundle shows test-first per dispatch, and the run audit manifest is rebuilt and exported after the push",
+  "goal": "Two items:\n\n1. V3 of the Claude Windows greenfield report, partly refuted by the Elephant. The bundle DOES carry every RED file and dispatch record in its git-ignored `local-raw/`, and the dispatch projection carries their digests (by design: only the redacted projection is pushed; lib/audit-bundle.mjs ~27, ~295-390). What is missing is a reader-facing view. The bundle README has no table that shows test-first per dispatch, and the dispatches WITHOUT RED evidence are not named with a reason (in the Claude run: critic-fix-tests, slice-shell-r4, wire-module-pages). Add to the bundle README a 'Test-first' table: one row per dispatch with task id, RED evidence present yes/no, the RED file's digest (from the projection), and for 'no' the reason the dispatch record gives (its testFirst field, or its declared no-RED reason such as test-only or wiring). Where the record gives no reason, the row says `no RED and no reason recorded`. That row is also a named open item in the close result (no gate). The table is built from data the bundle already has; the projection, the manifest schema and verify stay byte-compatible (verify still passes on old bundles).\n2. PO tile 2026-12-03 on assumption A8. Push, release and final Verify/Security receipts arrive after the bundle build (C75 W, lib/run-audit-manifest.mjs, lib/audit-bundle.mjs buildRunAuditManifest). So the run audit manifest never lists them, and the readback cannot cover them. Fix: after a successful push of the feature (the push driver's completion step; find it in scripts/push-init.mjs / push-prepare.mjs / publication-readback.mjs), the Pipeline rebuilds the run audit manifest. The new version (manifest `version` or a `revision` counter, self-digest recomputed) adds the push receipt, the critical push proof, and any release or final Verify/Security receipts that now exist. It then exports again to the independent store (the C75 W export route) and runs the readback. The earlier manifest version stays in the store, so the history is content-addressed and both read back. The rebuilt manifest is committed only where the existing post-push evidence is committed (never a new commit that would void a signed push approval: check how the push driver handles post-push evidence and follow it; if it commits nothing after the push, write the rebuilt manifest into the store and the local bundle only and name that in the notes). An export or readback that fails after the push is a named open item in the push result and never undoes the push.\n\nCases (RED first): the README table lists RED yes with digest, RED no with the record's reason, and RED no without a reason as an open item; an old bundle still verifies; after a push the manifest revision rises, lists the push receipt and proof, exports and reads back, and both revisions read back from the store; a failed export after the push is an open item and the push result stays succeeded.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-ad",
+  "base": "33d66962c8f1212455bfb12d4f77c256db26f5c1",
+  "agentType": "goldfish-deep",
+  "modelWhy": "deep tier: design latitude on where the post-push rebuild hooks in without voiding the signed push approval, plus test authorship",
+  "write": [
+    "plugins/pipeline-core/lib/audit-bundle.mjs and plugins/pipeline-core/lib/audit-bundle.test.mjs",
+    "plugins/pipeline-core/lib/run-audit-manifest.mjs and plugins/pipeline-core/lib/run-audit-manifest.test.mjs",
+    "the push driver's completion step (scripts/push-init.mjs, scripts/push-prepare.mjs or scripts/publication-readback.mjs, as found) and its existing test",
+    "plugins/pipeline-core/scripts/audit-bundle.mjs and its test (only if a verb needs the revision)"
+  ],
+  "context": [
+    "plugins/pipeline-core/lib/audit-bundle.mjs (~20-40 README, ~290-400 projection, ~780-840 manifest)",
+    "plugins/pipeline-core/lib/run-audit-manifest.mjs",
+    "specs/sprint-alfred-epic/evidence/held-patches/c75-w-every-run-has-a-versioned-audit-manifest-exported-to-an-independent-store-and-read-back.notes.md (read only)",
+    "specs/sprint-alfred-epic/plans/c75/assumptions.md (read only, A8)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the whole C75 chain A-Z, the architecture fix and the derived refresh.",
+    "Other dispatches run at the same time in their own clones: AA (guard state paths), AB (security triage receipts, acceptance card, finish-feature backlog; it may touch push-prepare.mjs only to list an uncovered receipt as an open item), AC (ADR draft move), AG (usage ledger), AH (Windows registry). Keep your push-driver change to the post-push step.",
+    "lib/run-audit-manifest.mjs and its test lib/run-audit-manifest.test.mjs exist in your clone (C75 W) though not yet in the real repository; run that suite too with the same test-in command.",
+    "Every production file stays at or below 1000 lines; lib/audit-bundle.mjs is at 841; split into lib/run-audit-manifest.mjs if needed, but keep the kernel import closure closed (lib/guard-maintenance-window-kernel-closure.test.mjs).",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> --test-timeout=120000 <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with the Bash timeout 600000 ms; never edit while a suite runs; never poll background output.",
+    "A node:test suite whose case list grows needs its case-completion row; the coordinator refreshes the rows after integration, so name each new case in the notes.",
+    "The held patch is saved against the clone base with save-patch and the check-root argument scratch/clones/c75b; its check test applies it to scratch/clones/c75b (the chain clone), not to the real HEAD."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-ad --test-timeout=120000 plugins/pipeline-core/lib/audit-bundle.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never create a commit after a signed push approval that would void it.",
+    "Never make the README table or the post-push rebuild a gate; failures are named open items.",
+    "Never change what verify accepts for an existing bundle."
+  ],
+  "stops": [
+    "A needed change lies in a file outside this write scope: name file, line and change in the notes, deliver the rest and hand back outcome succeeded."
+  ],
+  "budgetRationale": "one README table from existing data, a manifest revision with re-export and readback hooked into the push completion, cases on both",
+  "estimatedToolCalls": 150
+}

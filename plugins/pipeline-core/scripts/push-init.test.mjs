@@ -972,6 +972,93 @@ test("C28-ONBOARDING-QUESTIONS: the push transport is asked once, remembered mac
   } finally { rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
 });
 
+// C75 M2 (R-20; AC-264 is the closest existing accepted criterion, Spec unchanged). In the Codex greenfield the push needed a temporary SSH config and a narrower hand-made form although push-init had
+// recorded the key. When the recorded transport is an SSH key, every push line this driver prints carries that identity as ONE named form; any other transport, or none, leaves the line as it was.
+test("C75 M2 (R-20): a recorded SSH key is named in the printed push line as one exact form; no record, another transport or an unsafe key path leaves the line unchanged", async () => {
+  const { recordPushTransport } = await import("../lib/machine-plane.mjs");
+  const root = freshFixtureRoot();
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "r20-transport-home-")));
+  try {
+    const transportDeps = { homedirFn: () => home };
+    const drive = (extra = {}) => drivePushInit({
+      rootDir: root, by: "tester", remote: "origin", destination: "refs/heads/main",
+      satisfiabilityDeps: satisfiabilityDepsAllGreen(), prepareDeps: prepareDepsAllGreen(), transportDeps, ...extra,
+    });
+    const plain = drive();
+    const { renderHumanCopySafeCommand, boundedCopySafeCommand } = await import("../lib/copy-safe-command.mjs");
+    const { tokenizeArgv } = await import("../lib/git-cmd.mjs");
+    const plainLine = plain.followOn.gitPushLine;
+    const render = (argv) => renderHumanCopySafeCommand({ label: "agent push", executable: "git", argv }).text;
+    assert.equal(plainLine, render(["push", "origin", "HEAD:refs/heads/main"]), "the fixture's own push line is the plain agent push block");
+    assert.equal(Object.hasOwn(plain, "pushIdentity"), false, "no record, no named identity");
+    const keyFile = join(home, ".ssh", "id_fixture_key");
+    mkdirSync(dirname(keyFile), { recursive: true });
+    writeFileSync(keyFile, "");
+    const identity = `ssh -i ${keyFile} -o IdentitiesOnly=yes`;
+    const named = drive({ transport: { kind: "ssh-key", reference: keyFile } });
+    assert.equal(named.outcome, "signature-required", "advice only: the outcome never moves");
+    const namedArgv = ["-c", `core.sshCommand=${identity}`, "push", "origin", "HEAD:refs/heads/main"];
+    assert.equal(named.followOn.gitPushLine, render(namedArgv));
+    assert.notEqual(named.followOn.gitPushLine, plainLine);
+    // The single-line form of that exact argv is what the guard reads: one -c option whose value is the exact identity, then push <remote> <source>:<ref>.
+    assert.deepEqual(tokenizeArgv(boundedCopySafeCommand({ executable: "git", argv: namedArgv }).command), ["git", ...namedArgv]);
+    assert.deepEqual(named.pushIdentity, { status: "named", form: "git -c core.sshCommand", sshCommand: identity, remote: "origin" });
+    assert.equal(JSON.stringify(named).includes("PRIVATE KEY"), false, "a key's content is never read");
+    // The same step prints its readback: target identity (where it can be derived) and the pushed candidate are checked by one record command.
+    assert.equal(named.readback.executable, "node");
+    assert.ok(named.readback.argv[0].endsWith("publication-readback.mjs"), JSON.stringify(named.readback));
+    const noIdentity = drive({ prepareDeps: { ...prepareDepsAllGreen(), resolveSecurityRemoteIdentity: () => ({ ok: false, reason: "remote-missing" }) } });
+    assert.deepEqual(noIdentity.readback.argv.slice(1), ["record", "--root", noIdentity.root, "--remote", "origin", "--destination", "refs/heads/main"], "no derivable target identity: the flag is omitted, never invented");
+    const withTarget = drive({ prepareDeps: { ...prepareDepsAllGreen(), resolveSecurityRemoteIdentity: () => ({ ok: true, repositorySha256: "a".repeat(64) }) } });
+    assert.deepEqual(withTarget.readback.argv.slice(-2), ["--target-sha256", "a".repeat(64)]);
+    assert.equal(withTarget.readback.argv.includes("--candidate"), false, "an ordinary push is read back against HEAD");
+    assert.equal(drive().followOn.gitPushLine, named.followOn.gitPushLine, "a later run reads the record back");
+    // A home-relative reference is printed resolved, never as `~`.
+    recordPushTransport("origin", { kind: "ssh-key", reference: "~/.ssh/id_fixture_key" }, transportDeps);
+    assert.equal(drive().pushIdentity.sshCommand, identity);
+    // Another transport, and a key path the form cannot carry, keep today's line and say why in a typed field.
+    recordPushTransport("origin", { kind: "credential-helper", reference: "gh" }, transportDeps);
+    const helper = drive();
+    assert.equal(helper.followOn.gitPushLine, plainLine);
+    assert.equal(Object.hasOwn(helper, "pushIdentity"), false);
+    const spaced = join(home, "key dir", "id_fixture_key");
+    mkdirSync(dirname(spaced), { recursive: true });
+    writeFileSync(spaced, "");
+    recordPushTransport("origin", { kind: "ssh-key", reference: spaced }, transportDeps);
+    const unsafe = drive();
+    assert.equal(unsafe.followOn.gitPushLine, plainLine);
+    assert.equal(unsafe.pushIdentity.status, "no-named-form");
+    assert.match(unsafe.pushIdentity.repair, /configured route|no space/u);
+  } finally { rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
+});
+
+// C75 AJ (follow-up of AD, PO tile A8; closest accepted criterion AC-264): where an independent evidence store is configured, the printed readback command carries --audit-store; without one it is the command it always was. Written before the change.
+test("C75 AJ push-init prints --audit-store in the readback command when a store is configured and omits it otherwise", async () => {
+  const root = freshFixtureRoot(); const store = join(tmpdir(), "aj-push-init-evidence-store");
+  try {
+    const drive = (extra = {}) => drivePushInit({ rootDir: root, by: "tester", remote: "origin", destination: "refs/heads/main", satisfiabilityDeps: satisfiabilityDepsAllGreen(), prepareDeps: prepareDepsAllGreen(), ...extra });
+    const plain = drive(); assert.equal(plain.readback.argv.includes("--audit-store"), false, "no store configured: the command is unchanged");
+    const withStore = drive({ auditStore: store }); assert.equal(withStore.outcome, plain.outcome, "advice only: the outcome never moves");
+    assert.deepEqual(withStore.readback.argv.slice(-2), ["--audit-store", store]);
+    assert.deepEqual(withStore.readback.argv.slice(0, -2), plain.readback.argv, "the store flag is appended, nothing else changed");
+    for (const bad of ["relative/store", "", `${root}/inside`, 7]) assert.equal(drive({ auditStore: bad }).readback.argv.includes("--audit-store"), false, `${bad}: an unusable store is never printed`);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// C75 AK2 (PO tile 2026-12-03; closest accepted criterion AC-264): the store of the machine plane is printed when no store is passed. Written before the change.
+test("C75 AK2 push-init prints the machine-plane audit store in the readback command, an explicit store wins, an invalid setting prints none", async () => {
+  const root = freshFixtureRoot(); const store = join(tmpdir(), "ak2-push-init-plane-store"); const home = realpathSync(mkdtempSync(join(tmpdir(), "ak2-push-init-home-")));
+  const plane = (auditStore) => { mkdirSync(join(home, ".agent-pipeline"), { recursive: true }); writeFileSync(join(home, ".agent-pipeline", "machine.json"), `${JSON.stringify({ schema: "pipeline.machine-plane.v1", poKeyDirectory: null, pushApprovalDefault: "signature", routing: null, language: null, session: null, usage: null, updatedAt: "2026-12-03T00:00:00.000Z", auditStore })}\n`); };
+  const saved = process.env.PIPELINE_AUDIT_STORE; delete process.env.PIPELINE_AUDIT_STORE;
+  try {
+    const drive = (extra = {}) => drivePushInit({ rootDir: root, by: "tester", remote: "origin", destination: "refs/heads/main", satisfiabilityDeps: satisfiabilityDepsAllGreen(), prepareDeps: prepareDepsAllGreen(), machinePlaneDeps: { homedirFn: () => home }, ...extra });
+    assert.equal(drive().readback.argv.includes("--audit-store"), false, "no setting: the command is unchanged");
+    plane(store); assert.deepEqual(drive().readback.argv.slice(-2), ["--audit-store", store]);
+    const other = join(tmpdir(), "ak2-push-init-flag-store"); assert.deepEqual(drive({ auditStore: other }).readback.argv.slice(-2), ["--audit-store", other], "the explicit option wins");
+    plane("relative/store"); assert.equal(drive().readback.argv.includes("--audit-store"), false, "an invalid setting is never printed");
+  } finally { if (saved !== undefined) process.env.PIPELINE_AUDIT_STORE = saved; rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
+});
+
 // C73 G2 (CX11; AC-264 is the closest existing accepted criterion, Spec unchanged). Measured in a Codex run: the SSH key failed, HTTPS through the GitHub CLI credential helper worked, and push-init only asked "SSH key or credential helper".
 // The one read-only probe is `gh auth status`, taken as an exit status only (its text names the account and is never read), bounded in time, and only where the question is asked.
 test("C73 G2 (CX11): where the GitHub CLI is signed in, the transport question leads with the working credential helper; no gh, a failing gh or a throwing probe leave the question as it was, and the probe never leaks its output", async () => {
@@ -1055,7 +1142,9 @@ test("drivePushInit: a proof that can be watched is handed over with its wait ac
     // both name one rule, a bounded number of silent windows and then one line.
     assert.match(watched.humanGate, /run awaitSignature\.waitAction as awaitSignature\.afterSigning says/u);
     assert.match(watched.humanGate, /human reports nothing back/u);
-    assert.match(watched.humanGate, new RegExp(`at most ${PROOF_WAIT_MAX_WINDOWS} windows in all`, "u"));
+    // C75 R-4 restated in place (PO tile 2026-12-02): one window, then the turn ends.
+    assert.equal(PROOF_WAIT_MAX_WINDOWS, 1);
+    assert.match(watched.humanGate, /Polling ends after this one timeout/u);
     assert.match(watched.humanGate, /end the turn with one line/u, "a wait that ended without a proof still stops");
     assert.doesNotMatch(watched.humanGate, /exactly once/u);
     const unwatched = drive(false);

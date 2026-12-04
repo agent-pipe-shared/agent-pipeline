@@ -12,7 +12,7 @@
 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { OUTCOME_PASS, OUTCOME_FINDING, OUTCOME_EXCEPTED } from "../lib/architecture-fitness-evaluators.mjs";
+import { OUTCOME_PASS, OUTCOME_FINDING, OUTCOME_EXCEPTED, OUTCOME_UNAVAILABLE } from "../lib/architecture-fitness-evaluators.mjs";
 import { evaluateArchitectureFitness, fitnessCheckVerdict, runFitnessQualification } from "../lib/architecture-fitness-core.mjs";
 export {
   SCHEMA_FITNESS_EVIDENCE,
@@ -118,14 +118,18 @@ function runCli() {
     candidatePaths: diffPaths.length > 0 ? diffPaths : undefined
   });
 
+  // C75 L2 R-15: classes 9 and 10 need history (an accepted snapshot, measured calibration) that a greenfield has not got yet; they are `not-applicable`, never an exit 1.
+  // A finding, an unmeasured class 1 to 8, an unknown or an unsupported class keeps its non-zero exit (fitnessCheckVerdict).
+  const verdict = fitnessCheckVerdict(result);
+  const notApplicable = new Set(verdict.unavailable.map((entry) => entry.classId));
+
   if (json) {
     console.log(JSON.stringify(result, null, 2));
-    process.exitCode = result.overallStatus === OUTCOME_PASS || result.overallStatus === OUTCOME_EXCEPTED ? 0 : 1;
+    process.exitCode = verdict.pass ? 0 : 1;
     return;
   }
 
   if (check) {
-    const verdict = fitnessCheckVerdict(result);
     if (!verdict.pass) {
       console.error(`Architecture fitness check FAILED (status: ${result.overallStatus}):`);
       for (const outcome of result.outcomes) {
@@ -137,7 +141,7 @@ function runCli() {
       return;
     }
     if (verdict.label === "pass-with-unavailable") {
-      console.log(`Architecture fitness check pass-with-unavailable: ${result.summary.passCount} classes pass; no finding. Unavailable, not failing (no history on this project yet): ${verdict.unavailable.map((entry) => `class ${entry.classId} ${entry.propertyId}`).join(", ")}.`);
+      console.log(`Architecture fitness check pass-with-unavailable: ${result.summary.passCount} classes pass; no finding. Reported not-applicable, not failing (no history on this project yet: class 9 needs an accepted snapshot, class 10 a measured calibration): ${verdict.unavailable.map((entry) => `class ${entry.classId} ${entry.propertyId}`).join(", ")}.`);
       process.exitCode = 0;
       return;
     }
@@ -146,10 +150,12 @@ function runCli() {
     return;
   }
 
-  console.log(`Architecture Fitness Evaluation (${mode}): ${result.overallStatus}`);
+  console.log(`Architecture Fitness Evaluation (${mode}): ${verdict.pass && notApplicable.size > 0 ? verdict.label : result.overallStatus}`);
   for (const outcome of result.outcomes) {
-    console.log(`  - ${outcome.propertyId}: ${outcome.outcome} (${outcome.details})`);
+    const label = outcome.outcome === OUTCOME_UNAVAILABLE && notApplicable.has(outcome.classId) ? "not-applicable" : outcome.outcome;
+    console.log(`  - ${outcome.propertyId}: ${label} (${outcome.details})`);
   }
+  process.exitCode = verdict.pass ? 0 : 1;
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {

@@ -1,0 +1,658 @@
+diff --git a/harness/verify-suites.json b/harness/verify-suites.json
+index 8275ee847..546bee59b 100644
+--- a/harness/verify-suites.json
++++ b/harness/verify-suites.json
+@@ -5462,6 +5462,12 @@
+       "invariantPinned": "The closed shell grammar admits the verbs C73 added by their exact argv, refuses && on an Antigravity Windows host, and the refusal and PO-command texts fit the runner (C73 G7a, AC-264)",
+       "nonOverlapNote": "Unique cases: the C73 G7a grammar and denial-text follow-ups; the command-catalogue and denial-route suites pin the general behaviour"
+     },
++    {
++      "name": "run-audit-manifest-tests",
++      "file": "plugins/pipeline-core/lib/run-audit-manifest.test.mjs",
++      "invariantPinned": "The audit-bundle step writes one versioned, data-minimised run audit manifest (identical bytes on a rerun, no host path or user name) that the verifier checks; export copies it and its receipts into a store outside the repository without overwriting different bytes; readback gives one verdict (match, mismatch, missing); the guard admits the two verbs by their exact argv; the release shows the verdict (C75 W, AC-264)",
++      "nonOverlapNote": "Unique cases: the run audit manifest, its export and readback and their guard shapes; audit-bundle.test.mjs pins the bundle itself"
++    },
+     {
+       "name": "native-goldfish-host-parallel-stops-tests",
+       "file": "plugins/pipeline-core/lib/native-goldfish-host-parallel-stops.test.mjs",
+diff --git a/plugins/pipeline-core/lib/audit-bundle.mjs b/plugins/pipeline-core/lib/audit-bundle.mjs
+index a50b0087a..747821415 100644
+--- a/plugins/pipeline-core/lib/audit-bundle.mjs
++++ b/plugins/pipeline-core/lib/audit-bundle.mjs
+@@ -8,8 +8,7 @@ import { denyPrivateAbsolutePaths, projectRedactedDispatchRecord, validateDispat
+ import { canonicalSha256, canonicalizeJson, parseStrictJson } from "./governance-event.mjs";
+ import { validateFeaturePackage } from "./feature-package-topology.mjs";
+ import { resolveEffectiveOrganizationPolicy } from "./organization-policy.mjs";
+-import { verifyEvidenceSatisfiesBoundary } from "./verify-selection.mjs";
+-import { SBOM_CLOSE_CODES, SBOM_DOCUMENT_FORMATS, sbomCloseRecordShape } from "./sbom-close.mjs";
++import { verifyEvidenceSatisfiesBoundary } from "./verify-selection.mjs";import { SBOM_CLOSE_CODES, SBOM_DOCUMENT_FORMATS, sbomCloseRecordShape } from "./sbom-close.mjs";
+ import { validateSbomPayload } from "./sbom-manifest.mjs";
+ import { verifySbomOverrideEvidence } from "./sbom-override-authority.mjs";
+ 
+@@ -628,7 +627,7 @@ export function planAuditBundle({ repositoryRoot, manifestPath, bundleId, coreVe
+ }
+ 
+ /** `commitSplit` (optional, C22B) is printed in the README only, never in the manifest: see commitSplitSection. */
+-export async function buildAuditBundle({ repositoryRoot, outputPath, plan, commitSplit } = {}) {
++export async function buildAuditBundle({ repositoryRoot, outputPath, plan, commitSplit, runFacts } = {}) {
+   const root = resolve(repositoryRoot ?? ""); if (!planShape(plan)) fail("AB-PLAN"); const output = rootPath(root, outputPath, "AB-OUTPUT");
+   try { await lstat(output); fail("AB-OUTPUT-EXISTS"); } catch (error) { if (error?.code !== "ENOENT") throw error; }
+   await mkdir(output, { recursive: false }); await mkdir(join(output, "artifacts"));
+@@ -639,6 +638,8 @@ export async function buildAuditBundle({ repositoryRoot, outputPath, plan, commi
+   const readmeBytes = Buffer.from(auditorReadme(baseManifest, commitSplit, outputPath, output), "utf8");
+   const manifest = { ...baseManifest, readmeSha256: digest(readmeBytes) };
+   const bytes = `${canonicalizeJson(manifest)}\n`; await writeFile(join(output, "manifest.json"), bytes, { encoding: "utf8", flag: "wx", mode: 0o644 }); await writeFile(join(output, "README.md"), readmeBytes, { flag: "wx", mode: 0o644 });
++  // C75 W: the run audit manifest (the end of this file) is a file beside manifest.json, never a key of it, so the bundle manifest, the README and the receipt of the close keep their bytes.
++  await writeFile(join(output, RUN_AUDIT_MANIFEST_FILE), runAuditManifestForBuild({ plan, output, runFacts }), { flag: "wx", mode: 0o644 });
+   return Object.freeze({ schema: "pipeline.audit-bundle-build-receipt.v1", status: "built", bundleId: plan.bundleId, outputPath, manifestSha256: digest(bytes), candidate: plan.candidate, effectivePolicySha256: plan.effectivePolicySha256 });
+ }
+ 
+@@ -653,6 +654,7 @@ export function verifyAuditBundleSync({ bundleRoot } = {}) {
+   if (Object.hasOwn(manifest, "proofs")) { if (proofsManifestShape(manifest.proofs)) findings.push(...proofFindings(root, manifest.proofs)); else findings.push("AB-PROOFS"); }
+   if (Object.hasOwn(manifest, "evidenceIndex") && !evidenceIndexShape(manifest.evidenceIndex)) findings.push("AB-EVIDENCE-INDEX");
+   findings.push(...followUpFindings(root, manifest));
++  if (!findings.includes("AB-MANIFEST")) findings.push(...runAuditManifestFindings(root, manifest));
+   return Object.freeze({ schema: "pipeline.audit-bundle-verification.v1", status: findings.length ? "invalid" : "verified", candidate: manifest.candidate ?? null, findings: Object.freeze(findings) });
+ }
+ function manifestKeys(manifest, hasReadme) { return ["schema", "bundleId", "candidate", "effectivePolicySha256", "artifacts", ...optionalKeys(manifest), ...(hasReadme ? ["readmeSha256"] : [])]; }
+@@ -735,3 +737,105 @@ export async function verifyAuditBundleSignature({ bundleRoot, verify } = {}) {
+   if (!exact(provider, ["verified"]) || typeof provider.verified !== "boolean") fail("AB-SIGNATURE-VERIFY-PROVIDER");
+   return Object.freeze({ schema: "pipeline.audit-bundle-signature-verification.v1", status: provider.verified ? "verified" : "invalid", assurance: provider.verified ? "cryptographic-binding-only" : "none", manifestSha256: record.manifestSha256, signerKeyId: record.signerKeyId });
+ }
++
++// ---- C75 W (closest accepted criterion AC-264; Codex greenfield report P1): the versioned, data-minimised audit manifest of one feature run. --------------------------------------------------------------------
++// It lives here, not in a sibling module: this file is a guard-maintenance-window kernel path and the kernel's import closure may only grow by kernel paths. The export to an evidence store and the readback are in
++// lib/run-audit-manifest.mjs, which re-exports this API. The manifest is a pure function of explicit inputs (no clock, no host path, no user name, no transcript or prompt text): the bundle plan and the optional run facts
++// a caller read from the usage ledger (`runSummaryOfAudit(...).run`, never a second transcript reader). Every accepted fact is closed by a pattern below, so nothing free-form can enter. A figure nobody supplied is `null` with a typed reason.
++export const RUN_AUDIT_MANIFEST_SCHEMA = "pipeline.run-audit-manifest.v1"; export const RUN_AUDIT_MANIFEST_FILE = "run-audit-manifest.json";
++export const RUN_AUDIT_PHASES = Object.freeze(["Setup", "Design/Plan", "Implementation", "Verify", "Review", "Close"]);
++const RAM_KINDS = ["plan-approval", "verify", "security", "critic", "acceptance", "push"]; const RAM_ROLES = ["elephant", "goldfish", "critic", "readiness", "unclassified"]; const RAM_TOKENS = ["input", "cacheRead", "cacheWrite", "output"];
++const RAM_TIME = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z$/u; const RAM_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u; const RAM_REASON = /^[A-Za-z][A-Za-z0-9:._-]{0,95}$/u;
++const RAM_RUNNER = /^[a-z][a-z-]{0,31}$/u; const RAM_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,127}$/u; const RAM_PATH = /^(?:artifacts\/[0-9]{3}-[a-z-]+|proofs\/[0-9]{3}-[a-z-]+\.json)$/u;
++const ramObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
++const ramCount = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : null);
++// The ledger names the counters input / output / cacheWrite / cacheRead; the manifest orders them in / cache read / cache write / out. All four null reads as no counters.
++function ramTokens(value) { if (!ramObject(value)) return null; const tokens = Object.fromEntries(RAM_TOKENS.map((key) => [key, ramCount(value[key])])); return RAM_TOKENS.some((key) => tokens[key] !== null) ? tokens : null; }
++// The role of an agent type by face value, the rule of usage-ledger-core's roleOfAgentType (copied: the kernel must not load the ledger module for three regular expressions).
++function ramAgentRole(value) { const name = typeof value === "string" ? value.replace(/^pipeline-core:/u, "") : ""; return /^goldfish-[a-z0-9-]+$/u.test(name) ? "goldfish" : name === "critic" ? "critic" : name === "readiness-reviewer" ? "readiness" : "unclassified"; }
++function ramPluginVersion() { try { const version = JSON.parse(readFileSync(new URL("../.claude-plugin/plugin.json", import.meta.url), "utf8")).version; return typeof version === "string" && /^[0-9A-Za-z.+_-]{1,64}$/u.test(version) ? version : null; } catch { return null; } }
++function ramPhase(name, supplied) {
++  const entry = ramObject(supplied) ? supplied : {}; const time = (value) => (typeof value === "string" && RAM_TIME.test(value) ? value : null);
++  const start = time(entry.start); const end = time(entry.end); const netAgentMs = ramCount(entry.netAgentMs);
++  return { phase: name, start, end, netAgentMs, reason: netAgentMs !== null ? null : start === null && end === null ? "phase-timing-not-supplied" : "net-agent-time-not-observed" };
++}
++function ramAssemble({ featureId, candidate, receipts, dispatches, criticRounds, pluginVersion }, facts, refused) {
++  const given = ramObject(facts) ? facts : {}; const ledger = ramObject(given.ledger) && Array.isArray(given.ledger.roles) ? given.ledger : null;
++  const totals = (ledger?.roles ?? []).filter((entry) => ramObject(entry) && RAM_ROLES.includes(entry.role === "main" ? "elephant" : entry.role)).map((entry) => {
++    const sessions = ramCount(entry.sessions) ?? 0; const tokens = ramTokens(entry.tokens);
++    return { role: entry.role === "main" ? "elephant" : entry.role, sessions, tokens, reason: tokens !== null ? null : sessions === 0 ? "no-session-of-this-role" : "tokens-not-in-audit-digest" };
++  }).sort((a, b) => RAM_ROLES.indexOf(a.role) - RAM_ROLES.indexOf(b.role));
++  const fixed = (role, id) => { const total = totals.find((entry) => entry.role === role); return { role, id, model: null, tokens: total?.tokens ?? null, unobserved: total?.tokens ? null : ledger === null ? (refused ? "run-facts-refused" : "ledger-not-supplied") : total?.reason ?? "tokens-not-in-audit-digest" }; };
++  const roles = [fixed("elephant", "main-session"), fixed("readiness", "readiness-reviewer")];
++  for (const dispatch of dispatches) if (ramObject(dispatch) && typeof dispatch.taskId === "string" && RAM_ID.test(dispatch.taskId)) roles.push({ role: ramAgentRole(dispatch.agentType), id: dispatch.taskId, model: { declared: typeof dispatch.model === "string" && RAM_MODEL.test(dispatch.model) ? dispatch.model : null, observed: null }, tokens: null, unobserved: "no-token-counters-in-dispatch-record" });
++  for (const round of criticRounds) if (typeof round === "string" && RAM_ID.test(round)) roles.push({ role: "critic", id: round, model: null, tokens: null, unobserved: "critic-round-model-and-counters-not-in-bundle" });
++  roles.sort((a, b) => RAM_ROLES.indexOf(a.role) - RAM_ROLES.indexOf(b.role) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
++  const runner = typeof given.runner === "string" && RAM_RUNNER.test(given.runner) ? given.runner : null;
++  return {
++    schema: RUN_AUDIT_MANIFEST_SCHEMA, featureId, candidate: { commit: candidate?.commit, tree: candidate?.tree }, runner, runnerReason: runner !== null ? null : refused ? "run-facts-refused" : given.runner === undefined || given.runner === null ? "runner-not-supplied" : "runner-refused",
++    pluginVersion: typeof pluginVersion === "string" ? pluginVersion : null, phases: RUN_AUDIT_PHASES.map((name) => ramPhase(name, ramObject(given.phases) ? given.phases[name] : undefined)), roles,
++    ledger: ledger === null ? null : { completeness: ledger.completeness === "complete" ? "complete" : "partial", incompleteReasons: (Array.isArray(ledger.incompleteReasons) ? ledger.incompleteReasons.filter((reason) => typeof reason === "string" && RAM_REASON.test(reason)) : []).sort(), sessionTotals: totals },
++    receipts: receipts.filter((entry) => ramObject(entry) && RAM_KINDS.includes(entry.kind) && RAM_PATH.test(entry.path) && SHA.test(entry.sha256)).map(({ kind, path, sha256 }) => ({ kind, path, sha256 })).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)),
++  };
++}
++const ramWithDigest = (value) => ({ ...value, manifestSha256: canonicalSha256(value) });
++/**
++ * The manifest of one run. `receipts`: [{ kind, path, sha256 }]; `dispatches`: [{ taskId, agentType, model }]; `criticRounds`: [packet id]; `runFacts`: { runner, phases: { <phase>: { start, end, netAgentMs } }, ledger: <usage-ledger run> }.
++ * It never returns a manifest its own verifier rejects: when the one built from the facts does not validate, the facts are dropped and the reasons say so (`run-facts-refused`).
++ */
++export function buildRunAuditManifest({ featureId, candidate, receipts = [], dispatches = [], criticRounds = [], runFacts = null, pluginVersion = null } = {}) {
++  const input = { featureId, candidate, receipts, dispatches, criticRounds, pluginVersion }; const full = ramWithDigest(ramAssemble(input, runFacts, false));
++  return runFacts === null || validateRunAuditManifest(full).ok ? full : ramWithDigest(ramAssemble(input, null, true));
++}
++export const runAuditManifestBytes = (manifest) => Buffer.from(`${canonicalizeJson(manifest)}\n`, "utf8");
++/** { ok, findings } for a parsed manifest: exact shape, the own digest, and no private absolute path. Machine-independent (nothing here depends on who runs it). */
++export function validateRunAuditManifest(value) {
++  const tokensOk = (tokens) => exact(tokens, RAM_TOKENS) && RAM_TOKENS.every((key) => tokens[key] === null || ramCount(tokens[key]) !== null);
++  const roleOk = (role) => exact(role, ["role", "id", "model", "tokens", "unobserved"]) && RAM_ROLES.includes(role.role) && typeof role.id === "string" && RAM_ID.test(role.id)
++    && (role.model === null || (exact(role.model, ["declared", "observed"]) && [role.model.declared, role.model.observed].every((name) => name === null || (typeof name === "string" && RAM_MODEL.test(name)))))
++    && (role.tokens === null || tokensOk(role.tokens)) && (role.unobserved === null ? role.tokens !== null : typeof role.unobserved === "string" && RAM_REASON.test(role.unobserved));
++  const ledgerOk = (ledger) => ledger === null || (exact(ledger, ["completeness", "incompleteReasons", "sessionTotals"]) && ["complete", "partial"].includes(ledger.completeness) && Array.isArray(ledger.incompleteReasons) && ledger.incompleteReasons.every((reason) => RAM_REASON.test(reason))
++    && Array.isArray(ledger.sessionTotals) && ledger.sessionTotals.every((entry) => exact(entry, ["role", "sessions", "tokens", "reason"]) && RAM_ROLES.includes(entry.role) && ramCount(entry.sessions) !== null && (entry.tokens === null || tokensOk(entry.tokens)) && (entry.reason === null || RAM_REASON.test(entry.reason))));
++  const phasesOk = (phases) => Array.isArray(phases) && phases.length === RUN_AUDIT_PHASES.length && phases.every((entry, index) => exact(entry, ["phase", "start", "end", "netAgentMs", "reason"]) && entry.phase === RUN_AUDIT_PHASES[index]
++    && [entry.start, entry.end].every((time) => time === null || (typeof time === "string" && RAM_TIME.test(time))) && (entry.netAgentMs === null || ramCount(entry.netAgentMs) !== null) && (entry.reason === null ? entry.netAgentMs !== null : RAM_REASON.test(entry.reason)));
++  const findings = [];
++  if (!exact(value, ["schema", "featureId", "candidate", "runner", "runnerReason", "pluginVersion", "phases", "roles", "ledger", "receipts", "manifestSha256"]) || value.schema !== RUN_AUDIT_MANIFEST_SCHEMA || typeof value.featureId !== "string" || !BUNDLE_ID.test(value.featureId)
++    || !exact(value.candidate, ["commit", "tree"]) || !OID.test(value.candidate.commit ?? "") || !OID.test(value.candidate.tree ?? "") || (value.runner !== null && !RAM_RUNNER.test(value.runner ?? "")) || (value.runner === null) !== (value.runnerReason !== null) || (value.runnerReason !== null && !RAM_REASON.test(value.runnerReason))
++    || !phasesOk(value.phases) || !Array.isArray(value.roles) || !value.roles.every(roleOk) || !ledgerOk(value.ledger) || !Array.isArray(value.receipts)
++    || !value.receipts.every((entry) => exact(entry, ["kind", "path", "sha256"]) && RAM_KINDS.includes(entry.kind) && RAM_PATH.test(entry.path) && SHA.test(entry.sha256))) findings.push("shape");
++  else {
++    const { manifestSha256, ...rest } = value;
++    try { if (manifestSha256 !== canonicalSha256(rest)) findings.push("digest"); denyPrivateAbsolutePaths(value, "manifest"); } catch (error) { findings.push(error?.code === "record-private-path" ? "private-path" : "digest"); }
++  }
++  return { ok: findings.length === 0, findings };
++}
++/** The parsed manifest of exactly these bytes (canonical form, valid, own digest holds), or null. */
++export function parseRunAuditManifest(bytes) { try { const value = parseStrictJson(bytes); return validateRunAuditManifest(value).ok && Buffer.compare(runAuditManifestBytes(value), Buffer.from(bytes)) === 0 ? value : null; } catch { return null; } }
++// The receipts a bundle plan carried, by their path IN the bundle and their digest (never the repository source path: evidence/verify-latest.json and scratch/ requests change or vanish later).
++const RAM_ITEM_KIND = { "verify-record": "verify", "verify-latest": "verify", "security-scan": "security", "security-record": "security", "critic-report": "critic", "critic-addendum": "critic", "critic-released-rounds": "critic", "approval-trace": "acceptance", "approval-record": "acceptance", "approval-request": "acceptance" };
++const ramProofKind = (kind) => (kind === "plan-approval" ? "plan-approval" : kind === "push" || kind === "release" ? "push" : "acceptance");
++export function receiptsOfBundlePlan(plan) {
++  const byPath = new Map(); const digests = new Map((plan.artifacts ?? []).map((entry) => [entry.bundlePath, entry.sha256]));
++  for (const item of plan.evidence?.items ?? []) {
++    const [base, suffix] = item.item.split(":"); const kind = base === "approval-proofs" ? ramProofKind(suffix) : RAM_ITEM_KIND[base];
++    if (item.status === "carried" && kind !== undefined && digests.has(item.bundlePath)) byPath.set(item.bundlePath, { kind, path: item.bundlePath, sha256: digests.get(item.bundlePath) });
++  }
++  for (const entry of plan.proofs ?? []) byPath.set(entry.bundlePath, { kind: ramProofKind(entry.kind), path: entry.bundlePath, sha256: entry.sha256 });
++  return [...byPath.values()];
++}
++// The bytes the bundle step writes. Total, so a fault here never leaves a half-built bundle behind (the directory is create-only): the bundle's copied dispatch projection gives the dispatch ids and declared models.
++function runAuditManifestForBuild({ plan, output, runFacts }) {
++  const base = { featureId: plan.bundleId, candidate: plan.candidate, pluginVersion: ramPluginVersion(), runFacts };
++  try {
++    const projection = plan.evidence?.items?.find((item) => item.item === "dispatch-projection" && item.status === "carried"); let dispatches = [];
++    try { dispatches = parseStrictJson(readFileSync(join(output, projection.bundlePath))).dispatches.map((entry) => ({ taskId: entry.taskId, agentType: entry.record?.agentType, model: entry.record?.model })); } catch { dispatches = []; }
++    return runAuditManifestBytes(buildRunAuditManifest({ ...base, receipts: receiptsOfBundlePlan(plan), dispatches, criticRounds: (plan.evidence?.items ?? []).filter((item) => item.item.startsWith("critic-report:")).map((item) => item.item.slice("critic-report:".length)) }));
++  } catch { return runAuditManifestBytes(buildRunAuditManifest({ ...base, runFacts: null })); }
++}
++/** Findings for the verifier: none when the bundle carries no run manifest (older bundles); otherwise the manifest must hold, belong to this bundle and list the bytes the bundle holds. */
++function runAuditManifestFindings(bundleRoot, bundleManifest) {
++  let bytes; try { bytes = readFileSync(join(bundleRoot, RUN_AUDIT_MANIFEST_FILE)); } catch (error) { return error?.code === "ENOENT" ? [] : ["AB-RUN-MANIFEST"]; }
++  const manifest = parseRunAuditManifest(bytes);
++  if (manifest === null || manifest.featureId !== bundleManifest.bundleId || manifest.candidate.commit !== bundleManifest.candidate?.commit || manifest.candidate.tree !== bundleManifest.candidate?.tree) return ["AB-RUN-MANIFEST"];
++  return manifest.receipts.filter((receipt) => { try { return digest(readFileSync(join(bundleRoot, receipt.path))) !== receipt.sha256; } catch { return true; } }).map((receipt) => `AB-RUN-MANIFEST-RECEIPT ${receipt.path}`);
++}
+diff --git a/plugins/pipeline-core/lib/guard/command-catalogue-core.mjs b/plugins/pipeline-core/lib/guard/command-catalogue-core.mjs
+index 24a66adc1..d23f8cef4 100644
+--- a/plugins/pipeline-core/lib/guard/command-catalogue-core.mjs
++++ b/plugins/pipeline-core/lib/guard/command-catalogue-core.mjs
+@@ -664,6 +664,20 @@ const C73_REL_PATH = (value) => typeof value === "string" && value.length > 0 &&
+ const C73_IDENT = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/u;
+ const C73_LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+ 
++/**
++ * C75 W: `audit-bundle.mjs export --root <root> --to <store>` and `audit-bundle.mjs readback --root <root> --from <store>` (the run audit manifest's evidence store). Exactly the two flags of the verb, this root,
++ * and a store that is an absolute path with no dot segment, no backslash and no control character and that is neither the root nor inside it (the script re-checks the physical path, symlinks included).
++ */
++export function sanctionedAuditBundleRunStoreArgs(args, root) {
++  const flag = args[0] === "export" ? "--to" : args[0] === "readback" ? "--from" : null;
++  if (flag === null) return false;
++  const flags = readFlagsStrict(args, 1, { valued: ["--root", flag], switches: [] });
++  const store = flags?.values.get(flag);
++  return flags !== null && flags.values.size === 2 && flags.values.get("--root") === root && typeof store === "string" && store.length <= 400 && /^(?:\/|[A-Za-z]:\/)/u.test(store)
++    && !/[\u0000-\u001f\u007f\\]/u.test(store) && !store.split("/").some((part, index) => part === "." || part === ".." || (part === "" && index > 0 && index < store.split("/").length - 1))
++    && store !== root && !store.startsWith(`${root}/`) && !store.startsWith(`${root}\\`);
++}
++
+ /** `usage-ledger.mjs --run --root <root> [--runner claude|codex|antigravity] [--json]` (G9a run mode, read-only). */
+ export function sanctionedUsageLedgerRunArgs(args, root) {
+   const flags = readFlagsStrict(args, 0, { valued: ["--root", "--runner"], switches: ["--run", "--json"] });
+diff --git a/plugins/pipeline-core/lib/guard/command-catalogue.mjs b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+index 54059f756..96983c860 100644
+--- a/plugins/pipeline-core/lib/guard/command-catalogue.mjs
++++ b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+@@ -12,6 +12,7 @@ import { AUTHOR_IDENTITY_FIELD_MAX_BYTES } from "../project-onboarding-v3-author
+ import { observePipelineStartPreflight } from "../pipeline-start-preflight-observe-core.mjs";
+ import { RUNNER_CAPABILITIES_SCRIPT, CHECK_PRIVATE_IDENTIFIERS_SCRIPT, CHECK_PO_GATE_AUTHORITY_SCRIPT, ANALYSIS_RUN_SCRIPT, AUDIT_PACK_SCRIPT, HUMAN_APPROVAL_TRACE_SCRIPT, AUTHORITY_RESTORE_SCRIPT, ARCHITECTURE_BASELINE_SCRIPT, CREATE_ADR_SCRIPT, BIND_ADR_PROPOSALS_SCRIPT, ARCHITECTURE_ADOPTION_SCRIPT, ARCHITECTURE_MEASURE_SCRIPT, ARCHITECTURE_FITNESS_SCRIPT, PHOENIX_AUTHORITY_REVISION_SCRIPT, DISPATCH_RECOVERY_SCRIPT, DISPATCH_RECORD_WRITE_SCRIPT, DESIGN_REVIEW_RECEIPT_SCRIPT, PREPARE_DISPATCH_SCRIPT, MODEL_ROLE_DISPATCH_SELECT_SCRIPT, REGISTER_FEATURE_PACKAGE_SCRIPT, APP_SERVER_SCRIPT, CLONE_HOOK_READINESS_SCRIPT, DOC_READER_COURSE_SCRIPT, DESIGN_COURSE_SCRIPT, DRIVER_SCRIPT, HEX, HOST_REPOSITORY_INIT_SCRIPT, HUMAN_OVERRIDE_SCRIPT, LAUNCH_SCRIPT, MIGRATION_SCRIPT, OBSERVATION_GOVERNANCE_BOOTSTRAP_SCRIPT, ONBOARDING_CONSENT_MARK_SCRIPT, ONBOARDING_SCRIPT, PIPELINE_STATE_SCRIPT, PO_HUMAN_APPROVAL_SCRIPT, PO_PROFILE_REPAIR_SCRIPT, PRE_PUSH_HOOK_INSTALL_SCRIPT, PRIVATE_OVERLAY_SCRIPT, PROJECT_AUTHORITY_MIGRATION_SCRIPT, PUSH_INIT_SCRIPT, READBACK_SCRIPT, REFRESH_MANDATORY_HOOKS_SCRIPT, REPAIR_MAP_SCRIPT, SCRATCH_SWEEP_SCRIPT, SESSION_CAPABILITY_DIAGNOSE_SCRIPT, SESSION_CLEANUP_SCRIPT, SESSION_CRITIC_FINALIZER_SCRIPT, SETTINGS_ALLOWLIST_MERGE_SCRIPT, START_PREFLIGHT_SCRIPT, TRANSCRIPT_RECOVERY_SCRIPT, V3_BOOTSTRAP_AUTHORITY_SCRIPT, VALID_RUNNERS, MODULE_SLICE_PROPOSAL_SCRIPT, DESIGN_SIZE_BUDGET_SCRIPT, DURABLE_EVIDENCE_SCRIPT, MODEL_ROLE_BOOTSTRAP_SCRIPT, ANTIGRAVITY_NATIVE_DISPATCH_PREPARE_SCRIPT, CODEX_NATIVE_DISPATCH_PREPARE_SCRIPT, AGY_NATIVE_INTEGRATE_SCRIPT, HOST_COMMIT_RECOVER_SCRIPT, LAND_WAVE_SCRIPT, ROUTINE_REPAIR_SCRIPT, SECURITY_GATE_CONFIGURE_SCRIPT, REPOSITORY_MODE_PROMOTE_SCRIPT, SESSION_AUTHORITY_REPAIR_SCRIPT, PROOF_WAIT_SCRIPT } from "./constants.mjs";
+ import { exactRoot, simpleWords } from "./shell-grammar.mjs";
++import { sanctionedAuditBundleRunStoreArgs } from "./command-catalogue-core.mjs";
+ import { isNodeInterpreterWord, relativeUnderRoot, sameNativePath, samePathSpelling } from "../path-spelling.mjs";
+ import { resolveSanctionedScriptInvocation, sanctionedDispatchRecordAttestedWriterArgs, sanctionedDocReaderCourseArgs, sanctionedDriverArgs, sanctionedHumanOverrideArgs, sanctionedMigrationArgs, sanctionedOnboardingConsentMarkArgs, sanctionedPipelineStateArgs, sanctionedPoProfileRepairArgs, sanctionedProjectAuthorityMigrationArgs, sanctionedPushInitArgs, sanctionedScratchSweepRemoveArgs, sanctionedSessionCleanupArgs, sanctionedSessionCriticFinalizerArgs, sanctionedTranscriptRecoveryArgs } from "./sanctioned-args-scripts.mjs";
+ import { sanctionedOnboardingArgs } from "./sanctioned-args-onboarding.mjs";
+@@ -270,6 +271,7 @@ function sanctionedPrepareDispatchDesignReviewArgs(args, root) {
+ // C72b G1: the browser-evidence capability check is read-only by its own header (it probes an installed Playwright package and its Chromium launch; it installs and downloads nothing).
+ // Exactly unique `--root <this root>`, `--required-evidence <class>` and `--fallback-evidence <class>` pairs, in any order, none required: the script's own parser (parseBrowserEvidencePreflightArgs).
+ const USAGE_LEDGER_SCRIPT = fileURLToPath(new URL("../../scripts/usage-ledger.mjs", import.meta.url));
++const AUDIT_BUNDLE_SCRIPT = fileURLToPath(new URL("../../scripts/audit-bundle.mjs", import.meta.url));
+ const BROWSER_EVIDENCE_PREFLIGHT_SCRIPT =fileURLToPath(new URL("../../scripts/browser-evidence-preflight.mjs", import.meta.url));
+ const BROWSER_EVIDENCE_CLASS = /^(?:static|offline-behaviour|browser-e2e)$/u; // the script's BROWSER_EVIDENCE_CLASSES; the pin lifecycle-refusals-admit-pipeline-reads.test.mjs compares both
+ function sanctionedBrowserEvidencePreflightArgs(args, root) {
+@@ -365,6 +367,7 @@ function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
+   if (script === REPOSITORY_MODE_PROMOTE_SCRIPT) return exactRoot(args, root, 0) && args[2] === "--to" && args[3] === "remote-tracked" && args.length === 4;
+   // C20 w260 (G20-29): exactly `sync|check --root <this root>`; sync writes only under audit/ and never overwrites an entry.
+   if (script === DURABLE_EVIDENCE_SCRIPT) return ["sync", "check"].includes(args[0]) && exactRoot(args, root, 1) && args.length === 3;
++  if (script === AUDIT_BUNDLE_SCRIPT) return (args[0] === "readback" || options.notReady !== true) && sanctionedAuditBundleRunStoreArgs(args, root); // C75 W: export (a write outside the repository, ready sessions only, like the other writers) and the read-only readback; plan, build and verify stay refused
+   if (script === START_PREFLIGHT_SCRIPT) return args.length === 0;
+   if (script === PRE_PUSH_HOOK_INSTALL_SCRIPT) return args[0] === "--install" && args.length === 1;
+   // ALF-C-P8-02B (AC-167): a freshly reset clone in `draft` must be able to run the two mandatory-hook
+diff --git a/plugins/pipeline-core/lib/run-audit-manifest.mjs b/plugins/pipeline-core/lib/run-audit-manifest.mjs
+new file mode 100644
+index 000000000..745892bf5
+--- /dev/null
++++ b/plugins/pipeline-core/lib/run-audit-manifest.mjs
+@@ -0,0 +1,120 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * C75 W (closest accepted criterion AC-264; Codex greenfield report P1): the export of the run audit manifest to an evidence store OUTSIDE the repository working tree and the readback the release shows.
++ * The manifest itself (schema `pipeline.run-audit-manifest.v1`, its builder, validator and the bundle step that writes it) is in lib/audit-bundle.mjs, a kernel path, and is re-exported here.
++ * The store is content-addressed (`objects/<sha256>` for each receipt, `runs/<feature>/<commit>/run-audit-manifest.json` for the manifest); a different byte sequence under an existing name is refused, never overwritten.
++ */
++import { createHash } from "node:crypto";
++import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
++import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
++import { fileURLToPath } from "node:url";
++import { RUN_AUDIT_MANIFEST_FILE, parseRunAuditManifest } from "./audit-bundle.mjs";
++
++export { RUN_AUDIT_MANIFEST_FILE, RUN_AUDIT_MANIFEST_SCHEMA, RUN_AUDIT_PHASES, buildRunAuditManifest, parseRunAuditManifest, receiptsOfBundlePlan, runAuditManifestBytes, validateRunAuditManifest } from "./audit-bundle.mjs";
++export const RUN_AUDIT_READBACK_SCHEMA = "pipeline.run-audit-readback.v1";
++const OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u; const FEATURE = /^[a-z][a-z0-9-]{2,63}$/u;
++const SCRIPT = fileURLToPath(new URL("../scripts/audit-bundle.mjs", import.meta.url));
++const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
++
++function refuse(code, message, repair) { const error = new Error(`${message}; repair: ${repair}`); error.code = code; error.repair = repair; throw error; }
++const inside = (parent, child) => { const path = relative(parent, child); return path === "" || (path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path)); };
++// The store directory, physically resolved (a symlink into the repository is the repository): absolute, never the repository or inside it. It need not exist yet.
++function checkedStore(repo, to) {
++  const flag = "the store directory";
++  if (typeof to !== "string" || to === "" || !isAbsolute(to) || /[\u0000-\u001f\u007f]/u.test(to)) refuse("RAM-STORE-NOT-ABSOLUTE", `${flag} must be an absolute path`, "pass an absolute directory of an evidence store outside the repository, for example a directory on another volume or a shared evidence location");
++  let probe = resolve(to); const tail = [];
++  for (;;) { try { probe = realpathSync(probe); break; } catch { const parent = resolve(probe, ".."); if (parent === probe) break; tail.unshift(basename(probe)); probe = parent; } }
++  const physical = join(probe, ...tail);
++  if (inside(repo, physical)) refuse("RAM-STORE-INSIDE-REPO", `${flag} resolves inside the repository working tree, so it is no independent evidence store`, "choose an absolute directory outside the repository (a sibling or another volume) and run the same command again");
++  try { if (!statSync(physical).isDirectory()) refuse("RAM-STORE-NOT-DIRECTORY", `${flag} names a file, not a directory`, "pass a directory (it is created when it does not exist) and run the same command again"); } catch (error) { if (error?.code === "RAM-STORE-NOT-DIRECTORY") throw error; }
++  return physical;
++}
++const regular = (path) => { try { const info = lstatSync(path); return info.isFile() && !info.isSymbolicLink(); } catch { return false; } };
++function bundlesOf(repo) {
++  const found = []; const dirs = (path) => { try { return readdirSync(path, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort(); } catch { return []; } };
++  for (const feature of dirs(join(repo, "audit-bundles"))) for (const commit of dirs(join(repo, "audit-bundles", feature))) {
++    const dir = join(repo, "audit-bundles", feature, commit);
++    if (FEATURE.test(feature) && OID.test(commit) && regular(join(dir, RUN_AUDIT_MANIFEST_FILE))) found.push({ feature, commit, dir });
++  }
++  return found;
++}
++const runPath = (run) => join("runs", run.feature, run.commit, RUN_AUDIT_MANIFEST_FILE);
++const objectPath = (sha) => join("objects", sha);
++const verifyRepair = (run) => `node ${SCRIPT} verify --bundle audit-bundles/${run.feature}/${run.commit}`;
++
++// Everything one run would write, checked before any byte of it is written: its manifest must hold, every receipt must still have the listed digest, and no existing store entry may differ.
++function stageRun(run, store) {
++  const bytes = readFileSync(join(run.dir, RUN_AUDIT_MANIFEST_FILE)); const manifest = parseRunAuditManifest(bytes);
++  if (manifest === null) refuse("RAM-MANIFEST-INVALID", `the run audit manifest of ${run.feature}/${run.commit} does not hold (shape, digest or host path)`, verifyRepair(run));
++  const writes = [];
++  for (const receipt of manifest.receipts) {
++    let receiptBytes = null; try { receiptBytes = readFileSync(join(run.dir, receipt.path)); } catch { receiptBytes = null; }
++    if (receiptBytes === null || digest(receiptBytes) !== receipt.sha256) refuse("RAM-RECEIPT-DRIFT", `receipt ${receipt.path} of ${run.feature}/${run.commit} no longer has the digest the manifest lists`, verifyRepair(run));
++    writes.push({ path: objectPath(receipt.sha256), bytes: receiptBytes });
++  }
++  writes.push({ path: runPath(run), bytes });
++  return writes.map((item) => { let existing = null; try { existing = readFileSync(join(store, item.path)); } catch { existing = null; } return { ...item, existing }; }).map((item) => {
++    if (item.existing !== null && Buffer.compare(item.existing, item.bytes) !== 0) refuse("RAM-STORE-CONFLICT", `the store already holds different bytes under ${item.path.split(sep).join("/")}`, "the existing entry was kept; export into a new, empty store directory, or inspect the difference with the readback verb");
++    return item;
++  });
++}
++
++/**
++ * Copy the run manifest of every bundle under audit-bundles/ and the receipts it lists into the store. Best effort per run: a run that does not hold is listed under `refused` with its code and repair and the
++ * others are exported (`status: "partial"`); only when no run is exportable is the first refusal thrown. Each run's manifest lands after its receipts.
++ */
++export function exportRunAuditManifests({ root, to }) {
++  const repo = realpathSync(resolve(root)); const store = checkedStore(repo, to); const runs = bundlesOf(repo);
++  if (runs.length === 0) refuse("RAM-NO-RUN-MANIFEST", "no bundle under audit-bundles/ carries a run audit manifest", `close the feature with \`node ${join(dirname(SCRIPT), "finish-feature.mjs")} --one-shot ...\`, whose bundle step writes ${RUN_AUDIT_MANIFEST_FILE}, then export again`);
++  const staged = []; const refused = []; let first = null;
++  for (const run of runs) {
++    try { staged.push(stageRun(run, store)); } catch (error) { if (typeof error?.code !== "string" || !error.code.startsWith("RAM-")) throw error; first ??= error; refused.push({ feature: run.feature, commit: run.commit, code: error.code, repair: error.repair }); }
++  }
++  if (staged.length === 0) throw first;
++  let written = 0; let kept = 0;
++  for (const writes of staged) for (const item of writes) {
++    if (item.existing !== null) { kept += 1; continue; }
++    mkdirSync(dirname(join(store, item.path)), { recursive: true }); writeFileSync(join(store, item.path), item.bytes, { flag: "wx", mode: 0o644 }); written += 1;
++  }
++  return { status: refused.length === 0 ? "exported" : "partial", runs: staged.length, written, kept, ...(refused.length === 0 ? {} : { refused }) };
++}
++
++function readbackRun(store, run) {
++  const repoBytes = readFileSync(join(run.dir, RUN_AUDIT_MANIFEST_FILE)); let storeBytes = null;
++  try { storeBytes = readFileSync(join(store, runPath(run))); } catch { storeBytes = null; }
++  if (storeBytes === null) return { feature: run.feature, commit: run.commit, verdict: "missing", reason: "store-manifest-absent", entries: [] };
++  const entries = [{ path: RUN_AUDIT_MANIFEST_FILE, kind: "manifest", state: Buffer.compare(storeBytes, repoBytes) === 0 ? "match" : "mismatch" }];
++  const manifest = parseRunAuditManifest(storeBytes) ?? parseRunAuditManifest(repoBytes);
++  if (manifest === null) entries[0] = { ...entries[0], state: "mismatch" };
++  for (const receipt of manifest?.receipts ?? []) {
++    const read = (path) => { try { return digest(readFileSync(path)); } catch { return null; } };
++    const inStore = read(join(store, objectPath(receipt.sha256))); const inRepo = read(join(run.dir, receipt.path));
++    const differs = [...(inStore !== null && inStore !== receipt.sha256 ? ["store"] : []), ...(inRepo !== null && inRepo !== receipt.sha256 ? ["repository"] : [])];
++    entries.push({ path: receipt.path, kind: receipt.kind, state: differs.length > 0 ? "mismatch" : inStore === null ? "missing-in-store" : inRepo === null ? "missing-in-repository" : "match", ...(differs.length > 0 ? { differs } : {}) });
++  }
++  return { feature: run.feature, commit: run.commit, verdict: entries.some((entry) => entry.state === "mismatch") ? "mismatch" : entries.some((entry) => entry.state !== "match") ? "missing" : "match", entries };
++}
++
++/** One verdict over every run of the repository: `match`, `mismatch` (the differing entries are listed) or `missing` (a store manifest or a receipt is absent, or the repository holds no run manifest). */
++export function readbackRunAuditManifests({ root, from }) {
++  const repo = realpathSync(resolve(root)); const store = checkedStore(repo, from); const runs = bundlesOf(repo).map((run) => readbackRun(store, run));
++  const verdict = runs.length === 0 ? "missing" : runs.some((run) => run.verdict === "mismatch") ? "mismatch" : runs.some((run) => run.verdict === "missing") ? "missing" : "match";
++  return { schema: RUN_AUDIT_READBACK_SCHEMA, verdict, ...(runs.length === 0 ? { reason: "no-run-audit-manifest-in-repository" } : {}), runs };
++}
++
++/** What the release shows as a check (release-preflight-cli): never throws, never carries the store path; a check that was not run and a verdict other than `match` are named open items. */
++export function releaseReadbackFacts({ root, store }) {
++  const commands = `node ${SCRIPT} export --root <repository root> --to <absolute directory outside the repository>, then node ${SCRIPT} readback --root <repository root> --from <the same directory>`;
++  if (store === null || store === undefined) {
++    return { status: "not-run", verdict: null, openItems: [`AUDIT-MANIFEST-READBACK-NOT-RUN the run audit manifest was not read back from an independent evidence store; repair: ${commands}; give that directory to the release as --audit-store <directory> to show the verdict here`], repair: `${commands}; give that directory to the release as --audit-store <directory> to show the verdict here` };
++  }
++  try {
++    const result = readbackRunAuditManifests({ root, from: store });
++    const differing = result.runs.flatMap((run) => run.entries.filter((entry) => entry.state !== "match").map((entry) => `${run.feature}/${entry.path}: ${entry.state}`));
++    const absent = result.runs.filter((run) => run.reason !== undefined).map((run) => `${run.feature}: ${run.reason}`);
++    const detail = [...differing, ...absent, ...(result.reason ? [result.reason] : [])].slice(0, 20).join("; ");
++    return { status: "run", verdict: result.verdict, openItems: result.verdict === "match" ? [] : [`AUDIT-MANIFEST-READBACK-${result.verdict.toUpperCase()} ${detail}; repair: re-export with \`${commands}\` after the bundle verifies (\`audit-bundle.mjs verify\`), or investigate the differing entries; the release is not shown as matched until the verdict is match`], runs: result.runs.length };
++  } catch (error) {
++    return { status: "refused", verdict: null, openItems: [`AUDIT-MANIFEST-READBACK-REFUSED ${error?.code ?? "RAM-FAILED"}: ${String(error?.message ?? error).slice(0, 300)}`], repair: error?.repair ?? commands };
++  }
++}
+diff --git a/plugins/pipeline-core/lib/run-audit-manifest.test.mjs b/plugins/pipeline-core/lib/run-audit-manifest.test.mjs
+new file mode 100644
+index 000000000..da5fe5709
+--- /dev/null
++++ b/plugins/pipeline-core/lib/run-audit-manifest.test.mjs
+@@ -0,0 +1,207 @@
++// SPDX-License-Identifier: SUL-1.0
++// C75 W (closest accepted criterion AC-264; Codex greenfield report P1): every run has a versioned, data-minimised audit manifest written by the bundle step,
++// exported to an evidence store outside the repository and read back for the release. Written before the change, from the report and the briefed outcome.
++import assert from "node:assert/strict";
++import { createHash } from "node:crypto";
++import { spawnSync } from "node:child_process";
++import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import test from "node:test";
++import { fileURLToPath } from "node:url";
++import { main } from "../scripts/audit-bundle.mjs";
++import { buildAuditBundle, planAuditBundle, verifyAuditBundleSync } from "./audit-bundle.mjs";
++import { canonicalSha256 } from "./governance-event.mjs";
++import { isSanctionedLifecycleCommand } from "./guard/command-catalogue.mjs";
++import { sanctionedAuditBundleRunStoreArgs } from "./guard/command-catalogue-core.mjs";
++
++const PLUGIN = fileURLToPath(new URL("..", import.meta.url));
++const SCRIPT = join(PLUGIN, "scripts", "audit-bundle.mjs");
++const COMMIT = "a".repeat(40);
++const TREE = "b".repeat(40);
++const FEATURE = "bundle-fixture";
++const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
++const pack = () => ({ schema: "pipeline.organization-policy-pack.v1", packId: "security-baseline", revision: "a".repeat(64), compatibility: { minimumCoreVersion: "0.4.0", maximumCoreVersion: "0.5.0" }, governanceFloors: { requireHumanDecisionLedger: true, allowExternalAuthority: false }, documentClasses: [{ class: "security", mode: "controlled-publication", approvalRequired: true }] });
++const PROJECTION = { schema: "pipeline.close-dispatch-projection.v1", dispatches: [{ taskId: "T-1", record: { taskId: "T-1", agentType: "goldfish-deep", model: "claude-sonnet-5-5", runner: "claude" }, briefing: { status: "digest-only", text: null, textSha256: null, sourceSha256: "c".repeat(64) } }], gaps: [] };
++
++// A repository with one feature package, two evidence files and one built bundle at audit-bundles/<feature>/<commit>.
++async function bundleFixture({ runFacts, skipEvidence = false } = {}) {
++  const root = mkdtempSync(join(tmpdir(), "ram-repo-")); const base = join(root, "specs", FEATURE); mkdirSync(base, { recursive: true });
++  const files = [["prd.md", "prd"], ["spec.md", "spec"], ["acceptance.md", "acceptance"], ["result.md", "result"], ["candidate.json", "candidate"]];
++  for (const [path, bytes] of files) writeFileSync(join(base, path), bytes);
++  const artifacts = files.map(([path, bytes], index) => ({ class: ["prd", "spec", "acceptance", "result", "candidate-evidence"][index], path: `specs/${FEATURE}/${path}`, sha256: sha(bytes), authority: index < 2, mutability: index === 4 ? "immutable" : "mutable", retention: "active" }));
++  writeFileSync(join(base, "lifecycle.json"), JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: FEATURE, rigor: 1 }, state: "completed", artifacts, candidate: { commit: COMMIT, tree: TREE }, supersedes: null }));
++  mkdirSync(join(root, "evidence"));
++  writeFileSync(join(root, "evidence", "verify-latest.json"), JSON.stringify({ schema: "pipeline.verify-evidence.v0", commit: COMMIT, tree: TREE, candidate: { commit: COMMIT, tree: TREE } }));
++  writeFileSync(join(root, "evidence", "dispatch-projection.json"), JSON.stringify(PROJECTION));
++  const plan = planAuditBundle({ repositoryRoot: root, manifestPath: `specs/${FEATURE}/lifecycle.json`, bundleId: FEATURE, coreVersion: "0.4.7", packs: [pack()], ...(skipEvidence ? {} : { evidence: { verifyLatestPath: "evidence/verify-latest.json", dispatchProjectionPath: "evidence/dispatch-projection.json" } }) });
++  mkdirSync(join(root, "audit-bundles", FEATURE), { recursive: true });
++  const outputPath = `audit-bundles/${FEATURE}/${COMMIT}`;
++  await buildAuditBundle({ repositoryRoot: root, outputPath, plan, ...(runFacts === undefined ? {} : { runFacts }) });
++  return { root, outputPath, bundle: join(root, outputPath), store: join(mkdtempSync(join(tmpdir(), "ram-store-")), "store") };
++}
++// A second bundle of the same repository (another commit directory), built from a fresh plan of the same package.
++async function extraBundle(root, commit) {
++  const plan = planAuditBundle({ repositoryRoot: root, manifestPath: `specs/${FEATURE}/lifecycle.json`, bundleId: FEATURE, coreVersion: "0.4.7", packs: [pack()], evidence: { verifyLatestPath: "evidence/verify-latest.json", dispatchProjectionPath: "evidence/dispatch-projection.json" } });
++  await buildAuditBundle({ repositoryRoot: root, outputPath: `audit-bundles/${FEATURE}/${commit}`, plan });
++  return join(root, "audit-bundles", FEATURE, commit);
++}
++const manifestOf = (bundle) => JSON.parse(readFileSync(join(bundle, "run-audit-manifest.json"), "utf8"));
++const fails = async (run, code) => assert.rejects(run, (error) => { assert.equal(error.code, code, `${error.code}: ${error.message}`); assert.match(error.message, /repair: /u, "a refusal names its repair"); return true; });
++const LEDGER = { runner: "claude", completeness: "partial", incompleteReasons: ["child-session-details-not-in-audit"], roles: [
++  { role: "main", sessions: 1, tokens: { input: 10, output: 5, cacheWrite: 2, cacheRead: 3 } }, { role: "goldfish", sessions: 3, tokens: null }, { role: "critic", sessions: 2, tokens: null }, { role: "readiness", sessions: 0, tokens: null }, { role: "unclassified", sessions: 0, tokens: null }] };
++
++test("RAM1 the bundle step writes one versioned run audit manifest beside manifest.json, bound to its own digest and to the bundle's receipts", async () => {
++  const { bundle } = await bundleFixture();
++  assert.ok(existsSync(join(bundle, "run-audit-manifest.json")), "the bundle step wrote run-audit-manifest.json");
++  const manifest = manifestOf(bundle);
++  assert.equal(manifest.schema, "pipeline.run-audit-manifest.v1");
++  assert.equal(manifest.featureId, FEATURE); assert.deepEqual(manifest.candidate, { commit: COMMIT, tree: TREE }); assert.equal(typeof manifest.pluginVersion, "string");
++  assert.deepEqual(manifest.phases.map((entry) => entry.phase), ["Setup", "Design/Plan", "Implementation", "Verify", "Review", "Close"]);
++  for (const entry of manifest.phases) { assert.equal(entry.netAgentMs, null); assert.equal(typeof entry.reason, "string", "an unobserved phase time names its reason"); }
++  const { manifestSha256, ...rest } = manifest; assert.equal(manifestSha256, canonicalSha256(rest), "the manifest carries the digest of its own canonical bytes");
++  assert.ok(manifest.receipts.length > 0 && manifest.receipts.some((receipt) => receipt.kind === "verify"));
++  for (const receipt of manifest.receipts) { assert.match(receipt.path, /^(?:artifacts\/[0-9]{3}-[a-z-]+|proofs\/[0-9]{3}-[a-z-]+\.json)$/u); assert.equal(sha(readFileSync(join(bundle, receipt.path))), receipt.sha256, receipt.path); }
++  for (const [role, id] of [["elephant", "main-session"], ["readiness", "readiness-reviewer"]]) assert.ok(manifest.roles.some((entry) => entry.role === role && entry.id === id && entry.tokens === null && typeof entry.unobserved === "string"), `the ${role} entry names why it has no counters`);
++  const dispatch = manifest.roles.find((role) => role.role === "goldfish" && role.id === "T-1");
++  assert.ok(dispatch, "one entry per dispatch of the projection"); assert.deepEqual(dispatch.model, { declared: "claude-sonnet-5-5", observed: null }); assert.equal(typeof dispatch.unobserved, "string");
++  assert.equal(verifyAuditBundleSync({ bundleRoot: bundle }).status, "verified");
++});
++
++test("RAM2 a rerun over the same inputs gives identical bytes, and the manifest holds no host path, user name or transcript text", async () => {
++  const first = await bundleFixture(); const second = await bundleFixture();
++  const text = readFileSync(join(first.bundle, "run-audit-manifest.json"), "utf8");
++  assert.equal(text, readFileSync(join(second.bundle, "run-audit-manifest.json"), "utf8"), "two different checkouts, identical bytes");
++  assert.ok(text.endsWith("\n") && !text.includes(first.root) && !text.includes(tmpdir()));
++  assert.doesNotMatch(text, /"\/|[A-Za-z]:\\|\/home\/|\/Users\/|PRIVATE KEY/u);
++});
++
++test("RAM3 the runner's ledger facts fill roles and phases; a figure the ledger lacks is null with a reason; a host path in the facts is dropped, never written", async () => {
++  const { bundle } = await bundleFixture({ runFacts: { runner: "claude", ledger: LEDGER, phases: { Verify: { start: "2026-12-03T10:00:00Z", end: "2026-12-03T10:05:00Z", netAgentMs: 200000 } } } });
++  const manifest = manifestOf(bundle);
++  assert.equal(manifest.runner, "claude"); assert.equal(manifest.ledger.completeness, "partial"); assert.deepEqual(manifest.ledger.incompleteReasons, ["child-session-details-not-in-audit"]);
++  assert.deepEqual(manifest.roles.find((role) => role.role === "elephant").tokens, { input: 10, cacheRead: 3, cacheWrite: 2, output: 5 });
++  const critic = manifest.ledger.sessionTotals.find((entry) => entry.role === "critic"); assert.equal(critic.sessions, 2); assert.equal(critic.tokens, null); assert.equal(typeof critic.reason, "string");
++  assert.deepEqual(manifest.phases.find((entry) => entry.phase === "Verify"), { phase: "Verify", start: "2026-12-03T10:00:00Z", end: "2026-12-03T10:05:00Z", netAgentMs: 200000, reason: null });
++  const leaked = await bundleFixture({ runFacts: { runner: "/home/someone/secret", ledger: LEDGER } });
++  const text = readFileSync(join(leaked.bundle, "run-audit-manifest.json"), "utf8");
++  assert.doesNotMatch(text, /someone/u); assert.equal(verifyAuditBundleSync({ bundleRoot: leaked.bundle }).status, "verified");
++  assert.equal(manifestOf(leaked.bundle).runner, null); assert.equal(manifestOf(leaked.bundle).runnerReason, "runner-refused"); assert.equal(manifest.runnerReason, null);
++});
++
++test("RAM4 the builder lists critic rounds and refuses nothing it can degrade; the verifier finds a manifest that does not hold, and a bundle without one stays verifiable", async () => {
++  const ram = await import("./run-audit-manifest.mjs");
++  const built = ram.buildRunAuditManifest({ featureId: FEATURE, candidate: { commit: COMMIT, tree: TREE }, receipts: [], dispatches: [], criticRounds: ["d".repeat(32)], pluginVersion: "0.7.0" });
++  assert.ok(built.roles.some((role) => role.role === "critic" && role.id === "d".repeat(32) && typeof role.unobserved === "string"));
++  assert.equal(ram.validateRunAuditManifest(built).ok, true); assert.equal(ram.validateRunAuditManifest({ ...built, featureId: "other" }).ok, false, "a changed field breaks the own digest");
++  const { bundle } = await bundleFixture(); const manifest = manifestOf(bundle);
++  writeFileSync(join(bundle, "run-audit-manifest.json"), `${JSON.stringify({ ...manifest, featureId: "other" })}\n`);
++  assert.ok(verifyAuditBundleSync({ bundleRoot: bundle }).findings.includes("AB-RUN-MANIFEST"));
++  unlinkSync(join(bundle, "run-audit-manifest.json")); assert.equal(verifyAuditBundleSync({ bundleRoot: bundle }).status, "verified");
++});
++
++test("RAM5 export copies the manifest and the receipts it lists into a store outside the repository, content-addressed and never overwritten", async () => {
++  const { root, bundle, store } = await bundleFixture();
++  const done = await main(["export", "--root", root, "--to", store]); assert.equal(done.status, "exported");
++  const manifest = manifestOf(bundle);
++  assert.equal(readFileSync(join(store, "runs", FEATURE, COMMIT, "run-audit-manifest.json"), "utf8"), readFileSync(join(bundle, "run-audit-manifest.json"), "utf8"));
++  for (const receipt of manifest.receipts) assert.equal(sha(readFileSync(join(store, "objects", receipt.sha256))), receipt.sha256);
++  assert.equal((await main(["export", "--root", root, "--to", store])).status, "exported", "a second export of the same bytes is a no-op");
++  writeFileSync(join(store, "runs", FEATURE, COMMIT, "run-audit-manifest.json"), "different\n");
++  await fails(() => main(["export", "--root", root, "--to", store]), "RAM-STORE-CONFLICT");
++  assert.equal(readFileSync(join(store, "runs", FEATURE, COMMIT, "run-audit-manifest.json"), "utf8"), "different\n", "the differing bytes were not overwritten");
++});
++
++test("RAM6 export refuses a store inside the repository (also through a symlink), a relative store and a repository without a run manifest, each with a repair", async () => {
++  const { root, bundle } = await bundleFixture();
++  await fails(() => main(["export", "--root", root, "--to", join(root, "store")]), "RAM-STORE-INSIDE-REPO"); assert.equal(existsSync(join(root, "store")), false, "nothing was created");
++  await fails(() => main(["export", "--root", root, "--to", root]), "RAM-STORE-INSIDE-REPO");
++  const link = join(mkdtempSync(join(tmpdir(), "ram-link-")), "link"); try { symlinkSync(root, link); await fails(() => main(["export", "--root", root, "--to", join(link, "store")]), "RAM-STORE-INSIDE-REPO"); } catch (error) { if (error?.code !== "EPERM") throw error; }
++  await fails(() => main(["export", "--root", root, "--to", "relative/store"]), "RAM-STORE-NOT-ABSOLUTE");
++  unlinkSync(join(bundle, "run-audit-manifest.json"));
++  await fails(() => main(["export", "--root", root, "--to", join(mkdtempSync(join(tmpdir(), "ram-s-")), "s")]), "RAM-NO-RUN-MANIFEST");
++});
++
++test("RAM7 readback recomputes every receipt from the store and from the repository: match, mismatch with the differing entries, missing", async () => {
++  const { root, bundle, store } = await bundleFixture(); await main(["export", "--root", root, "--to", store]);
++  const ok = await main(["readback", "--root", root, "--from", store]); assert.equal(ok.verdict, "match");
++  assert.ok(ok.runs[0].entries.every((entry) => entry.state === "match") && ok.runs[0].entries.length > 0);
++  const receipt = manifestOf(bundle).receipts[0];
++  writeFileSync(join(store, "objects", receipt.sha256), "changed in the store");
++  const storeSide = await main(["readback", "--root", root, "--from", store]); assert.equal(storeSide.verdict, "mismatch"); assert.ok(storeSide.runs[0].entries.some((entry) => entry.path === receipt.path && entry.state === "mismatch"));
++  const second = await bundleFixture(); await main(["export", "--root", second.root, "--to", second.store]);
++  writeFileSync(join(second.bundle, manifestOf(second.bundle).receipts[0].path), "changed in the repository");
++  assert.equal((await main(["readback", "--root", second.root, "--from", second.store])).verdict, "mismatch");
++  const third = await bundleFixture(); await main(["export", "--root", third.root, "--to", third.store]);
++  unlinkSync(join(third.store, "runs", FEATURE, COMMIT, "run-audit-manifest.json"));
++  assert.equal((await main(["readback", "--root", third.root, "--from", third.store])).verdict, "missing");
++  assert.equal((await main(["readback", "--root", third.root, "--from", join(third.store, "absent")])).verdict, "missing");
++  await fails(() => main(["readback", "--root", root, "--from", "relative/store"]), "RAM-STORE-NOT-ABSOLUTE");
++});
++
++test("RAM8 the CLI prints one verdict and exits 0 for a match, 1 for anything else, 2 for a refusal", async () => {
++  const { root, store } = await bundleFixture(); const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", timeout: 50_000 });
++  assert.equal(run("export", "--root", root, "--to", store).status, 0);
++  const ok = run("readback", "--root", root, "--from", store); assert.equal(ok.status, 0, ok.stderr); assert.equal(JSON.parse(ok.stdout).verdict, "match");
++  const missing = run("readback", "--root", root, "--from", join(store, "absent")); assert.equal(missing.status, 1); assert.equal(JSON.parse(missing.stdout).verdict, "missing");
++  const refused = run("export", "--root", root, "--to", join(root, "x")); assert.equal(refused.status, 2); assert.match(refused.stderr, /RAM-STORE-INSIDE-REPO.*repair: /u);
++});
++
++test("RAM9 the guard admits export and readback by their exact argv (this root, an absolute store outside it) and refuses every other shape", () => {
++  const root = process.cwd(); const store = join(tmpdir(), "ram-evidence-store"); const node = (args) => `node ${SCRIPT} ${args}`;
++  for (const args of [`export --root ${root} --to ${store}`, `readback --root ${root} --from ${store}`, `export --to ${store} --root ${root}`]) assert.equal(isSanctionedLifecycleCommand(node(args), root), true, args);
++  for (const args of [`export --root ${root}`, `export --to ${store}`, `export --root /elsewhere --to ${store}`, `export --root ${root} --to relative/store`, `export --root ${root} --to ${root}`, `export --root ${root} --to ${root}/store`,
++    `export --root ${root} --to ${store} --to ${store}`, `export --root ${root} --from ${store}`, `readback --root ${root} --to ${store}`, `readback --root ${root} --from ${store}/../x`,
++    `export --root ${root} --to ${store} --extra`, `export --root ${root} --to ${store} stray`, `readback --root ${root} --from`, `plan --repo ${root}`, `build --repo ${root}`, `verify --bundle ${root}`]) {
++    assert.equal(isSanctionedLifecycleCommand(node(args), root), false, args);
++  }
++  // The shell reads a bare backslash as an escape, so the argv shapes that carry one are checked on the argv itself.
++  for (const bad of [`${store}\\x`, "C:\\store", `${store}/./x`, `${store}//x`, `${root}\\sub`]) assert.equal(sanctionedAuditBundleRunStoreArgs(["export", "--root", root, "--to", bad], root), false, bad);
++  assert.equal(sanctionedAuditBundleRunStoreArgs(["export", "--root", root, "--to", `${root}-evidence-store`], root), true, "a sibling whose name starts with the root's is outside it");
++  // export writes outside the repository, so it is gated like the other writers (prepare-dispatch, security-scan) on a ready session; the read-only readback is not.
++  assert.equal(isSanctionedLifecycleCommand(node(`export --root ${root} --to ${store}`), root, { notReady: true }), false);
++  assert.equal(isSanctionedLifecycleCommand(node(`readback --root ${root} --from ${store}`), root, { notReady: true }), true);
++});
++
++test("RAM11 the receipts of a bundle plan are named by their kind and their path in the bundle: carried only, once each, proofs by their approval kind", async () => {
++  const ram = await import("./run-audit-manifest.mjs"); const d = (n) => String(n).repeat(64);
++  const artifact = (bundlePath, sha256) => ({ sourcePath: "evidence/x.json", bundlePath, sha256 });
++  const plan = { artifacts: [artifact("artifacts/006-verify-record", d(1)), artifact("artifacts/007-security-scan", d(2)), artifact("artifacts/008-critic-report", d(3)), artifact("artifacts/009-approval-trace", d(4)), artifact("artifacts/010-dispatch-projection", d(5))],
++    evidence: { items: [{ item: "verify-record", status: "carried", code: null, bundlePath: "artifacts/006-verify-record" }, { item: "security-scan", status: "carried", code: null, bundlePath: "artifacts/007-security-scan" }, { item: `critic-report:${"e".repeat(32)}`, status: "carried", code: null, bundlePath: "artifacts/008-critic-report" },
++      { item: "approval-trace", status: "carried", code: null, bundlePath: "artifacts/009-approval-trace" }, { item: "approval-proofs", status: "carried", code: null, bundlePath: "artifacts/009-approval-trace" }, { item: "dispatch-projection", status: "carried", code: null, bundlePath: "artifacts/010-dispatch-projection" },
++      { item: "critic-report:" + "f".repeat(32), status: "gap", code: "REPORT-NOT-EXPORTED", bundlePath: null }] },
++    proofs: [{ kind: "plan-approval", bundlePath: "proofs/001-plan-approval.json", sha256: d(6) }, { kind: "push", bundlePath: "proofs/002-push.json", sha256: d(7) }, { kind: "release", bundlePath: "proofs/003-release.json", sha256: d(8) }, { kind: "design", bundlePath: "proofs/004-design.json", sha256: d(9) }] };
++  const receipts = ram.receiptsOfBundlePlan(plan); const kinds = Object.fromEntries(receipts.map((entry) => [entry.path, entry.kind]));
++  assert.deepEqual(kinds, { "artifacts/006-verify-record": "verify", "artifacts/007-security-scan": "security", "artifacts/008-critic-report": "critic", "artifacts/009-approval-trace": "acceptance", "proofs/001-plan-approval.json": "plan-approval", "proofs/002-push.json": "push", "proofs/003-release.json": "push", "proofs/004-design.json": "acceptance" });
++  assert.equal(receipts.length, 8, "a gap is no receipt, the dispatch projection is no listed kind and a path appears once");
++});
++
++test("RAM12 export checks everything before it writes: a manifest or receipt that does not hold, a store that is a file, a readback from inside the repository", async () => {
++  const { root, bundle, store } = await bundleFixture(); const manifest = manifestOf(bundle);
++  writeFileSync(join(bundle, manifest.receipts[0].path), "drifted after the build");
++  await fails(() => main(["export", "--root", root, "--to", store]), "RAM-RECEIPT-DRIFT"); assert.equal(existsSync(store), false, "nothing was written");
++  const second = await bundleFixture(); writeFileSync(join(second.bundle, "run-audit-manifest.json"), `${JSON.stringify({ ...manifestOf(second.bundle), runner: "claude" })}\n`);
++  await fails(() => main(["export", "--root", second.root, "--to", second.store]), "RAM-MANIFEST-INVALID"); assert.equal(existsSync(second.store), false);
++  const third = await bundleFixture(); mkdirSync(join(third.store, ".."), { recursive: true }); writeFileSync(third.store, "a file");
++  await fails(() => main(["export", "--root", third.root, "--to", third.store]), "RAM-STORE-NOT-DIRECTORY");
++  await fails(() => main(["readback", "--root", third.root, "--from", join(third.root, "store")]), "RAM-STORE-INSIDE-REPO");
++});
++
++test("RAM13 export stays best-effort: the runs that hold are exported, a run that does not is listed with its code and repair, and the CLI does not call that a success", async () => {
++  const { root, store } = await bundleFixture(); const other = await extraBundle(root, "c".repeat(40));
++  writeFileSync(join(other, manifestOf(other).receipts[0].path), "drifted after the build");
++  const partial = await main(["export", "--root", root, "--to", store]);
++  assert.equal(partial.status, "partial"); assert.equal(partial.runs, 1); assert.deepEqual(partial.refused.map((entry) => [entry.commit, entry.code]), [["c".repeat(40), "RAM-RECEIPT-DRIFT"]]); assert.match(partial.refused[0].repair, /verify --bundle/u);
++  assert.ok(existsSync(join(store, "runs", FEATURE, COMMIT, "run-audit-manifest.json"))); assert.equal(existsSync(join(store, "runs", FEATURE, "c".repeat(40))), false);
++  assert.equal((await main(["readback", "--root", root, "--from", store])).verdict, "missing", "the run that was refused is not in the store");
++  const cli = spawnSync(process.execPath, [SCRIPT, "export", "--root", root, "--to", store], { encoding: "utf8", timeout: 50_000 }); assert.equal(cli.status, 1, cli.stderr);
++});
++
++test("RAM10 the release shows the readback verdict as a check: not run names its repair, a match is shown, a mismatch is a named open item", async () => {
++  const ram = await import("./run-audit-manifest.mjs"); const { root, store } = await bundleFixture();
++  const idle = ram.releaseReadbackFacts({ root, store: null }); assert.equal(idle.status, "not-run"); assert.match(idle.openItems[0], /^AUDIT-MANIFEST-READBACK-NOT-RUN /u, "an unrun check is a named open item, not a silent pass"); assert.match(idle.repair, /audit-bundle\.mjs export --root .* --to .*readback --root .* --from /su);
++  await main(["export", "--root", root, "--to", store]);
++  const ok = ram.releaseReadbackFacts({ root, store }); assert.equal(ok.verdict, "match"); assert.deepEqual(ok.openItems, []);
++  writeFileSync(join(store, "objects", manifestOf(join(root, "audit-bundles", FEATURE, COMMIT)).receipts[0].sha256), "x");
++  const bad = ram.releaseReadbackFacts({ root, store }); assert.equal(bad.verdict, "mismatch"); assert.match(bad.openItems[0], /^AUDIT-MANIFEST-READBACK-MISMATCH /u); assert.doesNotMatch(JSON.stringify(bad), new RegExp(store.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"), "u"), "the store path is not persisted in the facts");
++});
+diff --git a/plugins/pipeline-core/scripts/audit-bundle.mjs b/plugins/pipeline-core/scripts/audit-bundle.mjs
+index 7b68922ea..8e1d40dbe 100644
+--- a/plugins/pipeline-core/scripts/audit-bundle.mjs
++++ b/plugins/pipeline-core/scripts/audit-bundle.mjs
+@@ -5,15 +5,20 @@ import { readFile } from "node:fs/promises";
+ import { pathToFileURL } from "node:url";
+ import { parseStrictJson } from "../lib/governance-event.mjs";
+ import { buildAuditBundle, planAuditBundle, verifyAuditBundle } from "../lib/audit-bundle.mjs";
++import { exportRunAuditManifests, readbackRunAuditManifests } from "../lib/run-audit-manifest.mjs";
+ import { assessPushHookBackstop as realAssessPushHookBackstop } from "./check-clone-provisioning.mjs";
+ 
+ function fail(code, message) { const error = new Error(message); error.code = code; throw error; }
+ function values(argv) { const result = new Map(); for (let index = 1; index < argv.length; index += 2) { const key = argv[index]; const value = argv[index + 1]; if (!key?.startsWith("--") || value === undefined || (!key.endsWith("-file") && result.has(key))) fail("ABC-ARGUMENT", "Audit Bundle arguments are invalid."); const list = result.get(key) ?? []; result.set(key, [...list, value]); } return result; }
+ function one(map, key, required = true) { const found = map.get(key) ?? []; if ((required && found.length !== 1) || (!required && found.length > 1)) fail("ABC-ARGUMENT", `Expected one ${key}.`); return found[0] ?? null; }
+-function parse(argv) { if (!new Set(["plan", "build", "verify"]).has(argv[0]) || (argv.length - 1) % 2 !== 0) fail("ABC-ARGUMENT", "Usage: audit-bundle.mjs plan|build|verify …"); const flags = values(argv); const sub = argv[0]; if (sub === "plan") return { sub, repositoryRoot: one(flags, "--repo"), manifestPath: one(flags, "--manifest"), bundleId: one(flags, "--bundle-id"), coreVersion: one(flags, "--core-version"), packFiles: flags.get("--pack-file") ?? [] }; if (sub === "build") return { sub, repositoryRoot: one(flags, "--repo"), planFile: one(flags, "--plan-file"), outputPath: one(flags, "--output") }; return { sub, bundleRoot: one(flags, "--bundle") }; }
++// C75 W: `export --root <repo> --to <store>` and `readback --root <repo> --from <store>`: exactly these two flags, nothing else (lib/run-audit-manifest.mjs).
++function parseStore(argv, flag) { const flags = values(argv); if (flags.size !== 2 || !flags.has("--root") || !flags.has(flag)) fail("ABC-ARGUMENT", `Usage: audit-bundle.mjs ${argv[0]} --root <repository root> ${flag} <absolute store directory outside the repository>`); return { sub: argv[0], root: one(flags, "--root"), store: one(flags, flag) }; }
++function parse(argv) { if (!new Set(["plan", "build", "verify", "export", "readback"]).has(argv[0]) || (argv.length - 1) % 2 !== 0) fail("ABC-ARGUMENT", "Usage: audit-bundle.mjs plan|build|verify …"); if (argv[0] === "export") return parseStore(argv, "--to"); if (argv[0] === "readback") return parseStore(argv, "--from"); const flags = values(argv); const sub = argv[0]; if (sub === "plan") return { sub, repositoryRoot: one(flags, "--repo"), manifestPath: one(flags, "--manifest"), bundleId: one(flags, "--bundle-id"), coreVersion: one(flags, "--core-version"), packFiles: flags.get("--pack-file") ?? [] }; if (sub === "build") return { sub, repositoryRoot: one(flags, "--repo"), planFile: one(flags, "--plan-file"), outputPath: one(flags, "--output") }; return { sub, bundleRoot: one(flags, "--bundle") }; }
+ async function readJson(path, read = readFile) { try { return parseStrictJson(await read(path)); } catch { fail("ABC-JSON", "A required JSON input is invalid."); } }
+ export async function main(argv = process.argv.slice(2), deps = {}) {
+   const options = parse(argv); const load = deps.readJson ?? readJson;
++  if (options.sub === "export") return exportRunAuditManifests({ root: options.root, to: options.store });
++  if (options.sub === "readback") return readbackRunAuditManifests({ root: options.root, from: options.store });
+   if (options.sub === "plan") {
+     const backstop = (deps.assessPushHookBackstop ?? realAssessPushHookBackstop)(options.repositoryRoot);
+     if (backstop.blocking && !backstop.backed) fail("ABC-UNBACKED_GATE", `${backstop.message} ${backstop.remedy}`);
+@@ -23,6 +28,6 @@ export async function main(argv = process.argv.slice(2), deps = {}) {
+   return (deps.verify ?? verifyAuditBundle)({ bundleRoot: options.bundleRoot });
+ }
+ // C32 (Codex greenfield report): a lone --help prints the usage and exits zero, like the other scripts of the close.
+-export const HELP = "Usage: audit-bundle.mjs plan --repo <repo> --manifest <repo-relative manifest> --bundle-id <id> --core-version <version> --pack-file <policy pack json> [--pack-file ...]\n       audit-bundle.mjs build --repo <repo> --plan-file <plan json> --output <new bundle directory>\n       audit-bundle.mjs verify --bundle <bundle directory>\nEach form prints one JSON object on stdout; verify exits 1 on an invalid bundle.";
++export const HELP = "Usage: audit-bundle.mjs plan --repo <repo> --manifest <repo-relative manifest> --bundle-id <id> --core-version <version> --pack-file <policy pack json> [--pack-file ...]\n       audit-bundle.mjs build --repo <repo> --plan-file <plan json> --output <new bundle directory>\n       audit-bundle.mjs verify --bundle <bundle directory>\n       audit-bundle.mjs export --root <repo> --to <absolute evidence store directory outside the repository>\n       audit-bundle.mjs readback --root <repo> --from <the same store directory>\nEach form prints one JSON object on stdout; verify exits 1 on an invalid bundle; export copies the run audit manifest and the receipts it lists (create-only, content-addressed); readback prints one verdict (match | mismatch | missing) and exits 1 unless it is match.";
+ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href && process.argv.length === 3 && ["--help", "-h"].includes(process.argv[2])) process.stdout.write(`${HELP}\n`);
+-else if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) { try { const result = await main(); process.stdout.write(`${JSON.stringify(result)}\n`); if (result?.status === "invalid") process.exitCode = 1; } catch (error) { process.stderr.write(`${error.code ?? "ABC-FAILED"}: ${error.message}\n`); process.exitCode = 2; } }
++else if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) { try { const result = await main(); process.stdout.write(`${JSON.stringify(result)}\n`); if (result?.status === "invalid" || result?.status === "partial" || (result?.verdict !== undefined && result.verdict !== "match")) process.exitCode = 1; } catch (error) { process.stderr.write(`${error.code ?? "ABC-FAILED"}: ${error.message}\n`); process.exitCode = 2; } }
+diff --git a/plugins/pipeline-core/scripts/release-preflight-cli.mjs b/plugins/pipeline-core/scripts/release-preflight-cli.mjs
+index 0db091576..bb1a9ffbf 100644
+--- a/plugins/pipeline-core/scripts/release-preflight-cli.mjs
++++ b/plugins/pipeline-core/scripts/release-preflight-cli.mjs
+@@ -64,6 +64,7 @@ import { criticalProofWaiverFor, isWellFormedEd25519PublicKey, readCriticalHuman
+ import { canonical as canonicalPoApprovalProof } from "../lib/po-approval-proof.mjs";
+ import { isConsumerReleaseProject, resolveCriticalApprovalCommonDir, writeCriticalApproval } from "../lib/critical-action-authorization.mjs";
+ import { prepareAuditProofFollowUp } from "../lib/audit-proof-collection.mjs";
++import { releaseReadbackFacts } from "../lib/run-audit-manifest.mjs";
+ import { armWriterCommitCapability, writerCommitSteps } from "../lib/writer-commit-capability.mjs";
+ import {
+   CONSUMER_RELEASE_PREFLIGHT_ID, CONSUMER_RELEASE_RECORD_PATH, CONSUMER_RETENTION_POLICY_SHA256, CONSUMER_VERSION_INITIAL,
+@@ -737,7 +738,7 @@ function commitIsOnPublishedMain(root, commit) {
+   return spawnSync("git", ["-C", root, "merge-base", "--is-ancestor", commit, "refs/remotes/origin/main"], { timeout: 10_000 }).status === 0;
+ }
+ 
+-const USAGE = "Usage: release-preflight-cli.mjs --preflight-id <id> --base <commit> (--consent <repo-path> | --proof-request <external-path> --proof <external-path>) --lifecycle <path> --retention-policy <sha256> --out <path> [--gg03 <path>] [--root <repo>]";
++const USAGE = "Usage: release-preflight-cli.mjs --preflight-id <id> --base <commit> (--consent <repo-path> | --proof-request <external-path> --proof <external-path>) --lifecycle <path> --retention-policy <sha256> --out <path> [--gg03 <path>] [--audit-store <absolute evidence store directory outside the repository>] [--root <repo>]";
+ 
+ function parseArgs(argv) {
+   const value = {};
+@@ -777,6 +778,7 @@ function parseArgs(argv) {
+     retentionPolicySha256: value["--retention-policy"],
+     gg03Path: value["--gg03"] ?? null,
+     outPath: value["--out"] ?? CONSUMER_RELEASE_RECORD_PATH,
++    auditStorePath: value["--audit-store"] ?? null,
+   };
+ }
+ 
+@@ -842,10 +844,14 @@ if (isDirectInvocation(import.meta.url)) {
+     const approval = recordConsumerReleaseApproval(resolve(options.rootDir), built);
+     writeOutput(options.rootDir, options.outPath, built.record);
+     const followUp = approval === null ? null : recordAuditProofFollowUp(resolve(options.rootDir), built, options, approval);
++    // C75 W: the run audit manifest's readback against the independent evidence store, shown as a check next to the record's status; it never changes the record (a closed, hash-bound shape). A mismatch or a missing entry is a named open item, never a silent pass.
++    const auditReadback = releaseReadbackFacts({ root: resolve(options.rootDir), store: options.auditStorePath });
+     process.stdout.write(`${JSON.stringify({
+       status: built.record.status,
+       reasons: built.record.reasons,
+       recordSha256: built.record.recordSha256,
++      auditManifestReadback: auditReadback,
++      ...(auditReadback.openItems.length === 0 ? {} : { openItems: auditReadback.openItems }),
+       versionSurfacesAgree: built.versionAgreed,
+       writtenTo: options.outPath,
+       ...(approval === null ? {} : {
+diff --git a/plugins/pipeline-core/scripts/release-preflight-cli.test.mjs b/plugins/pipeline-core/scripts/release-preflight-cli.test.mjs
+index 865154774..e86e0bbcb 100644
+--- a/plugins/pipeline-core/scripts/release-preflight-cli.test.mjs
++++ b/plugins/pipeline-core/scripts/release-preflight-cli.test.mjs
+@@ -269,6 +269,19 @@ try {
+     assert.equal(JSON.parse(readFileSync(join(context.base, path), "utf8")).status, "blocked");
+   });
+ 
++  // C75 W: the release shows the run audit manifest's readback against the independent evidence store as a check; the closed, hash-bound record is not changed by it.
++  check("RPC-W the release CLI names the audit manifest readback as a check and shows its verdict, a non-match as an open item", () => {
++    const context = fixture({ consentStatus: "declined" });
++    const idle = JSON.parse(runCli(context, "idle.json").stdout);
++    assert.equal(idle.auditManifestReadback.status, "not-run"); assert.match(idle.auditManifestReadback.repair, /audit-bundle\.mjs export --root .*readback --root /su); assert.match(idle.openItems[0], /^AUDIT-MANIFEST-READBACK-NOT-RUN /u);
++    const other = fixture({ consentStatus: "declined" }); // a second run in the first repository would see the first run's output file as an unclean tree
++    const shown = spawnSync(process.execPath, [CLI_PATH, "--preflight-id", "fixture-preflight", "--base", other.baseCommit, "--consent", "consent.json", "--lifecycle", "lifecycle.json", "--retention-policy", POLICY, "--out", "shown.json", "--root", other.base, "--audit-store", join(externalDir(), "store")], { encoding: "utf8" });
++    assert.equal(shown.status, 0, shown.stderr);
++    const out = JSON.parse(shown.stdout);
++    assert.equal(out.auditManifestReadback.status, "run"); assert.equal(out.auditManifestReadback.verdict, "missing"); assert.match(out.openItems[0], /^AUDIT-MANIFEST-READBACK-MISSING /u);
++    assert.deepEqual([out.status, out.reasons], [idle.status, idle.reasons], "the record's status and reasons do not depend on the readback");
++  });
++
+   for (const path of [".", "..", "../escaped-preflight.json"]) {
+     check(`RPC-path CLI refuses output boundary ${path}`, () => {
+       const result = runCli(fixture({ consentStatus: "declined" }), path);

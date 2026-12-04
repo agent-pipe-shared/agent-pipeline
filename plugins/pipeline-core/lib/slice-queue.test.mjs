@@ -522,6 +522,11 @@ check("readyAndLive: dependencies, declared states and delivery records decide t
 
   const afterRecord = readyAndLive({ queue: raw, records: [delivered("A")], now: NOW }, LINUX);
   assert.equal(statusOf(afterRecord, "A"), "done");
+  // C75 N1 (T-S7 follow-up, AC-264 closest accepted criterion): a done slice names where its delivery comes from; a slice that is not done names none.
+  assert.equal(find(afterRecord, "A").delivery, "delivered (integration record)");
+  assert.equal(find(afterRecord, "B").delivery, undefined);
+  assert.equal(queueLib.deliveryLabel("A", ["A"]), "delivered (derived from commits)", "an id the derived reader names carries the derived label");
+  assert.equal(queueLib.deliveryLabel("A", []), "delivered (integration record)");
   assert.deepEqual(afterRecord.ready, ["B"]);
   const afterIds = readyAndLive({ queue: raw, terminalIds: ["A"], now: NOW }, LINUX);
   assert.deepEqual(afterIds.ready, ["B"]);

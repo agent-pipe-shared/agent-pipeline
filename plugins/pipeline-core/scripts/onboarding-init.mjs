@@ -9,10 +9,13 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { printOnboardingInitResult } from "../lib/onboarding-driver-output.mjs";
+import { withPipelineActorAsk, withProposalsInFields, withProposedAuthorAndActor } from "../lib/onboarding-init-first-form.mjs";
+import { probeOnboardingWritability, writabilityStop } from "../lib/onboarding-writability-probe.mjs";
 import { resolveInitialAnswersState } from "../lib/onboarding-initial-answers-state.mjs";
 import { heldIdentityChoice, normalizePipelineActorAssignment, writePipelineActorAssignment } from "../lib/pipeline-actor-assignment.mjs";
 import { narrowOwnNewPrivateState, windowsPrivateStateCause } from "../lib/windows-authority-readiness.mjs";
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
+import { openRequiredScannerFindings } from "./toolchain-preflight.mjs";
 import { PROJECT_ONBOARDING_INITIAL_ANSWERS_RECEIPT_SCHEMA, INITIAL_ROUND_INTAKE_CONSENT_GUIDANCE, INITIAL_ROUND_INTAKE_CONSENT_CLAUDE_GUIDANCE, INITIAL_ROUND_INTAKE_CONSENT_MATERIAL_GUIDANCE, ADVISOR_EXPORT_FOLDED_GUIDANCE, REMOTE_PUSH_PLANNED_GUIDANCE, withFieldsAtOnce, shellWord } from "../lib/project-onboarding-v3.mjs";
 import { boundedOpaqueCopyCommand } from "../lib/copy-safe-command.mjs";
 import { readActivationResume, writeActivationResume } from "./onboarding-consent-mark.mjs";
@@ -267,36 +270,36 @@ function persistedInitialPushApproval(root, repositoryCapability = "local") {
     : null;
 }
 
-function withPipelineActorAsk(action) {
-  const inputs = action?.inputs;
-  const argv = action?.applyAction?.argv;
-  if (!Array.isArray(inputs) || !Array.isArray(argv)) return action;
-  const gitInput = inputs.find((input) => input?.name === "gitAuthorName");
-  if (!gitInput || inputs.some((input) => input?.name === "pipelineActorLabel")) return action;
-  const approvalAt = argv.indexOf("--human-approval");
-  if (approvalAt < 0) return action;
-  const actorInput = { ...gitInput, name: "pipelineActorLabel" };
-  for (const key of Object.keys(actorInput)) {
-    if (key !== "name" && typeof actorInput[key] === "string") {
-      actorInput[key] = actorInput[key].replaceAll("gitAuthorName", "pipelineActorLabel").replaceAll("--git-author-name", "--pipeline-actor");
-    }
+/**
+ * C75 X (PO tile 2026-12-03): where the first form would be shown and no initial answer is recorded yet, a probe checks that Git, the Pipeline's state folder, `project/` and
+ * `scratch/` are writable (create and remove one file each). A refusal stops here, before the PO answers anything, with the cause per path and the repair for this runner.
+ * A host-managed repository keeps `.git` reserved by design, so only its project and scratch folders are probed. Returns null where nothing is refused.
+ */
+function writabilityStopFor(core, root, options, exists) {
+  if (!FIRST_ROUND_OUTCOMES.includes(core.outcome)) return null;
+  for (const capability of ["local", "host-managed"]) {
+    try { if (exists(resolveInitialAnswersState(root, capability).receipt)) return null; } catch { /* no receipt state yet: nothing was answered */ }
   }
-  if ("maxBytes" in actorInput) actorInput.maxBytes = 320;
-  const nextArgv = [...argv.slice(0, approvalAt), "--pipeline-actor", "<PO_PIPELINE_ACTOR>", ...argv.slice(approvalAt)];
-  return {
-    ...action,
-    inputs: [...inputs, actorInput],
-    guidance: `${action.guidance ?? ""} Ask once, together with the Git author, for the Pipeline actor label (or none) that names who performs submit, present, close and push; it is attribution only and never an approval.`,
-    applyAction: { ...action.applyAction, argv: nextArgv },
-  };
+  const causes = probeOnboardingWritability({ root, hostManaged: core.final?.repository?.mode === "host-managed", writeProbe: options.writeProbe });
+  const runner = options.runner ?? null;
+  return causes.length === 0 ? null : writabilityStop({ core, causes, root, runner, schema: SCHEMA, retryArgv: [fileURLToPath(import.meta.url), "--root", root, ...(runner ? ["--runner", runner] : [])] });
 }
 
-function normalizeOnboardingDriverOutput(output, root) {
+// C75 X: `git config` is read with the environment the driver's own steps run in (the fixture-home override included), so a proposal never comes from another home.
+function gitConfigReader(env) {
+  const base = env ?? process.env;
+  const home = base.PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE;
+  const gitEnv = typeof home === "string" && home.length > 0 ? { ...base, HOME: home, USERPROFILE: home } : base;
+  return { spawnSync: (command, args, options) => spawnSync(command, args, { ...options, env: gitEnv }) };
+}
+
+function normalizeOnboardingDriverOutput(output, root, env = null) {
   const nextAction = output?.nextAction;
   if (!nextAction || typeof nextAction !== "object" || !Array.isArray(nextAction.pendingAsks)) return output;
   const pushApproval = persistedInitialPushApproval(root, output?.repository?.mode ?? "local");
+  const gitConfig = gitConfigReader(env);
   const pendingAsks = nextAction.pendingAsks
-    .map((action) => withFieldsAtOnce(withPipelineActorAsk(initialAnswersActionWithoutTrustAnchor(action))))
+    .map((action) => withProposalsInFields(withFieldsAtOnce(withProposedAuthorAndActor(withPipelineActorAsk(initialAnswersActionWithoutTrustAnchor(action)), root, gitConfig))))
     .filter((action) => pushApproval !== "chat" || !isTrustAnchorAction(action));
   return pendingAsks.length === nextAction.pendingAsks.length
     && pendingAsks.every((action, index) => action === nextAction.pendingAsks[index])
@@ -351,12 +354,52 @@ function withWindowsRightsAsk(result, root, platform, privateStateCause) {
     ...(typeof cause.nextAction.bundledStep === "string" && cause.nextAction.bundledStep !== "" ? { bundledStep: cause.nextAction.bundledStep } : {}),
     guidance: "Show this step together with the other questions of this round. The human runs the one command for their shell in their own terminal; the agent never runs it. Afterwards run the same driver command again; the step disappears once the folder is secure.",
   };
-  const extend = (action) => (Array.isArray(action?.pendingAsks) ? { ...action, pendingAsks: [...action.pendingAsks, ask] } : action);
+  return withFirstRoundAsks(result, [ask]);
+}
+
+/** Appends operator asks to a first-round result: the top-level list and both printed copies (collectInput, final.nextAction) carry them. */
+function withFirstRoundAsks(result, asks) {
+  const extend = (action) => (Array.isArray(action?.pendingAsks) ? { ...action, pendingAsks: [...action.pendingAsks, ...asks] } : action);
   return {
     ...result,
-    pendingAsks: [...(Array.isArray(result.pendingAsks) ? result.pendingAsks : []), ask],
+    pendingAsks: [...(Array.isArray(result.pendingAsks) ? result.pendingAsks : []), ...asks],
     ...(result.collectInput ? { collectInput: extend(result.collectInput) } : {}),
     ...(result.final?.nextAction ? { final: { ...result.final, nextAction: extend(result.final.nextAction) } } : {}),
+  };
+}
+
+/**
+ * C75 GW-17 (Claude/Windows 070_15; PO tile 2026-12-02): the start preflight reported osv-scanner installed at an untrusted location, but that finding
+ * is non-gating, so the session never asked and the feature close stopped on it hours later. An open required scanner now STOPS the onboarding: each
+ * one that cannot run stands beside the first-round questions (so the human sees the step early) and, where the driver's own result would be `ready`,
+ * the outcome is `required-tools-missing` instead. Each carries the machine's exact repair verbatim (an untrusted location is told to be trusted, never
+ * reinstalled) and its install doc; there is no deferral action, and a deferral recorded on this machine does not lift the stop. A probe that cannot
+ * run adds nothing.
+ */
+function readOpenRequiredTools(root, platform, probe) {
+  let open = [];
+  try { open = probe({ rootDir: root, platform }); } catch { return []; }
+  return (Array.isArray(open) ? open : []).filter((finding) => typeof finding?.tool === "string" && typeof finding.repair?.summary === "string").map((finding) => ({
+    tool: finding.tool, cause: finding.cause, summary: finding.repair.summary,
+    ...(typeof finding.repair.installDoc === "string" ? { installDoc: finding.repair.installDoc } : {}),
+    ...(finding.repair.deferred === true ? { deferredOnThisMachine: true } : {}),
+  }));
+}
+
+function withRequiredToolAsks(result, tools) {
+  if (tools.length === 0 || !FIRST_ROUND_OUTCOMES.includes(result.outcome)) return result;
+  return withFirstRoundAsks(result, tools.map((tool) => ({
+    kind: "operator-step", name: "requiredTool", ...tool,
+    guidance: `Show this tool together with the other questions of this round. The onboarding waits until ${tool.tool} is ready: the human carries out the summary's step in their own terminal (the agent never runs an installer and never edits the trusted-roots file); afterwards run the same driver command again, and the step disappears once ${tool.tool} is ready. A deferral recorded on this machine does not lift it.`,
+  })));
+}
+
+/** Where the driver's own result would be `ready`, an open required tool makes it `required-tools-missing`; exit code 0, like the other outcomes that wait for the human. */
+function withRequiredToolsStop(result, tools) {
+  if (tools.length === 0 || result.outcome !== "ready") return result;
+  return {
+    ...result, outcome: "required-tools-missing", requiredTools: tools,
+    nextStep: "The onboarding is not finished: each listed required tool is not ready. The human carries out the listed step for each tool in their own terminal (the agent never installs a tool and never writes the trusted-roots file); afterwards rerun the same driver command. A deferral recorded on this machine does not lift this stop.",
   };
 }
 
@@ -374,7 +417,7 @@ export function setRepositoryLongPaths({ projectRoot, spawn = spawnSync, exists 
 }
 
 // C72b O1: the outcomes that prove the driver's own inspect walk got past the restart (the activated state is in place); anything else skips nothing.
-const ACTIVATION_VERIFIED_OUTCOMES = new Set(["ready", "collect-input", "pending-asks", "external-operator"]);
+const ACTIVATION_VERIFIED_OUTCOMES = new Set(["ready", "required-tools-missing", "collect-input", "pending-asks", "external-operator"]);
 
 /**
  * C72b O1 (Codex 070_15 line ~120, AGY 11-34): a valid Codex activation resume record (written by `codex-onboarding-launch.mjs` right before it starts the new session) says the
@@ -394,6 +437,11 @@ function withActivationResume(result, root, runner, readResume) {
 
 export function driveOnboardingInit(options = {}) {
   const { exists = actorExistsSync, platform = process.platform, privateStateCause = windowsPrivateStateCause, narrowNewPrivateState = narrowOwnNewPrivateState, setLongPaths = setRepositoryLongPaths, readResume = readActivationResume, writeResume = writeActivationResume } = options;
+  // C75 GW-17: a caller-selected fixture home (PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE) stands for a disposable machine and an injected step runner
+  // for a synthetic chain, so this machine's real scanners are not their state: the default probe stays off there, and an injected probe still runs.
+  const fixtureHome = (options.env ?? process.env)?.PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE;
+  const synthetic = (typeof fixtureHome === "string" && fixtureHome.length > 0) || typeof options.run === "function";
+  const openRequiredTools = options.openRequiredTools ?? (synthetic ? () => [] : openRequiredScannerFindings);
   const hadRepository = options?.rootDir ? exists(join(resolve(options.rootDir), ".git")) : true;
   const hadStateFolder = options?.rootDir ? exists(join(resolve(options.rootDir), "project")) : true;
   const core = driveOnboardingInitCore(options);
@@ -405,13 +453,16 @@ export function driveOnboardingInit(options = {}) {
   }
   if (platform === "win32") { try { setLongPaths({ projectRoot: root }); } catch { /* the preflight reports a missing value */ } }
   const restart = antigravityRestartStop(core, root, hadRepository, exists);
+  const unwritable = restart === null ? writabilityStopFor(core, root, options, exists) : null;
+  if (unwritable !== null) return unwritable;
   if (restart !== null) {
     // C72b O1: the human restarts Antigravity once; the record lets the same command after it continue without repeating the inspection.
     let resumeRecorded = false;
     try { resumeRecorded = writeResume({ rootDir: root, runner: "antigravity" })?.ok === true; } catch { resumeRecorded = false; }
     return { ...restart, restart: { ...restart.restart, resumeRecorded } };
   }
-  const result = withActivationResume(withWindowsRightsAsk(core, root, platform, privateStateCause), root, options.runner ?? null, readResume);
+  const tools = FIRST_ROUND_OUTCOMES.includes(core.outcome) || core.outcome === "ready" ? readOpenRequiredTools(root, platform, openRequiredTools) : [];
+  const result = withActivationResume(withWindowsRightsAsk(withRequiredToolsStop(withRequiredToolAsks(core, tools), tools), root, platform, privateStateCause), root, options.runner ?? null, readResume);
   for (const repositoryCapability of ["local", "host-managed"]) {
     let choice = null;
     try { choice = heldIdentityChoice(root, repositoryCapability); } catch { choice = null; }
@@ -513,7 +564,7 @@ function driveOnboardingInitCore({ rootDir, runner = null, stepCap = DEFAULT_STE
       };
     }
 
-    const output = normalizeOnboardingDriverOutput(stepResult.output, root);
+    const output = normalizeOnboardingDriverOutput(stepResult.output, root, env);
     const nextAction = output && typeof output === "object" ? output.nextAction : undefined;
 
     // A mutation's advertised contract is the point at which a driver must
@@ -859,6 +910,7 @@ export function main(args = process.argv.slice(2), {
   if (initialAnswers) result.initialAnswers = initialAnswers;
   write(`${JSON.stringify(printOnboardingInitResult(result))}\n`);
   return result.outcome === "ready"
+    || result.outcome === "required-tools-missing"
     || result.outcome === "collect-input"
     || result.outcome === "external-operator"
     || result.outcome === "pending-asks"

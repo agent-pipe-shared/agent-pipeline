@@ -13,7 +13,7 @@ import { criticDispositionAddendumPath, validateCriticDispositionAddendum } from
 import { parseStrictJson } from "../lib/governance-event.mjs";
 import { criticAddendumBindingFinding, evaluateRepositoryCriticSkipCoverage, walkDispatchRecords } from "./check-critic-skip-coverage.mjs";
 import { CRITIC_REQUIRED_SCHEMA, criticDisposition } from "../lib/critic-skip-decision.mjs";
-import { writeDispatchRecord, writeOrchestratorAttestedDispatchRecord, hostObservedModelOfDispatch, fail, exactKeys, physicalRoot, readPhysicalRequest, decodeJson, gitText, publishExclusiveBytes } from "../lib/dispatch-record-write-core.mjs";
+import { writeDispatchRecord, writeOrchestratorAttestedDispatchRecord, hostObservedModelOfDispatch, observedModelOfConversation, fail, exactKeys, physicalRoot, readPhysicalRequest, decodeJson, gitText, publishExclusiveBytes } from "../lib/dispatch-record-write-core.mjs";
 export {
   writeDispatchRecord,
   writeDispatchRecordObject,
@@ -118,7 +118,8 @@ export function runAttestedRequest({ repoRoot, attestedRequestPath }, dependenci
   const root = physicalRoot(repoRoot);
   let request;
   try { request = decodeJson(readPhysicalRequest(root, attestedRequestPath, dependencies)); } catch (error) { if (error?.code) throw error; fail("attested-request-shape", "attested request is not JSON"); }
-  try { exactKeys(request, ["schema", "briefingPath", "handbackPath", "commits"], "attested request"); } catch { fail("attested-request-shape", "attested request is not a closed object"); }
+  // C75-C (R-2): `childConversationId` (optional, an Antigravity child's conversation id) lets the writer read the model the child's own brain transcript records.
+  try { exactKeys(request, ["schema", "briefingPath", "handbackPath", "commits", ...(Object.hasOwn(request ?? {}, "childConversationId") ? ["childConversationId"] : [])], "attested request"); } catch { fail("attested-request-shape", "attested request is not a closed object"); }
   if (request.schema !== ATTESTED_REQUEST_SCHEMA) fail("attested-request-shape", `attested request schema must be ${ATTESTED_REQUEST_SCHEMA}`);
   const briefingPath = attestedInputPath(request.briefingPath, "briefingPath");
   const handbackPath = attestedInputPath(request.handbackPath, "handbackPath");
@@ -152,8 +153,13 @@ export function runAttestedRequest({ repoRoot, attestedRequestPath }, dependenci
   const branchLog = block.runner === "antigravity" ? readAgyBranchIntegrationLog(root, block.dispatchId, request.commits) : null;
   // C72 W6-OM (C54): only an Antigravity record can say `observed`, and only from the host-owned child worktree record of THIS dispatch (never read for another runner); a mismatch with the
   // declared model is recorded as-is with a typed note, never corrected and never refused. Any read problem leaves the declared-unobserved label.
-  const seen = block.runner === "antigravity" ? hostObservedModelOfDispatch(root, block.dispatchId, dependencies) : { status: "none" };
+  // C75-C (R-2): without a host record, the child's own brain transcript (the conversation id the request names) is the observation; both routes say `observed`, the transcript one names its conversation.
+  const hostSeen = block.runner === "antigravity" ? hostObservedModelOfDispatch(root, block.dispatchId, dependencies) : { status: "none" };
+  if (Object.hasOwn(request, "childConversationId") && (block.runner !== "antigravity" || typeof request.childConversationId !== "string")) fail("attested-request-shape", "childConversationId is a conversation id string and only for an antigravity briefing");
+  const transcriptSeen = hostSeen.status !== "observed" && Object.hasOwn(request, "childConversationId") ? observedModelOfConversation(request.childConversationId, dependencies) : { status: "none" };
+  const seen = hostSeen.status === "observed" ? hostSeen : transcriptSeen;
   const observedModel = seen.status === "observed" ? seen.model : null;
+  const observedConversationId = transcriptSeen.status === "observed" ? request.childConversationId : null;
   const mismatch = observedModel !== null && nativeModelCheck(observedModel, { value: block.model }).status === "mismatch";
   const record = {
     schema: DISPATCH_RECORD_SCHEMA, runner: block.runner, taskId: block.dispatchId, agentType: block.agentType, model: block.model, effort: block.effort,
@@ -163,7 +169,7 @@ export function runAttestedRequest({ repoRoot, attestedRequestPath }, dependenci
       { phase: "orchestrator-attested", toolUseCount: 0, note: block.runner === "claude"
         ? "tool-use count and worker model not observed"
         : observedModel !== null
-          ? "tool-use count not observed; the worker model is the one the Antigravity host observed for the child (attestation.observedModel); model and effort in the record are the briefing's declaration"
+          ? "tool-use count not observed; the worker model is the one observed for the child, from the Antigravity host record or the child's own brain transcript (attestation.observedModel); model and effort in the record are the briefing's declaration"
           : "tool-use count and worker model not observed; model and effort are the briefing's declaration, not an observation" },
       ...(mismatch ? [{ phase: "model-observation", toolUseCount: 0, note: `model-mismatch;declared:${block.model};observed:${observedModel}` }] : []),
       ...(branchLog === null ? [] : [branchLog]),
@@ -174,15 +180,18 @@ export function runAttestedRequest({ repoRoot, attestedRequestPath }, dependenci
     // model), the record says so in its own attestation instead of being refused; it never claims a host observation.
     attestation: { schema: "pipeline.dispatch-orchestrator-attestation.v1", assurance: "orchestrator-attested",
       briefingSha256: createHash("sha256").update(briefingBytes).digest("hex"), handbackSha256: createHash("sha256").update(handbackBytes).digest("hex"),
-      ...(block.runner === "claude" ? {} : observedModel !== null ? { modelAssurance: MODEL_ASSURANCE_OBSERVED, observedModel } : { modelAssurance: MODEL_ASSURANCE_DECLARED_UNOBSERVED }) },
+      ...(block.runner === "claude" ? {} : observedModel !== null ? { modelAssurance: MODEL_ASSURANCE_OBSERVED, observedModel, ...(observedConversationId === null ? {} : { observedConversationId }) } : { modelAssurance: MODEL_ASSURANCE_DECLARED_UNOBSERVED }) },
   };
   const receipt = writeOrchestratorAttestedDispatchRecord({ repoRoot: root, target: `evidence/dispatch-record-${record.taskId}.json`, record }, dependencies);
   // D212 (N33 D) early detection, AFTER the write and never instead of it: every attested record is Critic-required, so name the
   // missing coverage and the next command now rather than first at the feature close. Advisory only; it cannot refuse or throw.
   const advisory = criticCoverageAdvisory(listUncoveredCriticRecords({ root, taskIds: [record.taskId], coverageOptions: dependencies.coverageOptions ?? {} }));
-  return advisory === null ? receipt : { ...receipt, criticCoverageAdvisory: advisory };
+  // C75-C (R-2): a drift between the declared and the observed model is a visible warning on the receipt (the record already carries the `model-observation` log note); never a refusal.
+  const drift = mismatch ? { schema: MODEL_DRIFT_WARNING_SCHEMA, blocking: false, declared: block.model, observed: observedModel, text: `MODEL-DRIFT: declared ${block.model}, observed ${observedModel}; the record keeps the declaration and names the observation; a warning, never a block.` } : null;
+  return { ...receipt, ...(drift === null ? {} : { modelDrift: drift }), ...(advisory === null ? {} : { criticCoverageAdvisory: advisory }) };
 }
 
+export const MODEL_DRIFT_WARNING_SCHEMA = "pipeline.model-drift-warning.v1";
 export const CRITIC_COVERAGE_ADVISORY_SCHEMA = "pipeline.critic-coverage-advisory.v1";
 /** The one spelling of the command that publishes the addendum; the feature close (close-coordinator.mjs) and the close-feature skill name the same command. */
 export const CRITIC_ADDENDUM_COMMAND = "node <plugin-root>/scripts/dispatch-record-write.mjs --repo-root <repo-root> --critic-addendum <request.json>";

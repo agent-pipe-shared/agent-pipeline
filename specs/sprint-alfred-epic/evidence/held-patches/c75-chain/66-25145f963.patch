@@ -1,0 +1,601 @@
+diff --git a/plugins/pipeline-core/lib/agy-final-return.test.mjs b/plugins/pipeline-core/lib/agy-final-return.test.mjs
+index 5d0fc4310d97cab215481afbdf3fd6f16bf5f314..23e0d7aac4aea3b4121cd5df6c481a0c81c7ae4b 100644
+--- a/plugins/pipeline-core/lib/agy-final-return.test.mjs
++++ b/plugins/pipeline-core/lib/agy-final-return.test.mjs
+@@ -540,10 +540,14 @@ test("AFR18 a store write without a sealed root is a typed refusal and a foreign
+     const admitted = assessAgyHostCommit({ baseline: ok.baseline, ...claim });
+     assert.equal(admitted.ok, true, JSON.stringify(admitted));
+     assert.equal(admitted.code, "AGY-HOST-COMMIT-ADMITTED");
+-    assert.deepEqual(assessAgyHostCommit({ baseline: { ...ok.baseline, root: sub }, ...claim }),
++    // Restated 2026-12-03 (C75 AM, QG-04; intent kept: the foreign top level is still the drift refusal with the same detail): the DRIFT result now also
++    // carries the closed drift record; a top-level mismatch has no classified cause, so it is `unknown` with no paths and one attempt.
++    const { drift: topLevelDrift, ...topLevelRefusal } = assessAgyHostCommit({ baseline: { ...ok.baseline, root: sub }, ...claim });
++    assert.deepEqual(topLevelRefusal,
+       // Restated 2026-11-02 (candidate 18, C18-1a, QG-04, own hunk; intent kept: the foreign top level is still the drift refusal): the refusal now names
+       // the failed comparison in `detail.conditions` so the operator can tell a moved top level from a moved head (diagnostics of the host commit).
+       { ok: false, code: "AGY-HOST-COMMIT-DRIFT", detail: { conditions: ["top-level-differs"] } });
++    assert.equal(topLevelDrift.cause, "unknown"); assert.deepEqual(topLevelDrift.paths, []); assert.equal(topLevelDrift.attempts, 1);
+     // A nested repository that has no commit yet returns earlier (before any top-level comparison).
+     const nestedRoot = join(root, "nested");
+     mkdirSync(nestedRoot);
+diff --git a/plugins/pipeline-core/lib/agy-host-commit-admission.mjs b/plugins/pipeline-core/lib/agy-host-commit-admission.mjs
+index 533a753597dc7531d900a394a972338cba6e42ef..3f3f7bb4ffdc8fedda0737e03aa18963a090d1d2 100644
+--- a/plugins/pipeline-core/lib/agy-host-commit-admission.mjs
++++ b/plugins/pipeline-core/lib/agy-host-commit-admission.mjs
+@@ -257,7 +257,7 @@ function assessHostCommit({ baseline, final, allowedPaths, evidencePaths = [] }
+   // C68 D5 (R2/X5): a path in the reserved scope of another running dispatch is that dispatch's, never this host commit's: it stays unstaged and uncommitted.
+   // C71 B2 (W6): the same holds for the derived RED evidence file of a running sibling; the owner is named so the result and a refusal stay readable.
+   const siblings = baseline.siblingReservations === true ? siblingReservations(baseline.root, allowedPaths) : [];
+-  const siblingOwner = (path) => (allowedPaths.includes(path) ? undefined : siblings.find((entry) => entry.red.includes(path) || entry.scope.some((scope) => scopesTouch(scope, path)))?.dispatchId);
++  const siblingOwner = (path) => reservationOwner(siblings, allowedPaths, path);
+   const ownedBySibling = (path) => siblingOwner(path) !== undefined;
+   const head = git(baseline.root, ["rev-parse", "--verify", "HEAD^{commit}"]);
+   const topLevel = git(baseline.root, ["rev-parse", "--show-toplevel"]);
+@@ -278,7 +278,11 @@ function assessHostCommit({ baseline, final, allowedPaths, evidencePaths = [] }
+     // AC-164: name which sub-condition fired (the admission decision itself is unchanged).
+     const conditions = [!sameTopLevel(topLevel, baseline.root) ? "top-level-differs" : null, headMoved ? "head-moved" : null,
+       conflicts.length !== 0 ? "unmerged-paths" : null, staged.length !== 0 ? "index-staged" : null].filter(Boolean);
+-    return { ...fail("AGY-HOST-COMMIT-DRIFT"), detail: { conditions, ...(staged.length !== 0 ? { stagedPaths: boundedPaths(staged) } : {}) } };
++    // C75 AM: the closed cause record (class, paths, sibling, HEAD pair), and whether the cause is transient; a field of the result, so the pinned `detail` stays as it was.
++    const { drift, transient } = classifyDrift({ root: baseline.root, expected: baseline.candidateCommit, head: head.trim(), headMoved, topLevelOk: sameTopLevel(topLevel, baseline.root),
++      unmerged: conflicts.split("\0").filter(Boolean).map((entry) => entry.split("\t")[1]), staged, watched: [...allowedPaths, ...final.changedPaths], allowedPaths,
++      reservations: baseline.siblingReservations === true ? siblings : null });
++    return { ...fail("AGY-HOST-COMMIT-DRIFT"), detail: { conditions, ...(staged.length !== 0 ? { stagedPaths: boundedPaths(staged) } : {}) }, drift, ...(transient ? { transient: true } : {}) };
+   }
+   // A re-dispatch inherits the untracked files of its stopped predecessor, so they are in the baseline. A child that claims such a path, inside its consent, owns it: it counts
+   // as this child's change and leaves the preserved set. Any other baseline file stays preserved byte for byte.
+@@ -335,9 +339,108 @@ function assessHostCommit({ baseline, final, allowedPaths, evidencePaths = [] }
+ }
+ /** True only when `from` is an ancestor of `head` and no path changed between them equals one of `watched`. Any git failure is false. */
+ function siblingMovedHeadIsDisjoint(root, from, head, watched) {
+-  if (!OID.test(head)) return false;
+-  const ancestor = spawnSync("git", ["-C", root, "merge-base", "--is-ancestor", from, head], { encoding: "utf8", shell: false, timeout: 15_000, env: agyHostGitEnvironment() });
+-  if (ancestor.error || ancestor.status !== 0) return false;
+-  const changed = paths(git(root, ["diff", "--no-renames", "--name-only", "-z", from, head]));
++  const changed = advancedPaths(root, from, head);
+   return changed !== null && changed.every((path) => !watched.includes(path));
+ }
++/** The paths changed between `from` and `head`, or null when `from` is not an ancestor of `head` or git failed. */
++function advancedPaths(root, from, head) {
++  if (!OID.test(head)) return null;
++  const ancestor = spawnSync("git", ["-C", root, "merge-base", "--is-ancestor", from, head], { encoding: "utf8", shell: false, timeout: 15_000, env: agyHostGitEnvironment() });
++  if (ancestor.error || ancestor.status !== 0) return null;
++  return paths(git(root, ["diff", "--no-renames", "--name-only", "-z", from, head]));
++}
++
++// C75 AM (PO tile 2026-12-03, Claude 070_15 V7): a host commit that does not land says WHY. The cause is one closed record (a field of the failed result, written into the stop-failure record
++// and read by goldfish-host-commit-recover.mjs plan): a class, at most 20 repository-relative paths, the sibling dispatch id when a sibling owns the foreign paths or the moved HEAD, the HEAD
++// expected and observed, and the attempt count. Two causes are transient and retried briefly (an index.lock, staged paths of a running sibling whose own commit is in flight); no other is.
++export const HOST_COMMIT_DRIFT_CAUSES = Object.freeze(["index-locked", "index-staged-foreign", "head-moved-overlapping", "head-moved-disjoint-but-refused", "worktree-foreign-change", "unknown"]);
++export function sanitizeHostCommitDrift(value) {
++  if (value === null || typeof value !== "object" || Array.isArray(value) || !HOST_COMMIT_DRIFT_CAUSES.includes(value.cause)) return null;
++  return { cause: value.cause, paths: Array.isArray(value.paths) ? value.paths.filter(normalizedPath).slice(0, 20) : [],
++    ...(typeof value.sibling === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(value.sibling) ? { sibling: value.sibling } : {}),
++    ...(OID.test(value.headExpected ?? "") ? { headExpected: value.headExpected } : {}), ...(OID.test(value.headObserved ?? "") ? { headObserved: value.headObserved } : {}),
++    attempts: Number.isSafeInteger(value.attempts) && value.attempts >= 1 && value.attempts <= 16 ? value.attempts : 1 };
++}
++/** The running sibling that owns `path` (its reserved scope or its RED evidence file); a path of this dispatch's own scope is never a sibling's. */
++function reservationOwner(reservations, allowedPaths, path) {
++  return allowedPaths.includes(path) ? undefined : reservations.find((entry) => entry.red.includes(path) || entry.scope.some((scope) => scopesTouch(scope, path)))?.dispatchId;
++}
++/** Is an index.lock present in this checkout's git directory right now? (An unreadable answer is "no": the lock is never assumed.) */
++function indexLockPresent(root) {
++  const lock = git(root, ["rev-parse", "--path-format=absolute", "--git-path", "index.lock"])?.trim();
++  if (!lock) return false;
++  try { lstatSync(lock); return true; } catch { return false; }
++}
++/** The sibling dispatch whose registered pending state reserves any of `changed` (read raw: a sibling that has already stopped, and moved HEAD, is no longer "running"). */
++function pendingSiblingOf(root, changed, allowedPaths) {
++  try {
++    const directory = join(resolveGitCommonDir(root), "agent-pipeline", "run", "native-goldfish-host-commit");
++    for (const name of readdirSync(directory).sort()) {
++      if (!/^pending-.+\.json$/u.test(name)) continue;
++      const binding = JSON.parse(readFileSync(join(directory, name), "utf8"))?.binding;
++      const scope = [...(Array.isArray(binding?.allowedPaths) ? binding.allowedPaths : []), ...(Array.isArray(binding?.itemDelivery?.checks) ? binding.itemDelivery.checks.map((check) => check?.path) : [])].filter((entry) => typeof entry === "string");
++      if (typeof binding?.dispatchId !== "string" || allowedPaths.every((path) => scope.includes(path))) continue;
++      if (changed.some((path) => scope.some((entry) => scopesTouch(entry, path)))) return binding.dispatchId;
++    }
++  } catch { /* unreadable: no sibling is named */ }
++  return undefined;
++}
++/** The sibling dispatch named by the `Dispatch: <id> (goldfish)` trailer of a commit that touched `changed` between `from` and `head` (a sibling whose pending state is already consumed). */
++function trailerSiblingOf(root, from, head, changed) {
++  return /^Dispatch: ([A-Za-z0-9][A-Za-z0-9._-]{0,127}) \(goldfish\)\s*$/mu.exec(git(root, ["--literal-pathspecs", "log", "--format=%B", `${from}..${head}`, "--", ...changed]) ?? "")?.[1];
++}
++/** Which of the six classes fired, and whether it is transient. Never throws: a classification that cannot be made is `unknown` and not retried. */
++function classifyDrift(context) {
++  const { root, expected, head, headMoved, topLevelOk, unmerged, staged, watched, allowedPaths } = context;
++  const record = (cause, list, sibling) => ({ drift: sanitizeHostCommitDrift({ cause, paths: list, sibling, headExpected: expected, headObserved: head, attempts: 1 }), transient: false });
++  try {
++    // A non-retryable cause wins: HEAD facts are judged first, independently of what is staged.
++    let changed = [];
++    if (headMoved) {
++      changed = advancedPaths(root, expected, head);
++      if (changed === null) return record("unknown", []); // history rewritten, or git could not say
++      const overlap = changed.filter((path) => watched.includes(path));
++      if (overlap.length > 0) return record("head-moved-overlapping", overlap, pendingSiblingOf(root, overlap, allowedPaths) ?? trailerSiblingOf(root, expected, head, overlap));
++    }
++    if (!topLevelOk) return record("unknown", []);
++    if (unmerged.length > 0) return record("worktree-foreign-change", unmerged);
++    const reservations = context.reservations ?? siblingReservations(root, allowedPaths);
++    const owners = staged.map((path) => reservationOwner(reservations, allowedPaths, path));
++    const sibling = owners.find((owner) => owner !== undefined);
++    if (indexLockPresent(root)) return { ...record("index-locked", staged, sibling), transient: true };
++    if (staged.some((path) => !allowedPaths.includes(path))) return { ...record("index-staged-foreign", staged, sibling), transient: owners.every((owner) => owner !== undefined) };
++    return headMoved ? record("head-moved-disjoint-but-refused", changed) : record("unknown", staged);
++  } catch { return record("unknown", []); }
++}
++
++const RETRY_ATTEMPTS = 3, RETRY_TOTAL_MS = 5_000, RETRY_BASE_MS = 250;
++const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
++/** A failed add (git could not take the index) while an index.lock is present: nothing was staged, so it is the same transient cause the admission names. */
++function stageLockDrift(result, root, headExpected) {
++  if (!/HOST-COMMIT-STAGE-FAILED$/u.test(result?.code ?? "") || !indexLockPresent(root)) return null;
++  return sanitizeHostCommitDrift({ cause: "index-locked", paths: [], headExpected, headObserved: git(root, ["rev-parse", "--verify", "HEAD^{commit}"])?.trim(), attempts: 1 });
++}
++/**
++ * C75 AM: runs `run` (a fresh admission, or the whole commit call: it re-admits before it stages anything) up to 3 times, a jittered 250 ms x 2^n wait between attempts, only while the previous
++ * failure is transient. The total wait stays within 5 s and within `remainingMs()` (what the stop's own deadline leaves; null = unbounded). A lock is never removed and nothing else is retried.
++ * The failure that is returned carries `drift` with the attempt count of the run that ended it. `sleep` and `random` are injectable.
++ */
++export function retryTransientHostCommit(run, { root, headExpected, remainingMs = () => null, sleep = pause, random = Math.random, attempts = RETRY_ATTEMPTS, totalMs = RETRY_TOTAL_MS } = {}) {
++  let waited = 0;
++  for (let attempt = 1; ; attempt += 1) {
++    // A held index.lock is another process's staging window: no attempt is made while it is present (an add or a commit would fail on it, or a Windows retry would fight it).
++    const locked = indexLockPresent(root);
++    const result = locked ? { ...fail("AGY-HOST-COMMIT-DRIFT"), detail: { conditions: ["index-locked"] }, transient: true,
++      drift: sanitizeHostCommitDrift({ cause: "index-locked", paths: [], headExpected, headObserved: git(root, ["rev-parse", "--verify", "HEAD^{commit}"])?.trim(), attempts: 1 }) } : run(attempt);
++    if (result?.ok) return result;
++    const onStage = result?.drift === undefined ? stageLockDrift(result, root, headExpected) : null;
++    const drift = result?.drift ?? onStage;
++    const outcome = drift ? { ...result, drift: { ...drift, attempts: attempt } } : result;
++    if (!(result?.transient === true || onStage !== null) || attempt >= attempts) return outcome;
++    const wait = Math.round(RETRY_BASE_MS * 2 ** (attempt - 1) * (0.5 + Math.min(Math.max(Number(random()) || 0, 0), 0.999999)));
++    const left = remainingMs();
++    if (waited + wait > totalMs || (left !== null && wait > left)) return outcome;
++    sleep(wait);
++    waited += wait;
++  }
++}
+diff --git a/plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs b/plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs
+index 8885cd1ab2a5973f5313626928c0de0784e49b4e..22551917fe13c170ab6842b2723be5436ecd7ae0 100644
+--- a/plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs
++++ b/plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: SUL-1.0
+ import assert from "node:assert/strict";
+-import { execFileSync } from "node:child_process";
++import { execFileSync, spawnSync } from "node:child_process";
+ import { mkdtempSync, mkdirSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+ import { consentMarkerPath, recordConsentGiven } from "./onboarding-consent-marker.mjs";
+ import { tmpdir, devNull } from "node:os";
+@@ -736,7 +736,172 @@ test("AHC37 C72b F1: a sibling's observed host commit may carry its write scope
+   for (const bad of ["", "../x", "a/b", "a*", undefined, 7]) assert.deepEqual(undeclared(["evidence/-red-evidence.txt", "src/one.mjs"], { dispatchId: bad, allowedPaths: ["src/one.mjs"] }), ["evidence/-red-evidence.txt"], `no id ${String(bad)}: nothing declared`);
+ });
+ 
+-assert.equal(cases.length, 37,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
++// C75 AM (PO tile 2026-12-03, Claude 070_15 V7 follow-up, AC-264 fresh bounded attempt): a host commit that does not land names its cause (a closed record: class, paths, sibling,
++// HEAD expected/observed, attempts) and a TRANSIENT cause (an index.lock, a sibling's in-flight staged paths) is retried briefly; every other cause is refused at once.
++const AM_ID = "AM-OWN-1";
++const amInput = (baseline) => ({ baseline, final: { outcome: "succeeded", changedPaths: ["src/one.mjs"] }, allowedPaths: ["src/one.mjs"], taskId: AM_ID });
++const amRun = (baseline, dependencies = {}) => () => {
++  const input = amInput(baseline);
++  const prior = assessAgyHostCommit(input);
++  // After a tolerated sibling commit the host commits on the HEAD the admission was made against (the finalizer hands the commit that baseline).
++  return prior.ok ? commitAdmittedAgyReturn({ ...input, baseline: prior.headMoved ? { ...baseline, candidateCommit: prior.candidateCommit } : baseline, priorAdmission: prior }, dependencies) : prior;
++};
++const amRetry = (context, baseline, sleeps, onSleep = () => {}) => ({ root: context.root, headExpected: baseline.candidateCommit, random: () => 0.5, sleep: (ms) => { sleeps.push(ms); onSleep(ms); } });
++const amEdit = (context) => writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
++const amLockPath = (context) => join(context.root, ".git", "index.lock");
++
++test("AHC38 C75 AM: an index.lock that clears on the second attempt is retried once and the host commit lands", () => fixture((context) => {
++  const baseline = capture(context);
++  amEdit(context);
++  writeFileSync(amLockPath(context), "");
++  const sleeps = [];
++  const outcome = admission.retryTransientHostCommit(amRun(baseline), amRetry(context, baseline, sleeps, () => rmSync(amLockPath(context))));
++  assert.equal(outcome.ok, true, JSON.stringify(outcome));
++  assert.equal(sleeps.length, 1, "one wait between the two attempts");
++  assert.equal(context.git("rev-parse", "HEAD"), outcome.commit);
++  assert.equal(context.git("rev-list", "--count", "HEAD"), "2");
++}));
++
++test("AHC39 C75 AM: a lock that stays gives a drift record naming index-locked and 3 attempts, within the bound, and the lock is never removed", () => fixture((context) => {
++  const baseline = capture(context);
++  amEdit(context);
++  writeFileSync(amLockPath(context), "");
++  assert.equal(assessAgyHostCommit(amInput(baseline)).code, "AGY-HOST-COMMIT-ADMITTED", "the shared admission itself (the Agy live host has no retry) ignores a lock; only the retry route waits for it");
++  const sleeps = [];
++  const outcome = admission.retryTransientHostCommit(amRun(baseline), amRetry(context, baseline, sleeps));
++  assert.equal(outcome.ok, false);
++  assert.equal(outcome.code, "AGY-HOST-COMMIT-DRIFT");
++  assert.deepEqual(outcome.drift, { cause: "index-locked", paths: [], headExpected: baseline.candidateCommit, headObserved: baseline.candidateCommit, attempts: 3 });
++  assert.equal(sleeps.length, 2, "three attempts, two waits");
++  assert.ok(sleeps.reduce((sum, ms) => sum + ms, 0) <= 5000, "the total wait stays within the bound");
++  assert.equal(context.git("rev-parse", "HEAD"), baseline.candidateCommit);
++  assert.equal(context.git("diff", "--cached", "--name-only"), "");
++  assert.equal(readFileSync(amLockPath(context), "utf8"), "", "the lock is the other process's: never deleted");
++  // The attempt count is bounded by what the hook has left: no time left means no second attempt.
++  const short = [];
++  const limited = admission.retryTransientHostCommit(amRun(baseline), { ...amRetry(context, baseline, short), remainingMs: () => 10 });
++  assert.equal(limited.drift.attempts, 1);
++  assert.equal(short.length, 0);
++}));
++
++test("AHC40 C75 AM: a lock that appears after the admission (the add fails, nothing staged) is retried; without a lock the same failure is not", () => fixture((context) => {
++  const baseline = capture(context);
++  amEdit(context);
++  const sleeps = [];
++  let locked = false;
++  const lockingSpawn = (command, args, options) => {
++    if (!locked && args.includes("add")) { locked = true; writeFileSync(amLockPath(context), ""); }
++    return spawnSync(command, args, options);
++  };
++  const outcome = admission.retryTransientHostCommit(amRun(baseline, { spawnSync: lockingSpawn }), amRetry(context, baseline, sleeps, () => rmSync(amLockPath(context))));
++  assert.equal(outcome.ok, true, JSON.stringify(outcome));
++  assert.equal(sleeps.length, 1);
++  assert.equal(context.git("rev-list", "--count", "HEAD"), "2");
++  // A failed add with no lock present is some other fault: not retried.
++  const second = fixture((other) => {
++    const base = capture(other);
++    amEdit(other);
++    const failingSpawn = (command, args, options) => (args.includes("add") ? { status: 128, stdout: "", stderr: "fatal: unable to write" } : spawnSync(command, args, options));
++    const waits = [];
++    const result = admission.retryTransientHostCommit(amRun(base, { spawnSync: failingSpawn }), amRetry(other, base, waits));
++    return { result, waits };
++  });
++  assert.equal(second.result.code, "AGY-HOST-COMMIT-STAGE-FAILED");
++  assert.equal(second.waits.length, 0);
++  assert.equal(second.result.drift, undefined, "no drift record for a fault that is not a drift");
++}));
++
++test("AHC41 C75 AM: staged paths owned by a running sibling name that sibling and are retried; staged paths nobody owns are named but not retried", () => fixture((context) => {
++  registerRunning(context, "AM-SIB-1", ["src/sib.mjs"]);
++  const baseline = capture(context);
++  amEdit(context);
++  writeFileSync(join(context.root, "src", "sib.mjs"), "export const s = 1;\n");
++  context.git("add", "src/sib.mjs");
++  const first = assessAgyHostCommit(amInput(baseline));
++  assert.equal(first.code, "AGY-HOST-COMMIT-DRIFT");
++  assert.deepEqual(first.detail, { conditions: ["index-staged"], stagedPaths: ["src/sib.mjs"] }, "the existing detail is unchanged");
++  assert.deepEqual(first.drift, { cause: "index-staged-foreign", paths: ["src/sib.mjs"], sibling: "AM-SIB-1", headExpected: baseline.candidateCommit, headObserved: baseline.candidateCommit, attempts: 1 });
++  const sleeps = [];
++  const outcome = admission.retryTransientHostCommit(amRun(baseline), amRetry(context, baseline, sleeps, () => context.git("commit", "-qm", "sibling host commit")));
++  assert.equal(outcome.ok, true, JSON.stringify(outcome));
++  assert.equal(sleeps.length, 1, "the sibling's commit landed during the wait; the second attempt admits against the moved HEAD");
++  assert.equal(outcome.paths.join(), "src/one.mjs");
++  assert.equal(context.git("show", "--name-only", "--format=", "HEAD"), "src/one.mjs", "only this dispatch's own path is in its commit");
++  assert.equal(context.git("show", "--name-only", "--format=", "HEAD~1"), "src/sib.mjs", "the sibling's commit is untouched");
++}));
++
++test("AHC42 C75 AM: a staged path no running sibling owns, an overlapping HEAD move, a rewritten history and unmerged paths are named by class and never retried", () => fixture((context) => {
++  const baseline = capture(context);
++  amEdit(context);
++  writeFileSync(join(context.root, "src", "stray.mjs"), "export const x = 1;\n");
++  context.git("add", "src/stray.mjs");
++  const waits = [];
++  const stray = admission.retryTransientHostCommit(amRun(baseline), amRetry(context, baseline, waits));
++  assert.equal(stray.drift.cause, "index-staged-foreign");
++  assert.equal(stray.drift.sibling, undefined);
++  assert.deepEqual([stray.drift.paths, stray.drift.attempts, waits.length], [["src/stray.mjs"], 1, 0]);
++  context.git("reset", "-q", "--", "src/stray.mjs");
++  // Unmerged paths (a half-finished merge in the shared tree) are a foreign worktree change.
++  const oid = context.git("rev-parse", "HEAD:src/one.mjs");
++  execFileSync("git", ["-C", context.root, "update-index", "--index-info"], { input: `0 ${"0".repeat(40)}\tsrc/one.mjs\n100644 ${oid} 1\tsrc/one.mjs\n100644 ${oid} 2\tsrc/one.mjs\n`, encoding: "utf8" });
++  const unmerged = admission.retryTransientHostCommit(amRun(baseline), amRetry(context, baseline, waits));
++  assert.equal(unmerged.drift.cause, "worktree-foreign-change");
++  assert.ok(unmerged.drift.paths.includes("src/one.mjs"));
++  assert.equal(waits.length, 0);
++}));
++
++test("AHC43 C75 AM: a HEAD that moved over an allowed path is head-moved-overlapping with the moved paths and the owning sibling; a rewritten history is unknown; neither is retried", () => fixture((context) => {
++  registerRunning(context, "AM-SIB-2", ["src/other.mjs"]);
++  const baseline = capture(context);
++  amEdit(context);
++  const moved = siblingCommit(context, "src/other.mjs", "export const o = 1;\n");
++  const input = { baseline, final: { outcome: "succeeded", changedPaths: ["src/one.mjs"] }, allowedPaths: ["src/one.mjs", "src/other.mjs"], taskId: AM_ID };
++  const waits = [];
++  const overlap = admission.retryTransientHostCommit(() => assessAgyHostCommit(input), amRetry(context, baseline, waits));
++  assert.equal(overlap.code, "AGY-HOST-COMMIT-DRIFT");
++  assert.deepEqual(overlap.detail, { conditions: ["head-moved"] }, "the existing detail is unchanged");
++  assert.deepEqual(overlap.drift, { cause: "head-moved-overlapping", paths: ["src/other.mjs"], sibling: "AM-SIB-2", headExpected: baseline.candidateCommit, headObserved: moved, attempts: 1 });
++  assert.equal(waits.length, 0, "an overlapping HEAD move is never retried");
++  context.git("checkout", "-q", "--orphan", "rewritten");
++  context.git("rm", "-rqf", "--cached", ".");
++  writeFileSync(join(context.root, "src", "elsewhere.mjs"), "export const e = 1;\n");
++  context.git("add", "src/elsewhere.mjs");
++  context.git("commit", "-qm", "unrelated history");
++  const rewritten = admission.retryTransientHostCommit(() => assessAgyHostCommit({ ...input, allowedPaths: ["src/one.mjs"] }), amRetry(context, baseline, waits));
++  assert.equal(rewritten.drift.cause, "unknown");
++  assert.equal(waits.length, 0);
++}));
++
++test("AHC44 C75 AM: a sibling that already stopped (no pending state any more) is named from the Dispatch trailer of the commit that moved HEAD over the allowed path", () => fixture((context) => {
++  const baseline = capture(context);
++  amEdit(context);
++  writeFileSync(join(context.root, "src", "other.mjs"), "export const o = 1;\n");
++  context.git("add", "src/other.mjs");
++  context.git("commit", "-qm", "feat(claude): deliver validated Goldfish return", "-m", "Dispatch: AM-SIB-3 (goldfish)\nAI-Assisted: true");
++  const waits = [];
++  const input = { baseline, final: { outcome: "succeeded", changedPaths: ["src/one.mjs"] }, allowedPaths: ["src/one.mjs", "src/other.mjs"], taskId: AM_ID };
++  const result = admission.retryTransientHostCommit(() => assessAgyHostCommit(input), amRetry(context, baseline, waits));
++  assert.equal(result.drift.cause, "head-moved-overlapping");
++  assert.equal(result.drift.sibling, "AM-SIB-3");
++  assert.equal(waits.length, 0);
++}));
++
++test("AHC45 C75 AM: the drift record is a closed, bounded field set: unknown causes, host paths, oversized lists and malformed ids are dropped", () => {
++  const sanitize = admission.sanitizeHostCommitDrift;
++  const oid = "a".repeat(40);
++  const full = { cause: "index-staged-foreign", paths: Array.from({ length: 25 }, (_, i) => `src/p${i}.mjs`), sibling: "AM-SIB-1", headExpected: oid, headObserved: "b".repeat(40), attempts: 3 };
++  const clean = sanitize({ ...full, extra: "dropped" });
++  assert.deepEqual(Object.keys(clean).sort(), ["attempts", "cause", "headExpected", "headObserved", "paths", "sibling"]);
++  assert.equal(clean.paths.length, 20);
++  for (const cause of ["index-locked", "index-staged-foreign", "head-moved-overlapping", "head-moved-disjoint-but-refused", "worktree-foreign-change", "unknown"]) assert.equal(sanitize({ ...full, cause }).cause, cause);
++  assert.equal(sanitize({ ...full, cause: "made-up" }), null);
++  assert.equal(sanitize(null), null);
++  assert.equal(sanitize([]), null);
++  const odd = sanitize({ cause: "unknown", paths: ["/etc/passwd", "../x", "a\\b", "src/ok.mjs"], sibling: "not a slug!", headExpected: "short", attempts: 99 });
++  assert.deepEqual(odd, { cause: "unknown", paths: ["src/ok.mjs"], attempts: 1 });
++});
++
++assert.equal(cases.length, 45,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+index 02afc04441cf6e07e362a408e5338eb3498493ac..ea28e6ff0f653f6037d6366435a477340c03ce84 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+@@ -16,7 +16,7 @@ import { realpathSync } from "node:fs";
+ import { mkdirSync as stopMkdir, writeFileSync as stopWrite, unlinkSync as stopUnlink, readdirSync as stopReaddir, readFileSync as stopRead } from "node:fs";
+ import { createHash as stopHash } from "node:crypto";
+ import { resolve, dirname, isAbsolute, join } from "node:path";
+-import { AGY_HOST_COMMIT_BASELINE_SCHEMA, agyHostGitEnvironment, assessAgyHostCommit, assessSourceOwnedNativeHostCommit, declaredRedEvidencePaths, NATIVE_CONCURRENT_HOST_COMMIT_BASELINE_SCHEMA } from "./agy-host-commit-admission.mjs";
++import { AGY_HOST_COMMIT_BASELINE_SCHEMA, agyHostGitEnvironment, assessAgyHostCommit, assessSourceOwnedNativeHostCommit, declaredRedEvidencePaths, NATIVE_CONCURRENT_HOST_COMMIT_BASELINE_SCHEMA, retryTransientHostCommit, sanitizeHostCommitDrift } from "./agy-host-commit-admission.mjs";
+ import { commitAdmittedNativeGoldfishReturn } from "./agy-host-commit-execution.mjs";
+ import { CRITIC_REQUIRED_SCHEMA, criticDecisionPathFinding, validateCriticDecision } from "./critic-skip-decision.mjs";
+ import { OUTCOME_CLASSIFICATION_SCHEMA, validateDispatchRecord } from "./dispatch-record.mjs";
+@@ -375,7 +375,7 @@ function recordSubagentStopOutcome({ stop, dispatch, unresolved }, result, input
+       dispatchId: stop.state.binding.dispatchId, toolUseId: stop.state.toolUseId, status: result?.status ?? null,
+       code: result?.code ?? null, stage: typeof result?.stage === "string" ? result.stage : null,
+       reason: typeof result?.causeReason === "string" ? result.causeReason : null, commit: result?.commit ?? null,
+-      ...(detail ? { detail } : {}), ...(sanitizeStopFailureLock(result?.lock) ? { lock: sanitizeStopFailureLock(result.lock) } : {}), ...(handback === null ? {} : { handback }),
++      ...(detail ? { detail } : {}), ...(sanitizeStopFailureLock(result?.lock) ? { lock: sanitizeStopFailureLock(result.lock) } : {}), ...(sanitizeHostCommitDrift(result?.drift) ? { drift: sanitizeHostCommitDrift(result.drift) } : {}), ...(handback === null ? {} : { handback }),
+       observedAt: new Date().toISOString() })}\n`, { mode: 0o600 });
+   } catch { /* diagnostic only */ }
+ }
+@@ -465,7 +465,7 @@ export function readNativeGoldfishStopFailure({ commonDir, dispatchId = null, st
+         records.push({ code: entry.code, dispatchId: typeof entry.dispatchId === "string" ? entry.dispatchId : null, observedAt,
+           commit: typeof entry.commit === "string" ? entry.commit : null,
+           stage: typeof entry.stage === "string" ? entry.stage : null, reason: typeof entry.reason === "string" ? entry.reason : null,
+-          detail: sanitizeStopFailureDetail(entry.detail), lock: sanitizeStopFailureLock(entry.lock) });
++          detail: sanitizeStopFailureDetail(entry.detail), lock: sanitizeStopFailureLock(entry.lock), ...(sanitizeHostCommitDrift(entry.drift) ? { drift: sanitizeHostCommitDrift(entry.drift) } : {}) });
+       }
+     }
+     records.sort((a, b) => (a.observedAt < b.observedAt ? 1 : a.observedAt > b.observedAt ? -1 : 0));
+@@ -772,9 +772,12 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
+   if (observation.final.outcome !== "succeeded") return fail("NGHF-RETURN-NOT-SUCCESS", "not-finalized");
+ 
+   const concurrent=state.binding.itemDelivery&&state.baseline?.schema===NATIVE_CONCURRENT_HOST_COMMIT_BASELINE_SCHEMA;
+-  let admission = concurrent ? null : (dependencies.assess ?? assessAgyHostCommit)({ baseline: state.baseline,
+-    final: observation.final, allowedPaths: state.binding.allowedPaths, evidencePaths: declaredRedEvidencePaths(state.binding) });
+-  if (!concurrent && !admission?.ok) { const neutral = neutralHostCommitFailure(admission ?? {}); return withDetail(fail(neutral.code ?? "NGHF-COMMIT-ADMISSION"), neutral.detail); }
++  // C75 AM: a transient drift (an index.lock, a running sibling's staged paths) is retried briefly (3 attempts, within what the stop has left); the cause record travels with every failure below.
++  const retried = (run) => retryTransientHostCommit(run, { root: physical, headExpected: state.baseline?.candidateCommit, sleep: dependencies.lockWait?.sleep, random: dependencies.lockWait?.random,
++    remainingMs: () => { const left = hookLeftMs(); return left === null ? null : left - 2 * HOST_COMMIT_FLOOR_MS; } });
++  let admission = concurrent ? null : retried(() => (dependencies.assess ?? assessAgyHostCommit)({ baseline: state.baseline,
++    final: observation.final, allowedPaths: state.binding.allowedPaths, evidencePaths: declaredRedEvidencePaths(state.binding) }));
++  if (!concurrent && !admission?.ok) { const neutral = neutralHostCommitFailure(admission ?? {}); return { ...withDetail(fail(neutral.code ?? "NGHF-COMMIT-ADMISSION"), neutral.detail), ...(neutral.drift ? { drift: neutral.drift } : {}) }; }
+ 
+   // Read before committing; new public evidence is published afterwards so it
+   // cannot alter the exact diff admitted for this host commit.
+@@ -796,8 +799,10 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
+   let committed, commitEntered = !concurrent, commitWaitMarked = false;
+   const commitStartedMs = lockClock();
+   try {
+-    const commit = nativeAuthority => {
++    // C75 AM: one attempt = a fresh admission + the commit (a retry after a transient cause re-admits: the sibling's commit may have moved HEAD), so the baseline and `headBefore` are fresh too.
++    const commitOnce = (nativeAuthority, attempt) => {
+       if(nativeAuthority)admission=assessSourceOwnedNativeHostCommit({baseline:state.baseline,final:observation.final,allowedPaths:state.binding.allowedPaths,evidencePaths:declaredRedEvidencePaths(state.binding),authority:nativeAuthority});
++      else if(attempt>1)admission=(dependencies.assess??assessAgyHostCommit)({baseline:state.baseline,final:observation.final,allowedPaths:state.binding.allowedPaths,evidencePaths:declaredRedEvidencePaths(state.binding)});
+       if(!admission?.ok)return admission;
+       // C18-1C: after a tolerated sibling commit the commit is made on the HEAD the admission was made against; the recorded pending
+       // state is not rewritten, only the baseline handed to this one commit call carries that HEAD as its parent.
+@@ -821,6 +826,7 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
+       if (!landed) spawnSync("git", ["-C", physical, "--literal-pathspecs", "reset", "-q", "--", ...admission.paths], { env: agyHostGitEnvironment(), shell: false, timeout: HOST_COMMIT_GRACE_MS, stdio: "ignore" });
+       return { ...outcome, detail: { reason: "host-commit-time-limit", condition: "git-commit-aborted-at-limit" }, commit: landed ? headNow : null, timeLimit: true };
+     };
++    const commit = nativeAuthority => retried((attempt) => commitOnce(nativeAuthority, attempt));
+     // w237 (O10): the stop's reads no longer wait for the registry lock, so the first lock it can meet is this write's. It waits for it here (bounded, the
+     // same budget and seam as the terminal prepare), and only a refusal raised before the callback ran is repeated: once the callback ran, Git may have changed.
+     committed=concurrent?waitForHolder(entered=>withSourceOwnedNativeConcurrentCommit({root:physical,pendingSha256:pending.sha256,settle:{budgetMs:nativeStopWaitBudgetMs(),...(dependencies.lockWait??{})}},nativeAuthority=>{entered.value=true;commitEntered=true;return commit(nativeAuthority);}),
+@@ -829,7 +835,7 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
+     if (!commitEntered) { const failed = failAt("authority-commit-lock", error, "NGHF-AUTHORITY-RECOVERY", lockClock() - commitStartedMs); if (failed.lock) { admissionProgress("lock-held"); return failed; } }
+     return { ...withDetail(fail("NGHF-COMMIT-EXCEPTION"), exceptionDetail(error)), commit: "unknown" };
+   }
+-  if (!committed?.ok) return { ...withDetail(fail(neutralHostCommitFailure(committed ?? {}).code ?? "NGHF-COMMIT-FAILED"), neutralHostCommitFailure(committed ?? {}).detail), ...(committed?.timeLimit ? { stage: "host-commit", causeReason: "host-commit-time-limit" } : {}), commit: committed?.commit ?? null };
++  if (!committed?.ok) return { ...withDetail(fail(neutralHostCommitFailure(committed ?? {}).code ?? "NGHF-COMMIT-FAILED"), neutralHostCommitFailure(committed ?? {}).detail), ...(committed?.timeLimit ? { stage: "host-commit", causeReason: "host-commit-time-limit" } : {}), ...(committed?.drift ? { drift: committed.drift } : {}), commit: committed?.commit ?? null };
+ 
+   let postCommitStage = "attempt-admission";
+   let attempt, releaseMarker = null;
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
+index ade80c6cf50062c30376934991895207c763bb3f..b578285c65c0fc9e51f7c3e19e0cf4da75538f25 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
+@@ -1652,6 +1652,61 @@ const cases = [
+     assert.equal(dropped.code, "SDC-AUTHORITY-CAS", JSON.stringify(dropped));
+     assert.equal(dropped.causeReason, null, "a message-shaped reason is still dropped");
+   }, "claude", 1, "goldfish-implementor", { background: true }) },
++  // NGHF82 -- C75 AM (AC-264 closest accepted criterion; PO tile 2026-12-03): a stop whose host commit does not land because of a drift names the cause in its result AND its stop-failure record
++  // (a closed `drift` record, read back by the hook reader); a transient cause (an index.lock) is retried within the bound and lands when it clears; a cause nobody will clear is refused at once.
++  { id: "NGHF82", name: "C75 AM: a held index.lock is retried 3 times and recorded as index-locked; a staged stray is recorded without a retry; a lock that clears on the second attempt lands the commit", run: () => fixture(({ root, commonDir, binding, dependencies, facts, git, writeMeta, stopInput }) => {
++    writeMeta("agent-bg", { spawnDepth: 1, agentType: "goldfish-implementor", toolUseId: "tool-claude" });
++    const lock = join(root, ".git", "index.lock"), sleeps = [];
++    let onSleep = () => {};
++    const seamed = { ...dependencies, lockWait: { sleep: (ms) => { sleeps.push(ms); onSleep(); }, random: () => 0.5 } };
++    const stop = () => finalizeNativeGoldfishHostReturn({ runner: "claude", root, input: stopInput(binding, finalText(binding)) }, seamed);
++    writeFileSync(lock, "");
++    const held = stop();
++    assert.equal(held.code, "NATIVE-HOST-COMMIT-DRIFT", JSON.stringify(held));
++    assert.equal(held.drift.cause, "index-locked");
++    assert.equal(held.drift.attempts, 3);
++    assert.equal(sleeps.length, 2, "three attempts, two waits");
++    assert.equal(facts.commits, 0);
++    const recorded = JSON.parse(readFileSync(join(diagDir(commonDir), diagEntries(commonDir).find((name) => name.startsWith("stop-failure-"))), "utf8"));
++    assert.deepEqual(recorded.drift, held.drift, "the stop-failure record carries the cause");
++    assert.equal(readNativeGoldfishStopFailure({ commonDir }).drift.cause, "index-locked", "the hook reader returns it");
++    assert.equal(JSON.stringify(recorded).includes(root), false);
++    // A staged stray nobody owns: named, not retried.
++    rmSync(lock);
++    writeFileSync(join(root, "src/stray.mjs"), "export const stray=1;\n");
++    git("add", "src/stray.mjs");
++    sleeps.length = 0;
++    const stray = stop();
++    assert.equal(stray.code, "NATIVE-HOST-COMMIT-DRIFT", JSON.stringify(stray));
++    assert.deepEqual([stray.drift.cause, stray.drift.paths, stray.drift.attempts, sleeps.length], ["index-staged-foreign", ["src/stray.mjs"], 1, 0]);
++    assert.equal(readNativeGoldfishStopFailure({ commonDir }).drift.cause, "index-staged-foreign");
++    // A lock that clears during the first wait: the second attempt admits and the commit lands.
++    git("reset", "-q", "--", "src/stray.mjs");
++    rmSync(join(root, "src/stray.mjs"));
++    writeFileSync(lock, "");
++    sleeps.length = 0;
++    onSleep = () => rmSync(lock, { force: true });
++    const landed = stop();
++    assert.equal(landed.status, "authored-commit-recorded", JSON.stringify(landed));
++    assert.equal(sleeps.length, 1);
++    assert.equal(facts.commits, 1);
++  }, "claude", 1, "goldfish-implementor", { background: true }) },
++  // NGHF83 -- C75 AM: the retry of a commit attempt re-admits. A lock that takes the add (nothing staged) clears during the wait because a sibling's host commit landed on disjoint paths and moved HEAD:
++  // the second attempt must admit against the moved HEAD (a stale admission would end in PRIOR-ADMISSION-DRIFT with no cause) and commit on it, beside the sibling's commit.
++  { id: "NGHF83", name: "C75 AM: a commit-stage retry re-admits against the HEAD a sibling's commit moved during the wait, and lands on it", run: () => fixture(({ root, binding, dependencies, facts, git, writeMeta, stopInput }) => {
++    writeMeta("agent-bg", { spawnDepth: 1, agentType: "goldfish-implementor", toolUseId: "tool-claude" });
++    const lock = join(root, ".git", "index.lock"), sleeps = [];
++    let calls = 0;
++    const seamed = { ...dependencies,
++      commit: (request) => { calls += 1; if (calls === 1) writeFileSync(lock, ""); return dependencies.commit(request); },
++      lockWait: { random: () => 0.5, sleep: (ms) => { sleeps.push(ms); rmSync(lock, { force: true }); writeFileSync(join(root, "src/sibling.mjs"), "export const s=1;\n"); git("add", "src/sibling.mjs"); git("commit", "-qm", "sibling host commit"); } } };
++    const done = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input: stopInput(binding, finalText(binding)) }, seamed);
++    assert.equal(done.status, "authored-commit-recorded", JSON.stringify(done));
++    assert.equal(calls, 2, "the first commit call failed at the add, the second landed");
++    assert.equal(sleeps.length, 1);
++    assert.equal(git("show", "--name-only", "--format=", "HEAD"), "src/change.mjs");
++    assert.equal(git("show", "--name-only", "--format=", "HEAD~1"), "src/sibling.mjs", "the sibling's commit is the parent: this one was made on the moved HEAD");
++  }, "claude", 1, "goldfish-implementor", { background: true }) },
+ ];
+ 
+ const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+diff --git a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs
+index a11e100e728346f4c8cb68f8f95d8be352350956..5596b3d729085243ad36ff255126551ee492d5e4 100644
+--- a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs
++++ b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs
+@@ -33,6 +33,7 @@ import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:p
+ import { fileURLToPath } from "node:url";
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+ import { clearNativeGoldfishStopFailures, readNativeGoldfishStopFailure, readNativeGoldfishStopHandback } from "../lib/native-goldfish-host-finalizer.mjs";
++import { sanitizeHostCommitDrift } from "../lib/agy-host-commit-admission.mjs";
+ import { runningGoldfishDispatches, scopesTouch } from "../lib/running-goldfish-scope.mjs";
+ import { hostCommitWaitCommand, readNativeGoldfishStopOutcome, readNativeGoldfishStopOutcomeHandback } from "../lib/native-goldfish-stop-outcome.mjs";
+ import { attestedInputPath, readAttestedBriefingBlock, runAttestedRequest } from "./dispatch-record-write.mjs";
+@@ -167,9 +168,23 @@ export function stopFailureCause(record) {
+     ...(reason ? { reason } : {}),
+     ...(typeof record?.stage === "string" && record.stage !== "" ? { stage: record.stage } : {}),
+     ...(record?.detail && typeof record.detail === "object" && !Array.isArray(record.detail) ? { detail: record.detail } : {}),
++    ...(sanitizeHostCommitDrift(record?.drift) ? { drift: sanitizeHostCommitDrift(record.drift) } : {}),
+   };
+ }
+ 
++/**
++ * C75 AM: the cause of a host commit that did not land, from the closed drift record of its stop failure: one line (class, paths, sibling, HEAD pair, attempts) that plan prints FIRST, and for a
++ * sibling cause the step to take: wait for that sibling's stop and rerun wait-host-commit before recover apply. Null without a (valid) drift record.
++ */
++export function driftCauseNote(drift, root) {
++  if (!drift) return null;
++  const short = (oid) => (typeof oid === "string" ? oid.slice(0, 12) : "unknown");
++  const causeLine = `host commit did not land: cause ${drift.cause}${drift.paths.length > 0 ? `, paths ${drift.paths.join(", ")}` : ""}${drift.sibling ? `, sibling dispatch ${drift.sibling}` : ""}, HEAD expected ${short(drift.headExpected)} observed ${short(drift.headObserved)}, attempts ${drift.attempts}`;
++  if (!drift.sibling) return { causeLine };
++  const wait = hostCommitWaitCommand({ root, dispatchId: drift.sibling, after: new Date().toISOString() }) ?? `wait-host-commit.mjs --root <root> --dispatch ${drift.sibling} --after <ISO time now>`;
++  return { causeLine, causeAdvice: `wait for the stop of sibling dispatch ${drift.sibling} and rerun wait-host-commit (${wait}); only then plan and run recover apply again` };
++}
++
+ /** The newest stop-failure record with its file name (the exported reader gives the content, not the file). */
+ function newestStopFailure(commonDir) {
+   const record = readNativeGoldfishStopFailure({ commonDir });
+@@ -418,8 +433,11 @@ export function plan(options) {
+   const staged = git(root, ["diff", "--cached", "--name-only"]);
+   if (!staged.ok || staged.out.trim() !== "") {
+     const names = staged.ok ? staged.out.split("\n").map((name) => name.trim()).filter(Boolean) : [];
++    // C75 AM: when the stop's own drift record names a sibling as the owner of the staged paths, they are that sibling's in-flight host commit: never unstaged, waited for.
++    const sibling = stop && (!dispatchId || stop.dispatchId === dispatchId) ? stop.drift?.sibling : undefined;
+     refusals.push(refuse("GHCR-STAGED", "something is staged", names.length > 0
+-      ? `unstage it with git restore --staged -- ${names.map(shellWord).join(" ")} and plan again: ${commandLine("plan", root, options, dispatchId)}`
++      ? (sibling ? `the staged paths belong to the in-flight host commit of sibling dispatch ${sibling} (never unstage them): wait for its stop and rerun wait-host-commit, then plan again: ${commandLine("plan", root, options, dispatchId)}`
++        : `unstage it with git restore --staged -- ${names.map(shellWord).join(" ")} and plan again: ${commandLine("plan", root, options, dispatchId)}`)
+       : "git could not read the index; run git status, then plan again"));
+   }
+   // The briefed check files are part of the deliverable: a plan whose check is absent would commit work nobody can run.
+@@ -451,7 +469,7 @@ export function plan(options) {
+   // everything is done and the answer is `already-recovered` (exit 0, nothing written).
+   const recordOnly = refusals.length === 0 && landed !== null && inputs !== null && !recordPresent;
+   const recovered = refusals.length === 0 && landed !== null && !recordOnly;
+-  const result = { schema: PLAN_SCHEMA, status: refusals.length > 0 ? "refused" : recovered ? "already-recovered" : "ready", code: refusals[0]?.code ?? (recovered ? "GHCR-ALREADY-RECOVERED" : "GHCR-READY"),
++  const result = { ...(driftCauseNote(stopFailure?.drift, root) ?? {}), schema: PLAN_SCHEMA, status: refusals.length > 0 ? "refused" : recovered ? "already-recovered" : "ready", code: refusals[0]?.code ?? (recovered ? "GHCR-ALREADY-RECOVERED" : "GHCR-READY"),
+     dispatchId, source, candidateCommit, head: headSha, stopFailure, paths: refusals.length === 0 && !landed ? paths : [], refusals,
+     ...(stopFailure ? {} : { stopFailureNote: "no stop-failure record for this dispatch; the stop left no diagnostic" }) };
+   // K-33 (Glossover, 29c): a host commit refused by git's whitespace check names the files it flagged. Generated files (a framework's
+diff --git a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs
+index cb285c1aacb3195c8dbb5feaba6468fddfbc19b9..ad633c5076e263096c745ef922a6d75613502d14 100644
+--- a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs
++++ b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs
+@@ -908,3 +908,51 @@ test("C73 G1 CX14c: a differing file already at the conventional hand-back path
+     assert.equal(commitCount(root), 1, "nothing was committed");
+   } finally { cleanup(root); }
+ });
++
++// C75 AM (PO tile 2026-12-03, AC-264 fresh bounded attempt): a stop whose host commit did not land because of a drift carries the closed drift record; plan prints its cause line FIRST (the first key of
++// the JSON result), names the class, the paths, the HEAD pair and the attempts, and for a sibling cause says to wait for that sibling's stop (wait-host-commit) before recover apply.
++const OID_A = "a".repeat(40), OID_B = "b".repeat(40);
++const driftOver = (drift) => ({ code: "NATIVE-HOST-COMMIT-DRIFT", detail: { conditions: ["index-staged"], stagedPaths: ["allowed/x.txt"] }, drift });
++test("C75 AM: plan prints the cause line first, names class, paths, HEAD pair and attempts, and for a sibling cause the wait-host-commit step before apply", () => {
++  const drift = { cause: "index-staged-foreign", paths: ["allowed/sib.txt"], sibling: "AM-SIB-1", headExpected: OID_A, headObserved: OID_B, attempts: 3 };
++  const { root } = fixture({ stopOver: driftOver(drift) });
++  try {
++    const { status, json } = run(root, "plan");
++    assert.equal(status, 0, JSON.stringify(json));
++    assert.equal(Object.keys(json)[0], "causeLine", "the cause line is the first thing the plan prints");
++    for (const part of ["index-staged-foreign", "allowed/sib.txt", "AM-SIB-1", OID_A.slice(0, 12), OID_B.slice(0, 12), "attempts 3"]) assert.ok(json.causeLine.includes(part), `${part} in: ${json.causeLine}`);
++    assert.match(json.causeAdvice, /AM-SIB-1/u);
++    assert.match(json.causeAdvice, /wait-host-commit/u);
++    assert.ok(json.causeAdvice.indexOf("wait-host-commit") < json.causeAdvice.indexOf("apply"), json.causeAdvice);
++    assert.deepEqual(json.stopFailure.drift, drift);
++    assert.equal(json.status, "ready", "the plan itself is unchanged");
++  } finally { cleanup(root); }
++});
++
++test("C75 AM: a cause without a sibling names its class and gives no wait step; no drift record, or a malformed one, adds nothing to the plan", () => {
++  const locked = fixture({ stopOver: driftOver({ cause: "index-locked", paths: [], headExpected: OID_A, headObserved: OID_A, attempts: 3 }) });
++  try {
++    const { json } = run(locked.root, "plan");
++    assert.equal(Object.keys(json)[0], "causeLine");
++    assert.match(json.causeLine, /index-locked/u);
++    assert.match(json.causeLine, /attempts 3/u);
++    assert.equal(json.causeAdvice, undefined);
++  } finally { cleanup(locked.root); }
++  const plain = fixture();
++  try { const { json } = run(plain.root, "plan"); assert.equal(Object.keys(json)[0], "schema"); assert.equal(json.causeLine, undefined); } finally { cleanup(plain.root); }
++  const stagedBySibling = fixture({ stopOver: driftOver({ cause: "index-staged-foreign", paths: ["other.txt"], sibling: "AM-SIB-1", headExpected: OID_A, headObserved: OID_A, attempts: 3 }) });
++  try {
++    git(stagedBySibling.root, "add", "--", "other.txt");
++    const { status, json } = run(stagedBySibling.root, "plan");
++    assert.equal(status, 2);
++    assert.equal(json.code, "GHCR-STAGED");
++    assert.equal(Object.keys(json)[0], "causeLine", "the cause line comes first on a refusal too");
++    const { next } = json.refusals[0];
++    assert.match(next, /sibling dispatch AM-SIB-1/u);
++    assert.match(next, /wait-host-commit/u);
++    assert.equal(/restore --staged/u.test(next), false, "a sibling's staged paths are never unstaged");
++    assert.equal(git(stagedBySibling.root, "diff", "--cached", "--name-only"), "other.txt", "nothing was unstaged");
++  } finally { cleanup(stagedBySibling.root); }
++  const malformed = fixture({ stopOver: driftOver({ cause: "made-up", paths: ["/abs"], attempts: 3 }) });
++  try { const { json } = run(malformed.root, "plan"); assert.equal(json.causeLine, undefined); assert.equal(json.stopFailure.drift, undefined); } finally { cleanup(malformed.root); }
++});

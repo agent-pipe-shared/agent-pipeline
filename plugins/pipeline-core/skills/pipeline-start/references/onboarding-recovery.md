@@ -66,6 +66,15 @@ via `git config user.name "<name>"` / `git config user.email "<email>"` in
 THIS repository's local config only, immediately before the first commit,
 never sooner — never `--global`, never an untyped value.
 
+The driver asks the first round as ONE form: the consent values, the intake answers, the approval
+choice, the Git author and the Pipeline actor label in one question (`fieldsAtOnce` lists every field).
+Where `git config` already holds a name or an email, the form carries it as `proposed` (with
+`requiresConfirmation: true`): show it, use it only after the human confirms or corrects it, and
+never fill the actor label yourself. Before the form, one writability probe runs; its stop is the
+outcome `writability-required` with the cause per path and the repair for your runner (Codex: the
+escalated rerun the consent covers; Claude and Antigravity: the permission fix). Nothing is asked
+until that stop is repaired, so no answer is lost to a later EPERM.
+
 **Before this consent exists:** never create a deliverable file — reading,
 explaining, answering are fine, artifacts are not, even in the turn you say
 you will wait for a yes. This holds only while the question is open (asked,
@@ -86,24 +95,27 @@ printed (it is the ordinary onboarding start), relay `reopen.consentQuestion`
 again as the only question, and record the yes with `reopen.consentRecordAction`;
 never offer or repeat it yourself.
 
-## Required tools: install together, or record a deferral
+## Required tools: the onboarding waits until each one is ready
 
 `docs/toolchain.md` of the plugin (generated from `lib/toolchain-registry.mjs`)
 lists every tool the Pipeline needs. After the consent is recorded, and at a
 later start while one is still open, read the `scanner-*` findings of
 `environmentReadiness` whose `repair.toolClass` is `required` (and
-`signing-toolchain` on the machine where the PO signs). For each open one that
-is not `repair.deferred`, show the human the tool, its purpose and the route for
-their platform from the section `repair.installDoc` names, and ask once: install
-now, or later. **Install now:** the human runs the route in their own terminal
-(in Claude with the `!` prefix); you never run an installer and never use `sudo`.
-Then rerun the readiness report. **Later:** run
-`node <plugin-root>/scripts/toolchain-defer.mjs --tool <id> --answer "<their answer, word for word>"`
-and tell them what stays blocked: a project calibrated critical refuses the
-missing scanner at plan approval and at the close. A deferral is never a pass,
-so a deferred finding is not asked about again but stays named. A finding of
-status `unknown` (the check could not look, for example from a sandbox) is no
-reason to install anything: rerun the report in the human's own terminal.
+`signing-toolchain` on the machine where the PO signs). In a new project the
+onboarding driver carries each open required scanner as a `requiredTool` ask of
+its first round, and where its own result would be `ready` it returns the
+outcome `required-tools-missing` instead: the onboarding is not finished while
+a required tool is open. Show the human each tool, its purpose and the step
+`summary` names (verbatim: an untrusted location says "trust this directory",
+never "install") with the route of the section `installDoc` names. The human
+carries the step out in their own terminal (in Claude with the `!` prefix); you
+never run an installer, never use `sudo` and never write the trusted-roots file.
+Then rerun the same driver command: the step disappears once the tool is ready.
+There is no "later" answer: a deferral recorded on this machine with
+`toolchain-defer.mjs` does not lift this stop. osv-scanner counts only where the
+project carries a dependency file (a lockfile or manifest). A finding of status
+`unknown` (the check could not look, for example from a sandbox) is no reason to
+install anything: rerun the report in the human's own terminal.
 
 ## Host boundary and copy commands for a human
 
@@ -131,6 +143,9 @@ For Codex, ask for ONE covered-actions grant for the
 host-owned Pipeline scripts (the `node <plugin-root>/scripts/...` commands
 the preflight and the briefing name) instead of escalating each call: a run
 with one escalation per script call has needed more than 100 escalated calls.
+The recorded onboarding consent names the Goldfish dispatch `prepare` and the host-commit wait as covered; when you
+ask for that grant, quote the consent record path and that step, and a sandbox stop
+`registry-lock-create-failed: EROFS` is repaired by rerunning the same command escalated.
 The grant is a way to ask once for actions the briefing already authorizes;
 it grants no new authority, widens no write scope and never covers a command
 the briefing or a guard does not already admit. A sandbox EPERM or EACCES on a
@@ -245,6 +260,15 @@ then checks the folder in the first question round. When its rights are still
 inherited from above the repository, `pendingAsks` carries a
 `windowsPrivateStateRights` step with the commands. Show it with the other
 questions. The human runs it, the agent never does.
+
+## Claude on Windows without a Bash tool
+
+Claude Code offers only the PowerShell tool when it does not detect Git Bash, and the PowerShell lane admits only read-only git and a few read-only
+Pipeline verbs: design work started there ends at the first commit. A Claude PowerShell call on Windows before the start is ready is therefore refused
+with `GUARD-CLAUDE-BASH-TOOL-MISSING` (a session that has a Bash tool sends the same command through it). A session with no Bash tool stops at the
+start: add `"env": { "CLAUDE_CODE_GIT_BASH_PATH": "<path of bash.exe>" }` to the Claude settings (the refusal prints the line with the bash.exe it found
+next to the git on PATH or in the default Git for Windows install, backslashes escaped), start a new Claude session, and run the start again. A valid
+`CLAUDE_CODE_GIT_BASH_PATH` means Claude Code has its Bash tool and nothing is stopped.
 
 ## Antigravity restart after the repository was created
 

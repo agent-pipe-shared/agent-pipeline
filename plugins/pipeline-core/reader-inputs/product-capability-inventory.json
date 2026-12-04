@@ -1,8 +1,8 @@
 {
   "schema": "pipeline.product-capability-inventory.v3",
   "sourceBaseline": {
-    "commit": "dbd69067f2cd0076b4fffaffe50ec3337c1fc9a5",
-    "tree": "1c8ddf50036af94bc83c46d50129606f8c18bf3b"
+    "commit": "0c634c3c326cb6e86209cd2a824304e006834397",
+    "tree": "1f10a86a878bcadeb403ef9f4a140dfaeac15e4f"
   },
   "criticReview": {
     "status": "required-before-publication",
@@ -804,6 +804,7 @@
         "verify-phase:harness/scripts/verify.mjs:pin-bounded-reader-terminal-binding-tests",
         "verify-phase:harness/scripts/verify.mjs:pin-brownfield-implementation-entry-demands-a-greenfield-design-block-tests",
         "verify-phase:harness/scripts/verify.mjs:pin-budget-checkpoint-fires-below-the-briefed-cap-tests",
+        "verify-phase:harness/scripts/verify.mjs:pin-c75-af-wait-order-adr-decisions-and-status-line-eta-tests",
         "verify-phase:harness/scripts/verify.mjs:pin-capability-inventory-checker-is-red-at-head-tests",
         "verify-phase:harness/scripts/verify.mjs:pin-capture-evidence-does-not-normalize-windows-npm-launch-tests",
         "verify-phase:harness/scripts/verify.mjs:pin-catalogue-admit-prescribed-lifecycle-verbs-tests",
@@ -2525,7 +2526,8 @@
         "verify-phase:harness/scripts/verify.mjs:governance-replay-view-tests",
         "verify-phase:harness/scripts/verify.mjs:governance-replay-viewer-tests",
         "verify-phase:harness/scripts/verify.mjs:human-approval-trace-command-tests",
-        "verify-phase:harness/scripts/verify.mjs:human-approval-trace-tests"
+        "verify-phase:harness/scripts/verify.mjs:human-approval-trace-tests",
+        "verify-phase:harness/scripts/verify.mjs:run-audit-manifest-tests"
       ],
       "runners": [
         "host-only"

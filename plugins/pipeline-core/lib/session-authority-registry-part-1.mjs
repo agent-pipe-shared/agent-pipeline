@@ -10,7 +10,7 @@ import { hostname } from "node:os";
 import { canonical } from "./po-approval-proof.mjs";
 import { observeLinuxProcess } from "./native-platform-process-observer.mjs";
 import { observeWindowsProcessIdentity } from "./windows-process-identity.mjs";
-import { assertAdmissionDeadline } from "./admission-deadline.mjs";
+import { assertAdmissionDeadline, noteRegistryClosure } from "./admission-deadline.mjs";
 import { createSourceDigestMemo, defaultSourceDigestMemoFile, sourceIdentity } from "./source-digest-memo.mjs";
 import { inspectSignedDescriptorCustodyRepository, withCustodyTopologyScope } from "./worktree-lifecycle.mjs";
 import * as onboarding from "./onboarding-continuity.mjs";
@@ -77,6 +77,7 @@ function publicationImage(repo,path){
 }
 
 export function publish(repo,path,value,expected=null){
+  dropClosureMemo();
   const held=publicationScope.getStore();
   const originalBoundary=boundaryContext.getStore();
   if(held&&(!equal(repo,held.repo)||held.closed||!originalBoundary||!boundaryBrands.has(originalBoundary.token)))fail('SDC-AUTHORITY-UNAVAILABLE','publication-capture-boundary');
@@ -110,9 +111,9 @@ const FS_TRANSIENT=new Set(['EPERM','EBUSY','EACCES']);
 
 const renameFile=(from,to)=>(testSeam.rename??renameSync)(from,to);
 
-const unlinkFile=path=>(testSeam.unlink??unlinkSync)(path);
+const unlinkFile=path=>{dropClosureMemo();return (testSeam.unlink??unlinkSync)(path);};
 
-export function moveFile(from,to){for(let attempt=0;;attempt+=1){try{return renameFile(from,to);}catch(error){if(attempt>=4||!FS_TRANSIENT.has(error?.code))throw error;lockSleep(25*(attempt+1));}}}
+export function moveFile(from,to){dropClosureMemo();for(let attempt=0;;attempt+=1){try{return renameFile(from,to);}catch(error){if(attempt>=4||!FS_TRANSIENT.has(error?.code))throw error;lockSleep(25*(attempt+1));}}}
 
 export const SHA=/^[a-f0-9]{64}$/, ID=/^[A-Za-z0-9][A-Za-z0-9._-]{2,79}$/;
 
@@ -473,7 +474,7 @@ export function acquireRegistryLock(repo,lockSchema,heldReason){
     catch(error){
       discardHelperTemps(repo,LOCK_PATH,bytes);
       // C74 W2-A: a create error that is not an existing lock (read-only or sandboxed file system) is not a held lock: name the real cause.
-      if(!isWin()&&error?.code!=='EEXIST')fail('SDC-AUTHORITY-UNAVAILABLE',`registry-lock-create-failed: ${String(error?.code??'unknown').replace(/[^A-Z0-9_]/g,'?').slice(0,20)} (no lock is held; the file system refused creating the registry lock, so waiting or healing does not help: check that the repository's .git directory is writable)`);
+      if(!isWin()&&error?.code!=='EEXIST')fail('SDC-AUTHORITY-UNAVAILABLE',`registry-lock-create-failed: ${String(error?.code??'unknown').replace(/[^A-Z0-9_]/g,'?').slice(0,20)} (no lock is held; the file system refused creating the registry lock, so waiting or healing does not help: check that the repository's .git directory is writable; in a sandboxed Codex run rerun the same command escalated, which the onboarding consent covers)`);
       if(retired>=2||races>=64)fail('SDC-LOCK-HELD',heldReason);
       const observed=observeLock(repo),waitedMs=Date.now()-started;
       if(observed.status==='absent'){races+=1;continue;}
@@ -772,7 +773,47 @@ export function statListedRegistryEntry(repo,child,lstat=lstatSync){
   catch(error){if(error?.code==='ENOENT'&&child===`${ROOT}/registry.lock`)return null;throw error;}
 }
 
-function registryClosure(repo,state){const known=new Set([cataloguePath]);for(const row of state.rows){known.add(row.record.ref.path.slice(5));for(const m of row.members){known.add(m.ref.path.slice(5));if(m.release)known.add(m.release.ref.path.slice(5));}for(const c of row.certificates)known.add(c.ref.path.slice(5));}let count=0,total=0;function walk(path,depth){if(depth>6)fail('SDC-AUTHORITY-UNAVAILABLE','registry-depth-bound');const abs=safePath(repo,path);owned(lstatSync(abs),true,abs);for(const name of readdirSync(abs).sort()){assertAdmissionDeadline();const child=`${path}/${name}`,s=statListedRegistryEntry(repo,child);if(s===null)continue;if(++count>4096)fail('SDC-AUTHORITY-UNAVAILABLE','registry-entry-bound');if(s.isDirectory()){walk(child,depth+1);continue;}if(isWin()){const native=safePath(repo,child);if(!hasNativeWitness(native))owned(s,false,native);}else owned(s,false,null);total+=s.size;if(total>16777216)fail('SDC-AUTHORITY-UNAVAILABLE','registry-total-bound');if(known.has(child))continue;if(child===`${ROOT}/registry.lock`){const active=boundaryContext.getStore();if(!active||!equal(active.repository,repo))fail('SDC-LOCK-HELD','registry-lock-held');continue;}const read=readRecord(repo,child);if(read.value.schema===schema('release')){const row=state.rows.find(r=>r.participant.producerId===read.value.producerId);const member=row?.members.find(m=>m.value.memberId===read.value.memberId&&m.value.memberGeneration===read.value.memberGeneration);if(!member||member.value.phase!=='terminal-observed'||child!==releasePath(member.value))fail('SDC-AUTHORITY-CAS','unindexed-release');validateRelease(read.value,repo,member.value,row.participant);if(read.value.memberPreimageSha256!==member.ref.sha256)fail('SDC-AUTHORITY-CAS','release-prefix-preimage');continue;}if(read.value.schema===schema('target-certificate')){const c=read.value,row=state.rows.find(r=>r.participant.producerId===c.producerId),current=row?.certificates.find(p=>equal(p.value.target,c.target));exact(c,['schema','repositorySha256','producerId','participantSetSha256','sourceSha256','target','targetGeneration','memberRefs','releaseRefs','scopeFacts','projectionSha256'],'historical-certificate');sameRepository(c,repo);target(c.target);generation(c.targetGeneration);if(!current||c.targetGeneration>=current.value.targetGeneration||child!==certificatePath(c.producerId,c.target,c.targetGeneration))fail('SDC-AUTHORITY-CAS','unindexed-certificate');const {schema:ignored,repositorySha256:ignoredRepo,targetGeneration:ignoredGeneration,projectionSha256,...projected}=c;if(digest(projected)!==projectionSha256)fail('SDC-AUTHORITY-CAS','historical-certificate-digest');continue;}const printable=value=>String(value).replace(/[^\x20-\x7e]/g,'?').slice(0,100);fail('SDC-AUTHORITY-UNAVAILABLE',`unknown-registry-entry: ${printable(child.slice(ROOT.length+1))} (schema ${typeof read.value?.schema==='string'?printable(read.value.schema):'none'})`);}}walk(ROOT,0);}
+/**
+ * C75 AL (Claude 070_15 V7): the closure walk below checks every entry of the registry tree (owner, private path, bounds, unknown entries, the
+ * unindexed historical records) and one admission reads the state several times inside ONE boundary. The result is therefore memoized on the
+ * boundary's own data (never across boundaries or processes, never on disk) under a key that binds everything the walk proves: the repository,
+ * what the rows index (producer, member, release and certificate refs with their digests) and the identity of every walked directory and entry
+ * (dev, ino, mode, nlink, uid, size, mtime and ctime in nanoseconds, plus the sorted names). It is computed with lstat and readdir only; no
+ * native observation, so a hit costs no helper start. The first walk, a walk after any key change and every refused walk run the full walk below
+ * unchanged; a write through publish, moveFile or unlinkFile drops the memo. A key that cannot be computed (a bound, an unreadable entry) is no
+ * key: the full walk runs and raises its own refusal.
+ */
+function dropClosureMemo(){const active=boundaryContext.getStore();if(active)active.closureMemo=undefined;}
+
+function registryClosureKey(repo,state){
+  try{
+    const lines=[repoDigest(repo)],facts=s=>[s.dev,s.ino,s.mode,s.nlink,s.uid,s.size,s.mtimeNs,s.ctimeNs].join(':');let count=0;
+    for(const row of state.rows)lines.push(digest({participant:row.participant,record:row.record.ref,members:row.members.map(m=>[m.ref,m.release?m.release.ref:null]),certificates:row.certificates.map(c=>c.ref)}));
+    function scan(path,abs,depth){
+      if(depth>6)throw new Error('depth');
+      lines.push(`d ${path} ${facts(lstatSync(abs,{bigint:true}))}`);
+      for(const name of readdirSync(abs).sort()){
+        const child=`${path}/${name}`,at=resolve(abs,name);let s;
+        try{s=lstatSync(at,{bigint:true});}catch(error){if(error?.code==='ENOENT'){lines.push(`g ${child}`);continue;}throw error;}
+        if(++count>4096)throw new Error('entries');
+        if(s.isDirectory())scan(child,at,depth+1);else lines.push(`f ${child} ${facts(s)}`);
+      }
+    }
+    scan(ROOT,safePath(repo,ROOT),0);
+    return hash(lines.join('\n'));
+  }catch{return null;}
+}
+
+function registryClosure(repo,state){
+  const active=boundaryContext.getStore(),scope=active&&boundaryBrands.has(active.token)&&equal(active.repository,repo)?active:undefined,key=scope?registryClosureKey(repo,state):null;
+  if(key!==null&&scope.closureMemo===key){noteRegistryClosure('memo-hit');return;}
+  if(scope)scope.closureMemo=undefined;
+  noteRegistryClosure('walk');
+  registryClosureWalk(repo,state);
+  if(key!==null)scope.closureMemo=key;
+}
+
+function registryClosureWalk(repo,state){const known=new Set([cataloguePath]);for(const row of state.rows){known.add(row.record.ref.path.slice(5));for(const m of row.members){known.add(m.ref.path.slice(5));if(m.release)known.add(m.release.ref.path.slice(5));}for(const c of row.certificates)known.add(c.ref.path.slice(5));}let count=0,total=0;function walk(path,depth){if(depth>6)fail('SDC-AUTHORITY-UNAVAILABLE','registry-depth-bound');const abs=safePath(repo,path);owned(lstatSync(abs),true,abs);for(const name of readdirSync(abs).sort()){assertAdmissionDeadline();const child=`${path}/${name}`,s=statListedRegistryEntry(repo,child);if(s===null)continue;if(++count>4096)fail('SDC-AUTHORITY-UNAVAILABLE','registry-entry-bound');if(s.isDirectory()){walk(child,depth+1);continue;}if(isWin()){const native=safePath(repo,child);if(!hasNativeWitness(native))owned(s,false,native);}else owned(s,false,null);total+=s.size;if(total>16777216)fail('SDC-AUTHORITY-UNAVAILABLE','registry-total-bound');if(known.has(child))continue;if(child===`${ROOT}/registry.lock`){const active=boundaryContext.getStore();if(!active||!equal(active.repository,repo))fail('SDC-LOCK-HELD','registry-lock-held');continue;}const read=readRecord(repo,child);if(read.value.schema===schema('release')){const row=state.rows.find(r=>r.participant.producerId===read.value.producerId);const member=row?.members.find(m=>m.value.memberId===read.value.memberId&&m.value.memberGeneration===read.value.memberGeneration);if(!member||member.value.phase!=='terminal-observed'||child!==releasePath(member.value))fail('SDC-AUTHORITY-CAS','unindexed-release');validateRelease(read.value,repo,member.value,row.participant);if(read.value.memberPreimageSha256!==member.ref.sha256)fail('SDC-AUTHORITY-CAS','release-prefix-preimage');continue;}if(read.value.schema===schema('target-certificate')){const c=read.value,row=state.rows.find(r=>r.participant.producerId===c.producerId),current=row?.certificates.find(p=>equal(p.value.target,c.target));exact(c,['schema','repositorySha256','producerId','participantSetSha256','sourceSha256','target','targetGeneration','memberRefs','releaseRefs','scopeFacts','projectionSha256'],'historical-certificate');sameRepository(c,repo);target(c.target);generation(c.targetGeneration);if(!current||c.targetGeneration>=current.value.targetGeneration||child!==certificatePath(c.producerId,c.target,c.targetGeneration))fail('SDC-AUTHORITY-CAS','unindexed-certificate');const {schema:ignored,repositorySha256:ignoredRepo,targetGeneration:ignoredGeneration,projectionSha256,...projected}=c;if(digest(projected)!==projectionSha256)fail('SDC-AUTHORITY-CAS','historical-certificate-digest');continue;}const printable=value=>String(value).replace(/[^\x20-\x7e]/g,'?').slice(0,100);fail('SDC-AUTHORITY-UNAVAILABLE',`unknown-registry-entry: ${printable(child.slice(ROOT.length+1))} (schema ${typeof read.value?.schema==='string'?printable(read.value.schema):'none'})`);}}walk(ROOT,0);}
 
 function stateReadOnce(repo,ports,{reconcile=true}={}){const catalogue=readRecord(repo,cataloguePath);closedCatalogue(catalogue.value,repo,ports);const rows=ports.map((pair,i)=>{const entry=catalogue.value.producers[i];exact(entry,['producerId','producerRef','producerGeneration'],'producer-index');if(entry.producerId!==pair.participant.producerId)fail('SDC-AUTHORITY-CAS','producer-index-order');const record=readRef(repo,entry.producerRef);const p=record.value;exact(p,['schema','repositorySha256','producerId','generation','participantSetSha256','sourceSha256','baseline','members','targetCertificates','lastTransitionSha256'],'producer');sameRepository(p,repo);generation(p.generation);sha(p.lastTransitionSha256);if(p.schema!==schema('producer')||p.producerId!==entry.producerId||p.generation!==entry.producerGeneration||p.participantSetSha256!==catalogue.value.participantSetSha256||p.sourceSha256!==pair.participant.sourceSha256||entry.producerRef.path!==`.git/${producerPath(p.producerId)}`)fail('SDC-AUTHORITY-CAS','producer-source-binding');memberships(p.baseline,pair.participant);if(!Array.isArray(p.members)||!Array.isArray(p.targetCertificates)||p.members.length>4096||p.targetCertificates.length>4096)fail('SDC-AUTHORITY-UNAVAILABLE','producer-record-bound');const members=p.members.map(e=>{exact(e,['memberId','memberGeneration','memberRef'],'member-index');const loaded=readRef(repo,e.memberRef);const m=validateMember(loaded.value,repo,pair.participant);if(m.memberId!==e.memberId||m.memberGeneration!==e.memberGeneration||e.memberRef.path!==`.git/${memberPath(m)}`)fail('SDC-AUTHORITY-CAS','member-index-binding');const release=m.releaseRef?readRef(repo,m.releaseRef):null;if(release)validateRelease(release.value,repo,m,pair.participant);return {...loaded,release};});if(new Set(members.map(m=>`${m.value.memberId}/${m.value.memberGeneration}`)).size!==members.length)fail('SDC-AUTHORITY-CAS','duplicate-member');const certificates=p.targetCertificates.map(e=>{exact(e,['target','targetGeneration','certificateRef'],'certificate-index');target(e.target);generation(e.targetGeneration);const loaded=readRef(repo,e.certificateRef),c=loaded.value;exact(c,['schema','repositorySha256','producerId','participantSetSha256','sourceSha256','target','targetGeneration','memberRefs','releaseRefs','scopeFacts','projectionSha256'],'target-certificate');sameRepository(c,repo);if(c.schema!==schema('target-certificate')||c.producerId!==p.producerId||!equal(c.target,e.target)||c.targetGeneration!==e.targetGeneration||c.participantSetSha256!==p.participantSetSha256||c.sourceSha256!==p.sourceSha256||e.certificateRef.path!==`.git/${certificatePath(p.producerId,c.target,c.targetGeneration)}`)fail('SDC-AUTHORITY-CAS','certificate-binding');for(const refs of [c.memberRefs,c.releaseRefs]){if(!Array.isArray(refs))fail('SDC-AUTHORITY-CAS','certificate-refs');refs.forEach(ref);}sourceFacts(c.scopeFacts,pair.participant.namespaceIds);const {schema:ignored,repositorySha256:ignoredRepo,targetGeneration:ignoredGen,projectionSha256,...projection}=c;if(c.projectionSha256!==digest(projection))fail('SDC-AUTHORITY-CAS','certificate-projection');return loaded;});const row={...pair,record,members,certificates};if(reconcile){let reconciled;try{reconciled=pair.port.reconcile({producerRecord:freeze(p),memberRecords:freeze(members.map(m=>m.value)),releaseRecords:freeze(members.filter(m=>m.release).map(m=>m.release.value))});}catch(error){if(error&&typeof error==='object'&&typeof error.repair!=='string')error.repair=driftRepair(repo,p.producerId,members,/drift/u.test(String(error.reason??''))?null:String(error.reason??error.message??'').slice(0,120));throw error;}const current=memberships(reconciled,pair.participant);if(!equal(current,p.baseline))driftFault(repo,p.producerId,members);}return row;});const state={catalogue,rows};registryClosure(repo,state);return state;}
 

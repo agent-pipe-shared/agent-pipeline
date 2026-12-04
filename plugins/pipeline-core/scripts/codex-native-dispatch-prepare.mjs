@@ -40,10 +40,12 @@ import { CODEX_POINTER_RECORD_SUBDIRS, loadReferencedBriefing, renderCodexPointe
 import { NATIVE_GOLDFISH_CODEX_PREPARED_START_BINDING_TTL_MS, findUnclaimedCodexPending, nativeGoldfishHostStateInternals } from "../lib/native-goldfish-host-state.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { hostCommitWaitCommand } from "../lib/native-goldfish-stop-outcome.mjs";
+import { coverOnboardingOutput } from "../lib/onboarding-consent-scope.mjs";
 import { recordSplitWaveLaunches } from "../lib/parallel-wave-gate.mjs";
 
 export const CODEX_PREPARE_SCHEMA = "pipeline.codex-native-dispatch-prepare.v1";
 const GUARD = fileURLToPath(new URL("../hooks/guard-dispatch.mjs", import.meta.url));
+const WAIT_SCRIPT = fileURLToPath(new URL("./wait-host-commit.mjs", import.meta.url));
 const BRIEFING_FILE = /^scratch\/[A-Za-z0-9][A-Za-z0-9._/-]{0,200}\.md$/u;
 const MAX_BRIEFING_BYTES = 1024 * 1024;
 // The guard's own admission budget is 300 s (guard-dispatch ADMISSION_BUDGET_MS); the child gets a little more.
@@ -175,14 +177,19 @@ export function prepareCodexNativeDispatch({ root, briefing, env = process.env, 
   const spawnCall = parsed.ok && typeof parsed.binding.model === "string" && typeof parsed.binding.effort === "string"
     ? `spawn_agent(agent_type=${JSON.stringify(agentType)}, model=${JSON.stringify(parsed.binding.model)}, reasoning_effort=${JSON.stringify(parsed.binding.effort)}, fork_turns="none", message=${pointer ? JSON.stringify(pointerMessage) : `<the exact text of ${briefing}, which is spawn_agent.message of this answer>`})` : null;
   // C73 G7c (G1 follow-up): Codex has no PostToolUse hook that could print it after the spawn, so the prepare answer carries the exact wait command (`after` = this preparation).
-  const waitCommand = dispatchId === null ? null : hostCommitWaitCommand({ root: physicalRoot, dispatchId, after: new Date().toISOString() });
-  return { schema: CODEX_PREPARE_SCHEMA, status: "prepared", dispatchId, preparedToken, bindWindowSeconds, briefingDelivery, ...(spawnCall === null ? {} : { spawnCall }), ...(waitCommand === null ? {} : { hostCommitWaitCommand: waitCommand }),...(briefingDelivery === "full-text" && !byReference ? { briefingDeliveryNote: FULL_TEXT_NOTE } : {}), briefingSha256,
+  const waitAfter = new Date().toISOString();
+  const waitCommand = dispatchId === null ? null : hostCommitWaitCommand({ root: physicalRoot, dispatchId, after: waitAfter });
+  // C75 M1 (T-C9 follow-up): the same wait as a command action, so the recorded onboarding consent (step dispatch-prepare) covers it at the output edge below and prints its
+  // escalation justification; the plain string above stays for every reader of it. Without a recorded yes the answer is returned unchanged.
+  const waitAction = waitCommand === null ? null : { kind: "command", executable: "node", argv: [WAIT_SCRIPT, "--root", physicalRoot, "--dispatch", dispatchId, "--after", waitAfter], mutation: false, requiresConfirmation: true };
+  const prepared = { schema: CODEX_PREPARE_SCHEMA, status: "prepared", dispatchId, preparedToken, bindWindowSeconds, briefingDelivery, ...(spawnCall === null ? {} : { spawnCall }), ...(waitCommand === null ? {} : { hostCommitWaitCommand: waitCommand, hostCommitWaitAction: waitAction }),...(briefingDelivery === "full-text" && !byReference ? { briefingDeliveryNote: FULL_TEXT_NOTE } : {}), briefingSha256,
     // C66 TA1 (T8): like the Critic path, the child starts from its briefing alone and never inherits the parent's history.
     spawn_agent: { agent_type: agentType, message: pointer ? pointerMessage : text, fork_turns: "none" },
     waitContract: { minTimeoutMs: 240_000, maxIdleProbesWhileWorkerRunning: 2 },
     ...(warnings.length > 0 ? { warnings } : {}),
     next: `Call spawn_agent now with exactly spawn_agent.agent_type and spawn_agent.message (${pointer ? `the pointer to the verified briefing file ${briefing}, which must stay unchanged until the child has stopped; the SubagentStop hook refuses the host commit of a changed file` : "the verified briefing bytes"})${spawnCall === null ? "" : ", and the model and reasoning_effort that spawnCall names (the briefing's own binding)"} within ${bindWindowSeconds} seconds of this preparation; the SubagentStart hook binds the started child to the prepared state and the SubagentStop hook host-commits its work. After spawning, call wait_agent with timeout_ms >= 240000 (4 minutes) and do NOT busy-poll git status/cat/rg while the worker is running (>2 passive probes are blocked with GUARD-ORCHESTRATOR-BUSY-POLL). If the window passes first, run prepare again (it reuses the prepared state while the window is open).${waitCommand === null ? "" : " When the child has stopped, run hostCommitWaitCommand (it waits for the host commit and prints its result)."}`,
     modelCalls: 0 };
+  return coverOnboardingOutput(prepared, { rootDir: physicalRoot });
 }
 
 function argvRequest(argv) {

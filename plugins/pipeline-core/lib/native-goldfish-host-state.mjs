@@ -28,11 +28,11 @@ import { fileURLToPath } from "node:url";
 import { ID, MAINTENANCE_RED_CHECK_SCRIPT, NATIVE_GOLDFISH_CONFIGURED_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_ITEM_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_SUBAGENT_STOP_COMPLETION_ROUTE, QUEUE_ROW_RETAINED_NOTICE, SHA, SLICE_QUEUE_SCRIPT, admissionDeadlineWindows, admissionMemos, cancelClassArg, cancelClassTeaching, changedItemDependencies, codexBindWindowMs, configuredNativeCodexRoute, continuationPredecessorRefusal, createNativeGoldfishAuthorityProducerPort, deliveryBinding, digest, effectiveNativePendingState, exact, fail, findUnclaimedCodexPending, git, heldDependencyReason, itemNotReadyReason, key, nativeAuthorityOperations, nativeAuthorityOwner, nativeAuthorityScan, nativeConcurrentAuthorities, nativeItemTerminals, nativeStopTimeBudgetFault, nativeStopWaitBudgetMs, recoverNativeAuthorityOperation, resolveGovernedItemQueue, restoreWrittenQueueRows, retainedIntegratedAside, retryWhileSessionAuthorityLockHeld, safeCorrelation, safeRunner, toolFields, validItemCheckpoint, writeExclusive } from "./native-goldfish-host-state-part-1.mjs";
 import { NATIVE_BOUNDARY_REBIND_LIMIT, NATIVE_INTEGRATION_RETRY_BUDGET_MS, REPAIR_SCRIPT, candidateAdvancedDisjointly, createAdmissionCheckpoint, governedCheckHandles, itemCheckSnapshot, lockHeldStartRepair, memoPerAdmission, mintNativeConcurrentAuthority, nativeAuthorityScanCurrent, nativeBoundaryRounds, nativeItemQualifications, orderAndCoverAdmittedSlice, ownerFault, queueMovedBySiblingOnly, readNativeIntegratedSlices, readOrchestratorCommitIntegratedSlices, readSettledItemSliceIds, reservationFault, rollbackOwnQueueRow, scanOrchestratorCommitIntegration, sessionAuthorityRegistryAbsent, staleApprovalRepair, withCurrentRepositoryBoundary, writeGovernedQueue } from "./native-goldfish-host-state-part-2.mjs";
 import { lostReleaseHooks } from "./native-goldfish-stop-outcome.mjs";
-import { inFlightSiblingOwningPath, inspectGovernedItemDeliveryChecks, integrationRefusalRetryClass, retireIntegratedNativePending } from "./native-goldfish-host-state-part-3.mjs";
+import { DERIVED_DELIVERY_LABEL, deriveCommitIntegratedSlices, inFlightSiblingOwningPath, inspectGovernedItemDeliveryChecks, integrationRefusalRetryClass, retireIntegratedNativePending } from "./native-goldfish-host-state-part-3.mjs";
 
 export { HOST_STOP_RESERVE_MS, NATIVE_GOLDFISH_CODEX_PREPARED_START_BINDING_TTL_MS, NATIVE_GOLDFISH_CODEX_START_BINDING_TTL_MS, NATIVE_GOLDFISH_CONFIGURED_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_ITEM_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_PREPARE_FAILURE_SCHEMA, NATIVE_GOLDFISH_STOP_LOCK_WAIT_MS, NATIVE_GOLDFISH_STOP_WAIT_CEILING_MS, NATIVE_GOLDFISH_SUBAGENT_STOP_COMPLETION_ROUTE, NATIVE_TERMINAL_SIBLING_RACES, admissionDeadlineWindows, bindNativeCodexStart, continuationPredecessorRefusal, declaredStopTimeoutMs, createNativeGoldfishAuthorityProducerPort, findUnclaimedCodexPending, heldDependencyReason, hostCommitLanded, nativeGoldfishHostStateInternals, nativePendingBindingSha256, nativeStopWaitBudgetMs, readNativeGoldfishPrepareFailure, recordNativeGoldfishPrepareFailure, resolveGovernedItemQueue, restoreWrittenQueueRows, retryWhileSessionAuthorityLockHeld, sessionAuthorityLockFacts, withNativeStopReadMemo } from "./native-goldfish-host-state-part-1.mjs";
 export { NATIVE_INTEGRATION_RETRY_BUDGET_MS, candidateAdvancedDisjointly, createAdmissionCheckpoint, importGovernedHandoverQueue, inspectNativeGoldfishItemDelivery, inspectNativeMemberRecords, inspectSourceOwnedNativeConcurrentAuthority, inspectSourceOwnedNativeConfiguredObservation, inspectSourceOwnedNativeConfiguredRoute, isOwnedNativeGoldfishAuthorityProducerPort, itemDeliveryUnobservedLine, itemReservationRepair, memoPerAdmission, nativeBoundaryRounds, orderAndCoverAdmittedSlice, prepareNativeGoldfishAuthorityTerminal, readNativeCodexPending, readNativeGoldfishPending, readNativeIntegratedSlices, readNativeReleasedItemReservations, readNativeReservedItemScopes, readOrchestratorCommitIntegratedSlices, readSettledItemSliceIds, sessionAuthorityRegistryAbsent, settledItemSlices, staleApprovalRepair, withSourceOwnedNativeConcurrentCommit } from "./native-goldfish-host-state-part-2.mjs";
-export { NATIVE_INTEGRATION_RACE_REFUSALS, amendNativeGoldfishItemWriteScope, cancelUnstartedGovernedItemSlice, inFlightSiblingOwningPath, inspectGovernedItemDeliveryChecks, integrationRefusalRetryClass } from "./native-goldfish-host-state-part-3.mjs";
+export { DERIVED_DELIVERY_LABEL, NATIVE_INTEGRATION_RACE_REFUSALS, amendNativeGoldfishItemWriteScope, cancelUnstartedGovernedItemSlice, inFlightSiblingOwningPath, inspectGovernedItemDeliveryChecks, integrationRefusalRetryClass } from "./native-goldfish-host-state-part-3.mjs";
 
 // Names each held dependency with the cause that actually holds it (Critic F1): only a deliverable,
 // non-cancelled slice can be released by a "Dispatch: <slice> (goldfish)" commit.
@@ -47,8 +47,11 @@ export function heldDependencyRepair() {
 }
 
 // The held-dependency refusal, spelled once for the queue preparation, the launch admission and the read-only check; `queueNotWritten` is the sentence the preparation adds when it refuses before it publishes a row.
-function heldDependencyRefusal(held, slices, { queueNotWritten = false } = {}) {
-  return { ...fail("NGHS-ITEM-INTEGRATION-DEPENDENCY-HELD"), reason: `${heldDependencyReason(held, slices)}${queueNotWritten ? "; the queue was not written" : ""}`, repair: heldDependencyRepair() };
+// C75 I (T-S7): `readiness.registryFault` is set when the readiness was derived from commits because the registry could not be read; a dependency still held then also names that registry repair.
+function heldDependencyRefusal(held, slices, { queueNotWritten = false, readiness = null } = {}) {
+  const registry = readiness?.registryFault;
+  return { ...fail("NGHS-ITEM-INTEGRATION-DEPENDENCY-HELD"), reason: `${heldDependencyReason(held, slices)}${queueNotWritten ? "; the queue was not written" : ""}${registry ? "; the session registry could not be read, and these dependencies were not proven from commits" : ""}`,
+    repair: registry ? `${heldDependencyRepair()}. The session registry could not be read (${String(registry.code)}); to read it again: ${registry.repair}` : heldDependencyRepair() };
 }
 
 /**
@@ -64,7 +67,7 @@ function governedItemAdmissionRefusal({ named, slices, binding, observeReadiness
     const readiness = observeReadiness();
     if (readiness.status === "observed") {
       const held = item.dependsOn.filter(id => !readiness.integrated.includes(id));
-      if (held.length > 0) return { refusal: heldDependencyRefusal(held, slices, { queueNotWritten }) };
+      if (held.length > 0) return { refusal: heldDependencyRefusal(held, slices, { queueNotWritten, readiness }) };
     } else if (unobserved === "refuse") return { refusal: integrationReadinessRefusal(readiness) };
   }
   if (item.delivery.baseCommit !== binding.candidateCommit) return { refusal: fail("NGHS-ITEM-BASE-MISMATCH") };
@@ -583,7 +586,7 @@ export function prepareGovernedItemQueue({root,itemDelivery,candidate,writeScope
       const dependsOn=raw.slices.find(row=>row.id===itemDelivery.sliceId).dependsOn??[];
       const readiness=dependsOn.length?observeGovernedItemIntegrationReadiness({root:physical}):null;
       const held=readiness?.status==='observed'?dependsOn.filter(id=>!readiness.integrated.includes(id)):[];
-      if(held.length>0){const refusal=heldDependencyRefusal(held,raw.slices,{queueNotWritten:true});return {status:'refused',code:refusal.code,reason:refusal.reason,repair:refusal.repair};}
+      if(held.length>0){const refusal=heldDependencyRefusal(held,raw.slices,{queueNotWritten:true,readiness});return {status:'refused',code:refusal.code,reason:refusal.reason,repair:refusal.repair};}
       // Approval, requester, candidate and preimage are checked again immediately
       // before publishing a fresh inode. Existing linked bytes remain unchanged.
       const after=observeCurrentPlanApprovalForCalibration({rootDir:physical});
@@ -836,15 +839,24 @@ export function observeGovernedItemIntegrationReadiness({root,admissionDeadline=
     const repository=inspectSignedDescriptorCustodyRepository(root);
     // PF-41: a repository whose session-authority registry was never created holds no native
     // integration record, so commit evidence alone decides; every other registry fault still refuses.
-    let native,nativeRegistry='read';
+    let native,nativeRegistry='read',registryFault=null;
     // C19I-W236: the admission's readiness read waits for a sibling launch's registry lock within the admission deadline (only a lock met before the read ran is retried).
     // C71-Q: the read-only pre-dispatch check (`lockFree`) reads the registry through the lock-free read scope and takes no lock.
     try{native=lockFree?withSessionAuthorityReadScope({repository},boundary=>readNativeIntegratedSlices({governed,repository,boundary,checkSource:'worktree'}).integrated).result
       :retryPublishWhileLockHeld(entered=>withSessionAuthorityBoundary({repository},boundary=>{entered.value=true;return readNativeIntegratedSlices({governed,repository,boundary,checkSource:'worktree'}).integrated;}),admissionDeadline,publishRetry);}
-    catch(error){if(!sessionAuthorityRegistryAbsent(error))throw error;native=[];nativeRegistry='absent';}
-    const integrated=[...new Set([...native,...readOrchestratorCommitIntegratedSlices({root:repository.primaryRoot,candidateCommit:repository.candidate.commit,slices:governed.normalized.slices})])];
-    const handle=Object.freeze({});itemReadinessHandles.set(handle,{queueSha256:nativeManagedDigest(governed.queue),integrated,observedAt:Date.now()});
-    return {status:'observed',code:'SQ-ITEM-INTEGRATION-READBACK',handle,integrated:[...integrated],nativeRegistry};
+    catch(error){
+      if(sessionAuthorityRegistryAbsent(error)){native=[];nativeRegistry='absent';}
+      // C75 I (T-S7): a registry that cannot be read (fault classes c to e; never the lock faults a and b, which wait and retry) is derived from commits under three conditions
+      // (deriveCommitIntegratedSlices). When nothing is proven the original refusal stands unchanged, so the registry repair prompt is kept.
+      else if(derivableRegistryFault(error)){nativeRegistry='unreadable';registryFault=error;}
+      else throw error;
+    }
+    const derived=nativeRegistry==='unreadable'?deriveCommitIntegratedSlices({repository,governed}):[];
+    if(nativeRegistry==='unreadable'&&derived.length===0)throw registryFault;
+    const integrated=nativeRegistry==='unreadable'?[...derived]:[...new Set([...native,...readOrchestratorCommitIntegratedSlices({root:repository.primaryRoot,candidateCommit:repository.candidate.commit,slices:governed.normalized.slices})])];
+    const handle=Object.freeze({});itemReadinessHandles.set(handle,{queueSha256:nativeManagedDigest(governed.queue),integrated,derived,observedAt:Date.now()});
+    return {status:'observed',code:'SQ-ITEM-INTEGRATION-READBACK',handle,integrated:[...integrated],nativeRegistry,
+      ...(derived.length>0?{derived:[...derived],deliveryLabel:DERIVED_DELIVERY_LABEL,registryFault:{code:registryFault.code??'SQ-ITEM-INTEGRATION-READBACK-UNAVAILABLE',reason:registryFault.reason??registryFault.message,repair:typeof registryFault.repair==='string'?registryFault.repair:readinessUnavailableRepair()}}:{})};
   }catch(error){
     // C73 G12a (5): a check file that differs from the commit inside the write scope of a dispatch that is still running is that dispatch's own edit, not a weakened checker: name the sibling.
     const sibling=error?.reason==='item-check-source-not-candidate'&&typeof error.checkPath==='string'?inFlightSiblingOwningPath(root,error.checkPath):null;
@@ -857,6 +869,19 @@ export function readOrchestratorCommitIntegratedCommits(args) { return new Map(s
 export function readGovernedItemIntegrationReadiness(handle,queue) {
   const held=itemReadinessHandles.get(handle);
   return held&&Date.now()-held.observedAt<10000&&held.queueSha256===nativeManagedDigest(queue)?[...held.integrated]:[];
+}
+
+/** C75 I (T-S7): the slices of that same observation that count as integrated only because they were derived from commits (label DERIVED_DELIVERY_LABEL), under the same freshness rule. */
+export function readGovernedItemDerivedIntegration(handle,queue) {
+  const held=itemReadinessHandles.get(handle);
+  return held&&Date.now()-held.observedAt<10000&&held.queueSha256===nativeManagedDigest(queue)?[...held.derived]:[];
+}
+
+/** C75 I (T-S7): a registry read fault the queue may derive from commits: fault classes c to e of the C73 S7 analysis. A held or dead-owner lock (a, b) waits and retries; the checker-changed, sandbox-blind and admission-deadline refusals keep their own meaning. */
+function derivableRegistryFault(error) {
+  if(error?.code==='SDC-LOCK-HELD'||(error?.code==='SDC-AUTHORITY-UNAVAILABLE'&&error?.reason==='state-push-owner-unavailable'))return false;
+  const text=`${error?.code??''} ${error?.reason??''} ${error?.message??''}`;
+  return !(/item-check|GUARD-DISPATCH-SLOW|admission-deadline/iu.test(text)||SANDBOX_BLIND.test(text));
 }
 
 // PF-86: the commit-evidence git read needs no registry boundary, so it runs BEFORE the lock and is adopted inside the boundary

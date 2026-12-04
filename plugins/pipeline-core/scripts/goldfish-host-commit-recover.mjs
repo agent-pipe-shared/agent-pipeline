@@ -33,6 +33,7 @@ import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:p
 import { fileURLToPath } from "node:url";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { clearNativeGoldfishStopFailures, readNativeGoldfishStopFailure, readNativeGoldfishStopHandback } from "../lib/native-goldfish-host-finalizer.mjs";
+import { sanitizeHostCommitDrift } from "../lib/agy-host-commit-admission.mjs";
 import { runningGoldfishDispatches, scopesTouch } from "../lib/running-goldfish-scope.mjs";
 import { hostCommitWaitCommand, readNativeGoldfishStopOutcome, readNativeGoldfishStopOutcomeHandback } from "../lib/native-goldfish-stop-outcome.mjs";
 import { attestedInputPath, readAttestedBriefingBlock, runAttestedRequest } from "./dispatch-record-write.mjs";
@@ -167,7 +168,21 @@ export function stopFailureCause(record) {
     ...(reason ? { reason } : {}),
     ...(typeof record?.stage === "string" && record.stage !== "" ? { stage: record.stage } : {}),
     ...(record?.detail && typeof record.detail === "object" && !Array.isArray(record.detail) ? { detail: record.detail } : {}),
+    ...(sanitizeHostCommitDrift(record?.drift) ? { drift: sanitizeHostCommitDrift(record.drift) } : {}),
   };
+}
+
+/**
+ * C75 AM: the cause of a host commit that did not land, from the closed drift record of its stop failure: one line (class, paths, sibling, HEAD pair, attempts) that plan prints FIRST, and for a
+ * sibling cause the step to take: wait for that sibling's stop and rerun wait-host-commit before recover apply. Null without a (valid) drift record.
+ */
+export function driftCauseNote(drift, root) {
+  if (!drift) return null;
+  const short = (oid) => (typeof oid === "string" ? oid.slice(0, 12) : "unknown");
+  const causeLine = `host commit did not land: cause ${drift.cause}${drift.paths.length > 0 ? `, paths ${drift.paths.join(", ")}` : ""}${drift.sibling ? `, sibling dispatch ${drift.sibling}` : ""}, HEAD expected ${short(drift.headExpected)} observed ${short(drift.headObserved)}, attempts ${drift.attempts}`;
+  if (!drift.sibling) return { causeLine };
+  const wait = hostCommitWaitCommand({ root, dispatchId: drift.sibling, after: new Date().toISOString() }) ?? `wait-host-commit.mjs --root <root> --dispatch ${drift.sibling} --after <ISO time now>`;
+  return { causeLine, causeAdvice: `wait for the stop of sibling dispatch ${drift.sibling} and rerun wait-host-commit (${wait}); only then plan and run recover apply again` };
 }
 
 /** The newest stop-failure record with its file name (the exported reader gives the content, not the file). */
@@ -418,8 +433,11 @@ export function plan(options) {
   const staged = git(root, ["diff", "--cached", "--name-only"]);
   if (!staged.ok || staged.out.trim() !== "") {
     const names = staged.ok ? staged.out.split("\n").map((name) => name.trim()).filter(Boolean) : [];
+    // C75 AM: when the stop's own drift record names a sibling as the owner of the staged paths, they are that sibling's in-flight host commit: never unstaged, waited for.
+    const sibling = stop && (!dispatchId || stop.dispatchId === dispatchId) ? stop.drift?.sibling : undefined;
     refusals.push(refuse("GHCR-STAGED", "something is staged", names.length > 0
-      ? `unstage it with git restore --staged -- ${names.map(shellWord).join(" ")} and plan again: ${commandLine("plan", root, options, dispatchId)}`
+      ? (sibling ? `the staged paths belong to the in-flight host commit of sibling dispatch ${sibling} (never unstage them): wait for its stop and rerun wait-host-commit, then plan again: ${commandLine("plan", root, options, dispatchId)}`
+        : `unstage it with git restore --staged -- ${names.map(shellWord).join(" ")} and plan again: ${commandLine("plan", root, options, dispatchId)}`)
       : "git could not read the index; run git status, then plan again"));
   }
   // The briefed check files are part of the deliverable: a plan whose check is absent would commit work nobody can run.
@@ -451,7 +469,7 @@ export function plan(options) {
   // everything is done and the answer is `already-recovered` (exit 0, nothing written).
   const recordOnly = refusals.length === 0 && landed !== null && inputs !== null && !recordPresent;
   const recovered = refusals.length === 0 && landed !== null && !recordOnly;
-  const result = { schema: PLAN_SCHEMA, status: refusals.length > 0 ? "refused" : recovered ? "already-recovered" : "ready", code: refusals[0]?.code ?? (recovered ? "GHCR-ALREADY-RECOVERED" : "GHCR-READY"),
+  const result = { ...(driftCauseNote(stopFailure?.drift, root) ?? {}), schema: PLAN_SCHEMA, status: refusals.length > 0 ? "refused" : recovered ? "already-recovered" : "ready", code: refusals[0]?.code ?? (recovered ? "GHCR-ALREADY-RECOVERED" : "GHCR-READY"),
     dispatchId, source, candidateCommit, head: headSha, stopFailure, paths: refusals.length === 0 && !landed ? paths : [], refusals,
     ...(stopFailure ? {} : { stopFailureNote: "no stop-failure record for this dispatch; the stop left no diagnostic" }) };
   // K-33 (Glossover, 29c): a host commit refused by git's whitespace check names the files it flagged. Generated files (a framework's

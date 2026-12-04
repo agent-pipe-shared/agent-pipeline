@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: SUL-1.0
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -80,6 +81,59 @@ test("an unknown remote or an unreadable answer refuses and writes nothing", () 
   assert.equal(inspectPublicationReadback(context).result.status, "no-record");
 }));
 
+// C75 M2 (R-20; AC-264 closest, Spec unchanged): the push step checks the TARGET and the READBACK in the same step. The readback compares the remote's ref with the pushed candidate (HEAD when none is
+// named), and a failure is a typed result with its repair and a non-zero exit, never a silent success. The target is the push destination identity (the digest `resolveSecurityRemoteIdentity` derives from the
+// effective push URL; the URL itself is never written or printed).
+test("R-20: the candidate and the target are checked in the one record step; every failure is typed with its repair", () => fixture((context) => {
+  const targetOf = (remote) => createHash("sha256").update(context.git("remote", "get-url", "--push", remote)).digest("hex");
+  const candidate = context.head;
+  context.commit("two.txt"); // HEAD moves on after the push: the pushed candidate is still what the remote must hold
+  const ok = recordPublicationReadback({ root: context.root, remote: "publish", destination: DESTINATION, candidate, targetSha256: targetOf("publish") });
+  assert.equal(ok.exitCode, 0, JSON.stringify(ok.result));
+  assert.equal(ok.result.status, "confirmed");
+  assert.equal(ok.result.record.remoteCommit, candidate);
+  assert.deepEqual(ok.result.target, { remote: "publish", destination: DESTINATION, identity: "matches-approved" });
+  assert.equal(JSON.stringify(ok.result).includes("remote.git"), false, "the URL is never printed");
+  // The remote holds an ancestor of the named candidate: the push did not land. Typed, non-zero, with its repair.
+  const newer = context.git("rev-parse", "HEAD");
+  const behind = recordPublicationReadback({ root: context.root, remote: "publish", destination: DESTINATION, candidate: newer });
+  assert.equal(behind.exitCode, 1);
+  assert.equal(behind.result.status, "local-ahead");
+  assert.equal(behind.result.code, "PRB-CANDIDATE-NOT-ON-REMOTE");
+  assert.match(behind.result.repair, /push/u);
+  assert.equal(behind.result.target.identity, "not-checked");
+  // A target that is not the approved identity, or a candidate that is no commit here, refuses before anything is written.
+  const before = readFileSync(context.records, "utf8");
+  const wrongTarget = recordPublicationReadback({ root: context.root, remote: "publish", destination: DESTINATION, candidate, targetSha256: "0".repeat(64) });
+  assert.equal(wrongTarget.exitCode, 1);
+  assert.equal(wrongTarget.result.code, "PRB-TARGET-MISMATCH");
+  assert.match(wrongTarget.result.repair, /remote/u);
+  const unknown = recordPublicationReadback({ root: context.root, remote: "publish", destination: DESTINATION, candidate: "f".repeat(40) });
+  assert.equal(unknown.result.code, "PRB-CANDIDATE-UNKNOWN");
+  assert.equal(readFileSync(context.records, "utf8"), before, "a refused check writes nothing");
+  // Without a candidate nothing changed: HEAD is compared, and a remote holding something else is typed with a repair too.
+  assert.equal(record(context).result.status, "local-ahead");
+  context.git("checkout", "-q", "--orphan", "other");
+  context.commit("other.txt");
+  const differs = record(context);
+  assert.equal(differs.exitCode, 1);
+  assert.equal(differs.result.code, "PRB-REMOTE-DIFFERS");
+  assert.match(differs.result.repair, /remote/u);
+}));
+
+test("R-20: the command line takes --candidate and --target-sha256 as exact hex values and refuses anything else as usage", () => fixture((context) => {
+  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8" });
+  const base = ["record", "--root", context.root, "--remote", "publish", "--destination", DESTINATION];
+  const target = createHash("sha256").update(context.git("remote", "get-url", "--push", "publish")).digest("hex");
+  const done = run(...base, "--candidate", context.head, "--target-sha256", target);
+  assert.equal(done.status, 0, done.stdout);
+  assert.equal(JSON.parse(done.stdout).target.identity, "matches-approved");
+  for (const bad of [["--candidate", "HEAD"], ["--candidate", "abc"], ["--target-sha256", "xyz"], ["--candidate", context.head, "--candidate", context.head]]) {
+    assert.equal(run(...base, ...bad).status, 2, bad.join(" "));
+  }
+  assert.equal(run("inspect", "--root", context.root, "--candidate", context.head).status, 2, "inspect takes no candidate");
+}));
+
 test("the command line: one JSON line, usage is typed, --help is free", () => fixture((context) => {
   const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8" });
   const done = run("record", "--root", context.root, "--remote", "publish", "--destination", DESTINATION);
@@ -91,4 +145,42 @@ test("the command line: one JSON line, usage is typed, --help is free", () => fi
   const help = run("--help");
   assert.equal(help.status, 0);
   assert.match(help.stdout, /^usage: /u);
+}));
+
+// C75 AD (PO tile 2026-12-03 on assumption A8; closest accepted criterion AC-264): the record step is the push's completion step. A confirmed readback rebuilds the run audit manifest of every bundle (a new revision with the
+// publication fact), exports it to the evidence store named by --audit-store and reads it back. It is additive: the exit code and the record are the readback's, a failure is a named open item and never undoes the push.
+async function withBundle(context) {
+  const { buildAuditBundle, planAuditBundle } = await import("../lib/audit-bundle.mjs"); const feature = "bundle-fixture"; const sha = (bytes) => createHash("sha256").update(bytes).digest("hex"); const base = join(context.root, "specs", feature); mkdirSync(base, { recursive: true });
+  const files = [["prd.md", "prd"], ["spec.md", "spec"], ["acceptance.md", "acceptance"], ["result.md", "result"], ["candidate.json", "candidate"]]; for (const [path, bytes] of files) writeFileSync(join(base, path), bytes);
+  const artifacts = files.map(([path, bytes], index) => ({ class: ["prd", "spec", "acceptance", "result", "candidate-evidence"][index], path: `specs/${feature}/${path}`, sha256: sha(bytes), authority: index < 2, mutability: index === 4 ? "immutable" : "mutable", retention: "active" }));
+  writeFileSync(join(base, "lifecycle.json"), JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: feature, rigor: 1 }, state: "completed", artifacts, candidate: { commit: "a".repeat(40), tree: "b".repeat(40) }, supersedes: null }));
+  const pack = { schema: "pipeline.organization-policy-pack.v1", packId: "security-baseline", revision: "a".repeat(64), compatibility: { minimumCoreVersion: "0.4.0", maximumCoreVersion: "0.5.0" }, governanceFloors: { requireHumanDecisionLedger: true, allowExternalAuthority: false }, documentClasses: [{ class: "security", mode: "controlled-publication", approvalRequired: true }] };
+  const plan = planAuditBundle({ repositoryRoot: context.root, manifestPath: `specs/${feature}/lifecycle.json`, bundleId: feature, coreVersion: "0.4.7", packs: [pack] });
+  mkdirSync(join(context.root, "audit-bundles", feature), { recursive: true }); await buildAuditBundle({ repositoryRoot: context.root, outputPath: `audit-bundles/${feature}/${"a".repeat(40)}`, plan });
+  return { feature, dir: join(context.root, "audit-bundles", feature, "a".repeat(40)) };
+}
+async function fixtureAsync(run) {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "publication-readback-"))); const root = join(base, "work"), bare = join(base, "remote.git");
+  const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
+  try {
+    execFileSync("git", ["init", "-q", "--bare", bare]); execFileSync("git", ["init", "-q", root]); git("config", "user.name", "Fixture"); git("config", "user.email", "fixture@example.invalid");
+    writeFileSync(join(root, "one.txt"), "one.txt\n"); git("add", "one.txt"); git("commit", "-qm", "one.txt"); const head = git("rev-parse", "HEAD");
+    git("remote", "add", "publish", bare); git("push", "-q", "publish", `HEAD:${DESTINATION}`);
+    await run({ root, git, head });
+  } finally { rmSync(base, { recursive: true, force: true }); }
+}
+test("C75 AD7: a confirmed record rebuilds the run manifest as a new revision, exports it to --audit-store and reads it back; a failed export is an open item and the exit code stays the readback's", () => fixtureAsync(async (context) => {
+  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8" }); const base = ["record", "--root", context.root, "--remote", "publish", "--destination", DESTINATION];
+  const plain = run(...base); assert.equal(plain.status, 0); assert.equal(JSON.parse(plain.stdout).runAuditManifest, undefined, "a project with no run manifest gets the result it always got");
+  const { feature, dir } = await withBundle(context); const before = context.git("status", "--porcelain", "--untracked-files=all");
+  const store = join(mkdtempSync(join(tmpdir(), "publication-readback-store-")), "store");
+  const done = run(...base, "--audit-store", store); assert.equal(done.status, 0, done.stdout); const result = JSON.parse(done.stdout);
+  assert.equal(result.status, "confirmed"); assert.equal(result.runAuditManifest.status, "rebuilt"); assert.equal(result.runAuditManifest.runs[0].revision, 2); assert.equal(result.runAuditManifest.export.status, "exported"); assert.equal(result.runAuditManifest.readback.verdict, "match");
+  assert.equal(Object.hasOwn(result, "openItems"), false); assert.equal(readFileSync(join(store, "runs", feature, "a".repeat(40), "run-audit-manifest-002.json"), "utf8").includes('"revision":2'), true);
+  assert.equal(context.git("status", "--porcelain", "--untracked-files=all"), before, "no commit is needed and the working tree gains nothing");
+  assert.equal(readFileSync(join(dir, "run-audit-manifest.json"), "utf8").includes("revision"), false, "the committed first revision is untouched");
+  const idle = run(...base); assert.equal(idle.status, 0); assert.match(JSON.parse(idle.stdout).openItems[0], /^AUDIT-MANIFEST-EXPORT-NOT-RUN /u);
+  const inside = run(...base, "--audit-store", join(context.root, "store")); assert.equal(inside.status, 0, "a refused store never undoes the push or changes the exit code"); assert.equal(JSON.parse(inside.stdout).status, "confirmed"); assert.match(JSON.parse(inside.stdout).openItems[0], /^AUDIT-MANIFEST-EXPORT-REFUSED RAM-STORE-INSIDE-REPO/u);
+  for (const bad of [["--audit-store", "relative/store"], ["--audit-store", store, "--audit-store", store]]) { const refused = run(...base, ...bad); assert.equal(refused.status === 2 || JSON.parse(refused.stdout).openItems?.[0]?.startsWith("AUDIT-MANIFEST-EXPORT-REFUSED"), true, bad.join(" ")); }
+  assert.equal(run("inspect", "--root", context.root, "--audit-store", store).status, 2, "inspect takes no store");
 }));

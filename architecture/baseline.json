@@ -9,12 +9,12 @@
     "contractBypassByModule": {
       "harness": 62,
       "pipeline-core": 5,
-      "pipeline-core-guard": 82,
-      "pipeline-core-hooks": 209,
-      "pipeline-core-scripts": 1173,
+      "pipeline-core-guard": 67,
+      "pipeline-core-hooks": 196,
+      "pipeline-core-scripts": 1147,
       "repo-tools": 16
     },
-    "contractBypassDigest": "9b5558b034a69a121dbfdbd2d8d714732b1a687a243e7a8d0ca1e8b6c15caad5"
+    "contractBypassDigest": "aa012f413a513a64a8e3e67e88af7b402f53cdf370a09c8496df115d1e4228e9"
   },
   "lastEvaluatedAt": "2026-09-14T07:35:00Z"
 }

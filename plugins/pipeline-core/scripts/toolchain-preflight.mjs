@@ -65,6 +65,8 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { loadManifest } from "../lib/manifest.mjs";
+import { resolveSecurityGateMode } from "../lib/security-completeness-gate.mjs";
+import { hasPackageSourceFiles } from "../lib/sbom-close.mjs";
 import { resolveAuthorityArtifactPath } from "../lib/project-authority.mjs";
 import { probeGitleaks } from "./security-readiness/gitleaks-readiness.mjs";
 import { probeOsvScanner } from "./security-readiness/osv-scanner-readiness.mjs";
@@ -238,6 +240,51 @@ function overallStatus(results, invalidManifest, unsupported) {
   if (unsupported) return { ok: false, code: "TCP-UNSUPPORTED-SCANNER", status: "unsupported_scanner" };
   for (const status of STATUS_PRECEDENCE) if (results.some((entry) => entry.status === status)) return { ok: false, code: `TCP-${status.toUpperCase().replaceAll("_", "-")}`, status };
   return { ok: true, code: "TCP-READY", status: "ready" };
+}
+
+/** The binary scanners the close reads as enabled when the manifest names no entry for them (security-scan-cli-support.mjs `DEFAULT_ENABLED`). */
+export const CLOSE_DEFAULT_ENABLED_SCANNERS = Object.freeze(["gitleaks", "osv-scanner", "semgrep", "trivy"]);
+
+/** The git-tracked files of the project (null when they cannot be listed, or when `rootDir` is not the top of a Git work tree), as the Trivy trigger walk lists them. */
+function gitTrackedFiles(rootDir) {
+  const run = (args) => { try { return spawnSync("git", ["-C", rootDir, ...args], { encoding: "utf8", shell: false, timeout: 30_000, maxBuffer: 256 * 1024 * 1024 }); } catch { return null; } };
+  const top = run(["rev-parse", "--show-toplevel"]);
+  if (top === null || !isSuccessfulSpawn(top)) return null;
+  try { if (realpathSync(String(top.stdout).trim()) !== realpathSync(rootDir)) return null; } catch { return null; }
+  const listing = run(["ls-files", "-z", "--cached"]);
+  return listing !== null && isSuccessfulSpawn(listing) ? String(listing.stdout).split("\0").filter((entry) => entry !== "") : null;
+}
+
+/**
+ * C75 GW-17 (PO tile 2026-12-02): the applicability input `repo.hasPackageSources` of the SCA control, decided from the tracked files (the names
+ * lib/sbom-close.mjs reads). Files that cannot be listed leave the input absent, so the control stays unknown and required (fail closed).
+ */
+export function packageSourcesInputFromFiles(rootDir, deps = {}) {
+  let tracked = null;
+  try { tracked = (deps.trackedFilesFn ?? gitTrackedFiles)(resolve(rootDir)); } catch { tracked = null; }
+  return Array.isArray(tracked) ? { "repo.hasPackageSources": hasPackageSourceFiles(tracked) } : {};
+}
+
+/**
+ * C75 GW-17: the manifest as the close reads it. The close treats an absent scanner entry as enabled (`isScannerEnabled`), while this preflight
+ * probes only entries that say `enabled: true`; onboarding seeds no `security.scanners` block, so the plan and implementation entry check stayed
+ * silent about an osv-scanner the close then required. This fills the absent entries the close's way; an explicit `enabled` value, an absent or
+ * invalid manifest, a manifest without a security gate, and every other key stay as they are. osv-scanner (cap.sca) is filled only when the project
+ * carries package sources (`rootDir` given and `repo.hasPackageSources` decided false leaves its entry absent); an explicit `enabled: true` still probes.
+ */
+export function manifestWithCloseScannerDefaults(manifestResult, rootDir = null, deps = {}) {
+  if (manifestResult?.status !== "ok" || manifestResult.manifest === null || typeof manifestResult.manifest !== "object") return manifestResult;
+  const manifest = manifestResult.manifest;
+  // The close's capability plan is active only with a declared security gate whose mode resolves to blocking (capabilityPlanFacts,
+  // resolveSecurityGateMode); otherwise nothing is filled.
+  if (manifest.gates?.security === undefined || resolveSecurityGateMode(manifest) !== "blocking") return manifestResult;
+  const noPackageSources = rootDir !== null && packageSourcesInputFromFiles(rootDir, deps)["repo.hasPackageSources"] === false;
+  const scanners = { ...(manifest.security?.scanners ?? {}) };
+  for (const tool of CLOSE_DEFAULT_ENABLED_SCANNERS) {
+    if (typeof scanners[tool]?.enabled === "boolean" || (tool === "osv-scanner" && noPackageSources)) continue;
+    scanners[tool] = { ...(scanners[tool] ?? {}), enabled: true };
+  }
+  return { ...manifestResult, manifest: { ...manifest, security: { ...(manifest.security ?? {}), scanners } } };
 }
 
 export function runToolchainPreflight({ rootDir, manifestResult = null, platform = process.platform, tempDir = "/tmp" } = {}, deps = {}) {
@@ -567,6 +614,32 @@ export async function runEnvironmentReadinessReport({ rootDir = process.cwd(), p
     findings.push(normalizeFinding(findingId, raw, rootDir));
   }
   return { schema: ENVIRONMENT_READINESS_SCHEMA, mutation: false, nonGating: true, ok: findings.every((finding) => finding.status === "ok"), findings };
+}
+
+/**
+ * C75 GW-17: the open required scanner findings, synchronously, for the onboarding driver's first question round. The same probes and finding
+ * shape as the readiness report's `scanner-*` findings; only `attended` findings of a required tool (an `unknown` one asks for no install). PO tile
+ * 2026-12-02: a deferral recorded on this machine does NOT lift the stop, so a deferred finding stays in the list (`repair.deferred` says so).
+ * osv-scanner counts only where the project carries package sources (or its manifest entry says `enabled: true`). A probe that throws adds nothing.
+ */
+export function openRequiredScannerFindings({ rootDir = process.cwd(), platform = process.platform, tempDir = tmpdir() } = {}, deps = {}) {
+  const context = { rootDir: resolve(rootDir), platform, tempDir, deps, signing: null };
+  const open = [];
+  for (const findingId of ENVIRONMENT_FINDING_IDS.filter((id) => id.startsWith("scanner-"))) {
+    let finding;
+    try { finding = normalizeFinding(findingId, DEFAULT_FINDING_PROBES[findingId](context), rootDir); } catch { continue; }
+    if (finding.status !== "attended" || finding.repair?.toolClass !== "required") continue;
+    const tool = findingId.slice("scanner-".length);
+    if (tool === "osv-scanner" && !osvScannerRequired(context.rootDir, deps)) continue;
+    open.push({ tool, ...finding });
+  }
+  return open;
+}
+
+/** Whether osv-scanner is close-required for this project: package sources are present or undecided, or the manifest entry says `enabled: true`. */
+function osvScannerRequired(rootDir, deps) {
+  if (packageSourcesInputFromFiles(rootDir, deps)["repo.hasPackageSources"] !== false) return true;
+  try { return (deps.manifestResult ?? loadManifest(rootDir))?.manifest?.security?.scanners?.["osv-scanner"]?.enabled === true; } catch { return false; }
 }
 
 /** The typed repair of the git-hooks finding: installs exactly the mandatory hooks that are absent. A

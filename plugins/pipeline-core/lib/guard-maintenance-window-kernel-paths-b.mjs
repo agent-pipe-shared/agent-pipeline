@@ -252,6 +252,7 @@ export const KERNEL_PATHS_B = Object.freeze([
   "plugins/pipeline-core/lib/guard/sanctioned-args-onboarding.mjs",
   "plugins/pipeline-core/lib/guard/sanctioned-args-scripts.mjs",
   "plugins/pipeline-core/lib/guard/shell-grammar.mjs",
+  "plugins/pipeline-core/lib/guard/state-path-shell-write.mjs",
   "plugins/pipeline-core/lib/guard/verdict.mjs",
   "plugins/pipeline-core/lib/guard/write-scope.mjs",
   // CLOSURE-REPAIR (Ruling 86/86a, GMWKC01): the first-party import closure had drifted open again. These fifteen modules are imported,
@@ -531,6 +532,9 @@ export const KERNEL_PATHS_B = Object.freeze([
   "plugins/pipeline-core/lib/slice-queue-support.mjs",
   "plugins/pipeline-core/lib/onboarding-init-cli-support-1.mjs",
   "plugins/pipeline-core/lib/onboarding-init-cli-support-2.mjs",
+  // C75 X: the first-form and writability-probe modules imported by scripts/onboarding-init.mjs.
+  "plugins/pipeline-core/lib/onboarding-init-first-form.mjs",
+  "plugins/pipeline-core/lib/onboarding-writability-probe.mjs",
   // Candidate 34 Batch B1 architecture split: pure-move part modules imported by kernel paths.
   "plugins/pipeline-core/lib/git-cmd-core.mjs",
   "plugins/pipeline-core/lib/protected-test-paths-core.mjs",
@@ -635,4 +639,7 @@ export const KERNEL_PATHS_B = Object.freeze([
   "plugins/pipeline-core/lib/architecture-boundary-module-pairs.mjs", // gate-definition-changes.mjs, protected-test-paths-core.mjs, pipeline-state-c34-14.mjs, architecture-boundary-check.mjs
   "plugins/pipeline-core/scripts/session-authority-repair.mjs", // pipeline-state-c34-14.mjs
   "plugins/pipeline-core/lib/routine-repair.mjs", // session-authority-repair.mjs
+  // Candidate 75 (AK2 kernel-closure repair, GMWKC01): the audit store resolver push-init reads, and the machine plane it reads through. Importer in brackets.
+  "plugins/pipeline-core/lib/audit-store-resolve.mjs", // push-init.mjs
+  "plugins/pipeline-core/lib/machine-plane.mjs", // audit-store-resolve.mjs
 ]);

@@ -1,0 +1,14 @@
+diff --git a/plugins/pipeline-core/scripts/onboarding-init.test.mjs b/plugins/pipeline-core/scripts/onboarding-init.test.mjs
+index 1cd77028f6a45a7519071fca167ca645ef8dc0a8..23a039f11fb2f000e534b9b64f8ff349c41191c7 100644
+--- a/plugins/pipeline-core/scripts/onboarding-init.test.mjs
++++ b/plugins/pipeline-core/scripts/onboarding-init.test.mjs
+@@ -1658,7 +1658,8 @@ test("new-key recovery refuses malformed or foreign authority receipts before se
+ test("driveOnboardingInit: stops at the first published ask (pendingAsks or collect-input) without inventing any of its values", () => {
+   const root = freshRoot();
+   try {
+-    const result = driveOnboardingInit({ rootDir: root, runner: "claude" });
++    // C75 GW-17: this machine's scanners are not this case's subject; their requiredTool asks (no inputs) are pinned in the Windows rights case.
++    const result = driveOnboardingInit({ rootDir: root, runner: "claude", openRequiredTools: () => [] });
+     assert.equal(result.schema, SCHEMA);
+     // A fresh repository's first stop is now the pendingAsks published on the
+     // `apply-portable-seed` command step (author identity/push-approval/verify-contract) --

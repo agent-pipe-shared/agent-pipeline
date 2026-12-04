@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, unlinkSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { parseArchitectureDesign, architectureDesignTargets, architectureDraftRepairGuidance, materializeArchitectureDesign, publishArchitectureDesignTargets } from "./architecture-design.mjs";
@@ -50,6 +50,17 @@ test("architecture package explicitly carries bounded modules and renders only d
     }
     assert.equal(checkArchitectureOverview(root).ok, true, "materialized human view must match exact map sources");
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+test("C75 AC V11: the generated consumer map index names the AI observation boundary and links the shipped observation governance document", () => {
+  const index = architectureDesignTargets(design()).find(target => target.path === "architecture/map/index.md").bytes;
+  const section = /^## AI observation boundary\n([\s\S]*?)(?=\n## |(?![\s\S]))/mu.exec(index);
+  assert(section, "the index carries an 'AI observation boundary' section");
+  assert.match(section[1], /publicly/u);
+  assert.match(section[1], /sanitiz/iu);
+  const link = /\]\((skills\/capture-observation\/SKILL\.md)\)/u.exec(section[1]);
+  assert(link, "the section links the observation governance document relative to the plugin root");
+  assert(existsSync(join(import.meta.dirname, "..", link[1])), "the linked document ships in the plugin");
+  assert(index.indexOf("## Governed Modules") < index.indexOf("## AI observation boundary"), "the module list keeps its place");
 });
 test("closed package refuses missing, duplicate, brownfield, broad, escaping and debt-bearing input", () => {
   assert.throws(() => parseArchitectureDesign("# Draft"), /PACKAGE-REQUIRED/u);
@@ -950,5 +961,40 @@ test("C72 C43: ARCHITECTURE-DESIGN-PATH-INVALID of the draft inspector names the
       assert.match(refused.expected, /specs\/[a-z-]+\/prd\.md/u, "an example of the form");
     }
     assert.match(mod.architectureDraftRepairGuidance({ ok: false, code: "ARCHITECTURE-DESIGN-PATH-INVALID", field: "planPath", expected: "x", rejectedValue: "../a" }), /planPath/u);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// C75 L2 R-8 follow-up (AC-264 is the closest existing accepted criterion): since C75 F the commit-pipeline-owned route commits the materialized files from the writer's authenticated record.
+test("C75 L2 R-8: the materialization prints the commit-pipeline-owned command, and a clean-tree refusal no longer calls the armed materialized files foreign", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { createHash } = await import("node:crypto");
+  const { architectureCommitStep } = await import("./architecture-design.mjs");
+  const { cleanTreeRemedy, COMMIT_PIPELINE_OWNED_SCRIPT } = await import("./pipeline-owned-files.mjs");
+  const { WRITER_COMMIT_SCHEMA, writerCommitMac } = await import("./protected-test-paths.mjs");
+  const root = mkdtempSync(join(tmpdir(), "l2-r8-"));
+  try {
+    assert.equal(spawnSync("git", ["init", "-q"], { cwd: root }).status, 0);
+    mkdirSync(join(root, "architecture"), { recursive: true });
+    const armed = "architecture/design-materialization.json";
+    writeFileSync(join(root, armed), "{}\n");
+    writeFileSync(join(root, "architecture/other.json"), "{}\n");
+    const sha256 = createHash("sha256").update(readFileSync(join(root, armed))).digest("hex");
+    // The record the writer arms (HMAC-authenticated, under the git common directory), written as commit-pipeline-owned.test.mjs does.
+    const store = join(root, ".git", "agent-pipeline", "writer-commit");
+    mkdirSync(store, { recursive: true });
+    const keyHex = "ab".repeat(32);
+    writeFileSync(join(store, "mac.key"), `${keyHex}\n`);
+    const core = { schema: WRITER_COMMIT_SCHEMA, id: "000000000000001-aaaaaaaaaaaa", writer: "pipeline-state.mjs materialize-architecture", rerun: "rerun", armedAt: "2026-12-02T00:00:00.000Z", entries: [{ path: armed, sha256, consumedAtHead: null }] };
+    writeFileSync(join(store, `${core.id}.json`), `${JSON.stringify({ ...core, mac: writerCommitMac(keyHex, core) })}\n`);
+    const step = architectureCommitStep(root).commitStep;
+    assert.ok(step.includes(`node ${COMMIT_PIPELINE_OWNED_SCRIPT} --root ${root} --agent`), step);
+    assert.equal(step.includes("git add --"), false, "the hand git route is no longer printed");
+    assert.equal(step.includes("git commit -F"), false, step);
+    const only = cleanTreeRemedy(`?? ${armed}\n`, root);
+    assert.match(only, /only the Pipeline's own state files are uncommitted/u, only);
+    assert.ok(only.includes(armed), only);
+    const mixed = cleanTreeRemedy(`?? ${armed}\n?? architecture/other.json\n`, root);
+    assert.match(mixed, /these uncommitted files are not the Pipeline's own \(architecture\/other\.json\)/u, mixed);
+    assert.match(mixed, /afterwards commit the Pipeline's own files \(architecture\/design-materialization\.json\)/u, mixed);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

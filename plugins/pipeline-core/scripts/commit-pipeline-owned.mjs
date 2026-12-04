@@ -16,14 +16,16 @@
 // Prints one JSON result. Exit 0: committed | nothing-to-commit | dry-run. Exit 2: refused.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { argumentFindings } from "../lib/argument-findings.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { courseEvidenceGapText } from "../lib/critic-course-admission.mjs";
-import { classifyDirtyTree, porcelainPaths } from "../lib/pipeline-owned-files.mjs";
+import { classifyDirtyTree, deletedMovedDrafts, movedDraftTarget, porcelainPaths } from "../lib/pipeline-owned-files.mjs";
 import { ignoredWriterOutputs } from "../lib/writer-commit-capability.mjs";
+import { WRITER_COMMIT_SCHEMA, writerCommitMac, writerCommitStoreDir } from "../lib/protected-test-paths.mjs";
+import { sha256Canonical } from "../lib/review-economy.mjs";
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 import { ACKNOWLEDGE_TRAILER, runningGoldfishCommitNotice } from "../lib/running-goldfish-scope.mjs";
 
@@ -83,6 +85,72 @@ function parse(argv) {
   return findings.length === 0 ? flags : { error: `${findings.join("; ")}${hint}; ${usage}` };
 }
 
+// C75 F (R-9; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged): the Critic round writes its lineage record content-addressed
+// (`specs/<feature>/evidence/critic-lineage-<sha256 of the record>.json`, lib/critic-review-lineage.mjs bindingArtifact). Exactly that shape is the Pipeline's own file when the
+// path is a regular, unlinked, bounded file whose record carries the lineage schema and whose digest is the one in its name. Any other evidence file stays foreign.
+const CRITIC_LINEAGE_PATH = /^specs\/[A-Za-z0-9][A-Za-z0-9._-]*\/evidence\/critic-lineage-([a-f0-9]{64})\.json$/u;
+const CRITIC_LINEAGE_SCHEMA = /^pipeline\.critic-review-lineage\.v\d+$/u;
+const MAX_CRITIC_FILE_BYTES = 4 * 1024 * 1024;
+export function pipelineWrittenCriticFile(root, path) {
+  const match = CRITIC_LINEAGE_PATH.exec(path);
+  if (match === null) return false;
+  try {
+    const file = join(root, path);
+    const info = lstatSync(file);
+    if (!info.isFile() || info.isSymbolicLink() || info.size === 0 || info.size > MAX_CRITIC_FILE_BYTES) return false;
+    const bytes = readFileSync(file);
+    const record = JSON.parse(bytes.toString("utf8"));
+    return CRITIC_LINEAGE_SCHEMA.test(record?.schema ?? "") && (createHash("sha256").update(bytes).digest("hex") === match[1] || sha256Canonical(record) === match[1]);
+  } catch { return false; }
+}
+
+// C75 F (R-8): `pipeline-state.mjs materialize-architecture` arms, in the HMAC-authenticated writer-commit store under the git common directory, the exact paths and sha256 digests it wrote
+// (lib/writer-commit-capability.mjs). A dirty path is the materialization's own output only when an authenticated record of that one writer lists it with the digest of the bytes now on disk.
+const MATERIALIZE_WRITER = "pipeline-state.mjs materialize-architecture";
+const MATERIALIZED_GROUP_MAX = 10;
+export function materializationOutputPaths(root, paths, spawn = spawnSync) {
+  try {
+    const store = writerCommitStoreDir(root, { spawn });
+    if (store === null || !existsSync(join(store, "mac.key"))) return [];
+    const keyHex = readFileSync(join(store, "mac.key"), "utf8").trim();
+    if (!/^[a-f0-9]{64}$/u.test(keyHex)) return [];
+    const armed = new Set();
+    for (const name of readdirSync(store).filter((entry) => entry.endsWith(".json")).sort()) {
+      try {
+        const record = JSON.parse(readFileSync(join(store, name), "utf8"));
+        if (record?.schema !== WRITER_COMMIT_SCHEMA || record.writer !== MATERIALIZE_WRITER || !Array.isArray(record.entries) || record.mac !== writerCommitMac(keyHex, record)) continue;
+        for (const entry of record.entries) if (typeof entry?.path === "string" && /^[a-f0-9]{64}$/u.test(entry.sha256 ?? "")) armed.add(`${entry.path}\0${entry.sha256}`);
+      } catch { /* a record that cannot be read or authenticated grants nothing */ }
+    }
+    const written = paths.filter((path) => {
+      try {
+        const file = join(root, path);
+        const info = lstatSync(file);
+        return info.isFile() && !info.isSymbolicLink() && armed.has(`${path}\0${createHash("sha256").update(readFileSync(file)).digest("hex")}`);
+      } catch { return false; }
+    });
+    // C75 AI (V10): the deleted docs/adr/draft-* of a moved draft (its identical copy in docs/adr/materialized is in `written` above); the closed rule is lib/pipeline-owned-files.mjs deletedMovedDrafts.
+    return [...written, ...deletedMovedDrafts(root, paths.filter((path) => !written.includes(path)), armed, spawn)];
+  } catch { return []; }
+}
+
+/** C75 AI: the commit groups of the materialization output, at most MATERIALIZED_GROUP_MAX paths each; a deleted draft and its materialized copy are one unit and never split across two commits. */
+export function materializedCommitGroups(paths, max = MATERIALIZED_GROUP_MAX) {
+  const units = new Map();
+  for (const path of paths) { const key = path.startsWith("docs/adr/draft-") ? movedDraftTarget(path) : path; units.set(key, [...(units.get(key) ?? []), path]); }
+  const groups = [];
+  for (const unit of units.values()) { const last = groups.at(-1); if (last !== undefined && last.length + unit.length <= max) last.push(...unit); else groups.push([...unit]); }
+  return groups;
+}
+
+/** The materialization commit: the design-phase trailer (EL-16) that the writer's own printed route names, for at most MATERIALIZED_GROUP_MAX paths per commit (the number the authorship verifier can check). */
+export function materializationCommitMessage({ agent }) {
+  return "docs(architecture): materialize the approved architecture design\n\n"
+    + "Committed by commit-pipeline-owned.mjs: exactly the files pipeline-state.mjs materialize-architecture wrote,\n"
+    + "each named with its digest in the writer's authenticated commit record.\n"
+    + (agent ? "\nAI-Assisted: true\nDispatch: design (elephant)\n" : "");
+}
+
 const FOREIGN_BASE = "other files are uncommitted; this command commits only the Pipeline's own state files";
 const PUSH_APPROVAL_RECORD = "project/pipeline-state.json";
 
@@ -129,7 +197,12 @@ export function commitPipelineOwned(argv,{ spawn = spawnSync } = {}) {
   const git = (args) => spawn("git", ["-C", root, ...args], { encoding: "utf8" });
   const status = git(["status", "--porcelain=v1", "--untracked-files=all"]);
   if (!isSuccessfulSpawn(status) || typeof status.stdout !== "string") return { status: "refused", code: "CPO-GIT", reason: "git status failed" };
-  const { owned, others } = classifyDirtyTree(status.stdout, root);
+  const classified = classifyDirtyTree(status.stdout, root);
+  // C75 F: the Critic round's own lineage records (R-9) and the files the materialization wrote (R-8) are the Pipeline's own, proven from content or the writer's authenticated record; everything else stays as classified.
+  const critic = classified.others.filter((path) => pipelineWrittenCriticFile(root, path));
+  const materialized = materializationOutputPaths(root, classified.others.filter((path) => !critic.includes(path)), spawn).sort();
+  const owned = [...classified.owned, ...critic];
+  const others = classified.others.filter((path) => !critic.includes(path) && !materialized.includes(path));
   // An untracked foreign file cannot enter the commit: `git add` and `git commit` below name only the owned paths,
   // so it is reported in `untouched`, never committed and never a reason to refuse. A modified, staged or deleted
   // tracked file still refuses, because the clean-tree checks this command serves would refuse it anyway.
@@ -149,15 +222,15 @@ export function commitPipelineOwned(argv,{ spawn = spawnSync } = {}) {
     // The old closing sentence ("restore or re-register that evidence first") named no way a half-closed close could follow; it is replaced by the recovery, and kept only where no recovery could be built.
     return { status: "refused", code: "CPO-MANIFEST-EVIDENCE", reason: repair === undefined ? `${evidence.refusal} Restore or re-register that evidence first (register-feature-package.mjs), then rerun this command.` : `${evidence.refusal} ${repair}`, owned, missing: evidence.missing, ...(repair === undefined ? {} : { repair }) };
   }
-  const carried = evidence.carried;
+  const carried = evidence.carried.filter((path) => !owned.includes(path));
   const rest = untouched.filter((path) => !carried.includes(path));
   // C72 W4-S3 (C25): the ignored files of the closed writer-output list (Critic addenda), which no status listing shows; only the closed shapes are listed, and only they are forced in.
   const ignored = git(["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", "evidence"]);
   const addenda = isSuccessfulSpawn(ignored) && typeof ignored.stdout === "string" ? ignoredWriterOutputs(root, ignored.stdout.split("\0").filter(Boolean)) : [];
-  const left = { ...(rest.length ? { untouched: rest } : {}), ...(carried.length ? { carried } : {}), ...(addenda.length ? { addenda } : {}) };
-  if (!owned.length && !addenda.length) return { status: "nothing-to-commit", owned: [], ...left };
+  const left = { ...(rest.length ? { untouched: rest } : {}), ...(carried.length ? { carried } : {}), ...(addenda.length ? { addenda } : {}), ...(materialized.length ? { materialized } : {}) };
+  if (!owned.length && !addenda.length && !materialized.length) return { status: "nothing-to-commit", owned: [], ...left };
   const staged = [...owned, ...carried];
-  const paths = [...staged, ...addenda];
+  const paths = [...staged, ...addenda, ...materialized];
   // C28 RGC: the same running-Goldfish check the commit guard makes; this command runs git from Node, so no Bash guard sees it as a commit.
   const running = runningGoldfishCommitNotice({ root, paths, acknowledged: parsed.acknowledge });
   if (running.block) {
@@ -167,14 +240,30 @@ export function commitPipelineOwned(argv,{ spawn = spawnSync } = {}) {
   const warnings = running.warnings.length ? { warnings: running.warnings } : {};
   if (parsed.dryRun) return { status: "dry-run", owned, ...left, ...warnings };
   const acknowledged = running.dispatches.filter((entry) => entry.touched.length > 0 && parsed.acknowledge.includes(entry.dispatchId)).map((entry) => entry.dispatchId);
-  const add = staged.length === 0 ? { status: 0 } : git(["add", "--", ...staged]);
-  if (!isSuccessfulSpawn(add)) return { status: "refused", code: "CPO-GIT", reason: "git add failed", owned };
-  const forced = addenda.length === 0 ? { status: 0 } : git(["add", "-f", "--", ...addenda]);
-  if (!isSuccessfulSpawn(forced)) return { status: "refused", code: "CPO-GIT", reason: "git add -f of the Critic addenda failed", owned };
-  const commit = git(["commit", "-m", commitPipelineOwnedMessage({ agent: parsed.agent, carried: carried.length > 0, acknowledged, addenda: addenda.length > 0 }), "--", ...paths]);
-  if (!isSuccessfulSpawn(commit)) return { status: "refused", code: "CPO-GIT", reason: `git commit failed: ${String(commit.stderr ?? "").trim().slice(0, 300)}`, owned };
-  const head = git(["rev-parse", "HEAD"]);
-  return { status: "committed", owned, commit: isSuccessfulSpawn(head) ? head.stdout.trim() : null, ...left, ...warnings };
+  const commits = [];
+  const commitPaths = (group, message) => {
+    const plain = group.filter((path) => !addenda.includes(path));
+    const add = plain.length === 0 ? { status: 0 } : git(["add", "--", ...plain]);
+    if (!isSuccessfulSpawn(add)) return { status: "refused", code: "CPO-GIT", reason: "git add failed", owned };
+    const forced = group.some((path) => addenda.includes(path)) ? git(["add", "-f", "--", ...group.filter((path) => addenda.includes(path))]) : { status: 0 };
+    if (!isSuccessfulSpawn(forced)) return { status: "refused", code: "CPO-GIT", reason: "git add -f of the Critic addenda failed", owned };
+    const commit = git(["commit", "-m", message, "--", ...group]);
+    if (!isSuccessfulSpawn(commit)) return { status: "refused", code: "CPO-GIT", reason: `git commit failed: ${String(commit.stderr ?? "").trim().slice(0, 300)}`, owned };
+    const head = git(["rev-parse", "HEAD"]);
+    commits.push({ commit: isSuccessfulSpawn(head) ? head.stdout.trim() : null, paths: group });
+    return null;
+  };
+  const own = [...staged, ...addenda];
+  if (own.length > 0) {
+    const refused = commitPaths(own, commitPipelineOwnedMessage({ agent: parsed.agent, carried: carried.length > 0, acknowledged, addenda: addenda.length > 0 }));
+    if (refused) return refused;
+  }
+  // C75 F (R-8): the materialization output follows in its own commits of at most MATERIALIZED_GROUP_MAX paths (the design-phase trailer is checkable up to that number).
+  for (const group of materializedCommitGroups(materialized)) {
+    const refused = commitPaths(group, materializationCommitMessage({ agent: parsed.agent }));
+    if (refused) return { ...refused, ...(commits.length ? { commits } : {}) };
+  }
+  return { status: "committed", owned, commit: commits[commits.length - 1].commit, ...(materialized.length ? { commits } : {}), ...left, ...warnings };
 }
 
 // Codex greenfield, candidate 27 (2026-11-10): the close route sent the agent here with a feature manifest that already

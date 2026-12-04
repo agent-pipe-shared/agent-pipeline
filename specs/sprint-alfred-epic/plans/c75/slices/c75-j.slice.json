@@ -1,0 +1,49 @@
+{
+  "id": "C75-J-ONBOARDING-CONSENT-COVERS-CODEX-PREPARE-AUTHOR-PREFILLED-NO-TTY-BLOCK",
+  "wave": "c75",
+  "slug": "j-onboarding-consent-covers-codex-prepare-author-prefilled-no-tty-block",
+  "title": "C75 J (T-C9, R-14, R-5, R-21, GW-4): the onboarding consent covers Codex prepare and the host-commit wait, the author question is prefilled from git config, model-role-bootstrap never waits on stdin without a TTY, and an empty repository gets the steps in a working order",
+  "goal": "PO tiles and report items (specs/sprint-alfred-epic/plans/c75/intake.md: section A rows T-C9 and GW-4, section H row T-C9, section I rows R-5, R-14, R-21).\n\nT-C9 (PO tile): Codex needed about 4 to 8 escalations per dispatch. The onboarding consent (lib/onboarding-consent-scope.mjs, both languages) names the Codex `prepare` step and the host-commit wait among the covered actions, and the escalation justification line the agent gives a Codex escalation review points to it; the design approval, push, release and any human-guard override stay excluded. GW-4: the `SDC-AUTHORITY-UNAVAILABLE registry-lock-create-failed: EROFS` message says 'check that .git is writable' but not the Codex repair: name it (rerun the same command escalated, which the consent covers).\n\nR-14 (confirmed): onboarding asks the Git author name and mail although `git config` holds them; prefill the question from `git config --local --get` then the global value, still confirmed by the human (lib/project-onboarding-v3-author-identity.mjs and its callers).\n\nR-5: `model-role-bootstrap.mjs` blocks on stdin in a non-TTY run (Antigravity), so the task aborted to legacy-v3. It never reads stdin when stdin is not a TTY; it returns its typed non-interactive answer instead.\n\nR-21: in an empty repository Codex got `MODEL-ROLE-BOOTSTRAP-NO-COMMIT-YET` and `MODEL-ROLE-BOOTSTRAP-UNAVAILABLE` (`EROFS`). Verify the order of the bootstrap steps in a repository with no commit, and make the model-role bootstrap either run after the first commit the onboarding makes, or say plainly that it runs once that commit exists (a deferred, non-blocking state, never a failure); an EROFS names the escalation repair as GW-4 does.\n\nRED first for each item.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-j",
+  "base": "d9aedebd5dd6cf8800ae38da78363a1fc8ffd8da",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implementor tier: clearly briefed consent text, a prefill, a TTY check and a step order",
+  "write": [
+    "plugins/pipeline-core/lib/onboarding-consent-scope.mjs",
+    "plugins/pipeline-core/lib/onboarding-consent-scope.test.mjs",
+    "plugins/pipeline-core/lib/project-onboarding-v3-author-identity.mjs",
+    "plugins/pipeline-core/scripts/model-role-bootstrap.mjs",
+    "plugins/pipeline-core/scripts/model-role-bootstrap.test.mjs",
+    "plugins/pipeline-core/scripts/model-role-bootstrap.readonly.test.mjs",
+    "the file that renders SDC-AUTHORITY-UNAVAILABLE registry-lock-create-failed (find it; name it in the notes)",
+    "the author-question caller and its test (name them in the notes)",
+    "plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c75/intake.md (read only: rows T-C9, GW-4, R-5, R-14, R-21 and section H)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c74-w4a-help-exits-zero-empty-preflight-output-is-named-a-decline-can-be-reopened.notes.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip, which already carries GW-17 (the onboarding driver's required-tools-missing outcome and the shortened consent wording in onboarding-consent-scope.mjs; keep its length caps).",
+    "Other dispatches run at the same time: scripts/onboarding-init.mjs, scripts/toolchain-preflight.mjs, scripts/pipeline-start-preflight.mjs, lib/pipeline-start-preflight-core.mjs, lib/guard/* and hooks/* are not yours: do not edit them.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> <file> --private-tmp --private-home`, one suite at a time.",
+    "Every production file stays at or below 1000 lines.",
+    "A suite whose case list grows needs its case-completion row; prefer adding assertions to existing cases, and report any new case id in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-j plugins/pipeline-core/lib/onboarding-consent-scope.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-j plugins/pipeline-core/scripts/model-role-bootstrap.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-j plugins/pipeline-core/scripts/model-role-bootstrap.readonly.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "The consent never covers the design approval, a push, a release or a human-guard override.",
+    "The author prefill is never written without the human's confirmation."
+  ],
+  "stops": [
+    "An item needs one of the files named as not yours: deliver the rest, name the file, line and change in the notes and hand back outcome succeeded."
+  ],
+  "budgetRationale": "five small onboarding items over consent, identity and the model-role bootstrap",
+  "estimatedToolCalls": 120
+}

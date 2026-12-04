@@ -1,0 +1,50 @@
+{
+  "id": "C75-O2-EVERY-SIGNING-CARD-SHOWS-ITS-VALIDITY-AND-STALE-TEXTS-MATCH-THE-CODE",
+  "wave": "c75",
+  "slug": "o2-every-signing-card-shows-its-validity-and-stale-texts-match-the-code",
+  "title": "C75 O2 (R-4 follow-up, C and J text follow-ups): every signing card shows its validity, and the forensics, usage-ledger, Full Verify and author-identity texts match the code",
+  "goal": "Follow-ups of C75 D, C and J (specs/sprint-alfred-epic/evidence/held-patches/c75-d-*.notes.md, c75-c-*.notes.md, c75-j-*.notes.md).\n\n1. R-4 (PO tile: the signing card shows its validity): C75 D added `expiresAt` to `awaitSignatureFields` for one caller. The other callers pass none, so their cards show no validity line: scripts/push-prepare.mjs, lib/finish-feature-support.mjs (or scripts/, find it), the verify-replacement script, lib/project-onboarding-v3-c34-4.mjs and lib/human-guard-override-c34-6-core.mjs. Pass the real expiry each of them already knows (never invent one; where a caller has none, name it in the notes). The pipeline-state-c34-* callers are NOT yours (another package owns them).\n2. C text follow-ups: plugins/pipeline-core/skills/pipeline-start/references/transcript-forensics.md lines around 66 and 204-205, and the header of plugins/pipeline-core/scripts/usage-ledger.mjs around lines 74-76, still describe the behaviour before C75 C: make them match the code; the `fullVerify: not-run` wording produced in plugins/pipeline-core/scripts/controlled-method-dispatch-observation.mjs around line 64 (read by critic-diagnostic-*.mjs and critic-course-admission.mjs around line 187) must say what was not run and why, without claiming a result.\n3. J text follow-up: the author-identity guidance in `collectAuthorIdentityAction` (lib/project-onboarding-v3-author-identity.mjs or the c34 file that holds it) still says 'never a value the PO did not type'; since C75 J the author is proposed from the local git configuration and written only after the PO confirms it (R-14): say exactly that.\n\nRED first for item 1.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-o2",
+  "base": "16ecb5ee3a3c07e9827dd0011adf01d05d011c11",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implementor tier: one field passed through named callers and text corrections against named lines",
+  "write": [
+    "plugins/pipeline-core/scripts/push-prepare.mjs and its test",
+    "the finish-feature support file that calls awaitSignatureFields and its test",
+    "the verify-replacement script and its test",
+    "plugins/pipeline-core/lib/project-onboarding-v3-c34-4.mjs",
+    "plugins/pipeline-core/lib/human-guard-override-c34-6-core.mjs",
+    "plugins/pipeline-core/lib/human-guard-override.test.mjs (assertions only)",
+    "plugins/pipeline-core/skills/pipeline-start/references/transcript-forensics.md",
+    "plugins/pipeline-core/scripts/usage-ledger.mjs (header comment only)",
+    "plugins/pipeline-core/scripts/controlled-method-dispatch-observation.mjs and its test",
+    "lib/project-onboarding-v3-author-identity.mjs (guidance text only)",
+    "plugins/pipeline-core/lib/pins/ (only pins that assert the old texts, restated in place with the item named)"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/ (read only: the c75-c, c75-d and c75-j notes)",
+    "plugins/pipeline-core/lib/signed-proof-wait.mjs (read only: awaitSignatureFields and its expiresAt)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the C75 chain and the C75 packages A, B, C, D, E1, E2, F, G, I, J, K, L1, L2.",
+    "Other dispatches run at the same time: lib/verdict-receipt.mjs, lib/guard/*, hooks/*, scripts/push-init.mjs, lib/git-cmd*.mjs, the native-goldfish host state files, codex-native-dispatch-prepare, scripts/finish-feature.mjs, lib/architecture-fitness-evaluators.mjs, scripts/pipeline-state-*.mjs, guard-dispatch and dispatch-briefing are not yours: do not edit them.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> <file> --private-tmp --private-home`, one suite at a time, in the foreground.",
+    "Every production file stays at or below 1000 lines.",
+    "A suite whose case list grows needs its case-completion row; prefer adding assertions to existing cases, and report any new case id in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-o2 plugins/pipeline-core/lib/human-guard-override.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-o2 plugins/pipeline-core/scripts/usage-ledger.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never invent an expiry: a caller without a real one stays without the line and is named in the notes.",
+    "A text never claims a check ran that did not run."
+  ],
+  "stops": [
+    "An item needs a file named as not yours: deliver the rest, name the file, line and change in the notes and hand back outcome succeeded."
+  ],
+  "budgetRationale": "five callers of one field and four text corrections",
+  "estimatedToolCalls": 130
+}

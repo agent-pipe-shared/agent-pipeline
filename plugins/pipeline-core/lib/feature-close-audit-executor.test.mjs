@@ -5,7 +5,9 @@ import { existsSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { auditFixture } from "./feature-close-audit-test-fixture.mjs";
 import { planFeatureCloseAudit } from "./feature-close-audit-preflight.mjs";
+import { buildAuditBundle } from "./audit-bundle.mjs";
 import { executeFeatureCloseAudit, syncAuditBundleFile } from "./feature-close-audit-executor.mjs";
+import * as executor from "./feature-close-audit-executor.mjs";
 
 test("executor creates real local bundle and durable receipt; identical retry is a no-write replay", async t => {
   const f = auditFixture(t), plan = await planFeatureCloseAudit(f.options);
@@ -67,6 +69,54 @@ test("windows file flush: write-capable handle first, a read-only or refused flu
   assert.deepEqual(syncAuditBundleFile("x", { platform: "linux", ...spy() }), { status: "synced" });
   assert.equal(calls[0][1], "r");
   assert.throws(() => syncAuditBundleFile("x", { platform: "linux", ...spy(undefined, () => { throw eperm; }) }), /not permitted/);
+});
+
+// C75 Z (AC-264 closest, Spec unchanged; C75 W open item 1): the close passes the run facts of the usage ledger to the bundle step, so the run audit manifest of a real close
+// names the runner and the token counters instead of null-with-reason. The ledger is read through the ledger's exported core (no subprocess, no second transcript reader); an
+// unreadable ledger leaves the null-with-reason manifest and never stops the close. The phase times have no source in the state the executor reads, so they stay null-with-reason.
+const manifestOf = (f, plan) => JSON.parse(readFileSync(join(f.root, plan.outputPath, "run-audit-manifest.json"), "utf8"));
+const LEDGER_DIGEST = { status: "available", summary: { recordCount: 3, toolCallCount: 2, toolsByName: {}, refusalsByCode: {}, firstTimestamp: "2026-12-03T09:00:00.000Z", lastTimestamp: "2026-12-03T09:00:10.000Z", completeness: "complete", incompleteReasons: [],
+  usage: { status: "available", observations: 2, counters: { input_tokens: 11, output_tokens: 7, cache_creation_input_tokens: 3, cache_read_input_tokens: 5 } }, childSessions: [] }, records: [] };
+const readableAudit = (options) => (options.sessionId === undefined ? { status: "available", runner: "claude", total: 1, sessions: [{ sessionId: "s1" }] } : LEDGER_DIGEST);
+
+test("C75 Z close with a readable ledger: the run audit manifest names the runner and the token counters, and the close still verifies and replays", async t => {
+  assert.equal(typeof executor.closeRunFacts, "function", "the close reads the ledger through one exported reader");
+  const f = auditFixture(t), plan = await planFeatureCloseAudit(f.options);
+  const input = { options: f.options, lifecycleId: "close-fixture", expectedPlanSha256: plan.planSha256, activate: true, readRunFacts: root => executor.closeRunFacts(root, { audit: readableAudit, env: {} }) };
+  const first = await executeFeatureCloseAudit(input);
+  assert.equal(first.status, "verified-pending-close", JSON.stringify(first));
+  const manifest = manifestOf(f, plan);
+  assert.equal(manifest.runner, "claude"); assert.equal(manifest.runnerReason, null);
+  assert.deepEqual(manifest.roles.find(role => role.id === "main-session").tokens, { input: 11, cacheRead: 5, cacheWrite: 3, output: 7 });
+  assert.equal(manifest.ledger.completeness, "complete");
+  for (const phase of manifest.phases) { assert.equal(phase.netAgentMs, null); assert.equal(typeof phase.reason, "string", "no phase source exists in the close: null with its reason"); }
+  assert.equal((await executeFeatureCloseAudit(input)).status, "replayed");
+});
+
+test("C75 Z close with an unreadable ledger: the manifest stays null-with-reason and the close continues", async t => {
+  for (const readRunFacts of [() => { throw new Error("ledger unreadable"); }, async () => { throw new Error("ledger unreadable"); }, root => executor.closeRunFacts(root, { audit: () => ({ status: "unavailable", reason: "no-sessions-directory" }), env: {} }),
+    root => executor.closeRunFacts(root, { audit: () => { throw new Error("boom"); }, env: {} }), root => executor.closeRunFacts(root, { audit: options => (options.sessionId === undefined ? { status: "available", runner: "claude", total: 0, sessions: [] } : LEDGER_DIGEST), env: {} })]) {
+    const f = auditFixture(t), plan = await planFeatureCloseAudit(f.options);
+    const done = await executeFeatureCloseAudit({ options: f.options, lifecycleId: "close-fixture", expectedPlanSha256: plan.planSha256, activate: true, readRunFacts });
+    assert.equal(done.status, "verified-pending-close", JSON.stringify(done));
+    const manifest = manifestOf(f, plan);
+    assert.equal(manifest.runner, null); assert.equal(manifest.runnerReason, "runner-not-supplied"); assert.equal(manifest.ledger, null);
+    assert.equal(manifest.roles.find(role => role.id === "main-session").tokens, null);
+  }
+});
+
+// C75 AJ (follow-up of AD; closest accepted criterion AC-264): the build receipt's open items (the README's report-only test-first gaps) reach the close result: the executor returns them and keeps them privately beside the receipt
+// so a replay and the one-shot close can read them. An open item, never a gate. Written before the change.
+test("C75 AJ the close names the build receipt's open items next to the receipt, keeps them for a replay, and a build without any adds no key", async t => {
+  const f = auditFixture(t), plan = await planFeatureCloseAudit(f.options);
+  const item = "TEST-FIRST-NO-REASON d1: no RED and no reason recorded (report-only, never a gate); repair: record a no-RED reason in the dispatch record, or attach its RED evidence";
+  const input = { options: f.options, lifecycleId: "close-fixture", expectedPlanSha256: plan.planSha256, activate: true, buildBundle: async (build) => ({ ...(await buildAuditBundle(build)), openItems: [item] }) };
+  const first = await executeFeatureCloseAudit(input);
+  assert.equal(first.status, "verified-pending-close", JSON.stringify(first)); assert.deepEqual(first.openItems, [item], "the close result carries the receipt's open item");
+  const replay = await executeFeatureCloseAudit(input); assert.equal(replay.status, "replayed"); assert.deepEqual(replay.openItems, [item], "a replay still names it");
+  const g = auditFixture(t), planG = await planFeatureCloseAudit(g.options);
+  const plain = await executeFeatureCloseAudit({ options: g.options, lifecycleId: "close-fixture", expectedPlanSha256: planG.planSha256, activate: true });
+  assert.equal(plain.status, "verified-pending-close", JSON.stringify(plain)); assert.equal(Object.hasOwn(plain, "openItems"), false, "no open item, no key");
 });
 
 test("a failure inside the build names its cause instead of hiding it", async t => {

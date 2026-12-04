@@ -11,6 +11,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -48,7 +49,7 @@ process.once("exit", () => rmSync(testRuntimeBin, { recursive: true, force: true
 const checkFilter = process.env.PIPELINE_CODEX_PRETOOL_TEST_FILTER ?? "";
 const shardIndex = Number.parseInt(process.env.PIPELINE_CODEX_PRETOOL_TEST_SHARD ?? "", 10);
 const shardCount = 3;
-const totalChecks = 53; // C73 G2 added the reference-read and wait_agent-cap checks; C68 D5 added the X9 check; C71 AA added the shared-helper wiring check; C72 W3-G2 added the C6 transport check; C73 R1 added the same-tail twin check; C73 S7b added the audit and land-wave --dispatch admission check
+const totalChecks = 56; // C75 Y added three busy-poll retry-action checks; C73 G2 added the reference-read and wait_agent-cap checks; C68 D5 added the X9 check; C71 AA added the shared-helper wiring check; C72 W3-G2 added the C6 transport check; C73 R1 added the same-tail twin check; C73 S7b added the audit and land-wave --dispatch admission check
 const shardResults = [];
 const readyLifecycleEnvByRoot = new Map();
 const readyLifecycleExternalParents = new Set();
@@ -2099,6 +2100,82 @@ check("C41-ORCHESTRATOR-BUSY-POLL: limits Orchestrator passive working-tree poll
       assert.equal(waveAllowed.stdout.trim(), "");
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// C75 Y (AC-264 is the closest existing accepted criterion; PO tile 2026-12-03): the busy-poll refusal stays a refusal and carries its one bounded wait as the typed retry action the other guards carry
+// (`pipeline.guard-retry-actions.v1`): the prepared dispatch's wait-host-commit command when it is known for the one live worker, otherwise wait_agent with the 240000 floor for the live worker names.
+const busyPollFixture = (workers, { declareDispatchId = true } = {}) => {
+  const root = fixture(), parent = "01990000-0000-7000-8000-000000000051";
+  const nativeDir = join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-commit");
+  mkdirSync(nativeDir, { recursive: true, mode: 0o700 });
+  const headCommit = spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8", shell: false }).stdout.trim();
+  const createdAtMs = Date.UTC(2026, 11, 3, 10, 0, 0);
+  workers.forEach((dispatchId, index) => {
+    const child = `01990000-0000-7000-8000-00000000006${index}`;
+    const pendingObj = { schema: "pipeline.native-goldfish-host-state.v3", runner: "codex", sessionId: parent, agentId: null, toolUseId: `prepared-codex-${String(index + 1).repeat(64)}`,
+      binding: { ...(declareDispatchId ? { dispatchId } : {}), candidateCommit: headCommit, allowedPaths: ["tools/build.mjs"] }, createdAtMs };
+    const pendingBytes = `${JSON.stringify(pendingObj, null, 2)}\n`;
+    const pendingFile = `pending-codex-${sha256(`${parent}\0${pendingObj.toolUseId}`)}.json`;
+    writeFileSync(join(nativeDir, pendingFile), pendingBytes, { mode: 0o600 });
+    writeFileSync(join(nativeDir, `agent-codex-${sha256(`${parent}\0${child}`)}.json`), `${JSON.stringify({ schema: "pipeline.native-goldfish-host-agent-binding.v1", runner: "codex", sessionId: parent,
+      agentId: child, pendingFile, pendingSha256: sha256(pendingBytes), agentType: "worker", createdAtMs }, null, 2)}\n`, { mode: 0o600 });
+  });
+  const probe = () => run({ session_id: parent, tool_name: "Bash", tool_input: { command: "git status --short" } }, root);
+  return { root, createdAtMs, probe };
+};
+const retryEnvelopeOf = (reason) => {
+  const rows = reason.split("\n").filter((line) => line.startsWith('{"schema":"pipeline.guard-retry-actions.v1"'));
+  assert.equal(rows.length, 1, reason);
+  return JSON.parse(rows[0]);
+};
+check("C75-Y: a busy-poll refusal for one live worker with a known wait command carries exactly one typed retry action, that wait command, and keeps its prose", () => {
+  const f = busyPollFixture(["Y-BUSY-POLL"]);
+  try {
+    for (let i = 0; i < 2; i += 1) assert.equal(f.probe().stdout.trim(), "", `probe ${i + 1} is admitted`);
+    const blocked = decision(f.probe());
+    assert.equal(blocked.permissionDecision, "deny");
+    assert.match(blocked.permissionDecisionReason, /GUARD-ORCHESTRATOR-BUSY-POLL/u);
+    assert.match(blocked.permissionDecisionReason, /timeout_ms >= 240000/u, "the prose stays");
+    const envelope = retryEnvelopeOf(blocked.permissionDecisionReason);
+    assert.equal(envelope.retryActions.length, 1);
+    const [action] = envelope.retryActions;
+    assert.deepEqual({ executable: action.executable, mutation: action.mutation, requiresConfirmation: action.requiresConfirmation, executionBoundary: action.executionBoundary }, { executable: "node", mutation: false, requiresConfirmation: false, executionBoundary: "separate-tool-call" });
+    assert.match(action.argv[0].replaceAll("\\", "/"), /\/scripts\/wait-host-commit\.mjs$/u);
+    assert.deepEqual(action.argv.slice(1), ["--root", realpathSync(f.root), "--dispatch", "Y-BUSY-POLL", "--after", new Date(f.createdAtMs).toISOString()], "the same shape the prepare answer's hostCommitWaitAction carries");
+    assert.match(blocked.permissionDecisionReason, /retry action[^\n]*wait-host-commit\.mjs/u, "the text names the wait the retry action carries");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+check("C75-Y: a busy-poll refusal whose wait command is not known, or for several live workers, carries exactly one wait_agent retry action with the 240000 floor and the live worker names beside the tool input, and a binding without a dispatch id never claims a wait command", () => {
+  for (const workers of [["Y poll one"], ["Y-POLL-A", "Y-POLL-B"]]) {
+    const f = busyPollFixture(workers);
+    try {
+      for (let i = 0; i < 2; i += 1) f.probe();
+      const blocked = decision(f.probe());
+      assert.match(blocked.permissionDecisionReason, /GUARD-ORCHESTRATOR-BUSY-POLL/u);
+      const envelope = retryEnvelopeOf(blocked.permissionDecisionReason);
+      assert.equal(envelope.retryActions.length, 1, JSON.stringify(workers));
+      const [action] = envelope.retryActions;
+      assert.deepEqual({ tool: action.tool, mutation: action.mutation, requiresConfirmation: action.requiresConfirmation, executionBoundary: action.executionBoundary, executable: action.executable }, { tool: "wait_agent", mutation: false, requiresConfirmation: false, executionBoundary: "separate-tool-call", executable: undefined });
+      assert.equal(action.toolInput.timeout_ms, 240000, "the floor evaluateCodexWaitTimeout demands");
+      assert.deepEqual(action.toolInput, { timeout_ms: 240000 }, "only the one field the repo's wait_agent calls and evaluateCodexWaitTimeout read");
+      assert.deepEqual([...action.workers].sort(), [...workers].sort(), "the live worker names, beside the tool input");
+      assert.match(blocked.permissionDecisionReason, /call wait_agent with timeout_ms >= 240000/u, "the text and the action name the same wait");
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
+  }
+  // A pending state whose binding carries no dispatch id: the dispatch id falls back to the agent id, and no prepare answer printed a wait command for it, so the action is the wait_agent call.
+  const f = busyPollFixture(["ignored"], { declareDispatchId: false });
+  try {
+    for (let i = 0; i < 2; i += 1) f.probe();
+    const [action] = retryEnvelopeOf(decision(f.probe()).permissionDecisionReason).retryActions;
+    assert.equal(action.tool, "wait_agent");
+    assert.equal(action.executable, undefined);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+check("C75-Y: with no live worker a repeated passive probe stays admitted and prints no busy-poll refusal or retry action", () => {
+  const f = busyPollFixture([]);
+  try {
+    for (let i = 0; i < 5; i += 1) { const result = f.probe(); assert.equal(result.status, 0, result.stderr); assert.equal(result.stdout.trim(), "", `probe ${i + 1}`); }
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
 // C71 AA (ADR-0127 addendum item 1; AC-264 is the closest existing accepted criterion): the adapter reaches every guard through the shared

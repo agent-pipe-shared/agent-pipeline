@@ -1,0 +1,38 @@
+diff --git a/docs/adr/0055-critical-human-proof-waiver.md b/docs/adr/0055-critical-human-proof-waiver.md
+index 58fb1c45eb56d4ee7ecf1a81a06000874f655c6e..dfdbc9e0813da264bbea9dacadcb749fce07e9d6 100644
+--- a/docs/adr/0055-critical-human-proof-waiver.md
++++ b/docs/adr/0055-critical-human-proof-waiver.md
+@@ -7,7 +7,7 @@ konfigurieren können muss ist das human hard gate mit dem private key ausserhal
+ repos. wir lassen es hier im default an aber das sollte man abschalten können wenn es
+ einen nervt."*
+ 
+-**Governs:** pipeline.user.yaml, project/critical-human-proof.json, plugins/pipeline-core/lib/critical-human-proof-policy.mjs, plugins/pipeline-core/lib/critical-human-proof-policy.test.mjs, plugins/pipeline-core/lib/critical-action-authorization.mjs, plugins/pipeline-core/lib/critical-action-authorization.test.mjs, plugins/pipeline-core/scripts/pipeline-state.mjs, plugins/pipeline-core/scripts/pipeline-state.test.mjs, plugins/pipeline-core/hooks/guard-push.mjs, plugins/pipeline-core/hooks/guard-push.test.mjs, plugins/pipeline-core/scripts/push-prepare.mjs, plugins/pipeline-core/scripts/push-prepare.test.mjs, plugins/pipeline-core/scripts/po-human-approval.mjs, plugins/pipeline-core/scripts/po-human-approval.test.mjs, plugins/pipeline-core/scripts/publication-executor.mjs, plugins/pipeline-core/scripts/publication-executor.test.mjs, plugins/pipeline-core/scripts/release-preflight-cli.mjs, plugins/pipeline-core/scripts/release-preflight-cli.test.mjs, docs/push-release-flow.md, docs/po-approval-proof-contract.md, guardrails/security.md, roles/elephant.md
++**Governs:** pipeline.user.yaml, project/critical-human-proof.json, plugins/pipeline-core/lib/critical-human-proof-policy.mjs, plugins/pipeline-core/lib/critical-human-proof-policy.test.mjs, plugins/pipeline-core/lib/critical-action-authorization.mjs, plugins/pipeline-core/lib/critical-action-authorization.push.test.mjs, plugins/pipeline-core/lib/critical-action-authorization.closed-feature.test.mjs, plugins/pipeline-core/lib/critical-action-authorization.deploy-residual.test.mjs, plugins/pipeline-core/scripts/pipeline-state.mjs, plugins/pipeline-core/scripts/pipeline-state.test.mjs, plugins/pipeline-core/hooks/guard-push.mjs, plugins/pipeline-core/hooks/guard-push.test.mjs, plugins/pipeline-core/scripts/push-prepare.mjs, plugins/pipeline-core/scripts/push-prepare.test.mjs, plugins/pipeline-core/scripts/po-human-approval.mjs, plugins/pipeline-core/scripts/po-human-approval.test.mjs, plugins/pipeline-core/scripts/publication-executor.mjs, plugins/pipeline-core/scripts/publication-executor.test.mjs, plugins/pipeline-core/scripts/release-preflight-cli.mjs, plugins/pipeline-core/scripts/release-preflight-cli.test.mjs, docs/push-release-flow.md, docs/po-approval-proof-contract.md, guardrails/security.md, roles/elephant.md
+ 
+ ## Context
+ 
+diff --git a/docs/adr/0077-push-approvals-per-destination.md b/docs/adr/0077-push-approvals-per-destination.md
+index 873f6416759d3db2f475d91d356fb5f867d8c4a4..d93396b474f176c16efddeddb19ac4aae6822e87 100644
+--- a/docs/adr/0077-push-approvals-per-destination.md
++++ b/docs/adr/0077-push-approvals-per-destination.md
+@@ -376,6 +376,6 @@ overlay. Every push-time reader calls it with the push's binding: `authorizeReco
+ the main-publication and branch routes of the push guard, the checkpoint lane, the generated pre-push hook and the
+ delivery offer of `push-init.mjs`. D4 holds: one record is selected and every binding, signature, consumption and waiver
+ check runs against it; nothing is pooled across records (cases I6-1 to I6-10 of
+-`plugins/pipeline-core/lib/critical-action-authorization.test.mjs`, C69-I7-1 of `pre-push-hook-install.test.mjs`,
++`plugins/pipeline-core/lib/critical-action-authorization.closed-feature.test.mjs`, C69-I7-1 of `pre-push-hook-install.test.mjs`,
+ C69-I7 of `push-init.test.mjs`). D5 no longer applies: new private records never carry `pendingAuditWrite`, and
+ `foldPendingPushApprovalWrite` folds only the legacy tracked slot.
+diff --git a/plugins/pipeline-core/docs/adr/0055-critical-human-proof-waiver.md b/plugins/pipeline-core/docs/adr/0055-critical-human-proof-waiver.md
+index 58fb1c45eb56d4ee7ecf1a81a06000874f655c6e..dfdbc9e0813da264bbea9dacadcb749fce07e9d6 100644
+--- a/plugins/pipeline-core/docs/adr/0055-critical-human-proof-waiver.md
++++ b/plugins/pipeline-core/docs/adr/0055-critical-human-proof-waiver.md
+@@ -7,7 +7,7 @@ konfigurieren können muss ist das human hard gate mit dem private key ausserhal
+ repos. wir lassen es hier im default an aber das sollte man abschalten können wenn es
+ einen nervt."*
+ 
+-**Governs:** pipeline.user.yaml, project/critical-human-proof.json, plugins/pipeline-core/lib/critical-human-proof-policy.mjs, plugins/pipeline-core/lib/critical-human-proof-policy.test.mjs, plugins/pipeline-core/lib/critical-action-authorization.mjs, plugins/pipeline-core/lib/critical-action-authorization.test.mjs, plugins/pipeline-core/scripts/pipeline-state.mjs, plugins/pipeline-core/scripts/pipeline-state.test.mjs, plugins/pipeline-core/hooks/guard-push.mjs, plugins/pipeline-core/hooks/guard-push.test.mjs, plugins/pipeline-core/scripts/push-prepare.mjs, plugins/pipeline-core/scripts/push-prepare.test.mjs, plugins/pipeline-core/scripts/po-human-approval.mjs, plugins/pipeline-core/scripts/po-human-approval.test.mjs, plugins/pipeline-core/scripts/publication-executor.mjs, plugins/pipeline-core/scripts/publication-executor.test.mjs, plugins/pipeline-core/scripts/release-preflight-cli.mjs, plugins/pipeline-core/scripts/release-preflight-cli.test.mjs, docs/push-release-flow.md, docs/po-approval-proof-contract.md, guardrails/security.md, roles/elephant.md
++**Governs:** pipeline.user.yaml, project/critical-human-proof.json, plugins/pipeline-core/lib/critical-human-proof-policy.mjs, plugins/pipeline-core/lib/critical-human-proof-policy.test.mjs, plugins/pipeline-core/lib/critical-action-authorization.mjs, plugins/pipeline-core/lib/critical-action-authorization.push.test.mjs, plugins/pipeline-core/lib/critical-action-authorization.closed-feature.test.mjs, plugins/pipeline-core/lib/critical-action-authorization.deploy-residual.test.mjs, plugins/pipeline-core/scripts/pipeline-state.mjs, plugins/pipeline-core/scripts/pipeline-state.test.mjs, plugins/pipeline-core/hooks/guard-push.mjs, plugins/pipeline-core/hooks/guard-push.test.mjs, plugins/pipeline-core/scripts/push-prepare.mjs, plugins/pipeline-core/scripts/push-prepare.test.mjs, plugins/pipeline-core/scripts/po-human-approval.mjs, plugins/pipeline-core/scripts/po-human-approval.test.mjs, plugins/pipeline-core/scripts/publication-executor.mjs, plugins/pipeline-core/scripts/publication-executor.test.mjs, plugins/pipeline-core/scripts/release-preflight-cli.mjs, plugins/pipeline-core/scripts/release-preflight-cli.test.mjs, docs/push-release-flow.md, docs/po-approval-proof-contract.md, guardrails/security.md, roles/elephant.md
+ 
+ ## Context
+ 

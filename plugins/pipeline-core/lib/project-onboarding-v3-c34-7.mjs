@@ -4,7 +4,7 @@
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
 import { classifyOnboardingContinuity, planOnboardingSessionCleanupPrivatization } from "./onboarding-continuity.mjs";
-import { unresolvedAuthorIdentityKeys } from "./project-onboarding-v3-author-identity.mjs";
+import { unresolvedAuthorIdentityKeys, withAuthorPrefill } from "./project-onboarding-v3-author-identity.mjs";
 import { inspectRunnerProfileMigrationV3, planRunnerProfileMigrationV3 } from "./runner-profile-migration-v3.mjs";
 import { loadManifest } from "./manifest.mjs";
 import { readCurrentRuntimeReadback, readRestartBarrier, requiresNativeRuntimeReadback, runtimeRestartBindingCurrent } from "./codex-onboarding-runtime.mjs";
@@ -857,7 +857,7 @@ export function withPendingAuthorIdentityAsk(observed, fs) {
   // not this envelope's `pipeline.project-onboarding.v4` status -- left as-is
   // rather than rebuilt for this embedding, since it is still an accurate,
   // self-contained description of what fulfilling the ask itself resolves to.
-  return { ...observed, authorIdentityAction: collectAuthorIdentityAction(missing) };
+  return { ...observed, authorIdentityAction: withAuthorPrefill(collectAuthorIdentityAction(missing), observed.root, fs) };
 }
 
 export const ENROLLMENT_GIT_CREATION_SCHEMA='pipeline.enrollment-git-creation.v1';

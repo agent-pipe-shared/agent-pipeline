@@ -1,0 +1,50 @@
+{
+  "id": "C75-AH-PARALLEL-DISPATCH-ON-WINDOWS-SURVIVES-A-BUSY-AUTHORITY-REGISTRY-AND-THE-HOST-COMMIT-LANDS",
+  "wave": "c75",
+  "slug": "ah-parallel-dispatch-on-windows-survives-a-busy-authority-registry-and-the-host-commit-lands",
+  "title": "C75 AH (Claude 070_15 V7, PO tile 2026-12-03): parallel dispatch on Windows survives a busy authority registry, the registry read is bounded, and the host commit lands",
+  "goal": "Claude Windows greenfield report V7 (P2). The PO's tile: analyse the code and fix it in C75; the proof comes from the next Windows greenfield run, since there is no Windows host here.\n\nObserved:\n1. In wave 2 the Elephant dispatched 5 Goldfish in parallel; 2 were refused with `SDC-AUTHORITY-UNAVAILABLE` reason `WIN-AUTH-OPEN` and one with `WIN-AUTH-CAS`.\n2. The next dispatch hit `GUARD-DISPATCH-SLOW` ('still reading the session-authority registry after 249.0s (1017 checks)').\n3. A follow-on `item-delivery-owner-collision`.\n4. Four times the native Goldfish host commit did not land (`NATIVE-HOST-COMMIT-DRIFT`), and the main agent committed the results itself (Commit-Act: orchestrator).\n\nCode to analyse:\n- `lib/windows-owned-authority-backend.mjs`: `fail` ~24, `withTransientWinOpenRetry` ~183/206.\n- `lib/windows-owned-authority-native.ps1`: CreateFileW with share mode 1 (read only) at ~139/143/174. A concurrent opener holding the handle for write, or a second reader under share mode 1 against a write handle, gives a sharing violation, which surfaces as WIN-AUTH-OPEN.\n- `lib/windows-requester-runtime.mjs`.\n- `lib/windows-authority-readiness.mjs`.\n- The registry read in `hooks/guard-dispatch.mjs` (GUARD-DISPATCH-SLOW, check count and time bound) and `lib/admission-deadline.mjs`.\n- The CAS path that yields WIN-AUTH-CAS.\n- `lib/native-goldfish-host-state*.mjs` for NATIVE-HOST-COMMIT-DRIFT on win32.\n\nDeliver:\n(a) A written root-cause analysis in the notes. For each of the four symptoms: the code path, the most likely cause under concurrent dispatch on Windows (sharing modes, retry windows, CAS contention, registry growth, check counts), and what evidence would confirm it.\n(b) A fix for each cause you can establish from the code. Expected shape:\n- A transient sharing violation or CAS conflict is retried with bounded jittered backoff before it becomes a refusal. Bounded means a total under the admission deadline, and the retry count lands in the refusal text when it still fails.\n- The share modes allow concurrent readers where only reads happen.\n- The registry read is bounded: settled members are skipped or the scan is indexed, instead of 1017 checks. A slow read names the heal route.\n- The host commit retries on a transient lock, and on drift it names the recover route it already has.\n(c) Unit cases for each fix through the injectable seams the modules already use (fake fs or fake native results; no Windows needed).\n\nWhere a cause cannot be established from the code, write a precise diagnostic instead. The refusal or drift record then names the failing path, the Win32 error class if available, and the attempt count, so the next Windows run proves it.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-ah",
+  "base": "33d66962c8f1212455bfb12d4f77c256db26f5c1",
+  "agentType": "goldfish-deep",
+  "modelWhy": "deep tier: design latitude (root-cause analysis without a reproduction host) and class-high risk (session-authority registry and host commit)",
+  "write": [
+    "plugins/pipeline-core/lib/windows-owned-authority-backend.mjs, lib/windows-owned-authority-native.ps1, lib/windows-requester-runtime.mjs, lib/windows-authority-readiness.mjs and their existing tests",
+    "plugins/pipeline-core/hooks/guard-dispatch.mjs (the registry read bound and the slow message only) and its existing test",
+    "plugins/pipeline-core/lib/admission-deadline.mjs and its test",
+    "plugins/pipeline-core/lib/native-goldfish-host-state.mjs, native-goldfish-host-state-part-1.mjs, part-2.mjs, part-3.mjs (the win32 transient lock retry and the drift diagnostic only) and their existing tests",
+    "plugins/pipeline-core/lib/session-authority-registry*.mjs (only for an indexed or settled-skipping read) and their existing tests"
+  ],
+  "context": [
+    "plugins/pipeline-core/lib/windows-owned-authority-backend.mjs",
+    "plugins/pipeline-core/lib/windows-owned-authority-native.ps1 (~130-180)",
+    "plugins/pipeline-core/hooks/guard-dispatch.mjs",
+    "plugins/pipeline-core/lib/guard/constants.mjs (~228, C20 G20-20 note)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the whole C75 chain A-Z, the architecture fix and the derived refresh.",
+    "Other dispatches run at the same time in their own clones: AA (guard state paths and lifecycle gate), AB (security triage, acceptance, finish-feature), AC (ADR draft move), AD (audit bundle, push post-step), AG (usage ledger). Do not touch their files.",
+    "Every production file stays at or below 1000 lines; several native-goldfish-host-state parts and the session-authority registry are kernel paths: keep lib/guard-maintenance-window-kernel-closure.test.mjs green and add any new imported module to lib/guard-maintenance-window-kernel-paths-b.mjs and docs/guard-maintenance-window-threat-model.md only if you create one (prefer editing existing files).",
+    "The Windows authority modules have no own test file named after them: find the suites that import them (rg over plugins/pipeline-core for the module names in *.test.mjs) and add cases there, or create one focused test file and register it in harness/verify-suites.json.",
+    "This host is Linux (WSL); win32 code paths are tested through the existing injection seams, never by running PowerShell.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> --test-timeout=120000 <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with the Bash timeout 600000 ms; never edit while a suite runs; never poll background output.",
+    "A node:test suite whose case list grows needs its case-completion row; the coordinator refreshes the rows after integration, so name each new case in the notes.",
+    "The held patch is saved against the clone base with save-patch and the check-root argument scratch/clones/c75b; its check test applies it to scratch/clones/c75b (the chain clone), not to the real HEAD."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-ah --test-timeout=120000 plugins/pipeline-core/hooks/guard-dispatch.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-ah --test-timeout=120000 plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never weaken a DACL, ownership or private-path check; only sharing mode, retry and read bounds may change.",
+    "Never retry without a bound; every retry total stays under the admission deadline.",
+    "Never claim a Windows proof; name the next Windows greenfield as the proof."
+  ],
+  "stops": [
+    "A needed change lies in a file outside this write scope: name file, line and change in the notes, deliver the rest and hand back outcome succeeded.",
+    "A test file named in targeted does not exist: use the existing suite that covers that module and name it."
+  ],
+  "budgetRationale": "four symptom analyses over the Windows authority stack, bounded retry and read fixes with injected cases",
+  "estimatedToolCalls": 170
+}

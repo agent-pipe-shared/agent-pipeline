@@ -29,6 +29,7 @@ function w04BoundAuthorityPaths(root) {
       if (error?.code === "ENOENT") continue;
       return null;
     }
+    if (text.trim() === "") continue; // C75 AA: an empty or whitespace-only State file (a stray `touch`) holds nothing; it is skipped like an absent one
     let parsed;
     try { parsed = JSON.parse(text); } catch { return null; }
     read += 1;
@@ -98,6 +99,7 @@ function w04BoundFeatureDirectories(root) {
       if (error?.code === "ENOENT") continue;
       return null;
     }
+    if (text.trim() === "") continue; // C75 AA: as above
     let parsed;
     try { parsed = JSON.parse(text); } catch { return null; }
     read += 1;

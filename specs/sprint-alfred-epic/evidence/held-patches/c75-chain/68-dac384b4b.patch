@@ -1,0 +1,122 @@
+diff --git a/docs/guard-maintenance-window-threat-model.md b/docs/guard-maintenance-window-threat-model.md
+index f85e69d8b18798ff0a0ef18cf6c27d6ad02eaa7a..fb1d787924c20a32a0b59e6593a1c9079277a33f 100644
+--- a/docs/guard-maintenance-window-threat-model.md
++++ b/docs/guard-maintenance-window-threat-model.md
+@@ -429,6 +429,10 @@ below assumes it holds and is written to catch a change that would break it.
+   candidate 72, not a decision that they are safe to rewrite in a window).
+   A maintenance window therefore cannot rewrite what any of these decides while leaving the
+   importing kernel module byte-for-byte intact.
++- Candidate 75 (AK2) adds `lib/audit-store-resolve.mjs` (the one audit store resolver that
++  `scripts/push-init.mjs` reads) and `lib/machine-plane.mjs` (the per-machine plane that resolver
++  reads its `auditStore` setting from), so a window cannot redirect the readback's independent
++  evidence store while push-init stays byte-for-byte intact.
+ - The 2026-09-18 Nova B candidate promotion and evidence closure adds
+   `scripts/capture-evidence.mjs` and `lib/release-promotion-envelope.mjs`.
+   `guard-lifecycle-ready.mjs` imports `capture-evidence.mjs` and
+diff --git a/plugins/pipeline-core/lib/audit-store-resolve.mjs b/plugins/pipeline-core/lib/audit-store-resolve.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..6a13c0531323566887eba0ba94a5950ea5af38eb
+--- /dev/null
++++ b/plugins/pipeline-core/lib/audit-store-resolve.mjs
+@@ -0,0 +1,26 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * C75 AK2 (PO tile 2026-12-03): the ONE place that says which independent audit store a post-push step uses. It is its own module, with
++ * lib/machine-plane.mjs as its only first-party import, because scripts/push-init.mjs is a never-liftable guard kernel path and the kernel
++ * closure (lib/guard-maintenance-window-kernel-closure.test.mjs GMWKC01) must not pull the whole run audit manifest module in.
++ * lib/run-audit-manifest.mjs re-exports it, so its callers are unchanged.
++ */
++import { readMachinePlane } from "./machine-plane.mjs";
++
++/**
++ * The explicit flag wins; then the machine-plane `auditStore` (read through readMachinePlane); then PIPELINE_AUDIT_STORE (kept for
++ * compatibility); otherwise none. Returns `{ store, source }` (`flag`, `machine-plane`, `environment`, `none`) and, when the machine plane
++ * holds an invalid value, an `openItem` (`audit store setting invalid: <code>`) beside the next source. Never throws; the store is still
++ * checked by run-audit-manifest's checkedStore when it is used.
++ */
++export function resolveAuditStore({ flag = null, env = process.env, dependencies = {} } = {}) {
++  if (typeof flag === "string" && flag !== "") return { store: flag, source: "flag" };
++  let openItem = null;
++  try {
++    const read = readMachinePlane(dependencies);
++    if (read.status === "valid" && typeof read.plane.auditStore === "string") return { store: read.plane.auditStore, source: "machine-plane" };
++    if (read.status === "invalid" && read.code === "MP-AUDIT-STORE") openItem = "audit store setting invalid: MP-AUDIT-STORE (the machine plane auditStore must be an absolute directory path outside any repository); repair: correct or remove auditStore in the machine plane file";
++  } catch { /* an unreadable machine plane is no setting */ }
++  const fromEnv = env?.PIPELINE_AUDIT_STORE;
++  return { store: typeof fromEnv === "string" && fromEnv !== "" ? fromEnv : null, source: typeof fromEnv === "string" && fromEnv !== "" ? "environment" : "none", ...(openItem === null ? {} : { openItem }) };
++}
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs
+index d10261d6a2f6367d95155ba8eb0d3a5ca9e2fba1..d0b5e93dd8fbd255e9d78c0b59c178ed9f659492 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs
+@@ -639,4 +639,7 @@ export const KERNEL_PATHS_B = Object.freeze([
+   "plugins/pipeline-core/lib/architecture-boundary-module-pairs.mjs", // gate-definition-changes.mjs, protected-test-paths-core.mjs, pipeline-state-c34-14.mjs, architecture-boundary-check.mjs
+   "plugins/pipeline-core/scripts/session-authority-repair.mjs", // pipeline-state-c34-14.mjs
+   "plugins/pipeline-core/lib/routine-repair.mjs", // session-authority-repair.mjs
++  // Candidate 75 (AK2 kernel-closure repair, GMWKC01): the audit store resolver push-init reads, and the machine plane it reads through. Importer in brackets.
++  "plugins/pipeline-core/lib/audit-store-resolve.mjs", // push-init.mjs
++  "plugins/pipeline-core/lib/machine-plane.mjs", // audit-store-resolve.mjs
+ ]);
+diff --git a/plugins/pipeline-core/lib/project-onboarding-v3-c34-6.mjs b/plugins/pipeline-core/lib/project-onboarding-v3-c34-6.mjs
+index 79671d219617cb37d4f2b6ef165ef541aeacb2ac..37ac72c056384217ceb15b834f0454ec7889dde9 100644
+--- a/plugins/pipeline-core/lib/project-onboarding-v3-c34-6.mjs
++++ b/plugins/pipeline-core/lib/project-onboarding-v3-c34-6.mjs
+@@ -21,7 +21,7 @@ import { ONBOARDING_SCRIPT, commandAction, deps, diagnostic, directoryIdentity,
+ import { AUTHENTICATED, HOST_REPOSITORY_INIT_SCRIPT, INTAKE_COORDINATOR_STATUSES, PLAN_SCHEMA, PO_AUTHORITY_REBIND_WRITER, SHA256_RE, observePoAuthorityDecision, observePoAuthorityRebind, physicalTreeSnapshot, requireRunner, rootEntries } from "./project-onboarding-v3-c34-1.mjs";
+ import { READY_ONLY_RESULT_FIELD_BUILDERS, greenfieldScaffoldDecision, isHostControlLayout, runnerPermissionsReadback } from "./project-onboarding-v3-c34-2.mjs";
+ import { continuityRepairPlanAction, emptyAppServer, emptyContinuity, gitCapability, legacyStateEmptyLeftoverWarning, lifecycleResult, partialCleanupRecoveryResult, pushReadyWarning } from "./project-onboarding-v3-c34-3.mjs";
+-import { readProjectAuthority } from "./project-authority.mjs";
++import { readProjectAuthority } from "./project-authority-read.mjs";
+ import { PO_AUTHORITY_REBIND_UNAVAILABLE_DIAGNOSTICS, bootstrapBindPlanAction, collectGoalAction, collectPrdAcknowledgementAction, intakeCaptureAction, intakeConsentAction, intakeDesignQuestionsAction, intakeGeneratePlanAction, observeReadyAppServer, planLifecycleInspectAction } from "./project-onboarding-v3-c34-4.mjs";
+ import { collectAuthorIdentityAction, collectProjectAttributesGapAction, collectProjectIgnoreGapAction, designToImplementationHandoverAction, ensurePreimage, ensureTargetParents, hostManagedFirstAnswersAction, missingProjectAttributeLines, missingProjectIgnorePatterns, readProjectAttributesText, readProjectIgnoreText, remoteAdoptionDiagnostic, rollback } from "./project-onboarding-v3-c34-5.mjs";
+ 
+diff --git a/plugins/pipeline-core/lib/run-audit-manifest.mjs b/plugins/pipeline-core/lib/run-audit-manifest.mjs
+index f171fb7e6c25b68ee6c20e235e93a05a0b97424d..522bcbcceeaaa3e672769c0d96275506f2d7866e 100644
+--- a/plugins/pipeline-core/lib/run-audit-manifest.mjs
++++ b/plugins/pipeline-core/lib/run-audit-manifest.mjs
+@@ -11,7 +11,6 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
+ import { fileURLToPath } from "node:url";
+ import { RUN_AUDIT_MANIFEST_FILE, parseRunAuditManifest, reviseRunAuditManifest, runAuditManifestBytes } from "./audit-bundle.mjs";
+ import { canonicalSha256, parseStrictJson } from "./governance-event.mjs";
+-import { readMachinePlane } from "./machine-plane.mjs";
+ import { ensurePrivateDirectory } from "./private-boundary.mjs";
+ 
+ export { RUN_AUDIT_MANIFEST_FILE, RUN_AUDIT_MANIFEST_SCHEMA, RUN_AUDIT_PHASES, buildRunAuditManifest, parseRunAuditManifest, receiptsOfBundlePlan, reviseRunAuditManifest, runAuditManifestBytes, validateRunAuditManifest } from "./audit-bundle.mjs";
+@@ -33,22 +32,8 @@ function checkedStore(repo, to) {
+   try { if (!statSync(physical).isDirectory()) refuse("RAM-STORE-NOT-DIRECTORY", `${flag} names a file, not a directory`, "pass a directory (it is created when it does not exist) and run the same command again"); } catch (error) { if (error?.code === "RAM-STORE-NOT-DIRECTORY") throw error; }
+   return physical;
+ }
+-/**
+- * C75 AK2 (PO tile 2026-12-03): the ONE place that says which independent audit store a post-push step uses. The explicit flag wins; then the machine-plane `auditStore` (read through readMachinePlane);
+- * then PIPELINE_AUDIT_STORE (kept for compatibility); otherwise none. Returns `{ store, source }` (`flag`, `machine-plane`, `environment`, `none`) and, when the machine plane holds an invalid value, an `openItem`
+- * (`audit store setting invalid: <code>`) beside the next source. Never throws; the store is still checked by checkedStore when it is used.
+- */
+-export function resolveAuditStore({ flag = null, env = process.env, dependencies = {} } = {}) {
+-  if (typeof flag === "string" && flag !== "") return { store: flag, source: "flag" };
+-  let openItem = null;
+-  try {
+-    const read = readMachinePlane(dependencies);
+-    if (read.status === "valid" && typeof read.plane.auditStore === "string") return { store: read.plane.auditStore, source: "machine-plane" };
+-    if (read.status === "invalid" && read.code === "MP-AUDIT-STORE") openItem = "audit store setting invalid: MP-AUDIT-STORE (the machine plane auditStore must be an absolute directory path outside any repository); repair: correct or remove auditStore in the machine plane file";
+-  } catch { /* an unreadable machine plane is no setting */ }
+-  const fromEnv = env?.PIPELINE_AUDIT_STORE;
+-  return { store: typeof fromEnv === "string" && fromEnv !== "" ? fromEnv : null, source: typeof fromEnv === "string" && fromEnv !== "" ? "environment" : "none", ...(openItem === null ? {} : { openItem }) };
+-}
++// C75 AK2: the audit store resolver lives in lib/audit-store-resolve.mjs (a kernel-safe module push-init can import); re-exported here so every caller is unchanged.
++export { resolveAuditStore } from "./audit-store-resolve.mjs";
+ const regular = (path) => { try { const info = lstatSync(path); return info.isFile() && !info.isSymbolicLink(); } catch { return false; } };
+ function bundlesOf(repo) {
+   const found = []; const dirs = (path) => { try { return readdirSync(path, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort(); } catch { return []; } };
+diff --git a/plugins/pipeline-core/scripts/push-init.mjs b/plugins/pipeline-core/scripts/push-init.mjs
+index 4c35dfb4189544cbe77b8c53396ea1a01eacb2ef..3ada2e747afcc78f5f6238199ea5c42bd4266b24 100644
+--- a/plugins/pipeline-core/scripts/push-init.mjs
++++ b/plugins/pipeline-core/scripts/push-init.mjs
+@@ -125,7 +125,7 @@ import { pipelineOwnedRemedy } from "../lib/pipeline-owned-files.mjs";
+ import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
+ import { PROOF_WAIT_GIVE_UP } from "../lib/signed-proof-wait.mjs";
+ import { PUSH_TRANSPORT_KINDS, readPushTransport, recordPushTransport } from "../lib/machine-plane.mjs";
+-import { resolveAuditStore } from "../lib/run-audit-manifest.mjs";
++import { resolveAuditStore } from "../lib/audit-store-resolve.mjs";
+ import { resolveRecordedKeyPath, sshIdentityCommand } from "../lib/git-cmd-core.mjs";
+ import { resolveSecurityRemoteIdentity } from "../lib/security-remote-identity.mjs";
+ import { assessPushGateSatisfiability as realAssessPushGateSatisfiability } from "./push-gate-satisfiability.mjs";

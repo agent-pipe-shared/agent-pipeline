@@ -1,0 +1,303 @@
+diff --git a/plugins/pipeline-core/lib/guard/lifecycle-gate.mjs b/plugins/pipeline-core/lib/guard/lifecycle-gate.mjs
+index 9a6d409be0f582e1dc5a0dd34ac8c7d4e59650ad..d6360e6992e9f49b4a0440f5ecd5469cbac338e0 100644
+--- a/plugins/pipeline-core/lib/guard/lifecycle-gate.mjs
++++ b/plugins/pipeline-core/lib/guard/lifecycle-gate.mjs
+@@ -9,6 +9,14 @@ import { rebaseAuthorityPermitsCommand, rebaseAuthorityPermitsPath } from "../re
+ import { writeTargetPath } from "../tool-write-target.mjs";
+ import { HOST_INIT_CROSS_VIEW_STATUSES, INTAKE_LIFECYCLE_STATUSES, LAUNCH_SCRIPT, PLUGIN_ROOT, REBASE_READINESS_LIFECYCLE_STATUSES, RESTART_RESUME_HINT_INPUT_PATH, SCRATCH_LIFECYCLE_STATUSES, WRITE_TOOLS } from "./constants.mjs";
+ import { join } from "node:path";
++import { lstatSync, readdirSync, readFileSync } from "node:fs";
++import { captureIdentities, lookup as receiptLookup, record as receiptRecord } from "../verdict-receipt.mjs";
++import { ONBOARDING_SOURCE_PATH } from "../onboarding-scaffold-paths.mjs";
++import { consentMarkerPath } from "../onboarding-consent-marker.mjs";
++import {
++  LEGACY_CALIBRATION, LEGACY_GUARD_AUDIT, LEGACY_GUARD_CONFIG, LEGACY_MANIFEST, LEGACY_STATE,
++  NEUTRAL_CALIBRATION, NEUTRAL_GUARD_AUDIT, NEUTRAL_GUARD_CONFIG, NEUTRAL_MANIFEST, NEUTRAL_STATE,
++} from "../project-authority-read.mjs";
+ import { exactReadyReceipt, verdict } from "./verdict.mjs";
+ import { blocked, externalRestartOnly } from "./denial-route.mjs";
+ import { isBootstrapBindingScratchWrite, isIntakeLifecycleScratchMkdir, isIntakeLifecycleScratchWrite, isPartialLifecycleIncidentReportWrite, isPartialLifecycleScratchDirCreate, isRestartResumeHintCapture, isRestartResumeHintInputWrite, isRestartResumeHintInspect, restartResumeHintNearMissWrite, isHalfMovedRepairCommand, w04IsNonAuthorityRecordWrite } from "./write-scope.mjs";
+@@ -68,12 +76,71 @@ function sleepSyncDefault(milliseconds) {
+   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+ }
+ 
++// C75 H (PO tile T-LAT, ADR-0127 addendum 2026-12-02, AC-264): the full `inspectProjectOnboardingV3` ran on every governed call. A READY result of it is now an
++// `onboarding-readiness` verdict receipt, trusted for 15 minutes while the plugin version, the runner, HEAD and the identity (path, file id, ctime, size, mtime) of every
++// bound onboarding input are unchanged: the onboarding source, the project authority files (manifest, state, calibration, guard config and audit, both layouts), the handover the
++// calibration names, the consent marker (present or absent) and the private onboarding history. Anything the binding cannot see (git configuration, the App-Server and permission
++// readbacks) is covered by the lifetime only (the accepted window of addendum item 4). Every doubt is the full inspection: a layout other than a `.git` directory, an unreadable or
++// unparseable input, a miss of any kind. A refusal (non-ready, invalid, unavailable) is never recorded and never replaced by a receipt: only the exact ready receipt is reused,
++// and exactReadyReceipt() still judges it below. The identity is captured BEFORE the inspection, so a consent marker that the inspection clears is never recorded as bound.
++const BOUND_SAFE_PATH = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/u;
++const BOUND_REF = /^refs\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/u;
++// onboarding/ -> scopes/ -> <key>/ -> intake-checkpoint-evidence/ -> <file> is depth 4; tickets/ and the evidence directory grow, hence the headroom. A tree over either bound binds nothing (full inspection).
++const HISTORY_MAX_ENTRIES = 128;
++const HISTORY_MAX_DEPTH = 5;
++
++function historyPaths(path, found = [], depth = 0) {
++  if (found.length >= HISTORY_MAX_ENTRIES || depth > HISTORY_MAX_DEPTH) throw new Error("onboarding history too large to bind");
++  found.push(path);
++  let info;
++  try { info = lstatSync(path); } catch (error) { if (error?.code === "ENOENT" || error?.code === "ENOTDIR") return found; throw error; }
++  if (info.isDirectory() && !info.isSymbolicLink()) for (const name of readdirSync(path).sort()) historyPaths(join(path, name), found, depth + 1);
++  return found;
++}
++
++function onboardingReadinessBinding(root, dependencies) {
++  try {
++    const runner = dependencies.runner;
++    if (typeof root !== "string" || typeof runner !== "string" || runner.length === 0) return null;
++    const git = join(root, ".git");
++    const gitInfo = lstatSync(git);
++    if (!gitInfo.isDirectory() || gitInfo.isSymbolicLink()) return null;
++    const head = readFileSync(join(git, "HEAD"), "utf8").trim();
++    const ref = /^ref: (\S+)$/u.exec(head)?.[1] ?? null;
++    if (ref === null ? !/^[0-9a-f]{40,64}$/u.test(head) : !BOUND_REF.test(ref) || ref.split("/").some((part) => part === "." || part === "..")) return null;
++    let handover = null;
++    for (const calibration of [NEUTRAL_CALIBRATION, LEGACY_CALIBRATION]) {
++      try { handover = JSON.parse(readFileSync(join(root, calibration), "utf8")).handover; break; } catch (error) { if (error?.code !== "ENOENT") return null; }
++    }
++    if (typeof handover !== "string" || !BOUND_SAFE_PATH.test(handover) || handover.split("/").some((part) => part === "." || part === "..")) return null;
++    const paths = [
++      join(git, "HEAD"), ...(ref === null ? [] : [join(git, ref)]), join(git, "packed-refs"),
++      join(root, ONBOARDING_SOURCE_PATH), join(root, handover), consentMarkerPath(root),
++      ...[NEUTRAL_MANIFEST, NEUTRAL_STATE, NEUTRAL_CALIBRATION, NEUTRAL_GUARD_CONFIG, NEUTRAL_GUARD_AUDIT,
++        LEGACY_MANIFEST, LEGACY_STATE, LEGACY_CALIBRATION, LEGACY_GUARD_CONFIG, LEGACY_GUARD_AUDIT].map((path) => join(root, path)),
++      ...historyPaths(join(git, "agent-pipeline", "onboarding")),
++    ];
++    const identity = captureIdentities(paths, { content: true });
++    // ADR-0127 addendum item 5: the inspection clears a present consent marker, so a present marker is never bound; the full inspection runs (and clears it).
++    if (identity === null || identity.some((element) => element.path === consentMarkerPath(root) && element.type !== "absent")) return null;
++    const subject = [root, git, runner, "session"];
++    const treeRoot = join(git, "agent-pipeline");
++    const now = Number.isFinite(dependencies.verdictReceipt?.now) ? dependencies.verdictReceipt.now : Date.now();
++    const hit = receiptLookup("onboarding-readiness", subject, identity, { treeRoot, now });
++    return { subject, identity, treeRoot, now, hit: hit === null ? null : { ...hit.result } };
++  } catch { return null; }
++}
++
+ function readSessionReadiness(root, dependencies) {
+-  return (dependencies.requireProjectOnboardingReadyFn ?? requireProjectOnboardingReady)({
++  const binding = onboardingReadinessBinding(root, dependencies);
++  if (binding?.hit) return binding.hit;
++  const ready = (dependencies.requireProjectOnboardingReadyFn ?? requireProjectOnboardingReady)({
+     rootDir: root,
+     intent: "session",
+     runner: dependencies.runner,
+   });
++  if (binding) receiptRecord("onboarding-readiness", binding.subject, binding.identity, { treeRoot: binding.treeRoot, result: ready, now: binding.now });
++  return ready;
+ }
+ 
+ function readSessionReadinessWithBoundedReread(root, dependencies) {
+diff --git a/plugins/pipeline-core/lib/verdict-receipt.mjs b/plugins/pipeline-core/lib/verdict-receipt.mjs
+index 2cf9270c70483aeb1a3057bce3a286bf91314fb7..c3dd16503fce5cec03a8f4b2de921dac465ccfbf 100644
+--- a/plugins/pipeline-core/lib/verdict-receipt.mjs
++++ b/plugins/pipeline-core/lib/verdict-receipt.mjs
+@@ -48,8 +48,16 @@ const POSITIVE = Object.freeze({
+   scope: (result) => result?.state === "active" && Array.isArray(result.diagnostics) && result.diagnostics.length === 0
+     && result.provenance !== null && typeof result.provenance === "object",
+   attestation: (result) => result?.status === "verified" && result.request !== null && typeof result.request === "object",
++  // C75 H (ADR-0127 addendum 2026-12-02): ONLY the exact ready receipt of the session-intent readiness gate; every other status is a refusal and is never recorded.
++  "onboarding-readiness": (result) => result !== null && typeof result === "object" && !Array.isArray(result)
++    && Object.keys(result).sort().join("|") === "intent|schema|status"
++    && result.schema === "pipeline.project-onboarding-ready-gate.v1" && result.status === "ready" && result.intent === "session",
+ });
+ 
++// A fact may live shorter than the four-hour default: the onboarding readiness is trusted for 15 minutes (PO tile T-LAT; the addendum first said 5).
++export const ONBOARDING_READINESS_MAX_AGE_MS = 15 * 60 * 1000;
++const MAX_AGE_BY_FACT = Object.freeze({ "onboarding-readiness": ONBOARDING_READINESS_MAX_AGE_MS });
++
+ /** Whether `result` is a POSITIVE observation of `fact` (the recorder and the lookup share this one table). */
+ export const isPositiveResult = (fact, result) => Object.hasOwn(POSITIVE, fact) && POSITIVE[fact](result);
+ 
+@@ -155,7 +163,7 @@ function readEntry(file) {
+ 
+ /**
+  * The receipt, only when every bound identity field matches NOW (each stored element is re-read with lstat here; a caller's
+- * own freshly captured `identity`, when given, must match as well) and the entry is at most four hours old by a monotonic-safe
++ * own freshly captured `identity`, when given, must match as well) and the entry is at most four hours old (15 minutes for `onboarding-readiness`) by a monotonic-safe
+  * rule (`0 <= now - observedAtMs`: a clock that moved backwards is a miss). A stale entry is deleted.
+  */
+ export function lookup(fact, subject, identity, { treeRoot, now = Date.now() } = {}) {
+@@ -170,7 +178,7 @@ export function lookup(fact, subject, identity, { treeRoot, now = Date.now() } =
+     if (entry === undefined) { drop(file); return null; }
+     const age = now - entry.observedAtMs;
+     const stale = entry.fact !== fact || JSON.stringify(entry.subject) !== JSON.stringify(subject) || entry.pipelineVersion !== version
+-      || !(age >= 0 && age <= RECEIPT_MAX_AGE_MS) || !POSITIVE[fact](entry.result)
++      || !(age >= 0 && age <= (MAX_AGE_BY_FACT[fact] ?? RECEIPT_MAX_AGE_MS)) || !POSITIVE[fact](entry.result)
+       || !entry.identity.every((element) => sameElement(element, captureIdentity(element.path, { content: "size" in element })))
+       || (identity !== undefined && !(Array.isArray(identity) && identity.length === entry.identity.length && entry.identity.every((element, index) => sameElement(element, identity[index]))));
+     if (stale) { drop(file); return null; }
+diff --git a/plugins/pipeline-core/lib/verdict-receipt.test.mjs b/plugins/pipeline-core/lib/verdict-receipt.test.mjs
+index a55fd06c1af3d50e3fc7efada12699d3b4dfb055..80bfd22e34eff810defff952f9a52920fd47afc5 100644
+--- a/plugins/pipeline-core/lib/verdict-receipt.test.mjs
++++ b/plugins/pipeline-core/lib/verdict-receipt.test.mjs
+@@ -605,3 +605,167 @@ test("VR27 only the dispatcher hook imports the write path: the three observers
+   assert.match(dispatcher, /from "\.\.\/lib\/verdict-receipt-record\.mjs"/u);
+   assert.match(dispatcher, /async function runFromProcess\(\) \{\n[^\n]*\n\s*enableVerdictReceiptRecording\(\);/u, "recording is switched on first, at the start of the process");
+ });
++
++// ---- C75 H (PO tile T-LAT, ADR-0127 addendum 2026-12-02, Spec AC-264): onboarding readiness as a fourth receipt fact ----
++// The fail-closed lifecycle gate may trust a ready session-intent result between calls for 15 minutes, bound to the plugin version, HEAD and the
++// identity of the onboarding inputs. Any mismatch, unreadable entry, non-ready result or older entry means the full inspection, as without a receipt.
++const lifecycleGate = await import("./guard/lifecycle-gate.mjs");
++const { ProjectOnboardingReadyError } = await import("./project-onboarding-ready-gate.mjs");
++const READY = Object.freeze({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" });
++const MINUTE = 60_000;
++
++function projectFixture() {
++  const root = mkdtempSync(join(tmpdir(), "vrh-"));
++  roots.push(root);
++  const put = (relative, text) => { const file = join(root, relative); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); };
++  mkdirSync(join(root, ".git", "agent-pipeline", "onboarding", "scopes", "k"), { recursive: true });
++  put(".git/HEAD", "ref: refs/heads/main\n");
++  put(".git/refs/heads/main", `${"a".repeat(40)}\n`);
++  put("pipeline.user.yaml", "runner: claude\n");
++  put("project/pipeline.json", `${JSON.stringify({ handover: "docs/state.md" })}\n`);
++  put("project/pipeline.yaml", "version: 1\n");
++  put("project/pipeline-state.json", "{}\n");
++  put("docs/state.md", "# state\n");
++  put(".git/agent-pipeline/onboarding/scopes/k/intake-checkpoint.json", "{}\n");
++  put(".git/agent-pipeline/onboarding/scopes/k/intake-checkpoint-evidence/stage-1.json", "{}\n");
++  sleep(20);
++  const fx = { root, put, treeRoot: join(root, ".git", "agent-pipeline"), inspects: 0 };
++  // One governed Write through the real gate, with a counting stand-in for the full session inspection.
++  fx.call = (at, { runner = "claude", notReady = false } = {}) => lifecycleGate.evaluateAfterGrammarAdmission(
++    { tool_input: { file_path: join(root, "src", "a.js"), content: "x\n" } }, root, "Write",
++    {
++      runner,
++      verdictReceipt: { now: at },
++      requireProjectOnboardingReadyFn: () => {
++        fx.inspects += 1;
++        if (notReady) throw new ProjectOnboardingReadyError("PORG-NOT-READY", "not ready", { intent: "session", lifecycleStatus: "intake-required" });
++        return { ...READY };
++      },
++    },
++  );
++  return fx;
++}
++const gateEntries = (fx) => entryFiles(fx).map((name) => join(receiptDirectory(fx.treeRoot), name));
++
++test("VR31 T-LAT: a ready session inspection is reused for 15 minutes; the second call does not run the full inspection", () => {
++  const fx = projectFixture();
++  const t0 = recordingTime();
++  assert.equal(fx.call(t0).exitCode, 0);
++  assert.equal(fx.inspects, 1);
++  assert.equal(gateEntries(fx).length, 1, "the ready result is recorded once");
++  assert.equal(fx.call(t0 + 5 * MINUTE).exitCode, 0);
++  assert.equal(fx.call(t0 + 15 * MINUTE).exitCode, 0);
++  assert.equal(fx.inspects, 1, "inside 15 minutes the receipt answers; the inspection is not run again");
++  assert.equal(receipt.ONBOARDING_READINESS_MAX_AGE_MS, 15 * MINUTE, "the lifetime is 15 minutes (PO tile T-LAT; the addendum said 5)");
++  assert.equal(RECEIPT_MAX_AGE_MS, 4 * 3600 * 1000, "the other facts keep their four hours");
++});
++
++// Each bound input changed alone, HEAD, the plugin version, the runner, the age and a damaged entry: the full inspection runs again.
++const INVALIDATIONS = [
++  ["the onboarding source (pipeline.user.yaml)", (fx) => fx.put("pipeline.user.yaml", "runner: codex\n")],
++  ["the calibration", (fx) => fx.put("project/pipeline.json", `${JSON.stringify({ handover: "docs/state.md", x: 1 })}\n`)],
++  ["the pipeline state", (fx) => fx.put("project/pipeline-state.json", "{ }\n")],
++  ["the configured handover", (fx) => fx.put("docs/state.md", "# state, changed\n")],
++  ["a project authority file", (fx) => fx.put("project/pipeline.yaml", "version: 2\n")],
++  ["a private onboarding history entry", (fx) => fx.put(".git/agent-pipeline/onboarding/scopes/k/intake-checkpoint.json", "{ }\n")],
++  ["an intake checkpoint evidence file (four levels below the onboarding directory)", (fx) => fx.put(".git/agent-pipeline/onboarding/scopes/k/intake-checkpoint-evidence/stage-1.json", "{ }\n")],
++  ["a new private onboarding history entry", (fx) => fx.put(".git/agent-pipeline/onboarding/restart-barrier.json", "{}\n")],
++  ["the consent marker (absent to present)", (fx) => fx.put(".agent-pipeline/onboarding-consent.json", "{}\n")],
++  ["HEAD (the branch moved)", (fx) => fx.put(".git/refs/heads/main", `${"b".repeat(40)}\n`)],
++  ["HEAD (another branch)", (fx) => { fx.put(".git/refs/heads/other", `${"a".repeat(40)}\n`); fx.put(".git/HEAD", "ref: refs/heads/other\n"); }],
++  ["HEAD (detached)", (fx) => fx.put(".git/HEAD", `${"c".repeat(40)}\n`)],
++  ["the plugin version", (fx) => {
++    const [file] = gateEntries(fx);
++    const entry = JSON.parse(readFileSync(file, "utf8"));
++    assert.equal(entry.pipelineVersion, receiptPipelineVersion());
++    writeFileSync(file, `${JSON.stringify({ ...entry, pipelineVersion: "0.0.0-older" })}\n`);
++  }],
++  ["a corrupt receipt", (fx) => writeFileSync(gateEntries(fx)[0], "{ not json")],
++  ["a forged non-ready receipt", (fx) => {
++    const [file] = gateEntries(fx);
++    const entry = JSON.parse(readFileSync(file, "utf8"));
++    writeFileSync(file, `${JSON.stringify({ ...entry, result: { ...entry.result, status: "intake-required" } })}\n`);
++  }],
++];
++
++for (const [index, [what, change]] of INVALIDATIONS.entries()) {
++  test(`VR32.${index + 1} T-LAT: ${what} changed alone forces the full inspection again`, () => {
++    const fx = projectFixture();
++    const t0 = recordingTime();
++    assert.equal(fx.call(t0).exitCode, 0);
++    assert.equal(fx.call(t0 + MINUTE).exitCode, 0);
++    assert.equal(fx.inspects, 1, "primed: the second call was answered by the receipt");
++    sleep(30);
++    change(fx);
++    assert.equal(fx.call(t0 + 2 * MINUTE).exitCode, 0);
++    assert.equal(fx.inspects, 2, `${what}: the full inspection ran again`);
++  });
++}
++
++test("VR33 T-LAT: 15 minutes plus one second, another runner and an unreadable tree force the full inspection", () => {
++  const fx = projectFixture();
++  const t0 = recordingTime();
++  fx.call(t0);
++  assert.equal(fx.call(t0 + 15 * MINUTE + 1000).exitCode, 0);
++  assert.equal(fx.inspects, 2, "an entry older than 15 minutes is not trusted");
++  assert.equal(fx.call(t0 + 16 * MINUTE, { runner: "codex" }).exitCode, 0);
++  assert.equal(fx.inspects, 3, "the runner is part of the subject");
++  const noGit = projectFixture();
++  rmSync(join(noGit.root, ".git", "HEAD"));
++  noGit.call(t0);
++  noGit.call(t0 + MINUTE);
++  assert.equal(noGit.inspects, 2, "an unreadable HEAD binds nothing: always the full inspection, nothing recorded");
++  assert.deepEqual(gateEntries(noGit), []);
++});
++
++test("VR35 T-LAT: a present consent marker is never bound: the full inspection runs on every call, which is what clears it (addendum item 5)", () => {
++  const fx = projectFixture();
++  fx.put(".agent-pipeline/onboarding-consent.json", "{}\n");
++  sleep(20);
++  const t0 = recordingTime();
++  fx.call(t0);
++  fx.call(t0 + MINUTE);
++  assert.equal(fx.inspects, 2);
++  assert.deepEqual(gateEntries(fx), [], "nothing is recorded while the marker is present, even if the inspection left it in place");
++  rmSync(join(fx.root, ".agent-pipeline"), { recursive: true });
++  sleep(20);
++  fx.call(t0 + 2 * MINUTE);
++  fx.call(t0 + 3 * MINUTE);
++  assert.equal(fx.inspects, 3, "once the marker is gone the ready result is recorded and the next call is a hit");
++});
++
++test("VR34 T-LAT: a refusal is never cached and a refusal never changes because of a receipt", () => {
++  const fx = projectFixture();
++  const t0 = recordingTime();
++  assert.equal(fx.call(t0, { notReady: true }).exitCode, 2);
++  assert.deepEqual(gateEntries(fx), [], "a non-ready result writes no entry");
++  assert.equal(fx.call(t0 + MINUTE, { notReady: true }).exitCode, 2);
++  assert.equal(fx.inspects, 2, "the inspection runs on every refused call");
++  assert.equal(fx.call(t0 + 2 * MINUTE).exitCode, 0);
++  assert.equal(gateEntries(fx).length, 1, "only the ready result is recorded");
++  assert.equal(fx.call(t0 + 20 * MINUTE, { notReady: true }).exitCode, 2, "after the lifetime the full inspection decides, and it refuses");
++  assert.equal(fx.inspects, 4, "two refused calls, the ready call, and the call after the lifetime each ran the inspection");
++});
++
++// ADR-0127 addendum 2026-12-02 item 4 (PO tile T-LAT): the one accepted widening. A change in an input the binding does not cover (git configuration,
++// App-Server and permission readbacks) is seen only when the 15 minutes end; inside them a recorded READY result is reused although a fresh inspection
++// would now refuse. Every bound input still forces the inspection (VR32), and nothing but a recorded ready result is ever reused.
++test("VR36 T-LAT: within the lifetime a ready receipt answers although a fresh inspection would refuse (ADR-0127 addendum item 4: unbound inputs are covered by the lifetime only)", () => {
++  const fx = projectFixture();
++  const t0 = recordingTime();
++  assert.equal(fx.call(t0).exitCode, 0);
++  assert.equal(fx.call(t0 + 3 * MINUTE, { notReady: true }).exitCode, 0, "the receipt answers; the stand-in for an unbound change is not asked");
++  assert.equal(fx.inspects, 1);
++  assert.equal(fx.call(t0 + 15 * MINUTE + 1000, { notReady: true }).exitCode, 2, "the lifetime ended: the full inspection decides and refuses");
++});
++
++test("VR37 T-LAT: a private onboarding history over the bound binds nothing: the full inspection runs on every call and nothing is recorded", () => {
++  const fx = projectFixture();
++  for (let index = 0; index < 130; index += 1) fx.put(`.git/agent-pipeline/onboarding/tickets/t${index}.json`, "{}\n");
++  sleep(20);
++  const t0 = recordingTime();
++  fx.call(t0);
++  fx.call(t0 + MINUTE);
++  assert.equal(fx.inspects, 2);
++  assert.deepEqual(gateEntries(fx), []);
++});

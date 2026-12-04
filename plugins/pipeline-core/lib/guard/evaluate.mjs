@@ -17,7 +17,8 @@ import { CLAUDE_BASH_SHELL_DIALECT_PLATFORM, PIPELINE_STATE_SCRIPT, PROJECT_UNIN
 import { GRAMMAR_DENIAL_GUIDANCE, READ_COMMAND_UNSUPPORTED_CODE, READ_CREDENTIAL_TARGET_CODE, READ_SCOPE_DENIAL_CODE, READ_SCOPE_DENIAL_GUIDANCE } from "./grammar-denials.mjs";
 import { EXTERNAL_DIRECTORY_FILTER_HINT, filterRefusedOnExternalDirectory, firstUnadmittedFlag, firstUnadmittedGlobValue, flagSpellingHint, GLOB_FORM_HINT, clusterSpellingHint, lsListingHint, recursiveGrepHint, refusedReadDiagnosis, repeatedFlagHint } from "./read-command-diagnosis.mjs";
 import { isProjectWritePath } from "./path-containment.mjs";
-import { grammarRemediation, isReaderOnlyPipeline, isReadOnlyDiagnosticCommand, isRejectedReadFamilyCommand, qp4OperandIsCredentialTarget, qp4OperandResolvesOutsideRoot, rejectedGrammarElement, retryActionsForDeniedCommand, separatedPartsRemediation, win32QuotedDrivePathCommand } from "./shell-grammar.mjs";
+import { grammarRemediation, isReaderOnlyPipeline, outsideReadTargetCause, isReadOnlyDiagnosticCommand, isRejectedReadFamilyCommand, qp4OperandIsCredentialTarget, qp4OperandResolvesOutsideRoot, rejectedGrammarElement, retryActionsForDeniedCommand, separatedPartsRemediation, win32QuotedDrivePathCommand } from "./shell-grammar.mjs";
+import { stateShellWriteHit } from "./state-path-shell-write.mjs";
 import { controlPlaneScriptBlocked, controlPlaneScriptHit, controlPlaneShellWriteBlocked, controlPlaneShellWriteHit, gitHooksOrControlPlaneWriteRefusal } from "./control-plane-script-scan.mjs";
 import { CROSS_REPO_DENIAL_CODE, CROSS_REPO_DENIAL_GUIDANCE, bootstrapAcknowledgementMarkerBlocked, crossRepositoryMutationBlocked, verdict, withLifts } from "./verdict.mjs";
 import { evaluateBootstrapReceiptGate, recordBootstrapPreflightReceipt } from "./bootstrap-receipt.mjs";
@@ -186,6 +187,70 @@ function isNodeInlineCommand(command, root) {
   const { executable, argv } = parsed.segments[0];
   return ["node", "node.exe"].includes(basename(executable).toLowerCase())
     && ["-e", "--eval", "-p", "--print"].includes(argv[0]);
+}
+
+// C75 E1 T-PY (PO tile 2026-12-02): an inline interpreter program (`python -c`, `perl -e`, `ruby -e`, `node` with an eval flag after other options, PowerShell `-Command` running one of them) is opaque to
+// every lane here, so a READY session refuses it on every runner and names the admitted route (a file under scratch/, which the scratch-script scan reads). The check runs AFTER the lifecycle tail
+// has admitted the command, so the protected-test, gate-strength, dev-plan and not-ready refusals keep deciding first. `node` with the eval flag FIRST is refused earlier (read-family rejection) and
+// keeps its code; its text gets the same route sentence. The two closed literal IR-4 node forms stay admitted.
+const INLINE_PROGRAM_CODE = "GUARD-INLINE-PROGRAM-OPAQUE";
+const INLINE_PROGRAM_ROUTE = "Write the program to a file under scratch/ with the Write tool and run that file (`node scratch/<name>.mjs`, `python3 scratch/<name>.py`): the scratch-script scan then checks what the file does.";
+const INLINE_FLAG = { python: /^-[A-Za-z]*c$/u, perl: /^-[A-Za-z]*[eE]$/u, ruby: /^-[A-Za-z]*e$/u, node: /^(?:-e|-p|-pe|--eval|--print)$/u };
+const INLINE_VALUE_OPTIONS = { python: new Set(["-W", "-X"]), perl: new Set(["-I"]), ruby: new Set(["-I", "-r"]), node: new Set(["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions"]) };
+// The text form (a PowerShell `-Command` payload) reads the same per-interpreter flags as INLINE_FLAG: `-c` only for python, `-e`/`-E` for perl and ruby, `-e`/`-p`/`--eval`/`--print` for node (a `node -c` / `perl -c` syntax check is no program).
+const INLINE_IN_TEXT_RE = /(?:^|[\s;&|({"'`])(?:(?:python[0-9.]*|py)(?:\.exe)?(?:\s+-{1,2}[A-Za-z0-9=._-]+)*?\s+-[A-Za-z]*c|(?:perl|ruby)(?:\.exe)?(?:\s+-{1,2}[A-Za-z0-9=._-]+)*?\s+-[A-Za-z]*[eE]|node(?:js)?(?:\.exe)?(?:\s+-{1,2}[A-Za-z0-9=._-]+)*?\s+(?:-[ep]|-pe|--eval|--print))(?=\s|$)/iu;
+
+/** The refusal with the scratch-file route sentence placed BEFORE the typed retry-actions JSON line that `blocked()` ends on. */
+function withInlineRoute(refusal) {
+  const stderr = String(refusal.stderr ?? "");
+  const at = stderr.indexOf('{"schema":"pipeline.guard-retry-actions.v1"');
+  return { ...refusal, stderr: at === -1 ? `${stderr}${INLINE_PROGRAM_ROUTE}\n` : `${stderr.slice(0, at)}${INLINE_PROGRAM_ROUTE}\n${stderr.slice(at)}` };
+}
+
+function interpreterKind(executable) {
+  const name = basename(String(executable)).toLowerCase().replace(/\.exe$/u, "");
+  if (/^python(?:\d+(?:\.\d+)*)?$/u.test(name) || name === "py") return "python";
+  if (/^perl(?:\d+(?:\.\d+)*)?$/u.test(name)) return "perl";
+  if (/^ruby(?:\d+(?:\.\d+)*)?$/u.test(name)) return "ruby";
+  if (name === "node" || name === "nodejs") return "node";
+  if (name === "pwsh" || name === "powershell") return "powershell";
+  return name === "env" ? "env" : null;
+}
+
+/** The `<interpreter> <flag>` spelling of an inline program in one parsed segment, or null. */
+function inlineProgramOf(executable, argv, depth = 0) {
+  const kind = interpreterKind(executable);
+  if (kind === null || depth > 3) return null;
+  if (kind === "env") {
+    let at = 0;
+    while (at < argv.length && (/^[A-Za-z_][A-Za-z0-9_]*=/u.test(argv[at]) || argv[at].startsWith("-"))) at += 1;
+    return at < argv.length ? inlineProgramOf(argv[at], argv.slice(at + 1), depth + 1) : null;
+  }
+  if (kind === "powershell") {
+    const flag = argv.findIndex((arg, index) => index < argv.length - 1 && /^-c(?:o(?:m(?:m(?:a(?:nd?)?)?)?)?)?$/iu.test(arg));
+    return flag !== -1 && INLINE_IN_TEXT_RE.test(argv.slice(flag + 1).join(" ")) ? `${basename(String(executable))} ${argv[flag]} <program that runs an interpreter>` : null;
+  }
+  for (let at = 0; at < argv.length; at += 1) {
+    const arg = argv[at];
+    if (!arg.startsWith("-") || arg === "--" || (kind === "python" && /^-[A-Za-z]*m$/u.test(arg))) return null;
+    if (INLINE_FLAG[kind].test(arg)) return `${basename(String(executable))} ${arg}`;
+    if (INLINE_VALUE_OPTIONS[kind].has(arg)) at += 1;
+  }
+  return null;
+}
+
+function inlineProgramInCommand(command, root) {
+  const parsed = parseGuardCommand(command, root, { platform: CLAUDE_BASH_SHELL_DIALECT_PLATFORM });
+  if (parsed.parseStatus !== "accepted") return null;
+  for (const { executable, argv } of parsed.segments) {
+    const found = inlineProgramOf(executable, argv);
+    if (found !== null) return found;
+  }
+  return null;
+}
+
+function inlineProgramDenial(found) {
+  return verdict(2, `BLOCKED (guard-lifecycle-ready, plugin pipeline-core): ${INLINE_PROGRAM_CODE}: this command runs an inline interpreter program (${found}), which the guard cannot read, so a ready session refuses it on every runner. ${INLINE_PROGRAM_ROUTE} This needs no human override and none is offered.\n`);
 }
 
 /**
@@ -365,6 +430,14 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
     if (controlPlaneHit !== null) return controlPlaneScriptBlocked(controlPlaneHit);
     const controlPlaneWrite = controlPlaneShellWriteHit((input.tool_input.command ?? input.tool_input.CommandLine), root);
     if (controlPlaneWrite !== null) return controlPlaneShellWriteBlocked(controlPlaneWrite);
+    // C75 AA (AC-264): a shell write to a lifecycle State path is refused like the write tool's, in every lifecycle, with the sanctioned writer named. The resolved rebase authority's own
+    // narrow command surface keeps the relief the write tool gets (NVA-REBDEAD-1), and only that.
+    const stateWrite = stateShellWriteHit(input.tool_input.command ?? input.tool_input.CommandLine, root, toolName);
+    if (stateWrite !== null) {
+      const rebase = activeRebaseAuthority(root, dependencies);
+      if (rebase === null || !rebaseAuthorityPermitsCommand(rebase, (input.tool_input.command ?? input.tool_input.CommandLine))) return protectedStateWriterOnly(stateWrite);
+      shellLifts.push(verdict(0, `${lifecycleRebaseAdmissionNotice(rebase, "the protected-State writer-only refusal", "command")}\n`));
+    }
     const gateStrength =gateStrengthShellRefusal((input.tool_input.command ?? input.tool_input.CommandLine), root, dependencies);
     if (gateStrength !== null) return gateStrength;
     // Second, and only when gate strength had nothing to say: the test-path authority gate's
@@ -595,6 +668,7 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
     // ALFRED-QP4: label selection ONLY (both refuse, nothing is admitted here). The scope code requires a target that really resolves outside
     // the project root; every other rejected single read-family command is an unsupported command.
     let outsideRoot = false;
+    let outsideCause = null; // C75 AE (V12): why the TARGET is refused, when every read tool refuses it
     let credentialTarget = false;
     try {
       const rejected = parseGuardCommand(
@@ -602,6 +676,7 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
         { platform: CLAUDE_BASH_SHELL_DIALECT_PLATFORM },
       );
       outsideRoot = isOutsideRootSingleCommandRead(rejected, root) || qp4OperandResolvesOutsideRoot(rejected, root);
+      if (outsideRoot) outsideCause = outsideReadTargetCause(rejected, root);
       if (outsideRoot) {
         const missingPluginFile = missingPluginFileShellDenialText(rejected, root);
         if (missingPluginFile !== null) return withLifts(lifts, verdict(2, missingPluginFile));
@@ -656,7 +731,9 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
       const readCode = outsideRoot ? READ_SCOPE_DENIAL_CODE : READ_COMMAND_UNSUPPORTED_CODE;
       // Candidate 28c (context baseline): only the read-spelling code trims; the read-scope code keeps its own full remedy.
       const firstRead = readCode === READ_COMMAND_UNSUPPORTED_CODE ? isFirstDenialThisScope(input, root, readCode, dependencies) : true;
-      return withLifts(lifts, blocked(readCode, null, readDiagnosis?.actions ?? [], "", rejected, null, null, false, firstRead));
+      const readRefusal = blocked(readCode, null, readDiagnosis?.actions ?? [], "", rejected, null, null, false, firstRead, null, outsideCause);
+      // C75 E1 T-PY: `node -e` / `--eval` / `-p` with the flag first keeps this code and now also names the admitted route.
+      return withLifts(lifts, isNodeInlineCommand(command, root) ? withInlineRoute(readRefusal) : readRefusal);
     }
   }
   if (toolName === "Bash" && isNarrowRepositoryRecoveryCommand((input.tool_input.command ?? input.tool_input.CommandLine), root)) {
@@ -774,7 +851,7 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
         const first = denialFirstOccurrences(input, root, code, dependencies, { overrideOffered: route.overrideGuidance !== "" });
         return withLifts(lifts, blocked(
           code, null, [], first.own ? route.overrideGuidance : (route.repeatOverrideGuidance || route.overrideGuidance), rejectedGrammarElement(code, (input.tool_input.command ?? input.tool_input.CommandLine), parsed),
-          grammarRemediation((input.tool_input.command ?? input.tool_input.CommandLine)), null, false, first.listing,
+          grammarRemediation((input.tool_input.command ?? input.tool_input.CommandLine)), null, false, first.listing, null, readScope ? outsideReadTargetCause(parsed, root) : null,
         ));
       }
       lifts.push(route.admitted);
@@ -789,7 +866,7 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
       const route = overrideRouteUnlessRead(code, reason, root, toolName, input.tool_input, dependencies);
       if (!route.admitted) {
         const firstOccurrence = isFirstDenialThisScope(input, root, code, dependencies);
-        return withLifts(lifts, blocked(code, null, [], route.overrideGuidance, null, null, null, false, firstOccurrence));
+        return withLifts(lifts, blocked(code, null, [], route.overrideGuidance, null, null, null, false, firstOccurrence, null, outsideReadTargetCause(parsed, root)));
       }
       lifts.push(route.admitted);
     } else {
@@ -800,5 +877,9 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
     }
   }
   const result = evaluateAfterGrammarAdmission(input, root, toolName, consistent);
+  if (toolName === "Bash" && result.exitCode === 0) {
+    const inline = inlineProgramInCommand(input.tool_input.command ?? input.tool_input.CommandLine, root);
+    if (inline !== null) return withLifts(lifts, inlineProgramDenial(inline));
+  }
   return withLifts(lifts, withLifecycleReturnedActionTelemetry(result, input, root, toolName, consistent));
 }

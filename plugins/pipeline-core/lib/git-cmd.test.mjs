@@ -962,10 +962,45 @@ recordQ12Table("Q12-PLAIN", false, Q12_PLAIN_TABLE);
 // edit expected `git commit -m "$(date)"` to be plain; the source no longer carries that exemption, so the expectation is
 // re-based to the decision (candidate), not the source loosened. Both rows are candidates.
 const Q12_ACCEPTED_FALSE_POSITIVE_TABLE = [
-  ['git commit -m "$(date)"', "ACCEPTED false positive: command substitution inside a double-quoted commit message"],
+  // C75 E1 T-PUSHB (PO tile 2026-12-02), restated in place: the row `git commit -m "$(date)"` left this table; the marker rule now lifts its verdict for one provably plain git command (see the tables below).
   ["git diff $(git merge-base HEAD main)", "ACCEPTED false positive: command substitution as a revision argument"],
 ];
 recordQ12Table("Q12-ACCEPTED-FP", true, Q12_ACCEPTED_FALSE_POSITIVE_TABLE);
+
+// C75 E1 T-PUSHB (PO tile 2026-12-02): only a real `git push` invocation, also nested, is a push candidate. The marker rule (decision B) no longer counts ONE provably plain git command whose markers are inert
+// quoted data (`provenNonPushMarkerCandidate`, git-cmd-core.mjs: the proof guard-push already applied as its second stage). Both directions are pinned: the first table is NOT a candidate (a classifier that
+// still counts every `$(`, `(` or `{` beside a git word fails it); the second is STILL a candidate (a classifier that lifted the marker rule for anything beyond the proven command fails it): a real push, a nested
+// one (`bash -c`, `sh -c`, PowerShell, `&&`/`;` chains, a pipe into a shell), a substitution that runs a push, an alias, and a proven-looking command with a push chained behind it.
+recordQ12Table("Q12-T-PUSHB-PLAIN", false, [
+  ['git commit -m "$(date)"', "T-PUSHB: command substitution of a plain read inside a double-quoted commit message is no push"],
+  ['git commit -m "push the button $(date)"', "T-PUSHB: a message that names push next to a plain substitution is no push"],
+  ['git commit -m "fix git push docs (again)"', "T-PUSHB: a message that names git push with a parenthesis is no push"],
+  ["git commit -m 'git push is documented (here)'", "T-PUSHB: a single-quoted message that names git push is no push"],
+  ["git commit -m '{\"a\":1}'", "T-PUSHB: a single-quoted brace message is no push"],
+  ['git commit -m "see $(git rev-parse --short HEAD)"', "T-PUSHB: a plain git read inside a substitution is no push"],
+  ["git log --grep='git push' -n 3", "T-PUSHB: a search pattern that names git push is no push"],
+  ['git grep -n "(push|pull)" -- docs', "T-PUSHB: a quoted grep pattern with a parenthesis that names push is no push"],
+  ['git grep -n -F x HEAD^{tree} -- README.md', "T-PUSHB / T-GREP: an unquoted tree revision of git grep is no push"],
+]);
+recordQ12Table("Q12-T-PUSHB-STILL-CANDIDATE", true, [
+  ["git push origin main", "a plain push"],
+  ["bash -c 'git push origin main'", "a nested bash -c push"],
+  ['sh -c "git push origin main"', "a nested sh -c push"],
+  ['powershell -Command "git push origin main"', "a PowerShell -Command push"],
+  ["pwsh -c 'git push'", "a pwsh -c push"],
+  ["git status && git push origin main", "a push chained with &&"],
+  ["git status; git push origin main", "a push chained with ;"],
+  ['git commit -m "$(date)" && git push origin main', "a proven-looking commit with a push chained behind it"],
+  ['git commit -m "$(date)"; git push', "a proven-looking commit with a push after a semicolon"],
+  ['git commit -m "$(git push origin main)"', "a substitution that runs a push"],
+  ['git commit -m "$(date)" $(git push origin main)', "an unquoted substitution that runs a push after a proven-looking commit"],
+  ["bash -c 'git commit -m \"$(date)\"'", "a plain commit nested in bash -c stays a candidate (the nested shell is a marker)"],
+  ['echo $(git push origin main)', "a push in a substitution of another command"],
+  ["printf 'git push' | sh", "text piped into a shell"],
+  ["git -c alias.x='!git push' x", "a push through a git alias"],
+  ['git commit -m "$(date)" | sh', "a proven-looking commit piped into a shell"],
+  ['git grep -n "$(git push origin main)" -- README.md', "a push inside a git grep pattern substitution"],
+]);
 
 // ---- commandIsGitPush: the heredoc narrowing, both sides (PO decision X, Q12-T3) ----
 // Test-only pin. Contract: PO decision X (2026-10-07), recorded in specs/sprint-alfred-epic/plans/po-decisions-2026-10-07.md
@@ -1046,6 +1081,33 @@ const Q12X_PUSH_NEXT_TO_HEREDOC_TABLE = [
 recordQ12Table("Q12-X: PUSH-NEXT-TO-HEREDOC-CANDIDATE", true, Q12X_PUSH_NEXT_TO_HEREDOC_TABLE);
 
 // The remaining commandIsGitPush tables (Q12-C onward) live in git-cmd-push-classifier.test.mjs.
+
+// ---- C75 M2 (R-20): the push step names the recorded SSH identity as one exact form -----------------------------------------
+// Closest existing accepted criterion: AC-264 (Spec unchanged). The helpers below are the ONE place the exact identity text is derived: push-init prints it, guard-push compares
+// the command against it. A path the form cannot carry safely yields null (no named form), never a guessed or quoted-around one.
+{
+  const core = await import("./git-cmd-core.mjs");
+  const exact = core.sshIdentityCommand?.("/keys/id_fixture");
+  record("R20-ID-1  the identity command is exactly `ssh -i <path> -o IdentitiesOnly=yes`", exact === "ssh -i /keys/id_fixture -o IdentitiesOnly=yes", `out=${JSON.stringify(exact)}`);
+  for (const [value, why] of [["rel/id", "a relative path"], ["/k/a b", "a space"], ["/k/a'b", "a single quote"], ['/k/a"b', "a double quote"], ["/k/$x", "a dollar sign"], ["/k/a;b", "a semicolon"], ["/k/`x`", "a backtick"], ["/k/a\\b", "a backslash"], ["","an empty path"], [null, "a non-string"]]) {
+    const out = core.sshIdentityCommand?.(value);
+    record(`R20-ID-2 ${JSON.stringify(value)}  ${why} has no named form`, out === null, `out=${JSON.stringify(out)}`);
+  }
+  const resolved = [
+    [["~/.ssh/id_fixture", "/proj", "/home/fix"], "/home/fix/.ssh/id_fixture", "a home-relative reference resolves against the home directory"],
+    [["keys/id_fixture", "/proj", "/home/fix"], "/proj/keys/id_fixture", "a relative reference resolves against the project root"],
+    [["/abs/id_fixture", "/proj", "/home/fix"], "/abs/id_fixture", "an absolute reference stays as it is"],
+    [["", "/proj", "/home/fix"], null, "an empty reference resolves to nothing"],
+  ];
+  for (const [args, want, why] of resolved) {
+    const out = core.resolveRecordedKeyPath?.(...args);
+    record(`R20-ID-3  ${why}`, out === want, `out=${JSON.stringify(out)} want=${JSON.stringify(want)}`);
+  }
+  const identity = "ssh -i /keys/id_fixture -o IdentitiesOnly=yes";
+  const named = `git -c core.sshCommand="${identity}" push origin HEAD:refs/heads/x`;
+  record("R20-ID-5  the named form is still classified as a push", commandIsGitPush(named) === true, `named=${named}`);
+  record("R20-ID-6  the named form tokenizes to one -c option whose value is the exact identity", JSON.stringify(tokenizeArgv(named)) === JSON.stringify(["git", "-c", `core.sshCommand=${identity}`, "push", "origin", "HEAD:refs/heads/x"]), `tokens=${JSON.stringify(tokenizeArgv(named))}`);
+}
 
 // ---- Summary ------------------------------------------------------------------------------
 const total = pass + failures.length;

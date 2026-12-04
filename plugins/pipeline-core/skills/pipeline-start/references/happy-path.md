@@ -41,6 +41,9 @@ That paragraph is the chat mode. In signature mode (default unless `gates.human_
    `bind-adr-proposals.mjs --root <root> --feature <id> --carrier <design.md> --selection <po-selection.json> --draft <slug>` binds it into the carrier and prints every companion path the receipt must carry. Run both before the receipt.
 3. `pipeline-state.mjs submit-plan --by <name> --profile <epic|feature|mini>` (agent). A blocked planning fitness names its blocking classes; a class 9
    (profile drift) block is a repository state and names the adoption renewal.
+   **The design review (step 2) comes before this step (C75 G, GW-12):** for an `epic` or `feature`, `submit-plan` refuses `PLAN-SUBMIT-REVIEW-MISSING` while no
+   receipt of the feature exists over the current PRD and Spec, and `PLAN-SUBMIT-REVIEW-STALE` (naming the next round and `--previous`) while only older receipts
+   exist; after the last policy round it admits the plan. The repair is the review command, an agent step; a PRD or Spec edit after `submit-plan` is refused until `cancel-submitted-plan`.
    **PRD release scope (every profile but `mini`, EL-19): the design package is an unsealed DRAFT** (`inspect` -> `sealSituation.situation` is `draft`); onboarding
    binds no digest, so the PRD and the Spec stay editable until the approval. Review it, then step 3b. A `mini` package binds the digests as before.
 3b. `pipeline-state.mjs prepare-seal [--review-receipt <repo-relative-json>]` (agent, draft packages only; after step 3 and again after any edit of the PRD, the Spec or
@@ -53,7 +56,8 @@ That paragraph is the chat mode. In signature mode (default unless `gates.human_
    required. It needs a bootstrap acknowledgement receipt and a prior `present-plan` for this exact submission. **No further syntax documented**: follow
    the action `pipeline-state.mjs inspect` returns. Whenever you wait for a PO signature (this one, a push, a residual acceptance), the
    same message gives the PO the exact signing command, relayed verbatim from the tool output that printed it; never announce that you
-   wait for a signature without it. **For a draft package this one signature is the seal:** the approval writes the PRD and Spec digests into the State in the
+   wait for a signature without it. Order: first write the signing command into your visible message text, then start the wait in the
+   same turn; a refused wait is reissued unchanged at once (`push-approval.md`). **For a draft package this one signature is the seal:** the approval writes the PRD and Spec digests into the State in the
    same transaction. A project bound before this change (`bound-unapproved`) stays locked until its approval; `pipeline-state.mjs reopen-design --by <name>` is executable in
    every state (it voids a prepared seal plan, unlocks a bound package, releases a sealed one) and is named as the exit by the refusals about a draft or bound package.
    It is the PO's own step in the PO's own terminal: the guard refuses it from an agent (`PO-REOPEN-HUMAN-ONLY`) and admits only the preview `reopen-design --by <name> --dry-run`. A correction of the approved Spec during implementation needs no reopen: it is a Spec addendum with one PO approval (ADR-0095).
@@ -81,7 +85,11 @@ That paragraph is the chat mode. In signature mode (default unless `gates.human_
    (the readiness question about decomposition), never split one module by file.
    `module-slice-proposal.mjs --prd <plan path>` prints that cut read-only: the waves, `serialDepth` and `criticalPath`, the modules it bundles into one slice
    because their owned paths overlap, and the `slice-queue.mjs add` arguments; it writes no queue. Slices that write the same file are one slice. Read `serialDepth`
-   here or from `slice-queue.mjs wave` before the first dispatch; the cap is 3, raised for a real provider-before-consumer order with `--max-serial-depth <n>`.
+   here or from `slice-queue.mjs wave` before the first dispatch; the cap is 3. A real provider-before-consumer order deeper than 3 needs the PO's chat approval of exactly that plan and depth: after the PO confirmed it, run `slice-queue.mjs approve-serial-depth --plan-sha256 <digest> --depth <n> --po-confirmed-in-chat` (bound to plan and depth); `--max-serial-depth` alone lifts nothing.
+   One definition on both sides (C75 G, R-23): the queue and the proposal count the longest `dependsOn` chain over the slices that are not done or cancelled
+   (`serialDepthDefinition`); after a slice is delivered, `module-slice-proposal.mjs --done <module ids>` leaves it out the same way.
+   An early shell (C75 G, R-19; no own PO gate): the plan should reach a thin end-to-end path (a shell plus one module, reload, one error state, its own automatic
+   acceptance test) right after the foundation. The proposal prints `earlyShell`; `ok: false` names the shell slice and the slices before it as a notice with its repair, never a refusal.
    `dispatch-briefing.mjs build` and `probe` enforce it: a package that names `module` and `modulePlan` (the PRD with the design) takes its write scope from
    the module (the exact files its owned paths hold now, warning `DBG-MODULE-SCOPE-DERIVED`), is refused with `DBG-MODULE-SCOPE-CROSSES` when a declared path
    reaches another module, and with `DBG-MODULE-NOT-RUNNABLE` while a module it depends on has no accepted result.

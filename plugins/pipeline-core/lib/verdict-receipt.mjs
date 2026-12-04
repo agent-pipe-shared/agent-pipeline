@@ -48,7 +48,15 @@ const POSITIVE = Object.freeze({
   scope: (result) => result?.state === "active" && Array.isArray(result.diagnostics) && result.diagnostics.length === 0
     && result.provenance !== null && typeof result.provenance === "object",
   attestation: (result) => result?.status === "verified" && result.request !== null && typeof result.request === "object",
+  // C75 H (ADR-0127 addendum 2026-12-02): ONLY the exact ready receipt of the session-intent readiness gate; every other status is a refusal and is never recorded.
+  "onboarding-readiness": (result) => result !== null && typeof result === "object" && !Array.isArray(result)
+    && Object.keys(result).sort().join("|") === "intent|schema|status"
+    && result.schema === "pipeline.project-onboarding-ready-gate.v1" && result.status === "ready" && result.intent === "session",
 });
+
+// A fact may live shorter than the four-hour default: the onboarding readiness is trusted for 15 minutes (PO tile T-LAT; the addendum first said 5).
+export const ONBOARDING_READINESS_MAX_AGE_MS = 15 * 60 * 1000;
+const MAX_AGE_BY_FACT = Object.freeze({ "onboarding-readiness": ONBOARDING_READINESS_MAX_AGE_MS });
 
 /** Whether `result` is a POSITIVE observation of `fact` (the recorder and the lookup share this one table). */
 export const isPositiveResult = (fact, result) => Object.hasOwn(POSITIVE, fact) && POSITIVE[fact](result);
@@ -155,7 +163,7 @@ function readEntry(file) {
 
 /**
  * The receipt, only when every bound identity field matches NOW (each stored element is re-read with lstat here; a caller's
- * own freshly captured `identity`, when given, must match as well) and the entry is at most four hours old by a monotonic-safe
+ * own freshly captured `identity`, when given, must match as well) and the entry is at most four hours old (15 minutes for `onboarding-readiness`) by a monotonic-safe
  * rule (`0 <= now - observedAtMs`: a clock that moved backwards is a miss). A stale entry is deleted.
  */
 export function lookup(fact, subject, identity, { treeRoot, now = Date.now() } = {}) {
@@ -170,7 +178,7 @@ export function lookup(fact, subject, identity, { treeRoot, now = Date.now() } =
     if (entry === undefined) { drop(file); return null; }
     const age = now - entry.observedAtMs;
     const stale = entry.fact !== fact || JSON.stringify(entry.subject) !== JSON.stringify(subject) || entry.pipelineVersion !== version
-      || !(age >= 0 && age <= RECEIPT_MAX_AGE_MS) || !POSITIVE[fact](entry.result)
+      || !(age >= 0 && age <= (MAX_AGE_BY_FACT[fact] ?? RECEIPT_MAX_AGE_MS)) || !POSITIVE[fact](entry.result)
       || !entry.identity.every((element) => sameElement(element, captureIdentity(element.path, { content: "size" in element })))
       || (identity !== undefined && !(Array.isArray(identity) && identity.length === entry.identity.length && entry.identity.every((element, index) => sameElement(element, identity[index]))));
     if (stale) { drop(file); return null; }

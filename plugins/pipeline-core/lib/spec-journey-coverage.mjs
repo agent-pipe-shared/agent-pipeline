@@ -37,6 +37,26 @@ const CLAUSE_MARKER = /\b(Journeys?|Asserts?):/giu;
 // C32 (second Antigravity greenfield report): `/<[^>]*>/` read `< 1800000 ms ... >= 1800000 ms` as one unfilled placeholder and refused a criterion that was complete. A skeleton placeholder is `<` directly
 // followed by a letter or underscore, not by a digit or a space, and not glued to the word before it (`a<b`), and it holds no further `<`.
 const PLACEHOLDER = /(?<![\p{L}\p{N}])<[\p{L}_][^<>]*>|\{\{|REPLACE/u;
+// C75 L1 (R-7, greenfield 070_15): `<script type="module">` in an acceptance criterion read as an unfilled `<...>` placeholder. A real HTML or XML tag is
+// no placeholder: a closing tag, or an opening tag of a known HTML element with its attributes. A bare tag name that is also a placeholder word
+// (`<title>`, `<path>`, `<label>`, `<input>` ...) stays a placeholder unless it carries an `attr=value` attribute; `<project root>`, `<TODO>`, `<trigger>` and
+// `<test file>` name no element and stay placeholders. C75 P (R-7 root fix): this is the ONE rule, shared by every reader of the Spec: the hand-off
+// (lib/plan-handoff-readiness.mjs imports it), the close readback and the briefing (both read inspectSpecJourneys), so the three can no longer disagree.
+const HTML_ELEMENTS = new Set(('a abbr address area article aside audio b base bdi bdo blockquote body br button canvas caption cite code col colgroup data datalist dd del details dfn dialog div dl dt em embed '
+  + 'fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 head header hr html i iframe img input ins kbd label legend li link main map mark menu meta meter nav noscript object ol optgroup option output '
+  + 'p param path picture pre progress q rp rt ruby s samp script section select slot small source span strong style sub summary sup svg table tbody td template textarea tfoot th thead time title tr track u ul var video wbr').split(' '));
+const PLACEHOLDER_WORD_ELEMENTS = new Set('address area article aside base code data details figure footer form header input label link main map meta nav object option output param path section select slot source summary template time title track'.split(' '));
+const TAG = /<(\/)?([A-Za-z][A-Za-z0-9-]*)((?:\s+[A-Za-z_:][\w:.-]*(?:\s*=\s*(?:"[^"\n]*"|'[^'\n]*'|[^\s"'`<>=]+))?)*)\s*(\/)?>/gu;
+
+/** The Spec with every real HTML/XML tag replaced by filler of the same length, so no offset moves and the tag is no placeholder. */
+export function maskRealTags(source) {
+  return source.replace(TAG, (tag, closing, name, attributes, selfClosing) => {
+    const real = closing !== undefined ? attributes === '' && selfClosing === undefined
+      : HTML_ELEMENTS.has(name.toLowerCase()) && (!PLACEHOLDER_WORD_ELEMENTS.has(name.toLowerCase()) || attributes.includes('='));
+    return real ? 'x'.repeat(tag.length) : tag;
+  });
+}
+
 // An effect that only says something changed is no assertion on the actual effect.
 const WEAK_EFFECT = /^(?:the\s+)?(?:text|label|title|output|value|content|page|view|screen|message|state)?\s*(?:is\s+|was\s+|has\s+|gets\s+)?(?:changed|updated|shown|displayed|visible|present|different|correct|ok|works?|set)$/iu;
 
@@ -118,16 +138,21 @@ export function inspectScopePromises(prdText, specText) {
 export function inspectSpecJourneys(source) {
   const criteria = [];
   const seen = new Set();
-  for (const row of scanAcceptedCriterionRows(String(source))) {
+  for (const row of scanAcceptedCriterionRows(maskRealTags(String(source)))) {
     if (row.normative !== true || row.valid === false || typeof row.text !== 'string' || seen.has(row.id)) continue;
     seen.add(row.id);
     if (!isUserFacing(row.text)) { criteria.push({ id: row.id, status: 'not-user-facing', missing: [] }); continue; }
     const journeys = clauseText(row.text, 'journey');
     const effect = clauseText(row.text, 'assert');
     const missing = [];
-    if (journeys === '' || PLACEHOLDER.test(journeys)) missing.push('journeys');
-    if (effect === '' || PLACEHOLDER.test(effect) || WEAK_EFFECT.test(effect)) missing.push('effect');
-    criteria.push({ id: row.id, status: missing.length === 0 ? 'covered' : 'not-covered', missing });
+    // C75 GW-5 (greenfield 070_15, Antigravity): an HTML literal such as `<script>` in a clause read as an unfilled skeleton placeholder and the
+    // refusal said only "no asserted effect". Text inside a Markdown code span is literal and never a placeholder; a match outside one is named.
+    const placeholderIn = (text) => text.replace(/`[^`\n]*`/gu, '').match(PLACEHOLDER)?.[0] ?? null;
+    const journeyPlaceholder = placeholderIn(journeys), effectPlaceholder = placeholderIn(effect);
+    if (journeys === '' || journeyPlaceholder !== null) missing.push('journeys');
+    if (effect === '' || effectPlaceholder !== null || WEAK_EFFECT.test(effect)) missing.push('effect');
+    const placeholder = journeyPlaceholder ?? effectPlaceholder;
+    criteria.push({ id: row.id, status: missing.length === 0 ? 'covered' : 'not-covered', missing, ...(placeholder === null ? {} : { placeholder }) });
   }
   return {
     criteria,

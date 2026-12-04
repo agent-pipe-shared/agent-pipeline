@@ -908,3 +908,51 @@ test("C73 G1 CX14c: a differing file already at the conventional hand-back path 
     assert.equal(commitCount(root), 1, "nothing was committed");
   } finally { cleanup(root); }
 });
+
+// C75 AM (PO tile 2026-12-03, AC-264 fresh bounded attempt): a stop whose host commit did not land because of a drift carries the closed drift record; plan prints its cause line FIRST (the first key of
+// the JSON result), names the class, the paths, the HEAD pair and the attempts, and for a sibling cause says to wait for that sibling's stop (wait-host-commit) before recover apply.
+const OID_A = "a".repeat(40), OID_B = "b".repeat(40);
+const driftOver = (drift) => ({ code: "NATIVE-HOST-COMMIT-DRIFT", detail: { conditions: ["index-staged"], stagedPaths: ["allowed/x.txt"] }, drift });
+test("C75 AM: plan prints the cause line first, names class, paths, HEAD pair and attempts, and for a sibling cause the wait-host-commit step before apply", () => {
+  const drift = { cause: "index-staged-foreign", paths: ["allowed/sib.txt"], sibling: "AM-SIB-1", headExpected: OID_A, headObserved: OID_B, attempts: 3 };
+  const { root } = fixture({ stopOver: driftOver(drift) });
+  try {
+    const { status, json } = run(root, "plan");
+    assert.equal(status, 0, JSON.stringify(json));
+    assert.equal(Object.keys(json)[0], "causeLine", "the cause line is the first thing the plan prints");
+    for (const part of ["index-staged-foreign", "allowed/sib.txt", "AM-SIB-1", OID_A.slice(0, 12), OID_B.slice(0, 12), "attempts 3"]) assert.ok(json.causeLine.includes(part), `${part} in: ${json.causeLine}`);
+    assert.match(json.causeAdvice, /AM-SIB-1/u);
+    assert.match(json.causeAdvice, /wait-host-commit/u);
+    assert.ok(json.causeAdvice.indexOf("wait-host-commit") < json.causeAdvice.indexOf("apply"), json.causeAdvice);
+    assert.deepEqual(json.stopFailure.drift, drift);
+    assert.equal(json.status, "ready", "the plan itself is unchanged");
+  } finally { cleanup(root); }
+});
+
+test("C75 AM: a cause without a sibling names its class and gives no wait step; no drift record, or a malformed one, adds nothing to the plan", () => {
+  const locked = fixture({ stopOver: driftOver({ cause: "index-locked", paths: [], headExpected: OID_A, headObserved: OID_A, attempts: 3 }) });
+  try {
+    const { json } = run(locked.root, "plan");
+    assert.equal(Object.keys(json)[0], "causeLine");
+    assert.match(json.causeLine, /index-locked/u);
+    assert.match(json.causeLine, /attempts 3/u);
+    assert.equal(json.causeAdvice, undefined);
+  } finally { cleanup(locked.root); }
+  const plain = fixture();
+  try { const { json } = run(plain.root, "plan"); assert.equal(Object.keys(json)[0], "schema"); assert.equal(json.causeLine, undefined); } finally { cleanup(plain.root); }
+  const stagedBySibling = fixture({ stopOver: driftOver({ cause: "index-staged-foreign", paths: ["other.txt"], sibling: "AM-SIB-1", headExpected: OID_A, headObserved: OID_A, attempts: 3 }) });
+  try {
+    git(stagedBySibling.root, "add", "--", "other.txt");
+    const { status, json } = run(stagedBySibling.root, "plan");
+    assert.equal(status, 2);
+    assert.equal(json.code, "GHCR-STAGED");
+    assert.equal(Object.keys(json)[0], "causeLine", "the cause line comes first on a refusal too");
+    const { next } = json.refusals[0];
+    assert.match(next, /sibling dispatch AM-SIB-1/u);
+    assert.match(next, /wait-host-commit/u);
+    assert.equal(/restore --staged/u.test(next), false, "a sibling's staged paths are never unstaged");
+    assert.equal(git(stagedBySibling.root, "diff", "--cached", "--name-only"), "other.txt", "nothing was unstaged");
+  } finally { cleanup(stagedBySibling.root); }
+  const malformed = fixture({ stopOver: driftOver({ cause: "made-up", paths: ["/abs"], attempts: 3 }) });
+  try { const { json } = run(malformed.root, "plan"); assert.equal(json.causeLine, undefined); assert.equal(json.stopFailure.drift, undefined); } finally { cleanup(malformed.root); }
+});

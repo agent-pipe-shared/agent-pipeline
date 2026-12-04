@@ -237,15 +237,17 @@ test("C68 close: the closed feature keeps its promoted draft pair and its effect
   const statePath = join(f.dir, fxt.stateRelative(f)), open = JSON.parse(readFileSync(statePath, "utf8"));
   const { activeFeature, planApproval, planApproved, ...rest } = open;
   writeFileSync(statePath, `${JSON.stringify({ ...rest, planApproved: false, closedFeatures: [{ id: activeFeature.id, planPath: activeFeature.planPath, phaseAtClose: activeFeature.phase ?? null, closedAt: fxt.AT, closedBy: "synthetic-po", forCommit: null }] }, null, 2)}\n`);
-  for (const path of drafts) assert(existsSync(join(f.dir, path)), `${path}: the draft is retained`);
+  // QG-04 (C75 AI, V10): materialization moves the promoted pair byte for byte to docs/adr/materialized/; the retained pair is that moved copy (intent unchanged: it is kept and is why).
+  const kept = drafts.map((path) => (existsSync(join(f.dir, path)) ? path : path.replace("docs/adr/", "docs/adr/materialized/")));
+  for (const path of kept) assert(existsSync(join(f.dir, path)), `${path}: the draft pair is retained (moved copy)`);
   const effective = readEffectiveDesignArchitectureAuthority({ rootDir: f.dir });
   assert.equal(effective.ok, true, JSON.stringify(effective));
   assert(effective.decisions.some((decision) => decision.path === row(f).outputs.markdown.path), "the accepted ADR of the promoted draft is an effective decision of the closed feature");
-  for (const path of drafts) rmSync(join(f.dir, path));
+  for (const path of kept) rmSync(join(f.dir, path));
   const broken = readEffectiveDesignArchitectureAuthority({ rootDir: f.dir });
   assert.equal(broken.ok, false);
   assert.equal(broken.code, "DDB-SOURCE-UNAVAILABLE", "a retired draft is an unavailable signed source");
-  assert.match(broken.path, /docs\/adr\/draft-method-egm\.json$/u);
+  assert.match(broken.path, /docs\/adr\/(?:materialized\/)?draft-method-egm\.json$/u);
 });
 
 // C72 W4-P3 (GS-16): the REAL reader of the approved design (no injection) proves a rewrite of the policy, and an approval that is no longer current proves nothing.

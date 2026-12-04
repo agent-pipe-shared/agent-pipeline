@@ -38,6 +38,7 @@ import { resolveGovernedItemQueue } from "../lib/native-goldfish-host-state.mjs"
 import { NATIVE_GOLDFISH_HOST_DIRECTIVE, parseNativeGoldfishBriefing } from "../lib/native-goldfish-host-return.mjs";
 import { nativeContractFixtureParent, prepareApprovedItemCourseFixture } from "../lib/test-item-approved-course-fixture.mjs";
 import { runDispatchBriefing } from "../scripts/dispatch-briefing.mjs";
+import { snapshotPhysicalPluginRoot } from "../lib/public-core-observation.mjs";
 import * as criticRef from "../lib/briefing-file-reference.mjs";
 
 // NOTE, deliberately absent: no module-scope `import { extractWorkflowDispatches } from
@@ -1561,13 +1562,32 @@ manualCheck("GD86 allow/block  C71-F4/R: a Critic pointer is admitted for critic
   assert.ok(lookalike.stderr.includes("DBG-REF-AMBIGUOUS"), lookalike.stderr.slice(0, 300));
 });
 
+// C75 L1 (T-B27, AC-264 closest accepted criterion, PRD and Spec unchanged): the Antigravity Critic envelope carries `plugin-view: <12 character id>` (lib/critic-briefing-build.mjs);
+// the dispatch gate compares it with the content id of the plugin root this hook runs from and refuses a different view, naming the refresh and the rebuild.
+manualCheck("GD87 block  C75 L1 T-B27: an Antigravity dispatch whose plugin-view row differs from the installed plugin is refused DISPATCH-PLUGIN-VIEW-STALE naming the refresh and the rebuild; the matching row, no row and a Claude dispatch are not", () => {
+  const installed = snapshotPhysicalPluginRoot(join(dirname(fileURLToPath(import.meta.url)), "..")).contentSha256;
+  const same = installed.slice(0, 12);
+  const other = `${same.startsWith("0") ? "1" : "0"}${same.slice(1)}`;
+  const agy = (prompt) => ({ tool_name: "invoke_subagent", tool_input: { Subagents: [{ TypeName: "critic", Prompt: prompt }] } });
+  const matching = runAtOut(agy(`${CLEAN_CRITIC}\nplugin-view: ${same}`), bindingRepo);
+  assert.equal(matching.code, ALLOW, matching.stderr.slice(0, 300));
+  const stale = runAtOut(agy(`${CLEAN_CRITIC}\nplugin-view: ${other}`), bindingRepo);
+  assert.equal(stale.code, BLOCK, stale.stderr.slice(0, 300));
+  for (const needle of ["DISPATCH-PLUGIN-VIEW-STALE", other, same, "install-agy.mjs", "--refresh", "pipeline-start-preflight.mjs", "prepare-dispatch.mjs"]) assert.ok(stale.stderr.includes(needle), `stderr missing "${needle}": ${stale.stderr.slice(0, 500)}`);
+  const none = runAtOut(agy(CLEAN_CRITIC), bindingRepo);
+  assert.equal(none.code, ALLOW, "a briefing without a plugin-view row (the envelope of another runner) is unaffected");
+  const claude = runAtOut({ tool_name: "Task", tool_input: { subagent_type: "pipeline-core:critic", model: "sonnet", prompt: `${CLEAN_CRITIC}\nplugin-view: ${other}` } }, bindingRepo);
+  assert.equal(claude.stderr.includes("DISPATCH-PLUGIN-VIEW-STALE"), false, "a Claude dispatch is never refused for a plugin view");
+});
+
+// C75 L1 (QG-04, restated in place): 97 -> 98, the one GD87 case for the plugin-view gate (T-B27).
 // C72 W2-P (QG-04, restated in place): 96 -> 97, the one GD2j case for a hand-written delta readiness-reviewer briefing (C2).
 // C71 F4 (QG-04, restated in place): 95 -> 96, the one GD86 case for the high-risk Critic pointer.
 // QG-04 restatement (candidate 20b, G20-47/G20-48): the corpus grew by the Antigravity bare-name and generated-briefing cases.
 // C23 (QG-04, restated in place): 85 -> 88, the three GD2-C23 cases for a call that carries an effort.
 // C30D-G3 (QG-04, restated in place): 88 -> 93, the five GD81-GD85 cases for a Critic briefing handed over as a pointer.
 // C31-M10 (QG-04, restated in place): 93 -> 95, the two GD80b/GD80c cases for the digest-mismatch refusal that names the first differing line.
-assert.equal(cases.length, 97,"the complete dispatch guard corpus must register before execution");
+assert.equal(cases.length, 98,"the complete dispatch guard corpus must register before execution");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

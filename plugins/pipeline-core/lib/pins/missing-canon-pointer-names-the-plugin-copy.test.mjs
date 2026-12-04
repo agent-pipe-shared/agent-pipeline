@@ -45,8 +45,9 @@ test("anything the plugin does not ship keeps the previous text", () => fixture(
     join(project, "..", "plugin", "templates", "prompts", "agent-obligations.md"), // outside the project
   ]) {
     assert.equal(pluginCopyOfMissingProjectPath(raw, project, [plugin]), null, raw);
+    // C75 E2 (R-20) restated (QG-04): the old closing sentence "check the spelling or create it first" told a READ to create the file; it now says the read can follow the step that creates it.
     assert.equal(missingProjectTargetDenialText(raw, project, [plugin]),
-      "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-READ-TARGET-MISSING: the target does not exist inside the project (nothing to read at that path); check the spelling or create it first.\n", raw);
+      "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-READ-TARGET-MISSING: the target does not exist inside the project (nothing to read at that path); if a step you have not run yet creates it, read it after that step; otherwise check the spelling.\n", raw);
   }
 }));
 

@@ -3,6 +3,8 @@
 import assert from 'node:assert/strict';
 import {existsSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import * as fxt from './architecture-prospective-materialization.fixture.mjs';
 import {registerTestCaseCompletion} from './test-case-completion.mjs';
 import {parseDesignDecisionBindings, prepareApprovedArchitectureMaterialization, readEffectiveDesignArchitectureAuthority} from './design-decision-bindings.mjs';
@@ -11,6 +13,8 @@ import {acquireContinuityLock, releaseContinuityLock} from '../scripts/pipeline-
 import {createDesignApprovalRequest} from './design-approval-binding.mjs';
 import {inspectEffectiveArchitectureDecisions} from './architecture-effective-decisions.mjs';
 import {canonical} from './po-approval-proof.mjs';
+import {inspectProspectiveArchitectureManifest,materializedDraftPath,moveMaterializedDrafts} from './architecture-prospective-materialization.mjs';
+import {commitPipelineOwned} from '../scripts/commit-pipeline-owned.mjs';
 import {compileDecisionSummary} from './architecture-baseline-core.mjs';
 import {derivePlanLifecycle} from './plan-spec-state-v2.mjs';
 const cases=[];
@@ -41,7 +45,8 @@ test('APM001','one genuine committed signed DAB activates exact future ADR and p
   const prepared=prepareApprovedArchitectureMaterialization(subset.handle);
   assert(prepared.ok&&prepared.required);assert.equal(prepared.targets.at(-1).path,prepared.referencePath);
   fxt.must(f,['materialize-architecture']);
-  assert.deepEqual(immutable.map(name=>output(f,name)),before);
+  // C75 AI (QG-04 restatement): materialize-architecture now moves the signed draft pair to docs/adr/materialized (byte for byte), so the "preserved" bytes of the drafts are read from the moved location; the chat selection and the historic Markdown stay where they were.
+  assert.deepEqual(immutable.map(name=>output(f,materializedDraftPath(name))),before,'every preserved input is read at its current location (a draft at docs/adr/materialized)');
   assert.equal(JSON.parse(output(f,row.outputs.sidecar.path)).status,'accepted');
   assert.equal(JSON.parse(output(f,row.predecessor.sidecar.path)).status,'superseded');
   const effective=readEffectiveDesignArchitectureAuthority({rootDir:f.dir});
@@ -216,8 +221,93 @@ test('APM021','C72 W4-P3: the shared fixture builds its approved and implementin
     const status=derivePlanLifecycle(fxt.state(f)).status;
     assert.equal(status,stage,`${stage}: the lifecycle the fixture claims`);
     const sidecars=readdirSync(join(f.dir,'docs/adr')).filter(name=>name.endsWith('.json')).length;
-    assert(sidecars>=3,`${stage}: the accepted ADR, its superseded predecessor and the kept draft sidecars`);
+    // C75 AI (QG-04 restatement, was >=3): the materialized draft pair now moves to docs/adr/materialized, so docs/adr keeps the accepted ADR and its superseded predecessor (2), not the draft sidecar.
+    assert.equal(sidecars,2,`${stage}: the accepted ADR and its superseded predecessor sidecars (the draft moved out)`);
     assert.equal(compileDecisionSummary(f.dir,{now:fxt.AT}).count,sidecars,`${stage}: the compiled summary counts every sidecar of docs/adr`);
   }
+});
+const movedName=name=>`docs/adr/materialized/${name.slice('docs/adr/'.length)}`;
+const draftNames=row=>[row.proposedMarkdown.path,row.proposedSidecar.path];
+// moveMaterializedDrafts itself is exercised here (APM022-024); its call from materialize-architecture, the reader fallback and the commit are APM025-029.
+test('APM022','C75 AC V10: moveMaterializedDrafts moves the draft pair of a materialized decision byte for byte into docs/adr/materialized, and the manifest inspection still resolves the moved bytes',()=>{
+  const f=fxt.makeAggregateFixture({stage:'presented'}),row=f.prospectiveManifest.decisions[0],names=draftNames(row),before=names.map(name=>output(f,name));
+  const reader=name=>{const bytes=output(f,name);return {path:name,bytes,text:bytes.toString(),sha256:fxt.hash(bytes)};};
+  const sources=fxt.sourceSet(f); // the signed digests, taken before the move
+  const inspect=()=>inspectProspectiveArchitectureManifest({manifest:f.descriptor.prospectiveArchitecture,sources,read:reader,existing:name=>existsSync(join(f.dir,name))?reader(name):null});
+  assert.equal(inspect().decisions[0].entry.id,row.id);
+  assert.deepEqual(moveMaterializedDrafts(f.dir,[row.id]),names);
+  names.forEach((name,index)=>{assert(!existsSync(join(f.dir,name)),`${name} left docs/adr`);assert.deepEqual(output(f,movedName(name)),before[index],`${movedName(name)} keeps the draft bytes`);});
+  assert.equal(inspect().decisions[0].entry.id,row.id,'the signed digests still bind the moved bytes');
+  assert.deepEqual(moveMaterializedDrafts(f.dir,[row.id]),[],'a second run moves nothing');
+  names.forEach((name,index)=>assert.deepEqual(output(f,movedName(name)),before[index]));
+});
+test('APM023','C75 AC V10: a draft that was never materialized stays in docs/adr, and a changed moved copy is refused',()=>{
+  const f=fxt.makeAggregateFixture({stage:'presented'}),row=f.prospectiveManifest.decisions[0];
+  fxt.write(f,'docs/adr/draft-never-bound.md','# Other proposal\n');fxt.write(f,'docs/adr/draft-never-bound.json','{}\n');
+  moveMaterializedDrafts(f.dir,[row.id]);
+  assert.equal(output(f,'docs/adr/draft-never-bound.md').toString(),'# Other proposal\n');assert(existsSync(join(f.dir,'docs/adr/draft-never-bound.json')));
+  assert(!existsSync(join(f.dir,'docs/adr/materialized/draft-never-bound.md')));
+  fxt.write(f,row.proposedMarkdown.path,'recreated draft\n');
+  assert.throws(()=>moveMaterializedDrafts(f.dir,[row.id]),/DDB-PROSPECTIVE-MOVE-TARGET-DRIFT/u);assert.equal(output(f,row.proposedMarkdown.path).toString(),'recreated draft\n');
+  assert.throws(()=>moveMaterializedDrafts(f.dir,['../escape']),/DDB-PROSPECTIVE-MOVE-ID/u);
+});
+test('APM024','C75 AC V10: create-adr --refresh ignores docs/adr/materialized',()=>{
+  const f=fxt.makeAggregateFixture({stage:'presented'}),row=f.prospectiveManifest.decisions[0];moveMaterializedDrafts(f.dir,[row.id]);
+  const before=draftNames(row).map(name=>output(f,movedName(name)));
+  spawnSync(process.execPath,[fileURLToPath(new URL('../scripts/create-adr.mjs',import.meta.url)),'--root',f.dir,'--refresh'],{encoding:'utf8'});
+  draftNames(row).forEach((name,index)=>{assert.deepEqual(output(f,movedName(name)),before[index]);assert(!existsSync(join(f.dir,name)),`${name} is not recreated in docs/adr`);});
+  assert.deepEqual(readdirSync(join(f.dir,'docs/adr')).filter(name=>name.startsWith('draft-')),[]);
+});
+const adrDrafts=f=>readdirSync(join(f.dir,'docs/adr')).filter(name=>name.startsWith('draft-'));
+test('APM025','C75 AI V10: an end-to-end materialize-architecture moves the signed draft pair, so docs/adr holds no draft-* of a materialized id and docs/adr/materialized holds byte-identical copies; create-adr --refresh leaves both alone',()=>{
+  const f=fxt.makeAggregateFixture(),row=f.prospectiveManifest.decisions[0],names=draftNames(row),before=names.map(name=>output(f,name));
+  names.forEach(name=>assert(existsSync(join(f.dir,name)),`${name} is a draft before the materialization`));
+  fxt.must(f,['materialize-architecture']);
+  names.forEach((name,index)=>{assert(!existsSync(join(f.dir,name)),`${name} left docs/adr`);assert.deepEqual(output(f,movedName(name)),before[index],`${movedName(name)} is a byte-identical copy`);});
+  assert.deepEqual(adrDrafts(f),[],'docs/adr holds no draft-* for the materialized id');
+  assert.deepEqual(readdirSync(join(f.dir,'docs/adr/materialized')).sort(),names.map(name=>name.slice('docs/adr/'.length)).sort());
+  for(const path of [row.outputs.markdown.path,row.outputs.sidecar.path])assert(existsSync(join(f.dir,path)),`${path} stays the accepted record`);
+  spawnSync(process.execPath,[fileURLToPath(new URL('../scripts/create-adr.mjs',import.meta.url)),'--root',f.dir,'--refresh'],{encoding:'utf8'});
+  names.forEach((name,index)=>{assert.deepEqual(output(f,movedName(name)),before[index]);assert(!existsSync(join(f.dir,name)));});
+});
+test('APM026','C75 AI V10: the pipeline-owned commit of the materialization holds the deleted docs/adr/draft-* paths and the new docs/adr/materialized paths, and leaves docs/adr clean',()=>{
+  const f=fxt.makeAggregateFixture(),row=f.prospectiveManifest.decisions[0],names=draftNames(row),head=fxt.git(f,'rev-parse','HEAD');
+  fxt.must(f,['materialize-architecture']);
+  const committed=commitPipelineOwned(['--root',f.dir,'--agent']);
+  assert.equal(committed.status,'committed',JSON.stringify(committed));
+  const listed=fxt.git(f,'log','--name-status','--no-renames','--format=',`${head}..HEAD`,'--','docs/adr').split('\n').filter(Boolean).sort();
+  assert.deepEqual(listed.filter(line=>line.includes('draft-')),[...names.map(name=>`D\t${name}`),...names.map(name=>`A\t${movedName(name)}`)].sort(),'the deletions and the additions are in the pipeline-owned commit(s)');
+  // The accepted records approve-plan published stay uncommitted by this writer (its own commit step); no draft path and nothing of materialized/ is left dirty.
+  assert.deepEqual(fxt.git(f,'status','--porcelain','--untracked-files=all','--','docs/adr').split('\n').filter(line=>line.includes('draft-')),[],'no moved draft or copy is left dirty');
+  assert(committed.commits.every(group=>names.every(name=>group.paths.includes(name)===group.paths.includes(movedName(name)))),'a deleted draft and its copy are never split across two commits');
+  for(const name of names)assert.notEqual(gitHas(f,`HEAD:${name}`),true,`${name} is no longer tracked`);
+});
+const gitHas=(f,spec)=>fxt.gitResult(f,['cat-file','-e',spec]).status===0;
+test('APM027','C75 AI V10: after the move a second inspect, the effective-authority read and a second materialize of the approved design still pass (the signed sha256 binds the moved bytes)',()=>{
+  const f=fxt.makeAggregateFixture(),names=draftNames(f.prospectiveManifest.decisions[0]);
+  fxt.must(f,['materialize-architecture']);names.forEach(name=>assert(!existsSync(join(f.dir,name))));
+  const again=fxt.inspect(f);assert(again.ok&&again.required,JSON.stringify(again));
+  const effective=readEffectiveDesignArchitectureAuthority({rootDir:f.dir});assert(effective.ok,JSON.stringify(effective));
+  const design=inspectArchitectureDesign(f.dir);assert(design.ok,JSON.stringify(design));
+  fxt.must(f,['materialize-architecture']);assert(fxt.inspect(f).ok);names.forEach(name=>assert(!existsSync(join(f.dir,name))));
+});
+test('APM028','C75 AI V10: a moved draft whose digest no longer matches the signed one is still refused, and so is a draft that is nowhere; restoring the bytes passes again',()=>{
+  const f=fxt.makeAggregateFixture(),row=f.prospectiveManifest.decisions[0],moved=movedName(row.proposedMarkdown.path);
+  fxt.must(f,['materialize-architecture']);const good=output(f,moved);
+  fxt.write(f,moved,Buffer.concat([good,Buffer.from(' ')]));refuse(fxt.inspect(f));refuse(readEffectiveDesignArchitectureAuthority({rootDir:f.dir}));
+  unlinkSync(join(f.dir,moved));refuse(fxt.inspect(f));
+  fxt.write(f,moved,good);assert(fxt.inspect(f).ok,'the exact signed bytes pass again');
+});
+test('APM029','C75 AI V10: the pipeline-owned commit admits exactly the two path classes: a foreign deletion, or a draft whose moved copy no longer carries the armed bytes, is still refused',()=>{
+  const f=fxt.makeAggregateFixture(),row=f.prospectiveManifest.decisions[0],[markdown,sidecar]=draftNames(row);
+  fxt.must(f,['materialize-architecture']);
+  unlinkSync(join(f.dir,'specs/e2e/acceptance.md'));
+  const foreign=commitPipelineOwned(['--root',f.dir,'--agent','--dry-run']);
+  assert.equal(foreign.status,'refused',JSON.stringify(foreign));assert.deepEqual(foreign.others,['specs/e2e/acceptance.md'],'only the foreign deletion blocks; the two draft classes are admitted');
+  fxt.git(f,'checkout','--','specs/e2e/acceptance.md');
+  fxt.write(f,movedName(markdown),'edited after the writer armed it\n');
+  const edited=commitPipelineOwned(['--root',f.dir,'--agent','--dry-run']);
+  assert.equal(edited.status,'refused',JSON.stringify(edited));assert.deepEqual(edited.others,[markdown],'the deletion of a draft whose moved copy was edited is not admitted; the intact pair is');
+  assert(!edited.others.includes(sidecar));
 });
 registerTestCaseCompletion({cases,fd:3,maxBytes:8192});

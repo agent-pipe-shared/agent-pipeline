@@ -1,0 +1,47 @@
+{
+  "id": "C75-V-THE-DESIGN-LANE-ADMITS-THE-PRINTED-READ-ONLY-DESIGN-FORMS-AND-THE-VERIFY-PROPOSAL-NAMES-A-PER-TEST-TIMEOUT",
+  "wave": "c75",
+  "slug": "v-the-design-lane-admits-the-printed-read-only-design-forms-and-the-verify-proposal-names-a-per-test-timeout",
+  "title": "C75 V (R-6 rest, R-10 rest): the Codex design-phase refusals #268 and #460 are closed at their cause, and the verify-command repair names a per-test timeout",
+  "goal": "The Codex greenfield report (070_15) counts three GUARD-DEVPLAN-SHELL refusals in the design phase (#268, #328, #460; the session has four). C75 E2 fixed #328 (architecture-boundary-check --preview-prd) but could not identify the others (specs/sprint-alfred-epic/evidence/held-patches/c75-e2-design-forms-admitted-refusals-name-the-nearest-form-and-win32-without-bash-stops.notes.md). The Elephant read them from the Codex transcript:\n\n1. #268 (lifecycle draft): `node <plugin-root>/scripts/codex-design-readiness-bootstrap.mjs --help` was refused: \"codex-design-readiness-bootstrap.mjs has no usable help: --help would start the script or be refused by it without a usage text\". A Pipeline-shipped design script the agent is meant to run has no help. Fix at the cause: give the script a real `--help`/`-h` usage text (help as the only argument, no side effect, exit 0) so the existing help admission applies; check every other script the design course and happy-path.md print for the same gap (a probe over the printed forms like E2's) and fix those too.\n2. #460 (lifecycle approved, before set-phase implementation): `node <plugin-root>/scripts/module-slice-proposal.mjs --prd <the feature's PRD> --root <root>` was refused as opaque-script-execution. module-slice-proposal is read-only (it proposes slices; any write form it has stays refused). Admit its read-only argument shapes in the dev-plan lane in BOTH the draft and the approved lifecycle (between plan approval and set-phase implementation the agent cuts the slice plan), exactly like E2 admitted architecture-boundary-check in lib/guard/devplan-shell-lane.mjs: script matched by relativeUnderRoot, closed flag spec, root must be this root, PRD repository-relative markdown; refused as before: any write flag, a foreign root, an absolute or .. path, a repeated or unknown flag. Check whether E2's architecture-boundary-check admission also holds in the approved lifecycle; if not, extend it the same way.\n3. Both refusals offered a PO human-override signature for a read-only help or proposal call. Leave the override machinery alone, but once the forms are admitted the case must show no refusal at all.\n4. The fourth GUARD-DEVPLAN-SHELL of that Codex session lies after record 500. Find it with `node plugins/pipeline-core/scripts/runner-transcript-recovery.mjs audit --root <the governed Codex project> --runner codex --session 01a23338-4700-79b2-a62d-919ae56923eb --from-line <n> --max-lines 200` (windows of 200; the record carries refusals:[...]), then read that one line of the rollout file with the native Read tool (path: the Codex session store's rollout file of that session id, offset = record number, limit 1). If it is a Pipeline-printed read-only form, admit it the same way; otherwise name it in the notes. The governed Codex project path is given by the coordinator outside this file (read-only; never write there; never write its name into a repository file).\n5. R-10 rest: lib/verify-command-preflight.mjs workingSpelling proposes `node --test \"<dir>/**/*.test.mjs\"` without a per-test timeout. Add `--test-timeout=120000` and restate VCP-01 (lib/verify-command-preflight.test.mjs ~line 36) and VCP-04 (~line 91) under QG-04 with R-10 named (C75 L1 notes line 41 names exactly this change).\n6. PO tile 2026-12-03: remove the dead export `writerCommitRoute` from lib/writer-commit-capability.mjs (no caller since C75 L2; materialization prints pipelineOwnedCommitRoute) together with any test that covers only it; keep pipelineOwnedCommitRoute and writerCommitSteps if still used (rg before removing).\n\nCases: one guard-devplan case per admitted form (admit) and per near miss (refuse), in both lifecycles; a help case for each script that gains --help.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-v",
+  "base": "85ea35d55ed457c10475697bd3812945004e2a4a",
+  "agentType": "goldfish-deep",
+  "modelWhy": "deep tier: guardrail / hook code (dev-plan lane admissions) and test authorship",
+  "write": [
+    "plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs",
+    "plugins/pipeline-core/hooks/guard-devplan.test.mjs",
+    "plugins/pipeline-core/scripts/codex-design-readiness-bootstrap.mjs (help text only)",
+    "any other design-course script that the probe finds without --help (help text only) and its existing test",
+    "plugins/pipeline-core/lib/verify-command-preflight.mjs",
+    "plugins/pipeline-core/lib/verify-command-preflight.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c75-e2-design-forms-admitted-refusals-name-the-nearest-form-and-win32-without-bash-stops.notes.md (read only)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c75-l1-handoff-placeholder-timeout-hints-and-plugin-view-gate.notes.md (read only, line 41)",
+    "plugins/pipeline-core/skills/pipeline-start/references/design-course.md (read only)",
+    "plugins/pipeline-core/skills/pipeline-start/references/happy-path.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the C75 chain and all C75 packages A-U plus the derived refresh.",
+    "Other dispatches run at the same time: W (audit bundle, durable evidence, release step, command catalogue), X (onboarding form and writability probe), Y (codex-pretool-guard busy-poll, R-16 browser open item in close-acceptance-record and finish-feature) and a read-only measurement that writes scripts/greenfield-watch/gf-phase-cost.mjs and specs/sprint-alfred-epic/evidence/runner-compare/ in the real repository; do not touch their files.",
+    "Every production file stays at or below 1000 lines; lib/guard/devplan-shell-lane.mjs size: check before adding, split by an existing sibling module if needed.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with a timeout up to 600000 ms; never edit while a suite runs. guard-devplan.test.mjs is a script-style suite (495 cases, no ids).",
+    "A node:test suite whose case list grows needs its case-completion row; the coordinator refreshes the rows after integration, so name each new case in the notes.",
+    "The held patch is saved against the clone base with save-patch; its check test applies it to scratch/clones/c75b (the chain clone), not to the real HEAD."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-v plugins/pipeline-core/hooks/guard-devplan.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-v plugins/pipeline-core/lib/verify-command-preflight.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never admit a write form of any script; never widen the lane beyond the closed shapes named here.",
+    "Never write the consumer project's name or a machine path into a repository file."
+  ],
+  "stops": [
+    "A refused form needs a guard file outside this write scope: name file, line and change in the notes, deliver the rest and hand back outcome succeeded."
+  ],
+  "budgetRationale": "two admissions in two lifecycles, help texts, one transcript lookup, one restated proposal text",
+  "estimatedToolCalls": 130
+}

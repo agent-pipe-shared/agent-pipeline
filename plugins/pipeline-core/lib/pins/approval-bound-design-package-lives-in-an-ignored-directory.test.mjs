@@ -15,6 +15,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathS
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sourceCheckoutGate } from "./source-checkout-gate.mjs";
+import { writeCurrentDesignReviewReceipt } from "../design-review-receipt-test-support.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, "..", "..", "..", "..");
@@ -302,6 +303,15 @@ test("[entry gate] submit-plan refuses an uncommitted PRD or Spec and names the 
   const fx = await routeFixture(t);
   const before = fx.readState().planSubmission;
   put(fx.primary, ROUTE_SPEC, "# Technical Spec changed after the commit\n");
+  // QG-04 restatement (C75 Q, GW-12): the design review comes before submit-plan, so a Spec changed after its review is refused one step
+  // earlier, as PLAN-SUBMIT-REVIEW-STALE (same cause, same zero-mutation guarantee). The case keeps its subject, the uncommitted-source refusal:
+  // the changed bytes are reviewed first (a round-2 receipt over them, uncommitted like the Spec), and then the uncommitted path is named.
+  const stale = fx.drive(["submit-plan", "--by", "coordinator", "--profile", "feature"]);
+  assert.notEqual(stale.status, 0);
+  assert.match(stale.stderr, /PLAN-SUBMIT-REVIEW-STALE/u, stale.stderr);
+  assert.deepEqual(fx.readState().planSubmission, before, "a stale-review refusal records nothing");
+  writeCurrentDesignReviewReceipt({ root: fx.primary, featureId: ROUTE_FEATURE, prdPath: ROUTE_PLAN, specPath: ROUTE_SPEC, round: 2,
+    previous: { path: ROUTE_RECEIPT, bytes: readFileSync(join(fx.primary, ...ROUTE_RECEIPT.split("/"))) } });
   const submitted = fx.drive(["submit-plan", "--by", "coordinator", "--profile", "feature"]);
   assert.notEqual(submitted.status, 0);
   assert.match(submitted.stderr, new RegExp(`PLAN-SUBMIT-UNCOMMITTED.*${ROUTE_SPEC}`, "u"), submitted.stderr);

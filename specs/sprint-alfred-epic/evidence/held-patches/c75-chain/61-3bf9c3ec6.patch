@@ -1,0 +1,49 @@
+diff --git a/plugins/pipeline-core/lib/architecture-close-disposition.test.mjs b/plugins/pipeline-core/lib/architecture-close-disposition.test.mjs
+index 0721652701e55d3d82ce0921f11919213186fd19..72b830c3cf5716a53fc265124c8c6028a4a57237 100644
+--- a/plugins/pipeline-core/lib/architecture-close-disposition.test.mjs
++++ b/plugins/pipeline-core/lib/architecture-close-disposition.test.mjs
+@@ -90,7 +90,9 @@ function closedFixture() {
+   const stateFile = join(f.dir, fxt.stateRelative(f)), open = JSON.parse(readFileSync(stateFile, "utf8"));
+   const { activeFeature, planApproval, planApproved, ...rest } = open;
+   writeFileSync(stateFile, `${JSON.stringify({ ...rest, planApproved: false, closedFeatures: [{ id: activeFeature.id, planPath: activeFeature.planPath, phaseAtClose: activeFeature.phase ?? null, closedAt: fxt.AT, closedBy: "synthetic-po", forCommit: null }] }, null, 2)}\n`);
+-  return { f, row, drafts: [row.proposedMarkdown.path, row.proposedSidecar.path].sort(), accepted: row.outputs.markdown.path };
++  // QG-04 (C75 AI, V10): materialization moves the promoted pair byte for byte to docs/adr/materialized/; the retained pair is that moved copy where the draft path is gone.
++  const kept = (path) => (existsSync(join(f.dir, path)) ? path : path.replace("docs/adr/", "docs/adr/materialized/"));
++  return { f, row, drafts: [row.proposedMarkdown.path, row.proposedSidecar.path].sort().map(kept), accepted: row.outputs.markdown.path };
+ }
+ 
+ test("C68 retain: no module retires a promoted draft any more (the unused retirement module is gone)", () => {
+@@ -116,7 +118,7 @@ test("C68 retain: a retained draft is a signed source, so a retired or an edited
+   rmSync(join(f.dir, drafts.find((path) => path.endsWith(".json"))));
+   const effective = readEffectiveDesignArchitectureAuthority({ rootDir: f.dir });
+   assert.deepEqual([effective.ok, effective.code], [false, "DDB-SOURCE-UNAVAILABLE"]);
+-  assert.match(effective.path, /docs\/adr\/draft-method-egm\.json$/u);
++  assert.match(effective.path, /docs\/adr\/(?:materialized\/)?draft-method-egm\.json$/u);
+ });
+ 
+ test("C68 retain: a draft the design did not promote is no signed source of it: it neither blocks nor is needed by the closed feature", () => {
+diff --git a/plugins/pipeline-core/lib/pins/approve-plan-materializes-the-chosen-adrs.test.mjs b/plugins/pipeline-core/lib/pins/approve-plan-materializes-the-chosen-adrs.test.mjs
+index d6917c7dbfd9c8dbb1c45dbb47e52e36b8856ff1..f17443ea9b12fb40da07a8c68e6757784d229cf3 100644
+--- a/plugins/pipeline-core/lib/pins/approve-plan-materializes-the-chosen-adrs.test.mjs
++++ b/plugins/pipeline-core/lib/pins/approve-plan-materializes-the-chosen-adrs.test.mjs
+@@ -237,15 +237,17 @@ test("C68 close: the closed feature keeps its promoted draft pair and its effect
+   const statePath = join(f.dir, fxt.stateRelative(f)), open = JSON.parse(readFileSync(statePath, "utf8"));
+   const { activeFeature, planApproval, planApproved, ...rest } = open;
+   writeFileSync(statePath, `${JSON.stringify({ ...rest, planApproved: false, closedFeatures: [{ id: activeFeature.id, planPath: activeFeature.planPath, phaseAtClose: activeFeature.phase ?? null, closedAt: fxt.AT, closedBy: "synthetic-po", forCommit: null }] }, null, 2)}\n`);
+-  for (const path of drafts) assert(existsSync(join(f.dir, path)), `${path}: the draft is retained`);
++  // QG-04 (C75 AI, V10): materialization moves the promoted pair byte for byte to docs/adr/materialized/; the retained pair is that moved copy (intent unchanged: it is kept and is why).
++  const kept = drafts.map((path) => (existsSync(join(f.dir, path)) ? path : path.replace("docs/adr/", "docs/adr/materialized/")));
++  for (const path of kept) assert(existsSync(join(f.dir, path)), `${path}: the draft pair is retained (moved copy)`);
+   const effective = readEffectiveDesignArchitectureAuthority({ rootDir: f.dir });
+   assert.equal(effective.ok, true, JSON.stringify(effective));
+   assert(effective.decisions.some((decision) => decision.path === row(f).outputs.markdown.path), "the accepted ADR of the promoted draft is an effective decision of the closed feature");
+-  for (const path of drafts) rmSync(join(f.dir, path));
++  for (const path of kept) rmSync(join(f.dir, path));
+   const broken = readEffectiveDesignArchitectureAuthority({ rootDir: f.dir });
+   assert.equal(broken.ok, false);
+   assert.equal(broken.code, "DDB-SOURCE-UNAVAILABLE", "a retired draft is an unavailable signed source");
+-  assert.match(broken.path, /docs\/adr\/draft-method-egm\.json$/u);
++  assert.match(broken.path, /docs\/adr\/(?:materialized\/)?draft-method-egm\.json$/u);
+ });
+ 
+ // C72 W4-P3 (GS-16): the REAL reader of the approved design (no injection) proves a rewrite of the policy, and an approval that is no longer current proves nothing.

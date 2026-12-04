@@ -1,0 +1,66 @@
+diff --git a/plugins/pipeline-core/lib/pins/three-runner-happy-path-with-two-po-approvals.test.mjs b/plugins/pipeline-core/lib/pins/three-runner-happy-path-with-two-po-approvals.test.mjs
+index c5fbe9f24b07afdaddf1a02263e83ad730998059..c500d40250ad4bb73962742dc897f4b55ea9fb9e 100644
+--- a/plugins/pipeline-core/lib/pins/three-runner-happy-path-with-two-po-approvals.test.mjs
++++ b/plugins/pipeline-core/lib/pins/three-runner-happy-path-with-two-po-approvals.test.mjs
+@@ -888,7 +888,9 @@ test("G20-76: awaitSignatureFields adds --subject after --timeout only when it i
+   assert.deepEqual(plain.waitAction.argv.slice(1), ["--root", "/p", "--proof", "scratch/critical-push-proof-0123456789ab.json", "--timeout", "570"], "no subject: the argv is unchanged");
+   assert.doesNotMatch(plain.afterSigning, /subject/iu);
+   assert.match(plain.afterSigning, /PROOF-WAIT-TIMEOUT only means[\s\S]*never that it happens automatically/u);
+-  assert.equal(commandText({ executable: "C:\\Program Files\\nodejs\\node.exe", argv: ["x.mjs"] }, "win32").startsWith("& \""), true, "PowerShell needs the call operator before a quoted executable");
++  // Restated by C75 GW-14 (QG-04, intent kept: PowerShell needs the call operator before a quoted executable): win32 now single-quotes, which C74 W7b AG6a
++  // (no `& "`) already asked of every PowerShell form.
++  assert.equal(commandText({ executable: "C:\\Program Files\\nodejs\\node.exe", argv: ["x.mjs"] }, "win32").startsWith("& 'C:\\Program Files\\nodejs\\node.exe'"), true, "PowerShell needs the call operator before a quoted executable");
+   assert.equal(commandText({ executable: "node", argv: ["x.mjs"] }, "win32"), "node x.mjs");
+   const bound = awaitSignatureFields({ root: "/p", proofPath: "scratch/critical-push-proof-0123456789ab.json", subjectSha256: subject });
+   assert.deepEqual(bound.waitAction.argv.slice(1, 5), ["--root", "/p", "--proof", "scratch/critical-push-proof-0123456789ab.json"], "the first four argv entries keep their place");
+diff --git a/plugins/pipeline-core/lib/signed-proof-wait.mjs b/plugins/pipeline-core/lib/signed-proof-wait.mjs
+index f7715601951925189a4e18a74c158f6b3ae6a808..c2fcba5ef8b8705b368eed6214abd6e9ac41faa4 100644
+--- a/plugins/pipeline-core/lib/signed-proof-wait.mjs
++++ b/plugins/pipeline-core/lib/signed-proof-wait.mjs
+@@ -108,12 +108,17 @@ export function observeProofFile(root, rawReference, subjectSha256 = null) {
+   return proofBelongsToSubject(root, reference, proof, subjectSha256) ? { state: "present" } : { state: "stale", reason: "its request does not carry the expected subject" };
+ }
+ 
+-const quote = (part) => (/^[A-Za-z0-9_@%+=:,./-]+$/u.test(part) ? part : JSON.stringify(part));
++// C75 GW-14 (greenfield 070_15, Claude on Windows): a JSON double-quoted Windows path doubles every backslash ("D:\\Dev\\x"). PowerShell keeps
++// both, so the printed proof wait did not match the exact argv the guard admits and was refused while the Stop hook demanded it. On win32 a part
++// that needs quoting is single-quoted instead: PowerShell and Git Bash both read a single-quoted word literally, with each backslash once. A part
++// that holds a single quote keeps the JSON form (the two shells escape a single quote differently). Linux and macOS print exactly as before.
++const quote = (part, platform) => (/^[A-Za-z0-9_@%+=:,./-]+$/u.test(part) ? part
++  : platform === "win32" && !part.includes("'") ? `'${part}'` : JSON.stringify(part));
+ /** PowerShell runs a quoted executable only behind its call operator (Claude greenfield 2026-11-08: the repair text could not be pasted). */
+ // C73 S8 (E4): the PRINTED text names `node` (every other step does) where the structured action keeps its absolute interpreter, which a runner spawning without a shell may need.
+ export const commandText = ({ executable, argv }, platform = process.platform) => {
+-  const rendered = [executable === process.execPath ? "node" : executable, ...argv].map(quote).join(" ");
+-  return platform === "win32" && rendered.startsWith('"') ? `& ${rendered}` : rendered;
++  const rendered = [executable === process.execPath ? "node" : executable, ...argv].map((part) => quote(part, platform)).join(" ");
++  return platform === "win32" && (rendered.startsWith('"') || rendered.startsWith("'")) ? `& ${rendered}` : rendered;
+ };
+ const text = commandText;
+ 
+diff --git a/plugins/pipeline-core/lib/signed-proof-wait.test.mjs b/plugins/pipeline-core/lib/signed-proof-wait.test.mjs
+index 237cf49eecf7fdc0f30626a45499b9a2882b5a19..066f5ec3b154de40cec1a1ecdfbcb6b539a7f791 100644
+--- a/plugins/pipeline-core/lib/signed-proof-wait.test.mjs
++++ b/plugins/pipeline-core/lib/signed-proof-wait.test.mjs
+@@ -273,3 +273,21 @@ test("C73 G2 (B10 rest, AG6d): every printed timeout says awaiting-signature wit
+   assert.equal(out.status, "awaiting-signature");
+   assert.equal(out.code, "PROOF-WAIT-TIMEOUT");
+ });
++
++// C75 GW-14 (greenfield 070_15, Claude on Windows, 2026-12-01): the printed proof wait was refused by the guard that demands it. On win32 the guard
++// reads a command in the windows-direct dialect, where a JSON double-quoted root keeps every backslash doubled, so it never matched the exact
++// `--root <root>` argv. The win32 rendering single-quotes such a part; the guard's own win32 parse must give back exactly the printed argv.
++test("C75 GW-14 the win32 proof wait parses back to its exact argv in the guard's win32 dialect", async () => {
++  const { parseGuardCommand } = await import("./guard-command-grammar-core.mjs");
++  const { proofWaitCommand } = await import("./signed-proof-wait.mjs");
++  const root = "X:\\work\\demo app_070";
++  const action = proofWaitCommand(root, "scratch/design-approval-proof-0123456789abcdef.json", 570);
++  const printed = commandText(action, "win32");
++  assert.ok(printed.includes("'X:\\work\\demo app_070'"), printed);
++  assert.ok(!printed.includes("\\\\"), `no doubled backslash in the printed form: ${printed}`);
++  const parsed = parseGuardCommand(printed, root, { platform: "win32" });
++  assert.equal(parsed.parseStatus, "accepted", printed);
++  assert.deepEqual([...parsed.segments[0].argv], action.argv, "the guard reads back exactly the argv the renderer printed");
++  const linux = commandText(proofWaitCommand("/home/u/proj", "scratch/design-approval-proof-0123456789abcdef.json", 570), "linux");
++  assert.ok(!linux.includes("'"), `POSIX output is unchanged: ${linux}`);
++});

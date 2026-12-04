@@ -1,0 +1,36 @@
+diff --git a/plugins/pipeline-core/lib/adapter-guard-evaluate.test.mjs b/plugins/pipeline-core/lib/adapter-guard-evaluate.test.mjs
+index 043c3edd0c9fe50043ad715c0d6b62cb18173908..6242004a2e9d3cc89cbf51cfe33ccc08d49ff336 100644
+--- a/plugins/pipeline-core/lib/adapter-guard-evaluate.test.mjs
++++ b/plugins/pipeline-core/lib/adapter-guard-evaluate.test.mjs
+@@ -689,7 +689,15 @@ test("GP-CHILD-ENV the children guard-push starts get ctx.env: a fake ssh that i
+   const input = { tool_name: "Bash", tool_input: { command: fixture.command } };
+   const answered = await mod.evaluatePreToolUse(input, { raw: JSON.stringify(input), env: gpEnv("codex", fixture), cwd: fixture.root });
+   assert.equal(answered.stderr.includes(SSH_ACCOUNT_LINE), false, `the fake ssh of ctx.env's PATH must answer the probe: ${answered.stderr}`);
+-  const unanswered = await mod.evaluatePreToolUse(input, { raw: JSON.stringify(input), env: { ...gpEnv("codex", fixture), PATH: process.env.PATH }, cwd: fixture.root });
++  // Restated by C75 FV-6 (QG-04, intent kept: without the answering fake on ctx.env's PATH the probe fails): the non-vacuity half used the host PATH,
++  // so a host whose own ssh config holds the fixture's alias with a working key answered the probe and turned the case red. It now gets an ssh that
++  // fails, ahead of the host PATH, so the result no longer depends on the machine.
++  const failingBin = join(fixture.root, "failing-ssh-bin");
++  mkdirSync(failingBin, { recursive: true });
++  writeFileSync(join(failingBin, "ssh"), "#!/bin/sh\necho \"Permission denied (publickey).\" >&2\nexit 255\n");
++  chmodSync(join(failingBin, "ssh"), 0o755);
++  writeFileSync(join(failingBin, "ssh.cmd"), "@echo off\r\necho Permission denied (publickey). 1>&2\r\nexit /b 255\r\n");
++  const unanswered = await mod.evaluatePreToolUse(input, { raw: JSON.stringify(input), env: { ...gpEnv("codex", fixture), PATH: `${failingBin}${delimiter}${process.env.PATH}` }, cwd: fixture.root });
+   assert.equal(unanswered.stderr.includes(SSH_ACCOUNT_LINE), true, `non-vacuity: without the fake ssh on PATH the probe fails: ${unanswered.stderr}`);
+ });
+ 
+diff --git a/plugins/pipeline-core/lib/pins/advertised-git-to-head-pipeline-is-refused.test.mjs b/plugins/pipeline-core/lib/pins/advertised-git-to-head-pipeline-is-refused.test.mjs
+index 739d017d3d34f35ee317e24358942f58fa8dd22a..e0170b2238787ca45a4b87709472bdd917abb414 100644
+--- a/plugins/pipeline-core/lib/pins/advertised-git-to-head-pipeline-is-refused.test.mjs
++++ b/plugins/pipeline-core/lib/pins/advertised-git-to-head-pipeline-is-refused.test.mjs
+@@ -88,7 +88,9 @@ test("P2 a real refusal renders every advertised shape and example", async () =>
+   assert.ok(rendered.length > 0);
+   // The declarations live in lib/grammar-denials-core.mjs; the guard file is a re-export facade, so read both.
+   const source = readFileSync(join(guardDir, "grammar-denials.mjs"), "utf8") + readFileSync(join(guardDir, "..", "grammar-denials-core.mjs"), "utf8");
+-  assert.match(source, /grammarShapeLines\(\)/u, "refusal text must be rendered from the shape table");
++  // Restated by C75 FV-5 (QG-04, intent kept: the refusal is rendered from the shape table): C74 W7b passes `{ andChain }` to the renderer, so the
++  // call is matched by its name and opening parenthesis, not by an empty argument list.
++  assert.match(source, /\.\.\.grammarShapeLines\(/u, "refusal text must be rendered from the shape table");
+   assert.equal(guard("git log ; git status"), false, "control: a composed command is still refused");
+ });
+ 

@@ -759,9 +759,61 @@ test("C73 G9a audit digest: refusals and tool calls inside child sessions are co
   assert.equal(joined.records.length, 2, "the window lists the session's own records only");
 });
 
+// C75-C (R-3, AC-264 closest accepted criterion, Spec unchanged): the audit route lists the Antigravity brain of the per-user home (`<home>/.gemini/antigravity/brain/<conversation>/.system_generated/
+// logs/transcript.jsonl`, the layout of lib/current-session-artifact-export.mjs) and keeps the conversations whose transcript names THIS project's root, plus the children a kept conversation's own
+// subagent descriptors (`.system_generated/subagents/<child>.json`, the file lib/agy-native-goldfish.mjs reads) name. The fixture's shape is built from those two readers only.
+const AGY_MAIN = "11111111-1111-4111-8111-111111111111";
+const AGY_CHILD = "22222222-2222-4222-8222-222222222222";
+const AGY_FOREIGN = "33333333-3333-4333-8333-333333333333";
+const agyStepRows = (project, mentions) => [
+  { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: "2026-09-01T10:00:00.000Z", content: "start" },
+  { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-09-01T10:00:02.000Z", input_tokens: 10, output_tokens: 2, cache_read_tokens: 1, model: "gemini-3.8-flash-medium", tool_calls: [{ name: "run_command", args: { CommandLine: "ls" } }] },
+  { step_index: 2, source: "MODEL", type: "GENERIC", status: "DONE", created_at: "2026-09-01T10:00:03.000Z", content: mentions ? `working in ${project}` : "elsewhere" },
+];
+function agyBrainFixture(fixture, project, foreign) {
+  const home = join(fixture, "agy-home");
+  const brain = join(home, ".gemini", "antigravity", "brain");
+  const write = (id, rows) => {
+    const logs = join(brain, id, ".system_generated", "logs");
+    mkdirSync(logs, { recursive: true });
+    writeFileSync(join(logs, "transcript.jsonl"), `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`);
+  };
+  write(AGY_MAIN, agyStepRows(project, true));
+  write(AGY_CHILD, agyStepRows(project, false));
+  write(AGY_FOREIGN, agyStepRows(foreign, true));
+  const subagents = join(brain, AGY_MAIN, ".system_generated", "subagents");
+  mkdirSync(subagents, { recursive: true });
+  writeFileSync(join(subagents, `${AGY_CHILD}.json`), JSON.stringify({ conversationId: AGY_CHILD, subagentDescriptor: { typeName: "pipeline-core:critic", role: "reviewer" }, state: "DONE", spawnStepIndex: 1 }));
+  return { home, env: { HOME: home, USERPROFILE: home } };
+}
+
+test("C75-C audit (Antigravity): the brain is listed for THIS project only, children carry the role their descriptor names, nothing prints a path; an unlistable or unmatched brain is typed", () => {
+  withExportFixture(({ fixture, project, foreign }) => {
+    const { home, env } = agyBrainFixture(fixture, project, foreign);
+    const listed = auditRun(["--root", project, "--runner", "antigravity"], env);
+    assert.equal(listed.status, "available", JSON.stringify(listed));
+    assert.deepEqual([listed.runner, listed.total, listed.sessions.map((entry) => entry.sessionId).sort()], ["antigravity", 2, [AGY_MAIN, AGY_CHILD].sort()]);
+    const main = auditRun(["--root", project, "--runner", "antigravity", "--session", AGY_MAIN], env);
+    assert.equal(main.status, "available", JSON.stringify(main));
+    assert.deepEqual([main.summary.recordCount, main.summary.sessionRole], [3, { child: false, agentType: null }]);
+    const child = auditRun(["--root", project, "--runner", "antigravity", "--session", AGY_CHILD], env);
+    assert.deepEqual(child.summary.sessionRole, { child: true, agentType: "critic" });
+    assert.equal(auditRun(["--root", project, "--runner", "antigravity", "--session", AGY_FOREIGN], env).reason, "requested-session-unavailable", "another project's conversation is never digested");
+    for (const text of [JSON.stringify(listed), JSON.stringify(main), JSON.stringify(child)]) for (const needle of [project, home, "working in"]) assert.equal(text.includes(needle), false, "no path and no text");
+    const other = join(fixture, "other-project");
+    mkdirSync(other);
+    assert.equal(auditRun(["--root", other, "--runner", "antigravity"], env).reason, "no-project-matching-transcript");
+    const empty = join(fixture, "empty-home");
+    mkdirSync(empty);
+    assert.equal(auditRun(["--root", project, "--runner", "antigravity"], { HOME: empty, USERPROFILE: empty }).reason, "antigravity-brain-not-listable");
+  });
+});
+
 test("C73 S7 audit: Antigravity and an unresolvable or ambiguous runner are typed, never guessed", () => {
-  withExportFixture(({ project, claudeHome, codexHome }) => {
-    assert.deepEqual(auditRun(["--root", project, "--runner", "antigravity"], {}), { schema: SCHEMA, status: "unavailable", runner: "antigravity", reason: "antigravity-brain-not-listable" });
+  withExportFixture(({ fixture, project, claudeHome, codexHome }) => {
+    const noBrain = join(fixture, "no-brain-home"); // an empty per-user home: this case never reads a real machine's brain
+    mkdirSync(noBrain);
+    assert.deepEqual(auditRun(["--root", project, "--runner", "antigravity"], { HOME: noBrain, USERPROFILE: noBrain }), { schema: SCHEMA, status: "unavailable", runner: "antigravity", reason: "antigravity-brain-not-listable" });
     assert.deepEqual(auditRun(["--root", project], {}), { schema: SCHEMA, status: "unavailable", runner: "unknown", reason: "runner-not-resolvable" });
     assert.deepEqual(auditRun(["--root", project], { CLAUDE_CODE_SESSION_ID: "a-session", CODEX_SESSION_ID: "b-session", CODEX_THREAD_ID: "b-session", CLAUDE_CONFIG_DIR: claudeHome, CODEX_HOME: codexHome }),
       { schema: SCHEMA, status: "unavailable", runner: "unknown", reason: "runner-not-resolvable" });

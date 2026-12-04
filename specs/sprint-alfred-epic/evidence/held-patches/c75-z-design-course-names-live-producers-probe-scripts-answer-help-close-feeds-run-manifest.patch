@@ -1,0 +1,661 @@
+diff --git a/plugins/pipeline-core/lib/architecture-public-greenfield-route.test.mjs b/plugins/pipeline-core/lib/architecture-public-greenfield-route.test.mjs
+index d6dcbc510..25f2a7277 100644
+--- a/plugins/pipeline-core/lib/architecture-public-greenfield-route.test.mjs
++++ b/plugins/pipeline-core/lib/architecture-public-greenfield-route.test.mjs
+@@ -8,8 +8,6 @@ import * as fixture from './architecture-prospective-materialization.fixture.mjs
+ import { inspectArchitectureEntryReadiness } from './architecture-entry-readiness.mjs';
+ import { architectureCommitStep, inspectArchitectureDesign, inspectClosedFeatureArchitecture } from './architecture-design.mjs';
+ import * as writerCommit from './writer-commit-capability.mjs';
+-
+-const writerCommitRoute = (paths, message) => writerCommit.writerCommitRoute(paths, message);
+ import { observeArchitectureAdoptionOrientation } from './architecture-adoption-orientation.mjs';
+ import { checkPlanningAdoptionDisposition, resolveAdoptionState } from '../scripts/architecture-adoption.mjs';
+ 
+@@ -129,19 +127,15 @@ test('G20-36 materialize-architecture names the exact commit step while the mate
+   assert.deepEqual(architectureCommitStep(f.dir), { uncommittedPaths: [], commitStep: null });
+ });
+ 
+-// C73 S5d: exempt paths (any number) and up to 3 counted files keep the stage-0 trailer; over the bound the route switches to the design-phase trailer in groups of at most 10 paths. The bound itself is never widened.
+-test('C73 S5d writerCommitRoute names the trailer the stage-0 bound admits for the footprint', () => {
+-  const exempt = Array.from({ length: 12 }, (_, i) => `architecture/map/m${i}.md`);
+-  const within = writerCommitRoute([...exempt, 'project/ref/a.json', 'project/ref/b.json'], 'docs(architecture): x');
+-  assert.match(within, /"Dispatch: stage-0 \(elephant\)"/u, within);
+-  assert.equal(within.includes('design (elephant)'), false, within);
+-  assert.equal(within.includes('stage-0 bound'), false, within);
+-  const over = writerCommitRoute([...exempt, 'project/ref/a.json', 'project/ref/b.json', 'project/ref/c.json', 'project/ref/d.json'], 'docs(architecture): x');
+-  assert.match(over, /"Dispatch: design \(elephant\)"/u, over);
+-  assert.equal(over.includes('stage-0 (elephant)"'), false, over);
+-  assert.match(over, /4 of these files \(project\/ref\/a\.json, .*\) and 0 changed lines count against the stage-0 bound \(at most 3 files and 60 lines\)/u, over);
+-  assert.equal(over.match(/git commit -F/gu).length, 2, 'sixteen paths: two commits of at most 10 paths');
+-  assert.equal(over.match(/git add -- /gu).length, 2, over);
++// C75 Z (PO tile 2026-12-03): the C73 S5d case that measured the hand `git add` / `git commit` route `writerCommitRoute` is retired with the export it measured. Since C75 L2 the architecture
++// commit step is the one command `commit-pipeline-owned.mjs --agent` (pinned above), nothing called `writerCommitRoute`, and the stage-0 bound itself (lib/stage0-commit-footprint.mjs) is unchanged.
++// What stays pinned: the dead export is gone, and the two commit routes that have callers are still exported.
++test('C75 Z the unused writerCommitRoute export is gone; pipelineOwnedCommitRoute and writerCommitSteps remain', () => {
++  assert.equal(writerCommit.writerCommitRoute, undefined, 'no caller since C75 L2: the export is removed');
++  assert.equal(typeof writerCommit.pipelineOwnedCommitRoute, 'function');
++  assert.equal(typeof writerCommit.writerCommitSteps, 'function');
++  assert.match(writerCommit.pipelineOwnedCommitRoute({ script: 'commit-pipeline-owned.mjs', rootDir: '/root' }), /commit-pipeline-owned\.mjs --root \/root --agent/u);
++  assert.equal(writerCommit.writerCommitSteps(['a.md'], 'docs: x').length, 3);
+ });
+ 
+ function closeFeatureInState(f) {
+diff --git a/plugins/pipeline-core/lib/feature-close-audit-executor.mjs b/plugins/pipeline-core/lib/feature-close-audit-executor.mjs
+index 0b545aebc..5a00135de 100644
+--- a/plugins/pipeline-core/lib/feature-close-audit-executor.mjs
++++ b/plugins/pipeline-core/lib/feature-close-audit-executor.mjs
+@@ -9,9 +9,25 @@ import { canonicalizeJson } from "./governance-event.mjs";
+ import { planFeatureCloseAudit } from "./feature-close-audit-preflight.mjs";
+ import { publicationClosePaths, syncPublicationCloseDirectory } from "./publication-close-journal-core.mjs";
+ import { ensurePrivateDirectory } from "./private-boundary.mjs";
++import { runSummaryOfAudit } from "./usage-ledger-core.mjs";
++import { AUDIT_LIST_CAP } from "./runner-transcript-recovery-cli-support.mjs";
+ import { auditHash, makeFeatureCloseAuditReceipt, physicalAuditPath, validateFeatureCloseAuditReceipt } from "./feature-close-audit-receipt.mjs";
+ 
+-export async function executeFeatureCloseAudit({ options, lifecycleId, expectedPlanSha256, activate = false, fault = () => {} } = {}) {
++/**
++ * C75 Z (C75 W open item 1): the run facts of the usage ledger for the bundle's run audit manifest, `{ runner, ledger }`, read through the ledger's exported core with no subprocess and
++ * no second transcript reader (the call `finish-feature-support.mjs` `telemetryRunFacts` makes). `null` when the ledger is not readable here or holds no session: the manifest then
++ * keeps its typed null-with-reason figures, and nothing here ever stops the close. The phase times have no source in the state the executor reads, so none are passed.
++ */
++export async function closeRunFacts(root, { audit, env = process.env } = {}) {
++  try {
++    const route = audit ?? (await import("../scripts/runner-transcript-recovery.mjs")).auditRunnerTranscripts;
++    const read = runSummaryOfAudit(route, { rootDir: root, env }, AUDIT_LIST_CAP);
++    if (read.status !== "available" || read.run.sessionsRead === 0) return null;
++    return { runner: read.run.runner, ledger: read.run };
++  } catch { return null; }
++}
++
++export async function executeFeatureCloseAudit({ options, lifecycleId, expectedPlanSha256, activate = false, fault = () => {}, readRunFacts = closeRunFacts } = {}) {
+   const blocked = (code, detail) => ({ status: "blocked", code, detail, featureClosed: false });
+   if (!activate) return blocked("FCA-ACTIVATION-REQUIRED", "Apply only the existing confirmed coordinator action.");
+   if (!/^[A-Za-z0-9._-]{1,100}$/u.test(lifecycleId ?? "") || [".", ".."].includes(lifecycleId)) return blocked("FCA-LIFECYCLE", "Use one exact coordinator lifecycle ID.");
+@@ -48,7 +64,9 @@ export async function executeFeatureCloseAudit({ options, lifecycleId, expectedP
+       // C22B (CGR-13): the README states the product and evidence commits of the feature range apart. It is a read of the history at the candidate, printed in the README only
+       // (never in the plan, the manifest or the receipt), and a range that cannot be read is typed unavailable and never stops the build.
+       let commitSplit; try { commitSplit = featureRangeCommitSplit({ rootDir: root, featureId: options.featureId, head: plan.candidate.commit }); } catch { commitSplit = undefined; }
+-      await buildAuditBundle({ repositoryRoot: root, outputPath: plan.outputPath, plan: plan.bundlePlan, ...(commitSplit === undefined ? {} : { commitSplit }) });
++      // C75 Z: the run facts of the ledger feed the run audit manifest; an unreadable ledger leaves it null-with-reason and never stops the close.
++      let runFacts; try { runFacts = (await readRunFacts(root)) ?? undefined; } catch { runFacts = undefined; }
++      await buildAuditBundle({ repositoryRoot: root, outputPath: plan.outputPath, plan: plan.bundlePlan, ...(commitSplit === undefined ? {} : { commitSplit }), ...(runFacts === undefined ? {} : { runFacts }) });
+     }
+     fault("after-build");
+     const current = await planFeatureCloseAudit(options);
+diff --git a/plugins/pipeline-core/lib/feature-close-audit-executor.test.mjs b/plugins/pipeline-core/lib/feature-close-audit-executor.test.mjs
+index 481a8e45f..6efc1d8e9 100644
+--- a/plugins/pipeline-core/lib/feature-close-audit-executor.test.mjs
++++ b/plugins/pipeline-core/lib/feature-close-audit-executor.test.mjs
+@@ -6,6 +6,7 @@ import { join } from "node:path";
+ import { auditFixture } from "./feature-close-audit-test-fixture.mjs";
+ import { planFeatureCloseAudit } from "./feature-close-audit-preflight.mjs";
+ import { executeFeatureCloseAudit, syncAuditBundleFile } from "./feature-close-audit-executor.mjs";
++import * as executor from "./feature-close-audit-executor.mjs";
+ 
+ test("executor creates real local bundle and durable receipt; identical retry is a no-write replay", async t => {
+   const f = auditFixture(t), plan = await planFeatureCloseAudit(f.options);
+@@ -69,6 +70,40 @@ test("windows file flush: write-capable handle first, a read-only or refused flu
+   assert.throws(() => syncAuditBundleFile("x", { platform: "linux", ...spy(undefined, () => { throw eperm; }) }), /not permitted/);
+ });
+ 
++// C75 Z (AC-264 closest, Spec unchanged; C75 W open item 1): the close passes the run facts of the usage ledger to the bundle step, so the run audit manifest of a real close
++// names the runner and the token counters instead of null-with-reason. The ledger is read through the ledger's exported core (no subprocess, no second transcript reader); an
++// unreadable ledger leaves the null-with-reason manifest and never stops the close. The phase times have no source in the state the executor reads, so they stay null-with-reason.
++const manifestOf = (f, plan) => JSON.parse(readFileSync(join(f.root, plan.outputPath, "run-audit-manifest.json"), "utf8"));
++const LEDGER_DIGEST = { status: "available", summary: { recordCount: 3, toolCallCount: 2, toolsByName: {}, refusalsByCode: {}, firstTimestamp: "2026-12-03T09:00:00.000Z", lastTimestamp: "2026-12-03T09:00:10.000Z", completeness: "complete", incompleteReasons: [],
++  usage: { status: "available", observations: 2, counters: { input_tokens: 11, output_tokens: 7, cache_creation_input_tokens: 3, cache_read_input_tokens: 5 } }, childSessions: [] }, records: [] };
++const readableAudit = (options) => (options.sessionId === undefined ? { status: "available", runner: "claude", total: 1, sessions: [{ sessionId: "s1" }] } : LEDGER_DIGEST);
++
++test("C75 Z close with a readable ledger: the run audit manifest names the runner and the token counters, and the close still verifies and replays", async t => {
++  assert.equal(typeof executor.closeRunFacts, "function", "the close reads the ledger through one exported reader");
++  const f = auditFixture(t), plan = await planFeatureCloseAudit(f.options);
++  const input = { options: f.options, lifecycleId: "close-fixture", expectedPlanSha256: plan.planSha256, activate: true, readRunFacts: root => executor.closeRunFacts(root, { audit: readableAudit, env: {} }) };
++  const first = await executeFeatureCloseAudit(input);
++  assert.equal(first.status, "verified-pending-close", JSON.stringify(first));
++  const manifest = manifestOf(f, plan);
++  assert.equal(manifest.runner, "claude"); assert.equal(manifest.runnerReason, null);
++  assert.deepEqual(manifest.roles.find(role => role.id === "main-session").tokens, { input: 11, cacheRead: 5, cacheWrite: 3, output: 7 });
++  assert.equal(manifest.ledger.completeness, "complete");
++  for (const phase of manifest.phases) { assert.equal(phase.netAgentMs, null); assert.equal(typeof phase.reason, "string", "no phase source exists in the close: null with its reason"); }
++  assert.equal((await executeFeatureCloseAudit(input)).status, "replayed");
++});
++
++test("C75 Z close with an unreadable ledger: the manifest stays null-with-reason and the close continues", async t => {
++  for (const readRunFacts of [() => { throw new Error("ledger unreadable"); }, async () => { throw new Error("ledger unreadable"); }, root => executor.closeRunFacts(root, { audit: () => ({ status: "unavailable", reason: "no-sessions-directory" }), env: {} }),
++    root => executor.closeRunFacts(root, { audit: () => { throw new Error("boom"); }, env: {} }), root => executor.closeRunFacts(root, { audit: options => (options.sessionId === undefined ? { status: "available", runner: "claude", total: 0, sessions: [] } : LEDGER_DIGEST), env: {} })]) {
++    const f = auditFixture(t), plan = await planFeatureCloseAudit(f.options);
++    const done = await executeFeatureCloseAudit({ options: f.options, lifecycleId: "close-fixture", expectedPlanSha256: plan.planSha256, activate: true, readRunFacts });
++    assert.equal(done.status, "verified-pending-close", JSON.stringify(done));
++    const manifest = manifestOf(f, plan);
++    assert.equal(manifest.runner, null); assert.equal(manifest.runnerReason, "runner-not-supplied"); assert.equal(manifest.ledger, null);
++    assert.equal(manifest.roles.find(role => role.id === "main-session").tokens, null);
++  }
++});
++
+ test("a failure inside the build names its cause instead of hiding it", async t => {
+   const f = auditFixture(t), plan = await planFeatureCloseAudit(f.options);
+   const failed = await executeFeatureCloseAudit({ options: f.options, lifecycleId: "close-fixture", expectedPlanSha256: plan.planSha256, activate: true,
+diff --git a/plugins/pipeline-core/lib/guard/command-catalogue.mjs b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+index 96983c860..bdcb58653 100644
+--- a/plugins/pipeline-core/lib/guard/command-catalogue.mjs
++++ b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+@@ -131,7 +131,7 @@ const BOTH_HELP_FLAGS = ["--help", "-h"], LONG_HELP_FLAG = ["--help"];
+ export const SCRIPTS_ANSWERING_HELP = new Map([
+   // Candidate 33: audit-bundle, critic-split-merge, finish-feature and usage-ledger gained a help branch of their own (commit 48ca10b0a: --help and -h print the usage and exit zero),
+   // so they are listed here; audit-bundle and finish-feature leave the list below (a script is on one list only).
+-  ...["antigravity-native-dispatch-prepare", "architecture-adoption", "architecture-baseline", "architecture-fitness", "architecture-measure", "audit-bundle", "audit-index", "audit-proof-followup", "bind-adr-proposals", "check-evidence-drift", "codex-native-dispatch-prepare", "commit-pipeline-owned", "create-adr", "critic-bare", "critic-delta-round", "critic-dispatch-preflight", "critic-split-merge", "design-review-receipt", "dispatch-briefing", "dispatch-budget-grant", "dispatch-model-exception", "finish-feature", "land-wave", "maintenance-red-check", "module-slice-proposal", "onboarding-init",
++  ...["antigravity-native-dispatch-prepare", "architecture-adoption", "architecture-baseline", "architecture-fitness", "architecture-measure", "audit-bundle", "audit-index", "audit-proof-followup", "bind-adr-proposals", "browser-evidence-preflight", "check-evidence-drift", "codex-critic-launch-route", "codex-native-dispatch-prepare", "codex-sandbox-preflight", "commit-pipeline-owned", "create-adr", "critic-bare", "critic-delta-round", "critic-dispatch-preflight", "critic-split-merge", "design-review-receipt", "design-size-budget", "dispatch-briefing", "dispatch-budget-grant", "dispatch-model-exception", "finish-feature", "land-wave", "maintenance-red-check", "module-slice-proposal", "onboarding-init",
+     "pipeline-state", "prepare-dispatch", "plan-runtime-projection-v2", "plan-runtime-projection-v3", "po-human-approval", "project-authority-migration", "project-onboarding-v3", "project-uninstall", "proof-wait",
+     "publication-readback", "push-init", "report-interruptions", "repository-mode-promote", "runner-profile-migration-v2", "runner-profile-migration-v3", "runner-switch", "scratch-sweep", "security-scan", "settings-allowlist-merge", "slice-queue", "toolchain-defer", "usage-ledger", "v3-bootstrap-authority",
+     "validate-runner-profiles-v2", "wait-host-commit"].map((name) => [`${name}.mjs`, BOTH_HELP_FLAGS]),
+diff --git a/plugins/pipeline-core/lib/guard/g23-read-help.test.mjs b/plugins/pipeline-core/lib/guard/g23-read-help.test.mjs
+index 027d8b0c2..6cddf3040 100644
+--- a/plugins/pipeline-core/lib/guard/g23-read-help.test.mjs
++++ b/plugins/pipeline-core/lib/guard/g23-read-help.test.mjs
+@@ -391,5 +391,29 @@ test("C73 S2: every plugin script answers --help or is refused with the one admi
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
+ 
+-if (cases.length !== 11) throw new Error("G23 read/help case count drift");
++// C75 Z (AC-264 closest, Spec unchanged; Codex report #268): four probe scripts the Pipeline prints for an agent to run had no help of their own, so asking one for its usage either
++// started its main (and answered a typed refusal or a JSON route) or was refused by the guard. One case per script: `--help` and `-h` alone print the usage and exit 0, write nothing,
++// the script is on the answering list with both flags, and an extra argument is not admitted. Appended last so the positional case ids keep their meaning (G23C012..G23C015).
++for (const name of ["browser-evidence-preflight", "codex-critic-launch-route", "codex-sandbox-preflight", "design-size-budget"]) {
++  test(`C75 Z: ${name} answers both help flags with its usage and is on the answering list only`, () => {
++    mkdirSync(fixtureBase, { recursive: true });
++    const scriptsDir = fileURLToPath(new URL("../../scripts/", import.meta.url));
++    const root = mkdtempSync(join(fixtureBase, "g23-help-c75z-"));
++    try {
++      const file = `${name}.mjs`;
++      assert.deepEqual(SCRIPTS_ANSWERING_HELP.get(file), ["--help", "-h"], `${file} is listed with both help flags`);
++      assert.equal(SCRIPTS_PRINTING_USAGE_ON_HELP.has(file), false, `${file} is on one list only`);
++      for (const flag of ["--help", "-h"]) {
++        assert.equal(isSanctionedLifecycleCommand(`node ${join(scriptsDir, file)} ${flag}`, root), true, `${file} ${flag} admitted`);
++        const child = askHelp(join(scriptsDir, file), flag, root);
++        assert.equal(child.status, 0, `${file} ${flag}: ${child.stderr}`);
++        assert.match(child.stdout, new RegExp(`^usage: ${name}\\.mjs `, "u"), `${file} ${flag} prints its usage only`);
++        assert.deepEqual(child.left, [], `${file} ${flag} writes nothing`);
++      }
++      assert.equal(isSanctionedLifecycleCommand(`node ${join(scriptsDir, file)} --help --root x`, root), false, `${file} extra argument`);
++    } finally { rmSync(root, { recursive: true, force: true }); }
++  });
++}
++
++if (cases.length !== 15) throw new Error("G23 read/help case count drift");
+ registerTestCaseCompletion({ cases, fd: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD ?? "3"), maxBytes: 65536 });
+diff --git a/plugins/pipeline-core/lib/pins/claude-design-readiness-cannot-start-on-windows.test.mjs b/plugins/pipeline-core/lib/pins/claude-design-readiness-cannot-start-on-windows.test.mjs
+index 7e8c6db0a..cb36a9285 100644
+--- a/plugins/pipeline-core/lib/pins/claude-design-readiness-cannot-start-on-windows.test.mjs
++++ b/plugins/pipeline-core/lib/pins/claude-design-readiness-cannot-start-on-windows.test.mjs
+@@ -45,15 +45,18 @@ test("retired: the ordinary design course entry grants no implementation authori
+ });
+ 
+ // ---- (b) retained Windows-safe behavior ----
+-test("K5-10: the non-Codex readiness argv carries --runner first; Codex does not", () => {
+-  for (const runner of ["claude", "antigravity"]) {
+-    const action = buildDesignCourseProducerAction(actionInput(runner));
+-    assert.match(action.producer, /runner-design-readiness-bootstrap\.mjs$/u);
+-    assert.deepEqual(action.argv.slice(0, 2), ["--runner", runner]);
+-    assert.equal(action.shell, false);
++// QG-04 restatement (C75 Z; AC-264 closest, Spec unchanged; Codex report #268). Intent kept: the design-course readiness stage never starts the retired readiness child on any runner. It used to
++// build an action naming the retired runner producer (argv `--runner <runner>` first, none for Codex), a route to DESIGN-COURSE-RETIRED. It now answers the typed live-route result
++// (prepare-dispatch.mjs design-review, then design-review-receipt.mjs create) with no producer and no argv; the retained `--runner`-first argv of the retired builder stays pinned through K5-12 below.
++test("K5-10: the readiness stage of every runner names the live review route, no producer and no argv", () => {
++  for (const runner of ["claude", "antigravity", "codex"]) {
++    const route = buildDesignCourseProducerAction(actionInput(runner));
++    assert.equal(route.status, "readiness-route-live", runner);
++    assert.equal(route.producer, undefined);
++    assert.equal(route.argv, undefined);
++    assert.match(route.route.prepare, /prepare-dispatch\.mjs design-review /u);
++    assert.match(route.route.receipt, /design-review-receipt\.mjs create /u);
+   }
+-  const codex = buildDesignCourseProducerAction(actionInput("codex"));
+-  assert.equal(codex.argv.includes("--runner"), false);
+ });
+ 
+ const win = (extra = {}) => ({ platform: "win32", homeDir: "C:\\Users\\probe", windowsRoots: [], ...extra });
+diff --git a/plugins/pipeline-core/lib/pins/codex-bootstrap-in-the-typed-next-action.test.mjs b/plugins/pipeline-core/lib/pins/codex-bootstrap-in-the-typed-next-action.test.mjs
+index 99424642a..ea7ee8e58 100644
+--- a/plugins/pipeline-core/lib/pins/codex-bootstrap-in-the-typed-next-action.test.mjs
++++ b/plugins/pipeline-core/lib/pins/codex-bootstrap-in-the-typed-next-action.test.mjs
+@@ -87,7 +87,10 @@ test("ground 1: the script's argument contract is per design package, nothing a
+   assert.ok(usage.includes("--advisor-preparation"), "the readiness binds an already-authored advisor preparation");
+ });
+ 
+-test("existing typed producer route: codex readiness resolves to the Codex bootstrap as a confirmed, non-shell action", async () => {
++// QG-04 restatement (C75 Z; AC-264 closest, Spec unchanged; Codex report #268). Intent kept: the Codex readiness step of the design course is a typed route, not a name lookup. The route used to be an
++// action naming this retired script (a Codex agent ran it and asked it for --help); it is now the typed live-route result: prepare-dispatch.mjs design-review, the native readiness reviewer, then
++// design-review-receipt.mjs create. No producer is named, the Codex descriptor is not asked for, and the result is the same for every runner. The retired script itself is unchanged (ground 2 above).
++test("typed readiness route: codex readiness resolves to the live review route, not to the retired Codex bootstrap", async () => {
+   const { buildDesignCourseProducerAction } = await import("../../scripts/design-course-session.mjs");
+   mkdirSync(SCRATCH, { recursive: true });
+   try {
+@@ -100,21 +103,19 @@ test("existing typed producer route: codex readiness resolves to the Codex boots
+       readinessDispatchId: "ready-1", queueRevision: 0, receiptPath: "specs/f1/evidence/receipt.json",
+       preparationPath: "specs/f1/evidence/prep.json",
+     };
+-    const action = buildDesignCourseProducerAction({ ...base, runner: "codex", sessionId: "sess-1", descriptorSha256: sha("f") });
+-    assert.equal(action.schema, "pipeline.design-course-producer-action.v1");
+-    assert.equal(action.producer, join(PLUGIN_ROOT, "scripts", SCRIPT));
+-    assert.equal(action.shell, false);
+-    assert.equal(action.mutation, true);
+-    assert.equal(action.requiresConfirmation, true, "a PO-confirmed step, not silent automation");
+-    assert.equal(action.implementationAuthority, false);
+-    assert.ok(action.argv.includes("--session-id") && action.argv.includes("--expected-descriptor-sha256"));
+-    assert.ok(!action.argv.includes("--runner"), "the Codex producer takes no --runner");
+-    // Codex-specific binding is required, so the route is real rather than a name lookup.
+-    assert.throws(() => buildDesignCourseProducerAction({ ...base, runner: "codex" }),
+-      (error) => error.code === "DESIGN-COURSE-CODEX-HOST-DESCRIPTOR-REQUIRED");
+-    // Another runner resolves to a different producer: the selection is runner-specific.
+-    const other = buildDesignCourseProducerAction({ ...base, runner: "claude" });
+-    assert.notEqual(other.producer, action.producer);
++    const route = buildDesignCourseProducerAction({ ...base, runner: "codex", sessionId: "sess-1", descriptorSha256: sha("f") });
++    assert.equal(route.schema, "pipeline.design-course-readiness-route.v1");
++    assert.equal(route.status, "readiness-route-live");
++    assert.equal(route.runner, "codex");
++    assert.equal(route.producer, undefined, "the retired Codex bootstrap is not named as a producer");
++    assert.equal(route.argv, undefined);
++    assert.equal(route.mutation, false);
++    assert.equal(route.implementationAuthority, false);
++    assert.match(route.route.prepare, /prepare-dispatch\.mjs design-review /u);
++    assert.match(route.route.receipt, /design-review-receipt\.mjs create /u);
++    assert.ok(!JSON.stringify(route).includes(SCRIPT));
++    // No Codex descriptor is needed any more: the review is a native child, not the retired host bootstrap.
++    assert.equal(buildDesignCourseProducerAction({ ...base, runner: "codex" }).status, "readiness-route-live");
+   } finally {
+     rmSync(SCRATCH, { recursive: true, force: true });
+   }
+@@ -125,12 +126,9 @@ test("refuted premise: the fresh-host bootstrap typed next action does not fold
+   assert.deepEqual(mentions, [
+     "lib/guard-maintenance-window-kernel-paths-b.mjs",
+     `scripts/${SCRIPT}`,
+-    // The coordinator is part of the design-course producer route: it only reports the Codex readiness route as
+-    // `route-available` in the design-course readback, never in the fresh-host bootstrap or preflight next action
+-    // (the preflight assertion below still pins that).
+-    "scripts/design-course-coordinator.mjs",
+-    "scripts/design-course-session.mjs",
+-  ], "only the script itself, its design-course producer route and the maintenance-window allowlist may name it");
++    // Restated by C75 Z (QG-04, Codex report #268): the design-course coordinator and session no longer name the retired script
++    // (their readiness route is the live review route), so only the script itself and the maintenance-window allowlist do.
++  ], "only the script itself and the maintenance-window allowlist may name it: no live route does");
+   const preflight = readFileSync(join(PLUGIN_ROOT, "scripts", "pipeline-start-preflight.mjs"), "utf8");
+   assert.ok(!preflight.includes(SCRIPT), "the preflight typed next action must not name the retired, per-package Codex bootstrap");
+ });
+diff --git a/plugins/pipeline-core/lib/writer-commit-capability.mjs b/plugins/pipeline-core/lib/writer-commit-capability.mjs
+index ed5d0cfd3..a62c86bf3 100644
+--- a/plugins/pipeline-core/lib/writer-commit-capability.mjs
++++ b/plugins/pipeline-core/lib/writer-commit-capability.mjs
+@@ -30,7 +30,6 @@ import { criticDispositionAddendumPath } from "./critic-disposition-addendum.mjs
+ import { gateStrengthRuleFor } from "./guard-gate-strength-core.mjs";
+ import { ensureHardenedPrivateDirectory } from "./hardened-private-directory.mjs";
+ import { loadShippedProtectedBaseline } from "./protected-baseline.mjs";
+-import { STAGE0_MAX_FILES, STAGE0_MAX_LINES, stage0Footprint } from "./stage0-commit-footprint.mjs";
+ import { loadProtectedTestPathRules, protectedTestPathRuleFor, writerCommitMac, writerCommitStoreDir, WRITER_COMMIT_SCHEMA, WRITER_GATE_STRENGTH_IDS } from "./protected-test-paths.mjs";
+ 
+ const SHA256 = /^[a-f0-9]{64}$/u;
+@@ -94,27 +93,9 @@ export function writerCommitSteps(paths, message, dispatch = "stage-0 (elephant)
+   ];
+ }
+ 
+-const DESIGN_COMMIT_MAX_PATHS = 10;
+-const lineCountOf = (rootDir, path) => { try { return readFileSync(resolve(rootDir, path), "utf8").split("\n").length - 1; } catch { return 0; } };
+-/**
+- * C73 S5d (AC-264): the ONE admitted commit route for files a Pipeline writer wrote (materialize-architecture), as ready commands. The stage-0 trailer is admitted only
+- * while the staged footprint (non-exempt files and changed lines, lib/stage0-commit-footprint.mjs, never widened here) stays within the bound; the materialized
+- * architecture also writes project/ reference and design-approval evidence files that the bound counts (3-17 files), and a commit with the stage-0 trailer over the bound is
+- * refused (GIT-03-STAGE0-EXCEEDS-BOUND). Over the bound the route is the design-phase form `Dispatch: design (elephant)` (EL-16, not measured by the footprint), in commits of
+- * at most DESIGN_COMMIT_MAX_PATHS paths, the number the authorship verifier can check. Never a hand edit of a trailer.
+- */
+-export function writerCommitRoute(paths, message, { rootDir = null } = {}) {
+-  const footprint = stage0Footprint(paths.map((path) => ({ path, lines: rootDir === null ? 0 : lineCountOf(rootDir, path) })));
+-  const within = footprint.files <= STAGE0_MAX_FILES && footprint.lines <= STAGE0_MAX_LINES;
+-  const groups = within ? [paths] : Array.from({ length: Math.ceil(paths.length / DESIGN_COMMIT_MAX_PATHS) }, (_, index) => paths.slice(index * DESIGN_COMMIT_MAX_PATHS, (index + 1) * DESIGN_COMMIT_MAX_PATHS));
+-  const why = within ? "" : ` ${footprint.files} of these files (${footprint.touched.slice(0, 3).join(", ")}${footprint.files > 3 ? ", ..." : ""}) and ${footprint.lines} changed lines count against the stage-0 bound (at most ${STAGE0_MAX_FILES} files and ${STAGE0_MAX_LINES} lines), so the stage-0 trailer would be refused; use the design-phase trailer:`;
+-  const steps = groups.map((group) => writerCommitSteps(group, message, within ? undefined : "design (elephant)").join(" ; ")).join(" ; then ");
+-  return `The materialized architecture is not committed yet; commit it so the audit trail holds it (nothing here needs a human override):${why} ${steps}. Do this before implementation starts.`;
+-}
+-
+ /**
+  * C75 L2 (R-8 follow-up): since C75 F `scripts/commit-pipeline-owned.mjs` commits the materialization output itself, from this writer's authenticated commit record (the exact paths with their
+- * digests), under the trailer the bound admits. The step a writer prints is that one command, not the hand `git add` / `git commit` route of `writerCommitRoute` above.
++ * digests), under the trailer the bound admits. The step a writer prints is that one command, not a hand `git add` / `git commit` route (the former `writerCommitRoute` export had no caller and is removed, C75 Z).
+  */
+ export function pipelineOwnedCommitRoute({ script, rootDir }) {
+   return `The materialized architecture is not committed yet; commit it so the audit trail holds it (nothing here needs a human override): run node ${script} --root ${rootDir} --agent `
+diff --git a/plugins/pipeline-core/scripts/browser-evidence-preflight.mjs b/plugins/pipeline-core/scripts/browser-evidence-preflight.mjs
+index 581a6370a..8c106e0fb 100644
+--- a/plugins/pipeline-core/scripts/browser-evidence-preflight.mjs
++++ b/plugins/pipeline-core/scripts/browser-evidence-preflight.mjs
+@@ -248,7 +248,11 @@ export function parseBrowserEvidencePreflightArgs(argv) {
+   return values;
+ }
+ 
++const USAGE = "usage: browser-evidence-preflight.mjs [--root <project-dir>] [--required-evidence static|offline-behaviour|browser-e2e] [--fallback-evidence static|offline-behaviour] (flag/value pairs; reads only, probes a local Playwright Chromium, runs no product test and installs nothing; prints one JSON line, exit 0 ready, 1 browser evidence unavailable, 2 degraded or invalid input)";
++
+ export function main(argv = process.argv.slice(2)) {
++  // `--help` or `-h` as the only argument: print the usage and probe nothing.
++  if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) { process.stdout.write(`${USAGE}\n`); return 0; }
+   const parsed = parseBrowserEvidencePreflightArgs(argv);
+   const result = parsed === null
+     ? unavailable("BEP-INPUT-INVALID", "arguments must be complete, unique flag/value pairs")
+diff --git a/plugins/pipeline-core/scripts/codex-critic-launch-route.mjs b/plugins/pipeline-core/scripts/codex-critic-launch-route.mjs
+index 2e7b40fe5..b33a1eced 100644
+--- a/plugins/pipeline-core/scripts/codex-critic-launch-route.mjs
++++ b/plugins/pipeline-core/scripts/codex-critic-launch-route.mjs
+@@ -15,7 +15,13 @@ function parseArgs(argv) {
+   return { role: values["--role"], receiptPath: values["--receipt"] };
+ }
+ 
+-let route;
+-try { route = decideCodexCriticLaunchRoute(parseArgs(process.argv.slice(2))); }
+-catch { route = { agentType: "default", sandboxed: false, protection: "instruction-only", reason: "route-error" }; }
+-process.stdout.write(`${JSON.stringify(route)}\n`);
++const args = process.argv.slice(2);
++if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
++  // `--help` or `-h` as the only argument: print the usage and decide nothing.
++  process.stdout.write("usage: codex-critic-launch-route.mjs --role critic|critic-high-risk [--receipt <absolute path of a codex-sandbox-preflight receipt>] (read-only; prints one JSON object with the agentType a Codex Critic is spawned with, always exit 0)\n");
++} else {
++  let route;
++  try { route = decideCodexCriticLaunchRoute(parseArgs(args)); }
++  catch { route = { agentType: "default", sandboxed: false, protection: "instruction-only", reason: "route-error" }; }
++  process.stdout.write(`${JSON.stringify(route)}\n`);
++}
+diff --git a/plugins/pipeline-core/scripts/codex-sandbox-preflight.mjs b/plugins/pipeline-core/scripts/codex-sandbox-preflight.mjs
+index 1a4739a2a..1d1fbf86d 100644
+--- a/plugins/pipeline-core/scripts/codex-sandbox-preflight.mjs
++++ b/plugins/pipeline-core/scripts/codex-sandbox-preflight.mjs
+@@ -734,7 +734,10 @@ function parseCli(argv) {
+   return { kind: argv[2], codexPath: argv[4], observedHelperPath: argv.length === 9 ? argv[6] : null, receiptPath: argv[argv.length - 1] };
+ }
+ 
+-if (isDirectInvocation(import.meta.url)) {
++if (isDirectInvocation(import.meta.url) && process.argv.length === 3 && (process.argv[2] === "--help" || process.argv[2] === "-h")) {
++  // `--help` or `-h` as the only argument: print the usage and probe nothing (no sandbox, no receipt).
++  process.stdout.write(`${usage()}\n`);
++} else if (isDirectInvocation(import.meta.url)) {
+   try {
+     const receipt = await runCodexSandboxPreflight({ ...parseCli(process.argv.slice(2)), onDiagnostic: (value) => process.stderr.write(`${JSON.stringify({ schema: `${PREFLIGHT_SCHEMA}.diagnostic`, ...value })}\n`) });
+     process.stdout.write(`${JSON.stringify({ schema: PREFLIGHT_SCHEMA, eligibility: receipt.eligibility, terminalCode: receipt.terminalCode })}\n`);
+diff --git a/plugins/pipeline-core/scripts/design-course-coordinator.mjs b/plugins/pipeline-core/scripts/design-course-coordinator.mjs
+index 5b34ebcad..d8b14a9dd 100644
+--- a/plugins/pipeline-core/scripts/design-course-coordinator.mjs
++++ b/plugins/pipeline-core/scripts/design-course-coordinator.mjs
+@@ -47,11 +47,10 @@ export function inspectDesignCourse({ rootDir, runner = null, read = readFileSyn
+     : runner === null
+       ? { status: "runner-required", script: null, childStarted: false, inputSubmitted: false }
+       : { status: "native-initial-answer-provenance-unavailable", script: "scripts/design-advisory-coordinator.mjs", runner, childStarted: false, inputSubmitted: false, implementationAuthority: false };
+-  const readiness = runner === "codex"
+-    ? { status: "route-available", script: "scripts/codex-design-readiness-bootstrap.mjs", runner }
+-    : runner === null
+-      ? { status: "runner-required", script: null }
+-      : { status: "route-available", script: "scripts/runner-design-readiness-bootstrap.mjs", runner };
++  // ADR-0085: the readiness review is prepared with prepare-dispatch.mjs design-review, run as a native child and recorded with design-review-receipt.mjs create; no producer script runs it.
++  const readiness = runner === null
++    ? { status: "runner-required", route: null }
++    : { status: "route-available", route: { prepare: "scripts/prepare-dispatch.mjs design-review", receipt: "scripts/design-review-receipt.mjs create" }, runner };
+   const inputs = runner === null ? ["runner"] : ["authoringDispatchId", "input", "prd", "spec", "design", "traceability"];
+   return {
+     schema: "pipeline.design-course-coordinator.v1",
+diff --git a/plugins/pipeline-core/scripts/design-course-coordinator.test.mjs b/plugins/pipeline-core/scripts/design-course-coordinator.test.mjs
+index 173b0c815..ebd105926 100644
+--- a/plugins/pipeline-core/scripts/design-course-coordinator.test.mjs
++++ b/plugins/pipeline-core/scripts/design-course-coordinator.test.mjs
+@@ -39,15 +39,18 @@ test("retired course inspection returns DESIGN-COURSE-RETIRED for every runner,
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
+ 
+-// C66 F26a: the Codex readiness route a reader is pointed at is the real CLI (it parses argv),
+-// never the library host that has no entry point.
+-test("the Codex readiness route names the CLI codex-design-readiness-bootstrap.mjs, in the coordinator and in the reviewer definition", () => {
++// C66 F26a, restated by C75 Z (QG-04; AC-264 closest, Spec unchanged; Codex report #268). Intent kept: the readiness route a reader is pointed at is one that exists and runs, never a
++// library host with no entry point. ADR-0085 retired the two readiness bootstrap scripts (they answer DESIGN-COURSE-RETIRED before parsing), so the live route is
++// `prepare-dispatch.mjs design-review`, the native `readiness-reviewer` child, then `design-review-receipt.mjs create`; the coordinator and the reviewer definition name that and no retired script.
++test("the readiness route names prepare-dispatch.mjs design-review and design-review-receipt.mjs create, in the coordinator and in the reviewer definition, and no retired readiness script", () => {
+   const here = fileURLToPath(new URL(".", import.meta.url));
+   const coordinator = readFileSync(join(here, "design-course-coordinator.mjs"), "utf8");
+   const reviewer = readFileSync(join(here, "..", "agents", "readiness-reviewer.md"), "utf8");
+-  assert.match(coordinator, /script: "scripts\/codex-design-readiness-bootstrap\.mjs"/u);
+-  assert.doesNotMatch(coordinator, /codex-design-readiness-host\.mjs/u);
+-  assert.match(reviewer, /codex-design-readiness-bootstrap\.mjs/u);
++  assert.match(coordinator, /prepare: "scripts\/prepare-dispatch\.mjs design-review"/u);
++  assert.match(coordinator, /receipt: "scripts\/design-review-receipt\.mjs create"/u);
++  assert.doesNotMatch(coordinator, /design-readiness-(?:bootstrap|host)/u);
++  assert.match(reviewer, /prepare-dispatch\.mjs design-review/u);
++  assert.match(reviewer, /design-review-receipt\.mjs\s+create/u);
+   assert.doesNotMatch(reviewer, /codex-design-readiness-host\.mjs/u);
+ });
+ 
+diff --git a/plugins/pipeline-core/scripts/design-course-session.mjs b/plugins/pipeline-core/scripts/design-course-session.mjs
+index 093483d34..6ce5e9f2d 100644
+--- a/plugins/pipeline-core/scripts/design-course-session.mjs
++++ b/plugins/pipeline-core/scripts/design-course-session.mjs
+@@ -102,10 +102,17 @@ function verifySources(root, sources, candidate, runGit) {
+   return verified;
+ }
+ 
++// ADR-0085: the two readiness bootstrap scripts are retired (they answer DESIGN-COURSE-RETIRED before parsing). The readiness stage is the live review route: the briefing is prepared with
++// prepare-dispatch.mjs design-review, the read-only readiness-reviewer runs as a native child of the session's runner, and its result is recorded with design-review-receipt.mjs create.
++const LIVE_READINESS_ROUTE = Object.freeze({
++  prepare: "node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <root> --feature <id> --prd <prd> --spec <spec> [--previous <receipt>]",
++  reviewer: "pipeline-core:readiness-reviewer, read-only, as a native child of the session's runner",
++  receipt: "node <plugin-root>/scripts/design-review-receipt.mjs create --repo <root> --feature <id> --report <report> --prd <prd> --spec <spec> --out <receipt>",
++});
++
+ export function buildDesignCourseProducerAction({
+   root, pluginRoot, runner, stage, featureId, authoringDispatchId, profile = "feature",
+-  candidate, sources, outputPrefix, readinessDispatchId, queueRevision = 0, receiptPath,
+-  preparationPath, sessionId, descriptorSha256,
++  candidate, sources, outputPrefix,
+ } = {}) {
+   pluginRoot = canonicalPluginRoot(pluginRoot);
+   if (!isAbsolute(root ?? "") || resolve(root) !== root || !isAbsolute(pluginRoot ?? "") || resolve(pluginRoot) !== pluginRoot) {
+@@ -118,43 +125,24 @@ export function buildDesignCourseProducerAction({
+   if (!exact(sources, SOURCES) || SOURCES.some((name) => !exact(sources[name], ["path", "sha256"])
+     || !safeAdvisorPath(sources[name].path) || !SHA.test(sources[name].sha256 ?? ""))) fail("DESIGN-COURSE-SOURCES-CLOSED");
+   if (new Set(SOURCES.map((name) => sources[name].path)).size !== SOURCES.length) fail("DESIGN-COURSE-SOURCES-CLOSED");
+-  const producer = stage === "advisor" ? "design-advisory-coordinator.mjs"
+-    : runner === "codex" ? "codex-design-readiness-bootstrap.mjs" : "runner-design-readiness-bootstrap.mjs";
+-  const script = join(pluginRoot, "scripts", producer);
++  // No producer script runs the readiness review any more: a typed result names the live route instead of an action to run.
++  if (stage === "readiness") {
++    return { schema: "pipeline.design-course-readiness-route.v1", status: "readiness-route-live", runner, stage,
++      route: LIVE_READINESS_ROUTE, mutation: false, requiresConfirmation: false, implementationAuthority: false };
++  }
++  const script = join(pluginRoot, "scripts", "design-advisory-coordinator.mjs");
+   const scriptInfo = lstatSync(script);
+   if (!scriptInfo.isFile() || scriptInfo.isSymbolicLink() || realpathSync(script) !== script) fail("DESIGN-COURSE-PRODUCER-UNSAFE");
+-  const argv = [];
+-  if (stage === "advisor") {
+-    argv.push("--runner", runner, "--repo-root", root, "--feature-id", featureId,
+-      "--authoring-dispatch-id", authoringDispatchId, "--profile", profile,
+-      "--expected-commit", candidate.commit, "--expected-tree", candidate.tree);
+-    for (const name of SOURCES) argv.push(`--${name}`, `${sources[name].path}:${sources[name].sha256}`);
+-    argv.push("--output-prefix", outputPrefix);
+-  } else {
+-    if (!ID.test(readinessDispatchId ?? "") || !safePackagePath(receiptPath)
+-      || !safePackagePath(preparationPath) || !Number.isSafeInteger(queueRevision) || queueRevision < 0) {
+-      fail("DESIGN-COURSE-READINESS-BINDING-REQUIRED");
+-    }
+-    argv.push(...(runner === "codex" ? [] : ["--runner", runner]), "--repo-root", root, "--dispatch-id", readinessDispatchId,
+-      "--queue-revision", String(queueRevision), "--receipt", receiptPath);
+-    for (const name of SOURCES) argv.push("--source", name, sources[name].path);
+-    argv.push("--advisor-preparation", preparationPath);
+-    if (runner === "codex") {
+-      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/u.test(sessionId ?? "") || !SHA.test(descriptorSha256 ?? "")) {
+-        fail("DESIGN-COURSE-CODEX-HOST-DESCRIPTOR-REQUIRED");
+-      }
+-      argv.push("--session-id", sessionId, "--expected-descriptor-sha256", descriptorSha256);
+-    } else if (runner === "claude" || runner === "antigravity") {
+-      // These producers select their real host route from committed runner policy.
+-    }
+-  }
++  const argv = ["--runner", runner, "--repo-root", root, "--feature-id", featureId,
++    "--authoring-dispatch-id", authoringDispatchId, "--profile", profile,
++    "--expected-commit", candidate.commit, "--expected-tree", candidate.tree];
++  for (const name of SOURCES) argv.push(`--${name}`, `${sources[name].path}:${sources[name].sha256}`);
++  argv.push("--output-prefix", outputPrefix);
+   return { schema: "pipeline.design-course-producer-action.v1", runner, stage,
+     pluginRoot, producer: script, executable: process.execPath, argv, cwd: root, shell: false,
+     mutation: true, requiresConfirmation: true, implementationAuthority: false,
+     expectedCandidate: candidate,
+-    expected: stage === "advisor"
+-      ? { statuses: ["answered", "unavailable-pending-final-approval"] }
+-      : { statuses: ["DESIGN-READINESS-RECEIPT-PUBLISHED"], receiptPath, dispatchId: readinessDispatchId } };
++    expected: { statuses: ["answered", "unavailable-pending-final-approval"] } };
+ }
+ 
+ export function inspectDesignCourseSession(input, dependencies = {}) {
+@@ -179,9 +167,10 @@ export function inspectDesignCourseSession(input, dependencies = {}) {
+       action, implementationAuthority: false, approvalCountBeforeFinalPackage: 0 };
+   }
+   if (input.stage === "readiness") {
+-    const action = buildDesignCourseProducerAction({ ...input, root, pluginRoot, candidate, sources });
+-    return { schema: "pipeline.design-course-session.v1", status: "producer-ready", candidate, sources,
+-      action, implementationAuthority: false, approvalCountBeforeFinalPackage: 0 };
++    // The readiness review is a native child, not a producer: the result names the live route and carries no action to execute.
++    const readiness = buildDesignCourseProducerAction({ ...input, root, pluginRoot, candidate, sources });
++    return { schema: "pipeline.design-course-session.v1", status: readiness.status, candidate, sources,
++      readiness, implementationAuthority: false, approvalCountBeforeFinalPackage: 0 };
+   }
+   return { schema: "pipeline.design-course-session.v1", status: "stage-required", candidate, sources,
+     required: ["advisor", "readiness", "verified-v2-package", "final-po-review"],
+@@ -310,14 +299,13 @@ function boundedProducerStderr(raw) {
+ export function executeDesignCourseProducer(action, dependencies = {}) {
+   const keys = ["schema", "runner", "stage", "pluginRoot", "producer", "executable", "argv", "cwd", "shell",
+     "mutation", "requiresConfirmation", "expectedCandidate", "expected", "implementationAuthority"];
+-  const expectedProducer = action?.stage === "advisor" ? "design-advisory-coordinator.mjs"
+-    : action?.runner === "codex" ? "codex-design-readiness-bootstrap.mjs" : "runner-design-readiness-bootstrap.mjs";
++  // Only the Advisor stage has a producer: the readiness review is the live route of buildDesignCourseProducerAction, never an action to spawn.
+   if (!exact(action, keys) || action.schema !== "pipeline.design-course-producer-action.v1" || action.requiresConfirmation !== true
+     || action.mutation !== true || action.implementationAuthority !== false || action.shell !== false
+-    || !RUNNERS.has(action.runner) || !["advisor", "readiness"].includes(action.stage)
++    || !RUNNERS.has(action.runner) || action.stage !== "advisor"
+     || action.executable !== process.execPath || !Array.isArray(action.argv) || action.argv.some((value) => typeof value !== "string")
+     || typeof action.cwd !== "string" || !isAbsolute(action.pluginRoot ?? "")
+-    || action.producer !== join(action.pluginRoot, "scripts", expectedProducer)) {
++    || action.producer !== join(action.pluginRoot, "scripts", "design-advisory-coordinator.mjs")) {
+     fail("DESIGN-COURSE-ACTION-INVALID");
+   }
+   canonicalPluginRoot(action.pluginRoot);
+@@ -358,12 +346,7 @@ export function executeDesignCourseProducer(action, dependencies = {}) {
+     }
+     outcome = "advisor-unavailable-no-child";
+   }
+-  if (action.stage === "readiness" && child.status === 0 && !child.error && child.signal == null && producerResult.ok === true
+-    && producerResult.code === (action.runner === "codex" ? "CODEX-READINESS-RECEIPT-PUBLISHED" : "DESIGN-READINESS-RECEIPT-PUBLISHED")
+-    && producerResult.runner === action.runner && producerResult.candidate?.commit === before.commit
+-    && producerResult.candidate?.tree === before.tree && producerResult.path === action.expected.receiptPath
+-    && producerResult.dispatchId === action.expected.dispatchId) outcome = "readiness-published";
+-  const expectedOutcomes = action.stage === "advisor" ? ["advisor-answered", "advisor-unavailable-no-child"] : ["readiness-published"];
++  const expectedOutcomes = ["advisor-answered", "advisor-unavailable-no-child"];
+   return { schema: "pipeline.design-course-producer-result.v1", runner: action.runner, stage: action.stage,
+     status: expectedOutcomes.includes(outcome) ? outcome : "producer-failed",
+     exitCode: child.status ?? null, signal: child.signal ?? null, errorCode: child.error?.code ?? null,
+diff --git a/plugins/pipeline-core/scripts/design-course-session.test.mjs b/plugins/pipeline-core/scripts/design-course-session.test.mjs
+index f262dada6..4db0823db 100644
+--- a/plugins/pipeline-core/scripts/design-course-session.test.mjs
++++ b/plugins/pipeline-core/scripts/design-course-session.test.mjs
+@@ -10,7 +10,7 @@ import { openSync } from "node:fs";
+ import { registerTestCaseCompletion } from "../lib/test-case-completion.mjs";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { DESIGN_COURSE_RETIRED, RETIRED_DESIGN_ROUTE_HINT } from "../lib/retired-design-codes.mjs";
+-import { buildDesignCourseProducerAction, executeDesignCourseProducer, inspectDesignCourseSubmission, main, runDesignCourseV2 } from "./design-course-session.mjs";
++import { buildDesignCourseProducerAction, executeDesignCourseProducer, inspectDesignCourseSession, inspectDesignCourseSubmission, main, runDesignCourseV2 } from "./design-course-session.mjs";
+ 
+ export const completionCases = [];
+ function test(name, run) { completionCases.push({ id: `K3C${String(completionCases.length + 1).padStart(3, "0")}`, name, run }); }
+@@ -45,18 +45,26 @@ test("Advisor command selection stays on the canonical producer for all runners"
+   }
+ });
+ 
+-test("readiness uses the existing runner producer and requires Codex's host descriptor", () => {
++// QG-04 restatement (C75 Z; AC-264 closest, Spec unchanged; Codex report #268). Intent kept: the readiness stage of the design course names the producer of every runner and the Codex host binding.
++// ADR-0085 retired the two readiness bootstrap scripts, so a producer action naming one was a route to a refusal (a Codex agent ran it and asked it for --help). The readiness stage now answers a
++// typed result naming the live route (`prepare-dispatch.mjs design-review`, the native `readiness-reviewer` child, `design-review-receipt.mjs create`) for every runner, builds no producer and no argv,
++// and needs no Codex descriptor. The advisor stage and its producer are unchanged (K3C001). The retired scripts stay retired and unchanged.
++test("readiness names the live review route for every runner and never a retired producer", () => {
+   const common = { ...base, stage: "readiness", readinessDispatchId: "ready-1", receiptPath: "evidence/readiness.json",
+     preparationPath: "evidence/preparation.json", queueRevision: 0 };
+-  for (const runner of ["claude", "antigravity"]) {
+-    assert.match(buildDesignCourseProducerAction({ ...common, runner }).producer,
+-      /runner-design-readiness-bootstrap\.mjs$/u);
++  for (const runner of ["claude", "antigravity", "codex"]) {
++    const route = buildDesignCourseProducerAction({ ...common, runner });
++    assert.equal(route.schema, "pipeline.design-course-readiness-route.v1", runner);
++    assert.equal(route.status, "readiness-route-live");
++    assert.equal(route.runner, runner);
++    assert.match(route.route.prepare, /prepare-dispatch\.mjs design-review /u);
++    assert.match(route.route.receipt, /design-review-receipt\.mjs create /u);
++    assert.equal(route.producer, undefined, "no producer script is named");
++    assert.equal(route.argv, undefined);
++    assert.equal(route.mutation, false);
++    assert.equal(route.implementationAuthority, false);
++    assert.doesNotMatch(JSON.stringify(route), /design-readiness-(?:bootstrap|host)/u, runner);
+   }
+-  assert.throws(() => buildDesignCourseProducerAction({ ...common, runner: "codex" }),
+-    (error) => error.code === "DESIGN-COURSE-CODEX-HOST-DESCRIPTOR-REQUIRED");
+-  const codex = buildDesignCourseProducerAction({ ...common, runner: "codex", sessionId: "session-1", descriptorSha256: "c".repeat(64) });
+-  assert.match(codex.producer, /codex-design-readiness-bootstrap\.mjs$/u);
+-  assert.ok(codex.argv.includes("session-1"));
+ });
+ 
+ test("native Advisor exception requires hash-matched terminal no-child evidence", () => {
+@@ -483,6 +491,40 @@ test("R7-3: a git-ignored preparation path is refused as a bound path", async ()
+   } finally { rmSync(fixture, { recursive: true, force: true }); }
+ });
+ 
++// C75 Z (AC-264 closest, Spec unchanged; Codex report #268): the readiness stage of the session, end to end through the inspection and the executor, never reaches a retired script.
++test("C75 Z: the readiness stage of the session answers the typed live-route result for every runner and offers no action to run", () => {
++  const { fixture, refs, fakeGit } = r73Fixture();
++  try {
++    for (const runner of ["claude", "codex", "antigravity"]) {
++      const result = inspectDesignCourseSession({ root: fixture, pluginRoot, runner, stage: "readiness", featureId: R73_FEATURE,
++        authoringDispatchId: "author-x", outputPrefix: `specs/${R73_FEATURE}/evidence/design-course/${runner}`, sources: refs }, { execFileSync: fakeGit });
++      assert.equal(result.status, "readiness-route-live", runner);
++      assert.equal(result.action, undefined, "nothing to execute: the readiness review is a native child, not a producer script");
++      assert.equal(result.readiness.status, "readiness-route-live");
++      assert.match(result.readiness.route.prepare, /prepare-dispatch\.mjs design-review /u);
++      assert.match(result.readiness.route.receipt, /design-review-receipt\.mjs create /u);
++      assert.equal(result.implementationAuthority, false);
++      assert.equal(result.approvalCountBeforeFinalPackage, 0);
++      assert.doesNotMatch(JSON.stringify(result), /design-readiness-(?:bootstrap|host)/u, runner);
++    }
++  } finally { rmSync(fixture, { recursive: true, force: true }); }
++});
++
++test("C75 Z: a readiness action naming a retired producer is refused by the executor and nothing is spawned", () => {
++  const { fixture, current } = r73Fixture();
++  try {
++    let spawned = 0;
++    for (const [runner, script] of [["claude", "runner-design-readiness-bootstrap.mjs"], ["codex", "codex-design-readiness-bootstrap.mjs"]]) {
++      const legacy = { schema: "pipeline.design-course-producer-action.v1", runner, stage: "readiness", pluginRoot, producer: join(pluginRoot, "scripts", script),
++        executable: process.execPath, argv: [], cwd: fixture, shell: false, mutation: true, requiresConfirmation: true, implementationAuthority: false,
++        expectedCandidate: current, expected: { statuses: ["DESIGN-READINESS-RECEIPT-PUBLISHED"], receiptPath: "evidence/readiness.json", dispatchId: "ready-1" } };
++      assert.throws(() => executeDesignCourseProducer(legacy, { execFileSync: () => fixture, readCandidate: () => current, spawnSync: () => { spawned += 1; return { status: 0, stdout: "{}", stderr: "" }; } }),
++        (error) => error.code === "DESIGN-COURSE-ACTION-INVALID", runner);
++    }
++    assert.equal(spawned, 0);
++  } finally { rmSync(fixture, { recursive: true, force: true }); }
++});
++
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/scripts/design-size-budget.mjs b/plugins/pipeline-core/scripts/design-size-budget.mjs
+index bd966084b..5ee127ed1 100644
+--- a/plugins/pipeline-core/scripts/design-size-budget.mjs
++++ b/plugins/pipeline-core/scripts/design-size-budget.mjs
+@@ -45,7 +45,12 @@ export function runDesignSizeBudget(argv = process.argv.slice(2)) {
+   } catch { return usage("--profile must be feature or epic"); }
+ }
+ 
+-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
++const HELP = "usage: design-size-budget.mjs --profile <feature|epic> --modules <n> --criteria <n> [--adrs <n>] | --root <dir> --prd <path> --spec <path> [--adr <path> ...] [--profile <feature|epic>] (read-only and advisory: prints one JSON line, schema pipeline.design-size-budget.v1; exit 0 for every advisory result, 2 for a usage error)";
++
++if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url) && process.argv.length === 3 && (process.argv[2] === "--help" || process.argv[2] === "-h")) {
++  // `--help` or `-h` as the only argument: print the usage and measure nothing.
++  process.stdout.write(`${HELP}\n`);
++} else if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+   const result = runDesignSizeBudget();
+   process.stdout.write(`${JSON.stringify(result.report)}\n`);
+   process.exitCode = result.exitCode;

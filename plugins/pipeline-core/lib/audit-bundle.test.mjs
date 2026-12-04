@@ -1051,3 +1051,55 @@ test("C71 L W-T9: a gap item is a row with its code, a plain bundle has no Index
   await buildAuditBundle({ repositoryRoot: input.root, outputPath: "bundle-plain", plan: plain });
   assert.doesNotMatch(readFileSync(join(input.root, "bundle-plain", "README.md"), "utf8"), /## Index/u);
 });
+
+// C75 AD (Claude 070_15 V3, closest accepted criterion AC-264): the README carries a Test-first table, one row per dispatch of the projection: RED evidence yes or no, the digest the projection carries, and for `no` the reason the
+// dispatch record gives as a closed token; a `no` without a reason is named as an open item (the receipt's `openItems`), never a gate. Written from the report and the briefed outcome, before the change.
+function rawDispatchRecord(taskId, note) {
+  const text = `Completed ${taskId}.\n`;
+  return { schema: "pipeline.dispatch-record.v4", runner: "claude", taskId, agentType: "goldfish-implementor", model: "claude-sonnet-5", effort: "medium", rulesetSha: "r".repeat(64), dispatcher: "Elephant", candidateCommit: CANDIDATE.commit, resultSha256: sha(Buffer.from(text, "utf8")), outcome: "succeeded", commits: [CANDIDATE.commit],
+    log: [{ phase: "implement", toolUseCount: 4, ...(note === undefined ? {} : { note }) }], report: { text, changedFiles: ["plugins/pipeline-core/lib/x.mjs"] }, outcomeClassification: { schema: "pipeline.dispatch-outcome-classification.v1", kind: "authored-commit" },
+    criticRequired: { schema: "pipeline.critic-required-decision.v1", trigger: { schema: "pipeline.critic-trigger-input.v1", rigorLevel: 1, riskClass: "medium", riskFlag: false, diff: { mechanical: false, architecture: true, guardrails: false, security: false } }, appliedRow: "T1" } };
+}
+async function testFirstBundle(dispatches) {
+  const input = fixture(); mkdirSync(join(input.root, "evidence"), { recursive: true }); const reds = {};
+  for (const [taskId, { note, red }] of Object.entries(dispatches)) {
+    writeFileSync(join(input.root, "evidence", `dispatch-record-${taskId}.json`), `${JSON.stringify(rawDispatchRecord(taskId, note), null, 2)}\n`);
+    if (red !== undefined) { writeFileSync(join(input.root, "evidence", `${taskId}-red-evidence.txt`), red); reds[taskId] = sha(Buffer.from(red, "utf8")); }
+  }
+  const projection = projectCloseDispatches({ featureId: FEATURE_ID, ...readCloseDispatchInputs(input.root) }); const plan = projectionBundle(input, projection);
+  mkdirSync(join(input.root, "audit-bundles", FEATURE_ID), { recursive: true }); const outputPath = `audit-bundles/${FEATURE_ID}/${CANDIDATE.commit}`;
+  const receipt = await buildAuditBundle({ repositoryRoot: input.root, outputPath, plan }); const bundle = join(input.root, outputPath);
+  return { input, projection, receipt, bundle, reds, readme: readFileSync(join(bundle, "README.md"), "utf8") };
+}
+const testFirstRows = (readme) => readme.split("\n").filter((line) => /^\| D-/u.test(line));
+test("C75 AD1: the README Test-first table has one row per dispatch: RED yes with the projection's digest, RED no with the record's closed reason, and RED no without any reason as an open item", async () => {
+  const red = "AssertionError [ERR_ASSERTION]: expected the feature\n  at file:///home/someone/private-checkout/x.test.mjs:14:5\n";
+  const { receipt, bundle, readme, reds } = await testFirstBundle({
+    "D-RED": { red }, "D-WIRE": { note: "no-RED reason: wiring only" }, "D-NOTBRIEF": { note: "testFirstEvidence: absent (the return carried no testFirst block). testFirstBriefed: no." }, "D-BARE": {}, "D-PIPE": { note: "no-RED reason: test | only `x`" },
+  });
+  assert.match(readme, /\n## Test-first\n/u); assert.match(readme, /\| Dispatch \| RED evidence \| RED digest \| Reason \|/u);
+  const rows = Object.fromEntries(testFirstRows(readme).map((row) => { const cells = row.split("|").slice(1, -1).map((cell) => cell.trim()); return [cells[0], cells.slice(1)]; }));
+  assert.deepEqual(Object.keys(rows).sort(), ["D-BARE", "D-NOTBRIEF", "D-PIPE", "D-RED", "D-WIRE"], "one row per dispatch of the projection");
+  assert.deepEqual(rows["D-RED"], ["yes", reds["D-RED"], "-"], "the digest is the one the projection carries");
+  assert.deepEqual(rows["D-WIRE"], ["no", "-", "wiring only"]);
+  assert.deepEqual(rows["D-NOTBRIEF"], ["no", "-", "not briefed test-first"]);
+  assert.deepEqual(rows["D-BARE"], ["no", "-", "no RED and no reason recorded"]);
+  assert.equal(rows["D-PIPE"][0], "no"); assert.doesNotMatch(rows["D-PIPE"][2], /[|`]/u, "a reason never breaks the table or opens a code span");
+  assert.doesNotMatch(readme, /someone|private-checkout/u, "no host path of the RED file reaches the README");
+  assert.match(readme, /Open item TEST-FIRST-NO-REASON: D-BARE\b/u); assert.doesNotMatch(readme, /Open item TEST-FIRST-NO-REASON:[^\n]*D-WIRE/u);
+  assert.deepEqual(receipt.openItems.map((item) => item.split(" ")[0]), ["TEST-FIRST-NO-REASON"], "the close sees the same open item through the receipt"); assert.match(receipt.openItems[0], /D-BARE/u); assert.doesNotMatch(receipt.openItems[0], /D-WIRE|D-RED/u);
+  assert.equal((await verifyAuditBundle({ bundleRoot: bundle })).status, "verified", "the README digest binds the section and verify stays unchanged");
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(bundle, "manifest.json"), "utf8"))).sort(), ["artifacts", "bundleId", "candidate", "effectivePolicySha256", "evidence", "readmeSha256", "schema"], "no manifest field was added");
+});
+test("C75 AD2: with every dispatch either RED or reasoned there is no open item, a bundle without a projection has no Test-first section, and a README of an older bundle still verifies", async () => {
+  const { receipt, bundle, readme } = await testFirstBundle({ "D-RED": { red: "AssertionError [ERR_ASSERTION]: x\n" }, "D-DOC": { note: "no-RED reason: test-only" } });
+  assert.doesNotMatch(readme, /Open item TEST-FIRST/u); assert.equal(Object.hasOwn(receipt, "openItems"), false, "no open item, no key: the receipt keeps its shape");
+  assert.equal(testFirstRows(readme).length, 2);
+  const plain = fixture(); await buildAuditBundle({ repositoryRoot: plain.root, outputPath: "bundle", plan: planWith(plain, { candidate: CANDIDATE, evidence: {} }) });
+  assert.doesNotMatch(readFileSync(join(plain.root, "bundle", "README.md"), "utf8"), /## Test-first/u, "a bundle that carries no dispatch projection gets the README it always got");
+  // An older bundle's README has no such section: the same bundle with the section cut out and its digest recorded again verifies, so verify never asks for it.
+  const manifestPath = join(bundle, "manifest.json"); const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  const older = readme.replace(/\n## Test-first\n[\s\S]*?(?=\n## )/u, ""); assert.notEqual(older, readme, "the section was cut out");
+  writeFileSync(join(bundle, "README.md"), older); manifest.readmeSha256 = sha(Buffer.from(older, "utf8")); writeFileSync(manifestPath, `${JSON.stringify(manifest)}\n`);
+  assert.equal((await verifyAuditBundle({ bundleRoot: bundle })).status, "verified");
+});

@@ -21,6 +21,27 @@
  * specs/sprint-alfred-epic/plans/po-decisions-2026-10-06.md row Q12 and po-decisions-2026-10-07.md rows J, S and X.
  */
 
+// ---- C75 M2 (R-20): the SSH identity recorded at push-init as ONE exact named form ------------------------------------------
+// push-init prints this form and guard-push compares the command against it, so both derive the text here and nowhere else. A key path the form cannot carry
+// (a relative path, a space, a quote, a shell character, a backslash outside a drive path) has NO named form: callers say so and never invent a quoted-around variant.
+const SSH_KEY_PATH_RE = /^(?:\/|[A-Za-z]:\/)[A-Za-z0-9._/@+-]+$/u;
+
+/** `ssh -i <path> -o IdentitiesOnly=yes` for an absolute, shell-safe key path; null otherwise. Never reads the key. */
+export function sshIdentityCommand(keyPath) {
+  if (typeof keyPath !== "string") return null;
+  const path = /^[A-Za-z]:\\/u.test(keyPath) ? keyPath.replace(/\\/gu, "/") : keyPath;
+  return SSH_KEY_PATH_RE.test(path) ? `ssh -i ${path} -o IdentitiesOnly=yes` : null;
+}
+
+/** The recorded key reference as an absolute path: `~/` resolves against `home`, a relative reference against `root`; null when it cannot be resolved. Pure: no file is touched. */
+export function resolveRecordedKeyPath(reference, root, home) {
+  if (typeof reference !== "string" || reference === "") return null;
+  const trimmed = (value) => (typeof value === "string" && value !== "" ? value.replace(/[\\/]+$/u, "") : null);
+  if (/^~[\\/]/u.test(reference)) return trimmed(home) === null ? null : `${trimmed(home)}/${reference.slice(2)}`;
+  if (/^(?:\/|[A-Za-z]:[\\/]|\\\\)/u.test(reference)) return reference;
+  return trimmed(root) === null ? null : `${trimmed(root)}/${reference}`;
+}
+
 /**
  * Strip quoted segments (double- and single-quoted) from a command string so a
  * commit MESSAGE that merely mentions a destructive command never trips a
@@ -593,4 +614,139 @@ export function hasQuotedGitWordBeforePushWord(cmd, tokens) {
   if (!QUOTED_GIT_WORD_RE.test(cmd)) return false;
   const gitIndex = tokens.findIndex((token) => GIT_EXECUTABLE_TOKEN_RE.test(token));
   return gitIndex !== -1 && tokens.slice(gitIndex + 1).some((token) => PUSH_WORD_TOKEN_RE.test(token));
+}
+
+// ---- Ruling 157 (GREP-PUSH-F): the proof that a marker-only push candidate is a plain non-push read or commit -------------
+// Moved here from hooks/guard-push-part-1.mjs by C75 E1 (T-PUSHB, PO tile 2026-12-02) so that `commandIsGitPush` itself (lib/git-cmd.mjs), and with it the Codex and Antigravity prefilters and the
+// override planner, stop counting a proven plain command as a push candidate. guard-push keeps calling it through the same name. The proof admits a candidate ONLY when the whole
+// command is provably one plain `git <commit|grep|log|show|diff|status|...> ...` whose markers are all inert data. Anything not proven keeps the candidate verdict, so an unproven shape can never become a missed push.
+//   - one simple command: printable ASCII only, no newline or here-document, no unquoted parenthesis, brace, dollar sign, backtick, `; & | < > # * ? [ ] !`, no unterminated quote; a backslash is data only
+//     inside single quotes, and (C75 E1 T-GREP) inside double quotes of `git grep` before a character other than `"`, `\`, `$` or a backtick; words 0 and 1 are the unquoted literals `git` and one
+//     of the subcommands, so no global option (`-c`, `--git-dir`) and no alias form is ever admitted;
+//   - single quotes hold everything literally; inside double quotes `( ) { }` are literal while `$NAME`, `$( )` and a backtick
+//     pair are active: `$NAME` is a plain variable, `${`, `$'`, `$((` and a bare `$` are not proven, and EVERY substitution body
+//     must be a plain read (a small allow-list program or `git <read-only subcommand>`, a body charset with no quote, `$`, `;`,
+//     `|`, `&`, `<` or `>`) that the classifier (`isPush`, `commandIsGitPush`) does not classify as a push;
+//   - `git grep -O` / `--open-files-in-pager` runs a command, so it is never admitted.
+// K153 / G11: the read-only object readers (`rev-parse`, `rev-list`, `cat-file`, `ls-tree`) join the set, so a braced revision
+// such as `"HEAD^{tree}"` inside double quotes (literal there) is proven a plain read instead of a hidden push target. An unquoted brace, a chain, a pipe and a
+// push-classified substitution body still fail. K-32: `add` joins the set, and one leading `--literal-pathspecs` is admitted before the subcommand.
+const NON_PUSH_MARKER_SUBCOMMANDS = new Set(["add", "commit", "grep", "log", "show", "diff", "status", "rev-parse", "rev-list", "cat-file", "ls-tree", "diff-tree"]);
+
+const NON_PUSH_BODY_GIT_SUBCOMMANDS = new Set(["merge-base", "rev-parse", "log", "show", "diff", "status", "rev-list", "describe", "ls-files", "symbolic-ref"]);
+
+const NON_PUSH_BODY_PROGRAMS = new Set(["date", "pwd", "whoami", "hostname", "uname", "basename", "dirname", "id"]);
+
+const NON_PUSH_UNQUOTED_RE = /^[A-Za-z0-9_./:@%+,=^~-]$/u;
+
+const NON_PUSH_BODY_RE = /^[A-Za-z0-9_./:@%+,=^~ -]+$/u;
+
+// C75 E1 T-GREP: the revision word (a hex id, `HEAD`, `HEAD~1`, a ref name) an unquoted `^{tree}` may follow.
+const GREP_TREE_REVISION_RE = /^[A-Za-z0-9_][A-Za-z0-9_./@~-]*$/u;
+
+function substitutionBodyIsPlain(body, isPush) {
+  if (!NON_PUSH_BODY_RE.test(body)) return false;
+  const words = body.trim().split(/ +/u);
+  if (words[0] === "git") {
+    if (!NON_PUSH_BODY_GIT_SUBCOMMANDS.has(words[1] ?? "")) return false;
+  } else if (!NON_PUSH_BODY_PROGRAMS.has(words[0])) return false;
+  return !isPush(body);
+}
+
+// PO decision 2026-11-09 (CGR-08): 29 Critic refusals in one greenfield run. Exactly this one read is admitted unquoted; the whole text must match,
+// so a chain, a pipe, a substitution or another brace form still takes the strict path below. Bash and zsh leave a brace with no comma literal.
+// C72 W1-H (AC-264): the same read for several operands (`rev-parse A^{tree} B~1^{tree}`): every operand is one revision word ending in exactly `^{tree}`.
+const REV_PARSE_TREE_READ_RE = /^git rev-parse(?: [A-Za-z0-9_][A-Za-z0-9_./@~-]*\^\{tree\})+$/u;
+
+/** True when `text` is provably one plain non-push git command whose marker characters are inert; `isPush` is the push classifier applied to substitution bodies. */
+export function provenNonPushMarkerCandidate(text, isPush) {
+  if (typeof text !== "string" || text === "" || text.length > 4096) return false;
+  if (REV_PARSE_TREE_READ_RE.test(text)) return true;
+  // C68 D2 (X13): a backslash is literal INSIDE single quotes (the scan below keeps those spans whole); outside them it escapes and stays unproven.
+  if (/[^\x20-\x7e\t]/u.test(text)) return false;
+  const words = [];
+  const bodies = [];
+  let literalBackslash = false;
+  let treeBrace = false;
+  let cur = null;
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === " " || ch === "\t") {
+      if (cur !== null) words.push(cur);
+      cur = null;
+      i += 1;
+      continue;
+    }
+    cur ??= { text: "", quoted: false };
+    if (ch === "'") {
+      const close = text.indexOf("'", i + 1);
+      if (close === -1) return false;
+      cur.text += text.slice(i + 1, close);
+      cur.quoted = true;
+      i = close + 1;
+    } else if (ch === '"') {
+      cur.quoted = true;
+      i += 1;
+      for (;;) {
+        if (i >= text.length) return false;
+        const c = text[i];
+        if (c === '"') { i += 1; break; }
+        if (c === "\\") {
+          // C75 E1 T-GREP: in double quotes bash keeps a backslash as a literal character unless it precedes `"`, `\`, `$`, a backtick or a newline; those stay unproven. Admitted for `git grep` only (checked below).
+          if (text[i + 1] === undefined || /["\\$`]/u.test(text[i + 1])) return false;
+          literalBackslash = true;
+          cur.text += c;
+          i += 1;
+        } else if (c === "`") {
+          const close = text.indexOf("`", i + 1);
+          if (close === -1) return false;
+          bodies.push(text.slice(i + 1, close));
+          i = close + 1;
+        } else if (c === "$") {
+          if (text[i + 1] === "(") {
+            const close = text.indexOf(")", i + 2);
+            if (close === -1) return false;
+            bodies.push(text.slice(i + 2, close));
+            i = close + 1;
+          } else {
+            const name = /^[A-Za-z_][A-Za-z0-9_]*/u.exec(text.slice(i + 1));
+            // C72 W1-H (AC-264): a `$` that starts no expansion is data inside double quotes: before a space or the closing quote, or as `$5`, `$?`, `$$`,
+            // `$#`, `$@`, `$*`, `$!`, `$-` (a positional or special parameter runs no command). `${`, `$((`, `$'` and every other follower stay unproven.
+            const special = /^[0-9?#@*!$-]/u.test(text[i + 1] ?? "");
+            if (name === null && !special && text[i + 1] !== " " && text[i + 1] !== '"') return false;
+            cur.text += "$";
+            i += 1 + (name === null ? (special ? 1 : 0) : name[0].length);
+          }
+        } else {
+          cur.text += c;
+          i += 1;
+        }
+      }
+    } else if (ch === "^" && !cur.quoted && GREP_TREE_REVISION_RE.test(cur.text) && /^\^\{tree\}(?:[ \t]|$)/u.test(text.slice(i, i + 8))) {
+      // C75 E1 T-GREP: an unquoted `<revision>^{tree}` (bash leaves a brace with no comma literal); admitted for `git grep` only (checked below).
+      treeBrace = true;
+      cur.text += "^{tree}";
+      i += 7;
+    } else if (NON_PUSH_UNQUOTED_RE.test(ch)) {
+      cur.text += ch;
+      i += 1;
+    } else return false;
+  }
+  if (cur !== null) words.push(cur);
+  if (words.length < 2 || words[0].quoted || words[0].text !== "git") return false;
+  // C68 D2 (X13): one optional `-C <path>` and one optional `--literal-pathspecs` may precede the subcommand, in either order.
+  let at = 1;
+  for (let step = 0; step < 2; step += 1) {
+    const word = words[at];
+    if (word === undefined || word.quoted) break;
+    if (word.text === "--literal-pathspecs") at += 1;
+    else if (word.text === "-C" && words[at + 1] !== undefined && !words[at + 1].text.startsWith("-")) at += 2;
+    else break;
+  }
+  const subcommand = words[at];
+  if (subcommand === undefined || subcommand.quoted || !NON_PUSH_MARKER_SUBCOMMANDS.has(subcommand.text)) return false;
+  if ((literalBackslash || treeBrace) && subcommand.text !== "grep") return false; // C75 E1 T-GREP: decision S (a backslash in a commit message) and PG-K153-07b/07c (`^{tree}` after another subcommand) are unchanged
+  if (words.some((word) => word.text.startsWith("-O") || word.text.startsWith("--open-files-in-pager"))) return false;
+  return bodies.every((body) => substitutionBodyIsPlain(body, isPush));
 }

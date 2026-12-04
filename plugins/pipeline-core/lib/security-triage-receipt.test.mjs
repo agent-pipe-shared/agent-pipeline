@@ -169,3 +169,82 @@ test("C73 G13 (2): the early limit sentence counts aggregated lines: eleven open
   assert.match(lib.triageLimitSentence(grouped, T0, 6) ?? "", /fix at least 1\b/u, "three lines plus six others are nine");
   assert.equal(lib.triageLimitSentence(room, T0, -1), null, "a count that is not a non-negative integer counts as none");
 });
+
+test("C75 K (R-13, AC-264 closest accepted criterion): recordTriageList writes one single-receipt row per entry with ITS OWN reason in one write; one bad entry refuses the whole list, names it, and writes nothing", (t) => {
+  const root = project(t);
+  const written = lib.recordTriageList({ root, entries: [{ id: ids[0], decision: "accepted-with-reason", reason: "bound parameters" }, { id: ids[1], decision: "fixed", reason: "replaced" }], now: T0 });
+  assert.deepEqual(written.map((r) => [r.findingId, r.decision, r.reason]), [[ids[0], "accepted-with-reason", "bound parameters"], [ids[1], "fixed", "replaced"]]);
+  assert.equal(written[0].expiresAt, new Date(T0.getTime() + lib.TRIAGE_DISMISSAL_LIFETIME_DAYS * DAY).toISOString(), "a dismissal keeps its lifetime bound");
+  assert.equal(Object.hasOwn(written[1], "expiresAt"), false);
+  assert.deepEqual(lib.readTriageReceipts(root).receipts, written, "the stored rows are the same single receipts");
+  for (const [entries, code, mention] of [
+    [[{ id: ids[0], decision: "fixed", reason: "ok" }, { id: "sf-0000000000000000", decision: "fixed", reason: "ok" }], "TRIAGE-UNKNOWN-FINDING", "sf-0000000000000000"],
+    [[{ id: ids[0], decision: "fixed", reason: "ok" }, { id: "nope", decision: "fixed", reason: "ok" }], "TRIAGE-FINDING-ID", "nope"],
+    [[{ id: ids[0], decision: "fixed", reason: "ok" }, { id: ids[1], decision: "fixed", reason: " " }], "TRIAGE-REASON", ids[1]],
+    [[{ id: ids[0], decision: "fixed", reason: "x".repeat(2001) }], "TRIAGE-REASON", ids[0]],
+    [[{ id: ids[0], decision: "maybe", reason: "ok" }], "TRIAGE-DECISION", ids[0]],
+    [[{ id: ids[0], decision: "fixed", reason: "a" }, { id: ids[0], decision: "fixed", reason: "b" }], "TRIAGE-FINDING-ID", ids[0]],
+    [[], "TRIAGE-FINDING-ID", "At least one"],
+  ]) {
+    const before = readFileSync(join(root, lib.SECURITY_TRIAGE_RECEIPTS_PATH), "utf8");
+    assert.throws(() => lib.recordTriageList({ root, entries, now: T0 }), (error) => error.code === code && error.message.includes(mention), `${code}: ${mention}`);
+    assert.equal(readFileSync(join(root, lib.SECURITY_TRIAGE_RECEIPTS_PATH), "utf8"), before, "a refused list writes nothing");
+  }
+});
+
+test("C75 K (R-13): readTriageBatchFile reads only an existing repo-relative file under scratch/ holding a closed array of {id, decision, reason}", (t) => {
+  const root = project(t);
+  mkdirSync(join(root, "scratch"), { recursive: true });
+  const put = (name, value) => { writeFileSync(join(root, "scratch", name), typeof value === "string" ? value : JSON.stringify(value)); return `scratch/${name}`; };
+  const good = [{ id: ids[0], decision: "fixed", reason: "ok" }];
+  assert.deepEqual(lib.readTriageBatchFile(root, put("ok.json", good)), good);
+  const refuses = (path) => assert.throws(() => lib.readTriageBatchFile(root, path), (error) => error.code === "TRIAGE-BATCH-FILE", String(path));
+  for (const bad of ["{nope", "{}", "[]", "[1]", [{ id: ids[0], decision: "fixed", reason: "ok", extra: 1 }], [{ id: ids[0], decision: "fixed" }], [{ id: 5, decision: "fixed", reason: "ok" }]]) refuses(put("bad.json", bad));
+  for (const path of ["../x.json", "/etc/passwd", "evidence/security-latest.json", "scratch/missing.json", "scratch", "", undefined, "scratch/../evidence/security-latest.json", "scratch\\..\\x.json"]) refuses(path);
+});
+
+// ---- C75 AB (Claude 070_15 V2; PO tile 2026-12-03; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged): the PO decides an accepted finding in the signed acceptance ----
+// A receipt records the agent's PROPOSAL (decidedBy agent-proposal; a receipt of the old shape reads "unrecorded"). It reads decided only when the acceptance covers it: the close writes the decision beside the acceptance record
+// (specs/<feature>/evidence/security-triage-decisions.json, a path the follow-up rule admits; the receipts file stays untouched), and a reader counts that claim only against an acceptance digest the caller verified.
+const DIGEST = "a".repeat(64);
+const proposed = (root, extra = {}) => lib.proposedDismissalRows(root, { now: T0, ...extra }).map((entry) => `${entry.findingId}|${entry.rule}|${entry.path}|${entry.reason}|${entry.decidedBy}`).sort();
+
+test("C75 AB: a recorded dismissal reads proposed (id, rule, file, reason) before the acceptance and decidedBy po-acceptance after it; a fixed receipt is never listed", (t) => {
+  const root = project(t);
+  lib.recordTriageReceipts({ root, findingIds: [ids[0]], decision: "accepted-with-reason", reason: "bound parameters", now: T0 });
+  lib.recordTriageReceipts({ root, findingIds: [ids[1]], decision: "fixed", reason: "replaced", now: T0 });
+  assert.deepEqual(lib.readTriageReceipts(root).receipts.map((entry) => entry.decidedBy ?? null), [{ by: "agent-proposal" }, null], "a dismissal records who proposed it; a fixed receipt needs no decision");
+  assert.deepEqual(proposed(root), [`${ids[0]}|pipeline-default-dom-sink|src/a.js|bound parameters|agent-proposal`]);
+  const receiptsBefore = readFileSync(join(root, lib.SECURITY_TRIAGE_RECEIPTS_PATH), "utf8");
+  const decide = () => lib.recordPoAcceptance({ root, featureId: "feature-abc", acceptanceSha256: DIGEST, basis: "signature", coveredLines: lib.dismissalCheckLines(root, T0), now: T0 });
+  assert.deepEqual(decide(), [ids[0]]);
+  const stored = JSON.parse(readFileSync(join(root, lib.triageDecisionsPath("feature-abc")), "utf8"));
+  assert.deepEqual({ schema: stored.schema, decisions: stored.decisions.map((entry) => [entry.findingId, entry.decidedBy]) }, { schema: lib.TRIAGE_DECISIONS_SCHEMA, decisions: [[ids[0], { by: "po-acceptance", basis: "signature", acceptanceSha256: DIGEST }]] });
+  assert.equal(lib.standingDismissalRows(root, { now: T0, acceptedDigests: [DIGEST] })[0].decidedBy, "po-acceptance", "the dismissal now reads as decided by the PO's acceptance");
+  assert.deepEqual(proposed(root, { acceptedDigests: [DIGEST] }), [], "decided by the verified acceptance");
+  assert.equal(readFileSync(join(root, lib.SECURITY_TRIAGE_RECEIPTS_PATH), "utf8"), receiptsBefore, "the receipts file (a project file the follow-up rule does not admit) is untouched");
+  assert.deepEqual(decide(), [], "a decided dismissal is not decided twice");
+  lib.recordTriageReceipts({ root, findingIds: [ids[0]], decision: "accepted-with-reason", reason: "another reason", now: T0 });
+  assert.deepEqual(proposed(root, { acceptedDigests: [DIGEST] }), [`${ids[0]}|pipeline-default-dom-sink|src/a.js|another reason|agent-proposal`], "a dismissal whose line changed since the acceptance is not covered by it");
+});
+
+test("C75 AB: a decidedBy claim never counts without the verified acceptance digest, and a receipt the acceptance does not cover stays open", (t) => {
+  const root = project(t);
+  lib.recordTriageReceipts({ root, findingIds: ids, decision: "accepted-with-reason", reason: "bound parameters", now: T0 });
+  const lines = lib.dismissalCheckLines(root, T0);
+  const [coveredLine] = lines.filter((line) => line.includes(ids[0]));
+  assert.deepEqual(lib.recordPoAcceptance({ root, featureId: "feature-abc", acceptanceSha256: DIGEST, basis: "attribution", coveredLines: [coveredLine, "an unrelated open check"], now: T0 }), [ids[0]]);
+  assert.deepEqual(proposed(root, { acceptedDigests: [DIGEST] }), [`${ids[1]}|pipeline-default-sql-string-build|src/db.js|bound parameters|agent-proposal`], "the uncovered receipt is an open item");
+  assert.ok(proposed(root).some((line) => line.startsWith(ids[0]) && line.endsWith("po-acceptance-unverified")), "a claim without a verified digest is not a decision");
+  assert.deepEqual(proposed(root, { acceptedDigests: ["b".repeat(64)] }).filter((line) => line.startsWith(ids[0])).map((line) => line.split("|").at(-1)), ["po-acceptance-unverified"], "another acceptance's digest does not decide it");
+});
+
+test("C75 AB: a receipt of the old shape (no decider) reads unrecorded and is listed; an expired or retired dismissal is not; a malformed decidedBy drops the row", (t) => {
+  const root = project(t);
+  writeRows(root, [row(ids[0], "accepted-with-reason"), row(ids[1], "accepted-with-reason", { decidedBy: { by: "somebody" } })]);
+  assert.deepEqual(lib.readTriageReceipts(root), { receipts: [row(ids[0], "accepted-with-reason")], dropped: 1 });
+  assert.deepEqual(proposed(root), [`${ids[0]}|pipeline-default-dom-sink|src/a.js|reviewed|unrecorded`]);
+  writeRows(root, [row(ids[0], "accepted-with-reason", { recordedAt: T0.toISOString(), expiresAt: new Date(T0.getTime() - DAY).toISOString() }), row(sfOf(99), "accepted-with-reason")]);
+  assert.deepEqual(proposed(root), [], "an expired dismissal and one whose finding left the scan are no standing dismissal");
+});
+const sfOf = (n) => lib.securityFindingId({ tool: "semgrep", rule: `gone-${n}`, path: "src/gone.js", line: n });

@@ -42,7 +42,7 @@ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { nativeHookGovernanceAdmission } from "./hook-governance-admission.mjs";
 import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
-import { readNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
+import { hostCommitWaitCommand, readNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
 import { evaluateCodexWaitTimeout, evaluateGoldfishWaveGate, evaluateParallelWaveGate } from "../lib/parallel-wave-gate.mjs";
 import { runAdapterGuard } from "../lib/adapter-guard-evaluate.mjs";
 // Repository admission precedes hook input hardening and all governed effects.
@@ -506,11 +506,11 @@ function evaluateOrchestratorBusyPoll(projectRoot, sessionId, agentId, toolName,
         const pendingBytes = readFileSync(pendingPath);
         if (createHash("sha256").update(pendingBytes).digest("hex") !== assoc.pendingSha256) continue;
         let dispatchId = assoc.agentId ?? "worker";
-        let boundCandidate = null, createdAtMs = 0, allowedPaths = [];
+        let boundCandidate = null, createdAtMs = 0, allowedPaths = [], declaredId = false;
         try {
           const parsedPending = JSON.parse(pendingBytes.toString("utf8"));
           if (Array.isArray(parsedPending?.binding?.allowedPaths)) allowedPaths = parsedPending.binding.allowedPaths.filter((path) => typeof path === "string");
-          if (typeof parsedPending?.binding?.dispatchId === "string") dispatchId = parsedPending.binding.dispatchId;
+          if (typeof parsedPending?.binding?.dispatchId === "string") { dispatchId = parsedPending.binding.dispatchId; declaredId = true; }
           if (typeof parsedPending?.binding?.candidateCommit === "string") boundCandidate = parsedPending.binding.candidateCommit;
           if (Number.isSafeInteger(parsedPending?.createdAtMs) && parsedPending.createdAtMs > 0) createdAtMs = parsedPending.createdAtMs;
         } catch { /* fallback to agentId */ }
@@ -519,7 +519,7 @@ function evaluateOrchestratorBusyPoll(projectRoot, sessionId, agentId, toolName,
         // C68 D5 (X9): a child whose stop already ended (a recorded stop outcome, a checkpoint included, or a stop-failure record) executes nothing: it is not busy,
         // whether or not the terminal marker or the dispatch record exists yet.
         if (childStopEnded(commonGitDir, dispatchId, createdAtMs)) continue;
-        live.push({ pendingSha256: assoc.pendingSha256, dispatchId, boundCandidate, allowedPaths });
+        live.push({ pendingSha256: assoc.pendingSha256, dispatchId, boundCandidate, allowedPaths, agentId: assoc.agentId, after: declaredId && createdAtMs > 0 ? new Date(createdAtMs).toISOString() : null });
       } catch { /* ignore unreadable entry */ }
     }
     if (live.length === 0) return null;
@@ -554,7 +554,11 @@ function evaluateOrchestratorBusyPoll(projectRoot, sessionId, agentId, toolName,
     } catch { /* non-fatal */ }
     if (count <= ORCHESTRATOR_BUSY_POLL_MAX_PROBES) return null;
     const names = [...new Set(activeLive.map((x) => x.dispatchId))].join(", ");
-    return `BLOCKED (codex-pretool-guard, plugin pipeline-core): GUARD-ORCHESTRATOR-BUSY-POLL: Bound Goldfish worker(s) actively running (${names}). Stop polling the working tree between short waits (${count} passive probes while live); call wait_agent with timeout_ms >= 240000 (4 minutes) and wait for the worker to finish or return a checkpoint. A wait_agent that returns at that cap with the worker still running is normal: call wait_agent again; a probe of the working tree shows nothing the worker's hand-back will not.`;
+    // C75 Y: the refusal carries its one bounded wait as the typed retry action the other guards carry: the prepared dispatch's wait-host-commit command (the shape of the prepare answer's hostCommitWaitAction) for one live worker whose command is known, else wait_agent with the floor and the live workers' agent ids.
+    const [only] = activeLive, known = activeLive.length === 1 && only.after !== null && hostCommitWaitCommand({ root: projectRoot, dispatchId: only.dispatchId, after: only.after }) !== null;
+    const wait = known ? { executable: "node", argv: [join(PLUGIN_ROOT, "scripts", "wait-host-commit.mjs"), "--root", projectRoot, "--dispatch", only.dispatchId, "--after", only.after] } : { tool: "wait_agent", toolInput: { timeout_ms: 240000 }, workers: [...new Set(activeLive.map((x) => x.dispatchId))] };
+    const retry = JSON.stringify({ schema: "pipeline.guard-retry-actions.v1", retryActions: [{ ...wait, mutation: false, requiresConfirmation: false, executionBoundary: "separate-tool-call" }] });
+    return `BLOCKED (codex-pretool-guard, plugin pipeline-core): GUARD-ORCHESTRATOR-BUSY-POLL: Bound Goldfish worker(s) actively running (${names}). Stop polling the working tree between short waits (${count} passive probes while live); call wait_agent with timeout_ms >= 240000 (4 minutes) and wait for the worker to finish or return a checkpoint. A wait_agent that returns at that cap with the worker still running is normal: call wait_agent again; a probe of the working tree shows nothing the worker's hand-back will not.${known ? " The retry action is the exact bounded wait for this dispatch (wait-host-commit.mjs, which waits for its host commit)." : " The retry action is that wait_agent call."}\n${retry}`;
   } catch {
     return null;
   }

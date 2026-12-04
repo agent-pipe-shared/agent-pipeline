@@ -32,6 +32,7 @@ import {
 import { evaluateAdvisorProhibitionGuard } from "./guard-advisor-prohibition.mjs";
 import { registerTestCaseCompletion } from "../lib/test-case-completion.mjs";
 import { recordConsentGiven } from "../lib/onboarding-consent-marker.mjs";
+import { recordOnboardingConsent } from "../scripts/onboarding-consent-mark.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { nativeContractFixtureParent, nativeContractFixtureRepositoryRoot, prepareApprovedItemCourseFixture } from "../lib/test-item-approved-course-fixture.mjs";
 import { runDispatchBriefing } from "../scripts/dispatch-briefing.mjs";
@@ -296,6 +297,21 @@ manualCheck("GDW05b C73 S4a prepare prints the exact spawn call as one copyable 
   assert.ok(call.includes("scratch/briefing-prep.md"), "names the briefing file");
   assert.equal(prepared.json.spawn_agent.message, text, "the existing fields are unchanged");
   assert.equal(prepared.json.spawn_agent.model, undefined, "the existing spawn_agent object is not widened");
+  // C75 M1 (T-C9 follow-up): the host-commit wait is also printed as a command action, so the recorded onboarding consent covers it at the output edge, with its escalation
+  // justification; the plain string stays. Without a recorded yes nothing is claimed as covered.
+  const wait = prepared.json.hostCommitWaitAction;
+  assert.equal(wait?.kind, "command", "the wait is a command action");
+  assert.equal(wait.argv.at(-1), prepared.json.hostCommitWaitCommand.split(" ").at(-1), "the same --after as the printed command");
+  assert.ok(prepared.json.hostCommitWaitCommand.includes("wait-host-commit.mjs"), "the plain string is unchanged");
+  assert.equal(wait.requiresConfirmation, true, "no recorded consent: not covered");
+  assert.equal(wait.escalationJustification, undefined);
+  recordOnboardingConsent(root, CODEX_SESSION, "yes", "2026-12-02T10:00:00.000Z");
+  const covered = runPrepare(root, "scratch/briefing-prep.md");
+  assert.equal(covered.code, 0, `${covered.stdout} ${covered.stderr}`);
+  assert.equal(covered.json.hostCommitWaitAction.requiresConfirmation, false, "the recorded consent covers the wait");
+  assert.equal(covered.json.hostCommitWaitAction.coveredBy.step, "dispatch-prepare");
+  assert.match(covered.json.hostCommitWaitAction.escalationJustification, /^covered by the user's recorded onboarding consent \(\.claude\/\.pipeline-install-consent-[^)]+\.json\): prepare a Goldfish dispatch, wait for its host commit; no further approval before the design approval$/u);
+  assert.equal(covered.json.spawn_agent.message, text, "the covered answer carries the briefing bytes unchanged");
 });
 manualCheck("GDW06 G20-63 prepare refuses an unmarked briefing, a non-Goldfish carrier and a tampered generated briefing with the guard's codes and leaves no state", () => {
   const { root, text } = preparedFixture("prepare-refuse");

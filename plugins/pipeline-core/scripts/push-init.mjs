@@ -118,13 +118,15 @@ import { classifyVerifiedDeliveryTail } from "../lib/critic-course-admission.mjs
 import { withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
 import { LEGACY_STATE, NEUTRAL_STATE, resolveAuthorityArtifactPath, resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
 import { VERIFY_EVIDENCE_DEFAULT_PATH } from "../lib/verify-evidence-path.mjs";
-import { boundedCopySafeCommand } from "../lib/copy-safe-command.mjs";
+import { boundedCopySafeCommand, renderHumanCopySafeCommand } from "../lib/copy-safe-command.mjs";
 import { gateConfig, loadManifest } from "../lib/manifest.mjs";
 import { classifyPushDestination, readPushTargetFacts, validCheckpointIntent } from "../lib/push-destination-policy.mjs";
 import { pipelineOwnedRemedy } from "../lib/pipeline-owned-files.mjs";
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 import { PROOF_WAIT_GIVE_UP } from "../lib/signed-proof-wait.mjs";
 import { PUSH_TRANSPORT_KINDS, readPushTransport, recordPushTransport } from "../lib/machine-plane.mjs";
+import { resolveAuditStore } from "../lib/audit-store-resolve.mjs";
+import { resolveRecordedKeyPath, sshIdentityCommand } from "../lib/git-cmd-core.mjs";
 import { resolveSecurityRemoteIdentity } from "../lib/security-remote-identity.mjs";
 import { assessPushGateSatisfiability as realAssessPushGateSatisfiability } from "./push-gate-satisfiability.mjs";
 import { pushPrepareReport as realPushPrepareReport, resolveEvidenceProjectDir } from "./push-prepare.mjs";
@@ -511,12 +513,67 @@ function pushTransportField({ root, by, remote, destination, base, candidate, re
   };
 }
 
+/**
+ * C75 M2 (R-20): where the recorded transport is an SSH key, every push line this result prints names that identity as ONE exact form
+ * (`git -c core.sshCommand="ssh -i <recorded key path> -o IdentitiesOnly=yes" ...`, derived in lib/git-cmd-core.mjs and compared byte for byte by guard-push).
+ * Advice only: no outcome, check or recovery moves. A key path the form cannot carry keeps today's line and says why in `pushIdentity`; any other transport, or none, adds nothing.
+ */
+function withNamedPushIdentity(result, transportField, { root, remote, destination, transportDeps }) {
+  if (transportField?.kind !== "ssh-key" || !["recorded", "recorded-now"].includes(transportField.status)) return result;
+  const holders = [result, result.followOn].filter((holder) => holder && typeof holder.gitPushLine === "string");
+  const action = Array.isArray(result.pushAction?.argv) ? result.pushAction : null;
+  if (holders.length === 0 && action === null) return result;
+  const home = typeof transportDeps?.homedirFn === "function" ? transportDeps.homedirFn() : homedir();
+  const sshCommand = sshIdentityCommand(resolveRecordedKeyPath(transportField.reference, root, home));
+  const option = sshCommand === null ? null : ["-c", `core.sshCommand=${sshCommand}`];
+  // The lines are rebuilt from the argv push-prepare renders them from (`git push <remote> HEAD:<destination>`), and only when the line to replace is exactly that rendering: any other shape keeps today's line.
+  const render = (argv) => renderHumanCopySafeCommand({ label: "agent push", executable: "git", argv }).text;
+  const plainHead = ["push", remote, `HEAD:${destination}`];
+  const known = option !== null && (action !== null
+    ? result.gitPushLine === boundedCopySafeCommand({ executable: action.executable, argv: action.argv }).command
+    : holders.every((holder) => holder.gitPushLine === render(plainHead)));
+  if (!known) {
+    return { ...result, pushIdentity: { status: "no-named-form", remote: transportField.remote, repair: "the recorded key path cannot be named in the push line (it needs an absolute path of letters, digits and . _ - / @ + only, with no space or quote) or the push line has an unexpected shape: push with the configured route (git remote get-url, ssh -G <host>), or record a key at such a path with push-init --transport-kind ssh-key --transport-reference <path>." } };
+  }
+  const rewritten = { ...result };
+  if (action !== null) {
+    const argv = [...option, ...action.argv];
+    rewritten.pushAction = { ...action, argv };
+    rewritten.gitPushLine = boundedCopySafeCommand({ executable: action.executable, argv }).command;
+  } else {
+    if (typeof result.gitPushLine === "string") rewritten.gitPushLine = render([...option, ...plainHead]);
+    if (typeof result.followOn?.gitPushLine === "string") rewritten.followOn = { ...result.followOn, gitPushLine: render([...option, ...plainHead]) };
+  }
+  return { ...rewritten, pushIdentity: { status: "named", form: "git -c core.sshCommand", sshCommand, remote: transportField.remote } };
+}
+
+/**
+ * C75 M2 (R-20): the push line and its readback are ONE step. A ready result also prints the command that, right after the push, checks the target (the effective push URL still resolves
+ * to the destination identity this push was prepared for) and the readback (the remote ref equals the pushed candidate) and prints one typed result with its repair
+ * (scripts/publication-readback.mjs record). The identity digest is omitted where it cannot be derived (no repository, no unambiguous push URL); the candidate is named only for a delivery
+ * of a verified commit that is not HEAD. Advice only: nothing here moves an outcome or a check, and nothing here pushes.
+ */
+const READY_PUSH_OUTCOMES = Object.freeze(["chat-ready", "signature-required", "merged-ready", "deliver-verified-candidate"]);
+// C75 AJ: an independent evidence store (an absolute directory outside the repository, resolved by resolveAuditStore: the caller's `auditStore` option, the machine-plane `auditStore`, or the PIPELINE_AUDIT_STORE environment variable) is appended as --audit-store, so the readback also exports and reads back the run audit manifest.
+const usableAuditStore = (store, root) => typeof store === "string" && /^(?:\/|[A-Za-z]:[\\/])/u.test(store) && !/[\u0000-\u001f\u007f]/u.test(store) && store !== root && !store.startsWith(`${root}/`) && !store.startsWith(`${root}\\`);
+function withReadbackStep(result, { root, remote, destination, resolveIdentity, auditStore = null }) {
+  if (!READY_PUSH_OUTCOMES.includes(result.outcome)) return result;
+  let identity = null;
+  try { identity = resolveIdentity(root, remote); } catch { identity = null; }
+  const argv = [fileURLToPath(new URL("./publication-readback.mjs", import.meta.url)), "record", "--root", root, "--remote", remote, "--destination", destination,
+    ...(result.outcome === "deliver-verified-candidate" && typeof result.verifiedCommit === "string" ? ["--candidate", result.verifiedCommit] : []),
+    ...(identity?.ok === true && typeof identity.repositorySha256 === "string" ? ["--target-sha256", identity.repositorySha256] : []),
+    ...(usableAuditStore(auditStore, root) ? ["--audit-store", auditStore] : [])];
+  return { ...result, readback: { executable: "node", argv, why: "run right after the push, in the same step: it checks the target and that the remote ref equals the pushed candidate and prints one typed result; a failure names its repair and exits 1 (never a silent success)." } };
+}
+
 export function drivePushInit(options = {}) {
   const { inspectCriticCoverage = inspectPushCriticCoverage, transport = null, transportDeps = {}, ...rest } = options;
   const core = drivePushInitCore(rest);
   if (rest.checkpoint === true || typeof core?.root !== "string" || core.outcome === "usage-error") return core;
   const transportField = pushTransportField({ root: core.root, by: rest.by, remote: rest.remote, destination: rest.destination, base: rest.base ?? null, candidate: rest.candidate ?? null, recordRef: rest.recordRef ?? null, transport, transportDeps });
-  let result = { ...core, transport: transportField };
+  let result = withReadbackStep(withNamedPushIdentity({ ...core, transport: transportField }, transportField, { root: core.root, remote: rest.remote, destination: rest.destination, transportDeps }),
+    { root: core.root, remote: rest.remote, destination: rest.destination, resolveIdentity: rest.prepareDeps?.resolveSecurityRemoteIdentity ?? resolveSecurityRemoteIdentity, auditStore: resolveAuditStore({ flag: rest.auditStore, dependencies: rest.machinePlaneDeps ?? {} }).store });
   if (transportField.code === "PUSH-TRANSPORT-KEY-MISSING") {
     const keyCheck = { id: "push-transport-key", ok: false, status: "PUSH-TRANSPORT-KEY-MISSING", message: transportField.message, remedy: "pass an existing private key path to --transport-reference, or --transport-kind configured-default" };
     result = { schema: SCHEMA, root: core.root, outcome: "precondition-unmet", steps: core.steps ?? [], checks: [...(core.checks ?? []), keyCheck], transport: transportField };
@@ -779,7 +836,7 @@ export function main(args = process.argv.slice(2), {
   if (options.target === true) {
     const root = realpathSync(resolve(options.root));
     // Local git reads only: no network, no push-init --help, no repository view, no ls-remote.
-    const rawGit = (gitArgs) => { const out = spawnSync("git", ["-C", root, ...gitArgs], { encoding: "utf8", timeout: 5000 }); return out.status === 0 ? String(out.stdout ?? "").trim() : null; };
+    const rawGit = (gitArgs) => { const out = spawnSync("git", ["-C", root, ...gitArgs], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "pipe"] }); return out.status === 0 ? String(out.stdout ?? "").trim() : null; };
     const answer = readPushTargetFacts({ root, rawGit, by: options.by ?? null });
     write(`${JSON.stringify({ schema: TARGET_SCHEMA, ...answer }, null, 2)}\n`);
     return answer.status === "configured" ? 0 : 1;

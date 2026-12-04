@@ -12,10 +12,11 @@ import { AUTHOR_IDENTITY_FIELD_MAX_BYTES } from "../project-onboarding-v3-author
 import { observePipelineStartPreflight } from "../pipeline-start-preflight-observe-core.mjs";
 import { RUNNER_CAPABILITIES_SCRIPT, CHECK_PRIVATE_IDENTIFIERS_SCRIPT, CHECK_PO_GATE_AUTHORITY_SCRIPT, ANALYSIS_RUN_SCRIPT, AUDIT_PACK_SCRIPT, HUMAN_APPROVAL_TRACE_SCRIPT, AUTHORITY_RESTORE_SCRIPT, ARCHITECTURE_BASELINE_SCRIPT, CREATE_ADR_SCRIPT, BIND_ADR_PROPOSALS_SCRIPT, ARCHITECTURE_ADOPTION_SCRIPT, ARCHITECTURE_MEASURE_SCRIPT, ARCHITECTURE_FITNESS_SCRIPT, PHOENIX_AUTHORITY_REVISION_SCRIPT, DISPATCH_RECOVERY_SCRIPT, DISPATCH_RECORD_WRITE_SCRIPT, DESIGN_REVIEW_RECEIPT_SCRIPT, PREPARE_DISPATCH_SCRIPT, MODEL_ROLE_DISPATCH_SELECT_SCRIPT, REGISTER_FEATURE_PACKAGE_SCRIPT, APP_SERVER_SCRIPT, CLONE_HOOK_READINESS_SCRIPT, DOC_READER_COURSE_SCRIPT, DESIGN_COURSE_SCRIPT, DRIVER_SCRIPT, HEX, HOST_REPOSITORY_INIT_SCRIPT, HUMAN_OVERRIDE_SCRIPT, LAUNCH_SCRIPT, MIGRATION_SCRIPT, OBSERVATION_GOVERNANCE_BOOTSTRAP_SCRIPT, ONBOARDING_CONSENT_MARK_SCRIPT, ONBOARDING_SCRIPT, PIPELINE_STATE_SCRIPT, PO_HUMAN_APPROVAL_SCRIPT, PO_PROFILE_REPAIR_SCRIPT, PRE_PUSH_HOOK_INSTALL_SCRIPT, PRIVATE_OVERLAY_SCRIPT, PROJECT_AUTHORITY_MIGRATION_SCRIPT, PUSH_INIT_SCRIPT, READBACK_SCRIPT, REFRESH_MANDATORY_HOOKS_SCRIPT, REPAIR_MAP_SCRIPT, SCRATCH_SWEEP_SCRIPT, SESSION_CAPABILITY_DIAGNOSE_SCRIPT, SESSION_CLEANUP_SCRIPT, SESSION_CRITIC_FINALIZER_SCRIPT, SETTINGS_ALLOWLIST_MERGE_SCRIPT, START_PREFLIGHT_SCRIPT, TRANSCRIPT_RECOVERY_SCRIPT, V3_BOOTSTRAP_AUTHORITY_SCRIPT, VALID_RUNNERS, MODULE_SLICE_PROPOSAL_SCRIPT, DESIGN_SIZE_BUDGET_SCRIPT, DURABLE_EVIDENCE_SCRIPT, MODEL_ROLE_BOOTSTRAP_SCRIPT, ANTIGRAVITY_NATIVE_DISPATCH_PREPARE_SCRIPT, CODEX_NATIVE_DISPATCH_PREPARE_SCRIPT, AGY_NATIVE_INTEGRATE_SCRIPT, HOST_COMMIT_RECOVER_SCRIPT, LAND_WAVE_SCRIPT, ROUTINE_REPAIR_SCRIPT, SECURITY_GATE_CONFIGURE_SCRIPT, REPOSITORY_MODE_PROMOTE_SCRIPT, SESSION_AUTHORITY_REPAIR_SCRIPT, PROOF_WAIT_SCRIPT } from "./constants.mjs";
 import { exactRoot, simpleWords } from "./shell-grammar.mjs";
+import { sanctionedAuditBundleRunStoreArgs } from "./command-catalogue-core.mjs";
 import { isNodeInterpreterWord, relativeUnderRoot, sameNativePath, samePathSpelling } from "../path-spelling.mjs";
 import { resolveSanctionedScriptInvocation, sanctionedDispatchRecordAttestedWriterArgs, sanctionedDocReaderCourseArgs, sanctionedDriverArgs, sanctionedHumanOverrideArgs, sanctionedMigrationArgs, sanctionedOnboardingConsentMarkArgs, sanctionedPipelineStateArgs, sanctionedPoProfileRepairArgs, sanctionedProjectAuthorityMigrationArgs, sanctionedPushInitArgs, sanctionedScratchSweepRemoveArgs, sanctionedSessionCleanupArgs, sanctionedSessionCriticFinalizerArgs, sanctionedTranscriptRecoveryArgs } from "./sanctioned-args-scripts.mjs";
 import { sanctionedOnboardingArgs } from "./sanctioned-args-onboarding.mjs";
-import { auditPackRequest, humanApprovalTraceArgs, sanctionedAnalysisRunArgs, sanctionedAntigravityNativeDispatchPrepareArgs, sanctionedArchitectureAdoptionToolArgs, sanctionedArchitectureBaselineArgs, sanctionedBindAdrProposalsArgs, sanctionedCodexNativeDispatchPrepareArgs, sanctionedCreateAdrArgs, sanctionedDesignCourseArgs, sanctionedDesignReviewReceiptArgs, sanctionedDispatchRecoveryArgs, sanctionedModelRoleBootstrapArgs, sanctionedModelRoleDispatchSelectArgs, sanctionedPhoenixRevisionArgs, sanctionedPrepareDispatchRoundArgs, sanctionedRegisterFeaturePackageArgs, sanctionedRoutineRepairArgs, sanctionedUsageLedgerRunArgs } from "./command-catalogue-core.mjs";
+import { auditPackRequest, humanApprovalTraceArgs, sanctionedAnalysisRunArgs, sanctionedAntigravityNativeDispatchPrepareArgs, sanctionedArchitectureAdoptionToolArgs, sanctionedArchitectureBaselineArgs, sanctionedBindAdrProposalsArgs, sanctionedCodexNativeDispatchPrepareArgs, sanctionedCreateAdrArgs, sanctionedDesignCourseArgs, sanctionedDesignReviewReceiptArgs, sanctionedDispatchRecoveryArgs, sanctionedModelRoleBootstrapArgs, sanctionedModelRoleDispatchSelectArgs, sanctionedPhoenixRevisionArgs, sanctionedPrepareDispatchRoundArgs, sanctionedRegisterFeaturePackageArgs, sanctionedRoutineRepairArgs, sanctionedSecurityScanTriageFileArgs, sanctionedUsageLedgerRunArgs } from "./command-catalogue-core.mjs";
 
 export { FITNESS_EVALUATION_MODES, auditPackRequestPath } from "./command-catalogue-core.mjs";
 
@@ -130,9 +131,9 @@ const BOTH_HELP_FLAGS = ["--help", "-h"], LONG_HELP_FLAG = ["--help"];
 export const SCRIPTS_ANSWERING_HELP = new Map([
   // Candidate 33: audit-bundle, critic-split-merge, finish-feature and usage-ledger gained a help branch of their own (commit 48ca10b0a: --help and -h print the usage and exit zero),
   // so they are listed here; audit-bundle and finish-feature leave the list below (a script is on one list only).
-  ...["antigravity-native-dispatch-prepare", "architecture-adoption", "architecture-baseline", "architecture-fitness", "architecture-measure", "audit-bundle", "audit-index", "audit-proof-followup", "bind-adr-proposals", "check-evidence-drift", "codex-native-dispatch-prepare", "commit-pipeline-owned", "create-adr", "critic-bare", "critic-delta-round", "critic-dispatch-preflight", "critic-split-merge", "design-review-receipt", "dispatch-briefing", "dispatch-budget-grant", "dispatch-model-exception", "finish-feature", "land-wave", "maintenance-red-check", "module-slice-proposal", "onboarding-init",
+  ...["antigravity-native-dispatch-prepare", "architecture-adoption", "architecture-baseline", "architecture-fitness", "architecture-measure", "audit-bundle", "audit-index", "audit-proof-followup", "bind-adr-proposals", "browser-evidence-preflight", "check-evidence-drift", "codex-critic-launch-route", "codex-native-dispatch-prepare", "codex-sandbox-preflight", "commit-pipeline-owned", "create-adr", "critic-bare", "critic-delta-round", "critic-dispatch-preflight", "critic-split-merge", "design-review-receipt", "design-size-budget", "dispatch-briefing", "dispatch-budget-grant", "dispatch-model-exception", "finish-feature", "land-wave", "maintenance-red-check", "module-slice-proposal", "onboarding-init",
     "pipeline-state", "prepare-dispatch", "plan-runtime-projection-v2", "plan-runtime-projection-v3", "po-human-approval", "project-authority-migration", "project-onboarding-v3", "project-uninstall", "proof-wait",
-    "publication-readback", "push-init", "report-interruptions", "runner-profile-migration-v2", "runner-profile-migration-v3", "runner-switch", "scratch-sweep", "security-scan", "settings-allowlist-merge", "slice-queue", "toolchain-defer", "usage-ledger", "v3-bootstrap-authority",
+    "publication-readback", "push-init", "report-interruptions", "repository-mode-promote", "runner-profile-migration-v2", "runner-profile-migration-v3", "runner-switch", "scratch-sweep", "security-scan", "settings-allowlist-merge", "slice-queue", "toolchain-defer", "usage-ledger", "v3-bootstrap-authority",
     "validate-runner-profiles-v2", "wait-host-commit"].map((name) => [`${name}.mjs`, BOTH_HELP_FLAGS]),
   ...["check-backlog-done-predicate", "check-protected-delta", "close-coordinator", "codex-host-advisor-route", "critic-diagnostic-evidence", "critic-export-consent", "handover-rotate",
     "publish-evidence-run", "reconcile-backlog-delivery", "register-feature-package", "repair-map", "rotate-handover-sections", "run-codex-critic-isolation",
@@ -155,12 +156,13 @@ export const SCRIPTS_PRINTING_USAGE_ON_HELP = new Set(["advisor-capability-prefl
   "onboarding-consent", "onboarding-consent-mark", "organization-policy", "phoenix-authority-approval", "po-approval-gate", "po-approval-request",
   "po-gate-profile-repair", "pre-commit-hook-install", "pre-push-hook-install", "private-overlay-activation", "project-reset", "public-baseline-diagnose",
   "publication-gate-evidence", "push-batch-executor", "push-gate-satisfiability", "push-prepare", "reconcile-backlog-ledger", "recover-sentinel-backlog",
-  "refresh-mandatory-hooks", "release-preflight-cli", "remote-provisional-approval", "repository-freshness", "repository-mode-promote", "resume-hint",
+  "refresh-mandatory-hooks", "release-preflight-cli", "remote-provisional-approval", "repository-freshness", "resume-hint",
   "routine-repair", "ruleset-freshness", "ruleset-freshness-host", "runner-capabilities", "sbom-discovery", "scratch-custody-check",
   "security-gate-configure", "session-authority-repair", "session-capability-diagnose", "session-cleanup", "session-power", "session-power-address-repair",
   "signing-ceremony", "toolchain-preflight", "worktree-create"].map((name) => `${name}.mjs`));
 
 const PLUGIN_SCRIPTS_DIR = fileURLToPath(new URL("../../scripts", import.meta.url));
+const SECURITY_SCAN_SCRIPT = fileURLToPath(new URL("../../scripts/security-scan.mjs", import.meta.url));
 
 const flagsAnsweredBy = (name) => SCRIPTS_ANSWERING_HELP.get(name) ?? (SCRIPTS_PRINTING_USAGE_ON_HELP.has(name) ? LONG_HELP_FLAG : undefined);
 
@@ -269,6 +271,23 @@ function sanctionedPrepareDispatchDesignReviewArgs(args, root) {
 // C72b G1: the browser-evidence capability check is read-only by its own header (it probes an installed Playwright package and its Chromium launch; it installs and downloads nothing).
 // Exactly unique `--root <this root>`, `--required-evidence <class>` and `--fallback-evidence <class>` pairs, in any order, none required: the script's own parser (parseBrowserEvidencePreflightArgs).
 const USAGE_LEDGER_SCRIPT = fileURLToPath(new URL("../../scripts/usage-ledger.mjs", import.meta.url));
+const AUDIT_BUNDLE_SCRIPT = fileURLToPath(new URL("../../scripts/audit-bundle.mjs", import.meta.url));
+const PUBLICATION_READBACK_SCRIPT = fileURLToPath(new URL("../../scripts/publication-readback.mjs", import.meta.url));
+// C75 AJ: `publication-readback.mjs record --root <this root> --remote <name> --destination refs/heads/<branch> [--candidate <hex>] [--target-sha256 <hex>] --audit-store <store>` in any order, each flag once. The store is checked by the
+// export's own pin (an absolute path outside the root, no dot segment); without --audit-store the command is not admitted here. C75 AK2: `audit-proof-followup.mjs` takes the same shape without the verb and without --candidate/--target-sha256 (`followUp`).
+const AUDIT_PROOF_FOLLOWUP_SCRIPT = fileURLToPath(new URL("../../scripts/audit-proof-followup.mjs", import.meta.url));
+function sanctionedPublicationReadbackStoreArgs(args, root, followUp = false) {
+  if ((!followUp && args[0] !== "record") || args.length % 2 !== (followUp ? 0 : 1)) return false;
+  const values = new Map();
+  for (let index = followUp ? 0 : 1; index < args.length; index += 2) {
+    const flag = args[index], value = args[index + 1];
+    if (!["--root", "--remote", "--destination", ...(followUp ? [] : ["--candidate", "--target-sha256"]), "--audit-store"].includes(flag) || values.has(flag) || typeof value !== "string" || value === "" || value.startsWith("--")) return false;
+    values.set(flag, value);
+  }
+  return values.get("--root") === root && /^[A-Za-z0-9._-]{1,64}$/u.test(values.get("--remote") ?? "") && /^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u.test(values.get("--destination") ?? "")
+    && (!values.has("--candidate") || /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(values.get("--candidate"))) && (!values.has("--target-sha256") || /^[0-9a-f]{64}$/u.test(values.get("--target-sha256")))
+    && values.has("--audit-store") && sanctionedAuditBundleRunStoreArgs(["export", "--root", root, "--to", values.get("--audit-store")], root);
+}
 const BROWSER_EVIDENCE_PREFLIGHT_SCRIPT =fileURLToPath(new URL("../../scripts/browser-evidence-preflight.mjs", import.meta.url));
 const BROWSER_EVIDENCE_CLASS = /^(?:static|offline-behaviour|browser-e2e)$/u; // the script's BROWSER_EVIDENCE_CLASSES; the pin lifecycle-refusals-admit-pipeline-reads.test.mjs compares both
 function sanctionedBrowserEvidencePreflightArgs(args, root) {
@@ -330,6 +349,8 @@ function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
   if (script === DESIGN_REVIEW_RECEIPT_SCRIPT) return sanctionedDesignReviewReceiptArgsWithStage(args, root);
   // C73 G7b: `wave` and `critic-round prepare --delta` write briefings and a round, so a session that is not ready (options.notReady) is not offered them.
   if (script === PREPARE_DISPATCH_SCRIPT) return (options.notReady !== true && sanctionedPrepareDispatchRoundArgs(args, root)) || sanctionedPrepareDispatchDesignReviewArgs(args, root);
+  // C75 P R-13: the batch triage form writes receipts, so a session that is not ready is not offered it; `--record-triage` and every other security-scan form stay as they were (not listed).
+  if (script === SECURITY_SCAN_SCRIPT) return options.notReady !== true && sanctionedSecurityScanTriageFileArgs(args, root);
   if (script === USAGE_LEDGER_SCRIPT) return sanctionedUsageLedgerRunArgs(args, root); // C73 G7a: the run mode only; the other usage-ledger forms stay refused (--help is answered above)
   if (script === REGISTER_FEATURE_PACKAGE_SCRIPT) return sanctionedRegisterFeaturePackageArgs(args, root);
   if (script === ARCHITECTURE_BASELINE_SCRIPT) return sanctionedArchitectureBaselineArgs(args, root);
@@ -362,6 +383,8 @@ function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
   if (script === REPOSITORY_MODE_PROMOTE_SCRIPT) return exactRoot(args, root, 0) && args[2] === "--to" && args[3] === "remote-tracked" && args.length === 4;
   // C20 w260 (G20-29): exactly `sync|check --root <this root>`; sync writes only under audit/ and never overwrites an entry.
   if (script === DURABLE_EVIDENCE_SCRIPT) return ["sync", "check"].includes(args[0]) && exactRoot(args, root, 1) && args.length === 3;
+  if (script === AUDIT_BUNDLE_SCRIPT) return (args[0] === "readback" || options.notReady !== true) && sanctionedAuditBundleRunStoreArgs(args, root); // C75 W: export (a write outside the repository, ready sessions only, like the other writers) and the read-only readback; plan, build and verify stay refused
+  if (script === PUBLICATION_READBACK_SCRIPT || script === AUDIT_PROOF_FOLLOWUP_SCRIPT) return options.notReady !== true && sanctionedPublicationReadbackStoreArgs(args, root, script === AUDIT_PROOF_FOLLOWUP_SCRIPT); // C75 AJ: record with --audit-store writes outside the repository, a ready-session lane like the export; every other form is as before
   if (script === START_PREFLIGHT_SCRIPT) return args.length === 0;
   if (script === PRE_PUSH_HOOK_INSTALL_SCRIPT) return args[0] === "--install" && args.length === 1;
   // ALF-C-P8-02B (AC-167): a freshly reset clone in `draft` must be able to run the two mandatory-hook

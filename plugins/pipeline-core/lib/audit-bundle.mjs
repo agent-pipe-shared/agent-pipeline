@@ -8,8 +8,7 @@ import { denyPrivateAbsolutePaths, projectRedactedDispatchRecord, validateDispat
 import { canonicalSha256, canonicalizeJson, parseStrictJson } from "./governance-event.mjs";
 import { validateFeaturePackage } from "./feature-package-topology.mjs";
 import { resolveEffectiveOrganizationPolicy } from "./organization-policy.mjs";
-import { verifyEvidenceSatisfiesBoundary } from "./verify-selection.mjs";
-import { SBOM_CLOSE_CODES, SBOM_DOCUMENT_FORMATS, sbomCloseRecordShape } from "./sbom-close.mjs";
+import { verifyEvidenceSatisfiesBoundary } from "./verify-selection.mjs";import { SBOM_CLOSE_CODES, SBOM_DOCUMENT_FORMATS, sbomCloseRecordShape } from "./sbom-close.mjs";
 import { validateSbomPayload } from "./sbom-manifest.mjs";
 import { verifySbomOverrideEvidence } from "./sbom-override-authority.mjs";
 
@@ -101,6 +100,40 @@ function readableIndexSection(manifest, output) {
   const sorted = rows.map((row, order) => ({ row, order })).sort((a, b) => INDEX_PHASES.indexOf(a.row.phase) - INDEX_PHASES.indexOf(b.row.phase) || (timeKey(a.row) < timeKey(b.row) ? -1 : timeKey(a.row) > timeKey(b.row) ? 1 : 0) || a.order - b.order).map(({ row }) => row);
   return `\n## Index\n\nOne row per evidence item and signed proof of this bundle, in phase order (design, implementation, Verify, Critic, acceptance, push), then by time. What an item is and who produced it follow from its kind; the result and the time are read from the carried record, never from free text, and a field the record lacks shows \`${INDEX_NOT_RECORDED}\`. The key fingerprint is the first 16 hex characters of the SHA-256 of the proof's public key. A gap row names the typed code of the absence. This index is a reading aid; the manifest and the digests above are what is verified.\n\n| What it is | Produced by | Result | Time | Key fingerprint | Item |\n| --- | --- | --- | --- | --- | --- |\n${sorted.map((row) => `| ${row.what} | ${row.who} | ${row.result} | ${row.time} | ${row.fingerprint} | \`${row.item}\` |`).join("\n")}\n`;
 }
+// C75 AD (Claude 070_15 V3, closest accepted criterion AC-264): the Test-first table, one row per dispatch of the carried dispatch projection: RED evidence yes or no, the digest the projection carries for the RED file and, for `no`, the reason
+// the dispatch record gives. The reason is read from the raw record the build staged in the git-ignored local-raw/ (the projection keeps no notes) and is a CLOSED token, never the note's text: a declared `no-RED reason: <words>` (cut to letters, digits and a few
+// separators, refused when it holds a host path) or the record's own `testFirstBriefed: no`. A `no` without either says `no RED and no reason recorded` and is a named open item (a report-only finding on the build receipt and in the README, never a gate).
+// Printed prose only, built from bytes the bundle already holds; no manifest field. A bundle without a projection, or with no dispatch in it, gets no section.
+const TEST_FIRST_NO_REASON = "no RED and no reason recorded"; const NO_RED_REASON = /\bno[- ]RED(?: reason)?\s*:\s*([^\n]{1,200})/u; const TASK_ID = /^[A-Za-z0-9._-]+$/u;
+function testFirstReason(output, taskId) {
+  let record; try { record = parseStrictJson(readFileSync(join(output, "local-raw", `dispatch-record-${taskId}.json`))); } catch { return null; }
+  const texts = [...(Array.isArray(record?.log) ? record.log.map((entry) => entry?.note) : []), record?.report?.text].filter((text) => typeof text === "string");
+  for (const text of texts) {
+    const declared = NO_RED_REASON.exec(text)?.[1]; if (declared === undefined) continue;
+    try { denyPrivateAbsolutePaths({ reason: declared }, "reason"); } catch { continue; }
+    const token = declared.split(/\.(?:\s|$)/u)[0].replace(/[^A-Za-z0-9 ,;_()-]/gu, " ").replace(/\s+/gu, " ").trim().slice(0, 80);
+    if (token !== "") return token;
+  }
+  return texts.some((text) => /\btestFirstBriefed: no\b/u.test(text)) ? "not briefed test-first" : null;
+}
+function testFirstRowsOf(manifest, output) {
+  if (typeof output !== "string") return null;
+  const item = manifest.evidence?.items?.find((entry) => entry.item === "dispatch-projection" && entry.status === "carried" && typeof entry.bundlePath === "string"); if (item === undefined) return null;
+  let projection; try { projection = parseStrictJson(readFileSync(join(output, item.bundlePath))); } catch { return null; }
+  const rows = (Array.isArray(projection?.dispatches) ? projection.dispatches : []).filter((entry) => typeof entry?.taskId === "string" && TASK_ID.test(entry.taskId)).map((entry) => {
+    const red = entry.redEvidenceSource; if (red !== null && red !== undefined && sourceRefShape(red)) return { taskId: entry.taskId, red: true, digest: red.sha256, reason: "-", open: false };
+    const reason = testFirstReason(output, entry.taskId); return { taskId: entry.taskId, red: false, digest: "-", reason: reason ?? TEST_FIRST_NO_REASON, open: reason === null };
+  });
+  return rows.length === 0 ? null : rows;
+}
+const testFirstOpenIds = (rows) => (rows ?? []).filter((row) => row.open).map((row) => row.taskId);
+function testFirstSection(manifest, output) {
+  const rows = testFirstRowsOf(manifest, output); if (rows === null) return "";
+  const open = testFirstOpenIds(rows);
+  return `\n## Test-first\n\nOne row per dispatch of the dispatch projection: whether a RED evidence file was recorded for it (test-first), the digest the projection carries for that file, and for a dispatch without one the reason its record gives. The RED files themselves are in the git-ignored \`local-raw/\` of the local checkout. A dispatch without RED and without a recorded reason is an open item (a finding for the reader, nothing is refused).\n\n| Dispatch | RED evidence | RED digest | Reason |\n| --- | --- | --- | --- |\n${rows.map((row) => `| ${row.taskId} | ${row.red ? "yes" : "no"} | ${row.digest} | ${row.reason} |`).join("\n")}\n${open.length === 0 ? "" : `\nOpen item TEST-FIRST-NO-REASON: ${open.join(", ")}\n`}`;
+}
+/** The open items the build receipt names (report-only): one line when a dispatch has no RED and no recorded reason. */
+const testFirstOpenItems = (manifest, output) => { const ids = testFirstOpenIds(testFirstRowsOf(manifest, output)); return ids.length === 0 ? [] : [`TEST-FIRST-NO-REASON ${ids.join(", ")}: ${TEST_FIRST_NO_REASON} (report-only, never a gate); repair: record a no-RED reason in the dispatch record, or attach its RED evidence`]; };
 function auditorReadme(manifest, commitSplit, outputPath = `audit-bundles/${manifest.bundleId}`, output) {
   // C66-CM F18: the real stamped path the bundle was built at, not only the bundle id.
   const where = String(outputPath).replace(/\/+$/u, "");
@@ -118,7 +151,7 @@ This directory is a candidate-bound audit bundle. It contains the copied artifac
 ## Artifacts
 
 ${artifactLines}
-${evidenceSection(manifest)}${proofsSection(manifest)}${readableIndexSection(manifest, output)}${evidenceIndexSection(manifest)}${commitSplitSection(commitSplit)}
+${evidenceSection(manifest)}${proofsSection(manifest)}${readableIndexSection(manifest, output)}${testFirstSection(manifest, output)}${evidenceIndexSection(manifest)}${commitSplitSection(commitSplit)}
 ## Offline verification
 
 Prerequisites: Node.js and a copy of the repository containing \`plugins/pipeline-core/scripts/audit-bundle.mjs\`; no network, provider, key, or deployment access is required.
@@ -628,7 +661,7 @@ export function planAuditBundle({ repositoryRoot, manifestPath, bundleId, coreVe
 }
 
 /** `commitSplit` (optional, C22B) is printed in the README only, never in the manifest: see commitSplitSection. */
-export async function buildAuditBundle({ repositoryRoot, outputPath, plan, commitSplit } = {}) {
+export async function buildAuditBundle({ repositoryRoot, outputPath, plan, commitSplit, runFacts } = {}) {
   const root = resolve(repositoryRoot ?? ""); if (!planShape(plan)) fail("AB-PLAN"); const output = rootPath(root, outputPath, "AB-OUTPUT");
   try { await lstat(output); fail("AB-OUTPUT-EXISTS"); } catch (error) { if (error?.code !== "ENOENT") throw error; }
   await mkdir(output, { recursive: false }); await mkdir(join(output, "artifacts"));
@@ -639,7 +672,10 @@ export async function buildAuditBundle({ repositoryRoot, outputPath, plan, commi
   const readmeBytes = Buffer.from(auditorReadme(baseManifest, commitSplit, outputPath, output), "utf8");
   const manifest = { ...baseManifest, readmeSha256: digest(readmeBytes) };
   const bytes = `${canonicalizeJson(manifest)}\n`; await writeFile(join(output, "manifest.json"), bytes, { encoding: "utf8", flag: "wx", mode: 0o644 }); await writeFile(join(output, "README.md"), readmeBytes, { flag: "wx", mode: 0o644 });
-  return Object.freeze({ schema: "pipeline.audit-bundle-build-receipt.v1", status: "built", bundleId: plan.bundleId, outputPath, manifestSha256: digest(bytes), candidate: plan.candidate, effectivePolicySha256: plan.effectivePolicySha256 });
+  // C75 W: the run audit manifest (the end of this file) is a file beside manifest.json, never a key of it, so the bundle manifest, the README and the receipt of the close keep their bytes.
+  await writeFile(join(output, RUN_AUDIT_MANIFEST_FILE), runAuditManifestForBuild({ plan, output, runFacts }), { flag: "wx", mode: 0o644 });
+  const openItems = testFirstOpenItems(baseManifest, output); // C75 AD: report-only open items of the README's tables; the key is absent when there are none, so the receipt keeps its shape
+  return Object.freeze({ schema: "pipeline.audit-bundle-build-receipt.v1", status: "built", bundleId: plan.bundleId, outputPath, manifestSha256: digest(bytes), candidate: plan.candidate, effectivePolicySha256: plan.effectivePolicySha256, ...(openItems.length === 0 ? {} : { openItems }) });
 }
 
 export function verifyAuditBundleSync({ bundleRoot } = {}) {
@@ -653,6 +689,7 @@ export function verifyAuditBundleSync({ bundleRoot } = {}) {
   if (Object.hasOwn(manifest, "proofs")) { if (proofsManifestShape(manifest.proofs)) findings.push(...proofFindings(root, manifest.proofs)); else findings.push("AB-PROOFS"); }
   if (Object.hasOwn(manifest, "evidenceIndex") && !evidenceIndexShape(manifest.evidenceIndex)) findings.push("AB-EVIDENCE-INDEX");
   findings.push(...followUpFindings(root, manifest));
+  if (!findings.includes("AB-MANIFEST")) findings.push(...runAuditManifestFindings(root, manifest));
   return Object.freeze({ schema: "pipeline.audit-bundle-verification.v1", status: findings.length ? "invalid" : "verified", candidate: manifest.candidate ?? null, findings: Object.freeze(findings) });
 }
 function manifestKeys(manifest, hasReadme) { return ["schema", "bundleId", "candidate", "effectivePolicySha256", "artifacts", ...optionalKeys(manifest), ...(hasReadme ? ["readmeSha256"] : [])]; }
@@ -734,4 +771,124 @@ export async function verifyAuditBundleSignature({ bundleRoot, verify } = {}) {
   const provider = await verify(Object.freeze({ ...record }));
   if (!exact(provider, ["verified"]) || typeof provider.verified !== "boolean") fail("AB-SIGNATURE-VERIFY-PROVIDER");
   return Object.freeze({ schema: "pipeline.audit-bundle-signature-verification.v1", status: provider.verified ? "verified" : "invalid", assurance: provider.verified ? "cryptographic-binding-only" : "none", manifestSha256: record.manifestSha256, signerKeyId: record.signerKeyId });
+}
+
+// ---- C75 W (closest accepted criterion AC-264; Codex greenfield report P1): the versioned, data-minimised audit manifest of one feature run. --------------------------------------------------------------------
+// It lives here, not in a sibling module: this file is a guard-maintenance-window kernel path and the kernel's import closure may only grow by kernel paths. The export to an evidence store and the readback are in
+// lib/run-audit-manifest.mjs, which re-exports this API. The manifest is a pure function of explicit inputs (no clock, no host path, no user name, no transcript or prompt text): the bundle plan and the optional run facts
+// a caller read from the usage ledger (`runSummaryOfAudit(...).run`, never a second transcript reader). Every accepted fact is closed by a pattern below, so nothing free-form can enter. A figure nobody supplied is `null` with a typed reason.
+export const RUN_AUDIT_MANIFEST_SCHEMA = "pipeline.run-audit-manifest.v1"; export const RUN_AUDIT_MANIFEST_FILE = "run-audit-manifest.json";
+export const RUN_AUDIT_PHASES = Object.freeze(["Setup", "Design/Plan", "Implementation", "Verify", "Review", "Close"]);
+const RAM_KINDS = ["plan-approval", "verify", "security", "critic", "acceptance", "push"]; const RAM_ROLES = ["elephant", "goldfish", "critic", "readiness", "unclassified"]; const RAM_TOKENS = ["input", "cacheRead", "cacheWrite", "output"];
+const RAM_TIME = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z$/u; const RAM_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u; const RAM_REASON = /^[A-Za-z][A-Za-z0-9:._-]{0,95}$/u;
+const RAM_RUNNER = /^[a-z][a-z-]{0,31}$/u; const RAM_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,127}$/u; const RAM_PATH = /^(?:artifacts\/[0-9]{3}-[a-z-]+|proofs\/[0-9]{3}-[a-z-]+\.json)$/u;
+const ramObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+const ramCount = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : null);
+// The ledger names the counters input / output / cacheWrite / cacheRead; the manifest orders them in / cache read / cache write / out. All four null reads as no counters.
+function ramTokens(value) { if (!ramObject(value)) return null; const tokens = Object.fromEntries(RAM_TOKENS.map((key) => [key, ramCount(value[key])])); return RAM_TOKENS.some((key) => tokens[key] !== null) ? tokens : null; }
+// The role of an agent type by face value, the rule of usage-ledger-core's roleOfAgentType (copied: the kernel must not load the ledger module for three regular expressions).
+function ramAgentRole(value) { const name = typeof value === "string" ? value.replace(/^pipeline-core:/u, "") : ""; return /^goldfish-[a-z0-9-]+$/u.test(name) ? "goldfish" : name === "critic" ? "critic" : name === "readiness-reviewer" ? "readiness" : "unclassified"; }
+function ramPluginVersion() { try { const version = JSON.parse(readFileSync(new URL("../.claude-plugin/plugin.json", import.meta.url), "utf8")).version; return typeof version === "string" && /^[0-9A-Za-z.+_-]{1,64}$/u.test(version) ? version : null; } catch { return null; } }
+function ramPhase(name, supplied) {
+  const entry = ramObject(supplied) ? supplied : {}; const time = (value) => (typeof value === "string" && RAM_TIME.test(value) ? value : null);
+  const start = time(entry.start); const end = time(entry.end); const netAgentMs = ramCount(entry.netAgentMs);
+  return { phase: name, start, end, netAgentMs, reason: netAgentMs !== null ? null : start === null && end === null ? "phase-timing-not-supplied" : "net-agent-time-not-observed" };
+}
+function ramAssemble({ featureId, candidate, receipts, dispatches, criticRounds, pluginVersion }, facts, refused) {
+  const given = ramObject(facts) ? facts : {}; const ledger = ramObject(given.ledger) && Array.isArray(given.ledger.roles) ? given.ledger : null;
+  const totals = (ledger?.roles ?? []).filter((entry) => ramObject(entry) && RAM_ROLES.includes(entry.role === "main" ? "elephant" : entry.role)).map((entry) => {
+    const sessions = ramCount(entry.sessions) ?? 0; const tokens = ramTokens(entry.tokens);
+    return { role: entry.role === "main" ? "elephant" : entry.role, sessions, tokens, reason: tokens !== null ? null : sessions === 0 ? "no-session-of-this-role" : "tokens-not-in-audit-digest" };
+  }).sort((a, b) => RAM_ROLES.indexOf(a.role) - RAM_ROLES.indexOf(b.role));
+  const fixed = (role, id) => { const total = totals.find((entry) => entry.role === role); return { role, id, model: null, tokens: total?.tokens ?? null, unobserved: total?.tokens ? null : ledger === null ? (refused ? "run-facts-refused" : "ledger-not-supplied") : total?.reason ?? "tokens-not-in-audit-digest" }; };
+  const roles = [fixed("elephant", "main-session"), fixed("readiness", "readiness-reviewer")];
+  for (const dispatch of dispatches) if (ramObject(dispatch) && typeof dispatch.taskId === "string" && RAM_ID.test(dispatch.taskId)) roles.push({ role: ramAgentRole(dispatch.agentType), id: dispatch.taskId, model: { declared: typeof dispatch.model === "string" && RAM_MODEL.test(dispatch.model) ? dispatch.model : null, observed: null }, tokens: null, unobserved: "no-token-counters-in-dispatch-record" });
+  for (const round of criticRounds) if (typeof round === "string" && RAM_ID.test(round)) roles.push({ role: "critic", id: round, model: null, tokens: null, unobserved: "critic-round-model-and-counters-not-in-bundle" });
+  roles.sort((a, b) => RAM_ROLES.indexOf(a.role) - RAM_ROLES.indexOf(b.role) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const runner = typeof given.runner === "string" && RAM_RUNNER.test(given.runner) ? given.runner : null;
+  return {
+    schema: RUN_AUDIT_MANIFEST_SCHEMA, featureId, candidate: { commit: candidate?.commit, tree: candidate?.tree }, runner, runnerReason: runner !== null ? null : refused ? "run-facts-refused" : given.runner === undefined || given.runner === null ? "runner-not-supplied" : "runner-refused",
+    pluginVersion: typeof pluginVersion === "string" ? pluginVersion : null, phases: RUN_AUDIT_PHASES.map((name) => ramPhase(name, ramObject(given.phases) ? given.phases[name] : undefined)), roles,
+    ledger: ledger === null ? null : { completeness: ledger.completeness === "complete" ? "complete" : "partial", incompleteReasons: (Array.isArray(ledger.incompleteReasons) ? ledger.incompleteReasons.filter((reason) => typeof reason === "string" && RAM_REASON.test(reason)) : []).sort(), sessionTotals: totals },
+    receipts: receipts.filter((entry) => ramObject(entry) && RAM_KINDS.includes(entry.kind) && RAM_PATH.test(entry.path) && SHA.test(entry.sha256)).map(({ kind, path, sha256 }) => ({ kind, path, sha256 })).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)),
+  };
+}
+const ramWithDigest = (value) => ({ ...value, manifestSha256: canonicalSha256(value) });
+const RAM_BASE_KEYS = ["schema", "featureId", "candidate", "runner", "runnerReason", "pluginVersion", "phases", "roles", "ledger", "receipts", "manifestSha256"];
+const ramKeys = (value) => (ramObject(value) ? [...RAM_BASE_KEYS, ...["revision", "publication"].filter((key) => Object.hasOwn(value, key))] : RAM_BASE_KEYS);
+const ramPublicationOk = (value) => exact(value, ["commit", "status", "recordedAt"]) && OID.test(value.commit ?? "") && value.status === "confirmed" && typeof value.recordedAt === "string" && RAM_TIME.test(value.recordedAt);
+const ramReceiptOk = (entry) => ramObject(entry) && RAM_KINDS.includes(entry.kind) && typeof entry.path === "string" && RAM_PATH.test(entry.path) && typeof entry.sha256 === "string" && SHA.test(entry.sha256);
+/**
+ * C75 AD (PO tile 2026-12-03, A8): the next revision of a run manifest after the push. The first build's facts stay; `receipts` are added by path (a path the manifest already lists is replaced), `publication` is the push fact
+ * `{ commit, status: "confirmed", recordedAt }` (dropped when it does not hold), `revision` the counter from 2, and the self-digest is recomputed. Null when the result would not validate: it never returns what its own verifier rejects.
+ */
+export function reviseRunAuditManifest(manifest, { revision, receipts = [], publication = null } = {}) {
+  if (!ramObject(manifest) || !Number.isSafeInteger(revision) || revision < 2) return null;
+  const { manifestSha256: _digest, revision: _revision, publication: _publication, receipts: listed, ...rest } = manifest;
+  const merged = new Map(); for (const entry of [...(Array.isArray(listed) ? listed : []), ...(Array.isArray(receipts) ? receipts : [])]) if (ramReceiptOk(entry)) merged.set(entry.path, { kind: entry.kind, path: entry.path, sha256: entry.sha256 });
+  const value = ramWithDigest({ ...rest, revision, ...(ramPublicationOk(publication) ? { publication: { commit: publication.commit, status: publication.status, recordedAt: publication.recordedAt } } : {}), receipts: [...merged.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)) });
+  return validateRunAuditManifest(value).ok ? value : null;
+}
+/**
+ * The manifest of one run. `receipts`: [{ kind, path, sha256 }]; `dispatches`: [{ taskId, agentType, model }]; `criticRounds`: [packet id]; `runFacts`: { runner, phases: { <phase>: { start, end, netAgentMs } }, ledger: <usage-ledger run> }.
+ * It never returns a manifest its own verifier rejects: when the one built from the facts does not validate, the facts are dropped and the reasons say so (`run-facts-refused`).
+ */
+export function buildRunAuditManifest({ featureId, candidate, receipts = [], dispatches = [], criticRounds = [], runFacts = null, pluginVersion = null } = {}) {
+  const input = { featureId, candidate, receipts, dispatches, criticRounds, pluginVersion }; const full = ramWithDigest(ramAssemble(input, runFacts, false));
+  return runFacts === null || validateRunAuditManifest(full).ok ? full : ramWithDigest(ramAssemble(input, null, true));
+}
+export const runAuditManifestBytes = (manifest) => Buffer.from(`${canonicalizeJson(manifest)}\n`, "utf8");
+/** { ok, findings } for a parsed manifest: exact shape, the own digest, and no private absolute path. Machine-independent (nothing here depends on who runs it). */
+export function validateRunAuditManifest(value) {
+  const tokensOk = (tokens) => exact(tokens, RAM_TOKENS) && RAM_TOKENS.every((key) => tokens[key] === null || ramCount(tokens[key]) !== null);
+  const roleOk = (role) => exact(role, ["role", "id", "model", "tokens", "unobserved"]) && RAM_ROLES.includes(role.role) && typeof role.id === "string" && RAM_ID.test(role.id)
+    && (role.model === null || (exact(role.model, ["declared", "observed"]) && [role.model.declared, role.model.observed].every((name) => name === null || (typeof name === "string" && RAM_MODEL.test(name)))))
+    && (role.tokens === null || tokensOk(role.tokens)) && (role.unobserved === null ? role.tokens !== null : typeof role.unobserved === "string" && RAM_REASON.test(role.unobserved));
+  const ledgerOk = (ledger) => ledger === null || (exact(ledger, ["completeness", "incompleteReasons", "sessionTotals"]) && ["complete", "partial"].includes(ledger.completeness) && Array.isArray(ledger.incompleteReasons) && ledger.incompleteReasons.every((reason) => RAM_REASON.test(reason))
+    && Array.isArray(ledger.sessionTotals) && ledger.sessionTotals.every((entry) => exact(entry, ["role", "sessions", "tokens", "reason"]) && RAM_ROLES.includes(entry.role) && ramCount(entry.sessions) !== null && (entry.tokens === null || tokensOk(entry.tokens)) && (entry.reason === null || RAM_REASON.test(entry.reason))));
+  const phasesOk = (phases) => Array.isArray(phases) && phases.length === RUN_AUDIT_PHASES.length && phases.every((entry, index) => exact(entry, ["phase", "start", "end", "netAgentMs", "reason"]) && entry.phase === RUN_AUDIT_PHASES[index]
+    && [entry.start, entry.end].every((time) => time === null || (typeof time === "string" && RAM_TIME.test(time))) && (entry.netAgentMs === null || ramCount(entry.netAgentMs) !== null) && (entry.reason === null ? entry.netAgentMs !== null : RAM_REASON.test(entry.reason)));
+  const findings = [];
+  // C75 AD (A8): `revision` (an integer from 2; the first build carries no key) and `publication` (the push fact of a revision) are optional keys, so every existing manifest keeps its shape and bytes.
+  const revisionOk = !ramObject(value) || !Object.hasOwn(value, "revision") || (Number.isSafeInteger(value.revision) && value.revision >= 2);
+  const publicationOk = !ramObject(value) || !Object.hasOwn(value, "publication") || (Object.hasOwn(value, "revision") && ramPublicationOk(value.publication));
+  if (!exact(value, ramKeys(value)) || !revisionOk || !publicationOk || value.schema !== RUN_AUDIT_MANIFEST_SCHEMA || typeof value.featureId !== "string" || !BUNDLE_ID.test(value.featureId)
+    || !exact(value.candidate, ["commit", "tree"]) || !OID.test(value.candidate.commit ?? "") || !OID.test(value.candidate.tree ?? "") || (value.runner !== null && !RAM_RUNNER.test(value.runner ?? "")) || (value.runner === null) !== (value.runnerReason !== null) || (value.runnerReason !== null && !RAM_REASON.test(value.runnerReason))
+    || !phasesOk(value.phases) || !Array.isArray(value.roles) || !value.roles.every(roleOk) || !ledgerOk(value.ledger) || !Array.isArray(value.receipts)
+    || !value.receipts.every((entry) => exact(entry, ["kind", "path", "sha256"]) && RAM_KINDS.includes(entry.kind) && RAM_PATH.test(entry.path) && SHA.test(entry.sha256))) findings.push("shape");
+  else {
+    const { manifestSha256, ...rest } = value;
+    try { if (manifestSha256 !== canonicalSha256(rest)) findings.push("digest"); denyPrivateAbsolutePaths(value, "manifest"); } catch (error) { findings.push(error?.code === "record-private-path" ? "private-path" : "digest"); }
+  }
+  return { ok: findings.length === 0, findings };
+}
+/** The parsed manifest of exactly these bytes (canonical form, valid, own digest holds), or null. */
+export function parseRunAuditManifest(bytes) { try { const value = parseStrictJson(bytes); return validateRunAuditManifest(value).ok && Buffer.compare(runAuditManifestBytes(value), Buffer.from(bytes)) === 0 ? value : null; } catch { return null; } }
+// The receipts a bundle plan carried, by their path IN the bundle and their digest (never the repository source path: evidence/verify-latest.json and scratch/ requests change or vanish later).
+const RAM_ITEM_KIND = { "verify-record": "verify", "verify-latest": "verify", "security-scan": "security", "security-record": "security", "critic-report": "critic", "critic-addendum": "critic", "critic-released-rounds": "critic", "approval-trace": "acceptance", "approval-record": "acceptance", "approval-request": "acceptance" };
+const ramProofKind = (kind) => (kind === "plan-approval" ? "plan-approval" : kind === "push" || kind === "release" ? "push" : "acceptance");
+export function receiptsOfBundlePlan(plan) {
+  const byPath = new Map(); const digests = new Map((plan.artifacts ?? []).map((entry) => [entry.bundlePath, entry.sha256]));
+  for (const item of plan.evidence?.items ?? []) {
+    const [base, suffix] = item.item.split(":"); const kind = base === "approval-proofs" ? ramProofKind(suffix) : RAM_ITEM_KIND[base];
+    if (item.status === "carried" && kind !== undefined && digests.has(item.bundlePath)) byPath.set(item.bundlePath, { kind, path: item.bundlePath, sha256: digests.get(item.bundlePath) });
+  }
+  for (const entry of plan.proofs ?? []) byPath.set(entry.bundlePath, { kind: ramProofKind(entry.kind), path: entry.bundlePath, sha256: entry.sha256 });
+  return [...byPath.values()];
+}
+// The bytes the bundle step writes. Total, so a fault here never leaves a half-built bundle behind (the directory is create-only): the bundle's copied dispatch projection gives the dispatch ids and declared models.
+function runAuditManifestForBuild({ plan, output, runFacts }) {
+  const base = { featureId: plan.bundleId, candidate: plan.candidate, pluginVersion: ramPluginVersion(), runFacts };
+  try {
+    const projection = plan.evidence?.items?.find((item) => item.item === "dispatch-projection" && item.status === "carried"); let dispatches = [];
+    try { dispatches = parseStrictJson(readFileSync(join(output, projection.bundlePath))).dispatches.map((entry) => ({ taskId: entry.taskId, agentType: entry.record?.agentType, model: entry.record?.model })); } catch { dispatches = []; }
+    return runAuditManifestBytes(buildRunAuditManifest({ ...base, receipts: receiptsOfBundlePlan(plan), dispatches, criticRounds: (plan.evidence?.items ?? []).filter((item) => item.item.startsWith("critic-report:")).map((item) => item.item.slice("critic-report:".length)) }));
+  } catch { return runAuditManifestBytes(buildRunAuditManifest({ ...base, runFacts: null })); }
+}
+/** Findings for the verifier: none when the bundle carries no run manifest (older bundles); otherwise the manifest must hold, belong to this bundle and list the bytes the bundle holds. */
+function runAuditManifestFindings(bundleRoot, bundleManifest) {
+  let bytes; try { bytes = readFileSync(join(bundleRoot, RUN_AUDIT_MANIFEST_FILE)); } catch (error) { return error?.code === "ENOENT" ? [] : ["AB-RUN-MANIFEST"]; }
+  const manifest = parseRunAuditManifest(bytes);
+  if (manifest === null || manifest.featureId !== bundleManifest.bundleId || manifest.candidate.commit !== bundleManifest.candidate?.commit || manifest.candidate.tree !== bundleManifest.candidate?.tree) return ["AB-RUN-MANIFEST"];
+  return manifest.receipts.filter((receipt) => { try { return digest(readFileSync(join(bundleRoot, receipt.path))) !== receipt.sha256; } catch { return true; } }).map((receipt) => `AB-RUN-MANIFEST-RECEIPT ${receipt.path}`);
 }

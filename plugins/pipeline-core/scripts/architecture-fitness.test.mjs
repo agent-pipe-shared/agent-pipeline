@@ -109,6 +109,8 @@ describe("C68-D8 A13 the fitness check passes with the two history-bound classes
       const missingMap = run();
       assert.notEqual(missingMap.status, 0, "a measured failure (no navigation map) keeps its non-zero exit");
       assert.match(missingMap.stderr, /FAILED/u);
+      // C75 L2 R-15: the plain and the --json forms keep a measured failure non-zero too.
+      assert.notEqual(spawnSync(process.execPath, [script, "--json", "--root", rootDir], { encoding: "utf8", timeout: 60000 }).status, 0, "--json keeps a measured failure non-zero");
       for (const target of [...initialGreenfieldMapTargets("fresh"), initialGreenfieldAgentEntryTarget("fresh")]) {
         fs.mkdirSync(path.dirname(path.join(rootDir, target.path)), { recursive: true });
         fs.writeFileSync(path.join(rootDir, target.path), target.bytes);
@@ -117,6 +119,14 @@ describe("C68-D8 A13 the fitness check passes with the two history-bound classes
       const text = `${greenfield.stdout}${greenfield.stderr}`;
       assert.equal(greenfield.status, 0, text);
       assert.match(greenfield.stdout, /pass-with-unavailable/u, text);
+      // C75 L2 R-15 (AGY report): in a greenfield classes 9 and 10 have no history to measure, so they read not-applicable (with the reason) and no form exits 1 for it.
+      assert.match(greenfield.stdout, /not-applicable/u, text);
+      const plain = spawnSync(process.execPath, [script, "--root", rootDir], { encoding: "utf8", timeout: 60000 });
+      assert.equal(plain.status, 0, `${plain.stdout}${plain.stderr}`);
+      assert.match(plain.stdout, /profile-drift: not-applicable \(/u, plain.stdout);
+      assert.match(plain.stdout, /calibrated-friction-thresholds: not-applicable \(/u, plain.stdout);
+      const asJson = spawnSync(process.execPath, [script, "--json", "--root", rootDir], { encoding: "utf8", timeout: 60000 });
+      assert.equal(asJson.status, 0, `${asJson.stdout}${asJson.stderr}`);
     } finally { fs.rmSync(rootDir, { recursive: true, force: true }); }
   });
 });
@@ -350,6 +360,32 @@ describe("architecture-fitness evaluator & ratchet store (WP-D3, Issue #106, AC-
       const mixed = evaluateModuleIdentityOwnership({ rootDir: REPO_ROOT, inventory: declared, candidatePaths: [...records, "unregistered-root/mystery.js", "specs/f/plan.json"] });
       assert.equal(mixed.outcome, OUTCOME_FINDING);
       assert.deepEqual(mixed.violations.map((v) => v.target), ["unregistered-root/mystery.js", "specs/f/plan.json"]);
+      // C75 O1 T-AG8 (PO tile; QG-04: the plan.json pin above stays, because the Pipeline has no writer of specs/<f>/plan.json): a specs/ file a Pipeline writer produces
+      // (the Critic review unit under design/, written by lib/feature-package-registration-support.mjs) is Pipeline-owned; a hand-written spec file or a look-alike stays counted.
+      const written = evaluateModuleIdentityOwnership({ rootDir: REPO_ROOT, inventory: declared, candidatePaths: ["specs/f/design/critic-review-unit.json", "src/a.js"] });
+      assert.equal(written.outcome, OUTCOME_PASS, JSON.stringify(written.violations));
+      assert.deepEqual(written.evidence.candidatePaths, ["src/a.js"]);
+      const counted = ["specs/f/notes.json", "specs/f/design/other.json", "specs/f/design/x/critic-review-unit.json", "specs/design/critic-review-unit.json"];
+      const handWritten = evaluateModuleIdentityOwnership({ rootDir: REPO_ROOT, inventory: declared, candidatePaths: ["specs/f/design/critic-review-unit.json", ...counted] });
+      assert.equal(handWritten.outcome, OUTCOME_FINDING);
+      assert.deepEqual(handWritten.violations.map((v) => v.target), counted);
+      // C75 N2 T-AG8: the design review receipts scripts/design-review-receipt.mjs writes (any name the caller chose under specs/<feature>/, recognised by the schema the writer stamps) are
+      // Pipeline-owned too; lifecycle.json is already a record-only path; threat-model.json has no Pipeline writer and stays counted, like a hand-written .json with another schema.
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "fitness-receipts-"));
+      try {
+        fs.mkdirSync(path.join(root, "specs", "f", "review"), { recursive: true });
+        fs.writeFileSync(path.join(root, "specs", "f", "review", "round-1-receipt.json"), JSON.stringify({ schema: "pipeline.design-review-receipt.v1", featureId: "f" }));
+        fs.writeFileSync(path.join(root, "specs", "f", "review", "hand.json"), JSON.stringify({ schema: "other.v1" }));
+        fs.writeFileSync(path.join(root, "specs", "f", "threat-model.json"), JSON.stringify({ schema: "pipeline.design-review-receipt.v1x" }));
+        fs.writeFileSync(path.join(root, "specs", "f", "broken.json"), "{ not json");
+        const receipts = evaluateModuleIdentityOwnership({ rootDir: root, inventory: declared, candidatePaths: ["specs/f/review/round-1-receipt.json", "specs/f/lifecycle.json", "src/a.js"] });
+        assert.equal(receipts.outcome, OUTCOME_PASS, JSON.stringify(receipts.violations));
+        assert.deepEqual(receipts.evidence.candidatePaths, ["src/a.js"]);
+        const stays = ["specs/f/review/hand.json", "specs/f/threat-model.json", "specs/f/broken.json", "specs/f/missing.json"];
+        const notReceipts = evaluateModuleIdentityOwnership({ rootDir: root, inventory: declared, candidatePaths: stays });
+        assert.equal(notReceipts.outcome, OUTCOME_FINDING);
+        assert.deepEqual(notReceipts.violations.map((v) => v.target), stays);
+      } finally { fs.rmSync(root, { recursive: true, force: true }); }
     });
 
     it("Class 1: the Pipeline's own configuration files (pipeline.user.yaml, pipeline.yaml, project/<file>.json|yaml) are no unowned finding; product source beside them still is (C73 G6 AG8)", () => {

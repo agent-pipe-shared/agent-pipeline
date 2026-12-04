@@ -1,0 +1,45 @@
+{
+  "id": "C75-T-THE-GUIDANCE-NAMES-THE-SERIAL-DEPTH-APPROVAL-AND-THE-DERIVED-DELIVERY-IS-PROVEN-END-TO-END",
+  "wave": "c75",
+  "slug": "t-the-guidance-names-the-serial-depth-approval-and-the-derived-delivery-is-proven-end-to-end",
+  "title": "C75 T (T-D1 follow-up): every guidance reference names approve-serial-depth instead of --max-serial-depth, MSP12 pins the new command, the agent obligations list the verb and NGHSZ01 proves the derived delivery label",
+  "goal": "PO tile T-D1 (2026-12-02): a serial depth over the cap is approved in chat, bound to plan and depth. C75 N1 built `slice-queue.mjs approve-serial-depth --plan-sha256 <digest> --depth <n> --po-confirmed-in-chat` and rewrote references/design-course.md (lines ~231-233: `--max-serial-depth` alone lifts nothing). See specs/sprint-alfred-epic/evidence/held-patches/c75-n1-a-serial-depth-over-the-cap-is-approved-in-chat-and-the-queue-names-derived-delivery.notes.md.\n\nOpen now on the chain clone:\n1. plugins/pipeline-core/skills/pipeline-start/references/happy-path.md line 87 and references/implementation-continuation.md line 19 still say the cap is raised with `--max-serial-depth <n>`. Rewrite both to the approve-serial-depth route, in the same words design-course.md uses (the cap stays 3, a real provider-before-consumer order, the PO confirms in chat, the approval binds plan and depth).\n2. plugins/pipeline-core/lib/module-slice-proposal.test.mjs MSP12 is red: it asserts all three references contain `--max-serial-depth <n>`; design-course.md no longer does. Restate MSP12 under QG-04 with T-D1 named so all three must name `approve-serial-depth` (keep its other assertions: same file one slice, serialDepth, cap is 3, provider-before-consumer). Keep the case id; adjust the title.\n3. templates/prompts/agent-obligations.md section 10 (the slice-queue synopsis) does not list the approve-serial-depth verb. It is generated: find its generator (rg for the file name under scripts/ and plugins/pipeline-core/scripts/) and regenerate it; never hand-edit a generated block. If a vendored copy of agent-obligations exists in the plugin, regenerate it too.\n4. plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs NGHSZ01: add one assertion on summary.delivery that the derived label (\"delivered (derived from commits)\") reaches the summary end to end. If NGHSZ01 does not build a state where delivery is derived, name that in the notes and add the assertion where the derived path is built.\n\nThen run the suites named in the DoD plus any suite that pins those reference texts (rg for 'max-serial-depth' in *.test.mjs).",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-t",
+  "base": "38e97fbc3bd1fe1e383da476e703b5167c3d0506",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implementor tier: two reference lines, one restated case, a regenerated block and one assertion, all specified",
+  "write": [
+    "plugins/pipeline-core/skills/pipeline-start/references/happy-path.md",
+    "plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md",
+    "plugins/pipeline-core/lib/module-slice-proposal.test.mjs",
+    "templates/prompts/agent-obligations.md (regenerated only)",
+    "the vendored plugin copy of agent-obligations.md, if one exists (regenerated only)",
+    "plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs",
+    "any *.test.mjs that pins the old --max-serial-depth reference text (restated under QG-04)"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c75-n1-a-serial-depth-over-the-cap-is-approved-in-chat-and-the-queue-names-derived-delivery.notes.md (read only)",
+    "plugins/pipeline-core/skills/pipeline-start/references/design-course.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the C75 chain and all C75 packages A-S.",
+    "No other dispatch runs at the same time.",
+    "No production code file is yours.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with a timeout up to 600000 ms; never edit while a suite runs.",
+    "Do not add case ids; restate in place.",
+    "The held patch is saved against the clone base with save-patch; its check test applies it to the repository root."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-t plugins/pipeline-core/lib/module-slice-proposal.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-t plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never hand-edit a generated block; never keep --max-serial-depth as the documented route to raise the cap."
+  ],
+  "stops": [
+    "The agent-obligations generator is missing or refuses: name it in the notes, deliver the rest and hand back outcome succeeded."
+  ],
+  "budgetRationale": "two doc lines, one restated case, one regeneration, one assertion",
+  "estimatedToolCalls": 70
+}

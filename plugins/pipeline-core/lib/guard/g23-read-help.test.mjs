@@ -391,5 +391,29 @@ test("C73 S2: every plugin script answers --help or is refused with the one admi
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-if (cases.length !== 11) throw new Error("G23 read/help case count drift");
+// C75 Z (AC-264 closest, Spec unchanged; Codex report #268): four probe scripts the Pipeline prints for an agent to run had no help of their own, so asking one for its usage either
+// started its main (and answered a typed refusal or a JSON route) or was refused by the guard. One case per script: `--help` and `-h` alone print the usage and exit 0, write nothing,
+// the script is on the answering list with both flags, and an extra argument is not admitted. Appended last so the positional case ids keep their meaning (G23C012..G23C015).
+for (const name of ["browser-evidence-preflight", "codex-critic-launch-route", "codex-sandbox-preflight", "design-size-budget"]) {
+  test(`C75 Z: ${name} answers both help flags with its usage and is on the answering list only`, () => {
+    mkdirSync(fixtureBase, { recursive: true });
+    const scriptsDir = fileURLToPath(new URL("../../scripts/", import.meta.url));
+    const root = mkdtempSync(join(fixtureBase, "g23-help-c75z-"));
+    try {
+      const file = `${name}.mjs`;
+      assert.deepEqual(SCRIPTS_ANSWERING_HELP.get(file), ["--help", "-h"], `${file} is listed with both help flags`);
+      assert.equal(SCRIPTS_PRINTING_USAGE_ON_HELP.has(file), false, `${file} is on one list only`);
+      for (const flag of ["--help", "-h"]) {
+        assert.equal(isSanctionedLifecycleCommand(`node ${join(scriptsDir, file)} ${flag}`, root), true, `${file} ${flag} admitted`);
+        const child = askHelp(join(scriptsDir, file), flag, root);
+        assert.equal(child.status, 0, `${file} ${flag}: ${child.stderr}`);
+        assert.match(child.stdout, new RegExp(`^usage: ${name}\\.mjs `, "u"), `${file} ${flag} prints its usage only`);
+        assert.deepEqual(child.left, [], `${file} ${flag} writes nothing`);
+      }
+      assert.equal(isSanctionedLifecycleCommand(`node ${join(scriptsDir, file)} --help --root x`, root), false, `${file} extra argument`);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+}
+
+if (cases.length !== 15) throw new Error("G23 read/help case count drift");
 registerTestCaseCompletion({ cases, fd: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD ?? "3"), maxBytes: 65536 });

@@ -1,0 +1,43 @@
+{
+  "id": "C75-F-MATERIALIZATION-AND-CRITIC-RECORDS-COMMIT-THROUGH-THE-PIPELINE-OWNED-ROUTE",
+  "wave": "c75",
+  "slug": "f-materialization-and-critic-records-commit-through-the-pipeline-owned-route",
+  "title": "C75 F (R-8, R-9): the materialize-architecture output and the Critic lineage and evidence files are committed through the pipeline-owned commit route instead of tripping the stage-0 bound or CPO-FOREIGN-CHANGES",
+  "goal": "Report items R-8 and R-9 (specs/sprint-alfred-epic/plans/c75/intake.md, section I rows R-8 and R-9, and the paragraph 'PO tiles 2026-12-02 on section I').\n\nR-8: on all three runners the agent hit `GIT-03-STAGE0-EXCEEDS-BOUND` (Codex: `GUARD-EL01-STAGE0-EXCEEDED`) when it committed the output of the materialize-architecture step by hand (more than three planned files). GW-6 (in your clone) fixed only the repair text. PO decision: the materialization commits its own output through the pipeline-owned commit route (scripts/commit-pipeline-owned.mjs); the stage-0 bound for hand commits stays as it is. Find where the materialization writes its files (grep `materialize-architecture`: scripts/architecture-adoption.mjs and the lib it calls) and either commit them in the same step through the pipeline-owned route or make the step's result print the exact `commit-pipeline-owned.mjs` command that covers exactly those files, whichever the existing route supports without a new authority; state the choice in the notes.\n\nR-9: `commit-pipeline-owned.mjs` refused `CPO-FOREIGN-CHANGES` for Critic lineage and evidence files written by the Pipeline's own Critic round. Verify which paths those were (the Critic round writers: lineage, verdict, evidence under the feature's evidence folder) and admit exactly the Pipeline-written Critic files as pipeline-owned; a path the Pipeline did not write stays foreign.\n\nRED first for each item.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-f",
+  "base": "982f08ce1ceb598ba9508447131e0ee3c15194f9",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implementor tier: a clearly briefed route change over one commit script and its owned-path list",
+  "write": [
+    "plugins/pipeline-core/scripts/commit-pipeline-owned.mjs",
+    "plugins/pipeline-core/scripts/commit-pipeline-owned.test.mjs",
+    "plugins/pipeline-core/scripts/architecture-adoption.mjs",
+    "plugins/pipeline-core/scripts/architecture-adoption.test.mjs",
+    "plugins/pipeline-core/lib/architecture-adoption-state.mjs",
+    "plugins/pipeline-core/lib/stage0-commit-footprint.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c75/intake.md (read only: rows GW-6, R-8, R-9 and the paragraph 'PO tiles 2026-12-02 on section I')"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the C75 chain and the first C75 work packages.",
+    "Other dispatches run at the same time in their own clones; scripts/pipeline-state-*.mjs, lib/guard/*, hooks/* and the Critic round and merge files belong to them: do not edit those files.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> <file> --private-tmp`, one suite at a time.",
+    "Every production file stays at or below 1000 lines.",
+    "A suite whose case list grows needs its case-completion row; prefer adding assertions to existing cases, and report any new case id in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-f plugins/pipeline-core/scripts/commit-pipeline-owned.test.mjs --private-tmp",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-f plugins/pipeline-core/scripts/architecture-adoption.test.mjs --private-tmp"
+  ],
+  "forbidden": [
+    "Never raise or bypass the stage-0 bound for hand commits, and never admit a path as pipeline-owned that the Pipeline did not write."
+  ],
+  "stops": [
+    "The change needs a pipeline-state, guard or hook file: deliver the rest, name the file, line and change in the notes and hand back outcome succeeded."
+  ],
+  "budgetRationale": "one commit route for one step plus one owned-path class",
+  "estimatedToolCalls": 90
+}

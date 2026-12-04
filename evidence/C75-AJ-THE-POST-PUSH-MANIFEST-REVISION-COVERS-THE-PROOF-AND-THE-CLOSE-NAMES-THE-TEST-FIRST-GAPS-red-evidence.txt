@@ -1,0 +1,25 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-aj --test-timeout=120000 plugins/pipeline-core/lib/feature-close-audit-executor.test.mjs --private-tmp --private-home
+label: c75-aj-red-executor
+exitCode: 0
+head: 71289e694fed9d8e6a3217f452166134f18dc049
+tree: e0663a7516946964c8c886bf917f9b8cd79c3a95
+dirty: false
+--- stdout ---
+✖ C75 AJ the close names the build receipt's open items next to the receipt, keeps them for a replay, and a build without any adds no key (80.631412ms)
+✖ failing tests:
+✖ C75 AJ the close names the build receipt's open items next to the receipt, keeps them for a replay, and a build without any adds no key (80.631412ms)
+  AssertionError [ERR_ASSERTION]: the close result carries the receipt's open item
+  + actual - expected
+  + undefined
+  - [
+  -   'TEST-FIRST-NO-REASON d1: no RED and no reason recorded (report-only, never a gate); repair: record a no-RED reason in the dispatch record, or attach its RED evidence'
+  - ]
+    actual: undefined,
+    expected: [ 'TEST-FIRST-NO-REASON d1: no RED and no reason recorded (report-only, never a gate); repair: record a no-RED reason in the dispatch record, or attach its RED evidence' ],
+ℹ tests 9
+ℹ pass 8
+ℹ fail 1
+ℹ skipped 0
+exit 1
+
+--- stderr ---

@@ -329,6 +329,24 @@ async function dispatchBody(callInput, { env, cwd, onExit, signal }) {
     }
   }
 
+  // C75 L1 (T-B27): an Antigravity envelope carries `plugin-view: <12 hex>` (lib/critic-briefing-build.mjs), the plugin view the briefing was built against.
+  // A different installed view is refused, naming the refresh and the rebuild; no row (another runner, an older briefing) or an unreadable snapshot is admitted.
+  {
+    const pluginRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
+    let installedView;
+    for (const dispatch of dispatches) {
+      if (dispatch.transport !== "antigravity") continue;
+      const briefed = /^plugin-view: ([a-f0-9]{12})[ \t]*$/mu.exec(dispatch.prompt)?.[1];
+      if (briefed === undefined) continue;
+      if (installedView === undefined) {
+        try { installedView = (await import("../lib/public-core-observation.mjs")).snapshotPhysicalPluginRoot(pluginRoot)?.contentSha256 ?? null; } catch { installedView = null; }
+      }
+      if (typeof installedView !== "string" || installedView.startsWith(briefed)) continue;
+      err(`BLOCKED (guard-dispatch): DISPATCH-PLUGIN-VIEW-STALE: the briefing was built against plugin view ${briefed}, but the installed plugin view is ${installedView.slice(0, 12)}, so the dispatch would run on a different plugin than the briefing was built for. Nothing was dispatched. Repair: refresh the installed plugin with \`node "${join(pluginRoot, "install-agy.mjs")}" --refresh\` (a fresh executing session is required afterwards), run \`node "${join(pluginRoot, "scripts", "pipeline-start-preflight.mjs")}"\` there, rebuild the briefing with \`prepare-dispatch.mjs critic\` (or \`goldfish\`) and dispatch the rebuilt text.\n`);
+      exit(2);
+    }
+  }
+
   const codexV2Marker = "<!-- pipeline-native-goldfish-host-commit:v2";
   const itemV3Marker = "<!-- pipeline-native-goldfish-host-commit:v3";
   const markedV2 = dispatches.filter((dispatch) => dispatch.prompt.includes(codexV2Marker) || input?.tool_name === "spawn_agent" && dispatch.prompt.includes(itemV3Marker));

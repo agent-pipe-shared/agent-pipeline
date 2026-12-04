@@ -6,7 +6,8 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
-import { stdin, stdout } from "node:process";
+import { stdout } from "node:process";
+import { isatty } from "node:tty";
 import { readModelRoleApprovedPolicy } from "../lib/model-role-approved-policy.mjs";
 import { resolveModelRoleHostSessionIdentity } from "../lib/model-role-host-identity.mjs";
 import { collectModelRoleHostObservations } from "../lib/model-role-host-observations.mjs";
@@ -27,10 +28,25 @@ const AGY_HOOK_WINDOW_MS = 30 * 60 * 1000;
 const fail = (code) => ({ ok: false, code, status: "unavailable" });
 // C73 S5b: a repository whose first commit does not exist yet is not "git is missing"; it needs its own sentence.
 const NO_COMMIT_CODE = "MODEL-ROLE-BOOTSTRAP-NO-COMMIT-YET";
-const NO_COMMIT_NOTICE = "This repository has no commit yet: run this again after the first commit; nothing is degraded meanwhile (the existing V3 routing stays authoritative).";
+const NO_COMMIT_NOTICE = "This repository has no commit yet: the model-role bootstrap runs once the first commit exists (run this again after the first commit); this is a deferred state, not a failure, and nothing is degraded meanwhile (the existing V3 routing stays authoritative).";
+// C75 R-21 / GW-4: a read-only file system (a sandboxed Codex run) is repaired by running the same command escalated, never by waiting.
+const EROFS_NOTICE = "The file system refused a write (EROFS, read-only): rerun the same command escalated (outside the sandbox), which the onboarding consent covers; nothing was recorded and the existing V3 routing stays authoritative.";
+export function modelRoleBootstrapFailureFromError(error) {
+  const erofs = error?.code === "EROFS" || /\bEROFS\b/u.test(String(error?.message ?? ""));
+  return erofs ? { ...fail("MODEL-ROLE-BOOTSTRAP-UNAVAILABLE"), cause: "EROFS", notice: EROFS_NOTICE } : fail("MODEL-ROLE-BOOTSTRAP-UNAVAILABLE");
+}
+/** C75 R-5: without a TTY nothing is read from stdin: no prompt is built and the answer is empty, so the digest check fails typed instead of waiting. */
+export function createModelRoleBootstrapQuestion({ interactive, input, output, createPrompt = createInterface } = {}) {
+  if (interactive !== true) return async () => "";
+  return async (text) => {
+    const prompt = createPrompt({ input, output });
+    try { return await prompt.question(text); } finally { prompt.close(); }
+  };
+}
 const NO_COMMIT_FAMILY_NOTICE = "This repository has no commit yet: run this again after the first commit; the model-family bootstrap cannot be prepared before it.";
 const gitStateFailure = (error, { family }) => (error?.code === NO_COMMIT_CODE
-  ? { ...fail(NO_COMMIT_CODE), notice: family ? NO_COMMIT_FAMILY_NOTICE : NO_COMMIT_NOTICE }
+  ? (family ? { ...fail(NO_COMMIT_CODE), notice: NO_COMMIT_FAMILY_NOTICE }
+    : { ok: false, code: NO_COMMIT_CODE, status: "deferred", deferred: true, notice: NO_COMMIT_NOTICE })
   : fail("MODEL-ROLE-BOOTSTRAP-GIT-UNAVAILABLE"));
 /** Optional model-role admission cannot turn an otherwise-ready V3 lifecycle partial. A missing signed policy is expected where routes live in pipeline.user.yaml: it is information, and still exits 0. */
 export function modelRoleBootstrapCliResult(result) {
@@ -359,20 +375,16 @@ async function main() {
       return;
     }
   }
-  const interactive = stdin.isTTY && stdout.isTTY;
+  // C75 R-5: the TTY check uses the file descriptors, so a non-TTY run (a pipe held open by the host) never touches or waits on stdin.
+  const interactive = isatty(0) && isatty(1);
   let result;
   try {
     result = await runModelRoleBootstrapTransport({ rootDir: args[1], runner: args[3],
       hostHookSessionId: transferred ? args[5] : null, interactive,
       write: (text) => process.stderr.write(text),
-      question: async (text) => {
-        const prompt = createInterface({ input: stdin, output: stdout });
-        try {
-          return await prompt.question(text);
-        } finally { prompt.close(); }
-      } });
-  } catch {
-    result = fail("MODEL-ROLE-BOOTSTRAP-UNAVAILABLE");
+      question: createModelRoleBootstrapQuestion({ interactive, input: interactive ? process.stdin : undefined, output: stdout }) });
+  } catch (error) {
+    result = modelRoleBootstrapFailureFromError(error);
   }
   const diagnostic = modelRoleBootstrapCliResult(result);
   stdout.write(`${JSON.stringify(diagnostic)}\n`);

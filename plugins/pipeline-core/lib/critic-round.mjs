@@ -200,17 +200,18 @@ function noRecordMessage(round, root, folder) {
 }
 
 /**
- * C72 W2-K1 (CGB-CONFLICT): the typed release of a round's own stuck packet, the same mode that recovers it: ONLY a packet that holds no usable Critic output (no Source return, no child return, no capture)
- * is released, so the recovery of an existing output always wins over throwing the round away. Never throws. @returns {{ ok: true, status: string } | { ok: false, code: string, message: string }}
+ * C72 W2-K1 (CGB-CONFLICT): the typed release of a round's own stuck packet. C75-B R-1: it releases a packet that already holds Critic output (Source returns, child returns, captures) too; the outputs are parked with
+ * the packet as evidence and counted in `keptOutputs`. The plain close without the release option still recovers an output. Never throws. @returns {{ ok: true, status: string } | { ok: false, code: string, message: string }}
  */
 export function releaseRoundPacket({ root, round, spawn = spawnSync } = {}) {
   try {
     const controlRoot = controlRootOf(root, spawn);
     if (controlRoot === null) return { ok: false, code: "CRR-GIT-DIR", message: "the Git directory of the repository could not be read; repair: run from the repository root" };
     const output = readdirSync(join(controlRoot, round.packetId)).filter((name) => name === "source-return.json" || /^source-return-[a-f0-9]{64}\.json$/u.test(name) || CAPTURE_NAME.test(name));
-    if (output.length > 0) return { ok: false, code: "CRR-RELEASE-HAS-OUTPUT", message: `the packet holds ${output.length} runner-captured Critic output file(s); release is only for a packet without usable output; repair: run the identical close command without the release option, it recovers that output` };
-    const released = releaseCriticPacket({ controlRoot, packetId: round.packetId, reason: "round close release: the packet holds no Critic output" });
-    return { ok: true, status: released.status };
+    // C75-B R-1 (PO tile 2026-12-02): an aborted full round has ONE release route that works when outputs already exist. The release parks the whole packet, outputs included, as evidence (never deleted) and
+    // reports how many it kept; it no longer refuses on them (CRR-RELEASE-HAS-OUTPUT sent the caller back to a close that was the very thing that had stopped).
+    const released = releaseCriticPacket({ controlRoot, packetId: round.packetId, reason: output.length === 0 ? "round close release: the packet holds no Critic output" : `round close release: the packet holds ${output.length} Critic output file(s), kept with it as evidence` });
+    return { ok: true, status: released.status, keptOutputs: output.length };
   } catch (error) { return { ok: false, code: String(error?.code ?? "CRR-RELEASE-FAILED"), message: "the packet could not be released; repair: session-critic-finalizer.mjs release, or run a new round" }; }
 }
 

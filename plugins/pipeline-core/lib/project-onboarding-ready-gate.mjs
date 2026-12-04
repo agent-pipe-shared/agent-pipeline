@@ -9,12 +9,14 @@ import {
   CLEANUP_RECOVERY_DEFERRED_MESSAGE,
   expectedPipelineScriptsRunnerAllowlistEntries,
   inspectProjectOnboardingV3,
+  legacyStateEmptyLeftoverWarning,
   PROJECT_ONBOARDING_LIFECYCLE_STATUSES,
   PROJECT_ONBOARDING_BASE_RESULT_KEYS,
   PROJECT_ONBOARDING_READY_ONLY_RESULT_KEYS,
   PROJECT_ONBOARDING_VERIFY_COMMAND_PLACEHOLDER,
   RUNNER_PERMISSIONS_TARGET,
 } from "./project-onboarding-v3.mjs";
+import { LEGACY_STATE, isBlankLegacyState } from "./project-authority-read.mjs";
 import { SETTINGS_ALLOWLIST_MERGE_PLAN_SCHEMA } from "./settings-allowlist-merge-core.mjs";
 import { isSessionCapabilityFailurePhase } from "./codex-onboarding-capabilities.mjs";
 import {
@@ -334,17 +336,29 @@ export function validCleanupRecoveryDeferredWarning(value) {
     && value.guidance === CLEANUP_RECOVERY_DEFERRED_GUIDANCE;
 }
 
+// C75 AN: an empty legacy State file beside neutral authority is a harmless leftover that inspect names with its one repair. The
+// entry must equal the producer's closed output (the exact legacy path, message and repair command), and the file must really be
+// blank under the root; another path or command never passes.
+export function validLegacyStateEmptyLeftoverWarning(value, root) {
+  const expected = legacyStateEmptyLeftoverWarning({ legacyStateLeftover: LEGACY_STATE });
+  return exactKeys(value, Object.keys(expected))
+    && Object.entries(expected).every(([key, text]) => value[key] === text)
+    && isBlankLegacyState(root);
+}
+
 // Every warning code the gate admits on a ready result, with its closed-shape validator. Its key set must equal the
 // producer's READY_RESULT_WARNING_CODES (pinned by project-onboarding-ready-gate.test.mjs).
 const READY_WARNING_VALIDATORS = Object.freeze({
   cleanup_recovery_deferred: (entry) => validCleanupRecoveryDeferredWarning(entry),
   cleanup_residue_foreign: (entry, root) => validForeignCleanupResidueWarning(entry, root),
+  legacy_state_empty_leftover: (entry, root) => validLegacyStateEmptyLeftoverWarning(entry, root),
 });
 export const READY_GATE_WARNING_CODES = Object.freeze(Object.keys(READY_WARNING_VALIDATORS).sort());
 
 function validReadyDiagnostics(value, root) {
   return Array.isArray(value)
     && value.filter((entry) => validCleanupRecoveryDeferredWarning(entry)).length <= 1
+    && value.filter((entry) => entry?.code === "legacy_state_empty_leftover").length <= 1
     && value.every((entry) => Object.hasOwn(READY_WARNING_VALIDATORS, entry?.code)
       && READY_WARNING_VALIDATORS[entry.code](entry, root));
 }

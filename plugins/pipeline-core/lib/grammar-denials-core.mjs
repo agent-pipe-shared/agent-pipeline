@@ -226,6 +226,20 @@ export const grammarDenialRemedy = ({ andChain = true } = {}) => [
 // C74 W7b (AG1): in a process that is an Antigravity Windows host (PowerShell 5.1: `&&` is a parser error) the list leaves the `&&` chain out; every other process prints it as before.
 export const GRAMMAR_DENIAL_REMEDY = grammarDenialRemedy({ andChain: !hostRefusesAndChainShape() });
 
+/**
+ * C75 AF V4: the compact grammar card, at most 12 lines (11 with the `&&` chain, 10 without it), for the places that cannot wait for the first refusal: the bootstrap answer and every
+ * Goldfish and Critic briefing. It is built from the same table as the full text above (the `example` of each shape and the test-run alternative, in the same order and under the
+ * same `&&` filter), so it cannot drift; it names no bound, the full list with every bound prints on the first refusal. Pinned by grammar-denials-core.test.mjs.
+ */
+export function grammarCard({ andChain = true } = {}) {
+  return [
+    "Shell grammar card (one simple command per tool call; no `;`, no redirects, no line continuation, no inline Node code; the full list with its bounds prints on the first refusal):",
+    ...ADMITTED_GRAMMAR_SHAPES.filter((shape) => andChain || !/"&&"-chained/u.test(shape.spelling)).map((shape) => `- ${shape.example}`),
+    `- ${GRAMMAR_CD_TEST_ALTERNATIVE_EXAMPLE} (a test run, as its own tool call)`,
+  ];
+}
+export const GRAMMAR_CARD = grammarCard({ andChain: !hostRefusesAndChainShape() });
+
 // Restored by NVA-B-READCONTAIN-1 (pipeline.read-scope-single-command-root-check). Every line
 // here is executable advice that actually clears THIS refusal: a single, un-piped read
 // command is ALSO root-checked, so line 3 does not claim it is admitted "without a

@@ -1,0 +1,45 @@
+{
+  "id": "C75-AI-MATERIALIZE-ARCHITECTURE-MOVES-THE-SIGNED-ADR-DRAFTS-IN-ITS-OWN-COMMIT",
+  "wave": "c75",
+  "slug": "ai-materialize-architecture-moves-the-signed-adr-drafts-in-its-own-commit",
+  "title": "C75 AI (Claude 070_15 V10, follow-up of AC): materialize-architecture moves the signed ADR drafts to docs/adr/materialized in its own pipeline-owned commit",
+  "goal": "Follow-up of C75 AC, which is already in your clone. AC added `materializedDraftPath` and `moveMaterializedDrafts` to lib/architecture-prospective-materialization.mjs, with cases APM022-024, plus a read fallback. It could not wire the move, because the move needs files outside its scope.\n\nThe finding (Claude Windows greenfield 070_15, V10): after materialization the consumer's docs/adr/ held both the materialized ADRs 0001-0004 and their draft-* files, which looks like duplicates. Wire the move end to end:\n\n(1) lib/design-decision-bindings.mjs readSources (about lines 246-256) reads every signed companion, drafts included, from its physical docs/adr/draft-* path. When such a path is absent, read materializedDraftPath(path) instead. The digest check stays exactly as it is: the signed sha256 still binds the bytes. candidateProvenance (about line 311) reads the candidate commit blob and needs no change. Check lib/design-approval-binding.mjs and any other reader of signed draft companions the same way, and add the same fallback where it reads the physical path.\n\n(2) Call moveMaterializedDrafts(root, ids) in materializeArchitectureDesign (lib/architecture-design.mjs, after retainApprovedDesignArchitectureReference, about line 978). The ids are the approved prospective decisions (readApprovedDesignDecisionBindingsHandle(handle).prospective.decisions[].entry.id).\n\n(3) The deleted docs/adr/draft-* paths and the new docs/adr/materialized/* paths must land in the SAME pipeline-owned commit as the materialization. Find the writer-commit arming the materialization uses: rg for materialize in pipeline-state-c34-13.mjs, commit-pipeline-owned and pipeline-owned-files.mjs classification. Extend its admitted path set by exactly these two classes for this operation.\n\n(4) Update APM001, which reads the draft after materialize, and APM021 (sidecars>=3 becomes 2), restated under QG-04 with a comment.\n\n(5) Re-verification after the move: a second inspect or verify of the approved design still passes, because the fallback reads the moved bytes. Add a case for it.\n\nCases (RED first):\n- an end-to-end materialize moves the drafts, so docs/adr holds no draft-* for the materialized ids and docs/adr/materialized holds byte-identical copies;\n- the materialization commit contains the deletions and additions;\n- a verify of the approved design after the move passes;\n- a draft whose digest no longer matches is still refused;\n- create-adr --refresh still ignores materialized/.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-ai",
+  "base": "cfc2952555eb46fb06491b4947df086d4b072126",
+  "agentType": "goldfish-deep",
+  "modelWhy": "deep tier: class-high risk (signed design-approval companion readers and the pipeline-owned writer-commit arming) and test authorship",
+  "write": [
+    "plugins/pipeline-core/lib/design-decision-bindings.mjs, lib/design-approval-binding.mjs (companion read fallback only) and their existing tests",
+    "plugins/pipeline-core/lib/architecture-design.mjs (the materialize call only) and lib/architecture-design.test.mjs",
+    "plugins/pipeline-core/lib/architecture-prospective-materialization.mjs and its test (APM001, APM021 restatement, new cases)",
+    "the writer-commit arming and pipeline-owned classification modules the materialization uses (pipeline-owned-files.mjs, the commit-pipeline-owned module, pipeline-state-c34-13.mjs as found) and their existing tests"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c75-ac-materialized-adr-drafts-leave-the-adr-folder-and-the-architecture-names-the-observation-boundary.notes.md (read only)",
+    "plugins/pipeline-core/lib/architecture-prospective-materialization.mjs",
+    "plugins/pipeline-core/lib/design-decision-bindings.mjs (~240-320)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the whole C75 chain A-Z, the architecture fix, the derived refresh, and C75 AA, AB, AC, AD, AF, AG.",
+    "Other dispatches run at the same time in their own clones: AE (guard read scope and refusal texts) and AH (Windows authority registry, host commit). Do not touch lib/guard/** or the Windows and native-goldfish-host-state modules.",
+    "Every production file stays at or below 1000 lines; keep lib/guard-maintenance-window-kernel-closure.test.mjs green if you touch a kernel path.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> --test-timeout=120000 <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with the Bash timeout 600000 ms; never edit while a suite runs; never poll background output.",
+    "A node:test suite whose case list grows needs its case-completion row; the coordinator refreshes the rows after integration, so name each new case in the notes.",
+    "The held patch is saved against the clone base with save-patch and the check-root argument scratch/clones/c75b; its check test applies it to scratch/clones/c75b (the chain clone), not to the real HEAD."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-ai --test-timeout=120000 plugins/pipeline-core/lib/architecture-prospective-materialization.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-ai --test-timeout=120000 plugins/pipeline-core/lib/architecture-design.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never weaken a digest check on a signed companion; the fallback only changes where the bytes are read from.",
+    "Never admit any other path class in the writer commit than the two named.",
+    "Never delete a draft without an identical copy in materialized/."
+  ],
+  "stops": [
+    "A needed change lies in a file outside this write scope: name file, line and change in the notes, deliver the rest and hand back outcome succeeded."
+  ],
+  "budgetRationale": "one companion-reader fallback, one call, one writer-commit path extension, two restated and four new cases",
+  "estimatedToolCalls": 150
+}

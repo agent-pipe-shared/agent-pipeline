@@ -699,7 +699,7 @@ export function checkArchitectureBoundaries({ rootDir = process.cwd(), sourceExt
   return {
     ...base,
     status,
-    ...(sharedGlobals.length ? { sharedGlobals } : {}),
+    ...(sharedGlobals.length ? { sharedGlobals, openItems: unconfirmedEdgeOpenItems(sharedGlobals) } : {}),
     // CGF-08/CGF-23: this check blocks, over the tracked tree at one candidate. A candidate it cannot read leaves the verdict unobserved,
     // never "current". measureArchitecture adds the open report-only classes (the size budgets) beside it.
     verdict: boundaryVerdictLabel(root, status, deps),
@@ -834,9 +834,15 @@ export function proposeBoundaryPolicy(result, { lineBound = DEFAULT_LINE_BOUND, 
   };
 }
 
-/** C71-E: one line per property two modules share through a global object; the status is `unverified` (exit 0) when that is all there is. */
+// C75 L2 R-18 (PO tile 2026-12-02): an edge no import shows stays unconfirmed, and it is a NAMED open item for the Verify result and the acceptance, never a block.
+export const UNCONFIRMED_EDGE_CONFIRMED_BY = "a static import between the two modules (so this check sees the edge) or a contract test that exercises the property from both sides";
+function unconfirmedEdgeOpenItems(sharedGlobals) {
+  return sharedGlobals.map((row) => ({ kind: "unconfirmed-boundary-edge", edge: `${row.root}.${row.property}`, writers: row.writers, readers: row.readers, confirmedBy: UNCONFIRMED_EDGE_CONFIRMED_BY }));
+}
+
+/** C71-E: one line per property two modules share through a global object; the status is `unverified` (exit 0) when that is all there is. C75 L2 R-18: each line is an open item that names what would confirm it. */
 function sharedGlobalLines(result, indent) {
-  return (result.sharedGlobals ?? []).map((row) => `${indent}unverified coupling: ${row.root}.${row.property} is written in ${row.writers.join(", ")} and read in ${row.readers.join(", ")}; no import shows it, so this check cannot verify the boundary`);
+  return (result.sharedGlobals ?? []).map((row) => `${indent}unverified coupling: ${row.root}.${row.property} is written in ${row.writers.join(", ")} and read in ${row.readers.join(", ")}; no import shows it, so this check cannot verify the boundary; this is an open item, not a block: confirm it with ${UNCONFIRMED_EDGE_CONFIRMED_BY}`);
 }
 
 export function exitCodeForBoundaryCheck(result) {

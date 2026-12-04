@@ -1,0 +1,43 @@
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs
+index a98f4de3056f1f7f296f03dfc323b85eac0f7553..d456853abcc624379ecdc65c597c1eca1292b275 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs
+@@ -75,7 +75,8 @@ export function readNativeCodexPending({ commonDir, input } = {}) {
+     step = "pending-state";
+     return { ok: true, code: "NGHS-CODEX-PENDING-READ", state: { ...authenticatedNativePendingState(pending), agentId: input.agent_id }, sha256: pending.sha256 };
+   } catch (error) {
+-    const cause = [error?.code, error?.reason ?? error?.message].filter((part) => typeof part === "string" && part !== "").join(": ").slice(0, 300);
++    const text = typeof (error?.reason ?? error?.message) === "string" ? (error.reason ?? error.message) : "";
++    const cause = (typeof error?.code === "string" && !text.startsWith(error.code) ? `${error.code}: ${text}` : text).slice(0, 300);
+     return { ...fail("NGHS-CODEX-PENDING-MISSING"), reason: `the ${step} read failed${cause === "" ? "" : ` (${cause})`}` };
+   }
+ }
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state-regression.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state-regression.test.mjs
+index 75f2c92ef54f839abb7bb05de98baca260b9517d..e1d8529be7e9e8e5dee434fecfe62960bc87f5ee 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state-regression.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state-regression.test.mjs
+@@ -109,6 +109,11 @@ const cases = [
+     const association = JSON.parse(readFileSync(join(commonDir, "agent-pipeline", "run", "native-goldfish-host-commit", associationFiles[0]), "utf8"));
+     assert.equal(association.schema, "pipeline.native-goldfish-host-agent-binding.v1");
+     assert.equal(association.agentType, "goldfish-implementor");
++    // C75 GW-10: a lost pending file keeps the one code but names the failing read and its error, so a run tells it from a missing association (NGHS08).
++    rmSync(join(commonDir, "agent-pipeline", "run", "native-goldfish-host-commit", association.pendingFile));
++    const lost = readNativeCodexPending({ commonDir, input: { hook_event_name: "SubagentStop", session_id: "session-v1-prefixed", agent_id: "child-v1-prefixed" } });
++    assert.equal(lost.code, "NGHS-CODEX-PENDING-MISSING");
++    assert.match(lost.reason, /^the pending read failed \(ENOENT: /u);
+   }) },
+   { id: "NGHS08", name: "Codex v2 refuses ambiguous worker starts and malformed stops", run: () => fixture(({ root, commonDir, commit, tree, dependencies }) => {
+     for (const suffix of ["A", "B"]) {
+@@ -121,8 +126,10 @@ const cases = [
+     const ambiguous = bindNativeCodexStart({ commonDir, input: { hook_event_name: "SubagentStart",
+       session_id: "session-ambiguous-worker", agent_id: "child-ambiguous", agent_type: "worker", model: "gpt-6-luna" } });
+     assert.equal(ambiguous.code, "NGHS-CODEX-START-AMBIGUOUS");
+-    assert.equal(readNativeCodexPending({ commonDir, input: { hook_event_name: "SubagentStop",
+-      session_id: "session-ambiguous-worker", agent_id: "child-ambiguous" } }).code, "NGHS-CODEX-PENDING-MISSING");
++    const unassociated = readNativeCodexPending({ commonDir, input: { hook_event_name: "SubagentStop",
++      session_id: "session-ambiguous-worker", agent_id: "child-ambiguous" } });
++    assert.equal(unassociated.code, "NGHS-CODEX-PENDING-MISSING");
++    assert.match(unassociated.reason, /^the association read failed \(ENOENT: /u, "C75 GW-10: the reason names the missing association");
+   }) },
+   { id: "NGHS09", name: "an absent registry reads as nothing blocked, every other readback failure keeps asking for the ownership readback", run: () => {
+     const absent = itemDeliveryUnobservedLine("SQ-ITEM-REGISTRY-UNAVAILABLE");

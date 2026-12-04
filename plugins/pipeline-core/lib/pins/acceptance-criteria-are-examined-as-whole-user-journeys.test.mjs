@@ -80,6 +80,18 @@ test("J1 the same Spec with the journeys and the asserted effect is ready", asyn
   const verdict = await handoff(spec(JOURNEYED, INTERNAL));
   assert.equal(verdict.ok, true, JSON.stringify(verdict));
   assert.equal(verdict.code, "PLR-HANDOFF-READY");
+  // C75 L1 (R-7, greenfield 070_15): a real HTML tag outside a code span (a known element with or without attributes, or a closing tag) is no unfilled placeholder;
+  // a template placeholder still is one, and so is a bare tag name that is also a placeholder word.
+  const clauseWith = (token) => spec(`| AC-1 | ${RELOAD} Journeys: open the board; reload in the middle of the import. Asserts: the page holds ${token} and the stored candidate stays unchanged. | named suite |`);
+  for (const tag of ['<script type="module">', "</script>", '<div class="board">', '<canvas id="stage"></canvas>', '<input type="text" disabled>', '<link rel="icon" href="x.png"/>', "<br>", "<p>"]) {
+    const ready = await handoff(clauseWith(tag));
+    assert.equal(ready.ok, true, `${tag} is a real tag: ${JSON.stringify(ready)}`);
+  }
+  for (const placeholder of ["<project root>", "<TODO>", "<trigger>", "<test file>", "<title>", "<path>", "<label>", "<input>", "<the actual effect>"]) {
+    const refused = await handoff(clauseWith(placeholder));
+    assert.equal(refused.code, "PLR-HANDOFF-NO-JOURNEY", `${placeholder} stays a placeholder: ${JSON.stringify(refused)}`);
+    assert.match(refused.message, /AC-1/u);
+  }
 });
 
 // C32 (Claude greenfield 2026-11-19): the Spec author read a plugin test file to learn the clause shape, because the reference only named it.
@@ -148,6 +160,25 @@ test("J2 journeys without an effect assertion, or an effect that is only 'text c
   assert.equal(only("Journeys: reload; second tap. Asserts: a<b holds and c>d holds in the stored record.").status, "covered", "an operator glued to a word is no placeholder");
   assert.equal(only("Journeys: <every entry path; reload in the middle of a transition>. Asserts: the stored record holds the new title.").status, "not-covered", "the generated skeleton's long placeholder is still one");
   assert.equal(only("Journeys: reload; second tap. Asserts: the stored record holds <the actual effect>.").status, "not-covered", "a placeholder after prose is still one");
+  // C75 GW-5 (greenfield 070_15, Antigravity): an HTML literal in a code span is literal text, and one outside a code span is named in the entry.
+  assert.equal(only("Journeys: open the board; reload. Asserts: the page holds no `<script>` element after the import.").status, "covered", "a literal in a code span is no placeholder");
+  // C75 P R-7 (QG-04 restatement, written justification): this case asserted that a bare `<script>` outside a code span reads as a placeholder and is named. R-7 (greenfield 070_15) established the opposite for a REAL
+  // HTML tag: the hand-off (C75 L1) masks it, so the close readback and the briefing, which share inspectSpecJourneys, must not disagree with it. The naming assertion stays, on a placeholder that is no element
+  // (`<the stored state>`); the real tags (`<script>`, `<script type="module">`, a closing tag) are asserted covered below.
+  const named = only("Journeys: open the board; reload. Asserts: the page holds <the stored state> after the import.");
+  assert.equal(named.status, "not-covered", "outside a code span a skeleton placeholder is still one");
+  assert.equal(named.placeholder, "<the stored state>", "the entry names the literal that read as a placeholder");
+  for (const tag of ["<script>", '<script type="module">', '<script type="module" src="app.js"></script>', "</script>", '<a href="x">', "<br/>"]) {
+    assert.equal(only(`Journeys: open the board; reload. Asserts: the page holds no ${tag} element after the import.`).status, "covered", `R-7: a real HTML tag is no placeholder: ${tag}`);
+  }
+  // the names that are placeholder words stay placeholders unless they carry an attribute, and a non-element stays one (the same rule as the hand-off)
+  for (const word of ["<title>", "<path>", "<label>", "<project root>", "<TODO>", "<trigger>", "<test file>"]) {
+    assert.equal(only(`Journeys: open the board; reload. Asserts: the page holds ${word} after the import.`).status, "not-covered", `R-7: ${word} stays a placeholder`);
+  }
+  assert.equal(only('Journeys: open the board; reload. Asserts: the page holds <label for="x"> after the import.').status, "covered", "a placeholder-word element with an attribute is a real tag");
+  // one rule for the three readers: the close readback and the briefing (inspectSpecJourneys) agree with the hand-off (plan-handoff-readiness), here on a Spec carrying the tag
+  const tagged = spec(`| AC-1 | ${RELOAD} Journeys: open the board; reload. Asserts: the page holds no <script type="module"> element after the import. | t |`);
+  assert.deepEqual(inspectSpecJourneys(tagged).covered, ["AC-1"], "R-7: the Spec readers no longer disagree on a real tag");
 });
 
 test("J3 only a reasoned 'not user-facing' tag exempts a criterion; the explicit user-facing tag forces the duty", async () => {

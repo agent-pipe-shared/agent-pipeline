@@ -1,0 +1,44 @@
+{
+  "id": "C75-AJ-THE-POST-PUSH-MANIFEST-REVISION-COVERS-THE-PROOF-AND-THE-CLOSE-NAMES-THE-TEST-FIRST-GAPS",
+  "wave": "c75",
+  "slug": "aj-the-post-push-manifest-revision-covers-the-proof-and-the-close-names-the-test-first-gaps",
+  "title": "C75 AJ (follow-up of AD, PO tile A8): the post-push manifest revision covers the push proof, the readback route carries the store, and the close result names the test-first gaps",
+  "goal": "Follow-up of C75 AD, which is already in your clone. AD wired the run audit manifest rebuild into `publication-readback record` (rebuildRunAuditManifestsAfterPush in lib/run-audit-manifest.mjs, new optional --audit-store). It also added a Test-first table plus receipt open items to the bundle. It named four needed changes outside its scope; build them:\n\n(1) The push proof arrives after the readback record. After scripts/audit-proof-followup.mjs (after about line 43) and scripts/release-preflight-cli.mjs (about line 724) write their follow-up files, they call rebuildRunAuditManifestsAfterPush. The call is idempotent: same content, same revision. When it runs, the revision then lists the proof. A failure is a named open item in that script's result and never changes its exit code.\n(2) The close result lists the build receipt's openItems next to testFirstOpen. Today lib/feature-close-audit-executor.mjs (about line 70) drops the build receipt, and scripts/finish-feature.mjs (about lines 958-964) would list it. finish-feature.mjs is at 996 lines: put new logic into scripts/finish-feature-support.mjs, never above 1000. This is an open item and never a gate.\n(3) `publication-readback record --audit-store <dir>` writes outside the repository, like the C75 W `audit-bundle export`. Find how lib/guard/command-catalogue.mjs (or the guard lane that admits that export) pins the export argv and its ready-session gate, and admit the new flag with the same pin. Change nothing else in lib/guard/.\n(4) scripts/push-init.mjs prints the readback command for the human or agent. When an independent store is configured (find where C75 W resolves the store), that printed command carries --audit-store.\n\nCases (RED first):\n- the proof follow-up raises the revision and lists the proof, and a repeat leaves the revision unchanged;\n- the close result names a receipt open item;\n- the guard admits record --audit-store only in the pinned shape;\n- push-init prints --audit-store when a store is configured and omits it otherwise.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-aj",
+  "base": "cfc2952555eb46fb06491b4947df086d4b072126",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implement tier: four briefed wiring changes with named lines, no design latitude",
+  "write": [
+    "plugins/pipeline-core/scripts/audit-proof-followup.mjs, scripts/release-preflight-cli.mjs and their existing tests",
+    "plugins/pipeline-core/lib/feature-close-audit-executor.mjs, scripts/finish-feature-support.mjs, scripts/finish-feature.mjs (at most the one listing line) and their existing tests",
+    "plugins/pipeline-core/lib/guard/command-catalogue.mjs (the one admission entry only) and its existing test",
+    "plugins/pipeline-core/scripts/push-init.mjs (the printed readback command only) and its existing test"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c75-ad-the-bundle-shows-test-first-per-dispatch-and-the-run-manifest-is-rebuilt-after-the-push.notes.md (read only)",
+    "plugins/pipeline-core/lib/run-audit-manifest.mjs",
+    "plugins/pipeline-core/scripts/publication-readback.mjs"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the whole C75 chain A-Z, the architecture fix, the derived refresh, and C75 AA, AB, AC, AD, AF, AG.",
+    "Other dispatches run at the same time in their own clones: AE (guard read scope and refusal texts in lib/guard: your guard change is limited to one catalogue entry), AH (Windows authority registry), AI (ADR draft move in architecture modules). Do not touch their files.",
+    "Every production file stays at or below 1000 lines; scripts/finish-feature.mjs is at 996.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> --test-timeout=120000 <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with the Bash timeout 600000 ms; never edit while a suite runs; never poll background output. finish-feature.test.mjs is large: run it with --test-name-pattern for your cases, then once in full at the end.",
+    "A node:test suite whose case list grows needs its case-completion row; the coordinator refreshes the rows after integration, so name each new case in the notes.",
+    "The held patch is saved against the clone base with save-patch and the check-root argument scratch/clones/c75b; its check test applies it to scratch/clones/c75b (the chain clone), not to the real HEAD."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-aj --test-timeout=120000 plugins/pipeline-core/lib/feature-close-audit-executor.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never make a post-push rebuild failure change an exit code or undo a push.",
+    "Never admit any other new argv in the guard than record --audit-store in the export's pinned shape.",
+    "Never create a commit after a signed push approval."
+  ],
+  "stops": [
+    "A needed change lies in a file outside this write scope: name file, line and change in the notes, deliver the rest and hand back outcome succeeded."
+  ],
+  "budgetRationale": "four named wiring points with one case each",
+  "estimatedToolCalls": 130
+}

@@ -1,0 +1,237 @@
+diff --git a/plugins/pipeline-core/lib/security-triage-receipt.mjs b/plugins/pipeline-core/lib/security-triage-receipt.mjs
+index 6d0eaef358f077e2dbd57d69ba6f15901a221afd..54d8da5c9c54e569b729d9721d5003bd82fa8d10 100644
+--- a/plugins/pipeline-core/lib/security-triage-receipt.mjs
++++ b/plugins/pipeline-core/lib/security-triage-receipt.mjs
+@@ -8,7 +8,7 @@
+ // receipt is an open item that the close reports (security-completeness-gate.mjs `securityTriageOpenItems`). The file is the project's own record
+ // under project/, not evidence the scan overwrites; the reader accepts only the closed shape this writer produces.
+ import { createHash } from "node:crypto";
+-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
++import { lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+ import { dirname, join } from "node:path";
+ 
+ export const SECURITY_TRIAGE_RECEIPTS_PATH = "project/security-triage-receipts.json";
+@@ -209,15 +209,28 @@ export function triageLimitExceededSentence(root, now = new Date()) {
+  * an empty or oversized reason, no id, a malformed id, or an id that is not a finding of the current scan evidence that needs a receipt: one bad id refuses the whole batch and is named. Appends to the project's receipt file.
+  */
+ export function recordTriageReceipts({ root, findingIds, decision, reason, now = new Date() }) {
+-  if (!TRIAGE_DECISIONS.includes(decision)) throw new TriageError("TRIAGE-DECISION", `The decision must be one of ${TRIAGE_DECISIONS.join(" or ")}, got: ${String(decision)}.`);
+-  if (typeof reason !== "string" || reason.trim() === "" || reason.length > MAX_REASON) throw new TriageError("TRIAGE-REASON", `The reason text must be 1 to ${MAX_REASON} characters and not blank.`);
+   const ids = [...new Set(Array.isArray(findingIds) ? findingIds : [findingIds])];
+-  if (ids.length === 0) throw new TriageError("TRIAGE-FINDING-ID", "At least one finding id is needed, as printed by the open item.");
+-  for (const findingId of ids) if (!ID_RE.test(findingId ?? "")) throw new TriageError("TRIAGE-FINDING-ID", `The finding id must look like sf-<16 hex digits>, as printed by the open item (got: ${String(findingId).slice(0, 40)}).`);
++  return recordTriageList({ root, entries: ids.map((id) => ({ id, decision, reason })), now });
++}
++
++/**
++ * C75 K (R-13): the same writer over a LIST with one decision and one reason PER FINDING (`entries`: `{ id, decision, reason }`). Same receipt rows, schema, lifetime and checks as the batch form, one atomic write;
++ * one bad entry (decision, reason, id, unknown finding, a repeated id) refuses the whole list, names the entry's finding, and writes nothing.
++ */
++export function recordTriageList({ root, entries, now = new Date() }) {
++  if (!Array.isArray(entries) || entries.length === 0) throw new TriageError("TRIAGE-FINDING-ID", "At least one finding id is needed, as printed by the open item.");
++  const named = (entry) => `${String(entry?.id).slice(0, 40)}: `;
++  for (const entry of entries) {
++    if (!TRIAGE_DECISIONS.includes(entry?.decision)) throw new TriageError("TRIAGE-DECISION", `${named(entry)}The decision must be one of ${TRIAGE_DECISIONS.join(" or ")}, got: ${String(entry?.decision)}.`);
++    if (typeof entry.reason !== "string" || entry.reason.trim() === "" || entry.reason.length > MAX_REASON) throw new TriageError("TRIAGE-REASON", `${named(entry)}The reason text must be 1 to ${MAX_REASON} characters and not blank.`);
++  }
++  for (const entry of entries) if (!ID_RE.test(entry.id ?? "")) throw new TriageError("TRIAGE-FINDING-ID", `The finding id must look like sf-<16 hex digits>, as printed by the open item (got: ${String(entry.id).slice(0, 40)}).`);
++  const seen = new Set();
++  for (const { id } of entries) { if (seen.has(id)) throw new TriageError("TRIAGE-FINDING-ID", `${id} appears twice in the list; one finding takes one decision and reason per call.`); seen.add(id); }
+   const known = requiredInEvidence(root).map(securityFindingId);
+-  for (const findingId of ids) if (!known.includes(findingId)) throw new TriageError("TRIAGE-UNKNOWN-FINDING", `${findingId} is not a finding of ${EVIDENCE_PATH} that needs a receipt (${known.length === 0 ? "none does" : `known: ${known.join(", ")}`}); nothing was recorded.`);
+-  const expiresAt = decision === "accepted-with-reason" ? new Date(now.getTime() + TRIAGE_DISMISSAL_LIFETIME_DAYS * DAY_MS).toISOString() : null; // C73 G10a: a dismissal carries its lifetime bound
+-  const receipts = ids.map((findingId) => ({ findingId, decision, reason: reason.trim(), recordedAt: now.toISOString(), ...(expiresAt === null ? {} : { expiresAt }) }));
++  for (const { id } of entries) if (!known.includes(id)) throw new TriageError("TRIAGE-UNKNOWN-FINDING", `${id} is not a finding of ${EVIDENCE_PATH} that needs a receipt (${known.length === 0 ? "none does" : `known: ${known.join(", ")}`}); nothing was recorded.`);
++  const expiresAt = (decision) => (decision === "accepted-with-reason" ? new Date(now.getTime() + TRIAGE_DISMISSAL_LIFETIME_DAYS * DAY_MS).toISOString() : null); // C73 G10a: a dismissal carries its lifetime bound
++  const receipts = entries.map(({ id, decision, reason }) => ({ findingId: id, decision, reason: reason.trim(), recordedAt: now.toISOString(), ...(expiresAt(decision) === null ? {} : { expiresAt: expiresAt(decision) }) }));
+   const path = join(root, SECURITY_TRIAGE_RECEIPTS_PATH);
+   mkdirSync(dirname(path), { recursive: true });
+   const document = { schema: SECURITY_TRIAGE_RECEIPT_SCHEMA, receipts: [...readTriageReceipts(root).receipts, ...receipts] };
+@@ -227,7 +240,33 @@ export function recordTriageReceipts({ root, findingIds, decision, reason, now =
+   return receipts;
+ }
+ 
+-/** The sanctioned writer for one finding: the batch writer with one id (same checks, same row, same file). */
++const BATCH_FILE_MAX_BYTES = 256 * 1024;
++/**
++ * C75 K (R-13): the list of `--record-triage-file`: an existing regular file (no link) under scratch/ of the project, named repo-relative with forward slashes and no `.`/`..` segment, holding a non-empty JSON array of
++ * closed `{ id, decision, reason }` objects (strings; the writer's own checks judge the values). Typed refusal TRIAGE-BATCH-FILE otherwise; nothing is written by this reader.
++ */
++export function readTriageBatchFile(root, relativePath) {
++  const refuse = (why) => new TriageError("TRIAGE-BATCH-FILE", `The triage list file ${String(relativePath).slice(0, 80)}: ${why}; nothing was recorded.`);
++  const segments = typeof relativePath === "string" ? relativePath.split("/") : [];
++  if (segments.length < 2 || segments[0] !== "scratch" || segments.some((part) => part === "" || part === "." || part === "..") || /[\\\0]/u.test(relativePath)) throw refuse("name an existing repo-relative file under scratch/ (forward slashes, no . or .. segment)");
++  const full = join(root, ...segments);
++  let text;
++  try {
++    const stat = lstatSync(full);
++    if (!stat.isFile() || stat.size > BATCH_FILE_MAX_BYTES) throw new Error("not a regular file within the size bound");
++    text = readFileSync(full, "utf8");
++  } catch { throw refuse(`it is not a readable regular file of at most ${BATCH_FILE_MAX_BYTES} bytes`); }
++  let list;
++  try { list = JSON.parse(text); } catch { throw refuse("it is not valid JSON"); }
++  if (!Array.isArray(list) || list.length === 0) throw refuse('it must be a non-empty JSON array of {"id","decision","reason"} objects');
++  for (const [index, entry] of list.entries()) {
++    const keys = entry !== null && typeof entry === "object" && !Array.isArray(entry) ? Object.keys(entry).sort().join(",") : "";
++    if (keys !== "decision,id,reason" || ["id", "decision", "reason"].some((key) => typeof entry[key] !== "string")) throw refuse(`entry ${index + 1} must be exactly {"id","decision","reason"}, each a string`);
++  }
++  return list;
++}
++
++/** The sanctioned writer for one finding:the batch writer with one id (same checks, same row, same file). */
+ export function recordTriageReceipt({ root, findingId, decision, reason, now = new Date() }) {
+   return recordTriageReceipts({ root, findingIds: [findingId], decision, reason, now })[0];
+ }
+diff --git a/plugins/pipeline-core/lib/security-triage-receipt.test.mjs b/plugins/pipeline-core/lib/security-triage-receipt.test.mjs
+index ef0443ec2e4ef3ca64e8290dca96bdcff2e9b093..d18f4a3c8df14b713f36b32a3f12fe4fb6f71694 100644
+--- a/plugins/pipeline-core/lib/security-triage-receipt.test.mjs
++++ b/plugins/pipeline-core/lib/security-triage-receipt.test.mjs
+@@ -169,3 +169,36 @@ test("C73 G13 (2): the early limit sentence counts aggregated lines: eleven open
+   assert.match(lib.triageLimitSentence(grouped, T0, 6) ?? "", /fix at least 1\b/u, "three lines plus six others are nine");
+   assert.equal(lib.triageLimitSentence(room, T0, -1), null, "a count that is not a non-negative integer counts as none");
+ });
++
++test("C75 K (R-13, AC-264 closest accepted criterion): recordTriageList writes one single-receipt row per entry with ITS OWN reason in one write; one bad entry refuses the whole list, names it, and writes nothing", (t) => {
++  const root = project(t);
++  const written = lib.recordTriageList({ root, entries: [{ id: ids[0], decision: "accepted-with-reason", reason: "bound parameters" }, { id: ids[1], decision: "fixed", reason: "replaced" }], now: T0 });
++  assert.deepEqual(written.map((r) => [r.findingId, r.decision, r.reason]), [[ids[0], "accepted-with-reason", "bound parameters"], [ids[1], "fixed", "replaced"]]);
++  assert.equal(written[0].expiresAt, new Date(T0.getTime() + lib.TRIAGE_DISMISSAL_LIFETIME_DAYS * DAY).toISOString(), "a dismissal keeps its lifetime bound");
++  assert.equal(Object.hasOwn(written[1], "expiresAt"), false);
++  assert.deepEqual(lib.readTriageReceipts(root).receipts, written, "the stored rows are the same single receipts");
++  for (const [entries, code, mention] of [
++    [[{ id: ids[0], decision: "fixed", reason: "ok" }, { id: "sf-0000000000000000", decision: "fixed", reason: "ok" }], "TRIAGE-UNKNOWN-FINDING", "sf-0000000000000000"],
++    [[{ id: ids[0], decision: "fixed", reason: "ok" }, { id: "nope", decision: "fixed", reason: "ok" }], "TRIAGE-FINDING-ID", "nope"],
++    [[{ id: ids[0], decision: "fixed", reason: "ok" }, { id: ids[1], decision: "fixed", reason: " " }], "TRIAGE-REASON", ids[1]],
++    [[{ id: ids[0], decision: "fixed", reason: "x".repeat(2001) }], "TRIAGE-REASON", ids[0]],
++    [[{ id: ids[0], decision: "maybe", reason: "ok" }], "TRIAGE-DECISION", ids[0]],
++    [[{ id: ids[0], decision: "fixed", reason: "a" }, { id: ids[0], decision: "fixed", reason: "b" }], "TRIAGE-FINDING-ID", ids[0]],
++    [[], "TRIAGE-FINDING-ID", "At least one"],
++  ]) {
++    const before = readFileSync(join(root, lib.SECURITY_TRIAGE_RECEIPTS_PATH), "utf8");
++    assert.throws(() => lib.recordTriageList({ root, entries, now: T0 }), (error) => error.code === code && error.message.includes(mention), `${code}: ${mention}`);
++    assert.equal(readFileSync(join(root, lib.SECURITY_TRIAGE_RECEIPTS_PATH), "utf8"), before, "a refused list writes nothing");
++  }
++});
++
++test("C75 K (R-13): readTriageBatchFile reads only an existing repo-relative file under scratch/ holding a closed array of {id, decision, reason}", (t) => {
++  const root = project(t);
++  mkdirSync(join(root, "scratch"), { recursive: true });
++  const put = (name, value) => { writeFileSync(join(root, "scratch", name), typeof value === "string" ? value : JSON.stringify(value)); return `scratch/${name}`; };
++  const good = [{ id: ids[0], decision: "fixed", reason: "ok" }];
++  assert.deepEqual(lib.readTriageBatchFile(root, put("ok.json", good)), good);
++  const refuses = (path) => assert.throws(() => lib.readTriageBatchFile(root, path), (error) => error.code === "TRIAGE-BATCH-FILE", String(path));
++  for (const bad of ["{nope", "{}", "[]", "[1]", [{ id: ids[0], decision: "fixed", reason: "ok", extra: 1 }], [{ id: ids[0], decision: "fixed" }], [{ id: 5, decision: "fixed", reason: "ok" }]]) refuses(put("bad.json", bad));
++  for (const path of ["../x.json", "/etc/passwd", "evidence/security-latest.json", "scratch/missing.json", "scratch", "", undefined, "scratch/../evidence/security-latest.json", "scratch\\..\\x.json"]) refuses(path);
++});
+diff --git a/plugins/pipeline-core/scripts/security-scan.mjs b/plugins/pipeline-core/scripts/security-scan.mjs
+index cba0030301b2301bca75596645f9f094a3acc4c9..b338071d0dbc6fe179a2fb5e25113167aae1546f 100644
+--- a/plugins/pipeline-core/scripts/security-scan.mjs
++++ b/plugins/pipeline-core/scripts/security-scan.mjs
+@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
+ import { loadManifestSafe } from "../lib/manifest.mjs";
+ import { buildScannerDiagnostics, observeLocalRules } from "../lib/security-scanner-diagnostics.mjs";
+ import { publishScannerDiagnostics } from "../lib/security-scanner-diagnostics-publication.mjs";
+-import { recordTriageReceipts, triageLimitExceededSentence, triageLimitSentence, untriagedFindings } from "../lib/security-triage-receipt.mjs";
++import { readTriageBatchFile, recordTriageList, recordTriageReceipts, triageLimitExceededSentence, triageLimitSentence, untriagedFindings } from "../lib/security-triage-receipt.mjs";
+ import { resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
+ import { resolveSecurityGateMode } from "../lib/security-completeness-gate.mjs";
+ import { deriveReportStatus, elementsOfCompletedScan, formatSecurityCloseStatus, isCriticalStakes, markNotRunScans, readCalibrationStakes, readScannerExceptions, securityCloseWarnings } from "../lib/security-close-status.mjs";
+@@ -831,7 +831,8 @@ export function formatPendingTriageLines(root) {
+     ...(limit === null ? [] : [`  ${limit}`]),
+     ...pending.slice(0, 20).map((entry) => `  ${entry.id} ${entry.tool} ${entry.severity} ${entry.rule} ${entry.path ?? "?"}${entry.line ? `:${entry.line}` : ""}`),
+     ...(pending.length > 20 ? [`  ... and ${pending.length - 20} more`] : []),
+-    "  record each with: node <plugin-root>/scripts/security-scan.mjs --record-triage <id> [<id> ...] --decision accepted-with-reason|fixed --reason <text> (several ids share one decision and reason)"];
++    "  record each with: node <plugin-root>/scripts/security-scan.mjs --record-triage <id> [<id> ...] --decision accepted-with-reason|fixed --reason <text> (several ids share one decision and reason)",
++    ...(pending.length > 1 ? ["  or, with ONE REASON PER FINDING in one call: write scratch/triage.json as [{\"id\":\"<id>\",\"decision\":\"accepted-with-reason|fixed\",\"reason\":\"<text>\"}, ...] and run: node <plugin-root>/scripts/security-scan.mjs --record-triage-file scratch/triage.json (one bad entry refuses the whole list and names it)"] : [])];
+ }
+ 
+ function parseArgs(argv) {
+@@ -861,12 +862,15 @@ function parseArgs(argv) {
+       const ids = []; while (i + 1 < argv.length && !argv[i + 1].startsWith("--")) ids.push(argv[++i]);
+       if (ids.length === 0) throw new Error("--record-triage needs at least one finding id");
+       opts.recordTriage = [...(opts.recordTriage ?? []), ...ids];
++    } else if (a === "--record-triage-file") {
++      opts.recordTriageFile = argv[++i] ?? ""; // C75 K (R-13): a list with one decision and reason per finding (the lib reads and checks the file)
+     } else if (a === "--decision" || a === "--reason") {
+       opts[a.slice(2)] = argv[++i] ?? "";
+     } else {
+       throw new Error(`unknown argument: ${a}`);
+     }
+   }
++  if (opts.recordTriageFile !== undefined && (opts.recordTriage !== undefined || opts.decision !== undefined || opts.reason !== undefined)) throw new Error("--record-triage-file carries its own decision and reason per finding; it takes no --record-triage, --decision or --reason");
+   if ((opts.recordTriage !== undefined) !== (opts.decision !== undefined) || (opts.recordTriage !== undefined) !== (opts.reason !== undefined)) {
+     throw new Error("--record-triage <finding-id> [<finding-id> ...] needs --decision accepted-with-reason|fixed and --reason <text>, all three together");
+   }
+@@ -879,6 +883,7 @@ function parseArgs(argv) {
+ export const SECURITY_SCAN_HELP = `Usage: security-scan.mjs [--root <dir>] [--timeout-ms <ms>] [--scan-mode snapshot|shared-tree] [--out-dir scratch/<dir>] [--remote <name>]
+        security-scan.mjs --close-postimages <feature-id> [--root <dir>] [--timeout-ms <ms>]
+        security-scan.mjs --record-triage <finding-id> [<finding-id> ...] --decision accepted-with-reason|fixed --reason <text> [--root <dir>]
++       security-scan.mjs --record-triage-file scratch/<list>.json [--root <dir>]   (JSON array of {"id","decision","reason"}: one reason per finding)
+        security-scan.mjs --help | -h
+ 
+ Runs the configured security scanners (gitleaks, osv-scanner, semgrep, license-check, trivy) against a clean candidate snapshot
+@@ -908,11 +913,12 @@ export async function main(argv = process.argv.slice(2)) {
+     return;
+   }
+ 
+-  if (opts.recordTriage !== undefined) {
++  if (opts.recordTriage !== undefined || opts.recordTriageFile !== undefined) {
+     // C68 D6 (A14/X7): records the triage receipt of one medium finding named by the current evidence; runs no scan and writes no evidence.
+     try {
+-      for (const receipt of recordTriageReceipts({ root: rootDir, findingIds: opts.recordTriage, decision: opts.decision, reason: opts.reason })) process.stdout.write(`${JSON.stringify(receipt)}\n`);
+-      const limit = opts.decision === "accepted-with-reason" ? triageLimitExceededSentence(rootDir) : null; // C73 S5a: a receipt past the acceptance limit is recorded, and the limit is named at once
++      const receipts = opts.recordTriageFile !== undefined ? recordTriageList({ root: rootDir, entries: readTriageBatchFile(rootDir, opts.recordTriageFile) }) : recordTriageReceipts({ root: rootDir, findingIds: opts.recordTriage, decision: opts.decision, reason: opts.reason });
++      for (const receipt of receipts) process.stdout.write(`${JSON.stringify(receipt)}\n`);
++      const limit = receipts.some((receipt) => receipt.decision === "accepted-with-reason") ? triageLimitExceededSentence(rootDir) : null; // C73 S5a: a receipt past the acceptance limit is recorded, and the limit is named at once
+       if (limit !== null) process.stderr.write(`warning: ${limit}\n`);
+       process.exitCode = 0;
+     } catch (error) {
+diff --git a/plugins/pipeline-core/scripts/security-scan.test.mjs b/plugins/pipeline-core/scripts/security-scan.test.mjs
+index 9618b348e606866e3d6ab2593a701600693eaee2..1c403db6825eb68638eb4e535164ce8f1075bf3c 100644
+--- a/plugins/pipeline-core/scripts/security-scan.test.mjs
++++ b/plugins/pipeline-core/scripts/security-scan.test.mjs
+@@ -2470,6 +2470,44 @@ security:
+   assertEqual("C73 S5a: the ninth accepted receipt still records (exit 0) and warns that the acceptance admits at most 8", [overLimit.status, /at most 8/u.test(overLimit.stderr), /warning/iu.test(overLimit.stderr)], [0, true, true]);
+   const fixedOne = cliIn(manyRoot)(["--record-triage", manyIds[9], "--decision", "fixed", "--reason", "replaced by textContent"]);
+   assertEqual("C73 S5a: a receipt that is `fixed` is no dismissal and never warns", [fixedOne.status, fixedOne.stderr.includes("at most 8")], [0, false]);
++
++  // (5) C75 K (R-13): one call over a list with ONE REASON PER FINDING (--record-triage-file <json under scratch/>): the same single receipts, one atomic write, one bad entry refuses the whole list and names it
++  const listFile = (dir, name, entries) => { mkdirSync(join(dir, "scratch"), { recursive: true }); writeFileSync(join(dir, "scratch", name), typeof entries === "string" ? entries : JSON.stringify(entries)); return `scratch/${name}`; };
++  const listRoot = rootWith("triage-list-root", batchFindings);
++  const reasons = ["constant of bundle A", "constant of bundle B", "constant of bundle C"];
++  const listed = cliIn(listRoot)(["--record-triage-file", listFile(listRoot, "triage.json", ids.map((id, index) => ({ id, decision: index === 2 ? "fixed" : "accepted-with-reason", reason: reasons[index] })))]);
++  assertEqual("C75 K: --record-triage-file records every listed finding (exit 0), one stdout line per receipt", [listed.status, listed.stdout.trim().split("\n").length], [0, 3]);
++  assertEqual("C75 K: each finding keeps ITS OWN decision and reason in its own single-receipt row", (receiptsOf(listRoot) ?? []).map((row) => [row.findingId, row.decision, row.reason, row.expiresAt !== undefined]), ids.map((id, index) => [id, index === 2 ? "fixed" : "accepted-with-reason", reasons[index], index !== 2]));
++  assertEqual("C75 K: after the list no finding is open", triage.untriagedFindings(listRoot).length, 0);
++  const badRoot = rootWith("triage-list-bad-root", batchFindings);
++  const badUnknown = cliIn(badRoot)(["--record-triage-file", listFile(badRoot, "a.json", [{ id: ids[0], decision: "fixed", reason: "ok" }, { id: stranger, decision: "fixed", reason: "ok" }])]);
++  assertEqual("C75 K: an unknown id in the list refuses the whole list, names the id, writes nothing", [badUnknown.status, /TRIAGE-UNKNOWN-FINDING/u.test(badUnknown.stderr), badUnknown.stderr.includes(stranger), receiptsOf(badRoot)], [2, true, true, null]);
++  const badReason = cliIn(badRoot)(["--record-triage-file", listFile(badRoot, "b.json", [{ id: ids[0], decision: "fixed", reason: "ok" }, { id: ids[1], decision: "fixed", reason: "  " }])]);
++  assertEqual("C75 K: a blank reason of one entry refuses the whole list and names that finding", [badReason.status, /TRIAGE-REASON/u.test(badReason.stderr), badReason.stderr.includes(ids[1]), receiptsOf(badRoot)], [2, true, true, null]);
++  const badLong = cliIn(badRoot)(["--record-triage-file", listFile(badRoot, "c.json", [{ id: ids[0], decision: "fixed", reason: "x".repeat(2001) }])]);
++  assertEqual("C75 K: an oversized reason is refused in the list as in the single form", [badLong.status, /TRIAGE-REASON/u.test(badLong.stderr), receiptsOf(badRoot)], [2, true, null]);
++  const badDecision = cliIn(badRoot)(["--record-triage-file", listFile(badRoot, "d.json", [{ id: ids[0], decision: "ignore", reason: "ok" }])]);
++  assertEqual("C75 K: an unknown decision in the list is refused", [badDecision.status, /TRIAGE-DECISION/u.test(badDecision.stderr), receiptsOf(badRoot)], [2, true, null]);
++  const dup = cliIn(badRoot)(["--record-triage-file", listFile(badRoot, "e.json", [{ id: ids[0], decision: "fixed", reason: "one" }, { id: ids[0], decision: "fixed", reason: "two" }])]);
++  assertEqual("C75 K: the same id twice in one list is refused whole (two reasons for one finding are ambiguous)", [dup.status, /TRIAGE-FINDING-ID/u.test(dup.stderr), receiptsOf(badRoot)], [2, true, null]);
++  for (const [label, content] of [["not json", "{nope"], ["not an array", "{}"], ["empty array", "[]"], ["entry with an extra key", [{ id: ids[0], decision: "fixed", reason: "ok", extra: 1 }]], ["entry without a reason", [{ id: ids[0], decision: "fixed" }]]]) {
++    const refusedFile = cliIn(badRoot)(["--record-triage-file", listFile(badRoot, "f.json", content)]);
++    assertEqual(`C75 K: a list file that is ${label} is refused (exit 2, TRIAGE-BATCH-FILE), nothing written`, [refusedFile.status, /TRIAGE-BATCH-FILE/u.test(refusedFile.stderr), receiptsOf(badRoot)], [2, true, null]);
++  }
++  for (const outside of ["../escape.json", "evidence/security-latest.json", "scratch/missing.json"]) {
++    const refusedPath = cliIn(badRoot)(["--record-triage-file", outside]);
++    assertEqual(`C75 K: the list file ${outside} is refused (only an existing repo-relative file under scratch/)`, [refusedPath.status, /TRIAGE-BATCH-FILE/u.test(refusedPath.stderr), receiptsOf(badRoot)], [2, true, null]);
++  }
++  const mixed = cliIn(badRoot)(["--record-triage-file", listFile(badRoot, "g.json", [{ id: ids[0], decision: "fixed", reason: "ok" }]), "--decision", "fixed"]);
++  assertEqual("C75 K: the list form takes no --decision, --reason or --record-triage (usage error, exit 1)", [mixed.status, receiptsOf(badRoot)], [1, null]);
++  assertTrue("C75 K: the usage text names the list form", scanModule.SECURITY_SCAN_HELP.includes("--record-triage-file"), scanModule.SECURITY_SCAN_HELP);
++  const overListRoot = rootWith("triage-list-limit-root", manyFindings);
++  const overList = cliIn(overListRoot)(["--record-triage-file", listFile(overListRoot, "h.json", manyIds.slice(0, 9).map((id) => ({ id, decision: "accepted-with-reason", reason: REASON })))]);
++  assertEqual("C75 K: nine dismissals in one list record and warn about the acceptance limit exactly like the batch form", [overList.status, /at most 8/u.test(overList.stderr)], [0, true]);
++  // the pending lines name the list form when more than one finding is pending, and only then
++  assertTrue("C75 K: several pending findings: the pending lines name the one-reason-per-finding list form", scanModule.formatPendingTriageLines(fewRoot).join("\n").includes("--record-triage-file scratch/"), scanModule.formatPendingTriageLines(fewRoot).join("\n"));
++  const oneRoot = rootWith("triage-one-root", findingsOf(1));
++  assertTrue("C75 K: one pending finding: the list form is not mentioned", !scanModule.formatPendingTriageLines(oneRoot).join("\n").includes("--record-triage-file"), scanModule.formatPendingTriageLines(oneRoot).join("\n"));
+ }
+ 
+ // ---- C73 G10a (C46 rest; AC-264 closest, PRD and Spec unchanged): passed, not applicable, skipped and missing are four separate answers -------------------------------------------

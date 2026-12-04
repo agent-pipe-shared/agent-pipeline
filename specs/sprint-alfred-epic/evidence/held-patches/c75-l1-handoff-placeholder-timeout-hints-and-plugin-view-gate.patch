@@ -1,0 +1,283 @@
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch.mjs b/plugins/pipeline-core/hooks/guard-dispatch.mjs
+index 8d2088d1c..d768ca350 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch.mjs
+@@ -329,6 +329,24 @@ async function dispatchBody(callInput, { env, cwd, onExit, signal }) {
+     }
+   }
+ 
++  // C75 L1 (T-B27): an Antigravity envelope carries `plugin-view: <12 hex>` (lib/critic-briefing-build.mjs), the plugin view the briefing was built against.
++  // A different installed view is refused, naming the refresh and the rebuild; no row (another runner, an older briefing) or an unreadable snapshot is admitted.
++  {
++    const pluginRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
++    let installedView;
++    for (const dispatch of dispatches) {
++      if (dispatch.transport !== "antigravity") continue;
++      const briefed = /^plugin-view: ([a-f0-9]{12})[ \t]*$/mu.exec(dispatch.prompt)?.[1];
++      if (briefed === undefined) continue;
++      if (installedView === undefined) {
++        try { installedView = (await import("../lib/public-core-observation.mjs")).snapshotPhysicalPluginRoot(pluginRoot)?.contentSha256 ?? null; } catch { installedView = null; }
++      }
++      if (typeof installedView !== "string" || installedView.startsWith(briefed)) continue;
++      err(`BLOCKED (guard-dispatch): DISPATCH-PLUGIN-VIEW-STALE: the briefing was built against plugin view ${briefed}, but the installed plugin view is ${installedView.slice(0, 12)}, so the dispatch would run on a different plugin than the briefing was built for. Nothing was dispatched. Repair: refresh the installed plugin with \`node "${join(pluginRoot, "install-agy.mjs")}" --refresh\` (a fresh executing session is required afterwards), run \`node "${join(pluginRoot, "scripts", "pipeline-start-preflight.mjs")}"\` there, rebuild the briefing with \`prepare-dispatch.mjs critic\` (or \`goldfish\`) and dispatch the rebuilt text.\n`);
++      exit(2);
++    }
++  }
++
+   const codexV2Marker = "<!-- pipeline-native-goldfish-host-commit:v2";
+   const itemV3Marker = "<!-- pipeline-native-goldfish-host-commit:v3";
+   const markedV2 = dispatches.filter((dispatch) => dispatch.prompt.includes(codexV2Marker) || input?.tool_name === "spawn_agent" && dispatch.prompt.includes(itemV3Marker));
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch.test.mjs b/plugins/pipeline-core/hooks/guard-dispatch.test.mjs
+index 3a16c76e0..d06764d3b 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch.test.mjs
+@@ -38,6 +38,7 @@ import { resolveGovernedItemQueue } from "../lib/native-goldfish-host-state.mjs"
+ import { NATIVE_GOLDFISH_HOST_DIRECTIVE, parseNativeGoldfishBriefing } from "../lib/native-goldfish-host-return.mjs";
+ import { nativeContractFixtureParent, prepareApprovedItemCourseFixture } from "../lib/test-item-approved-course-fixture.mjs";
+ import { runDispatchBriefing } from "../scripts/dispatch-briefing.mjs";
++import { snapshotPhysicalPluginRoot } from "../lib/public-core-observation.mjs";
+ import * as criticRef from "../lib/briefing-file-reference.mjs";
+ 
+ // NOTE, deliberately absent: no module-scope `import { extractWorkflowDispatches } from
+@@ -1561,13 +1562,32 @@ manualCheck("GD86 allow/block  C71-F4/R: a Critic pointer is admitted for critic
+   assert.ok(lookalike.stderr.includes("DBG-REF-AMBIGUOUS"), lookalike.stderr.slice(0, 300));
+ });
+ 
++// C75 L1 (T-B27, AC-264 closest accepted criterion, PRD and Spec unchanged): the Antigravity Critic envelope carries `plugin-view: <12 character id>` (lib/critic-briefing-build.mjs);
++// the dispatch gate compares it with the content id of the plugin root this hook runs from and refuses a different view, naming the refresh and the rebuild.
++manualCheck("GD87 block  C75 L1 T-B27: an Antigravity dispatch whose plugin-view row differs from the installed plugin is refused DISPATCH-PLUGIN-VIEW-STALE naming the refresh and the rebuild; the matching row, no row and a Claude dispatch are not", () => {
++  const installed = snapshotPhysicalPluginRoot(join(dirname(fileURLToPath(import.meta.url)), "..")).contentSha256;
++  const same = installed.slice(0, 12);
++  const other = `${same.startsWith("0") ? "1" : "0"}${same.slice(1)}`;
++  const agy = (prompt) => ({ tool_name: "invoke_subagent", tool_input: { Subagents: [{ TypeName: "critic", Prompt: prompt }] } });
++  const matching = runAtOut(agy(`${CLEAN_CRITIC}\nplugin-view: ${same}`), bindingRepo);
++  assert.equal(matching.code, ALLOW, matching.stderr.slice(0, 300));
++  const stale = runAtOut(agy(`${CLEAN_CRITIC}\nplugin-view: ${other}`), bindingRepo);
++  assert.equal(stale.code, BLOCK, stale.stderr.slice(0, 300));
++  for (const needle of ["DISPATCH-PLUGIN-VIEW-STALE", other, same, "install-agy.mjs", "--refresh", "pipeline-start-preflight.mjs", "prepare-dispatch.mjs"]) assert.ok(stale.stderr.includes(needle), `stderr missing "${needle}": ${stale.stderr.slice(0, 500)}`);
++  const none = runAtOut(agy(CLEAN_CRITIC), bindingRepo);
++  assert.equal(none.code, ALLOW, "a briefing without a plugin-view row (the envelope of another runner) is unaffected");
++  const claude = runAtOut({ tool_name: "Task", tool_input: { subagent_type: "pipeline-core:critic", model: "sonnet", prompt: `${CLEAN_CRITIC}\nplugin-view: ${other}` } }, bindingRepo);
++  assert.equal(claude.stderr.includes("DISPATCH-PLUGIN-VIEW-STALE"), false, "a Claude dispatch is never refused for a plugin view");
++});
++
++// C75 L1 (QG-04, restated in place): 97 -> 98, the one GD87 case for the plugin-view gate (T-B27).
+ // C72 W2-P (QG-04, restated in place): 96 -> 97, the one GD2j case for a hand-written delta readiness-reviewer briefing (C2).
+ // C71 F4 (QG-04, restated in place): 95 -> 96, the one GD86 case for the high-risk Critic pointer.
+ // QG-04 restatement (candidate 20b, G20-47/G20-48): the corpus grew by the Antigravity bare-name and generated-briefing cases.
+ // C23 (QG-04, restated in place): 85 -> 88, the three GD2-C23 cases for a call that carries an effort.
+ // C30D-G3 (QG-04, restated in place): 88 -> 93, the five GD81-GD85 cases for a Critic briefing handed over as a pointer.
+ // C31-M10 (QG-04, restated in place): 93 -> 95, the two GD80b/GD80c cases for the digest-mismatch refusal that names the first differing line.
+-assert.equal(cases.length, 97,"the complete dispatch guard corpus must register before execution");
++assert.equal(cases.length, 98,"the complete dispatch guard corpus must register before execution");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+index 6c7e6f240..56b83eab2 100644
+--- a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
++++ b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+@@ -121,7 +121,7 @@ function missingPackagePaths(pkg, exists) {
+   const declaredNew = new Set(pkg.newFiles ?? []);
+   return namedPackagePaths(pkg).filter((rel) => !declaredNew.has(rel) && !exists(rel));
+ }
+-const pathMissingMessage = (missing) => `the package names paths that do not exist: ${missing.join(", ")}; repair: correct each path, or list it in both "paths" and "newFiles" when the dispatch creates it ("paths" declares the non-empty write scope; "newFiles" exempts created files from this existence check and merges any extra created file into the write scope); for a greenfield slice whose files are all to be created, add exactly this to the package: "newFiles": ${JSON.stringify(missing)} (and the same files in "paths")`;
++const pathMissingMessage = (missing) => `the package names paths that do not exist: ${missing.join(", ")}; repair: every path is read relative to the project root (--root), forward slashes, never absolute (\`rg --files <directory>\` lists what exists); correct each path, or list it in both "paths" and "newFiles" when the dispatch creates it ("paths" declares the non-empty write scope; "newFiles" exempts created files from this existence check and merges any extra created file into the write scope); for a greenfield slice whose files are all to be created, add exactly this to the package: "newFiles": ${JSON.stringify(missing)} (and the same files in "paths")`;
+ const pathsUsable = (pkg) => nonEmpty(pkg.check) && [pkg.paths, pkg.targeted].every((list) => Array.isArray(list) && list.every(nonEmpty))
+   && (pkg.newFiles === undefined || (Array.isArray(pkg.newFiles) && pkg.newFiles.every(nonEmpty))) && (pkg.reconNote === undefined || typeof pkg.reconNote === "string");
+ 
+@@ -200,7 +200,7 @@ export function collectBriefingPackageProblems(pkg, { exists, isDirectory: isDir
+   for (const command of Array.isArray(pkg.targeted) ? pkg.targeted.filter(nonEmpty) : []) {
+     const directory = nodeTestDirectoryArgument(command, isDirectory);
+     if (directory !== null) {
+-      note("DBG-CHECK-NODE-TEST-DIRECTORY", `targeted check "${command}" passes the directory ${directory} to \`node --test\`, which fails on Node 24 ("Cannot find module"); repair: use a glob or explicit test files instead, e.g. \`node --test "${directory.replace(/[/\\]+$/u, "")}/**/*.test.mjs"\``);
++      note("DBG-CHECK-NODE-TEST-DIRECTORY", `targeted check "${command}" passes the directory ${directory} to \`node --test\`, which fails on Node 24 ("Cannot find module"); repair: use a glob or explicit test files instead, e.g. \`node --test "${directory.replace(/[/\\]+$/u, "")}/**/*.test.mjs"\`; give the run a per-test timeout so one hanging test fails fast with its own name: \`node --test --test-timeout=120000 "${directory.replace(/[/\\]+$/u, "")}/**/*.test.mjs"\``);
+     }
+   }
+   if (pkg.estimatedToolCalls !== undefined && (!Number.isSafeInteger(pkg.estimatedToolCalls) || pkg.estimatedToolCalls < 1)) {
+@@ -629,7 +629,7 @@ const reportCommittedClause = (runner) => (runner === "antigravity" ? "the commi
+ export function boundedCaptureLine(pkg) {
+   const set = pkg?.checkTimeoutSeconds;
+   const bound = set ?? DEFAULT_CHECK_TIMEOUT_SECONDS;
+-  return `  Bounded form: capture every check, and the RED run of the test-first step, with \`node <plugin-root>/scripts/capture-evidence.mjs --out <evidence file> --label <label>${set === undefined ? "" : ` --timeout ${set}`} -- <command> [args...]\`; each run is bounded to ${bound} s${set === undefined ? " (the CLI default)" : ""}: past it the whole process tree is ended, the partial output stays in the evidence file and one line starting \`CAPTURE-TIMEOUT\` is printed. Report that as a failed check; never wait past the bound.${pkg?.runner === "codex" ? " Codex: submit EVERY capture-evidence call with the shell tool's escalation flag from the first call (sandbox_permissions: \"require_escalated\" and a one-line justification); a sandbox-first attempt ends in `spawnSync ... EPERM`, which is the sandbox boundary, not a home-directory problem." : ""}${redEvidencePath(pkg) === null ? "" : ` The RED run of the test-first step uses exactly \`--out ${redEvidencePath(pkg)}\`, this dispatch's one RED evidence path (the only evidence path the host commit readers recognise as this dispatch's own); every other check keeps its own \`--out\` file.`}`;
++  return `  Bounded form: capture every check, and the RED run of the test-first step, with \`node <plugin-root>/scripts/capture-evidence.mjs --out <evidence file> --label <label>${set === undefined ? "" : ` --timeout ${set}`} -- <command> [args...]\`; each run is bounded to ${bound} s${set === undefined ? " (the CLI default)" : ""}: past it the whole process tree is ended, the partial output stays in the evidence file and one line starting \`CAPTURE-TIMEOUT\` is printed. Report that as a failed check; never wait past the bound. Per-test timeout: a test command carries one, so one hanging test fails fast with its own name instead of holding the run to the bound above: \`node --test --test-timeout=<ms>\` for node:test (the generator adds \`--test-timeout=120000\` to a briefed \`node --test\` check that sets none), vitest \`--test-timeout=<ms>\`, jest \`--testTimeout=<ms>\`.${pkg?.runner === "codex" ? " Codex: submit EVERY capture-evidence call with the shell tool's escalation flag from the first call (sandbox_permissions: \"require_escalated\" and a one-line justification); a sandbox-first attempt ends in `spawnSync ... EPERM`, which is the sandbox boundary, not a home-directory problem." : ""}${redEvidencePath(pkg) === null ? "" : ` The RED run of the test-first step uses exactly \`--out ${redEvidencePath(pkg)}\`, this dispatch's one RED evidence path (the only evidence path the host commit readers recognise as this dispatch's own); every other check keeps its own \`--out\` file.`}`;
+ }
+ 
+ function commitLine(pkg, dispatchId) {
+diff --git a/plugins/pipeline-core/lib/pins/acceptance-criteria-are-examined-as-whole-user-journeys.test.mjs b/plugins/pipeline-core/lib/pins/acceptance-criteria-are-examined-as-whole-user-journeys.test.mjs
+index f65c94c8e..02081a638 100644
+--- a/plugins/pipeline-core/lib/pins/acceptance-criteria-are-examined-as-whole-user-journeys.test.mjs
++++ b/plugins/pipeline-core/lib/pins/acceptance-criteria-are-examined-as-whole-user-journeys.test.mjs
+@@ -80,6 +80,18 @@ test("J1 the same Spec with the journeys and the asserted effect is ready", asyn
+   const verdict = await handoff(spec(JOURNEYED, INTERNAL));
+   assert.equal(verdict.ok, true, JSON.stringify(verdict));
+   assert.equal(verdict.code, "PLR-HANDOFF-READY");
++  // C75 L1 (R-7, greenfield 070_15): a real HTML tag outside a code span (a known element with or without attributes, or a closing tag) is no unfilled placeholder;
++  // a template placeholder still is one, and so is a bare tag name that is also a placeholder word.
++  const clauseWith = (token) => spec(`| AC-1 | ${RELOAD} Journeys: open the board; reload in the middle of the import. Asserts: the page holds ${token} and the stored candidate stays unchanged. | named suite |`);
++  for (const tag of ['<script type="module">', "</script>", '<div class="board">', '<canvas id="stage"></canvas>', '<input type="text" disabled>', '<link rel="icon" href="x.png"/>', "<br>", "<p>"]) {
++    const ready = await handoff(clauseWith(tag));
++    assert.equal(ready.ok, true, `${tag} is a real tag: ${JSON.stringify(ready)}`);
++  }
++  for (const placeholder of ["<project root>", "<TODO>", "<trigger>", "<test file>", "<title>", "<path>", "<label>", "<input>", "<the actual effect>"]) {
++    const refused = await handoff(clauseWith(placeholder));
++    assert.equal(refused.code, "PLR-HANDOFF-NO-JOURNEY", `${placeholder} stays a placeholder: ${JSON.stringify(refused)}`);
++    assert.match(refused.message, /AC-1/u);
++  }
+ });
+ 
+ // C32 (Claude greenfield 2026-11-19): the Spec author read a plugin test file to learn the clause shape, because the reference only named it.
+diff --git a/plugins/pipeline-core/lib/plan-handoff-readiness.mjs b/plugins/pipeline-core/lib/plan-handoff-readiness.mjs
+index c6610245d..aab5e9687 100644
+--- a/plugins/pipeline-core/lib/plan-handoff-readiness.mjs
++++ b/plugins/pipeline-core/lib/plan-handoff-readiness.mjs
+@@ -32,7 +32,7 @@ import { observeGovernanceScope } from './governance-scope.mjs';
+ import { inspectSpecCriterionRows, parseAcceptedCriticCriterion, scanAcceptedCriterionRows } from './critic-accepted-contract.mjs';
+ import { validateItemDeliveryBriefing } from './native-goldfish-host-return.mjs';
+ import { readConsumerVerifyConfiguration } from './consumer-verify.mjs';
+-import { inspectScopePromises, inspectSpecJourneys, JOURNEY_REPAIR } from './spec-journey-coverage.mjs';
++import { inspectScopePromises, inspectSpecJourneys as inspectJourneysOfSpec, JOURNEY_REPAIR } from './spec-journey-coverage.mjs';
+ import { observeBrowserCapability } from './browser-capability-readback.mjs';
+ import { resolveActiveRunner } from './pipeline-start-preflight-plugin-core.mjs';
+ import { inspectUserGuideDuty, userGuideOpenItem } from './spec-user-guide-duty.mjs';
+@@ -162,6 +162,26 @@ function unfilledTemplateMarkers(source) {
+   return found;
+ }
+ 
++// C75 L1 (R-7, greenfield 070_15): `<script type="module">` in an acceptance criterion read as an unfilled `<...>` placeholder. A real HTML or XML tag is
++// no placeholder: a closing tag, or an opening tag of a known HTML element with its attributes. A bare tag name that is also a placeholder word
++// (`<title>`, `<path>`, `<label>`, `<input>` ...) stays a placeholder unless it carries an `attr=value` attribute; `<project root>`, `<TODO>`, `<trigger>` and
++// `<test file>` name no element and stay placeholders. Only the hand-off reads the Spec this way; `spec-journey-coverage.mjs` itself is unchanged.
++const HTML_ELEMENTS = new Set(('a abbr address area article aside audio b base bdi bdo blockquote body br button canvas caption cite code col colgroup data datalist dd del details dfn dialog div dl dt em embed '
++  + 'fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 head header hr html i iframe img input ins kbd label legend li link main map mark menu meta meter nav noscript object ol optgroup option output '
++  + 'p param path picture pre progress q rp rt ruby s samp script section select slot small source span strong style sub summary sup svg table tbody td template textarea tfoot th thead time title tr track u ul var video wbr').split(' '));
++const PLACEHOLDER_WORD_ELEMENTS = new Set('address area article aside base code data details figure footer form header input label link main map meta nav object option output param path section select slot source summary template time title track'.split(' '));
++const TAG = /<(\/)?([A-Za-z][A-Za-z0-9-]*)((?:\s+[A-Za-z_:][\w:.-]*(?:\s*=\s*(?:"[^"\n]*"|'[^'\n]*'|[^\s"'`<>=]+))?)*)\s*(\/)?>/gu;
++
++/** The Spec with every real HTML/XML tag replaced by filler of the same length, so no offset moves and the tag is no placeholder. */
++function maskRealTags(source) {
++  return source.replace(TAG, (tag, closing, name, attributes, selfClosing) => {
++    const real = closing !== undefined ? attributes === '' && selfClosing === undefined
++      : HTML_ELEMENTS.has(name.toLowerCase()) && (!PLACEHOLDER_WORD_ELEMENTS.has(name.toLowerCase()) || attributes.includes('='));
++    return real ? 'x'.repeat(tag.length) : tag;
++  });
++}
++const inspectSpecJourneys = (source) => inspectJourneysOfSpec(maskRealTags(source));
++
+ /** 'present' | 'absent' for a deliverable path; null when the path can never be a delivered test file. */
+ function checkState(root, path) {
+   const parts = path.split('/');
+diff --git a/plugins/pipeline-core/scripts/browser-evidence-preflight.mjs b/plugins/pipeline-core/scripts/browser-evidence-preflight.mjs
+index d408007ba..581a6370a 100644
+--- a/plugins/pipeline-core/scripts/browser-evidence-preflight.mjs
++++ b/plugins/pipeline-core/scripts/browser-evidence-preflight.mjs
+@@ -123,7 +123,7 @@ export function preflightBrowserEvidence({ rootDir = process.cwd(), requiredEvid
+   }
+   if (requiredEvidence !== "browser-e2e") {
+     if (fallbackEvidence !== null) {
+-      return unavailable("BEP-FALLBACK-UNUSED", "a fallback is valid only when browser-e2e is required", { requiredEvidence, fallbackEvidence });
++      return unavailable("BEP-FALLBACK-UNUSED", `a fallback is valid only when browser-e2e is required: --fallback-evidence ${fallbackEvidence} was given with --required-evidence ${requiredEvidence}, which needs no browser, and a fallback replaces only a browser-e2e run that cannot be produced; repair: drop --fallback-evidence (a ${requiredEvidence} run needs none), or, when the acceptance needs a real browser, rerun with --required-evidence browser-e2e (the default) so the fallback is the declared weaker substitute, recorded as degraded and never as a browser run`, { requiredEvidence, fallbackEvidence });
+     }
+     return Object.freeze({
+       schema: BROWSER_EVIDENCE_PREFLIGHT_SCHEMA,
+diff --git a/plugins/pipeline-core/scripts/browser-evidence-preflight.test.mjs b/plugins/pipeline-core/scripts/browser-evidence-preflight.test.mjs
+index 2b9633fc3..bdf590a74 100644
+--- a/plugins/pipeline-core/scripts/browser-evidence-preflight.test.mjs
++++ b/plugins/pipeline-core/scripts/browser-evidence-preflight.test.mjs
+@@ -150,6 +150,13 @@ test("C73 S5c (2): every unavailable answer without a fallback names the rerun c
+       assert.equal(degraded.status, "degraded", code);
+       assert.match(degraded.evidenceNote, /UNAVAILABLE, never passed/u, `${code}: the note is named when the fallback is declared too`);
+     }
++    // C75 L1 (R-11): an unused fallback names what was given, what it means and both repairs (drop the fallback, or require the browser class).
++    const unused = preflightBrowserEvidence({ rootDir: cases[0][1], requiredEvidence: "static", fallbackEvidence: "offline-behaviour" });
++    assert.equal(unused.code, "BEP-FALLBACK-UNUSED");
++    assert.match(unused.detail, /--fallback-evidence offline-behaviour was given with --required-evidence static/u);
++    assert.match(unused.detail, /replaces only a browser-e2e run/u);
++    assert.match(unused.detail, /drop --fallback-evidence/u);
++    assert.match(unused.detail, /--required-evidence browser-e2e/u);
+   } finally { for (const [, root] of cases) rmSync(root, { recursive: true, force: true }); }
+ });
+ 
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs b/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
+index 56a5816ec..c3e569245 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
+@@ -179,7 +179,7 @@ export function resolveAcceptance(root, { spec, criterion, item, maintenance = f
+     const needle = `Original Alfred item ${item} is delivered`;
+     let rows;
+     try { rows = findCriterionRows(specBytes, needle); } catch { refuse("DBG-SPEC-UNREADABLE", `spec ${specPath} is not valid UTF-8`); }
+-    if (rows.length === 0) lacking("DBG-AC-ROW-MISSING", `no 3-column acceptance row in ${specPath} names "${needle}" (item ${item}); repair: if this is a fresh fix-wave attempt covered by an existing accepted criterion, bind that actual criterion with --criterion AC-<n> and keep its approved Spec text unchanged; otherwise obtain the missing acceptance authority through the normal design route`);
++    if (rows.length === 0) lacking("DBG-AC-ROW-MISSING", `no 3-column acceptance row in ${specPath} names "${needle}" (item ${item}); repair: if this is a fresh fix-wave attempt covered by an existing accepted criterion, bind that actual criterion with --criterion AC-<n> and keep its approved Spec text unchanged; otherwise obtain the missing acceptance authority through the normal design route: add the table row \`| AC-<n> | <criterion text containing "${needle}"> | backlog/items/<file>.md |\` to the Spec there (the Evidence cell names the item's backlog file), never in a delivery dispatch`);
+     else if (rows.length > 1) lacking("DBG-AC-ROW-AMBIGUOUS", `${rows.length} acceptance rows in ${specPath} name "${needle}" (item ${item})`);
+     else if (!isCriterionId(rows[0][0].value)) lacking("DBG-AC-ROW-ID", `the row naming item ${item} has id cell ${JSON.stringify(rows[0][0].value)}, not ${CRITERION_ID_FORMS}`);
+     else {
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+index 296857688..312d4bd49 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+@@ -1119,6 +1119,8 @@ test("C68 D5 R13: a targeted check `node --test <directory>` is refused with DBG
+     assert.match(error.message, /Node 24/u);
+     assert.match(error.message, /node --test "[^"]*\*\*\/\*\.test\.mjs"/u, "the repair names the glob form");
+     assert.match(error.message, /repair: /u);
++    // C75 L1 (R-10): the working spelling the refusal proposes carries a per-test timeout, so one hanging test fails fast with its name.
++    assert.match(error.message, /node --test --test-timeout=120000 "[^"]*\*\*\/\*\.test\.mjs"/u);
+   }
+   const probe = { exists: () => true, isDirectory: (rel) => rel === "tests" };
+   assert.equal(refuses(["node --test tests"], probe)?.code, "DBG-CHECK-NODE-TEST-DIRECTORY", "an existing directory without a trailing slash, judged by the probe the caller supplies");
+@@ -1411,6 +1413,10 @@ test("a fresh fix wave uses an existing accepted criterion and a missing origina
+   const missing = runDispatchBriefing(argvOf(fx, { "--item": "fresh-fix-wave" }), depsOf(fx));
+   assert.equal(missing.code, "DBG-AC-ROW-MISSING");
+   assert.match(missing.message, /--criterion AC-<n>/u);
++  // C75 L1 (R-11): the refusal also names the row to add (the table shape, the phrase the row must carry and the Evidence cell) and who may add it.
++  assert.match(missing.message, /\| AC-<n> \| <criterion text containing "Original Alfred item fresh-fix-wave is delivered"> \| backlog\/items\/<file>\.md \|/u);
++  assert.match(missing.message, /design route/u);
++  assert.match(missing.message, /never in a delivery dispatch/u);
+   const bound = runDispatchBriefing(argvOf(fx, { "--item": "fresh-fix-wave" }, ["--criterion", "AC-1"]), depsOf(fx));
+   assert.equal(bound.ok, true, JSON.stringify(bound));
+   assert.equal(bound.binding.itemDelivery.criterionLocator.criterionId, "AC-1");
+@@ -3819,6 +3825,9 @@ test("C33b S3 + F3 + F4b: DBG-PACKAGE-PATH-MISSING states both paths and newFile
+   const miss = runDispatchBriefing(missArgv, depsOf(missFx));
+   assert.equal(miss.code, "DBG-PACKAGE-PATH-MISSING");
+   assert.match(miss.message, /list it in both "paths" and "newFiles"/u);
++  // C75 L1 (R-11): the refusal also says how every path is read (repository-relative to --root) and how to find the real spelling.
++  assert.match(miss.message, /relative to the project root \(--root\)/u);
++  assert.match(miss.message, /`rg --files <directory>` lists what exists/u);
+ 
+   const route = registeredFunctionalTaskRoutes().taskRoutes.find((entry) => entry.runner === "antigravity" && entry.taskRoute === "duty.implement");
+   const { fx: agyFx, argv: agyArgv } = packageFixture({ modelId: route.nativeTier, runner: "antigravity" });
+@@ -4025,6 +4034,10 @@ test("C66 WP-3 (a): the targeted checks carry the bounded capture form with the
+   assert.match(line, /600 s/u);
+   assert.match(line, /CAPTURE-TIMEOUT/u);
+   assert.match(line, /RED/u);
++  // C75 L1 (R-10, 23 minutes of CAPTURE-TIMEOUT from one hanging test): the line names the per-test timeout, for node:test and for the other runners.
++  assert.match(line, /Per-test timeout: .*one hanging test fails fast with its own name/u);
++  assert.match(line, /`node --test --test-timeout=<ms>`/u);
++  assert.match(line, /vitest `--test-timeout=<ms>`, jest `--testTimeout=<ms>`/u);
+   assert.equal(line.includes("--timeout"), false, "no --timeout flag while the package sets no bound");
+   const set = packageFixture({ checkTimeoutSeconds: 1200 });
+   const builtSet = runDispatchBriefing(set.argv, depsOf(set.fx));
+@@ -4268,7 +4281,10 @@ test("C66 TC1 T25 (c): a briefed node --test command without --test-timeout is r
+   assert.equal(pkg.targeted[0].includes("--test-timeout"), false, "the package itself is not rewritten");
+   const own = packageFixture({ targeted: [`\`node --test --test-timeout=5000 ${CHECK}\` (green)`] });
+   const ownBuilt = runDispatchBriefing(own.argv, depsOf(own.fx));
+-  assert.equal(ownBuilt.text.split("--test-timeout").length, 2, "a command that already sets the timeout gets no second one");
++  // C75 L1 (QG-04, restated in place): the bounded-form line now names the flag itself (R-10), so the count is taken over the targeted checks block, where the command lines are.
++  const ownBlock = ownBuilt.text.slice(ownBuilt.text.indexOf("- Targeted checks — Goldfish owner:"), ownBuilt.text.indexOf("  Bounded form:"));
++  assert.equal(ownBlock.split("--test-timeout").length - 1, ownBlock.split("--test-timeout=5000").length - 1, "a command that already sets the timeout gets no second one");
++  assert.ok(ownBlock.includes("--test-timeout=5000") && !ownBlock.includes("--test-timeout=120000"), "the targeted check keeps its own timeout and gets no default one");
+ });
+ 
+ test("C66 TC1 T25 (c): the Antigravity paragraph tells the agent to set a run_command notification timeout so a hung test cannot hold the session", async () => {
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
+index 3ec9fc07f..ab553dba8 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
+@@ -38,7 +38,7 @@ export { SESSION_CRITIC_RESULT_SCHEMA, validateSessionCriticResult, sessionCriti
+ function validateCliRequest(value) {
+   // G20-69: a `<FILL ...>` placeholder the preflight printed and the caller left in the file is named, not reported as a shape mismatch.
+   const openPlaceholders = admitRequestPlaceholderPaths(value);
+-  if (openPlaceholders.length > 0) fail("SCF-REQUEST-PLACEHOLDER", `unfilled placeholders: ${describeOpenPlaceholders(openPlaceholders)}; put each real value into the request file`);
++  if (openPlaceholders.length > 0) fail("SCF-REQUEST-PLACEHOLDER", `unfilled placeholders: ${describeOpenPlaceholders(openPlaceholders)}; replace each whole "<FILL path: hint>" string in the request file with the real value its hint names${openPlaceholders.includes("taskId") ? "; taskId is the preflight's --task-id" : ""}`);
+   const version3 =value?.schema === SESSION_CRITIC_FINALIZE_REQUEST_V3_SCHEMA;
+   const version2 = value?.schema === SESSION_CRITIC_FINALIZE_REQUEST_V2_SCHEMA;
+   const hasSignedImportAnchor = record(value) && Object.hasOwn(value, "signedQualityImportAnchor");

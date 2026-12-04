@@ -1,0 +1,44 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-v --test-timeout=120000 plugins/pipeline-core/hooks/guard-devplan.test.mjs --private-tmp --private-home
+label: red-guard-devplan
+exitCode: 0
+head: 95a558fdd258c3cd023e3c09ddfe4da348dd5bd9
+tree: ab0d7b6cbcfe925d97c0a9dfa02a426d967187e9
+dirty: false
+--- stdout ---
+✖ plugins/pipeline-core/hooks/guard-devplan.test.mjs (156546.872034ms)
+✖ failing tests:
+✖ plugins/pipeline-core/hooks/guard-devplan.test.mjs (156546.872034ms)
+PASS  DP07 block  unapproved + non-exempt path -> names feature id
+PASS  DP11 warn  mode warn, unapproved + non-exempt -> exit 1
+PASS  DP27 block  legacy/v2 approval + present-but-unresolvable decision reference fails closed
+PASS  DP28 allow  legacy/v2 approval + genuinely ledger-granted decision reference agrees
+PASS  C73-S1 no feature: restoring a committed product file is admitted (git checkout -- app/core/family.js)
+PASS  C73-S1 no feature: restoring a committed product file is admitted (git checkout HEAD -- app/core/family.js)
+PASS  C73-S1 no feature: restoring a committed product file is admitted (git restore -- app/core/family.js)
+PASS  C73-S1 no feature: restoring a committed product file is admitted (git restore --staged --worktree -- app/core/family.js)
+PASS  C73-S1 active feature (draft): restoring a committed product file is admitted (git checkout -- app/core/family.js)
+PASS  C73-S1 active feature (draft): restoring a committed product file is admitted (git checkout HEAD -- app/core/family.js)
+PASS  C73-S1 active feature (draft): restoring a committed product file is admitted (git restore -- app/core/family.js)
+PASS  C73-S1 active feature (draft): restoring a committed product file is admitted (git restore --staged --worktree -- app/core/family.js)
+PASS  C73-S1 no feature: the restore and removal routes stop at their boundary (git checkout -- .git/config)
+PASS  C73-S1 no feature: the restore and removal routes stop at their boundary (git checkout -- .)
+PASS  C73-S1 no feature: the restore and removal routes stop at their boundary (git checkout -- ../x.js)
+  - C75-V draft lifecycle admits the read-only slice proposal (--prd specs/feature/prd.md --root <root>): {"verdict":"block","reason":"BLOCKED (guard-devplan, plugin pipeline-core): Feature \"ap1-pipeline-tuning\" lifecycle is \"draft\".\nPlan: .claude/plans/2026-07-07-ap1-pipeline-tuning.md\nFile: none ( / exit 2: BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-DEVPLAN-SHELL: BLOCKED (guard-devplan, plugin pipeline-core): Feature "ap1-pipeline-tuning" lifecyc
+  - C75-V draft lifecycle admits the read-only slice proposal (--root <root> --prd specs/feature/prd.md): {"verdict":"block","reason":"BLOCKED (guard-devplan, plugin pipeline-core): Feature \"ap1-pipeline-tuning\" lifecycle is \"draft\".\nPlan: .claude/plans/2026-07-07-ap1-pipeline-tuning.md\nFile: none ( / exit 2: BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-DEVPLAN-SHELL: BLOCKED (guard-devplan, plugin pipeline-core): Feature "ap1-pipeline-tuning" lifecyc
+  - C75-V draft lifecycle admits the read-only slice proposal (--prd specs/feature/prd.md --root <root> --max-serial-depth 4): {"verdict":"block","reason":"BLOCKED (guard-devplan, plugin pipeline-core): Feature \"ap1-pipeline-tuning\" lifecycle is \"draft\".\nPlan: .claude/plans/2026-07-07-ap1-pipeline-tuning.md\nFile: none ( / exit 2: BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-DEVPLAN-SHELL: BLOCKED (guard-devplan, plugin pipeline-core): Feature "ap1-pipeline-tuning" lifecyc
+  - C75-V draft lifecycle admits the read-only slice proposal (--prd specs/feature/prd.md --max-serial-depth 16 --root <root>): {"verdict":"block","reason":"BLOCKED (guard-devplan, plugin pipeline-core): Feature \"ap1-pipeline-tuning\" lifecycle is \"draft\".\nPlan: .claude/plans/2026-07-07-ap1-pipeline-tuning.md\nFile: none ( / exit 2: BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-DEVPLAN-SHELL: BLOCKED (guard-devplan, plugin pipeline-core): Feature "ap1-pipeline-tuning" lifecyc
+  - C75-V draft lifecycle admits the read-only slice proposal (--prd specs/feature/prd.md --done shell,m-core2): {"verdict":"block","reason":"BLOCKED (guard-devplan, plugin pipeline-core): Feature \"ap1-pipeline-tuning\" lifecycle is \"draft\".\nPlan: .claude/plans/2026-07-07-ap1-pipeline-tuning.md\nFile: none ( / exit 2: BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-DEVPLAN-SHELL: BLOCKED (guard-devplan, plugin pipeline-core): Feature "ap1-pipeline-tuning" lifecyc
+  - C75-V draft lifecycle admits the read-only slice proposal (--prd specs/feature/prd.md --root <root> --max-serial-depth 3 --done core): {"verdict":"block","reason":"BLOCKED (guard-devplan, plugin pipeline-core): Feature \"ap1-pipeline-tuning\" lifecycle is \"draft\".\nPlan: .claude/plans/2026-07-07-ap1-pipeline-tuning.md\nFile: none ( / exit 2: BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-DEVPLAN-SHELL: BLOCKED (guard-devplan, plugin pipeline-core): Feature "ap1-pipeline-tuning" lifecyc
+  - C75-V approved lifecycle admits the read-only slice proposal (--prd specs/feature/prd.md --root <root>): {"verdict":"block","reason":"BLOCKED (guard-devplan, plugin pipeline-core): Feature \"ap1-pipeline-tuning\" lifecycle is \"approved\".\nPlan: .claude/plans/2026-07-07-ap1-pipeline-tuning.md\nFile: non / exit 2: BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-DEVPLAN-SHELL: BLOCKED (guard-devplan, plugin pipeline-core): Feature "ap1-pipeline-tuning" lifecyc
+  - C75-V approved lifecycle admits the read-only slice proposal (--root <root> --prd specs/feature/prd.md): {"verdict":"block","reason":"BLOCKED (guard-devplan, plugin pipeline-core): Feature \"ap1-pipeline-tuning\" lifecycle is \"approved\".\nPlan: .claude/plans/2026-07-07-ap1-pipeline-tuning.md\nFile: non / exit 2: BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-DEVPLAN-SHELL: BLOCKED (guard-devplan, plugin pipeline-core): Feature "ap1-pipeline-tuning" lifecyc
+  - C75-V approved lifecycle admits the read-only slice proposal (--prd specs/feature/prd.md --root <root> --max-serial-depth 4): {"verdict":"block","reason":"BLOCKED (guard-devplan, plugin pipeline-core): Feature \"ap1-pipeline-tuning\" lifecycle is \"approved\".\nPlan: .claude/plans/2026-07-07-ap1-pipeline-tuning.md\nFile: non / exit 2: BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-DEVPLAN-SHELL: BLOCKED (guard-devplan, plugin pipeline-core): Feature "ap1-pipeline-tuning" lifecyc
+  - C75-V approved lifecycle admits the read-only slice proposal (--prd specs/feature/prd.md --max-serial-depth 16 --root <root>): {"verdict":"block","reason":"BLOCKED (guard-devplan, plugin pipeline-core): Feature \"ap1-pipeline-tuning\" lifecycle is \"approved\".\nPlan: .claude/plans/2026-07-07-ap1-pipeline-tuning.md\nFile: non / exit 2: BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-DEVPLAN-SHELL: BLOCKED (guard-devplan, plugin pipeline-core): Feature "ap1-pipeline-tuning" lifecyc
+  - C75-V approved lifecycle admits the read-only slice proposal (--prd specs/feature/prd.md --done shell,m-core2): {"verdict":"block","reason":"BLOCKED (guard-devplan, plugin pipeline-core): Feature \"ap1-pipeline-tuning\" lifecycle is \"approved\".\nPlan: .claude/plans/2026-07-07-ap1-pipeline-tuning.md\nFile: non / exit 2: BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-DEVPLAN-SHELL: BLOCKED (guard-devplan, plugin pipeline-core): Feature "ap1-pipeline-tuning" lifecyc
+  - C75-V approved lifecycle admits the read-only slice proposal (--prd specs/feature/prd.md --root <root> --max-serial-depth 3 --done core): {"verdict":"block","reason":"BLOCKED (guard-devplan, plugin pipeline-core): Feature \"ap1-pipeline-tuning\" lifecycle is \"approved\".\nPlan: .claude/plans/2026-07-07-ap1-pipeline-tuning.md\nFile: non / exit 2: BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-DEVPLAN-SHELL: BLOCKED (guard-devplan, plugin pipeline-core): Feature "ap1-pipeline-tuning" lifecyc
+ℹ tests 1
+ℹ pass 0
+ℹ fail 1
+ℹ skipped 0
+exit 1
+
+--- stderr ---

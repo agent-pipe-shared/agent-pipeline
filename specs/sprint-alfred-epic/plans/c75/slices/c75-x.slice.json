@@ -1,0 +1,44 @@
+{
+  "id": "C75-X-ONBOARDING-ASKS-ONE-FORM-AFTER-A-WRITABILITY-PROBE",
+  "wave": "c75",
+  "slug": "x-onboarding-asks-one-form-after-a-writability-probe",
+  "title": "C75 X (R-14 rest, PO tile 2026-12-03): the onboarding asks consent, intake and author in ONE form (author prefilled, confirmed), after a probe that Git and the registry are writable",
+  "goal": "Codex greenfield report: \"installation and activation asked separately for consent, intake and author/actor data; two tool results contain EPERM; later the sealing step had to run again over the host. Proposal: one form for the data the installation needs; check that Git and the registry are writable before the interactive setup.\" C75 J already prefills the Git author from git config (still confirmed) and widens the consent to the Codex prepare and host-commit wait (specs/sprint-alfred-epic/evidence/held-patches/c75-j-onboarding-consent-covers-codex-prepare-author-prefilled-no-tty-block.notes.md). PO tile 2026-12-03: build \"one form + writability probe\".\n\n1. One form: the onboarding driver (scripts/onboarding-init.mjs and the modules it calls; the consent question of pipeline-start-preflight / lib/onboarding-consent-scope.mjs; the intake ask; the author/actor ask) presents the asks the installation needs in ONE first question round: consent (verbatim consent text, unchanged meaning), the intake answers the driver needs before its first apply, and the author/actor (prefilled from git config, the PO confirms or corrects). The answers are recorded through the existing writers in one step; a later round asks only what the first could not know. Keep every existing rule: the consent text is relayed verbatim; EL-36 (never fill --by or an actor label the PO did not supply or confirm); the decline route records once and works natively. Measure the number of separate PO questions in the driver's first run before and after, and put both numbers in the notes.\n2. Writability probe: before the first interactive question, probe that the project's .git (index/objects/refs write), the Pipeline's registry/state directory and the scratch directory are writable (create and remove one probe file each, no other write). On EPERM / EACCES / EROFS: one typed stop naming the cause per path and the exact repair for this runner (Codex: the escalated rerun the consent already names; Claude/Antigravity: the permission fix), asked BEFORE the PO answers anything, so no answer is lost to a later EPERM. An all-writable probe prints nothing.\n\nCases for both parts (a fixture with a read-only .git or registry dir for the probe; the question count for the form).",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-x",
+  "base": "85ea35d55ed457c10475697bd3812945004e2a4a",
+  "agentType": "goldfish-deep",
+  "modelWhy": "deep tier: in-task design latitude (which asks merge into the first round) and onboarding canon text",
+  "write": [
+    "plugins/pipeline-core/scripts/onboarding-init.mjs and the onboarding-init support modules it imports",
+    "plugins/pipeline-core/lib/onboarding-consent-scope.mjs",
+    "the intake and author/actor ask modules the driver calls (name them in the notes)",
+    "plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md (only the lines that describe the question order)",
+    "the existing tests of the files you change"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c75-j-onboarding-consent-covers-codex-prepare-author-prefilled-no-tty-block.notes.md (read only)",
+    "plugins/pipeline-core/skills/pipeline-start/SKILL.md (read only: the consent and author rules)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the C75 chain and all C75 packages A-U plus the derived refresh.",
+    "Other dispatches run at the same time: V (dev-plan lane, verify-command preflight, writer-commit-capability), W (audit bundle, durable evidence, release step), Y (codex-pretool-guard busy-poll, R-16 browser open item) and a read-only measurement in the real repository. Do not edit their files.",
+    "Every production file stays at or below 1000 lines (onboarding-init.mjs is large: check first, put new logic in a sibling module).",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with a timeout up to 600000 ms; never edit while a suite runs. onboarding-init.test.mjs (76 cases) and project-onboarding-v3.test.mjs (about 13 minutes, 12 shards) are the heavy ones: run project-onboarding-v3 once at the end.",
+    "A grown node:test suite needs its case-completion row (the coordinator refreshes the rows; name each new case in the notes).",
+    "The held patch is saved against the clone base with save-patch; its check test applies it to scratch/clones/c75b (the chain clone), not to the real HEAD."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-x plugins/pipeline-core/scripts/onboarding-init.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-x plugins/pipeline-core/lib/project-onboarding-v3.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never change the meaning of the consent text; never fill an actor or author value the PO did not supply or confirm.",
+    "The probe writes nothing but its own probe files, and removes them."
+  ],
+  "stops": [
+    "Merging an ask needs a file another running dispatch owns: name it in the notes, deliver the rest, hand back outcome succeeded."
+  ],
+  "budgetRationale": "a question-round merge across three asks plus a probe with typed repairs per runner",
+  "estimatedToolCalls": 170
+}

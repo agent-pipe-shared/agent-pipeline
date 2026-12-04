@@ -376,6 +376,6 @@ overlay. Every push-time reader calls it with the push's binding: `authorizeReco
 the main-publication and branch routes of the push guard, the checkpoint lane, the generated pre-push hook and the
 delivery offer of `push-init.mjs`. D4 holds: one record is selected and every binding, signature, consumption and waiver
 check runs against it; nothing is pooled across records (cases I6-1 to I6-10 of
-`plugins/pipeline-core/lib/critical-action-authorization.test.mjs`, C69-I7-1 of `pre-push-hook-install.test.mjs`,
+`plugins/pipeline-core/lib/critical-action-authorization.closed-feature.test.mjs`, C69-I7-1 of `pre-push-hook-install.test.mjs`,
 C69-I7 of `push-init.test.mjs`). D5 no longer applies: new private records never carry `pendingAuditWrite`, and
 `foldPendingPushApprovalWrite` folds only the legacy tracked slot.

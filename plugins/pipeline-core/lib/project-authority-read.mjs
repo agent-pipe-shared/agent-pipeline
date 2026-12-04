@@ -100,6 +100,20 @@ export function readLayer(root, manifest, state, calibration, guardConfig, guard
     calibration: calibrationImage, guardConfig: guardConfigImage, guardAudit: guardAuditImage,
   };
 }
+// C75 AA (Claude 070_15 V1): a stray `touch .claude/pipeline-state.json` leaves a legacy lifecycle State file that holds nothing (0 bytes, or only whitespace). It carries no
+// State, so it can never diverge from the neutral one: it is a harmless leftover, never a reason to lock the project. Any other content keeps the retirement route.
+// The one repair is the exact command below; the guard admits that spelling only while the file is blank.
+export const LEGACY_STATE_BLANK_REPAIR_COMMAND = `rm ${LEGACY_STATE}`;
+const BLANK_LEGACY_STATE_MAX_BYTES = 4096;
+export function isBlankLegacyState(root, path = LEGACY_STATE) {
+  try {
+    const full = projectPath(root, path);
+    const info = lstatSync(full);
+    if (!info.isFile() || info.isSymbolicLink() || info.size > BLANK_LEGACY_STATE_MAX_BYTES) return false;
+    return readFileSync(full, "utf8").trim() === "";
+  } catch { return false; }
+}
+
 export function authority(root) {
   const neutral = readLayer(
     root, NEUTRAL_MANIFEST, NEUTRAL_STATE, NEUTRAL_CALIBRATION,
@@ -128,8 +142,10 @@ export function authority(root) {
     // Lifecycle State is mutable.  Retaining a legacy copy after the neutral
     // cutover creates two plausible, eventually divergent sources of truth.
     // Do not hide that drift behind precedence: require the bounded retirement
-    // action before any reader proceeds.
-    if (neutral.state.status === "present" && legacy.state.status === "present") {
+    // action before any reader proceeds.  A legacy file that holds nothing (C75 AA) is no copy at all.
+    const blankLegacyState = legacy.state.status === "present" && isBlankLegacyState(root);
+    const legacyStatePresent = legacy.state.status === "present" && !blankLegacyState;
+    if (neutral.state.status === "present" && legacyStatePresent) {
       return {
         status: "migration-required",
         code: "PA-LEGACY-STATE-RETIREMENT-REQUIRED",
@@ -145,7 +161,7 @@ export function authority(root) {
         legacyStateSha256: legacy.state.sha256,
       };
     }
-    if (neutral.state.status === "absent" && legacy.state.status === "present") {
+    if (neutral.state.status === "absent" && legacyStatePresent) {
       return { status: "mixed", reason: "neutral authority has no neutral State while legacy lifecycle State remains" };
     }
     for (const [name, neutralImage, legacyImage] of [
@@ -167,6 +183,7 @@ export function authority(root) {
       guardAudit: neutral.guardAudit.status === "present" ? NEUTRAL_GUARD_AUDIT : null,
       manifestSha256: neutral.manifest.sha256,
       stateSha256: neutral.state.sha256,
+      ...(blankLegacyState ? { legacyStateLeftover: LEGACY_STATE } : {}),
     };
   }
   if (legacy.status === "ready") {

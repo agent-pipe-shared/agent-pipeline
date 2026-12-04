@@ -64,6 +64,8 @@ import { criticalProofWaiverFor, isWellFormedEd25519PublicKey, readCriticalHuman
 import { canonical as canonicalPoApprovalProof } from "../lib/po-approval-proof.mjs";
 import { isConsumerReleaseProject, resolveCriticalApprovalCommonDir, writeCriticalApproval } from "../lib/critical-action-authorization.mjs";
 import { prepareAuditProofFollowUp } from "../lib/audit-proof-collection.mjs";
+import { rebuildManifestsAfterFollowUp } from "./audit-proof-followup.mjs";
+import { releaseReadbackFacts, resolveAuditStore } from "../lib/run-audit-manifest.mjs";
 import { armWriterCommitCapability, writerCommitSteps } from "../lib/writer-commit-capability.mjs";
 import {
   CONSUMER_RELEASE_PREFLIGHT_ID, CONSUMER_RELEASE_RECORD_PATH, CONSUMER_RETENTION_POLICY_SHA256, CONSUMER_VERSION_INITIAL,
@@ -726,7 +728,7 @@ export function recordAuditProofFollowUp(root, built, options, approval) {
     let armed = null;
     try { armed = armWriterCommitCapability({ rootDir: root, writer: "release-preflight-cli.mjs", rerun: "release-preflight-cli.mjs (the same command again)", files: prepared.files }); } catch { armed = null; }
     const message = armed?.message ?? "evidence: approval proofs of the approved commit";
-    return { status: "written", bundleDir: prepared.bundleDir, paths, commit: { message, steps: armed?.steps ?? writerCommitSteps(paths, message) } };
+    return { status: "written", bundleDir: prepared.bundleDir, paths, commit: { message, steps: armed?.steps ?? writerCommitSteps(paths, message) }, ...rebuildManifestsAfterFollowUp({ root, head: approval.forCommit, store: options.auditStorePath ?? null }) }; // C75 AJ: the run manifest revision lists the proof; a failure is an open item here, never a status or an exit code
   } catch (error) {
     return { status: "failed", code: error?.code ?? "AB-FOLLOWUP", message: String(error?.message ?? error).slice(0, 200) };
   }
@@ -737,7 +739,7 @@ function commitIsOnPublishedMain(root, commit) {
   return spawnSync("git", ["-C", root, "merge-base", "--is-ancestor", commit, "refs/remotes/origin/main"], { timeout: 10_000 }).status === 0;
 }
 
-const USAGE = "Usage: release-preflight-cli.mjs --preflight-id <id> --base <commit> (--consent <repo-path> | --proof-request <external-path> --proof <external-path>) --lifecycle <path> --retention-policy <sha256> --out <path> [--gg03 <path>] [--root <repo>]";
+const USAGE = "Usage: release-preflight-cli.mjs --preflight-id <id> --base <commit> (--consent <repo-path> | --proof-request <external-path> --proof <external-path>) --lifecycle <path> --retention-policy <sha256> --out <path> [--gg03 <path>] [--audit-store <absolute evidence store directory outside the repository>] [--root <repo>]";
 
 function parseArgs(argv) {
   const value = {};
@@ -777,6 +779,7 @@ function parseArgs(argv) {
     retentionPolicySha256: value["--retention-policy"],
     gg03Path: value["--gg03"] ?? null,
     outPath: value["--out"] ?? CONSUMER_RELEASE_RECORD_PATH,
+    auditStorePath: value["--audit-store"] ?? null, // C75 AK2: resolved where it is used (resolveAuditStore): the flag, else the machine-plane store, else PIPELINE_AUDIT_STORE
   };
 }
 
@@ -842,10 +845,15 @@ if (isDirectInvocation(import.meta.url)) {
     const approval = recordConsumerReleaseApproval(resolve(options.rootDir), built);
     writeOutput(options.rootDir, options.outPath, built.record);
     const followUp = approval === null ? null : recordAuditProofFollowUp(resolve(options.rootDir), built, options, approval);
+    // C75 W: the run audit manifest's readback against the independent evidence store, shown as a check next to the record's status; it never changes the record (a closed, hash-bound shape). A mismatch or a missing entry is a named open item, never a silent pass.
+    const resolvedStore = resolveAuditStore({ flag: options.auditStorePath }); const shown = releaseReadbackFacts({ root: resolve(options.rootDir), store: resolvedStore.store });
+    const auditReadback = resolvedStore.openItem === undefined ? shown : { ...shown, openItems: [resolvedStore.openItem, ...shown.openItems] };
     process.stdout.write(`${JSON.stringify({
       status: built.record.status,
       reasons: built.record.reasons,
       recordSha256: built.record.recordSha256,
+      auditManifestReadback: auditReadback,
+      ...(auditReadback.openItems.length === 0 ? {} : { openItems: auditReadback.openItems }),
       versionSurfacesAgree: built.versionAgreed,
       writtenTo: options.outPath,
       ...(approval === null ? {} : {

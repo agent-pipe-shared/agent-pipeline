@@ -9,7 +9,9 @@ import * as policyModule from "./passive-read-policy.mjs";
 import { isAllowedPassiveReadTarget } from "./passive-read-policy.mjs";
 
 test("recursive additional roots are exact physical boundaries and retain project key authority", (t) => {
-  const fixture = mkdtempSync(join(tmpdir(), "passive-additional-root-"));
+  // An additional root must be its own physical path (passive-read-policy.mjs, "exact physical boundaries"); the OS
+  // temp root is a link on macOS (/var -> /private/var), so the fixture is taken at its physical spelling.
+  const fixture = realpathSync(mkdtempSync(join(tmpdir(), "passive-additional-root-")));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
   const root = join(fixture, "repo"), home = join(fixture, "home");
   const plugin = join(fixture, "plugin"), sibling = join(fixture, "plugin-sibling");
@@ -81,7 +83,7 @@ test("recursive additional roots are exact physical boundaries and retain projec
 });
 
 test("mixed exact-file and directory roots keep the transcript exact and memory recursively bounded", (t) => {
-  const fixture = mkdtempSync(join("/var/tmp", "passive-root-interop-"));
+  const fixture = realpathSync(mkdtempSync(join("/var/tmp", "passive-root-interop-")));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
   const root = join(fixture, "repo"), home = join(fixture, "home");
   const session = join(fixture, "session"), memory = join(session, "memory");
@@ -617,4 +619,37 @@ test("C22B grep screen: what the real grep -r opens is inside what the screen ap
     else if (fixture.linkNotRead === undefined) assert.ok(sensitive.length > 0, `${fixture.name}: a refusal in this table must be a read that really happens (${opened.join(", ")})`);
     if (fixture.linkNotRead !== undefined) assert.equal(opened.includes(fixture.linkNotRead), false, `${fixture.name}: grep -r does not read a link met during the walk`);
   }
+});
+
+// T-CI1 (PO tile 2026-12-01, "loose everywhere"; GitHub cross-platform-smoke red on ubuntu since 2026-11-24): rg is an optional tool, and the
+// recursive screen inventories with `rg --files` when it exists. The rg-less fallback used to descend into a symbolic link that rg skips, so the
+// same project-root listing was admitted on a host with rg and refused on one without it. Both routes now give one verdict: run the screen in
+// this process (rg, where installed) and in a child whose PATH holds only the node binary's directory (no rg), and compare.
+test("T-CI1 the recursive screen gives the same verdict with and without rg on PATH", (t) => {
+  const fixture = realpathSync(mkdtempSync(join(tmpdir(), "passive-rg-parity-")));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  const root = join(fixture, "repo"), home = join(fixture, "home"), away = join(fixture, "away");
+  for (const directory of [root, home, away, join(root, "docs")]) mkdirSync(directory);
+  writeFileSync(join(root, "docs", "in-root.md"), "safe\n");
+  writeFileSync(join(away, "review.md"), "fixture\n");
+  writeFileSync(join(away, "id_rsa"), "synthetic credential sentinel\n");
+  symlinkSync(away, join(root, "escape"), process.platform === "win32" ? "junction" : "dir");
+  const probe = `import { isAllowedPassiveReadTarget } from ${JSON.stringify(new URL("./passive-read-policy.mjs", import.meta.url).href)};
+const [root, home] = process.argv.slice(1);
+const context = { rootDir: root, homeDir: home, recursive: true, directoryListing: true,
+  machinePlaneRead: () => ({ status: "absent" }), repoKeyDirectory: () => ({ status: "absent" }) };
+process.stdout.write(JSON.stringify({ root: isAllowedPassiveReadTarget(root, context), docs: isAllowedPassiveReadTarget(${JSON.stringify(join(root, "docs"))}, context), link: isAllowedPassiveReadTarget(${JSON.stringify(join(root, "escape"))}, context) }));`;
+  const run = (env) => {
+    const child = spawnSync(process.execPath, ["--input-type=module", "-e", probe, root, home], { encoding: "utf8", env, timeout: 60000 });
+    assert.equal(child.status, 0, child.stderr);
+    return JSON.parse(child.stdout);
+  };
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) if (key.toUpperCase() === "PATH") delete env[key];
+  const withHostPath = run({ ...env, PATH: process.env.PATH ?? process.env.Path ?? "" });
+  const withoutRg = run({ ...env, PATH: dirname(process.execPath) });
+  assert.deepEqual(withoutRg, withHostPath, "the verdict must not depend on whether rg is installed");
+  assert.equal(withoutRg.root, true, "a link met inside the tree is not descended (rg --files skips it), so the project root stays listable");
+  assert.equal(withoutRg.docs, true, "an ordinary subdirectory is admitted");
+  assert.equal(withoutRg.link, false, "a target that IS a link to a directory holding a key keeps its refusal (D96 control)");
 });

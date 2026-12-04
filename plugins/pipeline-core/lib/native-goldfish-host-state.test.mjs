@@ -369,6 +369,24 @@ const cases = [
     const absent = mod.readNativeGoldfishPending({ ...input, read: () => { calls += 1; throw Object.assign(new Error("gone"), { code: "ENOENT" }); }, lockWait: clock() });
     assert.equal(absent.code, "NGHS-PENDING-MISSING");assert.equal(calls, 1, "a missing file is not retried");
     assert.ok(mod.NATIVE_GOLDFISH_STOP_LOCK_WAIT_MS >= 60_000 && mod.NATIVE_GOLDFISH_STOP_LOCK_WAIT_MS < 300_000, "the wait fits inside the 300 s stop hook");
+    // C75 M1 (R-17, greenfield 070_15: three Codex stops side by side, one NGHS-CODEX-PENDING-MISSING): the Codex stop's read is the same read as the Claude stop's, so a registry
+    // lock a sibling stop holds is waited for (bounded) instead of ending the stop as "pending missing"; a lock still held after the budget keeps the one code and names the lock.
+    const codexInput = { hook_event_name: "SubagentStop", session_id: "s1", agent_id: "a1" };
+    const association = { schema: "pipeline.native-goldfish-host-agent-binding.v1", runner: "codex", sessionId: "s1", agentId: "a1", pendingFile: "pending-codex-x.json", pendingSha256: "c".repeat(64), agentType: "goldfish-implementor", createdAtMs: 1 };
+    const codexValue = { schema: mod.NATIVE_GOLDFISH_HOST_STATE_SCHEMA, runner: "codex", sessionId: "s1", toolUseId: "t1", agentId: null, binding: { agentType: "goldfish-implementor", candidateCommit: "a".repeat(40) } };
+    const codexRead = (failures) => (_dir, name) => { calls += 1; if (calls <= failures) throw held(); return name.startsWith("agent-") ? { value: association, sha256: "d".repeat(64) } : { value: codexValue, sha256: "c".repeat(64) }; };
+    calls = 0;
+    const codexWaited = mod.readNativeCodexPending({ commonDir: "unused", input: codexInput, read: codexRead(2), lockWait: clock() });
+    assert.equal(codexWaited.ok, true, JSON.stringify(codexWaited));
+    assert.equal(codexWaited.state.agentId, "a1");
+    calls = 0;
+    const codexStuck = mod.readNativeCodexPending({ commonDir: "unused", input: codexInput, read: codexRead(Infinity), lockWait: clock() });
+    assert.equal(codexStuck.code, "NGHS-CODEX-PENDING-MISSING");
+    assert.match(codexStuck.reason, /SDC-LOCK-HELD|registry-lock-held/u, "the reason still names the lock");
+    assert.ok(calls > 3, "the Codex read was retried until the budget ended");
+    calls = 0;
+    const codexAbsent = mod.readNativeCodexPending({ commonDir: "unused", input: codexInput, lockWait: clock(), read: () => { calls += 1; throw Object.assign(new Error("gone"), { code: "ENOENT" }); } });
+    assert.equal(codexAbsent.code, "NGHS-CODEX-PENDING-MISSING");assert.equal(calls, 1, "a missing association is not waited for as a lock");
   } },
   { id: "D177-trace-progress-native-observation-sites", name: "D177 with the authority trace on, every native observation appends a mark with its operation, duration and the nearest callers outside the native modules (file:line only); without a writer nothing is computed", run: async () => {
     const backend = await import("./windows-owned-authority-backend.mjs");
@@ -473,6 +491,60 @@ const cases = [
     }
     assert.equal(bindNativeCodexStart({ commonDir: join(root, ".git"), input: {
       ...start, agent_id: "child-codex-3" } }).code, "NGHS-CODEX-START-AMBIGUOUS");
+
+    // C75 M1 (R-17), item 1: the pending record is saved atomically. writeExclusive writes a dot-named temporary beside it, links it under its final name and only then removes the
+    // temporary, so a scanner of `pending-codex-*` never meets a partial file: a truncated temporary left by a killed writer is invisible to the bind and the unclaimed lookup.
+    const privateDir = join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-commit");
+    const lateSession = "session-late", lateBinding = makeBinding({ dispatchId: "TASK-CODEX-LATE", commit, tree, runner: "codex" });
+    assert.equal(prepareNativeGoldfishHostState({ root, runner: "codex",
+      input: toolInput("codex", { root, session: lateSession, toolUseId: "tool-late", binding: lateBinding }) }, dependencies).ok, true);
+    const finalName = readdirSync(privateDir).find((name) => name.startsWith("pending-codex-") && JSON.parse(readFileSync(join(privateDir, name), "utf8")).sessionId === lateSession);
+    assert.ok(finalName, "the pending record sits under its final name");
+    assert.equal(readdirSync(privateDir).filter((name) => name.endsWith(".tmp")).length, 0, "no temporary survives a completed save");
+    writeFileSync(join(privateDir, `.${finalName}.${"e".repeat(32)}.tmp`), readFileSync(join(privateDir, finalName), "utf8").slice(0, 40));
+    assert.equal(findUnclaimedCodexPending({ commonDir: join(root, ".git"), sessionId: lateSession, dispatchId: lateBinding.dispatchId }).filename, finalName, "a truncated temporary is never seen as a pending state");
+
+    // Item 2, the start: a registry lock a sibling holds is waited for (bounded) instead of leaving the child without its association; a lock held past the budget is reported as before.
+    const lateStart = { hook_event_name: "SubagentStart", session_id: lateSession, agent_id: "child-late", agent_type: "goldfish-implementor", model: lateBinding.model };
+    const held = () => Object.assign(new Error("registry-lock-held"), { code: "SDC-LOCK-HELD", reason: "registry-lock-held" });
+    const clock = () => { let at = 0; return { sleep: (ms) => { at += ms; }, now: () => at }; };
+    let publishes = 0;
+    const stuck = bindNativeCodexStart({ commonDir: join(root, ".git"), input: lateStart, lockWait: clock(), publish: () => { publishes += 1; throw held(); } });
+    assert.equal(stuck.code, "NGHS-CODEX-ASSOCIATION-WRITE");
+    assert.ok(publishes > 3, "the publish was retried until the budget ended");
+    publishes = 0;
+    const waited = bindNativeCodexStart({ commonDir: join(root, ".git"), input: lateStart, lockWait: clock(),
+      publish: (dir, name, value) => { publishes += 1; if (publishes < 3) throw held(); return hostState.nativeGoldfishHostStateInternals.writeExclusive(dir, name, value); } });
+    assert.equal(waited.ok, true, waited.code);assert.equal(publishes, 3, "two held publishes were waited for");
+
+    // Item 2, the stop: a child whose start left no association (the lock above, a hook that never ran) is resolved from its launch facts when they allow it, and only then:
+    // exactly the one unclaimed pending state of this session that its own return contract names, with the same agent type (and model, when the stop carries one).
+    {
+    const contract = (dispatchId, candidateCommit = commit) => JSON.stringify({ schema: "pipeline.native-goldfish-host-return.v1", dispatchId, candidateCommit, outcome: "succeeded" });
+    const second = makeBinding({ dispatchId: "TASK-CODEX-LATE-2", commit, tree, runner: "codex" });
+    assert.equal(prepareNativeGoldfishHostState({ root, runner: "codex",
+      input: toolInput("codex", { root, session: "session-late-2", toolUseId: "tool-late-2", binding: second }) }, dependencies).ok, true);
+    const lateStop = { hook_event_name: "SubagentStop", session_id: "session-late-2", agent_id: "child-late-2", agent_type: "goldfish-implementor", model: second.model };
+    const refused = (extra, why) => { const read = readNativeCodexPending({ commonDir: join(root, ".git"), input: { ...lateStop, ...extra } }); assert.equal(read.code, "NGHS-CODEX-PENDING-MISSING", why); assert.match(read.reason, /^the association read failed/u, why); };
+    refused({}, "a stop that names no dispatch is not resolved");
+    refused({ last_assistant_message: "no contract here" }, "free text is not a contract");
+    refused({ last_assistant_message: contract("TASK-CODEX-OTHER") }, "a contract naming another dispatch resolves nothing");
+    refused({ last_assistant_message: contract(second.dispatchId), agent_type: "goldfish-mechanic" }, "another agent type does not resolve it");
+    refused({ last_assistant_message: contract(second.dispatchId), model: "another-model" }, "another model does not resolve it");
+    refused({ last_assistant_message: contract(second.dispatchId), agent_type: undefined }, "a stop that carries no agent type resolves nothing (nothing is assumed)");
+    refused({ last_assistant_message: contract(second.dispatchId), model: undefined }, "a stop that carries no model resolves nothing (the start rule demands it)");
+    refused({ last_assistant_message: contract(second.dispatchId, "c".repeat(40)) }, "a contract naming another candidate resolves nothing");
+    refused({ last_assistant_message: JSON.stringify({ schema: "pipeline.native-goldfish-host-return.v1", dispatchId: second.dispatchId }) }, "a contract without a candidate resolves nothing");
+    const inspectOnly = readNativeCodexPending({ commonDir: join(root, ".git"), resolveLostAssociation: false, input: { ...lateStop, last_assistant_message: contract(second.dispatchId) } });
+    assert.equal(inspectOnly.code, "NGHS-CODEX-PENDING-MISSING", "an inspect-only read never binds");
+    const resolved = readNativeCodexPending({ commonDir: join(root, ".git"), input: { ...lateStop, last_assistant_message: contract(second.dispatchId) } });
+    assert.equal(resolved.ok, true, resolved.code);
+    assert.equal(resolved.state.binding.dispatchId, second.dispatchId);assert.equal(resolved.state.agentId, "child-late-2");
+    const again = readNativeCodexPending({ commonDir: join(root, ".git"), input: { ...lateStop, last_assistant_message: contract(second.dispatchId) } });
+    assert.equal(again.ok, true, "the association is written once and read again");
+    const intruder = readNativeCodexPending({ commonDir: join(root, ".git"), input: { ...lateStop, agent_id: "child-intruder", last_assistant_message: contract(second.dispatchId) } });
+    assert.equal(intruder.code, "NGHS-CODEX-PENDING-MISSING", "a second child cannot claim the already claimed state");
+    }
   }) },
   { id: "NGHS04", name: "candidate, runner role and dirty checkout are checked before model launch", run: () => fixture(({ root, commit, tree, dependencies }) => {
     const binding = makeBinding({ dispatchId: "TASK-DRIFT-1", commit, tree });
@@ -2511,6 +2583,110 @@ const cases = [
     assert.ok(calls >= 3, `the shared function is defined once and called by the host path and the read-only check (${calls} occurrences)`);
   } },
 
+  // C75 I (T-S7, AC-264 closest accepted criterion; draft ADR "a wave status derived from commits may release dependent slices"): on a registry read fault of classes c to e the
+  // queue still computes the commit evidence and counts a slice as integrated only when the checker is unchanged since the integrating commit, a terminal dispatch record covers
+  // that commit, and the result is marked derived; a derived slice releases its dependents; nothing is written; a class a or b fault still waits.
+  { id: "NGHSZ01", name: "C75 I (T-S7): on an unreadable registry (class c, class d) a slice meeting all three conditions is integrated, labelled derived, releases its dependent, and nothing is written", run: () => {
+    for (const [label, damage] of DERIVED_REGISTRY_DAMAGE) fixture(({ root }) => {
+      const wave = derivedWaveFixture(root), queuePath = queueFile(root), queue = wave.addDependent();
+      damage(wave.repository);
+      const treeBefore = wave.q.tree(), queueBefore = readFileSync(queuePath, "utf8");
+      const observed = wave.observe();
+      assert.equal(observed.status, "observed", `${label}: ${JSON.stringify(observed)}`);
+      assert.equal(observed.nativeRegistry, "unreadable", label);
+      assert.deepEqual(observed.integrated, ["ITEM-AC-1"], label);
+      assert.deepEqual(observed.derived, ["ITEM-AC-1"], `${label}: the derived slices are named apart from the registry-proven ones`);
+      assert.equal(observed.deliveryLabel, "delivered (derived from commits)", label);
+      assert.equal(hostState.DERIVED_DELIVERY_LABEL, "delivered (derived from commits)", "the label is one exported definition");
+      assert.deepEqual(hostState.readGovernedItemDerivedIntegration(observed.handle, queue), ["ITEM-AC-1"], `${label}: the queue projection can tell the derived slice from a registry-proven one`);
+      assert.equal(typeof observed.registryFault?.code, "string", `${label}: the fault that made the read derived travels with the result`);
+      assert.match(observed.registryFault.repair ?? "", /session-authority-repair\.mjs inspect --root/u, `${label}: the registry repair prompt is kept`);
+      const status = readyAndLive({ queue, records: [], live: [], integrationReadiness: observed.handle });
+      assert.equal(status.ready.includes("DEPENDENT"), true, `${label}: the derived slice releases its dependent`);
+      assert.equal(status.slices.find((entry) => entry.id === "ITEM-AC-1")?.delivery, "delivered (derived from commits)", `${label}: the derived label reaches the queue summary end to end`);
+      assert.deepEqual(wave.q.tree(), treeBefore, `${label}: the derivation only reads (no registry file, record or reservation was written or cleared)`);
+      assert.equal(readFileSync(queuePath, "utf8"), queueBefore, `${label}: the queue is untouched`);
+    });
+  } },
+
+  { id: "NGHSZ02", name: "C75 I (T-S7): the same wave with a readable registry is unchanged (read, no derived marker, no label)", run: () => fixture(({ root }) => {
+    const wave = derivedWaveFixture(root), observed = wave.observe();
+    assert.equal(observed.status, "observed", JSON.stringify(observed));
+    assert.equal(observed.nativeRegistry, "read");
+    assert.deepEqual(observed.integrated, ["ITEM-AC-1"]);
+    assert.equal(observed.derived, undefined, "nothing is derived while the registry reads");
+    assert.equal(observed.deliveryLabel, undefined);
+    assert.equal(observed.registryFault, undefined);
+    assert.deepEqual(hostState.readGovernedItemDerivedIntegration(observed.handle, JSON.parse(readFileSync(queueFile(root), "utf8"))), []);
+    assert.equal(wave.q.inspect("ITEM-AC-2").status, "clear", "the read-only admission releases the dependent exactly as before");
+  }) },
+
+  { id: "NGHSZ03", name: "C75 I (T-S7): each of the three conditions broken alone (checker changed, record missing, unterminal, not covering, other commit, no paths, unparseable) keeps the dependent blocked", run: () => {
+    const broken = [
+      ["the checker changed in a commit after landing", (wave) => { writeFileSync(join(wave.root, "src/change.test.mjs"), "import test from 'node:test';test('weakened checker',()=>{});\n"); wave.git("add", "src/change.test.mjs"); wave.git("commit", "-q", "-m", "weaken the checker"); }],
+      ["the checker edited in the working tree", (wave) => { writeFileSync(join(wave.root, "src/change.test.mjs"), "import test from 'node:test';test('weakened checker',()=>{});\n"); }],
+      ["no dispatch record", (wave) => { rmSync(wave.recordPath); }],
+      ["a record that is not terminal", (wave) => { wave.writeRecord({ ...wave.goodRecord, outcome: "in-progress" }); }],
+      ["a record that does not cover the commit's paths", (wave) => { wave.writeRecord({ ...wave.goodRecord, report: { changedFiles: ["src/other.mjs - not this commit"] } }); }],
+      ["a record that names another commit", (wave) => { wave.writeRecord({ ...wave.goodRecord, commits: ["0".repeat(40)] }); }],
+      ["a record without a machine-readable path list", (wave) => { wave.writeRecord({ ...wave.goodRecord, report: "a bare string" }); }],
+      ["an unparseable record", (wave) => { writeFileSync(wave.recordPath, "{ not json"); }],
+    ];
+    for (const [label, breakIt] of broken) for (const [damageLabel, damage] of DERIVED_REGISTRY_DAMAGE) fixture(({ root }) => {
+      const wave = derivedWaveFixture(root), queue = wave.addDependent();
+      breakIt(wave);
+      damage(wave.repository);
+      const observed = wave.observe(), where = `${label} (${damageLabel})`;
+      assert.equal(observed.nativeRegistry === "unreadable" && observed.integrated?.includes("ITEM-AC-1"), false, `${where}: the slice must not count as integrated: ${JSON.stringify(observed)}`);
+      assert.equal(observed.derived?.includes("ITEM-AC-1") ?? false, false, where);
+      assert.equal(observed.status, "refused", `${where}: nothing is derived, so the registry refusal stands: ${JSON.stringify(observed)}`);
+      assert.match(integrationReadinessRefusal(observed).repair, /session-authority-repair\.mjs inspect --root/u, `${where}: the registry repair prompt is kept`);
+      assert.equal(observed.handle, undefined, `${where}: no readiness handle exists, so nothing can release the dependent`);
+      assert.equal(readyAndLive({ queue, records: [], live: [], integrationReadiness: observed.handle }).ready.includes("DEPENDENT"), false, `${where}: the dependent is not released`);
+    });
+  } },
+
+  { id: "NGHSZ04", name: "C75 I (T-S7): a lock fault (class a live holder, class b dead holder) never derives, even when the three conditions hold", run: () => {
+    for (const kill of [false, true]) fixture(({ root }) => {
+      const wave = derivedWaveFixture(root);
+      const child = holdRegistryLock(root, 8000);
+      try {
+        if (kill) { child.kill("SIGKILL"); sleepMs(300); }
+        const observed = wave.q.runtime.run(() => observeGovernedItemIntegrationReadiness({ root, admissionDeadline: { startMs: Date.now() - 299900, budgetMs: 300000 } }));
+        const where = kill ? "class b (dead holder)" : "class a (live holder)";
+        assert.notEqual(observed.nativeRegistry, "unreadable", `${where}: ${JSON.stringify(observed)}`);
+        assert.equal(observed.derived, undefined, where);
+        if (observed.status === "refused") assert.equal(observed.code, "SDC-LOCK-HELD", `${where}: ${JSON.stringify(observed)}`);
+        if (!kill) assert.equal(observed.status, "refused", `${where}: a live holder waits and retries, it does not derive`);
+      } finally { child.kill("SIGKILL"); }
+    });
+  } },
+
+  { id: "NGHSZ05", name: "C75 I (T-S7): in a mixed wave only the proven slice is integrated; the fault and its repair prompt travel with the result and the unproven slice's dependent stays blocked", run: () => fixture(({ root }) => {
+    const { original, repository, runtime } = d177Setup(root, false);
+    const left = d177Item(runtime, root, original, "LEFT", "change", original.criterionLocator), right = d177Item(runtime, root, original, "RIGHT", "second", original.criterionLocators["AC-2"]);
+    assert.equal(left.prepared.ok && right.prepared.ok, true, JSON.stringify([left.prepared, right.prepared]));
+    const git = (...args) => { const r = spawnSync("git", ["-C", root, ...args], { encoding: "utf8" }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+    for (const [id, file] of [["LEFT", "change"], ["RIGHT", "second"]]) { writeFileSync(join(root, `src/${file}.mjs`), `delivered by ${id}\n`); git("add", `src/${file}.mjs`); git("commit", "-q", "-m", `delivery ${id}`, "-m", `AI-Assisted: true\nDispatch: ${id} (goldfish)\nCommit-Act: orchestrator`); }
+    writeFileSync(join(root, "evidence/dispatch-record-LEFT.json"), JSON.stringify({ taskId: "LEFT", outcome: "completed", model: "sonnet", rulesetSha: "c".repeat(64), report: { changedFiles: ["src/change.mjs - delivery"] } }));
+    const queuePath = queueFile(root), queue = JSON.parse(readFileSync(queuePath, "utf8"));
+    queue.slices.push({ id: "AFTER-RIGHT", title: "Waits for RIGHT", state: "ready", dependsOn: ["RIGHT"], writeScope: ["src/dependent.mjs"], tier: "implementor", commitMode: "diff-only", loadClass: "light", delivery: { itemId: "AC-3", criteria: ["AC-3"], baseCommit: original.candidate.commit } });
+    writeFileSync(queuePath, JSON.stringify(queue, null, 2) + "\n");
+    writeFileSync(join(repository.commonDir, "agent-pipeline/session-authority/catalogue.json"), "{ not json");
+    const observed = runtime.run(() => observeGovernedItemIntegrationReadiness({ root }));
+    assert.equal(observed.status, "observed", JSON.stringify(observed));
+    assert.deepEqual([observed.nativeRegistry, observed.integrated, observed.derived], ["unreadable", ["LEFT"], ["LEFT"]]);
+    assert.match(observed.registryFault.repair, /session-authority-repair\.mjs inspect --root/u);
+    assert.equal(readyAndLive({ queue, records: [], live: [], integrationReadiness: observed.handle }).ready.includes("AFTER-RIGHT"), false, "RIGHT is not proven, so its dependent stays blocked");
+    const after = (sliceId, itemId, locator, file) => runtime.run(() => hostState.inspectGovernedItemAdmission({ root, candidate: original.candidate, writeScope: [`src/${file}.mjs`],
+      itemDelivery: { schema: "pipeline.item-delivery-briefing.v1", sliceId, itemId, criterionLocator: locator, checks: [{ id: "original-criterion", path: `src/${file}.test.mjs`, dependencies: [`src/${file}.mjs`, `src/${file}.test.mjs`] }] } }));
+    assert.equal(after("LEFT-AFTER", "LEFT", original.criterionLocator, "change").status, "clear", "the read-only admission releases the dependent of the derived slice");
+    const held = after("RIGHT-AFTER", "RIGHT", original.criterionLocators["AC-2"], "second");
+    assert.equal(held.status, "refused", JSON.stringify(held));
+    assert.equal(held.code, "NGHS-ITEM-INTEGRATION-DEPENDENCY-HELD");
+    assert.match(held.repair, /session-authority-repair\.mjs inspect --root/u, "the held dependency also names the registry repair");
+  }) },
+
 ];
 
 /** C71-Q fixture: an approved item course in a real repository; `prepare` is the host's queue preparation, `inspect` the read-only check, `hostPrepare` the whole launch admission. */
@@ -2524,7 +2700,7 @@ function governedItemQHarness(root) {
   const delivery = (sliceId) => ({ schema: "pipeline.item-delivery-briefing.v1", sliceId, itemId: "AC-1", criterionLocator: original.criterionLocator, checks: [{ id: "criterion-one", path: "src/change.test.mjs", dependencies: ["src/change.mjs", "src/change.test.mjs"] }] });
   const listing = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((entry) => entry.isDirectory() ? listing(join(dir, entry.name)).map((name) => `${entry.name}/${name}`) : [`${entry.name}:${statSync(join(dir, entry.name)).size}`]).sort();
   let launches = 0;
-  return { original, delivery,
+  return { original, delivery, runtime,
     tree: () => listing(join(repository.commonDir, "agent-pipeline")),
     prepare: (sliceId, writeScope = ["src/change.mjs"]) => runtime.run(() => prepareGovernedItemQueue({ root, itemDelivery: delivery(sliceId), candidate: original.candidate, writeScope })),
     inspect: (sliceId, writeScope = ["src/change.mjs"]) => runtime.run(() => hostState.inspectGovernedItemAdmission({ root, itemDelivery: delivery(sliceId), candidate: original.candidate, writeScope })),
@@ -2541,6 +2717,49 @@ function governedItemQHarness(root) {
       input.tool_input.prompt = input.tool_input.prompt.replace("host-commit:v1", "host-commit:v3") + `\nSlice: ${sliceId}\nWrite scope: src/change.mjs\n`;
       return runtime.run(() => prepareNativeGoldfishHostState({ root, runner: "claude", input }));
     } };
+}
+
+const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** C75 I fixture: two ways a registry stops reading (the fault classes c and d of the C73 S7 analysis), applied to the repository of a wave fixture. */
+const DERIVED_REGISTRY_DAMAGE = [
+  ["class c: a corrupt catalogue", (repository) => writeFileSync(join(repository.commonDir, "agent-pipeline/session-authority/catalogue.json"), "{ not json")],
+  ["class d: a producer record the catalogue names is missing", (repository) => rmSync(join(repository.commonDir, "agent-pipeline/session-authority/producers/native-goldfish.json"))],
+];
+
+/** C75 I fixture: ITEM-AC-1 landed as an orchestrator commit (`Dispatch: ITEM-AC-1 (goldfish)`) with a terminal dispatch record covering its paths, in a repository whose registry exists; ITEM-AC-2 would depend on it. */
+function derivedWaveFixture(root) {
+  const q = governedItemQHarness(root), repository = inspectSignedDescriptorCustodyRepository(root);
+  assert.equal(initializeSessionAuthorityRegistry({ repository }, createSessionAuthorityParticipantPorts({ repository })).status, "initialized");
+  assert.equal(q.prepare("ITEM-AC-1").status, "required");
+  const git = (...args) => { const run = spawnSync("git", ["-C", root, ...args], { encoding: "utf8" }); assert.equal(run.status, 0, run.stderr); return run.stdout.trim(); };
+  writeFileSync(join(root, "src/change.mjs"), "delivered by ITEM-AC-1\n");
+  git("add", "src/change.mjs"); git("commit", "-q", "-m", "fixture delivery", "-m", "AI-Assisted: true\nDispatch: ITEM-AC-1 (goldfish)\nCommit-Act: orchestrator");
+  const integrating = git("rev-parse", "HEAD"), recordPath = join(root, "evidence/dispatch-record-ITEM-AC-1.json");
+  const goodRecord = { taskId: "ITEM-AC-1", outcome: "completed", model: "sonnet", rulesetSha: "c".repeat(64), commits: [integrating], report: { changedFiles: ["src/change.mjs - fixture delivery"] } };
+  const writeRecord = (value) => writeFileSync(recordPath, JSON.stringify(value));
+  writeRecord(goodRecord);
+  const addDependent = () => {
+    const queuePath = queueFile(root), queue = JSON.parse(readFileSync(queuePath, "utf8"));
+    queue.slices.push({ id: "DEPENDENT", title: "Waiting dependency fixture", state: "ready", dependsOn: ["ITEM-AC-1"], writeScope: ["src/dependent.mjs"], tier: "implementor", commitMode: "diff-only", loadClass: "light", delivery: { itemId: "AC-2", criteria: ["AC-2"], baseCommit: q.original.candidate.commit } });
+    writeFileSync(queuePath, JSON.stringify(queue, null, 2) + "\n");
+    return queue;
+  };
+  return { root, q, repository, git, integrating, recordPath, goodRecord, writeRecord, addDependent, observe: () => q.runtime.run(() => observeGovernedItemIntegrationReadiness({ root })) };
+}
+
+/** C75 I fixture: another process holds the registry lock for `ms` (a live holder; killed with SIGKILL it leaves a lock whose owner is dead). */
+function holdRegistryLock(root, ms) {
+  const marker = join(root, "fixture-host", `held-${Date.now()}`);
+  mkdirSync(join(root, "fixture-host"), { recursive: true });
+  const script = `import {inspectSignedDescriptorCustodyRepository} from ${JSON.stringify(new URL("./worktree-lifecycle.mjs", import.meta.url).href)};`
+    + `import {withSessionAuthorityBoundary} from ${JSON.stringify(new URL("./session-authority-registry.mjs", import.meta.url).href)};`
+    + `import {writeFileSync} from 'node:fs';const repository=inspectSignedDescriptorCustodyRepository(${JSON.stringify(root)});`
+    + `withSessionAuthorityBoundary({repository},()=>{writeFileSync(${JSON.stringify(marker)},'held');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,${ms});});`;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: "ignore" });
+  const until = Date.now() + 20000; while (!existsSync(marker) && Date.now() < until) sleepMs(25);
+  assert.ok(existsSync(marker), "the sibling took the lock");
+  return child;
 }
 
 /** G20-65 fixture: real commits of documents; the check is `{id, path, document, dependencies}` over them. */

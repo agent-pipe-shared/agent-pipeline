@@ -5,7 +5,7 @@ import { inspectArchitectureDesign, isArchitectureDesignReopenCode } from "./arc
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { classifyOnboardingContinuity, readOnboardingIntakeCheckpoint, readOnboardingIntakeMaterialInput } from "./onboarding-continuity.mjs";
-import { AUTHOR_IDENTITY_FIELD_MAX_BYTES, gitIdentityProvenance, initialAnswersReceipt, unresolvedAuthorIdentityKeys } from "./project-onboarding-v3-author-identity.mjs";
+import { AUTHOR_IDENTITY_FIELD_MAX_BYTES, gitIdentityProvenance, initialAnswersReceipt, unresolvedAuthorIdentityKeys, withAuthorPrefill } from "./project-onboarding-v3-author-identity.mjs";
 import { checkVerifyContractConfigured } from "./push-gate-satisfiability-core.mjs";
 import { readMachinePlane } from "./machine-plane.mjs";
 import { hardenWindowsPrivateDirectory } from "./windows-private-state.mjs";
@@ -290,8 +290,8 @@ export function firstRestartIntakeBoundary(observed, fs) {
       const firstAnswers = initialAnswersReceipt(observed.root, fs, observed.repository.mode);
       action = observed.repository.mode === "host-managed" && firstAnswers === null
         ? hostManagedFirstAnswersAction(observed.root, observed.runner, observed.repository, fs)
-        : intakeConsentAction(observed.root, observed.runner, checkpoint,
-          unresolvedAuthorIdentityKeys(observed.root, observed.repository.mode !== "local", fs), firstAnswers?.language ?? null);
+        : withAuthorPrefill(intakeConsentAction(observed.root, observed.runner, checkpoint,
+          unresolvedAuthorIdentityKeys(observed.root, observed.repository.mode !== "local", fs), firstAnswers?.language ?? null), observed.root, fs);
     } else if (checkpoint.status !== "present") throw new Error("intake checkpoint observation unavailable");
     else if (checkpoint.value.materialInput.length === 0) action = intakeCaptureAction(observed.root, observed.runner);
     if (action) {
@@ -368,7 +368,7 @@ export function collectAuthorIdentityAction(missing) {
     ],
     mutation: false,
     requiresConfirmation: false,
-    guidance: `this repository cannot name a commit author (${missing.join(" and ")} unset); ask the PO once now for the author name and email, then hold the answered values -- do not set them yet -- and apply them via git config user.name "<name>" and git config user.email "<email>" in THIS repository's local config only, immediately before authoring this repository's first commit, never sooner -- never --global, and never a value the PO did not type`,
+    guidance: `this repository cannot name a commit author (${missing.join(" and ")} unset); ask the PO once now for the author name and email -- where the local or global git configuration holds a value it is proposed as the default (reviewedDefaults, requiresConfirmation) and used only after the PO confirms it -- then hold the confirmed or typed values -- do not set them yet -- and apply them via git config user.name "<name>" and git config user.email "<email>" in THIS repository's local config only, immediately before authoring this repository's first commit, never sooner -- never --global, and never a value the PO did not type or confirm`,
     expected: { schema: PLAN_SCHEMA, statuses: ["applied"] },
   };
 }

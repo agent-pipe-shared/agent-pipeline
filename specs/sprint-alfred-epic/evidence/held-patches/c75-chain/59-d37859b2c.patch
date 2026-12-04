@@ -1,0 +1,52 @@
+diff --git a/docs/guard-maintenance-window-threat-model.md b/docs/guard-maintenance-window-threat-model.md
+index 1209784ee2983cf488808c147575a78431bf157d..f85e69d8b18798ff0a0ef18cf6c27d6ad02eaa7a 100644
+--- a/docs/guard-maintenance-window-threat-model.md
++++ b/docs/guard-maintenance-window-threat-model.md
+@@ -667,6 +667,7 @@ order, are:
+ `lib/guard/sanctioned-args-onboarding.mjs`,
+ `lib/guard/sanctioned-args-scripts.mjs`,
+ `lib/guard/shell-grammar.mjs`,
++`lib/guard/state-path-shell-write.mjs`,
+ `lib/guard/verdict.mjs`, and
+ `lib/guard/write-scope.mjs`.
+ 
+diff --git a/harness/guard-split-map.json b/harness/guard-split-map.json
+index 1b069dd3791e9107794007c968e63f352f1f5ff8..ea95f3531d8ce7f80f3135faaa3d544f770c154b 100644
+--- a/harness/guard-split-map.json
++++ b/harness/guard-split-map.json
+@@ -57,6 +57,9 @@
+     "write-scope": {
+       "layer": 6
+     },
++    "state-path-shell-write": {
++      "layer": 6
++    },
+     "read-scope": {
+       "layer": 9
+     },
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs
+index 6314876ff18418292c5df036132d6c1478b07000..d10261d6a2f6367d95155ba8eb0d3a5ca9e2fba1 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs
+@@ -252,6 +252,7 @@ export const KERNEL_PATHS_B = Object.freeze([
+   "plugins/pipeline-core/lib/guard/sanctioned-args-onboarding.mjs",
+   "plugins/pipeline-core/lib/guard/sanctioned-args-scripts.mjs",
+   "plugins/pipeline-core/lib/guard/shell-grammar.mjs",
++  "plugins/pipeline-core/lib/guard/state-path-shell-write.mjs",
+   "plugins/pipeline-core/lib/guard/verdict.mjs",
+   "plugins/pipeline-core/lib/guard/write-scope.mjs",
+   // CLOSURE-REPAIR (Ruling 86/86a, GMWKC01): the first-party import closure had drifted open again. These fifteen modules are imported,
+diff --git a/plugins/pipeline-core/lib/guard/guard-split-contract.test.mjs b/plugins/pipeline-core/lib/guard/guard-split-contract.test.mjs
+index 18ae35c0710eed12e8ae47c4097cf037112ef088..81d60333827765a802726a3f95574b9b7ebdeb69 100644
+--- a/plugins/pipeline-core/lib/guard/guard-split-contract.test.mjs
++++ b/plugins/pipeline-core/lib/guard/guard-split-contract.test.mjs
+@@ -140,7 +140,8 @@ function laneEdges(name, source) {
+ test("GSC01 the module files of lib/guard are exactly the modules of the split map", () => {
+   const { moduleNames } = loadMap();
+   // QG-04: the control-plane-script-scan module (candidate 19, Q5) is a legitimate 24th module; the count is restated, the exact-set check above stays.
+-  assert.equal(moduleNames.length, 29, "the map names 29 modules besides the facade");
++  // QG-04 (C75 AA): state-path-shell-write (the shell lane for writes to the State paths, layer 6) is a legitimate 30th module; the exact-set check stays.
++  assert.equal(moduleNames.length, 30, "the map names 30 modules besides the facade");
+   assert.deepEqual(diskModuleNames(), moduleNames);
+ });
+ 

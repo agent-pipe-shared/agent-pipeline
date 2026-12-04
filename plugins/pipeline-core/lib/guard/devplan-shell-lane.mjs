@@ -12,7 +12,9 @@ import { DEVPLAN_SHELL_DENIAL_CODE, NO_ACTIVE_FEATURE_ADVISORY_CODE, devPlanGate
 import { extractShellWriteTargets } from "../protected-test-paths.mjs";
 import { classifyPowerShellCmdlets, parseGuardCommand } from "../guard-command-grammar-core.mjs";
 import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, PIPELINE_STATE_SCRIPT, PLUGIN_ROOT, SETTINGS_ALLOWLIST_MERGE_SCRIPT } from "./constants.mjs";
-import { isReadOnlyDiagnosticCommand, simpleWords } from "./shell-grammar.mjs";
+import { fileURLToPath } from "node:url";
+import { relativeUnderRoot } from "../path-spelling.mjs";
+import { isReadOnlyDiagnosticCommand, matchFlagSpec, simpleWords } from "./shell-grammar.mjs";
 import { verdict } from "./verdict.mjs";
 import { SCRATCH_SCRIPT_PRODUCT_WRITE_CODE, SCRATCH_SCRIPT_WRITE_LANE, UNRESOLVED_WRITE_PLACEHOLDER, scratchScriptReadRefusal, scratchScriptWriteOutcome } from "./scratch-script-write-scan.mjs";
 import { resolveSanctionedScriptInvocation } from "./sanctioned-args-scripts.mjs";
@@ -62,7 +64,7 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
       root,
       toolName,
       platform: dependencies.platform ?? process.platform,
-    })];
+    }), ...mkdirWriteTargets(command, root, dependencies.platform ?? process.platform)];
     // C72 W2-G1 (C53): a PowerShell write cmdlet is a write on every runner, whichever shell tool carries it (Antigravity and Codex map theirs to `Bash`, and the POSIX
     // extractor does not know a cmdlet). The shared classifier names every path the cmdlet writes; the refusal names the cmdlet and the path as written (`-WhatIf` is no exemption).
     const cmdletTargets = classifyPowerShellCmdlets(command, root).filter((hit) => hit.kind === "write").flatMap((hit) => hit.targets.map((target) => ({
@@ -71,7 +73,7 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
     const targets = [...cmdletTargets, ...(toolName === "PowerShell"
       ? powerShellDevPlanWriteTargets(command, root, extracted)
       : extracted)];
-    const words = toolName === "Bash" ? simpleWords(command, root) : null;
+    const words = toolName === "Bash" ? simpleWords(command, root, { platform: dependencies.platform ?? process.platform }) : null;
     // C73 S1: restoring committed bytes and removing scratch files write no product code the repository does not already hold; both are admitted in every lifecycle state.
     if (words !== null && (isRestoreToCommittedBytes(words, root) || isScratchRemoval(words, root))) return null;
     const observedOnboarding = toolName === "Bash"
@@ -122,6 +124,8 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
     if (artifactPublication !== null) targets.push({
       candidate: artifactPublication.outputPath, lane: "bound-artifact-publication",
     });
+    // C75 E2 (R-6): the read-only forms of the boundary check the design course prints (`--preview-prd`, the plain check) run in the design phase; C75 V adds the read-only slice proposal.
+    const boundaryCheckRead = invocation !== null && isReadOnlyDesignScriptRun(invocation, root, dependencies);
     const ownedVerification = toolName === "Bash"
       && (isSourceOwnedContinuityVerificationCommand(command, root, dependencies)
         || isSourceOwnedOwningVerificationControllerCommand(command, root, dependencies));
@@ -145,7 +149,7 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
       targets.push(...scratchWrite.targets);
     }
     if (words !== null && !draftScratchScript
-      && !ownedVerification
+      && !ownedVerification && !boundaryCheckRead
       && !(invocation !== null && isSanctionedLifecycleCommand(command, root, lifecycleOptions))
       && artifactPublication === null
       && !observedReadOnlyOnboardingPlanner
@@ -177,7 +181,9 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
       });
     }
     let advisory = null;
-    for (const { candidate, lane, forceLifecycleGate = false, note = null, whenPathAdmitted = null } of targets) {
+    for (const { candidate, lane, forceLifecycleGate = false, note = null, whenPathAdmitted = null, directoryCreate = false } of targets) {
+      // C75 AO: the bare root of an exempt prefix (`mkdir scratch`, `mkdir -p scratch`) is the directory the prefix `scratch/` stands for: the decision on `scratch/` is the decision on it.
+      if (directoryCreate && verdictFn({ filePath: `${candidate.replace(/\/+$/u, "")}/`, projectDir: root }).verdict !== "block") continue;
       // C73 S1b: a script at a product path is project code an agent cannot plant without a feature (ADR-0119 Decision 4, pinned by F23-g); the second look only reaches a script at a path the gate admits.
       if (whenPathAdmitted !== null) {
         const own = verdictFn({ filePath: whenPathAdmitted, projectDir: root });
@@ -237,7 +243,8 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
         const reason = typeof named === "string"
           ? `${named}${note === null ? "" : `\n${note}`}${inlineRoute}${absoluteNode ? "\nUse the bare `node` (not an absolute path to it): `node scratch/<name>.mjs` is the admitted draft-phase scratch-script shape." : ""}${isDispatchBriefingDraftCall ? "\nDo NOT request a PO override for `dispatch-briefing.mjs` in draft: for a design review (`readiness-reviewer`), run `node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <repo> --feature <id> --prd <prd> --spec <spec>` (admitted in draft without an override; auto-fills `Ruleset-SHA`) or use the 7-character suffix of the preflight `version` as `Ruleset-SHA:`." : ""}`
           : named;
-        const helpHint = lane === "opaque-script-execution" && toolName === "Bash" ? scriptHelpRefusalHint(command, root, lifecycleOptions) : null;
+        // C75 E2 (GW-11): a spelling outside the admitted shapes of a Pipeline script is no write; it is answered as a spelling (no signature is offered), with the nearest admitted form.
+        const helpHint = lane === "opaque-script-execution" && toolName === "Bash" ? (scriptHelpRefusalHint(command, root, lifecycleOptions) ?? scriptSpellingHint(words, invocation, root)) : null;
         return { ...result, ...(reason === undefined ? {} : { reason }), candidate, lane, ...(helpHint === null ? {} : { helpHint }) };
       }
       // D117 / BI: the first advisory is remembered, a later block still wins, and one command yields ONE advisory.
@@ -257,6 +264,61 @@ function pipelineScriptName(word) {
   for (const pluginRoot of [PLUGIN_ROOT, ...BOUNDED_PIPELINE_ADDITIONAL_ROOTS]) {
     const rel = relative(pluginRoot, resolve(word));
     if (rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)) return rel.split(sep).join("/");
+  }
+  return null;
+}
+
+// C75 E2 (R-6, greenfield 070_15): `architecture-boundary-check.mjs` is read-only except for its two writers (`--write-policy`, `--record-contract-bypass-baseline`). The design course and happy-path.md
+// print `--preview-prd <repo-relative PRD>` (before the PO signs the design) and the plain check; they ran into the opaque-script refusal. Exactly the script of THIS plugin and exactly
+// `[--root <this root>] [--json] [--preview-prd <repo-relative .md>]`, each at most once, any order: no other flag (the writers stay refused), no other root, no absolute or `..` PRD path.
+// C75 V (R-6 rest, #460): `module-slice-proposal.mjs` writes nothing either (it prints the slice proposal), and the agent runs it between plan approval and `set-phase implementation` with the `--root <root>` the
+// course prints. Same closed shape: the script of THIS plugin, `--prd <repo-relative .md>` once (required), and at most once each `--root <this root>`, `--max-serial-depth <1..16>`, `--done <module ids>`
+// (the printed read-only forms of happy-path.md), any order. The `--root` must be this root exactly (the project-relative spelling `.` stays refused, as the W8 pin says); no other flag exists on the script.
+const PLUGIN_SCRIPTS_DIR = join(PLUGIN_ROOT, "scripts");
+const BOUNDARY_PRD_PATH = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\.md$/u;
+const SLICE_MODULE_ID_LIST = /^[a-z][a-z0-9-]*(?:,[a-z][a-z0-9-]*)*$/u;
+const isRepoRelativeMarkdown = (value) => BOUNDARY_PRD_PATH.test(value ?? "") && !value.split("/").includes("..");
+function isReadOnlyDesignScriptRun(invocation, root, options = {}) {
+  const name = relativeUnderRoot(invocation.script, PLUGIN_SCRIPTS_DIR, { platform: options.platform ?? process.platform, lstatFn: options.lstatFn });
+  if (name === "architecture-boundary-check.mjs") {
+    return matchFlagSpec(invocation.args, {
+      optional: { "--json": true },
+      optionalValue: { "--root": (value) => value === root, "--preview-prd": isRepoRelativeMarkdown },
+    });
+  }
+  if (name === "module-slice-proposal.mjs") {
+    return matchFlagSpec(invocation.args, {
+      requiredValue: { "--prd": isRepoRelativeMarkdown },
+      optionalValue: { "--root": (value) => value === root, "--max-serial-depth": (value) => /^(?:[1-9]|1[0-6])$/u.test(value ?? ""), "--done": (value) => SLICE_MODULE_ID_LIST.test(value ?? "") },
+    });
+  }
+  return false;
+}
+
+// C75 E2 (GW-11, greenfield 070_15): a Pipeline script run in a spelling that is not one of the closed shapes this gate admits (a doubled-backslash Windows path, `inspect --root <dir>`, flags `approve-plan` does not take) was
+// framed as "a shell write to a dev-plan-gated path". It is a spelling problem: say so, print the nearest admitted form, and offer no signature (the repair is a respelling). Null for every other command.
+const NOT_ADMITTED_SPELLING = "this spelling is not one of the admitted shapes; it is refused as a spelling, not recognised as a write, and no signature is involved";
+const APPROVE_PLAN_FLAGS = new Set(["--by", "--design-approval-request", "--design-workflow-approval-request", "--bootstrap-acknowledgement-receipt", "--mini-plan-approval-request"]);
+function scriptSpellingHint(words, invocation, root) {
+  if (!Array.isArray(words)) return null;
+  // The tokenizer keeps both backslashes of a double-quoted Windows path (the printed `"X:\\dir\\x.mjs"` of a JSON-quoting renderer), so the path no longer names the script or root it means.
+  // Only the script operand and a word that names the root once collapsed count: any other argument holding such a text is not this mistake and keeps its refusal.
+  if (words.some((word, index) => /[A-Za-z]:\\\\/u.test(String(word)) && (index === 1 || String(word).replaceAll("\\\\", "\\") === root))) {
+    return `a Windows path in this command is written with doubled backslashes, which this guard reads literally, so it names neither the script nor the root it means: ${NOT_ADMITTED_SPELLING}. `
+      + "Write each path once, in single quotes with single backslashes ('D:\\dir\\file') or with forward slashes (D:/dir/file).";
+  }
+  if (invocation?.script !== PIPELINE_STATE_SCRIPT) return null;
+  const [verb, ...rest] = invocation.args;
+  if (verb === "inspect" && rest.length > 0) {
+    return `\`pipeline-state.mjs inspect\` takes no argument (it reads the project from the current directory; \`${rest[0]}\` is not one of its flags): ${NOT_ADMITTED_SPELLING}. `
+      + "The admitted form, run from the project root: `node <plugin-root>/scripts/pipeline-state.mjs inspect`.";
+  }
+  if (verb === "approve-plan") {
+    const unknown = rest.filter((word) => word.startsWith("--") && !APPROVE_PLAN_FLAGS.has(word));
+    return `\`approve-plan\` ${unknown.length > 0 ? `takes no ${unknown.join(", ")} (the PO proof is read by the writer from the request, never given as a flag)` : "was given arguments it does not accept in this combination"}: ${NOT_ADMITTED_SPELLING}. `
+      + "The admitted forms: `approve-plan --by <name>`; `approve-plan [--by <name>] --design-approval-request scratch/design-approval-request-<64 hex>.json` (the request file the plan inspection names, an existing file); "
+      + "`approve-plan --by <name> --design-workflow-approval-request scratch/design-workflow-approval-request-<64 hex>.json`; "
+      + "`approve-plan --bootstrap-acknowledgement-receipt scratch/bootstrap-plan-acknowledgement-receipt-<64 hex>.json`; `approve-plan --mini-plan-approval-request scratch/mini-plan-approval-request-<64 hex>.json`.";
   }
   return null;
 }
@@ -598,6 +660,25 @@ function opaquePackageManagerCandidate(words) {
   return null;
 }
 
+// C75 AO (PO tile 2026-12-03): a bare `mkdir` creates the directories it names, so a product directory before the plan approval is a write like `touch app/x`. Only THIS lane names them: the shared extraction
+// (lib/protected-test-paths.mjs) stays unchanged on purpose, because `mkdir` in its WRITE_EXECUTABLES would also widen that module's unparsed-command fallback (a command that merely names the word beside a protected path).
+// The operands are the non-flag words, `--`-aware; the value of `-m MODE` / `--mode MODE` (`mkdir -m 755 app`) is an option value, never a directory.
+function mkdirWriteTargets(command, root, platform) {
+  const parsed = parseGuardCommand(command, root, { platform });
+  if (parsed.parseStatus !== "accepted") return [];
+  const targets = [];
+  for (const segment of parsed.segments) {
+    if (basename(segment.executable).toLowerCase().replace(/\.exe$/u, "") !== "mkdir") continue;
+    const argv = segment.argv;
+    for (let index = 0; index < argv.length; index += 1) {
+      if (argv[index] === "--") { targets.push(...argv.slice(index + 1).map((candidate) => ({ candidate, lane: "write-command", directoryCreate: true }))); break; }
+      if (argv[index] === "--mode" || /^-[A-Za-z]*m$/u.test(argv[index])) index += 1;
+      else if (!argv[index].startsWith("-")) targets.push({ candidate: argv[index], lane: "write-command", directoryCreate: true });
+    }
+  }
+  return targets;
+}
+
 function powerShellDevPlanWriteTargets(command, root, extracted) {
   const parsed = parseGuardCommand(command, root, { platform: "win32" });
   if (parsed.parseStatus !== "accepted" || parsed.segments.length !== 1) return extracted;
@@ -639,6 +720,11 @@ function powerShellDevPlanWriteTargets(command, root, extracted) {
 const RESTORE_AND_CLEANUP_ROUTE = "Restoring a committed product file needs no feature: `git checkout -- <paths>`, `git checkout HEAD -- <paths>` or `git restore [--staged] [--worktree] -- <paths>` "
   + "(paths inside the project, never .git/ or Pipeline state); a scratch file is removed with `rm [-f] [-r] scratch/<path>`.\n";
 
+// C75 AE (greenfield 070_15 Claude report, PO tile 2026-12-03): `mkdir app/...` in a draft lifecycle was refused seven times without a word on what comes next. The refusal stays; this says no scaffold exists
+// before the plan approval, who builds it afterwards, and the next action.
+const DRAFT_NO_SCAFFOLD_ROUTE = "No product files or directories are created before the plan approval, a scaffold such as app/, src/ or a package manifest included: once the plan is approved, the vertical-slice Goldfish builds the scaffold.\n"
+  + "Next action: get the plan approved (finish the design, run one review, `present-plan --review-receipt`, then `approve-plan --by <name>`), then `set-phase --phase implementation`.\n";
+
 export function devPlanShellBlocked(hit, overrideGuidance) {
   if (typeof hit.helpHint === "string") {
     return verdict(2, `BLOCKED (guard-lifecycle-ready, plugin pipeline-core): ${DEVPLAN_SHELL_DENIAL_CODE}: ${hit.helpHint}\n${overrideGuidance ?? ""}`);
@@ -670,6 +756,7 @@ export function devPlanShellBlocked(hit, overrideGuidance) {
       + "A genuine draft-phase write belongs under docs/, specs/, .claude/, backlog/ or scratch/, "
       + "or the active feature's own plan path while still in draft -- or wait for the sanctioned "
       + "lifecycle transition named in the Why line above.\n"
+      + (/lifecycle is "draft"/u.test(String(hit.reason)) ? DRAFT_NO_SCAFFOLD_ROUTE : "")
       + RESTORE_AND_CLEANUP_ROUTE
       + (overrideGuidance ?? ""),
   );

@@ -1,0 +1,596 @@
+diff --git a/plugins/pipeline-core/lib/audit-bundle.mjs b/plugins/pipeline-core/lib/audit-bundle.mjs
+index 747821415..bb3eafdd3 100644
+--- a/plugins/pipeline-core/lib/audit-bundle.mjs
++++ b/plugins/pipeline-core/lib/audit-bundle.mjs
+@@ -100,6 +100,40 @@ function readableIndexSection(manifest, output) {
+   const sorted = rows.map((row, order) => ({ row, order })).sort((a, b) => INDEX_PHASES.indexOf(a.row.phase) - INDEX_PHASES.indexOf(b.row.phase) || (timeKey(a.row) < timeKey(b.row) ? -1 : timeKey(a.row) > timeKey(b.row) ? 1 : 0) || a.order - b.order).map(({ row }) => row);
+   return `\n## Index\n\nOne row per evidence item and signed proof of this bundle, in phase order (design, implementation, Verify, Critic, acceptance, push), then by time. What an item is and who produced it follow from its kind; the result and the time are read from the carried record, never from free text, and a field the record lacks shows \`${INDEX_NOT_RECORDED}\`. The key fingerprint is the first 16 hex characters of the SHA-256 of the proof's public key. A gap row names the typed code of the absence. This index is a reading aid; the manifest and the digests above are what is verified.\n\n| What it is | Produced by | Result | Time | Key fingerprint | Item |\n| --- | --- | --- | --- | --- | --- |\n${sorted.map((row) => `| ${row.what} | ${row.who} | ${row.result} | ${row.time} | ${row.fingerprint} | \`${row.item}\` |`).join("\n")}\n`;
+ }
++// C75 AD (Claude 070_15 V3, closest accepted criterion AC-264): the Test-first table, one row per dispatch of the carried dispatch projection: RED evidence yes or no, the digest the projection carries for the RED file and, for `no`, the reason
++// the dispatch record gives. The reason is read from the raw record the build staged in the git-ignored local-raw/ (the projection keeps no notes) and is a CLOSED token, never the note's text: a declared `no-RED reason: <words>` (cut to letters, digits and a few
++// separators, refused when it holds a host path) or the record's own `testFirstBriefed: no`. A `no` without either says `no RED and no reason recorded` and is a named open item (a report-only finding on the build receipt and in the README, never a gate).
++// Printed prose only, built from bytes the bundle already holds; no manifest field. A bundle without a projection, or with no dispatch in it, gets no section.
++const TEST_FIRST_NO_REASON = "no RED and no reason recorded"; const NO_RED_REASON = /\bno[- ]RED(?: reason)?\s*:\s*([^\n]{1,200})/u; const TASK_ID = /^[A-Za-z0-9._-]+$/u;
++function testFirstReason(output, taskId) {
++  let record; try { record = parseStrictJson(readFileSync(join(output, "local-raw", `dispatch-record-${taskId}.json`))); } catch { return null; }
++  const texts = [...(Array.isArray(record?.log) ? record.log.map((entry) => entry?.note) : []), record?.report?.text].filter((text) => typeof text === "string");
++  for (const text of texts) {
++    const declared = NO_RED_REASON.exec(text)?.[1]; if (declared === undefined) continue;
++    try { denyPrivateAbsolutePaths({ reason: declared }, "reason"); } catch { continue; }
++    const token = declared.split(/\.(?:\s|$)/u)[0].replace(/[^A-Za-z0-9 ,;_()-]/gu, " ").replace(/\s+/gu, " ").trim().slice(0, 80);
++    if (token !== "") return token;
++  }
++  return texts.some((text) => /\btestFirstBriefed: no\b/u.test(text)) ? "not briefed test-first" : null;
++}
++function testFirstRowsOf(manifest, output) {
++  if (typeof output !== "string") return null;
++  const item = manifest.evidence?.items?.find((entry) => entry.item === "dispatch-projection" && entry.status === "carried" && typeof entry.bundlePath === "string"); if (item === undefined) return null;
++  let projection; try { projection = parseStrictJson(readFileSync(join(output, item.bundlePath))); } catch { return null; }
++  const rows = (Array.isArray(projection?.dispatches) ? projection.dispatches : []).filter((entry) => typeof entry?.taskId === "string" && TASK_ID.test(entry.taskId)).map((entry) => {
++    const red = entry.redEvidenceSource; if (red !== null && red !== undefined && sourceRefShape(red)) return { taskId: entry.taskId, red: true, digest: red.sha256, reason: "-", open: false };
++    const reason = testFirstReason(output, entry.taskId); return { taskId: entry.taskId, red: false, digest: "-", reason: reason ?? TEST_FIRST_NO_REASON, open: reason === null };
++  });
++  return rows.length === 0 ? null : rows;
++}
++const testFirstOpenIds = (rows) => (rows ?? []).filter((row) => row.open).map((row) => row.taskId);
++function testFirstSection(manifest, output) {
++  const rows = testFirstRowsOf(manifest, output); if (rows === null) return "";
++  const open = testFirstOpenIds(rows);
++  return `\n## Test-first\n\nOne row per dispatch of the dispatch projection: whether a RED evidence file was recorded for it (test-first), the digest the projection carries for that file, and for a dispatch without one the reason its record gives. The RED files themselves are in the git-ignored \`local-raw/\` of the local checkout. A dispatch without RED and without a recorded reason is an open item (a finding for the reader, nothing is refused).\n\n| Dispatch | RED evidence | RED digest | Reason |\n| --- | --- | --- | --- |\n${rows.map((row) => `| ${row.taskId} | ${row.red ? "yes" : "no"} | ${row.digest} | ${row.reason} |`).join("\n")}\n${open.length === 0 ? "" : `\nOpen item TEST-FIRST-NO-REASON: ${open.join(", ")}\n`}`;
++}
++/** The open items the build receipt names (report-only): one line when a dispatch has no RED and no recorded reason. */
++const testFirstOpenItems = (manifest, output) => { const ids = testFirstOpenIds(testFirstRowsOf(manifest, output)); return ids.length === 0 ? [] : [`TEST-FIRST-NO-REASON ${ids.join(", ")}: ${TEST_FIRST_NO_REASON} (report-only, never a gate); repair: record a no-RED reason in the dispatch record, or attach its RED evidence`]; };
+ function auditorReadme(manifest, commitSplit, outputPath = `audit-bundles/${manifest.bundleId}`, output) {
+   // C66-CM F18: the real stamped path the bundle was built at, not only the bundle id.
+   const where = String(outputPath).replace(/\/+$/u, "");
+@@ -117,7 +151,7 @@ This directory is a candidate-bound audit bundle. It contains the copied artifac
+ ## Artifacts
+ 
+ ${artifactLines}
+-${evidenceSection(manifest)}${proofsSection(manifest)}${readableIndexSection(manifest, output)}${evidenceIndexSection(manifest)}${commitSplitSection(commitSplit)}
++${evidenceSection(manifest)}${proofsSection(manifest)}${readableIndexSection(manifest, output)}${testFirstSection(manifest, output)}${evidenceIndexSection(manifest)}${commitSplitSection(commitSplit)}
+ ## Offline verification
+ 
+ Prerequisites: Node.js and a copy of the repository containing \`plugins/pipeline-core/scripts/audit-bundle.mjs\`; no network, provider, key, or deployment access is required.
+@@ -640,7 +674,8 @@ export async function buildAuditBundle({ repositoryRoot, outputPath, plan, commi
+   const bytes = `${canonicalizeJson(manifest)}\n`; await writeFile(join(output, "manifest.json"), bytes, { encoding: "utf8", flag: "wx", mode: 0o644 }); await writeFile(join(output, "README.md"), readmeBytes, { flag: "wx", mode: 0o644 });
+   // C75 W: the run audit manifest (the end of this file) is a file beside manifest.json, never a key of it, so the bundle manifest, the README and the receipt of the close keep their bytes.
+   await writeFile(join(output, RUN_AUDIT_MANIFEST_FILE), runAuditManifestForBuild({ plan, output, runFacts }), { flag: "wx", mode: 0o644 });
+-  return Object.freeze({ schema: "pipeline.audit-bundle-build-receipt.v1", status: "built", bundleId: plan.bundleId, outputPath, manifestSha256: digest(bytes), candidate: plan.candidate, effectivePolicySha256: plan.effectivePolicySha256 });
++  const openItems = testFirstOpenItems(baseManifest, output); // C75 AD: report-only open items of the README's tables; the key is absent when there are none, so the receipt keeps its shape
++  return Object.freeze({ schema: "pipeline.audit-bundle-build-receipt.v1", status: "built", bundleId: plan.bundleId, outputPath, manifestSha256: digest(bytes), candidate: plan.candidate, effectivePolicySha256: plan.effectivePolicySha256, ...(openItems.length === 0 ? {} : { openItems }) });
+ }
+ 
+ export function verifyAuditBundleSync({ bundleRoot } = {}) {
+@@ -779,6 +814,21 @@ function ramAssemble({ featureId, candidate, receipts, dispatches, criticRounds,
+   };
+ }
+ const ramWithDigest = (value) => ({ ...value, manifestSha256: canonicalSha256(value) });
++const RAM_BASE_KEYS = ["schema", "featureId", "candidate", "runner", "runnerReason", "pluginVersion", "phases", "roles", "ledger", "receipts", "manifestSha256"];
++const ramKeys = (value) => (ramObject(value) ? [...RAM_BASE_KEYS, ...["revision", "publication"].filter((key) => Object.hasOwn(value, key))] : RAM_BASE_KEYS);
++const ramPublicationOk = (value) => exact(value, ["commit", "status", "recordedAt"]) && OID.test(value.commit ?? "") && value.status === "confirmed" && typeof value.recordedAt === "string" && RAM_TIME.test(value.recordedAt);
++const ramReceiptOk = (entry) => ramObject(entry) && RAM_KINDS.includes(entry.kind) && typeof entry.path === "string" && RAM_PATH.test(entry.path) && typeof entry.sha256 === "string" && SHA.test(entry.sha256);
++/**
++ * C75 AD (PO tile 2026-12-03, A8): the next revision of a run manifest after the push. The first build's facts stay; `receipts` are added by path (a path the manifest already lists is replaced), `publication` is the push fact
++ * `{ commit, status: "confirmed", recordedAt }` (dropped when it does not hold), `revision` the counter from 2, and the self-digest is recomputed. Null when the result would not validate: it never returns what its own verifier rejects.
++ */
++export function reviseRunAuditManifest(manifest, { revision, receipts = [], publication = null } = {}) {
++  if (!ramObject(manifest) || !Number.isSafeInteger(revision) || revision < 2) return null;
++  const { manifestSha256: _digest, revision: _revision, publication: _publication, receipts: listed, ...rest } = manifest;
++  const merged = new Map(); for (const entry of [...(Array.isArray(listed) ? listed : []), ...(Array.isArray(receipts) ? receipts : [])]) if (ramReceiptOk(entry)) merged.set(entry.path, { kind: entry.kind, path: entry.path, sha256: entry.sha256 });
++  const value = ramWithDigest({ ...rest, revision, ...(ramPublicationOk(publication) ? { publication: { commit: publication.commit, status: publication.status, recordedAt: publication.recordedAt } } : {}), receipts: [...merged.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)) });
++  return validateRunAuditManifest(value).ok ? value : null;
++}
+ /**
+  * The manifest of one run. `receipts`: [{ kind, path, sha256 }]; `dispatches`: [{ taskId, agentType, model }]; `criticRounds`: [packet id]; `runFacts`: { runner, phases: { <phase>: { start, end, netAgentMs } }, ledger: <usage-ledger run> }.
+  * It never returns a manifest its own verifier rejects: when the one built from the facts does not validate, the facts are dropped and the reasons say so (`run-facts-refused`).
+@@ -799,7 +849,10 @@ export function validateRunAuditManifest(value) {
+   const phasesOk = (phases) => Array.isArray(phases) && phases.length === RUN_AUDIT_PHASES.length && phases.every((entry, index) => exact(entry, ["phase", "start", "end", "netAgentMs", "reason"]) && entry.phase === RUN_AUDIT_PHASES[index]
+     && [entry.start, entry.end].every((time) => time === null || (typeof time === "string" && RAM_TIME.test(time))) && (entry.netAgentMs === null || ramCount(entry.netAgentMs) !== null) && (entry.reason === null ? entry.netAgentMs !== null : RAM_REASON.test(entry.reason)));
+   const findings = [];
+-  if (!exact(value, ["schema", "featureId", "candidate", "runner", "runnerReason", "pluginVersion", "phases", "roles", "ledger", "receipts", "manifestSha256"]) || value.schema !== RUN_AUDIT_MANIFEST_SCHEMA || typeof value.featureId !== "string" || !BUNDLE_ID.test(value.featureId)
++  // C75 AD (A8): `revision` (an integer from 2; the first build carries no key) and `publication` (the push fact of a revision) are optional keys, so every existing manifest keeps its shape and bytes.
++  const revisionOk = !ramObject(value) || !Object.hasOwn(value, "revision") || (Number.isSafeInteger(value.revision) && value.revision >= 2);
++  const publicationOk = !ramObject(value) || !Object.hasOwn(value, "publication") || (Object.hasOwn(value, "revision") && ramPublicationOk(value.publication));
++  if (!exact(value, ramKeys(value)) || !revisionOk || !publicationOk || value.schema !== RUN_AUDIT_MANIFEST_SCHEMA || typeof value.featureId !== "string" || !BUNDLE_ID.test(value.featureId)
+     || !exact(value.candidate, ["commit", "tree"]) || !OID.test(value.candidate.commit ?? "") || !OID.test(value.candidate.tree ?? "") || (value.runner !== null && !RAM_RUNNER.test(value.runner ?? "")) || (value.runner === null) !== (value.runnerReason !== null) || (value.runnerReason !== null && !RAM_REASON.test(value.runnerReason))
+     || !phasesOk(value.phases) || !Array.isArray(value.roles) || !value.roles.every(roleOk) || !ledgerOk(value.ledger) || !Array.isArray(value.receipts)
+     || !value.receipts.every((entry) => exact(entry, ["kind", "path", "sha256"]) && RAM_KINDS.includes(entry.kind) && RAM_PATH.test(entry.path) && SHA.test(entry.sha256))) findings.push("shape");
+diff --git a/plugins/pipeline-core/lib/audit-bundle.test.mjs b/plugins/pipeline-core/lib/audit-bundle.test.mjs
+index 9380230b9..e555d3641 100644
+--- a/plugins/pipeline-core/lib/audit-bundle.test.mjs
++++ b/plugins/pipeline-core/lib/audit-bundle.test.mjs
+@@ -1051,3 +1051,55 @@ test("C71 L W-T9: a gap item is a row with its code, a plain bundle has no Index
+   await buildAuditBundle({ repositoryRoot: input.root, outputPath: "bundle-plain", plan: plain });
+   assert.doesNotMatch(readFileSync(join(input.root, "bundle-plain", "README.md"), "utf8"), /## Index/u);
+ });
++
++// C75 AD (Claude 070_15 V3, closest accepted criterion AC-264): the README carries a Test-first table, one row per dispatch of the projection: RED evidence yes or no, the digest the projection carries, and for `no` the reason the
++// dispatch record gives as a closed token; a `no` without a reason is named as an open item (the receipt's `openItems`), never a gate. Written from the report and the briefed outcome, before the change.
++function rawDispatchRecord(taskId, note) {
++  const text = `Completed ${taskId}.\n`;
++  return { schema: "pipeline.dispatch-record.v4", runner: "claude", taskId, agentType: "goldfish-implementor", model: "claude-sonnet-5", effort: "medium", rulesetSha: "r".repeat(64), dispatcher: "Elephant", candidateCommit: CANDIDATE.commit, resultSha256: sha(Buffer.from(text, "utf8")), outcome: "succeeded", commits: [CANDIDATE.commit],
++    log: [{ phase: "implement", toolUseCount: 4, ...(note === undefined ? {} : { note }) }], report: { text, changedFiles: ["plugins/pipeline-core/lib/x.mjs"] }, outcomeClassification: { schema: "pipeline.dispatch-outcome-classification.v1", kind: "authored-commit" },
++    criticRequired: { schema: "pipeline.critic-required-decision.v1", trigger: { schema: "pipeline.critic-trigger-input.v1", rigorLevel: 1, riskClass: "medium", riskFlag: false, diff: { mechanical: false, architecture: true, guardrails: false, security: false } }, appliedRow: "T1" } };
++}
++async function testFirstBundle(dispatches) {
++  const input = fixture(); mkdirSync(join(input.root, "evidence"), { recursive: true }); const reds = {};
++  for (const [taskId, { note, red }] of Object.entries(dispatches)) {
++    writeFileSync(join(input.root, "evidence", `dispatch-record-${taskId}.json`), `${JSON.stringify(rawDispatchRecord(taskId, note), null, 2)}\n`);
++    if (red !== undefined) { writeFileSync(join(input.root, "evidence", `${taskId}-red-evidence.txt`), red); reds[taskId] = sha(Buffer.from(red, "utf8")); }
++  }
++  const projection = projectCloseDispatches({ featureId: FEATURE_ID, ...readCloseDispatchInputs(input.root) }); const plan = projectionBundle(input, projection);
++  mkdirSync(join(input.root, "audit-bundles", FEATURE_ID), { recursive: true }); const outputPath = `audit-bundles/${FEATURE_ID}/${CANDIDATE.commit}`;
++  const receipt = await buildAuditBundle({ repositoryRoot: input.root, outputPath, plan }); const bundle = join(input.root, outputPath);
++  return { input, projection, receipt, bundle, reds, readme: readFileSync(join(bundle, "README.md"), "utf8") };
++}
++const testFirstRows = (readme) => readme.split("\n").filter((line) => /^\| D-/u.test(line));
++test("C75 AD1: the README Test-first table has one row per dispatch: RED yes with the projection's digest, RED no with the record's closed reason, and RED no without any reason as an open item", async () => {
++  const red = "AssertionError [ERR_ASSERTION]: expected the feature\n  at file:///home/someone/private-checkout/x.test.mjs:14:5\n";
++  const { receipt, bundle, readme, reds } = await testFirstBundle({
++    "D-RED": { red }, "D-WIRE": { note: "no-RED reason: wiring only" }, "D-NOTBRIEF": { note: "testFirstEvidence: absent (the return carried no testFirst block). testFirstBriefed: no." }, "D-BARE": {}, "D-PIPE": { note: "no-RED reason: test | only `x`" },
++  });
++  assert.match(readme, /\n## Test-first\n/u); assert.match(readme, /\| Dispatch \| RED evidence \| RED digest \| Reason \|/u);
++  const rows = Object.fromEntries(testFirstRows(readme).map((row) => { const cells = row.split("|").slice(1, -1).map((cell) => cell.trim()); return [cells[0], cells.slice(1)]; }));
++  assert.deepEqual(Object.keys(rows).sort(), ["D-BARE", "D-NOTBRIEF", "D-PIPE", "D-RED", "D-WIRE"], "one row per dispatch of the projection");
++  assert.deepEqual(rows["D-RED"], ["yes", reds["D-RED"], "-"], "the digest is the one the projection carries");
++  assert.deepEqual(rows["D-WIRE"], ["no", "-", "wiring only"]);
++  assert.deepEqual(rows["D-NOTBRIEF"], ["no", "-", "not briefed test-first"]);
++  assert.deepEqual(rows["D-BARE"], ["no", "-", "no RED and no reason recorded"]);
++  assert.equal(rows["D-PIPE"][0], "no"); assert.doesNotMatch(rows["D-PIPE"][2], /[|`]/u, "a reason never breaks the table or opens a code span");
++  assert.doesNotMatch(readme, /someone|private-checkout/u, "no host path of the RED file reaches the README");
++  assert.match(readme, /Open item TEST-FIRST-NO-REASON: D-BARE\b/u); assert.doesNotMatch(readme, /Open item TEST-FIRST-NO-REASON:[^\n]*D-WIRE/u);
++  assert.deepEqual(receipt.openItems.map((item) => item.split(" ")[0]), ["TEST-FIRST-NO-REASON"], "the close sees the same open item through the receipt"); assert.match(receipt.openItems[0], /D-BARE/u); assert.doesNotMatch(receipt.openItems[0], /D-WIRE|D-RED/u);
++  assert.equal((await verifyAuditBundle({ bundleRoot: bundle })).status, "verified", "the README digest binds the section and verify stays unchanged");
++  assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(bundle, "manifest.json"), "utf8"))).sort(), ["artifacts", "bundleId", "candidate", "effectivePolicySha256", "evidence", "readmeSha256", "schema"], "no manifest field was added");
++});
++test("C75 AD2: with every dispatch either RED or reasoned there is no open item, a bundle without a projection has no Test-first section, and a README of an older bundle still verifies", async () => {
++  const { receipt, bundle, readme } = await testFirstBundle({ "D-RED": { red: "AssertionError [ERR_ASSERTION]: x\n" }, "D-DOC": { note: "no-RED reason: test-only" } });
++  assert.doesNotMatch(readme, /Open item TEST-FIRST/u); assert.equal(Object.hasOwn(receipt, "openItems"), false, "no open item, no key: the receipt keeps its shape");
++  assert.equal(testFirstRows(readme).length, 2);
++  const plain = fixture(); await buildAuditBundle({ repositoryRoot: plain.root, outputPath: "bundle", plan: planWith(plain, { candidate: CANDIDATE, evidence: {} }) });
++  assert.doesNotMatch(readFileSync(join(plain.root, "bundle", "README.md"), "utf8"), /## Test-first/u, "a bundle that carries no dispatch projection gets the README it always got");
++  // An older bundle's README has no such section: the same bundle with the section cut out and its digest recorded again verifies, so verify never asks for it.
++  const manifestPath = join(bundle, "manifest.json"); const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
++  const older = readme.replace(/\n## Test-first\n[\s\S]*?(?=\n## )/u, ""); assert.notEqual(older, readme, "the section was cut out");
++  writeFileSync(join(bundle, "README.md"), older); manifest.readmeSha256 = sha(Buffer.from(older, "utf8")); writeFileSync(manifestPath, `${JSON.stringify(manifest)}\n`);
++  assert.equal((await verifyAuditBundle({ bundleRoot: bundle })).status, "verified");
++});
+diff --git a/plugins/pipeline-core/lib/run-audit-manifest.mjs b/plugins/pipeline-core/lib/run-audit-manifest.mjs
+index 745892bf5..2a8a805a8 100644
+--- a/plugins/pipeline-core/lib/run-audit-manifest.mjs
++++ b/plugins/pipeline-core/lib/run-audit-manifest.mjs
+@@ -4,14 +4,17 @@
+  * The manifest itself (schema `pipeline.run-audit-manifest.v1`, its builder, validator and the bundle step that writes it) is in lib/audit-bundle.mjs, a kernel path, and is re-exported here.
+  * The store is content-addressed (`objects/<sha256>` for each receipt, `runs/<feature>/<commit>/run-audit-manifest.json` for the manifest); a different byte sequence under an existing name is refused, never overwritten.
+  */
++import { spawnSync } from "node:child_process";
+ import { createHash } from "node:crypto";
+ import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+ import { fileURLToPath } from "node:url";
+-import { RUN_AUDIT_MANIFEST_FILE, parseRunAuditManifest } from "./audit-bundle.mjs";
++import { RUN_AUDIT_MANIFEST_FILE, parseRunAuditManifest, reviseRunAuditManifest, runAuditManifestBytes } from "./audit-bundle.mjs";
++import { canonicalSha256, parseStrictJson } from "./governance-event.mjs";
++import { ensurePrivateDirectory } from "./private-boundary.mjs";
+ 
+-export { RUN_AUDIT_MANIFEST_FILE, RUN_AUDIT_MANIFEST_SCHEMA, RUN_AUDIT_PHASES, buildRunAuditManifest, parseRunAuditManifest, receiptsOfBundlePlan, runAuditManifestBytes, validateRunAuditManifest } from "./audit-bundle.mjs";
+-export const RUN_AUDIT_READBACK_SCHEMA = "pipeline.run-audit-readback.v1";
++export { RUN_AUDIT_MANIFEST_FILE, RUN_AUDIT_MANIFEST_SCHEMA, RUN_AUDIT_PHASES, buildRunAuditManifest, parseRunAuditManifest, receiptsOfBundlePlan, reviseRunAuditManifest, runAuditManifestBytes, validateRunAuditManifest } from "./audit-bundle.mjs";
++export const RUN_AUDIT_READBACK_SCHEMA = "pipeline.run-audit-readback.v1"; export const RUN_AUDIT_REBUILD_SCHEMA = "pipeline.run-audit-rebuild.v1";
+ const OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u; const FEATURE = /^[a-z][a-z0-9-]{2,63}$/u;
+ const SCRIPT = fileURLToPath(new URL("../scripts/audit-bundle.mjs", import.meta.url));
+ const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+@@ -42,18 +45,33 @@ const runPath = (run) => join("runs", run.feature, run.commit, RUN_AUDIT_MANIFES
+ const objectPath = (sha) => join("objects", sha);
+ const verifyRepair = (run) => `node ${SCRIPT} verify --bundle audit-bundles/${run.feature}/${run.commit}`;
+ 
+-// Everything one run would write, checked before any byte of it is written: its manifest must hold, every receipt must still have the listed digest, and no existing store entry may differ.
+-function stageRun(run, store) {
+-  const bytes = readFileSync(join(run.dir, RUN_AUDIT_MANIFEST_FILE)); const manifest = parseRunAuditManifest(bytes);
+-  if (manifest === null) refuse("RAM-MANIFEST-INVALID", `the run audit manifest of ${run.feature}/${run.commit} does not hold (shape, digest or host path)`, verifyRepair(run));
+-  const writes = [];
+-  for (const receipt of manifest.receipts) {
+-    let receiptBytes = null; try { receiptBytes = readFileSync(join(run.dir, receipt.path)); } catch { receiptBytes = null; }
+-    if (receiptBytes === null || digest(receiptBytes) !== receipt.sha256) refuse("RAM-RECEIPT-DRIFT", `receipt ${receipt.path} of ${run.feature}/${run.commit} no longer has the digest the manifest lists`, verifyRepair(run));
+-    writes.push({ path: objectPath(receipt.sha256), bytes: receiptBytes });
++// C75 AD (PO tile 2026-12-03, A8): the revisions after the first (a rebuild after the push adds the late receipts) are kept in the repository's PRIVATE git directory, `<git common dir>/agent-pipeline/run-audit-manifests/<feature>/<commit>/run-audit-manifest-NNN.json`,
++// never in the working tree: the committed first revision stays byte for byte, no commit follows the push and no signed approval is touched. In the store a revision sits beside the first one under its own name and is content-addressed like it.
++const REVISION_FILE = /^run-audit-manifest-([0-9]{3})\.json$/u; const revisionName = (revision) => `run-audit-manifest-${String(revision).padStart(3, "0")}.json`;
++function gitCommonDir(repo) { const run = spawnSync("git", ["-C", repo, "rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8", shell: false, timeout: 15_000 }); const text = run.status === 0 ? String(run.stdout).trim() : ""; return text === "" ? null : text; }
++const localRevisionDir = (common, run) => join(common, "agent-pipeline", "run-audit-manifests", run.feature, run.commit);
++function localRevisions(common, run) {
++  if (common === null) return [];
++  const dir = localRevisionDir(common, run); let names = []; try { names = readdirSync(dir); } catch { names = []; }
++  return names.map((name) => REVISION_FILE.exec(name)).filter((match) => match !== null && regular(join(dir, match[0]))).map((match) => ({ revision: Number(match[1]), name: match[0], bytes: readFileSync(join(dir, match[0])) })).sort((a, b) => a.revision - b.revision);
++}
++
++// Everything one run would write, checked before any byte of it is written: its manifests (the first and every local revision) must hold, every receipt must still have the listed digest, and no existing store entry may differ.
++function stageRun(run, store, revisions = []) {
++  const bytes = readFileSync(join(run.dir, RUN_AUDIT_MANIFEST_FILE));
++  const manifests = [{ path: runPath(run), bytes, label: "" }, ...revisions.map((entry) => ({ path: join("runs", run.feature, run.commit, entry.name), bytes: entry.bytes, label: ` (${entry.name})`, revision: entry.revision }))];
++  const planned = new Map();
++  for (const item of manifests) {
++    const manifest = parseRunAuditManifest(item.bytes);
++    if (manifest === null || (item.revision !== undefined && manifest.revision !== item.revision)) refuse("RAM-MANIFEST-INVALID", `the run audit manifest of ${run.feature}/${run.commit}${item.label} does not hold (shape, digest or host path)`, verifyRepair(run));
++    for (const receipt of manifest.receipts) {
++      let receiptBytes = null; try { receiptBytes = readFileSync(join(run.dir, receipt.path)); } catch { receiptBytes = null; }
++      if (receiptBytes === null || digest(receiptBytes) !== receipt.sha256) refuse("RAM-RECEIPT-DRIFT", `receipt ${receipt.path} of ${run.feature}/${run.commit} no longer has the digest the manifest lists`, verifyRepair(run));
++      planned.set(objectPath(receipt.sha256), { path: objectPath(receipt.sha256), bytes: receiptBytes });
++    }
+   }
+-  writes.push({ path: runPath(run), bytes });
+-  return writes.map((item) => { let existing = null; try { existing = readFileSync(join(store, item.path)); } catch { existing = null; } return { ...item, existing }; }).map((item) => {
++  for (const item of manifests) planned.set(item.path, { path: item.path, bytes: item.bytes });
++  return [...planned.values()].map((item) => { let existing = null; try { existing = readFileSync(join(store, item.path)); } catch { existing = null; } return { ...item, existing }; }).map((item) => {
+     if (item.existing !== null && Buffer.compare(item.existing, item.bytes) !== 0) refuse("RAM-STORE-CONFLICT", `the store already holds different bytes under ${item.path.split(sep).join("/")}`, "the existing entry was kept; export into a new, empty store directory, or inspect the difference with the readback verb");
+     return item;
+   });
+@@ -64,11 +82,11 @@ function stageRun(run, store) {
+  * others are exported (`status: "partial"`); only when no run is exportable is the first refusal thrown. Each run's manifest lands after its receipts.
+  */
+ export function exportRunAuditManifests({ root, to }) {
+-  const repo = realpathSync(resolve(root)); const store = checkedStore(repo, to); const runs = bundlesOf(repo);
++  const repo = realpathSync(resolve(root)); const store = checkedStore(repo, to); const runs = bundlesOf(repo); const common = gitCommonDir(repo);
+   if (runs.length === 0) refuse("RAM-NO-RUN-MANIFEST", "no bundle under audit-bundles/ carries a run audit manifest", `close the feature with \`node ${join(dirname(SCRIPT), "finish-feature.mjs")} --one-shot ...\`, whose bundle step writes ${RUN_AUDIT_MANIFEST_FILE}, then export again`);
+   const staged = []; const refused = []; let first = null;
+   for (const run of runs) {
+-    try { staged.push(stageRun(run, store)); } catch (error) { if (typeof error?.code !== "string" || !error.code.startsWith("RAM-")) throw error; first ??= error; refused.push({ feature: run.feature, commit: run.commit, code: error.code, repair: error.repair }); }
++    try { staged.push(stageRun(run, store, localRevisions(common, run))); } catch (error) { if (typeof error?.code !== "string" || !error.code.startsWith("RAM-")) throw error; first ??= error; refused.push({ feature: run.feature, commit: run.commit, code: error.code, repair: error.repair }); }
+   }
+   if (staged.length === 0) throw first;
+   let written = 0; let kept = 0;
+@@ -79,32 +97,108 @@ export function exportRunAuditManifests({ root, to }) {
+   return { status: refused.length === 0 ? "exported" : "partial", runs: staged.length, written, kept, ...(refused.length === 0 ? {} : { refused }) };
+ }
+ 
+-function readbackRun(store, run) {
++function readbackRun(store, run, revisions = []) {
+   const repoBytes = readFileSync(join(run.dir, RUN_AUDIT_MANIFEST_FILE)); let storeBytes = null;
+   try { storeBytes = readFileSync(join(store, runPath(run))); } catch { storeBytes = null; }
+   if (storeBytes === null) return { feature: run.feature, commit: run.commit, verdict: "missing", reason: "store-manifest-absent", entries: [] };
+   const entries = [{ path: RUN_AUDIT_MANIFEST_FILE, kind: "manifest", state: Buffer.compare(storeBytes, repoBytes) === 0 ? "match" : "mismatch" }];
+-  const manifest = parseRunAuditManifest(storeBytes) ?? parseRunAuditManifest(repoBytes);
++  const manifest = parseRunAuditManifest(storeBytes) ?? parseRunAuditManifest(repoBytes); const listed = new Set(); const receiptEntries = [];
+   if (manifest === null) entries[0] = { ...entries[0], state: "mismatch" };
+-  for (const receipt of manifest?.receipts ?? []) {
++  const receiptsOf = (value) => { for (const receipt of value?.receipts ?? []) {
++    if (listed.has(receipt.path)) continue; listed.add(receipt.path);
+     const read = (path) => { try { return digest(readFileSync(path)); } catch { return null; } };
+     const inStore = read(join(store, objectPath(receipt.sha256))); const inRepo = read(join(run.dir, receipt.path));
+     const differs = [...(inStore !== null && inStore !== receipt.sha256 ? ["store"] : []), ...(inRepo !== null && inRepo !== receipt.sha256 ? ["repository"] : [])];
+-    entries.push({ path: receipt.path, kind: receipt.kind, state: differs.length > 0 ? "mismatch" : inStore === null ? "missing-in-store" : inRepo === null ? "missing-in-repository" : "match", ...(differs.length > 0 ? { differs } : {}) });
++    receiptEntries.push({ path: receipt.path, kind: receipt.kind, state: differs.length > 0 ? "mismatch" : inStore === null ? "missing-in-store" : inRepo === null ? "missing-in-repository" : "match", ...(differs.length > 0 ? { differs } : {}) });
++  } };
++  receiptsOf(manifest);
++  // C75 AD: every local revision is read back too: its bytes in the store against the local copy, then the receipts it adds.
++  for (const entry of revisions) {
++    let held = null; try { held = readFileSync(join(store, "runs", run.feature, run.commit, entry.name)); } catch { held = null; }
++    entries.push({ path: entry.name, kind: "manifest", state: held === null ? "missing-in-store" : Buffer.compare(held, entry.bytes) === 0 ? "match" : "mismatch" });
++    receiptsOf(parseRunAuditManifest(held ?? entry.bytes) ?? parseRunAuditManifest(entry.bytes));
+   }
++  entries.push(...receiptEntries);
+   return { feature: run.feature, commit: run.commit, verdict: entries.some((entry) => entry.state === "mismatch") ? "mismatch" : entries.some((entry) => entry.state !== "match") ? "missing" : "match", entries };
+ }
+ 
+ /** One verdict over every run of the repository: `match`, `mismatch` (the differing entries are listed) or `missing` (a store manifest or a receipt is absent, or the repository holds no run manifest). */
+ export function readbackRunAuditManifests({ root, from }) {
+-  const repo = realpathSync(resolve(root)); const store = checkedStore(repo, from); const runs = bundlesOf(repo).map((run) => readbackRun(store, run));
++  const repo = realpathSync(resolve(root)); const store = checkedStore(repo, from); const common = gitCommonDir(repo); const runs = bundlesOf(repo).map((run) => readbackRun(store, run, localRevisions(common, run)));
+   const verdict = runs.length === 0 ? "missing" : runs.some((run) => run.verdict === "mismatch") ? "mismatch" : runs.some((run) => run.verdict === "missing") ? "missing" : "match";
+   return { schema: RUN_AUDIT_READBACK_SCHEMA, verdict, ...(runs.length === 0 ? { reason: "no-run-audit-manifest-in-repository" } : {}), runs };
+ }
+ 
++const EXPORT_COMMANDS = `node ${SCRIPT} export --root <repository root> --to <absolute directory outside the repository>, then node ${SCRIPT} readback --root <repository root> --from <the same directory>`;
++const FOLLOWUP_LIST = /^follow-up(?:-[0-9]{3})?\.json$/u; const FOLLOWUP_PATH = /^proofs\/[0-9]{3}-[a-z-]+\.json$/u;
++const followUpKind = (kind) => (kind === "plan-approval" ? "plan-approval" : kind === "final-verify" ? "verify" : kind === "security-verdict" ? "security" : /push|release/u.test(kind) ? "push" : "acceptance");
++// The receipts the follow-up lists of the bundle carry (the push proof, the release proof, the final Verify and Security records), each by its path in the bundle and the digest the list names; one that no longer has it is a drift, never listed.
++function followUpReceipts(run) {
++  let names = []; try { names = readdirSync(join(run.dir, "proofs")); } catch { return []; }
++  const found = [];
++  for (const name of names.filter((entry) => FOLLOWUP_LIST.test(entry)).sort()) {
++    let list; try { list = parseStrictJson(readFileSync(join(run.dir, "proofs", name))); } catch { continue; }
++    for (const entry of [...(Array.isArray(list?.proofs) ? list.proofs : []), ...(Array.isArray(list?.evidence) ? list.evidence : [])]) {
++      if (typeof entry?.kind !== "string" || typeof entry.path !== "string" || !FOLLOWUP_PATH.test(entry.path)) continue;
++      let bytes; try { bytes = readFileSync(join(run.dir, entry.path)); } catch { continue; }
++      if (digest(bytes) !== entry.sha256) refuse("RAM-RECEIPT-DRIFT", `receipt ${entry.path} of ${run.feature}/${run.commit} no longer has the digest its follow-up list names`, verifyRepair(run));
++      found.push({ kind: followUpKind(entry.kind), path: entry.path, sha256: entry.sha256 });
++    }
++  }
++  return found;
++}
++// Only a definite "this commit is not an ancestor of the pushed one" (exit 1) skips a bundle: a commit this repository does not know (exit 128) cannot be judged and is not skipped.
++const notInPushedHistory = (repo, run, publication) => publication !== null && typeof publication?.commit === "string" && spawnSync("git", ["-C", repo, "merge-base", "--is-ancestor", run.commit, publication.commit], { shell: false, timeout: 15_000 }).status === 1;
++function reviseRun({ repo, common, run, publication }) {
++  if (notInPushedHistory(repo, run, publication)) return { revision: localRevisions(common, run).at(-1)?.revision ?? 1, state: "skipped" };
++  const first = parseRunAuditManifest(readFileSync(join(run.dir, RUN_AUDIT_MANIFEST_FILE)));
++  if (first === null) refuse("RAM-MANIFEST-INVALID", `the run audit manifest of ${run.feature}/${run.commit} does not hold (shape, digest or host path)`, verifyRepair(run));
++  for (const receipt of first.receipts) { let bytes = null; try { bytes = readFileSync(join(run.dir, receipt.path)); } catch { bytes = null; } if (bytes === null || digest(bytes) !== receipt.sha256) refuse("RAM-RECEIPT-DRIFT", `receipt ${receipt.path} of ${run.feature}/${run.commit} no longer has the digest the manifest lists`, verifyRepair(run)); }
++  const last = localRevisions(common, run).at(-1) ?? null; const next = (last?.revision ?? 1) + 1;
++  const held = last === null ? first : parseRunAuditManifest(last.bytes);
++  // The first publication a manifest records is kept: a later push (the follow-up commit's, or another feature's) must not give every older bundle a new revision naming an unrelated commit, so the revision rises only for new receipts.
++  const candidate = reviseRunAuditManifest(first, { revision: next, receipts: followUpReceipts(run), publication: held?.publication ?? publication });
++  if (candidate === null) refuse("RAM-MANIFEST-INVALID", `the next revision of the run audit manifest of ${run.feature}/${run.commit} does not hold`, verifyRepair(run));
++  const core = (manifest) => { const { manifestSha256: _digest, revision: _revision, ...rest } = manifest; return canonicalSha256(rest); };
++  if (held !== null && core(held) === core(candidate)) return { revision: last?.revision ?? 1, state: "unchanged" };
++  const dir = localRevisionDir(common, run); ensurePrivateDirectory(dir);
++  writeFileSync(join(dir, revisionName(next)), runAuditManifestBytes(candidate), { flag: "wx", mode: 0o600 });
++  return { revision: next, state: "revised" };
++}
++const oneLine = (error) => String(error?.message ?? error).replace(/\s+/gu, " ").slice(0, 400);
++
++/**
++ * C75 AD (PO tile 2026-12-03, A8): the step after a successful push. Every bundle's run manifest is rebuilt as the next revision, listing the late receipts (the push proof, the release proof, the final Verify and Security records of the bundle's
++ * follow-up lists) and the push fact `publication` (`{ commit, status: "confirmed", recordedAt }`); the revision is kept in the private git directory (nothing is written into the working tree, nothing is committed) and the self-digest is recomputed.
++ * With a `store` it is then exported again (the earlier revision stays there, beside it) and read back. It never throws and never touches the push: everything that did not work is a named open item (`AUDIT-MANIFEST-REBUILD-REFUSED`,
++ * `AUDIT-MANIFEST-EXPORT-NOT-RUN | -REFUSED | -PARTIAL`, `AUDIT-MANIFEST-READBACK-<VERDICT>`), each with its repair. A project whose bundles carry no run manifest has nothing to do (`no-run-manifest`, no open item).
++ * @returns {{schema: string, status: "rebuilt"|"unchanged"|"refused"|"no-run-manifest", runs: object[], export: object|null, readback: object|null, openItems: string[]}}
++ */
++export function rebuildRunAuditManifestsAfterPush({ root, publication = null, store = null } = {}) {
++  const result = { schema: RUN_AUDIT_REBUILD_SCHEMA, status: "no-run-manifest", runs: [], export: null, readback: null, openItems: [] };
++  let repo; let runs;
++  try { repo = realpathSync(resolve(root)); runs = bundlesOf(repo); } catch (error) { return { ...result, status: "refused", openItems: [`AUDIT-MANIFEST-REBUILD-REFUSED ${error?.code ?? "RAM-FAILED"}: ${oneLine(error)}`] }; }
++  if (runs.length === 0) return result;
++  const common = gitCommonDir(repo);
++  if (common === null) return { ...result, status: "refused", openItems: ["AUDIT-MANIFEST-REBUILD-REFUSED RAM-NO-GIT-DIR: the repository's git directory could not be read, so no revision can be kept; repair: run this inside the git repository, then record the readback again"] };
++  for (const run of runs) {
++    try { result.runs.push({ feature: run.feature, commit: run.commit, ...reviseRun({ repo, common, run, publication }) }); }
++    catch (error) { result.runs.push({ feature: run.feature, commit: run.commit, revision: null, state: "refused", code: error?.code ?? "RAM-FAILED" }); result.openItems.push(`AUDIT-MANIFEST-REBUILD-REFUSED ${error?.code ?? "RAM-FAILED"} (${run.feature}/${run.commit}): ${oneLine(error)}`); }
++  }
++  result.status = result.runs.some((run) => run.state === "revised") ? "rebuilt" : result.runs.some((run) => run.state === "refused") ? "refused" : "unchanged";
++  if (store === null || store === undefined) { result.openItems.push(`AUDIT-MANIFEST-EXPORT-NOT-RUN the rebuilt run audit manifest was not exported to an independent evidence store; repair: ${EXPORT_COMMANDS}, or record the readback again with --audit-store <directory>`); return result; }
++  try { result.export = exportRunAuditManifests({ root: repo, to: store }); } catch (error) { result.openItems.push(`AUDIT-MANIFEST-EXPORT-REFUSED ${error?.code ?? "RAM-FAILED"}: ${oneLine(error)}`); return result; }
++  if (result.export.status !== "exported") result.openItems.push(`AUDIT-MANIFEST-EXPORT-PARTIAL ${(result.export.refused ?? []).map((entry) => `${entry.feature}/${entry.commit} ${entry.code}`).join("; ")}; repair: ${(result.export.refused ?? []).map((entry) => entry.repair).join("; ")}`.slice(0, 600));
++  try {
++    const back = readbackRunAuditManifests({ root: repo, from: store }); result.readback = { verdict: back.verdict, runs: back.runs.length };
++    if (back.verdict !== "match") result.openItems.push(`AUDIT-MANIFEST-READBACK-${back.verdict.toUpperCase()} ${back.runs.flatMap((run) => run.entries.filter((entry) => entry.state !== "match").map((entry) => `${run.feature}/${entry.path}: ${entry.state}`)).slice(0, 20).join("; ")}; repair: re-export with ${EXPORT_COMMANDS}`.slice(0, 600));
++  } catch (error) { result.openItems.push(`AUDIT-MANIFEST-READBACK-REFUSED ${error?.code ?? "RAM-FAILED"}: ${oneLine(error)}`); }
++  return result;
++}
++
+ /** What the release shows as a check (release-preflight-cli): never throws, never carries the store path; a check that was not run and a verdict other than `match` are named open items. */
+ export function releaseReadbackFacts({ root, store }) {
+-  const commands = `node ${SCRIPT} export --root <repository root> --to <absolute directory outside the repository>, then node ${SCRIPT} readback --root <repository root> --from <the same directory>`;
++  const commands = EXPORT_COMMANDS;
+   if (store === null || store === undefined) {
+     return { status: "not-run", verdict: null, openItems: [`AUDIT-MANIFEST-READBACK-NOT-RUN the run audit manifest was not read back from an independent evidence store; repair: ${commands}; give that directory to the release as --audit-store <directory> to show the verdict here`], repair: `${commands}; give that directory to the release as --audit-store <directory> to show the verdict here` };
+   }
+diff --git a/plugins/pipeline-core/lib/run-audit-manifest.test.mjs b/plugins/pipeline-core/lib/run-audit-manifest.test.mjs
+index da5fe5709..f6d493c15 100644
+--- a/plugins/pipeline-core/lib/run-audit-manifest.test.mjs
++++ b/plugins/pipeline-core/lib/run-audit-manifest.test.mjs
+@@ -2,9 +2,9 @@
+ // C75 W (closest accepted criterion AC-264; Codex greenfield report P1): every run has a versioned, data-minimised audit manifest written by the bundle step,
+ // exported to an evidence store outside the repository and read back for the release. Written before the change, from the report and the briefed outcome.
+ import assert from "node:assert/strict";
+-import { createHash } from "node:crypto";
++import { createHash, generateKeyPairSync, sign as cryptoSign } from "node:crypto";
+ import { spawnSync } from "node:child_process";
+-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
++import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import test from "node:test";
+@@ -205,3 +205,100 @@ test("RAM10 the release shows the readback verdict as a check: not run names its
+   writeFileSync(join(store, "objects", manifestOf(join(root, "audit-bundles", FEATURE, COMMIT)).receipts[0].sha256), "x");
+   const bad = ram.releaseReadbackFacts({ root, store }); assert.equal(bad.verdict, "mismatch"); assert.match(bad.openItems[0], /^AUDIT-MANIFEST-READBACK-MISMATCH /u); assert.doesNotMatch(JSON.stringify(bad), new RegExp(store.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"), "u"), "the store path is not persisted in the facts");
+ });
++
++// C75 AD (PO tile 2026-12-03 on assumption A8; closest accepted criterion AC-264): push, release and the final Verify/Security receipts arrive after the bundle build. After a successful push the manifest is rebuilt as a new
++// revision that lists them, exported again to the store and read back; the earlier revision stays in the store. Nothing is committed and the tracked bundle is untouched. Written before the change.
++const PUSHED = "c".repeat(40); const PUSHED_AT = "2026-12-03T12:00:00.000Z";
++const signedProof = (intent) => { const { publicKey, privateKey } = generateKeyPairSync("ed25519"); return { schema: "pipeline.po-approval-proof.v1", intentSha256: intent, keyReference: "po-key-1", publicKey: publicKey.export({ type: "spki", format: "pem" }), signatureBase64: cryptoSign(null, Buffer.from(intent, "utf8"), privateKey).toString("base64") }; };
++const gitOut = (root, ...args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8" }).stdout.trim();
++async function pushedFixture() {
++  const fixture = await bundleFixture(); spawnSync("git", ["init", "-q", fixture.root]);
++  const { writeAuditProofFollowUp } = await import("./audit-proof-collection.mjs");
++  const written = writeAuditProofFollowUp({ root: fixture.root, bundleDir: fixture.outputPath, approvedCommit: PUSHED, proofs: [{ kind: "push", proof: signedProof("2".repeat(64)) }], evidence: [{ kind: "final-verify", bytes: Buffer.from(`${JSON.stringify({ schema: "pipeline.verify-evidence.v0", commit: PUSHED })}\n`) }] });
++  assert.equal(written.status, "written");
++  return { ...fixture, publication: { commit: PUSHED, status: "confirmed", recordedAt: PUSHED_AT } };
++}
++const REVISION = (n) => `run-audit-manifest-${String(n).padStart(3, "0")}.json`;
++const storeDir = (store) => join(store, "runs", FEATURE, COMMIT);
++
++test("AD3 after a push the manifest is rebuilt as revision 2 with the push proof, the push receipt and the final Verify record; the first revision is untouched and the working tree gains nothing", async () => {
++  const ram = await import("./run-audit-manifest.mjs"); assert.equal(typeof ram.rebuildRunAuditManifestsAfterPush, "function", "the rebuild step exists");
++  const { root, bundle, store, publication } = await pushedFixture(); const first = readFileSync(join(bundle, "run-audit-manifest.json")); const before = gitOut(root, "status", "--porcelain", "--untracked-files=all");
++  const result = ram.rebuildRunAuditManifestsAfterPush({ root, publication, store: null });
++  assert.equal(result.status, "rebuilt"); assert.deepEqual(result.runs.map((run) => [run.feature, run.commit, run.revision, run.state]), [[FEATURE, COMMIT, 2, "revised"]]);
++  assert.deepEqual(readFileSync(join(bundle, "run-audit-manifest.json")), first, "revision 1 keeps its bytes"); assert.equal(verifyAuditBundleSync({ bundleRoot: bundle }).status, "verified", "verify is unchanged");
++  assert.equal(gitOut(root, "status", "--porcelain", "--untracked-files=all"), before, "the rebuild writes nothing into the working tree, so no commit and no signed push approval is touched");
++  const common = gitOut(root, "rev-parse", "--path-format=absolute", "--git-common-dir"); const local = join(common, "agent-pipeline", "run-audit-manifests", FEATURE, COMMIT, REVISION(2));
++  const second = JSON.parse(readFileSync(local, "utf8")); assert.equal(ram.validateRunAuditManifest(second).ok, true); assert.equal(second.revision, 2); assert.deepEqual(second.publication, publication);
++  const listed = Object.fromEntries(second.receipts.map((receipt) => [receipt.path, receipt.kind])); const firstReceipts = JSON.parse(first.toString("utf8")).receipts;
++  assert.ok(firstReceipts.every((receipt) => listed[receipt.path] === receipt.kind), "everything revision 1 listed is still listed");
++  assert.equal(Object.values(listed).filter((kind) => kind === "push").length, 1, "the critical push proof"); assert.equal(Object.values(listed).filter((kind) => kind === "verify").length, firstReceipts.filter((receipt) => receipt.kind === "verify").length + 1, "the final Verify record");
++  for (const receipt of second.receipts) assert.equal(sha(readFileSync(join(bundle, receipt.path))), receipt.sha256, receipt.path);
++  const localBytes = readFileSync(local);
++  assert.equal(ram.rebuildRunAuditManifestsAfterPush({ root, publication, store: null }).runs[0].state, "unchanged", "a repeat over the same facts does not raise the revision");
++  assert.deepEqual(readFileSync(local), localBytes, "the repeat left the revision file alone"); assert.equal(existsSync(join(local, "..", REVISION(3))), false);
++});
++
++test("AD4 the rebuilt revision is exported to the store and read back: both revisions are in the store and both read back, and a damaged revision is found", async () => {
++  const ram = await import("./run-audit-manifest.mjs"); assert.equal(typeof ram.rebuildRunAuditManifestsAfterPush, "function");
++  const { root, bundle, store, publication } = await pushedFixture(); assert.equal((await main(["export", "--root", root, "--to", store])).status, "exported", "revision 1 was exported at the close");
++  const result = ram.rebuildRunAuditManifestsAfterPush({ root, publication, store });
++  assert.equal(result.status, "rebuilt"); assert.equal(result.export.status, "exported"); assert.equal(result.readback.verdict, "match"); assert.deepEqual(result.openItems, []);
++  assert.deepEqual(readFileSync(join(storeDir(store), "run-audit-manifest.json")), readFileSync(join(bundle, "run-audit-manifest.json")), "the earlier version stays in the store");
++  const second = JSON.parse(readFileSync(join(storeDir(store), REVISION(2)), "utf8")); assert.equal(second.revision, 2);
++  for (const receipt of second.receipts) assert.equal(sha(readFileSync(join(store, "objects", receipt.sha256))), receipt.sha256, "every receipt of the new revision is in the store, content-addressed");
++  const back = await main(["readback", "--root", root, "--from", store]); assert.equal(back.verdict, "match");
++  assert.deepEqual(back.runs[0].entries.filter((entry) => entry.kind === "manifest").map((entry) => [entry.path, entry.state]), [["run-audit-manifest.json", "match"], [REVISION(2), "match"]], "both revisions read back");
++  assert.equal((await main(["export", "--root", root, "--to", store])).status, "exported", "a later plain export of the same bytes is a no-op");
++  writeFileSync(join(storeDir(store), REVISION(2)), "changed\n"); assert.equal((await main(["readback", "--root", root, "--from", store])).verdict, "mismatch");
++  unlinkSync(join(storeDir(store), REVISION(2)));
++  const missing = await main(["readback", "--root", root, "--from", store]); assert.equal(missing.verdict, "missing"); assert.ok(missing.runs[0].entries.some((entry) => entry.path === REVISION(2) && entry.state === "missing-in-store"));
++});
++
++test("AD5 an export or readback that fails after the push is a named open item and never an exception: the local revision stays, the result does not undo anything", async () => {
++  const ram = await import("./run-audit-manifest.mjs"); assert.equal(typeof ram.rebuildRunAuditManifestsAfterPush, "function");
++  const { root, store, publication } = await pushedFixture();
++  const inside = ram.rebuildRunAuditManifestsAfterPush({ root, publication, store: join(root, "store") });
++  assert.equal(inside.status, "rebuilt", "the rebuild itself succeeded"); assert.equal(inside.export, null); assert.match(inside.openItems[0], /^AUDIT-MANIFEST-EXPORT-REFUSED RAM-STORE-INSIDE-REPO: .*repair: /u); assert.equal(existsSync(join(root, "store")), false);
++  const idle = ram.rebuildRunAuditManifestsAfterPush({ root, publication, store: null }); assert.match(idle.openItems[0], /^AUDIT-MANIFEST-EXPORT-NOT-RUN .*repair: .*audit-bundle\.mjs export --root .* --to /u);
++  mkdirSync(join(store, ".."), { recursive: true }); writeFileSync(store, "a file"); // a store that is a file: the export refuses, the call still returns
++  const blocked = ram.rebuildRunAuditManifestsAfterPush({ root, publication, store });
++  assert.match(blocked.openItems[0], /^AUDIT-MANIFEST-EXPORT-REFUSED RAM-STORE-NOT-DIRECTORY/u); assert.equal(blocked.runs[0].revision, 2, "the local revision is kept");
++  const plain = await bundleFixture(); spawnSync("git", ["init", "-q", plain.root]); rmSync(join(plain.bundle, "run-audit-manifest.json"));
++  const none = ram.rebuildRunAuditManifestsAfterPush({ root: plain.root, publication, store: plain.store }); assert.equal(none.status, "no-run-manifest"); assert.deepEqual(none.openItems, [], "a project without a run manifest has nothing to export and no open item");
++  const drifted = await pushedFixture(); const target = JSON.parse(readFileSync(join(drifted.bundle, "run-audit-manifest.json"), "utf8")).receipts[0].path; writeFileSync(join(drifted.bundle, target), "drifted after the build");
++  const refused = ram.rebuildRunAuditManifestsAfterPush({ root: drifted.root, publication: drifted.publication, store: drifted.store }); assert.equal(refused.status, "refused"); assert.match(refused.openItems[0], /^AUDIT-MANIFEST-REBUILD-REFUSED RAM-RECEIPT-DRIFT/u);
++});
++
++test("AD8 the first publication is kept: a later push or a bundle outside the pushed history gives no new revision, only a new receipt does", async () => {
++  const ram = await import("./run-audit-manifest.mjs"); assert.equal(typeof ram.rebuildRunAuditManifestsAfterPush, "function");
++  const { root, bundle, publication } = await pushedFixture(); const git = (...args) => spawnSync("git", ["-C", root, "-c", "user.name=x", "-c", "user.email=x@example.invalid", ...args], { encoding: "utf8" }).stdout.trim();
++  git("commit", "--allow-empty", "-qm", "one"); const one = git("rev-parse", "HEAD"); git("commit", "--allow-empty", "-qm", "two"); const two = git("rev-parse", "HEAD");
++  const outside = await extraBundle(root, two); assert.ok(outside.endsWith(two)); // a bundle whose commit is not in the history of the pushed commit `one`
++  const first = ram.rebuildRunAuditManifestsAfterPush({ root, publication: { ...publication, commit: one }, store: null });
++  assert.deepEqual(first.runs.map((run) => [run.commit, run.revision, run.state]).sort(), [[COMMIT, 2, "revised"], [two, 1, "skipped"]].sort(), "the bundle outside the pushed history is left alone");
++  const common = gitOut(root, "rev-parse", "--path-format=absolute", "--git-common-dir"); const dir = join(common, "agent-pipeline", "run-audit-manifests", FEATURE);
++  assert.equal(existsSync(join(dir, two)), false, "nothing was kept for the skipped bundle");
++  const later = ram.rebuildRunAuditManifestsAfterPush({ root, publication: { commit: two, status: "confirmed", recordedAt: "2026-12-04T09:00:00.000Z" }, store: null });
++  assert.equal(later.runs.find((run) => run.commit === COMMIT).state, "unchanged", "a later push names no new revision"); assert.equal(existsSync(join(dir, COMMIT, REVISION(3))), false);
++  assert.equal(JSON.parse(readFileSync(join(dir, COMMIT, REVISION(2)), "utf8")).publication.commit, one, "the first publication stays");
++  const { writeAuditProofFollowUp } = await import("./audit-proof-collection.mjs");
++  assert.equal(writeAuditProofFollowUp({ root, bundleDir: `audit-bundles/${FEATURE}/${COMMIT}`, approvedCommit: "d".repeat(40), proofs: [{ kind: "release-preflight", proof: signedProof("3".repeat(64)) }] }).status, "written");
++  const third = ram.rebuildRunAuditManifestsAfterPush({ root, publication: { commit: two, status: "confirmed", recordedAt: "2026-12-04T09:00:00.000Z" }, store: null });
++  assert.equal(third.runs.find((run) => run.commit === COMMIT).revision, 3, "a new receipt raises the revision");
++  const revised = JSON.parse(readFileSync(join(dir, COMMIT, REVISION(3)), "utf8")); assert.equal(revised.publication.commit, one); assert.ok(revised.receipts.some((receipt) => receipt.kind === "push" && receipt.path.endsWith("release-preflight.json")), "the release proof is listed");
++  assert.equal(verifyAuditBundleSync({ bundleRoot: bundle }).status, "verified");
++});
++
++test("AD6 revision and publication are optional keys of the manifest: an old manifest still validates, and a revision that is not a counter, a publication without a revision or a changed field does not", async () => {
++  const ram = await import("./run-audit-manifest.mjs"); assert.equal(typeof ram.reviseRunAuditManifest, "function", "the kernel builds the next revision");
++  const { bundle, publication } = await pushedFixture(); const old = manifestOf(bundle); assert.equal(ram.validateRunAuditManifest(old).ok, true, "a manifest without the new keys is what every existing bundle holds");
++  const next = ram.reviseRunAuditManifest(old, { revision: 2, receipts: old.receipts, publication }); assert.equal(ram.validateRunAuditManifest(next).ok, true); assert.equal(next.revision, 2);
++  const { manifestSha256, ...rest } = next; assert.equal(manifestSha256, canonicalSha256(rest), "the self-digest is recomputed over the revision");
++  assert.notEqual(next.manifestSha256, old.manifestSha256);
++  const rewrap = (value) => ram.validateRunAuditManifest({ ...value, manifestSha256: canonicalSha256((({ manifestSha256: _drop, ...others }) => others)(value)) });
++  assert.equal(rewrap({ ...rest, revision: 1 }).ok, false, "revision 1 is the manifest without the key"); assert.equal(rewrap({ ...rest, revision: "2" }).ok, false);
++  const { revision: _revision, ...noRevision } = rest; assert.equal(rewrap(noRevision).ok, false, "a publication needs a revision"); assert.equal(rewrap({ ...rest, publication: { ...publication, status: "differs" } }).ok, false); assert.equal(rewrap({ ...rest, publication: { ...publication, remote: "origin" } }).ok, false, "no further key");
++  assert.equal(ram.validateRunAuditManifest({ ...next, featureId: "other-feature" }).ok, false, "a changed field breaks the own digest");
++  for (const bad of [{ path: "scratch/x.json", kind: "push", sha256: "a".repeat(64) }, { path: "/abs/x", kind: "push", sha256: "a".repeat(64) }]) assert.equal(rewrap({ ...rest, receipts: [...rest.receipts, bad] }).ok, false, "a receipt stays a path in the bundle");
++});
+diff --git a/plugins/pipeline-core/scripts/publication-readback.mjs b/plugins/pipeline-core/scripts/publication-readback.mjs
+index c53f677f5..4af139e22 100644
+--- a/plugins/pipeline-core/scripts/publication-readback.mjs
++++ b/plugins/pipeline-core/scripts/publication-readback.mjs
+@@ -4,7 +4,7 @@
+  * publication-readback.mjs -- the machine record of what a remote really holds after a push. Codex greenfield report (P2): after the push the tracked handover
+  * still said "Push: not done", and the run built its own forensic readback by hand.
+  *
+- * Usage: node <plugin-root>/scripts/publication-readback.mjs record --root <project-root> --remote <name> --destination refs/heads/<branch> [--candidate <full commit id>] [--target-sha256 <hex>]
++ * Usage: node <plugin-root>/scripts/publication-readback.mjs record --root <project-root> --remote <name> --destination refs/heads/<branch> [--candidate <full commit id>] [--target-sha256 <hex>] [--audit-store <absolute directory outside the repository>]
+  *        node <plugin-root>/scripts/publication-readback.mjs inspect --root <project-root>
+  *
+  * `record` asks the remote itself (`git ls-remote`, the same reader push-prepare uses), compares its answer with HEAD and appends one line to
+@@ -23,7 +23,7 @@ import { PUBLICATION_READBACK_RECORD_SCHEMA, RESULT_SCHEMA, inspectPublicationRe
+ 
+ export { PUBLICATION_READBACK_RECORD_SCHEMA, inspectPublicationReadback, recordPublicationReadback };
+ const DESTINATION = /^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u;
+-const USAGE = "usage: publication-readback.mjs record --root <project-root> --remote <name> --destination refs/heads/<branch> [--candidate <full commit id>] [--target-sha256 <hex>] | publication-readback.mjs inspect --root <project-root>";
++const USAGE = "usage: publication-readback.mjs record --root <project-root> --remote <name> --destination refs/heads/<branch> [--candidate <full commit id>] [--target-sha256 <hex>] [--audit-store <absolute directory outside the repository>] | publication-readback.mjs inspect --root <project-root>";
+ 
+ function parse(argv) {
+   const [verb, ...rest] = argv;
+@@ -31,7 +31,7 @@ function parse(argv) {
+   const value = {};
+   for (let index = 0; index < rest.length; index += 2) {
+     const flag = rest[index], next = rest[index + 1];
+-    if (!["--root", ...(verb === "record" ? ["--remote", "--destination", "--candidate", "--target-sha256"] : [])].includes(flag) || next === undefined || next === "" || Object.hasOwn(value, flag)) return null;
++    if (!["--root", ...(verb === "record" ? ["--remote", "--destination", "--candidate", "--target-sha256", "--audit-store"] : [])].includes(flag) || next === undefined || next === "" || Object.hasOwn(value, flag)) return null;
+     value[flag] = next;
+   }
+   if (value["--root"] === undefined || (verb === "record" && (value["--remote"] === undefined || !DESTINATION.test(value["--destination"] ?? "")))) return null;
+@@ -40,7 +40,24 @@ function parse(argv) {
+   if (value["--target-sha256"] !== undefined && !/^[0-9a-f]{64}$/u.test(value["--target-sha256"])) return null;
+   let root;
+   try { root = realpathSync(value["--root"]); if (!statSync(root).isDirectory()) return null; } catch { return null; }
+-  return { verb, root, remote: value["--remote"], destination: value["--destination"], candidate: value["--candidate"], targetSha256: value["--target-sha256"] };
++  return { verb, root, remote: value["--remote"], destination: value["--destination"], candidate: value["--candidate"], targetSha256: value["--target-sha256"], auditStore: value["--audit-store"] };
++}
++
++/**
++ * C75 AD (PO tile 2026-12-03, A8): this record is the completion step of a push. When the remote holds the pushed commit, the run audit manifest of every bundle is rebuilt as a new revision (the late receipts and the push fact), exported again to the
++ * independent store named by --audit-store and read back (lib/run-audit-manifest.mjs `rebuildRunAuditManifestsAfterPush`). Additive: the exit code and every field of the readback are unchanged; the result gains `runAuditManifest` and, when something did not work,
++ * `openItems` (each with its repair). Nothing is committed (the rebuilt revision is kept in the private git directory and the store), so no signed push approval is voided, and a failure never undoes the push. A project without a run manifest gets the result it always got.
++ */
++async function withRunAuditManifest(result, input) {
++  try {
++    const { rebuildRunAuditManifestsAfterPush } = await import("../lib/run-audit-manifest.mjs");
++    const rebuilt = rebuildRunAuditManifestsAfterPush({ root: input.root, publication: { commit: result.record.head, status: "confirmed", recordedAt: result.record.recordedAt }, store: input.auditStore ?? null });
++    if (rebuilt.status === "no-run-manifest") return result;
++    const { openItems, ...summary } = rebuilt;
++    return { ...result, runAuditManifest: summary, ...(openItems.length === 0 ? {} : { openItems }) };
++  } catch (error) {
++    return { ...result, openItems: [`AUDIT-MANIFEST-REBUILD-REFUSED ${error?.code ?? "RAM-FAILED"}: ${String(error?.message ?? error).replace(/\s+/gu, " ").slice(0, 300)}`] };
++  }
+ }
+ 
+ if (isDirectInvocation(import.meta.url)) {
+@@ -48,7 +65,8 @@ if (isDirectInvocation(import.meta.url)) {
+   if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) { process.stdout.write(`${USAGE}\n`); process.exit(0); }
+   const input = parse(argv);
+   if (input === null) { process.stdout.write(`${JSON.stringify({ schema: RESULT_SCHEMA, status: "usage", code: "PRB-USAGE", message: USAGE })}\n`); process.exit(2); }
+-  const { exitCode, result } = input.verb === "record" ? recordPublicationReadback(input) : inspectPublicationReadback(input);
++  const { exitCode, result: readback } = input.verb === "record" ? recordPublicationReadback(input) : inspectPublicationReadback(input);
++  const result = input.verb === "record" && exitCode === 0 && readback.status === "confirmed" ? await withRunAuditManifest(readback, input) : readback;
+   process.stdout.write(`${JSON.stringify(result)}\n`);
+   process.exit(exitCode);
+ }
+diff --git a/plugins/pipeline-core/scripts/publication-readback.test.mjs b/plugins/pipeline-core/scripts/publication-readback.test.mjs
+index 690393939..33176f3e8 100644
+--- a/plugins/pipeline-core/scripts/publication-readback.test.mjs
++++ b/plugins/pipeline-core/scripts/publication-readback.test.mjs
+@@ -2,7 +2,7 @@
+ import assert from "node:assert/strict";
+ import { execFileSync, spawnSync } from "node:child_process";
+ import { createHash } from "node:crypto";
+-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
++import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import test from "node:test";
+@@ -146,3 +146,41 @@ test("the command line: one JSON line, usage is typed, --help is free", () => fi
+   assert.equal(help.status, 0);
+   assert.match(help.stdout, /^usage: /u);
+ }));
++
++// C75 AD (PO tile 2026-12-03 on assumption A8; closest accepted criterion AC-264): the record step is the push's completion step. A confirmed readback rebuilds the run audit manifest of every bundle (a new revision with the
++// publication fact), exports it to the evidence store named by --audit-store and reads it back. It is additive: the exit code and the record are the readback's, a failure is a named open item and never undoes the push.
++async function withBundle(context) {
++  const { buildAuditBundle, planAuditBundle } = await import("../lib/audit-bundle.mjs"); const feature = "bundle-fixture"; const sha = (bytes) => createHash("sha256").update(bytes).digest("hex"); const base = join(context.root, "specs", feature); mkdirSync(base, { recursive: true });
++  const files = [["prd.md", "prd"], ["spec.md", "spec"], ["acceptance.md", "acceptance"], ["result.md", "result"], ["candidate.json", "candidate"]]; for (const [path, bytes] of files) writeFileSync(join(base, path), bytes);
++  const artifacts = files.map(([path, bytes], index) => ({ class: ["prd", "spec", "acceptance", "result", "candidate-evidence"][index], path: `specs/${feature}/${path}`, sha256: sha(bytes), authority: index < 2, mutability: index === 4 ? "immutable" : "mutable", retention: "active" }));
++  writeFileSync(join(base, "lifecycle.json"), JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: feature, rigor: 1 }, state: "completed", artifacts, candidate: { commit: "a".repeat(40), tree: "b".repeat(40) }, supersedes: null }));
++  const pack = { schema: "pipeline.organization-policy-pack.v1", packId: "security-baseline", revision: "a".repeat(64), compatibility: { minimumCoreVersion: "0.4.0", maximumCoreVersion: "0.5.0" }, governanceFloors: { requireHumanDecisionLedger: true, allowExternalAuthority: false }, documentClasses: [{ class: "security", mode: "controlled-publication", approvalRequired: true }] };
++  const plan = planAuditBundle({ repositoryRoot: context.root, manifestPath: `specs/${feature}/lifecycle.json`, bundleId: feature, coreVersion: "0.4.7", packs: [pack] });
++  mkdirSync(join(context.root, "audit-bundles", feature), { recursive: true }); await buildAuditBundle({ repositoryRoot: context.root, outputPath: `audit-bundles/${feature}/${"a".repeat(40)}`, plan });
++  return { feature, dir: join(context.root, "audit-bundles", feature, "a".repeat(40)) };
++}
++async function fixtureAsync(run) {
++  const base = realpathSync(mkdtempSync(join(tmpdir(), "publication-readback-"))); const root = join(base, "work"), bare = join(base, "remote.git");
++  const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
++  try {
++    execFileSync("git", ["init", "-q", "--bare", bare]); execFileSync("git", ["init", "-q", root]); git("config", "user.name", "Fixture"); git("config", "user.email", "fixture@example.invalid");
++    writeFileSync(join(root, "one.txt"), "one.txt\n"); git("add", "one.txt"); git("commit", "-qm", "one.txt"); const head = git("rev-parse", "HEAD");
++    git("remote", "add", "publish", bare); git("push", "-q", "publish", `HEAD:${DESTINATION}`);
++    await run({ root, git, head });
++  } finally { rmSync(base, { recursive: true, force: true }); }
++}
++test("C75 AD7: a confirmed record rebuilds the run manifest as a new revision, exports it to --audit-store and reads it back; a failed export is an open item and the exit code stays the readback's", () => fixtureAsync(async (context) => {
++  const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8" }); const base = ["record", "--root", context.root, "--remote", "publish", "--destination", DESTINATION];
++  const plain = run(...base); assert.equal(plain.status, 0); assert.equal(JSON.parse(plain.stdout).runAuditManifest, undefined, "a project with no run manifest gets the result it always got");
++  const { feature, dir } = await withBundle(context); const before = context.git("status", "--porcelain", "--untracked-files=all");
++  const store = join(mkdtempSync(join(tmpdir(), "publication-readback-store-")), "store");
++  const done = run(...base, "--audit-store", store); assert.equal(done.status, 0, done.stdout); const result = JSON.parse(done.stdout);
++  assert.equal(result.status, "confirmed"); assert.equal(result.runAuditManifest.status, "rebuilt"); assert.equal(result.runAuditManifest.runs[0].revision, 2); assert.equal(result.runAuditManifest.export.status, "exported"); assert.equal(result.runAuditManifest.readback.verdict, "match");
++  assert.equal(Object.hasOwn(result, "openItems"), false); assert.equal(readFileSync(join(store, "runs", feature, "a".repeat(40), "run-audit-manifest-002.json"), "utf8").includes('"revision":2'), true);
++  assert.equal(context.git("status", "--porcelain", "--untracked-files=all"), before, "no commit is needed and the working tree gains nothing");
++  assert.equal(readFileSync(join(dir, "run-audit-manifest.json"), "utf8").includes("revision"), false, "the committed first revision is untouched");
++  const idle = run(...base); assert.equal(idle.status, 0); assert.match(JSON.parse(idle.stdout).openItems[0], /^AUDIT-MANIFEST-EXPORT-NOT-RUN /u);
++  const inside = run(...base, "--audit-store", join(context.root, "store")); assert.equal(inside.status, 0, "a refused store never undoes the push or changes the exit code"); assert.equal(JSON.parse(inside.stdout).status, "confirmed"); assert.match(JSON.parse(inside.stdout).openItems[0], /^AUDIT-MANIFEST-EXPORT-REFUSED RAM-STORE-INSIDE-REPO/u);
++  for (const bad of [["--audit-store", "relative/store"], ["--audit-store", store, "--audit-store", store]]) { const refused = run(...base, ...bad); assert.equal(refused.status === 2 || JSON.parse(refused.stdout).openItems?.[0]?.startsWith("AUDIT-MANIFEST-EXPORT-REFUSED"), true, bad.join(" ")); }
++  assert.equal(run("inspect", "--root", context.root, "--audit-store", store).status, 2, "inspect takes no store");
++}));

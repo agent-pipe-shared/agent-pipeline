@@ -132,6 +132,27 @@ test("a template without the hint line is refused with the template-shape code, 
   assert.throws(() => renderCriticBriefings({ preflight: preflight(), templateText: stripped, commits: [BASE, HEAD], runner: "claude", root: null, projectName: "p" }), { code: "CBB-TEMPLATE-MARKER" });
 });
 
+// C75 AF V4 (AC-264 is the closest existing accepted criterion): 47 refusals across the Critics of one run. The compact grammar card, generated from the guard's own table, opens the body of
+// every full-text Critic briefing (Claude and Codex), once; the Antigravity paths-only envelope is unchanged.
+test("C75 AF V4 the Critic body carries the compact grammar card once at its start; the Antigravity envelope does not", async () => {
+  const core = await import("./grammar-denials-core.mjs");
+  assert.equal(typeof core.grammarCard, "function", "the card generator is exported");
+  const card = core.GRAMMAR_CARD.join("\n");
+  for (const runner of ["claude", "codex"]) {
+    const text = withRoot("# Spec\n", (root) => briefing(root, { runner }));
+    assert.equal(text.split(card).length, 2, `${runner}: the card appears once, line for line`);
+    assert.ok(text.indexOf(card) < text.indexOf("## Fail-closed reference boundary"), `${runner}: the card comes before the template's first section`);
+    assert.deepEqual(dispatchFindings({ subagentType: "critic", prompt: text }).findings.filter((finding) => finding.code.startsWith("DISPATCH-CONTAMINATION-")), [], `${runner}: the card trips no contamination check`);
+  }
+  assert.equal(withRoot("# Spec\n", (root) => briefing(root, { runner: "antigravity" })).includes(card), false, "the paths-only envelope carries no card");
+});
+
+test("C75 AF V4 a template whose first section heading is gone is refused with the template-shape code, not given a card in the wrong place", () => {
+  const stripped = TEMPLATE.replaceAll("## Fail-closed reference boundary", "## Reference boundary");
+  assert.ok(stripped !== TEMPLATE, "the template carries the heading");
+  assert.throws(() => renderCriticBriefings({ preflight: preflight(), templateText: stripped, commits: [BASE, HEAD], runner: "claude", root: null, projectName: "p" }), { code: "CBB-TEMPLATE-MARKER" });
+});
+
 test("the vendored template copy stays byte-identical to the canonical one", () => {
   assert.equal(readFileSync(fileURLToPath(VENDORED_URL), "utf8"), readFileSync(fileURLToPath(CANONICAL_URL), "utf8"));
 });

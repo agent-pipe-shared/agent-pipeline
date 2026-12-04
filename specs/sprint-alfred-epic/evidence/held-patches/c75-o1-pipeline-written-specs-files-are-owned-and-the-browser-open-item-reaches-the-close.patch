@@ -1,0 +1,150 @@
+diff --git a/plugins/pipeline-core/lib/architecture-fitness-evaluators.mjs b/plugins/pipeline-core/lib/architecture-fitness-evaluators.mjs
+index cc1913ff4..b2720e0e8 100644
+--- a/plugins/pipeline-core/lib/architecture-fitness-evaluators.mjs
++++ b/plugins/pipeline-core/lib/architecture-fitness-evaluators.mjs
+@@ -168,6 +168,11 @@ function moduleDeclaringSurface(path, inventory) {
+ // no product source, so a project that declares no module for them gets no unowned finding. Only these names: product source under project/ is still reported.
+ const PIPELINE_CONFIG_PATH = /^(?:pipeline(?:\.user)?\.ya?ml|project\/[^/]+\.(?:json|ya?ml))$/u;
+ 
++// C75 O1 T-AG8 (PO tile): a specs/ file a Pipeline writer produces is Pipeline-owned in class 1. Derived from the writers, not a glob: the record-only set already holds lifecycle.json,
++// result.md and everything under evidence/; the one other non-prose file the Pipeline writes there is the Critic review unit (lib/feature-package-registration-support.mjs, criticReviewUnitPath).
++// Kept here, not in lib/record-only-paths.mjs: that set also decides what a push may carry, which this tile does not widen. A hand-written spec file (plan.json has no Pipeline writer) stays counted.
++const PIPELINE_WRITTEN_SPECS_PATH = /^specs\/[^/]+\/design\/critic-review-unit\.json$/u;
++
+ /**
+  * Class 1: Module Identity & Ownership
+  */
+@@ -179,7 +184,7 @@ export function evaluateModuleIdentityOwnership({ rootDir, inventory, candidateP
+     if (p.startsWith("scratch/") || p.startsWith(".git/") || p.endsWith(".md") || PIPELINE_CONFIG_PATH.test(p)) continue;
+     // Candidate 30e (first Antigravity greenfield report, class 1 `finding` on Pipeline metadata): the Pipeline's own records (evidence, lifecycle
+     // and result files, the pipeline state files, audit bundles) are no module's source; they are never a governed-module path.
+-    if (isRecordOnlyPath(p) || isAuthorityCarryExtensionPath(p)) continue;
++    if (isRecordOnlyPath(p) || isAuthorityCarryExtensionPath(p) || PIPELINE_WRITTEN_SPECS_PATH.test(p)) continue;
+     checked.push(p);
+     const mod = resolveModuleForPath(p, inventory) ?? moduleDeclaringSurface(p, inventory);
+     if (!mod) {
+diff --git a/plugins/pipeline-core/lib/architecture-public-greenfield-route.test.mjs b/plugins/pipeline-core/lib/architecture-public-greenfield-route.test.mjs
+index a4aa6a657..d6dcbc510 100644
+--- a/plugins/pipeline-core/lib/architecture-public-greenfield-route.test.mjs
++++ b/plugins/pipeline-core/lib/architecture-public-greenfield-route.test.mjs
+@@ -7,7 +7,6 @@ import test from 'node:test';
+ import * as fixture from './architecture-prospective-materialization.fixture.mjs';
+ import { inspectArchitectureEntryReadiness } from './architecture-entry-readiness.mjs';
+ import { architectureCommitStep, inspectArchitectureDesign, inspectClosedFeatureArchitecture } from './architecture-design.mjs';
+-import { stage0Footprint } from './stage0-commit-footprint.mjs';
+ import * as writerCommit from './writer-commit-capability.mjs';
+ 
+ const writerCommitRoute = (paths, message) => writerCommit.writerCommitRoute(paths, message);
+@@ -117,17 +116,13 @@ test('G20-36 materialize-architecture names the exact commit step while the mate
+   assert(output.uncommittedPaths.includes('architecture/design-materialization.json'), JSON.stringify(output.uncommittedPaths));
+   assert(output.uncommittedPaths.every(path => !path.includes('\\')), 'repository-relative paths');
+   // The prose commit step is `commitStep`; `nextAction` stays reserved for the structured action guided drivers execute.
+-  assert.match(output.commitStep, /git add -- .*architecture\/design-materialization\.json/u);
++  // C75 O1 R-8 (QG-04, restated in place: since C75 L2 the step is the pipeline-owned commit route, `commit-pipeline-owned.mjs --root <root> --agent`, which commits exactly the files the writer recorded;
++  // the former hand route `git add` / `git commit -F ...writer-output.txt` and its stage-0 trailer text are gone from the step, and the command is still a full ready route, not "the project's commit route").
++  assert.match(output.commitStep, /commit-pipeline-owned\.mjs --root \S+ --agent/u);
+   assert.match(output.commitStep, /commit/u);
+-  // C73 S5d (AC-264): the step is a full ready route (the writer commit capability's message-file form, trailers included), not "the project's commit route".
+-  assert.match(output.commitStep, /git commit -F scratch\/commit-msg\/writer-output\.txt -- /u);
++  assert.equal(/git add --|git commit -F/u.test(output.commitStep), false, output.commitStep);
+   assert.equal(output.commitStep.includes("project's commit route"), false, output.commitStep);
+-  // The trailer named is the one the stage-0 bound admits for exactly this footprint (measured on the real files, not assumed): stage-0 within the bound, else the design-phase form.
+-  const footprint = stage0Footprint(output.uncommittedPaths.map(path => ({ path, lines: readFileSync(join(f.dir, path), 'utf8').split('\n').length - 1 })));
+-  const within = footprint.files <= 3 && footprint.lines <= 60;
+-  assert.equal(output.commitStep.includes('"Dispatch: stage-0 (elephant)"'), within, output.commitStep);
+-  assert.equal(output.commitStep.includes('"Dispatch: design (elephant)"'), !within, output.commitStep);
+-  if (!within) assert.match(output.commitStep, /count against the stage-0 bound/u);
++  assert.equal(output.commitStep.includes('"Dispatch: stage-0 (elephant)"') || output.commitStep.includes('"Dispatch: design (elephant)"'), false, output.commitStep);
+   assert.equal(output.nextAction, undefined, 'no prose nextAction for a guided driver to stop on');
+   fixture.git(f, 'add', '--', ...output.uncommittedPaths);
+   fixture.git(f, 'commit', '-q', '-m', 'docs(architecture): commit the materialized architecture\n\nDispatch: stage-0 (elephant)\nAI-Assisted: true');
+diff --git a/plugins/pipeline-core/scripts/architecture-fitness.test.mjs b/plugins/pipeline-core/scripts/architecture-fitness.test.mjs
+index b398e585e..62180c962 100644
+--- a/plugins/pipeline-core/scripts/architecture-fitness.test.mjs
++++ b/plugins/pipeline-core/scripts/architecture-fitness.test.mjs
+@@ -360,6 +360,15 @@ describe("architecture-fitness evaluator & ratchet store (WP-D3, Issue #106, AC-
+       const mixed = evaluateModuleIdentityOwnership({ rootDir: REPO_ROOT, inventory: declared, candidatePaths: [...records, "unregistered-root/mystery.js", "specs/f/plan.json"] });
+       assert.equal(mixed.outcome, OUTCOME_FINDING);
+       assert.deepEqual(mixed.violations.map((v) => v.target), ["unregistered-root/mystery.js", "specs/f/plan.json"]);
++      // C75 O1 T-AG8 (PO tile; QG-04: the plan.json pin above stays, because the Pipeline has no writer of specs/<f>/plan.json): a specs/ file a Pipeline writer produces
++      // (the Critic review unit under design/, written by lib/feature-package-registration-support.mjs) is Pipeline-owned; a hand-written spec file or a look-alike stays counted.
++      const written = evaluateModuleIdentityOwnership({ rootDir: REPO_ROOT, inventory: declared, candidatePaths: ["specs/f/design/critic-review-unit.json", "src/a.js"] });
++      assert.equal(written.outcome, OUTCOME_PASS, JSON.stringify(written.violations));
++      assert.deepEqual(written.evidence.candidatePaths, ["src/a.js"]);
++      const counted = ["specs/f/notes.json", "specs/f/design/other.json", "specs/f/design/x/critic-review-unit.json", "specs/design/critic-review-unit.json"];
++      const handWritten = evaluateModuleIdentityOwnership({ rootDir: REPO_ROOT, inventory: declared, candidatePaths: ["specs/f/design/critic-review-unit.json", ...counted] });
++      assert.equal(handWritten.outcome, OUTCOME_FINDING);
++      assert.deepEqual(handWritten.violations.map((v) => v.target), counted);
+     });
+ 
+     it("Class 1: the Pipeline's own configuration files (pipeline.user.yaml, pipeline.yaml, project/<file>.json|yaml) are no unowned finding; product source beside them still is (C73 G6 AG8)", () => {
+diff --git a/plugins/pipeline-core/scripts/finish-feature.mjs b/plugins/pipeline-core/scripts/finish-feature.mjs
+index a987893bf..30464e45b 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.mjs
+@@ -40,6 +40,8 @@ import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_R
+ import { RERUN_KEEPS_VERIFY, collectCriticReports, decideVerifyReuse, lifecycleFileOf as lifecycleFileFor, packetOfAuditRequestIn, pushEvidenceStepOf, readHeldVerify, verifyStatementOf } from "../lib/finish-feature-verify-reuse.mjs";
+ import { cleanTreeRouteOf, closeFollowUpOf, closeQualityGaps, commitPaths, dirtyNamesOf, fixCodeInsteadLine, qualityGapsOf, readCloseStatus, readPushTargetFacts, readRepositoryModeFacts, stageZeroCommitsWithoutTest, testFirstBriefedWithoutEvidence, writeDispatchProjection, writeGateChangesRecord, writeReleasedRoundsRecord } from "../lib/finish-feature-close-messages.mjs";
+ export { closePostimageScanStop, closePostimageScanText, splitOneShotArgv, stageOneShotCommit } from "./finish-feature-support.mjs";
++import { observeBrowserCapability } from "../lib/browser-capability-readback.mjs"; import { resolveActiveRunner } from "../lib/pipeline-start-preflight-plugin-core.mjs";
++const browserOpenOptions =(root, featureId, by, deps) => { try { const spec = (deps.readSpecFn ?? ((r, f) => readFileSync(join(r, "specs", f, "spec.md"), "utf8")))(root, featureId); if (!/\bbrowser-e2e\b|(?<![A-Za-z0-9_./:-])command:browser-smoke(?![A-Za-z0-9_-])/u.test(spec)) return {}; return { browserProduct: true, browserCapabilityState: (deps.browserCapability ?? (({ rootDir }) => observeBrowserCapability({ rootDir, runner: resolveActiveRunner({ env: process.env, rootDir, read: readFileSync }) })))({ rootDir: root })?.state, owner: by }; } catch { return {}; } }; // C75 O1 R-16: browser product = a Spec requiring browser-e2e evidence or naming the reserved browser-smoke check (the hand-off's own test); state = the cached readback, no browser is launched at a close; any fault yields no option (an open item never blocks)
+ 
+ export function finishFeature({ rootDir = process.cwd(), by, architectureImpact, auditRequest, criticVerifyLifecycle, continuityCloseRequest = null, lifecycleId = null, resumeLifecycleId = null } = {}, deps = {}) {
+   const root = (deps.realpathSyncFn ?? realpathSync)(resolve(rootDir));
+@@ -540,7 +542,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+       const dismissalOverflow = (others) => (dismissals.length === 0 || dismissals.length + others.length <= MAX_ACCEPTED_TRIAGE_ENTRIES ? null : stopResult("acceptance", "ONESHOT-TRIAGE-RECEIPTS-OVERFLOW", `${dismissals.length} acceptance lines of dismissed security findings (one line per rule and file) stand from triage receipts and ${others.length} other open checks are named; the signed acceptance list holds at most ${MAX_ACCEPTED_TRIAGE_ENTRIES} lines besides the standing check, so the acceptance cannot list every dismissal.`,
+         `nothing was written; the signed acceptance lists every dismissal and never cuts one: fix the findings that can be fixed and, while the scan evidence still lists them, record a later receipt as fixed with security-scan --record-triage (the last receipt of a finding decides, a fixed finding is no dismissal), and trim the other open checks, so that dismissals and open checks together are at most ${MAX_ACCEPTED_TRIAGE_ENTRIES}, then rerun the identical command: ${rerun(again)}${named}. ${fixCode}`));
+       const overflowNow = dismissalOverflow([...earlierAccepted, ...(openChecks ?? [])]); if (overflowNow !== null) return overflowNow;
+-      const askedChecks = openChecksOf([...dismissals, ...earlierAccepted, ...(openChecks ?? [])]);
++      const browserOpen = browserOpenOptions(root, featureId, by, deps); const askedChecks = openChecksOf([...dismissals, ...earlierAccepted, ...(openChecks ?? [])], browserOpen);
+       // C68 D1 (two signatures at the end): the Critic disposition of the bound round (null for a full native Critic) is named in the question or the signing card and bound into the signed request; the close admits a caller-authored Critic only on exactly it.
+       const criticDisposition = (deps.criticDispositionFn ?? ((id) => criticDispositionForPacket({ common: common(), packetId: id })))(packet) ?? null;
+       // C33-ACC-S3: a recorded acceptance of this candidate with basis signature counts only while its two evidence files still verify against the trust anchors and the recorded candidate (commit and tree). They are read HERE, with
+@@ -552,7 +554,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+       if (signatureMode && headTree !== null && humanDecline === null) {
+         let repositoryModeNow = null; try { repositoryModeNow = (deps.declaredRepositoryModeFn ?? declaredRepositoryMode)(root)?.mode ?? null; } catch { repositoryModeNow = null; }
+         mergedFacts = mergedAcceptanceFacts({ root, candidate: { commit: candidateHead, tree: headTree }, planPath: state.activeFeature?.planPath, repositoryMode: repositoryModeNow, runGit: (args) => runner("git", args) });
+-        if (mergedFacts !== null) { let coverage = null; try { coverage = detectUncoveredDispatchChecks(root, { runGit: (args) => runner("git", args) }); } catch { coverage = null; } const summary = uncoveredChecksSummary(coverage); const mergedOthers = [...earlierAccepted, ...(openChecks ?? []), ...(summary === null ? [] : [summary])]; const overflowMerged = dismissalOverflow(mergedOthers); if (overflowMerged !== null) return overflowMerged; mergedChecks = openChecksOf([...dismissals, ...mergedOthers]); }
++        if (mergedFacts !== null) { let coverage = null; try { coverage = detectUncoveredDispatchChecks(root, { runGit: (args) => runner("git", args) }); } catch { coverage = null; } const summary = uncoveredChecksSummary(coverage); const mergedOthers = [...earlierAccepted, ...(openChecks ?? []), ...(summary === null ? [] : [summary])]; const overflowMerged = dismissalOverflow(mergedOthers); if (overflowMerged !== null) return overflowMerged; mergedChecks = openChecksOf([...dismissals, ...mergedOthers], browserOpen); }
+       }
+       let recordedSigned = null;
+       if (humanDecline === null && recorded !== null && recorded.candidate === candidateHead && recorded.basis === "signature" && recorded.signature !== null && headTree !== null) {
+@@ -597,7 +599,7 @@ function oneShotCloseStages({ rootDir = process.cwd(), by, architectureImpact, c
+         const declineRepair = (error) => `${error.refusalMessage ? `${error.refusalMessage} -- then` : "repair the refusal above, then"} rerun the identical command with --human-decline "<the human's literal answer>": ${rerun(again)}${named}`;
+         stages.push("decline-record");
+         let decline;
+-        try { decline = writeDeclineRecord({ root, featureId, record: { candidate: candidateHead, answer: humanDecline, openChecks: openChecksOf(openChecks) }, ...(deps.nowFn === undefined ? {} : { now: deps.nowFn }) }); }
++        try { decline = writeDeclineRecord({ root, featureId, record: { candidate: candidateHead, answer: humanDecline, openChecks: openChecksOf(openChecks, browserOpen) }, ...(deps.nowFn === undefined ? {} : { now: deps.nowFn }) }); }
+         catch (error) { return stopResult("decline", "ONESHOT-DECLINE-RECORD", error.message, declineRepair(error)); }
+         const bound = state.continuity !== null && typeof state.continuity === "object" ? state.continuity.authority?.result ?? null : null;
+         let retired = null; let lifecycle = again;
+diff --git a/plugins/pipeline-core/scripts/finish-feature.test.mjs b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+index 339cb86ce..8dda749fb 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.test.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+@@ -1427,6 +1427,25 @@ test("C33-ACC-S1: the chat acceptance record is stored byte for byte as it is re
+   } finally { rmSync(f.root, { recursive: true, force: true }); }
+ });
+ 
++// C75 O1 R-16 wiring (AC-264 is the closest existing accepted criterion; PO tile R-16): for a browser product (the Spec requires browser-e2e evidence or names the reserved browser-smoke check) on a host whose browser capability is not ready,
++// the device/browser check is a named open item with an owner in the acceptance question, which the signed or chat record then carries. It is never a block: the stop is the ordinary acceptance question.
++test("C75 O1 R-16: a browser product without the browser capability names the browser/device check, with its owner, in the acceptance question; a ready capability or a non-browser Spec names none", () => {
++  const asked = (spec, state) => {
++    const f = oneShotFixture({ acceptance: false });
++    try {
++      onTheChatPath(f);
++      const result = oneShotClose(f.input, { runCommand: f.runner, readSpecFn: () => spec, browserCapability: () => ({ state, code: "BCR-TEST" }) });
++      assert.deepEqual({ status: result.status, stage: result.stage, code: result.stop.code }, { status: "stopped", stage: "acceptance", code: "ONESHOT-ACCEPTANCE-REQUIRED" }, JSON.stringify(result).slice(0, 400));
++      return result.stop.reason;
++    } finally { rmSync(f.root, { recursive: true, force: true }); }
++  };
++  const named = asked("| AC-1 | works | evidence class: browser-e2e |\n", "package-missing");
++  assert.match(named, /Checks still open: browser\/device check of the product is not run here \(browser capability: package-missing\); owner: \S+; any manual or real-device check of the product, which this close does not run\./u, named);
++  for (const [spec, state] of [["| AC-1 | works | browser-e2e |\n", "ready"], ["| AC-1 | works | unit test |\n", "package-missing"]]) {
++    assert.equal(asked(spec, state).includes("browser/device check"), false, `${state}: ${spec}`);
++  }
++});
++
+ test("C33-ACC-S1: the stops of the existing flow keep their code, stage and exact text: no active feature, the question after the Verify, and a non-yes answer; none of them writes an acceptance", () => {
+   const closed = oneShotFixture({ closed: true });
+   try {

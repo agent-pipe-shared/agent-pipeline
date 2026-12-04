@@ -8,7 +8,7 @@
 // receipt is an open item that the close reports (security-completeness-gate.mjs `securityTriageOpenItems`). The file is the project's own record
 // under project/, not evidence the scan overwrites; the reader accepts only the closed shape this writer produces.
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 export const SECURITY_TRIAGE_RECEIPTS_PATH = "project/security-triage-receipts.json";
@@ -72,8 +72,32 @@ const requiredInEvidence = (root) => { const { findings, execution } = evidenceD
 export const TRIAGE_DISMISSAL_LIFETIME_DAYS = 90;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const isoInstant = (value) => typeof value === "string" && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
+/**
+ * C75 AB (Claude 070_15 V2; PO tile 2026-12-03): who decided a dismissal. The writer records the agent's PROPOSAL (`decidedBy: { by: "agent-proposal" }`; a row of the old shape has no decider and reads "unrecorded"). Only the PO's
+ * acceptance decides: the close writes the decision beside the acceptance record, `specs/<feature>/evidence/security-triage-decisions.json` (a path the accepted-candidate follow-up rule already admits; the receipts file, a project file
+ * outside it, is not touched), one entry per dismissal whose acceptance line the answered or signed open checks carry: `{ findingId, lineSha256 (the line), decidedBy: { by: "po-acceptance", basis, acceptanceSha256 } }`. A dismissal then READS as
+ * decidedBy po-acceptance. The entry is only a claim: a reader counts it against an acceptance digest it verified itself (`proposedDismissalRows`), and a dismissal whose line changed since (another reason) is not covered. No second ceremony.
+ */
+const DIGEST_RE = /^[a-f0-9]{64}$/u;
+export const DECISION_BASES = Object.freeze(["signature", "attribution"]);
+export const TRIAGE_DECISIONS_SCHEMA = "pipeline.security-triage-decisions.v1";
+export const triageDecisionsPath = (featureId) => `specs/${featureId}/evidence/security-triage-decisions.json`;
+const exactKeys = (value, keys) => value !== null && typeof value === "object" && !Array.isArray(value) && Object.keys(value).sort().join(",") === keys;
+const validDecidedBy = (value) => value === undefined || (exactKeys(value, "by") && value.by === "agent-proposal");
+const validDecision = (entry) => exactKeys(entry, "decidedBy,findingId,lineSha256") && ID_RE.test(entry.findingId) && DIGEST_RE.test(entry.lineSha256) && exactKeys(entry.decidedBy, "acceptanceSha256,basis,by")
+  && entry.decidedBy.by === "po-acceptance" && DECISION_BASES.includes(entry.decidedBy.basis) && DIGEST_RE.test(entry.decidedBy.acceptanceSha256);
+const lineSha256 = (line) => createHash("sha256").update(String(line)).digest("hex");
+const readDecisionFile = (root, featureId) => {
+  try { const document = JSON.parse(readFileSync(join(root, triageDecisionsPath(featureId)), "utf8")); return document?.schema === TRIAGE_DECISIONS_SCHEMA && Array.isArray(document.decisions) ? document.decisions.filter(validDecision) : []; } catch { return []; }
+};
+/** The valid decisions of every feature of the project, keyed by finding id and acceptance line digest. */
+function readDecisions(root) {
+  const byKey = new Map(); let features = []; try { features = readdirSync(join(root, "specs")); } catch { return byKey; }
+  for (const id of features) for (const entry of readDecisionFile(root, id)) byKey.set(`${entry.findingId}\0${entry.lineSha256}`, entry.decidedBy);
+  return byKey;
+}
 const validReceipt = (entry) => entry !== null && typeof entry === "object" && ID_RE.test(entry.findingId ?? "") && TRIAGE_DECISIONS.includes(entry.decision)
-  && typeof entry.reason === "string" && entry.reason.trim() !== "" && entry.reason.length <= MAX_REASON && (entry.expiresAt === undefined || isoInstant(entry.expiresAt));
+  && typeof entry.reason === "string" && entry.reason.trim() !== "" && entry.reason.length <= MAX_REASON && (entry.expiresAt === undefined || isoInstant(entry.expiresAt)) && validDecidedBy(entry.decidedBy);
 /** True for a dismissal whose lifetime bound has passed at `now`; a fixed row and a row without a bound never are. */
 const dismissalExpired = (entry, now) => entry.decision === "accepted-with-reason" && typeof entry.expiresAt === "string" && Date.parse(entry.expiresAt) <= now.getTime();
 /** The LATEST valid receipt of each finding: the file only appends, so the last row is the standing decision. */
@@ -209,25 +233,110 @@ export function triageLimitExceededSentence(root, now = new Date()) {
  * an empty or oversized reason, no id, a malformed id, or an id that is not a finding of the current scan evidence that needs a receipt: one bad id refuses the whole batch and is named. Appends to the project's receipt file.
  */
 export function recordTriageReceipts({ root, findingIds, decision, reason, now = new Date() }) {
-  if (!TRIAGE_DECISIONS.includes(decision)) throw new TriageError("TRIAGE-DECISION", `The decision must be one of ${TRIAGE_DECISIONS.join(" or ")}, got: ${String(decision)}.`);
-  if (typeof reason !== "string" || reason.trim() === "" || reason.length > MAX_REASON) throw new TriageError("TRIAGE-REASON", `The reason text must be 1 to ${MAX_REASON} characters and not blank.`);
   const ids = [...new Set(Array.isArray(findingIds) ? findingIds : [findingIds])];
-  if (ids.length === 0) throw new TriageError("TRIAGE-FINDING-ID", "At least one finding id is needed, as printed by the open item.");
-  for (const findingId of ids) if (!ID_RE.test(findingId ?? "")) throw new TriageError("TRIAGE-FINDING-ID", `The finding id must look like sf-<16 hex digits>, as printed by the open item (got: ${String(findingId).slice(0, 40)}).`);
+  return recordTriageList({ root, entries: ids.map((id) => ({ id, decision, reason })), now });
+}
+
+/**
+ * C75 K (R-13): the same writer over a LIST with one decision and one reason PER FINDING (`entries`: `{ id, decision, reason }`). Same receipt rows, schema, lifetime and checks as the batch form, one atomic write;
+ * one bad entry (decision, reason, id, unknown finding, a repeated id) refuses the whole list, names the entry's finding, and writes nothing.
+ */
+export function recordTriageList({ root, entries, now = new Date() }) {
+  if (!Array.isArray(entries) || entries.length === 0) throw new TriageError("TRIAGE-FINDING-ID", "At least one finding id is needed, as printed by the open item.");
+  const named = (entry) => `${String(entry?.id).slice(0, 40)}: `;
+  for (const entry of entries) {
+    if (!TRIAGE_DECISIONS.includes(entry?.decision)) throw new TriageError("TRIAGE-DECISION", `${named(entry)}The decision must be one of ${TRIAGE_DECISIONS.join(" or ")}, got: ${String(entry?.decision)}.`);
+    if (typeof entry.reason !== "string" || entry.reason.trim() === "" || entry.reason.length > MAX_REASON) throw new TriageError("TRIAGE-REASON", `${named(entry)}The reason text must be 1 to ${MAX_REASON} characters and not blank.`);
+  }
+  for (const entry of entries) if (!ID_RE.test(entry.id ?? "")) throw new TriageError("TRIAGE-FINDING-ID", `The finding id must look like sf-<16 hex digits>, as printed by the open item (got: ${String(entry.id).slice(0, 40)}).`);
+  const seen = new Set();
+  for (const { id } of entries) { if (seen.has(id)) throw new TriageError("TRIAGE-FINDING-ID", `${id} appears twice in the list; one finding takes one decision and reason per call.`); seen.add(id); }
   const known = requiredInEvidence(root).map(securityFindingId);
-  for (const findingId of ids) if (!known.includes(findingId)) throw new TriageError("TRIAGE-UNKNOWN-FINDING", `${findingId} is not a finding of ${EVIDENCE_PATH} that needs a receipt (${known.length === 0 ? "none does" : `known: ${known.join(", ")}`}); nothing was recorded.`);
-  const expiresAt = decision === "accepted-with-reason" ? new Date(now.getTime() + TRIAGE_DISMISSAL_LIFETIME_DAYS * DAY_MS).toISOString() : null; // C73 G10a: a dismissal carries its lifetime bound
-  const receipts = ids.map((findingId) => ({ findingId, decision, reason: reason.trim(), recordedAt: now.toISOString(), ...(expiresAt === null ? {} : { expiresAt }) }));
+  for (const { id } of entries) if (!known.includes(id)) throw new TriageError("TRIAGE-UNKNOWN-FINDING", `${id} is not a finding of ${EVIDENCE_PATH} that needs a receipt (${known.length === 0 ? "none does" : `known: ${known.join(", ")}`}); nothing was recorded.`);
+  const expiresAt = (decision) => (decision === "accepted-with-reason" ? new Date(now.getTime() + TRIAGE_DISMISSAL_LIFETIME_DAYS * DAY_MS).toISOString() : null); // C73 G10a: a dismissal carries its lifetime bound
+  const receipts = entries.map(({ id, decision, reason }) => ({ findingId: id, decision, reason: reason.trim(), recordedAt: now.toISOString(), ...(expiresAt(decision) === null ? {} : { expiresAt: expiresAt(decision), decidedBy: { by: "agent-proposal" } }) })); // C75 AB: a dismissal is the agent's proposal until the acceptance decides it
+  appendReceipts(root, receipts);
+  return receipts;
+}
+function appendReceipts(root, receipts) {
   const path = join(root, SECURITY_TRIAGE_RECEIPTS_PATH);
   mkdirSync(dirname(path), { recursive: true });
   const document = { schema: SECURITY_TRIAGE_RECEIPT_SCHEMA, receipts: [...readTriageReceipts(root).receipts, ...receipts] };
   const staged = `${path}.pending`;
   writeFileSync(staged, `${JSON.stringify(document, null, 2)}\n`);
   renameSync(staged, path);
-  return receipts;
 }
 
-/** The sanctioned writer for one finding: the batch writer with one id (same checks, same row, same file). */
+/** The standing dismissals of the current scan, each with its finding (null without readable scan evidence) and the acceptance line of its group. */
+const standingDismissals = (root, now) => [...dismissalGroups(root, now).values()].flatMap((group) => group.members.map((entry) => ({ entry, finding: group.finding, line: groupLine(group) })));
+const verifiedClaim = (claim, acceptedDigests) => acceptedDigests.some((digest) => typeof digest === "string" && digest.length >= 16 && claim.acceptanceSha256.startsWith(digest));
+/**
+ * C75 AB: the standing dismissals the PO's acceptance has NOT decided, one row each (id, rule, file, reason, `decidedBy`: "agent-proposal", "unrecorded" for a row of the old shape, or "po-acceptance-unverified" for a claim that
+ * names no acceptance digest of `acceptedDigests`, the full or 16-character digests the caller verified). A decided one (the claim matches a verified digest) is not listed. Same scope as the acceptance lines: expired and retired dismissals are none.
+ */
+export function proposedDismissalRows(root, options = {}) { return standingDismissalRows(root, options).filter((row) => row.decidedBy !== "po-acceptance"); }
+/** Every standing dismissal as a row, decided ones included (`decidedBy` "po-acceptance" only for a claim that matches a digest of `acceptedDigests`). */
+export function standingDismissalRows(root, { now = new Date(), acceptedDigests = [] } = {}) {
+  const decisions = readDecisions(root);
+  return standingDismissals(root, now).map(({ entry, finding, line }) => {
+    const claim = decisions.get(`${entry.findingId}\0${lineSha256(line)}`) ?? null;
+    return { findingId: entry.findingId, rule: finding?.rule ?? null, path: finding?.path ?? null, reason: oneLine(entry.reason),
+      decidedBy: claim !== null ? (verifiedClaim(claim, acceptedDigests) ? "po-acceptance" : "po-acceptance-unverified") : (entry.decidedBy?.by ?? "unrecorded") };
+  }).sort((a, b) => (a.findingId < b.findingId ? -1 : 1));
+}
+/** One proposed finding as the acceptance card and the open items name it: id, rule, file, reason. */
+export const proposedFindingLine = (row) => `${row.findingId} (${row.rule ?? "unknown rule"} in ${row.path ?? "an unknown file"}): ${row.reason}`;
+/** The open-item sentence for dismissals no acceptance decided (the close result and the push report), or null for none. They are named as open, never as accepted. */
+export function undecidedDismissalSentence(rows, max = 5) {
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  return `${rows.length} dismissal receipt${rows.length === 1 ? "" : "s"} of security findings ${rows.length === 1 ? "is" : "are"} not decided by a signed acceptance of the PO (an open item, not accepted): ${rows.slice(0, max).map(proposedFindingLine).join("; ")}${rows.length > max ? ` (+${rows.length - max} more)` : ""}`;
+}
+/**
+ * C75 AB: the acceptance of `featureId` has been given (`basis` signature or attribution, `acceptanceSha256` its decision digest); every standing dismissal whose acceptance LINE is in `coveredLines` (the signed or answered open checks)
+ * is decided by it: its entry is written to the feature's decision file (entries of the same finding and line are replaced; the receipts file is untouched). A dismissal the list does not carry stays what it was.
+ * Returns the finding ids newly decided; nothing is written when there are none.
+ */
+export function recordPoAcceptance({ root, featureId, acceptanceSha256, basis, coveredLines, now = new Date() }) {
+  if (!DIGEST_RE.test(acceptanceSha256 ?? "") || !DECISION_BASES.includes(basis) || typeof featureId !== "string" || !/^[a-z][a-z0-9-]{2,63}$/u.test(featureId)) throw new TriageError("TRIAGE-DECISION-INPUT", "A decision needs a feature id, the digest of the acceptance (64 hex digits) and its basis (signature or attribution).");
+  const covered = new Set(Array.isArray(coveredLines) ? coveredLines : []);
+  const decidedBy = { by: "po-acceptance", basis, acceptanceSha256 };
+  const fresh = standingDismissals(root, now).filter(({ line }) => covered.has(line)).map(({ entry, line }) => ({ findingId: entry.findingId, lineSha256: lineSha256(line), decidedBy }));
+  const kept = readDecisionFile(root, featureId); const known = new Map(kept.map((entry) => [`${entry.findingId}\0${entry.lineSha256}`, entry]));
+  const changed = fresh.filter((entry) => JSON.stringify(known.get(`${entry.findingId}\0${entry.lineSha256}`)?.decidedBy) !== JSON.stringify(decidedBy));
+  if (changed.length === 0) return [];
+  for (const entry of fresh) known.set(`${entry.findingId}\0${entry.lineSha256}`, entry);
+  const path = join(root, triageDecisionsPath(featureId)); mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${JSON.stringify({ schema: TRIAGE_DECISIONS_SCHEMA, decisions: [...known.values()] }, null, 2)}\n`);
+  return [...new Set(changed.map((entry) => entry.findingId))];
+}
+
+const BATCH_FILE_MAX_BYTES = 256 * 1024;
+/**
+ * C75 K (R-13): the list of `--record-triage-file`: an existing regular file (no link) under scratch/ of the project, named repo-relative with forward slashes and no `.`/`..` segment, holding a non-empty JSON array of
+ * closed `{ id, decision, reason }` objects (strings; the writer's own checks judge the values). Typed refusal TRIAGE-BATCH-FILE otherwise; nothing is written by this reader.
+ */
+export function readTriageBatchFile(root, relativePath) {
+  const refuse = (why) => new TriageError("TRIAGE-BATCH-FILE", `The triage list file ${String(relativePath).slice(0, 80)}: ${why}; nothing was recorded.`);
+  const segments = typeof relativePath === "string" ? relativePath.split("/") : [];
+  if (segments.length < 2 || segments[0] !== "scratch" || segments.some((part) => part === "" || part === "." || part === "..") || /[\\\0]/u.test(relativePath)) throw refuse("name an existing repo-relative file under scratch/ (forward slashes, no . or .. segment)");
+  const full = join(root, ...segments);
+  let text;
+  try {
+    const stat = lstatSync(full);
+    if (!stat.isFile() || stat.size > BATCH_FILE_MAX_BYTES) throw new Error("not a regular file within the size bound");
+    text = readFileSync(full, "utf8");
+  } catch { throw refuse(`it is not a readable regular file of at most ${BATCH_FILE_MAX_BYTES} bytes`); }
+  let list;
+  try { list = JSON.parse(text); } catch { throw refuse("it is not valid JSON"); }
+  if (!Array.isArray(list) || list.length === 0) throw refuse('it must be a non-empty JSON array of {"id","decision","reason"} objects');
+  for (const [index, entry] of list.entries()) {
+    const keys = entry !== null && typeof entry === "object" && !Array.isArray(entry) ? Object.keys(entry).sort().join(",") : "";
+    if (keys !== "decision,id,reason" || ["id", "decision", "reason"].some((key) => typeof entry[key] !== "string")) throw refuse(`entry ${index + 1} must be exactly {"id","decision","reason"}, each a string`);
+  }
+  return list;
+}
+
+/** The sanctioned writer for one finding:the batch writer with one id (same checks, same row, same file). */
 export function recordTriageReceipt({ root, findingId, decision, reason, now = new Date() }) {
   return recordTriageReceipts({ root, findingIds: [findingId], decision, reason, now })[0];
 }

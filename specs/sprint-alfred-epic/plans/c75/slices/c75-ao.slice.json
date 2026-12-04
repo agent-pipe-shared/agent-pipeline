@@ -1,0 +1,45 @@
+{
+  "id": "C75-AO-MKDIR-OF-A-PRODUCT-DIRECTORY-BEFORE-THE-PLAN-APPROVAL-IS-REFUSED-WITH-THE-APPROVAL-ROUTE",
+  "wave": "c75",
+  "slug": "ao-mkdir-of-a-product-directory-before-the-plan-approval-is-refused-with-the-approval-route",
+  "title": "C75 AO (PO tile 2026-12-03 evening, follow-up of AE): mkdir of a product directory before the plan approval is refused with the approval route",
+  "goal": "PO tile 2026-12-03: close the mkdir gap in C75.\n\nC75 AE (in your clone) made the draft-lifecycle shell refusal (GUARD-DEVPLAN-SHELL, '... lifecycle is draft') name the plan approval as the next action, and it refuses touch, redirects, cp and npm init before approval. A bare `mkdir app/...` still slips through, because mkdir is absent from WRITE_EXECUTABLES in plugins/pipeline-core/lib/protected-test-paths-core.mjs. The Claude Windows run hit this lane 7 times. The PO's tile says no scaffold before the plan approval; after the approval the vertical-slice Goldfish builds the scaffold.\n\nBuild:\n(1) mkdir (with -p and -m forms, also PowerShell New-Item -ItemType Directory and md/mkdir aliases if the PowerShell classifier lists them) counts as a write target in the shared extraction, so the devplan shell lane refuses it before approval with AE's approval-route text.\n(2) The admitted exceptions stay exactly as they are and are pinned:\n- `mkdir -p` under scratch/ and .claude/worktrees/ (the always-safe chain allowlist);\n- the intake and partial-lifecycle scratch mkdirs (isIntakeLifecycleScratchMkdir and friends in lib/guard/write-scope.mjs);\n- every mkdir after the plan approval.\n(3) Check every other consumer of WRITE_EXECUTABLES / extractShellWriteTargets. That includes the protected-test-path lane, AA's State path lane and the scratch-script scans. A mkdir must not newly refuse anything those lanes admitted. In particular, `mkdir -p scratch/x` must stay admitted in a ready session, and `mkdir` of a protected test directory is judged by the protected-test-path rules as any other write.\n\nCases (RED first):\n- `mkdir app` and `mkdir -p src/app` in a draft lifecycle are refused with the approval route;\n- `mkdir -p scratch/x` is admitted in draft and ready;\n- the intake scratch mkdir is admitted;\n- after approval `mkdir src/app` is admitted;\n- the PowerShell New-Item directory form is refused in draft;\n- the existing guard-lifecycle-ready mkdir cases stay green.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-ao",
+  "base": "4175947e2b8e25b5405d4be93b022b2d7c00076c",
+  "agentType": "goldfish-deep",
+  "modelWhy": "deep tier: authoring guardrail / hook code (a write executable in the shared shell extraction) with test authorship",
+  "write": [
+    "plugins/pipeline-core/lib/protected-test-paths-core.mjs (WRITE_EXECUTABLES and the mkdir target extraction) and its existing tests",
+    "plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs, lib/guard/write-scope.mjs (only if an exception needs a mkdir-aware check) and their existing tests",
+    "plugins/pipeline-core/hooks/guard-devplan.test.mjs, hooks/guard-lifecycle-ready.test.mjs (new cases; restate under QG-04 only where an asserted admission was the gap itself)"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c75-ae-reads-outside-the-root-follow-one-rule-and-refusals-name-scratch-and-the-scaffold-route.notes.md (read only)",
+    "plugins/pipeline-core/lib/protected-test-paths-core.mjs",
+    "plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip with AA through AJ, AE and the coordinator commits.",
+    "Other dispatches may run at the same time in their own clones: AK (audit store setting, command-catalogue entry), AL (session-authority registry), AM (host-commit drift), AN (onboarding ready gate). Do not touch their files.",
+    "lib/guard/shell-grammar.mjs is at exactly 1000 lines: do not add lines there.",
+    "Protected test files hooks/guard-push.test.mjs, guard-push-v2.test.mjs and guard-git.test.mjs are not yours to change.",
+    "Every production file stays at or below 1000 lines; keep lib/guard-maintenance-window-kernel-closure.test.mjs and lib/guard/guard-split-contract.test.mjs green (create no new lib/guard module).",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> --test-timeout=120000 <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with the Bash timeout 600000 ms; never edit while a suite runs; never poll background output. guard-lifecycle-ready.test.mjs is large: run your cases with --test-name-pattern, then once in full, alone, at the end.",
+    "A node:test suite whose case list grows needs its case-completion row; the coordinator refreshes the rows after integration, so name each new case in the notes.",
+    "The held patch is saved against the clone base with save-patch and the check-root argument scratch/clones/c75b; its check test applies it to scratch/clones/c75b (the chain clone), not to the real HEAD."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-ao --test-timeout=120000 plugins/pipeline-core/hooks/guard-devplan.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-ao --test-timeout=120000 plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never refuse a scratch/ or .claude/worktrees/ mkdir, the intake scratch mkdirs, or any mkdir after the plan approval.",
+    "Never change what the guard admits for reads."
+  ],
+  "stops": [
+    "A needed change lies in a file outside this write scope: name file, line and change in the notes, deliver the rest and hand back outcome succeeded."
+  ],
+  "budgetRationale": "one write executable in the shared extraction, consumer audit, six cases",
+  "estimatedToolCalls": 130
+}

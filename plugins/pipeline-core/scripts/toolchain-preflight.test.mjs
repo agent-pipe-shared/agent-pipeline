@@ -988,6 +988,45 @@ check("J19d: the environment readiness finding of an installed but untrusted sca
     assert.ok(finding.repair.summary.includes(J19_DIR) && finding.repair.summary.includes(j19RootsFile()), finding.repair.summary);
     assert.doesNotMatch(finding.repair.summary, /^Install /u);
     assert.equal(r77Finding(report, "scanner-gitleaks").status, "attended");
+    // C75 GW-17: the synchronous open list for the onboarding driver carries the same finding; a tool deferred on this machine leaves it.
+    const withSources = { ...deps, trackedFilesFn: () => ["src/index.js", "package-lock.json"] };
+    const open = toolchainModule.openRequiredScannerFindings({ rootDir: repo, platform: "win32" }, { ...withSources, readToolDeferral: () => null });
+    const osv = open.find((entry) => entry.tool === "osv-scanner");
+    assert.ok(osv, JSON.stringify(open).slice(0, 400));
+    assert.equal(osv.repair.summary, finding.repair.summary); assert.equal(osv.repair.toolClass, "required");
+    // C75 GW-17 (PO tile 2026-12-02): a deferral recorded on this machine does not lift the stop; the finding stays open, marked deferred.
+    const deferred = toolchainModule.openRequiredScannerFindings({ rootDir: repo, platform: "win32" }, { ...withSources, readToolDeferral: (tool) => tool === "osv-scanner" ? { deferredAt: "2026-12-02T00:00:00.000Z" } : null });
+    assert.equal(deferred.find((entry) => entry.tool === "osv-scanner")?.repair.deferred, true, "a deferral does not lift the stop");
+    // C75 GW-17 (PO tile 2026-12-02): osv-scanner is required only where the project carries package sources; an explicit `enabled: true` still probes.
+    const noSources = { ...deps, trackedFilesFn: () => ["src/index.js", "README.md"], readToolDeferral: () => null };
+    const without = toolchainModule.openRequiredScannerFindings({ rootDir: repo, platform: "win32" }, noSources);
+    assert.equal(without.some((entry) => entry.tool === "osv-scanner"), false, "no dependency file: osv-scanner is not required");
+    assert.equal(without.some((entry) => entry.tool === "gitleaks"), true, "the other scanners stay required");
+    const explicit = toolchainModule.openRequiredScannerFindings({ rootDir: repo, platform: "win32" }, { ...noSources, manifestResult: { status: "ok", manifest: { security: { scanners: { "osv-scanner": { enabled: true } } } } } });
+    assert.equal(explicit.some((entry) => entry.tool === "osv-scanner"), true, "an explicit enabled: true still probes");
+    const unlisted = toolchainModule.openRequiredScannerFindings({ rootDir: repo, platform: "win32" }, { ...noSources, trackedFilesFn: () => null });
+    assert.equal(unlisted.some((entry) => entry.tool === "osv-scanner"), true, "files that cannot be listed leave the input absent: fail closed");
+    // C75 GW-17: the entry check reads the manifest the close's way: an absent entry of a binary scanner is enabled, an explicit value stays.
+    const filled = toolchainModule.manifestWithCloseScannerDefaults({ status: "ok", manifest: { gates: { security: { mode: "blocking" } }, security: { scanners: { semgrep: { enabled: false, rules_dir: "r" } } } } });
+    assert.deepEqual(filled.manifest.security.scanners, { semgrep: { enabled: false, rules_dir: "r" }, gitleaks: { enabled: true }, "osv-scanner": { enabled: true }, trivy: { enabled: true } });
+    const noGate = { status: "ok", manifest: { gates: {} } };
+    assert.equal(toolchainModule.manifestWithCloseScannerDefaults(noGate), noGate, "without a security gate the close plans nothing, so nothing is filled");
+    const advisory = { status: "ok", manifest: { gates: { security: { mode: "advisory" } } } };
+    assert.equal(toolchainModule.manifestWithCloseScannerDefaults(advisory), advisory, "a non-blocking gate plans nothing at the close either");
+    assert.deepEqual(toolchainModule.manifestWithCloseScannerDefaults({ status: "absent", errors: [], warnings: [] }), { status: "absent", errors: [], warnings: [] });
+    // C75 GW-17: osv-scanner is filled as close-required only where the project's tracked files include package sources; an explicit entry stays.
+    const gated = { status: "ok", manifest: { gates: { security: { mode: "blocking" } } } };
+    const scannersOf = (result) => result.manifest.security.scanners;
+    assert.equal("osv-scanner" in scannersOf(toolchainModule.manifestWithCloseScannerDefaults(gated, repo, { trackedFilesFn: () => ["README.md"] })), false, "no package source: osv-scanner is not filled");
+    assert.deepEqual(scannersOf(toolchainModule.manifestWithCloseScannerDefaults(gated, repo, { trackedFilesFn: () => ["README.md"] })), { gitleaks: { enabled: true }, semgrep: { enabled: true }, trivy: { enabled: true } });
+    assert.deepEqual(scannersOf(toolchainModule.manifestWithCloseScannerDefaults(gated, repo, { trackedFilesFn: () => ["web/package.json"] }))["osv-scanner"], { enabled: true });
+    assert.deepEqual(scannersOf(toolchainModule.manifestWithCloseScannerDefaults(gated, repo, { trackedFilesFn: () => null }))["osv-scanner"], { enabled: true }, "unlisted files: fail closed");
+    const explicitOsv = { status: "ok", manifest: { gates: { security: { mode: "blocking" } }, security: { scanners: { "osv-scanner": { enabled: true } } } } };
+    assert.deepEqual(scannersOf(toolchainModule.manifestWithCloseScannerDefaults(explicitOsv, repo, { trackedFilesFn: () => ["README.md"] }))["osv-scanner"], { enabled: true }, "an explicit enabled: true still probes");
+    const packageSources = (files) => toolchainModule.packageSourcesInputFromFiles(repo, { trackedFilesFn: () => files });
+    assert.deepEqual(packageSources(["a.js"]), { "repo.hasPackageSources": false });
+    assert.deepEqual(packageSources(["a.js", "go.mod"]), { "repo.hasPackageSources": true });
+    assert.deepEqual(packageSources(null), {}, "files that cannot be listed leave the input absent");
   });
 });
 registerTestCaseCompletion({ cases, fd: 3, maxBytes: 65536 });

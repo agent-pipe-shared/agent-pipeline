@@ -1,0 +1,45 @@
+{
+  "id": "C75-AL-THE-SESSION-AUTHORITY-REGISTRY-CLOSURE-WALK-IS-MEMOIZED-PER-BOUNDARY",
+  "wave": "c75",
+  "slug": "al-the-session-authority-registry-closure-walk-is-memoized-per-boundary",
+  "title": "C75 AL (PO tile 2026-12-03 evening, Claude 070_15 V7 follow-up): the session-authority registry closure walk is memoized per boundary",
+  "goal": "PO tile 2026-12-03: build the memoized closure walk in C75.\n\nThe finding (Claude Windows greenfield): one dispatch admission hit GUARD-DISPATCH-SLOW, 'still reading the session-authority registry after 249.0s (1017 checks)'. C75 AH (in your clone) analysed it. registryClosure (lib/session-authority-registry-part-1.mjs ~775) walks the whole registry tree and runs owned()/hasNativeWitness on every entry. It is called once at the end of stateReadOnce (~777). An admission computes the state several times inside one boundary, so the full walk repeats every time. AH found no safe way to SKIP per-entry checks without weakening a private-path check, and the PO chose the memo walk.\n\nBuild: memoize the closure walk result inside ONE authority boundary (the existing boundaryContext / admission scope; find how stateReadOnce is called within one boundary). The key binds everything the walk proves:\n- the repository identity;\n- the registry root's directory identity (dev/ino/mtime/ctime of every walked directory, or a cheaper but equally strong change witness the code already has);\n- the known-path set derived from state.rows.\nA second stateReadOnce in the same boundary with an unchanged key reuses the proven result instead of re-walking. Any change of the key, any write through the registry writer inside the boundary, or the end of the boundary drops the memo. The memo never crosses boundaries or processes, and never persists to disk. Every check the walk runs on its first pass stays exactly as it is.\n\nAlso add a per-boundary counter of full walks and memo hits to the existing GUARD-DISPATCH-SLOW diagnostic (AH added per-class check counts in lib/admission-deadline.mjs), so the next Windows run shows the effect.\n\nCases (RED first, injected fs and clocks as the existing registry tests do):\n- two state reads in one boundary walk once;\n- a file added between them forces a second full walk and its checks run (an unknown entry is still refused);\n- a write through the registry writer drops the memo;\n- a new boundary walks again;\n- owner and DACL checks still run on the first walk;\n- the slow diagnostic shows walks and hits.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-al",
+  "base": "d37859b2cfd0dad32839318503920804eb028bdf",
+  "agentType": "goldfish-deep",
+  "modelWhy": "deep tier: class-high risk (session-authority registry kernel path, private-path checks) with design latitude on the memo key",
+  "write": [
+    "plugins/pipeline-core/lib/session-authority-registry-part-1.mjs, session-authority-registry-part-2.mjs, session-authority-registry.mjs (memo only) and their existing tests (session-authority-registry*.test.mjs)",
+    "plugins/pipeline-core/lib/admission-deadline.mjs (walk and hit counters in the slow diagnostic) and its test"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c75-ah-parallel-dispatch-on-windows-survives-a-busy-authority-registry-and-the-host-commit-lands.notes.md (read only, root-cause analysis)",
+    "plugins/pipeline-core/lib/session-authority-registry-part-1.mjs (~760-780)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: the whole C75 chain incl. AA-AD, AF-AJ (AH changed admission-deadline.mjs and the Windows authority modules) and the coordinator commits.",
+    "Other dispatches run at the same time in their own clones: AE (guard read scope), AI (ADR draft move), AK (audit store setting), AM (host-commit drift diagnostic in native-goldfish-host-state* and agy-host-commit-admission), AN (onboarding ready gate). Do not touch their files.",
+    "The registry modules are kernel paths: keep lib/guard-maintenance-window-kernel-closure.test.mjs green; create no new module (edit existing files).",
+    "session-authority-registry-part-1.mjs is minified-style long lines; keep its style and stay at or below 1000 lines.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> --test-timeout=120000 <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with the Bash timeout 600000 ms; never edit while a suite runs; never poll background output.",
+    "Suites to run at the end: every session-authority-registry*.test.mjs, session-authority-repair, guard-dispatch.test.mjs, the kernel-closure test.",
+    "A node:test suite whose case list grows needs its case-completion row; the coordinator refreshes the rows after integration, so name each new case in the notes.",
+    "The held patch is saved against the clone base with save-patch and the check-root argument scratch/clones/c75b; its check test applies it to scratch/clones/c75b (the chain clone), not to the real HEAD."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-al --test-timeout=120000 plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-al --test-timeout=120000 plugins/pipeline-core/hooks/guard-dispatch.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never skip or weaken an owner, DACL, private-path, bound or unknown-entry check on a first walk or after any key change.",
+    "Never let the memo cross a boundary, a process or the disk.",
+    "Never claim a Windows proof; the next Windows greenfield is the proof."
+  ],
+  "stops": [
+    "A needed change lies in a file outside this write scope: name file, line and change in the notes, deliver the rest and hand back outcome succeeded.",
+    "No memo key can be shown equally strong as the full walk: deliver the walk/hit diagnostic only, explain why in the notes, hand back succeeded."
+  ],
+  "budgetRationale": "one memo with a strong key inside the existing boundary, counters, six injected cases over a kernel module",
+  "estimatedToolCalls": 170
+}

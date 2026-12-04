@@ -87,7 +87,10 @@ test("ground 1: the script's argument contract is per design package, nothing a 
   assert.ok(usage.includes("--advisor-preparation"), "the readiness binds an already-authored advisor preparation");
 });
 
-test("existing typed producer route: codex readiness resolves to the Codex bootstrap as a confirmed, non-shell action", async () => {
+// QG-04 restatement (C75 Z; AC-264 closest, Spec unchanged; Codex report #268). Intent kept: the Codex readiness step of the design course is a typed route, not a name lookup. The route used to be an
+// action naming this retired script (a Codex agent ran it and asked it for --help); it is now the typed live-route result: prepare-dispatch.mjs design-review, the native readiness reviewer, then
+// design-review-receipt.mjs create. No producer is named, the Codex descriptor is not asked for, and the result is the same for every runner. The retired script itself is unchanged (ground 2 above).
+test("typed readiness route: codex readiness resolves to the live review route, not to the retired Codex bootstrap", async () => {
   const { buildDesignCourseProducerAction } = await import("../../scripts/design-course-session.mjs");
   mkdirSync(SCRATCH, { recursive: true });
   try {
@@ -100,21 +103,19 @@ test("existing typed producer route: codex readiness resolves to the Codex boots
       readinessDispatchId: "ready-1", queueRevision: 0, receiptPath: "specs/f1/evidence/receipt.json",
       preparationPath: "specs/f1/evidence/prep.json",
     };
-    const action = buildDesignCourseProducerAction({ ...base, runner: "codex", sessionId: "sess-1", descriptorSha256: sha("f") });
-    assert.equal(action.schema, "pipeline.design-course-producer-action.v1");
-    assert.equal(action.producer, join(PLUGIN_ROOT, "scripts", SCRIPT));
-    assert.equal(action.shell, false);
-    assert.equal(action.mutation, true);
-    assert.equal(action.requiresConfirmation, true, "a PO-confirmed step, not silent automation");
-    assert.equal(action.implementationAuthority, false);
-    assert.ok(action.argv.includes("--session-id") && action.argv.includes("--expected-descriptor-sha256"));
-    assert.ok(!action.argv.includes("--runner"), "the Codex producer takes no --runner");
-    // Codex-specific binding is required, so the route is real rather than a name lookup.
-    assert.throws(() => buildDesignCourseProducerAction({ ...base, runner: "codex" }),
-      (error) => error.code === "DESIGN-COURSE-CODEX-HOST-DESCRIPTOR-REQUIRED");
-    // Another runner resolves to a different producer: the selection is runner-specific.
-    const other = buildDesignCourseProducerAction({ ...base, runner: "claude" });
-    assert.notEqual(other.producer, action.producer);
+    const route = buildDesignCourseProducerAction({ ...base, runner: "codex", sessionId: "sess-1", descriptorSha256: sha("f") });
+    assert.equal(route.schema, "pipeline.design-course-readiness-route.v1");
+    assert.equal(route.status, "readiness-route-live");
+    assert.equal(route.runner, "codex");
+    assert.equal(route.producer, undefined, "the retired Codex bootstrap is not named as a producer");
+    assert.equal(route.argv, undefined);
+    assert.equal(route.mutation, false);
+    assert.equal(route.implementationAuthority, false);
+    assert.match(route.route.prepare, /prepare-dispatch\.mjs design-review /u);
+    assert.match(route.route.receipt, /design-review-receipt\.mjs create /u);
+    assert.ok(!JSON.stringify(route).includes(SCRIPT));
+    // No Codex descriptor is needed any more: the review is a native child, not the retired host bootstrap.
+    assert.equal(buildDesignCourseProducerAction({ ...base, runner: "codex" }).status, "readiness-route-live");
   } finally {
     rmSync(SCRATCH, { recursive: true, force: true });
   }
@@ -125,12 +126,9 @@ test("refuted premise: the fresh-host bootstrap typed next action does not fold 
   assert.deepEqual(mentions, [
     "lib/guard-maintenance-window-kernel-paths-b.mjs",
     `scripts/${SCRIPT}`,
-    // The coordinator is part of the design-course producer route: it only reports the Codex readiness route as
-    // `route-available` in the design-course readback, never in the fresh-host bootstrap or preflight next action
-    // (the preflight assertion below still pins that).
-    "scripts/design-course-coordinator.mjs",
-    "scripts/design-course-session.mjs",
-  ], "only the script itself, its design-course producer route and the maintenance-window allowlist may name it");
+    // Restated by C75 Z (QG-04, Codex report #268): the design-course coordinator and session no longer name the retired script
+    // (their readiness route is the live review route), so only the script itself and the maintenance-window allowlist do.
+  ], "only the script itself and the maintenance-window allowlist may name it: no live route does");
   const preflight = readFileSync(join(PLUGIN_ROOT, "scripts", "pipeline-start-preflight.mjs"), "utf8");
   assert.ok(!preflight.includes(SCRIPT), "the preflight typed next action must not name the retired, per-package Codex bootstrap");
 });

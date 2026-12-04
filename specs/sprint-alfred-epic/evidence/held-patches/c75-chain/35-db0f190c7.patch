@@ -1,0 +1,419 @@
+diff --git a/plugins/pipeline-core/lib/critic-packet-release.mjs b/plugins/pipeline-core/lib/critic-packet-release.mjs
+index a388e28d566fbbcb7b4f892ff4e50291d384464e..8d0063fce7d623f6b856116b9a2a348609cba83f 100644
+--- a/plugins/pipeline-core/lib/critic-packet-release.mjs
++++ b/plugins/pipeline-core/lib/critic-packet-release.mjs
+@@ -13,7 +13,7 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdir
+ import { join, resolve } from "node:path";
+ import { hardenWindowsPrivateDirectory } from "./windows-private-state.mjs";
+ import { readAdmittedSplit, readCriticSplitSourceReturns, settleSplitReturns } from "./critic-source-return.mjs";
+-import { splitChildUnusable } from "./critic-split.mjs";
++import { splitChildUnusable, supersedeEarlierAttempts } from "./critic-split.mjs";
+ 
+ export const CRITIC_PACKET_RELEASE_AUDIT_SCHEMA = "pipeline.critic-packet-release-audit.v1";
+ export const CRITIC_PACKET_RELEASE_RESULT_SCHEMA = "pipeline.critic-packet-release.v1";
+@@ -46,7 +46,8 @@ function usableSplitReturns(root, packetId) {
+     const admission = JSON.parse(readFileSync(join(dir, "session-admission.json"), "utf8"));
+     const split = readAdmittedSplit(dir, admission?.splitSha256);
+     if (split === undefined || split === null) return [];
+-    return settleSplitReturns(readCriticSplitSourceReturns({ controlRoot: root, packetId }), split)
++    // C75 P R-1: a declared retry replaces its earlier attempt here too, the same order as the merge (settle, then supersede).
++    return supersedeEarlierAttempts(settleSplitReturns(readCriticSplitSourceReturns({ controlRoot: root, packetId }), split)).items
+       .filter((record) => /^[a-f0-9]{64}$/u.test(record?.verdictSha256 ?? "") && splitChildUnusable(split, record.entryId, record.verdict) === null)
+       .map(({ entryId, verdictSha256, verdict }) => ({ entryId, verdictSha256, pass: verdict.pass, findingCount: verdict.findings.length, severities: verdict.findings.map(({ severity }) => severity) }));
+   } catch { return []; }
+diff --git a/plugins/pipeline-core/lib/critic-packet-release.test.mjs b/plugins/pipeline-core/lib/critic-packet-release.test.mjs
+index 272574e32154144070d4accd5057708214ad2451..9eb5f50a88f05f75e9f98702d01f3224d12e0104 100644
+--- a/plugins/pipeline-core/lib/critic-packet-release.test.mjs
++++ b/plugins/pipeline-core/lib/critic-packet-release.test.mjs
+@@ -126,6 +126,18 @@ nodeTest("C66 CD1 (2) the release of a split packet records every usable child r
+     assert.equal(Object.hasOwn(JSON.parse(readFileSync(join(bare, "released", "audit.jsonl"), "utf8").trim()), "keptReturns"), false);
+     assert.deepEqual(keptReturnsOfReleasedPackets({ controlRoot: bare, specPath: SPEC }), []);
+   } finally { rmSync(bare, { recursive: true, force: true }); }
++  // C75 P R-1 (PO tile: attempt 2 replaces attempt 1): a declared retry of entry a replaces its first attempt in the kept index, as in the merge; without the declaration both stay (the shopping ban).
++  const retried = cd1SplitPacket([{ entryId: "a", verdict: cd1Verdict("a") }, { entryId: "b", verdict: cd1Verdict("b") }, { entryId: "a", verdict: cd1Verdict("a", { trajectory_evidence: "scope:a attempt:2 checked again" }) }]);
++  try {
++    const out = releaseCriticPacket({ controlRoot: retried, packetId: ID, reason: "round lost" });
++    assert.equal(out.keptReturns, 2, "the declared attempt 2 of entry a replaces attempt 1: one return per entry");
++    const record = JSON.parse(readFileSync(join(retried, "released", "audit.jsonl"), "utf8").trim());
++    assert.deepEqual(record.keptReturns.map(({ entryId }) => entryId).sort(), ["a", "b"]);
++  } finally { rmSync(retried, { recursive: true, force: true }); }
++  const twice = cd1SplitPacket([{ entryId: "a", verdict: cd1Verdict("a") }, { entryId: "a", verdict: cd1Verdict("a", { trajectory_evidence: "scope:a checked again" }) }]);
++  try {
++    assert.equal(releaseCriticPacket({ controlRoot: twice, packetId: ID, reason: "round lost" }).keptReturns, 2, "no declaration: both stay");
++  } finally { rmSync(twice, { recursive: true, force: true }); }
+ });
+ 
+ registerTestCaseCompletion({ cases: completionCases, fd: 3, maxBytes: 8192 });
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs
+index 4ff2e425799a86490ef85ca4df4388f1cdc4aa69..a1e581190a079898d6068cd192abdf8791e84441 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs
+@@ -195,7 +195,8 @@ const DYNAMIC_IMPORT_EDGES = {
+   // The opt-in authority trace (PIPELINE_AUTHORITY_TRACE=1): three kernel hooks load the trace writer with one literal
+   // dynamic import each (the worktree-isolation hook does too, but is not a kernel file), and the writer loads its three counter modules through ONE computed site.
+   "plugins/pipeline-core/hooks/guard-lifecycle-ready.mjs": ["../lib/authority-trace-hook.mjs"],
+-  "plugins/pipeline-core/hooks/guard-dispatch.mjs": ["../lib/authority-trace-hook.mjs"],
++  // C75 P: the second literal dynamic import of guard-dispatch.mjs (line ~342) loads the public-core observation to read the installed plugin view; a kernel path already (restated QG-04: 1 -> 2 call sites).
++  "plugins/pipeline-core/hooks/guard-dispatch.mjs": ["../lib/authority-trace-hook.mjs", "../lib/public-core-observation.mjs"],
+   "plugins/pipeline-core/hooks/guard-dispatch-budget.mjs": ["../lib/authority-trace-hook.mjs"],
+   "plugins/pipeline-core/lib/authority-trace-hook.mjs": [{
+     computed: "new URL(relative, base).href",
+diff --git a/plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs b/plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs
+index 4dfd09c57072527c9c19d642badacf0004afdf16..89abaf4b22ac2116f2fb8f45fc31873a0a4fc47a 100644
+--- a/plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs
++++ b/plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs
+@@ -68,6 +68,21 @@ test("prepare-dispatch critic-round prepare --delta is admitted by its real flag
+     `critic-round close --root ${root} --folder f`]) {
+     assert.equal(isSanctionedLifecycleCommand(node("prepare-dispatch.mjs", args), root), false, args);
+   }
++  // C75 P R-1 (PO tile: attempt 2 replaces attempt 1): the PLAIN full round of C75 B (no --delta, no check command) with --confirm-full-round, the form SCF-PARTIAL-ROUND-FULL-REPEAT and the release note print.
++  const plain = `critic-round prepare --root ${root} --spec specs/f/spec.md --base main --candidate ${SHA} --model-id claude-sonnet-5-5 --effort high --confirm-full-round`;
++  for (const args of [plain, `${plain} --route-id r1 --adapter a1 --provider p1`, `${plain} --session-label s1`,
++    `critic-round prepare --confirm-full-round --root ${root} --effort high --model-id gpt-5.5 --agent-type critic --candidate ${SHA} --base ${SHA} --spec specs/f/spec.md`]) {
++    assert.equal(isSanctionedLifecycleCommand(node("prepare-dispatch.mjs", args), root), true, `plain full round: ${args}`);
++  }
++  for (const args of [plain.replace(" --confirm-full-round", ""), `${plain} --confirm-full-round`, `${plain} --commit`, `${plain} --delta-input scratch/d.json`, `${plain} --label l1`, `${plain} --evidence evidence/x.json`, `${plain} --guardrail g.md`,
++    `${plain} --registration-commit ${SHA}`, `${plain} --task-id t1`, `${plain} -- node x.mjs`, `${plain} extra`, `${plain} --unknown y`,
++    plain.replace(` --root ${root}`, " --root /elsewhere"), plain.replace(" --model-id claude-sonnet-5-5", ""), plain.replace("--effort high", "--effort ultra"), plain.replace("specs/f/spec.md", "../spec.md"), plain.replace("specs/f/spec.md", "/abs/spec.md"),
++    plain.replace(SHA, "abc"), plain.replace("--base main", "--base ../main"), `${plain} --agent-type bad;x`,
++    `critic-round close --root ${root} --folder f --confirm-full-round`, `critic ${plain.slice("critic-round prepare ".length)}`]) {
++    assert.equal(isSanctionedLifecycleCommand(node("prepare-dispatch.mjs", args), root), false, `plain full round refused: ${args}`);
++  }
++  // writes a round: a session that is not ready is not offered it (same as the delta shape)
++  assert.equal(isSanctionedLifecycleCommand(node("prepare-dispatch.mjs", plain), root, { notReady: true }), false);
+ });
+ 
+ test("the existing design-review admission and the goldfish verb are unchanged", () => {
+@@ -142,6 +157,13 @@ test("through the real lifecycle guard the new verbs are admitted in a ready ses
+     for (const command of [wave, delta, ledger]) assert.equal(exitOf(command, READY), 0, `ready: ${command}`);
+     // C73 G7b: wave and delta write briefings and a round under the repository, so a session that is not ready may not start them; the read-only ledger run keeps its admission.
+     for (const command of [wave, delta]) assert.equal(exitOf(command, NOT_READY), 2, `not ready: ${command}`);
++    // C75 P: the plain full round with --confirm-full-round and the batch triage file write too, so they follow the same ready-only lane
++    const plainRound = node("prepare-dispatch.mjs", `critic-round prepare --root ${dir} --spec specs/f/spec.md --base main --candidate ${SHA} --model-id claude-sonnet-5-5 --effort high --confirm-full-round`);
++    const triageFile = node("security-scan.mjs", "--record-triage-file scratch/triage.json");
++    for (const command of [plainRound, triageFile]) {
++      assert.equal(exitOf(command, READY), 0, `ready: ${command}`);
++      assert.equal(exitOf(command, NOT_READY), 2, `not ready: ${command}`);
++    }
+     assert.equal(exitOf(ledger, NOT_READY), 0, "the read-only usage-ledger run is still admitted before readiness");
+     // the design-review shape of the same script keeps its not-ready admission
+     assert.equal(exitOf(node("prepare-dispatch.mjs", `design-review --root ${dir} --feature f --prd docs/p.md --spec specs/f/spec.md`), NOT_READY), 0);
+@@ -318,4 +340,19 @@ test("C75 E1 T-PY: a ready session refuses python, perl, ruby, node and PowerShe
+   } finally { rmSync(dir, { recursive: true, force: true }); }
+ });
+ 
++test("C75 P R-13: security-scan --record-triage-file scratch/<list>.json is admitted by that exact form only, in a ready session", () => {
++  const scan = (args) => node("security-scan.mjs", args);
++  for (const args of [`--record-triage-file scratch/triage.json`, `--record-triage-file scratch/c75/triage-list.json`, `--record-triage-file scratch/triage.json --root ${root}`]) {
++    assert.equal(isSanctionedLifecycleCommand(scan(args), root), true, args);
++  }
++  for (const args of [`--record-triage-file`, `--record-triage-file triage.json`, `--record-triage-file docs/triage.json`, `--record-triage-file /scratch/triage.json`, `--record-triage-file scratch/../docs/t.json`, `--record-triage-file scratch/triage.txt`,
++    `--record-triage-file scratch/triage.json --root /elsewhere`, `--record-triage-file scratch/triage.json --root`, `--record-triage-file scratch/triage.json --decision fixed`, `--record-triage-file scratch/triage.json --reason x`,
++    `--record-triage-file scratch/triage.json --record-triage f1`, `--record-triage-file scratch/a.json --record-triage-file scratch/b.json`, `--record-triage-file scratch/triage.json extra`, `--root ${root} --record-triage-file scratch/triage.json --scan-mode full`,
++    `--record-triage f1 --decision fixed --reason x`, `--scan-mode full`, ``]) {
++    assert.equal(isSanctionedLifecycleCommand(scan(args), root), false, args);
++  }
++  // it writes receipts: a session that is not ready is not offered it
++  assert.equal(isSanctionedLifecycleCommand(scan(`--record-triage-file scratch/triage.json`), root, { notReady: true }), false);
++});
++
+ registerTestCaseCompletion({ cases, fd: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD ?? "3"), maxBytes: 65536 });
+diff --git a/plugins/pipeline-core/lib/guard/command-catalogue-core.mjs b/plugins/pipeline-core/lib/guard/command-catalogue-core.mjs
+index eca79241b79deca435eac4ae4d2a3f4f7140003f..24a66adc109161a64f504c12881e43bff4ed24a6 100644
+--- a/plugins/pipeline-core/lib/guard/command-catalogue-core.mjs
++++ b/plugins/pipeline-core/lib/guard/command-catalogue-core.mjs
+@@ -672,7 +672,7 @@ export function sanctionedUsageLedgerRunArgs(args, root) {
+ 
+ /**
+  * `prepare-dispatch.mjs wave --root <root> --dir scratch/<dir> [--no-goldfish-running]` and
+- * `prepare-dispatch.mjs critic-round prepare ... --delta --delta-input <path> [--commit] [--confirm-full-round] --label <name> -- <check>`.
++ * `prepare-dispatch.mjs critic-round prepare ... --delta --delta-input <path> [--commit] [--confirm-full-round] --label <name> -- <check>`, and (C75 P) the plain full round with `--confirm-full-round`.
+  * Returns false for every other verb, so the caller falls through to the design-review shape.
+  */
+ export function sanctionedPrepareDispatchRoundArgs(args, root) {
+@@ -682,7 +682,8 @@ export function sanctionedPrepareDispatchRoundArgs(args, root) {
+   }
+   if (args[0] !== "critic-round" || args[1] !== "prepare") return false;
+   const split = args.indexOf("--");
+-  if (split < 0) return false;
++  // C75 P R-1: the plain full round (no --delta, no check command) is admitted only with --confirm-full-round, the form C75 B prints.
++  if (split < 0) return sanctionedPlainFullRoundArgs(args, root);
+   const check = args.slice(split + 1);
+   // The check is run by the delta driver: `node` and plain repository-relative words only (no inline code, no absolute or parent path, no shell metacharacter).
+   if (check.length < 2 || check.length > 16 || check[0] !== "node" || ["-e", "-p", "--eval", "--print"].includes(check[1])) return false;
+@@ -697,8 +698,35 @@ export function sanctionedPrepareDispatchRoundArgs(args, root) {
+   if (flags === null || !flags.switches.has("--delta") || flags.values.get("--root") !== root) return false;
+   const { values } = flags;
+   return ["--spec", "--base", "--candidate", "--delta-input", "--label"].every((flag) => values.has(flag))
+-    && C73_REL_PATH(values.get("--spec")) && C73_REL_PATH(values.get("--delta-input")) && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/u.test(values.get("--base")) && !values.get("--base").includes("..")
+-    && /^[a-f0-9]{40,64}$/u.test(values.get("--candidate")) && C73_LABEL.test(values.get("--label"))
++    && C73_REL_PATH(values.get("--delta-input")) && C73_LABEL.test(values.get("--label")) && roundRangeAndRouteOk(values);
++}
++
++/** The range and route flags both round shapes share: spec, base, candidate (full commit id), and the optional route identity and effort. */
++function roundRangeAndRouteOk(values) {
++  return C73_REL_PATH(values.get("--spec")) && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/u.test(values.get("--base")) && !values.get("--base").includes("..")
++    && /^[a-f0-9]{40,64}$/u.test(values.get("--candidate"))
+     && ["--model-id", "--session-label", "--agent-type", "--route-id", "--adapter", "--provider"].every((flag) => !values.has(flag) || C73_IDENT.test(values.get(flag)))
+     && (!values.has("--effort") || ["low", "medium", "high", "xhigh", "max"].includes(values.get("--effort")));
+ }
++
++/**
++ * C75 P R-1 (PO tile: attempt 2 replaces attempt 1): `prepare-dispatch.mjs critic-round prepare --root <root> --spec <spec> --base <ref> --candidate <full commit id> --model-id <id> --effort <effort> [route flags] --confirm-full-round`,
++ * the plain full round C75 B prints for SCF-PARTIAL-ROUND-FULL-REPEAT. No --delta, --delta-input, --commit, --label or check command, and no evidence or guardrail flag: those belong to other shapes.
++ */
++function sanctionedPlainFullRoundArgs(args, root) {
++  const flags = readFlagsStrict(args, 2, {
++    valued: ["--root", "--spec", "--base", "--candidate", "--model-id", "--effort", "--session-label", "--agent-type", "--route-id", "--adapter", "--provider"],
++    switches: ["--confirm-full-round"],
++  });
++  if (flags === null || !flags.switches.has("--confirm-full-round") || flags.values.get("--root") !== root) return false;
++  const { values } = flags;
++  return ["--spec", "--base", "--candidate", "--model-id", "--effort"].every((flag) => values.has(flag)) && roundRangeAndRouteOk(values);
++}
++
++/** C75 P R-13 (PO tile: batch triage): `security-scan.mjs --record-triage-file scratch/<list>.json [--root <root>]`, the form C75 K prints; the other flags of the scan and of `--record-triage` stay refused. */
++export function sanctionedSecurityScanTriageFileArgs(args, root) {
++  const flags = readFlagsStrict(args, 0, { valued: ["--record-triage-file", "--root"], switches: [] });
++  if (flags === null || !flags.values.has("--record-triage-file") || (flags.values.has("--root") && flags.values.get("--root") !== root)) return false;
++  const file = flags.values.get("--record-triage-file");
++  return C73_REL_PATH(file) && file.startsWith("scratch/") && file.endsWith(".json");
++}
+diff --git a/plugins/pipeline-core/lib/guard/command-catalogue.mjs b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+index 0aaaf5e7fefe8b6e97d5fcc13c109fb0818ea273..54059f7563a1fdc738c353af59677dca00117014 100644
+--- a/plugins/pipeline-core/lib/guard/command-catalogue.mjs
++++ b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+@@ -15,7 +15,7 @@ import { exactRoot, simpleWords } from "./shell-grammar.mjs";
+ import { isNodeInterpreterWord, relativeUnderRoot, sameNativePath, samePathSpelling } from "../path-spelling.mjs";
+ import { resolveSanctionedScriptInvocation, sanctionedDispatchRecordAttestedWriterArgs, sanctionedDocReaderCourseArgs, sanctionedDriverArgs, sanctionedHumanOverrideArgs, sanctionedMigrationArgs, sanctionedOnboardingConsentMarkArgs, sanctionedPipelineStateArgs, sanctionedPoProfileRepairArgs, sanctionedProjectAuthorityMigrationArgs, sanctionedPushInitArgs, sanctionedScratchSweepRemoveArgs, sanctionedSessionCleanupArgs, sanctionedSessionCriticFinalizerArgs, sanctionedTranscriptRecoveryArgs } from "./sanctioned-args-scripts.mjs";
+ import { sanctionedOnboardingArgs } from "./sanctioned-args-onboarding.mjs";
+-import { auditPackRequest, humanApprovalTraceArgs, sanctionedAnalysisRunArgs, sanctionedAntigravityNativeDispatchPrepareArgs, sanctionedArchitectureAdoptionToolArgs, sanctionedArchitectureBaselineArgs, sanctionedBindAdrProposalsArgs, sanctionedCodexNativeDispatchPrepareArgs, sanctionedCreateAdrArgs, sanctionedDesignCourseArgs, sanctionedDesignReviewReceiptArgs, sanctionedDispatchRecoveryArgs, sanctionedModelRoleBootstrapArgs, sanctionedModelRoleDispatchSelectArgs, sanctionedPhoenixRevisionArgs, sanctionedPrepareDispatchRoundArgs, sanctionedRegisterFeaturePackageArgs, sanctionedRoutineRepairArgs, sanctionedUsageLedgerRunArgs } from "./command-catalogue-core.mjs";
++import { auditPackRequest, humanApprovalTraceArgs, sanctionedAnalysisRunArgs, sanctionedAntigravityNativeDispatchPrepareArgs, sanctionedArchitectureAdoptionToolArgs, sanctionedArchitectureBaselineArgs, sanctionedBindAdrProposalsArgs, sanctionedCodexNativeDispatchPrepareArgs, sanctionedCreateAdrArgs, sanctionedDesignCourseArgs, sanctionedDesignReviewReceiptArgs, sanctionedDispatchRecoveryArgs, sanctionedModelRoleBootstrapArgs, sanctionedModelRoleDispatchSelectArgs, sanctionedPhoenixRevisionArgs, sanctionedPrepareDispatchRoundArgs, sanctionedRegisterFeaturePackageArgs, sanctionedRoutineRepairArgs, sanctionedSecurityScanTriageFileArgs, sanctionedUsageLedgerRunArgs } from "./command-catalogue-core.mjs";
+ 
+ export { FITNESS_EVALUATION_MODES, auditPackRequestPath } from "./command-catalogue-core.mjs";
+ 
+@@ -161,6 +161,7 @@ export const SCRIPTS_PRINTING_USAGE_ON_HELP = new Set(["advisor-capability-prefl
+   "signing-ceremony", "toolchain-preflight", "worktree-create"].map((name) => `${name}.mjs`));
+ 
+ const PLUGIN_SCRIPTS_DIR = fileURLToPath(new URL("../../scripts", import.meta.url));
++const SECURITY_SCAN_SCRIPT = fileURLToPath(new URL("../../scripts/security-scan.mjs", import.meta.url));
+ 
+ const flagsAnsweredBy = (name) => SCRIPTS_ANSWERING_HELP.get(name) ?? (SCRIPTS_PRINTING_USAGE_ON_HELP.has(name) ? LONG_HELP_FLAG : undefined);
+ 
+@@ -330,6 +331,8 @@ function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
+   if (script === DESIGN_REVIEW_RECEIPT_SCRIPT) return sanctionedDesignReviewReceiptArgsWithStage(args, root);
+   // C73 G7b: `wave` and `critic-round prepare --delta` write briefings and a round, so a session that is not ready (options.notReady) is not offered them.
+   if (script === PREPARE_DISPATCH_SCRIPT) return (options.notReady !== true && sanctionedPrepareDispatchRoundArgs(args, root)) || sanctionedPrepareDispatchDesignReviewArgs(args, root);
++  // C75 P R-13: the batch triage form writes receipts, so a session that is not ready is not offered it; `--record-triage` and every other security-scan form stay as they were (not listed).
++  if (script === SECURITY_SCAN_SCRIPT) return options.notReady !== true && sanctionedSecurityScanTriageFileArgs(args, root);
+   if (script === USAGE_LEDGER_SCRIPT) return sanctionedUsageLedgerRunArgs(args, root); // C73 G7a: the run mode only; the other usage-ledger forms stay refused (--help is answered above)
+   if (script === REGISTER_FEATURE_PACKAGE_SCRIPT) return sanctionedRegisterFeaturePackageArgs(args, root);
+   if (script === ARCHITECTURE_BASELINE_SCRIPT) return sanctionedArchitectureBaselineArgs(args, root);
+diff --git a/plugins/pipeline-core/lib/pins/acceptance-criteria-are-examined-as-whole-user-journeys.test.mjs b/plugins/pipeline-core/lib/pins/acceptance-criteria-are-examined-as-whole-user-journeys.test.mjs
+index 02081a638bc9762efc7e8d81660f5a6b53d02404..c893916e8f2d598507a503f28d8a242fcbf6b284 100644
+--- a/plugins/pipeline-core/lib/pins/acceptance-criteria-are-examined-as-whole-user-journeys.test.mjs
++++ b/plugins/pipeline-core/lib/pins/acceptance-criteria-are-examined-as-whole-user-journeys.test.mjs
+@@ -162,9 +162,23 @@ test("J2 journeys without an effect assertion, or an effect that is only 'text c
+   assert.equal(only("Journeys: reload; second tap. Asserts: the stored record holds <the actual effect>.").status, "not-covered", "a placeholder after prose is still one");
+   // C75 GW-5 (greenfield 070_15, Antigravity): an HTML literal in a code span is literal text, and one outside a code span is named in the entry.
+   assert.equal(only("Journeys: open the board; reload. Asserts: the page holds no `<script>` element after the import.").status, "covered", "a literal in a code span is no placeholder");
+-  const named = only("Journeys: open the board; reload. Asserts: the page holds no <script> element after the import.");
+-  assert.equal(named.status, "not-covered", "outside a code span the literal still reads as a placeholder");
+-  assert.equal(named.placeholder, "<script>", "the entry names the literal that read as a placeholder");
++  // C75 P R-7 (QG-04 restatement, written justification): this case asserted that a bare `<script>` outside a code span reads as a placeholder and is named. R-7 (greenfield 070_15) established the opposite for a REAL
++  // HTML tag: the hand-off (C75 L1) masks it, so the close readback and the briefing, which share inspectSpecJourneys, must not disagree with it. The naming assertion stays, on a placeholder that is no element
++  // (`<the stored state>`); the real tags (`<script>`, `<script type="module">`, a closing tag) are asserted covered below.
++  const named = only("Journeys: open the board; reload. Asserts: the page holds <the stored state> after the import.");
++  assert.equal(named.status, "not-covered", "outside a code span a skeleton placeholder is still one");
++  assert.equal(named.placeholder, "<the stored state>", "the entry names the literal that read as a placeholder");
++  for (const tag of ["<script>", '<script type="module">', '<script type="module" src="app.js"></script>', "</script>", '<a href="x">', "<br/>"]) {
++    assert.equal(only(`Journeys: open the board; reload. Asserts: the page holds no ${tag} element after the import.`).status, "covered", `R-7: a real HTML tag is no placeholder: ${tag}`);
++  }
++  // the names that are placeholder words stay placeholders unless they carry an attribute, and a non-element stays one (the same rule as the hand-off)
++  for (const word of ["<title>", "<path>", "<label>", "<project root>", "<TODO>", "<trigger>", "<test file>"]) {
++    assert.equal(only(`Journeys: open the board; reload. Asserts: the page holds ${word} after the import.`).status, "not-covered", `R-7: ${word} stays a placeholder`);
++  }
++  assert.equal(only('Journeys: open the board; reload. Asserts: the page holds <label for="x"> after the import.').status, "covered", "a placeholder-word element with an attribute is a real tag");
++  // one rule for the three readers: the close readback and the briefing (inspectSpecJourneys) agree with the hand-off (plan-handoff-readiness), here on a Spec carrying the tag
++  const tagged = spec(`| AC-1 | ${RELOAD} Journeys: open the board; reload. Asserts: the page holds no <script type="module"> element after the import. | t |`);
++  assert.deepEqual(inspectSpecJourneys(tagged).covered, ["AC-1"], "R-7: the Spec readers no longer disagree on a real tag");
+ });
+ 
+ test("J3 only a reasoned 'not user-facing' tag exempts a criterion; the explicit user-facing tag forces the duty", async () => {
+diff --git a/plugins/pipeline-core/lib/plan-handoff-readiness.mjs b/plugins/pipeline-core/lib/plan-handoff-readiness.mjs
+index aab5e9687530c6d5dbee6edbef7b39d9651e3f2b..d0e0045ca05f3e49c686d42dba89d6890e176014 100644
+--- a/plugins/pipeline-core/lib/plan-handoff-readiness.mjs
++++ b/plugins/pipeline-core/lib/plan-handoff-readiness.mjs
+@@ -32,7 +32,7 @@ import { observeGovernanceScope } from './governance-scope.mjs';
+ import { inspectSpecCriterionRows, parseAcceptedCriticCriterion, scanAcceptedCriterionRows } from './critic-accepted-contract.mjs';
+ import { validateItemDeliveryBriefing } from './native-goldfish-host-return.mjs';
+ import { readConsumerVerifyConfiguration } from './consumer-verify.mjs';
+-import { inspectScopePromises, inspectSpecJourneys as inspectJourneysOfSpec, JOURNEY_REPAIR } from './spec-journey-coverage.mjs';
++import { inspectScopePromises, inspectSpecJourneys, JOURNEY_REPAIR } from './spec-journey-coverage.mjs';
+ import { observeBrowserCapability } from './browser-capability-readback.mjs';
+ import { resolveActiveRunner } from './pipeline-start-preflight-plugin-core.mjs';
+ import { inspectUserGuideDuty, userGuideOpenItem } from './spec-user-guide-duty.mjs';
+@@ -162,25 +162,7 @@ function unfilledTemplateMarkers(source) {
+   return found;
+ }
+ 
+-// C75 L1 (R-7, greenfield 070_15): `<script type="module">` in an acceptance criterion read as an unfilled `<...>` placeholder. A real HTML or XML tag is
+-// no placeholder: a closing tag, or an opening tag of a known HTML element with its attributes. A bare tag name that is also a placeholder word
+-// (`<title>`, `<path>`, `<label>`, `<input>` ...) stays a placeholder unless it carries an `attr=value` attribute; `<project root>`, `<TODO>`, `<trigger>` and
+-// `<test file>` name no element and stay placeholders. Only the hand-off reads the Spec this way; `spec-journey-coverage.mjs` itself is unchanged.
+-const HTML_ELEMENTS = new Set(('a abbr address area article aside audio b base bdi bdo blockquote body br button canvas caption cite code col colgroup data datalist dd del details dfn dialog div dl dt em embed '
+-  + 'fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 head header hr html i iframe img input ins kbd label legend li link main map mark menu meta meter nav noscript object ol optgroup option output '
+-  + 'p param path picture pre progress q rp rt ruby s samp script section select slot small source span strong style sub summary sup svg table tbody td template textarea tfoot th thead time title tr track u ul var video wbr').split(' '));
+-const PLACEHOLDER_WORD_ELEMENTS = new Set('address area article aside base code data details figure footer form header input label link main map meta nav object option output param path section select slot source summary template time title track'.split(' '));
+-const TAG = /<(\/)?([A-Za-z][A-Za-z0-9-]*)((?:\s+[A-Za-z_:][\w:.-]*(?:\s*=\s*(?:"[^"\n]*"|'[^'\n]*'|[^\s"'`<>=]+))?)*)\s*(\/)?>/gu;
+-
+-/** The Spec with every real HTML/XML tag replaced by filler of the same length, so no offset moves and the tag is no placeholder. */
+-function maskRealTags(source) {
+-  return source.replace(TAG, (tag, closing, name, attributes, selfClosing) => {
+-    const real = closing !== undefined ? attributes === '' && selfClosing === undefined
+-      : HTML_ELEMENTS.has(name.toLowerCase()) && (!PLACEHOLDER_WORD_ELEMENTS.has(name.toLowerCase()) || attributes.includes('='));
+-    return real ? 'x'.repeat(tag.length) : tag;
+-  });
+-}
+-const inspectSpecJourneys = (source) => inspectJourneysOfSpec(maskRealTags(source));
++// C75 P (R-7 root fix): the tag masking (a real HTML tag is no placeholder) moved to spec-journey-coverage.mjs, which now applies it itself, so the hand-off, the close readback and the briefing share ONE rule.
+ 
+ /** 'present' | 'absent' for a deliverable path; null when the path can never be a delivered test file. */
+ function checkState(root, path) {
+diff --git a/plugins/pipeline-core/lib/runner-switch.mjs b/plugins/pipeline-core/lib/runner-switch.mjs
+index b61707007a5c2a5f95e248c0db9439ff27181f6c..38c304d76efd2e56801f4fcdd12130690c9454e7 100644
+--- a/plugins/pipeline-core/lib/runner-switch.mjs
++++ b/plugins/pipeline-core/lib/runner-switch.mjs
+@@ -28,6 +28,7 @@ import { localOperatorAnchorFor, trustAnchorsFor } from "./critical-action-autho
+ import { readPrivateApprovals, resolveCriticalApprovalCommonDir, writeCriticalApproval } from "./critical-action-authorization.mjs";
+ import { PACKET_ID, RECORD_SCHEMA, SESSION_ADMISSION_SCHEMA, SESSION_PACKET_BINDING_SCHEMA, SESSION_REVIEW_TTL_SECONDS, STATE_SCHEMA, bindingsFor, canonicalJson, currentState, packetContext, recordBody, sha256 } from "./critic-packet-preflight-read.mjs";
+ import { CRITIC_SOURCE_RETURN_FILE, CRITIC_SPLIT_SOURCE_RETURN_SCHEMA, readAdmittedSplit, readCriticSourceReturn, readCriticSplitSourceReturns, settleSplitReturns } from "./critic-source-return.mjs";
++import { supersedeEarlierAttempts } from "./critic-split.mjs";
+ import { resolveV3DutyRoute } from "./critic-route-v3.mjs";
+ import { sha256Canonical } from "./review-economy.mjs";
+ 
+@@ -112,7 +113,7 @@ function inspectOpenCriticPackets(controlRoot, toRunner) {
+       let missingEntries = [];
+       if (split !== null && split !== undefined) {
+         const rawReturns = readCriticSplitSourceReturns({ controlRoot, packetId });
+-        const settled = settleSplitReturns(rawReturns, split);
++        const settled = supersedeEarlierAttempts(settleSplitReturns(rawReturns, split)).items; // C75 P R-1: a declared retry replaces its earlier attempt, the same order as the merge
+         settledEntries = settled.map((r) => ({ entryId: r.entryId, verdictSha256: r.verdictSha256 })).sort((a, b) => a.entryId.localeCompare(b.entryId));
+         const have = new Set(settledEntries.map((e) => e.entryId));
+         missingEntries = split.entries.filter((e) => !have.has(e.id)).map((e) => e.id);
+@@ -178,7 +179,7 @@ export function prepareRunnerSwitchPacketRebind({ rootDir, packetId, toRunner, t
+   const admission = JSON.parse(readFileSync(join(packetDir, "session-admission.json"), "utf8"));
+   const split = admission.splitSha256 === undefined ? null : readAdmittedSplit(packetDir, admission.splitSha256);
+   const settledEntries = split !== null && split !== undefined
+-    ? settleSplitReturns(readCriticSplitSourceReturns({ controlRoot, packetId }), split).map((r) => ({ entryId: r.entryId, verdictSha256: r.verdictSha256 }))
++    ? supersedeEarlierAttempts(settleSplitReturns(readCriticSplitSourceReturns({ controlRoot, packetId }), split)).items.map((r) => ({ entryId: r.entryId, verdictSha256: r.verdictSha256 }))
+     : (() => { const s = readCriticSourceReturn({ controlRoot, packetId }); return s === null ? [] : [{ entryId: "single", verdictSha256: s.verdictSha256 }]; })();
+   const { state: projectState } = readProjectState(root);
+   const featureId = projectState?.activeFeature?.id ?? "unscoped-review";
+@@ -387,6 +388,7 @@ export function applyRunnerSwitchPacketRebind({ rootDir, requestPath, proofPath
+     const split = readAdmittedSplit(packetDir, oldAdmission.splitSha256);
+     const existingFiles = readdirSync(packetDir).filter((f) => /^source-return-[a-f0-9]{64}\.json$/u.test(f));
+     const rawRecords = existingFiles.map((f) => ({ file: f, record: JSON.parse(readFileSync(join(packetDir, f), "utf8")) }));
++    // Settle only (C75 P R-1): the rebind keeps every record this loop does not drop, so the superseded attempt stays in the packet as evidence; the merge and the finalizer supersede it.
+     const settled = settleSplitReturns(rawRecords.map((x) => x.record), split);
+     const keepSha = new Set(settled.map((r) => r.verdictSha256));
+     for (const { file, record } of rawRecords) {
+diff --git a/plugins/pipeline-core/lib/spec-journey-coverage.mjs b/plugins/pipeline-core/lib/spec-journey-coverage.mjs
+index 2364d275cd097539d801696ccb767cf96090efbf..adc06fdaabf9bfbf7533e9ce7f73a627ad21733a 100644
+--- a/plugins/pipeline-core/lib/spec-journey-coverage.mjs
++++ b/plugins/pipeline-core/lib/spec-journey-coverage.mjs
+@@ -37,6 +37,26 @@ const CLAUSE_MARKER = /\b(Journeys?|Asserts?):/giu;
+ // C32 (second Antigravity greenfield report): `/<[^>]*>/` read `< 1800000 ms ... >= 1800000 ms` as one unfilled placeholder and refused a criterion that was complete. A skeleton placeholder is `<` directly
+ // followed by a letter or underscore, not by a digit or a space, and not glued to the word before it (`a<b`), and it holds no further `<`.
+ const PLACEHOLDER = /(?<![\p{L}\p{N}])<[\p{L}_][^<>]*>|\{\{|REPLACE/u;
++// C75 L1 (R-7, greenfield 070_15): `<script type="module">` in an acceptance criterion read as an unfilled `<...>` placeholder. A real HTML or XML tag is
++// no placeholder: a closing tag, or an opening tag of a known HTML element with its attributes. A bare tag name that is also a placeholder word
++// (`<title>`, `<path>`, `<label>`, `<input>` ...) stays a placeholder unless it carries an `attr=value` attribute; `<project root>`, `<TODO>`, `<trigger>` and
++// `<test file>` name no element and stay placeholders. C75 P (R-7 root fix): this is the ONE rule, shared by every reader of the Spec: the hand-off
++// (lib/plan-handoff-readiness.mjs imports it), the close readback and the briefing (both read inspectSpecJourneys), so the three can no longer disagree.
++const HTML_ELEMENTS = new Set(('a abbr address area article aside audio b base bdi bdo blockquote body br button canvas caption cite code col colgroup data datalist dd del details dfn dialog div dl dt em embed '
++  + 'fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 head header hr html i iframe img input ins kbd label legend li link main map mark menu meta meter nav noscript object ol optgroup option output '
++  + 'p param path picture pre progress q rp rt ruby s samp script section select slot small source span strong style sub summary sup svg table tbody td template textarea tfoot th thead time title tr track u ul var video wbr').split(' '));
++const PLACEHOLDER_WORD_ELEMENTS = new Set('address area article aside base code data details figure footer form header input label link main map meta nav object option output param path section select slot source summary template time title track'.split(' '));
++const TAG = /<(\/)?([A-Za-z][A-Za-z0-9-]*)((?:\s+[A-Za-z_:][\w:.-]*(?:\s*=\s*(?:"[^"\n]*"|'[^'\n]*'|[^\s"'`<>=]+))?)*)\s*(\/)?>/gu;
++
++/** The Spec with every real HTML/XML tag replaced by filler of the same length, so no offset moves and the tag is no placeholder. */
++export function maskRealTags(source) {
++  return source.replace(TAG, (tag, closing, name, attributes, selfClosing) => {
++    const real = closing !== undefined ? attributes === '' && selfClosing === undefined
++      : HTML_ELEMENTS.has(name.toLowerCase()) && (!PLACEHOLDER_WORD_ELEMENTS.has(name.toLowerCase()) || attributes.includes('='));
++    return real ? 'x'.repeat(tag.length) : tag;
++  });
++}
++
+ // An effect that only says something changed is no assertion on the actual effect.
+ const WEAK_EFFECT = /^(?:the\s+)?(?:text|label|title|output|value|content|page|view|screen|message|state)?\s*(?:is\s+|was\s+|has\s+|gets\s+)?(?:changed|updated|shown|displayed|visible|present|different|correct|ok|works?|set)$/iu;
+ 
+@@ -118,7 +138,7 @@ export function inspectScopePromises(prdText, specText) {
+ export function inspectSpecJourneys(source) {
+   const criteria = [];
+   const seen = new Set();
+-  for (const row of scanAcceptedCriterionRows(String(source))) {
++  for (const row of scanAcceptedCriterionRows(maskRealTags(String(source)))) {
+     if (row.normative !== true || row.valid === false || typeof row.text !== 'string' || seen.has(row.id)) continue;
+     seen.add(row.id);
+     if (!isUserFacing(row.text)) { criteria.push({ id: row.id, status: 'not-user-facing', missing: [] }); continue; }
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer-cli-support.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer-cli-support.mjs
+index 12df976cfafe69ad1dd9f5bb5cd71c7d2866ab64..6b49df8477b187bfd576158c51b594bb269a53a8 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer-cli-support.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer-cli-support.mjs
+@@ -12,7 +12,7 @@ import { spawnSync } from "node:child_process";
+ import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
+ import { reserveFeatureCriticReviewUnitOwnership, readCriticReviewUnit } from "../lib/critic-generic-batch.mjs";
+ import { CRITIC_SPLIT_SOURCE_RETURN_SCHEMA, readCriticSourceReturn, readCriticSplitSourceReturns, settleSplitReturns } from "../lib/critic-source-return.mjs";
+-import { SPLIT_NEXT_ROUND_REPAIR, attributeVerdict, criticSplitDigest, mergeSplitVerdicts, splitFreshCriticRoute } from "../lib/critic-split.mjs";
++import { SPLIT_NEXT_ROUND_REPAIR, attributeVerdict, criticSplitDigest, mergeSplitVerdicts, splitFreshCriticRoute, supersedeEarlierAttempts } from "../lib/critic-split.mjs";
+ import { selectModelRoleForTask } from "./model-role-dispatch-select.mjs";
+ import { COURSE_EVIDENCE_GAP_CODES, courseEvidenceGapText, locateCourseEvidenceGap, resolveRegisteredCriticCourseIdentity } from "../lib/critic-course-admission.mjs";
+ import { canonicalJson, inspectClaimedSessionAdmission, sha256 } from "./critic-packet-preflight.mjs";
+@@ -216,6 +216,8 @@ function splitOriginGate(query, context, deps, controlRoot) {
+   // CGR-09: a resumed child (same recorded child identity) that returned again is a resumption; only its latest return stands. Anything else stays a duplicate below.
+   // C33-T29: the same shared rule as the merge script: a fresh Critic's later return also replaces earlier UNUSABLE returns of its entry (never a usable one).
+   records = settleSplitReturns(records, context.split);
++  // C75 P R-1: a declared retry (`attempt:N`) replaces its earlier attempt before the duplicate check below, the same order as the merge script (idempotent after the finalizer's own wrapping).
++  records = supersedeEarlierAttempts(records).items;
+   // C67 TF1C: acceptPartial with no usable return at all is no partial round (TF1: at least one usable child); it must not slip through the fallback below.
+   if (records.length === 0 && context.acceptPartial === true) {
+     fail("SCF-SPLIT-CHILD-MISSING", splitChildMissingMessage(context.split.entries.filter((entry) => !(context.poExceptionEntries ?? []).includes(entry.id)).map((entry) => entry.id)));
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+index 5bb8c846c4d15afbeacc2b847b6ef952099eb9dc..739b2a23f3a0a981fe1e62c07d772ca5a8c8bd71 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+@@ -3085,6 +3085,8 @@ test("G20-69 an unfilled placeholder is refused by name, and the printed generic
+     assert.equal(unfilled.output.code, "SCF-REQUEST-PLACEHOLDER");
+     for (const name of ["projectId", "sessionId", "route.*", "verdictPath", "event", "review.genericBatchRef.*"]) assert.ok(unfilled.output.detail.includes(name), `${name}: ${unfilled.output.detail}`);
+     assert.equal(unfilled.output.detail.includes("taskId"), false, "only the open placeholders are named");
++    // C75 P: the refusal also carries its repair text (what to replace, and by what)
++    assert.match(unfilled.output.detail, /replace each whole "<FILL path: hint>" string in the request file with the real value its hint names/u);
+     request.projectId = "pipeline";
+     request.sessionId = "session-g2069-1";
+     request.route = options(fx).route;
+@@ -3685,12 +3687,22 @@ test("C33-T29 a USABLE first return plus a second child for the same entry is st
+ 
+ // C75-B R-1: the same two returns as the case above, but the second child DECLARES itself attempt 2 (scope:api attempt:2): it replaces the first in the merge script and in the finalizer's own re-derivation,
+ // both returns stay in the packet as evidence, and the merged verdict names the replacement.
+-test("C75-B R-1 a declared attempt 2 of another child replaces a USABLE attempt 1 in the merge script and the finalizer; both Source returns stay in the packet", () => {
++test("C75-B R-1 a declared attempt 2 of another child replaces a USABLE attempt 1 in the merge script and the finalizer; both Source returns stay in the packet", async () => {
++  const { runRunnerSwitchCli } = await import("./runner-switch.mjs");
+   const fx = g2072Fixture();
+   try {
+     const admitted = g2072Admit(fx);
+     t29Issue(fx, [["agent-api-1", g2072Child("api")], ["agent-core", g2072Child("core")], ["agent-shared", g2072Child("shared")], ["agent-api-2", g2072Child("api", { trajectory_evidence: "scope:api attempt:2 read the diff of api", deliberately_not_flagged: ["reviewed api retry"] })]]);
+     assert.equal(g2072Records(admitted).length, 4, "four returns, two for api");
++    // C75 P R-1: the summaries of the packet (runner switch inspect and prepare-rebind) read the retry as a replacement, not as a duplicate pair for api
++    const inspected = runRunnerSwitchCli(["inspect", "--root", fx.root, "--to", "antigravity"]);
++    assert.equal(inspected.exitCode, 0, inspected.stderr);
++    const [open] = JSON.parse(inspected.stdout).rebindWithPoApproval;
++    assert.deepEqual(open.settledEntries.map((entry) => entry.entryId), ["api", "core", "shared"], "one settled return per entry");
++    assert.deepEqual(open.missingEntries, []);
++    const prepared = runRunnerSwitchCli(["prepare-rebind", "--root", fx.root, "--packet", admitted.packetId, "--to", "antigravity", "--session-id", "agy-session-p-1", "--reason", "C75 P: the retry replaces attempt 1 in the summary."]);
++    assert.equal(prepared.exitCode, 0, prepared.stderr);
++    assert.equal(JSON.parse(prepared.stdout).settledEntryCount, 3);
+     const merged = t29Merge(fx, admitted);
+     assert.equal(merged.status, 0, merged.stderr);
+     const body = JSON.parse(merged.stdout);

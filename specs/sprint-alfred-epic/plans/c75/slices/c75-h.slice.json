@@ -1,0 +1,48 @@
+{
+  "id": "C75-H-THE-LIFECYCLE-GATE-TRUSTS-A-BOUND-ONBOARDING-READINESS-RECEIPT-FOR-15-MINUTES",
+  "wave": "c75",
+  "slug": "h-the-lifecycle-gate-trusts-a-bound-onboarding-readiness-receipt-for-15-minutes",
+  "title": "C75 H (T-LAT): the fail-closed lifecycle gate trusts a bound onboarding-readiness receipt for 15 minutes between calls; any mismatch or unreadable receipt runs the full onboarding inspection",
+  "goal": "PO tile T-LAT (specs/sprint-alfred-epic/plans/c75/intake.md: section A row T-LAT, the T-LAT paragraph near line 28, the section-H note near line 134 and the tile table row 'T-LAT receipt lifetime | 15 minutes').\n\nToday the fail-closed lifecycle gate (plugins/pipeline-core/lib/guard/lifecycle-gate.mjs, the 'onboarding-readiness gate' around line 179) runs the full `inspectProjectOnboardingV3` on every Read/Bash hook call. Build a cached onboarding-readiness receipt fact on the existing bounded verdict receipt (plugins/pipeline-core/lib/verdict-receipt.mjs, ADR-0127): the gate may trust a ready receipt between calls when it is bound to the plugin version, HEAD and the digests of the bound onboarding inputs named in the ADR-0127 addendum of 2026-12-02 (onboarding source, calibration, pipeline state, handover, project authority, private onboarding history, consent marker present/absent), and younger than 15 minutes. Any mismatch, a receipt that cannot be read or parsed, a non-ready result, or an age over 15 minutes forces the full inspection; a non-ready inspection is never cached. A refusal decision of the gate never changes because of the receipt (only a ready result may be reused).\n\nFirst amend the ADR-0127 addendum (docs/adr/0127-hook-cost-on-windows-one-process-per-tool-call-and-a-bounded-verdict-receipt.md, the 2026-12-02 addendum): the lifetime is 15 minutes (PO tile 2026-12-02; it said 5). Measure with plugins/pipeline-core/scripts/hook-bench.mjs before and after (same machine, same call mix) and put both numbers in the notes.\n\nRED first: a test that proves the second call within 15 minutes does not run the full inspection, and one per invalidation input (each bound digest changed alone, HEAD changed, plugin version changed, age 15 minutes + 1 s, corrupt receipt) that proves the full inspection runs again.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-h",
+  "base": "16ecb5ee3a3c07e9827dd0011adf01d05d011c11",
+  "agentType": "goldfish-deep",
+  "modelWhy": "deep tier: fail-closed guard/hook code with a cache that must never turn a refusal into an admission (guard / hook / canon code)",
+  "write": [
+    "plugins/pipeline-core/lib/verdict-receipt.mjs",
+    "plugins/pipeline-core/lib/verdict-receipt.test.mjs",
+    "plugins/pipeline-core/lib/guard/lifecycle-gate.mjs",
+    "a new test file for the receipt fact if the existing suites cannot take the cases (name it in the notes; it needs registration)",
+    "docs/adr/0127-hook-cost-on-windows-one-process-per-tool-call-and-a-bounded-verdict-receipt.md (the 2026-12-02 addendum only: 5 -> 15 minutes)",
+    "plugins/pipeline-core/lib/pins/ (only pins that assert the old per-call behaviour, restated in place with T-LAT named)"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c75/intake.md (read only: T-LAT rows and paragraphs)",
+    "docs/adr/0127-hook-cost-on-windows-one-process-per-tool-call-and-a-bounded-verdict-receipt.md",
+    "plugins/pipeline-core/scripts/hook-bench.mjs (read only, the measurement tool)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the C75 chain and the C75 packages A, B, C, D, E1, E2, F, G, I, J, K, L1, L2.",
+    "Other dispatches run at the same time: lib/guard/command-catalogue*.mjs, lib/guard/sanctioned-args-*.mjs, hooks/guard-push*.mjs, scripts/push-*.mjs, the native-goldfish host state files, codex-native-dispatch-prepare, the architecture fitness and finish-feature files, guard-dispatch and dispatch-briefing are not yours: do not edit them.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> <file> --private-tmp --private-home`, one suite at a time, in the foreground.",
+    "Every production file stays at or below 1000 lines.",
+    "A suite whose case list grows needs its case-completion row; prefer adding assertions to existing cases, and report any new case id in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-h plugins/pipeline-core/lib/verdict-receipt.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-h plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-h plugins/pipeline-core/lib/project-onboarding-ready-gate.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "The receipt never admits what the full inspection would refuse; only a ready result is reused, and an unreadable or mismatched receipt always means the full inspection.",
+    "No new PO gate and no new configuration switch."
+  ],
+  "stops": [
+    "The bound input set cannot be digested cheaply enough to gain anything (hook-bench shows no gain): deliver the measurement and the design in the notes, keep the per-call inspection and hand back outcome succeeded with that finding.",
+    "An item needs a file named as not yours: deliver the rest, name the file, line and change in the notes and hand back outcome succeeded."
+  ],
+  "budgetRationale": "one cache fact with seven invalidation inputs, an ADR line and a before/after measurement",
+  "estimatedToolCalls": 150
+}

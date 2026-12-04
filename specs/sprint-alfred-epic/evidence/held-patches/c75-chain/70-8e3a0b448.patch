@@ -1,0 +1,12 @@
+diff --git a/docs/product-capability-inventory.json b/docs/product-capability-inventory.json
+index a1c31f321c278afd15de4cbc6d47c932eb8ef2c2..bf43e66b7b9785d89741b1aa413b3b555d96e3a9 100644
+--- a/docs/product-capability-inventory.json
++++ b/docs/product-capability-inventory.json
+@@ -804,6 +804,7 @@
+         "verify-phase:harness/scripts/verify.mjs:pin-bounded-reader-terminal-binding-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-brownfield-implementation-entry-demands-a-greenfield-design-block-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-budget-checkpoint-fires-below-the-briefed-cap-tests",
++        "verify-phase:harness/scripts/verify.mjs:pin-c75-af-wait-order-adr-decisions-and-status-line-eta-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-capability-inventory-checker-is-red-at-head-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-capture-evidence-does-not-normalize-windows-npm-launch-tests",
+         "verify-phase:harness/scripts/verify.mjs:pin-catalogue-admit-prescribed-lifecycle-verbs-tests",

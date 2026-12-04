@@ -7,9 +7,9 @@ import {fileURLToPath} from 'node:url';
 import {dirname,isAbsolute,join,resolve,sep} from 'node:path';
 import {WINDOWS_POWERSHELL_PATHS,sanitizeChildEnvironment,nativeCallSites,nativeFailureCode,nativeFailureList,recordNativeFailure} from './windows-private-state.mjs';
 import {isSuccessfulSpawn} from './successful-spawn.mjs';
-import {assertAdmissionDeadline} from './admission-deadline.mjs';
+import {assertAdmissionDeadline,admissionDeadlineRemainingMs} from './admission-deadline.mjs';
 
-const HELPER_SHA256='77c9f91c1497c0b95bf0f38214a34dc339c4786cea03a939e59a470cbab71242';
+const HELPER_SHA256='73a2ad747466094fbbe83f2399d0f5694138db57d8e0e0575986aecd661871f5';
 const helperPath=fileURLToPath(new URL('./windows-owned-authority-native.ps1',import.meta.url));
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 const object=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
@@ -17,11 +17,14 @@ const exact=(value,keys)=>object(value)&&Object.keys(value).sort().join(',')===[
 const factsPattern=/^[0-9]+:[0-9]+:[0-9]+:[0-9]+:[0-9]+:(?:directory|[0-9]+:[0-9]+):[0-9]+:[0-9]+:(?:directory|[0-9]+:[0-9]+):[a-f0-9]{64}$/u;
 // Q10: the failure envelope may carry the one path the native open failed on (optional, bounded, no control characters).
 const FAILED_PATH_MAX=4096;
-let lastFailedPath=null;
+let lastFailedPath=null,lastDiagnostic=null;
 /** The failed path of the most recent native failure in this process, or null when that failure carried none. */
 export function lastWindowsAuthorityFailedPath(){return lastFailedPath;}
+/** C75 AH: what the most recent native failure of this process says about itself: its reason, the failed path, the operating-system error
+ * (the Win32 code the helper reported, or the Node error code of a Node-side open) and how many attempts the bounded retry spent on it; null before any failure. */
+export function lastWindowsAuthorityDiagnostic(){return lastDiagnostic===null?null:{...lastDiagnostic};}
 const failedPathValue=value=>typeof value==='string'&&value.length>0&&value.length<=FAILED_PATH_MAX&&!/[\u0000-\u001f\u007f]/u.test(value);
-function fail(reason,committed=false,failedPath=undefined){const detail=/^WIN-AUTH-DACL-(?:EMPTY|UNPROTECTED|ACE|FOREIGN)$/u.test(reason)?reason:undefined;const error=new Error(reason);error.name='SessionAuthorityError';error.code='SDC-AUTHORITY-UNAVAILABLE';error.reason=detail?'WIN-AUTH-DACL':reason;if(detail)error.detail=detail;error.committed=committed;lastFailedPath=failedPath??null;if(failedPath!==undefined)error.failedPath=failedPath;throw error;}
+function fail(reason,committed=false,failedPath=undefined,osError=undefined,attempts=1){const detail=/^WIN-AUTH-DACL-(?:EMPTY|UNPROTECTED|ACE|FOREIGN)$/u.test(reason)?reason:undefined;const error=new Error(reason);error.name='SessionAuthorityError';error.code='SDC-AUTHORITY-UNAVAILABLE';error.reason=detail?'WIN-AUTH-DACL':reason;if(detail)error.detail=detail;error.committed=committed;lastFailedPath=failedPath??null;lastDiagnostic={reason:error.reason,path:failedPath??null,osError:osError??null,attempts};if(failedPath!==undefined)error.failedPath=failedPath;if(osError!==undefined)error.osError=osError;if(attempts>1)error.attempts=attempts;throw error;}
 function path(value){if(typeof value!=='string'||!isAbsolute(value)||resolve(value)!==value||value.length>32768||/[\u0000-\u001f]/u.test(value)||value.startsWith('\\\\')||value.slice(2).includes(':'))fail('WIN-AUTH-PATH');return value;}
 function source(){let fd;try{const before=lstatSync(helperPath);if(!before.isFile()||before.isSymbolicLink()||before.nlink!==1||before.size>32768||realpathSync(helperPath)!==helperPath)fail('WIN-AUTH-HELPER-CUSTODY');fd=openSync(helperPath,constants.O_RDONLY|constants.O_NOFOLLOW);const opened=fstatSync(fd),bytes=readFileSync(fd),after=fstatSync(fd),final=lstatSync(helperPath);for(const stat of [opened,after,final])if(stat.dev!==before.dev||stat.ino!==before.ino||stat.nlink!==1||stat.size!==before.size||stat.mtimeMs!==before.mtimeMs||stat.ctimeMs!==before.ctimeMs)fail('WIN-AUTH-HELPER-CAS');if(digest(bytes)!==HELPER_SHA256)fail('WIN-AUTH-HELPER-CAS');return bytes.toString('utf8');}finally{if(fd!==undefined)closeSync(fd);}}
 // Opt-in authority trace (diagnostics only): plain module-level counters of every native spawn made here.
@@ -131,7 +134,7 @@ function rememberPersisted(key,request,identity,value){
 let testSeam={platform:undefined,spawn:undefined};
 // Test seam: only an explicit import can set it; the CLI never does. Defaults to the real platform and spawn.
 // `nodeReads` selects the Node answers for read and inspect (below); without it a seam that fakes the spawn keeps the native answers, a real run (no seam) uses Node.
-export function setWindowsOwnedAuthorityBackendTestSeam(seam){testSeam={platform:seam?.platform,spawn:seam?.spawn,memoFile:seam?.memoFile,nodeReads:seam?.nodeReads,afterFirstPass:seam?.afterFirstPass};persisted=null;persistedDirty=0;persistedDropped.clear();}
+export function setWindowsOwnedAuthorityBackendTestSeam(seam){testSeam={platform:seam?.platform,spawn:seam?.spawn,memoFile:seam?.memoFile,nodeReads:seam?.nodeReads,afterFirstPass:seam?.afterFirstPass,sleep:seam?.sleep,random:seam?.random};persisted=null;persistedDirty=0;persistedDropped.clear();}
 // Clears the in-process memo and forgets the loaded cross-process copy (a new process starts with neither; the file itself stays).
 export function resetWindowsOwnedAuthorityBackendMemo(){authorityMemo.clear();persisted=null;persistedDirty=0;persistedDropped.clear();}
 export function nativeAuthorityStats(){
@@ -170,17 +173,28 @@ function nodeFacts(s,directory){
  return [s.dev,ino>>32n,ino&UINT32,s.nlink,s.mode,...(directory?['directory']:[s.size>>32n,s.size&UINT32]),created[0],created[1],...(directory?['directory']:filetime(s.mtimeNs)),stamp].join(':');
 }
 const TRANSIENT_WIN_OPEN_CODES=new Set(['EBUSY','EPERM','EACCES']);
-const retrySleep=ms=>{try{Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms);}catch{/* no-op */}};
-function withTransientWinOpenRetry(fn){
- for(let attempt=0;attempt<4;attempt+=1){
+const retrySleep=ms=>{if(testSeam.sleep!==undefined){testSeam.sleep(ms);return;}try{Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms);}catch{/* no-op */}};
+// C75 AH (Claude 070_15 V7): five launches in one reply retried a held path at 25, 50 and 75 ms in lockstep, a window far shorter than the one PowerShell start
+// (0.5 to 1 s) that holds it. A read-only native observation that already answers to the admission deadline (the memo-miss path of `invoke`, `widened`) now waits a
+// widened base times the attempt number times a jitter factor of 0.5 to 1.5 (so launches drift apart), and takes a wait only when it fits into what is left of that
+// deadline. Every other retry (the Node-side lstat/open and the pre-read of a swap or remove, which are the registry lock's release path) keeps the old short schedule
+// (25 ms x attempt), uncapped: the deadline must never cut a release short. The attempt count (four) is unchanged and a mutation is still never repeated.
+const retryRandom=()=>{const draw=(testSeam.random??Math.random)();return Number.isFinite(draw)?Math.min(Math.max(draw,0),0.999999):0.5;};
+const NATIVE_RETRY_BASE_MS=150,RETRY_ATTEMPTS=4;
+const retryDelayMs=(attempt,widened)=>widened?Math.round(NATIVE_RETRY_BASE_MS*(attempt+1)*(0.5+retryRandom())):25*(attempt+1);
+function noteAttempts(error,attempts){try{error.attempts=attempts;if(lastDiagnostic!==null)lastDiagnostic.attempts=attempts;}catch{/* a diagnostic never changes the refusal it describes */}}
+function boundedRetry(fn,transient,widened=false){
+ for(let attempt=0;;attempt+=1){
   try{return fn();}catch(error){
-   if(!TRANSIENT_WIN_OPEN_CODES.has(error?.code)||attempt===3)throw error;
-   retrySleep(25*(attempt+1));
+   const wait=retryDelayMs(attempt,widened);
+   if(!transient(error)||attempt===RETRY_ATTEMPTS-1||(widened&&admissionDeadlineRemainingMs()<=wait)){if(attempt>0)noteAttempts(error,attempt+1);throw error;}
+   retrySleep(wait);
   }
  }
 }
+function withTransientWinOpenRetry(fn){return boundedRetry(fn,error=>TRANSIENT_WIN_OPEN_CODES.has(error?.code));}
 function nodeStat(target,directory){
- let s;try{s=withTransientWinOpenRetry(()=>lstatSync(target,{bigint:true}));}catch{fail('WIN-AUTH-OPEN',false,target);}
+ let s;try{s=withTransientWinOpenRetry(()=>lstatSync(target,{bigint:true}));}catch(error){fail('WIN-AUTH-OPEN',false,target,typeof error?.code==='string'?error.code:undefined,Number.isSafeInteger(error?.attempts)?error.attempts:1);}
  if(s.isSymbolicLink()||(directory?!s.isDirectory():(!s.isFile()||s.nlink!==1n)))fail('WIN-AUTH-ALIAS');
  return s;
 }
@@ -203,7 +217,7 @@ function nodePass(fd,size){
 }
 function nodeRead(target,maxBytes){
  const first=nodeStat(target,false);if(first.size>BigInt(maxBytes))fail('WIN-AUTH-SIZE');nodeFinalPath(target);
- let fd;try{fd=withTransientWinOpenRetry(()=>openSync(target,constants.O_RDONLY));}catch{fail('WIN-AUTH-OPEN',false,target);}
+ let fd;try{fd=withTransientWinOpenRetry(()=>openSync(target,constants.O_RDONLY));}catch(error){fail('WIN-AUTH-OPEN',false,target,typeof error?.code==='string'?error.code:undefined,Number.isSafeInteger(error?.attempts)?error.attempts:1);}
  let one,two;
  try{
   const opened=fstatSync(fd,{bigint:true});if(opened.dev!==first.dev||opened.ino!==first.ino)fail('WIN-AUTH-RACE');
@@ -247,7 +261,7 @@ function invoke(request){
  const operation=request.operation;
  if(MEMO_MUTATING.has(operation)){forgetMemoAround(request.path);try{return nodeReadsEnabled()?invokeMutating(request):invokeNative(request);}finally{forgetMemoAround(request.path);}}
  if(NODE_OPERATIONS.has(operation)&&nodeReadsEnabled())return nodeInvoke(request);
- if(!MEMO_READ_ONLY.has(operation)||process.env.PIPELINE_AUTHORITY_NO_MEMO==='1')return invokeNativeRead(request);
+ if(!MEMO_READ_ONLY.has(operation)||process.env.PIPELINE_AUTHORITY_NO_MEMO==='1')return invokeNativeRead(request,true);
  const key=JSON.stringify([operation,request.path,request.directory??null,request.boundaryRoot??null,request.maxBytes??null]);
  const before=memoIdentity(request.path);
  const entry=authorityMemo.get(key);
@@ -261,22 +275,17 @@ function invoke(request){
  authorityMemoCounters.misses+=1;
  // A read-only observation is the unit of cost on Windows (one PowerShell start); the admission deadline stops a long run of them. Never on
  // the mutating operations above: publish, remove and create-directory are the cleanup path and must always be allowed to finish.
- assertAdmissionDeadline();
- const value=invokeNativeRead(request);
+ assertAdmissionDeadline(undefined,'native-observation');
+ const value=invokeNativeRead(request,true);
  if(before!==null&&memoIdentity(request.path)===before){authorityMemo.delete(key);authorityMemo.set(key,{identity:before,value,path:request.path});while(authorityMemo.size>MEMO_MAX)authorityMemo.delete(authorityMemo.keys().next().value);rememberPersisted(key,request,before,value);}
  return value;
 }
 // C68 A20: a read-only native observation meets the same transient open refusal as the Node-side reads above (a scanner or an indexer holds the
 // file for a moment) and changed nothing, so it gets the same bounded retry. A mutating operation is never repeated, and a refusal that says
 // it committed something is never retried.
-function invokeNativeRead(request){
+function invokeNativeRead(request,widened=false){
  if(!MEMO_READ_ONLY.has(request.operation))return invokeNative(request);
- for(let attempt=0;attempt<4;attempt+=1){
-  try{return invokeNative(request);}catch(error){
-   if(error?.reason!=='WIN-AUTH-OPEN'||error.committed===true||attempt===3)throw error;
-   retrySleep(25*(attempt+1));
-  }
- }
+ return boundedRetry(()=>invokeNative(request),error=>error?.reason==='WIN-AUTH-OPEN'&&error.committed!==true,widened);
 }
 function invokeNative(request){
  if((testSeam.platform??process.platform)!=='win32')fail('WIN-AUTH-PLATFORM-UNAVAILABLE');
@@ -291,6 +300,7 @@ function invokeNative(request){
  if(!isSuccessfulSpawn(result)){const cause=value===unparsed?'no-json':typeof value?.code==='string'&&/^WIN-AUTH-[A-Z-]{1,64}$/u.test(value.code)?value.code:'no-code';recordNativeFailure(request.operation,`${nativeFailureCode(result)}, ${cause}`);}
  if(value===unparsed)fail('WIN-AUTH-NATIVE-UNAVAILABLE');
  if(exact(value,['ok','code','committed'])&&value.ok===false&&typeof value.committed==='boolean'&&/^WIN-AUTH-[A-Z-]{1,64}$/u.test(value.code))fail(value.code,value.committed);
+ if(exact(value,['ok','code','committed','path','win32'])&&value.ok===false&&typeof value.committed==='boolean'&&/^WIN-AUTH-[A-Z-]{1,64}$/u.test(value.code)&&failedPathValue(value.path)&&Number.isSafeInteger(value.win32)&&value.win32>0&&value.win32<=65535)fail(value.code,value.committed,value.path,value.win32);
  if(exact(value,['ok','code','committed','path'])&&value.ok===false&&typeof value.committed==='boolean'&&/^WIN-AUTH-[A-Z-]{1,64}$/u.test(value.code)&&failedPathValue(value.path))fail(value.code,value.committed,value.path);
  if(request.operation==='inspect-source-image'){if(!isSuccessfulSpawn(result)||result.signal!=null||result.stderr!==''||!exact(value,['ok','facts','size','sha256','committed'])||value.ok!==true||value.committed!==false||typeof value.facts!=='string'||!factsPattern.test(value.facts)||!Number.isSafeInteger(value.size)||value.size<0||value.size>134217728||! /^[a-f0-9]{64}$/u.test(value.sha256))fail('WIN-AUTH-NATIVE-OUTPUT');const parts=value.facts.split(':');if(parts.length!==12||BigInt(parts[3])<1n||(BigInt(parts[5])<<32n)+BigInt(parts[6])!==BigInt(value.size))fail('WIN-AUTH-NATIVE-OUTPUT');return value;}
  if(!isSuccessfulSpawn(result)||result.signal!=null||result.stderr!==''||!exact(value,['ok','facts','bytes','committed'])||value.ok!==true||typeof value.committed!=='boolean'||typeof value.facts!=='string'||(value.facts!=='removed'&&!factsPattern.test(value.facts)))fail('WIN-AUTH-NATIVE-OUTPUT');

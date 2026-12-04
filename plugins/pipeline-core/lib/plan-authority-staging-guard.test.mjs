@@ -23,6 +23,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { createGovernanceScopeController } from "./governance-scope.mjs";
+import { writeCurrentDesignReviewReceipt } from "./design-review-receipt-test-support.mjs";
 
 import {
   INTAKE_STAGING_DIRNAME,
@@ -374,8 +375,10 @@ test("set-feature initializes revision-0 continuity so submit-plan succeeds with
     const specText = "# Spec\nSpecification details.\n\n## Acceptance criteria\n\n| # | Criterion |\n| --- | --- |\n| 1 | Continuity is initialized by set-feature. |\n";
     writeFileSync(join(root, planPath), prdText, "utf8");
     writeFileSync(join(root, specPath), specText, "utf8");
+    // C75 Q (GW-12): submit-plan of a feature plan needs a design review receipt over these exact PRD and Spec bytes; it is committed with them.
+    const receipt = writeCurrentDesignReviewReceipt({ root, featureId, prdPath: planPath, specPath });
     // submit-plan binds the physical plan and spec bytes at a real Git candidate, so both are committed first.
-    for (const args of [["add", "--", planPath, specPath], ["commit", "-q", "--no-verify", "-m", "author the plan sources"]]) {
+    for (const args of [["add", "--", planPath, specPath, receipt.path],["commit", "-q", "--no-verify", "-m", "author the plan sources"]]) {
       const committed = spawnSync("git", ["-C", root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" });
       assert.equal(committed.status, 0, committed.stderr);
     }

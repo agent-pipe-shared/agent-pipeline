@@ -925,6 +925,9 @@ test("NVA-SIGENTRY-1: describeHumanGuardOverrideSelection() resolves the exact m
       });
       assert.equal(withDirectory.proofPath, join(keyDirectory, `proof-${armed.intent.sha256}.json`));
       assert.equal(withDirectory.reportBackRequired, false);
+      // C75 O2 (R-4; AC-264 closest accepted criterion): the signing card names the window it already computed, never another value.
+      assert.match(withDirectory.poNow, /The command can be signed until .* after that it is void/u);
+      assert.ok(withDirectory.poNow.includes(new Date(withDirectory.expiresAt).toISOString()), "the validity line carries the request's own expiry");
       assert.deepEqual(withDirectory.waitAction.argv.slice(1, 5), ["--root", withDirectory.root, "--proof", withDirectory.proofPath]);
     }
 

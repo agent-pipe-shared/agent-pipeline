@@ -360,6 +360,7 @@
           "docs/adr/0083-governance-action-events.md",
           "docs/adr/0085-one-review-one-signature-design-approval.md",
           "docs/adr/draft-a-cross-runner-run-event-stream.md",
+          "docs/adr/draft-a-wave-status-derived-from-commits-may-release-dependents.md",
           "docs/adr/draft-a-write-free-browser-verifier-role.md",
           "docs/adr/draft-agy-e3-lower-assurance-admission.json",
           "docs/adr/draft-agy-e3-lower-assurance-admission.md",

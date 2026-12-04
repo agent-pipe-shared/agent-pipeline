@@ -146,6 +146,43 @@ export function gitIdentityProvenance(root, fs) {
   return result;
 }
 
+/**
+ * C75 R-14: the name and mail `git config` already holds (repository-local first, then global), each with its source, or null.
+ * Read-only: nothing is written, and a proposed value is only ever shown to the human to confirm or correct.
+ */
+export function proposedGitAuthor(root, fs) {
+  const find = (key) => {
+    for (const scope of ["local", "global"]) {
+      try {
+        const probe = fs.spawnSync("git", ["config", `--${scope}`, "--get", key], { cwd: root, encoding: "utf8" });
+        const value = String(probe?.stdout ?? "").trim();
+        if (probe?.status === 0 && validAuthorValue(value)) return { value, source: `git-config-${scope}` };
+      } catch { /* an unreadable scope proposes nothing */ }
+    }
+    return null;
+  };
+  return { name: find("user.name"), email: find("user.email") };
+}
+
+/**
+ * The author question (a `collect-input` asking for gitAuthorName/gitAuthorEmail) with the configured values as reviewed defaults
+ * that still need the human's confirmation. Any other action, or a config that holds nothing, is returned as it is.
+ */
+export function withAuthorPrefill(action, root, fs) {
+  if (!Array.isArray(action?.inputs) || !action.inputs.some((input) => input?.name === "gitAuthorName")) return action;
+  const proposed = proposedGitAuthor(root, fs);
+  const defaults = {
+    ...(proposed.name === null ? {} : { gitAuthorName: { ...proposed.name, requiresConfirmation: true } }),
+    ...(proposed.email === null ? {} : { gitAuthorEmail: { ...proposed.email, requiresConfirmation: true } }),
+  };
+  if (Object.keys(defaults).length === 0) return action;
+  return {
+    ...action,
+    reviewedDefaults: { ...(action.reviewedDefaults ?? {}), ...defaults },
+    guidance: `${action.guidance === undefined ? "" : `${action.guidance}; `}git config already holds ${Object.keys(defaults).join(" and ")} (see reviewedDefaults): show them as proposals and use them only after the human confirms or corrects them`,
+  };
+}
+
 export function initialAnswersReceipt(root, fs, repositoryCapability = "local") {
   try {
     const path = resolveInitialAnswersState(root, repositoryCapability).receipt;

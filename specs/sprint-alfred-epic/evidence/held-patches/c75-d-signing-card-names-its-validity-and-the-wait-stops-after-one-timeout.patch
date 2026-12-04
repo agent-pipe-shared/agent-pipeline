@@ -1,0 +1,247 @@
+diff --git a/plugins/pipeline-core/lib/po-human-approval-core.mjs b/plugins/pipeline-core/lib/po-human-approval-core.mjs
+index a0e69f0bb..8172b4673 100644
+--- a/plugins/pipeline-core/lib/po-human-approval-core.mjs
++++ b/plugins/pipeline-core/lib/po-human-approval-core.mjs
+@@ -14,7 +14,7 @@ import { signatureHandoverPurpose } from "./critical-action-approval-card.mjs";
+ import { boundedCopySafeCommandForBash } from "./human-command-render.mjs";
+ import { canonical as canonicalIntentJson, createPoApprovalIntent } from "./po-approval-proof.mjs";
+ import { own, text } from "./po-human-approval-read.mjs";
+-import { awaitSignatureFields } from "./signed-proof-wait.mjs";
++import { awaitSignatureFields, signingValiditySentence } from "./signed-proof-wait.mjs";
+ 
+ export function resolveRepoSignatureLanguage(repoRoot) {
+   if (typeof repoRoot !== "string" || repoRoot === "") return "en";
+@@ -199,7 +199,8 @@ export function authorizeCriticalReleasePreflightCommand(input = {}) {
+ export function prepareAuthorizeCriticalLine({ kind, candidate, subject, ...rest } = {}) {
+   const subjectSha256 = criticalActionSubjectSha256({ kind, candidate, subject });
+   const signaturePurpose = signaturePurposeForRepo(rest.repoRoot, kind);
+-  return { ...authorizeCriticalActionCommand({ kind, subjectSha256, ...rest }), kind, subjectSha256, subject, candidate, signaturePurpose };
++  // C75 D (R-4): the card names how long the command stays valid (the --expires-at it carries), local time first, then UTC.
++  return { ...authorizeCriticalActionCommand({ kind, subjectSha256, ...rest }), kind, subjectSha256, subject, candidate, signaturePurpose, validity: signingValiditySentence(rest.expiresAt) };
+ }
+ 
+ function renderAuthorizeCriticalCommand(name, {
+@@ -349,8 +350,8 @@ export function runnerSwitchRebindSignBlock({ root, requestPath }) {
+  * C72 W4-E3 (B10): a sign-intent request's signing block and its exact wait as ONE pair (awaitSignatureFields, the helper every other signing step prints through).
+  * The proof sit beside the request under the name sign-intent itself writes: `request-` read as `proof-`. `poCommand` stays the bare block the PO's terminal shows.
+  */
+-export function signBlockWithWait({ root, requestPath, signBlock }) {
+-  return { poCommand: signBlock, ...awaitSignatureFields({ root, proofPath: requestPath.replace("request-", "proof-"), signCommand: signBlock }) };
++export function signBlockWithWait({ root, requestPath, signBlock, expiresAt = null }) {
++  return { poCommand: signBlock, ...awaitSignatureFields({ root, proofPath: requestPath.replace("request-", "proof-"), signCommand: signBlock, expiresAt }) };
+ }
+ 
+ export function runnerSwitchRebindSignFields({ root, requestPath }) {
+diff --git a/plugins/pipeline-core/lib/signed-proof-wait.mjs b/plugins/pipeline-core/lib/signed-proof-wait.mjs
+index c2fcba5ef..4d577b892 100644
+--- a/plugins/pipeline-core/lib/signed-proof-wait.mjs
++++ b/plugins/pipeline-core/lib/signed-proof-wait.mjs
+@@ -25,10 +25,10 @@ export const PROOF_WAIT_SCHEMA = "pipeline.signed-proof-wait.v1";
+ // Greenfields 2026-11-08: 120 s ended every wait before a human had signed (8 and 39 minutes measured). Below the 600 s cap of a foreground shell call.
+ export const PROOF_WAIT_DEFAULT_SECONDS = 570;
+ export const PROOF_WAIT_MAX_SECONDS = 600;
+-/** C32 (Codex greenfield report, six 570 s polls in a row while the PO asked what the signature was for): one rule for every gate. The agent waits silently for at most this many windows (about 38 minutes), then ends its turn with one line. */
+-export const PROOF_WAIT_MAX_WINDOWS = 4;
++/** C75 D (R-4; was 4 windows since C32: an AGY session timed out four times overnight, a Codex one was told to restart the wait over four windows): the agent waits ONE window, silently, then ends its turn. */
++export const PROOF_WAIT_MAX_WINDOWS = 1;
+ /** The one sentence every wait instruction ends in, so the push driver, the acknowledgement route and the timeout repair cannot disagree. */
+-export const PROOF_WAIT_GIVE_UP = `Wait for at most ${PROOF_WAIT_MAX_WINDOWS} windows in all; if no proof is there after the last one, end the turn with one line saying the step still waits for the PO's signature and the PO tells you once it is signed, then continue from the same inspect readback.`;
++export const PROOF_WAIT_GIVE_UP = "Polling ends after this one timeout: the step waits for the PO's signature, so end the turn with one line saying so; the next session or turn checks the proof itself with the same inspect readback (no new wait, no restart loop, no receipt).";
+ /** C29 (C9): the label every wait result carries; the time waited for a human signature is PO wait, never active agent time. */
+ export const PROOF_WAIT_CLASS = "po-wait";
+ /** C73 G2 (CX5): Codex exec_command has no background mode; a wait yielded after 1000 ms and the turn ended (twice) with it. The one Codex route, said once for every printer of the wait. */
+@@ -175,27 +175,40 @@ function signingLine(signCommand, platform = process.platform) {
+  * PO, verbatim and once, before it waits. The sentence comes first, the one command last on its own lines (a copy-safe rendering can
+  * span several lines); without a known command it names the signing step instead of inventing one.
+  */
+-export function poNowSentence(signCommand, proofPath, platform = process.platform) {
++export function poNowSentence(signCommand, proofPath, platform = process.platform, { expiresAt = null, timeZone = undefined, notice = null } = {}) {
+   const line = signingLine(signCommand, platform);
+   const tail = `I wait for ${proofPath} myself, so you do not need to report back.`;
++  // C75 D (R-4): the card names how long the command stays valid (local time first, then UTC); no known expiry means no sentence, never a guessed one.
++  const extra = [signingValiditySentence(expiresAt, timeZone), notice].filter((part) => part !== null && part !== undefined).map((part) => ` ${part}`).join("");
+   return line === null
+-    ? `Now from you: run the one signing command shown above in your own terminal; nothing else is needed. ${tail}`
+-    : `Now from you: run this one command in your own terminal; nothing else is needed. ${tail}\n${line}`;
++    ? `Now from you: run the one signing command shown above in your own terminal; nothing else is needed. ${tail}${extra}`
++    : `Now from you: run this one command in your own terminal; nothing else is needed. ${tail}${extra}\n${line}`;
+ }
+ 
+-export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEFAULT_SECONDS, subjectSha256 = null, signCommand = undefined }) {
++/** C75 D (GW-14 edge): on win32 a command part holding an apostrophe keeps the JSON double-quoted form, which the guard reads with doubled backslashes, so the printed command is refused by its own guard. The typed notice names the cause and the way on. */
++export function win32ApostropheNotice(commands, platform = process.platform) {
++  if (platform !== "win32") return null;
++  const holds = (command) => command !== null && typeof command === "object" && Array.isArray(command.argv) && [command.executable, ...command.argv].some((part) => typeof part === "string" && part.includes("'"));
++  return commands.some(holds)
++    ? "PROOF-WAIT-APOSTROPHE-PATH: the folder name holds an apostrophe ('), so on Windows the printed command below is in a form its own guard refuses (the guard reads the doubled backslashes literally). Way on: rename or move the project folder to a path without an apostrophe, or run the printed step from a shell opened in that folder."
++    : null;
++}
++
++export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEFAULT_SECONDS, subjectSha256 = null, signCommand = undefined, platform = process.platform, expiresAt = null, timeZone = undefined }) {
+   const wait = proofWaitCommand(root, proofPath, seconds, subjectSha256);
+   const signCommandValue = signCommand === undefined ? signCommandForProof(root, proofPath) : signCommand;
++  const notice = win32ApostropheNotice([wait, signCommandValue], platform);
+   // C72 W1-E1 (B10, D1): the signing command and the exact wait for the same proof, printed as ONE pair, so the agent copies both and the wait cannot be left out.
+   const signAndWaitPair = [
+     "1. Signing command: copy it verbatim into your reply text for the PO:",
+-    signingLine(signCommandValue) ?? "(the signing step printed it; it cannot be derived here)",
++    signingLine(signCommandValue, platform) ?? "(the signing step printed it; it cannot be derived here)",
+     `2. Then, in the same turn, the exact wait for ${proofPath}, as a background shell call (run_in_background; on Codex one foreground exec_command, see afterSigning):`,
+-    text(wait),
++    text(wait, platform),
++    ...(notice === null ? [] : [notice]),
+   ].join("\n");
+   return {
+     proofPath,
+-    poNow: poNowSentence(signCommandValue, proofPath),
++    poNow: poNowSentence(signCommandValue, proofPath, platform, { expiresAt, timeZone, notice }),
+     signAndWaitPair,
+     reportBackRequired: false,
+     waitAction: {
+@@ -212,7 +225,7 @@ export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEF
+       // C67 TS2 (PO 2026-11-27, Claude Code: the signing output was still swallowed): the remote and desktop views fold the text that precedes a tool call together with it and
+       // reliably show only the final text of a turn, so the same sentence is written once more after the background call has started. The guard still wants the first copy before the wait.
+       + "Once that call has started, write the same poNow sentence, including its command lines, once more as the final text of the message, with no tool call after it, and end the turn: the remote and desktop views fold the text that precedes a tool call, so the PO reliably sees only the final text of a turn. This second copy is the only permitted repeat. "
+-      + `The exit of the background call wakes you for your next turn, then read the next step from the same inspect readback. A runner without such a wake, or a refused background call, runs waitAction in the same turn directly after the sentence instead. ${CODEX_WAIT_ROUTE(seconds)} Signing is a human step and can take many minutes: PROOF-WAIT-TIMEOUT only means the file is not there yet (status awaiting-signature, exit code 0), so run waitAction again, silently: no status message and no repeated signing command between waits. ${PROOF_WAIT_GIVE_UP} The waited time (waitedSeconds, waitClass "${PROOF_WAIT_CLASS}") is PO wait, never active agent time. Tell the PO which command to run, never that it happens automatically. Nothing to paste back: the PO pastes no proof, no output and no confirmation; the proof file written at ${proofPath} is the whole hand-over and this wait collects it.`
++      + `The exit of the background call wakes you for your next turn, then read the next step from the same inspect readback. A runner without such a wake, or a refused background call, runs waitAction in the same turn directly after the sentence instead. ${CODEX_WAIT_ROUTE(seconds)} Signing is a human step and can take many minutes: PROOF-WAIT-TIMEOUT only means the file is not there yet (status awaiting-signature, exit code 0), so the wait is not started a second time and there is no status message or repeated signing command. ${PROOF_WAIT_GIVE_UP} The waited time (waitedSeconds, waitClass "${PROOF_WAIT_CLASS}") is PO wait, never active agent time. Tell the PO which command to run, never that it happens automatically. Nothing to paste back: the PO pastes no proof, no output and no confirmation; the proof file written at ${proofPath} is the whole hand-over and this wait collects it.`
+       + (subjectSha256 === null ? "" : ` The wait ends only for the expected subject ${subjectSha256}: an older signature's file at that path does not end it.`)
+       // C72 W1-E1 (B10, D1): the agent that started the wait before its reply text carried the command, met the refusal and then ended its turn without a wait; the PO had to type "done".
+       + " signAndWaitPair holds the signing command and its exact wait command as one block to copy. A wait refused because the command is not in your reply text is issued again at once, in the same turn, unchanged, after you put the command in your reply text; the turn never ends without a running wait.",
+@@ -224,18 +237,27 @@ export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEF
+  * cards a read-only wait could use, so the line names this wait's own deadline only (local wall-clock time and zone first, then the stored UTC value) and says
+  * that no other pending decision is read here. A UTC or unknown zone shows UTC alone, never a guessed local time.
+  */
+-export function describeOpenForPo({ deadlineMs, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone, others = null }) {
+-  const whenText = (ms) => {
+-    const iso = new Date(ms).toISOString();
+-    const utc = `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+-    if (typeof timeZone === "string" && /^[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)+$/u.test(timeZone)) {
+-      try {
+-        const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(ms)).map((part) => [part.type, part.value]));
+-        return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute} local time (${timeZone}), which is ${utc} (stored as ${iso})`;
+-      } catch { /* an unknown zone keeps the UTC rendering */ }
+-    }
+-    return `${utc} (stored as ${iso})`;
+-  };
++const defaultTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
++function whenTextIn(ms, timeZone) {
++  const iso = new Date(ms).toISOString();
++  const utc = `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
++  if (typeof timeZone === "string" && /^[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)+$/u.test(timeZone)) {
++    try {
++      const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(ms)).map((part) => [part.type, part.value]));
++      return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute} local time (${timeZone}), which is ${utc} (stored as ${iso})`;
++    } catch { /* an unknown zone keeps the UTC rendering */ }
++  }
++  return `${utc} (stored as ${iso})`;
++}
++
++/** C75 D (R-4): the one sentence a signing card carries about how long its command stays valid, local time first, then UTC; null when the expiry is absent or unreadable (never guessed, never lengthened). */
++export function signingValiditySentence(expiresAt, timeZone = undefined) {
++  const ms = typeof expiresAt === "string" && Number.isFinite(Date.parse(expiresAt)) ? Date.parse(expiresAt) : null;
++  return ms === null ? null : `The command can be signed until ${whenTextIn(ms, timeZone === undefined ? defaultTimeZone() : timeZone)}; after that it is void and a new request is needed.`;
++}
++
++export function describeOpenForPo({ deadlineMs, timeZone = defaultTimeZone(), others = null }) {
++  const whenText = (ms) => whenTextIn(ms, timeZone);
+   const deadlineIso = new Date(deadlineMs).toISOString();
+   const listed = Array.isArray(others) ? others.slice(0, OPEN_FOR_PO_MAX) : [];
+   if (listed.length === 0) return { deadlineIso, otherPendingRead: false, summary: `Open for the PO: the signature this wait watches for, until ${whenText(deadlineMs)}; no other pending decision is read here (the State lists no pending signing cards for a read-only wait).` };
+@@ -316,7 +338,7 @@ export function waitForSignedProof({ root, proof: rawProof, timeoutSeconds = PRO
+     // The result instead carries the signing command and this identical wait as ONE block, for the agent whose PO asks where the command is (AGY: it was collapsed above a background wait) or who must show it again; the silent default stays.
+     const pair = awaitSignatureFields({ root, proofPath: proof, seconds: timeoutSeconds, subjectSha256 }).signAndWaitPair;
+     return { status: "awaiting-signature", code: "PROOF-WAIT-TIMEOUT", proofPath: proof, ...waited(), reason: `no signed proof appeared at ${proof} within ${timeoutSeconds}s; signing is a human step and the time waited is PO wait`, signAndWaitPair: pair,
+-      repair: `the PO already has the one signing command (${handed}); do not repeat it and post no status message; wait silently again, started the same way as the first wait: ${again} ${PROOF_WAIT_GIVE_UP} Only when the PO asks where the command is, or the command is no longer in view, show signAndWaitPair: the signing command and this identical wait as one block.` };
++      repair: `the PO already has the one signing command (${handed}); do not repeat it and post no status message. ${PROOF_WAIT_GIVE_UP} Only when the PO asks where the command is, or the command is no longer in view, show signAndWaitPair: the signing command and this identical wait as one block.` };
+   }
+   if (last.state === "stale") {
+     return { status: "refused", code: "PROOF-WAIT-STALE", proofPath: proof, ...waited(), reason: `a signed proof sits at ${proof} but it is an older signature's mirror, not one for the expected subject (${last.reason})`,
+diff --git a/plugins/pipeline-core/lib/signed-proof-wait.test.mjs b/plugins/pipeline-core/lib/signed-proof-wait.test.mjs
+index 066f5ec3b..49e02bf17 100644
+--- a/plugins/pipeline-core/lib/signed-proof-wait.test.mjs
++++ b/plugins/pipeline-core/lib/signed-proof-wait.test.mjs
+@@ -128,7 +128,10 @@ test("C72 W3-E2 (1): a wait that timed out reports awaiting-signature with exit
+   assert.equal(out.status, "awaiting-signature");
+   assert.equal(out.code, "PROOF-WAIT-TIMEOUT", "the typed code stays, readers of it keep working");
+   assert.equal(out.waitClass, "po-wait");
+-  assert.ok(out.repair.includes(commandText(signedProofWait.proofWaitCommand(root, "scratch/x-proof-1.json", 1))), "the identical wait command is printed");
++  // C75 D (R-4, AC-264 closest accepted criterion): polling ends after ONE timeout; the identical wait stays in the block for the PO or a later turn, the repair does not ask for another window.
++  assert.ok(out.signAndWaitPair.includes(commandText(signedProofWait.proofWaitCommand(root, "scratch/x-proof-1.json", 1))), "the identical wait command is printed in the block");
++  assert.doesNotMatch(out.repair, /wait silently again|started the same way as the first wait/u, "no restart loop after a timeout");
++  assert.match(out.repair, /ends after this one timeout[\s\S]*waits for the PO's signature[\s\S]*end the turn[\s\S]*next session or turn[\s\S]*inspect readback/u);
+   const direct = waitForSignedProof({ root, proof: "scratch/x-proof-1.json", timeoutSeconds: 0, observe: () => ({ state: "absent" }) });
+   assert.equal(direct.status, "awaiting-signature");
+ });
+@@ -268,6 +271,24 @@ test("C73 G2 (CX5): the signing instruction names the Codex route: one foregroun
+ test("C73 G2 (B10 rest, AG6d): every printed timeout says awaiting-signature with exit 0, and the one final copy of the signing text stays for the PO's final message", () => {
+   const fields = awaitSignatureFields({ root: "/p", proofPath: "scratch/acceptance-proof-0123456789abcdef.json", seconds: 570 });
+   assert.match(fields.afterSigning, /PROOF-WAIT-TIMEOUT only means the file is not there yet \(status awaiting-signature, exit code 0\)/u);
++  // C75 D (R-4): one timeout ends the polling, in one sentence, on every printer of the wait.
++  assert.doesNotMatch(fields.afterSigning, /run waitAction again|windows in all/u, "no instruction to restart the wait after a timeout");
++  assert.match(fields.afterSigning, /ends after this one timeout[\s\S]*waits for the PO's signature[\s\S]*end the turn[\s\S]*next session or turn[\s\S]*inspect readback/u);
++  assert.equal(signedProofWait.PROOF_WAIT_MAX_WINDOWS, 1);
++  // C75 D (R-4): the signing card names how long its command stays valid, local time first, then UTC.
++  const card = awaitSignatureFields({ root: "/p", proofPath: "scratch/acceptance-proof-0123456789abcdef.json", signCommand: "node sign-this", expiresAt: "2026-12-03T10:00:00.000Z", timeZone: "Europe/Berlin" });
++  assert.match(card.poNow, /can be signed until 2026-12-03 11:00 local time \(Europe\/Berlin\), which is 2026-12-03 10:00 UTC/u);
++  assert.ok(card.poNow.indexOf("until 2026-12-03") < card.poNow.indexOf("node sign-this"), "the validity comes before the command lines");
++  assert.doesNotMatch(awaitSignatureFields({ root: "/p", proofPath: "scratch/acceptance-proof-0123456789abcdef.json", signCommand: "node sign-this" }).poNow, /can be signed until/u, "no expiry known, none invented");
++  // C75 D (GW-14 edge): a win32 root holding an apostrophe keeps the JSON form, which the guard reads with doubled backslashes: the card names that cause and the way on.
++  const quoted = { executable: process.execPath, argv: ["X:\\work\\it's app", "x"] };
++  assert.match(commandText(quoted, "win32"), /\\\\work/u, "the JSON form still doubles the backslash");
++  const apostrophe = awaitSignatureFields({ root: "X:\\work\\it's app", proofPath: "scratch/design-approval-proof-0123456789abcdef.json", signCommand: quoted, platform: "win32" });
++  for (const shown of [apostrophe.poNow, apostrophe.signAndWaitPair]) {
++    assert.match(shown, /PROOF-WAIT-APOSTROPHE-PATH[\s\S]*folder name[\s\S]*apostrophe[\s\S]*rename or move the project folder[\s\S]*shell (opened )?in that folder/u);
++  }
++  assert.doesNotMatch(awaitSignatureFields({ root: "/home/u/it's app", proofPath: "scratch/design-approval-proof-0123456789abcdef.json", signCommand: "x", platform: "linux" }).signAndWaitPair, /PROOF-WAIT-APOSTROPHE-PATH/u);
++  assert.doesNotMatch(awaitSignatureFields({ root: "X:\\work\\demo app", proofPath: "scratch/design-approval-proof-0123456789abcdef.json", signCommand: "x", platform: "win32" }).signAndWaitPair, /PROOF-WAIT-APOSTROPHE-PATH/u);
+   assert.match(fields.afterSigning, /write the same poNow sentence, including its command lines, once more as the final text of the message, with no tool call after it/u, "AG6d: the final-text copy (C67 TS2) is the delivered half; the wait's own first output is a follow-up");
+   const out = waitForSignedProof({ root: "/p", proof: "scratch/acceptance-proof-0123456789abcdef.json", timeoutSeconds: 0, observe: () => ({ state: "absent" }) });
+   assert.equal(out.status, "awaiting-signature");
+diff --git a/plugins/pipeline-core/scripts/proof-wait.mjs b/plugins/pipeline-core/scripts/proof-wait.mjs
+index c8119f5a8..212304cb8 100644
+--- a/plugins/pipeline-core/scripts/proof-wait.mjs
++++ b/plugins/pipeline-core/scripts/proof-wait.mjs
+@@ -9,12 +9,12 @@
+ // C20 G20-30 (AC-108): the agent's own bounded wait for the PO's signature. A signing step names the exact proof path; after the PO
+ // runs the one signing command the agent runs this, and it returns as soon as that file exists as a well-formed signed proof, so the
+ // PO is never asked to "tell me when you have signed". Read-only: it observes one file, never verifies a signature (the import step
+-// does that), never prints the file. Every result carries `openForPo` (C66-TI T10): one summary line, this wait's own deadline in local time first, then (C67-TI2, read-only, no lock, at most 5) a pending push challenge and a presented unsigned design approval request from the State; an unreadable State keeps the one-deadline sentence. Prints one JSON `pipeline.signed-proof-wait.v1`. Exit 0: proof-present, or awaiting-signature (code PROOF-WAIT-TIMEOUT: the PO has not signed yet, `repair` carries the identical wait to run again). Exit 2: refused, with a
++// does that), never prints the file. Every result carries `openForPo` (C66-TI T10): one summary line, this wait's own deadline in local time first, then (C67-TI2, read-only, no lock, at most 5) a pending push challenge and a presented unsigned design approval request from the State; an unreadable State keeps the one-deadline sentence. Prints one JSON `pipeline.signed-proof-wait.v1`. Exit 0: proof-present, or awaiting-signature (code PROOF-WAIT-TIMEOUT: the PO has not signed yet; C75 D (R-4): polling ends after this one timeout, `repair` says in one sentence that the step waits for the signature and the next session or turn checks the proof itself with the inspect readback, and `signAndWaitPair` keeps the identical wait). Exit 2: refused, with a
+ // typed code (PROOF-WAIT-ARGS | PROOF-WAIT-ROOT | PROOF-WAIT-INVALID | PROOF-WAIT-STALE) and the one recovery in `repair`.
+ import { realpathSync, statSync } from "node:fs";
+ import { resolve } from "node:path";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+-import { commandText, isProofSubjectSha256, normalizeProofReference, signCommandForProof, PROOF_WAIT_DEFAULT_SECONDS, PROOF_WAIT_MAX_SECONDS, PROOF_WAIT_SCHEMA, waitForSignedProof } from "../lib/signed-proof-wait.mjs";
++import { commandText, isProofSubjectSha256, normalizeProofReference, signCommandForProof, PROOF_WAIT_DEFAULT_SECONDS, PROOF_WAIT_MAX_SECONDS, PROOF_WAIT_SCHEMA, waitForSignedProof, win32ApostropheNotice } from "../lib/signed-proof-wait.mjs";
+ 
+ function parse(argv) {
+   const flags = {};
+@@ -50,7 +50,7 @@ export function runProofWait(argv, out = (line) => process.stdout.write(line), d
+   const { notice = (line) => process.stderr.write(`${line}\n`), ...waitDeps } = deps;
+   try {
+     const sign = signCommandForProof(root, normalizeProofReference(parsed.flags.proof));
+-    if (sign !== null) notice(`proof-wait: the PO signs ${parsed.flags.proof} with this one command in their own terminal: ${commandText(sign)}`);
++    if (sign !== null) notice(`proof-wait: the PO signs ${parsed.flags.proof} with this one command in their own terminal: ${commandText(sign)}${win32ApostropheNotice([sign]) === null ? "" : ` (${win32ApostropheNotice([sign])})`}`);
+   } catch { /* an unusable reference is refused by the wait itself, with its own repair */ }
+   const result = waitForSignedProof({ root, proof: parsed.flags.proof, timeoutSeconds: parsed.flags.timeout, subjectSha256: parsed.flags.subject ?? null, ...waitDeps });
+   // C72 W3-E2 (B10): a timeout is no failure, the PO has not signed yet; only a real refusal (stale, invalid, bad arguments, bad root) exits 2.
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md b/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md
+index 0cf5d6bd5..f04624e28 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md
+@@ -13,10 +13,11 @@ so only the final text of a turn is reliably shown. That second copy is the only
+ permitted repeat. A runner without such a wake waits in the same turn. Waiting means the step's own
+ bounded `waitAction` (`proof-wait.mjs`), run silently: no status message and no
+ repeated request between waits, never a re-run of the driver; after a
+-`PROOF-WAIT-TIMEOUT` run the same wait again, for at most four windows in all
+-(about 38 minutes). If no proof is there after the last window, end the turn
+-with one line saying the step still waits for the signature; the PO tells you
+-once it is signed and you continue from the same readback. The waited time is labelled PO
++`PROOF-WAIT-TIMEOUT` polling ends after that one timeout: end the turn with one
++line saying the step waits for the PO's signature; the next session or turn
++checks the proof itself with the same inspect readback (no restart loop, no
++durable gate receipt). The signing card names until when its command can be
++signed, in local time first, then UTC. The waited time is labelled PO
+ wait (`waitClass: "po-wait"`), never active agent time. A new commit voids the
+ prepared approval.
+ 

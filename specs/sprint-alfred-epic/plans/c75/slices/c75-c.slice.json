@@ -1,0 +1,51 @@
+{
+  "id": "C75-C-OBSERVED-CRITIC-MODEL-AND-RUNNER-TRANSCRIPT-DISCOVERY",
+  "wave": "c75",
+  "slug": "c-observed-critic-model-and-runner-transcript-discovery",
+  "title": "C75 C (R-2, R-3, R-22): the observed model is read from the runner transcript into the Critic lineage with a drift warning, usage-ledger --run finds Antigravity transcripts, Codex sessions are classified",
+  "goal": "Report items R-2, R-3 and R-22 (specs/sprint-alfred-epic/plans/c75/intake.md, section I, and the paragraph 'PO tiles 2026-12-02 on section I').\n\nR-2: in an Antigravity greenfield 14 Critics ran on another model than the briefing declared; the lineage says `modelAssurance: declared-unobserved` and `usage-ledger --row` says the transcript records no model, although the Antigravity transcript carries a `model` per step. PO decision: read the observed model from the transcript into the Critic lineage (`observed`), and a drift between declared and observed model is a visible warning in the receipt and the status line, never a block. Find where the lineage/assurance is decided (lib/agy-native-goldfish.mjs `declared-unobserved`, lib/dispatch-record-write-core.mjs) and where usage-ledger reads the model (scripts/usage-ledger.mjs, lib/usage-ledger-core.mjs); verify the parser against a real-shaped Antigravity transcript fixture (build the fixture from the field names the existing Antigravity readers already use; never invent a shape the code has no reader for, and state the shape's source in the notes).\n\nR-3: `usage-ledger --run --runner antigravity` fails `antigravity-brain-not-listable` (scripts/runner-transcript-recovery.mjs), so forensics fall back to per-file rows. Build the discovery of the Antigravity transcript directory the run mode needs, with a typed answer when it truly cannot be listed.\n\nR-22: usage-ledger marks Codex sessions `unclassified`; classify them by role from what the Codex session records carry (same approach as the Claude classification). If the `final-test-suite.json` `fullVerify: not-run` wording comes from a file in your scope, make it name the separate verify proof; if not, name the producing file in the notes.\n\nRED first for each item.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-c",
+  "base": "5b06abdc7765e494e29e00dae040f7e66421097e",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier, design latitude: transcript discovery and parsing across three runners and a new observed field in the Critic lineage record",
+  "write": [
+    "plugins/pipeline-core/scripts/usage-ledger.mjs",
+    "plugins/pipeline-core/scripts/usage-ledger.test.mjs",
+    "plugins/pipeline-core/lib/usage-ledger-core.mjs",
+    "plugins/pipeline-core/scripts/runner-transcript-recovery.mjs",
+    "plugins/pipeline-core/scripts/runner-transcript-recovery.test.mjs",
+    "plugins/pipeline-core/lib/agy-native-goldfish.mjs",
+    "plugins/pipeline-core/lib/dispatch-record-write-core.mjs",
+    "plugins/pipeline-core/lib/dispatch-record.mjs",
+    "plugins/pipeline-core/scripts/dispatch-record-write.mjs",
+    "plugins/pipeline-core/scripts/dispatch-record-write.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c75/intake.md (read only: rows R-2, R-3, R-22 and the paragraph 'PO tiles 2026-12-02 on section I')",
+    "plugins/pipeline-core/skills/pipeline-start/references/transcript-forensics.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the C75 chain.",
+    "Other dispatches run at the same time in their own clones with disjoint write scopes; the Critic round and merge files belong to another dispatch.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> <file> --private-tmp --private-home` (an empty HOME: a test must never read this machine's real runner transcripts), one suite at a time.",
+    "Every production file stays at or below 1000 lines.",
+    "A suite whose case list grows needs its case-completion row; prefer adding assertions to existing cases, and report any new case id in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-c plugins/pipeline-core/scripts/usage-ledger.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-c plugins/pipeline-core/scripts/runner-transcript-recovery.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-c plugins/pipeline-core/scripts/dispatch-record-write.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never read a real runner transcript directory of this machine, in a test or otherwise; fixtures only.",
+    "A model drift never blocks a round or a close (PO decision): warning only."
+  ],
+  "stops": [
+    "The lineage writer of the Critic round is in a file outside `write`: deliver the parser and ledger parts, name the file, line and the field to set in the notes, and hand back outcome succeeded."
+  ],
+  "budgetRationale": "three related transcript readers and one lineage field",
+  "estimatedToolCalls": 130
+}

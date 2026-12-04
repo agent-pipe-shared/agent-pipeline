@@ -844,7 +844,12 @@ export function isReadOnlyGitSubcommand(subcommand, subargs) {
   // lane must refuse it (with the typed bootstrap recovery), and after readiness it follows the ordinary lifecycle gate.
   if (subcommand !== "config") return false;
   const isListMode = subargs.includes("--list") || subargs.includes("-l");
-  const isGetMode = subargs.length >= 2 && ["--get", "--get-all", "--get-regexp"].includes(subargs[0]);
+  // C75 GW-1 (greenfield 070_15): `git config --local --get user.name` was refused because the get flag had to come first. Scope and display flags
+  // that the pure-flag set below already admits may stand before it; every other argument is still judged by that same loop.
+  const leadingFlags = new Set(["--local", "--global", "--system", "--worktree", "--show-origin", "--show-scope", "--name-only", "--null", "-z"]);
+  let getAt = 0;
+  while (getAt < subargs.length && (leadingFlags.has(subargs[getAt]) || /^--type=[a-z-]+$/u.test(subargs[getAt]))) getAt += 1;
+  const isGetMode = subargs.length - getAt >= 2 && ["--get", "--get-all", "--get-regexp"].includes(subargs[getAt]);
   if (!isListMode && !isGetMode) return false;
   const pureFlags = new Set(["--list", "-l", "--get", "--get-all", "--get-regexp", "--show-origin",
     "--show-scope", "--name-only", "--null", "-z", "--local", "--global", "--system", "--worktree"]);

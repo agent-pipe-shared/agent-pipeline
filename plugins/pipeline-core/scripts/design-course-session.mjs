@@ -102,10 +102,17 @@ function verifySources(root, sources, candidate, runGit) {
   return verified;
 }
 
+// ADR-0085: the two readiness bootstrap scripts are retired (they answer DESIGN-COURSE-RETIRED before parsing). The readiness stage is the live review route: the briefing is prepared with
+// prepare-dispatch.mjs design-review, the read-only readiness-reviewer runs as a native child of the session's runner, and its result is recorded with design-review-receipt.mjs create.
+const LIVE_READINESS_ROUTE = Object.freeze({
+  prepare: "node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <root> --feature <id> --prd <prd> --spec <spec> [--previous <receipt>]",
+  reviewer: "pipeline-core:readiness-reviewer, read-only, as a native child of the session's runner",
+  receipt: "node <plugin-root>/scripts/design-review-receipt.mjs create --repo <root> --feature <id> --report <report> --prd <prd> --spec <spec> --out <receipt>",
+});
+
 export function buildDesignCourseProducerAction({
   root, pluginRoot, runner, stage, featureId, authoringDispatchId, profile = "feature",
-  candidate, sources, outputPrefix, readinessDispatchId, queueRevision = 0, receiptPath,
-  preparationPath, sessionId, descriptorSha256,
+  candidate, sources, outputPrefix,
 } = {}) {
   pluginRoot = canonicalPluginRoot(pluginRoot);
   if (!isAbsolute(root ?? "") || resolve(root) !== root || !isAbsolute(pluginRoot ?? "") || resolve(pluginRoot) !== pluginRoot) {
@@ -118,43 +125,24 @@ export function buildDesignCourseProducerAction({
   if (!exact(sources, SOURCES) || SOURCES.some((name) => !exact(sources[name], ["path", "sha256"])
     || !safeAdvisorPath(sources[name].path) || !SHA.test(sources[name].sha256 ?? ""))) fail("DESIGN-COURSE-SOURCES-CLOSED");
   if (new Set(SOURCES.map((name) => sources[name].path)).size !== SOURCES.length) fail("DESIGN-COURSE-SOURCES-CLOSED");
-  const producer = stage === "advisor" ? "design-advisory-coordinator.mjs"
-    : runner === "codex" ? "codex-design-readiness-bootstrap.mjs" : "runner-design-readiness-bootstrap.mjs";
-  const script = join(pluginRoot, "scripts", producer);
+  // No producer script runs the readiness review any more: a typed result names the live route instead of an action to run.
+  if (stage === "readiness") {
+    return { schema: "pipeline.design-course-readiness-route.v1", status: "readiness-route-live", runner, stage,
+      route: LIVE_READINESS_ROUTE, mutation: false, requiresConfirmation: false, implementationAuthority: false };
+  }
+  const script = join(pluginRoot, "scripts", "design-advisory-coordinator.mjs");
   const scriptInfo = lstatSync(script);
   if (!scriptInfo.isFile() || scriptInfo.isSymbolicLink() || realpathSync(script) !== script) fail("DESIGN-COURSE-PRODUCER-UNSAFE");
-  const argv = [];
-  if (stage === "advisor") {
-    argv.push("--runner", runner, "--repo-root", root, "--feature-id", featureId,
-      "--authoring-dispatch-id", authoringDispatchId, "--profile", profile,
-      "--expected-commit", candidate.commit, "--expected-tree", candidate.tree);
-    for (const name of SOURCES) argv.push(`--${name}`, `${sources[name].path}:${sources[name].sha256}`);
-    argv.push("--output-prefix", outputPrefix);
-  } else {
-    if (!ID.test(readinessDispatchId ?? "") || !safePackagePath(receiptPath)
-      || !safePackagePath(preparationPath) || !Number.isSafeInteger(queueRevision) || queueRevision < 0) {
-      fail("DESIGN-COURSE-READINESS-BINDING-REQUIRED");
-    }
-    argv.push(...(runner === "codex" ? [] : ["--runner", runner]), "--repo-root", root, "--dispatch-id", readinessDispatchId,
-      "--queue-revision", String(queueRevision), "--receipt", receiptPath);
-    for (const name of SOURCES) argv.push("--source", name, sources[name].path);
-    argv.push("--advisor-preparation", preparationPath);
-    if (runner === "codex") {
-      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/u.test(sessionId ?? "") || !SHA.test(descriptorSha256 ?? "")) {
-        fail("DESIGN-COURSE-CODEX-HOST-DESCRIPTOR-REQUIRED");
-      }
-      argv.push("--session-id", sessionId, "--expected-descriptor-sha256", descriptorSha256);
-    } else if (runner === "claude" || runner === "antigravity") {
-      // These producers select their real host route from committed runner policy.
-    }
-  }
+  const argv = ["--runner", runner, "--repo-root", root, "--feature-id", featureId,
+    "--authoring-dispatch-id", authoringDispatchId, "--profile", profile,
+    "--expected-commit", candidate.commit, "--expected-tree", candidate.tree];
+  for (const name of SOURCES) argv.push(`--${name}`, `${sources[name].path}:${sources[name].sha256}`);
+  argv.push("--output-prefix", outputPrefix);
   return { schema: "pipeline.design-course-producer-action.v1", runner, stage,
     pluginRoot, producer: script, executable: process.execPath, argv, cwd: root, shell: false,
     mutation: true, requiresConfirmation: true, implementationAuthority: false,
     expectedCandidate: candidate,
-    expected: stage === "advisor"
-      ? { statuses: ["answered", "unavailable-pending-final-approval"] }
-      : { statuses: ["DESIGN-READINESS-RECEIPT-PUBLISHED"], receiptPath, dispatchId: readinessDispatchId } };
+    expected: { statuses: ["answered", "unavailable-pending-final-approval"] } };
 }
 
 export function inspectDesignCourseSession(input, dependencies = {}) {
@@ -179,9 +167,10 @@ export function inspectDesignCourseSession(input, dependencies = {}) {
       action, implementationAuthority: false, approvalCountBeforeFinalPackage: 0 };
   }
   if (input.stage === "readiness") {
-    const action = buildDesignCourseProducerAction({ ...input, root, pluginRoot, candidate, sources });
-    return { schema: "pipeline.design-course-session.v1", status: "producer-ready", candidate, sources,
-      action, implementationAuthority: false, approvalCountBeforeFinalPackage: 0 };
+    // The readiness review is a native child, not a producer: the result names the live route and carries no action to execute.
+    const readiness = buildDesignCourseProducerAction({ ...input, root, pluginRoot, candidate, sources });
+    return { schema: "pipeline.design-course-session.v1", status: readiness.status, candidate, sources,
+      readiness, implementationAuthority: false, approvalCountBeforeFinalPackage: 0 };
   }
   return { schema: "pipeline.design-course-session.v1", status: "stage-required", candidate, sources,
     required: ["advisor", "readiness", "verified-v2-package", "final-po-review"],
@@ -310,14 +299,13 @@ function boundedProducerStderr(raw) {
 export function executeDesignCourseProducer(action, dependencies = {}) {
   const keys = ["schema", "runner", "stage", "pluginRoot", "producer", "executable", "argv", "cwd", "shell",
     "mutation", "requiresConfirmation", "expectedCandidate", "expected", "implementationAuthority"];
-  const expectedProducer = action?.stage === "advisor" ? "design-advisory-coordinator.mjs"
-    : action?.runner === "codex" ? "codex-design-readiness-bootstrap.mjs" : "runner-design-readiness-bootstrap.mjs";
+  // Only the Advisor stage has a producer: the readiness review is the live route of buildDesignCourseProducerAction, never an action to spawn.
   if (!exact(action, keys) || action.schema !== "pipeline.design-course-producer-action.v1" || action.requiresConfirmation !== true
     || action.mutation !== true || action.implementationAuthority !== false || action.shell !== false
-    || !RUNNERS.has(action.runner) || !["advisor", "readiness"].includes(action.stage)
+    || !RUNNERS.has(action.runner) || action.stage !== "advisor"
     || action.executable !== process.execPath || !Array.isArray(action.argv) || action.argv.some((value) => typeof value !== "string")
     || typeof action.cwd !== "string" || !isAbsolute(action.pluginRoot ?? "")
-    || action.producer !== join(action.pluginRoot, "scripts", expectedProducer)) {
+    || action.producer !== join(action.pluginRoot, "scripts", "design-advisory-coordinator.mjs")) {
     fail("DESIGN-COURSE-ACTION-INVALID");
   }
   canonicalPluginRoot(action.pluginRoot);
@@ -358,12 +346,7 @@ export function executeDesignCourseProducer(action, dependencies = {}) {
     }
     outcome = "advisor-unavailable-no-child";
   }
-  if (action.stage === "readiness" && child.status === 0 && !child.error && child.signal == null && producerResult.ok === true
-    && producerResult.code === (action.runner === "codex" ? "CODEX-READINESS-RECEIPT-PUBLISHED" : "DESIGN-READINESS-RECEIPT-PUBLISHED")
-    && producerResult.runner === action.runner && producerResult.candidate?.commit === before.commit
-    && producerResult.candidate?.tree === before.tree && producerResult.path === action.expected.receiptPath
-    && producerResult.dispatchId === action.expected.dispatchId) outcome = "readiness-published";
-  const expectedOutcomes = action.stage === "advisor" ? ["advisor-answered", "advisor-unavailable-no-child"] : ["readiness-published"];
+  const expectedOutcomes = ["advisor-answered", "advisor-unavailable-no-child"];
   return { schema: "pipeline.design-course-producer-result.v1", runner: action.runner, stage: action.stage,
     status: expectedOutcomes.includes(outcome) ? outcome : "producer-failed",
     exitCode: child.status ?? null, signal: child.signal ?? null, errorCode: child.error?.code ?? null,

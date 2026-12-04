@@ -150,6 +150,13 @@ test("C73 S5c (2): every unavailable answer without a fallback names the rerun c
       assert.equal(degraded.status, "degraded", code);
       assert.match(degraded.evidenceNote, /UNAVAILABLE, never passed/u, `${code}: the note is named when the fallback is declared too`);
     }
+    // C75 L1 (R-11): an unused fallback names what was given, what it means and both repairs (drop the fallback, or require the browser class).
+    const unused = preflightBrowserEvidence({ rootDir: cases[0][1], requiredEvidence: "static", fallbackEvidence: "offline-behaviour" });
+    assert.equal(unused.code, "BEP-FALLBACK-UNUSED");
+    assert.match(unused.detail, /--fallback-evidence offline-behaviour was given with --required-evidence static/u);
+    assert.match(unused.detail, /replaces only a browser-e2e run/u);
+    assert.match(unused.detail, /drop --fallback-evidence/u);
+    assert.match(unused.detail, /--required-evidence browser-e2e/u);
   } finally { for (const [, root] of cases) rmSync(root, { recursive: true, force: true }); }
 });
 

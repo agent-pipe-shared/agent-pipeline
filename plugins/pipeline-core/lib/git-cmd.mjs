@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: SUL-1.0
 
-import { GIT_WORD_AT_EXECUTABLE_BOUNDARY_RE, GIT_WORD_RE, READING_POSIX, READING_POWERSHELL, READING_WINDOWS_PATH, hasQuotedGitWordBeforePushWord, normalizeGlobalGitExeOptions, normalizeGlobalGitOptions, readAnsiCQuoted, readDoubleQuoted, readSingleQuoted, scanShell } from "./git-cmd-core.mjs";
+import { GIT_WORD_AT_EXECUTABLE_BOUNDARY_RE, GIT_WORD_RE, READING_POSIX, READING_POWERSHELL, READING_WINDOWS_PATH, hasQuotedGitWordBeforePushWord, normalizeGlobalGitExeOptions, normalizeGlobalGitOptions, provenNonPushMarkerCandidate as provenNonPushMarkerCandidateWith, readAnsiCQuoted, readDoubleQuoted, readSingleQuoted, scanShell } from "./git-cmd-core.mjs";
 
 export { decodeBashAnsiCEscape, normalizeGlobalGitOptions, refMatchesPattern, scanShell, stripQuotedSegments, tokenizeArgv } from "./git-cmd-core.mjs";
 
@@ -732,11 +732,14 @@ function innerCommandIsPush(cmd, depth) {
  *      marker rule; their shapes are all markers.
  *
  * ACCEPTED FALSE POSITIVES (the cost of option B, pinned by tests on purpose; fixing one by exempting an expansion
- * reopens the bypass class and needs a new PO decision, not a test edit): `git commit -m "$(date)"` and
- * `git diff $(git merge-base HEAD main)` (a `$`), any commit message with an escaped quote (`git commit -m "say \"hi\""`,
- * decision S -- use single quotes in commit messages), a `{`, `(` or `)` anywhere in a command that mentions git
- * (`git commit -m '{"a":1}'`, a here-document commit message whose body holds a parenthesis), a `-c` after a shell word
+ * reopens the bypass class and needs a new PO decision, not a test edit): `git diff $(git merge-base HEAD main)` (an UNQUOTED `$`),
+ * any commit message with an escaped quote (`git commit -m "say \"hi\""`,
+ * decision S -- use single quotes in commit messages), a `{`, `(` or `)` anywhere in an UNPROVEN command that mentions git
+ * (a here-document commit message whose body holds a parenthesis), a `-c` after a shell word
  * (`bash -lc 'git status'`), a data here-document in a unit that also names a shell word (`git add -- node <<EOF`).
+ * C75 E1 (T-PUSHB, PO tile 2026-12-02) lifts the marker reason for a command that `provenNonPushMarkerCandidate` proves to be ONE plain
+ * `git <commit|add|grep|log|show|diff|status|rev-parse|rev-list|cat-file|ls-tree|diff-tree>` call whose markers sit in quotes as data
+ * (`git commit -m "$(date)"`, `git commit -m '{"a":1}'`, a quoted message that names push): it is no candidate. Nothing else changes.
  *
  * M6A lifts the marker reason only for the exact direct literal object reader
  * and complete ordinary single-quoted rg pattern/regexp operands proven above.
@@ -789,6 +792,16 @@ export function commandIsGitPush(cmd) {
   return commandIsGitPushAt(cmd, 0);
 }
 
+/**
+ * True when `text` is provably ONE plain non-push git command (`git commit -m "..."`, `git grep ...`, `git log ...`, ...) whose marker characters are all inert data (git-cmd-core.mjs,
+ * `provenNonPushMarkerCandidate`; guard-push re-exports it). C75 E1 (T-PUSHB, PO tile 2026-12-02): the marker rule of `commandIsGitPush` lifts its candidate verdict for exactly these commands, so
+ * `git commit -m "$(date)"` and a message that merely names push are no push for every caller (guard-push, the Codex and Antigravity prefilters, the override planner). Only the marker
+ * rule is lifted: the alias, pipe-into-shell, runner here-document, `env -S` and `classifyPush` rules below still run on the same text.
+ */
+export function provenNonPushMarkerCandidate(text) {
+  return provenNonPushMarkerCandidateWith(text, commandIsGitPush);
+}
+
 // C72 W2-G1 (C52): two ways to run a push that no `git push` word at the executable position names. (1) A git alias defined on the command line: `git -c alias.x='!git push origin main' x`
 // runs the alias value as a shell line, `git -c alias.p=push p origin main` as a git command; the same alias can be passed as `-calias.x=...`, `--config-env=alias.x=VAR` or the
 // GIT_CONFIG_KEY_n / GIT_CONFIG_PARAMETERS environment. (2) Text piped into a shell (`git log --format=%H | sh`, `printf 'git push origin main' | sh`): the shell runs whatever the text
@@ -811,7 +824,8 @@ function pipesIntoShell(cmd) {
 function commandIsGitPushAt(cmd, depth) {
   if (typeof cmd !== "string" || cmd === "") return false;
   if (hasGitWord(cmd) && (definesGitAlias(cmd) || pipesIntoShell(cmd))) return true;
-  if (hasGitWord(cmd) && hasFailClosedMarker(cmd) && !literalReadMarkersAreData(cmd)) return true;
+  // C75 E1 T-PUSHB: a command the proof admits is no candidate on the marker rule's account. A backslash anywhere keeps decision S (pinned): guard-push proves those shapes in its own second stage.
+  if (hasGitWord(cmd) && hasFailClosedMarker(cmd) && !literalReadMarkersAreData(cmd) && (cmd.includes("\\") || !provenNonPushMarkerCandidate(cmd))) return true;
   // Decision AF: a here-document fed to a command runner is a program the runner executes, so it is treated like one fed to a
   // shell. The git word it needs is read more loosely than the marker rule's (see `hasRunnerGitWord`): `ed` runs `!git push`.
   if (hasRunnerHeredocReceiver(cmd) && hasRunnerGitWord(cmd)) return true;

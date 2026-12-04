@@ -85,3 +85,40 @@ Decided by the PO in a tile on 2026-11-29 on the build design
 4. **The agent sees only the refusal.** On a refused call, only the refusing guard's stderr goes
    to the agent. Warnings (exit 1) of guards that ran before it go to the opt-in authority trace.
    On an admitted call, warnings are emitted as today.
+
+## Addendum 2026-12-02: onboarding readiness as a receipt fact (C75 tile T-LAT)
+
+Decided by the PO in tile T-LAT on 2026-12-01 (`specs/sprint-alfred-epic/plans/c75/intake.md`,
+register entry in `docs/state.md`). Context: C74 W6 measured that lazy imports gain nothing on the
+Read and Bash hooks; the remaining per-call cost of a non-diagnostic Bash call is the full
+`inspectProjectOnboardingV3` that the lifecycle gate runs through `requireProjectOnboardingReady`
+(intent `session`) on every call. Read, Grep and Glob never reach that inspect.
+
+1. **A fourth fact.** Decision 3's closed fact table gains `onboarding-readiness`: the `ready`
+   result of the session-intent inspect for one root and one runner. Only a `ready` result whose
+   shape the ready gate accepts is recorded; any other status, an invalid shape or an inspect that
+   throws is never recorded, exactly as a refusal is never recorded today.
+2. **What it binds.** The entry binds the plugin version, the root, the git common directory, the
+   runner, HEAD, and every file the inspect reads for its verdict, each by the identity of
+   Decision 3 (path, file id, ctime, and for content size and mtime): the onboarding source
+   (`pipeline.user.yaml`), the calibration file, the pipeline state file, the configured handover
+   file, the project authority files, the private onboarding history and checkpoints, and the
+   onboarding consent marker (bound as present or absent). A file the inspect reads that is absent
+   is bound as absent. Any mismatch, an unreadable or expired entry falls back to the full inspect.
+3. **A short lifetime.** An `onboarding-readiness` entry lives at most 15 minutes, not 4 hours
+   (PO tile 2026-12-02 "T-LAT receipt lifetime: 15 minutes"; this addendum first said 5).
+   Inputs the identity binding cannot see (git configuration, a runner's App-Server or permission
+   readback, a host-init receipt outside the bound set) are covered only by this lifetime.
+4. **The accepted change in what the gate refuses.** Within that lifetime the gate may admit a call
+   that a fresh inspect would refuse, when the change lies in an input the binding does not cover.
+   The PO accepted this bounded window for the latency gain. Every other check the gate runs after
+   readiness (the architecture adoption and fitness verdicts, the grammar, every other guard) runs
+   on every call as today; only the inspect is skipped.
+5. **No side effect is lost.** The session-intent inspect clears the onboarding consent marker on a
+   `ready` result. The marker is a bound input, so a present marker never matches an entry and the
+   full inspect runs and clears it.
+6. **Measured before it lands.** The gain is measured with `scripts/hook-bench.mjs` on Linux and on
+   Windows before and after the change; the receipt for this fact lands only with a measured gain.
+   Tests prove: each bound input change forces the full inspect; an expired, unreadable or foreign
+   entry forces it; a refusal is never recorded; an agent write to the receipt is refused
+   (addendum item 3 above).

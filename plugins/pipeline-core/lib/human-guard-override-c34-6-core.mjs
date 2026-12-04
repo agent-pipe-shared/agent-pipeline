@@ -451,7 +451,7 @@ export function prepareHumanGuardOverrideForSignature({
     operatorCommandCount: 1,
     proofPath,
     // G20-30: the agent's own bounded wait on that one proof file (the PO reports nothing back); only when a proof path exists.
-    ...(proofPath === null ? {} : awaitSignatureFields({ root: planned.root, proofPath })),
+    ...(proofPath === null ? {} : awaitSignatureFields({ root: planned.root, proofPath, expiresAt: planned.expiresAt })),
     authorizeBySignatureCommand: proofPath === null ? null : {
       executable: process.execPath,
       argv: [

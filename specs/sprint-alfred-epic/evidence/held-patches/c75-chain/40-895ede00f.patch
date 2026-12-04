@@ -1,0 +1,58 @@
+diff --git a/harness/scripts/generate-agent-obligations.mjs b/harness/scripts/generate-agent-obligations.mjs
+index bd0922ec74def55fdcc604e2d1e58878c1d6cf99..7a49d481f88b4d470cede669abda0bf708b5bcdf 100644
+--- a/harness/scripts/generate-agent-obligations.mjs
++++ b/harness/scripts/generate-agent-obligations.mjs
+@@ -142,7 +142,7 @@ const SCRIPT_SYNOPSES = Object.freeze([
+   "prepare-dispatch.mjs goldfish --root <root> --package <package.json> [--out scratch/<briefing>.md] | critic-round prepare --root <root> --spec <path> --base <ref> --candidate <full commit id> --model-id <id> --effort <effort> | critic-round close --root <root> --folder <folder>",
+   "dispatch-briefing.mjs build --package <package.json> [--out scratch/<briefing>.md] [--root <directory>]",
+   "wait-host-commit.mjs --root <project-root> --dispatch <dispatch id> --after <ISO time of the launch> [--timeout-seconds <1..170>]",
+-  "slice-queue.mjs <verb> [<id>] --queue <path> [--root <dir>] [--session <id>] [--limit <n>] [--reason <why>] [--how <how>]; verbs: validate next wave add defer hold depend cancel pause reap finish report progress requalify",
++  "slice-queue.mjs <verb> [<id>] --queue <path> [--root <dir>] [--session <id>] [--limit <n>] [--reason <why>] [--how <how>]; verbs: validate next wave add defer hold depend cancel pause reap finish report progress requalify approve-serial-depth",
+   "land-wave.mjs plan|apply --root <repo> (--wave <manifest file> | --dispatch <id> [--dispatch <id>...], 1..50 ids in landing order) [--expect-sha256 <waveSha256 that plan printed>, required for apply]",
+   "agy-native-integrate.mjs plan|apply --root <root> --branch <subagent-...> --allowed-path <p>... [--expect-sha256 <planSha256>, required for apply]",
+   "dispatch-record-write.mjs --root <path> (--request | --attested-request | --critic-addendum) <repo-relative-json>",
+diff --git a/plugins/pipeline-core/docs/push-release-flow.md b/plugins/pipeline-core/docs/push-release-flow.md
+index d9cd728a7fdfc145cd96ceb1fce3f965c016379d..9878f47b8dfd3c273be27190e2c742c9a6d44168 100644
+--- a/plugins/pipeline-core/docs/push-release-flow.md
++++ b/plugins/pipeline-core/docs/push-release-flow.md
+@@ -651,6 +651,14 @@ ask the PO one question with context before any further attempt
+ (`plugins/pipeline-core/skills/pipeline-start/references/push-approval.md`,
+ "Git transport credentials are not the PO approval proof").
+ 
++**A recorded SSH key is named in the Layer-5 command (R-20).** When `push-init` recorded `--transport-kind ssh-key
++--transport-reference <key file>` for the remote, the push line it prints is the one exact form `git -c
++core.sshCommand="ssh -i <recorded key path> -o IdentitiesOnly=yes" push <remote> <source>:refs/heads/<branch>`;
++hand it over unchanged. The push guard admits the identity only when it equals the recorded one (any other identity, an
++unrecorded one or an extra override keeps the refusal, with a `GUARD-PUSH-SSH-IDENTITY-*` code and its repair), and the
++push is still judged by the same approval and gates as the plain form. The identity is a transport choice, not the
++approval proof.
++
+ **The push command's refspec must be the full `<source>:refs/heads/<branch>`
+ form**, matching what `approve-push` already recorded via its own
+ `--destination refs/heads/<branch>`. A bare branch name (`git push origin
+diff --git a/plugins/pipeline-core/templates/prompts/agent-obligations.md b/plugins/pipeline-core/templates/prompts/agent-obligations.md
+index 282de42b1eaec313374179e2a3c8b553b9c71345..5fce88457b0c48cab9e2c2dad20e43a76edff4d9 100644
+--- a/plugins/pipeline-core/templates/prompts/agent-obligations.md
++++ b/plugins/pipeline-core/templates/prompts/agent-obligations.md
+@@ -302,7 +302,7 @@ The argv shape and the required flags of the scripts used most. `--help` of the
+ - `node <plugin-root>/scripts/prepare-dispatch.mjs goldfish --root <root> --package <package.json> [--out scratch/<briefing>.md] | critic-round prepare --root <root> --spec <path> --base <ref> --candidate <full commit id> --model-id <id> --effort <effort> | critic-round close --root <root> --folder <folder>`
+ - `node <plugin-root>/scripts/dispatch-briefing.mjs build --package <package.json> [--out scratch/<briefing>.md] [--root <directory>]`
+ - `node <plugin-root>/scripts/wait-host-commit.mjs --root <project-root> --dispatch <dispatch id> --after <ISO time of the launch> [--timeout-seconds <1..170>]`
+-- `node <plugin-root>/scripts/slice-queue.mjs <verb> [<id>] --queue <path> [--root <dir>] [--session <id>] [--limit <n>] [--reason <why>] [--how <how>]; verbs: validate next wave add defer hold depend cancel pause reap finish report progress requalify`
++- `node <plugin-root>/scripts/slice-queue.mjs <verb> [<id>] --queue <path> [--root <dir>] [--session <id>] [--limit <n>] [--reason <why>] [--how <how>]; verbs: validate next wave add defer hold depend cancel pause reap finish report progress requalify approve-serial-depth`
+ - `node <plugin-root>/scripts/land-wave.mjs plan|apply --root <repo> (--wave <manifest file> | --dispatch <id> [--dispatch <id>...], 1..50 ids in landing order) [--expect-sha256 <waveSha256 that plan printed>, required for apply]`
+ - `node <plugin-root>/scripts/agy-native-integrate.mjs plan|apply --root <root> --branch <subagent-...> --allowed-path <p>... [--expect-sha256 <planSha256>, required for apply]`
+ - `node <plugin-root>/scripts/dispatch-record-write.mjs --root <path> (--request | --attested-request | --critic-addendum) <repo-relative-json>`
+diff --git a/templates/prompts/agent-obligations.md b/templates/prompts/agent-obligations.md
+index 282de42b1eaec313374179e2a3c8b553b9c71345..5fce88457b0c48cab9e2c2dad20e43a76edff4d9 100644
+--- a/templates/prompts/agent-obligations.md
++++ b/templates/prompts/agent-obligations.md
+@@ -302,7 +302,7 @@ The argv shape and the required flags of the scripts used most. `--help` of the
+ - `node <plugin-root>/scripts/prepare-dispatch.mjs goldfish --root <root> --package <package.json> [--out scratch/<briefing>.md] | critic-round prepare --root <root> --spec <path> --base <ref> --candidate <full commit id> --model-id <id> --effort <effort> | critic-round close --root <root> --folder <folder>`
+ - `node <plugin-root>/scripts/dispatch-briefing.mjs build --package <package.json> [--out scratch/<briefing>.md] [--root <directory>]`
+ - `node <plugin-root>/scripts/wait-host-commit.mjs --root <project-root> --dispatch <dispatch id> --after <ISO time of the launch> [--timeout-seconds <1..170>]`
+-- `node <plugin-root>/scripts/slice-queue.mjs <verb> [<id>] --queue <path> [--root <dir>] [--session <id>] [--limit <n>] [--reason <why>] [--how <how>]; verbs: validate next wave add defer hold depend cancel pause reap finish report progress requalify`
++- `node <plugin-root>/scripts/slice-queue.mjs <verb> [<id>] --queue <path> [--root <dir>] [--session <id>] [--limit <n>] [--reason <why>] [--how <how>]; verbs: validate next wave add defer hold depend cancel pause reap finish report progress requalify approve-serial-depth`
+ - `node <plugin-root>/scripts/land-wave.mjs plan|apply --root <repo> (--wave <manifest file> | --dispatch <id> [--dispatch <id>...], 1..50 ids in landing order) [--expect-sha256 <waveSha256 that plan printed>, required for apply]`
+ - `node <plugin-root>/scripts/agy-native-integrate.mjs plan|apply --root <root> --branch <subagent-...> --allowed-path <p>... [--expect-sha256 <planSha256>, required for apply]`
+ - `node <plugin-root>/scripts/dispatch-record-write.mjs --root <path> (--request | --attested-request | --critic-addendum) <repo-relative-json>`

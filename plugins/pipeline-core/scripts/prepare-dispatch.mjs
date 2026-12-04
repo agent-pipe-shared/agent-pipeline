@@ -850,7 +850,8 @@ export function parsePrepareDispatchArgv(argv) {
   if (!["goldfish", "wave", "critic", "critic-round", "critic-fill", "critic-pointer", "design-review", "reader-review"].includes(verb)) return { error: `the verbs are goldfish, wave, critic, critic-round, critic-fill, critic-pointer, design-review and reader-review; got ${JSON.stringify(verb ?? null)}` };
   // C70-K: `critic-round` takes its sub-verb as the second word; its flag table and its critic-style flags are the sub-verb's.
   const round = verb === "critic-round" ? argv[1] : null;
-  if (verb === "critic-round" && !["prepare", "close"].includes(round)) return { error: `critic-round takes prepare or close; got ${JSON.stringify(round ?? null)}` };
+  // C75 GW-15 (greenfield 070_15, Antigravity): `critic-round --help` and `critic-round --print-template` were refused with no next form; name them.
+  if (verb === "critic-round" && !["prepare", "close"].includes(round)) return { error: `critic-round takes prepare or close as its second word; got ${JSON.stringify(round ?? null)}${typeof round === "string" && round.startsWith("-") ? `; the skeletons: prepare-dispatch.mjs critic-round prepare --print-template and prepare-dispatch.mjs critic-round close --print-template; every verb and flag: prepare-dispatch.mjs --help` : ""}` };
   const flagKey = round === null ? verb : `${verb} ${round}`;
   const criticFlags = verb === "critic" || flagKey === "critic-round prepare";
   const split = argv.indexOf("--");

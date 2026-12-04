@@ -8579,15 +8579,24 @@ test("TPSHELL-OPAQUEMENTION: a mere mention is admitted, running a protected sui
       // The round-L case itself: prose written to an unprotected scratch note happens to name
       // the protected suite. The write target is scratch/note.txt, not the protected path.
       `node -e "require('fs').writeFileSync('scratch/note.txt','mentions ${TPSHELL_TARGET}')"`,
-      `python3 -c "open('scratch/note.txt','w').write('mentions ${TPSHELL_TARGET}')"`,
-      // Reading a protected suite through python's open() (no write-capable mode) stays admitted.
-      `python3 -c "open('${TPSHELL_TARGET}').read()"`,
       // Running a protected suite via git rebase --exec carries no eval flag -- it is a run, not
       // a write, exactly like the already-admitted `node --test <suite>` shape TPSHELL-1 pins.
       `git rebase --exec "node --test ${TPSHELL_TARGET}" main`,
     ]) {
       const result = tpShellRun(path, command);
       assert.equal(result.exitCode, 0, `refused a mention/run command: ${command} -- ${result.stderr}`);
+    }
+    // C75 E1 T-PY (restated in place, QG-04: the PO tile of 2026-12-02 makes an inline interpreter program a refusal in a READY session; these two python3 -c spellings were admitted here before, as a
+    // write to an unprotected scratch note that merely mentions the suite and as a read of it): they now stop on the inline-program code, not on the protected-path code, and name the scratch-file route.
+    for (const command of [
+      `python3 -c "open('scratch/note.txt','w').write('mentions ${TPSHELL_TARGET}')"`,
+      `python3 -c "open('${TPSHELL_TARGET}').read()"`,
+    ]) {
+      const result = tpShellRun(path, command);
+      assert.equal(result.exitCode, 2, `T-PY: an inline python program is refused: ${command}`);
+      assert.match(result.stderr, /GUARD-INLINE-PROGRAM-OPAQUE/u, command);
+      assert.doesNotMatch(result.stderr, new RegExp(TESTPATH_SHELL_DENIAL_CODE, "u"), command);
+      assert.match(result.stderr, /run that file/u, command);
     }
     // A realistic bypass attempt this lane genuinely cannot follow: the protected path is
     // assigned to a variable before the write call, so it is never itself a recognised call's
@@ -14370,5 +14379,165 @@ test("C72-G2 C10: a PowerShell && is named with its PowerShell spelling, and a g
   for (const same of ["rg -n x /d/Dev/proj/a.md", "rg -n x file.md 2>/dev/null", "rg -n x a/d/b.md", "cat /dev/null", "rg -n /d file.md"]) {
     assert.equal(win32QuotedDrivePathCommand(same, "linux"), same, `${same}: a POSIX platform is never rewritten`);
     if (same !== "rg -n x /d/Dev/proj/a.md") assert.equal(win32QuotedDrivePathCommand(same, "win32"), same, `${same}: not a git-bash drive path`);
+  }
+});
+
+// C75 AE (Claude 070_15 V12, PO tiles 2026-12-03; AC-264 is the closest existing accepted criterion): reads outside the project root follow ONE rule. The rule is the one the passive read policy states
+// (D96): an ordinary, existing, exact host-visible file is readable; a credential, a system path, a glob-character name or a file that does not exist is not -- for every shell reader AND the native Read tool.
+// Every refusal names only routes the guard admits for that very target.
+const AE_SHELL_READERS = (target) => [`sed -n 1,2p ${target}`, `sed 1,2p ${target}`, `rg -n needle ${target}`, `grep -n needle ${target}`, `cat ${target}`, `head -n 2 ${target}`, `tail -n 2 ${target}`, `wc -l ${target}`];
+
+function aeFixture() {
+  const project = qp4Fixture();
+  const outside = qp4Fixture();
+  mkdirSync(join(outside, "docs", "we[ird]"), { recursive: true });
+  mkdirSync(join(outside, ".claude", "projects", "p"), { recursive: true });
+  writeFileSync(join(outside, "docs", "note.md"), "needle one\nneedle two\n");
+  writeFileSync(join(outside, "docs", "we[ird]", "x.md"), "needle\n");
+  writeFileSync(join(outside, ".claude", "projects", "p", "s.jsonl"), "needle\n");
+  return { project, outside };
+}
+
+// A READY session: the lifecycle tail admits what it is not asked to refuse, so a read the read lanes do not label is ADMITTED here, exactly as in a live session (the not-ready default of qp4Verdict would refuse it for another reason).
+function aeVerdict(input, project) {
+  const result = evaluateLifecycleReadyGuard(input, { projectDir: project, requireProjectOnboardingReadyFn: () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }) });
+  return { exitCode: result.exitCode, text: String(result.stderr ?? "") };
+}
+
+function aeDecisions(target, project) {
+  const decide = (input) => aeVerdict(input, project);
+  const shell = AE_SHELL_READERS(target).map((command) => ({ label: command.replaceAll(target, "<target>"), ...decide(bash(command)) }));
+  const native = [
+    { label: "Read", ...decide({ tool_name: "Read", tool_input: { file_path: target } }) },
+    { label: "Grep", ...decide({ tool_name: "Grep", tool_input: { path: target, pattern: "needle" } }) },
+  ];
+  return [...shell, ...native];
+}
+
+test("C75-AE V12 sed, rg, grep, cat, head, tail, wc and the native Read and Grep tools take ONE decision on the same outside or glob-character target", () => {
+  const { project, outside } = aeFixture();
+  try {
+    qp4WithoutAppDataRoots(() => {
+      const classes = [
+        ["an ordinary outside file", qp4Fwd(join(outside, "docs", "note.md")), 0],
+        ["a runner-transcript-shaped outside file that holds no credential", qp4Fwd(join(outside, ".claude", "projects", "p", "s.jsonl")), 0],
+        ["an outside credential-named file", qp4Fwd(join(outside, "vault", "id_rsa")), 2],
+        ["an outside name that holds a glob character", qp4Fwd(join(outside, "docs", "we[ird]", "x.md")), 2],
+        ["an outside file that does not exist", qp4Fwd(join(outside, "docs", "gone.md")), 2],
+        ["the home credential store", "~/.ssh/id_rsa", 2],
+        ["a system file", "/etc/shadow", 2],
+        ["an in-root glob over a credential name", "vault/id_*", 2],
+      ];
+      for (const [name, target, expected] of classes) {
+        for (const decision of aeDecisions(target, project)) {
+          assert.equal(decision.exitCode, expected, `${name}: ${decision.label} exits ${decision.exitCode}, the one decision is ${expected}\n${decision.text.slice(0, 300)}`);
+        }
+      }
+      // The in-place form of sed is a WRITE: it keeps the write lanes and is never labelled as a read (no GUARD-READ- code), glob operand or not.
+      for (const command of ["sed -i s/a/b/ scratch/*.md", "sed -i.bak s/a/b/ scratch/*.md", "sed --in-place s/a/b/ scratch/*.md"]) {
+        assert.doesNotMatch(aeVerdict(bash(command), project).text, /GUARD-READ-/u, command);
+      }
+    });
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test("C75-AE V12 an outside-read refusal names the native Read tool only when that tool admits the very same target", () => {
+  const { project, outside } = aeFixture();
+  try {
+    qp4WithoutAppDataRoots(() => {
+      const refusedTargets = [
+        qp4Fwd(join(outside, "vault", "id_rsa")), qp4Fwd(join(outside, "docs", "we[ird]", "x.md")), qp4Fwd(join(outside, "docs", "gone.md")), "~/.ssh/id_rsa", "/etc/hostname",
+      ];
+      for (const target of refusedTargets) {
+        const readTool = aeVerdict({ tool_name: "Read", tool_input: { file_path: target } }, project);
+        for (const command of [`cat ${target}`, `rg -n needle ${target}`, `sed -n 1,2p ${target}`]) {
+          const refusal = aeVerdict(bash(command), project);
+          assert.equal(refusal.exitCode, 2, command);
+          // The route the text names must be a route the guard admits for this target: the native Read tool is named only when it exits 0 for it.
+          if (/native Read tool/u.test(refusal.text)) assert.equal(readTool.exitCode, 0, `${command} names the native Read tool, which refuses the same target:\n${refusal.text}`);
+          assert.equal(readTool.exitCode, 2, `${target}: the Read tool refuses it too`);
+        }
+      }
+      // The scope refusal still names the route that IS admitted: a read inside the project root.
+      const refusal = aeVerdict(bash(`cat ${qp4Fwd(join(outside, "docs", "gone.md"))}`), project);
+      assert.match(refusal.text, /inside the project root/u, refusal.text);
+    });
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test("C75-AE V12 a spelling fault on an ordinary outside file is a spelling refusal, never a scope refusal, and the transcript hint is printed only for a transcript that is really refused", () => {
+  const { project, outside } = aeFixture();
+  try {
+    qp4WithoutAppDataRoots(() => {
+      for (const target of [qp4Fwd(join(outside, "docs", "note.md")), qp4Fwd(join(outside, ".claude", "projects", "p", "s.jsonl"))]) {
+        assert.equal(aeVerdict(bash(`rg -n needle ${target}`), project).exitCode, 0, "the same file is admitted without the unsupported flag");
+        const refusal = aeVerdict(bash(`rg -n --column needle ${target}`), project);
+        assert.equal(refusal.exitCode, 2);
+        assert.match(refusal.text, QP4_UNSUPPORTED, refusal.text);
+        assert.doesNotMatch(refusal.text, QP4_SCOPE, "the flag is the fault, not the path");
+        assert.doesNotMatch(refusal.text, /stays refused/u, "a transcript the policy admits is not described as refused");
+        assert.match(refusal.text, /--column/u, "the one faulty flag is named");
+      }
+      // A transcript path that really is refused (it does not exist, so nothing can be read) keeps the scope code and the transcript-recovery route, and does not offer the Read tool.
+      const missing = qp4Fwd(join(outside, ".claude", "projects", "p", "gone.jsonl"));
+      const refused = aeVerdict(bash(`rg --column needle ${missing}`), project);
+      assert.equal(refused.exitCode, 2);
+      assert.doesNotMatch(refused.text, /native Read tool/u, refused.text);
+    });
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test("C75-AE V12 the native Read refusal of an exact outside file names the real cause and does not tell the caller to do what it just did", () => {
+  const { project, outside } = aeFixture();
+  try {
+    qp4WithoutAppDataRoots(() => {
+      const glob = aeVerdict({ tool_name: "Read", tool_input: { file_path: join(outside, "docs", "we[ird]", "x.md") } }, project);
+      assert.equal(glob.exitCode, 2);
+      assert.match(glob.text, /GUARD-READ-TARGET/u);
+      assert.match(glob.text, /glob character/u, glob.text);
+      assert.doesNotMatch(glob.text, /use the Read tool with file_path set to that file/u, "the call already was one exact file; the text must not repeat it as the route");
+      // A missing outside file keeps its generic text on purpose: pins/read-blocks-and-misleading-denial-texts-across-runners.test.mjs (P3, outside this write scope) keeps absence wording for the
+      // dedicated GUARD-READ-TARGET-MISSING code of a missing in-root path, and keeps the code GUARD-READ-TARGET for a missing outside Read.
+      const missing = aeVerdict({ tool_name: "Read", tool_input: { file_path: join(outside, "docs", "gone.md") } }, project);
+      assert.equal(missing.exitCode, 2);
+      assert.match(missing.text, /GUARD-READ-TARGET:/u, missing.text);
+    });
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test("C75-AE the cross-repository refusal names scratch/ in the repository as the place for temporary files, on the Write lane and the shell lane", () => {
+  const { project, outside } = aeFixture();
+  try {
+    qp4WithoutAppDataRoots(() => {
+      // A runner-provided scratchpad lies outside the repository; the shape is an absolute temp path of the runner.
+      const scratchpad = join(outside, "claude-1000", "-proj", "session", "scratchpad", "notes.md");
+      for (const input of [
+        { tool_name: "Write", tool_input: { file_path: scratchpad, content: "x" } },
+        bash(`echo x > ${qp4Fwd(scratchpad)}`),
+      ]) {
+        const refusal = aeVerdict(input, project);
+        assert.equal(refusal.exitCode, 2, JSON.stringify(input));
+        assert.match(refusal.text, /GUARD-CROSS-REPO-MUTATION/u, refusal.text);
+        assert.match(refusal.text, /temporary files[^.\n]*`scratch\/`/u, `names scratch/ in one sentence:\n${refusal.text}`);
+        assert.match(refusal.text, /scratchpad/u, "and says the runner scratchpad is not a write target");
+      }
+      // A write inside scratch/ stays admitted: the named route works.
+      assert.equal(aeVerdict({ tool_name: "Write", tool_input: { file_path: join(project, "scratch", "tmp-note.md"), content: "x" } }, project).exitCode, 0);
+    });
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
   }
 });

@@ -605,3 +605,167 @@ test("VR27 only the dispatcher hook imports the write path: the three observers 
   assert.match(dispatcher, /from "\.\.\/lib\/verdict-receipt-record\.mjs"/u);
   assert.match(dispatcher, /async function runFromProcess\(\) \{\n[^\n]*\n\s*enableVerdictReceiptRecording\(\);/u, "recording is switched on first, at the start of the process");
 });
+
+// ---- C75 H (PO tile T-LAT, ADR-0127 addendum 2026-12-02, Spec AC-264): onboarding readiness as a fourth receipt fact ----
+// The fail-closed lifecycle gate may trust a ready session-intent result between calls for 15 minutes, bound to the plugin version, HEAD and the
+// identity of the onboarding inputs. Any mismatch, unreadable entry, non-ready result or older entry means the full inspection, as without a receipt.
+const lifecycleGate = await import("./guard/lifecycle-gate.mjs");
+const { ProjectOnboardingReadyError } = await import("./project-onboarding-ready-gate.mjs");
+const READY = Object.freeze({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" });
+const MINUTE = 60_000;
+
+function projectFixture() {
+  const root = mkdtempSync(join(tmpdir(), "vrh-"));
+  roots.push(root);
+  const put = (relative, text) => { const file = join(root, relative); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); };
+  mkdirSync(join(root, ".git", "agent-pipeline", "onboarding", "scopes", "k"), { recursive: true });
+  put(".git/HEAD", "ref: refs/heads/main\n");
+  put(".git/refs/heads/main", `${"a".repeat(40)}\n`);
+  put("pipeline.user.yaml", "runner: claude\n");
+  put("project/pipeline.json", `${JSON.stringify({ handover: "docs/state.md" })}\n`);
+  put("project/pipeline.yaml", "version: 1\n");
+  put("project/pipeline-state.json", "{}\n");
+  put("docs/state.md", "# state\n");
+  put(".git/agent-pipeline/onboarding/scopes/k/intake-checkpoint.json", "{}\n");
+  put(".git/agent-pipeline/onboarding/scopes/k/intake-checkpoint-evidence/stage-1.json", "{}\n");
+  sleep(20);
+  const fx = { root, put, treeRoot: join(root, ".git", "agent-pipeline"), inspects: 0 };
+  // One governed Write through the real gate, with a counting stand-in for the full session inspection.
+  fx.call = (at, { runner = "claude", notReady = false } = {}) => lifecycleGate.evaluateAfterGrammarAdmission(
+    { tool_input: { file_path: join(root, "src", "a.js"), content: "x\n" } }, root, "Write",
+    {
+      runner,
+      verdictReceipt: { now: at },
+      requireProjectOnboardingReadyFn: () => {
+        fx.inspects += 1;
+        if (notReady) throw new ProjectOnboardingReadyError("PORG-NOT-READY", "not ready", { intent: "session", lifecycleStatus: "intake-required" });
+        return { ...READY };
+      },
+    },
+  );
+  return fx;
+}
+const gateEntries = (fx) => entryFiles(fx).map((name) => join(receiptDirectory(fx.treeRoot), name));
+
+test("VR31 T-LAT: a ready session inspection is reused for 15 minutes; the second call does not run the full inspection", () => {
+  const fx = projectFixture();
+  const t0 = recordingTime();
+  assert.equal(fx.call(t0).exitCode, 0);
+  assert.equal(fx.inspects, 1);
+  assert.equal(gateEntries(fx).length, 1, "the ready result is recorded once");
+  assert.equal(fx.call(t0 + 5 * MINUTE).exitCode, 0);
+  assert.equal(fx.call(t0 + 15 * MINUTE).exitCode, 0);
+  assert.equal(fx.inspects, 1, "inside 15 minutes the receipt answers; the inspection is not run again");
+  assert.equal(receipt.ONBOARDING_READINESS_MAX_AGE_MS, 15 * MINUTE, "the lifetime is 15 minutes (PO tile T-LAT; the addendum said 5)");
+  assert.equal(RECEIPT_MAX_AGE_MS, 4 * 3600 * 1000, "the other facts keep their four hours");
+});
+
+// Each bound input changed alone, HEAD, the plugin version, the runner, the age and a damaged entry: the full inspection runs again.
+const INVALIDATIONS = [
+  ["the onboarding source (pipeline.user.yaml)", (fx) => fx.put("pipeline.user.yaml", "runner: codex\n")],
+  ["the calibration", (fx) => fx.put("project/pipeline.json", `${JSON.stringify({ handover: "docs/state.md", x: 1 })}\n`)],
+  ["the pipeline state", (fx) => fx.put("project/pipeline-state.json", "{ }\n")],
+  ["the configured handover", (fx) => fx.put("docs/state.md", "# state, changed\n")],
+  ["a project authority file", (fx) => fx.put("project/pipeline.yaml", "version: 2\n")],
+  ["a private onboarding history entry", (fx) => fx.put(".git/agent-pipeline/onboarding/scopes/k/intake-checkpoint.json", "{ }\n")],
+  ["an intake checkpoint evidence file (four levels below the onboarding directory)", (fx) => fx.put(".git/agent-pipeline/onboarding/scopes/k/intake-checkpoint-evidence/stage-1.json", "{ }\n")],
+  ["a new private onboarding history entry", (fx) => fx.put(".git/agent-pipeline/onboarding/restart-barrier.json", "{}\n")],
+  ["the consent marker (absent to present)", (fx) => fx.put(".agent-pipeline/onboarding-consent.json", "{}\n")],
+  ["HEAD (the branch moved)", (fx) => fx.put(".git/refs/heads/main", `${"b".repeat(40)}\n`)],
+  ["HEAD (another branch)", (fx) => { fx.put(".git/refs/heads/other", `${"a".repeat(40)}\n`); fx.put(".git/HEAD", "ref: refs/heads/other\n"); }],
+  ["HEAD (detached)", (fx) => fx.put(".git/HEAD", `${"c".repeat(40)}\n`)],
+  ["the plugin version", (fx) => {
+    const [file] = gateEntries(fx);
+    const entry = JSON.parse(readFileSync(file, "utf8"));
+    assert.equal(entry.pipelineVersion, receiptPipelineVersion());
+    writeFileSync(file, `${JSON.stringify({ ...entry, pipelineVersion: "0.0.0-older" })}\n`);
+  }],
+  ["a corrupt receipt", (fx) => writeFileSync(gateEntries(fx)[0], "{ not json")],
+  ["a forged non-ready receipt", (fx) => {
+    const [file] = gateEntries(fx);
+    const entry = JSON.parse(readFileSync(file, "utf8"));
+    writeFileSync(file, `${JSON.stringify({ ...entry, result: { ...entry.result, status: "intake-required" } })}\n`);
+  }],
+];
+
+for (const [index, [what, change]] of INVALIDATIONS.entries()) {
+  test(`VR32.${index + 1} T-LAT: ${what} changed alone forces the full inspection again`, () => {
+    const fx = projectFixture();
+    const t0 = recordingTime();
+    assert.equal(fx.call(t0).exitCode, 0);
+    assert.equal(fx.call(t0 + MINUTE).exitCode, 0);
+    assert.equal(fx.inspects, 1, "primed: the second call was answered by the receipt");
+    sleep(30);
+    change(fx);
+    assert.equal(fx.call(t0 + 2 * MINUTE).exitCode, 0);
+    assert.equal(fx.inspects, 2, `${what}: the full inspection ran again`);
+  });
+}
+
+test("VR33 T-LAT: 15 minutes plus one second, another runner and an unreadable tree force the full inspection", () => {
+  const fx = projectFixture();
+  const t0 = recordingTime();
+  fx.call(t0);
+  assert.equal(fx.call(t0 + 15 * MINUTE + 1000).exitCode, 0);
+  assert.equal(fx.inspects, 2, "an entry older than 15 minutes is not trusted");
+  assert.equal(fx.call(t0 + 16 * MINUTE, { runner: "codex" }).exitCode, 0);
+  assert.equal(fx.inspects, 3, "the runner is part of the subject");
+  const noGit = projectFixture();
+  rmSync(join(noGit.root, ".git", "HEAD"));
+  noGit.call(t0);
+  noGit.call(t0 + MINUTE);
+  assert.equal(noGit.inspects, 2, "an unreadable HEAD binds nothing: always the full inspection, nothing recorded");
+  assert.deepEqual(gateEntries(noGit), []);
+});
+
+test("VR35 T-LAT: a present consent marker is never bound: the full inspection runs on every call, which is what clears it (addendum item 5)", () => {
+  const fx = projectFixture();
+  fx.put(".agent-pipeline/onboarding-consent.json", "{}\n");
+  sleep(20);
+  const t0 = recordingTime();
+  fx.call(t0);
+  fx.call(t0 + MINUTE);
+  assert.equal(fx.inspects, 2);
+  assert.deepEqual(gateEntries(fx), [], "nothing is recorded while the marker is present, even if the inspection left it in place");
+  rmSync(join(fx.root, ".agent-pipeline"), { recursive: true });
+  sleep(20);
+  fx.call(t0 + 2 * MINUTE);
+  fx.call(t0 + 3 * MINUTE);
+  assert.equal(fx.inspects, 3, "once the marker is gone the ready result is recorded and the next call is a hit");
+});
+
+test("VR34 T-LAT: a refusal is never cached and a refusal never changes because of a receipt", () => {
+  const fx = projectFixture();
+  const t0 = recordingTime();
+  assert.equal(fx.call(t0, { notReady: true }).exitCode, 2);
+  assert.deepEqual(gateEntries(fx), [], "a non-ready result writes no entry");
+  assert.equal(fx.call(t0 + MINUTE, { notReady: true }).exitCode, 2);
+  assert.equal(fx.inspects, 2, "the inspection runs on every refused call");
+  assert.equal(fx.call(t0 + 2 * MINUTE).exitCode, 0);
+  assert.equal(gateEntries(fx).length, 1, "only the ready result is recorded");
+  assert.equal(fx.call(t0 + 20 * MINUTE, { notReady: true }).exitCode, 2, "after the lifetime the full inspection decides, and it refuses");
+  assert.equal(fx.inspects, 4, "two refused calls, the ready call, and the call after the lifetime each ran the inspection");
+});
+
+// ADR-0127 addendum 2026-12-02 item 4 (PO tile T-LAT): the one accepted widening. A change in an input the binding does not cover (git configuration,
+// App-Server and permission readbacks) is seen only when the 15 minutes end; inside them a recorded READY result is reused although a fresh inspection
+// would now refuse. Every bound input still forces the inspection (VR32), and nothing but a recorded ready result is ever reused.
+test("VR36 T-LAT: within the lifetime a ready receipt answers although a fresh inspection would refuse (ADR-0127 addendum item 4: unbound inputs are covered by the lifetime only)", () => {
+  const fx = projectFixture();
+  const t0 = recordingTime();
+  assert.equal(fx.call(t0).exitCode, 0);
+  assert.equal(fx.call(t0 + 3 * MINUTE, { notReady: true }).exitCode, 0, "the receipt answers; the stand-in for an unbound change is not asked");
+  assert.equal(fx.inspects, 1);
+  assert.equal(fx.call(t0 + 15 * MINUTE + 1000, { notReady: true }).exitCode, 2, "the lifetime ended: the full inspection decides and refuses");
+});
+
+test("VR37 T-LAT: a private onboarding history over the bound binds nothing: the full inspection runs on every call and nothing is recorded", () => {
+  const fx = projectFixture();
+  for (let index = 0; index < 130; index += 1) fx.put(`.git/agent-pipeline/onboarding/tickets/t${index}.json`, "{}\n");
+  sleep(20);
+  const t0 = recordingTime();
+  fx.call(t0);
+  fx.call(t0 + MINUTE);
+  assert.equal(fx.inspects, 2);
+  assert.deepEqual(gateEntries(fx), []);
+});

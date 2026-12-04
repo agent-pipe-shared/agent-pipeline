@@ -257,7 +257,7 @@ function assessHostCommit({ baseline, final, allowedPaths, evidencePaths = [] } 
   // C68 D5 (R2/X5): a path in the reserved scope of another running dispatch is that dispatch's, never this host commit's: it stays unstaged and uncommitted.
   // C71 B2 (W6): the same holds for the derived RED evidence file of a running sibling; the owner is named so the result and a refusal stay readable.
   const siblings = baseline.siblingReservations === true ? siblingReservations(baseline.root, allowedPaths) : [];
-  const siblingOwner = (path) => (allowedPaths.includes(path) ? undefined : siblings.find((entry) => entry.red.includes(path) || entry.scope.some((scope) => scopesTouch(scope, path)))?.dispatchId);
+  const siblingOwner = (path) => reservationOwner(siblings, allowedPaths, path);
   const ownedBySibling = (path) => siblingOwner(path) !== undefined;
   const head = git(baseline.root, ["rev-parse", "--verify", "HEAD^{commit}"]);
   const topLevel = git(baseline.root, ["rev-parse", "--show-toplevel"]);
@@ -278,7 +278,11 @@ function assessHostCommit({ baseline, final, allowedPaths, evidencePaths = [] } 
     // AC-164: name which sub-condition fired (the admission decision itself is unchanged).
     const conditions = [!sameTopLevel(topLevel, baseline.root) ? "top-level-differs" : null, headMoved ? "head-moved" : null,
       conflicts.length !== 0 ? "unmerged-paths" : null, staged.length !== 0 ? "index-staged" : null].filter(Boolean);
-    return { ...fail("AGY-HOST-COMMIT-DRIFT"), detail: { conditions, ...(staged.length !== 0 ? { stagedPaths: boundedPaths(staged) } : {}) } };
+    // C75 AM: the closed cause record (class, paths, sibling, HEAD pair), and whether the cause is transient; a field of the result, so the pinned `detail` stays as it was.
+    const { drift, transient } = classifyDrift({ root: baseline.root, expected: baseline.candidateCommit, head: head.trim(), headMoved, topLevelOk: sameTopLevel(topLevel, baseline.root),
+      unmerged: conflicts.split("\0").filter(Boolean).map((entry) => entry.split("\t")[1]), staged, watched: [...allowedPaths, ...final.changedPaths], allowedPaths,
+      reservations: baseline.siblingReservations === true ? siblings : null });
+    return { ...fail("AGY-HOST-COMMIT-DRIFT"), detail: { conditions, ...(staged.length !== 0 ? { stagedPaths: boundedPaths(staged) } : {}) }, drift, ...(transient ? { transient: true } : {}) };
   }
   // A re-dispatch inherits the untracked files of its stopped predecessor, so they are in the baseline. A child that claims such a path, inside its consent, owns it: it counts
   // as this child's change and leaves the preserved set. Any other baseline file stays preserved byte for byte.
@@ -335,9 +339,108 @@ function assessHostCommit({ baseline, final, allowedPaths, evidencePaths = [] } 
 }
 /** True only when `from` is an ancestor of `head` and no path changed between them equals one of `watched`. Any git failure is false. */
 function siblingMovedHeadIsDisjoint(root, from, head, watched) {
-  if (!OID.test(head)) return false;
-  const ancestor = spawnSync("git", ["-C", root, "merge-base", "--is-ancestor", from, head], { encoding: "utf8", shell: false, timeout: 15_000, env: agyHostGitEnvironment() });
-  if (ancestor.error || ancestor.status !== 0) return false;
-  const changed = paths(git(root, ["diff", "--no-renames", "--name-only", "-z", from, head]));
+  const changed = advancedPaths(root, from, head);
   return changed !== null && changed.every((path) => !watched.includes(path));
+}
+/** The paths changed between `from` and `head`, or null when `from` is not an ancestor of `head` or git failed. */
+function advancedPaths(root, from, head) {
+  if (!OID.test(head)) return null;
+  const ancestor = spawnSync("git", ["-C", root, "merge-base", "--is-ancestor", from, head], { encoding: "utf8", shell: false, timeout: 15_000, env: agyHostGitEnvironment() });
+  if (ancestor.error || ancestor.status !== 0) return null;
+  return paths(git(root, ["diff", "--no-renames", "--name-only", "-z", from, head]));
+}
+
+// C75 AM (PO tile 2026-12-03, Claude 070_15 V7): a host commit that does not land says WHY. The cause is one closed record (a field of the failed result, written into the stop-failure record
+// and read by goldfish-host-commit-recover.mjs plan): a class, at most 20 repository-relative paths, the sibling dispatch id when a sibling owns the foreign paths or the moved HEAD, the HEAD
+// expected and observed, and the attempt count. Two causes are transient and retried briefly (an index.lock, staged paths of a running sibling whose own commit is in flight); no other is.
+export const HOST_COMMIT_DRIFT_CAUSES = Object.freeze(["index-locked", "index-staged-foreign", "head-moved-overlapping", "head-moved-disjoint-but-refused", "worktree-foreign-change", "unknown"]);
+export function sanitizeHostCommitDrift(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value) || !HOST_COMMIT_DRIFT_CAUSES.includes(value.cause)) return null;
+  return { cause: value.cause, paths: Array.isArray(value.paths) ? value.paths.filter(normalizedPath).slice(0, 20) : [],
+    ...(typeof value.sibling === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(value.sibling) ? { sibling: value.sibling } : {}),
+    ...(OID.test(value.headExpected ?? "") ? { headExpected: value.headExpected } : {}), ...(OID.test(value.headObserved ?? "") ? { headObserved: value.headObserved } : {}),
+    attempts: Number.isSafeInteger(value.attempts) && value.attempts >= 1 && value.attempts <= 16 ? value.attempts : 1 };
+}
+/** The running sibling that owns `path` (its reserved scope or its RED evidence file); a path of this dispatch's own scope is never a sibling's. */
+function reservationOwner(reservations, allowedPaths, path) {
+  return allowedPaths.includes(path) ? undefined : reservations.find((entry) => entry.red.includes(path) || entry.scope.some((scope) => scopesTouch(scope, path)))?.dispatchId;
+}
+/** Is an index.lock present in this checkout's git directory right now? (An unreadable answer is "no": the lock is never assumed.) */
+function indexLockPresent(root) {
+  const lock = git(root, ["rev-parse", "--path-format=absolute", "--git-path", "index.lock"])?.trim();
+  if (!lock) return false;
+  try { lstatSync(lock); return true; } catch { return false; }
+}
+/** The sibling dispatch whose registered pending state reserves any of `changed` (read raw: a sibling that has already stopped, and moved HEAD, is no longer "running"). */
+function pendingSiblingOf(root, changed, allowedPaths) {
+  try {
+    const directory = join(resolveGitCommonDir(root), "agent-pipeline", "run", "native-goldfish-host-commit");
+    for (const name of readdirSync(directory).sort()) {
+      if (!/^pending-.+\.json$/u.test(name)) continue;
+      const binding = JSON.parse(readFileSync(join(directory, name), "utf8"))?.binding;
+      const scope = [...(Array.isArray(binding?.allowedPaths) ? binding.allowedPaths : []), ...(Array.isArray(binding?.itemDelivery?.checks) ? binding.itemDelivery.checks.map((check) => check?.path) : [])].filter((entry) => typeof entry === "string");
+      if (typeof binding?.dispatchId !== "string" || allowedPaths.every((path) => scope.includes(path))) continue;
+      if (changed.some((path) => scope.some((entry) => scopesTouch(entry, path)))) return binding.dispatchId;
+    }
+  } catch { /* unreadable: no sibling is named */ }
+  return undefined;
+}
+/** The sibling dispatch named by the `Dispatch: <id> (goldfish)` trailer of a commit that touched `changed` between `from` and `head` (a sibling whose pending state is already consumed). */
+function trailerSiblingOf(root, from, head, changed) {
+  return /^Dispatch: ([A-Za-z0-9][A-Za-z0-9._-]{0,127}) \(goldfish\)\s*$/mu.exec(git(root, ["--literal-pathspecs", "log", "--format=%B", `${from}..${head}`, "--", ...changed]) ?? "")?.[1];
+}
+/** Which of the six classes fired, and whether it is transient. Never throws: a classification that cannot be made is `unknown` and not retried. */
+function classifyDrift(context) {
+  const { root, expected, head, headMoved, topLevelOk, unmerged, staged, watched, allowedPaths } = context;
+  const record = (cause, list, sibling) => ({ drift: sanitizeHostCommitDrift({ cause, paths: list, sibling, headExpected: expected, headObserved: head, attempts: 1 }), transient: false });
+  try {
+    // A non-retryable cause wins: HEAD facts are judged first, independently of what is staged.
+    let changed = [];
+    if (headMoved) {
+      changed = advancedPaths(root, expected, head);
+      if (changed === null) return record("unknown", []); // history rewritten, or git could not say
+      const overlap = changed.filter((path) => watched.includes(path));
+      if (overlap.length > 0) return record("head-moved-overlapping", overlap, pendingSiblingOf(root, overlap, allowedPaths) ?? trailerSiblingOf(root, expected, head, overlap));
+    }
+    if (!topLevelOk) return record("unknown", []);
+    if (unmerged.length > 0) return record("worktree-foreign-change", unmerged);
+    const reservations = context.reservations ?? siblingReservations(root, allowedPaths);
+    const owners = staged.map((path) => reservationOwner(reservations, allowedPaths, path));
+    const sibling = owners.find((owner) => owner !== undefined);
+    if (indexLockPresent(root)) return { ...record("index-locked", staged, sibling), transient: true };
+    if (staged.some((path) => !allowedPaths.includes(path))) return { ...record("index-staged-foreign", staged, sibling), transient: owners.every((owner) => owner !== undefined) };
+    return headMoved ? record("head-moved-disjoint-but-refused", changed) : record("unknown", staged);
+  } catch { return record("unknown", []); }
+}
+
+const RETRY_ATTEMPTS = 3, RETRY_TOTAL_MS = 5_000, RETRY_BASE_MS = 250;
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+/** A failed add (git could not take the index) while an index.lock is present: nothing was staged, so it is the same transient cause the admission names. */
+function stageLockDrift(result, root, headExpected) {
+  if (!/HOST-COMMIT-STAGE-FAILED$/u.test(result?.code ?? "") || !indexLockPresent(root)) return null;
+  return sanitizeHostCommitDrift({ cause: "index-locked", paths: [], headExpected, headObserved: git(root, ["rev-parse", "--verify", "HEAD^{commit}"])?.trim(), attempts: 1 });
+}
+/**
+ * C75 AM: runs `run` (a fresh admission, or the whole commit call: it re-admits before it stages anything) up to 3 times, a jittered 250 ms x 2^n wait between attempts, only while the previous
+ * failure is transient. The total wait stays within 5 s and within `remainingMs()` (what the stop's own deadline leaves; null = unbounded). A lock is never removed and nothing else is retried.
+ * The failure that is returned carries `drift` with the attempt count of the run that ended it. `sleep` and `random` are injectable.
+ */
+export function retryTransientHostCommit(run, { root, headExpected, remainingMs = () => null, sleep = pause, random = Math.random, attempts = RETRY_ATTEMPTS, totalMs = RETRY_TOTAL_MS } = {}) {
+  let waited = 0;
+  for (let attempt = 1; ; attempt += 1) {
+    // A held index.lock is another process's staging window: no attempt is made while it is present (an add or a commit would fail on it, or a Windows retry would fight it).
+    const locked = indexLockPresent(root);
+    const result = locked ? { ...fail("AGY-HOST-COMMIT-DRIFT"), detail: { conditions: ["index-locked"] }, transient: true,
+      drift: sanitizeHostCommitDrift({ cause: "index-locked", paths: [], headExpected, headObserved: git(root, ["rev-parse", "--verify", "HEAD^{commit}"])?.trim(), attempts: 1 }) } : run(attempt);
+    if (result?.ok) return result;
+    const onStage = result?.drift === undefined ? stageLockDrift(result, root, headExpected) : null;
+    const drift = result?.drift ?? onStage;
+    const outcome = drift ? { ...result, drift: { ...drift, attempts: attempt } } : result;
+    if (!(result?.transient === true || onStage !== null) || attempt >= attempts) return outcome;
+    const wait = Math.round(RETRY_BASE_MS * 2 ** (attempt - 1) * (0.5 + Math.min(Math.max(Number(random()) || 0, 0), 0.999999)));
+    const left = remainingMs();
+    if (waited + wait > totalMs || (left !== null && wait > left)) return outcome;
+    sleep(wait);
+    waited += wait;
+  }
 }

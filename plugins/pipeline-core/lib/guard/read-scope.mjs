@@ -9,7 +9,7 @@ import { readClaudeTaskOutputReadScope } from "../claude-task-output-read-scope.
 import { isBoundedReadOnlyPipeline, parseGuardCommand } from "../guard-command-grammar-core.mjs";
 import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, CLAUDE_BASH_SHELL_DIALECT_PLATFORM, MAX_CLAUDE_TASK_OUTPUT_READ_BYTES } from "./constants.mjs";
 import { commandPath, isPathWithinRoot, pathInside, rawReadCandidatePath } from "./path-containment.mjs";
-import { isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isBoundedReadOnlyAndChain, isChainSegmentAdmitted, isReadOnlyDiagnosticCommand, isReadOnlySimpleWords, isSafeExactPassiveFile, passiveCandidate, qp4ReadTargetOperands, splitTopLevelAndChain } from "./shell-grammar.mjs";
+import { GLOB_CAUSE, isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isBoundedReadOnlyAndChain, isChainSegmentAdmitted, isReadOnlyDiagnosticCommand, isReadOnlySimpleWords, isSafeExactPassiveFile, passiveCandidate, qp4ReadTargetOperands, splitTopLevelAndChain } from "./shell-grammar.mjs";
 import { verdict } from "./verdict.mjs";
 import { claudeSessionMemoryDirectory } from "./write-scope.mjs";
 
@@ -812,7 +812,7 @@ export function missingProjectTargetDenialText(raw, root, pluginRoots = BOUNDED_
   return "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-READ-TARGET-MISSING: the target does not exist inside the project (nothing to read at that path); "
     + (copy
       ? `this project has no copy, but the Pipeline plugin ships this file: read ${copy} (a canon pointer such as templates/prompts/... means the plugin copy when the project has none).\n`
-      : "check the spelling or create it first.\n");
+      : "if a step you have not run yet creates it, read it after that step; otherwise check the spelling.\n");
 }
 
 /**
@@ -963,6 +963,8 @@ export function readToolScopeVerdict(input, root, dependencies) {
   if (pluginMissing !== null) {
     return verdict(2, missingPluginFileDenialText(pluginMissing, `with Glob (path ${pluginMissing.listDirectory}, pattern *)`));
   }
+  // C75 AE V12: a refused exact file whose NAME holds a glob character states that cause, not the advice it just followed (the shell readers refuse the same name).
+  if ((toolName === "Read" || toolName === "Grep") && typeof path === "string" && selector === undefined && /[$`*?\[\]{}]/u.test(path)) return verdict(2, `BLOCKED (guard-lifecycle-ready, plugin pipeline-core): ${READ_TARGET_CODE}: use an exact passive path outside protected credential roots.\nThe call already names one exact file; it is refused because ${GLOB_CAUSE}, and the shell readers refuse the same name. No read route is offered for this exact path.\n`);
   // C68 D2 (A16): a wildcard over the Pipeline's own per-session model-identity file sits in the hidden .claude directory and was refused with no word on what to do instead.
   const identityHint = [path, selector].some((operand) => typeof operand === "string" && operand.includes(".main-session-model-identity"))
     ? "The Pipeline's model-identity file is one exact file per session, .claude/.main-session-model-identity-<session id>.json: list the names with the shell (ls -la .claude is admitted inside the project), then read the one file with the native Read tool, file_path set to its exact path.\n"

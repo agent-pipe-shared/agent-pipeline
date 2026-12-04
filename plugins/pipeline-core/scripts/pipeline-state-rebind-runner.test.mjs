@@ -27,6 +27,7 @@ import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { materializeTestDesignWorkflowPackage } from "../lib/test-design-workflow-fixture.mjs";
 import { createGovernanceScopeController } from "../lib/governance-scope.mjs";
+import { writeCurrentDesignReviewReceipt } from "../lib/design-review-receipt-test-support.mjs";
 function initFixtureRepo(root) {
   const initialized = spawnSync("git", ["init", "-q"], { cwd: root, encoding: "utf8" });
   if (initialized.status !== 0) throw new Error("fixture git init failed: " + initialized.stderr);
@@ -205,6 +206,8 @@ function generatorSubmitFixture(name, { exempt }) {
   const specSha256 = hash(readFileSync(join(dir, specPath)));
   writeFileSync(join(dir, planPath), `<!-- po-language: en -->\n<!-- technical-spec-sha256: ${specSha256} -->\n# Generated plan\n`);
   const planSha256 = hash(readFileSync(join(dir, planPath)));
+  // C75 Q (GW-12): submit-plan of an epic/feature plan needs a design review receipt over the current PRD and Spec bytes; the sources are final here.
+  writeCurrentDesignReviewReceipt({ root: dir, featureId, prdPath: planPath, specPath });
   const profile = {
     schema: "pipeline.po-gate-authority-evidence.v1", humanFacing: "en",
     sourceSha256: h("1"), runtimeSha256: h("2"), receiptSha256: h("3"), repositoryFingerprint: h("4"),

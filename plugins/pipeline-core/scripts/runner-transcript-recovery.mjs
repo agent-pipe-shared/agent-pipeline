@@ -11,6 +11,9 @@ import { isCredentialReadTarget } from "../lib/passive-read-policy.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { repositoryPathIdentityOrSelf } from "../lib/repository-path-identity.mjs";
 import { fileURLToPath } from "node:url";
+import { codexRolloutRole } from "../lib/usage-ledger-core.mjs";
+import { countingFacts } from "../lib/usage-counting-rule.mjs";
+import { antigravityBrainRoot, listAntigravityBrain } from "../lib/agy-native-goldfish.mjs";
 import { AUDIT_DEFAULT_LINES, AUDIT_LIST_CAP, AUDIT_MAX_LINES, READ_PAGE_BOUND_BYTES, auditCurrentSessionId, auditDigest, auditRunnerFromEnvironment, ANTIGRAVITY_RUNNER, ANTIGRAVITY_USAGE_KEYS, CLAUDE_RUNNER, CLAUDE_USAGE_KEYS, CODEX_RUNNER, CODEX_USAGE_KEYS, EXPORT_SEGMENT_ORDER, ISO_TIMESTAMP, MAX_CANDIDATES, MAX_METADATA_LINES, MAX_NAME_INDEX_FILES, SAFE_ID, SAFE_LABEL, SCHEMA, candidateMetadata, claimedSessionConflict, codexUsage, isCounter, listRunnerTranscripts, metadataIdentity, noUsage, observedCounters, parseJsonLines, pathInside, priorProjectMatchingCandidates, readRunnerTranscript, readRunnerTranscriptBounded, readRunnerTranscriptWindow, readTranscriptBytes, readTranscriptMetadataBytes, realDirectory, recoverRunnerTranscript, regularJsonlFiles, resolveCodexSessionsDirectory, summedUsage, unavailable } from "../lib/runner-transcript-recovery-cli-support.mjs";
 
 export { listRunnerTranscripts, readRunnerTranscript, readRunnerTranscriptWindow, recoverRunnerTranscript } from "../lib/runner-transcript-recovery-cli-support.mjs";
@@ -720,6 +723,28 @@ function snapshotSession(runner, sessionId, options) {
   return { snapshots, found };
 }
 
+/** C75-C (R-3): the project's Antigravity conversations from the per-user brain (`options.antigravityBrainRoot` is the test seam), or `{ unavailable }`. */
+function antigravityListing(options) {
+  const root = realDirectory(options.rootDir);
+  if (root === null) return { unavailable: unavailable(ANTIGRAVITY_RUNNER, "project-root-unavailable") };
+  const home = (typeof options.homedirFn === "function" ? options.homedirFn : homedir)();
+  const listed = listAntigravityBrain({ brainRoot: options.antigravityBrainRoot ?? antigravityBrainRoot(home), projectRoots: [root, options.rootDir] });
+  if (listed.status !== "available") return { unavailable: unavailable(ANTIGRAVITY_RUNNER, listed.reason) };
+  if (listed.conversations.length === 0) return { unavailable: unavailable(ANTIGRAVITY_RUNNER, "no-project-matching-transcript") };
+  return { ...listed, conversations: [...listed.conversations].sort((left, right) => right.mtimeMs - left.mtimeMs || (left.conversationId < right.conversationId ? -1 : 1)) };
+}
+
+/** The physically checked snapshot of one listed Antigravity conversation (one transcript file), or `{ unavailable }`; a conversation the listing does not hold is never read. */
+function snapshotAntigravityConversation(sessionId, conversations) {
+  const match = conversations.find((entry) => entry.conversationId === sessionId);
+  if (match === undefined) return { unavailable: unavailable(ANTIGRAVITY_RUNNER, "requested-session-unavailable") };
+  try {
+    const snapshots = snapshotExportSegments({ segments: [{ filePath: match.filePath, sessionId }], sessionId,
+      authenticate: (filePath) => (artifactPathIsPhysical(filePath, "file") ? { sessionId } : null), refreshedPaths: () => [match.filePath] });
+    return { snapshots, found: {} };
+  } catch { return { unavailable: unavailable(ANTIGRAVITY_RUNNER, "requested-session-unavailable") }; }
+}
+
 /**
  * C73 S7: the one read-only audit route over the transcripts of THIS project on the current runner (Claude: the per-project directory of the config dir; Codex: the sessions whose
  * session_meta names this working directory). No claimed session, no identity bound, nothing written, no handoff consumed; the current session is listed and marked. Without `sessionId`
@@ -730,11 +755,17 @@ export function auditRunnerTranscripts({ sessionId, fromLine = 1, maxLines = AUD
   const env = options.env ?? process.env;
   const runner = typeof options.runner === "string" && options.runner !== "" ? options.runner : auditRunnerFromEnvironment(env);
   if (runner === null) return unavailable("unknown", "runner-not-resolvable");
-  if (runner === ANTIGRAVITY_RUNNER) return unavailable(runner, "antigravity-brain-not-listable");
-  if (runner !== CLAUDE_RUNNER && runner !== CODEX_RUNNER) return unavailable(runner, "runner-transcript-source-unavailable");
+  // C75-C (R-3): Antigravity is listed from the per-user brain (`listAntigravityBrain`); a brain that cannot be listed stays the typed `antigravity-brain-not-listable`.
+  const agy = runner === ANTIGRAVITY_RUNNER ? antigravityListing(options) : null;
+  if (agy?.unavailable) return agy.unavailable;
+  if (agy === null && runner !== CLAUDE_RUNNER && runner !== CODEX_RUNNER) return unavailable(runner, "runner-transcript-source-unavailable");
   const scoped = { ...options, runner, env, includeCurrent: true, excludeSession: undefined };
-  const current = auditCurrentSessionId(runner, env);
+  const current = agy === null ? auditCurrentSessionId(runner, env) : null;
   const markCurrent = (id) => (current === null ? null : id === current);
+  if (sessionId === undefined && agy !== null) {
+    return { schema: SCHEMA, status: "available", runner, metadataComplete: agy.boundReached !== true, total: agy.conversations.length, truncated: agy.conversations.length > AUDIT_LIST_CAP,
+      sessions: agy.conversations.slice(0, AUDIT_LIST_CAP).map((entry) => ({ sessionId: entry.conversationId, current: null, segmentCount: 1, lastModified: isoOrNull(entry.mtimeMs) })) };
+  }
   if (sessionId === undefined) {
     const found = exportCandidates(scoped);
     if (found.unavailable) return found.unavailable.reason === "no-prior-project-matching-transcript" ? unavailable(runner, "no-project-matching-transcript") : found.unavailable;
@@ -749,7 +780,7 @@ export function auditRunnerTranscripts({ sessionId, fromLine = 1, maxLines = AUD
       sessions: sessions.slice(0, AUDIT_LIST_CAP).map(({ sessionId: id, segmentCount, lastMs }) => ({ sessionId: id, current: markCurrent(id), segmentCount, lastModified: isoOrNull(lastMs) })),
     };
   }
-  const taken = snapshotSession(runner, sessionId, scoped);
+  const taken = agy === null ? snapshotSession(runner, sessionId, scoped) : snapshotAntigravityConversation(sessionId, agy.conversations);
   if (taken.unavailable) return taken.unavailable;
   const described = describeExport({ runner, sessionId, snapshots: taken.snapshots, options: scoped, found: taken.found });
   const segments = taken.snapshots.map((snapshot) => {
@@ -759,12 +790,18 @@ export function auditRunnerTranscripts({ sessionId, fromLine = 1, maxLines = AUD
   }).sort(compareSegments);
   const digest = auditDigest(runner, segments.flatMap((segment) => segment.records), { fromLine, maxLines },
     Array.isArray(described.childSessions) ? described.childSessions.map((child) => child.records) : []);
+  // C75 AG: the one counting rule (calls by id, guard refusals and script stops apart, net time on the merged main and child timeline), computed from the raw records here, where the child records are in hand.
+  digest.summary.counting = countingFacts(runner, segments.flatMap((segment) => segment.records), Array.isArray(described.childSessions) ? described.childSessions.map((child) => child.records) : []);
   const children = Array.isArray(described.childSessions) ? described.childSessions.slice(0, AUDIT_LIST_CAP)
     .map((child) => ({ childId: child.childId, agentType: child.agentType, recordCount: child.transcript.recordCount, firstTimestamp: child.transcript.firstTimestamp, lastTimestamp: child.transcript.lastTimestamp, usage: child.usage })) : described.childSessions;
   return {
     schema: SCHEMA, status: "available", runner, sessionId, current: markCurrent(sessionId),
     summary: { ...digest.summary, segmentCount: described.segmentCount, turnCount: described.turns.count, firstTimestamp: described.firstTimestamp, lastTimestamp: described.lastTimestamp,
-      completeness: described.completeness, incompleteReasons: described.incompleteReasons, unparsedLineCount: described.unparsedLineCount, usage: described.usage, childSessions: children },
+      completeness: described.completeness, incompleteReasons: described.incompleteReasons, unparsedLineCount: described.unparsedLineCount, usage: described.usage, childSessions: children,
+      // C75-C (R-22): what the rollout's own session_meta records about this session (a child, and the agent role it names); only for Codex, whose digest records no role otherwise.
+      // Antigravity: the same two facts from the listing (the descriptor of the parent that spawned it).
+      ...(runner === CODEX_RUNNER ? { sessionRole: (({ child, role }) => ({ child, agentType: role }))(codexRolloutRole(segments.flatMap((segment) => segment.records))) }
+        : agy === null ? {} : { sessionRole: agy.conversations.find((entry) => entry.conversationId === sessionId).role }) },
     window: digest.window, records: digest.records,
   };
 }

@@ -433,8 +433,29 @@ export function qp4OperandResolvesOutsideRoot(parsed, root) {
     // the caller then prints the missing-plugin-file text. A dot-dot segment keeps the label too: that spelling is the refused part,
     // whatever file it lands on (C23 AC-108).
     if (/(^|[\\/])\.\.([\\/]|$)/u.test(token)) return true;
+    // C75 AE (V12): an outside operand the passive read policy admits (D96: an ordinary, existing file) is not what a refusal is about; the flag or spelling is, and it gets that label.
+    if (executable !== "git" && !/[$`*?\[\]{}]/u.test(token) && isAllowedPassiveReadTarget(token, { rootDir: root, recursive: true })) return false;
     return !(existsSync(candidate) && BOUNDED_PIPELINE_ADDITIONAL_ROOTS.some((approved) => isRealpathedWithinBoundary(candidate, approved)));
   });
+}
+
+// C75 AE (V12), text selection only: why a read refused for its TARGET outside the project is refused; null when every outside operand is one the policy admits (the generic text is still true then). No absence wording: GUARD-READ-TARGET-MISSING is reserved for a missing in-root path (pin P3).
+export const GLOB_CAUSE = "its name holds a glob character (one of * ? [ ] { } $ or a backtick), which no read tool here accepts in a literal path";
+export function outsideReadTargetCause(parsed, root) {
+  if (!parsed || parsed.parseStatus !== "accepted") return null;
+  for (const { executable, argv } of parsed.segments) {
+    const name = basename(String(executable ?? "")).toLowerCase();
+    for (const token of name === "rg" || name === "grep" || SCOPE_SCREENED_READERS.has(name) ? qp4ReadTargetOperands(name, argv) : argv) {
+      if (typeof token !== "string" || token === "" || token.startsWith("-") || token.includes("\0")) continue;
+      const candidate = rawReadCandidatePath(token, root);
+      const glob = /[$`*?\[\]{}]/u.test(token);
+      if (candidate === null || pathInside(resolve(root), resolve(candidate)) || (!glob && isAllowedPassiveReadTarget(token, { rootDir: root, recursive: true }))) continue;
+      let credential = false;
+      try { credential = isCredentialReadTarget(token, { rootDir: root, recursive: true }); } catch { /* the generic cause */ }
+      return glob ? GLOB_CAUSE : credential ? "it is a protected credential location" : existsSync(passiveCandidate(token, root)) ? "the passive read policy refuses that location" : "no file can be read at that path";
+    }
+  }
+  return null;
 }
 
 /**
@@ -557,7 +578,7 @@ export function isReadOnlySimpleWords(words, root, extraRoots = BOUNDED_PIPELINE
     const paths = args.slice(args[0] === "-n" ? 2 : 1);
     return /^(?:[0-9]+(?:,[0-9]+)?|\$)p$/u.test(script ?? "")
       && paths.length > 0 && paths.every((path) => !path.startsWith("-")
-        && isAllowedPassiveReadTarget(path, { rootDir: root }));
+        && isApprovedSingleCommandReadArg(path, root, extraRoots)); // C75 AE (V12): the operand screen cat, head and tail use, so the session and plugin roots reach sed too
   }
   if (executable === "find") {
     // A closed predicate subset avoids -exec/-ok/-delete and output writers.
@@ -702,8 +723,12 @@ export function isRejectedReadFamilyCommand(command, root) {
   // `stat` and `head` on the same target were refused -- for the main session and a subagent alike (one hook path serves both). They count as read-family only
   // for that cause, never for their write or exec forms (`sed -i`, `find -delete` on an ordinary target keep the lanes that decide them today).
   if (SCOPE_SCREENED_READERS.has(name)) {
+    // C75 AE (V12): the file operands of a plain `sed -n <script> <file>` are judged like `cat`'s: a glob character in one is refused by the read policy, so the command is refused too
+    // instead of falling through to the lifecycle tail and being admitted (`sed -n 1p vault/id_*`, `sed -n 1p dir/we[ird]/x.md`). With -e/-f the script is an operand, so the old rule stays.
+    const fileOperands = name === "sed" && !argv.some((token) => ["-e", "-f", "--expression", "--file"].includes(token) || /^(?:-[A-Za-z]*i|--in-place)/u.test(token));
     return qp4ReadTargetOperands(name, argv).some((token) => {
-      if (typeof token !== "string" || token === "" || token.includes("\0") || /[$`*?\[\]{}]/u.test(token)) return false;
+      if (typeof token !== "string" || token === "" || token.includes("\0")) return false;
+      if (/[$`*?\[\]{}]/u.test(token)) return fileOperands;
       try { return !isAllowedPassiveReadTarget(token, { rootDir: root, recursive: true }); } catch { return false; }
     });
   }

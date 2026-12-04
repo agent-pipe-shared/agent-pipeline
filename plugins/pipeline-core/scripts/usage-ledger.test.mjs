@@ -327,7 +327,9 @@ test("usage-ledger --timeline (claude) prints human turns, net run time, usage w
     assert.equal((out.match(/\| main \| claude-sonnet-5 \|/g) ?? []).length, 3, "msg_1 repeated twice is ONE response");
     assert.match(out, /- GUARD-READ-SCOPE-OUTSIDE-ROOT: 1/);
     assert.doesNotMatch(out, /OTHER-LOADED-CODE/, "a code in a non-error tool result is not a refusal");
-    assert.match(out, /TOTAL: run time gross 90.0 s \| human wait 60.0 s \| run time net 30.0 s \| refusals 1 \| human turns 2/);
+    // C75 AG (QG-04 restatement): the totals are the counting rule's. This fixture ends every assistant message with a text block and no tool call, so each is a turn end and the gap to the next event is wait (the
+    // 3 s the earlier turn arithmetic counted as net); the refusal is a hook error that names its code after BLOCKED, so it is a guard refusal; the fixture has no tool call.
+    assert.match(out, /TOTAL: run time gross 90.0 s \| human wait 63.0 s \| run time net 27.0 s \| guard refusals 1 \| script stops 0 \| tool calls 0 \| human turns 2/);
     assert.doesNotMatch(out, new RegExp(SECRET_MARKER), "no transcript content");
     assert.doesNotMatch(result.stdout + result.stderr, new RegExp(dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), "no absolute path");
   } finally {
@@ -343,7 +345,7 @@ test("usage-ledger --timeline --json emits pipeline.usage-timeline.v1 with the s
     const data = JSON.parse(result.stdout);
     assert.equal(data.schema, "pipeline.usage-timeline.v1");
     assert.equal(data.runner, "claude");
-    assert.deepEqual(data.totals, { grossMs: 90000, humanWaitMs: 60000, signatureWaitMs: 0, netMs: 30000, refusals: 1, humanTurns: 2 });
+    assert.deepEqual(data.totals, { grossMs: 90000, humanWaitMs: 63000, signatureWaitMs: 0, netMs: 27000, guardRefusals: 1, scriptStops: 0, toolCalls: 0, humanTurns: 2 }); // C75 AG: restated, see the TOTAL line case above
     assert.deepEqual(data.refusals, { "GUARD-READ-SCOPE-OUTSIDE-ROOT": 1 });
     assert.equal(data.humanTurns.length, 2);
     assert.equal(data.humanTurns[0].chars, HUMAN_TEXT.length);
@@ -378,7 +380,8 @@ test("usage-ledger --timeline (claude) skips compact summaries and system notifi
     assert.equal(data.humanTurns.length, 3, "the compact summary and the task notification are not human turns");
     assert.equal(data.humanTurns[0].durationMs, 50000, "the first turn runs through the system rows to its last answer");
     assert.equal(data.humanTurns[1].humanWaitAfterMs, 0, "a message written before any answer leaves no wait");
-    assert.deepEqual(data.totals, { grossMs: 121000, humanWaitMs: 60000, signatureWaitMs: 0, netMs: 61000, refusals: 0, humanTurns: 3 });
+    // C75 AG (QG-04 restatement): the counting rule's figures; every assistant message of this fixture is text-only (a turn end), so the gaps after them are wait; nothing is refused and nothing is called.
+    assert.deepEqual(data.totals, { grossMs: 121000, humanWaitMs: 80000, signatureWaitMs: 0, netMs: 41000, guardRefusals: 0, scriptStops: 0, toolCalls: 0, humanTurns: 3 });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -400,7 +403,7 @@ test("C29-C9 usage-ledger --timeline counts a proof-wait result's waited time as
     const result = run(["--timeline", file, "--json"]);
     assert.equal(result.status, 0, result.stderr);
     const data = JSON.parse(result.stdout);
-    assert.deepEqual(data.totals, { grossMs: 600000, humanWaitMs: 580000, signatureWaitMs: 580000, netMs: 20000, refusals: 0, humanTurns: 1 });
+    assert.deepEqual(data.totals, { grossMs: 600000, humanWaitMs: 580000, signatureWaitMs: 580000, netMs: 20000, guardRefusals: 0, scriptStops: 0, toolCalls: 0, humanTurns: 1 }); // C75 AG: the same figures, the refusal sum now two labelled counts
     const text = run(["--timeline", file]);
     assert.match(text.stdout, /human wait 580\.0 s \(of it signature wait 580\.0 s\) \| run time net 20\.0 s/u);
   } finally {
@@ -443,7 +446,9 @@ test("usage-ledger --timeline (codex rollout) counts provenance-user messages as
     const data = JSON.parse(result.stdout);
     assert.equal(data.humanTurns.length, 2, "the harness insert is not a human turn");
     assert.equal(data.humanTurns[0].chars, 5);
-    assert.deepEqual(data.totals, { grossMs: 30000, humanWaitMs: 20000, signatureWaitMs: 0, netMs: 10000, refusals: 0, humanTurns: 2 });
+    // C75 AG (QG-04 restatement): the counting rule detects a Codex turn end by its task_complete (or turn_aborted) event, as the runner comparison does; this fixture records none, so no wait on the human is
+    // detected and the 30 s are net time. The per-turn view just below (turnTiming) is unchanged.
+    assert.deepEqual(data.totals, { grossMs: 30000, humanWaitMs: 0, signatureWaitMs: 0, netMs: 30000, guardRefusals: 0, scriptStops: 0, toolCalls: 0, humanTurns: 2 });
     assert.deepEqual(data.turnTiming, { preFirstTurnMs: 1000, activeTurnMs: 9000, postLastTurnMs: 0 });
     const rendered = run(["--timeline", file]);
     assert.match(rendered.stdout, /Turn timing: pre-first-turn 1\.0 s \| active turns 9\.0 s \| post-last-turn 0\.0 s/u);
@@ -478,7 +483,7 @@ test("usage-ledger --timeline (codex rollout) reads user_message, token_count an
     assert.match(out, /- GUARD-GRAMMAR-REDIRECT-REFUSED: 1/);
     assert.doesNotMatch(out, /DOC-ONLY-CODE/);
     assert.doesNotMatch(out, /GHCR-COMMITTED/, "a success code is not a refusal");
-    assert.match(out, /TOTAL: run time gross 42.0 s \| human wait 30.0 s \| run time net 12.0 s \| refusals 1 \| human turns 2/);
+    assert.match(out, /TOTAL: run time gross 42.0 s \| human wait 30.0 s \| run time net 12.0 s \| guard refusals 1 \| script stops 0 \| tool calls \d+ \| human turns 2/); // C75 AG: the refusal sum is two labelled counts
     assert.doesNotMatch(out, new RegExp(`${SECRET_MARKER}|/somewhere`));
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -520,7 +525,7 @@ test("usage-ledger --timeline (antigravity transcript) prints n/a for what the f
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /Run timeline \(antigravity\)/);
     assert.match(result.stdout, /\| main \| n\/a \| input 50 \| output 6 \| cache-write n\/a \| cache-read 20/);
-    assert.match(result.stdout, /TOTAL: run time gross 30.0 s \| human wait n\/a \| run time net n\/a \| refusals n\/a \| human turns n\/a/);
+    assert.match(result.stdout, /TOTAL: run time gross 30.0 s \| human wait n\/a \| run time net n\/a \| guard refusals n\/a \| script stops n\/a \| tool calls n\/a \| human turns n\/a/); // C75 AG: labels only
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -548,7 +553,8 @@ test("usage-ledger --timeline (antigravity brain transcript) reads human turns, 
     assert.match(out, /\| main \| n\/a \| input 120 \| output 7 \| cache-write n\/a \| cache-read 30/);
     assert.match(out, /- AGY-NATIVE-BRAIN-WRITE: 1/);
     assert.doesNotMatch(out, /GHCR-COMMITTED/, "a success code is not a refusal");
-    assert.match(out, /TOTAL: run time gross 42.0 s \| human wait 30.0 s \| run time net 12.0 s \| refusals 1 \| human turns 2/);
+    // C75 AG (QG-04 restatement): every planner step of this fixture has no tool call, so it is a turn end and the 2 s after the first one are wait: human wait 32.0 s, net 10.0 s.
+    assert.match(out, /TOTAL: run time gross 42.0 s \| human wait 32.0 s \| run time net 10.0 s \| guard refusals 1 \| script stops 0 \| tool calls 0 \| human turns 2/);
     assert.doesNotMatch(out, new RegExp(`${SECRET_MARKER}|system note`));
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -851,6 +857,44 @@ test("C31-B11 usage-ledger --model is refused for a Codex row and for a malforme
   }
 });
 
+// C75-C (R-2, AC-264): the Antigravity brain transcript carries `model` on every PLANNER_RESPONSE step (the field the step reader of usage-ledger-core
+// already reads for the timeline). The row reads it as the OBSERVED model; a declared model (--model, else the configured route) that differs is a
+// visible warning, never a refusal.
+const agyModelSteps = (model, ...triples) => agyUsageSteps(...triples).map((step) => ({ ...step, model }));
+test("C75-C usage-ledger --row --antigravity-transcript takes the model from the steps (source observed), warns on drift from --model, never blocks", () => {
+  const { dir, file } = timelineFile(agyModelSteps("gemini-3.8-flash-medium", [1_500_000, 600_000, 400_000], [500_000, 400_000, 600_000]));
+  try {
+    const observed = run(["--row", "S1/C75", "--antigravity-transcript", file], { cwd: dir });
+    assert.equal(observed.status, 0, observed.stderr);
+    assert.match(observed.stdout, /^- gemini-3\.8-flash-medium \(model source: observed in the transcript\): 2\.000\.000 in \/ 1\.000\.000 out \/ n\/a cache-write \/ 1\.000\.000 cache-read -> approx \$10,65 /m);
+    assert.doesNotMatch(observed.stdout, /records no model|antigravity-unrecorded|pass --model|MODEL-DRIFT/);
+    const same = run(["--row", "S1/C75", "--antigravity-transcript", file, "--model", "gemini-3.8-flash-high"], { cwd: dir });
+    assert.equal(same.status, 0, same.stderr);
+    assert.doesNotMatch(same.stdout, /MODEL-DRIFT/, "the same family under another effort suffix is no drift");
+    const drift = run(["--row", "S1/C75", "--antigravity-transcript", file, "--model", "gemini-3.1-pro"], { cwd: dir });
+    assert.equal(drift.status, 0, "a drift never blocks");
+    assert.match(drift.stdout, /^Warning MODEL-DRIFT: declared gemini-3\.1-pro \(model source: argument\), observed gemini-3\.8-flash-medium in the transcript; the observed model is the one priced; a warning, never a block\.$/m);
+    assert.match(drift.stdout, /^- gemini-3\.8-flash-medium \(model source: observed in the transcript\): /m);
+    assert.doesNotMatch(drift.stdout, new RegExp(escapeRe(dir)));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("C75-C usage-ledger --row --antigravity-transcript with several observed models names them, prices none and warns against the declared model", () => {
+  const steps = [...agyModelSteps("gemini-3.8-flash-medium", [1000, 100, 10]), ...agyModelSteps("gemini-4-argon-medium", [2000, 200, 20]).map((step, index) => ({ ...step, step_index: 2 + index, created_at: "2026-11-19T10:01:00Z" }))];
+  const { dir, file } = timelineFile(steps);
+  try {
+    const result = run(["--row", "S1/C75", "--antigravity-transcript", file, "--model", "gemini-3.8-flash-medium"], { cwd: dir });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /^- gemini-3\.8-flash-medium, gemini-4-argon-medium \(model source: observed in the transcript\): 3\.000 in \/ 30 out \/ n\/a cache-write \/ 300 cache-read -> \$ unavailable \(several models in one transcript, no per-model split\)$/m);
+    assert.match(result.stdout, /^Warning MODEL-DRIFT: declared gemini-3\.8-flash-medium \(model source: argument\), observed gemini-3\.8-flash-medium, gemini-4-argon-medium in the transcript; /m);
+    assert.match(result.stdout, /^TOTAL: n\/a \(no model with known price\)$/m);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("C31-B11 the default Claude --row output stays byte-identical", () => {
   const root = buildFixture();
   try {
@@ -1063,7 +1107,8 @@ const timelineJson = (file) => {
   const result = run(["--timeline", file, "--json"]);
   assert.equal(result.status, 0, result.stderr);
   const data = JSON.parse(result.stdout);
-  assert.deepEqual(Object.keys(data.totals), ["grossMs", "humanWaitMs", "signatureWaitMs", "netMs", "refusals", "humanTurns"], "totals keeps its closed shape; the new classes are added fields");
+  // C75 AG (QG-04 restatement): the closed shape stays closed; the unlabelled `refusals` sum is replaced by the two labelled counts and the rule's tool-call count.
+  assert.deepEqual(Object.keys(data.totals), ["grossMs", "humanWaitMs", "signatureWaitMs", "netMs", "guardRefusals", "scriptStops", "toolCalls", "humanTurns"], "totals keeps its closed shape; the new classes are added fields");
   assert.deepEqual(Object.keys(data.waitClasses), ["unattendedMs", "outsideTurnsMs", "netRunMs"]);
   return { ...data, totals: { ...data.totals, ...data.waitClasses } }; // one flat view of the figures asserted below
 };
@@ -1082,9 +1127,11 @@ test("C66-WP1 (claude) a background proof-wait counts its full interval to the c
   try {
     const data = timelineJson(file);
     assert.equal(data.totals.signatureWaitMs, 602000);
-    assert.equal(data.totals.humanWaitMs, 662000);
+    // C75 AG (QG-04 restatement): humanWaitMs and netMs are the counting rule's. The call of a proof-wait blocks the main thread until its next real tool call or the human's message, so the whole span from the call to
+    // "thanks" is wait on the human (670 s: the 602 s interval, the 8 s to the answer and the 60 s to the next message); only the 10 s before the call and the 10 s after "thanks" are net. The per-turn view (netRunMs) is unchanged.
+    assert.equal(data.totals.humanWaitMs, 670000);
     assert.equal(data.totals.netRunMs, 28000);
-    assert.equal(data.totals.netMs, 28000);
+    assert.equal(data.totals.netMs, 20000, "10 s before the call and 10 s after the human's message");
     assert.equal(data.totals.unattendedMs, 0, "a proof-wait is signature wait, never an agent-side stall");
     assert.match(run(["--timeline", file]).stdout, /signature wait 602\.0 s/u);
   } finally {
@@ -1219,7 +1266,8 @@ test("C66-WP1 (codex) a polled proof-wait with only the last payload counts from
   try {
     const data = timelineJson(file);
     assert.equal(data.totals.signatureWaitMs, 310000, "first call to last result, not only the 180 s of the last payload");
-    assert.equal(data.totals.humanWaitMs, 370000);
+    // C75 AG (QG-04 restatement): the rule's human wait runs from the first proof-wait call to the next human message (410 s: the polled wait, its answer and the 60 s after it); the per-turn view (netRunMs) is unchanged.
+    assert.equal(data.totals.humanWaitMs, 410000);
     assert.equal(data.totals.netRunMs, 60000);
     assert.equal(data.totals.unattendedMs, null, "this format records no child start and return: n/a, never a guess");
   } finally {
@@ -1266,7 +1314,8 @@ test("C66-WP1 (claude) idle time before the first prompt and after the last turn
     const data = timelineJson(file);
     assert.equal(data.totals.outsideTurnsMs, 1200000, "300 s before the first prompt plus 900 s after the last turn");
     assert.equal(data.totals.netRunMs, 10000);
-    assert.equal(data.totals.humanWaitMs, 0);
+    // C75 AG (QG-04 restatement): after the answer (a turn end) the wait lasts until the main thread acts again, here a meta row 900 s later: wait on the human by the rule, outside net either way.
+    assert.equal(data.totals.humanWaitMs, 900000);
     assert.match(run(["--timeline", file]).stdout, /outside turns 1200\.0 s/u);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1531,7 +1580,9 @@ test("C73 G9a --run (claude): ONE call sums every session of the project by role
     assert.equal(data.runner, "claude");
     assert.deepEqual(data.roles.map((entry) => entry.role), ["main", "goldfish", "critic", "readiness", "unclassified"]);
     const roles = runRoles(data);
-    assert.deepEqual(roles.main, { role: "main", sessions: 2, records: 9, steps: 4, toolCalls: 3, refusals: 2, tokens: { input: 162, output: 38, cacheWrite: 1000, cacheRead: 11100 }, activeMs: 56000, grossMs: 3605000 + 31000 });
+    // C75 AG (QG-04 restatement): refusals are the two labelled counts (both denials here are guard refusals), and the active time is the counting rule's net time on the merged main and subagent timeline:
+    // 39 s for the first session (0-34 s with the four children inside it, then the 5 s after the second prompt; the hour between is a gap over ten minutes) and 31 s for the prior one = 70 s.
+    assert.deepEqual(roles.main, { role: "main", sessions: 2, records: 9, steps: 4, toolCalls: 3, guardRefusals: 2, scriptStops: 0, tokens: { input: 162, output: 38, cacheWrite: 1000, cacheRead: 11100 }, activeMs: 70000, grossMs: 3605000 + 31000 });
     assert.deepEqual([roles.goldfish.sessions, roles.goldfish.records, roles.goldfish.grossMs], [1, 2, 8000]);
     assert.deepEqual([roles.critic.sessions, roles.critic.records, roles.critic.grossMs], [1, 2, 8000]);
     assert.deepEqual([roles.readiness.sessions, roles.readiness.records, roles.readiness.grossMs], [1, 2, 2000]);
@@ -1541,8 +1592,8 @@ test("C73 G9a --run (claude): ONE call sums every session of the project by role
     assert.deepEqual(data.unclassifiedAgentTypes, [RUN_USER]);
     assert.equal(data.total.sessions, 6);
     assert.equal(data.total.toolCalls, 3);
-    assert.equal(data.total.refusals, 2);
-    assert.equal(data.total.activeMs, 56000);
+    assert.deepEqual([data.total.guardRefusals, data.total.scriptStops], [2, 0]);
+    assert.equal(data.total.activeMs, 70000);
     assert.equal(data.completeness, "partial", "children are counted but their tokens, tool calls and refusals are not in the audit digest");
     assert.ok(data.incompleteReasons.includes("child-session-details-not-in-audit"), JSON.stringify(data.incompleteReasons));
     assert.equal(data.pii, "clean");
@@ -1550,8 +1601,8 @@ test("C73 G9a --run (claude): ONE call sums every session of the project by role
     const text = run(["--run", "--root", fx.project, "--runner", "claude"], { env: { ...fx.env, USER: "someone-else-entirely", USERNAME: "someone-else-entirely" } });
     assert.equal(text.status, 0, text.stderr);
     assert.match(text.stdout, /^# Run summary \(claude\)/mu);
-    assert.match(text.stdout, /^- main \| sessions 2 \| steps 4 \| tool calls 3 \| refusals 2 \| tokens in 162 \/ out 38 \/ cache-write 1000 \/ cache-read 11100 \| active 56\.0 s/mu);
-    assert.match(text.stdout, /^- goldfish \| sessions 1 \| steps n\/a \| tool calls n\/a \| refusals n\/a \| tokens n\/a \| active n\/a/mu);
+    assert.match(text.stdout, /^- main \| sessions 2 \| steps 4 \| tool calls 3 \| guard refusals 2 \| script stops 0 \| tokens in 162 \/ out 38 \/ cache-write 1000 \/ cache-read 11100 \| active 70\.0 s/mu);
+    assert.match(text.stdout, /^- goldfish \| sessions 1 \| steps n\/a \| tool calls n\/a \| guard refusals n\/a \| script stops n\/a \| tokens n\/a \| active n\/a/mu);
     assert.match(text.stdout, /^- GUARD-OPERATOR-UNAPPROVED: 1$/mu);
     assert.match(text.stdout, /^PII check: clean$/mu);
   } finally {
@@ -1575,7 +1626,10 @@ test("C73 G9a --run: a hit of the PII check (here the user name as a label) refu
   }
 });
 
-test("C73 G9a --run (codex): sessions of the working directory are summed; the audit digest records no role, so they are unclassified, never guessed", () => {
+// C75-C (R-22, AC-264) restates this C73 G9a case under QG-04: the PO tile of 2026-12-02 replaced "the audit digest records no role, so every Codex session is
+// unclassified" by a classification from what the rollout's own session_meta carries. A rollout whose session_meta names no parent is the main session
+// (the same reading as the timeline's role buckets); the sums, tool calls and refusals of this case are unchanged.
+test("C73 G9a --run (codex): sessions of the working directory are summed; a top-level rollout is the main session, none is guessed into a role", () => {
   const fx = runFixture();
   try {
     const directory = join(fx.env.CODEX_HOME, "sessions", "2026", "09");
@@ -1589,12 +1643,62 @@ test("C73 G9a --run (codex): sessions of the working directory are summed; the a
     const data = JSON.parse(result.stdout);
     assert.equal(data.runner, "codex");
     const roles = runRoles(data);
-    assert.equal(roles.unclassified.sessions, 2);
-    assert.equal(roles.unclassified.toolCalls, 3);
-    assert.equal(roles.main.sessions, 0);
+    assert.equal(roles.main.sessions, 2);
+    assert.equal(roles.main.toolCalls, 3);
+    assert.equal(roles.unclassified.sessions, 0);
     assert.deepEqual(data.refusalsByCode, { "GUARD-PARSE-UNSUPPORTED": 1 });
-    assert.deepEqual(data.unclassifiedAgentTypes, ["role-not-in-audit-digest"]);
+    assert.deepEqual(data.unclassifiedAgentTypes, []);
     assert.equal(result.stdout.includes(fx.base), false);
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("C75-C --run (codex): a spawned child rollout is classified by the role its own session_meta records, counted once, and one without a role stays unclassified and named", () => {
+  const fx = runFixture();
+  try {
+    const directory = join(fx.env.CODEX_HOME, "sessions", "2026", "09");
+    const call = (clock, id) => ({ timestamp: runStamp(clock), type: "response_item", payload: { type: "function_call", name: "exec_command", call_id: id, arguments: SECRET_MARKER } });
+    const rollout = (name, sessionId, clock, records, extra = {}) => runWrite(join(directory, name), [{ type: "session_meta", timestamp: runStamp(clock), payload: { cwd: fx.project, session_id: sessionId, ...extra } }, ...records]);
+    const spawned = (role) => ({ source: { subagent: { thread_spawn: { parent_thread_id: "codex-main", depth: 1, ...(role === null ? {} : { agent_role: role }) } } } });
+    rollout("rollout-main.jsonl", "codex-main", "10:00:00", [call("10:00:05", "c1")]);
+    rollout("rollout-gf.jsonl", "codex-gf", "10:01:00", [call("10:01:05", "c2"), call("10:01:06", "c3")], spawned("goldfish-deep"));
+    rollout("rollout-critic.jsonl", "codex-critic", "10:02:00", [call("10:02:05", "c4")], spawned("critic"));
+    rollout("rollout-norole.jsonl", "codex-norole", "10:03:00", [call("10:03:05", "c5")], spawned(null));
+    const result = run(["--run", "--root", fx.project, "--runner", "codex", "--json"], { env: { ...fx.env, USER: "someone-else-entirely", USERNAME: "someone-else-entirely" } });
+    assert.equal(result.status, 0, result.stderr);
+    const data = JSON.parse(result.stdout);
+    const roles = runRoles(data);
+    assert.deepEqual([roles.main.sessions, roles.goldfish.sessions, roles.critic.sessions, roles.readiness.sessions, roles.unclassified.sessions], [1, 1, 1, 0, 1]);
+    assert.deepEqual([roles.main.toolCalls, roles.goldfish.toolCalls, roles.critic.toolCalls, roles.unclassified.toolCalls], [1, 2, 1, 1], "each child rollout's own digest is its figure");
+    assert.equal(data.total.sessions, 4, "a child listed as a session and as the parent's child is one unit");
+    assert.deepEqual(data.unclassifiedAgentTypes, ["no-agent-type"]);
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("C75-C --run (antigravity): the brain of the per-user home is listed for this project, the main conversation and its descriptor-named child are classified, and the gaps are named", () => {
+  const fx = runFixture();
+  try {
+    const brain = join(fx.env.HOME, ".gemini", "antigravity", "brain");
+    const ids = { main: "11111111-1111-4111-8111-111111111111", child: "22222222-2222-4222-8222-222222222222", foreign: "33333333-3333-4333-8333-333333333333" };
+    const rows = (mention) => [
+      { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: runStamp("10:00:00"), content: "start" },
+      agyStep(1, runStamp("10:00:02"), "PLANNER_RESPONSE", { input_tokens: 10, output_tokens: 2, cache_read_tokens: 1, model: "gemini-3.8-flash-medium" }),
+      agyStep(2, runStamp("10:00:03"), "GENERIC", { content: mention }),
+    ];
+    for (const [id, mention] of [[ids.main, `in ${fx.project}`], [ids.child, "elsewhere"], [ids.foreign, "in /somewhere/else"]]) runWrite(join(brain, id, ".system_generated", "logs", "transcript.jsonl"), rows(mention));
+    runWrite(join(brain, ids.main, ".system_generated", "subagents", `${ids.child}.json`), [{ conversationId: ids.child, subagentDescriptor: { typeName: "pipeline-core:critic", role: "reviewer" }, state: "DONE", spawnStepIndex: 1 }]);
+    const result = run(["--run", "--root", fx.project, "--runner", "antigravity", "--json"], { env: { ...fx.env, USERPROFILE: fx.env.HOME, USER: "someone-else-entirely", USERNAME: "someone-else-entirely" } });
+    assert.equal(result.status, 0, result.stderr);
+    const data = JSON.parse(result.stdout);
+    const roles = runRoles(data);
+    assert.deepEqual([data.runner, data.sessionsListed, data.sessionsRead], ["antigravity", 2, 2]);
+    assert.deepEqual([roles.main.sessions, roles.critic.sessions, roles.unclassified.sessions], [1, 1, 0], "the foreign conversation is not this project's");
+    assert.equal(data.completeness, "partial");
+    assert.ok(data.incompleteReasons.includes("antigravity-child-sessions-not-recorded"), JSON.stringify(data.incompleteReasons));
+    for (const needle of [fx.base, fx.project, ids.main, ids.child, ids.foreign]) assert.equal(result.stdout.includes(needle), false, "no path and no conversation id");
   } finally {
     rmSync(fx.base, { recursive: true, force: true });
   }
@@ -1651,7 +1755,13 @@ test("C73 G9a the run summary never claims more than the digests carry: a bound,
   const { buildRunSummary, runUnitsOfDigest } = await import("../lib/usage-ledger-core.mjs");
   const digest = (summary, records = []) => ({ status: "available", summary: { recordCount: 3, toolCallCount: 2, toolsByName: {}, refusalsByCode: { "A-B": 3 }, firstTimestamp: runStamp("09:00:00"), lastTimestamp: runStamp("09:00:10"), completeness: "complete", incompleteReasons: [], usage: { status: "unavailable" }, childSessions: [], ...summary }, records });
   const attributed = runUnitsOfDigest("claude", digest({ childRefusalCount: 2, childSessions: [{ agentType: "critic", recordCount: 4, firstTimestamp: runStamp("09:00:01"), lastTimestamp: runStamp("09:00:03") }] }), 100);
-  assert.deepEqual(attributed.units.map((unit) => [unit.role, unit.refusals, unit.steps, unit.tokens]), [["main", 1, null, null], ["critic", null, null, null]], "a refusal counted inside a child is not the main session's");
+  // C75 AG (QG-04 restatement): the split of refusals comes from the counting facts the audit route computes from the raw records (the main transcript's own); a digest without them has no split.
+  const counted = { countingRule: "c75-ag-v1", toolCalls: 2, guardRefusals: 1, scriptStops: 0, refusalsByCode: { "A-B": 1 }, netMs: 7000, humanWaitMs: 0, idleMs: 0, wallMs: 7000, children: { toolCalls: 0, guardRefusals: 2, scriptStops: 0 } };
+  const withFacts = runUnitsOfDigest("claude", digest({ counting: counted, childSessions: [{ agentType: "critic", recordCount: 4, firstTimestamp: runStamp("09:00:01"), lastTimestamp: runStamp("09:00:03") }] }), 100);
+  assert.deepEqual(withFacts.units.map((unit) => [unit.role, unit.guardRefusals, unit.scriptStops, unit.activeMs, unit.steps, unit.tokens]), [["main", 1, 0, 7000, null, null], ["critic", null, null, null, null, null]], "a refusal counted inside a child is not the main session's");
+  assert.deepEqual([withFacts.countingRule, withFacts.refusalsByCode], ["c75-ag-v1", { "A-B": 1 }]);
+  assert.deepEqual(attributed.units.map((unit) => [unit.role, unit.guardRefusals, unit.scriptStops, unit.steps, unit.tokens]), [["main", null, null, null, null], ["critic", null, null, null, null]], "a digest without counting facts has no refusal split, and names no rule");
+  assert.equal(attributed.countingRule, null);
   assert.deepEqual(attributed.reasons, ["child-session-details-not-in-audit"]);
   assert.deepEqual(runUnitsOfDigest("claude", digest({ childSessions: "child-storage-unavailable" }), 100).reasons, ["child-storage-unavailable"]);
   assert.deepEqual(runUnitsOfDigest("claude", digest({ childSessions: [{ agentType: null, recordCount: 1, firstTimestamp: null, lastTimestamp: null }] }), 1).reasons, ["child-session-details-not-in-audit", "child-list-capped"]);
@@ -1661,7 +1771,7 @@ test("C73 G9a the run summary never claims more than the digests carry: a bound,
   assert.equal(summary.completeness, "partial");
   assert.deepEqual(summary.incompleteReasons, ["candidate-bound-reached", "records-skipped", "session-list-truncated", "session-unavailable:requested-session-unavailable"]);
   assert.deepEqual([summary.sessionsListed, summary.sessionsRead], [150, 1]);
-  assert.deepEqual(buildRunSummary("claude", { total: 0 }, []).total, { sessions: 0, records: 0, steps: null, toolCalls: null, refusals: null, tokens: null, activeMs: null, grossMs: null });
+  assert.deepEqual(buildRunSummary("claude", { total: 0 }, []).total, { sessions: 0, records: 0, steps: null, toolCalls: null, guardRefusals: null, scriptStops: null, tokens: null, activeMs: null, grossMs: null });
   // Active time counts only the gaps up to the idle bound; a single record, none, or records out of order never invent time.
   const timed = (clocks) => runUnitsOfDigest("claude", digest({}, clocks.map((clock) => ({ record: 1, at: runStamp(clock) }))), 100).units[0].activeMs;
   assert.deepEqual([timed([]), timed(["09:00:00"]), timed(["09:00:00", "09:09:59", "09:20:00", "09:19:00"])], [null, 0, 599000]);
@@ -1679,4 +1789,216 @@ test("C74 W4b C47 the exported core sums a run from an injected audit route: ava
   assert.equal(done.run.pii, "clean");
   assert.deepEqual(runSummaryOfAudit(() => ({ status: "unavailable", reason: "no-sessions-directory" }), { rootDir: "/work", env: {} }, 100), { status: "unavailable", reason: "no-sessions-directory" });
   assert.deepEqual(runSummaryOfAudit(() => { throw new Error("boom"); }, { rootDir: "/work", env: {} }, 100), { status: "unavailable", reason: "audit-unavailable" });
+});
+
+// ---------------------------------------------------------------------------------------------
+// C75 AG (AC-264 closest accepted criterion, Spec unchanged; Claude 070_15 report V5, PO tile 2026-12-03): the close telemetry, `--run` and `--timeline` read ONE counting rule `c75-ag-v1`:
+// a tool call once by its id, a guard refusal and a script stop counted apart under those names, net time on one merged timeline without a wait on the human. Synthetic transcripts only.
+// ---------------------------------------------------------------------------------------------
+const AG_RULE = "c75-ag-v1";
+const AG_BASE = Date.parse("2026-09-01T00:00:00.000Z");
+const agAt = (seconds) => new Date(AG_BASE + seconds * 1000).toISOString();
+const agDenial = (code) => `PreToolUse:Bash hook error: BLOCKED (guard-lifecycle-ready, plugin pipeline-core): ${code}: refused`;
+const agTyped = (code) => JSON.stringify({ status: "refused", code, message: "stopped" });
+const agEnv = (fx, extra = {}) => ({ ...fx.env, USER: "someone-else-entirely", USERNAME: "someone-else-entirely", ...extra });
+
+// One Claude session of the fixture project; `build` returns its main records, `children` the subagent files [{ agentId, agentType, records }].
+function agClaudeSession(fx, sessionId, build, children = []) {
+  const directory = join(fx.env.CLAUDE_CONFIG_DIR, "projects", fx.project.replace(/[^A-Za-z0-9]/gu, "-"));
+  const row = (at, message, extra = {}) => ({ sessionId, cwd: fx.project, timestamp: agAt(at), ...message, ...extra });
+  const kit = {
+    user: (at, content, extra) => row(at, { type: "user", message: { role: "user", content } }, extra),
+    assistant: (at, id, content) => row(at, { type: "assistant", message: { id, role: "assistant", model: "claude-sonnet-5-5", usage: { input_tokens: 1, output_tokens: 1 }, content } }),
+    call: (id, name = "Bash") => ({ type: "tool_use", id, name, input: { command: "node scripts/example.mjs" } }),
+    result: (at, id, text, isError = true) => row(at, { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, is_error: isError, content: text }] } }),
+  };
+  const file = join(directory, `${sessionId}.jsonl`);
+  runWrite(file, build(kit));
+  for (const child of children) {
+    const rows = child.records(kit).map((entry) => ({ ...entry, agentId: child.agentId, isSidechain: true }));
+    runWrite(join(directory, sessionId, "subagents", `agent-${child.agentId}.jsonl`), rows);
+    writeFileSync(join(directory, sessionId, "subagents", `agent-${child.agentId}.meta.json`), JSON.stringify({ agentType: child.agentType }));
+  }
+  return file;
+}
+
+// A session with a compaction: its first calls are re-emitted (same message id, same tool_use id, same result) after the compact summary, at later times. One goldfish child runs inside it.
+// Truth: 3 tool calls, 1 guard refusal, 1 script stop; 50 s of active agent time (the child's records lie inside the main thread's span: one merged timeline, not a sum).
+function agCompactionSession(fx, sessionId = "ag-compaction") {
+  return agClaudeSession(fx, sessionId, ({ user, assistant, call, result }) => [
+    user(0, "go"),
+    assistant(10, "m1", [call("tuG")]),
+    result(12, "tuG", agDenial("GUARD-A-B")),
+    assistant(20, "m2", [call("tuS")]),
+    result(22, "tuS", agTyped("FPR-X-Y")),
+    assistant(30, "m3", [call("tuT", "Read")]),
+    result(31, "tuT", "ok", false),
+    user(40, "summary of the work so far", { isCompactSummary: true }),
+    assistant(41, "m1", [call("tuG")]),
+    result(42, "tuG", agDenial("GUARD-A-B")),
+    assistant(50, "m4", [{ type: "text", text: "done" }]),
+  ], [{ agentId: "g1", agentType: "pipeline-core:goldfish-deep", records: ({ user, assistant, call, result }) => [
+    user(15, "task"), assistant(25, "c-m1", [call("c-tu1")]), result(26, "c-tu1", "ok", false), assistant(45, "c-m2", [{ type: "text", text: "child done" }]),
+  ] }]);
+}
+
+const agTimeline = (file, env) => {
+  const out = run(["--timeline", file, "--json"], { env });
+  assert.equal(out.status, 0, out.stderr);
+  return JSON.parse(out.stdout);
+};
+
+const agRun = (fx, extra = []) => {
+  const out = run(["--run", "--root", fx.project, "--runner", "claude", ...extra], { env: agEnv(fx) });
+  assert.equal(out.status, 0, out.stderr);
+  return out.stdout;
+};
+
+test("C75-AG a compaction copy (same message id, same tool_use id, same result) is counted once in --timeline, --run and the close facts", async () => {
+  const fx = runFixture();
+  try {
+    const file = agCompactionSession(fx);
+    const timeline = agTimeline(file, agEnv(fx));
+    assert.equal(timeline.totals.toolCalls, 3, "three calls by id; the re-emitted call and result are copies");
+    const data = JSON.parse(agRun(fx, ["--json"]));
+    assert.equal(data.total.toolCalls, 3);
+    const { telemetryRunFacts } = await import("./finish-feature-support.mjs");
+    assert.equal(telemetryRunFacts(fx.project, { env: agEnv(fx, { CLAUDE_CODE_SESSION_ID: "ag-none" }) }).toolCalls, 3);
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("C75-AG a guard refusal and a script stop are counted apart under the same two names, with the same numbers, in --timeline, --run and the close facts", async () => {
+  const fx = runFixture();
+  try {
+    const file = agCompactionSession(fx);
+    const timeline = agTimeline(file, agEnv(fx));
+    assert.deepEqual([timeline.totals.guardRefusals, timeline.totals.scriptStops], [1, 1]);
+    assert.deepEqual(timeline.refusals, { "GUARD-A-B": 1, "FPR-X-Y": 1 });
+    assert.equal(Object.hasOwn(timeline.totals, "refusals"), false, "no third, unlabelled sum");
+    const data = JSON.parse(agRun(fx, ["--json"]));
+    assert.deepEqual([data.total.guardRefusals, data.total.scriptStops], [1, 1]);
+    assert.equal(Object.hasOwn(data.total, "refusals"), false, "no third, unlabelled sum");
+    assert.deepEqual(data.refusalsByCode, { "GUARD-A-B": 1, "FPR-X-Y": 1 });
+    const { telemetryRunFacts } = await import("./finish-feature-support.mjs");
+    const facts = telemetryRunFacts(fx.project, { env: agEnv(fx, { CLAUDE_CODE_SESSION_ID: "ag-none" }) });
+    assert.deepEqual([facts.guardRefusals, facts.scriptStops], [1, 1]);
+    assert.equal(Object.hasOwn(facts, "refusals"), false, "no third, unlabelled sum");
+    const text = agRun(fx);
+    assert.match(text, /^- main \| sessions 1 \| steps \d+ \| tool calls 3 \| guard refusals 1 \| script stops 1 \|/mu);
+    assert.match(run(["--timeline", file], { env: agEnv(fx) }).stdout, /\| guard refusals 1 \| script stops 1 \| tool calls 3 \| human turns 1/u);
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("C75-AG a 30,000 s autonomous turn followed by a 15 h wait for the human is about 30,000 s of net time and the wait is human wait", () => {
+  const fx = runFixture();
+  try {
+    const file = agClaudeSession(fx, "ag-autonomous", ({ user, assistant, call, result }) => {
+      const records = [user(0, "implement everything")];
+      for (let step = 1; step <= 100; step++) {
+        records.push(assistant(300 * step - 2, `m${step}`, [call(`t${step}`)]), result(300 * step - 1, `t${step}`, "ok", false));
+      }
+      records.push(assistant(30000, "m-end", [{ type: "text", text: "all done, waiting for your answer" }]), user(30000 + 15 * 3600, "the answer"), assistant(30000 + 15 * 3600 + 10, "m-last", [{ type: "text", text: "thanks" }]));
+      return records;
+    });
+    const timeline = agTimeline(file, agEnv(fx));
+    assert.equal(timeline.countingRule, AG_RULE);
+    assert.equal(timeline.totals.netMs, (30000 + 10) * 1000, "the autonomous turn counts as work, the 10 s after the answer too");
+    assert.equal(timeline.totals.humanWaitMs, 15 * 3600 * 1000, "the 15 h wait for the answer is human wait, not net time");
+    const data = JSON.parse(agRun(fx, ["--json"]));
+    assert.equal(data.total.activeMs, (30000 + 10) * 1000);
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("C75-AG --run active time equals the --timeline net time on one transcript with a subagent, as one merged timeline", () => {
+  const fx = runFixture();
+  try {
+    const file = agCompactionSession(fx);
+    const timeline = agTimeline(file, agEnv(fx));
+    const data = JSON.parse(agRun(fx, ["--json"]));
+    assert.equal(timeline.totals.netMs, 50000, "the child's span lies inside the main thread's span: its time is not added again");
+    assert.equal(data.total.activeMs, timeline.totals.netMs);
+    assert.equal(timeline.totals.humanWaitMs, 0);
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("C75-AG a signature wait and a turn end are not net time in either reader, and the polling that follows a blocking wait stays human wait", () => {
+  const fx = runFixture();
+  try {
+    const file = agClaudeSession(fx, "ag-signature", ({ user, assistant, call }) => [
+      user(0, "close it"),
+      assistant(10, "m1", [{ type: "tool_use", id: "w1", name: "Bash", input: { command: "node scripts/proof-wait.mjs --root ." } }]),
+      assistant(500, "m2", [call("p1", "TaskOutput")]),
+      assistant(900, "m3", [call("p2", "TaskOutput")]),
+      assistant(1000, "m4", [call("n1")]),
+      assistant(1010, "m5", [{ type: "text", text: "signed and closed" }]),
+    ]);
+    const timeline = agTimeline(file, agEnv(fx));
+    assert.equal(timeline.totals.netMs, 20000, "10 s before the wait and 10 s after the first real call");
+    assert.equal(timeline.totals.humanWaitMs, 990000);
+    assert.equal(JSON.parse(agRun(fx, ["--json"])).total.activeMs, 20000);
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("C75-AG a code-shaped word in an error message, and a denial quoted in a result that is no error, are no refusal in any reader", async () => {
+  const fx = runFixture();
+  try {
+    const file = agClaudeSession(fx, "ag-prose", ({ user, assistant, call, result }) => [
+      user(0, "go"),
+      assistant(5, "m1", [call("e1")]),
+      result(6, "e1", "Error: boom SOME-UPPER-CASE-WORDS and SECRET-BODY-MARKER"),
+      assistant(10, "m2", [call("q1", "Read")]),
+      result(11, "q1", agDenial("GUARD-QUOTED-DOC"), false),
+    ]);
+    const timeline = agTimeline(file, agEnv(fx));
+    assert.deepEqual([timeline.totals.toolCalls, timeline.totals.guardRefusals, timeline.totals.scriptStops, timeline.refusals], [2, 0, 0, {}]);
+    const data = JSON.parse(agRun(fx, ["--json"]));
+    assert.deepEqual([data.total.toolCalls, data.total.guardRefusals, data.total.scriptStops, data.refusalsByCode], [2, 0, 0, {}]);
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("C75-AG every reader names the counting rule version c75-ag-v1, in its text and its JSON", async () => {
+  const fx = runFixture();
+  try {
+    const file = agCompactionSession(fx);
+    assert.equal(agTimeline(file, agEnv(fx)).countingRule, AG_RULE);
+    assert.match(run(["--timeline", file], { env: agEnv(fx) }).stdout, /^Counting rule: c75-ag-v1\b/mu);
+    assert.equal(JSON.parse(agRun(fx, ["--json"])).countingRule, AG_RULE);
+    assert.match(agRun(fx), /^Counting rule: c75-ag-v1\b/mu);
+    const { telemetryRunFacts } = await import("./finish-feature-support.mjs");
+    assert.equal(telemetryRunFacts(fx.project, { env: agEnv(fx, { CLAUDE_CODE_SESSION_ID: "ag-none" }) }).countingRule, AG_RULE);
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+test("C75-AG (codex) a repeated call id and its repeated output count once; a typed stop and a guard denial are counted apart in --timeline and --run", () => {
+  const fx = runFixture();
+  try {
+    const call = (seconds, id) => ({ timestamp: agAt(seconds), type: "response_item", payload: { type: "function_call", name: "exec_command", call_id: id, arguments: JSON.stringify({ cmd: "node scripts/example.mjs" }) } });
+    const output = (seconds, id, text) => ({ timestamp: agAt(seconds), type: "response_item", payload: { type: "function_call_output", call_id: id, output: text } });
+    const file = join(fx.env.CODEX_HOME, "sessions", "2026", "09", "rollout-ag.jsonl");
+    runWrite(file, [{ type: "session_meta", timestamp: agAt(0), payload: { cwd: fx.project, session_id: "codex-ag" } },
+      call(5, "c1"), output(6, "c1", agTyped("ONESHOT-A-B")), call(10, "c2"), output(11, "c2", agDenial("GUARD-PARSE-UNSUPPORTED")),
+      call(20, "c1"), output(21, "c1", agTyped("ONESHOT-A-B"))]);
+    const timeline = agTimeline(file, agEnv(fx));
+    assert.deepEqual([timeline.countingRule, timeline.totals.toolCalls, timeline.totals.guardRefusals, timeline.totals.scriptStops], [AG_RULE, 2, 1, 1]);
+    const out = run(["--run", "--root", fx.project, "--runner", "codex", "--json"], { env: agEnv(fx) });
+    assert.equal(out.status, 0, out.stderr);
+    const data = JSON.parse(out.stdout);
+    assert.deepEqual([data.countingRule, data.total.toolCalls, data.total.guardRefusals, data.total.scriptStops], [AG_RULE, 2, 1, 1]);
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
 });

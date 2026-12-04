@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: SUL-1.0
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { consentMarkerPath, recordConsentGiven } from "./onboarding-consent-marker.mjs";
 import { tmpdir, devNull } from "node:os";
@@ -736,7 +736,172 @@ test("AHC37 C72b F1: a sibling's observed host commit may carry its write scope 
   for (const bad of ["", "../x", "a/b", "a*", undefined, 7]) assert.deepEqual(undeclared(["evidence/-red-evidence.txt", "src/one.mjs"], { dispatchId: bad, allowedPaths: ["src/one.mjs"] }), ["evidence/-red-evidence.txt"], `no id ${String(bad)}: nothing declared`);
 });
 
-assert.equal(cases.length, 37,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
+// C75 AM (PO tile 2026-12-03, Claude 070_15 V7 follow-up, AC-264 fresh bounded attempt): a host commit that does not land names its cause (a closed record: class, paths, sibling,
+// HEAD expected/observed, attempts) and a TRANSIENT cause (an index.lock, a sibling's in-flight staged paths) is retried briefly; every other cause is refused at once.
+const AM_ID = "AM-OWN-1";
+const amInput = (baseline) => ({ baseline, final: { outcome: "succeeded", changedPaths: ["src/one.mjs"] }, allowedPaths: ["src/one.mjs"], taskId: AM_ID });
+const amRun = (baseline, dependencies = {}) => () => {
+  const input = amInput(baseline);
+  const prior = assessAgyHostCommit(input);
+  // After a tolerated sibling commit the host commits on the HEAD the admission was made against (the finalizer hands the commit that baseline).
+  return prior.ok ? commitAdmittedAgyReturn({ ...input, baseline: prior.headMoved ? { ...baseline, candidateCommit: prior.candidateCommit } : baseline, priorAdmission: prior }, dependencies) : prior;
+};
+const amRetry = (context, baseline, sleeps, onSleep = () => {}) => ({ root: context.root, headExpected: baseline.candidateCommit, random: () => 0.5, sleep: (ms) => { sleeps.push(ms); onSleep(ms); } });
+const amEdit = (context) => writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
+const amLockPath = (context) => join(context.root, ".git", "index.lock");
+
+test("AHC38 C75 AM: an index.lock that clears on the second attempt is retried once and the host commit lands", () => fixture((context) => {
+  const baseline = capture(context);
+  amEdit(context);
+  writeFileSync(amLockPath(context), "");
+  const sleeps = [];
+  const outcome = admission.retryTransientHostCommit(amRun(baseline), amRetry(context, baseline, sleeps, () => rmSync(amLockPath(context))));
+  assert.equal(outcome.ok, true, JSON.stringify(outcome));
+  assert.equal(sleeps.length, 1, "one wait between the two attempts");
+  assert.equal(context.git("rev-parse", "HEAD"), outcome.commit);
+  assert.equal(context.git("rev-list", "--count", "HEAD"), "2");
+}));
+
+test("AHC39 C75 AM: a lock that stays gives a drift record naming index-locked and 3 attempts, within the bound, and the lock is never removed", () => fixture((context) => {
+  const baseline = capture(context);
+  amEdit(context);
+  writeFileSync(amLockPath(context), "");
+  assert.equal(assessAgyHostCommit(amInput(baseline)).code, "AGY-HOST-COMMIT-ADMITTED", "the shared admission itself (the Agy live host has no retry) ignores a lock; only the retry route waits for it");
+  const sleeps = [];
+  const outcome = admission.retryTransientHostCommit(amRun(baseline), amRetry(context, baseline, sleeps));
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.code, "AGY-HOST-COMMIT-DRIFT");
+  assert.deepEqual(outcome.drift, { cause: "index-locked", paths: [], headExpected: baseline.candidateCommit, headObserved: baseline.candidateCommit, attempts: 3 });
+  assert.equal(sleeps.length, 2, "three attempts, two waits");
+  assert.ok(sleeps.reduce((sum, ms) => sum + ms, 0) <= 5000, "the total wait stays within the bound");
+  assert.equal(context.git("rev-parse", "HEAD"), baseline.candidateCommit);
+  assert.equal(context.git("diff", "--cached", "--name-only"), "");
+  assert.equal(readFileSync(amLockPath(context), "utf8"), "", "the lock is the other process's: never deleted");
+  // The attempt count is bounded by what the hook has left: no time left means no second attempt.
+  const short = [];
+  const limited = admission.retryTransientHostCommit(amRun(baseline), { ...amRetry(context, baseline, short), remainingMs: () => 10 });
+  assert.equal(limited.drift.attempts, 1);
+  assert.equal(short.length, 0);
+}));
+
+test("AHC40 C75 AM: a lock that appears after the admission (the add fails, nothing staged) is retried; without a lock the same failure is not", () => fixture((context) => {
+  const baseline = capture(context);
+  amEdit(context);
+  const sleeps = [];
+  let locked = false;
+  const lockingSpawn = (command, args, options) => {
+    if (!locked && args.includes("add")) { locked = true; writeFileSync(amLockPath(context), ""); }
+    return spawnSync(command, args, options);
+  };
+  const outcome = admission.retryTransientHostCommit(amRun(baseline, { spawnSync: lockingSpawn }), amRetry(context, baseline, sleeps, () => rmSync(amLockPath(context))));
+  assert.equal(outcome.ok, true, JSON.stringify(outcome));
+  assert.equal(sleeps.length, 1);
+  assert.equal(context.git("rev-list", "--count", "HEAD"), "2");
+  // A failed add with no lock present is some other fault: not retried.
+  const second = fixture((other) => {
+    const base = capture(other);
+    amEdit(other);
+    const failingSpawn = (command, args, options) => (args.includes("add") ? { status: 128, stdout: "", stderr: "fatal: unable to write" } : spawnSync(command, args, options));
+    const waits = [];
+    const result = admission.retryTransientHostCommit(amRun(base, { spawnSync: failingSpawn }), amRetry(other, base, waits));
+    return { result, waits };
+  });
+  assert.equal(second.result.code, "AGY-HOST-COMMIT-STAGE-FAILED");
+  assert.equal(second.waits.length, 0);
+  assert.equal(second.result.drift, undefined, "no drift record for a fault that is not a drift");
+}));
+
+test("AHC41 C75 AM: staged paths owned by a running sibling name that sibling and are retried; staged paths nobody owns are named but not retried", () => fixture((context) => {
+  registerRunning(context, "AM-SIB-1", ["src/sib.mjs"]);
+  const baseline = capture(context);
+  amEdit(context);
+  writeFileSync(join(context.root, "src", "sib.mjs"), "export const s = 1;\n");
+  context.git("add", "src/sib.mjs");
+  const first = assessAgyHostCommit(amInput(baseline));
+  assert.equal(first.code, "AGY-HOST-COMMIT-DRIFT");
+  assert.deepEqual(first.detail, { conditions: ["index-staged"], stagedPaths: ["src/sib.mjs"] }, "the existing detail is unchanged");
+  assert.deepEqual(first.drift, { cause: "index-staged-foreign", paths: ["src/sib.mjs"], sibling: "AM-SIB-1", headExpected: baseline.candidateCommit, headObserved: baseline.candidateCommit, attempts: 1 });
+  const sleeps = [];
+  const outcome = admission.retryTransientHostCommit(amRun(baseline), amRetry(context, baseline, sleeps, () => context.git("commit", "-qm", "sibling host commit")));
+  assert.equal(outcome.ok, true, JSON.stringify(outcome));
+  assert.equal(sleeps.length, 1, "the sibling's commit landed during the wait; the second attempt admits against the moved HEAD");
+  assert.equal(outcome.paths.join(), "src/one.mjs");
+  assert.equal(context.git("show", "--name-only", "--format=", "HEAD"), "src/one.mjs", "only this dispatch's own path is in its commit");
+  assert.equal(context.git("show", "--name-only", "--format=", "HEAD~1"), "src/sib.mjs", "the sibling's commit is untouched");
+}));
+
+test("AHC42 C75 AM: a staged path no running sibling owns, an overlapping HEAD move, a rewritten history and unmerged paths are named by class and never retried", () => fixture((context) => {
+  const baseline = capture(context);
+  amEdit(context);
+  writeFileSync(join(context.root, "src", "stray.mjs"), "export const x = 1;\n");
+  context.git("add", "src/stray.mjs");
+  const waits = [];
+  const stray = admission.retryTransientHostCommit(amRun(baseline), amRetry(context, baseline, waits));
+  assert.equal(stray.drift.cause, "index-staged-foreign");
+  assert.equal(stray.drift.sibling, undefined);
+  assert.deepEqual([stray.drift.paths, stray.drift.attempts, waits.length], [["src/stray.mjs"], 1, 0]);
+  context.git("reset", "-q", "--", "src/stray.mjs");
+  // Unmerged paths (a half-finished merge in the shared tree) are a foreign worktree change.
+  const oid = context.git("rev-parse", "HEAD:src/one.mjs");
+  execFileSync("git", ["-C", context.root, "update-index", "--index-info"], { input: `0 ${"0".repeat(40)}\tsrc/one.mjs\n100644 ${oid} 1\tsrc/one.mjs\n100644 ${oid} 2\tsrc/one.mjs\n`, encoding: "utf8" });
+  const unmerged = admission.retryTransientHostCommit(amRun(baseline), amRetry(context, baseline, waits));
+  assert.equal(unmerged.drift.cause, "worktree-foreign-change");
+  assert.ok(unmerged.drift.paths.includes("src/one.mjs"));
+  assert.equal(waits.length, 0);
+}));
+
+test("AHC43 C75 AM: a HEAD that moved over an allowed path is head-moved-overlapping with the moved paths and the owning sibling; a rewritten history is unknown; neither is retried", () => fixture((context) => {
+  registerRunning(context, "AM-SIB-2", ["src/other.mjs"]);
+  const baseline = capture(context);
+  amEdit(context);
+  const moved = siblingCommit(context, "src/other.mjs", "export const o = 1;\n");
+  const input = { baseline, final: { outcome: "succeeded", changedPaths: ["src/one.mjs"] }, allowedPaths: ["src/one.mjs", "src/other.mjs"], taskId: AM_ID };
+  const waits = [];
+  const overlap = admission.retryTransientHostCommit(() => assessAgyHostCommit(input), amRetry(context, baseline, waits));
+  assert.equal(overlap.code, "AGY-HOST-COMMIT-DRIFT");
+  assert.deepEqual(overlap.detail, { conditions: ["head-moved"] }, "the existing detail is unchanged");
+  assert.deepEqual(overlap.drift, { cause: "head-moved-overlapping", paths: ["src/other.mjs"], sibling: "AM-SIB-2", headExpected: baseline.candidateCommit, headObserved: moved, attempts: 1 });
+  assert.equal(waits.length, 0, "an overlapping HEAD move is never retried");
+  context.git("checkout", "-q", "--orphan", "rewritten");
+  context.git("rm", "-rqf", "--cached", ".");
+  writeFileSync(join(context.root, "src", "elsewhere.mjs"), "export const e = 1;\n");
+  context.git("add", "src/elsewhere.mjs");
+  context.git("commit", "-qm", "unrelated history");
+  const rewritten = admission.retryTransientHostCommit(() => assessAgyHostCommit({ ...input, allowedPaths: ["src/one.mjs"] }), amRetry(context, baseline, waits));
+  assert.equal(rewritten.drift.cause, "unknown");
+  assert.equal(waits.length, 0);
+}));
+
+test("AHC44 C75 AM: a sibling that already stopped (no pending state any more) is named from the Dispatch trailer of the commit that moved HEAD over the allowed path", () => fixture((context) => {
+  const baseline = capture(context);
+  amEdit(context);
+  writeFileSync(join(context.root, "src", "other.mjs"), "export const o = 1;\n");
+  context.git("add", "src/other.mjs");
+  context.git("commit", "-qm", "feat(claude): deliver validated Goldfish return", "-m", "Dispatch: AM-SIB-3 (goldfish)\nAI-Assisted: true");
+  const waits = [];
+  const input = { baseline, final: { outcome: "succeeded", changedPaths: ["src/one.mjs"] }, allowedPaths: ["src/one.mjs", "src/other.mjs"], taskId: AM_ID };
+  const result = admission.retryTransientHostCommit(() => assessAgyHostCommit(input), amRetry(context, baseline, waits));
+  assert.equal(result.drift.cause, "head-moved-overlapping");
+  assert.equal(result.drift.sibling, "AM-SIB-3");
+  assert.equal(waits.length, 0);
+}));
+
+test("AHC45 C75 AM: the drift record is a closed, bounded field set: unknown causes, host paths, oversized lists and malformed ids are dropped", () => {
+  const sanitize = admission.sanitizeHostCommitDrift;
+  const oid = "a".repeat(40);
+  const full = { cause: "index-staged-foreign", paths: Array.from({ length: 25 }, (_, i) => `src/p${i}.mjs`), sibling: "AM-SIB-1", headExpected: oid, headObserved: "b".repeat(40), attempts: 3 };
+  const clean = sanitize({ ...full, extra: "dropped" });
+  assert.deepEqual(Object.keys(clean).sort(), ["attempts", "cause", "headExpected", "headObserved", "paths", "sibling"]);
+  assert.equal(clean.paths.length, 20);
+  for (const cause of ["index-locked", "index-staged-foreign", "head-moved-overlapping", "head-moved-disjoint-but-refused", "worktree-foreign-change", "unknown"]) assert.equal(sanitize({ ...full, cause }).cause, cause);
+  assert.equal(sanitize({ ...full, cause: "made-up" }), null);
+  assert.equal(sanitize(null), null);
+  assert.equal(sanitize([]), null);
+  const odd = sanitize({ cause: "unknown", paths: ["/etc/passwd", "../x", "a\\b", "src/ok.mjs"], sibling: "not a slug!", headExpected: "short", attempts: 99 });
+  assert.deepEqual(odd, { cause: "unknown", paths: ["src/ok.mjs"], attempts: 1 });
+});
+
+assert.equal(cases.length, 45,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

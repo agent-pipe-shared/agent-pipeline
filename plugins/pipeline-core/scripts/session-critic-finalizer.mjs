@@ -13,8 +13,8 @@ import { isSafeTaskId } from "../lib/dispatch-record.mjs";
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 import { republishGenericCriticBatchIndex, inspectGenericCriticBatchRecovery, recoverGenericCriticBatchEmptyStore, inspectFeatureCourseTakeover, supersedeFeatureCourseTakeover } from "../lib/critic-generic-batch.mjs";
 import { admittedPacketForRange, keptReturnsOfReleasedPackets, releaseCriticPacket } from "../lib/critic-packet-release.mjs";
-import { readAdmittedSplit } from "../lib/critic-source-return.mjs";
-import { admittedSplitCoverageProblem, buildCriticSplit, criticSplitDigest, isDeltaCriticResult } from "../lib/critic-split.mjs";
+import { readAdmittedSplit, readCriticSplitSourceReturns, settleSplitReturns } from "../lib/critic-source-return.mjs";
+import { admittedSplitCoverageProblem, buildCriticSplit, criticSplitDigest, isDeltaCriticResult, supersedeEarlierAttempts } from "../lib/critic-split.mjs";
 import { deriveCriticDeltaTargets, readPacketDeltaScope, writePacketDeltaScope, constrainDeltaVerdictToDiffHunks } from "../lib/critic-delta-targets.mjs";
 import { GOVERNANCE_REVIEW_SOURCE_SCHEMA, buildGovernanceReviewAction, buildGovernanceReviewRetry, preflightGovernanceReviewActionOutput, writeGovernanceReviewAction } from "../lib/governance-review-action.mjs";
 import { preflightCriticDispatch } from "./critic-dispatch-preflight.mjs";
@@ -38,7 +38,7 @@ export { SESSION_CRITIC_RESULT_SCHEMA, validateSessionCriticResult, sessionCriti
 function validateCliRequest(value) {
   // G20-69: a `<FILL ...>` placeholder the preflight printed and the caller left in the file is named, not reported as a shape mismatch.
   const openPlaceholders = admitRequestPlaceholderPaths(value);
-  if (openPlaceholders.length > 0) fail("SCF-REQUEST-PLACEHOLDER", `unfilled placeholders: ${describeOpenPlaceholders(openPlaceholders)}; put each real value into the request file`);
+  if (openPlaceholders.length > 0) fail("SCF-REQUEST-PLACEHOLDER", `unfilled placeholders: ${describeOpenPlaceholders(openPlaceholders)}; replace each whole "<FILL path: hint>" string in the request file with the real value its hint names${openPlaceholders.includes("taskId") ? "; taskId is the preflight's --task-id" : ""}`);
   const version3 =value?.schema === SESSION_CRITIC_FINALIZE_REQUEST_V3_SCHEMA;
   const version2 = value?.schema === SESSION_CRITIC_FINALIZE_REQUEST_V2_SCHEMA;
   const hasSignedImportAnchor = record(value) && Object.hasOwn(value, "signedQualityImportAnchor");
@@ -263,7 +263,7 @@ export function admitSessionCriticReview(options, deps = {}) {
     const kept = keptReturnsOfReleasedPackets({ controlRoot, specPath: preflight.spec?.path ?? null });
     if (kept.length > 0) {
       const packets = [...new Set(kept.map(({ packetId: id }) => id))];
-      fail("SCF-PARTIAL-ROUND-FULL-REPEAT", `released packet ${packets.join(", ")} kept ${kept.length} usable Critic return(s) (entries ${[...new Set(kept.map(({ entryId }) => entryId))].join(", ")}) of this spec; a new full round would discard them. Repair: continue that review as a delta round over the corrected paths (register-feature-package.mjs --add-delta-request) when its round is registered, or, when a full round is meant, say so with "confirmFullRound": true in this admit request`);
+      fail("SCF-PARTIAL-ROUND-FULL-REPEAT", `released packet ${packets.join(", ")} kept ${kept.length} usable Critic return(s) (entries ${[...new Set(kept.map(({ entryId }) => entryId))].join(", ")}) of this spec; a new full round would discard them. Repair: continue that review as a delta round over the corrected paths (register-feature-package.mjs --add-delta-request) when its round is registered, or, when a full round is meant, say so with --confirm-full-round on the critic-round prepare command (it writes "confirmFullRound": true into the admit request), or with "confirmFullRound": true in this admit request`);
     }
   }
   const prior = admittedPacketForRange({
@@ -505,10 +505,13 @@ export function finalizeSessionCriticReview(options, deps = {}) {
     splitContext = { split, splitSha256: admitted.admission.splitSha256, verdict: effectiveVerdict, acceptPartial: options.acceptPartial === true, ...(exception?.request.scope.kind === "entries" ? { poExceptionEntries: exception.request.scope.entries } : {}) };
   }
   // C33A: a round exception has no Critic to attribute; an entries exception still gates every other entry's own return (splitOriginGate) and then carries the po-exception label.
+  // C75-B R-1: the origin gate reads the child returns through `readSplitSourceReturnsFn`; a return that declares a later attempt (`scope:<entry> attempt:N`) replaces the earlier return(s) of its entry here, the same
+  // shared rule and the same ORDER the merge script applies (settleSplitReturns, then lib/critic-split.mjs supersedeEarlierAttempts), so the gate re-derives the same merge. The superseded records stay in the packet untouched.
+  const gateDeps = splitContext === null ? deps : { ...deps, readSplitSourceReturnsFn: (query) => supersedeEarlierAttempts(settleSplitReturns((deps.readSplitSourceReturnsFn ?? ((q) => readCriticSplitSourceReturns({ controlRoot, packetId: q.packetId })))(query) ?? [], splitContext.split)).items };
   const independence = poRound ? Object.freeze({ independence: "po-exception", origin: "po-exception", nativeAttestation: false })
     : originGate({ packetId, packetDigest: prepared.packetDigest,
       claimant: { runner: options.route?.runner, adapter: options.route?.adapter },
-      sessionId: id, verdictSha256: sha256(canonicalJson(assertVerdict(effectiveVerdict))) }, options, deps, controlRoot, splitContext);
+      sessionId: id, verdictSha256: sha256(canonicalJson(assertVerdict(effectiveVerdict))) }, options, gateDeps, controlRoot, splitContext);
   if (exception !== null && independence.independence !== "po-exception") fail("SCF-PO-EXCEPTION-SCOPE");
   const result = buildResult({ packet: prepared.packet, packetDigest: prepared.packetDigest, session: id, verdict: effectiveVerdict, independence: independence.independence,
     splitSha256: splitContext?.splitSha256, unreviewedEntries: independence.unreviewedEntries, ...(exception === null ? {} : { poException: criticPoExceptionResultFields(exception) }) });

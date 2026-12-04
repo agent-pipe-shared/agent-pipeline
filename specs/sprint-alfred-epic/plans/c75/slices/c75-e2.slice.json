@@ -1,0 +1,58 @@
+{
+  "id": "C75-E2-DESIGN-FORMS-ADMITTED-REFUSALS-NAME-THE-NEAREST-FORM-AND-WIN32-WITHOUT-BASH-STOPS",
+  "wave": "c75",
+  "slug": "e2-design-forms-admitted-refusals-name-the-nearest-form-and-win32-without-bash-stops",
+  "title": "C75 E2 (R-6, GW-11, R-12, R-20, GW-9): the design CLIs' preview forms are admitted in the design phase, a spelling outside the admitted shapes is refused as such with the nearest admitted form, read refusals name the working form, and a Claude session on Windows without a Bash tool stops at the start with the exact repair",
+  "goal": "Greenfield 070_15 findings (specs/sprint-alfred-epic/plans/c75/intake.md: section A rows GW-9 and GW-11, section I rows R-6, R-12, R-20, section H row GW-9).\n\nR-6: in the design phase `GUARD-DEVPLAN-SHELL` refused `architecture-boundary-check.mjs --preview-prd` (Antigravity) and three design CLIs (Codex). Verify which design-phase script forms the dev-plan lane admits today (lib/guard/devplan-shell-lane.mjs, lib/guard-devplan-policy.mjs) and admit the read-only/preview forms of the design scripts the Pipeline itself prints in the design course; pins both ways.\n\nGW-11: the opaque-script lane frames a spelling that is merely outside the closed shapes (a doubled-backslash Windows path, `pipeline-state.mjs inspect --root <dir>`, `approve-plan --by <name> --proof <file>`) as 'a shell write to a dev-plan-gated path ... no implementation authority'. The refusal must say the spelling is not one of the admitted shapes and print the nearest admitted one (e.g. `pipeline-state.mjs inspect` takes no `--root`; quote a Windows path once; approve-plan's admitted flags).\n\nR-12 / R-20 (read refusals): `wc -l <dir>/*.js` (a shell glob) gave `GUARD-READ-COMMAND-UNSUPPORTED`; `GUARD-READ-SCOPE-OUTSIDE-ROOT` and `GUARD-READ-TARGET-MISSING` (target not yet materialised) were hit by Codex. Check each refusal names the admitted form for that exact intent (`rg --files <dir> | rg <name>` then the explicit paths; a not-yet-created target says so and that the read can follow the step that creates it) and fix the texts that do not (lib/guard/read-scope.mjs, lib/guard/read-command-diagnosis.mjs).\n\nGW-9 (PO tile: hard stop): a Claude session on win32 that has no Bash tool (Git Bash not detected, only the PowerShell tool) must stop at the start, before any design work, with the exact repair: set `env.CLAUDE_CODE_GIT_BASH_PATH` in the Claude settings to the path of `bash.exe`, then start a new session. Where the stop can see the machine, probe the usual candidates (`<git root>\\bin\\bash.exe` for the git found on PATH, the default Git for Windows install) and print the exact settings line. Decide where the stop lives (the PowerShell lane of the guard seeing a Claude PowerShell tool call before the start is ready, the start preflight, or both) and state the decision in the notes; never fully blocking: the stop names a step the human can run.\n\nRED first for each item.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-e2",
+  "base": "5b06abdc7765e494e29e00dae040f7e66421097e",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier, authoring guardrail and hook code with design latitude on where the win32 stop lives",
+  "write": [
+    "plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs",
+    "plugins/pipeline-core/lib/guard-devplan-policy.mjs",
+    "plugins/pipeline-core/lib/guard-devplan-policy.test.mjs",
+    "plugins/pipeline-core/hooks/guard-devplan.mjs",
+    "plugins/pipeline-core/hooks/guard-devplan.test.mjs",
+    "plugins/pipeline-core/lib/guard/devplan-shell-lane-recovery.test.mjs",
+    "plugins/pipeline-core/lib/guard/read-scope.mjs",
+    "plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs",
+    "plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs",
+    "plugins/pipeline-core/lib/guard/powershell-dialect.mjs",
+    "plugins/pipeline-core/lib/powershell-bash-guard-parity.test.mjs",
+    "plugins/pipeline-core/scripts/pipeline-start-preflight.mjs",
+    "plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs",
+    "plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md",
+    "plugins/pipeline-core/lib/pins/ (only pins that assert the old behaviour of these items, restated in place with the item named)"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c75/intake.md (read only: rows GW-9, GW-11, R-6, R-12, R-20 and section H)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the C75 chain.",
+    "Another dispatch (E1) works at the same time on lib/git-cmd-core.mjs, lib/git-cmd.mjs, hooks/guard-push*.mjs, the Codex and Antigravity pretool guards and lib/guard/evaluate.mjs: do not edit those files.",
+    "Another dispatch works on scripts/onboarding-init.mjs and scripts/toolchain-preflight.mjs: do not edit them.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> <file> --private-tmp`, one suite at a time; the guard suites are heavy, never start a second one before the first has returned.",
+    "Every production file stays at or below 1000 lines.",
+    "A suite whose case list grows needs its case-completion row; prefer adding assertions to existing cases, and report any new case id in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-e2 plugins/pipeline-core/hooks/guard-devplan.test.mjs --private-tmp",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-e2 plugins/pipeline-core/lib/guard/devplan-shell-lane-recovery.test.mjs --private-tmp",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-e2 plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs --private-tmp",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-e2 plugins/pipeline-core/lib/powershell-bash-guard-parity.test.mjs --private-tmp",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-e2 plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs --private-tmp"
+  ],
+  "forbidden": [
+    "Never admit a write or an implementation step in the design phase: only read-only and preview forms the design course itself prints.",
+    "Do not edit the files named for the E1 dispatch or the onboarding dispatch."
+  ],
+  "stops": [
+    "An item needs lib/guard/evaluate.mjs or another file outside `write`: deliver the other items, name the file, line and change in the notes and hand back outcome succeeded."
+  ],
+  "budgetRationale": "four refusal-text items over the dev-plan and read lanes plus one start stop",
+  "estimatedToolCalls": 160
+}

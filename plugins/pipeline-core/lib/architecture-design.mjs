@@ -11,14 +11,16 @@ import { validatePoGateAuthorityForRepository } from "./po-gate-authority.mjs";
 import { rereadApprovedDesignWorkflowPackage } from "./design-workflow-package.mjs";
 import { verifyStoredDesignWorkflowPackageSignature } from "./design-workflow-approval.mjs";
 import { readCriticalHumanProofPolicy } from "./critical-human-proof-policy.mjs";
-import { inspectApprovedDesignDecisionBindings, retainApprovedDesignArchitectureReference, prepareApprovedArchitectureMaterialization } from "./design-decision-bindings.mjs";
+import { inspectApprovedDesignDecisionBindings, readApprovedDesignDecisionBindingsHandle, retainApprovedDesignArchitectureReference, prepareApprovedArchitectureMaterialization } from "./design-decision-bindings.mjs";
+import { moveMaterializedDrafts } from "./architecture-prospective-materialization.mjs";
 import { designAdvisoryAdmission } from "./guard-devplan-policy.mjs";
 import { validateAgainstSchema } from "./schema-lite.mjs";
 import { initialGreenfieldMapTargets } from "./architecture-map-scaffold.mjs";
 import { resolveModuleForPath } from "./architecture-module-inventory.mjs";
 import { readConsumerVerifyConfiguration } from "./consumer-verify.mjs";
 import { architectureOverview, renderArchitectureOverview } from "./architecture-overview.mjs";
-import { writerCommitRoute } from "./writer-commit-capability.mjs";
+import { pipelineOwnedCommitRoute } from "./writer-commit-capability.mjs";
+import { COMMIT_PIPELINE_OWNED_SCRIPT } from "./pipeline-owned-files.mjs";
 const moduleSchema = JSON.parse(readFileSync(new URL("../schemas/pipeline.module-inventory.v1.json", import.meta.url), "utf8"));
 
 export const ARCHITECTURE_DESIGN_SCHEMA = "pipeline.architecture-design.v1";
@@ -281,7 +283,8 @@ export function parseArchitectureDesign(prd) {
 
 export function architectureDesignTargets(input) {
   const targets = [{ path: "architecture/map/index.md", bytes: "# Architecture Navigation Map Index\n\nOKF v0.1 concept bundle.\n\n[Generated architecture overview](overview.html) is a derived human view; edit the concepts, not the HTML.\n\n## Governed Modules\n\n"
-    + input.modules.map(module => `- [${module.id}](${module.id}.md): ${module.responsibility}`).join("\n") + "\n" }];
+    + input.modules.map(module => `- [${module.id}](${module.id}.md): ${module.responsibility}`).join("\n") + "\n"
+    + "\n## AI observation boundary\n\nThe Pipeline's observation governance decides what an agent may record publicly about this project and how that record is sanitized (no secrets, raw logs, private paths or remotes). It is a reference to the shipped rules, not a rule of this project: [capture-observation](skills/capture-observation/SKILL.md) (relative to the plugin root).\n" }];
   for (const module of input.modules) {
     const lines = Object.entries({ ...module, type: "Governed Module" }).map(([key, value]) => Array.isArray(value)
       ? (value.length ? `${key}:\n${value.map(item => `  - ${JSON.stringify(item)}`).join("\n")}` : `${key}: []`)
@@ -940,7 +943,7 @@ export function architectureCommitStep(rootDir, extraPaths = []) {
   }
   const uncommittedPaths = status.stdout.split("\0").filter(Boolean).map(entry => entry.slice(3)).sort();
   if (uncommittedPaths.length === 0) return { uncommittedPaths, commitStep: null };
-  return { uncommittedPaths, commitStep: writerCommitRoute(uncommittedPaths, "docs(architecture): materialize the approved architecture design", { rootDir }) };
+  return { uncommittedPaths, commitStep: pipelineOwnedCommitRoute({ script: COMMIT_PIPELINE_OWNED_SCRIPT, rootDir: resolve(rootDir) }) };
 }
 
 export function materializeArchitectureDesign(rootDir, { lock, ...inspectDeps } = {}) {
@@ -975,8 +978,12 @@ export function materializeArchitectureDesign(rootDir, { lock, ...inspectDeps } 
     const subset = inspectApprovedDesignDecisionBindings({ rootDir: root, area: "architecture" });
     if (!subset.ok) return { ok: false, status: "blocked", code: subset.code };
     if (subset.required) {
+      const approved = readApprovedDesignDecisionBindingsHandle(subset.handle);
+      if (!approved.ok) return { ok: false, status: "blocked", code: approved.code };
       const retained = retainApprovedDesignArchitectureReference(subset.handle);
       if (!retained.ok) return { ok: false, status: "blocked", code: retained.code };
+      // C75 AI (V10): the signed ADR drafts of the materialized decisions move to docs/adr/materialized, byte for byte; the signed sha256 still binds them (design-decision-bindings readSources).
+      moveMaterializedDrafts(root, approved.prospective?.decisions.map(row => row.entry.id) ?? []);
     }
     if (inventory.prospective.required && readback.inspected.status === "not-required") {
       return { ...readback.inspected, required: true, status: "materialized", materializationKind: "prospective-adr-only", referencePath: inventory.prospective.referencePath };

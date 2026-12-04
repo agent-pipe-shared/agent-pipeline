@@ -1,0 +1,41 @@
+{
+  "id": "C75-D-SIGNING-CARD-NAMES-ITS-VALIDITY-AND-THE-WAIT-STOPS-AFTER-ONE-TIMEOUT",
+  "wave": "c75",
+  "slug": "d-signing-card-names-its-validity-and-the-wait-stops-after-one-timeout",
+  "title": "C75 D (R-4, GW-14 edge): the signing card names how long its command stays valid, the proof wait stops after one timeout with one sentence on how to go on, and a win32 path holding an apostrophe gets a typed notice",
+  "goal": "Report item R-4 and the GW-14 edge (specs/sprint-alfred-epic/plans/c75/intake.md: section I row R-4, the paragraph 'PO tiles 2026-12-02 on section I', row GW-14, the PO-list line 'GW-14 edge' and section H row 'GW-14 apostrophe edge').\n\nR-4: an Antigravity session hit `PROOF-WAIT-TIMEOUT` four times overnight and the PO did not know the next morning whether the prepared signing command was still valid; a Codex session was told by stop hints to restart the wait over four 570 s windows. PO decision: (1) the signing card (the text that hands the PO a signing command, rendered by lib/signed-proof-wait.mjs and the request writers that set `expiresAt`) names the command's validity: until when it can be signed, in local time first, then UTC, as the existing deadline line does; (2) polling ends after ONE timeout: the wait result and `PROOF_WAIT_GIVE_UP` say in one sentence that the step waits for the PO's signature, the agent ends its turn, and the next session or turn checks the proof itself with the same inspect readback (no restart loop, no durable gate receipt); every stop hint or repair text that today asks for another wait window after a timeout is changed accordingly. Find those texts (grep the wait codes and `PROOF_WAIT_MAX_WINDOWS`).\n\nGW-14 edge: on win32 a command part holding a single quote still renders in the JSON double-quoted form, which the guard reads with doubled backslashes, so the printed command is refused by its own guard. PO decision: a typed notice that names the folder name with the apostrophe as the cause and the way on (rename or move the project folder, or run the printed step from a shell in that folder), printed with the command. Pin it on win32.\n\nRED first for each part.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-d",
+  "base": "5b06abdc7765e494e29e00dae040f7e66421097e",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implementor tier: texts and one stop rule in the proof wait, clearly briefed",
+  "write": [
+    "plugins/pipeline-core/lib/signed-proof-wait.mjs",
+    "plugins/pipeline-core/lib/signed-proof-wait.test.mjs",
+    "plugins/pipeline-core/scripts/proof-wait.mjs",
+    "plugins/pipeline-core/lib/po-human-approval-core.mjs",
+    "plugins/pipeline-core/skills/pipeline-start/references/push-approval.md"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c75/intake.md (read only: rows GW-14 and R-4, section H, the PO list and the paragraph 'PO tiles 2026-12-02 on section I')"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the C75 chain, which already renders win32 commands with single quotes (GW-14).",
+    "Other dispatches run at the same time in their own clones with disjoint write scopes.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> <file> --private-tmp`, one suite at a time.",
+    "Every production file stays at or below 1000 lines.",
+    "A suite whose case list grows needs its case-completion row; prefer adding assertions to existing cases, and report any new case id in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-d plugins/pipeline-core/lib/signed-proof-wait.test.mjs --private-tmp"
+  ],
+  "forbidden": [
+    "Never lengthen or remove a signing request's expiry and never accept a proof the existing checks refuse."
+  ],
+  "stops": [
+    "A stop hint or repair text that asks for another wait window lives in a file outside `write`: change the rest, list each such file, line and text in the notes and hand back outcome succeeded."
+  ],
+  "budgetRationale": "one stop rule and two texts in the proof wait, plus the win32 notice",
+  "estimatedToolCalls": 80
+}

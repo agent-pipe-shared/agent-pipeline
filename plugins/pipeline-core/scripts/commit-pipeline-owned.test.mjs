@@ -9,9 +9,11 @@ import { symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { courseEvidenceGapText, criticCourseRepair, locateCourseEvidenceGap, resolveRegisteredCriticCourseHistory } from "../lib/critic-course-admission.mjs";
-import { commitPipelineOwned } from "./commit-pipeline-owned.mjs";
+import { commitPipelineOwned, materializedCommitGroups } from "./commit-pipeline-owned.mjs";
 import { observeCleanCandidate } from "./po-approval-request.mjs";
 import { cleanTreeRemedy } from "../lib/pipeline-owned-files.mjs";
+import { sha256Canonical } from "../lib/review-economy.mjs";
+import { WRITER_COMMIT_SCHEMA, writerCommitMac } from "../lib/protected-test-paths.mjs";
 
 function refusedFor(statusOut) {
   const root = mkdtempSync(join(tmpdir(), "cpo-k98-"));
@@ -486,4 +488,144 @@ test("C72 W4-S3 C25: any other ignored path stays refused: look-alike names, oth
     assert.deepEqual(f.run("show", "--name-only", "--format=", "HEAD").trim().split("\n"), ["specs/feat/slice-queue.json"]);
     assert.deepEqual(f.ignoredNow(), before, "every ignored file is still ignored and untracked");
   } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+// C75 F (R-9, AC-264 closest accepted criterion; PRD and Spec unchanged): the Critic round's own lineage record is content-addressed
+// (specs/<feature>/evidence/critic-lineage-<sha256 of the record>.json); exactly that shape, with the matching digest, is the Pipeline's own file.
+const lineageRecord = (extra = {}) => ({ schema: "pipeline.critic-review-lineage.v2", reviewId: "r-1", ...extra });
+const lineagePath = (record, feature = "feat") => `specs/${feature}/evidence/critic-lineage-${sha256Canonical(record)}.json`;
+
+test("C75 F R-9: a staged or untracked Critic lineage record is committed as the Pipeline's own file; the dry-run stages nothing", () => {
+  const f = addendumRepo();
+  try {
+    const record = lineageRecord(); const path = lineagePath(record);
+    f.put(path, `${JSON.stringify(record)}\n`);
+    f.run("add", "--", path);
+    const staged = commitPipelineOwned(["--root", f.root, "--agent", "--dry-run"]);
+    assert.equal(staged.status, "dry-run", JSON.stringify(staged));
+    assert.deepEqual(staged.owned, [path]);
+    assert.deepEqual(f.run("diff", "--cached", "--name-only").trim().split("\n"), [path], "the dry-run changes nothing in the index");
+    const done = commitPipelineOwned(["--root", f.root, "--agent"]);
+    assert.equal(done.status, "committed", JSON.stringify(done));
+    assert.deepEqual(f.run("show", "--name-only", "--format=", "HEAD").trim().split("\n"), [path]);
+    const second = lineageRecord({ reviewId: "r-2" }); const secondPath = lineagePath(second);
+    f.put(secondPath, `${JSON.stringify(second)}\n`);
+    const untracked = commitPipelineOwned(["--root", f.root, "--agent"]);
+    assert.equal(untracked.status, "committed", JSON.stringify(untracked));
+    assert.deepEqual(untracked.owned, [secondPath]);
+    assert.equal(untracked.untouched, undefined);
+    assert.equal(commitPipelineOwned(["--root", f.root, "--agent"]).status, "nothing-to-commit");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C75 F R-9: a file the Critic round did not write stays foreign: a wrong digest, another schema, another evidence file, a symlink", () => {
+  const f = addendumRepo();
+  try {
+    const record = lineageRecord(); const good = lineagePath(record);
+    const wrongDigest = `specs/feat/evidence/critic-lineage-${"0".repeat(64)}.json`;
+    const other = lineageRecord({ schema: "pipeline.other.v1" });
+    const foreign = [[wrongDigest, `${JSON.stringify(record)}\n`], [lineagePath(other), `${JSON.stringify(other)}\n`], ["specs/feat/evidence/notes.json", `${JSON.stringify(record)}\n`], [`specs/feat/evidence/sub/critic-lineage-${sha256Canonical(record)}.json`, `${JSON.stringify(record)}\n`]];
+    for (const [path, text] of foreign) { f.put(path, text); f.run("add", "--", path); }
+    symlinkSync("../../../other.txt", join(f.root, "specs", "feat", "evidence", `critic-lineage-${"1".repeat(64)}.json`));
+    f.run("add", "--", `specs/feat/evidence/critic-lineage-${"1".repeat(64)}.json`);
+    const refused = commitPipelineOwned(["--root", f.root, "--agent"]);
+    assert.equal(refused.status, "refused", JSON.stringify(refused));
+    assert.equal(refused.code, "CPO-FOREIGN-CHANGES");
+    assert.equal(refused.others.length, 5);
+    assert.equal(refused.others.includes(good), false);
+    f.put(good, `${JSON.stringify(record)}\n`); f.run("add", "--", good);
+    assert.equal(commitPipelineOwned(["--root", f.root, "--agent"]).code, "CPO-FOREIGN-CHANGES", "a genuine record beside a foreign file does not widen what is owned");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+// C75 F (R-8): `pipeline-state.mjs materialize-architecture` arms the commit of exactly the files it wrote (writer-commit store under the git common directory,
+// HMAC-authenticated, exact paths and digests). This command commits those files, and only those, as the materialization commit (design-phase trailer, at most 10 paths each).
+function armMaterialized(f, files, { writer = "pipeline-state.mjs materialize-architecture", tamper = false } = {}) {
+  const store = join(f.root, ".git", "agent-pipeline", "writer-commit");
+  mkdirSync(store, { recursive: true });
+  const keyHex = "ab".repeat(32);
+  writeFileSync(join(store, "mac.key"), `${keyHex}\n`);
+  const core = { schema: WRITER_COMMIT_SCHEMA, id: "000000000000001-aaaaaaaaaaaa", writer, rerun: "rerun", armedAt: "2026-12-02T00:00:00.000Z",
+    entries: files.map((path) => ({ path, sha256: createHash("sha256").update(readFileSync(join(f.root, path))).digest("hex"), consumedAtHead: null })) };
+  const record = { ...core, mac: writerCommitMac(keyHex, core) };
+  if (tamper) record.entries[0].path = "architecture/other.json";
+  writeFileSync(join(store, `${core.id}.json`), `${JSON.stringify(record)}\n`);
+}
+
+test("C75 F R-8: the materialization output (more than three files) is committed in one step under the design-phase trailer; a path the writer did not arm stays foreign", () => {
+  const f = addendumRepo();
+  try {
+    const files = Array.from({ length: 5 }, (_, i) => `architecture/part-${i}.json`);
+    files.push("project/architecture-reference.json");
+    for (const path of files) f.put(path, `{"n":"${path}"}\n`);
+    armMaterialized(f, files);
+    const dry = commitPipelineOwned(["--root", f.root, "--agent", "--dry-run"]);
+    assert.equal(dry.status, "dry-run", JSON.stringify(dry));
+    assert.deepEqual(dry.materialized, [...files].sort());
+    assert.equal(f.run("diff", "--cached", "--name-only").trim(), "");
+    const done = commitPipelineOwned(["--root", f.root, "--agent"]);
+    assert.equal(done.status, "committed", JSON.stringify(done));
+    assert.deepEqual(f.run("show", "--name-only", "--format=", "HEAD").trim().split("\n").sort(), [...files].sort());
+    assert.match(f.run("show", "-s", "--format=%B", "HEAD"), /AI-Assisted: true\nDispatch: design \(elephant\)\n*$/u);
+    assert.equal(commitPipelineOwned(["--root", f.root, "--agent"]).status, "nothing-to-commit");
+    // bytes changed after the writer wrote them, an unarmed file, a record of another writer and a record with a bad MAC all stay foreign
+    f.put("architecture/part-0.json", "{\"edited\":true}\n");
+    assert.equal(commitPipelineOwned(["--root", f.root, "--agent"]).code, "CPO-FOREIGN-CHANGES", "a tracked file edited after the writer wrote it is a person's work");
+    f.run("checkout", "--", "architecture/part-0.json");
+    f.put("architecture/unarmed.json", "{}\n"); f.put("architecture/armed-tracked.json", "{}\n");
+    assert.equal(commitPipelineOwned(["--root", f.root, "--agent"]).materialized, undefined, "an untracked file nobody armed is left alone");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C75 F R-8: more than ten materialized paths are committed in groups of at most ten; another writer's record and a tampered record grant nothing", () => {
+  const f = addendumRepo();
+  try {
+    const files = Array.from({ length: 12 }, (_, i) => `architecture/g-${String(i).padStart(2, "0")}.json`);
+    for (const path of files) f.put(path, `{"n":${files.indexOf(path)}}\n`);
+    armMaterialized(f, files, { writer: "pipeline-state.mjs approve-plan" });
+    assert.equal(commitPipelineOwned(["--root", f.root, "--agent", "--dry-run"]).status, "nothing-to-commit", "only the materialization writer's record counts");
+    armMaterialized(f, files, { tamper: true });
+    assert.equal(commitPipelineOwned(["--root", f.root, "--agent", "--dry-run"]).status, "nothing-to-commit", "a record whose MAC does not verify grants nothing");
+    armMaterialized(f, files);
+    const done = commitPipelineOwned(["--root", f.root, "--agent"]);
+    assert.equal(done.status, "committed", JSON.stringify(done));
+    assert.equal(done.commits.length, 2);
+    assert.deepEqual(done.commits.map((entry) => entry.paths.length), [10, 2]);
+    assert.equal(f.run("rev-list", "--count", "HEAD").trim(), "3");
+    assert.equal(f.run("status", "--porcelain").trim(), "");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+// C75 AI (V10): materialize-architecture moves the signed ADR drafts to docs/adr/materialized. The new copy is an armed file; the DELETED draft is the writer's output only with an identical armed copy and the same bytes at HEAD.
+test("C75 AI V10: a deleted docs/adr/draft-* is committed with its materialized copy only when the armed copy and the HEAD blob are byte-identical; any other deletion stays foreign", () => {
+  const f = addendumRepo();
+  try {
+    f.put("docs/adr/draft-a.md", "# Draft A\n"); f.put("docs/adr/draft-b.md", "# Draft B\n"); f.put("docs/adr/draft-c.md", "# Draft C\n");
+    f.run("add", "--", "docs/adr"); f.run("commit", "-q", "-m", "seed the signed drafts");
+    for (const name of ["a", "b", "c"]) rmSync(join(f.root, `docs/adr/draft-${name}.md`));
+    f.put("docs/adr/materialized/draft-a.md", "# Draft A\n");
+    f.put("docs/adr/materialized/draft-b.md", "# Draft B changed after the commit\n");
+    armMaterialized(f, ["docs/adr/materialized/draft-a.md", "docs/adr/materialized/draft-b.md"]);
+    // a: identical copy armed and identical at HEAD -> admitted; b: the copy differs from HEAD -> its deletion stays foreign; c: no copy -> foreign
+    const refused = commitPipelineOwned(["--root", f.root, "--agent", "--dry-run"]);
+    assert.equal(refused.code, "CPO-FOREIGN-CHANGES", JSON.stringify(refused));
+    assert.deepEqual(refused.others, ["docs/adr/draft-b.md", "docs/adr/draft-c.md"]);
+    f.run("checkout", "--", "docs/adr/draft-b.md", "docs/adr/draft-c.md"); rmSync(join(f.root, "docs/adr/materialized/draft-b.md"));
+    const dry = commitPipelineOwned(["--root", f.root, "--agent", "--dry-run"]);
+    assert.equal(dry.status, "dry-run", JSON.stringify(dry));
+    assert.deepEqual(dry.materialized, ["docs/adr/draft-a.md", "docs/adr/materialized/draft-a.md"]);
+    const done = commitPipelineOwned(["--root", f.root, "--agent"]);
+    assert.equal(done.status, "committed", JSON.stringify(done));
+    assert.deepEqual(f.run("show", "--name-status", "--no-renames", "--format=", "HEAD").trim().split("\n").sort(), ["A\tdocs/adr/materialized/draft-a.md", "D\tdocs/adr/draft-a.md"]);
+    assert.equal(f.run("status", "--porcelain").trim(), "");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C75 AI V10: the materialization commit groups keep a deleted draft and its materialized copy in one commit (at most ten paths per commit)", () => {
+  const pairs = Array.from({ length: 4 }, (_, i) => [`docs/adr/draft-p${i}.json`, `docs/adr/materialized/draft-p${i}.json`]).flat();
+  const paths = [...Array.from({ length: 7 }, (_, i) => `architecture/a-${i}.json`), ...pairs.sort(), ...Array.from({ length: 2 }, (_, i) => `project/z-${i}.json`)].sort();
+  const groups = materializedCommitGroups(paths);
+  assert.deepEqual(groups.flat().sort(), paths);
+  assert(groups.every((group) => group.length <= 10));
+  for (let i = 0; i < 4; i += 1) assert.equal(groups.filter((group) => group.includes(`docs/adr/draft-p${i}.json`) || group.includes(`docs/adr/materialized/draft-p${i}.json`)).length, 1, `pair ${i} is in one commit`);
 });

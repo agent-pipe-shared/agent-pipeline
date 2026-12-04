@@ -16,7 +16,7 @@ import { realpathSync } from "node:fs";
 import { mkdirSync as stopMkdir, writeFileSync as stopWrite, unlinkSync as stopUnlink, readdirSync as stopReaddir, readFileSync as stopRead } from "node:fs";
 import { createHash as stopHash } from "node:crypto";
 import { resolve, dirname, isAbsolute, join } from "node:path";
-import { AGY_HOST_COMMIT_BASELINE_SCHEMA, agyHostGitEnvironment, assessAgyHostCommit, assessSourceOwnedNativeHostCommit, declaredRedEvidencePaths, NATIVE_CONCURRENT_HOST_COMMIT_BASELINE_SCHEMA } from "./agy-host-commit-admission.mjs";
+import { AGY_HOST_COMMIT_BASELINE_SCHEMA, agyHostGitEnvironment, assessAgyHostCommit, assessSourceOwnedNativeHostCommit, declaredRedEvidencePaths, NATIVE_CONCURRENT_HOST_COMMIT_BASELINE_SCHEMA, retryTransientHostCommit, sanitizeHostCommitDrift } from "./agy-host-commit-admission.mjs";
 import { commitAdmittedNativeGoldfishReturn } from "./agy-host-commit-execution.mjs";
 import { CRITIC_REQUIRED_SCHEMA, criticDecisionPathFinding, validateCriticDecision } from "./critic-skip-decision.mjs";
 import { OUTCOME_CLASSIFICATION_SCHEMA, validateDispatchRecord } from "./dispatch-record.mjs";
@@ -375,7 +375,7 @@ function recordSubagentStopOutcome({ stop, dispatch, unresolved }, result, input
       dispatchId: stop.state.binding.dispatchId, toolUseId: stop.state.toolUseId, status: result?.status ?? null,
       code: result?.code ?? null, stage: typeof result?.stage === "string" ? result.stage : null,
       reason: typeof result?.causeReason === "string" ? result.causeReason : null, commit: result?.commit ?? null,
-      ...(detail ? { detail } : {}), ...(sanitizeStopFailureLock(result?.lock) ? { lock: sanitizeStopFailureLock(result.lock) } : {}), ...(handback === null ? {} : { handback }),
+      ...(detail ? { detail } : {}), ...(sanitizeStopFailureLock(result?.lock) ? { lock: sanitizeStopFailureLock(result.lock) } : {}), ...(sanitizeHostCommitDrift(result?.drift) ? { drift: sanitizeHostCommitDrift(result.drift) } : {}), ...(handback === null ? {} : { handback }),
       observedAt: new Date().toISOString() })}\n`, { mode: 0o600 });
   } catch { /* diagnostic only */ }
 }
@@ -465,7 +465,7 @@ export function readNativeGoldfishStopFailure({ commonDir, dispatchId = null, st
         records.push({ code: entry.code, dispatchId: typeof entry.dispatchId === "string" ? entry.dispatchId : null, observedAt,
           commit: typeof entry.commit === "string" ? entry.commit : null,
           stage: typeof entry.stage === "string" ? entry.stage : null, reason: typeof entry.reason === "string" ? entry.reason : null,
-          detail: sanitizeStopFailureDetail(entry.detail), lock: sanitizeStopFailureLock(entry.lock) });
+          detail: sanitizeStopFailureDetail(entry.detail), lock: sanitizeStopFailureLock(entry.lock), ...(sanitizeHostCommitDrift(entry.drift) ? { drift: sanitizeHostCommitDrift(entry.drift) } : {}) });
       }
     }
     records.sort((a, b) => (a.observedAt < b.observedAt ? 1 : a.observedAt > b.observedAt ? -1 : 0));
@@ -772,9 +772,12 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
   if (observation.final.outcome !== "succeeded") return fail("NGHF-RETURN-NOT-SUCCESS", "not-finalized");
 
   const concurrent=state.binding.itemDelivery&&state.baseline?.schema===NATIVE_CONCURRENT_HOST_COMMIT_BASELINE_SCHEMA;
-  let admission = concurrent ? null : (dependencies.assess ?? assessAgyHostCommit)({ baseline: state.baseline,
-    final: observation.final, allowedPaths: state.binding.allowedPaths, evidencePaths: declaredRedEvidencePaths(state.binding) });
-  if (!concurrent && !admission?.ok) { const neutral = neutralHostCommitFailure(admission ?? {}); return withDetail(fail(neutral.code ?? "NGHF-COMMIT-ADMISSION"), neutral.detail); }
+  // C75 AM: a transient drift (an index.lock, a running sibling's staged paths) is retried briefly (3 attempts, within what the stop has left); the cause record travels with every failure below.
+  const retried = (run) => retryTransientHostCommit(run, { root: physical, headExpected: state.baseline?.candidateCommit, sleep: dependencies.lockWait?.sleep, random: dependencies.lockWait?.random,
+    remainingMs: () => { const left = hookLeftMs(); return left === null ? null : left - 2 * HOST_COMMIT_FLOOR_MS; } });
+  let admission = concurrent ? null : retried(() => (dependencies.assess ?? assessAgyHostCommit)({ baseline: state.baseline,
+    final: observation.final, allowedPaths: state.binding.allowedPaths, evidencePaths: declaredRedEvidencePaths(state.binding) }));
+  if (!concurrent && !admission?.ok) { const neutral = neutralHostCommitFailure(admission ?? {}); return { ...withDetail(fail(neutral.code ?? "NGHF-COMMIT-ADMISSION"), neutral.detail), ...(neutral.drift ? { drift: neutral.drift } : {}) }; }
 
   // Read before committing; new public evidence is published afterwards so it
   // cannot alter the exact diff admitted for this host commit.
@@ -796,8 +799,10 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
   let committed, commitEntered = !concurrent, commitWaitMarked = false;
   const commitStartedMs = lockClock();
   try {
-    const commit = nativeAuthority => {
+    // C75 AM: one attempt = a fresh admission + the commit (a retry after a transient cause re-admits: the sibling's commit may have moved HEAD), so the baseline and `headBefore` are fresh too.
+    const commitOnce = (nativeAuthority, attempt) => {
       if(nativeAuthority)admission=assessSourceOwnedNativeHostCommit({baseline:state.baseline,final:observation.final,allowedPaths:state.binding.allowedPaths,evidencePaths:declaredRedEvidencePaths(state.binding),authority:nativeAuthority});
+      else if(attempt>1)admission=(dependencies.assess??assessAgyHostCommit)({baseline:state.baseline,final:observation.final,allowedPaths:state.binding.allowedPaths,evidencePaths:declaredRedEvidencePaths(state.binding)});
       if(!admission?.ok)return admission;
       // C18-1C: after a tolerated sibling commit the commit is made on the HEAD the admission was made against; the recorded pending
       // state is not rewritten, only the baseline handed to this one commit call carries that HEAD as its parent.
@@ -821,6 +826,7 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
       if (!landed) spawnSync("git", ["-C", physical, "--literal-pathspecs", "reset", "-q", "--", ...admission.paths], { env: agyHostGitEnvironment(), shell: false, timeout: HOST_COMMIT_GRACE_MS, stdio: "ignore" });
       return { ...outcome, detail: { reason: "host-commit-time-limit", condition: "git-commit-aborted-at-limit" }, commit: landed ? headNow : null, timeLimit: true };
     };
+    const commit = nativeAuthority => retried((attempt) => commitOnce(nativeAuthority, attempt));
     // w237 (O10): the stop's reads no longer wait for the registry lock, so the first lock it can meet is this write's. It waits for it here (bounded, the
     // same budget and seam as the terminal prepare), and only a refusal raised before the callback ran is repeated: once the callback ran, Git may have changed.
     committed=concurrent?waitForHolder(entered=>withSourceOwnedNativeConcurrentCommit({root:physical,pendingSha256:pending.sha256,settle:{budgetMs:nativeStopWaitBudgetMs(),...(dependencies.lockWait??{})}},nativeAuthority=>{entered.value=true;commitEntered=true;return commit(nativeAuthority);}),
@@ -829,7 +835,7 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
     if (!commitEntered) { const failed = failAt("authority-commit-lock", error, "NGHF-AUTHORITY-RECOVERY", lockClock() - commitStartedMs); if (failed.lock) { admissionProgress("lock-held"); return failed; } }
     return { ...withDetail(fail("NGHF-COMMIT-EXCEPTION"), exceptionDetail(error)), commit: "unknown" };
   }
-  if (!committed?.ok) return { ...withDetail(fail(neutralHostCommitFailure(committed ?? {}).code ?? "NGHF-COMMIT-FAILED"), neutralHostCommitFailure(committed ?? {}).detail), ...(committed?.timeLimit ? { stage: "host-commit", causeReason: "host-commit-time-limit" } : {}), commit: committed?.commit ?? null };
+  if (!committed?.ok) return { ...withDetail(fail(neutralHostCommitFailure(committed ?? {}).code ?? "NGHF-COMMIT-FAILED"), neutralHostCommitFailure(committed ?? {}).detail), ...(committed?.timeLimit ? { stage: "host-commit", causeReason: "host-commit-time-limit" } : {}), ...(committed?.drift ? { drift: committed.drift } : {}), commit: committed?.commit ?? null };
 
   let postCommitStage = "attempt-admission";
   let attempt, releaseMarker = null;

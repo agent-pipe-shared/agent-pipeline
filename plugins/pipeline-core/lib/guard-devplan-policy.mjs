@@ -51,6 +51,12 @@ function advisorPackageSha256(root, relativePath) {
   return createHash("sha256").update(readFileSync(target)).digest("hex");
 }
 
+// C75 AI: a signed ADR draft that materialize-architecture moved to docs/adr/materialized is read from there; a draft still at its path is read there. The signed digest still binds the exact bytes.
+function advisorSourceSha256(root, relativePath) {
+  const moved = typeof relativePath === "string" && relativePath.startsWith("docs/adr/draft-") && !existsSync(resolve(root, relativePath));
+  return advisorPackageSha256(root, moved ? relativePath.replace(/^docs\/adr\/draft-/u, "docs/adr/materialized/draft-") : relativePath);
+}
+
 function currentGitCandidate(root) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
   const commit = spawnSync("git", ["-C", root, "rev-parse", "HEAD"], {
@@ -111,7 +117,7 @@ export function designAdvisoryAdmission(state, projectDir, planPath, specPath) {
         return { ok: false, code: "DAA-DESIGN-SOURCE-DRIFT" };
       try {
         for (const source of [sources.prd, sources.spec, ...sources.companions]) {
-          if (advisorPackageSha256(root, source.path) !== source.sha256)
+          if (advisorSourceSha256(root, source.path) !== source.sha256)
             return { ok: false, code: "DAA-DESIGN-SOURCE-DRIFT" };
         }
       } catch { return { ok: false, code: "DAA-DESIGN-SOURCE-DRIFT" }; }

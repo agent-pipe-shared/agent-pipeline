@@ -1,0 +1,38 @@
+{
+  "id": "C75-R-THE-MAINTENANCE-WINDOW-KERNEL-NAMES-THE-USAGE-LEDGER-CHAIN-IT-LOADS",
+  "wave": "c75",
+  "slug": "r-the-maintenance-window-kernel-names-the-usage-ledger-chain-it-loads",
+  "title": "C75 R (GMWKC01): the guard-maintenance-window kernel path set and its threat model name the usage-ledger chain the kernel really loads, so the kernel closure test is green",
+  "goal": "lib/guard-maintenance-window-kernel-closure.test.mjs GMWKC01 is red on the C75 chain clone: 5 closure violations at the clone base before C75 P, 4 after (C75 P declared the second dynamic import of hooks/guard-dispatch.mjs; specs/sprint-alfred-epic/evidence/held-patches/c75-p-the-guard-admits-the-plain-full-round-and-triage-file-forms-and-a-real-tag-is-no-placeholder-at-close.notes.md). The remaining four are a real static chain: plugins/pipeline-core/lib/dispatch-record-write-core.mjs (already in KERNEL_PATHS_A, lib/guard-maintenance-window-kernel-paths-a.mjs line 193) imports usage-ledger-core.mjs at line 12, which imports runner-usage-v1.mjs, then route-receipt.mjs, then routing-projection.mjs.\n\nFirst find which commit brought that edge into the kernel (git log -S on the import line in the clone) and say in the notes whether the edge is wanted. If it is: add exactly those four modules to KERNEL_PATHS_A and name them in the Protected-assets prose of docs/guard-maintenance-window-threat-model.md (GMWKC03 checks that prose), each with one line on why the kernel loads it. If the edge is NOT wanted (the kernel should not load the usage ledger), do not widen the set: name the import to cut instead and stop (outcome succeeded, change named).\n\nThen GMWKC01, GMWKC03 and the whole closure suite must be green; never widen the set with a module the kernel does not load.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-r",
+  "base": "db0f190c7384b38996e616948cddd7f5039879dc",
+  "agentType": "goldfish-deep",
+  "modelWhy": "deep tier: guard / hook / canon text (the maintenance-window kernel path set and its threat model)",
+  "write": [
+    "plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-a.mjs",
+    "docs/guard-maintenance-window-threat-model.md (the Protected-assets prose only)",
+    "plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs (only if a declared-edge table needs the same entries)"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c75-p-the-guard-admits-the-plain-full-round-and-triage-file-forms-and-a-real-tag-is-no-placeholder-at-close.notes.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the C75 chain and the C75 packages A-P.",
+    "Another dispatch runs at the same time on test files only (fixture receipts for submit-plan): do not edit any *.test.mjs except the kernel-closure test.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with a timeout up to 600000 ms; never move a suite to the background and never edit while a suite runs.",
+    "Every production file stays at or below 1000 lines.",
+    "The held patch is saved against the clone base with save-patch and its check test applies it to scratch/clones/c75b (the chain clone), not to the real HEAD."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-r plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never add a module the kernel does not load; never weaken the closure check."
+  ],
+  "stops": [
+    "The edge is not wanted: name the import to cut with file and line in the notes and hand back outcome succeeded without widening the set."
+  ],
+  "budgetRationale": "one traced import chain, four list entries and four prose lines",
+  "estimatedToolCalls": 70
+}

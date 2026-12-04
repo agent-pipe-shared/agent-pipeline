@@ -299,6 +299,15 @@ function safeRecursiveTree(start, protectedRoots, realpath, stat) {
     if (SECRET_BASENAME.test(basename(path)) || SECRET_BASENAME.test(basename(physical))) return false;
     if (protectedRoots.some((root) => within(root, path) || within(root, physical))) return false;
     if (!observed.isDirectory()) continue;
+    // T-CI1 (PO tile 2026-12-01, "loose everywhere"): `rg --files` above does not follow a symbolic link met inside the
+    // tree, so this fallback does not descend into one either; the link's own name and its target's name and location
+    // were screened just above. The start itself is still resolved, so a target that IS a link keeps its full screen.
+    if (path !== start) {
+      let linkInfo;
+      try { linkInfo = lstatSync(path); }
+      catch { return false; }
+      if (linkInfo.isSymbolicLink()) continue;
+    }
     let children;
     try { children = readdirSync(path); }
     catch { return false; }

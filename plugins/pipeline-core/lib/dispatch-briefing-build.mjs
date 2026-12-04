@@ -19,7 +19,7 @@ import { join } from "node:path";
 import { DISPATCH_ADMISSION_BRIEFING_RUNNERS, GENERATED_PATHS_MAX, NATIVE_GOLDFISH_BRANCH_DIRECTIVE, NATIVE_GOLDFISH_HOST_DIRECTIVE, generatedPathCovers, isGeneratedPathList, parseNativeGoldfishBriefing } from "./native-goldfish-host-return.mjs";
 import { resolveAuthorityArtifactPath } from "./project-authority.mjs";
 import {
-  GRAMMAR_DENIAL_GUIDANCE, GRAMMAR_DENIAL_REMEDY, GRAMMAR_DENIAL_REMEDY_SHORT, READ_COMMAND_UNSUPPORTED_CODE, READ_COMMAND_UNSUPPORTED_GUIDANCE, READ_COMMAND_UNSUPPORTED_NOTE,
+  GRAMMAR_CARD, GRAMMAR_DENIAL_GUIDANCE, GRAMMAR_DENIAL_REMEDY, GRAMMAR_DENIAL_REMEDY_SHORT, READ_COMMAND_UNSUPPORTED_CODE, READ_COMMAND_UNSUPPORTED_GUIDANCE, READ_COMMAND_UNSUPPORTED_NOTE,
   READ_SCOPE_DENIAL_CODE, READ_SCOPE_DENIAL_GUIDANCE, READ_SCOPE_DENIAL_REMEDY, READ_TARGET_CODE, READ_TARGET_EXACT_FILE_ADVICE,
 } from "./grammar-denials-core.mjs";
 
@@ -121,7 +121,7 @@ function missingPackagePaths(pkg, exists) {
   const declaredNew = new Set(pkg.newFiles ?? []);
   return namedPackagePaths(pkg).filter((rel) => !declaredNew.has(rel) && !exists(rel));
 }
-const pathMissingMessage = (missing) => `the package names paths that do not exist: ${missing.join(", ")}; repair: correct each path, or list it in both "paths" and "newFiles" when the dispatch creates it ("paths" declares the non-empty write scope; "newFiles" exempts created files from this existence check and merges any extra created file into the write scope); for a greenfield slice whose files are all to be created, add exactly this to the package: "newFiles": ${JSON.stringify(missing)} (and the same files in "paths")`;
+const pathMissingMessage = (missing) => `the package names paths that do not exist: ${missing.join(", ")}; repair: every path is read relative to the project root (--root), forward slashes, never absolute (\`rg --files <directory>\` lists what exists); correct each path, or list it in both "paths" and "newFiles" when the dispatch creates it ("paths" declares the non-empty write scope; "newFiles" exempts created files from this existence check and merges any extra created file into the write scope); for a greenfield slice whose files are all to be created, add exactly this to the package: "newFiles": ${JSON.stringify(missing)} (and the same files in "paths")`;
 const pathsUsable = (pkg) => nonEmpty(pkg.check) && [pkg.paths, pkg.targeted].every((list) => Array.isArray(list) && list.every(nonEmpty))
   && (pkg.newFiles === undefined || (Array.isArray(pkg.newFiles) && pkg.newFiles.every(nonEmpty))) && (pkg.reconNote === undefined || typeof pkg.reconNote === "string");
 
@@ -200,7 +200,7 @@ export function collectBriefingPackageProblems(pkg, { exists, isDirectory: isDir
   for (const command of Array.isArray(pkg.targeted) ? pkg.targeted.filter(nonEmpty) : []) {
     const directory = nodeTestDirectoryArgument(command, isDirectory);
     if (directory !== null) {
-      note("DBG-CHECK-NODE-TEST-DIRECTORY", `targeted check "${command}" passes the directory ${directory} to \`node --test\`, which fails on Node 24 ("Cannot find module"); repair: use a glob or explicit test files instead, e.g. \`node --test "${directory.replace(/[/\\]+$/u, "")}/**/*.test.mjs"\``);
+      note("DBG-CHECK-NODE-TEST-DIRECTORY", `targeted check "${command}" passes the directory ${directory} to \`node --test\`, which fails on Node 24 ("Cannot find module"); repair: use a glob or explicit test files instead, e.g. \`node --test "${directory.replace(/[/\\]+$/u, "")}/**/*.test.mjs"\`; give the run a per-test timeout so one hanging test fails fast with its own name: \`node --test --test-timeout=120000 "${directory.replace(/[/\\]+$/u, "")}/**/*.test.mjs"\``);
     }
   }
   if (pkg.estimatedToolCalls !== undefined && (!Number.isSafeInteger(pkg.estimatedToolCalls) || pkg.estimatedToolCalls < 1)) {
@@ -629,7 +629,7 @@ const reportCommittedClause = (runner) => (runner === "antigravity" ? "the commi
 export function boundedCaptureLine(pkg) {
   const set = pkg?.checkTimeoutSeconds;
   const bound = set ?? DEFAULT_CHECK_TIMEOUT_SECONDS;
-  return `  Bounded form: capture every check, and the RED run of the test-first step, with \`node <plugin-root>/scripts/capture-evidence.mjs --out <evidence file> --label <label>${set === undefined ? "" : ` --timeout ${set}`} -- <command> [args...]\`; each run is bounded to ${bound} s${set === undefined ? " (the CLI default)" : ""}: past it the whole process tree is ended, the partial output stays in the evidence file and one line starting \`CAPTURE-TIMEOUT\` is printed. Report that as a failed check; never wait past the bound.${pkg?.runner === "codex" ? " Codex: submit EVERY capture-evidence call with the shell tool's escalation flag from the first call (sandbox_permissions: \"require_escalated\" and a one-line justification); a sandbox-first attempt ends in `spawnSync ... EPERM`, which is the sandbox boundary, not a home-directory problem." : ""}${redEvidencePath(pkg) === null ? "" : ` The RED run of the test-first step uses exactly \`--out ${redEvidencePath(pkg)}\`, this dispatch's one RED evidence path (the only evidence path the host commit readers recognise as this dispatch's own); every other check keeps its own \`--out\` file.`}`;
+  return `  Bounded form: capture every check, and the RED run of the test-first step, with \`node <plugin-root>/scripts/capture-evidence.mjs --out <evidence file> --label <label>${set === undefined ? "" : ` --timeout ${set}`} -- <command> [args...]\`; each run is bounded to ${bound} s${set === undefined ? " (the CLI default)" : ""}: past it the whole process tree is ended, the partial output stays in the evidence file and one line starting \`CAPTURE-TIMEOUT\` is printed. Report that as a failed check; never wait past the bound. Per-test timeout: a test command carries one, so one hanging test fails fast with its own name instead of holding the run to the bound above: \`node --test --test-timeout=<ms>\` for node:test (the generator adds \`--test-timeout=120000\` to a briefed \`node --test\` check that sets none), vitest \`--test-timeout=<ms>\`, jest \`--testTimeout=<ms>\`.${pkg?.runner === "codex" ? " Codex: submit EVERY capture-evidence call with the shell tool's escalation flag from the first call (sandbox_permissions: \"require_escalated\" and a one-line justification); a sandbox-first attempt ends in `spawnSync ... EPERM`, which is the sandbox boundary, not a home-directory problem." : ""}${redEvidencePath(pkg) === null ? "" : ` The RED run of the test-first step uses exactly \`--out ${redEvidencePath(pkg)}\`, this dispatch's one RED evidence path (the only evidence path the host commit readers recognise as this dispatch's own); every other check keeps its own \`--out\` file.`}`;
 }
 
 function commitLine(pkg, dispatchId) {
@@ -667,6 +667,9 @@ export function obligationsReadSentence(obligationsPath) {
 export function admittedShellShapesBlock() {
   return [
     "**Admitted shell shapes (read from the guard's own grammar; the text its refusals print):**",
+    "",
+    // C75 AF V4: the compact card, generated from the same table, ahead of the long text.
+    ...GRAMMAR_CARD,
     "",
     // C68 D5 (A19): the short list the guard prints on a repeat refusal, up front. Inline Node code is refused; the guard's own remediation (grammarRemediation in
     // lib/guard/shell-grammar.mjs, outside this layer) names the route this sentence states; the briefing suite pins the two together.

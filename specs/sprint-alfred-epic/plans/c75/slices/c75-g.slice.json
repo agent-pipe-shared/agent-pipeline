@@ -1,0 +1,54 @@
+{
+  "id": "C75-G-SUBMIT-PLAN-NEEDS-A-REVIEW-RECEIPT-EARLY-APP-SHELL-ONE-SERIAL-DEPTH",
+  "wave": "c75",
+  "slug": "g-submit-plan-needs-a-review-receipt-early-app-shell-one-serial-depth",
+  "title": "C75 G (GW-12, R-19, R-23): submit-plan refuses without a current design-review receipt, the slice plan puts a thin end-to-end app shell right after the foundation, and queue and architecture count serial depth the same way",
+  "goal": "Greenfield 070_15 findings (specs/sprint-alfred-epic/plans/c75/intake.md: section A row GW-12, section H row 'GW-12 review first', section I rows R-19 and R-23, and the paragraph 'PO tiles 2026-12-02 on section I').\n\nGW-12 (PO tile: refuse): a Claude Windows run did `submit-plan` before the first design review; the review then found a contradiction and six Spec edits were refused (`awaiting-approval`) until `cancel-submitted-plan`. `submit-plan` must refuse when no design-review receipt exists for the current PRD/Spec state (the receipt reader is lib/design-review-receipt.mjs / scripts/design-review-receipt.mjs) and name the review command as the repair; never fully blocking. Find the submit-plan implementation (scripts/pipeline-state-c34-1.mjs, -c34-14.mjs or the module they call) and every fixture or test that reaches submit-plan without a review receipt.\n\nR-19 (PO tile: early app shell): in a Codex run the first integrated, testable path appeared after eight implementation jobs. The slice plan (module-slice-proposal) puts a thin end-to-end slice (shell plus one module, reload, error state) right after the foundation, checked automatically, with no own PO gate. Verify how the proposal orders slices today and add the early-shell rule with its check.\n\nR-23: queue and architecture count serial depth differently (Storage -> Shopping -> Meals -> App hit the serial limit in one and not the other). Verify both counts (scripts/slice-queue.mjs / lib/slice-queue*.mjs and scripts/module-slice-proposal.mjs / lib/module-slice-proposal*.mjs) and make them use one definition; state the definition in the notes.\n\nRED first for each item.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-g",
+  "base": "982f08ce1ceb598ba9508447131e0ee3c15194f9",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier, design latitude: a new lifecycle refusal, a slice-ordering rule and one shared serial-depth definition",
+  "write": [
+    "plugins/pipeline-core/scripts/pipeline-state-c34-1.mjs",
+    "plugins/pipeline-core/scripts/pipeline-state-c34-14.mjs",
+    "plugins/pipeline-core/scripts/pipeline-state.test.mjs",
+    "plugins/pipeline-core/scripts/pipeline-state-inspect.test.mjs",
+    "plugins/pipeline-core/lib/design-review-receipt.mjs",
+    "plugins/pipeline-core/scripts/module-slice-proposal.mjs",
+    "plugins/pipeline-core/lib/module-slice-proposal.mjs",
+    "plugins/pipeline-core/lib/module-slice-proposal.test.mjs",
+    "plugins/pipeline-core/scripts/slice-queue.mjs",
+    "plugins/pipeline-core/scripts/slice-queue.test.mjs",
+    "plugins/pipeline-core/lib/slice-queue.mjs",
+    "plugins/pipeline-core/lib/slice-queue-support.mjs",
+    "plugins/pipeline-core/skills/pipeline-start/references/happy-path.md",
+    "plugins/pipeline-core/skills/pipeline-start/references/design-course.md",
+    "fixtures and e2e tests that reach submit-plan without a review receipt (name each in the notes)"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c75/intake.md (read only: rows GW-12, R-19, R-23, section H and the paragraph 'PO tiles 2026-12-02 on section I')"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the C75 chain and the first C75 work packages.",
+    "Other dispatches run at the same time in their own clones: scripts/pipeline-state-c34-5.mjs, scripts/onboarding-init.mjs, scripts/commit-pipeline-owned.mjs, scripts/architecture-adoption.mjs, lib/guard/* and hooks/* belong to them: do not edit those files.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> <file> --private-tmp --private-home`, one suite at a time.",
+    "Every production file stays at or below 1000 lines.",
+    "A suite whose case list grows needs its case-completion row; prefer adding assertions to existing cases, and report any new case id in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-g plugins/pipeline-core/scripts/pipeline-state.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-g plugins/pipeline-core/lib/module-slice-proposal.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-g plugins/pipeline-core/scripts/slice-queue.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "The early app shell gets no own PO gate (PO decision); the GW-12 refusal never asks the PO for anything."
+  ],
+  "stops": [
+    "A test outside `write` turns red because submit-plan now refuses: if it is a fixture that only needs a review receipt, add it and name it; otherwise list file, case and text in the notes and hand back outcome succeeded."
+  ],
+  "budgetRationale": "one lifecycle refusal with its fixture fallout, one ordering rule and one shared count",
+  "estimatedToolCalls": 160
+}

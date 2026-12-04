@@ -38,7 +38,7 @@ import { fixtureAdoption } from "./architecture-adoption-test-fixture.mjs";
 import { designWorkflowAdvisorQuestionSha256 } from "../lib/design-workflow-package.mjs";
 import { designReadinessReportSha256 } from "../lib/design-readiness-host-evidence.mjs";
 import { createAdvisoryAttemptTrail } from "../lib/advisory-attempt-trail.mjs";
-import { readRuntimeNextAction } from "../lib/runtime-handover-projection.mjs";
+import { createDesignReviewReceipt } from "../lib/design-review-receipt.mjs";import { readRuntimeNextAction } from "../lib/runtime-handover-projection.mjs";
 import { nativeContractFixtureParent, prepareApprovedItemCourseFixture } from "../lib/test-item-approved-course-fixture.mjs";
 import { prepareAdoptionAuthority } from "../lib/architecture-adoption-authority.mjs";
 import { inspectArchitectureEntryReadiness, summarizePlanningDecisionApplicability } from "../lib/architecture-entry-readiness.mjs";
@@ -1261,7 +1261,24 @@ for (const [name, prepare] of [
 // Fixture shape mirrors acknowledgeFixture() above: a state/continuity pair
 // already bound to a plan/spec pair, deps mocking poGateAuthority/poGateProfile
 // so no real onboarded project tree is needed.
-function planAuthorityFixture({ featureId, planPath, specPath, advisorUnavailable = false, now = "2026-08-27T10:00:00.000Z" }) {
+// C75 G (GW-12): submit-plan of an epic/feature plan needs a design review receipt over the current PRD and Spec bytes. A fixture that
+// reaches submit-plan writes a real receipt (the library's own bytes) beside the PRD, exactly where the review course puts it.
+function writeDesignReviewReceiptFixture({ root, featureId, planPath, specPath, round = 1, previous = null, prdBytes = null, specBytes = null }) {
+  const directory = planPath.slice(0, planPath.lastIndexOf("/"));
+  const sourceOf = (path, bytes) => ({ path, sha256: sha256Hex(bytes ?? readFileSync(join(root, path))) });
+  const created = createDesignReviewReceipt({
+    featureId, previous, reviewedAt: "2026-08-27T09:00:00.000Z", reviewer: { runner: "codex", model: "gpt-6-luna" },
+    sources: { prd: sourceOf(planPath, prdBytes), spec: sourceOf(specPath, specBytes), companions: [] },
+    report: { path: `${directory}/design-review-${round}.md`, sha256: sha256Hex(Buffer.from(`report ${featureId} ${round}\n`)) },
+    openFindingIds: [],
+  });
+  assert.equal(created.ok, true, JSON.stringify(created));
+  const path = `${directory}/design-review-${round}.receipt.json`;
+  writeFileSync(join(root, path), created.bytes);
+  return { path, bytes: created.bytes };
+}
+
+function planAuthorityFixture({ featureId, planPath, specPath, advisorUnavailable = false, designReview = true, now = "2026-08-27T10:00:00.000Z" }) {
   const root = mktempProjectDir();
   mkdirSync(join(root, "project"), { recursive: true });
   mkdirSync(join(root, planPath, ".."), { recursive: true });
@@ -1272,6 +1289,7 @@ function planAuthorityFixture({ featureId, planPath, specPath, advisorUnavailabl
   const planSha256 = sha256Hex(planBytes);
   writeFileSync(join(root, specPath), specBytes);
   writeFileSync(join(root, planPath), planBytes);
+  if (designReview) writeDesignReviewReceiptFixture({ root, featureId, planPath, specPath, prdBytes: planBytes, specBytes });
   const sourceFiles = {
     input: [`${planPath.slice(0, planPath.lastIndexOf("/"))}/design-input.md`, Buffer.from(`Original request for ${featureId}.\n`, "utf8")],
     prd: [planPath, planBytes],
@@ -1421,6 +1439,60 @@ function assertPresentRetired(root, deps) {
   assert.ok(attempt.lines.some((line) => line.includes("present-plan --review-receipt")),
     `refusal must name the replacement route: ${attempt.lines.join(" ")}`);
   assert.equal(readFileSync(statePath(root), "utf8"), before, "a retired-route refusal must not mutate state");
+}
+
+// C75 G (GW-12; greenfield 070_15; AC-264 is the closest accepted criterion, PRD and Spec unchanged): submit-plan of an epic or feature plan refuses while no design review
+// receipt exists for the current PRD and Spec bytes, names the review command as the repair and the reason (a PRD or Spec edit after the submission is refused until
+// cancel-submitted-plan), writes nothing and asks the PO for nothing. A mini plan has no design review. A stale receipt names the next round; after the last policy round the
+// PO signs the open state knowingly, so the refusal never becomes a dead end.
+{
+  const featureId = "c75-g-review-first";
+  const planPath = `specs/${featureId}/prd_${featureId}.md`;
+  const specPath = `specs/${featureId}/spec.md`;
+  const submit = (fixture, profile = "feature") => capturedStderr(() => run(["submit-plan", "--by", "coordinator", "--profile", profile], fixture.deps));
+  const bare = (id = featureId) => planAuthorityFixture({ featureId: id, planPath: `specs/${id}/prd_${id}.md`, specPath: `specs/${id}/spec.md`, designReview: false });
+  for (const profile of ["feature", "epic"]) {
+    const none = bare(`${featureId}-${profile}`);
+    const before = readFileSync(statePath(none.root), "utf8");
+    const refused = submit(none, profile);
+    const text = refused.lines.join("\n");
+    assert.equal(refused.result, 2, `${profile}: ${text}`);
+    assert.ok(text.includes("PLAN-SUBMIT-REVIEW-MISSING"), `${profile}: the refusal is typed: ${text}`);
+    assert.ok(text.includes("prepare-dispatch.mjs") && text.includes("design-review") && text.includes("design-review-receipt.mjs"), `${profile}: it names the review command: ${text}`);
+    assert.ok(text.includes("cancel-submitted-plan"), `${profile}: it says why the order matters: ${text}`);
+    assert.ok(!/ask the PO|PO decision|PO approval/u.test(text), `${profile}: it asks the PO for nothing: ${text}`);
+    assert.equal(readFileSync(statePath(none.root), "utf8"), before, `${profile}: the refusal writes nothing`);
+  }
+  // A receipt over the current bytes admits the submission; the same plan as a mini needs none.
+  const reviewed = planAuthorityFixture({ featureId, planPath, specPath });
+  assert.equal(submit(reviewed).result, 0, "a current receipt admits submit-plan");
+  assert.equal(submit(bare(`${featureId}-mini`), "mini").result, 0, "a mini plan has no design review");
+  // A receipt that belongs to another feature is not this feature's review.
+  const other = bare(`${featureId}-other`);
+  const foreign = writeDesignReviewReceiptFixture({ root: other.root, featureId: "some-other-feature", planPath: other.planPath, specPath: other.specPath });
+  assert.ok(foreign.path.length > 0);
+  const foreignRefusal = submit(other);
+  assert.equal(foreignRefusal.result, 2, foreignRefusal.lines.join("\n"));
+  assert.ok(foreignRefusal.lines.join("\n").includes("PLAN-SUBMIT-REVIEW-MISSING"), "another feature's receipt does not count");
+  // A receipt over other bytes is stale: the next round is named with --previous, nothing is written.
+  const stale = bare(`${featureId}-stale`);
+  const first = writeDesignReviewReceiptFixture({ root: stale.root, featureId: `${featureId}-stale`, planPath: stale.planPath, specPath: stale.specPath, prdBytes: Buffer.from("an earlier PRD\n") });
+  const staleBefore = readFileSync(statePath(stale.root), "utf8");
+  const staleRefusal = submit(stale);
+  const staleText = staleRefusal.lines.join("\n");
+  assert.equal(staleRefusal.result, 2, staleText);
+  assert.ok(staleText.includes("PLAN-SUBMIT-REVIEW-STALE") && staleText.includes(first.path) && staleText.includes("--previous") && staleText.includes("round 2"), `a stale receipt names the next round: ${staleText}`);
+  assert.equal(readFileSync(statePath(stale.root), "utf8"), staleBefore, "the stale refusal writes nothing");
+  // A new round over the current bytes admits it.
+  writeDesignReviewReceiptFixture({ root: stale.root, featureId: `${featureId}-stale`, planPath: stale.planPath, specPath: stale.specPath, round: 2, previous: first });
+  assert.equal(submit(stale).result, 0, "a delta round over the current bytes admits submit-plan");
+  // After the last policy round nothing more can be reviewed, so the open state is not a dead end.
+  const capped = bare(`${featureId}-capped`);
+  let previous = null;
+  for (const round of [1, 2, 3]) {
+    previous = writeDesignReviewReceiptFixture({ root: capped.root, featureId: `${featureId}-capped`, planPath: capped.planPath, specPath: capped.specPath, round, previous, prdBytes: Buffer.from(`PRD of round ${round}\n`) });
+  }
+  assert.equal(submit(capped).result, 0, "a stale chain at the last policy round is signed knowingly, never a dead end");
 }
 
 // C30F-G3B (AC-108, PO 2026-11-16): the plan gate before the signature (present-plan) refuses a missing required scanner in a standard project
@@ -1992,6 +2064,7 @@ for (const scenario of ["missing-head", "malformed-criterion", "missing-source",
     "Notes: reviewed and ready.",
   ].join("\n"));
   writeFileSync(join(root, specPath), "# spec\n");
+  writeDesignReviewReceiptFixture({ root, featureId, planPath, specPath }); // C75 G: the review of the revised bytes
   // This test authors a new draft after constructing its isolated authority
   // fixture. Bind that fixture to the actual revised bytes before submission;
   // a stale digest must remain refused by the production draft validator.
@@ -3951,6 +4024,13 @@ c11Case("C21C the acknowledgement signing output carries the agent's own wait an
     assert.match(out.proofPath, /^scratch\/critical-acknowledge-caller-authored-critic-proof-[a-f0-9]+\.json$/u);
     assert.deepEqual(out.waitAction.argv.slice(-2), ["--subject", out.signatureCommand.subjectSha256], "an older signature's mirror must not end the wait");
     assert.match(out.afterSigning, /acknowledgeCommand/u);
+    // C75 N2 (R-4): the card names the real expiry the request carries (stored form), never a guessed one.
+    assert.ok(out.poNow.includes(`The command can be signed until`) && out.poNow.includes(`(stored as ${out.signatureCommand.expiresAt})`), "the signing card shows its validity");
+    // Every lifecycle signing card of the module passes its own expiry to the wait fields (four callers: critic acknowledgement, spec addendum, gate change, maintenance red check).
+    const c34Twelve = readFileSync(new URL("./pipeline-state-c34-12.mjs", import.meta.url), "utf8");
+    const waitCalls = c34Twelve.split("\n").filter((line) => line.includes("awaitSignatureFields({"));
+    assert.equal(waitCalls.length, 4);
+    assert.ok(waitCalls.every((call) => /signCommand: rendered, expiresAt\b/u.test(call)), "each card passes the real expiry it carries");
     const follow = out.acknowledgeCommand.argv;
     assert.ok(follow.every((part) => !part.includes("<")), "the follow-up holds no placeholder");
     assert.equal(follow[follow.indexOf("--by") + 1], "PO");

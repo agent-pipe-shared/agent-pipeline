@@ -1,0 +1,57 @@
+{
+  "id": "C75-Z-DESIGN-COURSE-NAMES-LIVE-PRODUCERS-PROBE-SCRIPTS-ANSWER-HELP-CLOSE-FEEDS-RUN-MANIFEST",
+  "wave": "c75",
+  "slug": "z-design-course-names-live-producers-probe-scripts-answer-help-close-feeds-run-manifest",
+  "title": "C75 Z (V and W rests): the design course names only live producers, the printed probe scripts answer --help, a real close feeds the run audit manifest, and writerCommitRoute is removed",
+  "goal": "Four rests of C75 V and C75 W, each read by the Elephant in the code of your clone:\n\n1. Retired producer still named (Codex report #268, cause): scripts/codex-design-readiness-bootstrap.mjs and scripts/runner-design-readiness-bootstrap.mjs are retired (ADR-0085; they answer DESIGN-COURSE-RETIRED before parsing; lib/retired-design-codes.mjs), and agents/readiness-reviewer.md says the readiness review is prepared with `prepare-dispatch.mjs design-review`, run as a native child and recorded with `design-review-receipt.mjs create`. Yet scripts/design-course-coordinator.mjs (~line 51) returns readiness `{ status: \"route-available\", script: \"scripts/codex-design-readiness-bootstrap.mjs\" }` for Codex and the runner-design script for the others, and scripts/design-course-session.mjs (~lines 122 and 314) selects the retired script as the readiness producer. A Codex agent therefore ran a retired script (and asked for its --help). Make every live route name only the live readiness route (prepare-dispatch.mjs design-review, then design-review-receipt.mjs create; read happy-path.md and design-course.md for the exact printed forms) and never a retired script; where design-course-session's readiness stage can no longer run a producer itself, it answers a typed result naming that live route instead of spawning a retired script. The retired scripts stay retired (unchanged). Find and restate every pin that asserts the old script name in a live route (rg 'design-readiness-bootstrap' over plugins/pipeline-core); pins that assert the retired scripts answer DESIGN-COURSE-RETIRED stay as they are.\n2. Probe scripts without help: browser-evidence-preflight.mjs, codex-critic-launch-route.mjs, codex-sandbox-preflight.mjs and design-size-budget.mjs answer neither help list. For each script the Pipeline prints for an agent to run: give it a real --help/-h usage text (help as the only argument, no side effect, exit 0) and add it to SCRIPTS_ANSWERING_HELP in lib/guard/command-catalogue.mjs (~line 133; keep that file at or below 1000 lines). g23-read-help.test.mjs G23C002 pins that a listed script really answers help: keep it green and extend it for the new entries.\n3. The close feeds the run audit manifest (C75 W open item 1): lib/feature-close-audit-executor.mjs line ~51 calls buildAuditBundle without runFacts, so in every real close the manifest's runner, tokens and phases are null-with-reason. Pass runFacts from the usage ledger the way scripts/finish-feature-support.mjs telemetryRunFacts already reads it (runSummaryOfAudit(...).run through lib/usage-ledger-core.mjs, no subprocess, no second transcript reader); an unreadable ledger stays null-with-reason and never stops the close. Phase times: fill them only if a phase source already exists in the state the executor reads; otherwise leave them null-with-reason and name that in the notes (no new phase recorder in this slice).\n4. PO tile 2026-12-03: remove the dead export writerCommitRoute from lib/writer-commit-capability.mjs (lines ~97-113, no caller since C75 L2) together with helpers and imports only it used, and its only test (lib/architecture-public-greenfield-route.test.mjs: the binding at line ~12 and the C73 S5d case at lines ~132-145). Keep pipelineOwnedCommitRoute and writerCommitSteps (rg for callers first).\n\nCases: one case per route that now names the live producer, one help case per script that gains help, one close case with a readable ledger (runner and tokens filled) and one with an unreadable ledger (null-with-reason, close continues).",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-z",
+  "base": "49f3b6e319f38dd52e58ce18fd6a567c4a535e45",
+  "agentType": "goldfish-deep",
+  "modelWhy": "deep tier: guard catalogue entries, design-course route code and test authorship over several pins",
+  "write": [
+    "plugins/pipeline-core/scripts/design-course-coordinator.mjs",
+    "plugins/pipeline-core/scripts/design-course-session.mjs",
+    "every existing test or pin under plugins/pipeline-core that asserts a retired readiness script in a LIVE route (restate in place under QG-04)",
+    "plugins/pipeline-core/scripts/browser-evidence-preflight.mjs, codex-critic-launch-route.mjs, codex-sandbox-preflight.mjs, design-size-budget.mjs (help text only)",
+    "plugins/pipeline-core/lib/guard/command-catalogue.mjs (SCRIPTS_ANSWERING_HELP entries only)",
+    "plugins/pipeline-core/lib/guard/g23-read-help.test.mjs",
+    "plugins/pipeline-core/lib/feature-close-audit-executor.mjs",
+    "plugins/pipeline-core/lib/feature-close-audit-executor.test.mjs (or the existing suite that covers it)",
+    "plugins/pipeline-core/lib/writer-commit-capability.mjs",
+    "plugins/pipeline-core/lib/architecture-public-greenfield-route.test.mjs"
+  ],
+  "context": [
+    "plugins/pipeline-core/agents/readiness-reviewer.md (read only)",
+    "plugins/pipeline-core/skills/pipeline-start/references/design-course.md (read only)",
+    "plugins/pipeline-core/skills/pipeline-start/references/happy-path.md (read only)",
+    "plugins/pipeline-core/lib/retired-design-codes.mjs (read only)",
+    "plugins/pipeline-core/scripts/finish-feature-support.mjs (read only, telemetryRunFacts)",
+    "plugins/pipeline-core/lib/audit-bundle.mjs (read only, buildAuditBundle/buildRunAuditManifest runFacts contract)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c75-w-every-run-has-a-versioned-audit-manifest-exported-to-an-independent-store-and-read-back.notes.md (read only)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c75-v-the-design-lane-admits-the-printed-read-only-design-forms-and-the-verify-proposal-names-a-per-test-timeout.notes.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the C75 chain, all C75 packages A-W and the derived refresh.",
+    "Another dispatch (X: onboarding-init, project-onboarding-v3, new onboarding lib modules) runs at the same time in its own clone; do not touch its files.",
+    "Every production file stays at or below 1000 lines (command-catalogue.mjs is at about 983 before your change).",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with the Bash timeout 600000 ms; never edit while a suite runs; never poll background output.",
+    "A node:test suite whose case list grows needs its case-completion row; the coordinator refreshes the rows after integration, so name each new case in the notes.",
+    "The held patch is saved against the clone base with save-patch and the check-root argument scratch/clones/c75b; its check test applies it to scratch/clones/c75b (the chain clone), not to the real HEAD."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-z plugins/pipeline-core/lib/guard/g23-read-help.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-z plugins/pipeline-core/lib/feature-close-audit-executor.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-z plugins/pipeline-core/lib/architecture-public-greenfield-route.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never revive a retired script or change what it answers.",
+    "Never add a gate; an unreadable ledger never stops a close.",
+    "Never write a consumer project's name or a machine path into a repository file."
+  ],
+  "stops": [
+    "A needed change lies in a file outside this write scope: name file, line and change in the notes, deliver the rest and hand back outcome succeeded."
+  ],
+  "budgetRationale": "two route files plus pins, four help texts plus catalogue and pin, one executor wiring with two cases, one removal with its test",
+  "estimatedToolCalls": 150
+}

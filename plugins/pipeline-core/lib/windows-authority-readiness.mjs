@@ -5,7 +5,8 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { resolveTrustedSystemExecutable } from './trusted-tool-resolution.mjs';
-import { inspectWindowsOwnedAuthorityPath, observeWindowsAuthorityAncestor } from './windows-owned-authority-backend.mjs';
+import { inspectWindowsOwnedAuthorityPath, observeWindowsAuthorityAncestor, lastWindowsAuthorityDiagnostic } from './windows-owned-authority-backend.mjs';
+import { admissionDeadlineRemainingMs } from './admission-deadline.mjs';
 import { assessWindowsPrivateRoot } from './windows-private-state.mjs';
 
 export const WINDOWS_AUTHORITY_READINESS_SCHEMA = 'pipeline.windows-authority-readiness.v1';
@@ -65,7 +66,7 @@ function guidance(pathClass, reason, path) {
  * apply command the operator runs, and the rule for a second concurrent launch. The platform and the probe are injected.
  * Returns '' when the platform is not Windows or the reason is not a native authority reason.
  */
-export function describeWindowsAuthorityRefusal({ reason, platform = process.platform, projectRoot, pluginRoot, privateRoot, assess = assessWindowsAuthorityReadiness, failedPath } = {}) {
+export function describeWindowsAuthorityRefusal({ reason, platform = process.platform, projectRoot, pluginRoot, privateRoot, assess = assessWindowsAuthorityReadiness, failedPath, diagnostic = lastWindowsAuthorityDiagnostic } = {}) {
   if (platform !== 'win32' || !NATIVE_REASON.test(reason ?? '')) return '';
   // Q10: the path the native open itself failed on (the failure envelope) wins; the readiness probe names it otherwise.
   // A path that could break out of a quoted command line is never printed.
@@ -83,7 +84,10 @@ export function describeWindowsAuthorityRefusal({ reason, platform = process.pla
     return commands.length === 0 ? `Path: ${cause.path}.`
       : `Path: ${cause.path}. Preview (changes nothing): ${commands[0].command} . Apply (you run it): ${commands[1].command} .`;
   });
-  return ` ${rows.join(' ')}${rest}`;
+  // C75 AH: when the remembered native failure is the one the envelope path names, its Win32 error class and attempt count are printed too, so a refusal that survives a fix still carries evidence.
+  let last = '';
+  if (fromEnvelope) { try { const found = diagnostic(); if (found?.path === failedPath) last = describeLastNativeRefusal(found); } catch { last = ''; } }
+  return ` ${rows.join(' ')}${last}${rest}`;
 }
 
 const pauseMilliseconds = ms => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
@@ -96,21 +100,51 @@ const pauseMilliseconds = ms => { Atomics.wait(new Int32Array(new SharedArrayBuf
  * another reason, a folder that really cannot be opened or a probe that cannot judge returns the first result unchanged.
  * Platform, probe and pause are injected.
  */
-export function prepareWithWindowsContentionRetry({ prepare, platform = process.platform, projectRoot, pluginRoot, privateRoot, assess = assessWindowsAuthorityReadiness, sleep = pauseMilliseconds, attempts = 3, pauseMs = 400, waitCommand } = {}) {
-  const contended = result => platform === 'win32' && result?.ok === false && result.reason === 'WIN-AUTH-OPEN';
+const WIN32_CLASSES = new Map([[2, 'file not found'], [3, 'path not found'], [5, 'access denied'], [32, 'sharing violation'], [33, 'lock violation'], [123, 'invalid name']]);
+
+/** C75 AH: one bounded sentence about the last native refusal (path, operating-system error class, native attempts); '' when nothing usable was recorded. */
+function describeLastNativeRefusal(diagnostic) {
+  if (diagnostic === null || typeof diagnostic !== 'object' || typeof diagnostic.reason !== 'string' || !NATIVE_REASON.test(diagnostic.reason)) return '';
+  const where = typeof diagnostic.path === 'string' && diagnostic.path !== '' && !/[\u0000-\u001f\u007f]/u.test(diagnostic.path) ? ` on ${diagnostic.path.slice(0, 300)}` : '';
+  const os = Number.isSafeInteger(diagnostic.osError) ? ` (Win32 error ${diagnostic.osError}${WIN32_CLASSES.has(diagnostic.osError) ? ` (${WIN32_CLASSES.get(diagnostic.osError)})` : ''})`
+    : typeof diagnostic.osError === 'string' && /^[A-Z0-9_]{1,32}$/u.test(diagnostic.osError) ? ` (OS error ${diagnostic.osError})` : '';
+  const spent = Number.isSafeInteger(diagnostic.attempts) && diagnostic.attempts > 1 ? ` after ${diagnostic.attempts} native attempts` : '';
+  return ` Last native refusal: ${diagnostic.reason}${where}${os}${spent}.`;
+}
+
+export function prepareWithWindowsContentionRetry({ prepare, platform = process.platform, projectRoot, pluginRoot, privateRoot, assess = assessWindowsAuthorityReadiness, sleep = pauseMilliseconds, attempts = 3, pauseMs = 400, waitCommand,
+  random = Math.random, diagnostic = lastWindowsAuthorityDiagnostic, remainingMs = admissionDeadlineRemainingMs } = {}) {
+  // C75 AH (Claude 070_15 V7): WIN-AUTH-CAS is the same contention (a sibling replaced the registry file while this launch read it); the pause is jittered so parallel launches
+  // drift apart; the probe that meets the sibling's publication handle is repeated before its cause is believed; no pause is taken that does not fit into the remaining admission time.
+  const contended = result => platform === 'win32' && result?.ok === false && (result.reason === 'WIN-AUTH-OPEN' || result.reason === 'WIN-AUTH-CAS');
+  const pause = () => Math.round(pauseMs * (0.5 + Math.min(Math.max(Number(random()) || 0, 0), 0.999999)));
+  const readDiagnostic = () => { try { return diagnostic(); } catch { return null; } };
+  const probe = () => { try { return assess({ projectRoot, pluginRoot, privateRoot })?.causes ?? null; } catch { return null; } };
   let result = prepare();
   if (!contended(result)) return result;
-  let causes = null;
-  try { causes = assess({ projectRoot, pluginRoot, privateRoot })?.causes ?? null; } catch { causes = null; }
+  // Read right after the attempt: the probe below can make native calls of its own, and every native failure replaces the remembered one.
+  let last = readDiagnostic();
+  let made = 1;
+  let causes = probe();
+  for (let again = 0; again < 2 && Array.isArray(causes) && causes.length !== 0; again += 1) {
+    const ms = pause();
+    if (remainingMs() <= ms) break;
+    sleep(ms);
+    causes = probe();
+  }
   if (!Array.isArray(causes) || causes.length !== 0) return result;
   for (let attempt = 1; attempt < attempts; attempt += 1) {
-    sleep(pauseMs);
+    const ms = pause();
+    if (remainingMs() <= ms) break;
+    sleep(ms);
     result = prepare();
+    made += 1;
     if (!contended(result)) return result;
+    last = readDiagnostic();
   }
   const wait = typeof waitCommand === 'string' && waitCommand !== '' ? ` Wait for the first launch with: ${waitCommand} ; then launch again.` : '';
   return { ...result, contention: true,
-    repair: `Another Goldfish launch still holds the session authority registry and every folder opens fine, so this is not a permission fault. On Windows start only one Goldfish launch at a time.${wait}` };
+    repair: `Another Goldfish launch still holds the session authority registry and every folder opens fine, so this is not a permission fault. On Windows start only one Goldfish launch at a time.${describeLastNativeRefusal(last)} ${made} launch attempt${made === 1 ? '' : 's'} made.${wait}` };
 }
 
 /**

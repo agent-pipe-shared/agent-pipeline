@@ -1,0 +1,677 @@
+diff --git a/plugins/pipeline-core/lib/close-own-output.mjs b/plugins/pipeline-core/lib/close-own-output.mjs
+index c7d1ffe8a..41656699c 100644
+--- a/plugins/pipeline-core/lib/close-own-output.mjs
++++ b/plugins/pipeline-core/lib/close-own-output.mjs
+@@ -109,7 +109,8 @@ export function earlyCloseStop({ root, planFn, headTree, rerun }) {
+   if (plan?.active === true && Array.isArray(plan.missing) && plan.missing.length > 0) {
+     const named = plan.missing.map((item) => `${item.capabilityId} (${item.tool ?? "no scanner"}): ${item.reason ?? "it cannot run"}`).join("; ");
+     return { stage: "security-capabilities", code: "ONESHOT-SECURITY-CAPABILITY-MISSING", reason: `${plan.missing.length} required security capabilit${plan.missing.length === 1 ? "y" : "ies"} cannot run, so the security scan of this close would stop: ${named}.`,
+-      repair: `nothing was written; install, configure or enable the scanner of each capability named (the security control catalogue requires it), then rerun the identical command: ${rerun}`, extra: { securityCapabilitiesMissing: plan.missing } };
++      // C75 GW-17: "not installed or not trusted" read as "install it" for a scanner already installed at an untrusted location; the readiness report holds this machine's exact fix.
++      repair: `nothing was written; install, configure or enable the scanner of each capability named (the security control catalogue requires it); the exact fix for this machine is in the scanner-<tool> finding of \`node <plugin-root>/scripts/toolchain-preflight.mjs --environment-readiness --root <project-root>\` (a scanner already installed at an untrusted location needs its directory added to the trusted tool roots, not a new install); then rerun the identical command: ${rerun}`, extra: { securityCapabilitiesMissing: plan.missing } };
+   }
+   let candidateTree = null; try { candidateTree = JSON.parse(readFileSync(join(root, "evidence/security-latest.json"), "utf8"))?.candidate?.tree ?? null; } catch { candidateTree = null; }
+   if (candidateTree === null || headTree === null || candidateTree !== headTree) return null;
+diff --git a/plugins/pipeline-core/lib/onboarding-consent-scope.mjs b/plugins/pipeline-core/lib/onboarding-consent-scope.mjs
+index d68c5432c..9642f0d14 100644
+--- a/plugins/pipeline-core/lib/onboarding-consent-scope.mjs
++++ b/plugins/pipeline-core/lib/onboarding-consent-scope.mjs
+@@ -62,11 +62,12 @@ export const ONBOARDING_CONSENT_COVERED_STEPS = Object.freeze([
+     ]),
+   }),
+   // C28e (PO tiles 2026-11-12): the required tools are part of the first install. The agent checks them and shows the route; the person installs
+-  // in their own terminal or defers, and only the deferral record is a covered action (an old record without this id simply does not cover it).
++  // in their own terminal, and only the deferral record is a covered action (an old record without this id simply does not cover it).
++  // C75 GW-17 (PO tile 2026-12-02): the onboarding waits until each required tool is ready; a deferral no longer lifts that stop.
+   Object.freeze({
+     id: "toolchain",
+-    en: "check the tools needed on this machine (Node.js, Git, gitleaks, osv-scanner, semgrep; Trivy where the project has infrastructure or container files; OpenSSL where you sign) and, for a missing one, show you its install route to run together or record you install it later",
+-    de: "die auf diesem Rechner benötigten Werkzeuge prüfen (Node.js, Git, gitleaks, osv-scanner, semgrep; Trivy, wo das Projekt Infrastruktur- oder Container-Dateien hat; OpenSSL dort, wo Sie signieren), und Ihnen für ein fehlendes den Installationsweg zeigen, den wir gemeinsam gehen, oder festhalten, dass Sie es später installieren",
++    en: "check the tools needed on this machine (Node.js, Git, gitleaks, osv-scanner, semgrep; Trivy where the project has infrastructure or container files; OpenSSL where you sign) and, for a missing one, show you its install route to run together; I wait until each tool is ready",
++    de: "die auf diesem Rechner benötigten Werkzeuge prüfen (Node.js, Git, gitleaks, osv-scanner, semgrep; Trivy, wo das Projekt Infrastruktur- oder Container-Dateien hat; OpenSSL dort, wo Sie signieren), und Ihnen für ein fehlendes den Installationsweg zeigen, den wir gemeinsam gehen; ich warte, bis jedes Werkzeug bereit ist",
+     routes: Object.freeze([{ script: "toolchain-defer.mjs", verbs: null }]),
+     // C30-1: the question shows this step as a lead line with one bullet per tool and a closing bullet; every item is a literal
+     // substring of `en`/`de`, so the two renderings cannot drift on the tool list (pinned in onboarding-consent-mark.test.mjs).
+@@ -74,12 +75,12 @@ export const ONBOARDING_CONSENT_COVERED_STEPS = Object.freeze([
+       en: Object.freeze({
+         lead: "check the tools needed on this machine:",
+         items: Object.freeze(["Node.js", "Git", "gitleaks", "osv-scanner", "semgrep", "Trivy where the project has infrastructure or container files", "OpenSSL where you sign"]),
+-        tail: "for a missing one, I show its install route to run together or record you install it later",
++        tail: "for a missing one, I show its install route to run together; I wait until each tool is ready",
+       }),
+       de: Object.freeze({
+         lead: "die auf diesem Rechner benötigten Werkzeuge prüfen:",
+         items: Object.freeze(["Node.js", "Git", "gitleaks", "osv-scanner", "semgrep", "Trivy, wo das Projekt Infrastruktur- oder Container-Dateien hat", "OpenSSL dort, wo Sie signieren"]),
+-        tail: "bei einem fehlenden zeige ich den Installationsweg, den wir gemeinsam gehen, oder halte fest, dass Sie es später installieren",
++        tail: "bei einem fehlenden zeige ich den Installationsweg, den wir gemeinsam gehen; ich warte, bis jedes Werkzeug bereit ist",
+       }),
+     }),
+   }),
+diff --git a/plugins/pipeline-core/lib/onboarding-consent-scope.test.mjs b/plugins/pipeline-core/lib/onboarding-consent-scope.test.mjs
+index aaa72c377..c6ccb0268 100644
+--- a/plugins/pipeline-core/lib/onboarding-consent-scope.test.mjs
++++ b/plugins/pipeline-core/lib/onboarding-consent-scope.test.mjs
+@@ -10,7 +10,7 @@ import { ONBOARDING_CONSENT_QUESTION_SCHEMA, onboardingConsentQuestion } from ".
+ 
+ // Facts of the question text as measured BEFORE the shortening (en 1543, de 1740 characters): purpose, the question itself, no re-asking,
+ // install (seed, runtime initialization, readbacks, Windows rights), hooks (git hooks + the runner's own refresh), the seven tools with their
+-// Trivy and OpenSSL conditions, the missing-tool route (shown install route to run together, or recorded for later), onboarding commits,
++// Trivy and OpenSSL conditions, the missing-tool route (shown install route to run together; C75 GW-17: the onboarding waits until each tool is ready), onboarding commits,
+ // intake and kickoff, the unsealed draft bind with its two command names, review rounds with receipts, submit (two command names),
+ // seal (command name), present (command name), the Advisor consent (same runner, scoped material, concrete consultation, part of using the
+ // Pipeline, not asked separately) and the four exclusions.
+@@ -20,7 +20,7 @@ const REQUIRED_FACTS = Object.freeze({
+     "install the Pipeline", "portable authority seed", "runtime initialization", "readbacks", "on Windows the new project folder gets rights for you alone",
+     "git hooks", "runner's own refresh step",
+     "on this machine", "  - Node.js\n", "  - Git\n", "gitleaks", "osv-scanner", "semgrep", "Trivy", "infrastructure or container files", "OpenSSL where you sign",
+-    "install route", "run together", "install it later",
++    "install route", "run together", "I wait until each tool is ready",
+     "onboarding commits", "intake and kickoff", "unsealed draft", "bootstrap-bind-plan", "bootstrap-bind-apply",
+     "design review, readiness and advisor rounds", "receipts", "set-feature", "submit-plan", "prepare-seal", "present-plan", "your approval",
+     "same-runner Advisor", "scoped repository material", "concrete consultation", "part of using the Pipeline", "not asked separately",
+@@ -31,7 +31,7 @@ const REQUIRED_FACTS = Object.freeze({
+     "die Pipeline installieren (", "Authority-Seed", "Runtime-Initialisierung", "Readbacks", "unter Windows bekommt der neue Projektordner nur für Sie Rechte",
+     "Git-Hooks", "Refresh-Schritt",
+     "auf diesem Rechner", "  - Node.js\n", "  - Git\n", "gitleaks", "osv-scanner", "semgrep", "Trivy", "Infrastruktur- oder Container-Dateien", "OpenSSL dort, wo Sie signieren",
+-    "den Installationsweg, den wir gemeinsam gehen", "später installieren",
++    "den Installationsweg, den wir gemeinsam gehen", "ich warte, bis jedes Werkzeug bereit ist",
+     "Onboarding-Commits", "Intake- und Kickoff-Artefakte", "unversiegelten Entwurf", "bootstrap-bind-plan", "bootstrap-bind-apply",
+     "Design-Review-, Readiness- und Advisor-Runden", "Belege", "set-feature", "submit-plan", "prepare-seal", "present-plan", "Freigabe",
+     "Advisor der Pipeline (derselbe Runner)", "Repository-Inhalte", "konkrete Beratung", "Nutzung der Pipeline", "gesondert gefragt",
+diff --git a/plugins/pipeline-core/lib/sbom-close.mjs b/plugins/pipeline-core/lib/sbom-close.mjs
+index 2800ffa95..8030aa8a6 100644
+--- a/plugins/pipeline-core/lib/sbom-close.mjs
++++ b/plugins/pipeline-core/lib/sbom-close.mjs
+@@ -151,6 +151,15 @@ const MANIFEST_NEEDS = Object.freeze({
+ const PROJECT_FILE = /\.(?:csproj|fsproj|vbproj)$/u; // a .NET project: its lockfile is packages.lock.json next to it
+ const manifestNeeds = (name) => MANIFEST_NEEDS[name] ?? (PROJECT_FILE.test(name) ? ["packages.lock.json"] : undefined);
+ const LOCKFILE_NAMES = new Set([...Object.values(MANIFEST_NEEDS).flat(), "packages.lock.json"].filter((name) => name !== "requirements.txt"));
++
++/**
++ * C75 GW-17: whether the tracked files carry a package source at all, by the file names this module reads (a lockfile with a reader or reader pattern, a format
++ * named unsupported, a manifest of `MANIFEST_NEEDS`, a .NET project file), at any depth and without the SBOM's ignored directories (osv-scanner scans those too). The
++ * applicability input `repo.hasPackageSources` of the SCA control comes from it, so a project with no dependency file does not need osv-scanner.
++ */
++export function hasPackageSourceFiles(tracked) {
++  return (Array.isArray(tracked) ? tracked : []).some((path) => typeof path === "string" && (readerFor(path) !== null || UNSUPPORTED_NAMES.has(baseName(path)) || manifestNeeds(baseName(path)) !== undefined));
++}
+ function manifestDeclaresDependencies(name, text) {
+   if (name === "package.json") { try { const value = JSON.parse(text); return ["dependencies", "devDependencies", "optionalDependencies"].some((key) => hasKeys(value?.[key])); } catch { return false; } }
+   if (name === "Cargo.toml") return /^\[(?:[A-Za-z0-9_.-]*\.)?(?:dependencies|dev-dependencies|build-dependencies)\]/mu.test(text);
+diff --git a/plugins/pipeline-core/lib/sbom-close.test.mjs b/plugins/pipeline-core/lib/sbom-close.test.mjs
+index ade7aac62..9136f587d 100644
+--- a/plugins/pipeline-core/lib/sbom-close.test.mjs
++++ b/plugins/pipeline-core/lib/sbom-close.test.mjs
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: SUL-1.0
+ import assert from "node:assert/strict";
+ import test from "node:test";
+-import { SBOM_READERS, closeSbom, observeSbomInputs, sbomCloseRecordShape, sbomFindingHelp } from "./sbom-close.mjs";
++import { SBOM_READERS, closeSbom, hasPackageSourceFiles, observeSbomInputs, sbomCloseRecordShape, sbomFindingHelp } from "./sbom-close.mjs";
+ import { validateSbomPayload } from "./sbom-manifest.mjs";
+ import { createHash, generateKeyPairSync, sign as nodeSign } from "node:crypto";
+ import { PO_APPROVAL_PROOF_SCHEMA } from "./po-approval-proof.mjs";
+@@ -69,6 +69,13 @@ test("no manifest at all closes as an explicit not-applicable record with its re
+   assert.equal(out.status, "ready"); assert.equal(out.record.status, "not-applicable"); assert.match(out.record.reason, /no dependency manifest/u);
+   assert.deepEqual(out.files.map((f) => f.path), ["specs/demo-feature/evidence/sbom/record.json"]);
+   assert.equal(sbomCloseRecordShape(out.record), true);
++  // C75 GW-17: the same names answer whether the project carries package sources at all (osv-scanner, cap.sca): a lockfile or manifest name this
++  // module reads, at any depth, or a .NET project file; no source file, no document, no empty list.
++  assert.equal(hasPackageSourceFiles(["src/index.js", "README.md", "docs/package.txt"]), false);
++  assert.equal(hasPackageSourceFiles([]), false);
++  for (const name of ["package-lock.json", "go.mod", "app/Cargo.toml", "svc/api/requirements.txt", "App/App.csproj", "pom.xml", "Gemfile", "a/b/yarn.lock", "tests/fixtures/package.json"]) {
++    assert.equal(hasPackageSourceFiles(["src/index.js", name]), true, name);
++  }
+ });
+ 
+ test("a lockfile with no component is not-applicable with a different reason", () => {
+diff --git a/plugins/pipeline-core/scripts/finish-feature.test.mjs b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+index f76e46c8f..339cb86ce 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.test.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+@@ -4019,6 +4019,8 @@ test("W3-CL2 B23: a required security capability that cannot run is named before
+     assert.deepEqual({ stage: stopped.stage, code: stopped.stop.code }, { stage: "security-capabilities", code: "ONESHOT-SECURITY-CAPABILITY-MISSING" }, JSON.stringify(stopped).slice(0, 400));
+     assert.match(stopped.stop.reason, /cap\.sast/u); assert.match(stopped.stop.reason, /semgrep is not installed/u);
+     assert.match(stopped.stop.repair, /nothing was written/u);
++    // C75 GW-17: the repair names the readiness command that prints this machine's fix, and an untrusted location is not told to reinstall.
++    assert.match(stopped.stop.repair, /toolchain-preflight\.mjs --environment-readiness/u); assert.match(stopped.stop.repair, /trusted tool roots, not a new install/u);
+     assert.deepEqual(f.calls, [], "no Verify, no package move: the stop is early");
+     assert.equal(f.git("status", "--porcelain", "--untracked-files=all").trim(), "");
+   } finally { rmSync(f.root, { recursive: true, force: true }); }
+diff --git a/plugins/pipeline-core/scripts/onboarding-init.mjs b/plugins/pipeline-core/scripts/onboarding-init.mjs
+index ddb86671a..7a56ddeb9 100644
+--- a/plugins/pipeline-core/scripts/onboarding-init.mjs
++++ b/plugins/pipeline-core/scripts/onboarding-init.mjs
+@@ -13,6 +13,7 @@ import { resolveInitialAnswersState } from "../lib/onboarding-initial-answers-st
+ import { heldIdentityChoice, normalizePipelineActorAssignment, writePipelineActorAssignment } from "../lib/pipeline-actor-assignment.mjs";
+ import { narrowOwnNewPrivateState, windowsPrivateStateCause } from "../lib/windows-authority-readiness.mjs";
+ import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
++import { openRequiredScannerFindings } from "./toolchain-preflight.mjs";
+ import { PROJECT_ONBOARDING_INITIAL_ANSWERS_RECEIPT_SCHEMA, INITIAL_ROUND_INTAKE_CONSENT_GUIDANCE, INITIAL_ROUND_INTAKE_CONSENT_CLAUDE_GUIDANCE, INITIAL_ROUND_INTAKE_CONSENT_MATERIAL_GUIDANCE, ADVISOR_EXPORT_FOLDED_GUIDANCE, REMOTE_PUSH_PLANNED_GUIDANCE, withFieldsAtOnce, shellWord } from "../lib/project-onboarding-v3.mjs";
+ import { boundedOpaqueCopyCommand } from "../lib/copy-safe-command.mjs";
+ import { readActivationResume, writeActivationResume } from "./onboarding-consent-mark.mjs";
+@@ -351,15 +352,55 @@ function withWindowsRightsAsk(result, root, platform, privateStateCause) {
+     ...(typeof cause.nextAction.bundledStep === "string" && cause.nextAction.bundledStep !== "" ? { bundledStep: cause.nextAction.bundledStep } : {}),
+     guidance: "Show this step together with the other questions of this round. The human runs the one command for their shell in their own terminal; the agent never runs it. Afterwards run the same driver command again; the step disappears once the folder is secure.",
+   };
+-  const extend = (action) => (Array.isArray(action?.pendingAsks) ? { ...action, pendingAsks: [...action.pendingAsks, ask] } : action);
++  return withFirstRoundAsks(result, [ask]);
++}
++
++/** Appends operator asks to a first-round result: the top-level list and both printed copies (collectInput, final.nextAction) carry them. */
++function withFirstRoundAsks(result, asks) {
++  const extend = (action) => (Array.isArray(action?.pendingAsks) ? { ...action, pendingAsks: [...action.pendingAsks, ...asks] } : action);
+   return {
+     ...result,
+-    pendingAsks: [...(Array.isArray(result.pendingAsks) ? result.pendingAsks : []), ask],
++    pendingAsks: [...(Array.isArray(result.pendingAsks) ? result.pendingAsks : []), ...asks],
+     ...(result.collectInput ? { collectInput: extend(result.collectInput) } : {}),
+     ...(result.final?.nextAction ? { final: { ...result.final, nextAction: extend(result.final.nextAction) } } : {}),
+   };
+ }
+ 
++/**
++ * C75 GW-17 (Claude/Windows 070_15; PO tile 2026-12-02): the start preflight reported osv-scanner installed at an untrusted location, but that finding
++ * is non-gating, so the session never asked and the feature close stopped on it hours later. An open required scanner now STOPS the onboarding: each
++ * one that cannot run stands beside the first-round questions (so the human sees the step early) and, where the driver's own result would be `ready`,
++ * the outcome is `required-tools-missing` instead. Each carries the machine's exact repair verbatim (an untrusted location is told to be trusted, never
++ * reinstalled) and its install doc; there is no deferral action, and a deferral recorded on this machine does not lift the stop. A probe that cannot
++ * run adds nothing.
++ */
++function readOpenRequiredTools(root, platform, probe) {
++  let open = [];
++  try { open = probe({ rootDir: root, platform }); } catch { return []; }
++  return (Array.isArray(open) ? open : []).filter((finding) => typeof finding?.tool === "string" && typeof finding.repair?.summary === "string").map((finding) => ({
++    tool: finding.tool, cause: finding.cause, summary: finding.repair.summary,
++    ...(typeof finding.repair.installDoc === "string" ? { installDoc: finding.repair.installDoc } : {}),
++    ...(finding.repair.deferred === true ? { deferredOnThisMachine: true } : {}),
++  }));
++}
++
++function withRequiredToolAsks(result, tools) {
++  if (tools.length === 0 || !FIRST_ROUND_OUTCOMES.includes(result.outcome)) return result;
++  return withFirstRoundAsks(result, tools.map((tool) => ({
++    kind: "operator-step", name: "requiredTool", ...tool,
++    guidance: `Show this tool together with the other questions of this round. The onboarding waits until ${tool.tool} is ready: the human carries out the summary's step in their own terminal (the agent never runs an installer and never edits the trusted-roots file); afterwards run the same driver command again, and the step disappears once ${tool.tool} is ready. A deferral recorded on this machine does not lift it.`,
++  })));
++}
++
++/** Where the driver's own result would be `ready`, an open required tool makes it `required-tools-missing`; exit code 0, like the other outcomes that wait for the human. */
++function withRequiredToolsStop(result, tools) {
++  if (tools.length === 0 || result.outcome !== "ready") return result;
++  return {
++    ...result, outcome: "required-tools-missing", requiredTools: tools,
++    nextStep: "The onboarding is not finished: each listed required tool is not ready. The human carries out the listed step for each tool in their own terminal (the agent never installs a tool and never writes the trusted-roots file); afterwards rerun the same driver command. A deferral recorded on this machine does not lift this stop.",
++  };
++}
++
+ /**
+  * C68 F3: on Windows `git worktree add` fails with "Filename too long" for the 64-hex evidence names unless the repository-local `core.longpaths` is
+  * true (a repository-local setting applies to every worktree). Set after the driver's steps, never inside an apply transaction: the portable seed
+@@ -374,7 +415,7 @@ export function setRepositoryLongPaths({ projectRoot, spawn = spawnSync, exists
+ }
+ 
+ // C72b O1: the outcomes that prove the driver's own inspect walk got past the restart (the activated state is in place); anything else skips nothing.
+-const ACTIVATION_VERIFIED_OUTCOMES = new Set(["ready", "collect-input", "pending-asks", "external-operator"]);
++const ACTIVATION_VERIFIED_OUTCOMES = new Set(["ready", "required-tools-missing", "collect-input", "pending-asks", "external-operator"]);
+ 
+ /**
+  * C72b O1 (Codex 070_15 line ~120, AGY 11-34): a valid Codex activation resume record (written by `codex-onboarding-launch.mjs` right before it starts the new session) says the
+@@ -394,6 +435,11 @@ function withActivationResume(result, root, runner, readResume) {
+ 
+ export function driveOnboardingInit(options = {}) {
+   const { exists = actorExistsSync, platform = process.platform, privateStateCause = windowsPrivateStateCause, narrowNewPrivateState = narrowOwnNewPrivateState, setLongPaths = setRepositoryLongPaths, readResume = readActivationResume, writeResume = writeActivationResume } = options;
++  // C75 GW-17: a caller-selected fixture home (PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE) stands for a disposable machine and an injected step runner
++  // for a synthetic chain, so this machine's real scanners are not their state: the default probe stays off there, and an injected probe still runs.
++  const fixtureHome = (options.env ?? process.env)?.PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE;
++  const synthetic = (typeof fixtureHome === "string" && fixtureHome.length > 0) || typeof options.run === "function";
++  const openRequiredTools = options.openRequiredTools ?? (synthetic ? () => [] : openRequiredScannerFindings);
+   const hadRepository = options?.rootDir ? exists(join(resolve(options.rootDir), ".git")) : true;
+   const hadStateFolder = options?.rootDir ? exists(join(resolve(options.rootDir), "project")) : true;
+   const core = driveOnboardingInitCore(options);
+@@ -411,7 +457,8 @@ export function driveOnboardingInit(options = {}) {
+     try { resumeRecorded = writeResume({ rootDir: root, runner: "antigravity" })?.ok === true; } catch { resumeRecorded = false; }
+     return { ...restart, restart: { ...restart.restart, resumeRecorded } };
+   }
+-  const result = withActivationResume(withWindowsRightsAsk(core, root, platform, privateStateCause), root, options.runner ?? null, readResume);
++  const tools = FIRST_ROUND_OUTCOMES.includes(core.outcome) || core.outcome === "ready" ? readOpenRequiredTools(root, platform, openRequiredTools) : [];
++  const result = withActivationResume(withWindowsRightsAsk(withRequiredToolsStop(withRequiredToolAsks(core, tools), tools), root, platform, privateStateCause), root, options.runner ?? null, readResume);
+   for (const repositoryCapability of ["local", "host-managed"]) {
+     let choice = null;
+     try { choice = heldIdentityChoice(root, repositoryCapability); } catch { choice = null; }
+@@ -859,6 +906,7 @@ export function main(args = process.argv.slice(2), {
+   if (initialAnswers) result.initialAnswers = initialAnswers;
+   write(`${JSON.stringify(printOnboardingInitResult(result))}\n`);
+   return result.outcome === "ready"
++    || result.outcome === "required-tools-missing"
+     || result.outcome === "collect-input"
+     || result.outcome === "external-operator"
+     || result.outcome === "pending-asks"
+diff --git a/plugins/pipeline-core/scripts/onboarding-init.test.mjs b/plugins/pipeline-core/scripts/onboarding-init.test.mjs
+index 4e665bfe8..ba0e28de2 100644
+--- a/plugins/pipeline-core/scripts/onboarding-init.test.mjs
++++ b/plugins/pipeline-core/scripts/onboarding-init.test.mjs
+@@ -31,6 +31,7 @@ import { fileURLToPath } from "node:url";
+ 
+ import { DEFAULT_RUN_BUDGET_MS, DEFAULT_STEP_CAP, SCHEMA, applyInitialOnboardingAnswers, applyTrustAnchorBootstrap, driveOnboardingInit, main } from "./onboarding-init.mjs";
+ import { isSanctionedLifecycleCommand } from "../hooks/guard-lifecycle-ready.mjs";
++import { printOnboardingInitResult } from "../lib/onboarding-driver-output.mjs";
+ import { applyOnboardingIntakeConsent, readOnboardingIntakeCheckpoint } from "../lib/onboarding-continuity.mjs";
+ import { resolveInitialAnswersState } from "../lib/onboarding-initial-answers-state.mjs";
+ import { projectConfirmedIntakeLanguage } from "../lib/onboarding-later-language.mjs";
+@@ -430,6 +431,28 @@ test("Windows rights step: an insecure state folder stands beside the first-roun
+     const linux = driveOnboardingInit({ rootDir: root, runner: "claude", env, platform: "linux", privateStateCause: insecure });
+     assert.equal(calls, before, "other platforms never run the probe");
+     assert.equal(linux.pendingAsks.some((entry) => entry.name === "windowsPrivateStateRights"), false);
++    // C75 GW-17: an open required scanner stands beside the first-round questions on every platform, with the machine's repair verbatim and the
++    // deferral command; the Windows rights step stays last; nothing open, a probe that throws, and the fixture-home default add nothing.
++    assert.equal(linux.pendingAsks.some((entry) => entry.name === "requiredTool"), false, "a fixture home never probes this machine's scanners");
++    const open = () => [{ tool: "osv-scanner", findingId: "scanner-osv-scanner", status: "attended", cause: "osv-scanner prerequisite status: untrusted_path",
++      repair: { kind: "attended-prerequisite", summary: "osv-scanner is installed at X:\\tools\\osv-scanner.exe, but that location is not trusted.", toolClass: "required", installDoc: "docs/toolchain.md#osv-scanner", deferred: false } }];
++    const withTool = driveOnboardingInit({ rootDir: root, runner: "claude", env, platform: "linux", privateStateCause: insecure, openRequiredTools: open });
++    const toolAsk = withTool.pendingAsks.find((entry) => entry.name === "requiredTool");
++    assert.ok(toolAsk, JSON.stringify(withTool.pendingAsks));
++    assert.equal(toolAsk.tool, "osv-scanner");
++    assert.equal(toolAsk.summary, "osv-scanner is installed at X:\\tools\\osv-scanner.exe, but that location is not trusted.", "the repair is carried verbatim, not turned into an install");
++    assert.equal(toolAsk.installDoc, "docs/toolchain.md#osv-scanner");
++    // C75 GW-17 (PO tile 2026-12-02): the ask carries no deferral action; the onboarding waits until the tool is ready.
++    assert.equal(toolAsk.deferAction, undefined, "no deferral action: a deferral does not lift the stop");
++    assert.match(toolAsk.guidance, /never runs an installer/u); assert.match(toolAsk.guidance, /onboarding (?:does not finish|waits) until/u);
++    assert.equal(withTool.final.nextAction.pendingAsks.some((entry) => entry.name === "requiredTool"), true, "the printed copy carries it too");
++    const both = driveOnboardingInit({ rootDir: root, runner: "claude", env, platform: "win32", privateStateCause: insecure, openRequiredTools: open });
++    assert.equal(both.pendingAsks.at(-1).name, "windowsPrivateStateRights", "the Windows rights step stays last");
++    assert.equal(both.pendingAsks.some((entry) => entry.name === "requiredTool"), true);
++    for (const probe of [() => [], () => { throw new Error("probe failed"); }]) {
++      const quiet = driveOnboardingInit({ rootDir: root, runner: "claude", env, platform: "linux", privateStateCause: insecure, openRequiredTools: probe });
++      assert.equal(quiet.pendingAsks.some((entry) => entry.name === "requiredTool"), false);
++    }
+   } finally {
+     for (const dir of [root, home]) rmSync(dir, { recursive: true, force: true });
+   }
+@@ -1636,7 +1659,8 @@ test("new-key recovery refuses malformed or foreign authority receipts before se
+ test("driveOnboardingInit: stops at the first published ask (pendingAsks or collect-input) without inventing any of its values", () => {
+   const root = freshRoot();
+   try {
+-    const result = driveOnboardingInit({ rootDir: root, runner: "claude" });
++    // C75 GW-17: this machine's scanners are not this case's subject; their requiredTool asks (no inputs) are pinned in the Windows rights case.
++    const result = driveOnboardingInit({ rootDir: root, runner: "claude", openRequiredTools: () => [] });
+     assert.equal(result.schema, SCHEMA);
+     // A fresh repository's first stop is now the pendingAsks published on the
+     // `apply-portable-seed` command step (author identity/push-approval/verify-contract) --
+@@ -1867,6 +1891,27 @@ test("driveOnboardingInit: re-anchors after a published command succeeds with pl
+     assert.equal(result.steps[1].faultCode, null);
+     assert.equal(result.steps[1].outputKind, "plain-success");
+     assert.equal(result.steps[2].argv[1], "inspect", "plain command success must re-enter only through public inspect");
++    // C75 GW-17 (PO tile 2026-12-02): where the driver's own result would be ready, an open required scanner stops the onboarding. The stop lists each tool
++    // with the readiness repair verbatim (an untrusted location is told to be trusted, not installed), its install doc and the rerun instruction; a
++    // deferral recorded on this machine does not lift it; the printed form keeps the outcome; exit code 0 (a question for the human, as pending-asks).
++    calls = 0;
++    const openFinding = (deferred) => () => [{ tool: "osv-scanner", findingId: "scanner-osv-scanner", status: "attended", cause: "osv-scanner prerequisite status: untrusted_path",
++      repair: { kind: "attended-prerequisite", summary: "osv-scanner is installed at X:\\tools\\osv-scanner.exe, but that location is not trusted: trust this directory.", toolClass: "required", installDoc: "docs/toolchain.md#osv-scanner", deferred } }];
++    for (const deferred of [false, true]) {
++      calls = 0;
++      const stopped = driveOnboardingInit({ rootDir: root, runner: "claude", run, openRequiredTools: openFinding(deferred) });
++      assert.equal(stopped.outcome, "required-tools-missing", JSON.stringify(stopped));
++      assert.equal(stopped.requiredTools.length, 1);
++      assert.equal(stopped.requiredTools[0].tool, "osv-scanner");
++      assert.equal(stopped.requiredTools[0].summary, "osv-scanner is installed at X:\\tools\\osv-scanner.exe, but that location is not trusted: trust this directory.");
++      assert.equal(stopped.requiredTools[0].installDoc, "docs/toolchain.md#osv-scanner");
++      assert.equal(stopped.requiredTools[0].deferAction, undefined, "no deferral action: a deferral does not lift the stop");
++      assert.match(stopped.nextStep, /rerun the same driver command/iu);
++      assert.match(stopped.nextStep, /never installs/iu);
++      assert.equal(printOnboardingInitResult(stopped).outcome, "required-tools-missing", "the printed form keeps the outcome");
++    }
++    calls = 0;
++    assert.equal(driveOnboardingInit({ rootDir: root, runner: "claude", run, openRequiredTools: () => [] }).outcome, "ready", "nothing open: ready");
+   } finally {
+     dispose(root);
+   }
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-5.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-5.mjs
+index 4cc0efd72..bd7fdcbc1 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-5.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-5.mjs
+@@ -6,7 +6,8 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+ import { featureStatusVocabulary, readAcceptanceRecord } from "../lib/close-acceptance-record.mjs";
+ import { spawnSync } from "node:child_process";
+ import { isCriticalStakes, readCalibrationStakes, readScannerExceptions, scannerEntryReadiness } from "../lib/security-close-status.mjs";
+-import { runToolchainPreflight } from "./toolchain-preflight.mjs";
++import { manifestWithCloseScannerDefaults, runToolchainPreflight } from "./toolchain-preflight.mjs";
++import { loadManifest } from "../lib/manifest.mjs";
+ import { readToolDeferral } from "../lib/toolchain-deferrals.mjs";
+ import { tmpdir as hostTmpdir } from "node:os";
+ import { readPipelineActorAssignment } from "../lib/pipeline-actor-assignment.mjs";
+@@ -234,7 +235,8 @@ export function securityScannerEntryCheck(dir, deps) {
+   let readiness;
+   try {
+     const critical = isCriticalStakes(readCalibrationStakes(dir));
+-    const report = (deps.toolchainPreflight ?? runToolchainPreflight)({ rootDir: dir, tempDir: hostTmpdir() });
++    // C75 GW-17: the scanners the close will require, read the close's way (an absent manifest entry is enabled; osv-scanner only where the project carries package sources), so the plan gate names them.
++    const report = (deps.toolchainPreflight ?? runToolchainPreflight)({ rootDir: dir, tempDir: hostTmpdir(), manifestResult: manifestWithCloseScannerDefaults(loadManifest(realpathSync(resolve(dir))), realpathSync(resolve(dir))) });
+     readiness = scannerEntryReadiness(report, {
+       critical,
+       exceptions: readScannerExceptions(dir),
+diff --git a/plugins/pipeline-core/scripts/project-onboarding-e2e.test.mjs b/plugins/pipeline-core/scripts/project-onboarding-e2e.test.mjs
+index 4231730f9..62a83e623 100644
+--- a/plugins/pipeline-core/scripts/project-onboarding-e2e.test.mjs
++++ b/plugins/pipeline-core/scripts/project-onboarding-e2e.test.mjs
+@@ -858,7 +858,10 @@ test("in-process driver follows returned actions and preserves the Codex legacy-
+   };
+   const generatedArchitectureDraftSeen = new Set();
+   const freshDriver = (cwd, runner, env, signerPrivateKey, beforePlanApproval = null) => {
+-    const designWorkflowDeps = {};
++    // C75 GW-17: the plan gate now names every scanner the close will require; this fixture machine may hold none, so the person deferred them
++    // on this machine (the C28e record the plan gate still honours outside a critical calibration; the driver itself runs on an injected step runner,
++    // so its default scanner probe is off and the onboarding stop of GW-17 does not apply). A machine that has them reads them as ready.
++    const designWorkflowDeps = { readToolDeferral: () => ({ deferredAt: "2026-08-30T12:00:00.000Z", answer: "later" }) };
+     const run = publicDriverRun(cwd, [], designWorkflowDeps);
+     let driven = driveOnboardingInit({
+       rootDir: cwd,
+diff --git a/plugins/pipeline-core/scripts/security-scan-cli-support.mjs b/plugins/pipeline-core/scripts/security-scan-cli-support.mjs
+index 406f4e424..2d4fa7da2 100644
+--- a/plugins/pipeline-core/scripts/security-scan-cli-support.mjs
++++ b/plugins/pipeline-core/scripts/security-scan-cli-support.mjs
+@@ -11,6 +11,7 @@ import { coverageAnswers, formatRuleSetLine, formatSecurityCoverageLine } from "
+ import { loadManifestSafe } from "../lib/manifest.mjs";
+ import { resolveProjectAuthorityPaths } from "../lib/project-authority-read.mjs";
+ import { resolveSecurityGateMode } from "../lib/security-completeness-gate.mjs";
++import { packageSourcesInputFromFiles } from "./toolchain-preflight.mjs";
+ import { buildCapabilityPlan } from "../lib/security-capability-plan-builder.mjs";
+ import { resolveApplicableControls } from "../lib/security-policy-resolver.mjs";
+ import { assessTrustedExecutablePath, resolveTrustedSystemExecutable } from "./tool-identity.mjs";
+@@ -712,6 +713,8 @@ export function isNonEmptyStr(value) {
+   return typeof value === "string" && value.trim().length > 0;
+ }
+ 
++export { packageSourcesInputFromFiles };
++
+ /** C72 W3-CL2 (security 4a): every capability the scanner suite CAN provide, whichever scanners the manifest enables, so a disabled scanner never drops its capability from the plan. */
+ export const suiteCapabilityIds = () => SCANNER_DEFS.map(({ adapter }) => adapter.CAPABILITY_CONTRACT_V2).filter((contract) => contract?.kind === "capability").map((contract) => contract.capabilityId);
+ 
+@@ -730,7 +733,8 @@ export function capabilityPlanFacts(rootDir, { env = process.env, platform = pro
+     if (new Set(["mixed", "invalid"]).has(authority.status)) return { active: false };
+     const manifest = loadManifestSafe(rootDir, authority.status === "ready" ? { manifestRelPath: authority.manifest } : undefined);
+     if (manifest === null || manifest?.gates?.security === undefined || resolveSecurityGateMode(manifest) !== "blocking") return { active: false };
+-    const { plan, source } = planFn(rootDir, suiteCapabilityIds(), { "repo.gitHistory": true, ...infrastructureInputFromFiles(rootDir) });
++    // C75 GW-17: the SCA control applies only where the project carries package sources (decided from the tracked files; undecided stays required).
++    const { plan, source } = planFn(rootDir, suiteCapabilityIds(), { "repo.gitHistory": true, ...infrastructureInputFromFiles(rootDir), ...packageSourcesInputFromFiles(rootDir) });
+     const installed = (key, adapter) => {
+       let inst = adapter.isInstalled(env);
+       if (inst.installed && key !== "license-check") { const assessed = assessTrustedExecutablePath(inst.path, { platform }); inst = assessed.ok ? { installed: true } : { installed: false }; }
+diff --git a/plugins/pipeline-core/scripts/security-scan.mjs b/plugins/pipeline-core/scripts/security-scan.mjs
+index e21b39266..cba003030 100644
+--- a/plugins/pipeline-core/scripts/security-scan.mjs
++++ b/plugins/pipeline-core/scripts/security-scan.mjs
+@@ -21,7 +21,7 @@ import { blockingTrivyFindingFilter, formatTrivyBaselineLines, TRIVY_BASELINE_SC
+ import { evaluateAllCapabilities, aggregateVerdict, projectRunOutcomeToControlResult, validateSecurityEvidenceV2, SECURITY_EVIDENCE_V2_SCHEMA, FINDING_SEVERITIES } from "../lib/security-evidence-evaluator.mjs";
+ import { buildCapabilityPlan } from "../lib/security-capability-plan-builder.mjs";
+ import { resolveApplicableControls } from "../lib/security-policy-resolver.mjs";
+-import { DEFAULT_CONTROL_CATALOG_PATH, DEFAULT_TIMEOUT_MS, capabilityPlanFacts, SCANNER_DEFS, buildAdapterConfig, canonicalJson, cleanupCandidateSnapshot, describePlanSource, describeRuleSet, fileSha256, formatRuleSetLines, formatSecurityCoverageLine, formatV2CoverageLines, isNonEmptyStr, infrastructureInputFromFiles, isScannerEnabled, materializeCandidate, observeCandidate, relativizeEvidencePaths, resolveBlockOn, resolveCommit, resolveEvidenceRoot, resolveGovernancePoliciesPath, resolveProjectName, runChildProcessPreflight, sameCandidate, scannerEntry, securityPolicyBinding, semgrepBaselineStep, sha256, suiteCapabilityIds, trivyBaselineStep } from "./security-scan-cli-support.mjs";
++import { DEFAULT_CONTROL_CATALOG_PATH, DEFAULT_TIMEOUT_MS, capabilityPlanFacts, SCANNER_DEFS, buildAdapterConfig, canonicalJson, cleanupCandidateSnapshot, describePlanSource, describeRuleSet, fileSha256, formatRuleSetLines, formatSecurityCoverageLine, formatV2CoverageLines, isNonEmptyStr, infrastructureInputFromFiles, isScannerEnabled, packageSourcesInputFromFiles, materializeCandidate, observeCandidate, relativizeEvidencePaths, resolveBlockOn, resolveCommit, resolveEvidenceRoot, resolveGovernancePoliciesPath, resolveProjectName, runChildProcessPreflight, sameCandidate, scannerEntry, securityPolicyBinding, semgrepBaselineStep, sha256, suiteCapabilityIds, trivyBaselineStep } from "./security-scan-cli-support.mjs";
+ 
+ export { describePlanSource, formatRuleSetLines, resolveEvidenceRoot, runChildProcessPreflight, sameCandidate } from "./security-scan-cli-support.mjs";
+ // C72 W2-SEC (C46) + C73 G10a: the v2 coverage lists and the one-line security status live in the support file (this file is at its line bound); they are the same exports as before.
+@@ -116,16 +116,17 @@ function observedApplicabilityInputs(capabilityDefs, rootDir = null) {
+   else if (iac?.status === "PASS" || iac?.status === "FINDINGS") inputs["repo.hasInfrastructureFiles"] = true;
+   else if (iac === undefined && rootDir !== null) Object.assign(inputs, infrastructureInputFromFiles(rootDir)); // C72 W3-CL2 (4a): Trivy was not attempted (disabled), the project's own files still say whether cap.iac applies
+   const sca = capabilityDefs.find(({ contract }) => contract.capabilityId === "cap.sca")?.entry;
+-  if (!sca) return inputs;
+ 
+-  // Only the adapter's completed, exact no-source signal may exempt SCA.
+-  // A missing binary, a crash, malformed output, or any unfamiliar result
+-  // leaves the input absent so the resolver remains fail-closed (`unknown`).
+-  if (sca.status === "SKIPPED" && sca.classification === "success"
++  // The adapter's completed, exact no-source signal keeps priority (as the IaC branch above). C75 GW-17 (PO tile 2026-12-02): where the adapter did not
++  // complete (a missing binary, a crash, malformed output, disabled), the project's own tracked files decide whether it carries package sources at
++  // all, so a project without any dependency file does not need osv-scanner. Files that cannot be listed leave the input absent (fail closed, `unknown`).
++  if (sca?.status === "SKIPPED" && sca.classification === "success"
+     && typeof sca.reason === "string" && sca.reason.startsWith("no package sources in project")) {
+     inputs["repo.hasPackageSources"] = false;
+-  } else if (sca.status === "PASS" || sca.status === "FINDINGS") {
++  } else if (sca?.status === "PASS" || sca?.status === "FINDINGS") {
+     inputs["repo.hasPackageSources"] = true;
++  } else if (rootDir !== null) {
++    Object.assign(inputs, packageSourcesInputFromFiles(rootDir));
+   }
+   return inputs;
+ }
+diff --git a/plugins/pipeline-core/scripts/security-scan.test.mjs b/plugins/pipeline-core/scripts/security-scan.test.mjs
+index cff02ab8d..9618b348e 100644
+--- a/plugins/pipeline-core/scripts/security-scan.test.mjs
++++ b/plugins/pipeline-core/scripts/security-scan.test.mjs
+@@ -1773,6 +1773,8 @@ gates:
+     type: automated
+ `,
+   );
++  // C75 GW-17: cap.sca is required only where the project carries package sources, so this consumer carries one (the case is about the plan's source and the three required capabilities).
++  writeFileSync(join(rootDir, "package-lock.json"), "{}\n");
+   commitFixture(rootDir);
+   const { evidence, exitCode, evidenceV2, verdictV2 } = await runSecurityScan({ rootDir, env: {}, spawnFn: fixtureSpawnFn, timeoutMs: 5000 });
+   // C72 W2-SEC (C46, PO decision 2026-11-29): a consumer without its own catalogue uses the catalogue the plugin ships and the v2 verdict is the exit authority, so a
+@@ -2491,6 +2493,34 @@ security:
+   assertEqual("C73 G10a: no verdict, no lines (unchanged)", scanModule.formatV2CoverageLines(null), []);
+ }
+ 
++// ===============================================================================================
++// C75 GW-17 (PO tile 2026-12-02): cap.sca (osv-scanner) is required only where the project carries package sources.
++// The plugin catalogue gates the SCA control `when-true:repo.hasPackageSources`; the input comes from the tracked files
++// (the names lib/sbom-close.mjs reads), so a project without any dependency file no longer needs osv-scanner at the
++// plan gate, the close pre-check or the scan, while a project with one still does; files that cannot be listed leave the input absent.
++// ===============================================================================================
++{
++  const gateYaml = "schema: pipeline.manifest.v0\n\ngates:\n  security:\n    mode: blocking\n    type: automated\n";
++  const absentEnv = { PIPELINE_GITLEAKS_PATH: join(BIN_DIR, "absent-gitleaks"), PIPELINE_OSV_SCANNER_PATH: join(BIN_DIR, "absent-osv-scanner"), PIPELINE_SEMGREP_PATH: join(BIN_DIR, "absent-semgrep") };
++  const plain = makeRootDir("c75-gw17-no-package-sources");
++  writeManifest(plain, gateYaml); writeFileSync(join(plain, "README.md"), "no dependency file\n"); commitFixture(plain);
++  const plainFacts = scanModule.securityCapabilityPlanFacts(plain, { env: absentEnv });
++  assertEqual("C75 GW-17: no dependency file: the capability plan facts do not require cap.sca", [plainFacts.active, plainFacts.required], [true, ["cap.sast", "cap.secrets"]]);
++  assertEqual("C75 GW-17: no dependency file: osv-scanner is not named as missing", plainFacts.missing.map((item) => item.capabilityId), ["cap.sast", "cap.secrets"]);
++  const sourced = makeRootDir("c75-gw17-package-sources");
++  writeManifest(sourced, gateYaml); mkdirSync(join(sourced, "web")); writeFileSync(join(sourced, "web", "package-lock.json"), "{}\n"); commitFixture(sourced);
++  const sourcedFacts = scanModule.securityCapabilityPlanFacts(sourced, { env: absentEnv });
++  assertEqual("C75 GW-17: a tracked lockfile (any depth): cap.sca stays required and missing without osv-scanner", [sourcedFacts.required, sourcedFacts.missing.map((item) => item.capabilityId)], [["cap.sast", "cap.sca", "cap.secrets"], ["cap.sast", "cap.sca", "cap.secrets"]]);
++  const unlisted = makeRootDir("c75-gw17-unlisted");
++  writeManifest(unlisted, gateYaml); writeFileSync(join(unlisted, "README.md"), "not a git work tree\n");
++  assertEqual("C75 GW-17: files that cannot be listed leave the input absent, so cap.sca stays required (fail closed)", scanModule.securityCapabilityPlanFacts(unlisted, { env: absentEnv }).required, ["cap.sast", "cap.sca", "cap.secrets"]);
++  // The scan itself: osv-scanner missing, no dependency file -> cap.sca is not applicable (not a missing required capability); with a lockfile it is missing.
++  const plainScan = await runSecurityScan({ rootDir: plain, env: absentEnv, spawnFn: fixtureSpawnFn, timeoutMs: 5000 });
++  assertEqual("C75 GW-17: scan without a dependency file: cap.sca is not required, so it is not a missing required capability", plainScan.verdictV2?.coverage?.requiredCapabilityMissing?.map((item) => item.capabilityId).sort(), ["cap.sast", "cap.secrets"]);
++  const sourcedScan = await runSecurityScan({ rootDir: sourced, env: absentEnv, spawnFn: fixtureSpawnFn, timeoutMs: 5000 });
++  assertEqual("C75 GW-17: scan with a lockfile: cap.sca is still a missing required capability without osv-scanner", sourcedScan.verdictV2?.coverage?.requiredCapabilityMissing?.map((item) => item.capabilityId).sort(), ["cap.sast", "cap.sca", "cap.secrets"]);
++}
++
+ // ---- Summary -------------------------------------------------------------------------------------
+ try {
+   rmSync(FIXTURE_ROOT, { recursive: true, force: true });
+diff --git a/plugins/pipeline-core/scripts/toolchain-preflight.mjs b/plugins/pipeline-core/scripts/toolchain-preflight.mjs
+index 19093d573..b83bbd04d 100644
+--- a/plugins/pipeline-core/scripts/toolchain-preflight.mjs
++++ b/plugins/pipeline-core/scripts/toolchain-preflight.mjs
+@@ -65,6 +65,8 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ 
+ import { loadManifest } from "../lib/manifest.mjs";
++import { resolveSecurityGateMode } from "../lib/security-completeness-gate.mjs";
++import { hasPackageSourceFiles } from "../lib/sbom-close.mjs";
+ import { resolveAuthorityArtifactPath } from "../lib/project-authority.mjs";
+ import { probeGitleaks } from "./security-readiness/gitleaks-readiness.mjs";
+ import { probeOsvScanner } from "./security-readiness/osv-scanner-readiness.mjs";
+@@ -240,6 +242,51 @@ function overallStatus(results, invalidManifest, unsupported) {
+   return { ok: true, code: "TCP-READY", status: "ready" };
+ }
+ 
++/** The binary scanners the close reads as enabled when the manifest names no entry for them (security-scan-cli-support.mjs `DEFAULT_ENABLED`). */
++export const CLOSE_DEFAULT_ENABLED_SCANNERS = Object.freeze(["gitleaks", "osv-scanner", "semgrep", "trivy"]);
++
++/** The git-tracked files of the project (null when they cannot be listed, or when `rootDir` is not the top of a Git work tree), as the Trivy trigger walk lists them. */
++function gitTrackedFiles(rootDir) {
++  const run = (args) => { try { return spawnSync("git", ["-C", rootDir, ...args], { encoding: "utf8", shell: false, timeout: 30_000, maxBuffer: 256 * 1024 * 1024 }); } catch { return null; } };
++  const top = run(["rev-parse", "--show-toplevel"]);
++  if (top === null || !isSuccessfulSpawn(top)) return null;
++  try { if (realpathSync(String(top.stdout).trim()) !== realpathSync(rootDir)) return null; } catch { return null; }
++  const listing = run(["ls-files", "-z", "--cached"]);
++  return listing !== null && isSuccessfulSpawn(listing) ? String(listing.stdout).split("\0").filter((entry) => entry !== "") : null;
++}
++
++/**
++ * C75 GW-17 (PO tile 2026-12-02): the applicability input `repo.hasPackageSources` of the SCA control, decided from the tracked files (the names
++ * lib/sbom-close.mjs reads). Files that cannot be listed leave the input absent, so the control stays unknown and required (fail closed).
++ */
++export function packageSourcesInputFromFiles(rootDir, deps = {}) {
++  let tracked = null;
++  try { tracked = (deps.trackedFilesFn ?? gitTrackedFiles)(resolve(rootDir)); } catch { tracked = null; }
++  return Array.isArray(tracked) ? { "repo.hasPackageSources": hasPackageSourceFiles(tracked) } : {};
++}
++
++/**
++ * C75 GW-17: the manifest as the close reads it. The close treats an absent scanner entry as enabled (`isScannerEnabled`), while this preflight
++ * probes only entries that say `enabled: true`; onboarding seeds no `security.scanners` block, so the plan and implementation entry check stayed
++ * silent about an osv-scanner the close then required. This fills the absent entries the close's way; an explicit `enabled` value, an absent or
++ * invalid manifest, a manifest without a security gate, and every other key stay as they are. osv-scanner (cap.sca) is filled only when the project
++ * carries package sources (`rootDir` given and `repo.hasPackageSources` decided false leaves its entry absent); an explicit `enabled: true` still probes.
++ */
++export function manifestWithCloseScannerDefaults(manifestResult, rootDir = null, deps = {}) {
++  if (manifestResult?.status !== "ok" || manifestResult.manifest === null || typeof manifestResult.manifest !== "object") return manifestResult;
++  const manifest = manifestResult.manifest;
++  // The close's capability plan is active only with a declared security gate whose mode resolves to blocking (capabilityPlanFacts,
++  // resolveSecurityGateMode); otherwise nothing is filled.
++  if (manifest.gates?.security === undefined || resolveSecurityGateMode(manifest) !== "blocking") return manifestResult;
++  const noPackageSources = rootDir !== null && packageSourcesInputFromFiles(rootDir, deps)["repo.hasPackageSources"] === false;
++  const scanners = { ...(manifest.security?.scanners ?? {}) };
++  for (const tool of CLOSE_DEFAULT_ENABLED_SCANNERS) {
++    if (typeof scanners[tool]?.enabled === "boolean" || (tool === "osv-scanner" && noPackageSources)) continue;
++    scanners[tool] = { ...(scanners[tool] ?? {}), enabled: true };
++  }
++  return { ...manifestResult, manifest: { ...manifest, security: { ...(manifest.security ?? {}), scanners } } };
++}
++
+ export function runToolchainPreflight({ rootDir, manifestResult = null, platform = process.platform, tempDir = "/tmp" } = {}, deps = {}) {
+   const root = realpathSync(resolve(rootDir));
+   const loaded = manifestResult ?? loadManifest(root);
+@@ -569,6 +616,32 @@ export async function runEnvironmentReadinessReport({ rootDir = process.cwd(), p
+   return { schema: ENVIRONMENT_READINESS_SCHEMA, mutation: false, nonGating: true, ok: findings.every((finding) => finding.status === "ok"), findings };
+ }
+ 
++/**
++ * C75 GW-17: the open required scanner findings, synchronously, for the onboarding driver's first question round. The same probes and finding
++ * shape as the readiness report's `scanner-*` findings; only `attended` findings of a required tool (an `unknown` one asks for no install). PO tile
++ * 2026-12-02: a deferral recorded on this machine does NOT lift the stop, so a deferred finding stays in the list (`repair.deferred` says so).
++ * osv-scanner counts only where the project carries package sources (or its manifest entry says `enabled: true`). A probe that throws adds nothing.
++ */
++export function openRequiredScannerFindings({ rootDir = process.cwd(), platform = process.platform, tempDir = tmpdir() } = {}, deps = {}) {
++  const context = { rootDir: resolve(rootDir), platform, tempDir, deps, signing: null };
++  const open = [];
++  for (const findingId of ENVIRONMENT_FINDING_IDS.filter((id) => id.startsWith("scanner-"))) {
++    let finding;
++    try { finding = normalizeFinding(findingId, DEFAULT_FINDING_PROBES[findingId](context), rootDir); } catch { continue; }
++    if (finding.status !== "attended" || finding.repair?.toolClass !== "required") continue;
++    const tool = findingId.slice("scanner-".length);
++    if (tool === "osv-scanner" && !osvScannerRequired(context.rootDir, deps)) continue;
++    open.push({ tool, ...finding });
++  }
++  return open;
++}
++
++/** Whether osv-scanner is close-required for this project: package sources are present or undecided, or the manifest entry says `enabled: true`. */
++function osvScannerRequired(rootDir, deps) {
++  if (packageSourcesInputFromFiles(rootDir, deps)["repo.hasPackageSources"] !== false) return true;
++  try { return (deps.manifestResult ?? loadManifest(rootDir))?.manifest?.security?.scanners?.["osv-scanner"]?.enabled === true; } catch { return false; }
++}
++
+ /** The typed repair of the git-hooks finding: installs exactly the mandatory hooks that are absent. A
+  * foreign, modified or declined hook is never touched, and no confirmation is asked. */
+ export async function repairMandatoryGitHooks({ rootDir } = {}) {
+diff --git a/plugins/pipeline-core/scripts/toolchain-preflight.test.mjs b/plugins/pipeline-core/scripts/toolchain-preflight.test.mjs
+index c88c4cade..f74156408 100644
+--- a/plugins/pipeline-core/scripts/toolchain-preflight.test.mjs
++++ b/plugins/pipeline-core/scripts/toolchain-preflight.test.mjs
+@@ -988,6 +988,45 @@ check("J19d: the environment readiness finding of an installed but untrusted sca
+     assert.ok(finding.repair.summary.includes(J19_DIR) && finding.repair.summary.includes(j19RootsFile()), finding.repair.summary);
+     assert.doesNotMatch(finding.repair.summary, /^Install /u);
+     assert.equal(r77Finding(report, "scanner-gitleaks").status, "attended");
++    // C75 GW-17: the synchronous open list for the onboarding driver carries the same finding; a tool deferred on this machine leaves it.
++    const withSources = { ...deps, trackedFilesFn: () => ["src/index.js", "package-lock.json"] };
++    const open = toolchainModule.openRequiredScannerFindings({ rootDir: repo, platform: "win32" }, { ...withSources, readToolDeferral: () => null });
++    const osv = open.find((entry) => entry.tool === "osv-scanner");
++    assert.ok(osv, JSON.stringify(open).slice(0, 400));
++    assert.equal(osv.repair.summary, finding.repair.summary); assert.equal(osv.repair.toolClass, "required");
++    // C75 GW-17 (PO tile 2026-12-02): a deferral recorded on this machine does not lift the stop; the finding stays open, marked deferred.
++    const deferred = toolchainModule.openRequiredScannerFindings({ rootDir: repo, platform: "win32" }, { ...withSources, readToolDeferral: (tool) => tool === "osv-scanner" ? { deferredAt: "2026-12-02T00:00:00.000Z" } : null });
++    assert.equal(deferred.find((entry) => entry.tool === "osv-scanner")?.repair.deferred, true, "a deferral does not lift the stop");
++    // C75 GW-17 (PO tile 2026-12-02): osv-scanner is required only where the project carries package sources; an explicit `enabled: true` still probes.
++    const noSources = { ...deps, trackedFilesFn: () => ["src/index.js", "README.md"], readToolDeferral: () => null };
++    const without = toolchainModule.openRequiredScannerFindings({ rootDir: repo, platform: "win32" }, noSources);
++    assert.equal(without.some((entry) => entry.tool === "osv-scanner"), false, "no dependency file: osv-scanner is not required");
++    assert.equal(without.some((entry) => entry.tool === "gitleaks"), true, "the other scanners stay required");
++    const explicit = toolchainModule.openRequiredScannerFindings({ rootDir: repo, platform: "win32" }, { ...noSources, manifestResult: { status: "ok", manifest: { security: { scanners: { "osv-scanner": { enabled: true } } } } } });
++    assert.equal(explicit.some((entry) => entry.tool === "osv-scanner"), true, "an explicit enabled: true still probes");
++    const unlisted = toolchainModule.openRequiredScannerFindings({ rootDir: repo, platform: "win32" }, { ...noSources, trackedFilesFn: () => null });
++    assert.equal(unlisted.some((entry) => entry.tool === "osv-scanner"), true, "files that cannot be listed leave the input absent: fail closed");
++    // C75 GW-17: the entry check reads the manifest the close's way: an absent entry of a binary scanner is enabled, an explicit value stays.
++    const filled = toolchainModule.manifestWithCloseScannerDefaults({ status: "ok", manifest: { gates: { security: { mode: "blocking" } }, security: { scanners: { semgrep: { enabled: false, rules_dir: "r" } } } } });
++    assert.deepEqual(filled.manifest.security.scanners, { semgrep: { enabled: false, rules_dir: "r" }, gitleaks: { enabled: true }, "osv-scanner": { enabled: true }, trivy: { enabled: true } });
++    const noGate = { status: "ok", manifest: { gates: {} } };
++    assert.equal(toolchainModule.manifestWithCloseScannerDefaults(noGate), noGate, "without a security gate the close plans nothing, so nothing is filled");
++    const advisory = { status: "ok", manifest: { gates: { security: { mode: "advisory" } } } };
++    assert.equal(toolchainModule.manifestWithCloseScannerDefaults(advisory), advisory, "a non-blocking gate plans nothing at the close either");
++    assert.deepEqual(toolchainModule.manifestWithCloseScannerDefaults({ status: "absent", errors: [], warnings: [] }), { status: "absent", errors: [], warnings: [] });
++    // C75 GW-17: osv-scanner is filled as close-required only where the project's tracked files include package sources; an explicit entry stays.
++    const gated = { status: "ok", manifest: { gates: { security: { mode: "blocking" } } } };
++    const scannersOf = (result) => result.manifest.security.scanners;
++    assert.equal("osv-scanner" in scannersOf(toolchainModule.manifestWithCloseScannerDefaults(gated, repo, { trackedFilesFn: () => ["README.md"] })), false, "no package source: osv-scanner is not filled");
++    assert.deepEqual(scannersOf(toolchainModule.manifestWithCloseScannerDefaults(gated, repo, { trackedFilesFn: () => ["README.md"] })), { gitleaks: { enabled: true }, semgrep: { enabled: true }, trivy: { enabled: true } });
++    assert.deepEqual(scannersOf(toolchainModule.manifestWithCloseScannerDefaults(gated, repo, { trackedFilesFn: () => ["web/package.json"] }))["osv-scanner"], { enabled: true });
++    assert.deepEqual(scannersOf(toolchainModule.manifestWithCloseScannerDefaults(gated, repo, { trackedFilesFn: () => null }))["osv-scanner"], { enabled: true }, "unlisted files: fail closed");
++    const explicitOsv = { status: "ok", manifest: { gates: { security: { mode: "blocking" } }, security: { scanners: { "osv-scanner": { enabled: true } } } } };
++    assert.deepEqual(scannersOf(toolchainModule.manifestWithCloseScannerDefaults(explicitOsv, repo, { trackedFilesFn: () => ["README.md"] }))["osv-scanner"], { enabled: true }, "an explicit enabled: true still probes");
++    const packageSources = (files) => toolchainModule.packageSourcesInputFromFiles(repo, { trackedFilesFn: () => files });
++    assert.deepEqual(packageSources(["a.js"]), { "repo.hasPackageSources": false });
++    assert.deepEqual(packageSources(["a.js", "go.mod"]), { "repo.hasPackageSources": true });
++    assert.deepEqual(packageSources(null), {}, "files that cannot be listed leave the input absent");
+   });
+ });
+ registerTestCaseCompletion({ cases, fd: 3, maxBytes: 65536 });
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md b/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md
+index 0ce6ca6bb..7cd032e05 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md
+@@ -86,24 +86,27 @@ printed (it is the ordinary onboarding start), relay `reopen.consentQuestion`
+ again as the only question, and record the yes with `reopen.consentRecordAction`;
+ never offer or repeat it yourself.
+ 
+-## Required tools: install together, or record a deferral
++## Required tools: the onboarding waits until each one is ready
+ 
+ `docs/toolchain.md` of the plugin (generated from `lib/toolchain-registry.mjs`)
+ lists every tool the Pipeline needs. After the consent is recorded, and at a
+ later start while one is still open, read the `scanner-*` findings of
+ `environmentReadiness` whose `repair.toolClass` is `required` (and
+-`signing-toolchain` on the machine where the PO signs). For each open one that
+-is not `repair.deferred`, show the human the tool, its purpose and the route for
+-their platform from the section `repair.installDoc` names, and ask once: install
+-now, or later. **Install now:** the human runs the route in their own terminal
+-(in Claude with the `!` prefix); you never run an installer and never use `sudo`.
+-Then rerun the readiness report. **Later:** run
+-`node <plugin-root>/scripts/toolchain-defer.mjs --tool <id> --answer "<their answer, word for word>"`
+-and tell them what stays blocked: a project calibrated critical refuses the
+-missing scanner at plan approval and at the close. A deferral is never a pass,
+-so a deferred finding is not asked about again but stays named. A finding of
+-status `unknown` (the check could not look, for example from a sandbox) is no
+-reason to install anything: rerun the report in the human's own terminal.
++`signing-toolchain` on the machine where the PO signs). In a new project the
++onboarding driver carries each open required scanner as a `requiredTool` ask of
++its first round, and where its own result would be `ready` it returns the
++outcome `required-tools-missing` instead: the onboarding is not finished while
++a required tool is open. Show the human each tool, its purpose and the step
++`summary` names (verbatim: an untrusted location says "trust this directory",
++never "install") with the route of the section `installDoc` names. The human
++carries the step out in their own terminal (in Claude with the `!` prefix); you
++never run an installer, never use `sudo` and never write the trusted-roots file.
++Then rerun the same driver command: the step disappears once the tool is ready.
++There is no "later" answer: a deferral recorded on this machine with
++`toolchain-defer.mjs` does not lift this stop. osv-scanner counts only where the
++project carries a dependency file (a lockfile or manifest). A finding of status
++`unknown` (the check could not look, for example from a sandbox) is no reason to
++install anything: rerun the report in the human's own terminal.
+ 
+ ## Host boundary and copy commands for a human
+ 

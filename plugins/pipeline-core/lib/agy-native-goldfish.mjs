@@ -166,6 +166,51 @@ export function evaluateNativeChildCall(input, { routeSource } = {}) {
   };
 }
 
+// C75-C (R-3, AC-264 closest accepted criterion): the discovery the audit route / `usage-ledger --run` needs for Antigravity. The brain of the per-user home is
+// `<home>/.gemini/antigravity/brain/<conversation id>/.system_generated/logs/transcript.jsonl` (the layout lib/current-session-artifact-export.mjs validates); a conversation
+// belongs to a project when its transcript names the project root, and a child belongs to it when a kept conversation's own subagent descriptor names it (the role is the
+// descriptor's typeName). The binding by root text is a measured-by-fixture reading, not a host-recorded workspace field: the brain records none (not measured on a live store).
+const BRAIN_CONVERSATION_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
+const BRAIN_EXAMINED_CAP = 400;
+const BRAIN_TRANSCRIPT_MAX_BYTES = 64 * 1024 * 1024;
+export const antigravityBrainRoot = (home) => join(home, ".gemini", "antigravity", "brain");
+
+/** `{ status: "unavailable", reason }` (the brain directory cannot be listed) or `{ status: "available", conversations: [{ conversationId, filePath, mtimeMs, role: { child, agentType } }], boundReached }`, newest first. Reads, never writes. */
+export function listAntigravityBrain({ brainRoot, projectRoots }) {
+  let names;
+  try { names = readdirSync(brainRoot, { withFileTypes: true }).filter((entry) => entry.isDirectory() && BRAIN_CONVERSATION_ID.test(entry.name)).map((entry) => entry.name); }
+  catch { return { status: "unavailable", reason: "antigravity-brain-not-listable" }; }
+  const physical = [];
+  for (const id of names) {
+    const filePath = join(brainRoot, id, ".system_generated", "logs", "transcript.jsonl");
+    try {
+      const stat = lstatSync(filePath);
+      if (stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1 && stat.size <= BRAIN_TRANSCRIPT_MAX_BYTES) physical.push({ conversationId: id, filePath, mtimeMs: stat.mtimeMs });
+    } catch { /* no transcript for this conversation */ }
+  }
+  physical.sort((left, right) => right.mtimeMs - left.mtimeMs || (left.conversationId < right.conversationId ? -1 : 1));
+  const examined = physical.slice(0, BRAIN_EXAMINED_CAP);
+  const needles = [...new Set(projectRoots.filter((root) => typeof root === "string" && root !== "").flatMap((root) => [root, JSON.stringify(root).slice(1, -1)]))];
+  const mine = new Map();
+  for (const entry of examined) {
+    let text;
+    try { text = readFileSync(entry.filePath, "utf8"); } catch { continue; }
+    if (needles.some((needle) => text.includes(needle))) mine.set(entry.conversationId, { ...entry, role: { child: false, agentType: null } });
+  }
+  for (const parentId of [...mine.keys()]) {
+    const directory = subagentDirectory(brainRoot, parentId);
+    let files = [];
+    try { files = readdirSync(directory); } catch { /* no subagent descriptors */ }
+    for (const name of files) {
+      const childId = name.endsWith(".json") ? name.slice(0, -".json".length) : "";
+      const entry = BRAIN_CONVERSATION_ID.test(childId) ? examined.find((candidate) => candidate.conversationId === childId) : undefined;
+      const descriptor = entry === undefined ? null : readDescriptor(join(directory, name), childId);
+      if (descriptor !== null) mine.set(childId, { ...entry, role: { child: true, agentType: descriptor.typeName } });
+    }
+  }
+  return { status: "available", conversations: [...mine.values()], boundReached: physical.length > examined.length };
+}
+
 /** Tracked files with uncommitted changes (staged or not) in a git working tree; [] when git cannot say, since this is a hygiene check. */
 function uncommittedTrackedPaths(root) {
   const res = spawnSync("git", ["status", "--porcelain", "--untracked-files=no"], { cwd: root, encoding: "utf8", shell: false, timeout: 15_000 });

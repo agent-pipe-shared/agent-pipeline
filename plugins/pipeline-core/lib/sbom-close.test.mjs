@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 import assert from "node:assert/strict";
 import test from "node:test";
-import { SBOM_READERS, closeSbom, observeSbomInputs, sbomCloseRecordShape, sbomFindingHelp } from "./sbom-close.mjs";
+import { SBOM_READERS, closeSbom, hasPackageSourceFiles, observeSbomInputs, sbomCloseRecordShape, sbomFindingHelp } from "./sbom-close.mjs";
 import { validateSbomPayload } from "./sbom-manifest.mjs";
 import { createHash, generateKeyPairSync, sign as nodeSign } from "node:crypto";
 import { PO_APPROVAL_PROOF_SCHEMA } from "./po-approval-proof.mjs";
@@ -69,6 +69,13 @@ test("no manifest at all closes as an explicit not-applicable record with its re
   assert.equal(out.status, "ready"); assert.equal(out.record.status, "not-applicable"); assert.match(out.record.reason, /no dependency manifest/u);
   assert.deepEqual(out.files.map((f) => f.path), ["specs/demo-feature/evidence/sbom/record.json"]);
   assert.equal(sbomCloseRecordShape(out.record), true);
+  // C75 GW-17: the same names answer whether the project carries package sources at all (osv-scanner, cap.sca): a lockfile or manifest name this
+  // module reads, at any depth, or a .NET project file; no source file, no document, no empty list.
+  assert.equal(hasPackageSourceFiles(["src/index.js", "README.md", "docs/package.txt"]), false);
+  assert.equal(hasPackageSourceFiles([]), false);
+  for (const name of ["package-lock.json", "go.mod", "app/Cargo.toml", "svc/api/requirements.txt", "App/App.csproj", "pom.xml", "Gemfile", "a/b/yarn.lock", "tests/fixtures/package.json"]) {
+    assert.equal(hasPackageSourceFiles(["src/index.js", name]), true, name);
+  }
 });
 
 test("a lockfile with no component is not-applicable with a different reason", () => {

@@ -11,7 +11,7 @@ import { modelRoleBootstrapCliResult, modelRoleBootstrapExitCode,
   observeAgyModelRoleHookSession, runModelRoleBootstrap,
   prepareFamilyBootstrapProjection,
   modelRoleBootstrapAttendedAction, modelRoleBootstrapTerminalIdentity,
-  runModelRoleBootstrapTransport } from "./model-role-bootstrap.mjs";
+  runModelRoleBootstrapTransport, modelRoleBootstrapFailureFromError, createModelRoleBootstrapQuestion } from "./model-role-bootstrap.mjs";
 import { registerTestCaseCompletion } from "../lib/test-case-completion.mjs";
 
 const cases = [];
@@ -460,6 +460,19 @@ test("an unborn HEAD is its own stop with its own repair, while a git read failu
     assert.equal(unborn.ok, false);
     assert.match(unborn.notice, /after the first commit/u);
     assert.match(unborn.notice, /nothing is degraded/u);
+    // C75 R-21: a repository with no commit is a deferred, non-blocking state that says it runs once the commit exists, never a failure.
+    assert.equal(unborn.status, "deferred");
+    assert.equal(unborn.deferred, true);
+    assert.match(unborn.notice, /runs once the first commit exists/u);
+    assert.match(unborn.notice, /not a failure/u);
+    assert.equal(modelRoleBootstrapCliResult(unborn).status, "deferred", "the process boundary keeps it deferred");
+    // C75 R-21 / GW-4: a read-only file system (EROFS) names the escalation repair, and stays a non-blocking unavailable answer.
+    const erofs = modelRoleBootstrapFailureFromError(Object.assign(new Error("EROFS: read-only file system, open '.git/x'"), { code: "EROFS" }));
+    assert.equal(erofs.code, "MODEL-ROLE-BOOTSTRAP-UNAVAILABLE");
+    assert.equal(erofs.cause, "EROFS");
+    assert.match(erofs.notice, /rerun the same command escalated/u);
+    assert.equal(modelRoleBootstrapFailureFromError(new Error("boom")).notice, undefined);
+    assert.equal(modelRoleBootstrapExitCode(modelRoleBootstrapCliResult(erofs)), 0);
     assert.equal(f.modelCalls, 0, "no catalogue observation before the first commit");
     const cli = modelRoleBootstrapCliResult(unborn);
     assert.equal(modelRoleBootstrapExitCode(cli), 0, "the exit code of the legacy-routing path is unchanged");
@@ -518,6 +531,17 @@ test("a pending human confirmation in a non-attended run stays a stop and names 
   assert.match(text, /who runs it: the human, once, in their own terminal/iu);
   assert.match(text, /an agent cannot (?:answer|confirm)/iu);
   assert.ok(text.includes(result.attendedAction.text), "the one attended command is printed with it");
+  // C75 R-5: without a TTY the bootstrap never builds a prompt on stdin (the input stream is not even touched) and answers typed instead.
+  const untouchable = new Proxy({}, { get() { throw new Error("stdin touched"); } });
+  let built = 0;
+  const quiet = createModelRoleBootstrapQuestion({ interactive: false, input: untouchable, output: untouchable, createPrompt: () => { built += 1; return null; } });
+  assert.equal(await quiet("Digest: "), "");
+  assert.equal(built, 0, "no prompt is created without a TTY");
+  const asked = [];
+  const attended = createModelRoleBootstrapQuestion({ interactive: true, input: "in", output: "out",
+    createPrompt: ({ input, output }) => ({ question: async (text) => { asked.push([input, output, text]); return "typed"; }, close() {} }) });
+  assert.equal(await attended("Digest: "), "typed");
+  assert.deepEqual(asked, [["in", "out", "Digest: "]]);
 });
 
 test("the usage text states what each exit code of the bootstrap means", () => {

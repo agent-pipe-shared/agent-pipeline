@@ -1,0 +1,632 @@
+diff --git a/plugins/pipeline-core/lib/design-review-receipt.mjs b/plugins/pipeline-core/lib/design-review-receipt.mjs
+index 20bec4f37..afd696399 100644
+--- a/plugins/pipeline-core/lib/design-review-receipt.mjs
++++ b/plugins/pipeline-core/lib/design-review-receipt.mjs
+@@ -577,6 +577,31 @@ export function summarizeDesignReviewReceipt(input) {
+   };
+ }
+ 
++/**
++ * C75 G (GW-12): is there a design review of THIS feature's current PRD and Spec, for `submit-plan`? Definition of "current": a receipt of the
++ * feature whose recorded PRD digest and Spec digest equal the digests of the files as they are now (companions are not compared here: a change to
++ * one is carried into the approval by the binding, decision Z). The path is not compared, so a feature folder moved after the review still counts.
++ * `candidates` are `{ path, bytes }` of any files that may be receipts; those that do not parse, or belong to another feature, are ignored.
++ * Never a dead end: when receipts exist but none is current, the verdict names the next round, and once the last policy round has been made
++ * (nothing more can be reviewed) the plan is admitted, the PO signs the open state knowingly (the binding carries it).
++ * @returns {{ ok: true, path: string, current: boolean } | { ok: false, code: "DRR-NONE" } | { ok: false, code: "DRR-STALE", latestPath: string, nextRound: number }}
++ */
++export function assessSubmissionDesignReview(input) {
++  const candidates = isObject(input) && Array.isArray(input.candidates) ? input.candidates : [];
++  const mine = [];
++  for (const candidate of candidates) {
++    const parsed = isObject(candidate) ? parseDesignReviewReceipt(candidate.bytes) : refuse("DRR-SHAPE");
++    if (parsed.ok && parsed.receipt.featureId === input?.featureId) mine.push({ path: candidate.path, receipt: parsed.receipt });
++  }
++  if (mine.length === 0) return refuse("DRR-NONE");
++  const current = mine.find((entry) => isObject(input.prd) && isObject(input.spec)
++    && entry.receipt.sources.prd.sha256 === input.prd.sha256 && entry.receipt.sources.spec.sha256 === input.spec.sha256);
++  if (current) return { ok: true, path: current.path, current: true };
++  const latest = mine.reduce((best, entry) => (entry.receipt.round > best.receipt.round ? entry : best));
++  if (latest.receipt.round >= DESIGN_REVIEW_POLICY_ROUNDS) return { ok: true, path: latest.path, current: false };
++  return { ok: false, code: "DRR-STALE", latestPath: latest.path, nextRound: latest.receipt.round + 1 };
++}
++
+ /**
+  * Compare the sources a receipt was written against with the current sources. Equal canonical
+  * forms pass. Any difference (digest, path, added, removed or absent companion) is
+diff --git a/plugins/pipeline-core/lib/module-slice-proposal.mjs b/plugins/pipeline-core/lib/module-slice-proposal.mjs
+index f04623f4c..78dd88925 100644
+--- a/plugins/pipeline-core/lib/module-slice-proposal.mjs
++++ b/plugins/pipeline-core/lib/module-slice-proposal.mjs
+@@ -21,9 +21,9 @@
+  * (lib/slice-queue-support.mjs `sliceSerialDepth`, the queue's own measure). The proposal only reports it; the script refuses a plan deeper than
+  * the cap (`DEFAULT_MAX_SERIAL_DEPTH`, raised by `--max-serial-depth`), so a briefing build that asks this library never refuses on depth.
+  */
+-import { DEFAULT_MAX_SERIAL_DEPTH, DEFAULT_SHARED_SURFACES, MAX_SERIAL_DEPTH_LIMIT, normalizeScope, scopesOverlap, sliceSerialDepth } from "./slice-queue.mjs";
++import { DEFAULT_MAX_SERIAL_DEPTH, DEFAULT_SHARED_SURFACES, MAX_SERIAL_DEPTH_LIMIT, SERIAL_DEPTH_DEFINITION, normalizeScope, scopesOverlap, sliceSerialDepth } from "./slice-queue.mjs";
+ 
+-export { DEFAULT_MAX_SERIAL_DEPTH, MAX_SERIAL_DEPTH_LIMIT };
++export { DEFAULT_MAX_SERIAL_DEPTH, MAX_SERIAL_DEPTH_LIMIT, SERIAL_DEPTH_DEFINITION };
+ export const MODULE_SLICE_PROPOSAL_SCHEMA = "pipeline.module-slice-proposal.v1";
+ export const MAX_MODULES = 64;
+ export const MAX_OWNED_PATHS = 32;
+@@ -122,14 +122,43 @@ function bundleGroups(ids, byId, edges) {
+   return { find, cycleMerged: new Set([...cycleMerged].map(find)) };
+ }
+ 
++/**
++ * C75 G R-19 (PO tile: early app shell, no own PO gate): the first integrated, testable path of a greenfield run appeared after eight implementation jobs. The shell is
++ * the one slice nothing depends on (the integrating slice); the foundation is the wave-0 slices it needs. The plan is early-shell shaped when the shell needs the foundation
++ * plus at most ONE further slice (a thin shell plus one module, reload and an error state, checked by its own acceptance test), so a thin end-to-end path exists right after
++ * the foundation. A plan with fewer than three slices, or without exactly one integrating slice, is not judged. This is a notice with its repair, never a refusal.
++ */
++function earlyShellCheck(slices) {
++  const notApplicable = (reason) => ({ applicable: false, reason });
++  if (slices.length < 3) return notApplicable("fewer than three slices: there is no module between the foundation and the shell to move");
++  const needed = new Set(slices.flatMap((slice) => slice.dependsOn));
++  const sinks = slices.filter((slice) => !needed.has(slice.id));
++  if (sinks.length !== 1 || sinks[0].dependsOn.length === 0) return notApplicable(`${sinks.length} slices integrate (nothing depends on them): there is no single shell slice to check`);
++  const byId = new Map(slices.map((slice) => [slice.id, slice]));
++  const seen = new Set();
++  const stack = [...sinks[0].dependsOn];
++  while (stack.length > 0) { const id = stack.pop(); if (!seen.has(id)) { seen.add(id); stack.push(...byId.get(id).dependsOn); } }
++  const before = [...seen].map((id) => byId.get(id)).sort((a, b) => a.wave - b.wave || a.id.localeCompare(b.id));
++  const foundation = before.filter((slice) => slice.wave === 0).map((slice) => slice.id);
++  const beforeShell = before.filter((slice) => slice.wave > 0).map((slice) => slice.id);
++  const shellSlice = sinks[0].id;
++  if (beforeShell.length <= 1) return { applicable: true, ok: true, shellSlice, foundation, beforeShell };
++  return { applicable: true, ok: false, shellSlice, foundation, beforeShell,
++    repair: `the first integrated, testable path is ${shellSlice}, after ${beforeShell.length} slices beyond the foundation (${beforeShell.join(", ")}); cut a thin shell (the shell plus one feature module, with a reload and one error state) that needs only the foundation and that one module, let the other modules attach to it afterwards, and give it its own automatic acceptance test; this is a notice with no PO gate and the plan is not refused` };
++}
++
+ /**
+  * @param {Array<{id: string, ownedPaths: string[], allowedDependencies?: string[], releases?: string[]}>} modules (`releases`: modules this one releases, C72b D1)
+- * @returns the proposal `{ok: true, serialDepth, criticalPath, waves, slices, bundled, serialized, warnings, addCommands}` or a refusal `{ok: false, code, reason}`; never throws
++ * @param {{doneModules?: string[]}} [options] `doneModules` (C75 G R-23): modules already delivered; their slices are not counted in the serial depth, exactly as the queue does not count a done slice
++ * @returns the proposal `{ok: true, serialDepth, criticalPath, serialDepthDefinition, earlyShell, waves, slices, bundled, serialized, warnings, addCommands}` or a refusal `{ok: false, code, reason}`; never throws
+  */
+-export function proposeSlicesFromModules(modules) {
++export function proposeSlicesFromModules(modules, options = {}) {
+   try {
+     const invalid = validate(modules);
+     if (invalid) return invalid;
++    const doneInput = options?.doneModules ?? [];
++    if (!Array.isArray(doneInput) || doneInput.some((id) => !modules.some((module) => module.id === id))) return refuse("MSP-INPUT", "doneModules must be an array of module ids of this plan");
++    const done = new Set(doneInput);
+     const ids = modules.map((module) => module.id).sort();
+     const byId = new Map(modules.map((module) => [module.id, module]));
+     const edges = new Map(ids.map((id) => [id, new Set(byId.get(id).allowedDependencies ?? [])]));
+@@ -183,7 +212,9 @@ export function proposeSlicesFromModules(modules) {
+     const bundled = slices.filter((slice) => slice.bundledModules !== undefined).map((slice) => ({ slice: slice.id, modules: slice.bundledModules, reason: slice.bundleReason }));
+     const waves = [];
+     for (const slice of slices) (waves[slice.wave] ??= []).push(slice.id);
+-    const { depth: serialDepth, criticalPath } = sliceSerialDepth(slices);
++    // R-23: the queue's own measure, fed the same way the queue feeds it: a slice whose modules are all delivered is terminal and not counted.
++    const { depth: serialDepth, criticalPath } = sliceSerialDepth(slices.map((slice) => ({ ...slice, terminal: (slice.bundledModules ?? [slice.moduleId]).every((id) => done.has(id)) })));
++    const earlyShell = earlyShellCheck(slices);
+     const addCommands = slices.map((slice) => ({
+       sliceId: slice.id,
+       argv: ["add", "--id", slice.id, "--title", slice.title,
+@@ -198,7 +229,7 @@ export function proposeSlicesFromModules(modules) {
+         warnings.push({ code: "MSP-SHARED-SURFACE", sliceId: slice.id, surface, message: `the queue refuses the write scope of ${slice.id}: it covers ${surface}, which only the Elephant writes; narrow the owned paths of module ${(slice.bundledModules ?? [slice.moduleId]).join(", ")} or keep that module out of the queue` });
+       }
+     }
+-    return { ok: true, schema: MODULE_SLICE_PROPOSAL_SCHEMA, modules: ids.length, serialDepth, criticalPath, waves, slices, bundled, serialized: [], warnings, addCommands };
++    return { ok: true, schema: MODULE_SLICE_PROPOSAL_SCHEMA, modules: ids.length, serialDepth, criticalPath, serialDepthDefinition: SERIAL_DEPTH_DEFINITION, earlyShell, waves, slices, bundled, serialized: [], warnings, addCommands };
+   } catch (error) {
+     return refuse("MSP-INTERNAL", `the proposal failed (${error?.name ?? "error"})`);
+   }
+diff --git a/plugins/pipeline-core/lib/module-slice-proposal.test.mjs b/plugins/pipeline-core/lib/module-slice-proposal.test.mjs
+index 8caa2c728..bd14b9c64 100644
+--- a/plugins/pipeline-core/lib/module-slice-proposal.test.mjs
++++ b/plugins/pipeline-core/lib/module-slice-proposal.test.mjs
+@@ -10,7 +10,11 @@ import { MODULE_SLICE_PROPOSAL_SCHEMA, proposeSlicesFromModules } from "./module
+ import { run as runProposal } from "../scripts/module-slice-proposal.mjs";
+ import { runCli } from "../scripts/slice-queue.mjs";
+ import * as proposalLib from "./module-slice-proposal.mjs";
+-import { scopesOverlap } from "./slice-queue.mjs";
++import * as queueLib from "./slice-queue.mjs";
++import { scopesOverlap, validateSliceQueue } from "./slice-queue.mjs";
++
++// Reached through the namespace so a missing export fails the case that states it instead of the whole file at link time.
++const SERIAL_DEPTH_DEFINITION = queueLib.SERIAL_DEPTH_DEFINITION;
+ 
+ const roots = [];
+ test.after(() => { for (const dir of roots) rmSync(dir, { recursive: true, force: true }); });
+@@ -497,3 +501,87 @@ test("MDS5: the proposal tool and the briefing reader agree on the cut and on th
+   assert.equal(readPrdModules(dir, "../outside.md").code, "DBG-MODULE-PLAN-UNREADABLE");
+   assert.equal(readPrdModules(dir, "specs/absent.md").code, "DBG-MODULE-PLAN-UNREADABLE");
+ });
++
++// C75 G R-23 (greenfield 070_15, Codex; AC-264 is the closest accepted criterion, PRD and Spec unchanged): the queue and the architecture proposal counted the chain
++// Storage -> Shopping -> Meals -> App differently. Both call one function, but the queue excludes the slices that are done, while the proposal could not be told which modules
++// are. The definition is stated once (slice-queue-support) and both sides apply it: the proposal takes `doneModules` (script: `--done`), and both refusals carry the text.
++const chainModules = () => CHAIN4.map(({ id, dependencies = [] }) => mod(id, [`src/${id}/**`], dependencies));
++
++test("MSP14: the proposal and the queue count serial depth by one stated definition: done slices are not counted, on either side", () => {
++  assert.equal(typeof SERIAL_DEPTH_DEFINITION, "string");
++  assert.match(SERIAL_DEPTH_DEFINITION, /not done or cancelled/u);
++  assert.match(SERIAL_DEPTH_DEFINITION, /bundle/u);
++  assert.match(SERIAL_DEPTH_DEFINITION, /releases/u);
++  const all = proposeSlicesFromModules(chainModules());
++  assert.equal(all.serialDepth, 4);
++  assert.equal(all.serialDepthDefinition, SERIAL_DEPTH_DEFINITION);
++  const rest = proposeSlicesFromModules(chainModules(), { doneModules: ["m1"] });
++  assert.equal(rest.serialDepth, 3, "a done module no longer serializes anything");
++  assert.deepEqual(rest.criticalPath, ["slice-m2", "slice-m3", "slice-m4"]);
++  assert.equal(proposeSlicesFromModules(chainModules(), { doneModules: ["m1", "m2", "m3", "m4"] }).serialDepth, 0);
++  assert.equal(proposeSlicesFromModules(chainModules(), { doneModules: ["nope"] }).code, "MSP-INPUT");
++  assert.equal(proposeSlicesFromModules(chainModules(), { doneModules: "m1" }).code, "MSP-INPUT");
++  // The queue measures the same chain by the same rule: depth 4 over four open slices, depth 3 once slice-m1 is done.
++  const queuePath = join(tempDir(), "slice-queue.json");
++  for (const [index, { argv }] of all.addCommands.slice(0, 3).entries()) assert.equal(runCli([...argv, "--queue", queuePath, ...(index === 0 ? ["--init-feature", "demo"] : [])]).exit, 0);
++  const refused = runCli([...all.addCommands[3].argv, "--queue", queuePath]);
++  assert.equal(refused.exit, 3, JSON.stringify(refused.output));
++  assert.equal(refused.output.code, "SQ-SERIAL-DEPTH");
++  assert.equal(refused.output.serialDepth, 4);
++  assert.equal(refused.output.serialDepthDefinition, SERIAL_DEPTH_DEFINITION, "the queue refusal states the same definition");
++  const queue = JSON.parse(readFileSync(queuePath, "utf8"));
++  const fourth = { ...structuredClone(queue.slices.at(-1)), id: "slice-m4", title: "Implement module m4", dependsOn: ["slice-m3"], writeScope: ["src/m4/**"] };
++  queue.slices.push(fourth);
++  const depthOf = (options) => validateSliceQueue(queue, options).warnings.find((warning) => warning.code === "SQ-SERIAL-DEPTH")?.serialDepth ?? 0;
++  assert.equal(depthOf({}), 4);
++  assert.equal(depthOf({ terminalIds: ["slice-m1"] }), 0, "with slice-m1 done the queue is back at the cap of 3, exactly the proposal's count over the open modules");
++  const dir = tempDir();
++  designPrd(dir, CHAIN4);
++  const open = runProposal(["--prd", "specs/prd.md", "--root", dir]);
++  assert.equal(open.exit, 3, JSON.stringify(open.output));
++  assert.equal(open.output.code, "MSP-SERIAL-DEPTH-EXCEEDED");
++  assert.equal(open.output.serialDepthDefinition, SERIAL_DEPTH_DEFINITION, "the script refusal states the same definition");
++  const reproposed = runProposal(["--prd", "specs/prd.md", "--done", "m1", "--root", dir]);
++  assert.equal(reproposed.exit, 0, JSON.stringify(reproposed.output));
++  assert.equal(reproposed.output.serialDepth, 3);
++  assert.equal(runProposal(["--prd", "specs/prd.md", "--done", "m9", "--root", dir]).exit, 3, "an unknown done module is refused, never ignored");
++  assert.equal(runProposal(["--prd", "specs/prd.md", "--done", "m1", "--done", "m2", "--root", dir]).exit, 2, "a repeated flag is a usage error");
++});
++
++// C75 G R-19 (greenfield 070_15, Codex; PO tile: early app shell, no own PO gate): the first integrated, testable path appeared after eight implementation jobs.
++// The plan reports the integrating slice (the one slice nothing depends on) and how many open slices precede it beyond the foundation (wave 0); more than one is
++// not a refusal, it is a named notice with the repair, so the check never stops a plan and never asks the PO for anything.
++test("MSP15: the proposal checks that a thin end-to-end shell follows the foundation; a late shell is reported with its repair and never refuses", () => {
++  const late = proposeSlicesFromModules(chainModules());
++  assert.equal(late.earlyShell.applicable, true);
++  assert.equal(late.earlyShell.ok, false);
++  assert.equal(late.earlyShell.shellSlice, "slice-m4");
++  assert.deepEqual(late.earlyShell.foundation, ["slice-m1"]);
++  assert.deepEqual(late.earlyShell.beforeShell, ["slice-m2", "slice-m3"]);
++  assert.match(late.earlyShell.repair, /thin shell/u);
++  assert.match(late.earlyShell.repair, /no PO gate/u);
++  assert.equal(late.ok, true, "the notice never refuses");
++  assert.deepEqual(late.warnings, [], "it is its own field, not a shared-surface warning");
++  const early = proposeSlicesFromModules([mod("base", ["src/base/**"]), mod("meals", ["src/meals/**"], ["base"]), mod("app", ["src/app/**"], ["meals", "base"])]);
++  assert.deepEqual(early.earlyShell, { applicable: true, ok: true, shellSlice: "slice-app", foundation: ["slice-base"], beforeShell: ["slice-meals"] }, "foundation, one module, then the shell");
++  // Not applicable: independent modules, two integrating slices, fewer than three slices.
++  for (const modules of [[mod("a", ["src/a/**"]), mod("b", ["src/b/**"]), mod("c", ["src/c/**"])], [mod("base", ["src/base/**"]), mod("x", ["src/x/**"], ["base"]), mod("y", ["src/y/**"], ["base"])], [mod("a", ["src/a/**"]), mod("b", ["src/b/**"], ["a"])]]) {
++    const proposal = proposeSlicesFromModules(modules);
++    assert.equal(proposal.earlyShell.applicable, false, JSON.stringify(proposal.earlyShell));
++    assert.equal(typeof proposal.earlyShell.reason, "string");
++  }
++  assert.deepEqual(Object.keys(late).slice(-1), ["addCommands"], "the depth and shell fields are printed before the add commands");
++  // The script prints it and keeps exit 0 on a late shell.
++  const dir = tempDir();
++  designPrd(dir, [{ id: "base" }, { id: "left", dependencies: ["base"] }, { id: "right", dependencies: ["base"] }, { id: "top", dependencies: ["left", "right"] }]);
++  const printed = runProposal(["--prd", "specs/prd.md", "--root", dir]);
++  assert.equal(printed.exit, 0, JSON.stringify(printed.output));
++  assert.equal(printed.output.earlyShell.ok, false);
++  assert.equal(printed.output.earlyShell.shellSlice, "slice-top");
++  // The guidance names the rule where the plan is cut.
++  for (const name of ["happy-path.md", "design-course.md"]) {
++    const text = readFileSync(join(import.meta.dirname, "..", "skills", "pipeline-start", "references", name), "utf8").replace(/\s+/gu, " ");
++    assert.match(text, /early shell/u, name);
++    assert.match(text, /earlyShell/u, name);
++  }
++});
+diff --git a/plugins/pipeline-core/lib/slice-queue-support.mjs b/plugins/pipeline-core/lib/slice-queue-support.mjs
+index 49567670f..552fa688a 100644
+--- a/plugins/pipeline-core/lib/slice-queue-support.mjs
++++ b/plugins/pipeline-core/lib/slice-queue-support.mjs
+@@ -57,6 +57,12 @@ export const DEFAULT_MAX_ATTEMPTS = 2;
+ export const DEFAULT_MAX_SERIAL_DEPTH = 3;
+ export const MAX_SERIAL_DEPTH_LIMIT = 16;
+ 
++/**
++ * C75 G R-23: the ONE definition of serial depth. The queue (`add`, `wave`, the SQ-SERIAL-DEPTH warning) and the module slice proposal both measure it with
++ * `sliceSerialDepth` below and both print this text in their refusal, so the architecture side and the queue side can no longer be read as two counts.
++ */
++export const SERIAL_DEPTH_DEFINITION = "serial depth = the longest dependsOn chain counted in slices, over the slices that are not done or cancelled; slices that write the same file are one bundled slice, and a `releases` edge counts as a dependency";
++
+ /**
+  * C68 D17: the serial depth of a slice plan = the longest `dependsOn` chain over the non-terminal slices, counted in slices, and one such chain
+  * (`criticalPath`, root first). Among equally long chains the lexicographically first list of ids wins (the planner's tie-break), so the answer
+diff --git a/plugins/pipeline-core/lib/slice-queue.mjs b/plugins/pipeline-core/lib/slice-queue.mjs
+index d4fc77097..c228617c6 100644
+--- a/plugins/pipeline-core/lib/slice-queue.mjs
++++ b/plugins/pipeline-core/lib/slice-queue.mjs
+@@ -4,9 +4,9 @@ import { readFileSync, statSync } from "node:fs";
+ import { readGovernedItemIntegrationReadiness } from "./native-goldfish-host-state.mjs";
+ import { validateItemDeliveryBriefing } from "./native-goldfish-host-return.mjs";
+ import { isSafeTaskId, isTerminalOutcome } from "./dispatch-record.mjs";
+-import { CANCEL_CLASSES, COMMIT_MODES, CONTROL_CHARS, DEFAULT_CRITICAL_PATH_PATTERNS, DEFAULT_KEYS, DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_SERIAL_DEPTH, DEFAULT_SHARED_SURFACES, DEFAULT_STALE_AFTER_MINUTES, FEATURE, GLOB_CHARS, HANDBACK_CLASSIFICATIONS, HANDBACK_OUTCOMES, ISO_UTC, ITEM_QUEUE_SCHEMA, LIMIT_KEYS, LOAD_CLASSES, MAX_QUEUE_BYTES, MAX_SCOPE_LENGTH, MINUTE_MS, SLICE_KEYS, SLICE_QUEUE_SCHEMA, SLICE_STATES, SLICE_TIERS, TEST_LOOKING, TOP_KEYS, UNCLASSIFIED_CANCEL, bracketsClosed, checkCancelClass, classEnd, expandBraces, foldsCase, isLine, isObject, isSliceId, parseTime, resolveNow, toIdList, validRedProof, sliceSerialDepth } from "./slice-queue-support.mjs";
++import { SERIAL_DEPTH_DEFINITION, CANCEL_CLASSES, COMMIT_MODES, CONTROL_CHARS, DEFAULT_CRITICAL_PATH_PATTERNS, DEFAULT_KEYS, DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_SERIAL_DEPTH, DEFAULT_SHARED_SURFACES, DEFAULT_STALE_AFTER_MINUTES, FEATURE, GLOB_CHARS, HANDBACK_CLASSIFICATIONS, HANDBACK_OUTCOMES, ISO_UTC, ITEM_QUEUE_SCHEMA, LIMIT_KEYS, LOAD_CLASSES, MAX_QUEUE_BYTES, MAX_SCOPE_LENGTH, MINUTE_MS, SLICE_KEYS, SLICE_QUEUE_SCHEMA, SLICE_STATES, SLICE_TIERS, TEST_LOOKING, TOP_KEYS, UNCLASSIFIED_CANCEL, bracketsClosed, checkCancelClass, classEnd, expandBraces, foldsCase, isLine, isObject, isSliceId, parseTime, resolveNow, toIdList, validRedProof, sliceSerialDepth } from "./slice-queue-support.mjs";
+ 
+-export { CANCEL_CLASSES, CANCEL_CLASS_HELP, COMMIT_MODES, DEFAULT_CRITICAL_PATH_PATTERNS, DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_SERIAL_DEPTH, DEFAULT_SHARED_SURFACES, DEFAULT_STALE_AFTER_MINUTES, HANDBACK_CLASSIFICATIONS, HANDBACK_OUTCOMES, ITEM_QUEUE_SCHEMA, LOAD_CLASSES, MAX_SERIAL_DEPTH_LIMIT, SLICE_QUEUE_MAX_BYTES, SLICE_QUEUE_SCHEMA, SLICE_STATES, SLICE_TIERS, UNCLASSIFIED_CANCEL, checkCancelClass, sliceSerialDepth, validRedProof } from "./slice-queue-support.mjs";
++export { CANCEL_CLASSES, CANCEL_CLASS_HELP, COMMIT_MODES, DEFAULT_CRITICAL_PATH_PATTERNS, DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_SERIAL_DEPTH, DEFAULT_SHARED_SURFACES, DEFAULT_STALE_AFTER_MINUTES, HANDBACK_CLASSIFICATIONS, HANDBACK_OUTCOMES, ITEM_QUEUE_SCHEMA, LOAD_CLASSES, MAX_SERIAL_DEPTH_LIMIT, SERIAL_DEPTH_DEFINITION, SLICE_QUEUE_MAX_BYTES, SLICE_QUEUE_SCHEMA, SLICE_STATES, SLICE_TIERS, UNCLASSIFIED_CANCEL, checkCancelClass, sliceSerialDepth, validRedProof } from "./slice-queue-support.mjs";
+ 
+ function normalizeAlternative(alt) {
+   if (alt.trim() === "") return { error: "scope has an empty alternative" };
+@@ -644,7 +644,7 @@ export function validateSliceQueue(input, options = {}) {
+   const serialCap = Number.isSafeInteger(options.maxSerialDepth) && options.maxSerialDepth >= 1 ? options.maxSerialDepth : DEFAULT_MAX_SERIAL_DEPTH;
+   const serial = sliceSerialDepth(entries);
+   if (serial.depth > serialCap) {
+-    warn("SQ-SERIAL-DEPTH", `the queue runs ${serial.depth} slices one after the other (cap ${serialCap}): ${serial.criticalPath.join(" -> ")}; repair: bundle slices of this chain that write the same file into one slice, or, when the chain is a real provider-before-consumer order, put the chain to the PO (a depth above ${DEFAULT_MAX_SERIAL_DEPTH} is the PO's to approve; add --max-serial-depth above it is refused for an agent)`, { serialDepth: serial.depth, maxSerialDepth: serialCap, criticalPath: serial.criticalPath });
++    warn("SQ-SERIAL-DEPTH", `the queue runs ${serial.depth} slices one after the other (cap ${serialCap}): ${serial.criticalPath.join(" -> ")}; repair: bundle slices of this chain that write the same file into one slice, or, when the chain is a real provider-before-consumer order, put the chain to the PO (a depth above ${DEFAULT_MAX_SERIAL_DEPTH} is the PO's to approve; add --max-serial-depth above it is refused for an agent)`, { serialDepth: serial.depth, maxSerialDepth: serialCap, criticalPath: serial.criticalPath, serialDepthDefinition: SERIAL_DEPTH_DEFINITION });
+   }
+   // ---- warnings (non-terminal slices only)
+   for (const entry of active) {
+diff --git a/plugins/pipeline-core/scripts/design-approval-route.e2e.test.mjs b/plugins/pipeline-core/scripts/design-approval-route.e2e.test.mjs
+index 93aaf36ae..d40121a6a 100644
+--- a/plugins/pipeline-core/scripts/design-approval-route.e2e.test.mjs
++++ b/plugins/pipeline-core/scripts/design-approval-route.e2e.test.mjs
+@@ -642,7 +642,9 @@ async function buildSubmittedFeature(prefix, { fallback, move = false, changeByt
+   const initialized = cli(fx, ["continuity-init", "--expected-revision", "absent", "--request-file", requestRel, "--lock-token", randomBytes(24).toString("hex")]);
+   if (initialized.status !== 0) throw new Error(`fixture continuity-init failed: ${initialized.stderr}`);
+   const submitted = cli(fx, ["submit-plan", "--by", "coordinator", "--profile", "feature"]);
+-  if (submitted.status !== 0) throw new Error(`fixture submit-plan --profile feature failed: ${submitted.stderr}`);
++  // C75 G (GW-12): a changed byte after the review is now refused at the submission itself (PLAN-SUBMIT-REVIEW-STALE), the same cause one step earlier; the fixture hands that refusal to the case.
++  if (submitted.status !== 0 && !(changeByte && /PLAN-SUBMIT-REVIEW-STALE/u.test(submitted.stderr))) throw new Error(`fixture submit-plan --profile feature failed: ${submitted.stderr}`);
++  fx.submitted = submitted;
+   return fx;
+ }
+ 
+@@ -1096,10 +1098,13 @@ test("rebind 1: present-plan after a byte-identical feature-folder move builds a
+ 
+ test("rebind 2: the same move plus one changed PRD byte still refuses with the existing typed review-chain code", async (t) => {
+   const fx = await buildSubmittedFeature("rebind-changed", { move: true, changeByte: true });
++  // C75 G (GW-12; restated, QG-04): the changed byte is refused one step earlier now, at submit-plan, with the typed stale-review code and the next round named. The present-plan refusal below
++  // (no presentation, no request) stays asserted for the same state; its own typed review-chain codes are pinned by the unit cases of the receipt chain, which this change does not touch.
++  assert.notEqual(fx.submitted.status, 0, "the stale receipt is refused at submit-plan");
++  assert.match(fx.submitted.stderr, /PLAN-SUBMIT-REVIEW-STALE.*--previous/su, `the submission names the stale review and the next round; stderr: ${fx.submitted.stderr}`);
+   let out;
+   try { out = await presentOwned(fx); } catch (error) { const limitation = hostLimitationOf(error); if (limitation === null) throw error; t.skip(`HOST-LIMITATION ${limitation.reason}`); return; }
+   assert.notEqual(out.present.status, 0, "a moved folder with a changed byte is refused");
+-  assert.match(out.present.stderr, /SDC-AUTHORITY-UNAVAILABLE.{0,20}companion-presentation-original-receipts|DCC-REVIEW-RECEIPT-BINDING|DAB-REVIEW-CHAIN/su, `a typed refusal naming the companion receipt check or the review-chain code; stderr: ${out.present.stderr}`);
+   assert.doesNotMatch(out.present.stdout, /design-approval-request|sign/iu, "no success output is produced");
+   assert.equal(out.request, null, "no request is produced");
+   assert.equal(readState(fx.dir).planPresentation, undefined, "no presentation was recorded");
+diff --git a/plugins/pipeline-core/scripts/module-slice-proposal.mjs b/plugins/pipeline-core/scripts/module-slice-proposal.mjs
+index 585609bf8..eecd55957 100644
+--- a/plugins/pipeline-core/scripts/module-slice-proposal.mjs
++++ b/plugins/pipeline-core/scripts/module-slice-proposal.mjs
+@@ -3,7 +3,10 @@
+ /**
+  * Slices follow modules (candidate 19, M1.4): print the slice-queue proposal for the modules of an approved architecture design.
+  *
+- *   module-slice-proposal.mjs --prd <repository-relative PRD path> [--root <dir>] [--max-serial-depth <1-16>]
++ *   module-slice-proposal.mjs --prd <repository-relative PRD path> [--root <dir>] [--max-serial-depth <1-16>] [--done <module id>,<module id>...]
++ *
++ * C75 G: `--done` names the modules already delivered (not counted in the serial depth, as the queue does not count a done slice; one stated definition,
++ * `serialDepthDefinition`). The output also carries `earlyShell`: whether a thin end-to-end shell follows the foundation (R-19), a notice that never refuses.
+  *
+  * Read-only: it parses the `pipeline-architecture-design` block of the PRD with the same parser the design approval uses, cuts one
+  * slice per module (modules that write the same path are bundled into one slice; lib/module-slice-proposal.mjs) and prints ONE JSON
+@@ -21,10 +24,10 @@ import { resolve } from "node:path";
+ import { argumentFindings } from "../lib/argument-findings.mjs";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { readPrdModules } from "../lib/module-dispatch-scope.mjs";
+-import { DEFAULT_MAX_SERIAL_DEPTH, MAX_SERIAL_DEPTH_LIMIT, MODULE_SLICE_PROPOSAL_SCHEMA, proposeSlicesFromModules } from "../lib/module-slice-proposal.mjs";
++import { DEFAULT_MAX_SERIAL_DEPTH, MAX_SERIAL_DEPTH_LIMIT, MODULE_SLICE_PROPOSAL_SCHEMA, SERIAL_DEPTH_DEFINITION, proposeSlicesFromModules } from "../lib/module-slice-proposal.mjs";
+ 
+ export const EXIT = Object.freeze({ OK: 0, USAGE: 2, REFUSED: 3 });
+-const USAGE = `usage: module-slice-proposal.mjs --prd <repository-relative path> [--root <dir>] [--max-serial-depth <1-${MAX_SERIAL_DEPTH_LIMIT}>]`;
++const USAGE = `usage: module-slice-proposal.mjs --prd <repository-relative path> [--root <dir>] [--max-serial-depth <1-${MAX_SERIAL_DEPTH_LIMIT}>] [--done <module id>,<module id>...]`;
+ 
+ function usage(reason) { return { exit: EXIT.USAGE, output: { ok: false, schema: MODULE_SLICE_PROPOSAL_SCHEMA, code: "MSP-USAGE", reason, usage: USAGE } }; }
+ 
+@@ -33,7 +36,7 @@ export function run(argv, cwd = process.cwd()) {
+   for (let index = 0; index < argv.length; index += 2) {
+     const name = argv[index];
+     const value = argv[index + 1];
+-    if (!["--prd", "--root", "--max-serial-depth"].includes(name)) return usage(`unknown argument ${String(name).slice(0, 40)}`);
++    if (!["--prd", "--root", "--max-serial-depth", "--done"].includes(name)) return usage(`unknown argument ${String(name).slice(0, 40)}`);
+     if (typeof value !== "string" || value.startsWith("--")) return usage(`${name} needs a value`);
+     if (Object.hasOwn(flags, name)) return usage(`${name} given twice`);
+     flags[name] = value;
+@@ -49,14 +52,15 @@ export function run(argv, cwd = process.cwd()) {
+     if (read.code === "DBG-MODULE-PLAN-UNREADABLE") return usage(`--prd: ${read.message}`);
+     return { exit: EXIT.REFUSED, output: { ok: false, schema: MODULE_SLICE_PROPOSAL_SCHEMA, code: read.code, reason: "the architecture design of the PRD is not valid; the proposal needs the approved design package", ...(typeof read.field === "string" ? { field: read.field } : {}) } };
+   }
+-  const proposal = proposeSlicesFromModules(read.modules);
++  // C75 G R-23: `--done m1,m2` names the modules already delivered; they are not counted in the serial depth, as the queue does not count a done slice.
++  const proposal = proposeSlicesFromModules(read.modules, flags["--done"] === undefined ? {} : { doneModules: flags["--done"].split(",") });
+   const chainOf = () => proposal.criticalPath.join(" -> ");
+   // C72b D1 (B6): an agent never raises the serial depth by itself. A plan deeper than the default that leans on `--max-serial-depth` above it needs a PO decision recorded for that depth; none can be read yet.
+   if (proposal.ok && proposal.serialDepth > DEFAULT_MAX_SERIAL_DEPTH && cap > DEFAULT_MAX_SERIAL_DEPTH) {
+     return { exit: EXIT.REFUSED, output: { ok: false, schema: MODULE_SLICE_PROPOSAL_SCHEMA, code: "MSP-SERIAL-DEPTH-PO-REQUIRED", reason: `the plan runs ${proposal.serialDepth} slices one after the other (${chainOf()}); a depth above ${DEFAULT_MAX_SERIAL_DEPTH} needs a PO decision recorded for that depth, and no such record exists, so --max-serial-depth ${cap} does not lift the cap`, serialDepth: proposal.serialDepth, maxSerialDepth: cap, criticalPath: proposal.criticalPath, repair: `first, bundle modules on this chain in the PRD design block (modules that write the same file are one slice); second, a real provider-before-consumer chain deeper than ${DEFAULT_MAX_SERIAL_DEPTH} is for the PO to approve: put the chain to the PO (an agent does not raise it)` } };
+   }
+   if (proposal.ok && proposal.serialDepth > cap) {
+-    return { exit: EXIT.REFUSED, output: { ok: false, schema: MODULE_SLICE_PROPOSAL_SCHEMA, code: "MSP-SERIAL-DEPTH-EXCEEDED", reason: `the plan runs ${proposal.serialDepth} slices one after the other (cap ${cap}): ${chainOf()}`, serialDepth: proposal.serialDepth, maxSerialDepth: cap, criticalPath: proposal.criticalPath, repair: `first, bundle modules on this chain in the PRD design block (modules that write the same file are one slice); second, when the chain is a real provider-before-consumer order, a depth above ${DEFAULT_MAX_SERIAL_DEPTH} is for the PO to approve (--max-serial-depth above ${DEFAULT_MAX_SERIAL_DEPTH} is refused MSP-SERIAL-DEPTH-PO-REQUIRED, not granted): put the chain to the PO` } };
++    return { exit: EXIT.REFUSED, output: { ok: false, schema: MODULE_SLICE_PROPOSAL_SCHEMA, code: "MSP-SERIAL-DEPTH-EXCEEDED", reason: `the plan runs ${proposal.serialDepth} slices one after the other (cap ${cap}): ${chainOf()}`, serialDepth: proposal.serialDepth, maxSerialDepth: cap, criticalPath: proposal.criticalPath, serialDepthDefinition: SERIAL_DEPTH_DEFINITION, repair: `first, bundle modules on this chain in the PRD design block (modules that write the same file are one slice); second, when the chain is a real provider-before-consumer order, a depth above ${DEFAULT_MAX_SERIAL_DEPTH} is for the PO to approve (--max-serial-depth above ${DEFAULT_MAX_SERIAL_DEPTH} is refused MSP-SERIAL-DEPTH-PO-REQUIRED, not granted): put the chain to the PO` } };
+   }
+   return { exit: proposal.ok ? EXIT.OK : EXIT.REFUSED, output: proposal };
+ }
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-1.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-1.mjs
+index 8a841b4dd..c15f56338 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-1.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-1.mjs
+@@ -1,8 +1,9 @@
+ // SPDX-License-Identifier: SUL-1.0
+ // Guard module "pipeline-state-c34-1" (layer 0), split out of pipeline-state.mjs; declarations moved verbatim (s2-guard-split-plan.md).
+ 
+-import { closeSync, existsSync, fchmodSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
+-import { createHmac, randomBytes } from "node:crypto";
++import { closeSync, existsSync, fchmodSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
++import { DESIGN_REVIEW_RECEIPT_MAX_BYTES, assessSubmissionDesignReview } from "../lib/design-review-receipt.mjs";
++import { createHash, createHmac, randomBytes } from "node:crypto";
+ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+ import { spawnSync } from "node:child_process";
+ import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
+@@ -271,6 +272,50 @@ export const SUBMIT_PLAN_BROWNFIELD_ARCHITECTURE_CODES = new Set([
+   "ARCHITECTURE-PLAN-SURFACE-MISSING", "ARCHITECTURE-FITNESS-NOT-READY",
+ ]);
+ 
++/**
++ * C75 G (GW-12, greenfield 070_15): the design review comes before `submit-plan`. A submitted PRD and Spec cannot be edited until cancel-submitted-plan, so a review that
++ * found a contradiction after the submission cost a cancel and six refused edits. Returns the refusal text when an epic/feature plan has no receipt of its feature over the
++ * current PRD and Spec bytes (the receipts are looked for in the feature folder, two levels deep, where the review course writes them), else null. Pure reads; a source that
++ * cannot be read is left to the checks that already name it. The text carries the repair and asks nothing of the PO.
++ */
++export function designReviewSubmitRefusal(dir, { planPath, specPath, featureId }) {
++  const digest = (path) => { try { return createHash("sha256").update(readFileSync(join(dir, path))).digest("hex"); } catch { return null; } };
++  const [prd, spec] = [digest(planPath), digest(specPath)];
++  if (prd === null || spec === null || typeof featureId !== "string") return null;
++  const found = new Map();
++  const folder = (path) => dirname(path).replaceAll("\\", "/");
++  const collect = (path, depth) => {
++    let entries = [];
++    try { entries = readdirSync(join(dir, path), { withFileTypes: true }); } catch { return; }
++    for (const entry of entries) {
++      if (found.size >= 300 || entry.name.startsWith(".")) continue;
++      const child = `${path}/${entry.name}`;
++      if (entry.isDirectory() && depth < 3) collect(child, depth + 1);
++      else if (entry.isFile() && entry.name.endsWith(".json") && !found.has(child)) {
++        try {
++          const bytes = readFileSync(join(dir, child));
++          if (bytes.length <= DESIGN_REVIEW_RECEIPT_MAX_BYTES && bytes.includes("pipeline.design-review-receipt.v1")) found.set(child, bytes);
++        } catch { /* unreadable: not a receipt */ }
++      }
++    }
++  };
++  // The feature's own folders first, then the whole specs/ tree: a feature folder moved after its review keeps its receipts at the old path (the approval observes them there).
++  for (const path of new Set([folder(planPath), folder(specPath), "specs"])) collect(path, 0);
++  const candidates = [...found].map(([path, bytes]) => ({ path, bytes }));
++  const verdict = assessSubmissionDesignReview({ featureId, prd: { sha256: prd }, spec: { sha256: spec }, candidates });
++  if (verdict.ok) return null;
++  const script = (name) => fileURLToPath(new URL(`./${name}`, import.meta.url));
++  const base = folder(planPath);
++  const round = verdict.code === "DRR-STALE" ? verdict.nextRound : 1;
++  const previous = verdict.code === "DRR-STALE" ? ` --previous ${verdict.latestPath}` : "";
++  const why = verdict.code === "DRR-STALE"
++    ? `the latest design review receipt ${verdict.latestPath} was made over a PRD or Spec that has changed since`
++    : `no design review receipt of ${featureId} exists for the current PRD and Spec`;
++  return `Error: submit-plan refused (${verdict.code === "DRR-STALE" ? "PLAN-SUBMIT-REVIEW-STALE" : "PLAN-SUBMIT-REVIEW-MISSING"}): ${why}. Run the design review before the submission: after submit-plan the PRD and Spec cannot be edited until cancel-submitted-plan, so a review that finds something afterwards costs a cancel and every refused edit. `
++    + `Agent route, no PO step (review round ${round}): node ${script("prepare-dispatch.mjs")} design-review --root ${dir} --feature ${featureId} --prd ${planPath} --spec ${specPath}${previous}; dispatch the read-only pipeline-core:readiness-reviewer with that briefing, write its report (on Claude: node ${script("design-review-receipt.mjs")} export-report --repo ${dir} --out <report>), `
++    + `then node ${script("design-review-receipt.mjs")} create --repo ${dir} --feature ${featureId} --report <report> --prd ${planPath} --spec ${specPath}${previous} --out ${base}/design-review-${round}.receipt.json; commit the receipt and run submit-plan again. Zero State mutation.`;
++}
++
+ export const NEXT_TRANSITION_KEYS = new Set(["queueHead", "blocker", "resume", "recovery", "decisionTxn", "capacity"]);
+ 
+ export const RESULT_BINDING_KEYS = new Set(["path", "preResultSha256"]);
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-14.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-14.mjs
+index 1b13c19e8..04a1bf365 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-14.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-14.mjs
+@@ -31,7 +31,7 @@ import { refusePlanAuthorityStagingPath } from "../lib/plan-authority-staging-gu
+ import { isBlank, parseExactFlags, readState, statePath } from "../lib/pipeline-state-core.mjs";
+ import { physicalRebindFile } from "../lib/pipeline-state-accepted-contract-core.mjs";
+ import { PLAN_PRESENTATION_DWP_SCHEMA, SHA256_RE, observeDesignApprovalRequest, observeMiniPlanApproval, readPhysicalScratchJson, validPlanPresentation } from "../lib/pipeline-state-plan-approval-core.mjs";
+-import { SUBMIT_PLAN_BROWNFIELD_ARCHITECTURE_CODES, psFacadeOps } from "./pipeline-state-c34-1.mjs";
++import { SUBMIT_PLAN_BROWNFIELD_ARCHITECTURE_CODES, designReviewSubmitRefusal, psFacadeOps } from "./pipeline-state-c34-1.mjs";
+ import { sameJson, stateWriteSucceeded } from "./pipeline-state-c34-2.mjs";
+ import { observeGateEstimateInputs, parseAllowedOptionalFlags, parseFlags, parseGateEstimateSetFlags, readCalibrationVerifyStatus } from "./pipeline-state-c34-4.mjs";
+ import { committedGlobalChatHumanApproval, inspectSelectedPlanProfile } from "./pipeline-state-c34-5.mjs";
+@@ -279,7 +279,10 @@ export function handleStateVerb_5(sCtx) {
+       for (const advisory of Array.isArray(submitHandoffVerdict?.advisories) ? submitHandoffVerdict.advisories : []) console.error(`Advisory (${advisory?.code}): ${String(advisory?.message ?? "").replace(/\s+/gu, " ").trim()}`);
+       // After the submission the PRD and Spec are immutable and the commit guard refuses them, so uncommitted bytes here could only leave through a cancel or reopen.
+       if (["epic", "feature"].includes(profileName)) {
+-        const uncommittedSources = uncommittedSubmissionSources(dir, authority.value.planPath, authority.value.specPath);
++        // C75 G (GW-12): the design review comes first; refused here with its repair, before any State write.
++        const reviewRefusal = designReviewSubmitRefusal(dir, { planPath: authority.value.planPath, specPath: authority.value.specPath, featureId: base.activeFeature?.id });
++        if (reviewRefusal !== null) { console.error(reviewRefusal); return 2; }
++        const uncommittedSources =uncommittedSubmissionSources(dir, authority.value.planPath, authority.value.specPath);
+         if (uncommittedSources.length > 0) {
+           console.error(`Error: submit-plan refused (PLAN-SUBMIT-UNCOMMITTED): commit these first, because a submitted PRD and Spec can no longer be committed afterwards: ${uncommittedSources.join(", ")}. Then run this command again. Zero State mutation.`);
+           return 2;
+diff --git a/plugins/pipeline-core/scripts/pipeline-state.test.mjs b/plugins/pipeline-core/scripts/pipeline-state.test.mjs
+index 89ea0b2bc..d0120213a 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state.test.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state.test.mjs
+@@ -38,7 +38,7 @@ import { fixtureAdoption } from "./architecture-adoption-test-fixture.mjs";
+ import { designWorkflowAdvisorQuestionSha256 } from "../lib/design-workflow-package.mjs";
+ import { designReadinessReportSha256 } from "../lib/design-readiness-host-evidence.mjs";
+ import { createAdvisoryAttemptTrail } from "../lib/advisory-attempt-trail.mjs";
+-import { readRuntimeNextAction } from "../lib/runtime-handover-projection.mjs";
++import { createDesignReviewReceipt } from "../lib/design-review-receipt.mjs";import { readRuntimeNextAction } from "../lib/runtime-handover-projection.mjs";
+ import { nativeContractFixtureParent, prepareApprovedItemCourseFixture } from "../lib/test-item-approved-course-fixture.mjs";
+ import { prepareAdoptionAuthority } from "../lib/architecture-adoption-authority.mjs";
+ import { inspectArchitectureEntryReadiness, summarizePlanningDecisionApplicability } from "../lib/architecture-entry-readiness.mjs";
+@@ -1261,7 +1261,24 @@ for (const [name, prepare] of [
+ // Fixture shape mirrors acknowledgeFixture() above: a state/continuity pair
+ // already bound to a plan/spec pair, deps mocking poGateAuthority/poGateProfile
+ // so no real onboarded project tree is needed.
+-function planAuthorityFixture({ featureId, planPath, specPath, advisorUnavailable = false, now = "2026-08-27T10:00:00.000Z" }) {
++// C75 G (GW-12): submit-plan of an epic/feature plan needs a design review receipt over the current PRD and Spec bytes. A fixture that
++// reaches submit-plan writes a real receipt (the library's own bytes) beside the PRD, exactly where the review course puts it.
++function writeDesignReviewReceiptFixture({ root, featureId, planPath, specPath, round = 1, previous = null, prdBytes = null, specBytes = null }) {
++  const directory = planPath.slice(0, planPath.lastIndexOf("/"));
++  const sourceOf = (path, bytes) => ({ path, sha256: sha256Hex(bytes ?? readFileSync(join(root, path))) });
++  const created = createDesignReviewReceipt({
++    featureId, previous, reviewedAt: "2026-08-27T09:00:00.000Z", reviewer: { runner: "codex", model: "gpt-6-luna" },
++    sources: { prd: sourceOf(planPath, prdBytes), spec: sourceOf(specPath, specBytes), companions: [] },
++    report: { path: `${directory}/design-review-${round}.md`, sha256: sha256Hex(Buffer.from(`report ${featureId} ${round}\n`)) },
++    openFindingIds: [],
++  });
++  assert.equal(created.ok, true, JSON.stringify(created));
++  const path = `${directory}/design-review-${round}.receipt.json`;
++  writeFileSync(join(root, path), created.bytes);
++  return { path, bytes: created.bytes };
++}
++
++function planAuthorityFixture({ featureId, planPath, specPath, advisorUnavailable = false, designReview = true, now = "2026-08-27T10:00:00.000Z" }) {
+   const root = mktempProjectDir();
+   mkdirSync(join(root, "project"), { recursive: true });
+   mkdirSync(join(root, planPath, ".."), { recursive: true });
+@@ -1272,6 +1289,7 @@ function planAuthorityFixture({ featureId, planPath, specPath, advisorUnavailabl
+   const planSha256 = sha256Hex(planBytes);
+   writeFileSync(join(root, specPath), specBytes);
+   writeFileSync(join(root, planPath), planBytes);
++  if (designReview) writeDesignReviewReceiptFixture({ root, featureId, planPath, specPath, prdBytes: planBytes, specBytes });
+   const sourceFiles = {
+     input: [`${planPath.slice(0, planPath.lastIndexOf("/"))}/design-input.md`, Buffer.from(`Original request for ${featureId}.\n`, "utf8")],
+     prd: [planPath, planBytes],
+@@ -1423,6 +1441,60 @@ function assertPresentRetired(root, deps) {
+   assert.equal(readFileSync(statePath(root), "utf8"), before, "a retired-route refusal must not mutate state");
+ }
+ 
++// C75 G (GW-12; greenfield 070_15; AC-264 is the closest accepted criterion, PRD and Spec unchanged): submit-plan of an epic or feature plan refuses while no design review
++// receipt exists for the current PRD and Spec bytes, names the review command as the repair and the reason (a PRD or Spec edit after the submission is refused until
++// cancel-submitted-plan), writes nothing and asks the PO for nothing. A mini plan has no design review. A stale receipt names the next round; after the last policy round the
++// PO signs the open state knowingly, so the refusal never becomes a dead end.
++{
++  const featureId = "c75-g-review-first";
++  const planPath = `specs/${featureId}/prd_${featureId}.md`;
++  const specPath = `specs/${featureId}/spec.md`;
++  const submit = (fixture, profile = "feature") => capturedStderr(() => run(["submit-plan", "--by", "coordinator", "--profile", profile], fixture.deps));
++  const bare = (id = featureId) => planAuthorityFixture({ featureId: id, planPath: `specs/${id}/prd_${id}.md`, specPath: `specs/${id}/spec.md`, designReview: false });
++  for (const profile of ["feature", "epic"]) {
++    const none = bare(`${featureId}-${profile}`);
++    const before = readFileSync(statePath(none.root), "utf8");
++    const refused = submit(none, profile);
++    const text = refused.lines.join("\n");
++    assert.equal(refused.result, 2, `${profile}: ${text}`);
++    assert.ok(text.includes("PLAN-SUBMIT-REVIEW-MISSING"), `${profile}: the refusal is typed: ${text}`);
++    assert.ok(text.includes("prepare-dispatch.mjs") && text.includes("design-review") && text.includes("design-review-receipt.mjs"), `${profile}: it names the review command: ${text}`);
++    assert.ok(text.includes("cancel-submitted-plan"), `${profile}: it says why the order matters: ${text}`);
++    assert.ok(!/ask the PO|PO decision|PO approval/u.test(text), `${profile}: it asks the PO for nothing: ${text}`);
++    assert.equal(readFileSync(statePath(none.root), "utf8"), before, `${profile}: the refusal writes nothing`);
++  }
++  // A receipt over the current bytes admits the submission; the same plan as a mini needs none.
++  const reviewed = planAuthorityFixture({ featureId, planPath, specPath });
++  assert.equal(submit(reviewed).result, 0, "a current receipt admits submit-plan");
++  assert.equal(submit(bare(`${featureId}-mini`), "mini").result, 0, "a mini plan has no design review");
++  // A receipt that belongs to another feature is not this feature's review.
++  const other = bare(`${featureId}-other`);
++  const foreign = writeDesignReviewReceiptFixture({ root: other.root, featureId: "some-other-feature", planPath: other.planPath, specPath: other.specPath });
++  assert.ok(foreign.path.length > 0);
++  const foreignRefusal = submit(other);
++  assert.equal(foreignRefusal.result, 2, foreignRefusal.lines.join("\n"));
++  assert.ok(foreignRefusal.lines.join("\n").includes("PLAN-SUBMIT-REVIEW-MISSING"), "another feature's receipt does not count");
++  // A receipt over other bytes is stale: the next round is named with --previous, nothing is written.
++  const stale = bare(`${featureId}-stale`);
++  const first = writeDesignReviewReceiptFixture({ root: stale.root, featureId: `${featureId}-stale`, planPath: stale.planPath, specPath: stale.specPath, prdBytes: Buffer.from("an earlier PRD\n") });
++  const staleBefore = readFileSync(statePath(stale.root), "utf8");
++  const staleRefusal = submit(stale);
++  const staleText = staleRefusal.lines.join("\n");
++  assert.equal(staleRefusal.result, 2, staleText);
++  assert.ok(staleText.includes("PLAN-SUBMIT-REVIEW-STALE") && staleText.includes(first.path) && staleText.includes("--previous") && staleText.includes("round 2"), `a stale receipt names the next round: ${staleText}`);
++  assert.equal(readFileSync(statePath(stale.root), "utf8"), staleBefore, "the stale refusal writes nothing");
++  // A new round over the current bytes admits it.
++  writeDesignReviewReceiptFixture({ root: stale.root, featureId: `${featureId}-stale`, planPath: stale.planPath, specPath: stale.specPath, round: 2, previous: first });
++  assert.equal(submit(stale).result, 0, "a delta round over the current bytes admits submit-plan");
++  // After the last policy round nothing more can be reviewed, so the open state is not a dead end.
++  const capped = bare(`${featureId}-capped`);
++  let previous = null;
++  for (const round of [1, 2, 3]) {
++    previous = writeDesignReviewReceiptFixture({ root: capped.root, featureId: `${featureId}-capped`, planPath: capped.planPath, specPath: capped.specPath, round, previous, prdBytes: Buffer.from(`PRD of round ${round}\n`) });
++  }
++  assert.equal(submit(capped).result, 0, "a stale chain at the last policy round is signed knowingly, never a dead end");
++}
++
+ // C30F-G3B (AC-108, PO 2026-11-16): the plan gate before the signature (present-plan) refuses a missing required scanner in a standard project
+ // (no stakes stated) that has not opted the security gate out, names the repair, and writes nothing; a recorded deferral or exception answers it.
+ {
+@@ -1992,6 +2064,7 @@ for (const scenario of ["missing-head", "malformed-criterion", "missing-source",
+     "Notes: reviewed and ready.",
+   ].join("\n"));
+   writeFileSync(join(root, specPath), "# spec\n");
++  writeDesignReviewReceiptFixture({ root, featureId, planPath, specPath }); // C75 G: the review of the revised bytes
+   // This test authors a new draft after constructing its isolated authority
+   // fixture. Bind that fixture to the actual revised bytes before submission;
+   // a stale digest must remain refused by the production draft validator.
+diff --git a/plugins/pipeline-core/scripts/slice-queue.mjs b/plugins/pipeline-core/scripts/slice-queue.mjs
+index 19f167008..17c69077b 100644
+--- a/plugins/pipeline-core/scripts/slice-queue.mjs
++++ b/plugins/pipeline-core/scripts/slice-queue.mjs
+@@ -58,7 +58,7 @@ import { resolveModelRoleHostSessionIdentity } from "../lib/model-role-host-iden
+ import { sessionAuthorityRepairCommand } from "./session-authority-repair.mjs";
+ import { retireDispatchMember } from "../lib/routine-repair.mjs";
+ import { appendEvent, FANOUT_FINISH_HOWS, FanoutLedgerError, liveSlices, readEvents } from "../lib/fanout-ledger.mjs";
+-import { CANCEL_CLASS_HELP, CANCEL_CLASSES, checkCancelClass, COMMIT_MODES, DEFAULT_MAX_SERIAL_DEPTH, loadSliceQueue, LOAD_CLASSES, MAX_SERIAL_DEPTH_LIMIT, readyAndLive, scopesOverlap, SLICE_QUEUE_MAX_BYTES, SLICE_QUEUE_SCHEMA, SLICE_TIERS, sliceSerialDepth, UNCLASSIFIED_CANCEL, validateSliceQueue } from "../lib/slice-queue.mjs";
++import { CANCEL_CLASS_HELP, CANCEL_CLASSES, checkCancelClass, COMMIT_MODES, DEFAULT_MAX_SERIAL_DEPTH, loadSliceQueue, LOAD_CLASSES, MAX_SERIAL_DEPTH_LIMIT, readyAndLive, scopesOverlap, SERIAL_DEPTH_DEFINITION, SLICE_QUEUE_MAX_BYTES, SLICE_QUEUE_SCHEMA, SLICE_TIERS, sliceSerialDepth, UNCLASSIFIED_CANCEL, validateSliceQueue } from "../lib/slice-queue.mjs";
+ import { PARALLEL_DISPATCH_BLOCKED_CODES, PARALLEL_DISPATCH_INPUT_SCHEMA, planParallelDispatch } from "../lib/parallel-dispatch-planner.mjs";
+ import { verticalSliceWaveGate } from "./dispatch-briefing.mjs";
+ 
+@@ -586,7 +586,7 @@ function verbAdd({ flags }) {
+     const { depth, criticalPath } = sliceSerialDepth(unfinished(validation.queue.slices));
+     if (depth <= cap || depth <= depthBefore) return;
+     throw new CliError("SQ-SERIAL-DEPTH", EXIT.INVALID, `adding ${id} makes the queue run ${depth} slices one after the other (cap ${cap}): ${criticalPath.join(" -> ")}; nothing was written`, {
+-      serialDepth: depth, maxSerialDepth: cap, criticalPath,
++      serialDepth: depth, maxSerialDepth: cap, criticalPath, serialDepthDefinition: SERIAL_DEPTH_DEFINITION,
+       repair: `first bundle the slices of this chain that write the same file into one slice (one add with the union of their write scopes); when the chain is a real provider-before-consumer order, a depth above ${DEFAULT_MAX_SERIAL_DEPTH} is for the PO to approve (an agent's --max-serial-depth above ${DEFAULT_MAX_SERIAL_DEPTH} is refused SQ-SERIAL-DEPTH-PO-REQUIRED, never granted): put the chain to the PO`,
+     });
+   });
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/design-course.md b/plugins/pipeline-core/skills/pipeline-start/references/design-course.md
+index 2eb4f4f48..35a3cf9b7 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/design-course.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/design-course.md
+@@ -138,7 +138,8 @@ was needed; capability evidence is not an Advisor answer.
+    **The course is complete after a pass (C66-DR, PO 2026-11-25).** When a round's
+    receipt says `pass`, do not dispatch another reviewer: a further round over the
+    same PRD, Spec and companions is refused (`DRR-COURSE-COMPLETE`, from `create` and
+-   from `prepare-dispatch.mjs design-review`), and the next step is `submit-plan`,
++   from `prepare-dispatch.mjs design-review`), and the next step is `submit-plan`
++   (which refuses `PLAN-SUBMIT-REVIEW-MISSING` until a receipt over the current PRD and Spec exists, C75 G GW-12),
+    then `present-plan` with every receipt so far, initial first. Only a change to
+    the PRD, the Spec or a bound companion since the pass (an answer written into
+    one of them counts; a separate answers file next to the Spec does not) keeps a
+@@ -225,6 +226,11 @@ was needed; capability evidence is not an Advisor answer.
+    them into one slice. Before the first dispatch read `serialDepth` from
+    `module-slice-proposal.mjs` or `slice-queue.mjs wave`: the cap is 3, and a
+    real provider-before-consumer order raises it with `--max-serial-depth <n>`.
++   Cut an early shell (C75 G, R-19): a thin shell plus one module (reload, one error
++   state) right after the foundation, with its own automatic acceptance test and no
++   own PO gate; `module-slice-proposal.mjs` prints `earlyShell` and a late shell is a
++   notice, never a refusal. The queue and the proposal count serial depth by one
++   definition (`serialDepthDefinition`: slices not done or cancelled).
+    Architecture Decision Records (ADRs) in draft: before `submit-plan`, author
+    a numbered ADR via `node <plugin-root>/scripts/create-adr.mjs --root <root>
+    --slug <slug> --title "<title>"` (or `--from-design` after declaring the
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md b/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
+index 0908342a9..d105b9895 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
+@@ -41,6 +41,9 @@ That paragraph is the chat mode. In signature mode (default unless `gates.human_
+    `bind-adr-proposals.mjs --root <root> --feature <id> --carrier <design.md> --selection <po-selection.json> --draft <slug>` binds it into the carrier and prints every companion path the receipt must carry. Run both before the receipt.
+ 3. `pipeline-state.mjs submit-plan --by <name> --profile <epic|feature|mini>` (agent). A blocked planning fitness names its blocking classes; a class 9
+    (profile drift) block is a repository state and names the adoption renewal.
++   **The design review (step 2) comes before this step (C75 G, GW-12):** for an `epic` or `feature`, `submit-plan` refuses `PLAN-SUBMIT-REVIEW-MISSING` while no
++   receipt of the feature exists over the current PRD and Spec, and `PLAN-SUBMIT-REVIEW-STALE` (naming the next round and `--previous`) while only older receipts
++   exist; after the last policy round it admits the plan. The repair is the review command, an agent step; a PRD or Spec edit after `submit-plan` is refused until `cancel-submitted-plan`.
+    **PRD release scope (every profile but `mini`, EL-19): the design package is an unsealed DRAFT** (`inspect` -> `sealSituation.situation` is `draft`); onboarding
+    binds no digest, so the PRD and the Spec stay editable until the approval. Review it, then step 3b. A `mini` package binds the digests as before.
+ 3b. `pipeline-state.mjs prepare-seal [--review-receipt <repo-relative-json>]` (agent, draft packages only; after step 3 and again after any edit of the PRD, the Spec or
+@@ -82,6 +85,10 @@ That paragraph is the chat mode. In signature mode (default unless `gates.human_
+    `module-slice-proposal.mjs --prd <plan path>` prints that cut read-only: the waves, `serialDepth` and `criticalPath`, the modules it bundles into one slice
+    because their owned paths overlap, and the `slice-queue.mjs add` arguments; it writes no queue. Slices that write the same file are one slice. Read `serialDepth`
+    here or from `slice-queue.mjs wave` before the first dispatch; the cap is 3, raised for a real provider-before-consumer order with `--max-serial-depth <n>`.
++   One definition on both sides (C75 G, R-23): the queue and the proposal count the longest `dependsOn` chain over the slices that are not done or cancelled
++   (`serialDepthDefinition`); after a slice is delivered, `module-slice-proposal.mjs --done <module ids>` leaves it out the same way.
++   An early shell (C75 G, R-19; no own PO gate): the plan should reach a thin end-to-end path (a shell plus one module, reload, one error state, its own automatic
++   acceptance test) right after the foundation. The proposal prints `earlyShell`; `ok: false` names the shell slice and the slices before it as a notice with its repair, never a refusal.
+    `dispatch-briefing.mjs build` and `probe` enforce it: a package that names `module` and `modulePlan` (the PRD with the design) takes its write scope from
+    the module (the exact files its owned paths hold now, warning `DBG-MODULE-SCOPE-DERIVED`), is refused with `DBG-MODULE-SCOPE-CROSSES` when a declared path
+    reaches another module, and with `DBG-MODULE-NOT-RUNNABLE` while a module it depends on has no accepted result.

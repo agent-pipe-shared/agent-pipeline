@@ -193,6 +193,12 @@ export const KERNEL_PATHS_A = Object.freeze([
   "plugins/pipeline-core/lib/dispatch-record-write-core.mjs",
   "plugins/pipeline-core/lib/dispatch-authorship-verify-core.mjs",
   "plugins/pipeline-core/lib/po-human-approval-core.mjs",
+  // C75 R (GMWKC01, AC-264): the usage-ledger chain that the kernel file lib/dispatch-record-write-core.mjs has loaded statically since C75 C
+  // (line 12: `observedModelsOfStepRecords` from ./usage-ledger-core.mjs, used by observedModelOfConversation to re-derive an attested model from the child's own transcript).
+  "plugins/pipeline-core/lib/usage-ledger-core.mjs",
+  "plugins/pipeline-core/lib/runner-usage-v1.mjs",
+  "plugins/pipeline-core/lib/route-receipt.mjs",
+  "plugins/pipeline-core/lib/routing-projection.mjs",
   // Candidate 33 (L3-pub group 2): the code of the kernel-listed hook installers, settings merge, bootstrap authority, sandbox select, app-server health,
   // repository-mode promotion, private-identifier check, continuity status, session-power controller, spec retention, rigor floor, interruption report and
   // gitleaks adapter scripts, now imported from lib (the scripts keep every export and their CLI).

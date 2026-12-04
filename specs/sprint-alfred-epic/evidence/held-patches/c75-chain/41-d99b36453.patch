@@ -1,0 +1,164 @@
+diff --git a/plugins/pipeline-core/hooks/guard-devplan.test.mjs b/plugins/pipeline-core/hooks/guard-devplan.test.mjs
+index 11159ec43f7d5cd963b5604ead632f49a3af50bc..8f529d2cf2066ec6e1c8f8033e0b5ae7d22cfe5e 100644
+--- a/plugins/pipeline-core/hooks/guard-devplan.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-devplan.test.mjs
+@@ -1374,6 +1374,54 @@ console.log("PASS  private Advisor transaction and exact final-approval matrix i
+   }
+ }
+ 
++// ---- C75 V (greenfield 070_15, R-6 rest; AC-264 is the closest existing accepted criterion): the design lane admits the read-only forms the design course prints ----
++// #460: `module-slice-proposal.mjs --prd <PRD> --root <root>` was refused as an opaque script run between plan approval and `set-phase implementation`. The script writes nothing; the lane admits exactly
++// `--prd <repo-relative .md> [--root <this root>] [--max-serial-depth <1..16>] [--done <module ids>]`, each at most once, any order (the same closed-spec shape as the boundary check of C75 E2), in the draft AND in
++// the approved lifecycle. The boundary check is pinned in both lifecycles too. Every near miss keeps the full refusal, and the admitted forms show no refusal at all (no GUARD-DEVPLAN text, exit 0).
++for (const [lifecycle, state] of [["draft", UNAPPROVED_STATE], ["approved", APPROVED_STATE]]) {
++  const dir = freshDir(`c75v-${lifecycle}`);
++  writeManifest(dir, MANIFEST_BLOCKING);
++  writeState(dir, state);
++  mkdirSync(join(dir, "specs", "feature"), { recursive: true });
++  writeFileSync(join(dir, "specs", "feature", "prd.md"), "# prd\n");
++  const scriptsDir = fileURLToPath(new URL("../scripts/", import.meta.url));
++  const run = (script, args) => [process.execPath, join(scriptsDir, script), ...args].map((value) => JSON.stringify(value)).join(" ");
++  const prd = "specs/feature/prd.md";
++  const ready = { projectDir: dir, requireProjectOnboardingReadyFn: () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }) };
++  const printedBy = (command) => evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command } }, ready);
++  const label = (args) => args.join(" ").replaceAll(dir, "<root>");
++  const verifyV = (id, ok, detail) => {
++    if (checkFilter !== "" && !id.includes(checkFilter)) return;
++    if (ok) { pass++; console.log(`PASS  ${id}`); } else { failures.push(`${id}: ${detail}`); console.log(`FAIL  ${id}`); }
++  };
++  const admitted = (script, args, what) => {
++    const command = run(script, args);
++    const hit = devPlanShellRefusalHit(command, dir);
++    const printed = printedBy(command);
++    verifyV(`C75-V ${lifecycle} lifecycle admits ${what} (${label(args)})`, hit === null && printed.exitCode === ALLOW && !String(printed.stderr).includes("GUARD-DEVPLAN"), `${JSON.stringify(hit)?.slice(0, 200)} / exit ${printed.exitCode}: ${String(printed.stderr).slice(0, 160)}`);
++  };
++  const refused = (script, args, what) => {
++    const command = run(script, args);
++    const hit = devPlanShellRefusalHit(command, dir);
++    const printed = printedBy(command);
++    verifyV(`C75-V ${lifecycle} lifecycle still refuses ${what} (${label(args)})`, hit?.verdict === "block" && printed.exitCode === BLOCK && String(printed.stderr).includes("GUARD-DEVPLAN-SHELL"), `${JSON.stringify(hit)?.slice(0, 200)} / exit ${printed.exitCode}`);
++  };
++  for (const args of [["--prd", prd, "--root", dir], ["--root", dir, "--prd", prd], ["--prd", prd, "--root", dir, "--max-serial-depth", "4"], ["--prd", prd, "--max-serial-depth", "16", "--root", dir],
++    ["--prd", prd, "--done", "shell,m-core2"], ["--prd", prd, "--root", dir, "--max-serial-depth", "3", "--done", "core"], ["--prd", prd], ["--prd", prd, "--max-serial-depth", "2"]]) {
++    admitted("module-slice-proposal.mjs", args, "the read-only slice proposal");
++  }
++  for (const args of [["--prd", prd, "--root", join(dir, "foreign")], ["--prd", prd, "--root", "."], ["--prd", prd, "--root", "specs"], ["--prd", prd, "--root", `${dir}/`], ["--prd", join(dir, prd)], ["--prd", "../outside.md"],
++    ["--prd", "specs/../specs/feature/prd.md"], ["--prd", "specs/feature/prd.txt"], ["--prd", prd, "--prd", prd], ["--prd", prd, "--root", dir, "--root", dir], ["--prd", prd, "--out", "scratch/x.json"],
++    ["--prd", prd, "--write", "x"], ["--prd", prd, "--max-serial-depth", "17"], ["--prd", prd, "--max-serial-depth", "0"], ["--prd", prd, "--max-serial-depth", "4", "--max-serial-depth", "4"], ["--root", dir],
++    ["--prd", prd, "--root", dir, "extra"], ["--prd"], ["--prd", prd, "--root"], ["--prd", prd, "--done", ""], ["--prd", prd, "--done", "Upper"], ["--prd", prd, "--done", "a,,b"], ["--prd", prd, "--done", "a b"],
++    ["--prd", prd, "--done", "a", "--done", "b"], []]) {
++    refused("module-slice-proposal.mjs", args, "the slice proposal spelling");
++  }
++  // The boundary check admission of C75 E2 holds in this lifecycle too (a pin: it was proven for the draft phase only).
++  for (const args of [["--root", dir, "--preview-prd", prd], ["--preview-prd", prd, "--json"], ["--root", dir, "--json"]]) admitted("architecture-boundary-check.mjs", args, "the read-only boundary check");
++  for (const args of [["--root", dir, "--write-policy"], ["--root", dir, "--record-contract-bypass-baseline"], ["--root", join(dir, "foreign"), "--preview-prd", prd]]) refused("architecture-boundary-check.mjs", args, "the boundary check spelling");
++}
++
+ // ---- C71-G (ADR-0119 addendum 2026-11-29, AC-264): the admitted `node scratch/<name>.mjs` is read before it runs and refused when it writes outside scratch/ ----
+ // Measured shape (Windows greenfield 070_12, W1): a scratch script that appends to a product file while no feature was active was admitted.
+ {
+diff --git a/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs b/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
+index 99e9f2e60c56964bb462dbe7c3bf02ddc68697f5..985b59fb6c98bc04b0190b253f0dcd5d7099e496 100644
+--- a/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
++++ b/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
+@@ -124,8 +124,8 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
+     if (artifactPublication !== null) targets.push({
+       candidate: artifactPublication.outputPath, lane: "bound-artifact-publication",
+     });
+-    // C75 E2 (R-6): the read-only forms of the boundary check the design course prints (`--preview-prd`, the plain check) run in the design phase.
+-    const boundaryCheckRead = invocation !== null && isBoundaryCheckReadOnlyRun(invocation, root, dependencies);
++    // C75 E2 (R-6): the read-only forms of the boundary check the design course prints (`--preview-prd`, the plain check) run in the design phase; C75 V adds the read-only slice proposal.
++    const boundaryCheckRead = invocation !== null && isReadOnlyDesignScriptRun(invocation, root, dependencies);
+     const ownedVerification = toolName === "Bash"
+       && (isSourceOwnedContinuityVerificationCommand(command, root, dependencies)
+         || isSourceOwnedOwningVerificationControllerCommand(command, root, dependencies));
+@@ -269,15 +269,28 @@ function pipelineScriptName(word) {
+ // C75 E2 (R-6, greenfield 070_15): `architecture-boundary-check.mjs` is read-only except for its two writers (`--write-policy`, `--record-contract-bypass-baseline`). The design course and happy-path.md
+ // print `--preview-prd <repo-relative PRD>` (before the PO signs the design) and the plain check; they ran into the opaque-script refusal. Exactly the script of THIS plugin and exactly
+ // `[--root <this root>] [--json] [--preview-prd <repo-relative .md>]`, each at most once, any order: no other flag (the writers stay refused), no other root, no absolute or `..` PRD path.
++// C75 V (R-6 rest, #460): `module-slice-proposal.mjs` writes nothing either (it prints the slice proposal), and the agent runs it between plan approval and `set-phase implementation` with the `--root <root>` the
++// course prints. Same closed shape: the script of THIS plugin, `--prd <repo-relative .md>` once (required), and at most once each `--root <this root>`, `--max-serial-depth <1..16>`, `--done <module ids>`
++// (the printed read-only forms of happy-path.md), any order. The `--root` must be this root exactly (the project-relative spelling `.` stays refused, as the W8 pin says); no other flag exists on the script.
+ const PLUGIN_SCRIPTS_DIR = join(PLUGIN_ROOT, "scripts");
+ const BOUNDARY_PRD_PATH = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\.md$/u;
+-function isBoundaryCheckReadOnlyRun(invocation, root, options = {}) {
++const SLICE_MODULE_ID_LIST = /^[a-z][a-z0-9-]*(?:,[a-z][a-z0-9-]*)*$/u;
++const isRepoRelativeMarkdown = (value) => BOUNDARY_PRD_PATH.test(value ?? "") && !value.split("/").includes("..");
++function isReadOnlyDesignScriptRun(invocation, root, options = {}) {
+   const name = relativeUnderRoot(invocation.script, PLUGIN_SCRIPTS_DIR, { platform: options.platform ?? process.platform, lstatFn: options.lstatFn });
+-  if (name !== "architecture-boundary-check.mjs") return false;
+-  return matchFlagSpec(invocation.args, {
+-    optional: { "--json": true },
+-    optionalValue: { "--root": (value) => value === root, "--preview-prd": (value) => BOUNDARY_PRD_PATH.test(value ?? "") && !value.split("/").includes("..") },
+-  });
++  if (name === "architecture-boundary-check.mjs") {
++    return matchFlagSpec(invocation.args, {
++      optional: { "--json": true },
++      optionalValue: { "--root": (value) => value === root, "--preview-prd": isRepoRelativeMarkdown },
++    });
++  }
++  if (name === "module-slice-proposal.mjs") {
++    return matchFlagSpec(invocation.args, {
++      requiredValue: { "--prd": isRepoRelativeMarkdown },
++      optionalValue: { "--root": (value) => value === root, "--max-serial-depth": (value) => /^(?:[1-9]|1[0-6])$/u.test(value ?? ""), "--done": (value) => SLICE_MODULE_ID_LIST.test(value ?? "") },
++    });
++  }
++  return false;
+ }
+ 
+ // C75 E2 (GW-11, greenfield 070_15): a Pipeline script run in a spelling that is not one of the closed shapes this gate admits (a doubled-backslash Windows path, `inspect --root <dir>`, flags `approve-plan` does not take) was
+diff --git a/plugins/pipeline-core/lib/verify-command-preflight.mjs b/plugins/pipeline-core/lib/verify-command-preflight.mjs
+index 6fca367b3af412652aa6132f6a48f7916fcc1293..b705a999eded8e6837e80673ad151c4ae01585e5 100644
+--- a/plugins/pipeline-core/lib/verify-command-preflight.mjs
++++ b/plugins/pipeline-core/lib/verify-command-preflight.mjs
+@@ -66,8 +66,12 @@ function nodeTestDirectory(tokens, dir) {
+   return null;
+ }
+ 
+-const workingSpelling = (rawDirectory) => `node --test "${rawDirectory.replace(/[/\\]+$/u, "")}/**/*.test.mjs"`;
+-const directoryRefusal = (command, rawDirectory) => `Error: --verify-command "${command}" passes a directory to \`node --test\`, which fails on Node 24 ("Cannot find module"). Use a glob or explicit test files instead, e.g. \`${workingSpelling(rawDirectory)}\`.`;
++// C75 V (R-10 rest): the proposal names the plain glob and the same glob with a per-test timeout (the spelling lib/dispatch-briefing-build.mjs proposes for a briefed check), so one hanging test fails fast with its own name.
++const workingSpelling = (rawDirectory) => {
++  const glob = `"${rawDirectory.replace(/[/\\]+$/u, "")}/**/*.test.mjs"`;
++  return `\`node --test ${glob}\`; give the run a per-test timeout so one hanging test fails fast with its own name: \`node --test --test-timeout=120000 ${glob}\``;
++};
++const directoryRefusal = (command, rawDirectory) => `Error: --verify-command "${command}" passes a directory to \`node --test\`, which fails on Node 24 ("Cannot find module"). Use a glob or explicit test files instead, e.g. ${workingSpelling(rawDirectory)}.`;
+ 
+ /** The package.json script a `npm test` / `npm run <name>` style command runs, as `{ name, script }`, or null. */
+ function packageScriptOf(tokens, dir) {
+@@ -109,7 +113,7 @@ export function verifyCommandConfigurationProblem(command, dir) {
+   if (packageScript !== null) {
+     const scriptDirectory = nodeTestDirectory(words(packageScript.script), dir);
+     if (scriptDirectory !== null) {
+-      return `Error: --verify-command "${command}" runs the package.json script "${packageScript.name}" (\`${packageScript.script}\`), which passes a directory to \`node --test\` and fails on Node 24 ("Cannot find module"). Change that script to a glob or explicit test files, e.g. \`${workingSpelling(scriptDirectory)}\`.`;
++      return `Error: --verify-command "${command}" runs the package.json script "${packageScript.name}" (\`${packageScript.script}\`), which passes a directory to \`node --test\` and fails on Node 24 ("Cannot find module"). Change that script to a glob or explicit test files, e.g. ${workingSpelling(scriptDirectory)}.`;
+     }
+   }
+   return null;
+diff --git a/plugins/pipeline-core/lib/verify-command-preflight.test.mjs b/plugins/pipeline-core/lib/verify-command-preflight.test.mjs
+index f9e6cc013fe74de0683cb4ed7530c76582514ffc..320b602824594b75e6675a05f228fd4d5a79c7a2 100644
+--- a/plugins/pipeline-core/lib/verify-command-preflight.test.mjs
++++ b/plugins/pipeline-core/lib/verify-command-preflight.test.mjs
+@@ -30,10 +30,11 @@ const snapshot = (root) => JSON.stringify(readdirSync(root, { recursive: true })
+   try { return [name, readFileSync(join(root, name), "utf8")]; } catch { return [name, null]; }
+ }));
+ 
+-test("VCP-01 the existing single-directory refusal is unchanged byte for byte, and files and globs still pass", () => {
++test("VCP-01 the single-directory refusal keeps its text and names the per-test timeout spelling (C75 V, R-10), and files and globs still pass", () => {
+   const root = fixture();
+   try {
+-    const expected = (command, dir) => `Error: --verify-command "${command}" passes a directory to \`node --test\`, which fails on Node 24 ("Cannot find module"). Use a glob or explicit test files instead, e.g. \`node --test "${dir}/**/*.test.mjs"\`.`;
++    // Restated under QG-04 (C75 V, R-10 rest): the first half is the unchanged text; the proposal now also names the same glob with `--test-timeout=120000`, so one hanging test fails fast with its own name.
++    const expected = (command, dir) => `Error: --verify-command "${command}" passes a directory to \`node --test\`, which fails on Node 24 ("Cannot find module"). Use a glob or explicit test files instead, e.g. \`node --test "${dir}/**/*.test.mjs"\`; give the run a per-test timeout so one hanging test fails fast with its own name: \`node --test --test-timeout=120000 "${dir}/**/*.test.mjs"\`.`;
+     assert.equal(verifyCommandConfigurationProblem("node --test tests/", root), expected("node --test tests/", "tests"));
+     assert.equal(verifyCommandConfigurationProblem("node --test tests", root), expected("node --test tests", "tests"));
+     assert.equal(verifyCommandConfigurationProblem('node --test "tests"', root), expected('node --test "tests"', "tests"));
+@@ -89,6 +90,8 @@ for (const [id, command, scripts, name] of [
+       assert.ok(problem.includes(`package.json script "${name}"`), problem);
+       assert.ok(problem.includes(`\`${scripts[name]}\``), problem);
+       assert.ok(problem.includes('node --test "tests/**/*.test.mjs"'), problem);
++      // Restated under QG-04 (C75 V, R-10 rest): the proposal of the script repair names the per-test timeout spelling next to the plain glob.
++      assert.ok(problem.includes('node --test --test-timeout=120000 "tests/**/*.test.mjs"'), problem);
+       assert.ok(problem.includes("Node 24"), problem);
+     } finally { rmSync(root, { recursive: true, force: true }); }
+   });

@@ -61,6 +61,7 @@ function observe(methodDispatchHandle,root){
   for(const ref of value.evidenceRefs)boundRead(root,ref);
   const diagnostic=parseStrictJson(boundRead(root,value.diagnosticRef).bytes);
   const diagnosticObservation=validateCriticDiagnostic(diagnostic,{root,candidate:value.reviewCandidate,spec:attempt.specRef});
+  // C75 O2: `fullVerify.status === 'not-run'` says the full Verify was NOT run for this diagnostic: only the targeted syntax check ran (its own exit code is the one result here), and the record carries no full-Verify result; the separate full-Verify proof stays pending ('full-verify').
   if(!equal(terminal.outcome,{kind:'diagnostic-captured',exitCode:diagnostic.targeted.exitCode})||diagnostic.fullVerify.status!=='not-run'||diagnostic.targeted.label!=='controlled-method-syntax'||!diagnostic.pending.includes('independent-critic')||!diagnostic.pending.includes('full-verify'))fail('CMO-DIAGNOSTIC');
   const course=readCriticCourseAdmission({repoRoot:root,featureId:value.featureId,baseCommit:value.reviewBaseCommit,candidateCommit:value.reviewCandidate.commit,registrationCommit:value.registrationCommit,requestedMode:'full',acceptedReference:preparation.acceptedRef,criterionLocator:null,deltaRequestPath:null});
   if(course.decision?.status!=='admitted'||course.decision.mode!=='full')fail('CMO-COURSE-UNAVAILABLE');

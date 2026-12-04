@@ -1,0 +1,41 @@
+{
+  "id": "C75-K-SECURITY-TRIAGE-TAKES-ONE-REASON-PER-FINDING-IN-ONE-CALL",
+  "wave": "c75",
+  "slug": "k-security-triage-takes-one-reason-per-finding-in-one-call",
+  "title": "C75 K (R-13): security triage records a list of findings in one call with one reason per finding, as the same single receipts",
+  "goal": "Report item R-13 (specs/sprint-alfred-epic/plans/c75/intake.md, section I row R-13 and the paragraph 'PO tiles 2026-12-02 on section I'): an Antigravity greenfield needed seven separate triage calls for seven identical safe `innerHTML` sinks. Since C73 S5a `security-scan.mjs --record-triage <id> [<id> ...] --decision ... --reason ...` takes several ids with ONE shared decision and reason (lib/security-triage-receipt.mjs `recordTriageReceipts`). PO decision: one call over a list, ONE REASON PER FINDING, the same single receipts (one row per finding, same schema, same lifetime, same checks, one atomic write; one bad id or reason refuses the whole batch and names it). Add a form that carries a per-finding reason (for example `--record-triage-file <repo-relative json under scratch/>` holding `[{\"id\":\"sf-...\",\"decision\":\"...\",\"reason\":\"...\"}]`, or a repeated `--triage <id>=<reason>`; choose the form the closed shell grammar admits without quoting traps and state the choice in the notes). Make it discoverable: the pending-triage lines the scan prints (`Security triage pending: ...`, scripts/security-scan.mjs around line 829) name the batch form when more than one finding is pending. If the guard's command catalogue must learn the new flag, do not edit lib/guard/* (another dispatch owns it): name the exact catalogue line and the form to admit in the notes.\n\nRED first.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-k",
+  "base": "d9aedebd5dd6cf8800ae38da78363a1fc8ffd8da",
+  "agentType": "goldfish-implementor",
+  "modelWhy": "implementor tier: one clearly briefed CLI form over an existing batch writer",
+  "write": [
+    "plugins/pipeline-core/lib/security-triage-receipt.mjs",
+    "plugins/pipeline-core/lib/security-triage-receipt.test.mjs",
+    "plugins/pipeline-core/scripts/security-scan.mjs",
+    "plugins/pipeline-core/scripts/security-scan.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c75/intake.md (read only: row R-13 and the paragraph 'PO tiles 2026-12-02 on section I')"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip, which already carries the GW-17 change to security-scan.mjs (package-source applicability).",
+    "Other dispatches run at the same time in their own clones with disjoint write scopes; lib/guard/* and hooks/* belong to them.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> <file> --private-tmp --private-home`, one suite at a time.",
+    "Every production file stays at or below 1000 lines (security-scan.mjs is close to the bound: measure it).",
+    "A suite whose case list grows needs its case-completion row; prefer adding assertions to existing cases, and report any new case id in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-k plugins/pipeline-core/lib/security-triage-receipt.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-k plugins/pipeline-core/scripts/security-scan.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never weaken a receipt check (unknown id, empty or oversized reason, the acceptance limit) for the batch form."
+  ],
+  "stops": [
+    "security-scan.mjs would pass 1000 lines: move the CLI parse of the triage forms into lib/security-triage-receipt.mjs and say so in the notes."
+  ],
+  "budgetRationale": "one CLI form, one writer reuse and one discoverability line",
+  "estimatedToolCalls": 70
+}

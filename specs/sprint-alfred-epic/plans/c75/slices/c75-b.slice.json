@@ -1,0 +1,55 @@
+{
+  "id": "C75-B-CRITIC-SHARD-RETRY-REPLACES-ITS-FIRST-ATTEMPT",
+  "wave": "c75",
+  "slug": "b-critic-shard-retry-replaces-its-first-attempt",
+  "title": "C75 B (R-1): a Critic shard retry carries attempt 2 and replaces attempt 1 in the merge, every repair in the cascade names a route that works on the running runner, and an aborted round releases cleanly",
+  "goal": "Report item R-1 (specs/sprint-alfred-epic/plans/c75/intake.md, section I row R-1, PO tile in the paragraph 'PO tiles 2026-12-02 on section I', and row GW-16 in section A). An Antigravity greenfield lost about 34 minutes and 2.1 M tokens in one Critic round: `critic-round close` stopped `CSM-CHILD-OUT-OF-SCOPE` (one child cited a path of another entry); the offered grant refused `agent-counter-missing` (only Claude has a per-agent counter); a fresh Critic for the same entry was then refused `CSM-CHILD-DUPLICATE`; `critic-round close --release` refused `CRR-RELEASE-HAS-OUTPUT`; the next form gave `RR-ARGS`; `prepare-dispatch --confirm-full-round` without `--delta` gave `PREP-ARGUMENT`. Only a hand edit of the scratch finalization request recovered. GW-16 (already in your clone) fixed only the first repair text.\n\nPO decision: a retry of one shard carries `attempt: 2` (a counter, not a flag) and REPLACES the earlier attempt of that entry in the merge; the discarded attempt stays visible in the round's evidence (named as superseded, never silently dropped); every refusal in the cascade names a repair that runs on the runner in use (Claude, Codex, Antigravity); an aborted full round has one release route that works when outputs already exist (release keeps the outputs as evidence, it does not refuse on them); `prepare-dispatch --confirm-full-round` either works without `--delta` or its refusal names the exact working form.\n\nWork: reproduce each link of the cascade first as a RED case in the existing suites (one case per link where possible, preferring assertions in existing cases), then fix. Verify each link against the code before changing it; a link that is already fixed in your clone is named in the notes with the case that proves it.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-b",
+  "base": "5b06abdc7765e494e29e00dae040f7e66421097e",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: Critic round state machine and merge semantics, with design latitude on the attempt counter",
+  "write": [
+    "plugins/pipeline-core/scripts/critic-split-merge.mjs",
+    "plugins/pipeline-core/scripts/critic-split-merge.test.mjs",
+    "plugins/pipeline-core/lib/critic-split.mjs",
+    "plugins/pipeline-core/lib/critic-split.test.mjs",
+    "plugins/pipeline-core/lib/critic-round.mjs",
+    "plugins/pipeline-core/lib/critic-round.test.mjs",
+    "plugins/pipeline-core/scripts/critic-round-cli.mjs",
+    "plugins/pipeline-core/scripts/prepare-dispatch.mjs",
+    "plugins/pipeline-core/scripts/prepare-dispatch.test.mjs",
+    "plugins/pipeline-core/scripts/session-critic-finalizer.mjs",
+    "plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs",
+    "plugins/pipeline-core/scripts/dispatch-budget-grant.mjs",
+    "plugins/pipeline-core/skills/critic-review/SKILL.md",
+    "plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c75/intake.md (read only: rows GW-16 and R-1, and the paragraph 'PO tiles 2026-12-02 on section I')"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the C75 chain (which already carries GW-16, the runner-aware first repair of the merge).",
+    "Other dispatches run at the same time in their own clones with disjoint write scopes.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> <file> --private-tmp`, one suite at a time.",
+    "Every production file stays at or below 1000 lines.",
+    "A suite whose case list grows needs its case-completion row; prefer adding assertions to existing cases, and report any new case id in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-b plugins/pipeline-core/scripts/critic-split-merge.test.mjs --private-tmp",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-b plugins/pipeline-core/lib/critic-split.test.mjs --private-tmp",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-b plugins/pipeline-core/lib/critic-round.test.mjs --private-tmp",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-b plugins/pipeline-core/scripts/prepare-dispatch.test.mjs --private-tmp",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-b plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs --private-tmp"
+  ],
+  "forbidden": [
+    "Never weaken the out-of-scope or duplicate checks themselves: a retry is admitted because it is a declared later attempt of the same entry, not because the check is skipped."
+  ],
+  "stops": [
+    "A link of the cascade needs a file outside `write`: fix the rest, name the file, line and change in the notes and hand back outcome succeeded."
+  ],
+  "budgetRationale": "a six-link refusal cascade over the Critic round, merge and dispatch preparation",
+  "estimatedToolCalls": 140
+}

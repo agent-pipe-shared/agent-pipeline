@@ -1,0 +1,578 @@
+diff --git a/plugins/pipeline-core/lib/critical-action-authorization.mjs b/plugins/pipeline-core/lib/critical-action-authorization.mjs
+index 3771f93cf..16da0196a 100644
+--- a/plugins/pipeline-core/lib/critical-action-authorization.mjs
++++ b/plugins/pipeline-core/lib/critical-action-authorization.mjs
+@@ -215,7 +215,9 @@ const CRITICAL_APPROVAL_SLOTS = Object.freeze({ push: "pushApproval", "feature-p
+   "replace-verify-command": "verifyReplacementApproval",
+   // G20-42: the consumer release approval (release-preflight-cli.mjs writes it for a ready record; guard-push reads it for the version tag push).
+   "release-preflight": "releasePreflightApproval",
+-  "runner-switch-packet-rebind": "runnerSwitchPacketRebindApproval" });
++  "runner-switch-packet-rebind": "runnerSwitchPacketRebindApproval",
++  // C75 N1 (T-D1): the PO's chat approval of one serial depth above the cap for one plan digest (lib/slice-queue.mjs); read per subject, not through the slot overlay.
++  "approve-serial-depth": "serialDepthApproval" });
+ 
+ export function criticalApprovalStoreRoot(gitCommonDir) {
+   return join(resolve(gitCommonDir), "agent-pipeline", "critical-approvals");
+diff --git a/plugins/pipeline-core/lib/module-slice-proposal.mjs b/plugins/pipeline-core/lib/module-slice-proposal.mjs
+index 78dd88925..632832763 100644
+--- a/plugins/pipeline-core/lib/module-slice-proposal.mjs
++++ b/plugins/pipeline-core/lib/module-slice-proposal.mjs
+@@ -21,7 +21,7 @@
+  * (lib/slice-queue-support.mjs `sliceSerialDepth`, the queue's own measure). The proposal only reports it; the script refuses a plan deeper than
+  * the cap (`DEFAULT_MAX_SERIAL_DEPTH`, raised by `--max-serial-depth`), so a briefing build that asks this library never refuses on depth.
+  */
+-import { DEFAULT_MAX_SERIAL_DEPTH, DEFAULT_SHARED_SURFACES, MAX_SERIAL_DEPTH_LIMIT, SERIAL_DEPTH_DEFINITION, normalizeScope, scopesOverlap, sliceSerialDepth } from "./slice-queue.mjs";
++import { DEFAULT_MAX_SERIAL_DEPTH, DEFAULT_SHARED_SURFACES, MAX_SERIAL_DEPTH_LIMIT, SERIAL_DEPTH_DEFINITION, normalizeScope, scopesOverlap, serialDepthPlanSha256, sliceSerialDepth } from "./slice-queue.mjs";
+ 
+ export { DEFAULT_MAX_SERIAL_DEPTH, MAX_SERIAL_DEPTH_LIMIT, SERIAL_DEPTH_DEFINITION };
+ export const MODULE_SLICE_PROPOSAL_SCHEMA = "pipeline.module-slice-proposal.v1";
+@@ -213,7 +213,10 @@ export function proposeSlicesFromModules(modules, options = {}) {
+     const waves = [];
+     for (const slice of slices) (waves[slice.wave] ??= []).push(slice.id);
+     // R-23: the queue's own measure, fed the same way the queue feeds it: a slice whose modules are all delivered is terminal and not counted.
+-    const { depth: serialDepth, criticalPath } = sliceSerialDepth(slices.map((slice) => ({ ...slice, terminal: (slice.bundledModules ?? [slice.moduleId]).every((id) => done.has(id)) })));
++    const measured = slices.map((slice) => ({ ...slice, terminal: (slice.bundledModules ?? [slice.moduleId]).every((id) => done.has(id)) }));
++    const { depth: serialDepth, criticalPath } = sliceSerialDepth(measured);
++    // C75 N1 (T-D1): the plan digest a serial-depth approval is bound to, computed from the same rows as the depth (the queue computes it from its own rows the same way).
++    const planSha256 = serialDepthPlanSha256(measured);
+     const earlyShell = earlyShellCheck(slices);
+     const addCommands = slices.map((slice) => ({
+       sliceId: slice.id,
+@@ -229,7 +232,7 @@ export function proposeSlicesFromModules(modules, options = {}) {
+         warnings.push({ code: "MSP-SHARED-SURFACE", sliceId: slice.id, surface, message: `the queue refuses the write scope of ${slice.id}: it covers ${surface}, which only the Elephant writes; narrow the owned paths of module ${(slice.bundledModules ?? [slice.moduleId]).join(", ")} or keep that module out of the queue` });
+       }
+     }
+-    return { ok: true, schema: MODULE_SLICE_PROPOSAL_SCHEMA, modules: ids.length, serialDepth, criticalPath, serialDepthDefinition: SERIAL_DEPTH_DEFINITION, earlyShell, waves, slices, bundled, serialized: [], warnings, addCommands };
++    return { ok: true, schema: MODULE_SLICE_PROPOSAL_SCHEMA, modules: ids.length, serialDepth, criticalPath, planSha256, serialDepthDefinition: SERIAL_DEPTH_DEFINITION, earlyShell, waves, slices, bundled, serialized: [], warnings, addCommands };
+   } catch (error) {
+     return refuse("MSP-INTERNAL", `the proposal failed (${error?.name ?? "error"})`);
+   }
+diff --git a/plugins/pipeline-core/lib/module-slice-proposal.test.mjs b/plugins/pipeline-core/lib/module-slice-proposal.test.mjs
+index bd14b9c64..c942021e3 100644
+--- a/plugins/pipeline-core/lib/module-slice-proposal.test.mjs
++++ b/plugins/pipeline-core/lib/module-slice-proposal.test.mjs
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: SUL-1.0
+ import assert from "node:assert/strict";
++import { spawnSync } from "node:child_process";
+ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+@@ -242,6 +243,41 @@ test("MSP10: the script refuses a plan deeper than the cap with MSP-SERIAL-DEPTH
+   assert.match(both.output.reason, /--max-serial-depth <1-16> is invalid \(got "x"\)/u);
+   assert.match(both.output.usage, /^usage: module-slice-proposal\.mjs --prd /u);
+   assert.match(runProposal([]).output.reason, /^--prd <repository-relative path> is missing$/u);
++  // C75 N1 (T-D1, AC-264 closest accepted criterion; PO tile "serial depth over the cap is approved in chat"): every depth refusal names the ONE approval command (plan digest and depth in it); with the PO's chat approval
++  // of exactly this plan and this depth the proposal goes on; a changed plan or a greater depth is another subject and is refused again with its own command. An explicit cap below the default stays honoured.
++  assert.match(refused.output.planSha256, /^[a-f0-9]{64}$/u);
++  const command = `node <plugin-root>/scripts/slice-queue.mjs approve-serial-depth --plan-sha256 ${refused.output.planSha256} --depth 4 --po-confirmed-in-chat --by "<the name the PO gives>"`;
++  assert.equal(refused.output.approveCommand, command);
++  assert.ok(refused.output.repair.includes(command), "the repair carries the same one command");
++  const raisedBefore = runProposal(["--prd", "specs/prd.md", "--max-serial-depth", "4", "--root", dir]);
++  assert.equal(raisedBefore.output.code, "MSP-SERIAL-DEPTH-PO-REQUIRED");
++  assert.equal(raisedBefore.output.approveCommand, command, "the PO-REQUIRED refusal names the same one command");
++  for (const args of [["init", "-q"], ["config", "user.name", "Fixture"], ["config", "user.email", "fixture@example.invalid"], ["config", "commit.gpgsign", "false"], ["commit", "--allow-empty", "-q", "-m", "fixture"]]) assert.equal(spawnSync("git", ["-C", dir, ...args]).status, 0, args.join(" "));
++  assert.equal(queueLib.recordSerialDepthApproval({ root: dir, planSha256: refused.output.planSha256, depth: 3, by: "Pat" }).code, "SQ-SERIAL-DEPTH-APPROVAL-INPUT", "a depth within the cap needs no approval and is not recorded");
++  assert.equal(runProposal(["--prd", "specs/prd.md", "--root", dir]).exit, 3, "nothing is recorded yet");
++  const recorded = queueLib.recordSerialDepthApproval({ root: dir, planSha256: refused.output.planSha256, depth: 4, by: "Pat" });
++  assert.equal(recorded.ok, true, JSON.stringify(recorded));
++  assert.equal(recorded.approval.mode, "chat-attributed-unattested");
++  assert.equal(recorded.approval.criticalProof, null, "an attribution record, never a proof");
++  const approved = runProposal(["--prd", "specs/prd.md", "--root", dir]);
++  assert.equal(approved.exit, 0, JSON.stringify(approved.output));
++  assert.equal(approved.output.addCommands.length, 4);
++  assert.deepEqual([approved.output.serialDepthApproval.mode, approved.output.serialDepthApproval.approvedBy, approved.output.serialDepthApproval.depth], ["chat-attributed-unattested", "Pat", 4]);
++  assert.equal(runProposal(["--prd", "specs/prd.md", "--max-serial-depth", "4", "--root", dir]).exit, 0, "with the record the larger cap goes on too");
++  assert.equal(runProposal(["--prd", "specs/prd.md", "--max-serial-depth", "2", "--root", dir]).output.code, "MSP-SERIAL-DEPTH-EXCEEDED", "an explicit cap below the default is honoured even with a record");
++  designPrd(dir, [...CHAIN4, { id: "m5", dependencies: ["m4"] }]);
++  const deeper = runProposal(["--prd", "specs/prd.md", "--root", dir]);
++  assert.equal(deeper.exit, 3, "a greater depth makes the record stale");
++  assert.equal(deeper.output.serialDepth, 5);
++  assert.notEqual(deeper.output.planSha256, refused.output.planSha256);
++  assert.match(deeper.output.approveCommand, / --depth 5 /u);
++  designPrd(dir, ["n1", "n2", "n3", "n4"].map((id, index) => ({ id, dependencies: index === 0 ? [] : [`n${index}`] })));
++  const other = runProposal(["--prd", "specs/prd.md", "--root", dir]);
++  assert.equal(other.exit, 3, "another plan of the same depth is not covered");
++  assert.notEqual(other.output.planSha256, refused.output.planSha256);
++  designPrd(dir, CHAIN4);
++  assert.equal(runProposal(["--prd", "specs/prd.md", "--root", dir]).exit, 0, "the original plan is covered again");
++  assert.equal(runProposal(["--prd", "specs/prd.md", "--root", dir, "--done", "m1"]).exit, 0, "a delivered module shrinks the chain below the cap: no approval needed");
+   // bundling is the repair the refusal names: the same four modules with overlapping paths are one slice and pass the default cap
+   designPrd(dir, CHAIN4.map((entry) => ({ ...entry, ownedPaths: [`src/${entry.id}/**`, "src/shared/**"] })));
+   const bundled = runProposal(["--prd", "specs/prd.md", "--root", dir]);
+diff --git a/plugins/pipeline-core/lib/slice-queue-support.mjs b/plugins/pipeline-core/lib/slice-queue-support.mjs
+index 552fa688a..2e5c4400a 100644
+--- a/plugins/pipeline-core/lib/slice-queue-support.mjs
++++ b/plugins/pipeline-core/lib/slice-queue-support.mjs
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: SUL-1.0
+ // Guard module "slice-queue-support" (layer 0), split out of slice-queue.mjs; declarations moved verbatim (s2-guard-split-plan.md).
+ 
++import { createHash } from "node:crypto";
+ import { isSafeTaskId } from "./dispatch-record.mjs";
+ 
+ export const SLICE_QUEUE_SCHEMA = "pipeline.slice-queue.v1";
+@@ -101,6 +102,50 @@ export function sliceSerialDepth(slices) {
+   return { depth: criticalPath.length, criticalPath };
+ }
+ 
++/**
++ * C75 N1 (T-D1): the PO's chat approval of ONE serial depth above the cap, kept in the one existing private approval store (lib/critical-action-authorization.mjs) under this kind,
++ * labelled chat-attributed-unattested (an attribution record, never a proof). It is bound to the plan (`serialDepthPlanSha256`) and to the exact depth; a changed plan or a greater depth
++ * is another subject, so the record no longer covers it and the refusal returns with the command for the new subject. The pure parts live here; reading and writing the store is
++ * `readSerialDepthApproval` / `recordSerialDepthApproval` in lib/slice-queue.mjs.
++ */
++export const SERIAL_DEPTH_APPROVAL_KIND = "approve-serial-depth";
++export const SERIAL_DEPTH_APPROVAL_LABEL = "PO approval of a serial depth above the cap (chat, attribution only)";
++
++/**
++ * The plan digest both the module slice proposal and the queue compute from `{ id, dependsOn, terminal? }` rows (the same rows `sliceSerialDepth` measures): the slices that are not
++ * terminal, each with the dependencies that are themselves live, sorted by id. Delivering a slice that is not on the longest chain changes the digest (a smaller plan is another plan).
++ */
++export function serialDepthPlanSha256(slices) {
++  const live = slices.filter((entry) => entry.terminal !== true);
++  const ids = new Set(live.map((entry) => entry.id));
++  const rows = live.map((entry) => [entry.id, [...new Set(entry.dependsOn ?? [])].filter((dependency) => ids.has(dependency)).sort()]).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
++  return createHash("sha256").update(JSON.stringify(rows)).digest("hex");
++}
++
++/** The one command a refusal names; the PO's name is the PO's to give (never invented), the stored operator label stands in when `--by` is left out. */
++export function serialDepthApprovalCommand({ planSha256, depth }) {
++  return `node <plugin-root>/scripts/slice-queue.mjs approve-serial-depth --plan-sha256 ${planSha256} --depth ${depth} --po-confirmed-in-chat --by "<the name the PO gives>"`;
++}
++
++/** The fields every serial-depth refusal adds (queue and proposal alike): the subject (plan digest, depth, chain) and the single command, with the order to follow. */
++export function serialDepthApprovalOffer({ planSha256, depth, criticalPath }) {
++  const approveCommand = serialDepthApprovalCommand({ planSha256, depth });
++  return {
++    planSha256,
++    approveCommand,
++    repair: `first bundle the slices of this chain that write the same file into one slice (--max-serial-depth alone never raises the cap); when the chain is a real provider-before-consumer order, put the chain (${criticalPath.join(" -> ")}) and its depth ${depth} to the PO in chat, and only after the PO confirmed it there run exactly this one command (it records the chat approval bound to this plan and this depth): ${approveCommand} -- then repeat the refused command. A changed plan or a greater depth needs a new approval, with a new command`,
++  };
++}
++
++/** The newest approval of `envelopes` (private-store records of the kind) that covers exactly this plan digest and this depth, or null. Pure. */
++export function serialDepthApprovalCovering(envelopes, { planSha256, depth }) {
++  for (const envelope of [...(Array.isArray(envelopes) ? envelopes : [])].reverse()) {
++    const approval = envelope?.approval;
++    if (isObject(approval) && approval.kind === SERIAL_DEPTH_APPROVAL_KIND && approval.mode === "chat-attributed-unattested" && approval.planSha256 === planSha256 && approval.depth === depth) return approval;
++  }
++  return null;
++}
++
+ /** Same value as fanout-ledger.mjs `DEFAULT_STALE_AFTER_MINUTES` (pinned by a test). */
+ export const DEFAULT_STALE_AFTER_MINUTES = 20;
+ 
+diff --git a/plugins/pipeline-core/lib/slice-queue.mjs b/plugins/pipeline-core/lib/slice-queue.mjs
+index c228617c6..35b0563f4 100644
+--- a/plugins/pipeline-core/lib/slice-queue.mjs
++++ b/plugins/pipeline-core/lib/slice-queue.mjs
+@@ -1,11 +1,15 @@
+ // SPDX-License-Identifier: SUL-1.0
+ 
+ import { readFileSync, statSync } from "node:fs";
+-import { readGovernedItemIntegrationReadiness } from "./native-goldfish-host-state.mjs";
++import { DERIVED_DELIVERY_LABEL, readGovernedItemDerivedIntegration, readGovernedItemIntegrationReadiness } from "./native-goldfish-host-state.mjs";
++import { readPrivateApprovals, resolveCriticalApprovalCommonDir, writeCriticalApproval } from "./critical-action-authorization.mjs";
++import { readMachineOperatorLabel } from "./machine-plane.mjs";
++import { spawnSyncClosed } from "./sync-process.mjs";
+ import { validateItemDeliveryBriefing } from "./native-goldfish-host-return.mjs";
+ import { isSafeTaskId, isTerminalOutcome } from "./dispatch-record.mjs";
+-import { SERIAL_DEPTH_DEFINITION, CANCEL_CLASSES, COMMIT_MODES, CONTROL_CHARS, DEFAULT_CRITICAL_PATH_PATTERNS, DEFAULT_KEYS, DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_SERIAL_DEPTH, DEFAULT_SHARED_SURFACES, DEFAULT_STALE_AFTER_MINUTES, FEATURE, GLOB_CHARS, HANDBACK_CLASSIFICATIONS, HANDBACK_OUTCOMES, ISO_UTC, ITEM_QUEUE_SCHEMA, LIMIT_KEYS, LOAD_CLASSES, MAX_QUEUE_BYTES, MAX_SCOPE_LENGTH, MINUTE_MS, SLICE_KEYS, SLICE_QUEUE_SCHEMA, SLICE_STATES, SLICE_TIERS, TEST_LOOKING, TOP_KEYS, UNCLASSIFIED_CANCEL, bracketsClosed, checkCancelClass, classEnd, expandBraces, foldsCase, isLine, isObject, isSliceId, parseTime, resolveNow, toIdList, validRedProof, sliceSerialDepth } from "./slice-queue-support.mjs";
++import { SERIAL_DEPTH_DEFINITION, CANCEL_CLASSES, COMMIT_MODES, CONTROL_CHARS, DEFAULT_CRITICAL_PATH_PATTERNS, DEFAULT_KEYS, DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_SERIAL_DEPTH, DEFAULT_SHARED_SURFACES, DEFAULT_STALE_AFTER_MINUTES, FEATURE, GLOB_CHARS, HANDBACK_CLASSIFICATIONS, HANDBACK_OUTCOMES, ISO_UTC, ITEM_QUEUE_SCHEMA, LIMIT_KEYS, LOAD_CLASSES, MAX_QUEUE_BYTES, MAX_SCOPE_LENGTH, MAX_SERIAL_DEPTH_LIMIT, MINUTE_MS, SLICE_KEYS, SLICE_QUEUE_SCHEMA, SLICE_STATES, SLICE_TIERS, TEST_LOOKING, TOP_KEYS, UNCLASSIFIED_CANCEL, bracketsClosed, checkCancelClass, classEnd, expandBraces, foldsCase, isLine, isObject, isSliceId, parseTime, resolveNow, toIdList, validRedProof, sliceSerialDepth, SERIAL_DEPTH_APPROVAL_KIND, SERIAL_DEPTH_APPROVAL_LABEL, serialDepthApprovalCovering } from "./slice-queue-support.mjs";
+ 
++export { SERIAL_DEPTH_APPROVAL_KIND, serialDepthApprovalCommand, serialDepthApprovalCovering, serialDepthApprovalOffer, serialDepthPlanSha256 } from "./slice-queue-support.mjs";
+ export { CANCEL_CLASSES, CANCEL_CLASS_HELP, COMMIT_MODES, DEFAULT_CRITICAL_PATH_PATTERNS, DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_SERIAL_DEPTH, DEFAULT_SHARED_SURFACES, DEFAULT_STALE_AFTER_MINUTES, HANDBACK_CLASSIFICATIONS, HANDBACK_OUTCOMES, ITEM_QUEUE_SCHEMA, LOAD_CLASSES, MAX_SERIAL_DEPTH_LIMIT, SERIAL_DEPTH_DEFINITION, SLICE_QUEUE_MAX_BYTES, SLICE_QUEUE_SCHEMA, SLICE_STATES, SLICE_TIERS, UNCLASSIFIED_CANCEL, checkCancelClass, sliceSerialDepth, validRedProof } from "./slice-queue-support.mjs";
+ 
+ function normalizeAlternative(alt) {
+@@ -720,6 +724,45 @@ function isHandBack(record) {
+     || HANDBACK_CLASSIFICATIONS.includes(record.outcomeClassification?.kind);
+ }
+ 
++/**
++ * C75 N1 (T-D1): the covering serial-depth approval of `{ planSha256, depth }` recorded for the repository at `root`, or null (no approval, another plan, another depth, no store).
++ * Reads the one private approval store; never throws.
++ */
++export function readSerialDepthApproval(root, subject) {
++  try {
++    const common = resolveCriticalApprovalCommonDir(root);
++    return common === null ? null : serialDepthApprovalCovering(readPrivateApprovals(common, SERIAL_DEPTH_APPROVAL_KIND), subject);
++  } catch {
++    return null;
++  }
++}
++
++/**
++ * C75 N1 (T-D1): records the PO's chat approval of one serial depth for one plan digest in the private approval store, labelled chat-attributed-unattested.
++ * `by` is the PO's own name (or the label recorded once for this machine); without one, or with an invalid subject, nothing is written.
++ * @returns `{ ok: true, approval }` or `{ ok: false, code, reason, repair }`
++ */
++export function recordSerialDepthApproval({ root, planSha256, depth, by, now = new Date() }) {
++  const refuse = (code, reason, repair) => ({ ok: false, code, reason, repair });
++  if (!/^[a-f0-9]{64}$/u.test(String(planSha256))) return refuse("SQ-SERIAL-DEPTH-APPROVAL-INPUT", "--plan-sha256 must be the 64-hex plan digest the refusal printed", "copy the command the refusal printed, unchanged");
++  if (!Number.isInteger(depth) || depth <= DEFAULT_MAX_SERIAL_DEPTH || depth > MAX_SERIAL_DEPTH_LIMIT) return refuse("SQ-SERIAL-DEPTH-APPROVAL-INPUT", `--depth must be an integer above ${DEFAULT_MAX_SERIAL_DEPTH} and at most ${MAX_SERIAL_DEPTH_LIMIT} (a depth within the cap needs no approval)`, "copy the command the refusal printed, unchanged");
++  const approvedBy = typeof by === "string" && by.trim() !== "" ? by.trim() : readMachineOperatorLabel();
++  if (typeof approvedBy !== "string" || approvedBy === "") return refuse("SQ-SERIAL-DEPTH-APPROVAL-BY", "the approval records the PO's own name and none was given or recorded for this machine; nothing was written", "ask the PO for the name to record and pass it as --by");
++  const common = resolveCriticalApprovalCommonDir(root);
++  const head = common === null ? null : spawnSyncClosed("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8", timeout: 5000 });
++  const forCommit = head?.status === 0 ? String(head.stdout).trim() : "";
++  if (common === null || !/^[a-f0-9]{40,64}$/u.test(forCommit)) return refuse("SQ-SERIAL-DEPTH-APPROVAL-REPO", "no git repository with a commit was found for the approval store; nothing was written", "run the command from the repository root, or pass --root <repository>");
++  const approval = { kind: SERIAL_DEPTH_APPROVAL_KIND, mode: "chat-attributed-unattested", label: SERIAL_DEPTH_APPROVAL_LABEL, approvedBy, approvedAt: now.toISOString(), forCommit, planSha256, depth,
++    humanApproval: { mode: "chat-attributed-unattested", kind: SERIAL_DEPTH_APPROVAL_KIND, by: approvedBy }, criticalProof: null };
++  const stored = writeCriticalApproval({ gitCommonDir: common, kind: SERIAL_DEPTH_APPROVAL_KIND, approval });
++  return stored.ok ? { ok: true, approval } : refuse(stored.code, "the approval store did not take the record; nothing was recorded", "rerun the command; when it repeats, run routine-repair.mjs inspect");
++}
++
++/** C75 N1 (T-S7 follow-up): where a done slice's delivery comes from: the commit evidence alone (a damaged registry) or the integration record. */
++export function deliveryLabel(id, derivedIds) {
++  return derivedIds.includes(id) ? DERIVED_DELIVERY_LABEL : "delivered (integration record)";
++}
++
+ /**
+  * Derives per-slice status from a RAW queue plus injected facts. Input:
+  *   `queue`      the parsed queue (as `loadSliceQueue(...).raw`)
+@@ -754,6 +797,8 @@ export function readyAndLive(input, options = {}) {
+   // Legacy terminal outcomes remain historical facts. They cannot certify a
+   // v2 delivery, integration or acceptance, including injected terminalIds.
+   const doneIds = new Set(itemOwned ? readGovernedItemIntegrationReadiness(source.integrationReadiness,source.queue) : [...toIdList(options.terminalIds), ...toIdList(source.terminalIds)]);
++  // C75 N1 (T-S7 follow-up): the slices of that same readiness that count as done only because they were derived from commits.
++  const derivedIds = itemOwned ? readGovernedItemDerivedIntegration(source.integrationReadiness, source.queue) : [];
+   for (const [id, records] of recordsBySlice) {
+     if (!itemOwned && records.some((record) => isTerminalOutcome(record.outcome) && !isHandBack(record))) doneIds.add(id);
+   }
+@@ -800,6 +845,7 @@ export function readyAndLive(input, options = {}) {
+     }
+     if (doneIds.has(entry.id)) {
+       summary.status = "done";
++      summary.delivery = deliveryLabel(entry.id, derivedIds);
+       continue;
+     }
+     const terminalMs = terminalRecords.length > 0 && terminalRecords.every((record) => Number.isFinite(record.mtimeMs))
+diff --git a/plugins/pipeline-core/lib/slice-queue.test.mjs b/plugins/pipeline-core/lib/slice-queue.test.mjs
+index 22d091ed4..fb3bedf3c 100644
+--- a/plugins/pipeline-core/lib/slice-queue.test.mjs
++++ b/plugins/pipeline-core/lib/slice-queue.test.mjs
+@@ -522,6 +522,11 @@ check("readyAndLive: dependencies, declared states and delivery records decide t
+ 
+   const afterRecord = readyAndLive({ queue: raw, records: [delivered("A")], now: NOW }, LINUX);
+   assert.equal(statusOf(afterRecord, "A"), "done");
++  // C75 N1 (T-S7 follow-up, AC-264 closest accepted criterion): a done slice names where its delivery comes from; a slice that is not done names none.
++  assert.equal(find(afterRecord, "A").delivery, "delivered (integration record)");
++  assert.equal(find(afterRecord, "B").delivery, undefined);
++  assert.equal(queueLib.deliveryLabel("A", ["A"]), "delivered (derived from commits)", "an id the derived reader names carries the derived label");
++  assert.equal(queueLib.deliveryLabel("A", []), "delivered (integration record)");
+   assert.deepEqual(afterRecord.ready, ["B"]);
+   const afterIds = readyAndLive({ queue: raw, terminalIds: ["A"], now: NOW }, LINUX);
+   assert.deepEqual(afterIds.ready, ["B"]);
+diff --git a/plugins/pipeline-core/scripts/module-slice-proposal.mjs b/plugins/pipeline-core/scripts/module-slice-proposal.mjs
+index eecd55957..793fead5b 100644
+--- a/plugins/pipeline-core/scripts/module-slice-proposal.mjs
++++ b/plugins/pipeline-core/scripts/module-slice-proposal.mjs
+@@ -25,6 +25,7 @@ import { argumentFindings } from "../lib/argument-findings.mjs";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { readPrdModules } from "../lib/module-dispatch-scope.mjs";
+ import { DEFAULT_MAX_SERIAL_DEPTH, MAX_SERIAL_DEPTH_LIMIT, MODULE_SLICE_PROPOSAL_SCHEMA, SERIAL_DEPTH_DEFINITION, proposeSlicesFromModules } from "../lib/module-slice-proposal.mjs";
++import { readSerialDepthApproval, serialDepthApprovalOffer } from "../lib/slice-queue.mjs";
+ 
+ export const EXIT = Object.freeze({ OK: 0, USAGE: 2, REFUSED: 3 });
+ const USAGE = `usage: module-slice-proposal.mjs --prd <repository-relative path> [--root <dir>] [--max-serial-depth <1-${MAX_SERIAL_DEPTH_LIMIT}>] [--done <module id>,<module id>...]`;
+@@ -55,12 +56,18 @@ export function run(argv, cwd = process.cwd()) {
+   // C75 G R-23: `--done m1,m2` names the modules already delivered; they are not counted in the serial depth, as the queue does not count a done slice.
+   const proposal = proposeSlicesFromModules(read.modules, flags["--done"] === undefined ? {} : { doneModules: flags["--done"].split(",") });
+   const chainOf = () => proposal.criticalPath.join(" -> ");
+-  // C72b D1 (B6): an agent never raises the serial depth by itself. A plan deeper than the default that leans on `--max-serial-depth` above it needs a PO decision recorded for that depth; none can be read yet.
+-  if (proposal.ok && proposal.serialDepth > DEFAULT_MAX_SERIAL_DEPTH && cap > DEFAULT_MAX_SERIAL_DEPTH) {
+-    return { exit: EXIT.REFUSED, output: { ok: false, schema: MODULE_SLICE_PROPOSAL_SCHEMA, code: "MSP-SERIAL-DEPTH-PO-REQUIRED", reason: `the plan runs ${proposal.serialDepth} slices one after the other (${chainOf()}); a depth above ${DEFAULT_MAX_SERIAL_DEPTH} needs a PO decision recorded for that depth, and no such record exists, so --max-serial-depth ${cap} does not lift the cap`, serialDepth: proposal.serialDepth, maxSerialDepth: cap, criticalPath: proposal.criticalPath, repair: `first, bundle modules on this chain in the PRD design block (modules that write the same file are one slice); second, a real provider-before-consumer chain deeper than ${DEFAULT_MAX_SERIAL_DEPTH} is for the PO to approve: put the chain to the PO (an agent does not raise it)` } };
++  // C72b D1 (B6) + C75 N1 (T-D1): an agent never raises the serial depth by itself. A plan deeper than the default needs the PO's chat approval recorded for THIS plan digest and THIS depth
++  // (`slice-queue.mjs approve-serial-depth`, the one command every refusal below names). With that record the proposal goes on; a changed plan or a greater depth is another subject and is refused again.
++  // An explicit cap below the default stays honoured.
++  const deep = proposal.ok && proposal.serialDepth > DEFAULT_MAX_SERIAL_DEPTH;
++  const approval = deep && cap >= DEFAULT_MAX_SERIAL_DEPTH ? readSerialDepthApproval(root, { planSha256: proposal.planSha256, depth: proposal.serialDepth }) : null;
++  if (approval !== null) return { exit: EXIT.OK, output: { ...proposal, serialDepthApproval: { mode: approval.mode, approvedBy: approval.approvedBy, approvedAt: approval.approvedAt, depth: approval.depth, planSha256: approval.planSha256 } } };
++  const offer = deep ? serialDepthApprovalOffer({ planSha256: proposal.planSha256, depth: proposal.serialDepth, criticalPath: proposal.criticalPath }) : null;
++  if (deep && cap > DEFAULT_MAX_SERIAL_DEPTH) {
++    return { exit: EXIT.REFUSED, output: { ok: false, schema: MODULE_SLICE_PROPOSAL_SCHEMA, code: "MSP-SERIAL-DEPTH-PO-REQUIRED", reason: `the plan runs ${proposal.serialDepth} slices one after the other (${chainOf()}); a depth above ${DEFAULT_MAX_SERIAL_DEPTH} needs the PO's approval recorded for this plan and this depth, and none is recorded, so --max-serial-depth ${cap} does not lift the cap`, serialDepth: proposal.serialDepth, maxSerialDepth: cap, criticalPath: proposal.criticalPath, serialDepthDefinition: SERIAL_DEPTH_DEFINITION, ...offer } };
+   }
+   if (proposal.ok && proposal.serialDepth > cap) {
+-    return { exit: EXIT.REFUSED, output: { ok: false, schema: MODULE_SLICE_PROPOSAL_SCHEMA, code: "MSP-SERIAL-DEPTH-EXCEEDED", reason: `the plan runs ${proposal.serialDepth} slices one after the other (cap ${cap}): ${chainOf()}`, serialDepth: proposal.serialDepth, maxSerialDepth: cap, criticalPath: proposal.criticalPath, serialDepthDefinition: SERIAL_DEPTH_DEFINITION, repair: `first, bundle modules on this chain in the PRD design block (modules that write the same file are one slice); second, when the chain is a real provider-before-consumer order, a depth above ${DEFAULT_MAX_SERIAL_DEPTH} is for the PO to approve (--max-serial-depth above ${DEFAULT_MAX_SERIAL_DEPTH} is refused MSP-SERIAL-DEPTH-PO-REQUIRED, not granted): put the chain to the PO` } };
++    return { exit: EXIT.REFUSED, output: { ok: false, schema: MODULE_SLICE_PROPOSAL_SCHEMA, code: "MSP-SERIAL-DEPTH-EXCEEDED", reason: `the plan runs ${proposal.serialDepth} slices one after the other (cap ${cap}): ${chainOf()}`, serialDepth: proposal.serialDepth, maxSerialDepth: cap, criticalPath: proposal.criticalPath, serialDepthDefinition: SERIAL_DEPTH_DEFINITION, ...(deep ? offer : { repair: `bundle modules on this chain in the PRD design block (modules that write the same file are one slice), or raise the explicit cap you passed (a depth within ${DEFAULT_MAX_SERIAL_DEPTH} needs no approval)` }) } };
+   }
+   return { exit: proposal.ok ? EXIT.OK : EXIT.REFUSED, output: proposal };
+ }
+diff --git a/plugins/pipeline-core/scripts/slice-queue.mjs b/plugins/pipeline-core/scripts/slice-queue.mjs
+index 17c69077b..964920305 100644
+--- a/plugins/pipeline-core/scripts/slice-queue.mjs
++++ b/plugins/pipeline-core/scripts/slice-queue.mjs
+@@ -58,7 +58,7 @@ import { resolveModelRoleHostSessionIdentity } from "../lib/model-role-host-iden
+ import { sessionAuthorityRepairCommand } from "./session-authority-repair.mjs";
+ import { retireDispatchMember } from "../lib/routine-repair.mjs";
+ import { appendEvent, FANOUT_FINISH_HOWS, FanoutLedgerError, liveSlices, readEvents } from "../lib/fanout-ledger.mjs";
+-import { CANCEL_CLASS_HELP, CANCEL_CLASSES, checkCancelClass, COMMIT_MODES, DEFAULT_MAX_SERIAL_DEPTH, loadSliceQueue, LOAD_CLASSES, MAX_SERIAL_DEPTH_LIMIT, readyAndLive, scopesOverlap, SERIAL_DEPTH_DEFINITION, SLICE_QUEUE_MAX_BYTES, SLICE_QUEUE_SCHEMA, SLICE_TIERS, sliceSerialDepth, UNCLASSIFIED_CANCEL, validateSliceQueue } from "../lib/slice-queue.mjs";
++import { CANCEL_CLASS_HELP, CANCEL_CLASSES, checkCancelClass, COMMIT_MODES, DEFAULT_MAX_SERIAL_DEPTH, loadSliceQueue, LOAD_CLASSES, MAX_SERIAL_DEPTH_LIMIT, readSerialDepthApproval, readyAndLive, recordSerialDepthApproval, scopesOverlap, SERIAL_DEPTH_DEFINITION, serialDepthApprovalOffer, serialDepthPlanSha256, SLICE_QUEUE_MAX_BYTES, SLICE_QUEUE_SCHEMA, SLICE_TIERS, sliceSerialDepth, UNCLASSIFIED_CANCEL, validateSliceQueue } from "../lib/slice-queue.mjs";
+ import { PARALLEL_DISPATCH_BLOCKED_CODES, PARALLEL_DISPATCH_INPUT_SCHEMA, planParallelDispatch } from "../lib/parallel-dispatch-planner.mjs";
+ import { verticalSliceWaveGate } from "./dispatch-briefing.mjs";
+ 
+@@ -109,6 +109,8 @@ const VERBS = {
+   // C72 W3-R1 (C26/C42, B16): the read-only progress readback, and the item re-qualification the integration fault names.
+   progress: { positional: 0, flags: [...COMMON, ...LEDGER, "evidence-dir", "stale-after-minutes"], repeatable: [] },
+   requalify: { positional: 1, flags: [...COMMON], repeatable: [] },
++  // C75 N1 (T-D1): the PO's chat approval of one serial depth above the cap for one plan digest; needs no queue.
++  "approve-serial-depth": { positional: 0, flags: [...COMMON, "plan-sha256", "depth", "by", "po-confirmed-in-chat"], repeatable: [], booleans: ["po-confirmed-in-chat"] },
+ };
+ 
+ // C70-V (X9): a dispatch step that lacked the slice id was answered with a bare positional count. Every verb that takes slice ids names the missing one
+@@ -179,7 +181,7 @@ export function parseArguments(argv) {
+     if (flags.queue !== undefined) flags.queue = resolve(requested, flags.queue);
+   }
+   if (positional.length !== spec.positional) throw positionalUsage(verb, spec, positional.length);
+-  if(verb!=="pause"&&flags.queue===undefined){const governed=resolveGovernedItemQueue({root:queueRoot()});if(governed.status==='required')flags.queue=governed.workingPath;else if(governed.status==='refused'&&governed.code==='SQ-AUTHORITY-UNAVAILABLE')throw usage(`${verb}: --queue <path> is required: no governed course is resolvable from this directory (${governed.code}); repair: pass --queue <path>, or run from the repository root`);else if(governed.status==='refused')throw new CliError(governed.code,EXIT.INVALID,governed.repair??'Governed queue unavailable.');else throw usage(`${verb}: --queue <path> is required without an approved governed course`);}
++  if(verb!=="pause"&&verb!=="approve-serial-depth"&&flags.queue===undefined){const governed=resolveGovernedItemQueue({root:queueRoot()});if(governed.status==='required')flags.queue=governed.workingPath;else if(governed.status==='refused'&&governed.code==='SQ-AUTHORITY-UNAVAILABLE')throw usage(`${verb}: --queue <path> is required: no governed course is resolvable from this directory (${governed.code}); repair: pass --queue <path>, or run from the repository root`);else if(governed.status==='refused')throw new CliError(governed.code,EXIT.INVALID,governed.repair??'Governed queue unavailable.');else throw usage(`${verb}: --queue <path> is required without an approved governed course`);}
+   return { verb, positional, flags };
+ }
+ 
+@@ -346,12 +348,22 @@ function deriveStatus(flags, loaded) {
+   const live = target === null
+     ? []
+     : ledgerCall(() => liveSlices({ ...target, evidenceDir, sliceIds, now, ...(stale === undefined ? {} : { staleAfterMinutes: stale }) }));
+-  let integrationReadiness;
++  let integrationReadiness,registryFault;
+   if(loaded.raw.schema==='pipeline.slice-queue.v2'){const observed=observeGovernedItemIntegrationReadiness({root:queueRoot()});if(observed.status!=='observed'){const refusal=integrationReadinessCliRefusal(observed);
+     throw new CliError(refusal?.code??observed.code??'SQ-ITEM-INTEGRATION-READBACK-UNAVAILABLE',EXIT.INVALID,refusal?refusal.reason:'Source integration readiness is unavailable.',refusal?{repair:refusal.repair}:{});}
+-  integrationReadiness=observed.handle;}
++  integrationReadiness=observed.handle;registryFault=observed.registryFault;}
+   const status = readyAndLive({ queue: loaded.raw, records, live, now, integrationReadiness }, { platform: process.platform, ...(stale === undefined ? {} : { staleAfterMinutes: stale }) });
+-  return { status, target, now };
++  return { status, target, now, registryFault };
++}
++
++/**
++ * C75 N1 (T-S7 follow-up): where each done slice's delivery comes from (`delivered (derived from commits)` or `delivered (integration record)`), and, when the
++ * registry could not be read and a slice was derived from commits, the registry repair, once. `{}` when no slice is done (nothing to say).
++ */
++export function deliveryReadback(status, registryFault) {
++  const delivered = status.slices.filter((entry) => entry.status === "done").map((entry) => ({ sliceId: entry.id, delivery: entry.delivery }));
++  if (delivered.length === 0) return {};
++  return { delivered, ...(typeof registryFault?.repair === "string" ? { registryRepair: registryFault.repair } : {}) };
+ }
+ 
+ // ------------------------------------------------------------------ verbs
+@@ -382,9 +394,10 @@ function verbNext({ flags }) {
+   const loaded = loadRaw(resolve(flags.queue));
+   if (loaded.status !== "valid") throw invalidQueue(loaded);
+   const limit = parseLimit(flags);
+-  const { status } = deriveStatus(flags, loaded);
++  const { status, registryFault } = deriveStatus(flags, loaded);
+   const ready = limit === null ? status.ready : status.ready.slice(0, limit);
+   return {
++    ...deliveryReadback(status, registryFault),
+     next: ready[0] ?? null,
+     ready,
+     live: status.live,
+@@ -497,7 +510,7 @@ function verbWave({ flags }) {
+   }
+   if (loaded.status !== "valid") throw invalidQueue(loaded);
+   const limit = parseLimit(flags);
+-  const { status } = deriveStatus(flags, loaded);
++  const { status, registryFault } = deriveStatus(flags, loaded);
+   const summaries = new Map(status.slices.map((entry) => [entry.id, entry]));
+   const stored = new Map(loaded.raw.slices.map((entry) => [entry.id, entry]));
+   const rows = status.ready.map((id) => ({ ...summaries.get(id), writeScope: stored.get(id).writeScope, protected: summaries.get(id).protected === true, briefingRef: summaries.get(id).briefingRef ?? null }));
+@@ -514,6 +527,7 @@ function verbWave({ flags }) {
+   const { depth: serialDepth, criticalPath } = sliceSerialDepth(status.slices.map((entry) => ({ id: entry.id, dependsOn: effective.get(entry.id)?.dependsOn ?? [], terminal: entry.status === "done" || entry.status === "cancelled" })));
+   return {
+     waveSchema: WAVE_SCHEMA,
++    ...deliveryReadback(status, registryFault),
+     wave,
+     serialized,
+     serialDepth,
+@@ -572,22 +586,25 @@ function verbAdd({ flags }) {
+   // C68 D17: the one refusal on serial depth. Loading, validating and every other verb only warn (SQ-SERIAL-DEPTH in the library).
+   const cap = flags["max-serial-depth"] === undefined ? DEFAULT_MAX_SERIAL_DEPTH : Number(flags["max-serial-depth"]);
+   if (!Number.isInteger(cap) || cap < 1 || cap > MAX_SERIAL_DEPTH_LIMIT) throw usage(`add: --max-serial-depth must be an integer from 1 to ${MAX_SERIAL_DEPTH_LIMIT}`);
+-  // C72b D1 (B6): an agent never raises the serial depth by itself. No recorded PO approval for a depth exists to read yet (the design question is in the C72b D1 notes), so a cap above the default is refused.
+-  if (cap > DEFAULT_MAX_SERIAL_DEPTH) throw new CliError("SQ-SERIAL-DEPTH-PO-REQUIRED", EXIT.INVALID, `--max-serial-depth ${cap} would raise the serial depth above ${DEFAULT_MAX_SERIAL_DEPTH}, and a deeper queue needs a PO decision recorded for that depth; no such record exists, so nothing was written`, {
+-    maxSerialDepth: cap, defaultMaxSerialDepth: DEFAULT_MAX_SERIAL_DEPTH,
+-    repair: `first bundle the slices of the chain that write the same file into one slice (one add with the union of their write scopes); a real provider-before-consumer chain deeper than ${DEFAULT_MAX_SERIAL_DEPTH} is for the PO to approve, so put the chain and its depth to the PO and add ${id} again without --max-serial-depth once the PO has decided (an agent does not raise it)`,
+-  });
++  // C72b D1 (B6) + C75 N1 (T-D1): an agent never raises the serial depth by itself. A depth above the default needs the PO's chat approval recorded for THIS plan digest and THIS depth
++  // (`approve-serial-depth`, the one command the refusal names); `--max-serial-depth` alone lifts nothing, and an explicit cap below the default stays honoured.
+   // C69 I1: the depth is measured as `wave` measures it, over the slices that are not done or cancelled; a done slice is the one `deriveStatus` reads from its terminal dispatch record.
+   const doneIds = loaded !== null && loaded.raw.schema === SLICE_QUEUE_SCHEMA ? new Set(deriveStatus(flags, loaded).status.slices.filter((summary) => summary.status === "done").map((summary) => summary.id)) : new Set();
+   const unfinished = (slices) => slices.map((slice) => ({ ...slice, terminal: slice.terminal === true || doneIds.has(slice.id) }));
+   const depthBefore = sliceSerialDepth(unfinished(loaded?.queue?.slices ?? [])).depth;
+   raw.slices.push(entry);
+   return commit(path, raw, { added: id, created: loaded === null }, (validation) => {
+-    const { depth, criticalPath } = sliceSerialDepth(unfinished(validation.queue.slices));
+-    if (depth <= cap || depth <= depthBefore) return;
++    const rows = unfinished(validation.queue.slices);
++    const { depth, criticalPath } = sliceSerialDepth(rows);
++    if (depth <= Math.min(cap, DEFAULT_MAX_SERIAL_DEPTH) || depth <= depthBefore) return;
++    const deep = depth > DEFAULT_MAX_SERIAL_DEPTH;
++    const planSha256 = deep ? serialDepthPlanSha256(rows) : null;
++    if (deep && cap >= DEFAULT_MAX_SERIAL_DEPTH && readSerialDepthApproval(queueRoot(), { planSha256, depth }) !== null) return;
++    const extra = { serialDepth: depth, maxSerialDepth: cap, criticalPath, serialDepthDefinition: SERIAL_DEPTH_DEFINITION };
++    if (deep && cap > DEFAULT_MAX_SERIAL_DEPTH) throw new CliError("SQ-SERIAL-DEPTH-PO-REQUIRED", EXIT.INVALID, `--max-serial-depth ${cap} does not lift the cap: adding ${id} makes the queue run ${depth} slices one after the other (${criticalPath.join(" -> ")}), a depth above ${DEFAULT_MAX_SERIAL_DEPTH} needs the PO's approval recorded for this plan and this depth, and none is recorded; nothing was written`, { ...extra, defaultMaxSerialDepth: DEFAULT_MAX_SERIAL_DEPTH, ...serialDepthApprovalOffer({ planSha256, depth, criticalPath }) });
+     throw new CliError("SQ-SERIAL-DEPTH", EXIT.INVALID, `adding ${id} makes the queue run ${depth} slices one after the other (cap ${cap}): ${criticalPath.join(" -> ")}; nothing was written`, {
+-      serialDepth: depth, maxSerialDepth: cap, criticalPath, serialDepthDefinition: SERIAL_DEPTH_DEFINITION,
+-      repair: `first bundle the slices of this chain that write the same file into one slice (one add with the union of their write scopes); when the chain is a real provider-before-consumer order, a depth above ${DEFAULT_MAX_SERIAL_DEPTH} is for the PO to approve (an agent's --max-serial-depth above ${DEFAULT_MAX_SERIAL_DEPTH} is refused SQ-SERIAL-DEPTH-PO-REQUIRED, never granted): put the chain to the PO`,
++      ...extra, ...(deep ? serialDepthApprovalOffer({ planSha256, depth, criticalPath })
++        : { repair: `bundle the slices of this chain that write the same file into one slice (one add with the union of their write scopes), or raise the explicit cap you passed (a depth within ${DEFAULT_MAX_SERIAL_DEPTH} needs no approval)` }),
+     });
+   });
+ }
+@@ -752,14 +769,14 @@ function summariseLedger(events, now) {
+ function verbReport({ flags }) {
+   const loaded = loadRaw(resolve(flags.queue));
+   if (loaded.status !== "valid") throw invalidQueue(loaded);
+-  const { status, target, now } = deriveStatus(flags, loaded);
++  const { status, target, now, registryFault } = deriveStatus(flags, loaded);
+   const ledger = target === null ? null : ledgerCall(() => {
+     const read = readEvents(target.commonDir, target.runner, target.sessionId);
+     return { skippedLines: read.skipped, ...summariseLedger(read.events, now) };
+   });
+   // D75: how many slices ended for which reason; a slice cancelled before classes existed is counted `unclassified`.
+   const cancelClasses = Object.fromEntries([...CANCEL_CLASSES, UNCLASSIFIED_CANCEL].map((name) => [name, loaded.queue.slices.filter((entry) => entry.state === "cancelled" && entry.cancelClass === name).length]));
+-  return { queue: { feature: loaded.queue.feature, size: loaded.queue.slices.length, counts: status.counts, ready: status.ready.length, cancelClasses, ...sourceReadback(loaded) }, ledger };
++  return { queue: { feature: loaded.queue.feature, size: loaded.queue.slices.length, counts: status.counts, ready: status.ready.length, cancelClasses, ...deliveryReadback(status, registryFault), ...sourceReadback(loaded) }, ledger };
+ }
+ 
+ /** C72 W3-R1: the last `log` entry of a dispatch record (phase, tool-use count, optional note), or null when there is no record or no entry. */
+@@ -820,7 +837,21 @@ function verbRequalify({ positional }) {
+   throw new CliError(result.code ?? "NGHS-ITEM-REQUALIFICATION-UNAVAILABLE", EXIT.INVALID, String(result.reason ?? result.status).slice(0, 240), { requalification: result, ...(typeof result.repair === "string" ? { repair: result.repair } : {}) });
+ }
+ 
+-const HANDLERS = { validate: verbValidate, import: verbImport, next: verbNext, wave: verbWave, add: verbAdd, defer: verbDefer, hold: verbHold, depend: verbDepend, cancel: verbCancel, pause: verbPause, reap: verbReap, finish: verbFinish, report: verbReport, progress: verbProgress, requalify: verbRequalify };
++/**
++ * C75 N1 (T-D1): records the PO's chat approval of one serial depth for one plan digest (the command every serial-depth refusal names). It writes nothing but the one record in the private
++ * approval store, labelled chat-attributed-unattested; `--po-confirmed-in-chat` states that the PO confirmed this chain and depth in chat, and without it, a name or a valid subject nothing is written.
++ */
++function verbApproveSerialDepth({ flags }) {
++  if (flags["po-confirmed-in-chat"] !== true) throw new CliError("SQ-SERIAL-DEPTH-APPROVAL-UNCONFIRMED", EXIT.USAGE, "approve-serial-depth records the PO's own chat approval; --po-confirmed-in-chat was not given, so nothing was written", { repair: "put the chain and its depth to the PO in chat first; run this command only after the PO confirmed there" });
++  if (typeof flags["plan-sha256"] !== "string" || typeof flags.depth !== "string") throw usage("approve-serial-depth: --plan-sha256 <digest> and --depth <n> are required (copy the command the refusal printed)");
++  const result = recordSerialDepthApproval({ root: queueRoot(), planSha256: flags["plan-sha256"], depth: /^\d{1,2}$/u.test(flags.depth) ? Number(flags.depth) : Number.NaN, by: flags.by });
++  if (!result.ok) throw new CliError(result.code, EXIT.INVALID, result.reason, { repair: result.repair });
++  const { approval } = result;
++  return { approved: true, kind: approval.kind, mode: approval.mode, approvedBy: approval.approvedBy, approvedAt: approval.approvedAt, planSha256: approval.planSha256, depth: approval.depth, forCommit: approval.forCommit,
++    next: "repeat the command that was refused; the approval covers exactly this plan and this depth, and a changed plan or a greater depth needs a new one" };
++}
++
++const HANDLERS = { "approve-serial-depth": verbApproveSerialDepth, validate: verbValidate, import: verbImport, next: verbNext, wave: verbWave, add: verbAdd, defer: verbDefer, hold: verbHold, depend: verbDepend, cancel: verbCancel, pause: verbPause, reap: verbReap, finish: verbFinish, report: verbReport, progress: verbProgress, requalify: verbRequalify };
+ 
+ /** Runs the CLI; returns `{ exit, output }` (never throws, never writes). */
+ export function runCli(argv) {
+@@ -850,11 +881,12 @@ export function enterSessionOwnerFromEnvironment(env = process.env, root = proce
+ const SLICE_QUEUE_HELP = `Usage: slice-queue.mjs <verb> [<id> [<dep>]] [--queue <path>] [--root <dir>] [flags]
+        slice-queue.mjs --help | -h
+ 
+-Verbs: validate | import | next | wave | add | defer | hold | depend | cancel | pause | reap | finish | report | progress | requalify
++Verbs: validate | import | next | wave | add | defer | hold | depend | cancel | pause | reap | finish | report | progress | requalify | approve-serial-depth
++  approve-serial-depth --plan-sha256 <digest> --depth <n> --po-confirmed-in-chat [--by "<the PO's name>"]   Records the PO's chat approval of ONE serial depth above 3 for ONE plan (bound to its digest and depth; attribution only); the command a serial-depth refusal prints.
+   progress [--session <id>]            Read-only: each running dispatch's launch, last activity and last dispatch-record log entry, and each active native item's checkpoint.
+   requalify <id>                       Re-run the native Goldfish item qualification for a slice whose integration is refused for a missing or failed check record.
+   wave [--limit N] [--session <id>]    Print the read-only parallel wave of ready slices (pipeline.slice-queue-wave.v1).
+-  add ... [--max-serial-depth <n>]     Refuses a slice that raises the queue's serial depth above 3; --max-serial-depth (1 to 16) raises the cap for that add.
++  add ... [--max-serial-depth <n>]     Refuses a slice that raises the queue's serial depth above 3 unless the PO's approval for this plan and depth is recorded (approve-serial-depth); the flag alone lifts nothing.
+   defer <id> --reason "<why>"          Record a serial deviation for a ready slice.
+   cancel <id> --reason "<why>" --class <budget|wrong-premise|review-defect|integrated-elsewhere|superseded> [--started]
+ `;
+diff --git a/plugins/pipeline-core/scripts/slice-queue.test.mjs b/plugins/pipeline-core/scripts/slice-queue.test.mjs
+index b49c10ec4..a90bc7d11 100644
+--- a/plugins/pipeline-core/scripts/slice-queue.test.mjs
++++ b/plugins/pipeline-core/scripts/slice-queue.test.mjs
+@@ -32,14 +32,18 @@ function sandbox() {
+   sandboxes.push(dir);
+   return dir;
+ }
+-function cli(cwd, args) {
+-  const child = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf8", timeout: 60_000 });
++function cli(cwd, args, env = {}) {
++  const child = spawnSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf8", timeout: 60_000, env: { ...process.env, ...env } });
+   let json = null;
+   try {
+     json = JSON.parse(child.stdout);
+   } catch { /* leave null: the assertion that needs it fails loudly */ }
+   return { status: child.status, json, stdout: child.stdout, stderr: child.stderr };
+ }
++/** C75 N1: a repository with one commit, so the private approval store has a git common directory and the approval a commit to name. */
++function gitInit(dir) {
++  for (const args of [["init", "-q"], ["config", "user.name", "Fixture"], ["config", "user.email", "fixture@example.invalid"], ["config", "commit.gpgsign", "false"], ["config", "core.hooksPath", devNull], ["commit", "--allow-empty", "-q", "-m", "fixture"]]) assert.equal(spawnSync("git", ["-C", dir, ...args]).status, 0, args.join(" "));
++}
+ const slice = (id, writeScope, extra = {}) => ({
+   id, title: `slice ${id}`, state: "ready", writeScope, tier: "implementor", commitMode: "diff-only", loadClass: "light", ...extra,
+ });
+@@ -548,6 +552,42 @@ check("add: a slice that would raise the serial depth above 3 is refused SQ-SERI
+   assert.equal(cli(dir, [...addArgs("D", "d.mjs", "C"), "--max-serial-depth", "3"]).json.code, "SQ-SERIAL-DEPTH", "the default cap spelled out is the ordinary refusal");
+   assert.equal(cli(dir, [...addArgs("D", "d.mjs", "C"), "--max-serial-depth", "2"]).json.code, "SQ-SERIAL-DEPTH", "a stricter cap is honoured");
+   assert.equal(cli(dir, [...addArgs("Z", "z.mjs"), "--max-serial-depth", "2"]).status, 0, "an add that does not deepen the queue passes under a stricter cap");
++  // C75 N1 (T-D1, AC-264 closest accepted criterion; PO tile "serial depth over the cap is approved in chat"): the refusal names ONE command bound to this queue's plan digest and depth; only the PO's chat
++  // approval recorded by that command (labelled chat-attributed-unattested) lets the add go on; a greater depth or another plan is another subject and is refused again with its own command.
++  const again = cli(dir, addArgs("D", "d.mjs", "C"));
++  assert.equal(again.json.code, "SQ-SERIAL-DEPTH");
++  const command = `node <plugin-root>/scripts/slice-queue.mjs approve-serial-depth --plan-sha256 ${again.json.planSha256} --depth 4 --po-confirmed-in-chat --by "<the name the PO gives>"`;
++  assert.match(again.json.planSha256, /^[a-f0-9]{64}$/u);
++  assert.equal(again.json.approveCommand, command);
++  assert.ok(again.json.repair.includes(command), "the repair carries the same one command");
++  assert.equal(cli(dir, [...addArgs("D", "d.mjs", "C"), "--max-serial-depth", "4"]).json.approveCommand, command, "the PO-REQUIRED refusal names the same one command");
++  const approve = (flags, env = {}) => cli(dir, ["approve-serial-depth", "--plan-sha256", again.json.planSha256, ...flags], env);
++  const noLabel = { HOME: join(dir, "no-home"), USERPROFILE: join(dir, "no-home") };
++  gitInit(dir);
++  const unconfirmed = approve(["--depth", "4", "--by", "Pat"]);
++  assert.equal(unconfirmed.json.code, "SQ-SERIAL-DEPTH-APPROVAL-UNCONFIRMED", "the PO's confirmation in chat is stated, never defaulted");
++  assert.equal(approve(["--depth", "4", "--po-confirmed-in-chat"], noLabel).json.code, "SQ-SERIAL-DEPTH-APPROVAL-BY", "no name given or recorded for this machine: the PO's name is never invented");
++  assert.equal(approve(["--depth", "3", "--po-confirmed-in-chat", "--by", "Pat"]).json.code, "SQ-SERIAL-DEPTH-APPROVAL-INPUT", "a depth within the cap needs no approval");
++  assert.equal(cli(dir, ["approve-serial-depth", "--plan-sha256", "abc", "--depth", "4", "--po-confirmed-in-chat", "--by", "Pat"]).json.code, "SQ-SERIAL-DEPTH-APPROVAL-INPUT", "a malformed digest is refused");
++  assert.equal(cli(dir, addArgs("D", "d.mjs", "C")).json.code, "SQ-SERIAL-DEPTH", "the refused approvals recorded nothing");
++  const approved = approve(["--depth", "4", "--po-confirmed-in-chat", "--by", "Pat"]);
++  assert.equal(approved.status, 0, approved.stdout + approved.stderr);
++  assert.deepEqual([approved.json.mode, approved.json.approvedBy, approved.json.depth, approved.json.planSha256], ["chat-attributed-unattested", "Pat", 4, again.json.planSha256]);
++  const grown = cli(dir, addArgs("D", "d.mjs", "C"));
++  assert.equal(grown.status, 0, grown.stdout + grown.stderr);
++  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).slices.map((item) => item.id), ["A", "B", "C", "Z", "D"], "with the record the add landed");
++  const deeper = cli(dir, addArgs("E", "e.mjs", "D"));
++  assert.equal(deeper.json.code, "SQ-SERIAL-DEPTH", "a greater depth makes the record stale");
++  assert.equal(deeper.json.serialDepth, 5);
++  assert.notEqual(deeper.json.planSha256, again.json.planSha256);
++  assert.match(deeper.json.approveCommand, / --depth 5 /u);
++  const other = "specs/other/slice-queue.json";
++  const onOther = (id, scope, dep) => addArgs(id, scope, dep).map((token) => (token === REL ? other : token));
++  for (const [id, scope, dep] of [["W", "w.mjs"], ["X", "x.mjs", "W"], ["Y", "y.mjs", "X"]]) assert.equal(cli(dir, [...onOther(id, scope, dep), ...(id === "W" ? ["--init-feature", "other"] : [])]).status, 0);
++  const otherPlan = cli(dir, onOther("V", "v.mjs", "Y"));
++  assert.equal(otherPlan.json.code, "SQ-SERIAL-DEPTH", "another plan of the same depth is not covered by this record");
++  assert.notEqual(otherPlan.json.planSha256, again.json.planSha256);
++  assert.equal(cli(dir, [...addArgs("Q", "q.mjs", "D"), "--max-serial-depth", "2"]).json.code, "SQ-SERIAL-DEPTH", "an explicit cap below the default stays honoured");
+ });
+ 
+ // C72b D1 (B6 feature half, AC-264): `releases` as a queue key and as `add --releases`; the wave and `finish` read the release as the order it is.
+@@ -793,6 +833,12 @@ check("C72 W4-RT3 progress: the registry part keeps the typed note of a lock-fre
+   assert.deepEqual(plain, { status: "refused", code: "SQ-ITEM-REGISTRY-UNAVAILABLE" });
+   const observed = queueCli.progressRegistry({ status: "observed", items: [{ itemId: "AC-1", dispatchId: "S-1", phase: "active", checkpoint: null, pendingSha256: "a".repeat(64) }, { itemId: "AC-2", dispatchId: "S-2", phase: "integrated", checkpoint: null }] });
+   assert.deepEqual(observed, { status: "observed", active: [{ itemId: "AC-1", dispatchId: "S-1", phase: "active", checkpoint: null }] });
++  // C75 N1 (T-S7 follow-up, AC-264 closest accepted criterion): the verbs print where each done slice's delivery comes from, and the registry repair once, only for a derived read.
++  const slices = [{ id: "A", status: "done", delivery: "delivered (derived from commits)" }, { id: "B", status: "done", delivery: "delivered (integration record)" }, { id: "C", status: "ready" }];
++  const fault = { code: "SDC-AUTHORITY-UNAVAILABLE", repair: "run the registry repair" };
++  assert.deepEqual(queueCli.deliveryReadback({ slices }, fault), { delivered: [{ sliceId: "A", delivery: "delivered (derived from commits)" }, { sliceId: "B", delivery: "delivered (integration record)" }], registryRepair: "run the registry repair" });
++  assert.deepEqual(queueCli.deliveryReadback({ slices }, undefined), { delivered: [{ sliceId: "A", delivery: "delivered (derived from commits)" }, { sliceId: "B", delivery: "delivered (integration record)" }] });
++  assert.deepEqual(queueCli.deliveryReadback({ slices: [{ id: "C", status: "ready" }] }, fault), {}, "nothing done: nothing printed, not even the repair");
+ });
+ 
+ // C74 W4b (C26/C42, AC-264 closest accepted criterion): the progress readback of C72 W3-R1 already answers a running slice; a slice whose finish the ledger recorded is no longer listed as running.
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/design-course.md b/plugins/pipeline-core/skills/pipeline-start/references/design-course.md
+index 35a3cf9b7..036e3f0f5 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/design-course.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/design-course.md
+@@ -224,8 +224,13 @@ was needed; capability evidence is not an Advisor answer.
+    guideline: never split a small single-responsibility feature artificially.
+    Modules that write the same file are one module, and the proposal bundles
+    them into one slice. Before the first dispatch read `serialDepth` from
+-   `module-slice-proposal.mjs` or `slice-queue.mjs wave`: the cap is 3, and a
+-   real provider-before-consumer order raises it with `--max-serial-depth <n>`.
++   `module-slice-proposal.mjs` or `slice-queue.mjs wave`: the cap is 3. A real
++   provider-before-consumer order deeper than 3 needs the PO's chat approval of
++   exactly that plan and depth (T-D1): put the chain to the PO, and only after the
++   PO confirmed it, run the one command the refusal prints (`slice-queue.mjs
++   approve-serial-depth --plan-sha256 <digest> --depth <n> --po-confirmed-in-chat`,
++   an attribution record bound to the plan digest and the depth). A changed plan
++   or a greater depth needs a new approval; `--max-serial-depth` alone lifts nothing.
+    Cut an early shell (C75 G, R-19): a thin shell plus one module (reload, one error
+    state) right after the foundation, with its own automatic acceptance test and no
+    own PO gate; `module-slice-proposal.mjs` prints `earlyShell` and a late shell is a

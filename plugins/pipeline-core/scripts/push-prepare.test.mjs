@@ -919,6 +919,8 @@ test("G20-30 pushPrepareReport: the signing step names the scratch proof and the
   assert.deepEqual(wait.waitAction.argv.slice(1, 5), ["--root", FIXTURE_DIR, "--proof", wait.proofPath]);
   assert.match(result.lines.awaitProof, /report\.awaitSignature\.waitAction \(proof-wait\.mjs\)/u);
   assert.doesNotMatch(result.lines.awaitProof, /tell me|let me know|report back to/iu);
+  // C75 O2 (R-4; AC-264 closest accepted criterion, Spec unchanged): the card says how long the signing command stays valid, from the expiry the command itself carries.
+  assert.match(result.report.awaitSignature.poNow, /The command can be signed until .* after that it is void/u);
 });
 
 // C20e G20-76: the scratch mirror names are one fixed fingerprint per repository, so an older signature's mirror can sit at the proof path;
@@ -1998,6 +2000,32 @@ test("AC-108: the export never runs while a recorded approval is outstanding for
   const outstanding = { readState: () => ({ status: "ok", state: { activeFeature: { id: "sprint-nova-epic", planPath: "specs/sprint-nova-epic/prd.md" }, pushApproval: { lastApproved: { forCommit: head } } } }) };
   assert.deepEqual(exportGovernedQueueHandover(root, outstanding), { exported: false, reason: "approval-outstanding" });
   assert.equal(gitAtFold(root, "rev-parse", "HEAD").stdout.trim(), head);
+});
+
+// C75 AB (Claude 070_15 V2; PO tile 2026-12-03; AC-264 is the closest existing accepted criterion, PRD and Spec unchanged): a dismissal receipt the signed acceptance does not cover is named as an open item before the push, never as accepted.
+test("C75 AB: the push report names an undecided dismissal receipt as an open item (notice, not a refusal) and names nothing once an acceptance of this project decided it", async () => {
+  const receipt = await import("../lib/security-triage-receipt.mjs");
+  const { acceptanceDecisionDigest, writeAcceptanceRecord } = await import("../lib/close-acceptance-record.mjs");
+  const root = mkdtempSync(join(tmpdir(), "ab-push-"));
+  try {
+    for (const args of [["init", "-q", "-b", "main"], ["remote", "add", "origin", "https://example.invalid/project.git"]]) assert.equal(spawnSync("git", ["-C", root, ...args], { encoding: "utf8" }).status, 0);
+    mkdirSync(join(root, "project"), { recursive: true }); mkdirSync(join(root, "evidence"), { recursive: true });
+    writeFileSync(join(root, "project", "pipeline.json"), JSON.stringify({ project: "p", repositoryMode: "remote-tracked" }));
+    const finding = { tool: "semgrep", rule: "pipeline-default-dom-sink", severity: "high", path: "src/a.js", line: 3 };
+    writeFileSync(join(root, "evidence", "security-latest.json"), JSON.stringify({ findings: [finding], execution: null }));
+    const [written] = receipt.recordTriageReceipts({ root, findingIds: [receipt.securityFindingId(finding)], decision: "accepted-with-reason", reason: "bound parameters" });
+    const prepare = () => pushPrepareReport(["--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"], readyDeps({ dir: root }), { foldPendingApprovalWrite: false });
+    const open = prepare();
+    assert.equal(open.report.ready, true, "a notice is never a refusal");
+    const [notice] = open.report.notices.filter((entry) => entry.code === "SECURITY-TRIAGE-NOT-DECIDED");
+    assert.ok(notice, JSON.stringify(open.report.notices));
+    assert.ok(notice.message.includes(written.findingId) && notice.message.includes("pipeline-default-dom-sink") && notice.message.includes("src/a.js") && notice.message.includes("bound parameters"), notice.message);
+    assert.match(notice.message, /open item[\s\S]*not accepted/u);
+    const record = { candidate: "a".repeat(40), answer: "yes, I accept", openChecks: ["any manual or real-device check of the product, which this close does not run"] };
+    writeAcceptanceRecord({ root, featureId: "feature-abc", record });
+    receipt.recordPoAcceptance({ root, featureId: "feature-abc", acceptanceSha256: acceptanceDecisionDigest({ basis: "attribution", ...record }), basis: "attribution", coveredLines: receipt.dismissalCheckLines(root) });
+    assert.equal(prepare().report.notices?.some((entry) => entry.code === "SECURITY-TRIAGE-NOT-DECIDED") ?? false, false, "decided by the project's recorded acceptance");
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 // AC-108 (closest accepted criterion), CGR-19 (candidate 22): the calibrated repository mode is written once at onboarding and nothing read it, so a

@@ -66,8 +66,12 @@ function nodeTestDirectory(tokens, dir) {
   return null;
 }
 
-const workingSpelling = (rawDirectory) => `node --test "${rawDirectory.replace(/[/\\]+$/u, "")}/**/*.test.mjs"`;
-const directoryRefusal = (command, rawDirectory) => `Error: --verify-command "${command}" passes a directory to \`node --test\`, which fails on Node 24 ("Cannot find module"). Use a glob or explicit test files instead, e.g. \`${workingSpelling(rawDirectory)}\`.`;
+// C75 V (R-10 rest): the proposal names the plain glob and the same glob with a per-test timeout (the spelling lib/dispatch-briefing-build.mjs proposes for a briefed check), so one hanging test fails fast with its own name.
+const workingSpelling = (rawDirectory) => {
+  const glob = `"${rawDirectory.replace(/[/\\]+$/u, "")}/**/*.test.mjs"`;
+  return `\`node --test ${glob}\`; give the run a per-test timeout so one hanging test fails fast with its own name: \`node --test --test-timeout=120000 ${glob}\``;
+};
+const directoryRefusal = (command, rawDirectory) => `Error: --verify-command "${command}" passes a directory to \`node --test\`, which fails on Node 24 ("Cannot find module"). Use a glob or explicit test files instead, e.g. ${workingSpelling(rawDirectory)}.`;
 
 /** The package.json script a `npm test` / `npm run <name>` style command runs, as `{ name, script }`, or null. */
 function packageScriptOf(tokens, dir) {
@@ -109,7 +113,7 @@ export function verifyCommandConfigurationProblem(command, dir) {
   if (packageScript !== null) {
     const scriptDirectory = nodeTestDirectory(words(packageScript.script), dir);
     if (scriptDirectory !== null) {
-      return `Error: --verify-command "${command}" runs the package.json script "${packageScript.name}" (\`${packageScript.script}\`), which passes a directory to \`node --test\` and fails on Node 24 ("Cannot find module"). Change that script to a glob or explicit test files, e.g. \`${workingSpelling(scriptDirectory)}\`.`;
+      return `Error: --verify-command "${command}" runs the package.json script "${packageScript.name}" (\`${packageScript.script}\`), which passes a directory to \`node --test\` and fails on Node 24 ("Cannot find module"). Change that script to a glob or explicit test files, e.g. ${workingSpelling(scriptDirectory)}.`;
     }
   }
   return null;

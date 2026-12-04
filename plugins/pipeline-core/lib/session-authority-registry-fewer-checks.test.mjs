@@ -10,6 +10,13 @@
 //   C19I-W238-6  O9  an override refusal reads the baseline of the override producer only (the registry's test seam counts the reads)
 //   C19I-W238-7  O8  a namespace rewritten outside the registry after the process's first entry is healed by the next boundary's first strict read
 //   C19I-W238-8  Pru a fault in the prune that rides on a release never fails the release and leaves the registry readable
+// C75 AL (PO tile 2026-12-03): the closure walk is memoized per boundary; every check of a walk stays, a change of the registry forces the walk
+//   C75-AL-1  two state reads in one boundary walk once; the second is a memo hit
+//   C75-AL-2  a file added between two reads forces a second full walk and its checks run (unknown and not-private entries stay refused); a directory change alone forces it too
+//   C75-AL-3  a write through the registry writer (publish, moveFile) drops the memo even when the walked tree is unchanged
+//   C75-AL-4  a new boundary walks again: the memo lives on the boundary only
+//   C75-AL-5  (win32 seam) the owner/DACL observations run on the first walk and for an unknown file; the memo hit makes none
+//   C75-AL-6  the GUARD-DISPATCH-SLOW refusal shows the full walks and the memo hits, counted per admission and reset with it
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -22,6 +29,8 @@ import { recordHumanGuardDenial } from "./human-guard-override.mjs";
 import { canonical } from "./po-approval-proof.mjs";
 import { createSessionAuthorityParticipantPorts } from "./session-authority-observers.mjs";
 import * as registry from "./session-authority-registry.mjs";
+import * as part1 from "./session-authority-registry-part-1.mjs";
+import * as deadline from "./admission-deadline.mjs";
 import * as backend from "./windows-owned-authority-backend.mjs";
 import { inspectSignedDescriptorCustodyRepository } from "./worktree-lifecycle.mjs";
 import { createGovernanceScopeController } from "./governance-scope.mjs";
@@ -370,4 +379,133 @@ test("C19I-W238-8 (prune) a fault in the prune that rides on a release never fai
     assert.equal(memberFiles(), kept, "the producer already indexes the smaller set, so the archived records stay archived");
     assert.equal(enter(repository, (token) => registry.pruneSettledSessionAuthorityMembers({ boundary: token })).status, "nothing-to-prune");
   });
+});
+
+// ---- C75 AL: the closure walk is memoized per boundary -------------------------------------------------------------------------------------------
+// The counters are read through the optional chain so a missing counter fails on the asserted VALUE (-1), not in the harness.
+const closureCounts = () => deadline.registryClosureCounts?.() ?? { walks: -1, memoHits: -1 };
+const resetClosureCounts = () => deadline.clearAdmissionDeadline();
+const heal = (token) => registry.healSessionAuthorityDrift({ boundary: token });
+const registryDir = (repository) => join(repository.commonDir, ROOT);
+const unknownEntry = (error) => /^unknown-registry-entry: zz-unknown\.json \(schema none\)$/u.test(error.reason);
+
+test("C75-AL-1 two state reads in one boundary walk the registry once; the second read is a memo hit", linuxOnly, () => fixture(({ repository }) => {
+  enter(repository); // the process's first entry heals; later entries do not read again
+  resetClosureCounts();
+  enter(repository, (token) => { heal(token); heal(token); heal(token); });
+  const { walks, memoHits } = closureCounts();
+  assert.equal(walks, 1, `one full walk for three reads of one boundary (${walks})`);
+  assert.ok(memoHits >= 2, `the later reads reused the proven walk (${memoHits})`);
+}));
+
+test("C75-AL-2 a file added between two reads forces a second full walk and its checks run; a directory change alone forces it too", linuxOnly, () => fixture(({ repository }) => {
+  enter(repository);
+  resetClosureCounts();
+  enter(repository, (token) => {
+    heal(token);
+    assert.equal(closureCounts().walks, 1);
+    // An unknown file: the second read must walk again and refuse it, exactly as the first walk would have.
+    const stray = join(registryDir(repository), "zz-unknown.json");
+    writeFileSync(stray, "{}", { mode: 0o600 });
+    assert.throws(() => heal(token), unknownEntry);
+    assert.equal(closureCounts().walks, 2, "the changed directory was walked in full");
+    assert.throws(() => heal(token), unknownEntry);
+    assert.equal(closureCounts().walks, 3, "a refused walk leaves no memo behind");
+    // A file that is not private is refused by the owner check of the walk, not reused from the earlier proof.
+    unlinkSync(stray);
+    writeFileSync(join(registryDir(repository), "zz-open.json"), "{}", { mode: 0o644 });
+    assert.throws(() => heal(token), (error) => error.reason === "private-ownership");
+    unlinkSync(join(registryDir(repository), "zz-open.json"));
+    heal(token); // the registry is as it was: the walk passes and is memoized again
+    const before = closureCounts();
+    heal(token);
+    assert.equal(closureCounts().walks, before.walks, "the proven state is reused again");
+    assert.ok(closureCounts().memoHits > before.memoHits, "and counted as a hit (one heal reads the state more than once)");
+  });
+}));
+
+test("C75-AL-2b a name added and removed between two reads changes the directory witness and forces the walk", linuxOnly, () => fixture(({ repository }) => {
+  enter(repository);
+  resetClosureCounts();
+  enter(repository, (token) => {
+    heal(token);
+    const probe = join(registryDir(repository), "zz-unknown.json");
+    writeFileSync(probe, "{}", { mode: 0o600 });
+    unlinkSync(probe);
+    heal(token);
+    assert.equal(closureCounts().walks, 2, "the directory's own identity moved, so the second read walked again");
+  });
+}));
+
+test("C75-AL-3 a write through the registry writer drops the memo even when the walked tree did not change", linuxOnly, () => fixture(({ repository }) => {
+  enter(repository);
+  resetClosureCounts();
+  enter(repository, (token) => {
+    heal(token); heal(token);
+    assert.deepEqual([closureCounts().walks, closureCounts().memoHits >= 1], [1, true], "the control: the memo answers");
+    part1.publish(repository, "agent-pipeline/al-probe/x.json", { probe: 1 }); // outside the walked registry folder
+    heal(token);
+    assert.equal(closureCounts().walks, 2, "publish dropped the memo");
+    heal(token);
+    assert.equal(closureCounts().walks, 2, "and the new proof is reused");
+    const from = join(repository.commonDir, "agent-pipeline/al-probe/x.json"), to = join(repository.commonDir, "agent-pipeline/al-probe/y.json");
+    part1.moveFile(from, to);
+    heal(token);
+    assert.equal(closureCounts().walks, 3, "moveFile dropped the memo");
+  });
+}));
+
+test("C75-AL-4 a new boundary walks again: the memo never outlives the boundary that proved it", linuxOnly, () => fixture(({ repository }) => {
+  enter(repository);
+  resetClosureCounts();
+  enter(repository, (token) => { heal(token); heal(token); });
+  enter(repository, (token) => { heal(token); heal(token); });
+  const { walks, memoHits } = closureCounts();
+  assert.equal(walks, 2, `each boundary walked once (${walks})`);
+  assert.ok(memoHits >= 2, `and reused its own proof (${memoHits})`);
+}));
+
+test("C75-AL-5 the owner and DACL observations run on the first walk and for an unknown file; a memo hit makes none", linuxOnly, () => fixture(({ repository }) => withWin32(({ calls }) => {
+  enter(repository);
+  resetClosureCounts();
+  enter(repository, (token) => {
+    calls.length = 0;
+    heal(token);
+    const firstDirectories = calls.filter((c) => c.op === "inspect" && c.directory).length;
+    assert.ok(firstDirectories >= 1, `the first walk inspected the registry directories natively (${firstDirectories})`);
+    calls.length = 0;
+    heal(token);
+    assert.equal(calls.filter((c) => c.op === "inspect").length, 0, "the memo hit asks the helper for no owner or DACL check");
+    assert.equal(closureCounts().walks, 1);
+    const stray = join(registryDir(repository), "zz-unknown.json");
+    writeFileSync(stray, "{}", { mode: 0o600 });
+    calls.length = 0;
+    assert.throws(() => heal(token), unknownEntry);
+    assert.deepEqual(calls.filter((c) => c.op === "inspect" && !c.directory).map((c) => c.path), [stray], "the unknown file is inspected natively before it is refused");
+    assert.ok(calls.some((c) => c.op === "inspect" && c.directory), "and the directories again");
+  });
+})));
+
+test("C75-AL-6 the slow refusal names the registry closure's full walks and memo hits, counted per admission and reset with it", () => {
+  try {
+    deadline.clearAdmissionDeadline();
+    deadline.setAdmissionDeadline({ startMs: 1000, budgetMs: 10000 });
+    assert.deepEqual(closureCounts(), { walks: 0, memoHits: 0 }, "an armed deadline starts at zero");
+    deadline.noteRegistryClosure?.("walk");
+    deadline.noteRegistryClosure?.("memo-hit");
+    deadline.noteRegistryClosure?.("memo-hit");
+    assert.deepEqual(closureCounts(), { walks: 1, memoHits: 2 });
+    deadline.assertAdmissionDeadline(2000);
+    assert.throws(() => deadline.assertAdmissionDeadline(10000), (error) => {
+      assert.equal(error.code, "GUARD-DISPATCH-SLOW");
+      assert.match(error.reason, /after 9\.0s \(2 checks: registry-read 2\)/u, "the class text keeps its shape");
+      assert.match(error.reason, /registry closure: full walks 1, memo hits 2/u, "the walks and the hits are shown");
+      return true;
+    });
+    deadline.setAdmissionDeadline({ startMs: 1000, budgetMs: 10000 });
+    assert.deepEqual(closureCounts(), { walks: 0, memoHits: 0 }, "a new admission resets the counters");
+    deadline.noteRegistryClosure?.("walk");
+    deadline.clearAdmissionDeadline();
+    assert.deepEqual(closureCounts(), { walks: 0, memoHits: 0 }, "clearing resets them");
+  } finally { deadline.clearAdmissionDeadline(); }
 });

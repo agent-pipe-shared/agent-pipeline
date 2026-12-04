@@ -1,0 +1,59 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-ai --test-timeout=120000 plugins/pipeline-core/lib/architecture-prospective-materialization.test.mjs --private-tmp --private-home
+label: red-apm
+exitCode: 0
+head: 71289e694fed9d8e6a3217f452166134f18dc049
+tree: e0663a7516946964c8c886bf917f9b8cd79c3a95
+dirty: false
+--- stdout ---
+✖ APM001 one genuine committed signed DAB activates exact future ADR and preserves all proposed/history bytes (15484.622856ms)
+✖ APM021 C72 W4-P3: the shared fixture builds its approved and implementing stages on the current materialization (the ADR outputs approve-plan published and the drafts that stay are in the compiled summary) (9466.49074ms)
+✖ APM025 C75 AI V10: an end-to-end materialize-architecture moves the signed draft pair, so docs/adr holds no draft-* of a materialized id and docs/adr/materialized holds byte-identical copies; create-adr --refresh leaves both alone (8450.619155ms)
+✖ APM026 C75 AI V10: the pipeline-owned commit of the materialization holds the deleted docs/adr/draft-* paths and the new docs/adr/materialized paths, and leaves docs/adr clean (8593.452105ms)
+✖ APM027 C75 AI V10: after the move a second inspect, the effective-authority read and a second materialize of the approved design still pass (the signed sha256 binds the moved bytes) (8412.689001ms)
+✖ APM028 C75 AI V10: a moved draft whose digest no longer matches the signed one is still refused, and so is a draft that is nowhere; restoring the bytes passes again (8521.62455ms)
+✖ APM029 C75 AI V10: the pipeline-owned commit admits exactly the two path classes: a foreign deletion, or a draft whose moved copy no longer carries the armed bytes, is still refused (8964.577778ms)
+✖ failing tests:
+✖ APM001 one genuine committed signed DAB activates exact future ADR and preserves all proposed/history bytes (15484.622856ms)
+✖ APM021 C72 W4-P3: the shared fixture builds its approved and implementing stages on the current materialization (the ADR outputs approve-plan published and the drafts that stay are in the compiled summary) (9466.49074ms)
+✖ APM025 C75 AI V10: an end-to-end materialize-architecture moves the signed draft pair, so docs/adr holds no draft-* of a materialized id and docs/adr/materialized holds byte-identical copies; create-adr --refresh leaves both alone (8450.619155ms)
+✖ APM026 C75 AI V10: the pipeline-owned commit of the materialization holds the deleted docs/adr/draft-* paths and the new docs/adr/materialized paths, and leaves docs/adr clean (8593.452105ms)
+✖ APM027 C75 AI V10: after the move a second inspect, the effective-authority read and a second materialize of the approved design still pass (the signed sha256 binds the moved bytes) (8412.689001ms)
+✖ APM028 C75 AI V10: a moved draft whose digest no longer matches the signed one is still refused, and so is a draft that is nowhere; restoring the bytes passes again (8521.62455ms)
+✖ APM029 C75 AI V10: the pipeline-owned commit admits exactly the two path classes: a foreign deletion, or a draft whose moved copy no longer carries the armed bytes, is still refused (8964.577778ms)
+✔ APM002 selected proposal and presented request create no accepted output before actual approval (2628.654357ms)
+✔ APM005 manifest must be an actual original candidate blob, not just an ancestor-foreign or uncommitted file (3486.02024ms)
+  Error: ENOENT: no such file or directory, open '<repo-root>/scratch/agent-out/c75-ai/scratch/architecture-prospective-method-191797/unit-GZaKOf/docs/adr/materialized/draft-method-egm.md'
+  AssertionError [ERR_ASSERTION]: approved: the accepted ADR and its superseded predecessor sidecars (the draft moved out)
+    actual: 3,
+    expected: 2,
+  AssertionError [ERR_ASSERTION]: docs/adr/draft-method-egm.md left docs/adr
+    actual: false,
+    expected: true,
+  AssertionError [ERR_ASSERTION]: the deletions and the additions are in the pipeline-owned commit(s)
+  + actual - expected
+  + []
+  - [
+  -   'A\tdocs/adr/materialized/draft-method-egm.json',
+  -   'A\tdocs/adr/materialized/draft-method-egm.md',
+  -   'D\tdocs/adr/draft-method-egm.json',
+  -   'D\tdocs/adr/draft-method-egm.md'
+  - ]
+    actual: [],
+    expected: [ 'A\tdocs/adr/materialized/draft-method-egm.json', 'A\tdocs/adr/materialized/draft-method-egm.md', 'D\tdocs/adr/draft-method-egm.json', 'D\tdocs/adr/draft-method-egm.md' ],
+  AssertionError [ERR_ASSERTION]: The expression evaluated to a falsy value:
+    actual: false,
+    expected: true,
+  Error: ENOENT: no such file or directory, open '<repo-root>/scratch/agent-out/c75-ai/scratch/architecture-prospective-method-191797/unit-B8pgqk/docs/adr/materialized/draft-method-egm.md'
+  AssertionError [ERR_ASSERTION]: {"status":"dry-run","owned":["specs/e2e/lifecycle.json"],"untouched":[".claude/pipeline.yaml","architecture/boundary-policy.json","continuity-init-request.json","docs/adr/9997-method-original.json","docs/adr/9998-method-egm.json","docs/adr/9998-method-egm.md","docs/adr/materialized/draft-method-egm.md","project/architecture-chat-selections/9998-method-egm.json"],"carried":["specs/e2e/evidence/accepted-delivery-contract-2c5621eac83a8217ca0c66a8c574d2195bb02b02f0f0ba56f5dbaa1611fbeb5a.json"],"materialized":["architecture/baseline.json","architecture/design-materialization.json","architecture/fitness-model.json","architecture/map/index.md","architecture/map/inventory.json","architecture/map/overview.html","architecture/map/unit.md","project/aggregate-design-architecture-references/135330bb4ede99b14b964f4fc0f82588d62e1c46abad9477e3a4c23363c2818f.json","project/design-approval-evidence/7e8762f97e7c30788b4255cd5f3adf5018a32e071ba95bf20faa4354b3ad667e.json","project/design-approval-evidence/fb15d5a6de3ea5871aeb8db730a67e707c1018b91b3b531b0043ab376ca6254b.json","specs/e2e/design/critic-review-unit.json","specs/e2e/evidence/accepted-delivery-contract-2c5621eac83a8217ca0c66a8c574d2195bb02b02f0f0ba56f5dbaa1611fbeb5a.json"]}
+  + actual - expected
+  + 'dry-run'
+  - 'refused'
+    actual: 'dry-run',
+    expected: 'refused',
+ℹ tests 29
+ℹ pass 22
+ℹ fail 7
+ℹ skipped 0
+exit 1
+
+--- stderr ---

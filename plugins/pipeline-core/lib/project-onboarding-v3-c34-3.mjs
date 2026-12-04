@@ -9,6 +9,7 @@ import { CodexOnboardingRuntimeError } from "./codex-onboarding-runtime.mjs";
 import { validateV3BootstrapAuthority } from "./v3-bootstrap-authority-core.mjs";
 import { applySessionCleanupRecovery, ORPHAN_ARCHIVE_PLAN_SCHEMA, planOrphanDescriptorArchive, planSessionCleanupRecovery, SessionCleanupRecoveryError } from "./session-cleanup-recovery.mjs";
 import { classifyActiveSessionDescriptors } from "./worktree-lifecycle.mjs";
+import { LEGACY_STATE, LEGACY_STATE_BLANK_REPAIR_COMMAND } from "./project-authority-read.mjs";
 import { ONBOARDING_SCRIPT, SCHEMA, SOURCE, commandAction, deps, diagnostic, lifecycleArgv, lifecycleDiagnostic, safePath, safeRoot } from "./project-onboarding-v3-core.mjs";
 import { LEGACY_SCHEMA, SESSION_CLEANUP_SCRIPT, hasOwnRuntime, projectAuthorityPaths, requireRunner, rootEntries } from "./project-onboarding-v3-c34-1.mjs";
 import { CLEANUP_RECOVERY_DEFERRED_MESSAGE, isAdoptableUnmanagedRoot, isHostControlLayout, isUnbornEmptyGit, runnerPermissionsReadback } from "./project-onboarding-v3-c34-2.mjs";
@@ -88,12 +89,30 @@ export function legacyInspection(rootDir, fs) {
 // The closed set of warning codes a ready result may carry. The ready gate (project-onboarding-ready-gate.mjs) must
 // admit exactly this set; its test pins the equality. 2026-10-30, live in a consumer: the producer emitted
 // `cleanup_recovery_deferred` on a ready result that the gate did not know, which locked every governed write.
-export const READY_RESULT_WARNING_CODES = Object.freeze(["cleanup_recovery_deferred", "cleanup_residue_foreign"]);
+export const READY_RESULT_WARNING_CODES = Object.freeze(["cleanup_recovery_deferred", "cleanup_residue_foreign", "legacy_state_empty_leftover"]);
 
 export const CLEANUP_RECOVERY_DEFERRED_GUIDANCE = "nothing has to be repaired for dispatch";
 
+// C75 AN: the closed texts of the empty-legacy-State advisory. The ready gate admits an entry only when it equals this builder's output.
+export const LEGACY_STATE_EMPTY_LEFTOVER_GUIDANCE = "nothing has to be repaired for dispatch; the neutral State is the one in use";
+export function legacyStateEmptyLeftoverMessage() {
+  return `Advisory: ${LEGACY_STATE} is an empty leftover (harmless). Remove it with exactly: ${LEGACY_STATE_BLANK_REPAIR_COMMAND}`;
+}
+// `current` is the project-authority read; only its legacyStateLeftover marker (blank legacy State beside neutral authority) yields the warning.
+export function legacyStateEmptyLeftoverWarning(current) {
+  if (current?.legacyStateLeftover !== LEGACY_STATE) return null;
+  return {
+    path: LEGACY_STATE,
+    code: "legacy_state_empty_leftover",
+    message: legacyStateEmptyLeftoverMessage(),
+    guidance: LEGACY_STATE_EMPTY_LEFTOVER_GUIDANCE,
+    severity: "warning",
+    repairCommand: LEGACY_STATE_BLANK_REPAIR_COMMAND,
+  };
+}
+
 // The only way a warning reaches a ready result; a code outside READY_RESULT_WARNING_CODES is a producer defect.
-function pushReadyWarning(observation, warning) {
+export function pushReadyWarning(observation, warning) {
   if (!READY_RESULT_WARNING_CODES.includes(warning?.code)) {
     throw new Error(`ready-result warning code is not in READY_RESULT_WARNING_CODES: ${String(warning?.code)}`);
   }

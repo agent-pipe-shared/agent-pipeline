@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 // Guard module "slice-queue-support" (layer 0), split out of slice-queue.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
+import { createHash } from "node:crypto";
 import { isSafeTaskId } from "./dispatch-record.mjs";
 
 export const SLICE_QUEUE_SCHEMA = "pipeline.slice-queue.v1";
@@ -58,6 +59,12 @@ export const DEFAULT_MAX_SERIAL_DEPTH = 3;
 export const MAX_SERIAL_DEPTH_LIMIT = 16;
 
 /**
+ * C75 G R-23: the ONE definition of serial depth. The queue (`add`, `wave`, the SQ-SERIAL-DEPTH warning) and the module slice proposal both measure it with
+ * `sliceSerialDepth` below and both print this text in their refusal, so the architecture side and the queue side can no longer be read as two counts.
+ */
+export const SERIAL_DEPTH_DEFINITION = "serial depth = the longest dependsOn chain counted in slices, over the slices that are not done or cancelled; slices that write the same file are one bundled slice, and a `releases` edge counts as a dependency";
+
+/**
  * C68 D17: the serial depth of a slice plan = the longest `dependsOn` chain over the non-terminal slices, counted in slices, and one such chain
  * (`criticalPath`, root first). Among equally long chains the lexicographically first list of ids wins (the planner's tie-break), so the answer
  * is deterministic. `slices` are `{ id, dependsOn?, terminal? }`; a terminal slice is neither counted nor a link, an unknown dependency is ignored
@@ -93,6 +100,50 @@ export function sliceSerialDepth(slices) {
     if (better(chain, criticalPath)) criticalPath = chain;
   }
   return { depth: criticalPath.length, criticalPath };
+}
+
+/**
+ * C75 N1 (T-D1): the PO's chat approval of ONE serial depth above the cap, kept in the one existing private approval store (lib/critical-action-authorization.mjs) under this kind,
+ * labelled chat-attributed-unattested (an attribution record, never a proof). It is bound to the plan (`serialDepthPlanSha256`) and to the exact depth; a changed plan or a greater depth
+ * is another subject, so the record no longer covers it and the refusal returns with the command for the new subject. The pure parts live here; reading and writing the store is
+ * `readSerialDepthApproval` / `recordSerialDepthApproval` in lib/slice-queue.mjs.
+ */
+export const SERIAL_DEPTH_APPROVAL_KIND = "approve-serial-depth";
+export const SERIAL_DEPTH_APPROVAL_LABEL = "PO approval of a serial depth above the cap (chat, attribution only)";
+
+/**
+ * The plan digest both the module slice proposal and the queue compute from `{ id, dependsOn, terminal? }` rows (the same rows `sliceSerialDepth` measures): the slices that are not
+ * terminal, each with the dependencies that are themselves live, sorted by id. Delivering a slice that is not on the longest chain changes the digest (a smaller plan is another plan).
+ */
+export function serialDepthPlanSha256(slices) {
+  const live = slices.filter((entry) => entry.terminal !== true);
+  const ids = new Set(live.map((entry) => entry.id));
+  const rows = live.map((entry) => [entry.id, [...new Set(entry.dependsOn ?? [])].filter((dependency) => ids.has(dependency)).sort()]).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  return createHash("sha256").update(JSON.stringify(rows)).digest("hex");
+}
+
+/** The one command a refusal names; the PO's name is the PO's to give (never invented), the stored operator label stands in when `--by` is left out. */
+export function serialDepthApprovalCommand({ planSha256, depth }) {
+  return `node <plugin-root>/scripts/slice-queue.mjs approve-serial-depth --plan-sha256 ${planSha256} --depth ${depth} --po-confirmed-in-chat --by "<the name the PO gives>"`;
+}
+
+/** The fields every serial-depth refusal adds (queue and proposal alike): the subject (plan digest, depth, chain) and the single command, with the order to follow. */
+export function serialDepthApprovalOffer({ planSha256, depth, criticalPath }) {
+  const approveCommand = serialDepthApprovalCommand({ planSha256, depth });
+  return {
+    planSha256,
+    approveCommand,
+    repair: `first bundle the slices of this chain that write the same file into one slice (--max-serial-depth alone never raises the cap); when the chain is a real provider-before-consumer order, put the chain (${criticalPath.join(" -> ")}) and its depth ${depth} to the PO in chat, and only after the PO confirmed it there run exactly this one command (it records the chat approval bound to this plan and this depth): ${approveCommand} -- then repeat the refused command. A changed plan or a greater depth needs a new approval, with a new command`,
+  };
+}
+
+/** The newest approval of `envelopes` (private-store records of the kind) that covers exactly this plan digest and this depth, or null. Pure. */
+export function serialDepthApprovalCovering(envelopes, { planSha256, depth }) {
+  for (const envelope of [...(Array.isArray(envelopes) ? envelopes : [])].reverse()) {
+    const approval = envelope?.approval;
+    if (isObject(approval) && approval.kind === SERIAL_DEPTH_APPROVAL_KIND && approval.mode === "chat-attributed-unattested" && approval.planSha256 === planSha256 && approval.depth === depth) return approval;
+  }
+  return null;
 }
 
 /** Same value as fanout-ledger.mjs `DEFAULT_STALE_AFTER_MINUTES` (pinned by a test). */

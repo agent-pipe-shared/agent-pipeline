@@ -1,0 +1,429 @@
+diff --git a/plugins/pipeline-core/lib/architecture-design.mjs b/plugins/pipeline-core/lib/architecture-design.mjs
+index 97e08bd531d4aa339ed5fc8963c9d32281759a0d..68d5d5a49b2877e93e53fd84851706fe2e8f8f38 100644
+--- a/plugins/pipeline-core/lib/architecture-design.mjs
++++ b/plugins/pipeline-core/lib/architecture-design.mjs
+@@ -18,7 +18,8 @@ import { initialGreenfieldMapTargets } from "./architecture-map-scaffold.mjs";
+ import { resolveModuleForPath } from "./architecture-module-inventory.mjs";
+ import { readConsumerVerifyConfiguration } from "./consumer-verify.mjs";
+ import { architectureOverview, renderArchitectureOverview } from "./architecture-overview.mjs";
+-import { writerCommitRoute } from "./writer-commit-capability.mjs";
++import { pipelineOwnedCommitRoute } from "./writer-commit-capability.mjs";
++import { COMMIT_PIPELINE_OWNED_SCRIPT } from "./pipeline-owned-files.mjs";
+ const moduleSchema = JSON.parse(readFileSync(new URL("../schemas/pipeline.module-inventory.v1.json", import.meta.url), "utf8"));
+ 
+ export const ARCHITECTURE_DESIGN_SCHEMA = "pipeline.architecture-design.v1";
+@@ -940,7 +941,7 @@ export function architectureCommitStep(rootDir, extraPaths = []) {
+   }
+   const uncommittedPaths = status.stdout.split("\0").filter(Boolean).map(entry => entry.slice(3)).sort();
+   if (uncommittedPaths.length === 0) return { uncommittedPaths, commitStep: null };
+-  return { uncommittedPaths, commitStep: writerCommitRoute(uncommittedPaths, "docs(architecture): materialize the approved architecture design", { rootDir }) };
++  return { uncommittedPaths, commitStep: pipelineOwnedCommitRoute({ script: COMMIT_PIPELINE_OWNED_SCRIPT, rootDir: resolve(rootDir) }) };
+ }
+ 
+ export function materializeArchitectureDesign(rootDir, { lock, ...inspectDeps } = {}) {
+diff --git a/plugins/pipeline-core/lib/architecture-design.test.mjs b/plugins/pipeline-core/lib/architecture-design.test.mjs
+index e79b2073630f5f0ac8367b53cf41a268110c4838..05673e3e9860f3a1fe3d87e546611400ad8319b1 100644
+--- a/plugins/pipeline-core/lib/architecture-design.test.mjs
++++ b/plugins/pipeline-core/lib/architecture-design.test.mjs
+@@ -952,3 +952,38 @@ test("C72 C43: ARCHITECTURE-DESIGN-PATH-INVALID of the draft inspector names the
+     assert.match(mod.architectureDraftRepairGuidance({ ok: false, code: "ARCHITECTURE-DESIGN-PATH-INVALID", field: "planPath", expected: "x", rejectedValue: "../a" }), /planPath/u);
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
++
++// C75 L2 R-8 follow-up (AC-264 is the closest existing accepted criterion): since C75 F the commit-pipeline-owned route commits the materialized files from the writer's authenticated record.
++test("C75 L2 R-8: the materialization prints the commit-pipeline-owned command, and a clean-tree refusal no longer calls the armed materialized files foreign", async () => {
++  const { spawnSync } = await import("node:child_process");
++  const { createHash } = await import("node:crypto");
++  const { architectureCommitStep } = await import("./architecture-design.mjs");
++  const { cleanTreeRemedy, COMMIT_PIPELINE_OWNED_SCRIPT } = await import("./pipeline-owned-files.mjs");
++  const { WRITER_COMMIT_SCHEMA, writerCommitMac } = await import("./protected-test-paths.mjs");
++  const root = mkdtempSync(join(tmpdir(), "l2-r8-"));
++  try {
++    assert.equal(spawnSync("git", ["init", "-q"], { cwd: root }).status, 0);
++    mkdirSync(join(root, "architecture"), { recursive: true });
++    const armed = "architecture/design-materialization.json";
++    writeFileSync(join(root, armed), "{}\n");
++    writeFileSync(join(root, "architecture/other.json"), "{}\n");
++    const sha256 = createHash("sha256").update(readFileSync(join(root, armed))).digest("hex");
++    // The record the writer arms (HMAC-authenticated, under the git common directory), written as commit-pipeline-owned.test.mjs does.
++    const store = join(root, ".git", "agent-pipeline", "writer-commit");
++    mkdirSync(store, { recursive: true });
++    const keyHex = "ab".repeat(32);
++    writeFileSync(join(store, "mac.key"), `${keyHex}\n`);
++    const core = { schema: WRITER_COMMIT_SCHEMA, id: "000000000000001-aaaaaaaaaaaa", writer: "pipeline-state.mjs materialize-architecture", rerun: "rerun", armedAt: "2026-12-02T00:00:00.000Z", entries: [{ path: armed, sha256, consumedAtHead: null }] };
++    writeFileSync(join(store, `${core.id}.json`), `${JSON.stringify({ ...core, mac: writerCommitMac(keyHex, core) })}\n`);
++    const step = architectureCommitStep(root).commitStep;
++    assert.ok(step.includes(`node ${COMMIT_PIPELINE_OWNED_SCRIPT} --root ${root} --agent`), step);
++    assert.equal(step.includes("git add --"), false, "the hand git route is no longer printed");
++    assert.equal(step.includes("git commit -F"), false, step);
++    const only = cleanTreeRemedy(`?? ${armed}\n`, root);
++    assert.match(only, /only the Pipeline's own state files are uncommitted/u, only);
++    assert.ok(only.includes(armed), only);
++    const mixed = cleanTreeRemedy(`?? ${armed}\n?? architecture/other.json\n`, root);
++    assert.match(mixed, /these uncommitted files are not the Pipeline's own \(architecture\/other\.json\)/u, mixed);
++    assert.match(mixed, /afterwards commit the Pipeline's own files \(architecture\/design-materialization\.json\)/u, mixed);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/lib/close-acceptance-record.mjs b/plugins/pipeline-core/lib/close-acceptance-record.mjs
+index d01248e5e80eae65f655b88fdd0539701d6d36cf..a15c479e59ec3309ca265ab5f76ddfdf028dada9 100644
+--- a/plugins/pipeline-core/lib/close-acceptance-record.mjs
++++ b/plugins/pipeline-core/lib/close-acceptance-record.mjs
+@@ -31,10 +31,16 @@ const sha256Hex = (bytes) => createHash("sha256").update(bytes).digest("hex");
+ const fallbackPath = (featureId) => `specs/${featureId}/evidence/human-acceptance.md`;
+ const lines = (text) => String(text).split(/\r?\n/u);
+ 
+-/** The checks the human is told are still open: the ones the caller named, then the standing one. */
+-export function openChecksOf(named) {
++/**
++ * The checks the human is told are still open: the ones the caller named, then (C75 L2 R-16) the browser/device check of a browser product whose browser capability
++ * is not `ready` (named with its owner, never silently passed), then the standing one. A caller that does not pass `browser` gets exactly the list of before.
++ */
++export function openChecksOf(named, { browserProduct = false, browserCapabilityState, owner = "the product owner" } = {}) {
+   const own = (Array.isArray(named) ? named : []).map((value) => String(value).replace(/\s+/gu, " ").trim().slice(0, 200)).filter((value) => value !== "").slice(0, MAX_ACCEPTED_TRIAGE_ENTRIES);
+-  return [...own, STANDING_OPEN_CHECK];
++  const browser = browserProduct === true && browserCapabilityState !== "ready"
++    ? [`browser/device check of the product is not run here (browser capability: ${browserCapabilityState ?? "unobserved"}); owner: ${String(owner).replace(/\s+/gu, " ").trim().slice(0, 80) || "the product owner"}`]
++    : [];
++  return [...own, ...browser, STANDING_OPEN_CHECK];
+ }
+ 
+ /**
+diff --git a/plugins/pipeline-core/lib/close-acceptance-record.test.mjs b/plugins/pipeline-core/lib/close-acceptance-record.test.mjs
+index 844854be0ebbab9f8df70db76e293a549938d725..d313ae162a8348722299b374cb7f69b1afb5a90b 100644
+--- a/plugins/pipeline-core/lib/close-acceptance-record.test.mjs
++++ b/plugins/pipeline-core/lib/close-acceptance-record.test.mjs
+@@ -5,7 +5,7 @@
+ import assert from "node:assert/strict";
+ import { test } from "node:test";
+ 
+-import { refreshOpenChecks } from "./close-acceptance-record.mjs";
++import { openChecksOf, refreshOpenChecks, STANDING_OPEN_CHECK } from "./close-acceptance-record.mjs";
+ 
+ // [wording, where a producer emits it]
+ const PRODUCER_WORDINGS = [
+@@ -34,3 +34,17 @@ test("C74 W7b CX9: a check that says anything else, or is another kind of check,
+   assert.deepEqual(refreshOpenChecks(null), { checks: null, dropped: [] });
+   assert.deepEqual(refreshOpenChecks([]), { checks: [], dropped: [] });
+ });
++
++// C75 L2 R-16 (AC-264 is the closest existing accepted criterion): a browser product without the browser capability never passes its device/browser check silently.
++test("C75 L2 R-16: a browser product whose browser capability is not ready carries a named open check with an owner; a ready one and a non-browser product do not", () => {
++  assert.deepEqual(openChecksOf(["a"]), ["a", STANDING_OPEN_CHECK], "no option: the list is exactly as before");
++  const missing = openChecksOf(["a"], { browserProduct: true, browserCapabilityState: "unavailable", owner: "the PO" });
++  assert.equal(missing.length, 3);
++  assert.match(missing[1], /browser\/device check/u);
++  assert.match(missing[1], /unavailable/u);
++  assert.match(missing[1], /owner: the PO/u);
++  assert.equal(missing[2], STANDING_OPEN_CHECK);
++  assert.match(openChecksOf([], { browserProduct: true })[0], /unobserved.*owner: the product owner/u, "an unobserved capability is named, with the default owner");
++  assert.deepEqual(openChecksOf([], { browserProduct: true, browserCapabilityState: "ready" }), [STANDING_OPEN_CHECK]);
++  assert.deepEqual(openChecksOf([], { browserProduct: false, browserCapabilityState: "unavailable" }), [STANDING_OPEN_CHECK]);
++});
+diff --git a/plugins/pipeline-core/lib/pipeline-owned-files.mjs b/plugins/pipeline-core/lib/pipeline-owned-files.mjs
+index 881de803b36211d6b16865bdd881cef739b6c8a7..a7ecc9eaf8c56905b13740801e7905d41abda249 100644
+--- a/plugins/pipeline-core/lib/pipeline-owned-files.mjs
++++ b/plugins/pipeline-core/lib/pipeline-owned-files.mjs
+@@ -11,11 +11,12 @@
+  * sanctioned command that commits exactly them, `scripts/commit-pipeline-owned.mjs`.
+  */
+ import { createHash } from "node:crypto";
+-import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
++import { existsSync, lstatSync, readFileSync, readdirSync, rmSync } from "node:fs";
+ import { spawnSync } from "node:child_process";
+ import { dirname, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { RESUME_HINT_PATH, anyResumeHintConsumptionReceipt } from "./resume-hint-receipt.mjs";
++import { WRITER_COMMIT_SCHEMA, writerCommitMac, writerCommitStoreDir } from "./protected-test-paths.mjs";
+ import { LEGACY_GUARD_AUDIT, NEUTRAL_GUARD_AUDIT, resolveAuthorityArtifactPath } from "./project-authority.mjs";
+ 
+ export const COMMIT_PIPELINE_OWNED_SCRIPT = fileURLToPath(new URL("../scripts/commit-pipeline-owned.mjs", import.meta.url));
+@@ -50,6 +51,36 @@ function featurePackageFileOwned(root, path) {
+   } catch { return false; }
+ }
+ 
++/**
++ * C75 L2 (R-8 follow-up): the subset of `paths` the materialization wrote: a path an HMAC-authenticated record of the writer `pipeline-state.mjs materialize-architecture` (the writer-commit store under
++ * the git common directory) lists with the sha256 of the bytes now on disk. The same rule `scripts/commit-pipeline-owned.mjs` applies when it commits them (that script still holds its own copy; a library file
++ * never imports a script, so the shared home is here). A record that cannot be read or authenticated, a symlink and an edited file grant nothing.
++ */
++const MATERIALIZE_WRITER = "pipeline-state.mjs materialize-architecture";
++function materializedOutputPaths(root, paths, spawn = spawnSync) {
++  try {
++    const store = writerCommitStoreDir(root, { spawn });
++    if (store === null || !existsSync(join(store, "mac.key"))) return [];
++    const keyHex = readFileSync(join(store, "mac.key"), "utf8").trim();
++    if (!/^[a-f0-9]{64}$/u.test(keyHex)) return [];
++    const armed = new Set();
++    for (const name of readdirSync(store).filter((entry) => entry.endsWith(".json")).sort()) {
++      try {
++        const record = JSON.parse(readFileSync(join(store, name), "utf8"));
++        if (record?.schema !== WRITER_COMMIT_SCHEMA || record.writer !== MATERIALIZE_WRITER || !Array.isArray(record.entries) || record.mac !== writerCommitMac(keyHex, record)) continue;
++        for (const entry of record.entries) if (typeof entry?.path === "string" && /^[a-f0-9]{64}$/u.test(entry.sha256 ?? "")) armed.add(`${entry.path}\0${entry.sha256}`);
++      } catch { /* a record that cannot be read or authenticated grants nothing */ }
++    }
++    return paths.filter((path) => {
++      try {
++        const file = join(root, path);
++        const info = lstatSync(file);
++        return info.isFile() && !info.isSymbolicLink() && armed.has(`${path}\0${createHash("sha256").update(readFileSync(file)).digest("hex")}`);
++      } catch { return false; }
++    });
++  } catch { return []; }
++}
++
+ /** The paths of `git status --porcelain` (v1) output; a rename yields both its sides. A caller may have trimmed
+  * the output, which drops the first line's leading blank status column, so one or two status columns are read. */
+ export function porcelainPaths(status) {
+@@ -63,10 +94,14 @@ export function porcelainPaths(status) {
+ }
+ 
+ /** owned: the Pipeline's own dirty files; others: everything else that is dirty. */
+-export function classifyDirtyTree(status, root = null) {
++export function classifyDirtyTree(status, root = null, { withMaterialized = false } = {}) {
+   const paths = porcelainPaths(status);
+   const owned = (path) => isPipelineOwnedPath(path) || (typeof root === "string" && featurePackageFileOwned(root, path));
+-  return { owned: paths.filter(owned), others: paths.filter((path) => !owned(path)) };
++  // C75 L2 (R-8 follow-up): the files the materialization wrote are the Pipeline's own too, where an authenticated writer-commit record lists the path with the digest on disk
++  // (`commit-pipeline-owned.mjs` commits exactly those); a clean-tree refusal (`withMaterialized`, set by the two remedy functions only) no longer calls them foreign. The command's own classification keeps them apart (its materialization step).
++  const rest = paths.filter((path) => !owned(path));
++  const materialized = new Set(withMaterialized && typeof root === "string" && rest.length > 0 ? materializedOutputPaths(root, rest) : []);
++  return { owned: paths.filter((path) => owned(path) || materialized.has(path)), others: rest.filter((path) => !materialized.has(path)) };
+ }
+ 
+ /**
+@@ -98,7 +133,7 @@ export function discardConsumedUntrackedResumeHint(root, deps = {}) {
+ 
+ /** The remedy a clean-tree refusal names, or null when the dirt is not only the Pipeline's own. */
+ export function pipelineOwnedRemedy(status, root) {
+-  const { owned, others } = classifyDirtyTree(status, root);
++  const { owned, others } = classifyDirtyTree(status, root, { withMaterialized: true });
+   if (!owned.length || others.length) return null;
+   return `only the Pipeline's own state files are uncommitted (${owned.join(", ")}); commit exactly them with: node ${COMMIT_PIPELINE_OWNED_SCRIPT} --root ${root} --agent (an agent session: records the AI-Assisted provenance; a PO terminal commit uses --human instead)`;
+ }
+@@ -108,7 +143,7 @@ export function pipelineOwnedRemedy(status, root) {
+ export function cleanTreeRemedy(status, root) {
+   const owned = pipelineOwnedRemedy(status, root);
+   if (owned !== null) return owned;
+-  const { owned: own, others } = classifyDirtyTree(status, root);
++  const { owned: own, others } = classifyDirtyTree(status, root, { withMaterialized: true });
+   if (!others.length) return null;
+   if (others.length === 1 && !own.length && String(status).split("\n").some((line) => line.trim() === `?? ${RESUME_HINT_PATH}`)) {
+     return `the only uncommitted file is ${RESUME_HINT_PATH}, a resume hint that has not been consumed yet: read it with \`node ${RESUME_HINT_SCRIPT} inspect --root ${root}\`, then consume it with \`node ${RESUME_HINT_SCRIPT} consume --session-id onboarding --root ${root}\` (any fixed id works; a later query with the same --session-id onboarding reads the receipt; a consumed, untracked hint is removed by the check itself) or discard it with \`node ${RESUME_HINT_SCRIPT} discard --root ${root}\``;
+diff --git a/plugins/pipeline-core/lib/writer-commit-capability.mjs b/plugins/pipeline-core/lib/writer-commit-capability.mjs
+index 050405bbf11bcbd9e8507e5201a364d53297c26c..ed5d0cfd38443dcfb6249fb9d22a39f29cb368db 100644
+--- a/plugins/pipeline-core/lib/writer-commit-capability.mjs
++++ b/plugins/pipeline-core/lib/writer-commit-capability.mjs
+@@ -112,6 +112,15 @@ export function writerCommitRoute(paths, message, { rootDir = null } = {}) {
+   return `The materialized architecture is not committed yet; commit it so the audit trail holds it (nothing here needs a human override):${why} ${steps}. Do this before implementation starts.`;
+ }
+ 
++/**
++ * C75 L2 (R-8 follow-up): since C75 F `scripts/commit-pipeline-owned.mjs` commits the materialization output itself, from this writer's authenticated commit record (the exact paths with their
++ * digests), under the trailer the bound admits. The step a writer prints is that one command, not the hand `git add` / `git commit` route of `writerCommitRoute` above.
++ */
++export function pipelineOwnedCommitRoute({ script, rootDir }) {
++  return `The materialized architecture is not committed yet; commit it so the audit trail holds it (nothing here needs a human override): run node ${script} --root ${rootDir} --agent `
++    + "(it commits exactly the files this writer recorded, each with its digest, in the commits the trailer bound admits; a PO terminal commit uses --human instead of --agent). Do this before implementation starts.";
++}
++
+ function repoRootOf(rootDir, spawn) {
+   const top = spawn("git", ["rev-parse", "--show-toplevel"], { cwd: rootDir, encoding: "utf8", timeout: 15000 });
+   if (top.status !== 0 || typeof top.stdout !== "string" || top.stdout.trim() === "") throw writerCommitError("WC-REPO", `${rootDir} is not inside a git work tree`, "run the writer from the project root");
+diff --git a/plugins/pipeline-core/scripts/architecture-boundary-check.mjs b/plugins/pipeline-core/scripts/architecture-boundary-check.mjs
+index b36bae85d2629d78f476b316a9e74038b073494a..723cb70cf709f74ddd56b6d514488dc7623afaa3 100644
+--- a/plugins/pipeline-core/scripts/architecture-boundary-check.mjs
++++ b/plugins/pipeline-core/scripts/architecture-boundary-check.mjs
+@@ -699,7 +699,7 @@ export function checkArchitectureBoundaries({ rootDir = process.cwd(), sourceExt
+   return {
+     ...base,
+     status,
+-    ...(sharedGlobals.length ? { sharedGlobals } : {}),
++    ...(sharedGlobals.length ? { sharedGlobals, openItems: unconfirmedEdgeOpenItems(sharedGlobals) } : {}),
+     // CGF-08/CGF-23: this check blocks, over the tracked tree at one candidate. A candidate it cannot read leaves the verdict unobserved,
+     // never "current". measureArchitecture adds the open report-only classes (the size budgets) beside it.
+     verdict: boundaryVerdictLabel(root, status, deps),
+@@ -834,9 +834,15 @@ export function proposeBoundaryPolicy(result, { lineBound = DEFAULT_LINE_BOUND,
+   };
+ }
+ 
+-/** C71-E: one line per property two modules share through a global object; the status is `unverified` (exit 0) when that is all there is. */
++// C75 L2 R-18 (PO tile 2026-12-02): an edge no import shows stays unconfirmed, and it is a NAMED open item for the Verify result and the acceptance, never a block.
++export const UNCONFIRMED_EDGE_CONFIRMED_BY = "a static import between the two modules (so this check sees the edge) or a contract test that exercises the property from both sides";
++function unconfirmedEdgeOpenItems(sharedGlobals) {
++  return sharedGlobals.map((row) => ({ kind: "unconfirmed-boundary-edge", edge: `${row.root}.${row.property}`, writers: row.writers, readers: row.readers, confirmedBy: UNCONFIRMED_EDGE_CONFIRMED_BY }));
++}
++
++/** C71-E: one line per property two modules share through a global object; the status is `unverified` (exit 0) when that is all there is. C75 L2 R-18: each line is an open item that names what would confirm it. */
+ function sharedGlobalLines(result, indent) {
+-  return (result.sharedGlobals ?? []).map((row) => `${indent}unverified coupling: ${row.root}.${row.property} is written in ${row.writers.join(", ")} and read in ${row.readers.join(", ")}; no import shows it, so this check cannot verify the boundary`);
++  return (result.sharedGlobals ?? []).map((row) => `${indent}unverified coupling: ${row.root}.${row.property} is written in ${row.writers.join(", ")} and read in ${row.readers.join(", ")}; no import shows it, so this check cannot verify the boundary; this is an open item, not a block: confirm it with ${UNCONFIRMED_EDGE_CONFIRMED_BY}`);
+ }
+ 
+ export function exitCodeForBoundaryCheck(result) {
+diff --git a/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs b/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
+index cc7c02add5c1c68f794a13da781dcbf2db4515e0..0400b692564f992f3b1500e09728a25d0d32bfc5 100644
+--- a/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
++++ b/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
+@@ -2741,7 +2741,17 @@ test("C71E-01 two modules coupled through window.familyStore are unverified, nam
+   assert.equal(result.sharedGlobals.length, 1);
+   assert.deepEqual(result.sharedGlobals[0], { root: "window", property: "familyStore", writers: ["src/lib/store.js"], readers: ["src/app/ui.js"] });
+   assert.equal(exitCodeForBoundaryCheck(result), 0);
++  // C75 L2 R-18: the unconfirmed edge is a named open item (never a block) that says what would confirm it.
++  assert.equal(result.openItems.length, 1);
++  assert.equal(result.openItems[0].kind, "unconfirmed-boundary-edge");
++  assert.equal(result.openItems[0].edge, "window.familyStore");
++  assert.deepEqual(result.openItems[0].writers, ["src/lib/store.js"]);
++  assert.deepEqual(result.openItems[0].readers, ["src/app/ui.js"]);
++  assert.match(result.openItems[0].confirmedBy, /static import/u);
++  assert.match(result.openItems[0].confirmedBy, /contract test/u);
+   const run = spawnSync(process.execPath, [SCRIPT, "--root", root], { encoding: "utf8" });
++  assert.match(run.stdout, /open item/u);
++  assert.match(run.stdout, /contract test/u);
+   assert.match(run.stdout, /unverified/u);
+   assert.match(run.stdout, /window\.familyStore/u);
+   assert.match(run.stdout, /src\/lib\/store\.js/u);
+@@ -2762,6 +2772,7 @@ test("C71E-03 a property only one module touches, or a write and read in one mod
+   const single = checkArchitectureBoundaries({ rootDir: fixture({ files: sharedGlobalFiles("window.a = 1;\n", "window.b = 2;\n") }) });
+   assert.equal(single.status, "pass");
+   assert.equal(single.sharedGlobals, undefined);
++  assert.equal(single.openItems, undefined, "no unconfirmed edge, no open item");
+   const sameModule = checkArchitectureBoundaries({ rootDir: fixture({ files: { "src/app/a.js": "window.x = 1;\n", "src/app/b.js": "const y = window.x;\nexport { y };\n" } }) });
+   assert.equal(sameModule.status, "pass");
+   const lookalike = checkArchitectureBoundaries({ rootDir: fixture({ files: sharedGlobalFiles("this.window.x = 1;\n", "const y = mywindow.x;\nexport { y };\n") }) });
+diff --git a/plugins/pipeline-core/scripts/architecture-fitness.mjs b/plugins/pipeline-core/scripts/architecture-fitness.mjs
+index c86adda9ae5ae79b18de084154d7d97e8b5cde9c..f0abb2572ce26e4e02998326ce1f71ee2fc30c8b 100755
+--- a/plugins/pipeline-core/scripts/architecture-fitness.mjs
++++ b/plugins/pipeline-core/scripts/architecture-fitness.mjs
+@@ -12,7 +12,7 @@
+ 
+ import path from "node:path";
+ import { fileURLToPath } from "node:url";
+-import { OUTCOME_PASS, OUTCOME_FINDING, OUTCOME_EXCEPTED } from "../lib/architecture-fitness-evaluators.mjs";
++import { OUTCOME_PASS, OUTCOME_FINDING, OUTCOME_EXCEPTED, OUTCOME_UNAVAILABLE } from "../lib/architecture-fitness-evaluators.mjs";
+ import { evaluateArchitectureFitness, fitnessCheckVerdict, runFitnessQualification } from "../lib/architecture-fitness-core.mjs";
+ export {
+   SCHEMA_FITNESS_EVIDENCE,
+@@ -118,14 +118,18 @@ function runCli() {
+     candidatePaths: diffPaths.length > 0 ? diffPaths : undefined
+   });
+ 
++  // C75 L2 R-15: classes 9 and 10 need history (an accepted snapshot, measured calibration) that a greenfield has not got yet; they are `not-applicable`, never an exit 1.
++  // A finding, an unmeasured class 1 to 8, an unknown or an unsupported class keeps its non-zero exit (fitnessCheckVerdict).
++  const verdict = fitnessCheckVerdict(result);
++  const notApplicable = new Set(verdict.unavailable.map((entry) => entry.classId));
++
+   if (json) {
+     console.log(JSON.stringify(result, null, 2));
+-    process.exitCode = result.overallStatus === OUTCOME_PASS || result.overallStatus === OUTCOME_EXCEPTED ? 0 : 1;
++    process.exitCode = verdict.pass ? 0 : 1;
+     return;
+   }
+ 
+   if (check) {
+-    const verdict = fitnessCheckVerdict(result);
+     if (!verdict.pass) {
+       console.error(`Architecture fitness check FAILED (status: ${result.overallStatus}):`);
+       for (const outcome of result.outcomes) {
+@@ -137,7 +141,7 @@ function runCli() {
+       return;
+     }
+     if (verdict.label === "pass-with-unavailable") {
+-      console.log(`Architecture fitness check pass-with-unavailable: ${result.summary.passCount} classes pass; no finding. Unavailable, not failing (no history on this project yet): ${verdict.unavailable.map((entry) => `class ${entry.classId} ${entry.propertyId}`).join(", ")}.`);
++      console.log(`Architecture fitness check pass-with-unavailable: ${result.summary.passCount} classes pass; no finding. Reported not-applicable, not failing (no history on this project yet: class 9 needs an accepted snapshot, class 10 a measured calibration): ${verdict.unavailable.map((entry) => `class ${entry.classId} ${entry.propertyId}`).join(", ")}.`);
+       process.exitCode = 0;
+       return;
+     }
+@@ -146,10 +150,12 @@ function runCli() {
+     return;
+   }
+ 
+-  console.log(`Architecture Fitness Evaluation (${mode}): ${result.overallStatus}`);
++  console.log(`Architecture Fitness Evaluation (${mode}): ${verdict.pass && notApplicable.size > 0 ? verdict.label : result.overallStatus}`);
+   for (const outcome of result.outcomes) {
+-    console.log(`  - ${outcome.propertyId}: ${outcome.outcome} (${outcome.details})`);
++    const label = outcome.outcome === OUTCOME_UNAVAILABLE && notApplicable.has(outcome.classId) ? "not-applicable" : outcome.outcome;
++    console.log(`  - ${outcome.propertyId}: ${label} (${outcome.details})`);
+   }
++  process.exitCode = verdict.pass ? 0 : 1;
+ }
+ 
+ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+diff --git a/plugins/pipeline-core/scripts/architecture-fitness.test.mjs b/plugins/pipeline-core/scripts/architecture-fitness.test.mjs
+index 38e2bf8f1ed09f51bdf48cabdf4f1479d9b918a3..b398e585ed9bb7462e42c7896332badf6fe0f64f 100644
+--- a/plugins/pipeline-core/scripts/architecture-fitness.test.mjs
++++ b/plugins/pipeline-core/scripts/architecture-fitness.test.mjs
+@@ -109,6 +109,8 @@ describe("C68-D8 A13 the fitness check passes with the two history-bound classes
+       const missingMap = run();
+       assert.notEqual(missingMap.status, 0, "a measured failure (no navigation map) keeps its non-zero exit");
+       assert.match(missingMap.stderr, /FAILED/u);
++      // C75 L2 R-15: the plain and the --json forms keep a measured failure non-zero too.
++      assert.notEqual(spawnSync(process.execPath, [script, "--json", "--root", rootDir], { encoding: "utf8", timeout: 60000 }).status, 0, "--json keeps a measured failure non-zero");
+       for (const target of [...initialGreenfieldMapTargets("fresh"), initialGreenfieldAgentEntryTarget("fresh")]) {
+         fs.mkdirSync(path.dirname(path.join(rootDir, target.path)), { recursive: true });
+         fs.writeFileSync(path.join(rootDir, target.path), target.bytes);
+@@ -117,6 +119,14 @@ describe("C68-D8 A13 the fitness check passes with the two history-bound classes
+       const text = `${greenfield.stdout}${greenfield.stderr}`;
+       assert.equal(greenfield.status, 0, text);
+       assert.match(greenfield.stdout, /pass-with-unavailable/u, text);
++      // C75 L2 R-15 (AGY report): in a greenfield classes 9 and 10 have no history to measure, so they read not-applicable (with the reason) and no form exits 1 for it.
++      assert.match(greenfield.stdout, /not-applicable/u, text);
++      const plain = spawnSync(process.execPath, [script, "--root", rootDir], { encoding: "utf8", timeout: 60000 });
++      assert.equal(plain.status, 0, `${plain.stdout}${plain.stderr}`);
++      assert.match(plain.stdout, /profile-drift: not-applicable \(/u, plain.stdout);
++      assert.match(plain.stdout, /calibrated-friction-thresholds: not-applicable \(/u, plain.stdout);
++      const asJson = spawnSync(process.execPath, [script, "--json", "--root", rootDir], { encoding: "utf8", timeout: 60000 });
++      assert.equal(asJson.status, 0, `${asJson.stdout}${asJson.stderr}`);
+     } finally { fs.rmSync(rootDir, { recursive: true, force: true }); }
+   });
+ });
+diff --git a/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs b/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs
+index 0b44139b45c21f892f250c3031ca59904474e7cc..a9147752529af266c35cd8ee809e8e38c5ff803c 100644
+--- a/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs
+@@ -586,6 +586,10 @@ export function main(options = {}) {
+   if (routeNotice !== "") {
+     try { process.stderr.write(`${routeNotice}\n`); } catch { /* stderr unavailable; the JSON field on stdout still carries the status */ }
+   }
++  const browserNotice = browserCapabilityNotice(options?.browserCapability);
++  if (browserNotice !== "") {
++    try { process.stderr.write(`${browserNotice}\n`); } catch { /* stderr unavailable; the JSON field on stdout still carries the capability */ }
++  }
+   const agyNotice = agyRefreshNotice(agyStartHint);
+   if (agyNotice !== "") {
+     try { process.stderr.write(`${agyNotice}\n`); } catch { /* stderr unavailable; the JSON field on stdout still carries the hint */ }
+@@ -647,6 +651,18 @@ export function criticRouteNotice(status) {
+   return (status?.status === "fallback" || status?.status === "untested") && typeof status.line === "string" ? status.line : "";
+ }
+ 
++/**
++ * C75 L2 R-16: the browser capability as one plain stderr line, before any design decision (the typed `browserCapability` field alone sat in the JSON blob). Empty when it was not observed.
++ * A capability that is not ready also names the consequence: for a browser product the device/browser check is an open item with an owner in the acceptance, never a silent pass.
++ */
++export function browserCapabilityNotice(capability) {
++  if (typeof capability?.state !== "string") return "";
++  if (capability.state === "ready") return "Browser capability: ready.";
++  const code = typeof capability.code === "string" && capability.code !== "" ? ` (${capability.code})` : "";
++  const notice = typeof capability.notice === "string" && capability.notice !== "" ? ` ${capability.notice}` : "";
++  return `Browser capability: ${capability.state}${code}.${notice} For a browser product the device/browser check stays an open item with an owner in the acceptance record.`;
++}
++
+ /**
+  * C72b O1 (B2): one plain stderr line naming the exact refresh command when the loaded Antigravity runner view differs from the installed plugin (the topology says `refresh-required`; whether the view is older or newer is not decided here), so the first start
+  * repairs it instead of failing later with a drift code. Empty for any hint without a well-formed refresh command (never a guess); a warning only, it never decides the exit code.
+diff --git a/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs b/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
+index dea222989131f11c6259e6279b2cc443b95e420a..0f56aebdda984fabfcd231c4c4b1a2657c507a19 100644
+--- a/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
+@@ -3092,6 +3092,12 @@ test("X4-P4: only a fallback or untested route prints a notice; the printed pref
+   assert.equal(preflightModule.criticRouteNotice({ status: "fallback", line: "Critic route (codex): NOT isolated" }), "Critic route (codex): NOT isolated");
+   assert.equal(preflightModule.criticRouteNotice({ status: "untested", line: "Critic route (codex): untested" }), "Critic route (codex): untested");
+   assert.equal(preflightModule.criticRouteNotice(undefined), "");
++  // C75 L2 R-16: the browser capability is one visible line before design decisions, ready or not; nothing is printed when it was not observed.
++  assert.equal(preflightModule.browserCapabilityNotice(undefined), "");
++  assert.equal(preflightModule.browserCapabilityNotice({ state: "ready", code: "ready" }), "Browser capability: ready.");
++  const notReady = preflightModule.browserCapabilityNotice({ state: "unavailable", code: "BEV-NO-RUNNER", notice: "Browser evidence is unavailable here." });
++  assert.match(notReady, /^Browser capability: unavailable \(BEV-NO-RUNNER\)\. Browser evidence is unavailable here\./u);
++  assert.match(notReady, /open item/u, "a browser product's device/browser check is then a named open item");
+   const source = readFileSync(new URL("./pipeline-start-preflight.mjs", import.meta.url), "utf8");
+   assert.match(source, /options\?\.criticRoute === undefined \? \{\} : \{ criticRoute: options\.criticRoute \}/u, "main carries the status beside the typed result");
+   assert.match(source, /observeCriticRouteAtStart\(/u, "the process entry observes it");

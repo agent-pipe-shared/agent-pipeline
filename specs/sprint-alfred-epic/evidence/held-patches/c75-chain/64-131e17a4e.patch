@@ -1,0 +1,396 @@
+diff --git a/plugins/pipeline-core/lib/guard/command-catalogue.mjs b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+index 136151224503ce240635f013b89f32d1c2bb91de..4cc24100bd7d991b8974329f7566cc4ab24b8c2d 100644
+--- a/plugins/pipeline-core/lib/guard/command-catalogue.mjs
++++ b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+@@ -274,13 +274,14 @@ const USAGE_LEDGER_SCRIPT = fileURLToPath(new URL("../../scripts/usage-ledger.mj
+ const AUDIT_BUNDLE_SCRIPT = fileURLToPath(new URL("../../scripts/audit-bundle.mjs", import.meta.url));
+ const PUBLICATION_READBACK_SCRIPT = fileURLToPath(new URL("../../scripts/publication-readback.mjs", import.meta.url));
+ // C75 AJ: `publication-readback.mjs record --root <this root> --remote <name> --destination refs/heads/<branch> [--candidate <hex>] [--target-sha256 <hex>] --audit-store <store>` in any order, each flag once. The store is checked by the
+-// export's own pin (an absolute path outside the root, no dot segment); without --audit-store the command is not admitted here.
+-function sanctionedPublicationReadbackStoreArgs(args, root) {
+-  if (args[0] !== "record" || args.length % 2 !== 1) return false;
++// export's own pin (an absolute path outside the root, no dot segment); without --audit-store the command is not admitted here. C75 AK2: `audit-proof-followup.mjs` takes the same shape without the verb and without --candidate/--target-sha256 (`followUp`).
++const AUDIT_PROOF_FOLLOWUP_SCRIPT = fileURLToPath(new URL("../../scripts/audit-proof-followup.mjs", import.meta.url));
++function sanctionedPublicationReadbackStoreArgs(args, root, followUp = false) {
++  if ((!followUp && args[0] !== "record") || args.length % 2 !== (followUp ? 0 : 1)) return false;
+   const values = new Map();
+-  for (let index = 1; index < args.length; index += 2) {
++  for (let index = followUp ? 0 : 1; index < args.length; index += 2) {
+     const flag = args[index], value = args[index + 1];
+-    if (!["--root", "--remote", "--destination", "--candidate", "--target-sha256", "--audit-store"].includes(flag) || values.has(flag) || typeof value !== "string" || value === "" || value.startsWith("--")) return false;
++    if (!["--root", "--remote", "--destination", ...(followUp ? [] : ["--candidate", "--target-sha256"]), "--audit-store"].includes(flag) || values.has(flag) || typeof value !== "string" || value === "" || value.startsWith("--")) return false;
+     values.set(flag, value);
+   }
+   return values.get("--root") === root && /^[A-Za-z0-9._-]{1,64}$/u.test(values.get("--remote") ?? "") && /^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u.test(values.get("--destination") ?? "")
+@@ -383,7 +384,7 @@ function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
+   // C20 w260 (G20-29): exactly `sync|check --root <this root>`; sync writes only under audit/ and never overwrites an entry.
+   if (script === DURABLE_EVIDENCE_SCRIPT) return ["sync", "check"].includes(args[0]) && exactRoot(args, root, 1) && args.length === 3;
+   if (script === AUDIT_BUNDLE_SCRIPT) return (args[0] === "readback" || options.notReady !== true) && sanctionedAuditBundleRunStoreArgs(args, root); // C75 W: export (a write outside the repository, ready sessions only, like the other writers) and the read-only readback; plan, build and verify stay refused
+-  if (script === PUBLICATION_READBACK_SCRIPT) return options.notReady !== true && sanctionedPublicationReadbackStoreArgs(args, root); // C75 AJ: record with --audit-store writes outside the repository, a ready-session lane like the export; every other form is as before
++  if (script === PUBLICATION_READBACK_SCRIPT || script === AUDIT_PROOF_FOLLOWUP_SCRIPT) return options.notReady !== true && sanctionedPublicationReadbackStoreArgs(args, root, script === AUDIT_PROOF_FOLLOWUP_SCRIPT); // C75 AJ: record with --audit-store writes outside the repository, a ready-session lane like the export; every other form is as before
+   if (script === START_PREFLIGHT_SCRIPT) return args.length === 0;
+   if (script === PRE_PUSH_HOOK_INSTALL_SCRIPT) return args[0] === "--install" && args.length === 1;
+   // ALF-C-P8-02B (AC-167): a freshly reset clone in `draft` must be able to run the two mandatory-hook
+diff --git a/plugins/pipeline-core/lib/machine-plane.mjs b/plugins/pipeline-core/lib/machine-plane.mjs
+index 9d30a183d15079a649d547e5ea05069e29fb2b3e..dfd051495d4d611dc6b9d72271c983195c1d356f 100644
+--- a/plugins/pipeline-core/lib/machine-plane.mjs
++++ b/plugins/pipeline-core/lib/machine-plane.mjs
+@@ -35,7 +35,18 @@ const MACHINE_PLANE_KEYS = Object.freeze([
+ ]);
+ // C27 (PO decision 2026-11-10, EL-36 amended): may be absent, so every machine file written before it stays valid. Attribution only: the label fills `--by`,
+ // it never stands in for a signature or a PO decision.
+-const OPTIONAL_MACHINE_PLANE_KEYS = Object.freeze(["operatorLabel", "pushTransport"]);
++const OPTIONAL_MACHINE_PLANE_KEYS = Object.freeze(["operatorLabel", "pushTransport", "auditStore"]);
++
++// C75 AK2 (PO tile 2026-12-03): optional `auditStore` = this machine's independent evidence store for the run audit manifest: null, or an absolute directory path with no dot segment, no control character and
++// no repository (no `.git` at the path or above it). Never a file's content. Read through lib/run-audit-manifest.mjs `resolveAuditStore`; the store itself is created on the first export.
++export function validAuditStore(value) {
++  if (value === null) return true;
++  if (typeof value !== "string" || value === "" || value.includes("\0") || /[\x00-\x1f\x7f]/u.test(value) || !isAbsolute(value) || value.split(/[\\/]/u).some((part) => part === "." || part === "..")) return false;
++  for (let probe = value; ; probe = dirname(probe)) {
++    if (existsSync(join(probe, ".git"))) return false;
++    if (dirname(probe) === probe) return true;
++  }
++}
+ 
+ // C28-ONBOARDING-QUESTIONS (PO decision 2026-11-10): optional `pushTransport` = { <remote name>: { kind, reference } }. The transport of a push (which SSH key,
+ // or the credential helper) is asked once at the first push setup and kept HERE, machine-local, never in a tracked file; later pushes read it. A name or path
+@@ -173,6 +184,7 @@ export function validateMachinePlane(value) {
+     return { ok: false, code: "MP-OPERATOR-LABEL", detail: "operatorLabel" };
+   }
+   if (Object.hasOwn(value, "pushTransport") && !validPushTransport(value.pushTransport)) return { ok: false, code: "MP-PUSH-TRANSPORT", detail: "pushTransport" };
++  if (Object.hasOwn(value, "auditStore") && !validAuditStore(value.auditStore)) return { ok: false, code: "MP-AUDIT-STORE", detail: "auditStore" };
+   return { ok: true };
+ }
+ 
+diff --git a/plugins/pipeline-core/lib/machine-plane.test.mjs b/plugins/pipeline-core/lib/machine-plane.test.mjs
+index 60cea95948695ff13adba57c37a16d311c163b14..a62714cd1c726d4ddea5168a4b0fa82defb1ecb4 100644
+--- a/plugins/pipeline-core/lib/machine-plane.test.mjs
++++ b/plugins/pipeline-core/lib/machine-plane.test.mjs
+@@ -13,6 +13,7 @@
+  */
+ import assert from "node:assert/strict";
+ import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import test from "node:test";
+@@ -484,3 +485,29 @@ test("resolveLocalOperatorKeyAnchor: a fully valid two-hop chain resolves the ke
+     rmSync(keyDirectory, { recursive: true, force: true });
+   }
+ });
++
++// C75 AK2 (PO tile 2026-12-03; closest accepted criterion AC-264): the optional `auditStore` key is the machine's independent evidence store for the run audit manifest. Written before the change.
++test("C75 AK2: the optional auditStore key accepts null and an absolute directory outside any repository, and refuses a relative, a dot-segment, a control-character, a non-string and an in-repository path", () => {
++  const outside = join(tmpdir(), "ak2-evidence-store");
++  assert.deepEqual(validateMachinePlane(validPlane({ auditStore: outside })), { ok: true });
++  assert.deepEqual(validateMachinePlane(validPlane({ auditStore: null })), { ok: true });
++  assert.deepEqual(validateMachinePlane(validPlane()), { ok: true }, "a plane without the key stays valid");
++  for (const bad of ["relative/store", "", `${outside}/../x`, `${outside}\nx`, 7, [outside], join(SCRATCH_ROOT, "ak2-store"), SCRATCH_ROOT]) {
++    assert.deepEqual(validateMachinePlane(validPlane({ auditStore: bad })), { ok: false, code: "MP-AUDIT-STORE", detail: "auditStore" }, String(bad));
++  }
++});
++
++test("C75 AK2: a stored auditStore reads back valid, and an invalid stored value makes the plane invalid (never a throw)", () => {
++  const { home, target } = homeFixture();
++  try {
++    mkdirSync(join(target, ".."), { recursive: true });
++    writeFileSync(target, `${JSON.stringify(validPlane({ auditStore: join(tmpdir(), "ak2-evidence-store") }), null, 2)}\n`);
++    const read = readMachinePlane({ homedirFn: () => home });
++    assert.equal(read.status, "valid"); assert.equal(read.plane.auditStore, join(tmpdir(), "ak2-evidence-store"));
++    // C75 AK2 follow-up (coordinator): the signing path's read-only copy accepts and refuses the same file.
++    assert.equal(readHumanApprovalMachinePlane({ homedirFn: () => home }).status, "valid", "the read-only copy used by the signing path accepts a plane with auditStore");
++    writeFileSync(target, `${JSON.stringify(validPlane({ auditStore: "relative/store" }), null, 2)}\n`);
++    assert.deepEqual(readMachinePlane({ homedirFn: () => home }), { status: "invalid", plane: null, code: "MP-AUDIT-STORE", detail: "auditStore" });
++    assert.equal(readHumanApprovalMachinePlane({ homedirFn: () => home }).status, "invalid", "the read-only copy refuses the same invalid auditStore");
++  } finally { rmSync(home, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/lib/po-human-approval-read.mjs b/plugins/pipeline-core/lib/po-human-approval-read.mjs
+index 891c91a60936abdb012b560309e1055a9a329e99..2e9b452462e7a10b3653a624161a7714325e7b98 100644
+--- a/plugins/pipeline-core/lib/po-human-approval-read.mjs
++++ b/plugins/pipeline-core/lib/po-human-approval-read.mjs
+@@ -9,14 +9,24 @@
+  */
+ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+ import { homedir } from "node:os";
+-import { isAbsolute, join } from "node:path";
++import { dirname, isAbsolute, join } from "node:path";
+ import { resolveRepoScopedDirectory } from "./po-key-directory.mjs";
+ 
+ export const MACHINE_PLANE_SCHEMA = "pipeline.machine-plane.v1";
+ const MACHINE_PLANE_KEYS = Object.freeze([
+   "schema", "poKeyDirectory", "pushApprovalDefault", "routing", "language", "session", "usage", "updatedAt",
+ ]);
+-const OPTIONAL_MACHINE_PLANE_KEYS = Object.freeze(["operatorLabel", "pushTransport"]);
++const OPTIONAL_MACHINE_PLANE_KEYS = Object.freeze(["operatorLabel", "pushTransport", "auditStore"]);
++
++// C75 AK2: read-only copy of machine-plane.mjs `validAuditStore` (the two must accept the same file, or a plane with the key reads invalid on the signing path).
++function validAuditStore(value) {
++  if (value === null) return true;
++  if (typeof value !== "string" || value === "" || value.includes("\0") || /[\x00-\x1f\x7f]/u.test(value) || !isAbsolute(value) || value.split(/[\\/]/u).some((part) => part === "." || part === "..")) return false;
++  for (let probe = value; ; probe = dirname(probe)) {
++    if (existsSync(join(probe, ".git"))) return false;
++    if (dirname(probe) === probe) return true;
++  }
++}
+ 
+ // C28-ONBOARDING-QUESTIONS: read-only copy of machine-plane.mjs `validPushTransport` (this path keeps its own closed validator; the two must accept the same file).
+ function validPushTransport(value) {
+@@ -132,6 +142,7 @@ export function validateMachinePlane(value) {
+     return { ok: false, code: "MP-OPERATOR-LABEL", detail: "operatorLabel" };
+   }
+   if (Object.hasOwn(value, "pushTransport") && !validPushTransport(value.pushTransport)) return { ok: false, code: "MP-PUSH-TRANSPORT", detail: "pushTransport" };
++  if (Object.hasOwn(value, "auditStore") && !validAuditStore(value.auditStore)) return { ok: false, code: "MP-AUDIT-STORE", detail: "auditStore" };
+   return { ok: true };
+ }
+ 
+diff --git a/plugins/pipeline-core/lib/run-audit-manifest.mjs b/plugins/pipeline-core/lib/run-audit-manifest.mjs
+index 2a8a805a8b3b0ec49bef8161f80a4ec37938460e..f171fb7e6c25b68ee6c20e235e93a05a0b97424d 100644
+--- a/plugins/pipeline-core/lib/run-audit-manifest.mjs
++++ b/plugins/pipeline-core/lib/run-audit-manifest.mjs
+@@ -11,6 +11,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
+ import { fileURLToPath } from "node:url";
+ import { RUN_AUDIT_MANIFEST_FILE, parseRunAuditManifest, reviseRunAuditManifest, runAuditManifestBytes } from "./audit-bundle.mjs";
+ import { canonicalSha256, parseStrictJson } from "./governance-event.mjs";
++import { readMachinePlane } from "./machine-plane.mjs";
+ import { ensurePrivateDirectory } from "./private-boundary.mjs";
+ 
+ export { RUN_AUDIT_MANIFEST_FILE, RUN_AUDIT_MANIFEST_SCHEMA, RUN_AUDIT_PHASES, buildRunAuditManifest, parseRunAuditManifest, receiptsOfBundlePlan, reviseRunAuditManifest, runAuditManifestBytes, validateRunAuditManifest } from "./audit-bundle.mjs";
+@@ -32,6 +33,22 @@ function checkedStore(repo, to) {
+   try { if (!statSync(physical).isDirectory()) refuse("RAM-STORE-NOT-DIRECTORY", `${flag} names a file, not a directory`, "pass a directory (it is created when it does not exist) and run the same command again"); } catch (error) { if (error?.code === "RAM-STORE-NOT-DIRECTORY") throw error; }
+   return physical;
+ }
++/**
++ * C75 AK2 (PO tile 2026-12-03): the ONE place that says which independent audit store a post-push step uses. The explicit flag wins; then the machine-plane `auditStore` (read through readMachinePlane);
++ * then PIPELINE_AUDIT_STORE (kept for compatibility); otherwise none. Returns `{ store, source }` (`flag`, `machine-plane`, `environment`, `none`) and, when the machine plane holds an invalid value, an `openItem`
++ * (`audit store setting invalid: <code>`) beside the next source. Never throws; the store is still checked by checkedStore when it is used.
++ */
++export function resolveAuditStore({ flag = null, env = process.env, dependencies = {} } = {}) {
++  if (typeof flag === "string" && flag !== "") return { store: flag, source: "flag" };
++  let openItem = null;
++  try {
++    const read = readMachinePlane(dependencies);
++    if (read.status === "valid" && typeof read.plane.auditStore === "string") return { store: read.plane.auditStore, source: "machine-plane" };
++    if (read.status === "invalid" && read.code === "MP-AUDIT-STORE") openItem = "audit store setting invalid: MP-AUDIT-STORE (the machine plane auditStore must be an absolute directory path outside any repository); repair: correct or remove auditStore in the machine plane file";
++  } catch { /* an unreadable machine plane is no setting */ }
++  const fromEnv = env?.PIPELINE_AUDIT_STORE;
++  return { store: typeof fromEnv === "string" && fromEnv !== "" ? fromEnv : null, source: typeof fromEnv === "string" && fromEnv !== "" ? "environment" : "none", ...(openItem === null ? {} : { openItem }) };
++}
+ const regular = (path) => { try { const info = lstatSync(path); return info.isFile() && !info.isSymbolicLink(); } catch { return false; } };
+ function bundlesOf(repo) {
+   const found = []; const dirs = (path) => { try { return readdirSync(path, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort(); } catch { return []; } };
+diff --git a/plugins/pipeline-core/lib/run-audit-manifest.test.mjs b/plugins/pipeline-core/lib/run-audit-manifest.test.mjs
+index 749a7480af85935457fb412173a55bac4f2592ff..823c6a5fa2fc012e0c4b65589028aafb92c37b86 100644
+--- a/plugins/pipeline-core/lib/run-audit-manifest.test.mjs
++++ b/plugins/pipeline-core/lib/run-audit-manifest.test.mjs
+@@ -4,7 +4,7 @@
+ import assert from "node:assert/strict";
+ import { createHash, generateKeyPairSync, sign as cryptoSign } from "node:crypto";
+ import { spawnSync } from "node:child_process";
+-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
++import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import test from "node:test";
+@@ -334,3 +334,53 @@ test("AJ3 the guard admits publication-readback record --audit-store only in the
+     `${base} --candidate main --audit-store ${store}`, `${base} --target-sha256 abc --audit-store ${store}`, `${base} --to ${store}`]) assert.equal(isSanctionedLifecycleCommand(node(args), root), false, args);
+   assert.equal(isSanctionedLifecycleCommand(node(`${base} --audit-store ${store}`), root, { notReady: true }), false, "a write outside the repository is a ready-session lane, like the export");
+ });
++
++// C75 AK2 (PO tile 2026-12-03; closest accepted criterion AC-264): the independent audit store is one machine-plane setting that every post-push step reads. Written before the change.
++const machineHome = (auditStore) => {
++  const home = realpathSync(mkdtempSync(join(tmpdir(), "ak2-home-")));
++  if (auditStore !== undefined) { mkdirSync(join(home, ".agent-pipeline"), { recursive: true }); writeFileSync(join(home, ".agent-pipeline", "machine.json"), `${JSON.stringify({ schema: "pipeline.machine-plane.v1", poKeyDirectory: null, pushApprovalDefault: "signature", routing: null, language: null, session: null, usage: null, updatedAt: "2026-12-03T00:00:00.000Z", auditStore })}\n`); }
++  return home;
++};
++
++test("AK2-1 the resolver prefers the explicit flag over the machine plane over PIPELINE_AUDIT_STORE over none, and names the source", async () => {
++  const { resolveAuditStore } = await import("./run-audit-manifest.mjs"); const plane = join(tmpdir(), "ak2-plane-store"); const home = machineHome(plane); const bare = machineHome(); const env = { PIPELINE_AUDIT_STORE: join(tmpdir(), "ak2-env-store") };
++  try {
++    const dependencies = { homedirFn: () => home }; const none = { homedirFn: () => bare };
++    assert.deepEqual(resolveAuditStore({ flag: "/x/flag", env, dependencies }), { store: "/x/flag", source: "flag" });
++    assert.deepEqual(resolveAuditStore({ env, dependencies }), { store: plane, source: "machine-plane" });
++    assert.deepEqual(resolveAuditStore({ env, dependencies: none }), { store: env.PIPELINE_AUDIT_STORE, source: "environment" });
++    assert.deepEqual(resolveAuditStore({ env: {}, dependencies: none }), { store: null, source: "none" }, "a machine with no setting behaves as before");
++    assert.deepEqual(resolveAuditStore({ flag: null, env: { PIPELINE_AUDIT_STORE: "" }, dependencies: none }), { store: null, source: "none" });
++  } finally { rmSync(home, { recursive: true, force: true }); rmSync(bare, { recursive: true, force: true }); }
++});
++
++test("AK2-2 an invalid machine-plane value is a named open item, never a crash, and falls through to the environment", async () => {
++  const { resolveAuditStore } = await import("./run-audit-manifest.mjs"); const home = machineHome("relative/store"); const env = { PIPELINE_AUDIT_STORE: join(tmpdir(), "ak2-env-store") };
++  try {
++    const bad = resolveAuditStore({ env: {}, dependencies: { homedirFn: () => home } });
++    assert.equal(bad.store, null); assert.equal(bad.source, "none"); assert.match(bad.openItem, /^audit store setting invalid: MP-AUDIT-STORE/u);
++    const fell = resolveAuditStore({ env, dependencies: { homedirFn: () => home } }); assert.equal(fell.store, env.PIPELINE_AUDIT_STORE); assert.match(fell.openItem, /^audit store setting invalid: /u);
++    assert.doesNotThrow(() => resolveAuditStore({ env: {}, dependencies: { homedirFn: () => { throw new Error("no home"); } } }));
++  } finally { rmSync(home, { recursive: true, force: true }); }
++});
++
++test("AK2-3 the proof follow-up reads the machine-plane store when no flag is given, and shows the invalid setting as an open item", async () => {
++  const followUp = await import("../scripts/audit-proof-followup.mjs"); const { root, store } = await bundleFixture(); spawnSync("git", ["init", "-q", root]);
++  const home = machineHome(store); const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, PIPELINE_AUDIT_STORE: process.env.PIPELINE_AUDIT_STORE };
++  try {
++    process.env.HOME = home; process.env.USERPROFILE = home; delete process.env.PIPELINE_AUDIT_STORE;
++    const done = followUp.rebuildManifestsAfterFollowUp({ root, head: PUSHED, store: null });
++    assert.ok(done.runAuditManifest, JSON.stringify(done)); assert.deepEqual(done.openItems ?? [], [], "the store came from the machine plane: no EXPORT-NOT-RUN item"); assert.equal(existsSync(join(store, "runs", FEATURE, COMMIT)), true);
++    writeFileSync(join(home, ".agent-pipeline", "machine.json"), readFileSync(join(home, ".agent-pipeline", "machine.json"), "utf8").replace(JSON.stringify(store), JSON.stringify("relative/store")));
++    const bad = followUp.rebuildManifestsAfterFollowUp({ root, head: PUSHED, store: null }); assert.ok(bad.openItems.some((item) => /^audit store setting invalid: /u.test(item)), JSON.stringify(bad)); assert.ok(bad.openItems.some((item) => /^AUDIT-MANIFEST-EXPORT-NOT-RUN /u.test(item)));
++  } finally { for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } rmSync(home, { recursive: true, force: true }); }
++});
++
++test("AK2-4 the guard admits audit-proof-followup --audit-store only in the pinned store shape (this root, remote, branch destination, an absolute store outside the root, a ready session)", () => {
++  const root = process.cwd(); const store = join(tmpdir(), "ak2-evidence-store"); const FOLLOW = fileURLToPath(new URL("../scripts/audit-proof-followup.mjs", import.meta.url)); const node = (args) => `node ${FOLLOW} ${args}`;
++  const base = `--root ${root} --remote origin --destination refs/heads/main`;
++  for (const args of [`${base} --audit-store ${store}`, `--audit-store ${store} --destination refs/heads/main --remote origin --root ${root}`]) assert.equal(isSanctionedLifecycleCommand(node(args), root), true, args);
++  for (const args of [base, `${base} --audit-store relative/store`, `${base} --audit-store ${root}/store`, `${base} --audit-store ${store}/../x`, `${base} --audit-store ${store} --audit-store ${store}`, `--root /elsewhere --remote origin --destination refs/heads/main --audit-store ${store}`,
++    `--root ${root} --remote origin --audit-store ${store}`, `${base} --audit-store ${store} --extra`, `${base} --audit-store ${store} stray`, `${base} --audit-store`, `${base} --candidate ${"a".repeat(40)} --audit-store ${store}`, `${base} --to ${store}`, `record ${base} --audit-store ${store}`]) assert.equal(isSanctionedLifecycleCommand(node(args), root), false, args);
++  assert.equal(isSanctionedLifecycleCommand(node(`${base} --audit-store ${store}`), root, { notReady: true }), false, "a write outside the repository is a ready-session lane");
++});
+diff --git a/plugins/pipeline-core/scripts/audit-proof-followup.mjs b/plugins/pipeline-core/scripts/audit-proof-followup.mjs
+index 0c410ccbf26b970e0ae467c3192f78611c94de5b..3068f3b12f3e1fe2dfd322e12ecdbaf3af64fc7e 100644
+--- a/plugins/pipeline-core/scripts/audit-proof-followup.mjs
++++ b/plugins/pipeline-core/scripts/audit-proof-followup.mjs
+@@ -14,7 +14,7 @@ import { prepareAuditProofFollowUp } from "../lib/audit-proof-collection.mjs";
+ import { isConsumerReleaseProject, readPrivateApprovals, resolveCriticalApprovalCommonDir } from "../lib/critical-action-authorization.mjs";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
+-import { rebuildRunAuditManifestsAfterPush } from "../lib/run-audit-manifest.mjs";
++import { rebuildRunAuditManifestsAfterPush, resolveAuditStore } from "../lib/run-audit-manifest.mjs";
+ import { armWriterCommitCapability, writerCommitSteps } from "../lib/writer-commit-capability.mjs";
+ 
+ const USAGE = "Usage: audit-proof-followup.mjs --root <root> --remote <remote> --destination refs/heads/<branch> [--audit-store <absolute evidence store directory outside the repository>]";
+@@ -36,10 +36,11 @@ function latestClosedFeature(root) {
+  */
+ export function rebuildManifestsAfterFollowUp({ root, head, store = null }) {
+   try {
+-    const rebuilt = rebuildRunAuditManifestsAfterPush({ root, publication: { commit: head, status: "confirmed", recordedAt: new Date().toISOString() }, store });
++    const resolved = resolveAuditStore({ flag: store }); // C75 AK2: the flag, else the machine-plane store, else PIPELINE_AUDIT_STORE
++    const rebuilt = rebuildRunAuditManifestsAfterPush({ root, publication: { commit: head, status: "confirmed", recordedAt: new Date().toISOString() }, store: resolved.store });
+     if (rebuilt.status === "no-run-manifest") return {};
+-    const { openItems, ...summary } = rebuilt;
+-    return { runAuditManifest: summary, ...(openItems.length === 0 ? {} : { openItems }) };
++    const { openItems, ...summary } = rebuilt; const items = [...(resolved.openItem === undefined ? [] : [resolved.openItem]), ...openItems];
++    return { runAuditManifest: summary, ...(items.length === 0 ? {} : { openItems: items }) };
+   } catch (error) {
+     return { openItems: [`AUDIT-MANIFEST-REBUILD-REFUSED ${error?.code ?? "RAM-FAILED"}: ${String(error?.message ?? error).replace(/\s+/gu, " ").slice(0, 300)}`] };
+   }
+diff --git a/plugins/pipeline-core/scripts/publication-readback.mjs b/plugins/pipeline-core/scripts/publication-readback.mjs
+index 4af139e2219a40d33ff4a9847a15244c00242723..609dd5fb392c76aaad3bca98a0a22ff11bcae844 100644
+--- a/plugins/pipeline-core/scripts/publication-readback.mjs
++++ b/plugins/pipeline-core/scripts/publication-readback.mjs
+@@ -50,11 +50,12 @@ function parse(argv) {
+  */
+ async function withRunAuditManifest(result, input) {
+   try {
+-    const { rebuildRunAuditManifestsAfterPush } = await import("../lib/run-audit-manifest.mjs");
+-    const rebuilt = rebuildRunAuditManifestsAfterPush({ root: input.root, publication: { commit: result.record.head, status: "confirmed", recordedAt: result.record.recordedAt }, store: input.auditStore ?? null });
++    const { rebuildRunAuditManifestsAfterPush, resolveAuditStore } = await import("../lib/run-audit-manifest.mjs");
++    const resolved = resolveAuditStore({ flag: input.auditStore }); // C75 AK2: the flag, else the machine-plane store, else PIPELINE_AUDIT_STORE
++    const rebuilt = rebuildRunAuditManifestsAfterPush({ root: input.root, publication: { commit: result.record.head, status: "confirmed", recordedAt: result.record.recordedAt }, store: resolved.store });
+     if (rebuilt.status === "no-run-manifest") return result;
+-    const { openItems, ...summary } = rebuilt;
+-    return { ...result, runAuditManifest: summary, ...(openItems.length === 0 ? {} : { openItems }) };
++    const { openItems, ...summary } = rebuilt; const items = [...(resolved.openItem === undefined ? [] : [resolved.openItem]), ...openItems];
++    return { ...result, runAuditManifest: summary, ...(items.length === 0 ? {} : { openItems: items }) };
+   } catch (error) {
+     return { ...result, openItems: [`AUDIT-MANIFEST-REBUILD-REFUSED ${error?.code ?? "RAM-FAILED"}: ${String(error?.message ?? error).replace(/\s+/gu, " ").slice(0, 300)}`] };
+   }
+diff --git a/plugins/pipeline-core/scripts/push-init.mjs b/plugins/pipeline-core/scripts/push-init.mjs
+index 8d9798fdab6c150612448da931e0d78734e4cc03..4c35dfb4189544cbe77b8c53396ea1a01eacb2ef 100644
+--- a/plugins/pipeline-core/scripts/push-init.mjs
++++ b/plugins/pipeline-core/scripts/push-init.mjs
+@@ -125,6 +125,7 @@ import { pipelineOwnedRemedy } from "../lib/pipeline-owned-files.mjs";
+ import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
+ import { PROOF_WAIT_GIVE_UP } from "../lib/signed-proof-wait.mjs";
+ import { PUSH_TRANSPORT_KINDS, readPushTransport, recordPushTransport } from "../lib/machine-plane.mjs";
++import { resolveAuditStore } from "../lib/run-audit-manifest.mjs";
+ import { resolveRecordedKeyPath, sshIdentityCommand } from "../lib/git-cmd-core.mjs";
+ import { resolveSecurityRemoteIdentity } from "../lib/security-remote-identity.mjs";
+ import { assessPushGateSatisfiability as realAssessPushGateSatisfiability } from "./push-gate-satisfiability.mjs";
+@@ -553,7 +554,7 @@ function withNamedPushIdentity(result, transportField, { root, remote, destinati
+  * of a verified commit that is not HEAD. Advice only: nothing here moves an outcome or a check, and nothing here pushes.
+  */
+ const READY_PUSH_OUTCOMES = Object.freeze(["chat-ready", "signature-required", "merged-ready", "deliver-verified-candidate"]);
+-// C75 AJ: an independent evidence store (an absolute directory outside the repository, from the caller's `auditStore` option or the PIPELINE_AUDIT_STORE environment variable) is appended as --audit-store, so the readback also exports and reads back the run audit manifest.
++// C75 AJ: an independent evidence store (an absolute directory outside the repository, resolved by resolveAuditStore: the caller's `auditStore` option, the machine-plane `auditStore`, or the PIPELINE_AUDIT_STORE environment variable) is appended as --audit-store, so the readback also exports and reads back the run audit manifest.
+ const usableAuditStore = (store, root) => typeof store === "string" && /^(?:\/|[A-Za-z]:[\\/])/u.test(store) && !/[\u0000-\u001f\u007f]/u.test(store) && store !== root && !store.startsWith(`${root}/`) && !store.startsWith(`${root}\\`);
+ function withReadbackStep(result, { root, remote, destination, resolveIdentity, auditStore = null }) {
+   if (!READY_PUSH_OUTCOMES.includes(result.outcome)) return result;
+@@ -572,7 +573,7 @@ export function drivePushInit(options = {}) {
+   if (rest.checkpoint === true || typeof core?.root !== "string" || core.outcome === "usage-error") return core;
+   const transportField = pushTransportField({ root: core.root, by: rest.by, remote: rest.remote, destination: rest.destination, base: rest.base ?? null, candidate: rest.candidate ?? null, recordRef: rest.recordRef ?? null, transport, transportDeps });
+   let result = withReadbackStep(withNamedPushIdentity({ ...core, transport: transportField }, transportField, { root: core.root, remote: rest.remote, destination: rest.destination, transportDeps }),
+-    { root: core.root, remote: rest.remote, destination: rest.destination, resolveIdentity: rest.prepareDeps?.resolveSecurityRemoteIdentity ?? resolveSecurityRemoteIdentity, auditStore: rest.auditStore ?? process.env.PIPELINE_AUDIT_STORE ?? null });
++    { root: core.root, remote: rest.remote, destination: rest.destination, resolveIdentity: rest.prepareDeps?.resolveSecurityRemoteIdentity ?? resolveSecurityRemoteIdentity, auditStore: resolveAuditStore({ flag: rest.auditStore, dependencies: rest.machinePlaneDeps ?? {} }).store });
+   if (transportField.code === "PUSH-TRANSPORT-KEY-MISSING") {
+     const keyCheck = { id: "push-transport-key", ok: false, status: "PUSH-TRANSPORT-KEY-MISSING", message: transportField.message, remedy: "pass an existing private key path to --transport-reference, or --transport-kind configured-default" };
+     result = { schema: SCHEMA, root: core.root, outcome: "precondition-unmet", steps: core.steps ?? [], checks: [...(core.checks ?? []), keyCheck], transport: transportField };
+diff --git a/plugins/pipeline-core/scripts/push-init.test.mjs b/plugins/pipeline-core/scripts/push-init.test.mjs
+index 2e5787fc829236795dbea6c9fc1df4ca9d256351..f5f154e3ba2f0cd03646fdd31592e9d90fb4b054 100644
+--- a/plugins/pipeline-core/scripts/push-init.test.mjs
++++ b/plugins/pipeline-core/scripts/push-init.test.mjs
+@@ -1045,6 +1045,20 @@ test("C75 AJ push-init prints --audit-store in the readback command when a store
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
+ 
++// C75 AK2 (PO tile 2026-12-03; closest accepted criterion AC-264): the store of the machine plane is printed when no store is passed. Written before the change.
++test("C75 AK2 push-init prints the machine-plane audit store in the readback command, an explicit store wins, an invalid setting prints none", async () => {
++  const root = freshFixtureRoot(); const store = join(tmpdir(), "ak2-push-init-plane-store"); const home = realpathSync(mkdtempSync(join(tmpdir(), "ak2-push-init-home-")));
++  const plane = (auditStore) => { mkdirSync(join(home, ".agent-pipeline"), { recursive: true }); writeFileSync(join(home, ".agent-pipeline", "machine.json"), `${JSON.stringify({ schema: "pipeline.machine-plane.v1", poKeyDirectory: null, pushApprovalDefault: "signature", routing: null, language: null, session: null, usage: null, updatedAt: "2026-12-03T00:00:00.000Z", auditStore })}\n`); };
++  const saved = process.env.PIPELINE_AUDIT_STORE; delete process.env.PIPELINE_AUDIT_STORE;
++  try {
++    const drive = (extra = {}) => drivePushInit({ rootDir: root, by: "tester", remote: "origin", destination: "refs/heads/main", satisfiabilityDeps: satisfiabilityDepsAllGreen(), prepareDeps: prepareDepsAllGreen(), machinePlaneDeps: { homedirFn: () => home }, ...extra });
++    assert.equal(drive().readback.argv.includes("--audit-store"), false, "no setting: the command is unchanged");
++    plane(store); assert.deepEqual(drive().readback.argv.slice(-2), ["--audit-store", store]);
++    const other = join(tmpdir(), "ak2-push-init-flag-store"); assert.deepEqual(drive({ auditStore: other }).readback.argv.slice(-2), ["--audit-store", other], "the explicit option wins");
++    plane("relative/store"); assert.equal(drive().readback.argv.includes("--audit-store"), false, "an invalid setting is never printed");
++  } finally { if (saved !== undefined) process.env.PIPELINE_AUDIT_STORE = saved; rmSync(root, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); }
++});
++
+ // C73 G2 (CX11; AC-264 is the closest existing accepted criterion, Spec unchanged). Measured in a Codex run: the SSH key failed, HTTPS through the GitHub CLI credential helper worked, and push-init only asked "SSH key or credential helper".
+ // The one read-only probe is `gh auth status`, taken as an exit status only (its text names the account and is never read), bounded in time, and only where the question is asked.
+ test("C73 G2 (CX11): where the GitHub CLI is signed in, the transport question leads with the working credential helper; no gh, a failing gh or a throwing probe leave the question as it was, and the probe never leaks its output", async () => {
+diff --git a/plugins/pipeline-core/scripts/release-preflight-cli.mjs b/plugins/pipeline-core/scripts/release-preflight-cli.mjs
+index c26e731f48e44d8395579384cb0a9e7dee64f587..e417ccc8d948f2b2a22f3d23a2a78bda41f57501 100644
+--- a/plugins/pipeline-core/scripts/release-preflight-cli.mjs
++++ b/plugins/pipeline-core/scripts/release-preflight-cli.mjs
+@@ -65,7 +65,7 @@ import { canonical as canonicalPoApprovalProof } from "../lib/po-approval-proof.
+ import { isConsumerReleaseProject, resolveCriticalApprovalCommonDir, writeCriticalApproval } from "../lib/critical-action-authorization.mjs";
+ import { prepareAuditProofFollowUp } from "../lib/audit-proof-collection.mjs";
+ import { rebuildManifestsAfterFollowUp } from "./audit-proof-followup.mjs";
+-import { releaseReadbackFacts } from "../lib/run-audit-manifest.mjs";
++import { releaseReadbackFacts, resolveAuditStore } from "../lib/run-audit-manifest.mjs";
+ import { armWriterCommitCapability, writerCommitSteps } from "../lib/writer-commit-capability.mjs";
+ import {
+   CONSUMER_RELEASE_PREFLIGHT_ID, CONSUMER_RELEASE_RECORD_PATH, CONSUMER_RETENTION_POLICY_SHA256, CONSUMER_VERSION_INITIAL,
+@@ -779,7 +779,7 @@ function parseArgs(argv) {
+     retentionPolicySha256: value["--retention-policy"],
+     gg03Path: value["--gg03"] ?? null,
+     outPath: value["--out"] ?? CONSUMER_RELEASE_RECORD_PATH,
+-    auditStorePath: value["--audit-store"] ?? null,
++    auditStorePath: value["--audit-store"] ?? null, // C75 AK2: resolved where it is used (resolveAuditStore): the flag, else the machine-plane store, else PIPELINE_AUDIT_STORE
+   };
+ }
+ 
+@@ -846,7 +846,8 @@ if (isDirectInvocation(import.meta.url)) {
+     writeOutput(options.rootDir, options.outPath, built.record);
+     const followUp = approval === null ? null : recordAuditProofFollowUp(resolve(options.rootDir), built, options, approval);
+     // C75 W: the run audit manifest's readback against the independent evidence store, shown as a check next to the record's status; it never changes the record (a closed, hash-bound shape). A mismatch or a missing entry is a named open item, never a silent pass.
+-    const auditReadback = releaseReadbackFacts({ root: resolve(options.rootDir), store: options.auditStorePath });
++    const resolvedStore = resolveAuditStore({ flag: options.auditStorePath }); const shown = releaseReadbackFacts({ root: resolve(options.rootDir), store: resolvedStore.store });
++    const auditReadback = resolvedStore.openItem === undefined ? shown : { ...shown, openItems: [resolvedStore.openItem, ...shown.openItems] };
+     process.stdout.write(`${JSON.stringify({
+       status: built.record.status,
+       reasons: built.record.reasons,
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md b/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md
+index 048f157f59d77f7d5ea36a3af4771758fc05f25b..a2bda5f54ef0e34fadfe9fcc77094310a6153b15 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md
+@@ -269,6 +269,7 @@ Two things to pass on to the human:
+   machine-scoped configuration plane, or from the documented environment
+   variable — in that precedence. Recording it once in the machine plane removes
+   the question permanently.
++- **The independent audit store** of the run audit manifest is the optional machine-plane key `auditStore` (an absolute directory outside any repository in `<home>/.agent-pipeline/machine.json`): push-init, the publication readback, the proof follow-up and the release read it when `--audit-store` is not given (precedence: flag, `auditStore`, `PIPELINE_AUDIT_STORE`).
+ 
+ **When none of those sources resolve a value, this is a stop-and-ask
+ condition, never a guess.** `po-human-approval.mjs` itself already refuses

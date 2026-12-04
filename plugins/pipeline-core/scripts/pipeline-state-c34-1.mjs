@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: SUL-1.0
 // Guard module "pipeline-state-c34-1" (layer 0), split out of pipeline-state.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
-import { closeSync, existsSync, fchmodSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
-import { createHmac, randomBytes } from "node:crypto";
+import { closeSync, existsSync, fchmodSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { DESIGN_REVIEW_RECEIPT_MAX_BYTES, assessSubmissionDesignReview } from "../lib/design-review-receipt.mjs";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
@@ -270,6 +271,50 @@ export const SUBMIT_PLAN_BROWNFIELD_ARCHITECTURE_CODES = new Set([
   "ARCHITECTURE-CHECKPOINT-DEBT-OPEN", "ARCHITECTURE-CHECKPOINT-DEBT-UNAVAILABLE",
   "ARCHITECTURE-PLAN-SURFACE-MISSING", "ARCHITECTURE-FITNESS-NOT-READY",
 ]);
+
+/**
+ * C75 G (GW-12, greenfield 070_15): the design review comes before `submit-plan`. A submitted PRD and Spec cannot be edited until cancel-submitted-plan, so a review that
+ * found a contradiction after the submission cost a cancel and six refused edits. Returns the refusal text when an epic/feature plan has no receipt of its feature over the
+ * current PRD and Spec bytes (the receipts are looked for in the feature folder, two levels deep, where the review course writes them), else null. Pure reads; a source that
+ * cannot be read is left to the checks that already name it. The text carries the repair and asks nothing of the PO.
+ */
+export function designReviewSubmitRefusal(dir, { planPath, specPath, featureId }) {
+  const digest = (path) => { try { return createHash("sha256").update(readFileSync(join(dir, path))).digest("hex"); } catch { return null; } };
+  const [prd, spec] = [digest(planPath), digest(specPath)];
+  if (prd === null || spec === null || typeof featureId !== "string") return null;
+  const found = new Map();
+  const folder = (path) => dirname(path).replaceAll("\\", "/");
+  const collect = (path, depth) => {
+    let entries = [];
+    try { entries = readdirSync(join(dir, path), { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      if (found.size >= 300 || entry.name.startsWith(".")) continue;
+      const child = `${path}/${entry.name}`;
+      if (entry.isDirectory() && depth < 3) collect(child, depth + 1);
+      else if (entry.isFile() && entry.name.endsWith(".json") && !found.has(child)) {
+        try {
+          const bytes = readFileSync(join(dir, child));
+          if (bytes.length <= DESIGN_REVIEW_RECEIPT_MAX_BYTES && bytes.includes("pipeline.design-review-receipt.v1")) found.set(child, bytes);
+        } catch { /* unreadable: not a receipt */ }
+      }
+    }
+  };
+  // The feature's own folders first, then the whole specs/ tree: a feature folder moved after its review keeps its receipts at the old path (the approval observes them there).
+  for (const path of new Set([folder(planPath), folder(specPath), "specs"])) collect(path, 0);
+  const candidates = [...found].map(([path, bytes]) => ({ path, bytes }));
+  const verdict = assessSubmissionDesignReview({ featureId, prd: { sha256: prd }, spec: { sha256: spec }, candidates });
+  if (verdict.ok) return null;
+  const script = (name) => fileURLToPath(new URL(`./${name}`, import.meta.url));
+  const base = folder(planPath);
+  const round = verdict.code === "DRR-STALE" ? verdict.nextRound : 1;
+  const previous = verdict.code === "DRR-STALE" ? ` --previous ${verdict.latestPath}` : "";
+  const why = verdict.code === "DRR-STALE"
+    ? `the latest design review receipt ${verdict.latestPath} was made over a PRD or Spec that has changed since`
+    : `no design review receipt of ${featureId} exists for the current PRD and Spec`;
+  return `Error: submit-plan refused (${verdict.code === "DRR-STALE" ? "PLAN-SUBMIT-REVIEW-STALE" : "PLAN-SUBMIT-REVIEW-MISSING"}): ${why}. Run the design review before the submission: after submit-plan the PRD and Spec cannot be edited until cancel-submitted-plan, so a review that finds something afterwards costs a cancel and every refused edit. `
+    + `Agent route, no PO step (review round ${round}): node ${script("prepare-dispatch.mjs")} design-review --root ${dir} --feature ${featureId} --prd ${planPath} --spec ${specPath}${previous}; dispatch the read-only pipeline-core:readiness-reviewer with that briefing, write its report (on Claude: node ${script("design-review-receipt.mjs")} export-report --repo ${dir} --out <report>), `
+    + `then node ${script("design-review-receipt.mjs")} create --repo ${dir} --feature ${featureId} --report <report> --prd ${planPath} --spec ${specPath}${previous} --out ${base}/design-review-${round}.receipt.json; commit the receipt and run submit-plan again. Zero State mutation.`;
+}
 
 export const NEXT_TRANSITION_KEYS = new Set(["queueHead", "blocker", "resume", "recovery", "decisionTxn", "capacity"]);
 

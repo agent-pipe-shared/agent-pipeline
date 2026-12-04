@@ -1,0 +1,53 @@
+{
+  "id": "C75-P-THE-GUARD-ADMITS-THE-PLAIN-FULL-ROUND-AND-TRIAGE-FILE-FORMS-AND-A-REAL-TAG-IS-NO-PLACEHOLDER-AT-CLOSE",
+  "wave": "c75",
+  "slug": "p-the-guard-admits-the-plain-full-round-and-triage-file-forms-and-a-real-tag-is-no-placeholder-at-close",
+  "title": "C75 P (R-1, R-13, R-7 follow-ups and the kernel closure): the guard admits the plain critic-round prepare with --confirm-full-round and the security triage file, superseded attempts read as superseded everywhere, the close readback treats a real HTML tag like the hand-off does, and the maintenance-window kernel closure is green",
+  "goal": "Follow-ups of C75 B, K and L1 (specs/sprint-alfred-epic/evidence/held-patches/c75-b-*.notes.md, c75-k-*.notes.md, c75-l1-*.notes.md).\n\n1. R-1 (PO tile: attempt 2 replaces attempt 1): lib/guard/command-catalogue-core.mjs `sanctionedPrepareDispatchRoundArgs` (around lines 675-697) admits `prepare-dispatch.mjs critic-round prepare` only in the --delta shape; the plain full-round form with `--confirm-full-round` (the form C75 B prints) must be admitted too, exactly and nothing wider. Also: superseded-attempt summaries still read as duplicates in scripts/critic-source-return.mjs, scripts/session-critic-finalizer-cli-support.mjs (around line 237), scripts/runner-switch.mjs and scripts/critic-packet-release.mjs: call `supersedeEarlierAttempts` after `settleSplitReturns` there (C75 B added it).\n2. R-13 (PO tile: batch triage, one reason per finding): verify whether the guard admits `security-scan.mjs --record-triage-file scratch/<list>.json` (the form C75 K prints); if not, admit exactly that form.\n3. R-7 root fix (C75 L1 follow-up): lib/spec-journey-coverage.mjs `PLACEHOLDER` (around line 39) and `placeholderIn` (around line 130) still read a real HTML tag (for example a script tag with type=module) as a placeholder, so the close readback (scripts/close-quality-readback.mjs around line 195) and scripts/dispatch-briefing.mjs around line 216 disagree with the hand-off (lib/plan-handoff-readiness.mjs, fixed by L1). Use the same tag masking as the hand-off (one shared helper, not a copy) and restate pin J2 (lib/pins/acceptance-criteria-are-examined-as-whole-user-journeys.test.mjs around lines 153-155) under QG-04 with R-7 named. Add the SCF-REQUEST-PLACEHOLDER repair-text assertion to the G20-69 case of scripts/session-critic-finalizer.test.mjs (around line 3075).\n4. lib/guard-maintenance-window-kernel-closure.test.mjs GMWKC01 is red with 5 closure violations (dispatch-record-write-core -> usage-ledger-core -> runner-usage-v1 -> route-receipt -> routing-projection not in the kernel path set; hooks/guard-dispatch.mjs declares 1 of its 2 dynamic-import sites). Verify first whether it is red at your clone base, then make it green by declaring the real edges (never by widening the closure blindly: each added module must be one the kernel actually loads; name each in the notes).\n\nRED first for items 1-3.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-p",
+  "base": "5f320950e2882ef6a86b3443b52b82b414657ebe",
+  "agentType": "goldfish-deep",
+  "modelWhy": "deep tier: guard / hook / canon code (command catalogue admissions and the maintenance-window kernel closure)",
+  "write": [
+    "plugins/pipeline-core/lib/guard/command-catalogue-core.mjs (sanctionedPrepareDispatchRoundArgs and the security-scan admission only)",
+    "plugins/pipeline-core/lib/guard/command-catalogue.mjs (only if the security-scan admission lives there)",
+    "plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs (assertions)",
+    "plugins/pipeline-core/scripts/critic-source-return.mjs",
+    "plugins/pipeline-core/scripts/session-critic-finalizer-cli-support.mjs",
+    "plugins/pipeline-core/scripts/runner-switch.mjs",
+    "plugins/pipeline-core/scripts/critic-packet-release.mjs",
+    "plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs (assertions only)",
+    "plugins/pipeline-core/lib/spec-journey-coverage.mjs",
+    "plugins/pipeline-core/lib/plan-handoff-readiness.mjs (only to export the shared tag-masking helper)",
+    "plugins/pipeline-core/lib/pins/acceptance-criteria-are-examined-as-whole-user-journeys.test.mjs",
+    "plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs",
+    "the tests of critic-source-return, runner-switch and critic-packet-release that cover the summaries (name them; assertions only)"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/ (read only: the c75-b, c75-k and c75-l1 notes)",
+    "specs/sprint-alfred-epic/plans/c75/intake.md (read only: rows R-1, R-7, R-13)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the C75 chain and the C75 packages A-M3, O1, O2.",
+    "Other dispatches run at the same time: lib/slice-queue*, scripts/slice-queue.mjs, module-slice-proposal, the lifecycle chat-approval record files, scripts/pipeline-state-c34-*.mjs, lib/architecture-fitness-evaluators.mjs, lib/dispatch-record-write-core.mjs and harness/verify-suites.json are not yours: do not edit them; in command-catalogue-core.mjs touch only the two admissions named.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with a timeout up to 600000 ms; never move a suite to the background and never edit while a suite runs.",
+    "Every production file stays at or below 1000 lines.",
+    "A suite whose case list grows needs its case-completion row; prefer adding assertions to existing cases, and report any new case id in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes.",
+    "The held patch is saved against the clone base with save-patch and its check test applies it to scratch/clones/c75b (the chain clone), not to the real HEAD."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-p plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-p plugins/pipeline-core/lib/pins/acceptance-criteria-are-examined-as-whole-user-journeys.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-p plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Admit exactly the printed forms and nothing wider; never widen the kernel closure with a module the kernel does not load."
+  ],
+  "stops": [
+    "An item needs a file named as not yours: deliver the rest, name the file, line and change in the notes and hand back outcome succeeded."
+  ],
+  "budgetRationale": "two exact admissions, four callers of one helper, one shared masking helper and a kernel-closure table",
+  "estimatedToolCalls": 160
+}

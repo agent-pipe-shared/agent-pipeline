@@ -1,0 +1,641 @@
+diff --git a/plugins/pipeline-core/lib/admission-deadline.mjs b/plugins/pipeline-core/lib/admission-deadline.mjs
+index 9a15abd49999e1da77bdacd1df3f9c63049b9a82..5242ebd6ec1a86129066d843d7a97abd1dd3df45 100644
+--- a/plugins/pipeline-core/lib/admission-deadline.mjs
++++ b/plugins/pipeline-core/lib/admission-deadline.mjs
+@@ -24,6 +24,7 @@ let deadlineAtMs = null;
+ let startedAtMs = null;
+ let budgetMs = null;
+ let checks = 0;
++const checksBySite = new Map();
+ 
+ /**
+  * @param {{startMs: number, budgetMs: number}} deadline the admission start and its budget (milliseconds)
+@@ -35,6 +36,7 @@ export function setAdmissionDeadline({ startMs, budgetMs: budget } = {}, marginM
+   budgetMs = budget;
+   deadlineAtMs = startMs + budget - Math.max(0, marginMs);
+   checks = 0;
++  checksBySite.clear();
+   return true;
+ }
+ 
+@@ -43,20 +45,32 @@ export function clearAdmissionDeadline() {
+   startedAtMs = null;
+   budgetMs = null;
+   checks = 0;
++  checksBySite.clear();
+ }
+ 
+ export function admissionDeadlineActive() { return deadlineAtMs !== null; }
+ 
+-/** Throws GUARD-DISPATCH-SLOW once the deadline has passed; does nothing while none is set. */
+-export function assertAdmissionDeadline(now = Date.now()) {
++/** Milliseconds left before the deadline (Infinity while none is set). A bounded retry takes a wait only when it fits into this. */
++export function admissionDeadlineRemainingMs(now = Date.now()) {
++  return deadlineAtMs === null ? Infinity : deadlineAtMs - now;
++}
++
++/**
++ * Throws GUARD-DISPATCH-SLOW once the deadline has passed; does nothing while none is set.
++ * C75 AH: every check is counted under the class of its caller (`site`: the registry read loops by default, the read-only native
++ * observations as "native-observation"), so a slow refusal says WHAT the many checks were instead of one bare number.
++ */
++export function assertAdmissionDeadline(now = Date.now(), site = "registry-read") {
+   if (deadlineAtMs === null) return;
+   checks += 1;
++  checksBySite.set(site, (checksBySite.get(site) ?? 0) + 1);
+   if (now <= deadlineAtMs) return;
+   const seconds = ((now - startedAtMs) / 1000).toFixed(1);
+-  const reason = `GUARD-DISPATCH-SLOW: the admission was still reading the session-authority registry after ${seconds}s (${checks} checks), past its ${(budgetMs / 1000).toFixed(0)}s budget; it refuses now so that the host does not end it while it holds the registry lock and then start the dispatch unguarded`;
++  const classes = [...checksBySite].map(([name, count]) => `${name} ${count}`).join(", ");
++  const reason = `GUARD-DISPATCH-SLOW: the admission was still reading the session-authority registry after ${seconds}s (${checks} checks: ${classes}), past its ${(budgetMs / 1000).toFixed(0)}s budget; it refuses now so that the host does not end it while it holds the registry lock and then start the dispatch unguarded`;
+   throw Object.assign(new Error(reason), {
+     code: "GUARD-DISPATCH-SLOW",
+     reason,
+-    repair: "retry once; if it repeats, run node <plugin-root>/scripts/session-authority-repair.mjs inspect --root <root> and the routine heal it names (finished dispatches whose pending states and stop-failure records remain slow every later admission)",
++    repair: "retry once; if it repeats, run node <plugin-root>/scripts/session-authority-repair.mjs inspect --root <root> and then the routine heal it names: node <plugin-root>/scripts/routine-repair.mjs run heal --root <root> --reason \"<why>\" --no-goldfish-running (finished dispatches whose pending states and stop-failure records remain slow every later admission). Never run the heal while a Goldfish still runs: wait for the running launches to return, then heal, then launch again",
+   });
+ }
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state-fanout.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state-fanout.test.mjs
+index cb96e6cff79ffd9457f4e8a7ac9cceec3a9bcdae..0da131c2aa4c3fa987c94b97a26938de61a5ff3b 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state-fanout.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state-fanout.test.mjs
+@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
+ import { registerTestCaseCompletion } from "./test-case-completion.mjs";
+ import { candidateAdvancedDisjointly, itemReservationRepair, NATIVE_TERMINAL_SIBLING_RACES, nativeBoundaryRounds, orderAndCoverAdmittedSlice, retryWhileSessionAuthorityLockHeld } from "./native-goldfish-host-state.mjs";
+ import { ITEM_QUEUE_SCHEMA, validateSliceQueue } from "./slice-queue.mjs";
++import * as deadline from "./admission-deadline.mjs";
+ 
+ const BASE = "a".repeat(40);
+ const NEXT = "b".repeat(40);
+@@ -289,6 +290,43 @@ const cases = [
+     assert.match(fault, /message:`native-concurrent-foreign-observation sibling \$\{siblingId\} \$\{what\}`/u, "the message names the sibling and the path(s)");
+     assert.match(fault, /repair:`/u, "the refusal carries its own repair instead of the registry-wide inspect");
+   } },
++  // C75 AH (AC-264, Claude 070_15 V7): five parallel launches on Windows retried WIN-AUTH-OPEN / WIN-AUTH-CAS in lockstep (25 to 200 ms, no jitter), a window shorter than one
++  // PowerShell start. The wait is wider and jittered per refusal, bounded by the budget, and the final refusal carries how many retries it spent.
++  { id: "NGFO12", name: "C75 AH: a WIN-AUTH-CAS / WIN-AUTH-OPEN race waits with widened, jittered backoff, stays inside the budget and the final refusal carries the retry count", run: () => {
++    for (const reason of ["WIN-AUTH-CAS", "WIN-AUTH-OPEN"]) {
++      const refusal = () => { const e = new Error(reason); e.code = "SDC-AUTHORITY-UNAVAILABLE"; e.reason = reason; throw e; };
++      const waits = random => { const slept = []; assert.throws(() => retryWhileSessionAuthorityLockHeld(refusal, { sleep: ms => slept.push(ms), random }), error => error.reason === reason && error.windowsRetries === 4, `${reason} carries the retry count`); return slept; };
++      const low = waits(() => 0), high = waits(() => 0.999);
++      assert.equal(low.length, 4, "the retry count is unchanged");
++      assert.equal(high.length, 4);
++      low.forEach((ms, i) => { assert.ok(ms >= 50 * 2 ** i, `${reason} wait ${i} (${ms}) starts above half of the widened base`); assert.ok(high[i] > ms, `${reason} wait ${i} depends on the jitter`); });
++      assert.ok(high.reduce((a, b) => a + b, 0) <= 10000, "the total stays inside the default budget");
++      assert.ok(low[3] >= 400, "the last wait is wider than the old 200 ms ceiling");
++      let clock = 0;
++      assert.throws(() => retryWhileSessionAuthorityLockHeld(refusal, { budgetMs: 300, sleep: ms => { clock += ms; }, now: () => clock, random: () => 0.999 }), error => error.reason === reason);
++      assert.ok(clock <= 300, "a wait that would pass the budget is never taken");
++    }
++  } },
++  { id: "NGFO13", name: "C75 AH: the admission deadline counts its checks by class, reports the remaining time, and the slow refusal names the exact heal route", run: () => {
++    try {
++      deadline.clearAdmissionDeadline();
++      assert.equal(deadline.admissionDeadlineRemainingMs(1000), Infinity, "no deadline means no bound to report");
++      deadline.setAdmissionDeadline({ startMs: 1000, budgetMs: 10000 });
++      assert.equal(deadline.admissionDeadlineRemainingMs(2000), 4000, "start + budget - margin - now");
++      deadline.assertAdmissionDeadline(2000);
++      deadline.assertAdmissionDeadline(2000, "registry-read");
++      deadline.assertAdmissionDeadline(2000, "native-observation");
++      assert.throws(() => deadline.assertAdmissionDeadline(10000, "native-observation"), error => {
++        assert.equal(error.code, "GUARD-DISPATCH-SLOW");
++        assert.match(error.reason, /after 9\.0s \(4 checks: registry-read 2, native-observation 2\)/u, "the check classes are named");
++        assert.match(error.reason, /^GUARD-DISPATCH-SLOW: the admission was still reading the session-authority registry after/u, "the pinned phrase is kept");
++        assert.match(error.repair, /session-authority-repair\.mjs inspect --root <root>/u);
++        assert.match(error.repair, /routine-repair\.mjs run heal --root <root> --reason "<why>" --no-goldfish-running/u, "the exact heal command");
++        assert.match(error.repair, /while a Goldfish still runs/u, "the heal precondition is stated");
++        return true;
++      });
++    } finally { deadline.clearAdmissionDeadline(); }
++  } },
+ ];
+ 
+ const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs
+index 324adfe5aa0f36cc0a55ca7272f5beac0bb570bd..79514080408c8c8ce0647834b283fbff4cadfe4d 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs
+@@ -906,7 +906,7 @@ export function resolveGovernedItemQueue({ root } = {}) {
+  * Only a refusal raised before the callback ran is retried; the same code is rethrown when the budget ends. */
+ const WINDOWS_AUTHORITY_RACE_RETRIES=4;
+ 
+-export function retryWhileSessionAuthorityLockHeld(attempt,{budgetMs=10000,sleep=ms=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms),now=()=>Date.now(),onWait=null,retryBindingChange=false}={}) {
++export function retryWhileSessionAuthorityLockHeld(attempt,{budgetMs=10000,sleep=ms=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms),now=()=>Date.now(),onWait=null,retryBindingChange=false,random=Math.random}={}) {
+   const deadline=now()+budgetMs;let delay=25,windowsRaces=0;
+   for(;;){
+     const entered={value:false};
+@@ -924,10 +924,14 @@ export function retryWhileSessionAuthorityLockHeld(attempt,{budgetMs=10000,sleep
+       // Live 2026-11-08 (native Windows, five starts in one reply): two launches were refused WIN-AUTH-CAS / WIN-AUTH-OPEN before their boundary opened, while a
+       // sibling rewrote the registry. Seen from outside the lock that is a concurrent replace, so a few retries bind the new file; a lasting cause still surfaces.
+       const windowsRace=error?.code==='SDC-AUTHORITY-UNAVAILABLE'&&(error?.reason==='WIN-AUTH-CAS'||error?.reason==='WIN-AUTH-OPEN')&&windowsRaces<WINDOWS_AUTHORITY_RACE_RETRIES;
+-      if(!(transient||windowsRace)||entered.value||now()+delay>deadline)throw error;
++      // C75 AH (Claude 070_15 V7): five parallel launches retried WIN-AUTH-OPEN / WIN-AUTH-CAS together at 25 to 200 ms, a window shorter than the PowerShell start that holds the path.
++      // A Windows race now waits a widened, jittered 100 ms x 2^n (0.5x to 1.5x, so parallel launches drift apart), still only while the wait fits the budget; the retry count (four) is unchanged
++      // and the final refusal carries how many retries it spent (`windowsRetries`), so the next Windows run can tell contention from a lasting cause.
++      const wait=transient?delay:Math.round(100*2**windowsRaces*(0.5+Math.min(Math.max(Number(random())||0,0),0.999999)));
++      if(!(transient||windowsRace)||entered.value||now()+wait>deadline){if(windowsRaces>0){try{error.windowsRetries=windowsRaces;}catch{/* a frozen error keeps its text */}}throw error;}
+       if(!transient)windowsRaces+=1;
+-      if(typeof onWait==='function'){try{onWait(error,delay);}catch{/* a diagnostic never changes the wait */}}
+-      sleep(delay);delay=Math.min(delay*2,1000);
++      if(typeof onWait==='function'){try{onWait(error,wait);}catch{/* a diagnostic never changes the wait */}}
++      sleep(wait);delay=Math.min(delay*2,1000);
+     }
+   }
+ }
+diff --git a/plugins/pipeline-core/lib/windows-authority-readiness.mjs b/plugins/pipeline-core/lib/windows-authority-readiness.mjs
+index 224ea3b25d84f54afc3ce46c4651c13e23ec1ede..f897704ae717339da624f2612b08d57175172984 100644
+--- a/plugins/pipeline-core/lib/windows-authority-readiness.mjs
++++ b/plugins/pipeline-core/lib/windows-authority-readiness.mjs
+@@ -5,7 +5,8 @@ import { createHash } from 'node:crypto';
+ import { spawnSync } from 'node:child_process';
+ import { existsSync } from 'node:fs';
+ import { resolveTrustedSystemExecutable } from './trusted-tool-resolution.mjs';
+-import { inspectWindowsOwnedAuthorityPath, observeWindowsAuthorityAncestor } from './windows-owned-authority-backend.mjs';
++import { inspectWindowsOwnedAuthorityPath, observeWindowsAuthorityAncestor, lastWindowsAuthorityDiagnostic } from './windows-owned-authority-backend.mjs';
++import { admissionDeadlineRemainingMs } from './admission-deadline.mjs';
+ import { assessWindowsPrivateRoot } from './windows-private-state.mjs';
+ 
+ export const WINDOWS_AUTHORITY_READINESS_SCHEMA = 'pipeline.windows-authority-readiness.v1';
+@@ -65,7 +66,7 @@ function guidance(pathClass, reason, path) {
+  * apply command the operator runs, and the rule for a second concurrent launch. The platform and the probe are injected.
+  * Returns '' when the platform is not Windows or the reason is not a native authority reason.
+  */
+-export function describeWindowsAuthorityRefusal({ reason, platform = process.platform, projectRoot, pluginRoot, privateRoot, assess = assessWindowsAuthorityReadiness, failedPath } = {}) {
++export function describeWindowsAuthorityRefusal({ reason, platform = process.platform, projectRoot, pluginRoot, privateRoot, assess = assessWindowsAuthorityReadiness, failedPath, diagnostic = lastWindowsAuthorityDiagnostic } = {}) {
+   if (platform !== 'win32' || !NATIVE_REASON.test(reason ?? '')) return '';
+   // Q10: the path the native open itself failed on (the failure envelope) wins; the readiness probe names it otherwise.
+   // A path that could break out of a quoted command line is never printed.
+@@ -83,7 +84,10 @@ export function describeWindowsAuthorityRefusal({ reason, platform = process.pla
+     return commands.length === 0 ? `Path: ${cause.path}.`
+       : `Path: ${cause.path}. Preview (changes nothing): ${commands[0].command} . Apply (you run it): ${commands[1].command} .`;
+   });
+-  return ` ${rows.join(' ')}${rest}`;
++  // C75 AH: when the remembered native failure is the one the envelope path names, its Win32 error class and attempt count are printed too, so a refusal that survives a fix still carries evidence.
++  let last = '';
++  if (fromEnvelope) { try { const found = diagnostic(); if (found?.path === failedPath) last = describeLastNativeRefusal(found); } catch { last = ''; } }
++  return ` ${rows.join(' ')}${last}${rest}`;
+ }
+ 
+ const pauseMilliseconds = ms => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+@@ -96,21 +100,51 @@ const pauseMilliseconds = ms => { Atomics.wait(new Int32Array(new SharedArrayBuf
+  * another reason, a folder that really cannot be opened or a probe that cannot judge returns the first result unchanged.
+  * Platform, probe and pause are injected.
+  */
+-export function prepareWithWindowsContentionRetry({ prepare, platform = process.platform, projectRoot, pluginRoot, privateRoot, assess = assessWindowsAuthorityReadiness, sleep = pauseMilliseconds, attempts = 3, pauseMs = 400, waitCommand } = {}) {
+-  const contended = result => platform === 'win32' && result?.ok === false && result.reason === 'WIN-AUTH-OPEN';
++const WIN32_CLASSES = new Map([[2, 'file not found'], [3, 'path not found'], [5, 'access denied'], [32, 'sharing violation'], [33, 'lock violation'], [123, 'invalid name']]);
++
++/** C75 AH: one bounded sentence about the last native refusal (path, operating-system error class, native attempts); '' when nothing usable was recorded. */
++function describeLastNativeRefusal(diagnostic) {
++  if (diagnostic === null || typeof diagnostic !== 'object' || typeof diagnostic.reason !== 'string' || !NATIVE_REASON.test(diagnostic.reason)) return '';
++  const where = typeof diagnostic.path === 'string' && diagnostic.path !== '' && !/[\u0000-\u001f\u007f]/u.test(diagnostic.path) ? ` on ${diagnostic.path.slice(0, 300)}` : '';
++  const os = Number.isSafeInteger(diagnostic.osError) ? ` (Win32 error ${diagnostic.osError}${WIN32_CLASSES.has(diagnostic.osError) ? ` (${WIN32_CLASSES.get(diagnostic.osError)})` : ''})`
++    : typeof diagnostic.osError === 'string' && /^[A-Z0-9_]{1,32}$/u.test(diagnostic.osError) ? ` (OS error ${diagnostic.osError})` : '';
++  const spent = Number.isSafeInteger(diagnostic.attempts) && diagnostic.attempts > 1 ? ` after ${diagnostic.attempts} native attempts` : '';
++  return ` Last native refusal: ${diagnostic.reason}${where}${os}${spent}.`;
++}
++
++export function prepareWithWindowsContentionRetry({ prepare, platform = process.platform, projectRoot, pluginRoot, privateRoot, assess = assessWindowsAuthorityReadiness, sleep = pauseMilliseconds, attempts = 3, pauseMs = 400, waitCommand,
++  random = Math.random, diagnostic = lastWindowsAuthorityDiagnostic, remainingMs = admissionDeadlineRemainingMs } = {}) {
++  // C75 AH (Claude 070_15 V7): WIN-AUTH-CAS is the same contention (a sibling replaced the registry file while this launch read it); the pause is jittered so parallel launches
++  // drift apart; the probe that meets the sibling's publication handle is repeated before its cause is believed; no pause is taken that does not fit into the remaining admission time.
++  const contended = result => platform === 'win32' && result?.ok === false && (result.reason === 'WIN-AUTH-OPEN' || result.reason === 'WIN-AUTH-CAS');
++  const pause = () => Math.round(pauseMs * (0.5 + Math.min(Math.max(Number(random()) || 0, 0), 0.999999)));
++  const readDiagnostic = () => { try { return diagnostic(); } catch { return null; } };
++  const probe = () => { try { return assess({ projectRoot, pluginRoot, privateRoot })?.causes ?? null; } catch { return null; } };
+   let result = prepare();
+   if (!contended(result)) return result;
+-  let causes = null;
+-  try { causes = assess({ projectRoot, pluginRoot, privateRoot })?.causes ?? null; } catch { causes = null; }
++  // Read right after the attempt: the probe below can make native calls of its own, and every native failure replaces the remembered one.
++  let last = readDiagnostic();
++  let made = 1;
++  let causes = probe();
++  for (let again = 0; again < 2 && Array.isArray(causes) && causes.length !== 0; again += 1) {
++    const ms = pause();
++    if (remainingMs() <= ms) break;
++    sleep(ms);
++    causes = probe();
++  }
+   if (!Array.isArray(causes) || causes.length !== 0) return result;
+   for (let attempt = 1; attempt < attempts; attempt += 1) {
+-    sleep(pauseMs);
++    const ms = pause();
++    if (remainingMs() <= ms) break;
++    sleep(ms);
+     result = prepare();
++    made += 1;
+     if (!contended(result)) return result;
++    last = readDiagnostic();
+   }
+   const wait = typeof waitCommand === 'string' && waitCommand !== '' ? ` Wait for the first launch with: ${waitCommand} ; then launch again.` : '';
+   return { ...result, contention: true,
+-    repair: `Another Goldfish launch still holds the session authority registry and every folder opens fine, so this is not a permission fault. On Windows start only one Goldfish launch at a time.${wait}` };
++    repair: `Another Goldfish launch still holds the session authority registry and every folder opens fine, so this is not a permission fault. On Windows start only one Goldfish launch at a time.${describeLastNativeRefusal(last)} ${made} launch attempt${made === 1 ? '' : 's'} made.${wait}` };
+ }
+ 
+ /**
+diff --git a/plugins/pipeline-core/lib/windows-node-authority-reads.test.mjs b/plugins/pipeline-core/lib/windows-node-authority-reads.test.mjs
+index cfd08bfc95670887971952784a8d034a531f657e..c90907eafc96335dce0270e85d09c1b66a3afa25 100644
+--- a/plugins/pipeline-core/lib/windows-node-authority-reads.test.mjs
++++ b/plugins/pipeline-core/lib/windows-node-authority-reads.test.mjs
+@@ -13,6 +13,7 @@ import { dirname, join, parse, relative, resolve, sep } from 'node:path';
+ import { fileURLToPath } from 'node:url';
+ import * as backend from './windows-owned-authority-backend.mjs';
+ import * as owner from './session-authority-domain-owner.mjs';
++import * as deadline from './admission-deadline.mjs';
+ 
+ const FACTS = /^[0-9]+:[0-9]+:[0-9]+:[0-9]+:[0-9]+:(?:directory|[0-9]+:[0-9]+):[0-9]+:[0-9]+:(?:directory|[0-9]+:[0-9]+):[a-f0-9]{64}$/u;
+ const sha256 = (value) => createHash('sha256').update(value).digest('hex');
+@@ -209,7 +210,7 @@ test('NR10 an intermediate component that is a link or not a directory is still
+ 
+ // ---- C68 A20: a transient native WIN-AUTH-OPEN on a read-only observation is retried, a mutation never is ----
+ 
+-function openRefusingSeam(refusals) {
++function openRefusingSeam(refusals, extraSeam = {}) {
+   const dir = join(realpathSync(tmpdir()), `c68-a20-${process.pid}-${Math.random().toString(16).slice(2)}`);
+   mkdirSync(dir, { recursive: true });
+   const file = join(dir, 'a.txt');
+@@ -223,7 +224,7 @@ function openRefusingSeam(refusals) {
+     if (request.operation === 'read') return reply({ ok: true, facts: nativeFacts(request.path, false), bytes: readFileSync(request.path).toString('base64'), committed: false });
+     return reply({ ok: true, facts: nativeFacts(request.path, false), bytes: null, committed: true });
+   };
+-  backend.setWindowsOwnedAuthorityBackendTestSeam({ platform: 'win32', spawn, nodeReads: false });
++  backend.setWindowsOwnedAuthorityBackendTestSeam({ platform: 'win32', spawn, nodeReads: false, ...extraSeam });
+   backend.resetWindowsOwnedAuthorityBackendMemo();
+   return { dir, file, calls, done() { backend.setWindowsOwnedAuthorityBackendTestSeam(undefined); backend.resetWindowsOwnedAuthorityBackendMemo(); rmSync(dir, { recursive: true, force: true }); } };
+ }
+@@ -252,3 +253,103 @@ test('NR13 (C68 A20) a native mutation refused with WIN-AUTH-OPEN is never repea
+     assert.deepEqual(seam.calls, ['publish']);
+   } finally { seam.done(); }
+ });
++
++// ---- C75 AH (AC-264, Claude 070_15 V7): parallel dispatch on Windows meets WIN-AUTH-OPEN while a sibling's native start holds the path ----
++
++test('NR14 (C75 AH) the transient native-read retry waits with widened, jittered delays instead of 25 to 75 ms in lockstep', () => {
++  const slept = [];
++  const seam = openRefusingSeam(2, { sleep: (ms) => slept.push(ms), random: () => 0 });
++  try {
++    const read = backend.readWindowsOwnedAuthorityFile({ path: seam.file, maxBytes: 100 });
++    assert.deepEqual(read.bytes, Buffer.from('hello'));
++    assert.deepEqual(seam.calls, ['read', 'read', 'read']);
++    assert.deepEqual(slept, [75, 150], 'base 150 ms times attempt number times a jitter factor of 0.5 to 1.5');
++  } finally { seam.done(); }
++  const high = [];
++  const second = openRefusingSeam(2, { sleep: (ms) => high.push(ms), random: () => 0.999 });
++  try { backend.readWindowsOwnedAuthorityFile({ path: second.file, maxBytes: 100 }); } finally { second.done(); }
++  assert.deepEqual(high, [225, 450], 'a different draw gives different waits, so five launches do not retry together');
++});
++
++test('NR15 (C75 AH) a refusal that outlasts the retries carries the attempt count, the failed path and the Win32 error class', () => {
++  const dir = join(realpathSync(tmpdir()), `c75-ah-diag-${process.pid}-${Math.random().toString(16).slice(2)}`);
++  mkdirSync(dir, { recursive: true });
++  const file = join(dir, 'a.txt');
++  writeFileSync(file, 'hello');
++  const spawn = () => ({ status: 1, signal: null, stderr: '', stdout: JSON.stringify({ ok: false, code: 'WIN-AUTH-OPEN', committed: false, path: file, win32: 32 }) });
++  backend.setWindowsOwnedAuthorityBackendTestSeam({ platform: 'win32', spawn, nodeReads: false, sleep: () => {}, random: () => 0.5 });
++  backend.resetWindowsOwnedAuthorityBackendMemo();
++  try {
++    assert.throws(() => backend.readWindowsOwnedAuthorityFile({ path: file, maxBytes: 100 }), (error) => {
++      assert.equal(error.reason, 'WIN-AUTH-OPEN');
++      assert.equal(error.attempts, 4, 'the same bound as before: four attempts');
++      assert.equal(error.osError, 32, 'ERROR_SHARING_VIOLATION as the helper reported it');
++      assert.equal(error.failedPath, file);
++      return true;
++    });
++    assert.deepEqual(backend.lastWindowsAuthorityDiagnostic(), { reason: 'WIN-AUTH-OPEN', path: file, osError: 32, attempts: 4 });
++  } finally { backend.setWindowsOwnedAuthorityBackendTestSeam(undefined); backend.resetWindowsOwnedAuthorityBackendMemo(); rmSync(dir, { recursive: true, force: true }); }
++});
++
++test('NR16 (C75 AH) the retry total stays under the admission deadline: a wait that would pass it is never taken', () => {
++  const slept = [];
++  // Deterministic: the first wait is taken with no deadline set, and the deadline is armed (300 ms left) inside that sleep, so the second wait (450 ms) cannot fit whatever the machine load.
++  const seam = openRefusingSeam(100, { sleep: (ms) => { slept.push(ms); deadline.setAdmissionDeadline({ startMs: Date.now(), budgetMs: deadline.ADMISSION_DEADLINE_MARGIN_MS + 300 }); }, random: () => 0.999 });
++  try {
++    assert.throws(() => backend.readWindowsOwnedAuthorityFile({ path: seam.file, maxBytes: 100 }), (error) => error.reason === 'WIN-AUTH-OPEN' && error.attempts === 2);
++    assert.deepEqual(slept, [225], 'the 225 ms wait fits into the 300 ms left, the next 450 ms one does not');
++    assert.equal(seam.calls.length, 2);
++  } finally { deadline.clearAdmissionDeadline(); seam.done(); }
++});
++
++test('NR19 (C75 AH) the cleanup path keeps its short, uncapped retry after the admission deadline has passed: a remove whose pre-read is refused once still lands', () => {
++  const dir = join(realpathSync(tmpdir()), `c75-ah-cleanup-${process.pid}-${Math.random().toString(16).slice(2)}`);
++  mkdirSync(dir, { recursive: true });
++  const file = join(dir, 'a.txt');
++  writeFileSync(file, 'x');
++  const nativeCalls = [], slept = [];
++  let refusedOnce = false;
++  const spawn = (_executable, _args, options) => {
++    const request = JSON.parse(options.input);
++    nativeCalls.push(request.operation);
++    const reply = (body, status = 0) => ({ status, signal: null, stderr: '', stdout: JSON.stringify(body) });
++    if (request.operation === 'read') {
++      if (!refusedOnce) { refusedOnce = true; return reply({ ok: false, code: 'WIN-AUTH-OPEN', committed: false }, 1); }
++      return reply({ ok: true, facts: nativeFacts(request.path, false), bytes: readFileSync(request.path).toString('base64'), committed: false });
++    }
++    if (request.operation === 'remove') { unlinkSync(request.path); return reply({ ok: true, facts: 'removed', bytes: null, committed: true }); }
++    return reply({ ok: false, code: 'WIN-AUTH-OPERATION', committed: false }, 1);
++  };
++  backend.setWindowsOwnedAuthorityBackendTestSeam({ platform: 'win32', spawn, nodeReads: true, sleep: (ms) => slept.push(ms), random: () => 0.999 });
++  backend.resetWindowsOwnedAuthorityBackendMemo();
++  try {
++    const witness = backend.readWindowsOwnedAuthorityFile({ path: file, maxBytes: 100 });
++    deadline.setAdmissionDeadline({ startMs: Date.now() - 100000, budgetMs: 1000 });
++    const removed = backend.removeWindowsOwnedAuthorityFile({ path: file, expectedSha256: sha256('x'), expectedFacts: witness.nativeFacts });
++    assert.equal(removed.nativeFacts, 'removed');
++    assert.deepEqual(nativeCalls, ['read', 'read', 'remove'], 'the refused pre-read was repeated although the deadline is long past');
++    assert.deepEqual(slept, [25], 'the old short schedule, neither widened nor jittered nor capped');
++    assert.equal(existsSync(file), false);
++  } finally { deadline.clearAdmissionDeadline(); backend.setWindowsOwnedAuthorityBackendTestSeam(undefined); backend.resetWindowsOwnedAuthorityBackendMemo(); rmSync(dir, { recursive: true, force: true }); }
++});
++
++test('NR17 (C75 AH) the optional win32 key of the failure envelope is bounded: a non-integer, a negative or an oversized code is bad output', () => {
++  const path = join(realpathSync(tmpdir()), 'c75-ah-envelope');
++  for (const win32 of ['32', -1, 1.5, 70000, null]) {
++    const spawn = () => ({ status: 1, signal: null, stderr: '', stdout: JSON.stringify({ ok: false, code: 'WIN-AUTH-OPEN', committed: false, path, win32 }) });
++    backend.setWindowsOwnedAuthorityBackendTestSeam({ platform: 'win32', spawn, nodeReads: false });
++    backend.resetWindowsOwnedAuthorityBackendMemo();
++    try { refused(() => backend.inspectWindowsOwnedAuthorityPath({ path, directory: true }), 'WIN-AUTH-NATIVE-OUTPUT'); }
++    finally { backend.setWindowsOwnedAuthorityBackendTestSeam(undefined); backend.resetWindowsOwnedAuthorityBackendMemo(); }
++  }
++});
++
++test('NR18 (C75 AH) read-only directory opens in the helper allow a concurrent write-capable handle (share read+write); no CreateFileW grants DELETE sharing', () => {
++  const text = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'windows-owned-authority-native.ps1'), 'utf8');
++  const shares = [...text.matchAll(/CreateFileW\(p,[^,]+,([^,]+),IntPtr\.Zero/gu)].map((match) => match[1].trim());
++  assert.ok(shares.length >= 5, 'the helper opens paths in several places');
++  for (const share of shares) assert.match(share, /^(?:[0-3]u?|directory\?3u:1u)$/u, `share mode ${share} never includes DELETE (4)`);
++  assert.match(text, /static SafeFileHandle Open\(string p,bool directory,bool write=false,bool privateOnly=true\)[^\n]*CreateFileW\(p,[^\n]*,directory\?3u:1u,IntPtr\.Zero/u, 'a directory handle is opened with share read+write (a publication parent holds write access)');
++  const above = /public static string AncestorAboveRoot[\s\S]*?using\(h\)return Verify/u.exec(text)?.[0] ?? '';
++  assert.match(above, /CreateFileW\(p,0x80000000u\|0x00020000u,3u?,IntPtr\.Zero/u, 'the ancestor-above-root directory open shares read+write too');
++});
+diff --git a/plugins/pipeline-core/lib/windows-owned-authority-backend.mjs b/plugins/pipeline-core/lib/windows-owned-authority-backend.mjs
+index b5a856c646810026a617a721ba2d23673df784be..06ee403120d33265be9ca4c38b453db4a1d88f52 100644
+--- a/plugins/pipeline-core/lib/windows-owned-authority-backend.mjs
++++ b/plugins/pipeline-core/lib/windows-owned-authority-backend.mjs
+@@ -7,9 +7,9 @@ import {fileURLToPath} from 'node:url';
+ import {dirname,isAbsolute,join,resolve,sep} from 'node:path';
+ import {WINDOWS_POWERSHELL_PATHS,sanitizeChildEnvironment,nativeCallSites,nativeFailureCode,nativeFailureList,recordNativeFailure} from './windows-private-state.mjs';
+ import {isSuccessfulSpawn} from './successful-spawn.mjs';
+-import {assertAdmissionDeadline} from './admission-deadline.mjs';
++import {assertAdmissionDeadline,admissionDeadlineRemainingMs} from './admission-deadline.mjs';
+ 
+-const HELPER_SHA256='77c9f91c1497c0b95bf0f38214a34dc339c4786cea03a939e59a470cbab71242';
++const HELPER_SHA256='73a2ad747466094fbbe83f2399d0f5694138db57d8e0e0575986aecd661871f5';
+ const helperPath=fileURLToPath(new URL('./windows-owned-authority-native.ps1',import.meta.url));
+ const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
+ const object=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
+@@ -17,11 +17,14 @@ const exact=(value,keys)=>object(value)&&Object.keys(value).sort().join(',')===[
+ const factsPattern=/^[0-9]+:[0-9]+:[0-9]+:[0-9]+:[0-9]+:(?:directory|[0-9]+:[0-9]+):[0-9]+:[0-9]+:(?:directory|[0-9]+:[0-9]+):[a-f0-9]{64}$/u;
+ // Q10: the failure envelope may carry the one path the native open failed on (optional, bounded, no control characters).
+ const FAILED_PATH_MAX=4096;
+-let lastFailedPath=null;
++let lastFailedPath=null,lastDiagnostic=null;
+ /** The failed path of the most recent native failure in this process, or null when that failure carried none. */
+ export function lastWindowsAuthorityFailedPath(){return lastFailedPath;}
++/** C75 AH: what the most recent native failure of this process says about itself: its reason, the failed path, the operating-system error
++ * (the Win32 code the helper reported, or the Node error code of a Node-side open) and how many attempts the bounded retry spent on it; null before any failure. */
++export function lastWindowsAuthorityDiagnostic(){return lastDiagnostic===null?null:{...lastDiagnostic};}
+ const failedPathValue=value=>typeof value==='string'&&value.length>0&&value.length<=FAILED_PATH_MAX&&!/[\u0000-\u001f\u007f]/u.test(value);
+-function fail(reason,committed=false,failedPath=undefined){const detail=/^WIN-AUTH-DACL-(?:EMPTY|UNPROTECTED|ACE|FOREIGN)$/u.test(reason)?reason:undefined;const error=new Error(reason);error.name='SessionAuthorityError';error.code='SDC-AUTHORITY-UNAVAILABLE';error.reason=detail?'WIN-AUTH-DACL':reason;if(detail)error.detail=detail;error.committed=committed;lastFailedPath=failedPath??null;if(failedPath!==undefined)error.failedPath=failedPath;throw error;}
++function fail(reason,committed=false,failedPath=undefined,osError=undefined,attempts=1){const detail=/^WIN-AUTH-DACL-(?:EMPTY|UNPROTECTED|ACE|FOREIGN)$/u.test(reason)?reason:undefined;const error=new Error(reason);error.name='SessionAuthorityError';error.code='SDC-AUTHORITY-UNAVAILABLE';error.reason=detail?'WIN-AUTH-DACL':reason;if(detail)error.detail=detail;error.committed=committed;lastFailedPath=failedPath??null;lastDiagnostic={reason:error.reason,path:failedPath??null,osError:osError??null,attempts};if(failedPath!==undefined)error.failedPath=failedPath;if(osError!==undefined)error.osError=osError;if(attempts>1)error.attempts=attempts;throw error;}
+ function path(value){if(typeof value!=='string'||!isAbsolute(value)||resolve(value)!==value||value.length>32768||/[\u0000-\u001f]/u.test(value)||value.startsWith('\\\\')||value.slice(2).includes(':'))fail('WIN-AUTH-PATH');return value;}
+ function source(){let fd;try{const before=lstatSync(helperPath);if(!before.isFile()||before.isSymbolicLink()||before.nlink!==1||before.size>32768||realpathSync(helperPath)!==helperPath)fail('WIN-AUTH-HELPER-CUSTODY');fd=openSync(helperPath,constants.O_RDONLY|constants.O_NOFOLLOW);const opened=fstatSync(fd),bytes=readFileSync(fd),after=fstatSync(fd),final=lstatSync(helperPath);for(const stat of [opened,after,final])if(stat.dev!==before.dev||stat.ino!==before.ino||stat.nlink!==1||stat.size!==before.size||stat.mtimeMs!==before.mtimeMs||stat.ctimeMs!==before.ctimeMs)fail('WIN-AUTH-HELPER-CAS');if(digest(bytes)!==HELPER_SHA256)fail('WIN-AUTH-HELPER-CAS');return bytes.toString('utf8');}finally{if(fd!==undefined)closeSync(fd);}}
+ // Opt-in authority trace (diagnostics only): plain module-level counters of every native spawn made here.
+@@ -131,7 +134,7 @@ function rememberPersisted(key,request,identity,value){
+ let testSeam={platform:undefined,spawn:undefined};
+ // Test seam: only an explicit import can set it; the CLI never does. Defaults to the real platform and spawn.
+ // `nodeReads` selects the Node answers for read and inspect (below); without it a seam that fakes the spawn keeps the native answers, a real run (no seam) uses Node.
+-export function setWindowsOwnedAuthorityBackendTestSeam(seam){testSeam={platform:seam?.platform,spawn:seam?.spawn,memoFile:seam?.memoFile,nodeReads:seam?.nodeReads,afterFirstPass:seam?.afterFirstPass};persisted=null;persistedDirty=0;persistedDropped.clear();}
++export function setWindowsOwnedAuthorityBackendTestSeam(seam){testSeam={platform:seam?.platform,spawn:seam?.spawn,memoFile:seam?.memoFile,nodeReads:seam?.nodeReads,afterFirstPass:seam?.afterFirstPass,sleep:seam?.sleep,random:seam?.random};persisted=null;persistedDirty=0;persistedDropped.clear();}
+ // Clears the in-process memo and forgets the loaded cross-process copy (a new process starts with neither; the file itself stays).
+ export function resetWindowsOwnedAuthorityBackendMemo(){authorityMemo.clear();persisted=null;persistedDirty=0;persistedDropped.clear();}
+ export function nativeAuthorityStats(){
+@@ -170,17 +173,28 @@ function nodeFacts(s,directory){
+  return [s.dev,ino>>32n,ino&UINT32,s.nlink,s.mode,...(directory?['directory']:[s.size>>32n,s.size&UINT32]),created[0],created[1],...(directory?['directory']:filetime(s.mtimeNs)),stamp].join(':');
+ }
+ const TRANSIENT_WIN_OPEN_CODES=new Set(['EBUSY','EPERM','EACCES']);
+-const retrySleep=ms=>{try{Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms);}catch{/* no-op */}};
+-function withTransientWinOpenRetry(fn){
+- for(let attempt=0;attempt<4;attempt+=1){
++const retrySleep=ms=>{if(testSeam.sleep!==undefined){testSeam.sleep(ms);return;}try{Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms);}catch{/* no-op */}};
++// C75 AH (Claude 070_15 V7): five launches in one reply retried a held path at 25, 50 and 75 ms in lockstep, a window far shorter than the one PowerShell start
++// (0.5 to 1 s) that holds it. A read-only native observation that already answers to the admission deadline (the memo-miss path of `invoke`, `widened`) now waits a
++// widened base times the attempt number times a jitter factor of 0.5 to 1.5 (so launches drift apart), and takes a wait only when it fits into what is left of that
++// deadline. Every other retry (the Node-side lstat/open and the pre-read of a swap or remove, which are the registry lock's release path) keeps the old short schedule
++// (25 ms x attempt), uncapped: the deadline must never cut a release short. The attempt count (four) is unchanged and a mutation is still never repeated.
++const retryRandom=()=>{const draw=(testSeam.random??Math.random)();return Number.isFinite(draw)?Math.min(Math.max(draw,0),0.999999):0.5;};
++const NATIVE_RETRY_BASE_MS=150,RETRY_ATTEMPTS=4;
++const retryDelayMs=(attempt,widened)=>widened?Math.round(NATIVE_RETRY_BASE_MS*(attempt+1)*(0.5+retryRandom())):25*(attempt+1);
++function noteAttempts(error,attempts){try{error.attempts=attempts;if(lastDiagnostic!==null)lastDiagnostic.attempts=attempts;}catch{/* a diagnostic never changes the refusal it describes */}}
++function boundedRetry(fn,transient,widened=false){
++ for(let attempt=0;;attempt+=1){
+   try{return fn();}catch(error){
+-   if(!TRANSIENT_WIN_OPEN_CODES.has(error?.code)||attempt===3)throw error;
+-   retrySleep(25*(attempt+1));
++   const wait=retryDelayMs(attempt,widened);
++   if(!transient(error)||attempt===RETRY_ATTEMPTS-1||(widened&&admissionDeadlineRemainingMs()<=wait)){if(attempt>0)noteAttempts(error,attempt+1);throw error;}
++   retrySleep(wait);
+   }
+  }
+ }
++function withTransientWinOpenRetry(fn){return boundedRetry(fn,error=>TRANSIENT_WIN_OPEN_CODES.has(error?.code));}
+ function nodeStat(target,directory){
+- let s;try{s=withTransientWinOpenRetry(()=>lstatSync(target,{bigint:true}));}catch{fail('WIN-AUTH-OPEN',false,target);}
++ let s;try{s=withTransientWinOpenRetry(()=>lstatSync(target,{bigint:true}));}catch(error){fail('WIN-AUTH-OPEN',false,target,typeof error?.code==='string'?error.code:undefined,Number.isSafeInteger(error?.attempts)?error.attempts:1);}
+  if(s.isSymbolicLink()||(directory?!s.isDirectory():(!s.isFile()||s.nlink!==1n)))fail('WIN-AUTH-ALIAS');
+  return s;
+ }
+@@ -203,7 +217,7 @@ function nodePass(fd,size){
+ }
+ function nodeRead(target,maxBytes){
+  const first=nodeStat(target,false);if(first.size>BigInt(maxBytes))fail('WIN-AUTH-SIZE');nodeFinalPath(target);
+- let fd;try{fd=withTransientWinOpenRetry(()=>openSync(target,constants.O_RDONLY));}catch{fail('WIN-AUTH-OPEN',false,target);}
++ let fd;try{fd=withTransientWinOpenRetry(()=>openSync(target,constants.O_RDONLY));}catch(error){fail('WIN-AUTH-OPEN',false,target,typeof error?.code==='string'?error.code:undefined,Number.isSafeInteger(error?.attempts)?error.attempts:1);}
+  let one,two;
+  try{
+   const opened=fstatSync(fd,{bigint:true});if(opened.dev!==first.dev||opened.ino!==first.ino)fail('WIN-AUTH-RACE');
+@@ -247,7 +261,7 @@ function invoke(request){
+  const operation=request.operation;
+  if(MEMO_MUTATING.has(operation)){forgetMemoAround(request.path);try{return nodeReadsEnabled()?invokeMutating(request):invokeNative(request);}finally{forgetMemoAround(request.path);}}
+  if(NODE_OPERATIONS.has(operation)&&nodeReadsEnabled())return nodeInvoke(request);
+- if(!MEMO_READ_ONLY.has(operation)||process.env.PIPELINE_AUTHORITY_NO_MEMO==='1')return invokeNativeRead(request);
++ if(!MEMO_READ_ONLY.has(operation)||process.env.PIPELINE_AUTHORITY_NO_MEMO==='1')return invokeNativeRead(request,true);
+  const key=JSON.stringify([operation,request.path,request.directory??null,request.boundaryRoot??null,request.maxBytes??null]);
+  const before=memoIdentity(request.path);
+  const entry=authorityMemo.get(key);
+@@ -261,22 +275,17 @@ function invoke(request){
+  authorityMemoCounters.misses+=1;
+  // A read-only observation is the unit of cost on Windows (one PowerShell start); the admission deadline stops a long run of them. Never on
+  // the mutating operations above: publish, remove and create-directory are the cleanup path and must always be allowed to finish.
+- assertAdmissionDeadline();
+- const value=invokeNativeRead(request);
++ assertAdmissionDeadline(undefined,'native-observation');
++ const value=invokeNativeRead(request,true);
+  if(before!==null&&memoIdentity(request.path)===before){authorityMemo.delete(key);authorityMemo.set(key,{identity:before,value,path:request.path});while(authorityMemo.size>MEMO_MAX)authorityMemo.delete(authorityMemo.keys().next().value);rememberPersisted(key,request,before,value);}
+  return value;
+ }
+ // C68 A20: a read-only native observation meets the same transient open refusal as the Node-side reads above (a scanner or an indexer holds the
+ // file for a moment) and changed nothing, so it gets the same bounded retry. A mutating operation is never repeated, and a refusal that says
+ // it committed something is never retried.
+-function invokeNativeRead(request){
++function invokeNativeRead(request,widened=false){
+  if(!MEMO_READ_ONLY.has(request.operation))return invokeNative(request);
+- for(let attempt=0;attempt<4;attempt+=1){
+-  try{return invokeNative(request);}catch(error){
+-   if(error?.reason!=='WIN-AUTH-OPEN'||error.committed===true||attempt===3)throw error;
+-   retrySleep(25*(attempt+1));
+-  }
+- }
++ return boundedRetry(()=>invokeNative(request),error=>error?.reason==='WIN-AUTH-OPEN'&&error.committed!==true,widened);
+ }
+ function invokeNative(request){
+  if((testSeam.platform??process.platform)!=='win32')fail('WIN-AUTH-PLATFORM-UNAVAILABLE');
+@@ -291,6 +300,7 @@ function invokeNative(request){
+  if(!isSuccessfulSpawn(result)){const cause=value===unparsed?'no-json':typeof value?.code==='string'&&/^WIN-AUTH-[A-Z-]{1,64}$/u.test(value.code)?value.code:'no-code';recordNativeFailure(request.operation,`${nativeFailureCode(result)}, ${cause}`);}
+  if(value===unparsed)fail('WIN-AUTH-NATIVE-UNAVAILABLE');
+  if(exact(value,['ok','code','committed'])&&value.ok===false&&typeof value.committed==='boolean'&&/^WIN-AUTH-[A-Z-]{1,64}$/u.test(value.code))fail(value.code,value.committed);
++ if(exact(value,['ok','code','committed','path','win32'])&&value.ok===false&&typeof value.committed==='boolean'&&/^WIN-AUTH-[A-Z-]{1,64}$/u.test(value.code)&&failedPathValue(value.path)&&Number.isSafeInteger(value.win32)&&value.win32>0&&value.win32<=65535)fail(value.code,value.committed,value.path,value.win32);
+  if(exact(value,['ok','code','committed','path'])&&value.ok===false&&typeof value.committed==='boolean'&&/^WIN-AUTH-[A-Z-]{1,64}$/u.test(value.code)&&failedPathValue(value.path))fail(value.code,value.committed,value.path);
+  if(request.operation==='inspect-source-image'){if(!isSuccessfulSpawn(result)||result.signal!=null||result.stderr!==''||!exact(value,['ok','facts','size','sha256','committed'])||value.ok!==true||value.committed!==false||typeof value.facts!=='string'||!factsPattern.test(value.facts)||!Number.isSafeInteger(value.size)||value.size<0||value.size>134217728||! /^[a-f0-9]{64}$/u.test(value.sha256))fail('WIN-AUTH-NATIVE-OUTPUT');const parts=value.facts.split(':');if(parts.length!==12||BigInt(parts[3])<1n||(BigInt(parts[5])<<32n)+BigInt(parts[6])!==BigInt(value.size))fail('WIN-AUTH-NATIVE-OUTPUT');return value;}
+  if(!isSuccessfulSpawn(result)||result.signal!=null||result.stderr!==''||!exact(value,['ok','facts','bytes','committed'])||value.ok!==true||typeof value.committed!=='boolean'||typeof value.facts!=='string'||(value.facts!=='removed'&&!factsPattern.test(value.facts)))fail('WIN-AUTH-NATIVE-OUTPUT');
+diff --git a/plugins/pipeline-core/lib/windows-owned-authority-native.ps1 b/plugins/pipeline-core/lib/windows-owned-authority-native.ps1
+index efc8240632f36381fa710f90b219a817c8292099..32c9a08b90b967e9ae5040f7291aae4e50eaddb6 100644
+--- a/plugins/pipeline-core/lib/windows-owned-authority-native.ps1
++++ b/plugins/pipeline-core/lib/windows-owned-authority-native.ps1
+@@ -132,15 +132,18 @@ public static class PipelineOwnedAuthorityNative {
+  [DllImport("kernel32.dll",SetLastError=true)] static extern bool SetFileInformationByHandle(SafeFileHandle h,int type,ref Disposition info,uint size);
+  public static string CurrentSid { get { return WindowsIdentity.GetCurrent().User.Value; } }
+  public static string FailedPath=null;
+- static Exception Refuse(string code,string path=null) { if(path!=null)FailedPath=path;return new InvalidOperationException(code); }
++ public static int FailedWin32=0;
++ static Exception Refuse(string code,string path=null,int win32=0) { if(path!=null){FailedPath=path;FailedWin32=win32;}return new InvalidOperationException(code); }
+  public static string Hash(byte[] b) { using(var h=SHA256.Create())return String.Concat(h.ComputeHash(b).Select(v=>v.ToString("x2"))); }
+  static string Canonical(string p) { if(String.IsNullOrEmpty(p)||p.Length>32768||p.IndexOf('\0')>=0)throw Refuse("WIN-AUTH-PATH"); string full=Path.GetFullPath(p); if(!String.Equals(full,p,StringComparison.OrdinalIgnoreCase)||p.StartsWith(@"\\")||p.Substring(2).Contains(":"))throw Refuse("WIN-AUTH-PATH"); return full.TrimEnd('\\'); }
+  static string Final(SafeFileHandle h) { var b=new StringBuilder(32768);uint n=GetFinalPathNameByHandleW(h,b,32768,0);if(n==0||n>=32768)throw Refuse("WIN-AUTH-FINAL-PATH");string p=b.ToString();if(p.StartsWith(@"\\?\"))p=p.Substring(4);return p.TrimEnd('\\'); }
+- public static SafeFileHandle Open(string p,bool directory,bool write=false,bool privateOnly=true) { Canonical(p);var h=CreateFileW(p,0x80000000u|0x00020000u|(write?0x40000000u:0u),1,IntPtr.Zero,3,0x00200000u|(directory?0x02000000u:0u),IntPtr.Zero);if(h.IsInvalid){h.Dispose();throw Refuse("WIN-AUTH-OPEN",p);}try{Verify(h,p,directory,privateOnly);return h;}catch{h.Dispose();throw;} }
++ // C75 AH: a DIRECTORY handle shares read AND write (never delete): a sibling launch's publication parent (a write-capable directory handle) and every read-only directory observation
++ // coexist instead of failing each other with a sharing violation. File handles keep their read-only sharing.
++ public static SafeFileHandle Open(string p,bool directory,bool write=false,bool privateOnly=true) { Canonical(p);var h=CreateFileW(p,0x80000000u|0x00020000u|(write?0x40000000u:0u),directory?3u:1u,IntPtr.Zero,3,0x00200000u|(directory?0x02000000u:0u),IntPtr.Zero);if(h.IsInvalid){int e=Marshal.GetLastWin32Error();h.Dispose();throw Refuse("WIN-AUTH-OPEN",p,e);}try{Verify(h,p,directory,privateOnly);return h;}catch{h.Dispose();throw;} }
+  // Publication keeps one live, write-capable directory custody handle through move and flush.
+  // Compatible WRITE sharing is restricted to this parent; DELETE sharing remains refused.
+  // Private-file and temp handles retain their original exclusive sharing/custody checks.
+- static SafeFileHandle OpenPublicationParent(string p) { Canonical(p);var h=CreateFileW(p,0xC0020000u,3,IntPtr.Zero,3,0x02200000u,IntPtr.Zero);if(h.IsInvalid){h.Dispose();throw Refuse("WIN-AUTH-OPEN",p);}try{Verify(h,p,true,true);return h;}catch{h.Dispose();throw;} }
++ static SafeFileHandle OpenPublicationParent(string p) { Canonical(p);var h=CreateFileW(p,0xC0020000u,3,IntPtr.Zero,3,0x02200000u,IntPtr.Zero);if(h.IsInvalid){int e=Marshal.GetLastWin32Error();h.Dispose();throw Refuse("WIN-AUTH-OPEN",p,e);}try{Verify(h,p,true,true);return h;}catch{h.Dispose();throw;} }
+  // Non-private paths are ordinary host/project/source integrity observations: owner and ACL bytes stay hashed into the facts, but their owner or write grants do not gate onboarding or source reads. Private Pipeline authority retains the strict current-SID owner and protected-DACL policy.
+  static string HardenedRoot(string p) { string[] parts=p.Split('\\');for(int i=1;i+1<parts.Length;i++){if(String.Equals(parts[i],"agent-pipeline",StringComparison.OrdinalIgnoreCase)&&String.Equals(parts[i-1],".git",StringComparison.OrdinalIgnoreCase))return String.Join("\\",parts,0,i+1);}return null; }
+  public static string Verify(SafeFileHandle h,string p,bool directory,bool privateOnly,bool sourceImage=false,bool humanControlled=false) {
+@@ -171,7 +174,7 @@ public static class PipelineOwnedAuthorityNative {
+  }
+  public static string InspectSourceImage(string p,out string facts,out long size) {
+   Canonical(p);var h=CreateFileW(p,0x80020000u,1,IntPtr.Zero,3,0x00200000u,IntPtr.Zero);
+-  if(h.IsInvalid){h.Dispose();throw Refuse("WIN-AUTH-OPEN",p);}
++  if(h.IsInvalid){int e=Marshal.GetLastWin32Error();h.Dispose();throw Refuse("WIN-AUTH-OPEN",p,e);}
+   using(h){string before=Verify(h,p,false,false,true);long firstSize,secondSize;
+    string first=ImagePass(h,out firstSize),middle=Verify(h,p,false,false,true),second=ImagePass(h,out secondSize),after=Verify(h,p,false,false,true);
+    if(before!=middle||middle!=after||firstSize!=secondSize||first!=second)throw Refuse("WIN-AUTH-RACE");facts=after;size=secondSize;return second;
+@@ -185,15 +188,15 @@ public static class PipelineOwnedAuthorityNative {
+  static bool StrictlyAbove(string p,string boundary) { string a=Canonical(p),b=Canonical(boundary);return b.Length>a.Length&&b.StartsWith(a+@"\",StringComparison.OrdinalIgnoreCase); }
+  public static string AncestorAboveRoot(string p,string boundary) {
+   if(!StrictlyAbove(p,boundary))throw Refuse("WIN-AUTH-INPUT");
+-  var h=CreateFileW(p,0x80000000u|0x00020000u,1,IntPtr.Zero,3,0x00200000u|0x02000000u,IntPtr.Zero);
+-  if(h.IsInvalid){h.Dispose();throw Refuse("WIN-AUTH-OPEN",p);}
++  var h=CreateFileW(p,0x80000000u|0x00020000u,3,IntPtr.Zero,3,0x00200000u|0x02000000u,IntPtr.Zero);
++  if(h.IsInvalid){int e=Marshal.GetLastWin32Error();h.Dispose();throw Refuse("WIN-AUTH-OPEN",p,e);}
+   using(h)return Verify(h,p,true,false,false,true);
+  }
+  public static bool Published=false;
+  public static string Remove(string p,string expected,string expectedFacts) {
+   using(var parent=Open(Path.GetDirectoryName(p),true,true)){
+    if(!FlushFileBuffers(parent))throw Refuse("WIN-AUTH-DIRECTORY-FLUSH-UNAVAILABLE");
+-   var h=CreateFileW(p,0x80030000u,1,IntPtr.Zero,3,0x00200000u,IntPtr.Zero);if(h.IsInvalid){h.Dispose();throw Refuse("WIN-AUTH-OPEN",p);}
++   var h=CreateFileW(p,0x80030000u,1,IntPtr.Zero,3,0x00200000u,IntPtr.Zero);if(h.IsInvalid){int e=Marshal.GetLastWin32Error();h.Dispose();throw Refuse("WIN-AUTH-OPEN",p,e);}
+    using(h){string facts=Verify(h,p,false,true);if(facts!=expectedFacts||Hash(Pass(h,1048576))!=expected)throw Refuse("WIN-AUTH-CAS");var d=new Disposition{Delete=1};if(!SetFileInformationByHandle(h,4,ref d,1))throw Refuse("WIN-AUTH-REMOVE");Published=true;}
+    if(!FlushFileBuffers(parent))throw Refuse("WIN-AUTH-DIRECTORY-FLUSH-UNAVAILABLE");if(File.Exists(p)||Directory.Exists(p))throw Refuse("WIN-AUTH-REMOVE-READBACK");return "removed";
+   }
+@@ -259,7 +262,7 @@ try {
+ } catch {
+   $e=$_.Exception;while($e.InnerException){$e=$e.InnerException}
+   $code='WIN-AUTH-NATIVE-UNAVAILABLE';if($e.Message -match '^WIN-AUTH-[A-Z-]{1,64}$'){$code=$e.Message}
+-  $out=[ordered]@{ok=$false;code=$code;committed=[PipelineOwnedAuthorityNative]::Published};$failed=[PipelineOwnedAuthorityNative]::FailedPath;if($code -eq 'WIN-AUTH-OPEN' -and $null -ne $failed -and $failed.Length -le 4096){$out['path']=$failed}
++  $out=[ordered]@{ok=$false;code=$code;committed=[PipelineOwnedAuthorityNative]::Published};$failed=[PipelineOwnedAuthorityNative]::FailedPath;if($code -eq 'WIN-AUTH-OPEN' -and $null -ne $failed -and $failed.Length -le 4096){$out['path']=$failed;$w=[PipelineOwnedAuthorityNative]::FailedWin32;if($w -gt 0 -and $w -le 65535){$out['win32']=[int]$w}}
+   [pscustomobject]$out|ConvertTo-Json -Compress
+   exit 1
+ }
+diff --git a/plugins/pipeline-core/scripts/win-authority-rest.test.mjs b/plugins/pipeline-core/scripts/win-authority-rest.test.mjs
+index 842b57f01ee4da9763fd3813e9880953e0453776..d6576a92c2a562ee6823d12a4fb1f6044e954e56 100644
+--- a/plugins/pipeline-core/scripts/win-authority-rest.test.mjs
++++ b/plugins/pipeline-core/scripts/win-authority-rest.test.mjs
+@@ -262,6 +262,72 @@ test("E4: a folder that really cannot be opened, another platform or another rea
+   }
+ });
+ 
++// --- C75 AH (AC-264, Claude 070_15 V7): five parallel launches, two refused WIN-AUTH-OPEN and one WIN-AUTH-CAS --------------------
++
++const casRefusal = () => ({ ok: false, code: "SDC-AUTHORITY-UNAVAILABLE", reason: "WIN-AUTH-CAS" });
++const diag = { reason: "WIN-AUTH-OPEN", path: "C:\\proj\\.git\\agent-pipeline\\run\\session-requesters", osError: 32, attempts: 4 };
++
++test("E5: a WIN-AUTH-CAS refusal (a sibling replaced the registry file) is contention too: retried, then succeeds", () => {
++  let calls = 0;
++  const result = readiness.prepareWithWindowsContentionRetry({ prepare: () => (++calls < 3 ? casRefusal() : { ok: true }), platform: "win32", ...roots, assess: folderFine, sleep: () => {}, waitCommand: WAIT });
++  assert.equal(result.ok, true);
++  assert.equal(calls, 3);
++});
++
++test("E5: the pause between launch attempts is jittered (a draw per pause) so parallel launches do not retry together", () => {
++  const pauses = (random) => { const slept = []; readiness.prepareWithWindowsContentionRetry({ prepare: open, platform: "win32", ...roots, assess: folderFine, sleep: (ms) => slept.push(ms), random, pauseMs: 400, attempts: 3 }); return slept; };
++  assert.deepEqual(pauses(() => 0), [200, 200]);
++  assert.deepEqual(pauses(() => 0.999), [600, 600]);
++});
++
++test("E5: a probe that meets the sibling's publication handle and is clean a moment later does not turn contention into a folder repair", () => {
++  let probes = 0, calls = 0;
++  const flaky = () => (++probes === 1 ? folderBroken() : folderFine());
++  const result = readiness.prepareWithWindowsContentionRetry({ prepare: () => (++calls < 2 ? open() : { ok: true }), platform: "win32", ...roots, assess: flaky, sleep: () => {}, waitCommand: WAIT });
++  assert.equal(result.ok, true, "the second probe is clean, so the launch is retried and lands");
++  let persistent = 0;
++  const still = readiness.prepareWithWindowsContentionRetry({ prepare: () => { persistent += 1; return open(); }, platform: "win32", ...roots, assess: folderBroken, sleep: () => {}, waitCommand: WAIT });
++  assert.equal(persistent, 1, "a folder that stays unreadable is still never retried");
++  assert.equal(still.repair, undefined);
++});
++
++test("E5: the final contention refusal names the attempt count and the last native refusal (path, Win32 error class), without any permission change", () => {
++  const result = readiness.prepareWithWindowsContentionRetry({ prepare: open, platform: "win32", ...roots, assess: folderFine, sleep: () => {}, waitCommand: WAIT, attempts: 3, diagnostic: () => diag });
++  assert.equal(result.contention, true);
++  assert.match(result.repair, /3 launch attempts/u);
++  assert.match(result.repair, /WIN-AUTH-OPEN on C:\\proj\\\.git\\agent-pipeline\\run\\session-requesters/u);
++  assert.match(result.repair, /Win32 error 32 \(sharing violation\)/u);
++  assert.match(result.repair, /4 native attempts/u);
++  assert.doesNotMatch(result.repair, /icacls/u);
++});
++
++test("E5: the launch retries stay under the admission deadline: a pause that does not fit into the remaining time is not taken", () => {
++  let calls = 0;
++  const result = readiness.prepareWithWindowsContentionRetry({ prepare: () => { calls += 1; return open(); }, platform: "win32", ...roots, assess: folderFine, sleep: () => assert.fail("no pause"), random: () => 0.5, pauseMs: 400, attempts: 5, remainingMs: () => 300 });
++  assert.equal(calls, 1);
++  assert.equal(result.contention, true, "still the contention refusal, with the one attempt it made");
++  assert.match(result.repair, /1 launch attempt\b/u);
++});
++
++test("E5: a refusal that is not contention still prints the Win32 error class and the attempt count of the failure its path names, and nothing of a different failure", () => {
++  const none = () => ({ schema: SCHEMA, status: "unavailable", causes: [] });
++  const path = "C:\\proj\\.git\\agent-pipeline\\run";
++  const text = readiness.describeWindowsAuthorityRefusal({ reason: "WIN-AUTH-OPEN", platform: "win32", ...roots, assess: none, failedPath: path, diagnostic: () => ({ reason: "WIN-AUTH-OPEN", path, osError: 5, attempts: 4 }) });
++  assert.match(text, /Last native refusal: WIN-AUTH-OPEN on C:\\proj\\\.git\\agent-pipeline\\run \(Win32 error 5 \(access denied\)\) after 4 native attempts\./u);
++  assert.match(text, /icacls/u, "the folder repair is still offered for a refusal that is not contention");
++  const other = readiness.describeWindowsAuthorityRefusal({ reason: "WIN-AUTH-OPEN", platform: "win32", ...roots, assess: none, failedPath: path, diagnostic: () => ({ reason: "WIN-AUTH-OPEN", path: "C:\\elsewhere", osError: 32, attempts: 4 }) });
++  assert.doesNotMatch(other, /Last native refusal/u);
++  const throwing = readiness.describeWindowsAuthorityRefusal({ reason: "WIN-AUTH-OPEN", platform: "win32", ...roots, assess: none, failedPath: path, diagnostic: () => { throw new Error("x"); } });
++  assert.doesNotMatch(throwing, /Last native refusal/u);
++});
++
++test("E5: the contention repair names the diagnostic and the attempt count BEFORE the wait command, so the guard's 800-character cut keeps them", () => {
++  const longWait = `node ${"C:\\very\\long\\plugin\\root\\".repeat(12)}scripts\\session-authority-repair.mjs wait --root C:\\proj --timeout 120`;
++  const result = readiness.prepareWithWindowsContentionRetry({ prepare: open, platform: "win32", ...roots, assess: folderFine, sleep: () => {}, waitCommand: longWait, attempts: 3, diagnostic: () => diag });
++  assert.ok(result.repair.indexOf("launch attempts made") < result.repair.indexOf("Wait for the first launch"), "counts first");
++  assert.ok(result.repair.slice(0, 800).includes("Win32 error 32 (sharing violation)"), "kept by the 800-character cut");
++});
++
+ test("E4: the dispatch guard routes the native host preparation through the contention retry", () => {
+   assert.ok(/prepareWithWindowsContentionRetry/u.test(readFileSync(here("../hooks/guard-dispatch.mjs"), "utf8")), "guard-dispatch uses the retry");
+ });

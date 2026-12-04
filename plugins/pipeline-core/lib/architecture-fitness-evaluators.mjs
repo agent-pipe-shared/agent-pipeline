@@ -9,6 +9,7 @@ import path from "node:path";
 import { pathMatchesPattern, resolveModuleForPath } from "./architecture-module-inventory.mjs";
 import { isAuthorityCarryExtensionPath, isRecordOnlyPath } from "./record-only-paths.mjs";
 import { DEFAULT_ROOT, SCHEMA_ARCHITECTURE_BASELINE } from "./architecture-fitness-baseline.mjs";
+import { DESIGN_REVIEW_RECEIPT_MAX_BYTES, DESIGN_REVIEW_RECEIPT_SCHEMA } from "./design-review-receipt.mjs";
 
 export const SCHEMA_FITNESS_EVIDENCE = "pipeline.fitness-evidence.v1";
 
@@ -168,6 +169,25 @@ function moduleDeclaringSurface(path, inventory) {
 // no product source, so a project that declares no module for them gets no unowned finding. Only these names: product source under project/ is still reported.
 const PIPELINE_CONFIG_PATH = /^(?:pipeline(?:\.user)?\.ya?ml|project\/[^/]+\.(?:json|ya?ml))$/u;
 
+// C75 O1 T-AG8 (PO tile): a specs/ file a Pipeline writer produces is Pipeline-owned in class 1. Derived from the writers, not a glob: the record-only set already holds lifecycle.json,
+// result.md and everything under evidence/; the one other non-prose file the Pipeline writes there is the Critic review unit (lib/feature-package-registration-support.mjs, criticReviewUnitPath).
+// Kept here, not in lib/record-only-paths.mjs: that set also decides what a push may carry, which this tile does not widen. A hand-written spec file (plan.json has no Pipeline writer) stays counted.
+const PIPELINE_WRITTEN_SPECS_PATH = /^specs\/[^/]+\/design\/critic-review-unit\.json$/u;
+
+// C75 N2 T-AG8: the design review receipts scripts/design-review-receipt.mjs writes (flag wx) go to a --out path the caller names, so no fixed name exists to derive; the writer's own schema stamp
+// decides, read from the file (at most the receipt's size bound). A .json under specs/<feature>/ with another schema, an unreadable or oversized one stays counted. lifecycle.json is already a
+// record-only path; specs/<feature>/threat-model.json has no Pipeline writer (po-human-approval.mjs only reads it) and stays counted.
+const SPECS_JSON_PATH = /^specs\/[^/]+\/(?:[^/]+\/)*[^/]+\.json$/u;
+function isDesignReviewReceiptFile(rootDir, p) {
+  if (!SPECS_JSON_PATH.test(p)) return false;
+  try {
+    const full = path.join(rootDir, p);
+    const stat = fs.lstatSync(full);
+    if (!stat.isFile() || stat.size > DESIGN_REVIEW_RECEIPT_MAX_BYTES) return false;
+    return JSON.parse(fs.readFileSync(full, "utf8"))?.schema === DESIGN_REVIEW_RECEIPT_SCHEMA;
+  } catch { return false; }
+}
+
 /**
  * Class 1: Module Identity & Ownership
  */
@@ -179,7 +199,7 @@ export function evaluateModuleIdentityOwnership({ rootDir, inventory, candidateP
     if (p.startsWith("scratch/") || p.startsWith(".git/") || p.endsWith(".md") || PIPELINE_CONFIG_PATH.test(p)) continue;
     // Candidate 30e (first Antigravity greenfield report, class 1 `finding` on Pipeline metadata): the Pipeline's own records (evidence, lifecycle
     // and result files, the pipeline state files, audit bundles) are no module's source; they are never a governed-module path.
-    if (isRecordOnlyPath(p) || isAuthorityCarryExtensionPath(p)) continue;
+    if (isRecordOnlyPath(p) || isAuthorityCarryExtensionPath(p) || PIPELINE_WRITTEN_SPECS_PATH.test(p) || isDesignReviewReceiptFile(rootDir, p)) continue;
     checked.push(p);
     const mod = resolveModuleForPath(p, inventory) ?? moduleDeclaringSurface(p, inventory);
     if (!mod) {

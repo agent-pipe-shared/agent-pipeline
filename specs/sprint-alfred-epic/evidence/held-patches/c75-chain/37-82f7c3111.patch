@@ -1,0 +1,250 @@
+diff --git a/plugins/pipeline-core/hooks/design-course-command-admission.test.mjs b/plugins/pipeline-core/hooks/design-course-command-admission.test.mjs
+index e8a2e49f34a7179e9863ceb188116ac6b355d7c4..e27edf644258e14875298d9458736f26b6bc4d37 100644
+--- a/plugins/pipeline-core/hooks/design-course-command-admission.test.mjs
++++ b/plugins/pipeline-core/hooks/design-course-command-admission.test.mjs
+@@ -14,6 +14,7 @@ import { run, statePath } from '../scripts/pipeline-state.mjs';
+ import { main as courseMain } from '../scripts/design-course-session.mjs';
+ import { observeGovernanceScope } from '../lib/governance-scope.mjs';
+ import { ProjectOnboardingReadyError } from '../lib/project-onboarding-ready-gate.mjs';
++import { writeCurrentDesignReviewReceipt } from '../lib/design-review-receipt-test-support.mjs';
+ 
+ const pluginRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+ const courseScript = join(pluginRoot, 'scripts/design-course-session.mjs');
+@@ -52,6 +53,8 @@ export function fixture(profile = 'feature') {
+     design: `specs/${featureId}/design.md`, traceability: `specs/${featureId}/traceability.md` };
+   for (const name of names) writeFileSync(join(root, sourcePaths[name]), name === 'prd' ? plan : name === 'spec' ? spec : `${name} fixture bytes\n`);
+   const sources = Object.fromEntries(names.map(name => [name, { path: sourcePaths[name], sha256: digest(readFileSync(join(root, sourcePaths[name]))) }]));
++  // C75 Q (GW-12): submit-plan of an epic/feature plan needs a design review receipt over the current PRD and Spec bytes; the sources are final here.
++  writeCurrentDesignReviewReceipt({ root, featureId, prdPath: planPath, specPath });
+   const evidence = { schema: 'pipeline.po-gate-authority-evidence.v1', humanFacing: 'en',
+     sourceSha256: '1'.repeat(64), runtimeSha256: '2'.repeat(64), receiptSha256: '3'.repeat(64), repositoryFingerprint: '4'.repeat(64) };
+   const continuity = { schema: 'pipeline.continuity.v0', featureId, revision: 0,
+diff --git a/plugins/pipeline-core/lib/design-review-receipt-test-support.mjs b/plugins/pipeline-core/lib/design-review-receipt-test-support.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..7f6650ec88bcfb678b6c6948cc3bb28cf91581b2
+--- /dev/null
++++ b/plugins/pipeline-core/lib/design-review-receipt-test-support.mjs
+@@ -0,0 +1,31 @@
++// SPDX-License-Identifier: SUL-1.0
++// Test support (C75 Q, GW-12 follow-up). `submit-plan` of an epic or feature plan refuses (PLAN-SUBMIT-REVIEW-MISSING / -STALE) unless a design review
++// receipt of the feature exists over the CURRENT PRD and Spec bytes. A test fixture that reaches a real submit-plan writes one with this helper, after
++// the final PRD and Spec bytes are on disk: the receipt is the library's own bytes (createDesignReviewReceipt), written next to the PRD where the
++// review course puts it. The refusal is never stubbed; a fixture whose PRD or Spec changes afterwards writes a new receipt for the new bytes.
++import { createHash } from "node:crypto";
++import { readFileSync, writeFileSync } from "node:fs";
++import { join } from "node:path";
++import { createDesignReviewReceipt } from "./design-review-receipt.mjs";
++
++const sha256Of = (bytes) => createHash("sha256").update(bytes).digest("hex");
++
++/**
++ * @param {{ root: string, featureId: string, prdPath: string, specPath: string, round?: number, previous?: { path: string, bytes: Uint8Array } | null }} input
++ *   `root` is the project directory, `prdPath` / `specPath` are repository-relative with forward slashes (the fixture's own plan and spec paths).
++ * @returns {{ path: string, bytes: Uint8Array }} the receipt written (repository-relative path), `previous`-shaped for a later round
++ */
++export function writeCurrentDesignReviewReceipt({ root, featureId, prdPath, specPath, round = 1, previous = null }) {
++  const directory = prdPath.includes("/") ? prdPath.slice(0, prdPath.lastIndexOf("/")) : ".";
++  const sourceOf = (path) => ({ path, sha256: sha256Of(readFileSync(join(root, path))) });
++  const created = createDesignReviewReceipt({
++    featureId, previous, reviewedAt: "2026-08-27T09:00:00.000Z", reviewer: { runner: "codex", model: "gpt-6-luna" },
++    sources: { prd: sourceOf(prdPath), spec: sourceOf(specPath), companions: [] },
++    report: { path: `${directory}/design-review-${round}.md`, sha256: sha256Of(Buffer.from(`report ${featureId} ${round}\n`)) },
++    openFindingIds: [],
++  });
++  if (!created.ok) throw new Error(`fixture design review receipt refused: ${JSON.stringify(created)}`);
++  const path = `${directory}/design-review-${round}.receipt.json`;
++  writeFileSync(join(root, path), created.bytes);
++  return { path, bytes: created.bytes };
++}
+diff --git a/plugins/pipeline-core/lib/pins/approval-bound-design-package-lives-in-an-ignored-directory.test.mjs b/plugins/pipeline-core/lib/pins/approval-bound-design-package-lives-in-an-ignored-directory.test.mjs
+index 4188d10d55421c072a8d35f650a7b2b4181ef898..e7a160056fbb575bf83806937b4d61dce6ecc84e 100644
+--- a/plugins/pipeline-core/lib/pins/approval-bound-design-package-lives-in-an-ignored-directory.test.mjs
++++ b/plugins/pipeline-core/lib/pins/approval-bound-design-package-lives-in-an-ignored-directory.test.mjs
+@@ -15,6 +15,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathS
+ import { dirname, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { sourceCheckoutGate } from "./source-checkout-gate.mjs";
++import { writeCurrentDesignReviewReceipt } from "../design-review-receipt-test-support.mjs";
+ 
+ const HERE = dirname(fileURLToPath(import.meta.url));
+ const REPO = resolve(HERE, "..", "..", "..", "..");
+@@ -302,6 +303,15 @@ test("[entry gate] submit-plan refuses an uncommitted PRD or Spec and names the
+   const fx = await routeFixture(t);
+   const before = fx.readState().planSubmission;
+   put(fx.primary, ROUTE_SPEC, "# Technical Spec changed after the commit\n");
++  // QG-04 restatement (C75 Q, GW-12): the design review comes before submit-plan, so a Spec changed after its review is refused one step
++  // earlier, as PLAN-SUBMIT-REVIEW-STALE (same cause, same zero-mutation guarantee). The case keeps its subject, the uncommitted-source refusal:
++  // the changed bytes are reviewed first (a round-2 receipt over them, uncommitted like the Spec), and then the uncommitted path is named.
++  const stale = fx.drive(["submit-plan", "--by", "coordinator", "--profile", "feature"]);
++  assert.notEqual(stale.status, 0);
++  assert.match(stale.stderr, /PLAN-SUBMIT-REVIEW-STALE/u, stale.stderr);
++  assert.deepEqual(fx.readState().planSubmission, before, "a stale-review refusal records nothing");
++  writeCurrentDesignReviewReceipt({ root: fx.primary, featureId: ROUTE_FEATURE, prdPath: ROUTE_PLAN, specPath: ROUTE_SPEC, round: 2,
++    previous: { path: ROUTE_RECEIPT, bytes: readFileSync(join(fx.primary, ...ROUTE_RECEIPT.split("/"))) } });
+   const submitted = fx.drive(["submit-plan", "--by", "coordinator", "--profile", "feature"]);
+   assert.notEqual(submitted.status, 0);
+   assert.match(submitted.stderr, new RegExp(`PLAN-SUBMIT-UNCOMMITTED.*${ROUTE_SPEC}`, "u"), submitted.stderr);
+diff --git a/plugins/pipeline-core/lib/pins/catalogue-admit-prescribed-lifecycle-verbs.test.mjs b/plugins/pipeline-core/lib/pins/catalogue-admit-prescribed-lifecycle-verbs.test.mjs
+index 76e312a55bb6021b2de8c02dc417b1d6504ededa..b2f2bdb59d75ef8e388cb98599cd1825d33a6829 100644
+--- a/plugins/pipeline-core/lib/pins/catalogue-admit-prescribed-lifecycle-verbs.test.mjs
++++ b/plugins/pipeline-core/lib/pins/catalogue-admit-prescribed-lifecycle-verbs.test.mjs
+@@ -21,6 +21,7 @@ import { isSanctionedLifecycleCommand } from "../../hooks/guard-lifecycle-ready.
+ import { run, statePath } from "../../scripts/pipeline-state.mjs";
+ import { main as courseMain } from "../../scripts/design-course-session.mjs";
+ import { createHash } from "node:crypto";
++import { writeCurrentDesignReviewReceipt } from "../design-review-receipt-test-support.mjs";
+ 
+ const here = dirname(fileURLToPath(import.meta.url));
+ const pluginRoot = resolve(here, "../..");
+@@ -68,6 +69,8 @@ function fixture(profile = "feature") {
+     design: `specs/${featureId}/design.md`, traceability: `specs/${featureId}/traceability.md` };
+   for (const name of names) writeFileSync(join(root, sourcePaths[name]), name === "prd" ? plan : name === "spec" ? spec : `${name} fixture bytes\n`);
+   const sources = Object.fromEntries(names.map(name => [name, { path: sourcePaths[name], sha256: digest(readFileSync(join(root, sourcePaths[name]))) }]));
++  // C75 Q (GW-12): submit-plan of an epic/feature plan needs a design review receipt over the current PRD and Spec bytes; the sources are final here.
++  writeCurrentDesignReviewReceipt({ root, featureId, prdPath: planPath, specPath });
+   const evidence = { schema: "pipeline.po-gate-authority-evidence.v1", humanFacing: "en",
+     sourceSha256: "1".repeat(64), runtimeSha256: "2".repeat(64), receiptSha256: "3".repeat(64), repositoryFingerprint: "4".repeat(64) };
+   const continuity = { schema: "pipeline.continuity.v0", featureId, revision: 0,
+diff --git a/plugins/pipeline-core/lib/pins/design-phase-d64-criterion-parser-and-sanitized-review-chain.test.mjs b/plugins/pipeline-core/lib/pins/design-phase-d64-criterion-parser-and-sanitized-review-chain.test.mjs
+index 2378a7b2069419c549c21920a65a681c93c72c74..14e9fce28b1e45fb0735ed4ce3010efbcd62733a 100644
+--- a/plugins/pipeline-core/lib/pins/design-phase-d64-criterion-parser-and-sanitized-review-chain.test.mjs
++++ b/plugins/pipeline-core/lib/pins/design-phase-d64-criterion-parser-and-sanitized-review-chain.test.mjs
+@@ -20,6 +20,7 @@ import { createDesignApprovalBinding } from "../design-approval-binding.mjs";
+ import { DESIGN_REVIEW_MAX_ROUNDS, createDesignReviewReceipt, summarizeDesignReviewReceipt } from "../design-review-receipt.mjs";
+ import { canonical } from "../po-approval-proof.mjs";
+ import { createReceiptFromDisk } from "../../scripts/design-review-receipt.mjs";
++import { writeCurrentDesignReviewReceipt } from "../design-review-receipt-test-support.mjs";
+ import { run, statePath } from "../../scripts/pipeline-state.mjs";
+ 
+ const sha = (text) => createHash("sha256").update(text).digest("hex");
+@@ -118,6 +119,8 @@ function submittedRoot(spec, { governed = true, legacySubmission = false, expect
+   const plan = `<!-- po-language: en -->\n<!-- technical-spec-sha256: ${sha(spec)} -->\n# PRD\n${FEATURE}\n`;
+   writeFileSync(join(root, planPath), plan);
+   writeFileSync(join(root, specPath), spec);
++  // C75 Q (GW-12): submit-plan of a feature plan needs a design review receipt over the current PRD and Spec bytes, so the later source checks this fixture exercises are reached.
++  writeCurrentDesignReviewReceipt({ root, featureId: FEATURE, prdPath: planPath, specPath });
+   const evidence = { schema: "pipeline.po-gate-authority-evidence.v1", humanFacing: "en", sourceSha256: "1".repeat(64), runtimeSha256: "2".repeat(64), receiptSha256: "3".repeat(64), repositoryFingerprint: "4".repeat(64) };
+   const continuity = { schema: "pipeline.continuity.v0", featureId: FEATURE, revision: 0, runtime: { humanFacingLanguage: "en", activeDuty: "Coordinator", sessionCleanup: null },
+     authority: { prd: { path: planPath, sha256: sha(plan) }, spec: { path: specPath, sha256: sha(spec) }, result: null },
+diff --git a/plugins/pipeline-core/lib/plan-authority-staging-guard.test.mjs b/plugins/pipeline-core/lib/plan-authority-staging-guard.test.mjs
+index 66b98986d366e26c5c7948e51ea6e15ef5b49a30..e851f7f860b1b06064276ee69ff969bd32fb586f 100644
+--- a/plugins/pipeline-core/lib/plan-authority-staging-guard.test.mjs
++++ b/plugins/pipeline-core/lib/plan-authority-staging-guard.test.mjs
+@@ -23,6 +23,7 @@ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import { spawnSync } from "node:child_process";
+ import { createGovernanceScopeController } from "./governance-scope.mjs";
++import { writeCurrentDesignReviewReceipt } from "./design-review-receipt-test-support.mjs";
+ 
+ import {
+   INTAKE_STAGING_DIRNAME,
+@@ -374,8 +375,10 @@ test("set-feature initializes revision-0 continuity so submit-plan succeeds with
+     const specText = "# Spec\nSpecification details.\n\n## Acceptance criteria\n\n| # | Criterion |\n| --- | --- |\n| 1 | Continuity is initialized by set-feature. |\n";
+     writeFileSync(join(root, planPath), prdText, "utf8");
+     writeFileSync(join(root, specPath), specText, "utf8");
++    // C75 Q (GW-12): submit-plan of a feature plan needs a design review receipt over these exact PRD and Spec bytes; it is committed with them.
++    const receipt = writeCurrentDesignReviewReceipt({ root, featureId, prdPath: planPath, specPath });
+     // submit-plan binds the physical plan and spec bytes at a real Git candidate, so both are committed first.
+-    for (const args of [["add", "--", planPath, specPath], ["commit", "-q", "--no-verify", "-m", "author the plan sources"]]) {
++    for (const args of [["add", "--", planPath, specPath, receipt.path],["commit", "-q", "--no-verify", "-m", "author the plan sources"]]) {
+       const committed = spawnSync("git", ["-C", root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" });
+       assert.equal(committed.status, 0, committed.stderr);
+     }
+diff --git a/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs b/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs
+index f2d7596ee10ad8d9725cae8aa9ed6452447073af..03e7e0bf22b082c0626546a27da46add20811f52 100644
+--- a/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs
++++ b/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs
+@@ -105,6 +105,7 @@ import { requireProjectOnboardingReady } from "./project-onboarding-ready-gate.m
+ import { materializeArchitectureDesignFixture } from "./architecture-design-test-fixture.mjs";
+ import { inspectArchitectureEntryReadiness } from "./architecture-entry-readiness.mjs";
+ import { createDesignReviewReceipt } from "./design-review-receipt.mjs";
++import { writeCurrentDesignReviewReceipt } from "./design-review-receipt-test-support.mjs";
+ import { createTestCaseCompletionRecorder } from "./test-case-completion.mjs";
+ // C68 D6: loaded as a namespace so that a missing export fails only the one case that reads it, not every case of the suite.
+ const c68D6Onboarding = await import("./project-onboarding-v3-c34-1.mjs");
+@@ -922,6 +923,12 @@ export function acknowledgePoGatePlan(rootDir, planPath) {
+   writeFileSync(path, `${readFileSync(path, "utf8")}${PO_GATE_PRD_ACKNOWLEDGEMENT_MARKER}\n`);
+ }
+ 
++// C75 Q (GW-12): submit-plan of a feature plan needs a design review receipt over the current PRD and Spec bytes. Feature id and paths come from State.
++function writeCurrentReceiptForActiveFeature(rootDir) {
++  const current = JSON.parse(readFileSync(join(rootDir, "project", "pipeline-state.json"), "utf8"));
++  return writeCurrentDesignReviewReceipt({ root: rootDir, featureId: current.activeFeature.id, prdPath: current.activeFeature.planPath, specPath: current.continuity.authority.spec.path });
++}
++
+ function assertSingleLineAction(action, expected) {
+   assert.deepEqual(action, expected);
+   const rendered = renderProjectOnboardingAction(action);
+@@ -5024,6 +5031,7 @@ test("a real fresh local kickoff is immediately a valid canonical PO authority",
+     const kickoffPlanPath = JSON.parse(readFileSync(join(path, "project/pipeline-state.json"), "utf8")).activeFeature.planPath;
+     acknowledgePoGatePlan(path, kickoffPlanPath);
+     materializeArchitectureDesignFixture({ rootDir: path, planPath: kickoffPlanPath, decisionRef: "TEST-KICKOFF-AUTHORITY", admitSpecCriterion: true });
++    writeCurrentReceiptForActiveFeature(path); // C75 Q (GW-12): the PRD and Spec are final, so the design review receipt over them precedes submit-plan
+     const stderr = [];
+     const exit = pipelineStateRun(["submit-plan", "--by", "coordinator", "--profile", "feature"], {
+       dir: path,
+@@ -5073,6 +5081,7 @@ test("kickoff choosing a language different from the portable-seed default reach
+     const kickoffPlanPath = JSON.parse(readFileSync(join(path, "project/pipeline-state.json"), "utf8")).activeFeature.planPath;
+     acknowledgePoGatePlan(path, kickoffPlanPath);
+     materializeArchitectureDesignFixture({ rootDir: path, planPath: kickoffPlanPath, decisionRef: "TEST-KICKOFF-LANGUAGE", admitSpecCriterion: true });
++    writeCurrentReceiptForActiveFeature(path); // C75 Q (GW-12): the PRD and Spec are final, so the design review receipt over them precedes submit-plan
+     const stderr = [];
+     const exit = pipelineStateRun(["submit-plan", "--by", "coordinator", "--profile", "feature"], {
+       dir: path,
+@@ -5149,6 +5158,7 @@ test("promoting a PRD whose language differs from kickoff's own answer reaches a
+     // promotion and before submit-plan -- the same order the sibling cases above use after kickoff
+     // apply -- instead of before promotion, where it predated the final tree.
+     materializeArchitectureDesignFixture({ rootDir: path, planPath: prdPath, decisionRef: "TEST-PROMO-LANG-DESIGN", admitSpecCriterion: true });
++    writeCurrentReceiptForActiveFeature(path); // C75 Q (GW-12): the PRD and Spec are final, so the design review receipt over them precedes submit-plan
+     const stderr = [];
+     const exit = pipelineStateRun(["submit-plan", "--by", "coordinator", "--profile", "feature"], {
+       dir: path,
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-observer-conformance.test.mjs b/plugins/pipeline-core/scripts/pipeline-state-observer-conformance.test.mjs
+index e1cc5a09389d3e05e786b8fe2c8d6cedc7993bc9..78a2d6233a372222477ed5050caaca9d4a29c2c2 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-observer-conformance.test.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-observer-conformance.test.mjs
+@@ -34,6 +34,7 @@ import {
+   applyOnboardingKickoff,
+ } from "../lib/onboarding-continuity.mjs";
+ import { mkdtempTestScratch } from "../lib/test-tmpdir.mjs";
++import { writeCurrentDesignReviewReceipt } from "../lib/design-review-receipt-test-support.mjs";
+ 
+ function tempRoot(name, { withStateMd = true } = {}) {
+   const root = mkdtempTestScratch(`observer-conformance-${name}-`);
+@@ -235,6 +236,7 @@ test("conformance: submit-plan verb produces state accepted by both observers",
+     mkdirSync(join(root, "specs", featureId), { recursive: true });
+     writeFileSync(join(root, planPath), `# PRD for ${featureId}\n\nRequirements.\n`);
+     writeFileSync(join(root, specPath), `# Spec for ${featureId}\n\nDetails.\n`);
++    writeCurrentDesignReviewReceipt({ root, featureId, prdPath: planPath, specPath }); // C75 Q (GW-12): a feature submission needs a current review receipt
+ 
+     const deps = createDeps(root, featureId, planPath, specPath);
+     assert.equal(run(["set-feature", "--id", featureId, "--plan-path", planPath], deps), 0);
+@@ -261,6 +263,7 @@ test("conformance: cancel-submitted-plan returns the active feature to a state a
+     mkdirSync(join(root, "specs", featureId), { recursive: true });
+     writeFileSync(join(root, planPath), `# PRD for ${featureId}\n\nRequirements.\n`);
+     writeFileSync(join(root, specPath), `# Spec for ${featureId}\n\nDetails.\n`);
++    writeCurrentDesignReviewReceipt({ root, featureId, prdPath: planPath, specPath }); // C75 Q (GW-12): a feature submission needs a current review receipt
+     const deps = createDeps(root, featureId, planPath, specPath);
+     assert.equal(run(["set-feature", "--id", featureId, "--plan-path", planPath], deps), 0);
+     initContinuity(root, featureId, planPath, specPath, deps);
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-rebind-runner.test.mjs b/plugins/pipeline-core/scripts/pipeline-state-rebind-runner.test.mjs
+index d1cfa9e8a577a134f2dd58d2c4ab6145738d778b..fced8e3149b369ad2b01ca231051c958ecd8cc71 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-rebind-runner.test.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-rebind-runner.test.mjs
+@@ -27,6 +27,7 @@ import { tmpdir } from "node:os";
+ import { spawnSync } from "node:child_process";
+ import { materializeTestDesignWorkflowPackage } from "../lib/test-design-workflow-fixture.mjs";
+ import { createGovernanceScopeController } from "../lib/governance-scope.mjs";
++import { writeCurrentDesignReviewReceipt } from "../lib/design-review-receipt-test-support.mjs";
+ function initFixtureRepo(root) {
+   const initialized = spawnSync("git", ["init", "-q"], { cwd: root, encoding: "utf8" });
+   if (initialized.status !== 0) throw new Error("fixture git init failed: " + initialized.stderr);
+@@ -205,6 +206,8 @@ function generatorSubmitFixture(name, { exempt }) {
+   const specSha256 = hash(readFileSync(join(dir, specPath)));
+   writeFileSync(join(dir, planPath), `<!-- po-language: en -->\n<!-- technical-spec-sha256: ${specSha256} -->\n# Generated plan\n`);
+   const planSha256 = hash(readFileSync(join(dir, planPath)));
++  // C75 Q (GW-12): submit-plan of an epic/feature plan needs a design review receipt over the current PRD and Spec bytes; the sources are final here.
++  writeCurrentDesignReviewReceipt({ root: dir, featureId, prdPath: planPath, specPath });
+   const profile = {
+     schema: "pipeline.po-gate-authority-evidence.v1", humanFacing: "en",
+     sourceSha256: h("1"), runtimeSha256: h("2"), receiptSha256: h("3"), repositoryFingerprint: h("4"),

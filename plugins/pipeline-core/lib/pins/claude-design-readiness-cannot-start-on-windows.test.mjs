@@ -45,15 +45,18 @@ test("retired: the ordinary design course entry grants no implementation authori
 });
 
 // ---- (b) retained Windows-safe behavior ----
-test("K5-10: the non-Codex readiness argv carries --runner first; Codex does not", () => {
-  for (const runner of ["claude", "antigravity"]) {
-    const action = buildDesignCourseProducerAction(actionInput(runner));
-    assert.match(action.producer, /runner-design-readiness-bootstrap\.mjs$/u);
-    assert.deepEqual(action.argv.slice(0, 2), ["--runner", runner]);
-    assert.equal(action.shell, false);
+// QG-04 restatement (C75 Z; AC-264 closest, Spec unchanged; Codex report #268). Intent kept: the design-course readiness stage never starts the retired readiness child on any runner. It used to
+// build an action naming the retired runner producer (argv `--runner <runner>` first, none for Codex), a route to DESIGN-COURSE-RETIRED. It now answers the typed live-route result
+// (prepare-dispatch.mjs design-review, then design-review-receipt.mjs create) with no producer and no argv; the retained `--runner`-first argv of the retired builder stays pinned through K5-12 below.
+test("K5-10: the readiness stage of every runner names the live review route, no producer and no argv", () => {
+  for (const runner of ["claude", "antigravity", "codex"]) {
+    const route = buildDesignCourseProducerAction(actionInput(runner));
+    assert.equal(route.status, "readiness-route-live", runner);
+    assert.equal(route.producer, undefined);
+    assert.equal(route.argv, undefined);
+    assert.match(route.route.prepare, /prepare-dispatch\.mjs design-review /u);
+    assert.match(route.route.receipt, /design-review-receipt\.mjs create /u);
   }
-  const codex = buildDesignCourseProducerAction(actionInput("codex"));
-  assert.equal(codex.argv.includes("--runner"), false);
 });
 
 const win = (extra = {}) => ({ platform: "win32", homeDir: "C:\\Users\\probe", windowsRoots: [], ...extra });

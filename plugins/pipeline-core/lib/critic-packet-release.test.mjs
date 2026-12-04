@@ -126,6 +126,18 @@ nodeTest("C66 CD1 (2) the release of a split packet records every usable child r
     assert.equal(Object.hasOwn(JSON.parse(readFileSync(join(bare, "released", "audit.jsonl"), "utf8").trim()), "keptReturns"), false);
     assert.deepEqual(keptReturnsOfReleasedPackets({ controlRoot: bare, specPath: SPEC }), []);
   } finally { rmSync(bare, { recursive: true, force: true }); }
+  // C75 P R-1 (PO tile: attempt 2 replaces attempt 1): a declared retry of entry a replaces its first attempt in the kept index, as in the merge; without the declaration both stay (the shopping ban).
+  const retried = cd1SplitPacket([{ entryId: "a", verdict: cd1Verdict("a") }, { entryId: "b", verdict: cd1Verdict("b") }, { entryId: "a", verdict: cd1Verdict("a", { trajectory_evidence: "scope:a attempt:2 checked again" }) }]);
+  try {
+    const out = releaseCriticPacket({ controlRoot: retried, packetId: ID, reason: "round lost" });
+    assert.equal(out.keptReturns, 2, "the declared attempt 2 of entry a replaces attempt 1: one return per entry");
+    const record = JSON.parse(readFileSync(join(retried, "released", "audit.jsonl"), "utf8").trim());
+    assert.deepEqual(record.keptReturns.map(({ entryId }) => entryId).sort(), ["a", "b"]);
+  } finally { rmSync(retried, { recursive: true, force: true }); }
+  const twice = cd1SplitPacket([{ entryId: "a", verdict: cd1Verdict("a") }, { entryId: "a", verdict: cd1Verdict("a", { trajectory_evidence: "scope:a checked again" }) }]);
+  try {
+    assert.equal(releaseCriticPacket({ controlRoot: twice, packetId: ID, reason: "round lost" }).keptReturns, 2, "no declaration: both stay");
+  } finally { rmSync(twice, { recursive: true, force: true }); }
 });
 
 registerTestCaseCompletion({ cases: completionCases, fd: 3, maxBytes: 8192 });

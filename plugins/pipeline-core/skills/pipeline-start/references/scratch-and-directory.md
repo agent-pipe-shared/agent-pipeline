@@ -6,6 +6,7 @@ in every phase, including `draft`, `intake-required` and
 `intake-design-questions-required`. A refusal is a typed defect to diagnose;
 never guess an external host-temp path or use `.git/agent-pipeline/**` as
 agent scratch. Pipeline-owned private runtime state belongs there instead.
+A runner-provided scratchpad outside the repository is not a write target (`GUARD-CROSS-REPO-MUTATION` refuses it): `scratch/` is the route.
 
 A session needing disciplined cleanup (bind at start, release at close,
 retire a crashed session's orphan on a later bootstrap) uses

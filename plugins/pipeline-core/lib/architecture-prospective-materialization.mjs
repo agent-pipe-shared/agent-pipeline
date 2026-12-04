@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: SUL-1.0
-/** Pure prospective content validation. It grants no approval or write authority. */
+/** Pure prospective content validation. It grants no approval or write authority; the one file operation is moveMaterializedDrafts, run by the materializer after the accepted records exist. */
 import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { canonicalizeJson, parseStrictJson } from './governance-event.mjs';
 import { validateArchitectureDecisionSidecar } from './architecture-effective-decisions.mjs';
 export const PROSPECTIVE_ARCHITECTURE_SCHEMA = 'pipeline.architecture-prospective-materialization.v1';
@@ -16,6 +18,24 @@ function need(value, code, path = null) { if (!value) throw Object.assign(new Er
 export const prospectiveJson = json;
 /** A draft that still carries a create-adr template line has not been written yet; signing it would freeze a placeholder. */
 export const PLACEHOLDER_LINE = /^REPLACE:/mu;
+
+/** Where the pair of a draft goes once its accepted NNNN record exists (mirrors create-adr's docs/adr/discarded history). */
+export const materializedDraftPath = path => path.replace(/^docs\/adr\/draft-/u, 'docs/adr/materialized/draft-');
+/** Moves the draft .md and .json of each materialized decision id (`NNNN-<slug>`) into docs/adr/materialized, byte for byte; a draft that is not there is left alone. Returns the moved source paths. */
+export function moveMaterializedDrafts(rootDir, ids) {
+  const moved = [];
+  for (const id of ids) {
+    need(/^\d{4}-[a-z0-9][a-z0-9-]*$/u.test(id), 'MOVE-ID');
+    for (const extension of ['md', 'json']) {
+      const from = `docs/adr/draft-${id.slice(5)}.${extension}`, source = join(rootDir, from), target = join(rootDir, materializedDraftPath(from));
+      if (!existsSync(source)) continue;
+      mkdirSync(dirname(target), { recursive: true });
+      if (existsSync(target)) { need(readFileSync(target).equals(readFileSync(source)), 'MOVE-TARGET-DRIFT', from); unlinkSync(source); } else renameSync(source, target);
+      moved.push(from);
+    }
+  }
+  return moved;
+}
 
 /** The accepted records one row publishes. The inspector below and the binding generator both call this, so they cannot drift. */
 export function deriveAcceptedRecords({ id, proposed, markdownText, choice }) {
@@ -49,7 +69,9 @@ export function inspectProspectiveArchitectureManifest({ manifest, sources, read
   const files = [], paths = new Set(), targets = [], decisions = [];
   const get = ref => {
     need(refOK(ref) && sources.companions.some(source => source.path === ref.path && source.sha256 === ref.sha256), 'INPUT-COMPANION-REQUIRED', typeof ref?.path === 'string' ? ref.path : null);
-    const file = read(ref.path); need(file.sha256 === ref.sha256, 'INPUT-DRIFT'); files.push(file); return file;
+    // A materialized draft lives in docs/adr/materialized; the signed digest still binds its exact bytes.
+    let file; try { file = read(ref.path); } catch (error) { if (!ref.path.startsWith('docs/adr/draft-')) throw error; try { file = read(materializedDraftPath(ref.path)); } catch { throw error; } }
+    need(file.sha256 === ref.sha256, 'INPUT-DRIFT'); files.push(file); return file;
   };
   const manifestFile = get(manifest), value = parseStrictJson(manifestFile.bytes);
   need(own(value, ['schema', 'decisions']) && value.schema === PROSPECTIVE_ARCHITECTURE_SCHEMA

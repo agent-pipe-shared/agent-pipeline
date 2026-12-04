@@ -131,10 +131,10 @@ test('DTC004', 'plugin loaders, executable options, output flags and extra opera
   for (const args of [`--plugin ${quote(local)} -T ${quote(local)}`, `-T ${quote(local)} --dwarf=follow-links`,
     `-T ${quote(local)} --output scratch/out`, `-d ${quote(local)}`, `-T ${quote(local)} ${quote(binary)}`,
     `-T @scratch/args`, '-T -', '-T', `--dynamic-syms=${quote(local)}`]) {
-    // Only the second-file case names the genuinely external browser cache.
-    // Preserve the existing scope cause; every other control is in-root.
-    deny(`objdump ${args}`, args === `-T ${quote(local)} ${quote(binary)}`
-      ? /GUARD-READ-SCOPE-OUTSIDE-ROOT/u : /GUARD-READ-COMMAND-UNSUPPORTED/u);
+    // QG-04 restatement (C75 AE, V12; PO tiles 2026-12-03, AC-264 the closest accepted criterion): the second-file case names an ordinary file of the external browser cache, which the passive read policy
+    // admits for every reader (D96). It is refused for its extra operand, a spelling fault, so the truthful code is the unsupported-spelling one; the scope code is printed only when the TARGET is what
+    // is refused (a credential, a system path, a glob-character or unreadable name). Every other control is in-root and keeps its code. The case still refuses the command on every transport.
+    deny(`objdump ${args}`, /GUARD-READ-COMMAND-UNSUPPORTED/u);
   }
   deny('scratch/objdump -T scratch/library.so', /GUARD-READ-COMMAND-UNSUPPORTED/u);
 });

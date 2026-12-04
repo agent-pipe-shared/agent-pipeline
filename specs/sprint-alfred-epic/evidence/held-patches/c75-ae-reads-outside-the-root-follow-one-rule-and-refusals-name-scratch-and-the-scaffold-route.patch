@@ -1,0 +1,476 @@
+diff --git a/plugins/pipeline-core/hooks/guard-devplan.test.mjs b/plugins/pipeline-core/hooks/guard-devplan.test.mjs
+index 8f529d2cf..8b1ec9cc7 100644
+--- a/plugins/pipeline-core/hooks/guard-devplan.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-devplan.test.mjs
+@@ -1422,6 +1422,32 @@ for (const [lifecycle, state] of [["draft", UNAPPROVED_STATE], ["approved", APPR
+   for (const args of [["--root", dir, "--write-policy"], ["--root", dir, "--record-contract-bypass-baseline"], ["--root", join(dir, "foreign"), "--preview-prd", prd]]) refused("architecture-boundary-check.mjs", args, "the boundary check spelling");
+ }
+ 
++// ---- C75 AE (greenfield 070_15 Claude report, PO tile 2026-12-03; AC-264 is the closest existing accepted criterion): no scaffold before the plan approval ----
++// A scaffold write (`touch app/...`, `echo x > app/...`, `cp scratch/x app/...`, `npm init -y`) in a draft lifecycle was refused with a text that did not say why or what comes next. The refusal stays; it now
++// says plainly that no product file or directory is created before the plan approval, that the vertical-slice Goldfish builds the scaffold once the plan is approved, and names the approval step as
++// the next action. (A bare `mkdir` is not classified as a write by the shared shell-write extraction, lib/protected-test-paths-core.mjs WRITE_EXECUTABLES, which is outside this change.)
++{
++  const dir = freshDir("c75ae-draft");
++  writeManifest(dir, MANIFEST_BLOCKING);
++  writeState(dir, UNAPPROVED_STATE);
++  const ready = { projectDir: dir, requireProjectOnboardingReadyFn: () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }) };
++  const verifyAE = (id, ok, detail) => {
++    if (checkFilter !== "" && !id.includes(checkFilter)) return;
++    if (ok) { pass++; console.log(`PASS  ${id}`); } else { failures.push(`${id}: ${detail}`); console.log(`FAIL  ${id}`); }
++  };
++  for (const command of ["touch app/index.js", "echo x > app/core/main.js", "cp scratch/a.js src/a.js", "npm init -y"]) {
++    const printed = evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command } }, ready);
++    const text = String(printed.stderr);
++    verifyAE(`C75-AE draft lifecycle still refuses \`${command}\``, printed.exitCode === BLOCK && text.includes("GUARD-DEVPLAN-SHELL") && text.includes("lifecycle is \"draft\""), `exit ${printed.exitCode}: ${text.slice(0, 300)}`);
++    verifyAE(`C75-AE the draft refusal of \`${command}\` says no product file or directory is created before the plan approval`, /no product files or directories are created before the plan approval/iu.test(text), text.slice(0, 600));
++    verifyAE(`C75-AE the draft refusal of \`${command}\` says the vertical-slice Goldfish builds the scaffold once the plan is approved`, /vertical-slice Goldfish builds the scaffold/u.test(text), text.slice(0, 600));
++    verifyAE(`C75-AE the draft refusal of \`${command}\` names the approval step as the next action`, /Next action:[^\n]*approve-plan/u.test(text), text.slice(0, 600));
++  }
++  // A scratch/ write in the same lifecycle stays admitted: the refusal is about product paths only.
++  const scratch = evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command: "touch scratch/probe.txt" } }, ready);
++  verifyAE("C75-AE draft lifecycle still admits `touch scratch/probe.txt`", scratch.exitCode === ALLOW, `exit ${scratch.exitCode}: ${String(scratch.stderr).slice(0, 200)}`);
++}
++
+ // ---- C71-G (ADR-0119 addendum 2026-11-29, AC-264): the admitted `node scratch/<name>.mjs` is read before it runs and refused when it writes outside scratch/ ----
+ // Measured shape (Windows greenfield 070_12, W1): a scratch script that appends to a product file while no feature was active was admitted.
+ {
+diff --git a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+index a9cc58c23..15da14d18 100644
+--- a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+@@ -14381,3 +14381,163 @@ test("C72-G2 C10: a PowerShell && is named with its PowerShell spelling, and a g
+     if (same !== "rg -n x /d/Dev/proj/a.md") assert.equal(win32QuotedDrivePathCommand(same, "win32"), same, `${same}: not a git-bash drive path`);
+   }
+ });
++
++// C75 AE (Claude 070_15 V12, PO tiles 2026-12-03; AC-264 is the closest existing accepted criterion): reads outside the project root follow ONE rule. The rule is the one the passive read policy states
++// (D96): an ordinary, existing, exact host-visible file is readable; a credential, a system path, a glob-character name or a file that does not exist is not -- for every shell reader AND the native Read tool.
++// Every refusal names only routes the guard admits for that very target.
++const AE_SHELL_READERS = (target) => [`sed -n 1,2p ${target}`, `sed 1,2p ${target}`, `rg -n needle ${target}`, `grep -n needle ${target}`, `cat ${target}`, `head -n 2 ${target}`, `tail -n 2 ${target}`, `wc -l ${target}`];
++
++function aeFixture() {
++  const project = qp4Fixture();
++  const outside = qp4Fixture();
++  mkdirSync(join(outside, "docs", "we[ird]"), { recursive: true });
++  mkdirSync(join(outside, ".claude", "projects", "p"), { recursive: true });
++  writeFileSync(join(outside, "docs", "note.md"), "needle one\nneedle two\n");
++  writeFileSync(join(outside, "docs", "we[ird]", "x.md"), "needle\n");
++  writeFileSync(join(outside, ".claude", "projects", "p", "s.jsonl"), "needle\n");
++  return { project, outside };
++}
++
++// A READY session: the lifecycle tail admits what it is not asked to refuse, so a read the read lanes do not label is ADMITTED here, exactly as in a live session (the not-ready default of qp4Verdict would refuse it for another reason).
++function aeVerdict(input, project) {
++  const result = evaluateLifecycleReadyGuard(input, { projectDir: project, requireProjectOnboardingReadyFn: () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }) });
++  return { exitCode: result.exitCode, text: String(result.stderr ?? "") };
++}
++
++function aeDecisions(target, project) {
++  const decide = (input) => aeVerdict(input, project);
++  const shell = AE_SHELL_READERS(target).map((command) => ({ label: command.replaceAll(target, "<target>"), ...decide(bash(command)) }));
++  const native = [
++    { label: "Read", ...decide({ tool_name: "Read", tool_input: { file_path: target } }) },
++    { label: "Grep", ...decide({ tool_name: "Grep", tool_input: { path: target, pattern: "needle" } }) },
++  ];
++  return [...shell, ...native];
++}
++
++test("C75-AE V12 sed, rg, grep, cat, head, tail, wc and the native Read and Grep tools take ONE decision on the same outside or glob-character target", () => {
++  const { project, outside } = aeFixture();
++  try {
++    qp4WithoutAppDataRoots(() => {
++      const classes = [
++        ["an ordinary outside file", qp4Fwd(join(outside, "docs", "note.md")), 0],
++        ["a runner-transcript-shaped outside file that holds no credential", qp4Fwd(join(outside, ".claude", "projects", "p", "s.jsonl")), 0],
++        ["an outside credential-named file", qp4Fwd(join(outside, "vault", "id_rsa")), 2],
++        ["an outside name that holds a glob character", qp4Fwd(join(outside, "docs", "we[ird]", "x.md")), 2],
++        ["an outside file that does not exist", qp4Fwd(join(outside, "docs", "gone.md")), 2],
++        ["the home credential store", "~/.ssh/id_rsa", 2],
++        ["a system file", "/etc/shadow", 2],
++        ["an in-root glob over a credential name", "vault/id_*", 2],
++      ];
++      for (const [name, target, expected] of classes) {
++        for (const decision of aeDecisions(target, project)) {
++          assert.equal(decision.exitCode, expected, `${name}: ${decision.label} exits ${decision.exitCode}, the one decision is ${expected}\n${decision.text.slice(0, 300)}`);
++        }
++      }
++      // The in-place form of sed is a WRITE: it keeps the write lanes and is never labelled as a read (no GUARD-READ- code), glob operand or not.
++      for (const command of ["sed -i s/a/b/ scratch/*.md", "sed -i.bak s/a/b/ scratch/*.md", "sed --in-place s/a/b/ scratch/*.md"]) {
++        assert.doesNotMatch(aeVerdict(bash(command), project).text, /GUARD-READ-/u, command);
++      }
++    });
++  } finally {
++    rmSync(project, { recursive: true, force: true });
++    rmSync(outside, { recursive: true, force: true });
++  }
++});
++
++test("C75-AE V12 an outside-read refusal names the native Read tool only when that tool admits the very same target", () => {
++  const { project, outside } = aeFixture();
++  try {
++    qp4WithoutAppDataRoots(() => {
++      const refusedTargets = [
++        qp4Fwd(join(outside, "vault", "id_rsa")), qp4Fwd(join(outside, "docs", "we[ird]", "x.md")), qp4Fwd(join(outside, "docs", "gone.md")), "~/.ssh/id_rsa", "/etc/hostname",
++      ];
++      for (const target of refusedTargets) {
++        const readTool = aeVerdict({ tool_name: "Read", tool_input: { file_path: target } }, project);
++        for (const command of [`cat ${target}`, `rg -n needle ${target}`, `sed -n 1,2p ${target}`]) {
++          const refusal = aeVerdict(bash(command), project);
++          assert.equal(refusal.exitCode, 2, command);
++          // The route the text names must be a route the guard admits for this target: the native Read tool is named only when it exits 0 for it.
++          if (/native Read tool/u.test(refusal.text)) assert.equal(readTool.exitCode, 0, `${command} names the native Read tool, which refuses the same target:\n${refusal.text}`);
++          assert.equal(readTool.exitCode, 2, `${target}: the Read tool refuses it too`);
++        }
++      }
++      // The scope refusal still names the route that IS admitted: a read inside the project root.
++      const refusal = aeVerdict(bash(`cat ${qp4Fwd(join(outside, "docs", "gone.md"))}`), project);
++      assert.match(refusal.text, /inside the project root/u, refusal.text);
++    });
++  } finally {
++    rmSync(project, { recursive: true, force: true });
++    rmSync(outside, { recursive: true, force: true });
++  }
++});
++
++test("C75-AE V12 a spelling fault on an ordinary outside file is a spelling refusal, never a scope refusal, and the transcript hint is printed only for a transcript that is really refused", () => {
++  const { project, outside } = aeFixture();
++  try {
++    qp4WithoutAppDataRoots(() => {
++      for (const target of [qp4Fwd(join(outside, "docs", "note.md")), qp4Fwd(join(outside, ".claude", "projects", "p", "s.jsonl"))]) {
++        assert.equal(aeVerdict(bash(`rg -n needle ${target}`), project).exitCode, 0, "the same file is admitted without the unsupported flag");
++        const refusal = aeVerdict(bash(`rg -n --column needle ${target}`), project);
++        assert.equal(refusal.exitCode, 2);
++        assert.match(refusal.text, QP4_UNSUPPORTED, refusal.text);
++        assert.doesNotMatch(refusal.text, QP4_SCOPE, "the flag is the fault, not the path");
++        assert.doesNotMatch(refusal.text, /stays refused/u, "a transcript the policy admits is not described as refused");
++        assert.match(refusal.text, /--column/u, "the one faulty flag is named");
++      }
++      // A transcript path that really is refused (it does not exist, so nothing can be read) keeps the scope code and the transcript-recovery route, and does not offer the Read tool.
++      const missing = qp4Fwd(join(outside, ".claude", "projects", "p", "gone.jsonl"));
++      const refused = aeVerdict(bash(`rg --column needle ${missing}`), project);
++      assert.equal(refused.exitCode, 2);
++      assert.doesNotMatch(refused.text, /native Read tool/u, refused.text);
++    });
++  } finally {
++    rmSync(project, { recursive: true, force: true });
++    rmSync(outside, { recursive: true, force: true });
++  }
++});
++
++test("C75-AE V12 the native Read refusal of an exact outside file names the real cause and does not tell the caller to do what it just did", () => {
++  const { project, outside } = aeFixture();
++  try {
++    qp4WithoutAppDataRoots(() => {
++      const glob = aeVerdict({ tool_name: "Read", tool_input: { file_path: join(outside, "docs", "we[ird]", "x.md") } }, project);
++      assert.equal(glob.exitCode, 2);
++      assert.match(glob.text, /GUARD-READ-TARGET/u);
++      assert.match(glob.text, /glob character/u, glob.text);
++      assert.doesNotMatch(glob.text, /use the Read tool with file_path set to that file/u, "the call already was one exact file; the text must not repeat it as the route");
++      // A missing outside file keeps its generic text on purpose: pins/read-blocks-and-misleading-denial-texts-across-runners.test.mjs (P3, outside this write scope) keeps absence wording for the
++      // dedicated GUARD-READ-TARGET-MISSING code of a missing in-root path, and keeps the code GUARD-READ-TARGET for a missing outside Read.
++      const missing = aeVerdict({ tool_name: "Read", tool_input: { file_path: join(outside, "docs", "gone.md") } }, project);
++      assert.equal(missing.exitCode, 2);
++      assert.match(missing.text, /GUARD-READ-TARGET:/u, missing.text);
++    });
++  } finally {
++    rmSync(project, { recursive: true, force: true });
++    rmSync(outside, { recursive: true, force: true });
++  }
++});
++
++test("C75-AE the cross-repository refusal names scratch/ in the repository as the place for temporary files, on the Write lane and the shell lane", () => {
++  const { project, outside } = aeFixture();
++  try {
++    qp4WithoutAppDataRoots(() => {
++      // A runner-provided scratchpad lies outside the repository; the shape is an absolute temp path of the runner.
++      const scratchpad = join(outside, "claude-1000", "-proj", "session", "scratchpad", "notes.md");
++      for (const input of [
++        { tool_name: "Write", tool_input: { file_path: scratchpad, content: "x" } },
++        bash(`echo x > ${qp4Fwd(scratchpad)}`),
++      ]) {
++        const refusal = aeVerdict(input, project);
++        assert.equal(refusal.exitCode, 2, JSON.stringify(input));
++        assert.match(refusal.text, /GUARD-CROSS-REPO-MUTATION/u, refusal.text);
++        assert.match(refusal.text, /temporary files[^.\n]*`scratch\/`/u, `names scratch/ in one sentence:\n${refusal.text}`);
++        assert.match(refusal.text, /scratchpad/u, "and says the runner scratchpad is not a write target");
++      }
++      // A write inside scratch/ stays admitted: the named route works.
++      assert.equal(aeVerdict({ tool_name: "Write", tool_input: { file_path: join(project, "scratch", "tmp-note.md"), content: "x" } }, project).exitCode, 0);
++    });
++  } finally {
++    rmSync(project, { recursive: true, force: true });
++    rmSync(outside, { recursive: true, force: true });
++  }
++});
+diff --git a/plugins/pipeline-core/lib/guard/denial-route.mjs b/plugins/pipeline-core/lib/guard/denial-route.mjs
+index 6cf8a4f56..2fa558712 100644
+--- a/plugins/pipeline-core/lib/guard/denial-route.mjs
++++ b/plugins/pipeline-core/lib/guard/denial-route.mjs
+@@ -20,7 +20,7 @@ import { REOPEN_DESIGN_PO_STEP, SPEC_ADDENDUM_INSTEAD } from "../reopen-design-p
+ export function blocked(
+   code = "GUARD-LIFECYCLE-NOT-READY", lifecycleStatus = null, retryActions = [], overrideGuidance = "", rejectedElement = null,
+   remediation = null, nearMissHint = null, observationInvalid = false, firstOccurrenceThisSession = true,
+-  sessionCapabilityFailurePhase = null,
++  sessionCapabilityFailurePhase = null, outsideReadCause = null,
+ ) {
+   const typedLifecycleStatus = code === "GUARD-LIFECYCLE-NOT-READY"
+     && CONTROLLING_NON_READY_STATUSES.has(lifecycleStatus)
+@@ -48,8 +48,14 @@ export function blocked(
+     // had a short form pre-restoration and keeps its full, three-line true remedy every time --
+     // only the three grammar codes (GUARD-PARSE-UNSUPPORTED / GUARD-OPERATOR-UNAPPROVED /
+     // GUARD-REDIRECT-UNAPPROVED) trim on repeat.
++    // C75 AE (V12): when the TARGET is what is refused (a credential, a system path, a glob-character or missing name), the native Read tool refuses it too, so the generic closing lines
++    // that name that tool as the alternative are replaced by lines that name only routes the guard admits for it.
+     const remedyLines = readScope
+-      ? READ_SCOPE_DENIAL_REMEDY
++      ? (outsideReadCause === null ? READ_SCOPE_DENIAL_REMEDY : [
++        ...READ_SCOPE_DENIAL_REMEDY.slice(0, 3),
++        `This refusal is intended, not a fault of the command: the target is what is refused (${outsideReadCause}), so every read tool refuses the same path and no read route outside the project root is offered for it.`,
++        "A read needs no human override and none is offered. Admitted instead: shell reads of files inside the project root and of the Pipeline plugin's own files.",
++      ])
+       : readCredential
+         ? READ_CREDENTIAL_TARGET_REMEDY
+         : readUnsupported
+diff --git a/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs b/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
+index 985b59fb6..d3cd34779 100644
+--- a/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
++++ b/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
+@@ -699,6 +699,11 @@ function powerShellDevPlanWriteTargets(command, root, extracted) {
+ const RESTORE_AND_CLEANUP_ROUTE = "Restoring a committed product file needs no feature: `git checkout -- <paths>`, `git checkout HEAD -- <paths>` or `git restore [--staged] [--worktree] -- <paths>` "
+   + "(paths inside the project, never .git/ or Pipeline state); a scratch file is removed with `rm [-f] [-r] scratch/<path>`.\n";
+ 
++// C75 AE (greenfield 070_15 Claude report, PO tile 2026-12-03): `mkdir app/...` in a draft lifecycle was refused seven times without a word on what comes next. The refusal stays; this says no scaffold exists
++// before the plan approval, who builds it afterwards, and the next action.
++const DRAFT_NO_SCAFFOLD_ROUTE = "No product files or directories are created before the plan approval, a scaffold such as app/, src/ or a package manifest included: once the plan is approved, the vertical-slice Goldfish builds the scaffold.\n"
++  + "Next action: get the plan approved (finish the design, run one review, `present-plan --review-receipt`, then `approve-plan --by <name>`), then `set-phase --phase implementation`.\n";
++
+ export function devPlanShellBlocked(hit, overrideGuidance) {
+   if (typeof hit.helpHint === "string") {
+     return verdict(2, `BLOCKED (guard-lifecycle-ready, plugin pipeline-core): ${DEVPLAN_SHELL_DENIAL_CODE}: ${hit.helpHint}\n${overrideGuidance ?? ""}`);
+@@ -730,6 +735,7 @@ export function devPlanShellBlocked(hit, overrideGuidance) {
+       + "A genuine draft-phase write belongs under docs/, specs/, .claude/, backlog/ or scratch/, "
+       + "or the active feature's own plan path while still in draft -- or wait for the sanctioned "
+       + "lifecycle transition named in the Why line above.\n"
++      + (/lifecycle is "draft"/u.test(String(hit.reason)) ? DRAFT_NO_SCAFFOLD_ROUTE : "")
+       + RESTORE_AND_CLEANUP_ROUTE
+       + (overrideGuidance ?? ""),
+   );
+diff --git a/plugins/pipeline-core/lib/guard/diagnostic-toil-cross-runner.test.mjs b/plugins/pipeline-core/lib/guard/diagnostic-toil-cross-runner.test.mjs
+index 867a9cb00..2144c3e82 100644
+--- a/plugins/pipeline-core/lib/guard/diagnostic-toil-cross-runner.test.mjs
++++ b/plugins/pipeline-core/lib/guard/diagnostic-toil-cross-runner.test.mjs
+@@ -131,10 +131,10 @@ test('DTC004', 'plugin loaders, executable options, output flags and extra opera
+   for (const args of [`--plugin ${quote(local)} -T ${quote(local)}`, `-T ${quote(local)} --dwarf=follow-links`,
+     `-T ${quote(local)} --output scratch/out`, `-d ${quote(local)}`, `-T ${quote(local)} ${quote(binary)}`,
+     `-T @scratch/args`, '-T -', '-T', `--dynamic-syms=${quote(local)}`]) {
+-    // Only the second-file case names the genuinely external browser cache.
+-    // Preserve the existing scope cause; every other control is in-root.
+-    deny(`objdump ${args}`, args === `-T ${quote(local)} ${quote(binary)}`
+-      ? /GUARD-READ-SCOPE-OUTSIDE-ROOT/u : /GUARD-READ-COMMAND-UNSUPPORTED/u);
++    // QG-04 restatement (C75 AE, V12; PO tiles 2026-12-03, AC-264 the closest accepted criterion): the second-file case names an ordinary file of the external browser cache, which the passive read policy
++    // admits for every reader (D96). It is refused for its extra operand, a spelling fault, so the truthful code is the unsupported-spelling one; the scope code is printed only when the TARGET is what
++    // is refused (a credential, a system path, a glob-character or unreadable name). Every other control is in-root and keeps its code. The case still refuses the command on every transport.
++    deny(`objdump ${args}`, /GUARD-READ-COMMAND-UNSUPPORTED/u);
+   }
+   deny('scratch/objdump -T scratch/library.so', /GUARD-READ-COMMAND-UNSUPPORTED/u);
+ });
+diff --git a/plugins/pipeline-core/lib/guard/evaluate.mjs b/plugins/pipeline-core/lib/guard/evaluate.mjs
+index 1a23dcc5b..e4a2e9e76 100644
+--- a/plugins/pipeline-core/lib/guard/evaluate.mjs
++++ b/plugins/pipeline-core/lib/guard/evaluate.mjs
+@@ -17,7 +17,7 @@ import { CLAUDE_BASH_SHELL_DIALECT_PLATFORM, PIPELINE_STATE_SCRIPT, PROJECT_UNIN
+ import { GRAMMAR_DENIAL_GUIDANCE, READ_COMMAND_UNSUPPORTED_CODE, READ_CREDENTIAL_TARGET_CODE, READ_SCOPE_DENIAL_CODE, READ_SCOPE_DENIAL_GUIDANCE } from "./grammar-denials.mjs";
+ import { EXTERNAL_DIRECTORY_FILTER_HINT, filterRefusedOnExternalDirectory, firstUnadmittedFlag, firstUnadmittedGlobValue, flagSpellingHint, GLOB_FORM_HINT, clusterSpellingHint, lsListingHint, recursiveGrepHint, refusedReadDiagnosis, repeatedFlagHint } from "./read-command-diagnosis.mjs";
+ import { isProjectWritePath } from "./path-containment.mjs";
+-import { grammarRemediation, isReaderOnlyPipeline, isReadOnlyDiagnosticCommand, isRejectedReadFamilyCommand, qp4OperandIsCredentialTarget, qp4OperandResolvesOutsideRoot, rejectedGrammarElement, retryActionsForDeniedCommand, separatedPartsRemediation, win32QuotedDrivePathCommand } from "./shell-grammar.mjs";
++import { grammarRemediation, isReaderOnlyPipeline, outsideReadTargetCause, isReadOnlyDiagnosticCommand, isRejectedReadFamilyCommand, qp4OperandIsCredentialTarget, qp4OperandResolvesOutsideRoot, rejectedGrammarElement, retryActionsForDeniedCommand, separatedPartsRemediation, win32QuotedDrivePathCommand } from "./shell-grammar.mjs";
+ import { stateShellWriteHit } from "./state-path-shell-write.mjs";
+ import { controlPlaneScriptBlocked, controlPlaneScriptHit, controlPlaneShellWriteBlocked, controlPlaneShellWriteHit, gitHooksOrControlPlaneWriteRefusal } from "./control-plane-script-scan.mjs";
+ import { CROSS_REPO_DENIAL_CODE, CROSS_REPO_DENIAL_GUIDANCE, bootstrapAcknowledgementMarkerBlocked, crossRepositoryMutationBlocked, verdict, withLifts } from "./verdict.mjs";
+@@ -668,6 +668,7 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
+     // ALFRED-QP4: label selection ONLY (both refuse, nothing is admitted here). The scope code requires a target that really resolves outside
+     // the project root; every other rejected single read-family command is an unsupported command.
+     let outsideRoot = false;
++    let outsideCause = null; // C75 AE (V12): why the TARGET is refused, when every read tool refuses it
+     let credentialTarget = false;
+     try {
+       const rejected = parseGuardCommand(
+@@ -675,6 +676,7 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
+         { platform: CLAUDE_BASH_SHELL_DIALECT_PLATFORM },
+       );
+       outsideRoot = isOutsideRootSingleCommandRead(rejected, root) || qp4OperandResolvesOutsideRoot(rejected, root);
++      if (outsideRoot) outsideCause = outsideReadTargetCause(rejected, root);
+       if (outsideRoot) {
+         const missingPluginFile = missingPluginFileShellDenialText(rejected, root);
+         if (missingPluginFile !== null) return withLifts(lifts, verdict(2, missingPluginFile));
+@@ -729,7 +731,7 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
+       const readCode = outsideRoot ? READ_SCOPE_DENIAL_CODE : READ_COMMAND_UNSUPPORTED_CODE;
+       // Candidate 28c (context baseline): only the read-spelling code trims; the read-scope code keeps its own full remedy.
+       const firstRead = readCode === READ_COMMAND_UNSUPPORTED_CODE ? isFirstDenialThisScope(input, root, readCode, dependencies) : true;
+-      const readRefusal = blocked(readCode, null, readDiagnosis?.actions ?? [], "", rejected, null, null, false, firstRead);
++      const readRefusal = blocked(readCode, null, readDiagnosis?.actions ?? [], "", rejected, null, null, false, firstRead, null, outsideCause);
+       // C75 E1 T-PY: `node -e` / `--eval` / `-p` with the flag first keeps this code and now also names the admitted route.
+       return withLifts(lifts, isNodeInlineCommand(command, root) ? withInlineRoute(readRefusal) : readRefusal);
+     }
+@@ -849,7 +851,7 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
+         const first = denialFirstOccurrences(input, root, code, dependencies, { overrideOffered: route.overrideGuidance !== "" });
+         return withLifts(lifts, blocked(
+           code, null, [], first.own ? route.overrideGuidance : (route.repeatOverrideGuidance || route.overrideGuidance), rejectedGrammarElement(code, (input.tool_input.command ?? input.tool_input.CommandLine), parsed),
+-          grammarRemediation((input.tool_input.command ?? input.tool_input.CommandLine)), null, false, first.listing,
++          grammarRemediation((input.tool_input.command ?? input.tool_input.CommandLine)), null, false, first.listing, null, readScope ? outsideReadTargetCause(parsed, root) : null,
+         ));
+       }
+       lifts.push(route.admitted);
+@@ -864,7 +866,7 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
+       const route = overrideRouteUnlessRead(code, reason, root, toolName, input.tool_input, dependencies);
+       if (!route.admitted) {
+         const firstOccurrence = isFirstDenialThisScope(input, root, code, dependencies);
+-        return withLifts(lifts, blocked(code, null, [], route.overrideGuidance, null, null, null, false, firstOccurrence));
++        return withLifts(lifts, blocked(code, null, [], route.overrideGuidance, null, null, null, false, firstOccurrence, null, outsideReadTargetCause(parsed, root)));
+       }
+       lifts.push(route.admitted);
+     } else {
+diff --git a/plugins/pipeline-core/lib/guard/g23-quoted-pipeline-reads.test.mjs b/plugins/pipeline-core/lib/guard/g23-quoted-pipeline-reads.test.mjs
+index 1b9d4ed25..4adffd60f 100644
+--- a/plugins/pipeline-core/lib/guard/g23-quoted-pipeline-reads.test.mjs
++++ b/plugins/pipeline-core/lib/guard/g23-quoted-pipeline-reads.test.mjs
+@@ -47,7 +47,14 @@ test("a read of the plugin's own files is never reported as outside the project
+ }));
+ 
+ test("a target truly outside the project keeps the scope refusal, and a missing plugin file keeps its own text", () => fixture(({ outside, guard }) => {
+-  const outsideRead = guard(`rg -n "a" ${join(outside, "ordinary.txt")} --max-columns 620`);
++  // QG-04 restatement (C75 AE, V12; PO tiles 2026-12-03, AC-264 the closest accepted criterion): ordinary.txt is an ordinary outside file, which the passive read policy admits for every reader (D96), so
++  // with the over-limit flag the flag is the fault and the code is the spelling one (the same principle this file already pins for the plugin's own files above). A target that really is refused,
++  // the credential-named file of the fixture, keeps the scope refusal; the case's intent (a truly outside target keeps the scope refusal) is unchanged.
++  const flagOnly = guard(`rg -n "a" ${join(outside, "ordinary.txt")} --max-columns 620`);
++  assert.equal(flagOnly.exitCode, 2);
++  assert.match(flagOnly.stderr, /GUARD-READ-COMMAND-UNSUPPORTED/u);
++  assert.doesNotMatch(flagOnly.stderr, /GUARD-READ-SCOPE-OUTSIDE-ROOT/u);
++  const outsideRead = guard(`rg -n "a" ${join(outside, "id_rsa")} --max-columns 620`);
+   assert.equal(outsideRead.exitCode, 2);
+   assert.match(outsideRead.stderr, /GUARD-READ-SCOPE-OUTSIDE-ROOT/u);
+   const pluginRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)));
+diff --git a/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs b/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
+index 10a303184..7a8e1ae1c 100644
+--- a/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
++++ b/plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs
+@@ -99,7 +99,12 @@ test("RCD12: the outside-root read refusal says it is intended and names the nat
+   assert.equal(result.exitCode, 2);
+   assert.match(String(result.stderr), /GUARD-READ-SCOPE-OUTSIDE-ROOT/u);
+   assert.match(String(result.stderr), /This refusal is intended, not a fault of the command/u);
+-  assert.match(String(result.stderr), /native Read tool/u);
++  // QG-04 restatement (C75 AE, V12; PO tiles 2026-12-03, AC-264 the closest accepted criterion): /etc/hostname is a system path the passive read policy refuses for EVERY reader, the native Read
++  // tool included. The text used to name that tool as the alternative for "one exact file elsewhere", a route the guard refuses for this very target; it now names only routes that are admitted.
++  // The intent of the case (an intended, stated, still-standing refusal that says what is admitted instead) is unchanged.
++  assert.doesNotMatch(String(result.stderr), /native Read tool/u, "the refusal does not offer a route the guard refuses for this target");
++  assert.match(String(result.stderr), /no read route outside the project root is offered for it/u);
++  assert.match(String(result.stderr), /shell reads of files inside the project root/u);
+ });
+ 
+ test("RCD13: an attached flag value gets the separate-argument spelling, other flags get none", () => {
+diff --git a/plugins/pipeline-core/lib/guard/read-scope.mjs b/plugins/pipeline-core/lib/guard/read-scope.mjs
+index c20877c6e..980fe8359 100644
+--- a/plugins/pipeline-core/lib/guard/read-scope.mjs
++++ b/plugins/pipeline-core/lib/guard/read-scope.mjs
+@@ -9,7 +9,7 @@ import { readClaudeTaskOutputReadScope } from "../claude-task-output-read-scope.
+ import { isBoundedReadOnlyPipeline, parseGuardCommand } from "../guard-command-grammar-core.mjs";
+ import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, CLAUDE_BASH_SHELL_DIALECT_PLATFORM, MAX_CLAUDE_TASK_OUTPUT_READ_BYTES } from "./constants.mjs";
+ import { commandPath, isPathWithinRoot, pathInside, rawReadCandidatePath } from "./path-containment.mjs";
+-import { isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isBoundedReadOnlyAndChain, isChainSegmentAdmitted, isReadOnlyDiagnosticCommand, isReadOnlySimpleWords, isSafeExactPassiveFile, passiveCandidate, qp4ReadTargetOperands, splitTopLevelAndChain } from "./shell-grammar.mjs";
++import { GLOB_CAUSE, isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isBoundedReadOnlyAndChain, isChainSegmentAdmitted, isReadOnlyDiagnosticCommand, isReadOnlySimpleWords, isSafeExactPassiveFile, passiveCandidate, qp4ReadTargetOperands, splitTopLevelAndChain } from "./shell-grammar.mjs";
+ import { verdict } from "./verdict.mjs";
+ import { claudeSessionMemoryDirectory } from "./write-scope.mjs";
+ 
+@@ -963,6 +963,8 @@ export function readToolScopeVerdict(input, root, dependencies) {
+   if (pluginMissing !== null) {
+     return verdict(2, missingPluginFileDenialText(pluginMissing, `with Glob (path ${pluginMissing.listDirectory}, pattern *)`));
+   }
++  // C75 AE V12: a refused exact file whose NAME holds a glob character states that cause, not the advice it just followed (the shell readers refuse the same name).
++  if ((toolName === "Read" || toolName === "Grep") && typeof path === "string" && selector === undefined && /[$`*?\[\]{}]/u.test(path)) return verdict(2, `BLOCKED (guard-lifecycle-ready, plugin pipeline-core): ${READ_TARGET_CODE}: use an exact passive path outside protected credential roots.\nThe call already names one exact file; it is refused because ${GLOB_CAUSE}, and the shell readers refuse the same name. No read route is offered for this exact path.\n`);
+   // C68 D2 (A16): a wildcard over the Pipeline's own per-session model-identity file sits in the hidden .claude directory and was refused with no word on what to do instead.
+   const identityHint = [path, selector].some((operand) => typeof operand === "string" && operand.includes(".main-session-model-identity"))
+     ? "The Pipeline's model-identity file is one exact file per session, .claude/.main-session-model-identity-<session id>.json: list the names with the shell (ls -la .claude is admitted inside the project), then read the one file with the native Read tool, file_path set to its exact path.\n"
+diff --git a/plugins/pipeline-core/lib/guard/shell-grammar.mjs b/plugins/pipeline-core/lib/guard/shell-grammar.mjs
+index da2d62168..a876ad837 100644
+--- a/plugins/pipeline-core/lib/guard/shell-grammar.mjs
++++ b/plugins/pipeline-core/lib/guard/shell-grammar.mjs
+@@ -433,10 +433,31 @@ export function qp4OperandResolvesOutsideRoot(parsed, root) {
+     // the caller then prints the missing-plugin-file text. A dot-dot segment keeps the label too: that spelling is the refused part,
+     // whatever file it lands on (C23 AC-108).
+     if (/(^|[\\/])\.\.([\\/]|$)/u.test(token)) return true;
++    // C75 AE (V12): an outside operand the passive read policy admits (D96: an ordinary, existing file) is not what a refusal is about; the flag or spelling is, and it gets that label.
++    if (executable !== "git" && !/[$`*?\[\]{}]/u.test(token) && isAllowedPassiveReadTarget(token, { rootDir: root, recursive: true })) return false;
+     return !(existsSync(candidate) && BOUNDED_PIPELINE_ADDITIONAL_ROOTS.some((approved) => isRealpathedWithinBoundary(candidate, approved)));
+   });
+ }
+ 
++// C75 AE (V12), text selection only: why a read refused for its TARGET outside the project is refused; null when every outside operand is one the policy admits (the generic text is still true then). No absence wording: GUARD-READ-TARGET-MISSING is reserved for a missing in-root path (pin P3).
++export const GLOB_CAUSE = "its name holds a glob character (one of * ? [ ] { } $ or a backtick), which no read tool here accepts in a literal path";
++export function outsideReadTargetCause(parsed, root) {
++  if (!parsed || parsed.parseStatus !== "accepted") return null;
++  for (const { executable, argv } of parsed.segments) {
++    const name = basename(String(executable ?? "")).toLowerCase();
++    for (const token of name === "rg" || name === "grep" || SCOPE_SCREENED_READERS.has(name) ? qp4ReadTargetOperands(name, argv) : argv) {
++      if (typeof token !== "string" || token === "" || token.startsWith("-") || token.includes("\0")) continue;
++      const candidate = rawReadCandidatePath(token, root);
++      const glob = /[$`*?\[\]{}]/u.test(token);
++      if (candidate === null || pathInside(resolve(root), resolve(candidate)) || (!glob && isAllowedPassiveReadTarget(token, { rootDir: root, recursive: true }))) continue;
++      let credential = false;
++      try { credential = isCredentialReadTarget(token, { rootDir: root, recursive: true }); } catch { /* the generic cause */ }
++      return glob ? GLOB_CAUSE : credential ? "it is a protected credential location" : existsSync(passiveCandidate(token, root)) ? "the passive read policy refuses that location" : "no file can be read at that path";
++    }
++  }
++  return null;
++}
++
+ /**
+  * K96 (PO decision 2026-10-23, rows 6/16, M7): does one of the read targets of this single rejected read-family command name a
+  * CREDENTIAL location (passive-read-policy's isCredentialReadTarget, the one classification the passive-read lane uses)? Label selection
+@@ -557,7 +578,7 @@ export function isReadOnlySimpleWords(words, root, extraRoots = BOUNDED_PIPELINE
+     const paths = args.slice(args[0] === "-n" ? 2 : 1);
+     return /^(?:[0-9]+(?:,[0-9]+)?|\$)p$/u.test(script ?? "")
+       && paths.length > 0 && paths.every((path) => !path.startsWith("-")
+-        && isAllowedPassiveReadTarget(path, { rootDir: root }));
++        && isApprovedSingleCommandReadArg(path, root, extraRoots)); // C75 AE (V12): the operand screen cat, head and tail use, so the session and plugin roots reach sed too
+   }
+   if (executable === "find") {
+     // A closed predicate subset avoids -exec/-ok/-delete and output writers.
+@@ -702,8 +723,12 @@ export function isRejectedReadFamilyCommand(command, root) {
+   // `stat` and `head` on the same target were refused -- for the main session and a subagent alike (one hook path serves both). They count as read-family only
+   // for that cause, never for their write or exec forms (`sed -i`, `find -delete` on an ordinary target keep the lanes that decide them today).
+   if (SCOPE_SCREENED_READERS.has(name)) {
++    // C75 AE (V12): the file operands of a plain `sed -n <script> <file>` are judged like `cat`'s: a glob character in one is refused by the read policy, so the command is refused too
++    // instead of falling through to the lifecycle tail and being admitted (`sed -n 1p vault/id_*`, `sed -n 1p dir/we[ird]/x.md`). With -e/-f the script is an operand, so the old rule stays.
++    const fileOperands = name === "sed" && !argv.some((token) => ["-e", "-f", "--expression", "--file"].includes(token) || /^(?:-[A-Za-z]*i|--in-place)/u.test(token));
+     return qp4ReadTargetOperands(name, argv).some((token) => {
+-      if (typeof token !== "string" || token === "" || token.includes("\0") || /[$`*?\[\]{}]/u.test(token)) return false;
++      if (typeof token !== "string" || token === "" || token.includes("\0")) return false;
++      if (/[$`*?\[\]{}]/u.test(token)) return fileOperands;
+       try { return !isAllowedPassiveReadTarget(token, { rootDir: root, recursive: true }); } catch { return false; }
+     });
+   }
+diff --git a/plugins/pipeline-core/lib/guard/verdict.mjs b/plugins/pipeline-core/lib/guard/verdict.mjs
+index 06369774a..36974686c 100644
+--- a/plugins/pipeline-core/lib/guard/verdict.mjs
++++ b/plugins/pipeline-core/lib/guard/verdict.mjs
+@@ -48,6 +48,7 @@ export function crossRepositoryMutationBlocked(overrideGuidance = "") {
+       + "and plugin installation require a separate session rooted at the exact target "
+       + "plus their own explicit PO authorization.\n"
+       + "To create or change a file inside this project (a scratch note, a draft), use the Write tool with the project-relative path: no shell redirect or here-doc is needed for it.\n"
++      + "Keep temporary files in `scratch/` inside this repository: a runner-provided scratchpad outside the repository is not a write target.\n"
+       + overrideGuidance,
+   );
+ }
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/scratch-and-directory.md b/plugins/pipeline-core/skills/pipeline-start/references/scratch-and-directory.md
+index 5d6d9d4fa..cb8f50712 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/scratch-and-directory.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/scratch-and-directory.md
+@@ -6,6 +6,7 @@ in every phase, including `draft`, `intake-required` and
+ `intake-design-questions-required`. A refusal is a typed defect to diagnose;
+ never guess an external host-temp path or use `.git/agent-pipeline/**` as
+ agent scratch. Pipeline-owned private runtime state belongs there instead.
++A runner-provided scratchpad outside the repository is not a write target (`GUARD-CROSS-REPO-MUTATION` refuses it): `scratch/` is the route.
+ 
+ A session needing disciplined cleanup (bind at start, release at close,
+ retire a crashed session's orphan on a later bootstrap) uses

@@ -1,0 +1,46 @@
+{
+  "id": "C75-I-A-WAVE-STATUS-DERIVED-FROM-COMMITS-MAY-RELEASE-DEPENDENTS",
+  "wave": "c75",
+  "slug": "i-a-wave-status-derived-from-commits-may-release-dependents",
+  "title": "C75 I (T-S7): on a registry read fault of classes c to e the queue derives a slice's integration from commits under three conditions, labels it derived, and lets it release dependents",
+  "goal": "PO tile T-S7 (2026-12-02: the draft ADR is accepted and built in C75; it will be numbered ADR-0128 by the coordinator). Build exactly the decision of docs/adr/draft-a-wave-status-derived-from-commits-may-release-dependents.md (read it whole; it is the specification): (1) on a native-registry read fault of classes c to e (never a or b, which keep waiting and retrying) the queue still computes the commit evidence (`scanOrchestratorCommitIntegration`) and returns it with `nativeRegistry: \"unreadable\"`; (2) a slice counts as integrated only when ALL three conditions hold: the check sources and their dependencies are unchanged between the integrating commit and the candidate, a terminal dispatch record covers every path of the integrating commit (the `dispatch-authorship-verify` binding), and the result is marked derived; (3) a derived-integrated slice releases its dependents; a slice failing any condition is not integrated and the queue keeps the registry repair prompt (`session-authority-repair`); (4) the derivation only reads: it never marks a member released, never writes an integration record, never clears a reservation. Every surface that shows the status (queue projection, `slice-queue` output, the status line where it reads the queue) says \"delivered (derived from commits)\" for such a slice.\n\nTests per the ADR's Consequences: each condition broken alone keeps the dependent blocked; a class a or b fault still waits; the same wave with a readable registry is unchanged; the label is present on every surface. The fault classes are defined in specs/sprint-alfred-epic/evidence/held-patches/c73-s7-a-transcript-audit-reads-its-own-project-sessions-and-a-wave-lands-from-dispatch-ids.notes.md (read only). RED first.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-i",
+  "base": "982f08ce1ceb598ba9508447131e0ee3c15194f9",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier, class-high risk and design latitude: a weaker proof chain that releases dependents must keep all three conditions exact",
+  "write": [
+    "plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-state.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-state-part-3.mjs",
+    "the queue projection and status-line readers of the integrated state (name each in the notes), except lib/slice-queue.mjs, lib/slice-queue-support.mjs and scripts/slice-queue.mjs"
+  ],
+  "context": [
+    "docs/adr/draft-a-wave-status-derived-from-commits-may-release-dependents.md (the specification)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c73-s7-a-transcript-audit-reads-its-own-project-sessions-and-a-wave-lands-from-dispatch-ids.notes.md (read only)",
+    "specs/sprint-alfred-epic/plans/c75/intake.md (read only: the T-S7 lines in sections A, B and H)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the C75 chain and the first C75 work packages.",
+    "Another dispatch (G) works at the same time on lib/slice-queue.mjs, lib/slice-queue-support.mjs and scripts/slice-queue.mjs (serial-depth counting): do not edit them; if the label must be printed there, name the exact line and text in the notes as a follow-up.",
+    "Other dispatches own lib/guard/*, hooks/*, scripts/pipeline-state-*.mjs and the Critic files: do not edit them.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> <file> --private-tmp --private-home`, one suite at a time.",
+    "Every production file stays at or below 1000 lines.",
+    "A suite whose case list grows needs its case-completion row; report any new case id in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-i plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never derive on a fault of class a or b, never write the registry, and never release a dependent when any one of the three conditions is unproven.",
+    "Do not edit the draft ADR; the coordinator numbers and indexes it."
+  ],
+  "stops": [
+    "A condition cannot be checked without a file outside `write`: deliver the rest with that condition failing closed (the slice is not integrated), name the file and change in the notes and hand back outcome succeeded."
+  ],
+  "budgetRationale": "one derivation path with three exact conditions, its label on every surface and the ADR's test list",
+  "estimatedToolCalls": 160
+}

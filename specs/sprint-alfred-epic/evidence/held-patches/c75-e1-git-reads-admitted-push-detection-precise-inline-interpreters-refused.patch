@@ -1,0 +1,759 @@
+diff --git a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+index c8cc6407d..a9cc58c23 100644
+--- a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+@@ -8579,9 +8579,6 @@ test("TPSHELL-OPAQUEMENTION: a mere mention is admitted, running a protected sui
+       // The round-L case itself: prose written to an unprotected scratch note happens to name
+       // the protected suite. The write target is scratch/note.txt, not the protected path.
+       `node -e "require('fs').writeFileSync('scratch/note.txt','mentions ${TPSHELL_TARGET}')"`,
+-      `python3 -c "open('scratch/note.txt','w').write('mentions ${TPSHELL_TARGET}')"`,
+-      // Reading a protected suite through python's open() (no write-capable mode) stays admitted.
+-      `python3 -c "open('${TPSHELL_TARGET}').read()"`,
+       // Running a protected suite via git rebase --exec carries no eval flag -- it is a run, not
+       // a write, exactly like the already-admitted `node --test <suite>` shape TPSHELL-1 pins.
+       `git rebase --exec "node --test ${TPSHELL_TARGET}" main`,
+@@ -8589,6 +8586,18 @@ test("TPSHELL-OPAQUEMENTION: a mere mention is admitted, running a protected sui
+       const result = tpShellRun(path, command);
+       assert.equal(result.exitCode, 0, `refused a mention/run command: ${command} -- ${result.stderr}`);
+     }
++    // C75 E1 T-PY (restated in place, QG-04: the PO tile of 2026-12-02 makes an inline interpreter program a refusal in a READY session; these two python3 -c spellings were admitted here before, as a
++    // write to an unprotected scratch note that merely mentions the suite and as a read of it): they now stop on the inline-program code, not on the protected-path code, and name the scratch-file route.
++    for (const command of [
++      `python3 -c "open('scratch/note.txt','w').write('mentions ${TPSHELL_TARGET}')"`,
++      `python3 -c "open('${TPSHELL_TARGET}').read()"`,
++    ]) {
++      const result = tpShellRun(path, command);
++      assert.equal(result.exitCode, 2, `T-PY: an inline python program is refused: ${command}`);
++      assert.match(result.stderr, /GUARD-INLINE-PROGRAM-OPAQUE/u, command);
++      assert.doesNotMatch(result.stderr, new RegExp(TESTPATH_SHELL_DENIAL_CODE, "u"), command);
++      assert.match(result.stderr, /run that file/u, command);
++    }
+     // A realistic bypass attempt this lane genuinely cannot follow: the protected path is
+     // assigned to a variable before the write call, so it is never itself a recognised call's
+     // own literal argument -- fail-closed, still refused, and the denial names the route forward.
+diff --git a/plugins/pipeline-core/hooks/guard-push-part-1.mjs b/plugins/pipeline-core/hooks/guard-push-part-1.mjs
+index 6c6fcf0b3..bbcb2c9b0 100644
+--- a/plugins/pipeline-core/hooks/guard-push-part-1.mjs
++++ b/plugins/pipeline-core/hooks/guard-push-part-1.mjs
+@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
+ import { spawnSync } from "node:child_process";
+ import { authorizeRecordedPush, followUpRefusalSuffix, withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
+ import { USER_SOURCE_PATH, criticalProofWaiverFor, readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy.mjs";
+-import { tokenizeArgv, refMatchesPattern, commandIsGitPush } from "../lib/git-cmd.mjs";
++import { tokenizeArgv, refMatchesPattern } from "../lib/git-cmd.mjs";
+ import { parseGuardCommand } from "./guard-command-grammar.mjs";
+ import { CLAUDE_BASH_SHELL_DIALECT_PLATFORM } from "../lib/guard/constants.mjs";
+ import { isReadOnlyDiagnosticCommand, splitTopLevelAndChain } from "../lib/guard/shell-grammar.mjs";
+@@ -116,128 +116,9 @@ export function isForgedOverridePrefix(command) {
+ }
+ 
+ // ---- Ruling 157 (GREP-PUSH-F): second-stage proof for a marker-only push candidate --------------------------
+-// `commandIsGitPush` stays deliberately broad (the Q12 option-B marker rule, pinned by lib/git-cmd.test.mjs): a git word next to a
+-// parenthesis, brace, dollar sign or backtick is a CANDIDATE, routed here. Before this proof existed the candidate fell straight
+-// through to `parsePushBinding`, which can only parse a push and so refused `git commit -m "... (goldfish)"` and
+-// `git grep -n "(a|b)"` as "only git [-C <path>] push is accepted". The proof below admits a candidate ONLY when the whole
+-// command is provably one plain `git <commit|grep|log|show|diff|status> ...` whose markers are all inert data. Anything not
+-// proven keeps today's behaviour (the candidate is refused), so an unproven shape can never become a missed push.
+-//   - one simple command: printable ASCII only, no backslash (decision S), no newline or here-document, no unquoted
+-//     parenthesis, brace, dollar sign, backtick, `; & | < > # * ? [ ] !`, no unterminated quote; words 0 and 1 are the unquoted literals `git` and one
+-//     of the six subcommands, so no global option (`-c`, `-C`, `--git-dir`) and no alias form is ever admitted;
+-//   - single quotes hold everything literally; inside double quotes `( ) { }` are literal while `$NAME`, `$( )` and a backtick
+-//     pair are active: `$NAME` is a plain variable, `${`, `$'`, `$((` and a bare `$` are not proven, and EVERY substitution body
+-//     must be a plain read (a small allow-list program or `git <read-only subcommand>`, a body charset with no quote, `$`, `;`,
+-//     `|`, `&`, `<` or `>`) that `commandIsGitPush` itself does not classify as a push;
+-//   - `git grep -O` / `--open-files-in-pager` runs a command, so it is never admitted.
+-// K153 / G11: the read-only object readers (`rev-parse`, `rev-list`, `cat-file`, `ls-tree`) join the set, so a braced revision
+-// such as `"HEAD^{tree}"` inside double quotes (literal there) is proven a plain read instead of a hidden push target. Every
+-// other condition above is unchanged: an unquoted brace, a chain, a pipe and a push-classified substitution body still fail.
+-// K-32 (Glossover, 29c): `add` joins the set, and one leading `--literal-pathspecs` is admitted before the subcommand, so the
+-// Goldfish commit steps for a framework route path (`'src/app/(payload)/[...slug]/route.ts'`, single-quoted) are proven non-push.
+-// A marker character still has to sit inside quotes; an unquoted one fails exactly as before.
+-const NON_PUSH_MARKER_SUBCOMMANDS = new Set(["add", "commit", "grep", "log", "show", "diff", "status", "rev-parse", "rev-list", "cat-file", "ls-tree", "diff-tree"]);
+-
+-const NON_PUSH_BODY_GIT_SUBCOMMANDS = new Set(["merge-base", "rev-parse", "log", "show", "diff", "status", "rev-list", "describe", "ls-files", "symbolic-ref"]);
+-
+-const NON_PUSH_BODY_PROGRAMS = new Set(["date", "pwd", "whoami", "hostname", "uname", "basename", "dirname", "id"]);
+-
+-const NON_PUSH_UNQUOTED_RE = /^[A-Za-z0-9_./:@%+,=^~-]$/u;
+-
+-const NON_PUSH_BODY_RE = /^[A-Za-z0-9_./:@%+,=^~ -]+$/u;
+-
+-function substitutionBodyIsPlain(body) {
+-  if (!NON_PUSH_BODY_RE.test(body)) return false;
+-  const words = body.trim().split(/ +/u);
+-  if (words[0] === "git") {
+-    if (!NON_PUSH_BODY_GIT_SUBCOMMANDS.has(words[1] ?? "")) return false;
+-  } else if (!NON_PUSH_BODY_PROGRAMS.has(words[0])) return false;
+-  return !commandIsGitPush(body);
+-}
+-
+-// PO decision 2026-11-09 (CGR-08): 29 Critic refusals in one greenfield run. Exactly this one read is admitted unquoted; the whole text must match,
+-// so a chain, a pipe, a substitution or another brace form still takes the strict path below. Bash and zsh leave a brace with no comma literal.
+-// C72 W1-H (AC-264): the same read for several operands (`rev-parse A^{tree} B~1^{tree}`): every operand is one revision word ending in exactly `^{tree}`.
+-const REV_PARSE_TREE_READ_RE = /^git rev-parse(?: [A-Za-z0-9_][A-Za-z0-9_./@~-]*\^\{tree\})+$/u;
+-
+-export function provenNonPushMarkerCandidate(text) {
+-  if (typeof text !== "string" || text === "" || text.length > 4096) return false;
+-  if (REV_PARSE_TREE_READ_RE.test(text)) return true;
+-  // C68 D2 (X13): a backslash is literal INSIDE single quotes (the scan below keeps those spans whole); outside them, and inside double quotes, it escapes and stays unproven.
+-  if (/[^\x20-\x7e\t]/u.test(text)) return false;
+-  const words = [];
+-  const bodies = [];
+-  let cur = null;
+-  let i = 0;
+-  while (i < text.length) {
+-    const ch = text[i];
+-    if (ch === " " || ch === "\t") {
+-      if (cur !== null) words.push(cur);
+-      cur = null;
+-      i += 1;
+-      continue;
+-    }
+-    cur ??= { text: "", quoted: false };
+-    if (ch === "'") {
+-      const close = text.indexOf("'", i + 1);
+-      if (close === -1) return false;
+-      cur.text += text.slice(i + 1, close);
+-      cur.quoted = true;
+-      i = close + 1;
+-    } else if (ch === '"') {
+-      cur.quoted = true;
+-      i += 1;
+-      for (;;) {
+-        if (i >= text.length) return false;
+-        const c = text[i];
+-        if (c === '"') { i += 1; break; }
+-        if (c === "\\") return false;
+-        if (c === "`") {
+-          const close = text.indexOf("`", i + 1);
+-          if (close === -1) return false;
+-          bodies.push(text.slice(i + 1, close));
+-          i = close + 1;
+-        } else if (c === "$") {
+-          if (text[i + 1] === "(") {
+-            const close = text.indexOf(")", i + 2);
+-            if (close === -1) return false;
+-            bodies.push(text.slice(i + 2, close));
+-            i = close + 1;
+-          } else {
+-            const name = /^[A-Za-z_][A-Za-z0-9_]*/u.exec(text.slice(i + 1));
+-            // C72 W1-H (AC-264): a `$` that starts no expansion is data inside double quotes: before a space or the closing quote, or as `$5`, `$?`, `$$`,
+-            // `$#`, `$@`, `$*`, `$!`, `$-` (a positional or special parameter runs no command). `${`, `$((`, `$'` and every other follower stay unproven.
+-            const special = /^[0-9?#@*!$-]/u.test(text[i + 1] ?? "");
+-            if (name === null && !special && text[i + 1] !== " " && text[i + 1] !== '"') return false;
+-            cur.text += "$";
+-            i += 1 + (name === null ? (special ? 1 : 0) : name[0].length);
+-          }
+-        } else {
+-          cur.text += c;
+-          i += 1;
+-        }
+-      }
+-    } else if (NON_PUSH_UNQUOTED_RE.test(ch)) {
+-      cur.text += ch;
+-      i += 1;
+-    } else return false;
+-  }
+-  if (cur !== null) words.push(cur);
+-  if (words.length < 2 || words[0].quoted || words[0].text !== "git") return false;
+-  // C68 D2 (X13): one optional `-C <path>` and one optional `--literal-pathspecs` may precede the subcommand, in either order.
+-  let at = 1;
+-  for (let step = 0; step < 2; step += 1) {
+-    const word = words[at];
+-    if (word === undefined || word.quoted) break;
+-    if (word.text === "--literal-pathspecs") at += 1;
+-    else if (word.text === "-C" && words[at + 1] !== undefined && !words[at + 1].text.startsWith("-")) at += 2;
+-    else break;
+-  }
+-  const subcommand = words[at];
+-  if (subcommand === undefined || subcommand.quoted || !NON_PUSH_MARKER_SUBCOMMANDS.has(subcommand.text)) return false;
+-  if (words.some((word) => word.text.startsWith("-O") || word.text.startsWith("--open-files-in-pager"))) return false;
+-  return bodies.every(substitutionBodyIsPlain);
+-}
++// The proof moved to lib/git-cmd-core.mjs and is exported by lib/git-cmd.mjs (C75 E1, T-PUSHB): `commandIsGitPush` itself now lifts its candidate verdict for a command this proof admits, so such a
++// command no longer reaches this hook at all. The call below stays as the second stage for a caller that hands this hook a command anyway; the name and the verdicts are unchanged.
++export { provenNonPushMarkerCandidate } from "../lib/git-cmd.mjs";
+ 
+ // C23-SHELL-READ-TOIL (AC-108): a read-only search such as `rg -n "(git -C|worktree)" docs` names git next to a marker only inside its pattern,
+ // and was refused as a possible hidden push with advice ("use rg") that was exactly what had been run. The proof below is the second stage
+diff --git a/plugins/pipeline-core/hooks/guard-push.test.mjs b/plugins/pipeline-core/hooks/guard-push.test.mjs
+index 2f1a08701..9983562f8 100644
+--- a/plugins/pipeline-core/hooks/guard-push.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-push.test.mjs
+@@ -2470,11 +2470,16 @@ function freshRepoIn(parentDir, name, { approvedMini = false } = {}) {
+     GREP_PAREN, dir, ALLOW, { stderrEmpty: true });
+ 
+   // T80 -- a git grep with a quoted BRE alternation.
++  // C75 E1 T-GREP (PO tile 2026-12-02), restated in place (QG-04): the quoted BRE alternation `"\(alpha\|beta\)"` is now admitted for `git grep` (a backslash that precedes none of `"`, `\`, `$`, a backtick is a
++  // literal character inside double quotes); T80a/T80b keep their refusal and relief assertions on the shape that is still refused, a backslash before `$`.
+   const GREP_BRE = 'git grep -n -e "\\(alpha\\|beta\\)" -- README.md';
+-  check("PGC-T80a block  a git grep with a quoted BRE alternation stays refused (Ruling 81 option B)",
+-    GREP_BRE, dir, BLOCK, { stderrIncludes: [REFUSAL] });
+-  check("PGC-T80b text   the refusal of a BRE-alternation git grep names the relief shapes (git commit -F, use rg)",
+-    GREP_BRE, dir, BLOCK, { stderrIncludes: RELIEF_NEEDLES });
++  check("PGC-T80c allow  a git grep with a quoted BRE alternation is admitted (C75 E1 T-GREP)",
++    GREP_BRE, dir, ALLOW, { stderrEmpty: true });
++  const GREP_BRE_DOLLAR = 'git grep -n -e "\\(alpha\\$beta\\)" -- README.md';
++  check("PGC-T80a block  a git grep whose quoted pattern has a backslash before a dollar sign stays refused (Ruling 81 option B)",
++    GREP_BRE_DOLLAR, dir, BLOCK, { stderrIncludes: [REFUSAL] });
++  check("PGC-T80b text   the refusal of that git grep names the relief shapes (git commit -F, use rg)",
++    GREP_BRE_DOLLAR, dir, BLOCK, { stderrIncludes: RELIEF_NEEDLES });
+ 
+   // T42 -- a heredoc commit message; PG-HD1 above stays an allow (PO decision 1, default: keep).
+   check("PGC-T42a allow  a heredoc commit message with no marker stays allowed (PG-HD1 keeps its allow)",
+diff --git a/plugins/pipeline-core/lib/git-cmd-core.mjs b/plugins/pipeline-core/lib/git-cmd-core.mjs
+index 486333736..1dba08bff 100644
+--- a/plugins/pipeline-core/lib/git-cmd-core.mjs
++++ b/plugins/pipeline-core/lib/git-cmd-core.mjs
+@@ -594,3 +594,138 @@ export function hasQuotedGitWordBeforePushWord(cmd, tokens) {
+   const gitIndex = tokens.findIndex((token) => GIT_EXECUTABLE_TOKEN_RE.test(token));
+   return gitIndex !== -1 && tokens.slice(gitIndex + 1).some((token) => PUSH_WORD_TOKEN_RE.test(token));
+ }
++
++// ---- Ruling 157 (GREP-PUSH-F): the proof that a marker-only push candidate is a plain non-push read or commit -------------
++// Moved here from hooks/guard-push-part-1.mjs by C75 E1 (T-PUSHB, PO tile 2026-12-02) so that `commandIsGitPush` itself (lib/git-cmd.mjs), and with it the Codex and Antigravity prefilters and the
++// override planner, stop counting a proven plain command as a push candidate. guard-push keeps calling it through the same name. The proof admits a candidate ONLY when the whole
++// command is provably one plain `git <commit|grep|log|show|diff|status|...> ...` whose markers are all inert data. Anything not proven keeps the candidate verdict, so an unproven shape can never become a missed push.
++//   - one simple command: printable ASCII only, no newline or here-document, no unquoted parenthesis, brace, dollar sign, backtick, `; & | < > # * ? [ ] !`, no unterminated quote; a backslash is data only
++//     inside single quotes, and (C75 E1 T-GREP) inside double quotes of `git grep` before a character other than `"`, `\`, `$` or a backtick; words 0 and 1 are the unquoted literals `git` and one
++//     of the subcommands, so no global option (`-c`, `--git-dir`) and no alias form is ever admitted;
++//   - single quotes hold everything literally; inside double quotes `( ) { }` are literal while `$NAME`, `$( )` and a backtick
++//     pair are active: `$NAME` is a plain variable, `${`, `$'`, `$((` and a bare `$` are not proven, and EVERY substitution body
++//     must be a plain read (a small allow-list program or `git <read-only subcommand>`, a body charset with no quote, `$`, `;`,
++//     `|`, `&`, `<` or `>`) that the classifier (`isPush`, `commandIsGitPush`) does not classify as a push;
++//   - `git grep -O` / `--open-files-in-pager` runs a command, so it is never admitted.
++// K153 / G11: the read-only object readers (`rev-parse`, `rev-list`, `cat-file`, `ls-tree`) join the set, so a braced revision
++// such as `"HEAD^{tree}"` inside double quotes (literal there) is proven a plain read instead of a hidden push target. An unquoted brace, a chain, a pipe and a
++// push-classified substitution body still fail. K-32: `add` joins the set, and one leading `--literal-pathspecs` is admitted before the subcommand.
++const NON_PUSH_MARKER_SUBCOMMANDS = new Set(["add", "commit", "grep", "log", "show", "diff", "status", "rev-parse", "rev-list", "cat-file", "ls-tree", "diff-tree"]);
++
++const NON_PUSH_BODY_GIT_SUBCOMMANDS = new Set(["merge-base", "rev-parse", "log", "show", "diff", "status", "rev-list", "describe", "ls-files", "symbolic-ref"]);
++
++const NON_PUSH_BODY_PROGRAMS = new Set(["date", "pwd", "whoami", "hostname", "uname", "basename", "dirname", "id"]);
++
++const NON_PUSH_UNQUOTED_RE = /^[A-Za-z0-9_./:@%+,=^~-]$/u;
++
++const NON_PUSH_BODY_RE = /^[A-Za-z0-9_./:@%+,=^~ -]+$/u;
++
++// C75 E1 T-GREP: the revision word (a hex id, `HEAD`, `HEAD~1`, a ref name) an unquoted `^{tree}` may follow.
++const GREP_TREE_REVISION_RE = /^[A-Za-z0-9_][A-Za-z0-9_./@~-]*$/u;
++
++function substitutionBodyIsPlain(body, isPush) {
++  if (!NON_PUSH_BODY_RE.test(body)) return false;
++  const words = body.trim().split(/ +/u);
++  if (words[0] === "git") {
++    if (!NON_PUSH_BODY_GIT_SUBCOMMANDS.has(words[1] ?? "")) return false;
++  } else if (!NON_PUSH_BODY_PROGRAMS.has(words[0])) return false;
++  return !isPush(body);
++}
++
++// PO decision 2026-11-09 (CGR-08): 29 Critic refusals in one greenfield run. Exactly this one read is admitted unquoted; the whole text must match,
++// so a chain, a pipe, a substitution or another brace form still takes the strict path below. Bash and zsh leave a brace with no comma literal.
++// C72 W1-H (AC-264): the same read for several operands (`rev-parse A^{tree} B~1^{tree}`): every operand is one revision word ending in exactly `^{tree}`.
++const REV_PARSE_TREE_READ_RE = /^git rev-parse(?: [A-Za-z0-9_][A-Za-z0-9_./@~-]*\^\{tree\})+$/u;
++
++/** True when `text` is provably one plain non-push git command whose marker characters are inert; `isPush` is the push classifier applied to substitution bodies. */
++export function provenNonPushMarkerCandidate(text, isPush) {
++  if (typeof text !== "string" || text === "" || text.length > 4096) return false;
++  if (REV_PARSE_TREE_READ_RE.test(text)) return true;
++  // C68 D2 (X13): a backslash is literal INSIDE single quotes (the scan below keeps those spans whole); outside them it escapes and stays unproven.
++  if (/[^\x20-\x7e\t]/u.test(text)) return false;
++  const words = [];
++  const bodies = [];
++  let literalBackslash = false;
++  let treeBrace = false;
++  let cur = null;
++  let i = 0;
++  while (i < text.length) {
++    const ch = text[i];
++    if (ch === " " || ch === "\t") {
++      if (cur !== null) words.push(cur);
++      cur = null;
++      i += 1;
++      continue;
++    }
++    cur ??= { text: "", quoted: false };
++    if (ch === "'") {
++      const close = text.indexOf("'", i + 1);
++      if (close === -1) return false;
++      cur.text += text.slice(i + 1, close);
++      cur.quoted = true;
++      i = close + 1;
++    } else if (ch === '"') {
++      cur.quoted = true;
++      i += 1;
++      for (;;) {
++        if (i >= text.length) return false;
++        const c = text[i];
++        if (c === '"') { i += 1; break; }
++        if (c === "\\") {
++          // C75 E1 T-GREP: in double quotes bash keeps a backslash as a literal character unless it precedes `"`, `\`, `$`, a backtick or a newline; those stay unproven. Admitted for `git grep` only (checked below).
++          if (text[i + 1] === undefined || /["\\$`]/u.test(text[i + 1])) return false;
++          literalBackslash = true;
++          cur.text += c;
++          i += 1;
++        } else if (c === "`") {
++          const close = text.indexOf("`", i + 1);
++          if (close === -1) return false;
++          bodies.push(text.slice(i + 1, close));
++          i = close + 1;
++        } else if (c === "$") {
++          if (text[i + 1] === "(") {
++            const close = text.indexOf(")", i + 2);
++            if (close === -1) return false;
++            bodies.push(text.slice(i + 2, close));
++            i = close + 1;
++          } else {
++            const name = /^[A-Za-z_][A-Za-z0-9_]*/u.exec(text.slice(i + 1));
++            // C72 W1-H (AC-264): a `$` that starts no expansion is data inside double quotes: before a space or the closing quote, or as `$5`, `$?`, `$$`,
++            // `$#`, `$@`, `$*`, `$!`, `$-` (a positional or special parameter runs no command). `${`, `$((`, `$'` and every other follower stay unproven.
++            const special = /^[0-9?#@*!$-]/u.test(text[i + 1] ?? "");
++            if (name === null && !special && text[i + 1] !== " " && text[i + 1] !== '"') return false;
++            cur.text += "$";
++            i += 1 + (name === null ? (special ? 1 : 0) : name[0].length);
++          }
++        } else {
++          cur.text += c;
++          i += 1;
++        }
++      }
++    } else if (ch === "^" && !cur.quoted && GREP_TREE_REVISION_RE.test(cur.text) && /^\^\{tree\}(?:[ \t]|$)/u.test(text.slice(i, i + 8))) {
++      // C75 E1 T-GREP: an unquoted `<revision>^{tree}` (bash leaves a brace with no comma literal); admitted for `git grep` only (checked below).
++      treeBrace = true;
++      cur.text += "^{tree}";
++      i += 7;
++    } else if (NON_PUSH_UNQUOTED_RE.test(ch)) {
++      cur.text += ch;
++      i += 1;
++    } else return false;
++  }
++  if (cur !== null) words.push(cur);
++  if (words.length < 2 || words[0].quoted || words[0].text !== "git") return false;
++  // C68 D2 (X13): one optional `-C <path>` and one optional `--literal-pathspecs` may precede the subcommand, in either order.
++  let at = 1;
++  for (let step = 0; step < 2; step += 1) {
++    const word = words[at];
++    if (word === undefined || word.quoted) break;
++    if (word.text === "--literal-pathspecs") at += 1;
++    else if (word.text === "-C" && words[at + 1] !== undefined && !words[at + 1].text.startsWith("-")) at += 2;
++    else break;
++  }
++  const subcommand = words[at];
++  if (subcommand === undefined || subcommand.quoted || !NON_PUSH_MARKER_SUBCOMMANDS.has(subcommand.text)) return false;
++  if ((literalBackslash || treeBrace) && subcommand.text !== "grep") return false; // C75 E1 T-GREP: decision S (a backslash in a commit message) and PG-K153-07b/07c (`^{tree}` after another subcommand) are unchanged
++  if (words.some((word) => word.text.startsWith("-O") || word.text.startsWith("--open-files-in-pager"))) return false;
++  return bodies.every((body) => substitutionBodyIsPlain(body, isPush));
++}
+diff --git a/plugins/pipeline-core/lib/git-cmd-push-classifier.test.mjs b/plugins/pipeline-core/lib/git-cmd-push-classifier.test.mjs
+index aca053df4..c906b5fde 100644
+--- a/plugins/pipeline-core/lib/git-cmd-push-classifier.test.mjs
++++ b/plugins/pipeline-core/lib/git-cmd-push-classifier.test.mjs
+@@ -336,7 +336,10 @@ const GREP_PINS_R2_ACCEPT_TABLE = [
+ // ALF-C-I19 re-base: these quoted-marker shapes were once expected plain (a quoted-data exemption that Ruling 157 rejected and
+ // the source no longer carries). Under the decided Q12 allowlist a marker anywhere with a git word is a candidate routed to
+ // guard-push, which refuses every non-exact push form; the accepted cost is a false positive, never a missed push.
+-recordQ12Table("GREP-PINS-R2: QUOTED-MARKER-CANDIDATE", true, GREP_PINS_R2_ACCEPT_TABLE);
++// C75 E1 T-PUSHB (PO tile 2026-12-02), restated in place: this table asserted `true` (candidate) for twelve single commands whose markers are quoted data. The tile makes exactly these no candidate: the marker
++// rule is lifted for one command that `provenNonPushMarkerCandidate` proves plain (the proof guard-push applied as its second stage and refused to push on). The table is now asserted `false`; the DENY table below
++// and the tables of lib/git-cmd.test.mjs (Q12-T-PUSHB-STILL-CANDIDATE) keep every real, nested, chained, aliased, piped or substituted push a candidate.
++recordQ12Table("GREP-PINS-R2: QUOTED-MARKER-NOT-CANDIDATE", false, GREP_PINS_R2_ACCEPT_TABLE);
+ const GREP_PINS_R2_DENY_TABLE = [
+   ["git push origin main", "literal real push stays a candidate"],
+   ["git push 'origin' 'main'", "quoted real push operands stay candidates"],
+@@ -376,8 +379,11 @@ const AC238_NESTED_QUOTE_SUBSTITUTION_TABLE = [
+ recordQ12Table("AC238-NESTED-QUOTE-SUBSTITUTION", true, AC238_NESTED_QUOTE_SUBSTITUTION_TABLE);
+ // ACCEPTED false positives: benign, but routed to the push gate by design (fail closed). Pinned so a later narrowing is a
+ // deliberate decision, not a silent behaviour change.
++// C75 E1 T-PUSHB: the row `git diff "$(git merge-base HEAD main)"` left this table (a quoted plain-read substitution in ONE git diff is proven plain now) and is pinned as not a candidate right below.
++recordQ12Table("AC238-QUOTED-SUBSTITUTION-NOT-CANDIDATE", false, [
++  ['git diff "$(git merge-base HEAD main)"', "T-PUSHB: git diff with a quoted substituted merge-base is no push"],
++]);
+ const AC238_ACCEPTED_FALSE_POSITIVE_TABLE = [
+-  ['git diff "$(git merge-base HEAD main)"', "ACCEPTED false positive: git diff with a substituted merge-base"],
+   ["git commit -m \"$(cat <<'EOF'\nfix: explain the git push gate\nEOF\n)\"", "ACCEPTED false positive: heredoc commit message inside a quoted substitution containing a boundary git word"],
+ ];
+ recordQ12Table("AC238-ACCEPTED-FP", true, AC238_ACCEPTED_FALSE_POSITIVE_TABLE);
+diff --git a/plugins/pipeline-core/lib/git-cmd.mjs b/plugins/pipeline-core/lib/git-cmd.mjs
+index ff74a1dc6..4dacef33b 100644
+--- a/plugins/pipeline-core/lib/git-cmd.mjs
++++ b/plugins/pipeline-core/lib/git-cmd.mjs
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: SUL-1.0
+ 
+-import { GIT_WORD_AT_EXECUTABLE_BOUNDARY_RE, GIT_WORD_RE, READING_POSIX, READING_POWERSHELL, READING_WINDOWS_PATH, hasQuotedGitWordBeforePushWord, normalizeGlobalGitExeOptions, normalizeGlobalGitOptions, readAnsiCQuoted, readDoubleQuoted, readSingleQuoted, scanShell } from "./git-cmd-core.mjs";
++import { GIT_WORD_AT_EXECUTABLE_BOUNDARY_RE, GIT_WORD_RE, READING_POSIX, READING_POWERSHELL, READING_WINDOWS_PATH, hasQuotedGitWordBeforePushWord, normalizeGlobalGitExeOptions, normalizeGlobalGitOptions, provenNonPushMarkerCandidate as provenNonPushMarkerCandidateWith, readAnsiCQuoted, readDoubleQuoted, readSingleQuoted, scanShell } from "./git-cmd-core.mjs";
+ 
+ export { decodeBashAnsiCEscape, normalizeGlobalGitOptions, refMatchesPattern, scanShell, stripQuotedSegments, tokenizeArgv } from "./git-cmd-core.mjs";
+ 
+@@ -732,11 +732,14 @@ function innerCommandIsPush(cmd, depth) {
+  *      marker rule; their shapes are all markers.
+  *
+  * ACCEPTED FALSE POSITIVES (the cost of option B, pinned by tests on purpose; fixing one by exempting an expansion
+- * reopens the bypass class and needs a new PO decision, not a test edit): `git commit -m "$(date)"` and
+- * `git diff $(git merge-base HEAD main)` (a `$`), any commit message with an escaped quote (`git commit -m "say \"hi\""`,
+- * decision S -- use single quotes in commit messages), a `{`, `(` or `)` anywhere in a command that mentions git
+- * (`git commit -m '{"a":1}'`, a here-document commit message whose body holds a parenthesis), a `-c` after a shell word
++ * reopens the bypass class and needs a new PO decision, not a test edit): `git diff $(git merge-base HEAD main)` (an UNQUOTED `$`),
++ * any commit message with an escaped quote (`git commit -m "say \"hi\""`,
++ * decision S -- use single quotes in commit messages), a `{`, `(` or `)` anywhere in an UNPROVEN command that mentions git
++ * (a here-document commit message whose body holds a parenthesis), a `-c` after a shell word
+  * (`bash -lc 'git status'`), a data here-document in a unit that also names a shell word (`git add -- node <<EOF`).
++ * C75 E1 (T-PUSHB, PO tile 2026-12-02) lifts the marker reason for a command that `provenNonPushMarkerCandidate` proves to be ONE plain
++ * `git <commit|add|grep|log|show|diff|status|rev-parse|rev-list|cat-file|ls-tree|diff-tree>` call whose markers sit in quotes as data
++ * (`git commit -m "$(date)"`, `git commit -m '{"a":1}'`, a quoted message that names push): it is no candidate. Nothing else changes.
+  *
+  * M6A lifts the marker reason only for the exact direct literal object reader
+  * and complete ordinary single-quoted rg pattern/regexp operands proven above.
+@@ -789,6 +792,16 @@ export function commandIsGitPush(cmd) {
+   return commandIsGitPushAt(cmd, 0);
+ }
+ 
++/**
++ * True when `text` is provably ONE plain non-push git command (`git commit -m "..."`, `git grep ...`, `git log ...`, ...) whose marker characters are all inert data (git-cmd-core.mjs,
++ * `provenNonPushMarkerCandidate`; guard-push re-exports it). C75 E1 (T-PUSHB, PO tile 2026-12-02): the marker rule of `commandIsGitPush` lifts its candidate verdict for exactly these commands, so
++ * `git commit -m "$(date)"` and a message that merely names push are no push for every caller (guard-push, the Codex and Antigravity prefilters, the override planner). Only the marker
++ * rule is lifted: the alias, pipe-into-shell, runner here-document, `env -S` and `classifyPush` rules below still run on the same text.
++ */
++export function provenNonPushMarkerCandidate(text) {
++  return provenNonPushMarkerCandidateWith(text, commandIsGitPush);
++}
++
+ // C72 W2-G1 (C52): two ways to run a push that no `git push` word at the executable position names. (1) A git alias defined on the command line: `git -c alias.x='!git push origin main' x`
+ // runs the alias value as a shell line, `git -c alias.p=push p origin main` as a git command; the same alias can be passed as `-calias.x=...`, `--config-env=alias.x=VAR` or the
+ // GIT_CONFIG_KEY_n / GIT_CONFIG_PARAMETERS environment. (2) Text piped into a shell (`git log --format=%H | sh`, `printf 'git push origin main' | sh`): the shell runs whatever the text
+@@ -811,7 +824,8 @@ function pipesIntoShell(cmd) {
+ function commandIsGitPushAt(cmd, depth) {
+   if (typeof cmd !== "string" || cmd === "") return false;
+   if (hasGitWord(cmd) && (definesGitAlias(cmd) || pipesIntoShell(cmd))) return true;
+-  if (hasGitWord(cmd) && hasFailClosedMarker(cmd) && !literalReadMarkersAreData(cmd)) return true;
++  // C75 E1 T-PUSHB: a command the proof admits is no candidate on the marker rule's account. A backslash anywhere keeps decision S (pinned): guard-push proves those shapes in its own second stage.
++  if (hasGitWord(cmd) && hasFailClosedMarker(cmd) && !literalReadMarkersAreData(cmd) && (cmd.includes("\\") || !provenNonPushMarkerCandidate(cmd))) return true;
+   // Decision AF: a here-document fed to a command runner is a program the runner executes, so it is treated like one fed to a
+   // shell. The git word it needs is read more loosely than the marker rule's (see `hasRunnerGitWord`): `ed` runs `!git push`.
+   if (hasRunnerHeredocReceiver(cmd) && hasRunnerGitWord(cmd)) return true;
+diff --git a/plugins/pipeline-core/lib/git-cmd.test.mjs b/plugins/pipeline-core/lib/git-cmd.test.mjs
+index 2b41a86dd..6525e2b07 100644
+--- a/plugins/pipeline-core/lib/git-cmd.test.mjs
++++ b/plugins/pipeline-core/lib/git-cmd.test.mjs
+@@ -962,11 +962,46 @@ recordQ12Table("Q12-PLAIN", false, Q12_PLAIN_TABLE);
+ // edit expected `git commit -m "$(date)"` to be plain; the source no longer carries that exemption, so the expectation is
+ // re-based to the decision (candidate), not the source loosened. Both rows are candidates.
+ const Q12_ACCEPTED_FALSE_POSITIVE_TABLE = [
+-  ['git commit -m "$(date)"', "ACCEPTED false positive: command substitution inside a double-quoted commit message"],
++  // C75 E1 T-PUSHB (PO tile 2026-12-02), restated in place: the row `git commit -m "$(date)"` left this table; the marker rule now lifts its verdict for one provably plain git command (see the tables below).
+   ["git diff $(git merge-base HEAD main)", "ACCEPTED false positive: command substitution as a revision argument"],
+ ];
+ recordQ12Table("Q12-ACCEPTED-FP", true, Q12_ACCEPTED_FALSE_POSITIVE_TABLE);
+ 
++// C75 E1 T-PUSHB (PO tile 2026-12-02): only a real `git push` invocation, also nested, is a push candidate. The marker rule (decision B) no longer counts ONE provably plain git command whose markers are inert
++// quoted data (`provenNonPushMarkerCandidate`, git-cmd-core.mjs: the proof guard-push already applied as its second stage). Both directions are pinned: the first table is NOT a candidate (a classifier that
++// still counts every `$(`, `(` or `{` beside a git word fails it); the second is STILL a candidate (a classifier that lifted the marker rule for anything beyond the proven command fails it): a real push, a nested
++// one (`bash -c`, `sh -c`, PowerShell, `&&`/`;` chains, a pipe into a shell), a substitution that runs a push, an alias, and a proven-looking command with a push chained behind it.
++recordQ12Table("Q12-T-PUSHB-PLAIN", false, [
++  ['git commit -m "$(date)"', "T-PUSHB: command substitution of a plain read inside a double-quoted commit message is no push"],
++  ['git commit -m "push the button $(date)"', "T-PUSHB: a message that names push next to a plain substitution is no push"],
++  ['git commit -m "fix git push docs (again)"', "T-PUSHB: a message that names git push with a parenthesis is no push"],
++  ["git commit -m 'git push is documented (here)'", "T-PUSHB: a single-quoted message that names git push is no push"],
++  ["git commit -m '{\"a\":1}'", "T-PUSHB: a single-quoted brace message is no push"],
++  ['git commit -m "see $(git rev-parse --short HEAD)"', "T-PUSHB: a plain git read inside a substitution is no push"],
++  ["git log --grep='git push' -n 3", "T-PUSHB: a search pattern that names git push is no push"],
++  ['git grep -n "(push|pull)" -- docs', "T-PUSHB: a quoted grep pattern with a parenthesis that names push is no push"],
++  ['git grep -n -F x HEAD^{tree} -- README.md', "T-PUSHB / T-GREP: an unquoted tree revision of git grep is no push"],
++]);
++recordQ12Table("Q12-T-PUSHB-STILL-CANDIDATE", true, [
++  ["git push origin main", "a plain push"],
++  ["bash -c 'git push origin main'", "a nested bash -c push"],
++  ['sh -c "git push origin main"', "a nested sh -c push"],
++  ['powershell -Command "git push origin main"', "a PowerShell -Command push"],
++  ["pwsh -c 'git push'", "a pwsh -c push"],
++  ["git status && git push origin main", "a push chained with &&"],
++  ["git status; git push origin main", "a push chained with ;"],
++  ['git commit -m "$(date)" && git push origin main', "a proven-looking commit with a push chained behind it"],
++  ['git commit -m "$(date)"; git push', "a proven-looking commit with a push after a semicolon"],
++  ['git commit -m "$(git push origin main)"', "a substitution that runs a push"],
++  ['git commit -m "$(date)" $(git push origin main)', "an unquoted substitution that runs a push after a proven-looking commit"],
++  ["bash -c 'git commit -m \"$(date)\"'", "a plain commit nested in bash -c stays a candidate (the nested shell is a marker)"],
++  ['echo $(git push origin main)', "a push in a substitution of another command"],
++  ["printf 'git push' | sh", "text piped into a shell"],
++  ["git -c alias.x='!git push' x", "a push through a git alias"],
++  ['git commit -m "$(date)" | sh', "a proven-looking commit piped into a shell"],
++  ['git grep -n "$(git push origin main)" -- README.md', "a push inside a git grep pattern substitution"],
++]);
++
+ // ---- commandIsGitPush: the heredoc narrowing, both sides (PO decision X, Q12-T3) ----
+ // Test-only pin. Contract: PO decision X (2026-10-07), recorded in specs/sprint-alfred-epic/plans/po-decisions-2026-10-07.md
+ // row X. It narrows decisions B and S for here-documents only: `<<` (a here-document, `<<-`, or the here-string `<<<`) is a
+diff --git a/plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs b/plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs
+index 76c327813..4dfd09c57 100644
+--- a/plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs
++++ b/plugins/pipeline-core/lib/guard/c73-guard-follow-ups.test.mjs
+@@ -262,4 +262,60 @@ test("G7f-2: the PowerShell dev-plan skip uses the readiness-narrowed list, so a
+   } finally { rmSync(dir, { recursive: true, force: true }); }
+ });
+ 
++// C75 E1 T-PY (PO tile 2026-12-02): in a READY session the lifecycle guard refuses an inline interpreter program on every runner, not only guard-push, and the refusal names the admitted route.
++// Written before the change. Codex and Antigravity spawn guard-lifecycle-ready.mjs, which calls evaluateLifecycleReadyGuard, so the shared entry is driven with each runner's input spelling
++// (`command` for Claude and Codex, `CommandLine` for Antigravity's run_command).
++test("C75 E1 T-PY: a ready session refuses python, perl, ruby, node and PowerShell inline programs with the scratch-file route, and admits the file-running spellings", () => {
++  const dir = governedFixture("c75e1-inline-");
++  try {
++    const READY = () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" });
++    const NOT_READY = () => { throw new ProjectOnboardingReadyError("PORG-NOT-READY", "not ready", { intent: "session", lifecycleStatus: "partial" }); };
++    const run = (command, key = "command", ready = READY) => evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { [key]: command } }, { projectDir: dir, requireProjectOnboardingReadyFn: ready });
++    const refused = [
++      "python -c 'print(1)'", `python3 -c "print(1)"`, "python3 -I -c 'print(1)'", "python3 -Bc 'print(1)'", "python3 -W ignore -c 'print(1)'", "/usr/bin/python3.11 -c 'print(1)'", "py -3 -c 'print(1)'",
++      "perl -e 'print 1'", "perl -ne 'print'", "perl -E 'say 1'", "ruby -e 'puts 1'", "env python3 -c 'print(1)'", "env FOO=1 perl -e 'print 1'",
++      "node --input-type=module -e 'console.log(1)'", "node --no-warnings --eval 'console.log(1)'", "node --no-warnings -p '1+1'",
++      `powershell -NoProfile -Command "python -c 'print(1)'"`, `pwsh -c "& { node -e 'console.log(1)' }"`, `pwsh -Command "perl -e 'print 1'"`,
++    ];
++    for (const command of refused) {
++      for (const key of ["command", "CommandLine"]) {
++        const result = run(command, key);
++        assert.equal(result.exitCode, 2, `${key}: ${command}`);
++        assert.match(String(result.stderr), /GUARD-INLINE-PROGRAM-OPAQUE/u, `${key}: ${command}`);
++        assert.match(String(result.stderr), /scratch\/.*run that file|run that file.*scratch\//su, `the refusal names the scratch-file route: ${command}`);
++        assert.match(String(result.stderr), /no human override and none is offered/u, `no override is offered: ${command}`);
++      }
++    }
++    // The node forms with the flag first keep the refusal code they had; its text now also names the route.
++    for (const command of ["node -e 'console.log(1)'", "node --eval 'console.log(1)'", "node -p '1+1'"]) {
++      const result = run(command);
++      assert.equal(result.exitCode, 2, command);
++      assert.match(String(result.stderr), /GUARD-READ-COMMAND-UNSUPPORTED/u, command);
++      assert.match(String(result.stderr), /run that file/u, `the node refusal names the scratch-file route: ${command}`);
++      // The typed retry-actions JSON line that blocked() ends on stays the last line; the route sentence stands before it.
++      const lines = String(result.stderr).trimEnd().split("\n");
++      assert.equal(JSON.parse(lines.at(-1)).schema, "pipeline.guard-retry-actions.v1", `the retry line stays last: ${command}`);
++      assert.match(lines.slice(0, -1).join("\n"), /run that file/u, command);
++    }
++    // The PowerShell TOOL (Claude on Windows) has its own closed grammar that refuses every interpreter call in a READY session (GUARD-POWERSHELL-GRAMMAR); pinned so the lane stays at least as strict as the Bash one.
++    for (const command of ["python -c 'print(1)'", "perl -e 'print 1'", "node -e 'console.log(1)'"]) {
++      const result = evaluateLifecycleReadyGuard({ tool_name: "PowerShell", tool_input: { command } }, { projectDir: dir, requireProjectOnboardingReadyFn: READY });
++      assert.equal(result.exitCode, 2, `PowerShell tool: ${command}`);
++    }
++    // Admitted: running a file (the scratch-script scan checks it), a module, a test run, a flag that is only a script argument, PowerShell without another interpreter, and text that merely mentions an inline flag.
++    for (const command of [
++      "python3 scratch/probe.py", "python3 -m json.tool scratch/x.json", "python3 scratch/probe.py -c config", "perl scratch/probe.pl", "ruby scratch/probe.rb", "node scratch/probe.mjs", "node --test plugins/pipeline-core/lib/git-cmd.test.mjs",
++      "node --check scratch/probe.mjs", `powershell -NoProfile -Command "node -c scratch/probe.mjs"`, `pwsh -Command "perl -c scratch/probe.pl"`, `powershell -NoProfile -Command "Get-Date"`, "powershell -NoProfile -File scratch/probe.ps1", "echo python -c hi", "rg -n 'python -c' docs", "git commit -m 'run node -e later'",
++      `node -e "require('fs').writeFileSync('scratch/note.txt','hello')"`,
++    ]) {
++      assert.equal(run(command).exitCode, 0, command);
++    }
++    // Not ready: the lifecycle refusal still decides first.
++    const notReady = run("python -c 'print(1)'", "command", NOT_READY);
++    assert.equal(notReady.exitCode, 2);
++    assert.match(String(notReady.stderr), /GUARD-LIFECYCLE-NOT-READY/u);
++    assert.doesNotMatch(String(notReady.stderr), /GUARD-INLINE-PROGRAM-OPAQUE/u);
++  } finally { rmSync(dir, { recursive: true, force: true }); }
++});
++
+ registerTestCaseCompletion({ cases, fd: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD ?? "3"), maxBytes: 65536 });
+diff --git a/plugins/pipeline-core/lib/guard/evaluate.mjs b/plugins/pipeline-core/lib/guard/evaluate.mjs
+index f6786ef43..36e09fcc8 100644
+--- a/plugins/pipeline-core/lib/guard/evaluate.mjs
++++ b/plugins/pipeline-core/lib/guard/evaluate.mjs
+@@ -188,6 +188,70 @@ function isNodeInlineCommand(command, root) {
+     && ["-e", "--eval", "-p", "--print"].includes(argv[0]);
+ }
+ 
++// C75 E1 T-PY (PO tile 2026-12-02): an inline interpreter program (`python -c`, `perl -e`, `ruby -e`, `node` with an eval flag after other options, PowerShell `-Command` running one of them) is opaque to
++// every lane here, so a READY session refuses it on every runner and names the admitted route (a file under scratch/, which the scratch-script scan reads). The check runs AFTER the lifecycle tail
++// has admitted the command, so the protected-test, gate-strength, dev-plan and not-ready refusals keep deciding first. `node` with the eval flag FIRST is refused earlier (read-family rejection) and
++// keeps its code; its text gets the same route sentence. The two closed literal IR-4 node forms stay admitted.
++const INLINE_PROGRAM_CODE = "GUARD-INLINE-PROGRAM-OPAQUE";
++const INLINE_PROGRAM_ROUTE = "Write the program to a file under scratch/ with the Write tool and run that file (`node scratch/<name>.mjs`, `python3 scratch/<name>.py`): the scratch-script scan then checks what the file does.";
++const INLINE_FLAG = { python: /^-[A-Za-z]*c$/u, perl: /^-[A-Za-z]*[eE]$/u, ruby: /^-[A-Za-z]*e$/u, node: /^(?:-e|-p|-pe|--eval|--print)$/u };
++const INLINE_VALUE_OPTIONS = { python: new Set(["-W", "-X"]), perl: new Set(["-I"]), ruby: new Set(["-I", "-r"]), node: new Set(["-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions"]) };
++// The text form (a PowerShell `-Command` payload) reads the same per-interpreter flags as INLINE_FLAG: `-c` only for python, `-e`/`-E` for perl and ruby, `-e`/`-p`/`--eval`/`--print` for node (a `node -c` / `perl -c` syntax check is no program).
++const INLINE_IN_TEXT_RE = /(?:^|[\s;&|({"'`])(?:(?:python[0-9.]*|py)(?:\.exe)?(?:\s+-{1,2}[A-Za-z0-9=._-]+)*?\s+-[A-Za-z]*c|(?:perl|ruby)(?:\.exe)?(?:\s+-{1,2}[A-Za-z0-9=._-]+)*?\s+-[A-Za-z]*[eE]|node(?:js)?(?:\.exe)?(?:\s+-{1,2}[A-Za-z0-9=._-]+)*?\s+(?:-[ep]|-pe|--eval|--print))(?=\s|$)/iu;
++
++/** The refusal with the scratch-file route sentence placed BEFORE the typed retry-actions JSON line that `blocked()` ends on. */
++function withInlineRoute(refusal) {
++  const stderr = String(refusal.stderr ?? "");
++  const at = stderr.indexOf('{"schema":"pipeline.guard-retry-actions.v1"');
++  return { ...refusal, stderr: at === -1 ? `${stderr}${INLINE_PROGRAM_ROUTE}\n` : `${stderr.slice(0, at)}${INLINE_PROGRAM_ROUTE}\n${stderr.slice(at)}` };
++}
++
++function interpreterKind(executable) {
++  const name = basename(String(executable)).toLowerCase().replace(/\.exe$/u, "");
++  if (/^python(?:\d+(?:\.\d+)*)?$/u.test(name) || name === "py") return "python";
++  if (/^perl(?:\d+(?:\.\d+)*)?$/u.test(name)) return "perl";
++  if (/^ruby(?:\d+(?:\.\d+)*)?$/u.test(name)) return "ruby";
++  if (name === "node" || name === "nodejs") return "node";
++  if (name === "pwsh" || name === "powershell") return "powershell";
++  return name === "env" ? "env" : null;
++}
++
++/** The `<interpreter> <flag>` spelling of an inline program in one parsed segment, or null. */
++function inlineProgramOf(executable, argv, depth = 0) {
++  const kind = interpreterKind(executable);
++  if (kind === null || depth > 3) return null;
++  if (kind === "env") {
++    let at = 0;
++    while (at < argv.length && (/^[A-Za-z_][A-Za-z0-9_]*=/u.test(argv[at]) || argv[at].startsWith("-"))) at += 1;
++    return at < argv.length ? inlineProgramOf(argv[at], argv.slice(at + 1), depth + 1) : null;
++  }
++  if (kind === "powershell") {
++    const flag = argv.findIndex((arg, index) => index < argv.length - 1 && /^-c(?:o(?:m(?:m(?:a(?:nd?)?)?)?)?)?$/iu.test(arg));
++    return flag !== -1 && INLINE_IN_TEXT_RE.test(argv.slice(flag + 1).join(" ")) ? `${basename(String(executable))} ${argv[flag]} <program that runs an interpreter>` : null;
++  }
++  for (let at = 0; at < argv.length; at += 1) {
++    const arg = argv[at];
++    if (!arg.startsWith("-") || arg === "--" || (kind === "python" && /^-[A-Za-z]*m$/u.test(arg))) return null;
++    if (INLINE_FLAG[kind].test(arg)) return `${basename(String(executable))} ${arg}`;
++    if (INLINE_VALUE_OPTIONS[kind].has(arg)) at += 1;
++  }
++  return null;
++}
++
++function inlineProgramInCommand(command, root) {
++  const parsed = parseGuardCommand(command, root, { platform: CLAUDE_BASH_SHELL_DIALECT_PLATFORM });
++  if (parsed.parseStatus !== "accepted") return null;
++  for (const { executable, argv } of parsed.segments) {
++    const found = inlineProgramOf(executable, argv);
++    if (found !== null) return found;
++  }
++  return null;
++}
++
++function inlineProgramDenial(found) {
++  return verdict(2, `BLOCKED (guard-lifecycle-ready, plugin pipeline-core): ${INLINE_PROGRAM_CODE}: this command runs an inline interpreter program (${found}), which the guard cannot read, so a ready session refuses it on every runner. ${INLINE_PROGRAM_ROUTE} This needs no human override and none is offered.\n`);
++}
++
+ /**
+  * NVA-B-REBWIRE-1 / Requirement 5, the half that is not a relief: EVERY refusal this guard
+  * emits while an authorized rebase is in progress names the route forward.
+@@ -656,7 +720,9 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
+       const readCode = outsideRoot ? READ_SCOPE_DENIAL_CODE : READ_COMMAND_UNSUPPORTED_CODE;
+       // Candidate 28c (context baseline): only the read-spelling code trims; the read-scope code keeps its own full remedy.
+       const firstRead = readCode === READ_COMMAND_UNSUPPORTED_CODE ? isFirstDenialThisScope(input, root, readCode, dependencies) : true;
+-      return withLifts(lifts, blocked(readCode, null, readDiagnosis?.actions ?? [], "", rejected, null, null, false, firstRead));
++      const readRefusal = blocked(readCode, null, readDiagnosis?.actions ?? [], "", rejected, null, null, false, firstRead);
++      // C75 E1 T-PY: `node -e` / `--eval` / `-p` with the flag first keeps this code and now also names the admitted route.
++      return withLifts(lifts, isNodeInlineCommand(command, root) ? withInlineRoute(readRefusal) : readRefusal);
+     }
+   }
+   if (toolName === "Bash" && isNarrowRepositoryRecoveryCommand((input.tool_input.command ?? input.tool_input.CommandLine), root)) {
+@@ -800,5 +866,9 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
+     }
+   }
+   const result = evaluateAfterGrammarAdmission(input, root, toolName, consistent);
++  if (toolName === "Bash" && result.exitCode === 0) {
++    const inline = inlineProgramInCommand(input.tool_input.command ?? input.tool_input.CommandLine, root);
++    if (inline !== null) return withLifts(lifts, inlineProgramDenial(inline));
++  }
+   return withLifts(lifts, withLifecycleReturnedActionTelemetry(result, input, root, toolName, consistent));
+ }
+diff --git a/plugins/pipeline-core/lib/pins/guard-push-refuses-a-read-only-git-grep-no-index-as-ambiguous-push-target.test.mjs b/plugins/pipeline-core/lib/pins/guard-push-refuses-a-read-only-git-grep-no-index-as-ambiguous-push-target.test.mjs
+index f551b26d2..79a5f4f45 100644
+--- a/plugins/pipeline-core/lib/pins/guard-push-refuses-a-read-only-git-grep-no-index-as-ambiguous-push-target.test.mjs
++++ b/plugins/pipeline-core/lib/pins/guard-push-refuses-a-read-only-git-grep-no-index-as-ambiguous-push-target.test.mjs
+@@ -133,7 +133,8 @@ test("a refused commit-tree read names the spelling that passes, and that spelli
+ });
+ 
+ test("a refused search inside a commit names the spelling that passes, and that spelling is admitted", () => {
+-  const { code, stderr } = runGuard(`git grep -n -E "alpha\\|beta" ${head} -- README.md`);
++  // C75 E1 T-GREP restated in place: the backslash alternation `"alpha\|beta"` this case used to refuse is admitted now (decision S narrowed for `git grep`); a backslash before `$` is still not proven data and keeps the refusal and its hint.
++  const { code, stderr } = runGuard(`git grep -n -E "alpha\\$beta" ${head} -- README.md`);
+   assert.equal(code, 2);
+   assert.match(stderr, /git grep -n -F <literal> <commit> -- <path>/u);
+   assertAllowed(`git grep -n -F fixture ${head} -- README.md`);
+@@ -149,16 +150,15 @@ test("AC-194 no regression: the read-only classification does not open a hidden
+   // A push buried in the pattern's command substitution, a BRE backslash alternation (Ruling 81 option B),
+   // a nested shell, and a plain push all stay refused.
+   assertRefused('git grep --no-index "$(git push origin main:refs/heads/x)" -- probe.json');
+-  assertRefused('git grep --no-index -n -e "\\(alpha\\|beta\\)" -- probe.json');
++  // C75 E1 T-GREP restated in place: `-e "\(alpha\|beta\)"` is a literal-backslash pattern and is admitted now (see the C75 E1 case below); the same position with an escaped `$(` substitution stays refused.
++  assertRefused('git grep --no-index -n -e "\\$(git push origin main:refs/heads/x)" -- probe.json');
+   assertRefused("git grep --no-index needle -- probe.json $(git push origin main:refs/heads/x)");
+   assertRefused('sh -c "git grep --no-index needle -- probe.json; git push origin main:refs/heads/x"');
+ });
+ 
+ // C73 S2 (Claude Critic, greenfield 070_15): `git grep -n -E <pattern> <revision> -- <files>` was refused as 'push target is not unambiguous'. Measured here, each shape through the real hook:
+-// the forms below carry no backslash and no unquoted marker, so they are plain reads and are admitted for every flag, revision spelling and pathspec. The shapes that ARE still refused
+-// (a backslash inside a double-quoted pattern, an unquoted `^{tree}` revision) are pinned by the cases above and below and need a change in hooks/guard-push-part-1.mjs
+-// (provenNonPushMarkerCandidate: a backslash in double quotes before a character other than `"`, `\`, `$`, a backtick or a newline is a literal) and lib/git-cmd.mjs (hasBackslashOutsidePathTokens):
+-// both outside this slice's write scope, reported as a follow-up, not decided here.
++// the forms below carry no backslash and no unquoted marker, so they are plain reads and are admitted for every flag, revision spelling and pathspec. The two shapes that were still refused then
++// (a backslash inside a double-quoted pattern, an unquoted `^{tree}` revision) are admitted by C75 E1 T-GREP (provenNonPushMarkerCandidate, now in lib/git-cmd-core.mjs); see the case at the end of this file.
+ test("C73 S2: git grep -E with an alternation over a revision and a pathspec is a plain read in every quoting that holds no backslash", () => {
+   for (const command of [
+     `git grep -n -E 'fixture|x' ${head} -- README.md`,
+@@ -182,3 +182,48 @@ test("C73 S2: git grep -E with an alternation over a revision and a pathspec is
+     assert.equal(runGuard(hidden).code, 2, `a push behind a git grep is still blocked: ${hidden}`);
+   }
+ });
++
++// C75 E1 T-GREP (PO tile 2026-12-02; Ruling 81 option B, restates decision S for the `grep` subcommand only): inside double quotes bash keeps a backslash that does not precede `"`, `\`, `$`, a backtick or a newline
++// as a literal character, so a regex such as "a\|b" or "\bfix" is data for `git grep`; and an unquoted `<revision>^{tree}` (a brace with no comma stays literal in bash) names a tree to search. Both are admitted for
++// `git grep` ONLY: the same backslash in a commit message and the same brace after another subcommand keep the refusal they had (decision S; PG-K153-07b/07c).
++test("C75 E1 T-GREP: git grep with a backslash in a double-quoted pattern and an unquoted <revision>^{tree} is a plain read", () => {
++  for (const command of [
++    `git grep -n -E "fixture\\|x" ${head} -- README.md`,
++    `git grep -n -E "\\bfix" ${head} -- README.md`,
++    `git grep --no-index -n -e "\\(alpha\\|beta\\)" -- probe.json`,
++    `git grep -n -E "(fix\\|x)" ${head} -- README.md`,
++    `git grep -n "a\\.b" HEAD -- README.md`,
++    `git grep -n -F fixture ${head}^{tree} -- README.md`,
++    `git grep -n -F fixture ${head}^{tree}`,
++    `git grep -n -E "fix\\|x" ${head}^{tree} -- README.md probe.json`,
++    `git grep -n -F fixture HEAD^{tree} -- README.md`,
++    `git grep -c -F fixture ${head}^{tree} -- README.md`,
++  ]) assertAllowed(command);
++  // Still refused: a backslash before a character the shell treats as an escape, a backslash outside `git grep`, another brace form or subcommand, a write, an expansion, a hidden push.
++  for (const command of [
++    `git grep -n -E "a\\\\b" ${head} -- README.md`,
++    `git grep -n -E "alpha\\$beta" ${head} -- README.md`,
++    `git grep -n "x\\\`y" ${head} -- README.md`,
++    `git grep -n "x\\"y" ${head} -- README.md`,
++    `git grep -n -E "fix\\|x\\" ${head} -- README.md`,
++    'git grep --no-index -n -e "\\$(git push origin main:refs/heads/x)" -- probe.json',
++    `git grep -n -O "a\\|b" ${head} -- README.md`,
++    `git grep -n -F fixture ${head}^{tree,commit} -- README.md`,
++    `git grep -n -F fixture ${head}^{blob} -- README.md`,
++    `git grep -n -F fixture ^{tree} -- README.md`,
++    `git grep -n -F fixture ${head}^{tree}x -- README.md`,
++    `git commit -m "a\\|b"`,
++    `git log -1 ${head}^{tree}`,
++    `git show ${head}^{tree}`,
++    `git cat-file -p ${head}^{tree}`,
++    `git ls-tree ${head}^{tree}`,
++  ]) assertRefused(command);
++  for (const hidden of [
++    `git grep -n -E "a\\|$(git push origin main:refs/heads/x)" ${head} -- README.md`,
++    `git grep -n -E "a\\|b" ${head} -- README.md; git push origin main:refs/heads/x`,
++    `git grep -n -E "a\\|b" ${head} -- README.md && git push origin main:refs/heads/x`,
++    `git grep -n -E "a\\|b" ${head}^{tree} > scratch/out.txt`,
++    `git grep -n -E "a\\|b" ${head}^{tree} | sh`,
++    `git grep -n -E "a\\|b" ${head}^{tree} -- README.md $(git push origin main:refs/heads/x)`,
++  ]) assert.equal(runGuard(hidden).code, 2, `still blocked: ${hidden}`);
++});
+diff --git a/plugins/pipeline-core/lib/pins/push-classifier-deny-list-does-not-converge.test.mjs b/plugins/pipeline-core/lib/pins/push-classifier-deny-list-does-not-converge.test.mjs
+index e54a95b5e..c2c92f057 100644
+--- a/plugins/pipeline-core/lib/pins/push-classifier-deny-list-does-not-converge.test.mjs
++++ b/plugins/pipeline-core/lib/pins/push-classifier-deny-list-does-not-converge.test.mjs
+@@ -27,7 +27,8 @@ function denyListMirror(cmd) {
+ }
+ 
+ const MARKER_CANDIDATES = {
+-  "A1 dollar": "git commit -m \"$(date)\"",
++  // C75 E1 T-PUSHB (PO tile 2026-12-02), restated in place: the quoted `git commit -m "$(date)"` is proven plain now and is pinned as NOT a candidate in A5 below; the dollar marker stays pinned by the unquoted form.
++  "A1 dollar": "git diff $(git merge-base HEAD main)",
+   "A1 backtick": "git `echo status`",
+   "A1 backslash": "git p\\ush origin main",
+   "A1 open paren": "git status (x",
+@@ -98,9 +99,13 @@ test("A5 removal evidenced: git-cmd.mjs holds no unreferenced top-level helper a
+   assert.deepEqual(dead, [], "a declared helper is never used (leftover shape-specific check)");
+   assert.match(src, /Rejected Ruling 157 grants no quoted-substitution exemption/u);
+   // The one marker gate decides, quoted or not: the shapes the removed checks #5/#6 handled stay candidates.
+-  for (const cmd of ['git commit -m "$(date)"', 'git log --grep="$(date)"', "git diff -- \"$NAME\""]) {
++  // C75 E1 T-PUSHB (PO tile 2026-12-02), restated in place: the marker gate still decides the UNQUOTED shapes; a quoted marker inside ONE provably plain git command (`provenNonPushMarkerCandidate`) is no candidate.
++  for (const cmd of ['git commit -m $(date)', 'git log --grep=$(date)', "git diff -- $NAME", 'git commit -m "$(date)" $(git push origin main)', 'git commit -m "$(git push origin main)"']) {
+     assert.equal(commandIsGitPush(cmd), true, cmd);
+   }
++  for (const cmd of ['git commit -m "$(date)"', 'git log --grep="$(date)"', "git diff -- \"$NAME\""]) {
++    assert.equal(commandIsGitPush(cmd), false, cmd);
++  }
+ });
+ 
+ test("A4 both consumers route through the shared classifier (source wiring)", () => {

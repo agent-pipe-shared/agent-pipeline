@@ -109,7 +109,8 @@ export function earlyCloseStop({ root, planFn, headTree, rerun }) {
   if (plan?.active === true && Array.isArray(plan.missing) && plan.missing.length > 0) {
     const named = plan.missing.map((item) => `${item.capabilityId} (${item.tool ?? "no scanner"}): ${item.reason ?? "it cannot run"}`).join("; ");
     return { stage: "security-capabilities", code: "ONESHOT-SECURITY-CAPABILITY-MISSING", reason: `${plan.missing.length} required security capabilit${plan.missing.length === 1 ? "y" : "ies"} cannot run, so the security scan of this close would stop: ${named}.`,
-      repair: `nothing was written; install, configure or enable the scanner of each capability named (the security control catalogue requires it), then rerun the identical command: ${rerun}`, extra: { securityCapabilitiesMissing: plan.missing } };
+      // C75 GW-17: "not installed or not trusted" read as "install it" for a scanner already installed at an untrusted location; the readiness report holds this machine's exact fix.
+      repair: `nothing was written; install, configure or enable the scanner of each capability named (the security control catalogue requires it); the exact fix for this machine is in the scanner-<tool> finding of \`node <plugin-root>/scripts/toolchain-preflight.mjs --environment-readiness --root <project-root>\` (a scanner already installed at an untrusted location needs its directory added to the trusted tool roots, not a new install); then rerun the identical command: ${rerun}`, extra: { securityCapabilitiesMissing: plan.missing } };
   }
   let candidateTree = null; try { candidateTree = JSON.parse(readFileSync(join(root, "evidence/security-latest.json"), "utf8"))?.candidate?.tree ?? null; } catch { candidateTree = null; }
   if (candidateTree === null || headTree === null || candidateTree !== headTree) return null;

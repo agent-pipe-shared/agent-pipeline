@@ -39,15 +39,18 @@ test("retired course inspection returns DESIGN-COURSE-RETIRED for every runner, 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-// C66 F26a: the Codex readiness route a reader is pointed at is the real CLI (it parses argv),
-// never the library host that has no entry point.
-test("the Codex readiness route names the CLI codex-design-readiness-bootstrap.mjs, in the coordinator and in the reviewer definition", () => {
+// C66 F26a, restated by C75 Z (QG-04; AC-264 closest, Spec unchanged; Codex report #268). Intent kept: the readiness route a reader is pointed at is one that exists and runs, never a
+// library host with no entry point. ADR-0085 retired the two readiness bootstrap scripts (they answer DESIGN-COURSE-RETIRED before parsing), so the live route is
+// `prepare-dispatch.mjs design-review`, the native `readiness-reviewer` child, then `design-review-receipt.mjs create`; the coordinator and the reviewer definition name that and no retired script.
+test("the readiness route names prepare-dispatch.mjs design-review and design-review-receipt.mjs create, in the coordinator and in the reviewer definition, and no retired readiness script", () => {
   const here = fileURLToPath(new URL(".", import.meta.url));
   const coordinator = readFileSync(join(here, "design-course-coordinator.mjs"), "utf8");
   const reviewer = readFileSync(join(here, "..", "agents", "readiness-reviewer.md"), "utf8");
-  assert.match(coordinator, /script: "scripts\/codex-design-readiness-bootstrap\.mjs"/u);
-  assert.doesNotMatch(coordinator, /codex-design-readiness-host\.mjs/u);
-  assert.match(reviewer, /codex-design-readiness-bootstrap\.mjs/u);
+  assert.match(coordinator, /prepare: "scripts\/prepare-dispatch\.mjs design-review"/u);
+  assert.match(coordinator, /receipt: "scripts\/design-review-receipt\.mjs create"/u);
+  assert.doesNotMatch(coordinator, /design-readiness-(?:bootstrap|host)/u);
+  assert.match(reviewer, /prepare-dispatch\.mjs design-review/u);
+  assert.match(reviewer, /design-review-receipt\.mjs\s+create/u);
   assert.doesNotMatch(reviewer, /codex-design-readiness-host\.mjs/u);
 });
 

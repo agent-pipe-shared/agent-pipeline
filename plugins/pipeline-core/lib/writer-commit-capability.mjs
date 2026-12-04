@@ -30,7 +30,6 @@ import { criticDispositionAddendumPath } from "./critic-disposition-addendum.mjs
 import { gateStrengthRuleFor } from "./guard-gate-strength-core.mjs";
 import { ensureHardenedPrivateDirectory } from "./hardened-private-directory.mjs";
 import { loadShippedProtectedBaseline } from "./protected-baseline.mjs";
-import { STAGE0_MAX_FILES, STAGE0_MAX_LINES, stage0Footprint } from "./stage0-commit-footprint.mjs";
 import { loadProtectedTestPathRules, protectedTestPathRuleFor, writerCommitMac, writerCommitStoreDir, WRITER_COMMIT_SCHEMA, WRITER_GATE_STRENGTH_IDS } from "./protected-test-paths.mjs";
 
 const SHA256 = /^[a-f0-9]{64}$/u;
@@ -94,22 +93,13 @@ export function writerCommitSteps(paths, message, dispatch = "stage-0 (elephant)
   ];
 }
 
-const DESIGN_COMMIT_MAX_PATHS = 10;
-const lineCountOf = (rootDir, path) => { try { return readFileSync(resolve(rootDir, path), "utf8").split("\n").length - 1; } catch { return 0; } };
 /**
- * C73 S5d (AC-264): the ONE admitted commit route for files a Pipeline writer wrote (materialize-architecture), as ready commands. The stage-0 trailer is admitted only
- * while the staged footprint (non-exempt files and changed lines, lib/stage0-commit-footprint.mjs, never widened here) stays within the bound; the materialized
- * architecture also writes project/ reference and design-approval evidence files that the bound counts (3-17 files), and a commit with the stage-0 trailer over the bound is
- * refused (GIT-03-STAGE0-EXCEEDS-BOUND). Over the bound the route is the design-phase form `Dispatch: design (elephant)` (EL-16, not measured by the footprint), in commits of
- * at most DESIGN_COMMIT_MAX_PATHS paths, the number the authorship verifier can check. Never a hand edit of a trailer.
+ * C75 L2 (R-8 follow-up): since C75 F `scripts/commit-pipeline-owned.mjs` commits the materialization output itself, from this writer's authenticated commit record (the exact paths with their
+ * digests), under the trailer the bound admits. The step a writer prints is that one command, not a hand `git add` / `git commit` route (the former `writerCommitRoute` export had no caller and is removed, C75 Z).
  */
-export function writerCommitRoute(paths, message, { rootDir = null } = {}) {
-  const footprint = stage0Footprint(paths.map((path) => ({ path, lines: rootDir === null ? 0 : lineCountOf(rootDir, path) })));
-  const within = footprint.files <= STAGE0_MAX_FILES && footprint.lines <= STAGE0_MAX_LINES;
-  const groups = within ? [paths] : Array.from({ length: Math.ceil(paths.length / DESIGN_COMMIT_MAX_PATHS) }, (_, index) => paths.slice(index * DESIGN_COMMIT_MAX_PATHS, (index + 1) * DESIGN_COMMIT_MAX_PATHS));
-  const why = within ? "" : ` ${footprint.files} of these files (${footprint.touched.slice(0, 3).join(", ")}${footprint.files > 3 ? ", ..." : ""}) and ${footprint.lines} changed lines count against the stage-0 bound (at most ${STAGE0_MAX_FILES} files and ${STAGE0_MAX_LINES} lines), so the stage-0 trailer would be refused; use the design-phase trailer:`;
-  const steps = groups.map((group) => writerCommitSteps(group, message, within ? undefined : "design (elephant)").join(" ; ")).join(" ; then ");
-  return `The materialized architecture is not committed yet; commit it so the audit trail holds it (nothing here needs a human override):${why} ${steps}. Do this before implementation starts.`;
+export function pipelineOwnedCommitRoute({ script, rootDir }) {
+  return `The materialized architecture is not committed yet; commit it so the audit trail holds it (nothing here needs a human override): run node ${script} --root ${rootDir} --agent `
+    + "(it commits exactly the files this writer recorded, each with its digest, in the commits the trailer bound admits; a PO terminal commit uses --human instead of --agent). Do this before implementation starts.";
 }
 
 function repoRootOf(rootDir, spawn) {

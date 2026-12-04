@@ -4,7 +4,8 @@
 import { existsSync, lstatSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 import { planFeatureCloseAudit } from "../lib/feature-close-audit-preflight.mjs";
-import { executeFeatureCloseAudit } from "../lib/feature-close-audit-executor.mjs";
+import { closeRunFacts, executeFeatureCloseAudit } from "../lib/feature-close-audit-executor.mjs";
+import { auditRunnerTranscripts } from "./runner-transcript-recovery.mjs";
 import { auditApprovalGaps, collectAuditProofs } from "../lib/audit-proof-collection.mjs";
 import { requiresPublicationReview } from "../lib/publication-review-requirement.mjs";
 import { SLICE_QUEUE_MAX_BYTES, validateSliceQueue } from "../lib/slice-queue.mjs";
@@ -613,7 +614,7 @@ async function applyTransition(values, suppliedDigest) {
   let auditBinding;
   if (plan.audit !== null) {
     const executed = await executeFeatureCloseAudit({ options: plan.audit.options, lifecycleId: plan.lifecycleId,
-      expectedPlanSha256: plan.audit.planSha256, activate: true });
+      expectedPlanSha256: plan.audit.planSha256, activate: true, readRunFacts: (dir) => closeRunFacts(dir, { audit: auditRunnerTranscripts }) });
     if (!new Set(["verified-pending-close", "replayed"]).has(executed.status)) fail(executed.code ?? "CLOSE-AUDIT-FAILED", `audit bundle did not verify; feature remains open${typeof executed.detail === "string" ? ` (${executed.detail})` : ""}`);
     const lifecycle = auditLifecycleReadback({ root, common, request: { value: { criticVerifyLifecycleId: plan.audit.criticVerifyLifecycleId } }, auditPlan: executed.receipt ? { ...((JSON.parse(readFileSync(executed.receiptPath, "utf8"))).plan) } : null });
     if (lifecycle.lifecycle.receiptSha256 !== plan.audit.criticVerifyLifecycleReceiptSha256) fail("CLOSE-CRITIC-VERIFY-DRIFT", "Critic/Verify lifecycle changed while audit bundle was built");

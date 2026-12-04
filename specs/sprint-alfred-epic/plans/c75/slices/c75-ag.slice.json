@@ -1,0 +1,46 @@
+{
+  "id": "C75-AG-CLOSE-TELEMETRY-RUN-AND-TIMELINE-COUNT-REFUSALS-CALLS-AND-NET-TIME-BY-ONE-RULE",
+  "wave": "c75",
+  "slug": "ag-close-telemetry-run-and-timeline-count-refusals-calls-and-net-time-by-one-rule",
+  "title": "C75 AG (Claude 070_15 V5, PO tile 2026-12-03): the close telemetry, usage-ledger --run and --timeline count refusals, tool calls and net time by one rule",
+  "goal": "Claude Windows greenfield report V5 (P2), PO tile: build one counting rule in C75.\n\nObserved on one run, three Pipeline tools gave three truths:\n- Refusals: close telemetry 44; `usage-ledger --run` 51 (main thread, paired); `usage-ledger --timeline` 71 (every coded denial, including script stops such as FPR-*, ONESHOT-*, GHCR-*, PREP-ARGUMENT, STAGE0-EXCEEDS-BOUND, NATIVE-HOST-COMMIT-DRIFT).\n- Tool calls: `--run` 737 against 627 counted by hand. The likely cause is that entries copied after a compaction (Claude re-emits earlier lines) are counted again.\n- Net time: `--timeline` reports 6,399 s net against 90,899 s 'signature wait', so it is 4-5x too low. One turn held the whole autonomous implementation (30,847 s) and the next held a 15.6 h wait for a PO answer. `--run` 'active' uses gaps ≤ 600 s, while the timeline uses turn logic.\n\nOne rule, in one shared module (lib/usage-ledger-core.mjs, 901 lines: split into a new lib module if needed), used by all three readers (scripts/usage-ledger.mjs --run and --timeline, and the close telemetry in scripts/finish-feature-support.mjs telemetryRunFacts / runSummaryOfAudit):\n(1) Tool calls: count a tool call once by its tool_use id. Records copied after a compaction (same message or tool_use id, or Claude's isCompactSummary/isSidechain copies) are de-duplicated. Codex and Antigravity use their own call ids.\n(2) Refusals: two separate, labelled counts. `guardRefusals` is a tool call paired with a guard-hook refusal result. `scriptStops` is a coded non-zero script result such as FPR-*, ONESHOT-* or GHCR-*. Every reader prints both under the same names. No reader prints a third unlabelled sum.\n(3) Net time: one definition in all readers. It is the same one the runner comparison measured (specs/sprint-alfred-epic/evidence/runner-compare/report.md, Method, Definitions; the logic is in scripts/greenfield-watch/gf-phase-cost.mjs, read only; do not import from scripts/greenfield-watch, reimplement in lib):\n   - net time is active agent time on one merged timeline of main and subagent transcripts;\n   - it excludes waits on the human (a turn end, a question or an approval prompt up to the next human message; a blocking signature wait and its polling) and gaps over 10 minutes;\n   - turns are split at autonomous stretches, so a long autonomous implementation turn counts as work and is not merged with a following wait.\n   `--run` active and the timeline net must then agree on the same transcript.\nEach reader's output names the rule version (`countingRule: 'c75-ag-v1'`) so a report can say which rule produced a number.\n\nCases (RED first, synthetic transcripts in the existing fixtures style):\n- a compaction copy is counted once;\n- a guard refusal and a script stop are counted apart, with the same numbers in --run, --timeline and the close facts;\n- a 30,000 s autonomous turn followed by a 15 h human wait gives about 30,000 s net and the wait as human wait;\n- --run active equals timeline net on one fixture;\n- the rule version is printed.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-ag",
+  "base": "33d66962c8f1212455bfb12d4f77c256db26f5c1",
+  "agentType": "goldfish-deep",
+  "modelWhy": "deep tier: design latitude (one shared counting rule across three readers) and test authorship",
+  "write": [
+    "plugins/pipeline-core/lib/usage-ledger-core.mjs (or a new lib module it imports) and its tests",
+    "plugins/pipeline-core/scripts/usage-ledger.mjs and its test",
+    "plugins/pipeline-core/scripts/finish-feature-support.mjs (telemetryRunFacts only) and the existing test that covers it",
+    "plugins/pipeline-core/scripts/runner-transcript-recovery.mjs (only if the audit route must expose call ids) and its test"
+  ],
+  "context": [
+    "plugins/pipeline-core/lib/usage-ledger-core.mjs",
+    "plugins/pipeline-core/scripts/usage-ledger.mjs",
+    "specs/sprint-alfred-epic/evidence/runner-compare/report.md (read only, Method)",
+    "scripts/greenfield-watch/gf-phase-cost.mjs (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the whole C75 chain A-Z, the architecture fix and the derived refresh.",
+    "Other dispatches run at the same time in their own clones: AA (guard state paths), AB (finish-feature.mjs and finish-feature-support.mjs acceptance/backlog/triage; change only telemetryRunFacts there), AC (ADR move; it touches finish-feature-support.mjs chosenUnmaterializedAdrDrafts only), AD (audit bundle), AH (Windows registry). Do not touch their files.",
+    "lib/usage-ledger-core.mjs is a public contract (architecture/map/pipeline-core-lib.md); keep its existing exports.",
+    "Every production file stays at or below 1000 lines.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> --test-timeout=120000 <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with the Bash timeout 600000 ms; never edit while a suite runs; never poll background output.",
+    "A node:test suite whose case list grows needs its case-completion row; the coordinator refreshes the rows after integration, so name each new case in the notes.",
+    "The held patch is saved against the clone base with save-patch and the check-root argument scratch/clones/c75b; its check test applies it to scratch/clones/c75b (the chain clone), not to the real HEAD."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-ag --test-timeout=120000 plugins/pipeline-core/scripts/usage-ledger.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never read a real transcript store in a test; synthetic fixtures only.",
+    "Never import from scripts/greenfield-watch/ in plugin code."
+  ],
+  "stops": [
+    "A needed change lies in a file outside this write scope: name file, line and change in the notes, deliver the rest and hand back outcome succeeded.",
+    "A test file named in targeted does not exist: use the existing suite that covers that module and name it."
+  ],
+  "budgetRationale": "one shared counting module, three readers switched to it, synthetic fixtures for dedup, refusal classes and net time",
+  "estimatedToolCalls": 160
+}

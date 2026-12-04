@@ -47,11 +47,10 @@ export function inspectDesignCourse({ rootDir, runner = null, read = readFileSyn
     : runner === null
       ? { status: "runner-required", script: null, childStarted: false, inputSubmitted: false }
       : { status: "native-initial-answer-provenance-unavailable", script: "scripts/design-advisory-coordinator.mjs", runner, childStarted: false, inputSubmitted: false, implementationAuthority: false };
-  const readiness = runner === "codex"
-    ? { status: "route-available", script: "scripts/codex-design-readiness-bootstrap.mjs", runner }
-    : runner === null
-      ? { status: "runner-required", script: null }
-      : { status: "route-available", script: "scripts/runner-design-readiness-bootstrap.mjs", runner };
+  // ADR-0085: the readiness review is prepared with prepare-dispatch.mjs design-review, run as a native child and recorded with design-review-receipt.mjs create; no producer script runs it.
+  const readiness = runner === null
+    ? { status: "runner-required", route: null }
+    : { status: "route-available", route: { prepare: "scripts/prepare-dispatch.mjs design-review", receipt: "scripts/design-review-receipt.mjs create" }, runner };
   const inputs = runner === null ? ["runner"] : ["authoringDispatchId", "input", "prd", "spec", "design", "traceability"];
   return {
     schema: "pipeline.design-course-coordinator.v1",

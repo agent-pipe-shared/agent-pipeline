@@ -1,0 +1,39 @@
+diff --git a/harness/config/sync-spawn-stdin-baseline.json b/harness/config/sync-spawn-stdin-baseline.json
+index 58fdbb499f81c5de3a1d2b4ff2b38bb81e494687..c80ba8a69db17afa79377f4ef3b50c03ddd1ff7c 100644
+--- a/harness/config/sync-spawn-stdin-baseline.json
++++ b/harness/config/sync-spawn-stdin-baseline.json
+@@ -21,7 +21,7 @@
+     "harness/scripts/wire-dispatch-budget-hook.mjs": 1,
+     "harness/scripts/wire-slicing-hook.mjs": 2,
+     "plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs": 1,
+-    "plugins/pipeline-core/hooks/codex-pretool-guard.mjs": 2,
++    "plugins/pipeline-core/hooks/codex-pretool-guard.mjs": 1,
+     "plugins/pipeline-core/hooks/guard-devplan.mjs": 1,
+     "plugins/pipeline-core/hooks/guard-git-support.mjs": 1,
+     "plugins/pipeline-core/hooks/guard-git.mjs": 6,
+diff --git a/plugins/pipeline-core/scripts/push-init.mjs b/plugins/pipeline-core/scripts/push-init.mjs
+index bd465718f9a0d74ab5ccadc63d39b1901bd717ad..26023059c84f8a859f8dcb27c91269a909bba371 100644
+--- a/plugins/pipeline-core/scripts/push-init.mjs
++++ b/plugins/pipeline-core/scripts/push-init.mjs
+@@ -779,7 +779,7 @@ export function main(args = process.argv.slice(2), {
+   if (options.target === true) {
+     const root = realpathSync(resolve(options.root));
+     // Local git reads only: no network, no push-init --help, no repository view, no ls-remote.
+-    const rawGit = (gitArgs) => { const out = spawnSync("git", ["-C", root, ...gitArgs], { encoding: "utf8", timeout: 5000 }); return out.status === 0 ? String(out.stdout ?? "").trim() : null; };
++    const rawGit = (gitArgs) => { const out = spawnSync("git", ["-C", root, ...gitArgs], { encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "pipe"] }); return out.status === 0 ? String(out.stdout ?? "").trim() : null; };
+     const answer = readPushTargetFacts({ root, rawGit, by: options.by ?? null });
+     write(`${JSON.stringify({ schema: TARGET_SCHEMA, ...answer }, null, 2)}\n`);
+     return answer.status === "configured" ? 0 : 1;
+diff --git a/plugins/pipeline-core/scripts/wait-host-commit.mjs b/plugins/pipeline-core/scripts/wait-host-commit.mjs
+index 46b464bcaef96c7ce0b52a6486a85c3dfdae26b3..8dbd2bbc9171af2751edff2b01bee936b9853e42 100644
+--- a/plugins/pipeline-core/scripts/wait-host-commit.mjs
++++ b/plugins/pipeline-core/scripts/wait-host-commit.mjs
+@@ -109,7 +109,7 @@ function hostCommitOnHead(root, dispatch, after) {
+     if (typeof root !== "string" || root === "" || !DISPATCH.test(dispatch ?? "") || !Number.isFinite(afterSeconds)) return null;
+     const wanted = `Dispatch: ${dispatch} (goldfish)`;
+     // Git narrows the log to the commits that carry the line (a plain substring match), so a long history never overflows the bounded read; the exact-line match below decides.
+-    const run = spawnSync("git", ["-C", root, "log", "HEAD", "--first-parent", "--fixed-strings", `--grep=${wanted}`, "--max-count=100", "--format=%H%x1f%ct%x1f%B%x1e"], { encoding: "utf8", timeout: 10_000, maxBuffer: 8 * 1024 * 1024 });
++    const run = spawnSync("git", ["-C", root, "log", "HEAD", "--first-parent", "--fixed-strings", `--grep=${wanted}`, "--max-count=100", "--format=%H%x1f%ct%x1f%B%x1e"], { encoding: "utf8", timeout: 10_000, maxBuffer: 8 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+     if (run.error || run.status !== 0) return null;
+     for (const entry of run.stdout.split("\x1e")) {
+       const [commit, seconds, ...body] = entry.replace(/^\s+/u, "").split("\x1f");

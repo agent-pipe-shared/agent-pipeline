@@ -1,0 +1,47 @@
+{
+  "id": "C75-M3-GUARD-GIT-ADMITS-THE-SIGNED-PUSH-WITH-THE-RECORDED-SSH-IDENTITY",
+  "wave": "c75",
+  "slug": "m3-guard-git-admits-the-signed-push-with-the-recorded-ssh-identity",
+  "title": "C75 M3 (R-20, GG-03 half): guard-git admits a signed push that carries exactly the recorded SSH identity, so the named push form printed by push-init can run under a signed approval",
+  "goal": "PO tile R-20 (specs/sprint-alfred-epic/plans/c75/intake.md: row R-20 and the tile row 'R-20 push auth'). C75 M2 made push-init print the push as `git -c core.sshCommand=<identity> push <remote> <src>:<dst>` when an ssh-key transport is recorded for the remote, and made guard-push bind and check that one `-c` (hooks/guard-push.mjs `parsePushBinding`, hooks/guard-push-part-1.mjs `namedSshIdentityRefusal`). Read specs/sprint-alfred-epic/evidence/held-patches/c75-m2-the-push-step-takes-the-recorded-ssh-identity-as-a-named-parameter.notes.md, section 4 item 1 ('GG-03 half is not wired') and item 6 (apply precondition).\n\nToday guard-git GG-03 still refuses that form: hooks/guard-git-support.mjs `parseAttestablePush` (around lines 254-256) accepts only `git [-C <path>] push`, so `admitSignedPush` never matches it against the approval. Build the GG-03 half: in `parseAttestablePush`, in the same loop shape as `parsePushBinding`, accept exactly one `-c core.sshCommand=<value>` beside `-C` (either order), keep it as `sshCommand`, and make `admitSignedPush` admit only when `namedSshIdentityRefusal({ remote, projectDir: target.root, sshCommand }, ctx)` returns null; every other `-c`, a second one, `--config-env` and a prefix assignment keep today's refusal. A push without `-c` behaves exactly as today.\n\nThen check the Codex and Antigravity adapter prefilters for the new form (lib/adapter-guard-evaluate.mjs and the adapters it calls): the same command must get the same answer on all three runners. RED first: a signed push with the recorded identity is admitted end to end (guard-git and guard-push), and each wrong form (another key, no IdentitiesOnly, extra option, unrecorded remote, environment override) is refused by guard-git.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-m3",
+  "base": "78dfef3cd21c1e6e87d4d2b54ced72c0f4cb1aa8",
+  "agentType": "goldfish-deep",
+  "modelWhy": "deep tier: guard / hook / canon code at the push security boundary (signed-approval admission)",
+  "write": [
+    "plugins/pipeline-core/hooks/guard-git-support.mjs",
+    "plugins/pipeline-core/hooks/guard-git.mjs",
+    "the non-protected guard-git suite that covers GG-03 signed admission (find it; name it in the notes)",
+    "plugins/pipeline-core/lib/adapter-guard-evaluate.mjs and the adapter prefilter it calls, only if a runner answers differently",
+    "plugins/pipeline-core/lib/adapter-guard-evaluate.test.mjs (new assertions only)",
+    "plugins/pipeline-core/lib/pins/ (only pins that assert the old refusal of every -c push, restated in place with R-20 named)"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c75-m2-the-push-step-takes-the-recorded-ssh-identity-as-a-named-parameter.notes.md (read only)",
+    "docs/push-release-flow.md (read only: layers 4-5)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the C75 chain and the C75 packages A-G, I, J, K, L1, L2, M2, O1, O2.",
+    "Other dispatches run at the same time: lib/verdict-receipt.mjs, lib/guard/lifecycle-gate.mjs, the native-goldfish host state files, codex-native-dispatch-prepare and guard-dispatch-native-worker are not yours: do not edit them.",
+    "hooks/guard-push.test.mjs and hooks/guard-push-v2.test.mjs are protected test paths (TP-5): never edit them; if one must change, name the exact change in the notes.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with a timeout up to 600000 ms; never move a suite to the background and never edit while a suite runs.",
+    "Every production file stays at or below 1000 lines.",
+    "No machine path or private key name in any file: tests use fixture paths.",
+    "A suite whose case list grows needs its case-completion row; prefer adding assertions to existing cases, and report any new case id in the notes.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-m3 plugins/pipeline-core/lib/adapter-guard-evaluate.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-m3 plugins/pipeline-core/hooks/guard-push-read-search.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never admit an identity other than the one recorded for the remote; never read, print or copy a key's content.",
+    "The approval proof stays separate from the transport credential; no force-push form, no hook skip, no new PO gate."
+  ],
+  "stops": [
+    "The admission cannot be proven without editing a protected test file: deliver the rest with cases in another suite, name the protected change in the notes and hand back outcome succeeded."
+  ],
+  "budgetRationale": "one parser branch and one admission condition in guard-git, plus a three-runner parity check",
+  "estimatedToolCalls": 130
+}

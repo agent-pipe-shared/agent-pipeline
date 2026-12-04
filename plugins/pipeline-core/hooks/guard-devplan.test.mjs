@@ -1321,6 +1321,179 @@ console.log("PASS  private Advisor transaction and exact final-approval matrix i
     if (hit?.verdict === "block" && !String(hit.reason).includes("native Read tool")) { pass++; console.log(`PASS  ${id}`); }
     else { failures.push(`${id}: ${JSON.stringify(hit)?.slice(0, 300)}`); console.log(`FAIL  ${id}`); }
   }
+  // C75 E2 (greenfield 070_15, R-6 and GW-11). R-6: the read-only forms of the architecture boundary check that the design course prints (`--preview-prd`, the plain check) run in the design
+  // phase; the two writers of the script (`--write-policy`, `--record-contract-bypass-baseline`) and every other spelling stay refused. GW-11: a Pipeline script spelled outside its admitted shapes
+  // (an `inspect` with `--root`, an `approve-plan` with flags it does not take, a doubled-backslash Windows path) is refused as a spelling, never framed as a write, and names the nearest admitted form.
+  {
+    const verifyE2 = (id, ok, detail) => {
+      if (checkFilter !== "" && !id.includes(checkFilter)) return;
+      if (ok) { pass++; console.log(`PASS  ${id}`); } else { failures.push(`${id}: ${detail}`); console.log(`FAIL  ${id}`); }
+    };
+    const ready = { projectDir: dir, requireProjectOnboardingReadyFn: () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }) };
+    const printedBy = (command) => evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command } }, ready);
+    const label = (args) => args.join(" ").replaceAll(dir, "<root>");
+    const boundary = (args) => run("architecture-boundary-check.mjs", args);
+    for (const args of [["--root", dir, "--preview-prd", prd], ["--preview-prd", prd], ["--root", dir, "--preview-prd", prd, "--json"], ["--preview-prd", prd, "--root", dir, "--json"], ["--root", dir, "--json"], ["--root", dir]]) {
+      const hit = devPlanShellRefusalHit(boundary(args), dir);
+      const printed = printedBy(boundary(args));
+      verifyE2(`C75-E2 R-6 the design phase admits the read-only boundary check (${label(args)})`, hit === null && printed.exitCode === ALLOW && !String(printed.stderr).includes("GUARD-DEVPLAN"), `${JSON.stringify(hit)?.slice(0, 200)} / exit ${printed.exitCode}: ${String(printed.stderr).slice(0, 160)}`);
+    }
+    for (const args of [["--root", dir, "--write-policy"], ["--write-policy"], ["--root", dir, "--record-contract-bypass-baseline"], ["--preview-prd", prd, "--write-policy"], ["--root", join(dir, "foreign"), "--preview-prd", prd],
+      ["--preview-prd", "../outside.md"], ["--preview-prd", join(dir, prd)], ["--preview-prd", "specs/feature/prd.txt"], ["--preview-prd"], ["--json", "--json"], ["--root", dir, "extra"], ["--root", dir, "--preview-prd", prd, "--root", dir]]) {
+      const hit = devPlanShellRefusalHit(boundary(args), dir);
+      const printed = printedBy(boundary(args));
+      verifyE2(`C75-E2 R-6 the design phase still refuses the boundary check spelling (${label(args)})`, hit?.verdict === "block" && printed.exitCode === BLOCK && String(printed.stderr).includes("GUARD-DEVPLAN-SHELL"), `${JSON.stringify(hit)?.slice(0, 200)} / exit ${printed.exitCode}`);
+    }
+    const stateRun = (args) => run("pipeline-state.mjs", args);
+    const notAWrite = (text) => !/shell write to a dev-plan-gated path|Why: implementation is written only once/u.test(text) && !/emit-signature-digest|authorize-by-signature/u.test(text);
+    {
+      const printed = printedBy(stateRun(["inspect", "--root", dir]));
+      const text = String(printed.stderr);
+      verifyE2("C75-E2 GW-11 `pipeline-state.mjs inspect --root <dir>` is refused as a spelling and names `inspect` with no argument",
+        printed.exitCode === BLOCK && text.includes("GUARD-DEVPLAN-SHELL") && text.includes("not one of the admitted shapes") && /inspect` takes no argument/u.test(text) && /pipeline-state\.mjs inspect`/u.test(text) && notAWrite(text), text.slice(0, 400));
+    }
+    {
+      const printed = printedBy(stateRun(["approve-plan", "--by", "po", "--proof", "scratch/proof.json"]));
+      const text = String(printed.stderr);
+      verifyE2("C75-E2 GW-11 `approve-plan --by <name> --proof <file>` is refused as a spelling and names the admitted flags",
+        printed.exitCode === BLOCK && text.includes("not one of the admitted shapes") && text.includes("takes no --proof") && text.includes("approve-plan --by <name>") && text.includes("--design-approval-request scratch/design-approval-request-<64 hex>.json") && notAWrite(text), text.slice(0, 400));
+    }
+    {
+      const winRoot = "D:\\proj\\app";
+      const doubled = 'node "D:\\\\proj\\\\plug\\\\scripts\\\\pipeline-state.mjs" inspect --root "D:\\\\proj\\\\app"';
+      const hit = devPlanShellRefusalHit(doubled, winRoot, { platform: "win32", devPlanGateVerdictFn: () => ({ verdict: "block", reason: 'Feature "f" lifecycle is "draft".\nFile: .pipeline-opaque-execution', lifecycleStatus: "draft" }) });
+      const text = String(hit?.helpHint ?? "");
+      verifyE2("C75-E2 GW-11 a doubled-backslash Windows path is refused as a spelling and names the single-quoted and forward-slash spellings",
+        hit?.verdict === "block" && hit.lane === "opaque-script-execution" && /not one of the admitted shapes/u.test(text) && text.includes("'D:\\dir\\file'") && text.includes("D:/dir/file") && notAWrite(text), JSON.stringify(hit)?.slice(0, 400));
+    }
+    {
+      // The ordinary refusal of a real write keeps its framing: a Pipeline script this table does not know is still reported as before.
+      const hit = devPlanShellRefusalHit(`node ${join(dir, "..", "outside-script.mjs")}`, dir);
+      verifyE2("C75-E2 GW-11 a script outside the project keeps the unchanged refusal (no spelling hint)", hit?.verdict === "block" && hit.helpHint === undefined, JSON.stringify(hit)?.slice(0, 300));
+    }
+  }
+}
+
+// ---- C75 V (greenfield 070_15, R-6 rest; AC-264 is the closest existing accepted criterion): the design lane admits the read-only forms the design course prints ----
+// #460: `module-slice-proposal.mjs --prd <PRD> --root <root>` was refused as an opaque script run between plan approval and `set-phase implementation`. The script writes nothing; the lane admits exactly
+// `--prd <repo-relative .md> [--root <this root>] [--max-serial-depth <1..16>] [--done <module ids>]`, each at most once, any order (the same closed-spec shape as the boundary check of C75 E2), in the draft AND in
+// the approved lifecycle. The boundary check is pinned in both lifecycles too. Every near miss keeps the full refusal, and the admitted forms show no refusal at all (no GUARD-DEVPLAN text, exit 0).
+for (const [lifecycle, state] of [["draft", UNAPPROVED_STATE], ["approved", APPROVED_STATE]]) {
+  const dir = freshDir(`c75v-${lifecycle}`);
+  writeManifest(dir, MANIFEST_BLOCKING);
+  writeState(dir, state);
+  mkdirSync(join(dir, "specs", "feature"), { recursive: true });
+  writeFileSync(join(dir, "specs", "feature", "prd.md"), "# prd\n");
+  const scriptsDir = fileURLToPath(new URL("../scripts/", import.meta.url));
+  const run = (script, args) => [process.execPath, join(scriptsDir, script), ...args].map((value) => JSON.stringify(value)).join(" ");
+  const prd = "specs/feature/prd.md";
+  const ready = { projectDir: dir, requireProjectOnboardingReadyFn: () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }) };
+  const printedBy = (command) => evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command } }, ready);
+  const label = (args) => args.join(" ").replaceAll(dir, "<root>");
+  const verifyV = (id, ok, detail) => {
+    if (checkFilter !== "" && !id.includes(checkFilter)) return;
+    if (ok) { pass++; console.log(`PASS  ${id}`); } else { failures.push(`${id}: ${detail}`); console.log(`FAIL  ${id}`); }
+  };
+  const admitted = (script, args, what) => {
+    const command = run(script, args);
+    const hit = devPlanShellRefusalHit(command, dir);
+    const printed = printedBy(command);
+    verifyV(`C75-V ${lifecycle} lifecycle admits ${what} (${label(args)})`, hit === null && printed.exitCode === ALLOW && !String(printed.stderr).includes("GUARD-DEVPLAN"), `${JSON.stringify(hit)?.slice(0, 200)} / exit ${printed.exitCode}: ${String(printed.stderr).slice(0, 160)}`);
+  };
+  const refused = (script, args, what) => {
+    const command = run(script, args);
+    const hit = devPlanShellRefusalHit(command, dir);
+    const printed = printedBy(command);
+    verifyV(`C75-V ${lifecycle} lifecycle still refuses ${what} (${label(args)})`, hit?.verdict === "block" && printed.exitCode === BLOCK && String(printed.stderr).includes("GUARD-DEVPLAN-SHELL"), `${JSON.stringify(hit)?.slice(0, 200)} / exit ${printed.exitCode}`);
+  };
+  for (const args of [["--prd", prd, "--root", dir], ["--root", dir, "--prd", prd], ["--prd", prd, "--root", dir, "--max-serial-depth", "4"], ["--prd", prd, "--max-serial-depth", "16", "--root", dir],
+    ["--prd", prd, "--done", "shell,m-core2"], ["--prd", prd, "--root", dir, "--max-serial-depth", "3", "--done", "core"], ["--prd", prd], ["--prd", prd, "--max-serial-depth", "2"]]) {
+    admitted("module-slice-proposal.mjs", args, "the read-only slice proposal");
+  }
+  for (const args of [["--prd", prd, "--root", join(dir, "foreign")], ["--prd", prd, "--root", "."], ["--prd", prd, "--root", "specs"], ["--prd", prd, "--root", `${dir}/`], ["--prd", join(dir, prd)], ["--prd", "../outside.md"],
+    ["--prd", "specs/../specs/feature/prd.md"], ["--prd", "specs/feature/prd.txt"], ["--prd", prd, "--prd", prd], ["--prd", prd, "--root", dir, "--root", dir], ["--prd", prd, "--out", "scratch/x.json"],
+    ["--prd", prd, "--write", "x"], ["--prd", prd, "--max-serial-depth", "17"], ["--prd", prd, "--max-serial-depth", "0"], ["--prd", prd, "--max-serial-depth", "4", "--max-serial-depth", "4"], ["--root", dir],
+    ["--prd", prd, "--root", dir, "extra"], ["--prd"], ["--prd", prd, "--root"], ["--prd", prd, "--done", ""], ["--prd", prd, "--done", "Upper"], ["--prd", prd, "--done", "a,,b"], ["--prd", prd, "--done", "a b"],
+    ["--prd", prd, "--done", "a", "--done", "b"], []]) {
+    refused("module-slice-proposal.mjs", args, "the slice proposal spelling");
+  }
+  // The boundary check admission of C75 E2 holds in this lifecycle too (a pin: it was proven for the draft phase only).
+  for (const args of [["--root", dir, "--preview-prd", prd], ["--preview-prd", prd, "--json"], ["--root", dir, "--json"]]) admitted("architecture-boundary-check.mjs", args, "the read-only boundary check");
+  for (const args of [["--root", dir, "--write-policy"], ["--root", dir, "--record-contract-bypass-baseline"], ["--root", join(dir, "foreign"), "--preview-prd", prd]]) refused("architecture-boundary-check.mjs", args, "the boundary check spelling");
+}
+
+// ---- C75 AE (greenfield 070_15 Claude report, PO tile 2026-12-03; AC-264 is the closest existing accepted criterion): no scaffold before the plan approval ----
+// A scaffold write (`touch app/...`, `echo x > app/...`, `cp scratch/x app/...`, `npm init -y`) in a draft lifecycle was refused with a text that did not say why or what comes next. The refusal stays; it now
+// says plainly that no product file or directory is created before the plan approval, that the vertical-slice Goldfish builds the scaffold once the plan is approved, and names the approval step as
+// the next action. (A bare `mkdir` is not classified as a write by the shared shell-write extraction, lib/protected-test-paths-core.mjs WRITE_EXECUTABLES, which is outside this change.)
+{
+  const dir = freshDir("c75ae-draft");
+  writeManifest(dir, MANIFEST_BLOCKING);
+  writeState(dir, UNAPPROVED_STATE);
+  const ready = { projectDir: dir, requireProjectOnboardingReadyFn: () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }) };
+  const verifyAE = (id, ok, detail) => {
+    if (checkFilter !== "" && !id.includes(checkFilter)) return;
+    if (ok) { pass++; console.log(`PASS  ${id}`); } else { failures.push(`${id}: ${detail}`); console.log(`FAIL  ${id}`); }
+  };
+  for (const command of ["touch app/index.js", "echo x > app/core/main.js", "cp scratch/a.js src/a.js", "npm init -y"]) {
+    const printed = evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command } }, ready);
+    const text = String(printed.stderr);
+    verifyAE(`C75-AE draft lifecycle still refuses \`${command}\``, printed.exitCode === BLOCK && text.includes("GUARD-DEVPLAN-SHELL") && text.includes("lifecycle is \"draft\""), `exit ${printed.exitCode}: ${text.slice(0, 300)}`);
+    verifyAE(`C75-AE the draft refusal of \`${command}\` says no product file or directory is created before the plan approval`, /no product files or directories are created before the plan approval/iu.test(text), text.slice(0, 600));
+    verifyAE(`C75-AE the draft refusal of \`${command}\` says the vertical-slice Goldfish builds the scaffold once the plan is approved`, /vertical-slice Goldfish builds the scaffold/u.test(text), text.slice(0, 600));
+    verifyAE(`C75-AE the draft refusal of \`${command}\` names the approval step as the next action`, /Next action:[^\n]*approve-plan/u.test(text), text.slice(0, 600));
+  }
+  // A scratch/ write in the same lifecycle stays admitted: the refusal is about product paths only.
+  const scratch = evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command: "touch scratch/probe.txt" } }, ready);
+  verifyAE("C75-AE draft lifecycle still admits `touch scratch/probe.txt`", scratch.exitCode === ALLOW, `exit ${scratch.exitCode}: ${String(scratch.stderr).slice(0, 200)}`);
+}
+
+// ---- C75 AO (greenfield 070_15 Claude report, PO tile 2026-12-03 evening, follow-up of AE; AC-264 is the closest existing accepted criterion): a bare `mkdir` of a product directory is a write ----
+// `mkdir app/...` was not classified as a write by the shared shell-write extraction, so it slipped through before the plan approval (the Windows run met this lane seven times). Now `mkdir` (with -p, -m MODE) names its
+// directories as write targets: refused in a draft lifecycle with AE's approval route, admitted for scratch/, .claude/ and specs/ (the exempt prefixes) and for every directory once the plan is approved.
+for (const lifecycle of ["draft", "implementation"]) {
+  const dir = freshDir(`c75ao-${lifecycle}`);
+  writeManifest(dir, MANIFEST_BLOCKING);
+  if (lifecycle === "draft") writeState(dir, UNAPPROVED_STATE);
+  else { // the DP06b fixture: an approved design in the implementation phase with its bound design approval
+    writeAuthorityDocs(dir);
+    writeState(dir, v2AuthorityState({ repositoryFingerprint: "7".repeat(64) }));
+    writeAdvisorTransaction(dir);
+  }
+  const ready = { projectDir: dir, requireProjectOnboardingReadyFn: () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }) };
+  const printedBy = (command, tool_name = "Bash") => evaluateLifecycleReadyGuard({ tool_name, tool_input: { command } }, ready);
+  const verifyAO = (id, ok, detail) => {
+    if (checkFilter !== "" && !id.includes(checkFilter)) return;
+    if (ok) { pass++; console.log(`PASS  ${id}`); } else { failures.push(`${id}: ${detail}`); console.log(`FAIL  ${id}`); }
+  };
+  const productMkdirs = [["mkdir app", "app"], ["mkdir -p src/app", "src/app"], ["mkdir -m 755 app", "app"], ["mkdir -p -m 755 src/app", "src/app"], ["mkdir --mode=755 app", "app"], ["mkdir -p app/core app/ui", "app/core"]];
+  for (const [command, target] of productMkdirs) {
+    const printed = printedBy(command);
+    const text = String(printed.stderr);
+    const hit = devPlanShellRefusalHit(command, dir);
+    if (lifecycle === "draft") {
+      verifyAO(`C75-AO draft lifecycle refuses \`${command}\` with the approval route`, printed.exitCode === BLOCK && text.includes("GUARD-DEVPLAN-SHELL") && text.includes("lifecycle is \"draft\"")
+        && /no product files or directories are created before the plan approval/iu.test(text) && /vertical-slice Goldfish builds the scaffold/u.test(text) && /Next action:[^\n]*approve-plan/u.test(text), `exit ${printed.exitCode}: ${text.slice(0, 400)}`);
+      verifyAO(`C75-AO draft lifecycle refusal of \`${command}\` names the directory \`${target}\`, never the mode value`, hit?.verdict === "block" && hit.candidate === target, JSON.stringify(hit)?.slice(0, 300));
+    } else {
+      verifyAO(`C75-AO implementation lifecycle (plan approved, phase set) admits \`${command}\``, printed.exitCode === ALLOW && !text.includes("GUARD-DEVPLAN"), `exit ${printed.exitCode}: ${text.slice(0, 300)}`);
+    }
+  }
+  // The admitted exceptions, in both lifecycles: the always-safe scratch/ and worktree directories, the exempt prefixes, an absolute spelling inside the root, and a chain the grammar admits.
+  for (const command of ["mkdir scratch", "mkdir -p scratch", "mkdir -p scratch/x", "mkdir -m 755 scratch/x", "mkdir -p -m 755 scratch/x/y", "mkdir -p .claude/worktrees/x", "mkdir -p specs/x", "mkdir -p docs/x", `mkdir -p ${dir}/scratch/x`,
+    "mkdir -p scratch/x && ls -la scratch/x"]) {
+    const printed = printedBy(command);
+    verifyAO(`C75-AO ${lifecycle} lifecycle still admits \`${command.replaceAll(dir, "<root>")}\``, printed.exitCode === ALLOW && !String(printed.stderr).includes("GUARD-DEVPLAN"), `exit ${printed.exitCode}: ${String(printed.stderr).slice(0, 300)}`);
+  }
+  // PowerShell: the New-Item directory form was and stays a product write (the classifier names the cmdlet and its path).
+  for (const command of ["New-Item -ItemType Directory -Path app", "New-Item -Path src/app -ItemType Directory -Force"]) {
+    const hit = devPlanShellRefusalHit(command, dir, {}, "PowerShell");
+    if (lifecycle === "draft") {
+      verifyAO(`C75-AO draft lifecycle refuses the PowerShell form \`${command}\``, hit?.verdict === "block" && /lifecycle is "draft"/u.test(String(hit.reason)), JSON.stringify(hit)?.slice(0, 300));
+    } else {
+      verifyAO(`C75-AO implementation lifecycle admits the PowerShell form \`${command}\``, hit === null || hit?.verdict !== "block", JSON.stringify(hit)?.slice(0, 300));
+    }
+  }
 }
 
 // ---- C71-G (ADR-0119 addendum 2026-11-29, AC-264): the admitted `node scratch/<name>.mjs` is read before it runs and refused when it writes outside scratch/ ----

@@ -1,0 +1,460 @@
+diff --git a/plugins/pipeline-core/lib/held-git-author.test.mjs b/plugins/pipeline-core/lib/held-git-author.test.mjs
+index d674d67e2141567462bb8b45a00c00f6a4c16446..7060f91bdb278d78fb84454534c9802d0d21244b 100644
+--- a/plugins/pipeline-core/lib/held-git-author.test.mjs
++++ b/plugins/pipeline-core/lib/held-git-author.test.mjs
+@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
+ 
+ import { applyHeldGitAuthor } from "./held-git-author.mjs";
+ import { resolveInitialAnswersState } from "./onboarding-initial-answers-state.mjs";
+-import { PROJECT_ONBOARDING_INITIAL_ANSWERS_RECEIPT_SCHEMA } from "./project-onboarding-v3-author-identity.mjs";
++import { PROJECT_ONBOARDING_INITIAL_ANSWERS_RECEIPT_SCHEMA, proposedGitAuthor, withAuthorPrefill } from "./project-onboarding-v3-author-identity.mjs";
+ 
+ function withRepository(run) {
+   const root = realpathSync(mkdtempSync(join(tmpdir(), "held-author-")));
+@@ -60,3 +60,30 @@ test("nothing is invented when no answer is held, and a failing Git never stops
+   assert.equal(local(root, "user.name"), "");
+   assert.deepEqual(applyHeldGitAuthor(root, { spawn: () => { throw new Error("no git"); } }), { status: "unavailable" });
+ }));
++
++// C75 R-14: the author question is prefilled from `git config` (local first, then global) and is still confirmed by the human; nothing is written.
++test("R-14: the author question carries the configured name and mail as reviewed defaults that need the human's confirmation, and writes nothing", () => withRepository((root) => {
++  const globalFile = join(root, "global-gitconfig");
++  writeFileSync(globalFile, "[user]\n\tname = Global Name\n\temail = global@example.invalid\n");
++  execFileSync("git", ["config", "--local", "user.name", "Local Name"], { cwd: root });
++  const fs = { environment: {}, spawnSync: (cmd, args, options) => spawnSync(cmd, args, { ...options, env: { ...process.env, GIT_CONFIG_GLOBAL: globalFile, GIT_CONFIG_NOSYSTEM: "1" } }) };
++  assert.deepEqual(proposedGitAuthor(root, fs), { name: { value: "Local Name", source: "git-config-local" }, email: { value: "global@example.invalid", source: "git-config-global" } });
++  const action = { kind: "collect-input", inputs: [{ name: "gitAuthorName" }, { name: "gitAuthorEmail" }], mutation: false, requiresConfirmation: false };
++  const asked = withAuthorPrefill(action, root, fs);
++  assert.deepEqual(asked.inputs, action.inputs, "both fields are still asked");
++  assert.deepEqual(asked.reviewedDefaults.gitAuthorName, { value: "Local Name", source: "git-config-local", requiresConfirmation: true });
++  assert.deepEqual(asked.reviewedDefaults.gitAuthorEmail, { value: "global@example.invalid", source: "git-config-global", requiresConfirmation: true });
++  assert.match(asked.guidance ?? "", /confirm/u);
++  assert.equal(asked.mutation, false);
++  assert.equal(local(root, "user.email"), "", "the proposed value is not written to the repository");
++  // Another reviewed default of the action stays; an action that does not ask for the author, or a config that holds nothing, is returned as it is.
++  const withLanguage = withAuthorPrefill({ ...action, reviewedDefaults: { language: { value: "de" } } }, root, fs);
++  assert.equal(withLanguage.reviewedDefaults.language.value, "de");
++  const other = { kind: "collect-input", inputs: [{ name: "goal" }] };
++  assert.equal(withAuthorPrefill(other, root, fs), other);
++  const empty = { environment: {}, spawnSync: () => ({ status: 1, stdout: "" }) };
++  assert.equal(withAuthorPrefill(action, root, empty), action);
++  // A value that is not a single plain line is never proposed.
++  const odd = { environment: {}, spawnSync: () => ({ status: 0, stdout: `${"x".repeat(400)}\n` }) };
++  assert.deepEqual(proposedGitAuthor(root, odd), { name: null, email: null });
++}));
+diff --git a/plugins/pipeline-core/lib/onboarding-consent-scope.mjs b/plugins/pipeline-core/lib/onboarding-consent-scope.mjs
+index 9642f0d14a184142c31207a03cac2a0f387a8c54..1734ce82adc9ff3969ac48651d9c6bfed4cd4633 100644
+--- a/plugins/pipeline-core/lib/onboarding-consent-scope.mjs
++++ b/plugins/pipeline-core/lib/onboarding-consent-scope.mjs
+@@ -54,8 +54,8 @@ export const ONBOARDING_CONSENT_COVERED_STEPS = Object.freeze([
+   }),
+   Object.freeze({
+     id: "hooks",
+-    en: "activate and refresh git hooks and the runner's own refresh step",
+-    de: "Git-Hooks aktivieren und aktualisieren, dazu den Refresh-Schritt des Runners",
++    en: "refresh git hooks and the runner's own refresh step",
++    de: "Git-Hooks aktualisieren, dazu den Refresh-Schritt des Runners",
+     routes: Object.freeze([
+       { script: "clone-hook-readiness.mjs", verbs: null },
+       { script: "refresh-mandatory-hooks.mjs", verbs: null },
+@@ -86,13 +86,13 @@ export const ONBOARDING_CONSENT_COVERED_STEPS = Object.freeze([
+   }),
+   Object.freeze({
+     id: "onboarding-commits",
+-    en: "make onboarding commits",
+-    de: "Onboarding-Commits anlegen",
++    en: "onboarding commits",
++    de: "Onboarding-Commits",
+     routes: Object.freeze([]),
+   }),
+   Object.freeze({
+     id: "intake-kickoff",
+-    en: "write intake and kickoff artifacts",
++    en: "intake and kickoff",
+     de: "Intake- und Kickoff-Artefakte schreiben",
+     routes: Object.freeze([
+       {
+@@ -114,8 +114,8 @@ export const ONBOARDING_CONSENT_COVERED_STEPS = Object.freeze([
+   }),
+   Object.freeze({
+     id: "design-review",
+-    en: "run design review, readiness and advisor rounds, recording receipts",
+-    de: "die Design-Review-, Readiness- und Advisor-Runden durchführen und Belege festhalten",
++    en: "design review, readiness and advisor rounds with receipts",
++    de: "die Design-Review-, Readiness- und Advisor-Runden mit Belegen durchführen",
+     routes: Object.freeze([
+       { script: "design-review-receipt.mjs", verbs: null },
+       { script: "design-course-session.mjs", verbs: null },
+@@ -130,7 +130,7 @@ export const ONBOARDING_CONSENT_COVERED_STEPS = Object.freeze([
+   Object.freeze({
+     id: "prepare-seal",
+     en: "prepare the seal plan (prepare-seal)",
+-    de: "Siegelplan vorbereiten (prepare-seal)",
++    de: "Siegel vorbereiten (prepare-seal)",
+     routes: Object.freeze([{ script: STATE, verbs: ["prepare-seal"] }]),
+   }),
+   Object.freeze({
+@@ -139,6 +139,17 @@ export const ONBOARDING_CONSENT_COVERED_STEPS = Object.freeze([
+     de: "das Design zu Ihrer Freigabe vorlegen (present-plan)",
+     routes: Object.freeze([{ script: STATE, verbs: ["present-plan"] }]),
+   }),
++  // C75 T-C9 (PO tile): a Codex dispatch cost about 4 to 8 escalations; the prepare step and the host-commit wait are covered. Only the Goldfish
++  // `prepare` is a route (the Critic round's prepare/close and every approval keep their own gate).
++  Object.freeze({
++    id: "dispatch-prepare",
++    en: "prepare a Goldfish dispatch, wait for its host commit",
++    de: "Goldfish-Dispatch vorbereiten, auf dessen Host-Commit warten",
++    routes: Object.freeze([
++      { script: "prepare-dispatch.mjs", verbs: ["goldfish"] },
++      { script: "wait-host-commit.mjs", verbs: null },
++    ]),
++  }),
+ ]);
+ 
+ export const ONBOARDING_CONSENT_NOT_COVERED = Object.freeze([
+@@ -153,8 +164,8 @@ export const ONBOARDING_CONSENT_NOT_COVERED = Object.freeze([
+ // its own paragraph, and the exclusions as a closing bullet list. The scope itself is unchanged (ADR-0092, ADR-0103).
+ const bulletList = (entries) => entries.map((entry) => `- ${entry}`).join("\n");
+ const QUESTION_FRAME = Object.freeze({
+-  en: (covered, advisor, excluded) => `Should this project use Agent Pipeline, a structured, verifiable delivery workflow?\n\nIf you say yes, I do these steps without asking again:\n${covered}\n\nYour yes also lets ${advisor}.\n\nYour yes does not cover (your decisions):\n${excluded}`,
+-  de: (covered, advisor, excluded) => `Soll dieses Projekt Agent Pipeline nutzen, einen strukturierten, nachprüfbaren Lieferablauf?\n\nWenn Sie ja sagen, führe ich diese Schritte aus, ohne erneut zu fragen:\n${covered}\n\nIhr Ja erlaubt außerdem ${advisor}.\n\nIhr Ja deckt nicht ab (Ihre Entscheidungen):\n${excluded}`,
++  en: (covered, advisor, excluded) => `Should this project use Agent Pipeline, a structured, verifiable delivery workflow?\n\nIf yes, I do these steps without asking again:\n${covered}\n\nYour yes lets ${advisor}.\n\nYour yes does not cover (your decisions):\n${excluded}`,
++  de: (covered, advisor, excluded) => `Soll dieses Projekt Agent Pipeline nutzen, einen strukturierten, nachprüfbaren Lieferablauf?\n\nBei Ja führe ich diese Schritte aus, ohne erneut zu fragen:\n${covered}\n\nIhr Ja erlaubt ${advisor}.\n\nIhr Ja deckt nicht ab (Ihre Entscheidungen):\n${excluded}`,
+ });
+ 
+ /** One covered step as a bullet; a step with `bullets` gets a lead line, one sub-bullet per item and a closing sub-bullet. */
+diff --git a/plugins/pipeline-core/lib/onboarding-consent-scope.test.mjs b/plugins/pipeline-core/lib/onboarding-consent-scope.test.mjs
+index c6ccb026847b9804b4fc026ce66aacda7b4110aa..d76a420669412b93c046daa82ce846705589bf74 100644
+--- a/plugins/pipeline-core/lib/onboarding-consent-scope.test.mjs
++++ b/plugins/pipeline-core/lib/onboarding-consent-scope.test.mjs
+@@ -5,8 +5,9 @@
+ // same data and need no change when the words change.
+ import test from "node:test";
+ import assert from "node:assert/strict";
++import { readFileSync } from "node:fs";
+ 
+-import { ONBOARDING_CONSENT_QUESTION_SCHEMA, onboardingConsentQuestion } from "./onboarding-consent-scope.mjs";
++import { ONBOARDING_CONSENT_QUESTION_SCHEMA, coveringStepForArgv, onboardingConsentEscalationJustification, onboardingConsentQuestion } from "./onboarding-consent-scope.mjs";
+ 
+ // Facts of the question text as measured BEFORE the shortening (en 1543, de 1740 characters): purpose, the question itself, no re-asking,
+ // install (seed, runtime initialization, readbacks, Windows rights), hooks (git hooks + the runner's own refresh), the seven tools with their
+@@ -24,6 +25,7 @@ const REQUIRED_FACTS = Object.freeze({
+     "onboarding commits", "intake and kickoff", "unsealed draft", "bootstrap-bind-plan", "bootstrap-bind-apply",
+     "design review, readiness and advisor rounds", "receipts", "set-feature", "submit-plan", "prepare-seal", "present-plan", "your approval",
+     "same-runner Advisor", "scoped repository material", "concrete consultation", "part of using the Pipeline", "not asked separately",
++    "prepare a Goldfish dispatch", "wait for its host commit",
+     "does not cover", "decisions", "any push", "any release", "any human-guard override",
+   ],
+   de: [
+@@ -35,6 +37,7 @@ const REQUIRED_FACTS = Object.freeze({
+     "Onboarding-Commits", "Intake- und Kickoff-Artefakte", "unversiegelten Entwurf", "bootstrap-bind-plan", "bootstrap-bind-apply",
+     "Design-Review-, Readiness- und Advisor-Runden", "Belege", "set-feature", "submit-plan", "prepare-seal", "present-plan", "Freigabe",
+     "Advisor der Pipeline (derselbe Runner)", "Repository-Inhalte", "konkrete Beratung", "Nutzung der Pipeline", "gesondert gefragt",
++    "Goldfish-Dispatch vorbereiten", "auf dessen Host-Commit warten",
+     "deckt nicht ab", "Entscheidungen", "jeder Push", "jedes Release", "jede menschliche Guard-Freigabe (Override)",
+   ],
+ });
+@@ -44,7 +47,7 @@ const LENGTH_CAPS = Object.freeze({ en: 1300, de: 1500 });
+ 
+ // The record shape is unchanged: the ids a recorded yes carries (scope) and the exclusions (notCovered), byte for byte as before.
+ const SCOPE_IDS = Object.freeze([
+-  "install", "advisor-export", "hooks", "toolchain", "onboarding-commits", "intake-kickoff", "bind-draft", "design-review", "submit-plan", "prepare-seal", "present-plan",
++  "install", "advisor-export", "hooks", "toolchain", "onboarding-commits", "intake-kickoff", "bind-draft", "design-review", "submit-plan", "prepare-seal", "present-plan", "dispatch-prepare",
+ ]);
+ const NOT_COVERED_IDS = Object.freeze(["design-approval", "push", "release", "guard-override"]);
+ 
+@@ -80,3 +83,23 @@ test("C30K-K28: the record shape is unchanged: the same scope ids and exclusion
+     assert.deepEqual(Object.keys(question.textByLanguage), ["en", "de"]);
+   }
+ });
++
++// C75 T-C9 (PO tile): the covered steps include the Goldfish `prepare` and the host-commit wait (about 4 to 8 Codex escalations per dispatch);
++// the escalation justification names the consent record; the design approval, push, release and every override keep their gate.
++test("C75-T-C9: the consent covers the dispatch prepare and the host-commit wait, with a justification that names the record, and never a gated action", () => {
++  const prepare = coveringStepForArgv(["/x/scripts/prepare-dispatch.mjs", "goldfish", "--root", "/p"]);
++  const wait = coveringStepForArgv(["/x/scripts/wait-host-commit.mjs", "--root", "/p"]);
++  assert.equal(prepare?.id, "dispatch-prepare");
++  assert.equal(wait?.id, "dispatch-prepare");
++  const line = onboardingConsentEscalationJustification(".claude/.pipeline-install-consent-s.json", prepare);
++  assert.match(line, /\.pipeline-install-consent-s\.json/u);
++  assert.match(line, /Goldfish dispatch/u);
++  assert.match(line, /before the design approval/u);
++  for (const gated of [["pipeline-state.mjs", "approve-push"], ["pipeline-state.mjs", "approve-plan"], ["push-prepare.mjs", "--by"],
++    ["guard-human-override.mjs", "plan"], ["finish-feature.mjs", "--one-shot"], ["prepare-dispatch.mjs", "critic-round"]]) {
++    assert.equal(coveringStepForArgv(gated), null, gated.join(" "));
++  }
++  // GW-4: the registry-lock-create-failed message names the Codex repair (its own behavioural test lives in a file outside this slice).
++  const registry = readFileSync(new URL("./session-authority-registry-part-1.mjs", import.meta.url), "utf8");
++  assert.match(registry, /registry-lock-create-failed[^`]*rerun the same command escalated, which the onboarding consent covers/u);
++});
+diff --git a/plugins/pipeline-core/lib/project-onboarding-v3-author-identity.mjs b/plugins/pipeline-core/lib/project-onboarding-v3-author-identity.mjs
+index 76a8f0482a0274c1b336dc36a5d7f878648a3852..b8feafdfdf5dd0f1d4df2a574e0fc3198539bd7c 100644
+--- a/plugins/pipeline-core/lib/project-onboarding-v3-author-identity.mjs
++++ b/plugins/pipeline-core/lib/project-onboarding-v3-author-identity.mjs
+@@ -146,6 +146,43 @@ export function gitIdentityProvenance(root, fs) {
+   return result;
+ }
+ 
++/**
++ * C75 R-14: the name and mail `git config` already holds (repository-local first, then global), each with its source, or null.
++ * Read-only: nothing is written, and a proposed value is only ever shown to the human to confirm or correct.
++ */
++export function proposedGitAuthor(root, fs) {
++  const find = (key) => {
++    for (const scope of ["local", "global"]) {
++      try {
++        const probe = fs.spawnSync("git", ["config", `--${scope}`, "--get", key], { cwd: root, encoding: "utf8" });
++        const value = String(probe?.stdout ?? "").trim();
++        if (probe?.status === 0 && validAuthorValue(value)) return { value, source: `git-config-${scope}` };
++      } catch { /* an unreadable scope proposes nothing */ }
++    }
++    return null;
++  };
++  return { name: find("user.name"), email: find("user.email") };
++}
++
++/**
++ * The author question (a `collect-input` asking for gitAuthorName/gitAuthorEmail) with the configured values as reviewed defaults
++ * that still need the human's confirmation. Any other action, or a config that holds nothing, is returned as it is.
++ */
++export function withAuthorPrefill(action, root, fs) {
++  if (!Array.isArray(action?.inputs) || !action.inputs.some((input) => input?.name === "gitAuthorName")) return action;
++  const proposed = proposedGitAuthor(root, fs);
++  const defaults = {
++    ...(proposed.name === null ? {} : { gitAuthorName: { ...proposed.name, requiresConfirmation: true } }),
++    ...(proposed.email === null ? {} : { gitAuthorEmail: { ...proposed.email, requiresConfirmation: true } }),
++  };
++  if (Object.keys(defaults).length === 0) return action;
++  return {
++    ...action,
++    reviewedDefaults: { ...(action.reviewedDefaults ?? {}), ...defaults },
++    guidance: `${action.guidance === undefined ? "" : `${action.guidance}; `}git config already holds ${Object.keys(defaults).join(" and ")} (see reviewedDefaults): show them as proposals and use them only after the human confirms or corrects them`,
++  };
++}
++
+ export function initialAnswersReceipt(root, fs, repositoryCapability = "local") {
+   try {
+     const path = resolveInitialAnswersState(root, repositoryCapability).receipt;
+diff --git a/plugins/pipeline-core/lib/project-onboarding-v3-c34-5.mjs b/plugins/pipeline-core/lib/project-onboarding-v3-c34-5.mjs
+index 33a6c87b0ec46cb5f85dc7bda42690cd2ffeb05a..0efc7432fe8bb31eac0c25cc97d3c93648ae30de 100644
+--- a/plugins/pipeline-core/lib/project-onboarding-v3-c34-5.mjs
++++ b/plugins/pipeline-core/lib/project-onboarding-v3-c34-5.mjs
+@@ -5,7 +5,7 @@ import { inspectArchitectureDesign, isArchitectureDesignReopenCode } from "./arc
+ import { homedir } from "node:os";
+ import { dirname, join } from "node:path";
+ import { classifyOnboardingContinuity, readOnboardingIntakeCheckpoint, readOnboardingIntakeMaterialInput } from "./onboarding-continuity.mjs";
+-import { AUTHOR_IDENTITY_FIELD_MAX_BYTES, gitIdentityProvenance, initialAnswersReceipt, unresolvedAuthorIdentityKeys } from "./project-onboarding-v3-author-identity.mjs";
++import { AUTHOR_IDENTITY_FIELD_MAX_BYTES, gitIdentityProvenance, initialAnswersReceipt, unresolvedAuthorIdentityKeys, withAuthorPrefill } from "./project-onboarding-v3-author-identity.mjs";
+ import { checkVerifyContractConfigured } from "./push-gate-satisfiability-core.mjs";
+ import { readMachinePlane } from "./machine-plane.mjs";
+ import { hardenWindowsPrivateDirectory } from "./windows-private-state.mjs";
+@@ -290,8 +290,8 @@ export function firstRestartIntakeBoundary(observed, fs) {
+       const firstAnswers = initialAnswersReceipt(observed.root, fs, observed.repository.mode);
+       action = observed.repository.mode === "host-managed" && firstAnswers === null
+         ? hostManagedFirstAnswersAction(observed.root, observed.runner, observed.repository, fs)
+-        : intakeConsentAction(observed.root, observed.runner, checkpoint,
+-          unresolvedAuthorIdentityKeys(observed.root, observed.repository.mode !== "local", fs), firstAnswers?.language ?? null);
++        : withAuthorPrefill(intakeConsentAction(observed.root, observed.runner, checkpoint,
++          unresolvedAuthorIdentityKeys(observed.root, observed.repository.mode !== "local", fs), firstAnswers?.language ?? null), observed.root, fs);
+     } else if (checkpoint.status !== "present") throw new Error("intake checkpoint observation unavailable");
+     else if (checkpoint.value.materialInput.length === 0) action = intakeCaptureAction(observed.root, observed.runner);
+     if (action) {
+diff --git a/plugins/pipeline-core/lib/project-onboarding-v3-c34-6.mjs b/plugins/pipeline-core/lib/project-onboarding-v3-c34-6.mjs
+index bfcbf52b80353954b5b16692020363083227cf6a..18d78889ac4d7cd00dde1863b393b12760e0f864 100644
+--- a/plugins/pipeline-core/lib/project-onboarding-v3-c34-6.mjs
++++ b/plugins/pipeline-core/lib/project-onboarding-v3-c34-6.mjs
+@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
+ import { appServerNextAction } from "./codex-onboarding-app-server.mjs";
+ import { isSuccessfulSpawn } from "./successful-spawn.mjs";
+ import { classifyOnboardingContinuity, explainContinuityUnavailable, INTAKE_CONSENT_APPLY_SCHEMA, observeBootstrapBindAcknowledgement, planOnboardingIntakeSpecMarker, observeOnboardingBootstrapAcknowledgementSignature, readOnboardingIntakeCheckpoint, observeOnboardingEnrollmentHistory } from "./onboarding-continuity.mjs";
+-import { initialAnswersReceipt, unresolvedAuthorIdentityKeys } from "./project-onboarding-v3-author-identity.mjs";
++import { initialAnswersReceipt, unresolvedAuthorIdentityKeys, withAuthorPrefill } from "./project-onboarding-v3-author-identity.mjs";
+ import { inspectConfirmedIntakeLanguageProjection } from "./onboarding-later-language.mjs";
+ import { inspectRunnerProfileMigrationV3 } from "./runner-profile-migration-v3.mjs";
+ import { loadManifest } from "./manifest.mjs";
+@@ -205,7 +205,7 @@ function readyLifecycleResult({ root, runner, intent, repository, runtime, conti
+       return lifecycleResult({
+         status: "intake-required",
+         root, runner, intent, repository, runtime, continuity, appServer,
+-        nextAction: intakeConsentAction(root, runner, checkpoint, missingAuthorIdentity, firstAnswers?.language ?? null),
++        nextAction: withAuthorPrefill(intakeConsentAction(root, runner, checkpoint, missingAuthorIdentity, firstAnswers?.language ?? null), root, fs),
+         diagnostics: [lifecycleDiagnostic(
+           "$.continuity",
+           "intake_required",
+@@ -786,7 +786,7 @@ export function applyProjectOnboardingV3(plan, { rootDir = plan?.root ?? process
+     const missingAttributeLines = state.hostManaged ? [] : missingProjectAttributeLines(readProjectAttributesText(root, fs));
+     const projectAttributesGap = missingAttributeLines.length > 0 ? { projectAttributesGapAction: collectProjectAttributesGapAction(missingAttributeLines) } : {};
+     if (missingIdentity.length > 0) {
+-      return { schema: PLAN_SCHEMA, status: "applied", root, changes: plan.changes, git: gitResult, authority, runnerPermissions, prePushHookInstall, preCommitHookInstall, commitMsgHookInstall, governanceEnrollment, nextAction: collectAuthorIdentityAction(missingIdentity), diagnostics: [], ...projectIgnoreGap, ...projectAttributesGap };
++      return { schema: PLAN_SCHEMA, status: "applied", root, changes: plan.changes, git: gitResult, authority, runnerPermissions, prePushHookInstall, preCommitHookInstall, commitMsgHookInstall, governanceEnrollment, nextAction: withAuthorPrefill(collectAuthorIdentityAction(missingIdentity), root, fs), diagnostics: [], ...projectIgnoreGap, ...projectAttributesGap };
+     }
+     return { schema: PLAN_SCHEMA, status: "applied", root, changes: plan.changes, git: gitResult, authority, runnerPermissions, prePushHookInstall, preCommitHookInstall, commitMsgHookInstall, governanceEnrollment, diagnostics: [], ...projectIgnoreGap, ...projectAttributesGap };
+   } catch (error) {
+diff --git a/plugins/pipeline-core/lib/project-onboarding-v3-c34-7.mjs b/plugins/pipeline-core/lib/project-onboarding-v3-c34-7.mjs
+index 68602a00974dc73dccecca2d4eebb6cc3c543e2b..09986a631039c104f35b403e8fdb4ed3c1756d9a 100644
+--- a/plugins/pipeline-core/lib/project-onboarding-v3-c34-7.mjs
++++ b/plugins/pipeline-core/lib/project-onboarding-v3-c34-7.mjs
+@@ -4,7 +4,7 @@
+ import { randomBytes } from "node:crypto";
+ import { basename, dirname, join, resolve } from "node:path";
+ import { classifyOnboardingContinuity, planOnboardingSessionCleanupPrivatization } from "./onboarding-continuity.mjs";
+-import { unresolvedAuthorIdentityKeys } from "./project-onboarding-v3-author-identity.mjs";
++import { unresolvedAuthorIdentityKeys, withAuthorPrefill } from "./project-onboarding-v3-author-identity.mjs";
+ import { inspectRunnerProfileMigrationV3, planRunnerProfileMigrationV3 } from "./runner-profile-migration-v3.mjs";
+ import { loadManifest } from "./manifest.mjs";
+ import { readCurrentRuntimeReadback, readRestartBarrier, requiresNativeRuntimeReadback, runtimeRestartBindingCurrent } from "./codex-onboarding-runtime.mjs";
+@@ -857,7 +857,7 @@ export function withPendingAuthorIdentityAsk(observed, fs) {
+   // not this envelope's `pipeline.project-onboarding.v4` status -- left as-is
+   // rather than rebuilt for this embedding, since it is still an accurate,
+   // self-contained description of what fulfilling the ask itself resolves to.
+-  return { ...observed, authorIdentityAction: collectAuthorIdentityAction(missing) };
++  return { ...observed, authorIdentityAction: withAuthorPrefill(collectAuthorIdentityAction(missing), observed.root, fs) };
+ }
+ 
+ export const ENROLLMENT_GIT_CREATION_SCHEMA='pipeline.enrollment-git-creation.v1';
+diff --git a/plugins/pipeline-core/lib/session-authority-registry-part-1.mjs b/plugins/pipeline-core/lib/session-authority-registry-part-1.mjs
+index e411152d5753ab8f82a996e21c2f1f9eb1fff94d..10b4a5ed75008fa628f4b7b13158bddb8e39a7e2 100644
+--- a/plugins/pipeline-core/lib/session-authority-registry-part-1.mjs
++++ b/plugins/pipeline-core/lib/session-authority-registry-part-1.mjs
+@@ -473,7 +473,7 @@ export function acquireRegistryLock(repo,lockSchema,heldReason){
+     catch(error){
+       discardHelperTemps(repo,LOCK_PATH,bytes);
+       // C74 W2-A: a create error that is not an existing lock (read-only or sandboxed file system) is not a held lock: name the real cause.
+-      if(!isWin()&&error?.code!=='EEXIST')fail('SDC-AUTHORITY-UNAVAILABLE',`registry-lock-create-failed: ${String(error?.code??'unknown').replace(/[^A-Z0-9_]/g,'?').slice(0,20)} (no lock is held; the file system refused creating the registry lock, so waiting or healing does not help: check that the repository's .git directory is writable)`);
++      if(!isWin()&&error?.code!=='EEXIST')fail('SDC-AUTHORITY-UNAVAILABLE',`registry-lock-create-failed: ${String(error?.code??'unknown').replace(/[^A-Z0-9_]/g,'?').slice(0,20)} (no lock is held; the file system refused creating the registry lock, so waiting or healing does not help: check that the repository's .git directory is writable; in a sandboxed Codex run rerun the same command escalated, which the onboarding consent covers)`);
+       if(retired>=2||races>=64)fail('SDC-LOCK-HELD',heldReason);
+       const observed=observeLock(repo),waitedMs=Date.now()-started;
+       if(observed.status==='absent'){races+=1;continue;}
+diff --git a/plugins/pipeline-core/scripts/model-role-bootstrap.mjs b/plugins/pipeline-core/scripts/model-role-bootstrap.mjs
+index cfa2b0863453a2f874e07c7fe8ce9776458a9a2a..f37c9a801be550261f4333c2381342b56b531824 100644
+--- a/plugins/pipeline-core/scripts/model-role-bootstrap.mjs
++++ b/plugins/pipeline-core/scripts/model-role-bootstrap.mjs
+@@ -6,7 +6,8 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
+ import { isAbsolute, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { createInterface } from "node:readline/promises";
+-import { stdin, stdout } from "node:process";
++import { stdout } from "node:process";
++import { isatty } from "node:tty";
+ import { readModelRoleApprovedPolicy } from "../lib/model-role-approved-policy.mjs";
+ import { resolveModelRoleHostSessionIdentity } from "../lib/model-role-host-identity.mjs";
+ import { collectModelRoleHostObservations } from "../lib/model-role-host-observations.mjs";
+@@ -27,10 +28,25 @@ const AGY_HOOK_WINDOW_MS = 30 * 60 * 1000;
+ const fail = (code) => ({ ok: false, code, status: "unavailable" });
+ // C73 S5b: a repository whose first commit does not exist yet is not "git is missing"; it needs its own sentence.
+ const NO_COMMIT_CODE = "MODEL-ROLE-BOOTSTRAP-NO-COMMIT-YET";
+-const NO_COMMIT_NOTICE = "This repository has no commit yet: run this again after the first commit; nothing is degraded meanwhile (the existing V3 routing stays authoritative).";
++const NO_COMMIT_NOTICE = "This repository has no commit yet: the model-role bootstrap runs once the first commit exists (run this again after the first commit); this is a deferred state, not a failure, and nothing is degraded meanwhile (the existing V3 routing stays authoritative).";
++// C75 R-21 / GW-4: a read-only file system (a sandboxed Codex run) is repaired by running the same command escalated, never by waiting.
++const EROFS_NOTICE = "The file system refused a write (EROFS, read-only): rerun the same command escalated (outside the sandbox), which the onboarding consent covers; nothing was recorded and the existing V3 routing stays authoritative.";
++export function modelRoleBootstrapFailureFromError(error) {
++  const erofs = error?.code === "EROFS" || /\bEROFS\b/u.test(String(error?.message ?? ""));
++  return erofs ? { ...fail("MODEL-ROLE-BOOTSTRAP-UNAVAILABLE"), cause: "EROFS", notice: EROFS_NOTICE } : fail("MODEL-ROLE-BOOTSTRAP-UNAVAILABLE");
++}
++/** C75 R-5: without a TTY nothing is read from stdin: no prompt is built and the answer is empty, so the digest check fails typed instead of waiting. */
++export function createModelRoleBootstrapQuestion({ interactive, input, output, createPrompt = createInterface } = {}) {
++  if (interactive !== true) return async () => "";
++  return async (text) => {
++    const prompt = createPrompt({ input, output });
++    try { return await prompt.question(text); } finally { prompt.close(); }
++  };
++}
+ const NO_COMMIT_FAMILY_NOTICE = "This repository has no commit yet: run this again after the first commit; the model-family bootstrap cannot be prepared before it.";
+ const gitStateFailure = (error, { family }) => (error?.code === NO_COMMIT_CODE
+-  ? { ...fail(NO_COMMIT_CODE), notice: family ? NO_COMMIT_FAMILY_NOTICE : NO_COMMIT_NOTICE }
++  ? (family ? { ...fail(NO_COMMIT_CODE), notice: NO_COMMIT_FAMILY_NOTICE }
++    : { ok: false, code: NO_COMMIT_CODE, status: "deferred", deferred: true, notice: NO_COMMIT_NOTICE })
+   : fail("MODEL-ROLE-BOOTSTRAP-GIT-UNAVAILABLE"));
+ /** Optional model-role admission cannot turn an otherwise-ready V3 lifecycle partial. A missing signed policy is expected where routes live in pipeline.user.yaml: it is information, and still exits 0. */
+ export function modelRoleBootstrapCliResult(result) {
+@@ -359,20 +375,16 @@ async function main() {
+       return;
+     }
+   }
+-  const interactive = stdin.isTTY && stdout.isTTY;
++  // C75 R-5: the TTY check uses the file descriptors, so a non-TTY run (a pipe held open by the host) never touches or waits on stdin.
++  const interactive = isatty(0) && isatty(1);
+   let result;
+   try {
+     result = await runModelRoleBootstrapTransport({ rootDir: args[1], runner: args[3],
+       hostHookSessionId: transferred ? args[5] : null, interactive,
+       write: (text) => process.stderr.write(text),
+-      question: async (text) => {
+-        const prompt = createInterface({ input: stdin, output: stdout });
+-        try {
+-          return await prompt.question(text);
+-        } finally { prompt.close(); }
+-      } });
+-  } catch {
+-    result = fail("MODEL-ROLE-BOOTSTRAP-UNAVAILABLE");
++      question: createModelRoleBootstrapQuestion({ interactive, input: interactive ? process.stdin : undefined, output: stdout }) });
++  } catch (error) {
++    result = modelRoleBootstrapFailureFromError(error);
+   }
+   const diagnostic = modelRoleBootstrapCliResult(result);
+   stdout.write(`${JSON.stringify(diagnostic)}\n`);
+diff --git a/plugins/pipeline-core/scripts/model-role-bootstrap.test.mjs b/plugins/pipeline-core/scripts/model-role-bootstrap.test.mjs
+index ed7431824bff0b18adf5b4727dcc2d21a294c888..33371354f0f54d5eb0dc5f030b40a727156e5b08 100644
+--- a/plugins/pipeline-core/scripts/model-role-bootstrap.test.mjs
++++ b/plugins/pipeline-core/scripts/model-role-bootstrap.test.mjs
+@@ -11,7 +11,7 @@ import { modelRoleBootstrapCliResult, modelRoleBootstrapExitCode,
+   observeAgyModelRoleHookSession, runModelRoleBootstrap,
+   prepareFamilyBootstrapProjection,
+   modelRoleBootstrapAttendedAction, modelRoleBootstrapTerminalIdentity,
+-  runModelRoleBootstrapTransport } from "./model-role-bootstrap.mjs";
++  runModelRoleBootstrapTransport, modelRoleBootstrapFailureFromError, createModelRoleBootstrapQuestion } from "./model-role-bootstrap.mjs";
+ import { registerTestCaseCompletion } from "../lib/test-case-completion.mjs";
+ 
+ const cases = [];
+@@ -460,6 +460,19 @@ test("an unborn HEAD is its own stop with its own repair, while a git read failu
+     assert.equal(unborn.ok, false);
+     assert.match(unborn.notice, /after the first commit/u);
+     assert.match(unborn.notice, /nothing is degraded/u);
++    // C75 R-21: a repository with no commit is a deferred, non-blocking state that says it runs once the commit exists, never a failure.
++    assert.equal(unborn.status, "deferred");
++    assert.equal(unborn.deferred, true);
++    assert.match(unborn.notice, /runs once the first commit exists/u);
++    assert.match(unborn.notice, /not a failure/u);
++    assert.equal(modelRoleBootstrapCliResult(unborn).status, "deferred", "the process boundary keeps it deferred");
++    // C75 R-21 / GW-4: a read-only file system (EROFS) names the escalation repair, and stays a non-blocking unavailable answer.
++    const erofs = modelRoleBootstrapFailureFromError(Object.assign(new Error("EROFS: read-only file system, open '.git/x'"), { code: "EROFS" }));
++    assert.equal(erofs.code, "MODEL-ROLE-BOOTSTRAP-UNAVAILABLE");
++    assert.equal(erofs.cause, "EROFS");
++    assert.match(erofs.notice, /rerun the same command escalated/u);
++    assert.equal(modelRoleBootstrapFailureFromError(new Error("boom")).notice, undefined);
++    assert.equal(modelRoleBootstrapExitCode(modelRoleBootstrapCliResult(erofs)), 0);
+     assert.equal(f.modelCalls, 0, "no catalogue observation before the first commit");
+     const cli = modelRoleBootstrapCliResult(unborn);
+     assert.equal(modelRoleBootstrapExitCode(cli), 0, "the exit code of the legacy-routing path is unchanged");
+@@ -518,6 +531,17 @@ test("a pending human confirmation in a non-attended run stays a stop and names
+   assert.match(text, /who runs it: the human, once, in their own terminal/iu);
+   assert.match(text, /an agent cannot (?:answer|confirm)/iu);
+   assert.ok(text.includes(result.attendedAction.text), "the one attended command is printed with it");
++  // C75 R-5: without a TTY the bootstrap never builds a prompt on stdin (the input stream is not even touched) and answers typed instead.
++  const untouchable = new Proxy({}, { get() { throw new Error("stdin touched"); } });
++  let built = 0;
++  const quiet = createModelRoleBootstrapQuestion({ interactive: false, input: untouchable, output: untouchable, createPrompt: () => { built += 1; return null; } });
++  assert.equal(await quiet("Digest: "), "");
++  assert.equal(built, 0, "no prompt is created without a TTY");
++  const asked = [];
++  const attended = createModelRoleBootstrapQuestion({ interactive: true, input: "in", output: "out",
++    createPrompt: ({ input, output }) => ({ question: async (text) => { asked.push([input, output, text]); return "typed"; }, close() {} }) });
++  assert.equal(await attended("Digest: "), "typed");
++  assert.deepEqual(asked, [["in", "out", "Digest: "]]);
+ });
+ 
+ test("the usage text states what each exit code of the bootstrap means", () => {
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md b/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md
+index bda15bde0aa06f0b79d49b722f91775bce2b200a..f3ef4597b2471af69bf5d0c453be78faa7856d76 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md
+@@ -134,6 +134,9 @@ For Codex, ask for ONE covered-actions grant for the
+ host-owned Pipeline scripts (the `node <plugin-root>/scripts/...` commands
+ the preflight and the briefing name) instead of escalating each call: a run
+ with one escalation per script call has needed more than 100 escalated calls.
++The recorded onboarding consent names the Goldfish dispatch `prepare` and the host-commit wait as covered; when you
++ask for that grant, quote the consent record path and that step, and a sandbox stop
++`registry-lock-create-failed: EROFS` is repaired by rerunning the same command escalated.
+ The grant is a way to ask once for actions the briefing already authorizes;
+ it grants no new authority, widens no write scope and never covers a command
+ the briefing or a guard does not already admit. A sandbox EPERM or EACCES on a

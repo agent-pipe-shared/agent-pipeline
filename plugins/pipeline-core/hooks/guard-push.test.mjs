@@ -2470,11 +2470,16 @@ function freshRepoIn(parentDir, name, { approvedMini = false } = {}) {
     GREP_PAREN, dir, ALLOW, { stderrEmpty: true });
 
   // T80 -- a git grep with a quoted BRE alternation.
+  // C75 E1 T-GREP (PO tile 2026-12-02), restated in place (QG-04): the quoted BRE alternation `"\(alpha\|beta\)"` is now admitted for `git grep` (a backslash that precedes none of `"`, `\`, `$`, a backtick is a
+  // literal character inside double quotes); T80a/T80b keep their refusal and relief assertions on the shape that is still refused, a backslash before `$`.
   const GREP_BRE = 'git grep -n -e "\\(alpha\\|beta\\)" -- README.md';
-  check("PGC-T80a block  a git grep with a quoted BRE alternation stays refused (Ruling 81 option B)",
-    GREP_BRE, dir, BLOCK, { stderrIncludes: [REFUSAL] });
-  check("PGC-T80b text   the refusal of a BRE-alternation git grep names the relief shapes (git commit -F, use rg)",
-    GREP_BRE, dir, BLOCK, { stderrIncludes: RELIEF_NEEDLES });
+  check("PGC-T80c allow  a git grep with a quoted BRE alternation is admitted (C75 E1 T-GREP)",
+    GREP_BRE, dir, ALLOW, { stderrEmpty: true });
+  const GREP_BRE_DOLLAR = 'git grep -n -e "\\(alpha\\$beta\\)" -- README.md';
+  check("PGC-T80a block  a git grep whose quoted pattern has a backslash before a dollar sign stays refused (Ruling 81 option B)",
+    GREP_BRE_DOLLAR, dir, BLOCK, { stderrIncludes: [REFUSAL] });
+  check("PGC-T80b text   the refusal of that git grep names the relief shapes (git commit -F, use rg)",
+    GREP_BRE_DOLLAR, dir, BLOCK, { stderrIncludes: RELIEF_NEEDLES });
 
   // T42 -- a heredoc commit message; PG-HD1 above stays an allow (PO decision 1, default: keep).
   check("PGC-T42a allow  a heredoc commit message with no marker stays allowed (PG-HD1 keeps its allow)",

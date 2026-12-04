@@ -21,9 +21,9 @@
  * (lib/slice-queue-support.mjs `sliceSerialDepth`, the queue's own measure). The proposal only reports it; the script refuses a plan deeper than
  * the cap (`DEFAULT_MAX_SERIAL_DEPTH`, raised by `--max-serial-depth`), so a briefing build that asks this library never refuses on depth.
  */
-import { DEFAULT_MAX_SERIAL_DEPTH, DEFAULT_SHARED_SURFACES, MAX_SERIAL_DEPTH_LIMIT, normalizeScope, scopesOverlap, sliceSerialDepth } from "./slice-queue.mjs";
+import { DEFAULT_MAX_SERIAL_DEPTH, DEFAULT_SHARED_SURFACES, MAX_SERIAL_DEPTH_LIMIT, SERIAL_DEPTH_DEFINITION, normalizeScope, scopesOverlap, serialDepthPlanSha256, sliceSerialDepth } from "./slice-queue.mjs";
 
-export { DEFAULT_MAX_SERIAL_DEPTH, MAX_SERIAL_DEPTH_LIMIT };
+export { DEFAULT_MAX_SERIAL_DEPTH, MAX_SERIAL_DEPTH_LIMIT, SERIAL_DEPTH_DEFINITION };
 export const MODULE_SLICE_PROPOSAL_SCHEMA = "pipeline.module-slice-proposal.v1";
 export const MAX_MODULES = 64;
 export const MAX_OWNED_PATHS = 32;
@@ -123,13 +123,42 @@ function bundleGroups(ids, byId, edges) {
 }
 
 /**
- * @param {Array<{id: string, ownedPaths: string[], allowedDependencies?: string[], releases?: string[]}>} modules (`releases`: modules this one releases, C72b D1)
- * @returns the proposal `{ok: true, serialDepth, criticalPath, waves, slices, bundled, serialized, warnings, addCommands}` or a refusal `{ok: false, code, reason}`; never throws
+ * C75 G R-19 (PO tile: early app shell, no own PO gate): the first integrated, testable path of a greenfield run appeared after eight implementation jobs. The shell is
+ * the one slice nothing depends on (the integrating slice); the foundation is the wave-0 slices it needs. The plan is early-shell shaped when the shell needs the foundation
+ * plus at most ONE further slice (a thin shell plus one module, reload and an error state, checked by its own acceptance test), so a thin end-to-end path exists right after
+ * the foundation. A plan with fewer than three slices, or without exactly one integrating slice, is not judged. This is a notice with its repair, never a refusal.
  */
-export function proposeSlicesFromModules(modules) {
+function earlyShellCheck(slices) {
+  const notApplicable = (reason) => ({ applicable: false, reason });
+  if (slices.length < 3) return notApplicable("fewer than three slices: there is no module between the foundation and the shell to move");
+  const needed = new Set(slices.flatMap((slice) => slice.dependsOn));
+  const sinks = slices.filter((slice) => !needed.has(slice.id));
+  if (sinks.length !== 1 || sinks[0].dependsOn.length === 0) return notApplicable(`${sinks.length} slices integrate (nothing depends on them): there is no single shell slice to check`);
+  const byId = new Map(slices.map((slice) => [slice.id, slice]));
+  const seen = new Set();
+  const stack = [...sinks[0].dependsOn];
+  while (stack.length > 0) { const id = stack.pop(); if (!seen.has(id)) { seen.add(id); stack.push(...byId.get(id).dependsOn); } }
+  const before = [...seen].map((id) => byId.get(id)).sort((a, b) => a.wave - b.wave || a.id.localeCompare(b.id));
+  const foundation = before.filter((slice) => slice.wave === 0).map((slice) => slice.id);
+  const beforeShell = before.filter((slice) => slice.wave > 0).map((slice) => slice.id);
+  const shellSlice = sinks[0].id;
+  if (beforeShell.length <= 1) return { applicable: true, ok: true, shellSlice, foundation, beforeShell };
+  return { applicable: true, ok: false, shellSlice, foundation, beforeShell,
+    repair: `the first integrated, testable path is ${shellSlice}, after ${beforeShell.length} slices beyond the foundation (${beforeShell.join(", ")}); cut a thin shell (the shell plus one feature module, with a reload and one error state) that needs only the foundation and that one module, let the other modules attach to it afterwards, and give it its own automatic acceptance test; this is a notice with no PO gate and the plan is not refused` };
+}
+
+/**
+ * @param {Array<{id: string, ownedPaths: string[], allowedDependencies?: string[], releases?: string[]}>} modules (`releases`: modules this one releases, C72b D1)
+ * @param {{doneModules?: string[]}} [options] `doneModules` (C75 G R-23): modules already delivered; their slices are not counted in the serial depth, exactly as the queue does not count a done slice
+ * @returns the proposal `{ok: true, serialDepth, criticalPath, serialDepthDefinition, earlyShell, waves, slices, bundled, serialized, warnings, addCommands}` or a refusal `{ok: false, code, reason}`; never throws
+ */
+export function proposeSlicesFromModules(modules, options = {}) {
   try {
     const invalid = validate(modules);
     if (invalid) return invalid;
+    const doneInput = options?.doneModules ?? [];
+    if (!Array.isArray(doneInput) || doneInput.some((id) => !modules.some((module) => module.id === id))) return refuse("MSP-INPUT", "doneModules must be an array of module ids of this plan");
+    const done = new Set(doneInput);
     const ids = modules.map((module) => module.id).sort();
     const byId = new Map(modules.map((module) => [module.id, module]));
     const edges = new Map(ids.map((id) => [id, new Set(byId.get(id).allowedDependencies ?? [])]));
@@ -183,7 +212,12 @@ export function proposeSlicesFromModules(modules) {
     const bundled = slices.filter((slice) => slice.bundledModules !== undefined).map((slice) => ({ slice: slice.id, modules: slice.bundledModules, reason: slice.bundleReason }));
     const waves = [];
     for (const slice of slices) (waves[slice.wave] ??= []).push(slice.id);
-    const { depth: serialDepth, criticalPath } = sliceSerialDepth(slices);
+    // R-23: the queue's own measure, fed the same way the queue feeds it: a slice whose modules are all delivered is terminal and not counted.
+    const measured = slices.map((slice) => ({ ...slice, terminal: (slice.bundledModules ?? [slice.moduleId]).every((id) => done.has(id)) }));
+    const { depth: serialDepth, criticalPath } = sliceSerialDepth(measured);
+    // C75 N1 (T-D1): the plan digest a serial-depth approval is bound to, computed from the same rows as the depth (the queue computes it from its own rows the same way).
+    const planSha256 = serialDepthPlanSha256(measured);
+    const earlyShell = earlyShellCheck(slices);
     const addCommands = slices.map((slice) => ({
       sliceId: slice.id,
       argv: ["add", "--id", slice.id, "--title", slice.title,
@@ -198,7 +232,7 @@ export function proposeSlicesFromModules(modules) {
         warnings.push({ code: "MSP-SHARED-SURFACE", sliceId: slice.id, surface, message: `the queue refuses the write scope of ${slice.id}: it covers ${surface}, which only the Elephant writes; narrow the owned paths of module ${(slice.bundledModules ?? [slice.moduleId]).join(", ")} or keep that module out of the queue` });
       }
     }
-    return { ok: true, schema: MODULE_SLICE_PROPOSAL_SCHEMA, modules: ids.length, serialDepth, criticalPath, waves, slices, bundled, serialized: [], warnings, addCommands };
+    return { ok: true, schema: MODULE_SLICE_PROPOSAL_SCHEMA, modules: ids.length, serialDepth, criticalPath, planSha256, serialDepthDefinition: SERIAL_DEPTH_DEFINITION, earlyShell, waves, slices, bundled, serialized: [], warnings, addCommands };
   } catch (error) {
     return refuse("MSP-INTERNAL", `the proposal failed (${error?.name ?? "error"})`);
   }

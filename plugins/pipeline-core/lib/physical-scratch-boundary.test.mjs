@@ -41,9 +41,12 @@ test('scratch root creation is explicit; outside and traversal denied', t => {
   assert.equal(permits(join(root, 'scratch', 'new', 'file'), { rootDir: root }), true);
   assert.equal(permits('scratch', { rootDir: root }), false);
   assert.equal(permits('scratch', { rootDir: root, allowScratchRoot: true }), true);
-  for (const path of ['scratch/../live/guard.mjs', '../outside', 'scratch-other/file', 'C:\\scratch\\file', 'scratch\\file', 'scratch/\0file']) {
+  for (const path of ['scratch/../live/guard.mjs', '../outside', 'scratch-other/file', 'C:\\scratch\\file', 'scratch/\0file']) {
     assert.equal(permits(path, { rootDir: root }), false, path);
   }
+  // A backslash is a path separator on win32 only (physical-scratch-boundary.mjs refuses it elsewhere), so the same
+  // spelling names scratch/file there and an unparseable name everywhere else.
+  assert.equal(permits('scratch\\file', { rootDir: root }), process.platform === 'win32', 'scratch\\file');
 });
 test('root, descendant, contained and dangling symlink aliases denied', t => {
   const root = fixture(t);

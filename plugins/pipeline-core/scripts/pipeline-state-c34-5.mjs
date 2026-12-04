@@ -6,7 +6,8 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { featureStatusVocabulary, readAcceptanceRecord } from "../lib/close-acceptance-record.mjs";
 import { spawnSync } from "node:child_process";
 import { isCriticalStakes, readCalibrationStakes, readScannerExceptions, scannerEntryReadiness } from "../lib/security-close-status.mjs";
-import { runToolchainPreflight } from "./toolchain-preflight.mjs";
+import { manifestWithCloseScannerDefaults, runToolchainPreflight } from "./toolchain-preflight.mjs";
+import { loadManifest } from "../lib/manifest.mjs";
 import { readToolDeferral } from "../lib/toolchain-deferrals.mjs";
 import { tmpdir as hostTmpdir } from "node:os";
 import { readPipelineActorAssignment } from "../lib/pipeline-actor-assignment.mjs";
@@ -234,7 +235,8 @@ export function securityScannerEntryCheck(dir, deps) {
   let readiness;
   try {
     const critical = isCriticalStakes(readCalibrationStakes(dir));
-    const report = (deps.toolchainPreflight ?? runToolchainPreflight)({ rootDir: dir, tempDir: hostTmpdir() });
+    // C75 GW-17: the scanners the close will require, read the close's way (an absent manifest entry is enabled; osv-scanner only where the project carries package sources), so the plan gate names them.
+    const report = (deps.toolchainPreflight ?? runToolchainPreflight)({ rootDir: dir, tempDir: hostTmpdir(), manifestResult: manifestWithCloseScannerDefaults(loadManifest(realpathSync(resolve(dir))), realpathSync(resolve(dir))) });
     readiness = scannerEntryReadiness(report, {
       critical,
       exceptions: readScannerExceptions(dir),

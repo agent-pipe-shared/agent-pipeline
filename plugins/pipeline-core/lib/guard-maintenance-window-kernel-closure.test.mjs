@@ -195,7 +195,8 @@ const DYNAMIC_IMPORT_EDGES = {
   // The opt-in authority trace (PIPELINE_AUTHORITY_TRACE=1): three kernel hooks load the trace writer with one literal
   // dynamic import each (the worktree-isolation hook does too, but is not a kernel file), and the writer loads its three counter modules through ONE computed site.
   "plugins/pipeline-core/hooks/guard-lifecycle-ready.mjs": ["../lib/authority-trace-hook.mjs"],
-  "plugins/pipeline-core/hooks/guard-dispatch.mjs": ["../lib/authority-trace-hook.mjs"],
+  // C75 P: the second literal dynamic import of guard-dispatch.mjs (line ~342) loads the public-core observation to read the installed plugin view; a kernel path already (restated QG-04: 1 -> 2 call sites).
+  "plugins/pipeline-core/hooks/guard-dispatch.mjs": ["../lib/authority-trace-hook.mjs", "../lib/public-core-observation.mjs"],
   "plugins/pipeline-core/hooks/guard-dispatch-budget.mjs": ["../lib/authority-trace-hook.mjs"],
   "plugins/pipeline-core/lib/authority-trace-hook.mjs": [{
     computed: "new URL(relative, base).href",

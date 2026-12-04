@@ -1,0 +1,290 @@
+diff --git a/plugins/pipeline-core/lib/admission-deadline.mjs b/plugins/pipeline-core/lib/admission-deadline.mjs
+index 5242ebd6ec1a86129066d843d7a97abd1dd3df45..6c6ea1a6d4cd2819f7ef5c5021acac644d713b2d 100644
+--- a/plugins/pipeline-core/lib/admission-deadline.mjs
++++ b/plugins/pipeline-core/lib/admission-deadline.mjs
+@@ -25,6 +25,16 @@ let startedAtMs = null;
+ let budgetMs = null;
+ let checks = 0;
+ const checksBySite = new Map();
++// C75 AL: how often the registry closure walk ran in full and how often a boundary reused its proven result. Counted per admission (reset with it).
++let closureWalks = 0;
++let closureMemoHits = 0;
++
++/** Records one registry closure outcome: "walk" (a full walk ran) or "memo-hit" (the boundary's earlier proof was reused). */
++export function noteRegistryClosure(kind) {
++  if (kind === "memo-hit") closureMemoHits += 1; else closureWalks += 1;
++}
++
++export function registryClosureCounts() { return { walks: closureWalks, memoHits: closureMemoHits }; }
+ 
+ /**
+  * @param {{startMs: number, budgetMs: number}} deadline the admission start and its budget (milliseconds)
+@@ -37,6 +47,8 @@ export function setAdmissionDeadline({ startMs, budgetMs: budget } = {}, marginM
+   deadlineAtMs = startMs + budget - Math.max(0, marginMs);
+   checks = 0;
+   checksBySite.clear();
++  closureWalks = 0;
++  closureMemoHits = 0;
+   return true;
+ }
+ 
+@@ -46,6 +58,8 @@ export function clearAdmissionDeadline() {
+   budgetMs = null;
+   checks = 0;
+   checksBySite.clear();
++  closureWalks = 0;
++  closureMemoHits = 0;
+ }
+ 
+ export function admissionDeadlineActive() { return deadlineAtMs !== null; }
+@@ -67,7 +81,7 @@ export function assertAdmissionDeadline(now = Date.now(), site = "registry-read"
+   if (now <= deadlineAtMs) return;
+   const seconds = ((now - startedAtMs) / 1000).toFixed(1);
+   const classes = [...checksBySite].map(([name, count]) => `${name} ${count}`).join(", ");
+-  const reason = `GUARD-DISPATCH-SLOW: the admission was still reading the session-authority registry after ${seconds}s (${checks} checks: ${classes}), past its ${(budgetMs / 1000).toFixed(0)}s budget; it refuses now so that the host does not end it while it holds the registry lock and then start the dispatch unguarded`;
++  const reason = `GUARD-DISPATCH-SLOW: the admission was still reading the session-authority registry after ${seconds}s (${checks} checks: ${classes}), registry closure: full walks ${closureWalks}, memo hits ${closureMemoHits}, past its ${(budgetMs / 1000).toFixed(0)}s budget; it refuses now so that the host does not end it while it holds the registry lock and then start the dispatch unguarded`;
+   throw Object.assign(new Error(reason), {
+     code: "GUARD-DISPATCH-SLOW",
+     reason,
+diff --git a/plugins/pipeline-core/lib/session-authority-registry-fewer-checks.test.mjs b/plugins/pipeline-core/lib/session-authority-registry-fewer-checks.test.mjs
+index 9a6cf523de6c8e0b43f21faaa73e0916615f50f6..cdd018605327a3c08f3b127bbfb4946b7556031b 100644
+--- a/plugins/pipeline-core/lib/session-authority-registry-fewer-checks.test.mjs
++++ b/plugins/pipeline-core/lib/session-authority-registry-fewer-checks.test.mjs
+@@ -10,6 +10,13 @@
+ //   C19I-W238-6  O9  an override refusal reads the baseline of the override producer only (the registry's test seam counts the reads)
+ //   C19I-W238-7  O8  a namespace rewritten outside the registry after the process's first entry is healed by the next boundary's first strict read
+ //   C19I-W238-8  Pru a fault in the prune that rides on a release never fails the release and leaves the registry readable
++// C75 AL (PO tile 2026-12-03): the closure walk is memoized per boundary; every check of a walk stays, a change of the registry forces the walk
++//   C75-AL-1  two state reads in one boundary walk once; the second is a memo hit
++//   C75-AL-2  a file added between two reads forces a second full walk and its checks run (unknown and not-private entries stay refused); a directory change alone forces it too
++//   C75-AL-3  a write through the registry writer (publish, moveFile) drops the memo even when the walked tree is unchanged
++//   C75-AL-4  a new boundary walks again: the memo lives on the boundary only
++//   C75-AL-5  (win32 seam) the owner/DACL observations run on the first walk and for an unknown file; the memo hit makes none
++//   C75-AL-6  the GUARD-DISPATCH-SLOW refusal shows the full walks and the memo hits, counted per admission and reset with it
+ import test from "node:test";
+ import assert from "node:assert/strict";
+ import { spawnSync } from "node:child_process";
+@@ -22,6 +29,8 @@ import { recordHumanGuardDenial } from "./human-guard-override.mjs";
+ import { canonical } from "./po-approval-proof.mjs";
+ import { createSessionAuthorityParticipantPorts } from "./session-authority-observers.mjs";
+ import * as registry from "./session-authority-registry.mjs";
++import * as part1 from "./session-authority-registry-part-1.mjs";
++import * as deadline from "./admission-deadline.mjs";
+ import * as backend from "./windows-owned-authority-backend.mjs";
+ import { inspectSignedDescriptorCustodyRepository } from "./worktree-lifecycle.mjs";
+ import { createGovernanceScopeController } from "./governance-scope.mjs";
+@@ -371,3 +380,132 @@ test("C19I-W238-8 (prune) a fault in the prune that rides on a release never fai
+     assert.equal(enter(repository, (token) => registry.pruneSettledSessionAuthorityMembers({ boundary: token })).status, "nothing-to-prune");
+   });
+ });
++
++// ---- C75 AL: the closure walk is memoized per boundary -------------------------------------------------------------------------------------------
++// The counters are read through the optional chain so a missing counter fails on the asserted VALUE (-1), not in the harness.
++const closureCounts = () => deadline.registryClosureCounts?.() ?? { walks: -1, memoHits: -1 };
++const resetClosureCounts = () => deadline.clearAdmissionDeadline();
++const heal = (token) => registry.healSessionAuthorityDrift({ boundary: token });
++const registryDir = (repository) => join(repository.commonDir, ROOT);
++const unknownEntry = (error) => /^unknown-registry-entry: zz-unknown\.json \(schema none\)$/u.test(error.reason);
++
++test("C75-AL-1 two state reads in one boundary walk the registry once; the second read is a memo hit", linuxOnly, () => fixture(({ repository }) => {
++  enter(repository); // the process's first entry heals; later entries do not read again
++  resetClosureCounts();
++  enter(repository, (token) => { heal(token); heal(token); heal(token); });
++  const { walks, memoHits } = closureCounts();
++  assert.equal(walks, 1, `one full walk for three reads of one boundary (${walks})`);
++  assert.ok(memoHits >= 2, `the later reads reused the proven walk (${memoHits})`);
++}));
++
++test("C75-AL-2 a file added between two reads forces a second full walk and its checks run; a directory change alone forces it too", linuxOnly, () => fixture(({ repository }) => {
++  enter(repository);
++  resetClosureCounts();
++  enter(repository, (token) => {
++    heal(token);
++    assert.equal(closureCounts().walks, 1);
++    // An unknown file: the second read must walk again and refuse it, exactly as the first walk would have.
++    const stray = join(registryDir(repository), "zz-unknown.json");
++    writeFileSync(stray, "{}", { mode: 0o600 });
++    assert.throws(() => heal(token), unknownEntry);
++    assert.equal(closureCounts().walks, 2, "the changed directory was walked in full");
++    assert.throws(() => heal(token), unknownEntry);
++    assert.equal(closureCounts().walks, 3, "a refused walk leaves no memo behind");
++    // A file that is not private is refused by the owner check of the walk, not reused from the earlier proof.
++    unlinkSync(stray);
++    writeFileSync(join(registryDir(repository), "zz-open.json"), "{}", { mode: 0o644 });
++    assert.throws(() => heal(token), (error) => error.reason === "private-ownership");
++    unlinkSync(join(registryDir(repository), "zz-open.json"));
++    heal(token); // the registry is as it was: the walk passes and is memoized again
++    const before = closureCounts();
++    heal(token);
++    assert.equal(closureCounts().walks, before.walks, "the proven state is reused again");
++    assert.ok(closureCounts().memoHits > before.memoHits, "and counted as a hit (one heal reads the state more than once)");
++  });
++}));
++
++test("C75-AL-2b a name added and removed between two reads changes the directory witness and forces the walk", linuxOnly, () => fixture(({ repository }) => {
++  enter(repository);
++  resetClosureCounts();
++  enter(repository, (token) => {
++    heal(token);
++    const probe = join(registryDir(repository), "zz-unknown.json");
++    writeFileSync(probe, "{}", { mode: 0o600 });
++    unlinkSync(probe);
++    heal(token);
++    assert.equal(closureCounts().walks, 2, "the directory's own identity moved, so the second read walked again");
++  });
++}));
++
++test("C75-AL-3 a write through the registry writer drops the memo even when the walked tree did not change", linuxOnly, () => fixture(({ repository }) => {
++  enter(repository);
++  resetClosureCounts();
++  enter(repository, (token) => {
++    heal(token); heal(token);
++    assert.deepEqual([closureCounts().walks, closureCounts().memoHits >= 1], [1, true], "the control: the memo answers");
++    part1.publish(repository, "agent-pipeline/al-probe/x.json", { probe: 1 }); // outside the walked registry folder
++    heal(token);
++    assert.equal(closureCounts().walks, 2, "publish dropped the memo");
++    heal(token);
++    assert.equal(closureCounts().walks, 2, "and the new proof is reused");
++    const from = join(repository.commonDir, "agent-pipeline/al-probe/x.json"), to = join(repository.commonDir, "agent-pipeline/al-probe/y.json");
++    part1.moveFile(from, to);
++    heal(token);
++    assert.equal(closureCounts().walks, 3, "moveFile dropped the memo");
++  });
++}));
++
++test("C75-AL-4 a new boundary walks again: the memo never outlives the boundary that proved it", linuxOnly, () => fixture(({ repository }) => {
++  enter(repository);
++  resetClosureCounts();
++  enter(repository, (token) => { heal(token); heal(token); });
++  enter(repository, (token) => { heal(token); heal(token); });
++  const { walks, memoHits } = closureCounts();
++  assert.equal(walks, 2, `each boundary walked once (${walks})`);
++  assert.ok(memoHits >= 2, `and reused its own proof (${memoHits})`);
++}));
++
++test("C75-AL-5 the owner and DACL observations run on the first walk and for an unknown file; a memo hit makes none", linuxOnly, () => fixture(({ repository }) => withWin32(({ calls }) => {
++  enter(repository);
++  resetClosureCounts();
++  enter(repository, (token) => {
++    calls.length = 0;
++    heal(token);
++    const firstDirectories = calls.filter((c) => c.op === "inspect" && c.directory).length;
++    assert.ok(firstDirectories >= 1, `the first walk inspected the registry directories natively (${firstDirectories})`);
++    calls.length = 0;
++    heal(token);
++    assert.equal(calls.filter((c) => c.op === "inspect").length, 0, "the memo hit asks the helper for no owner or DACL check");
++    assert.equal(closureCounts().walks, 1);
++    const stray = join(registryDir(repository), "zz-unknown.json");
++    writeFileSync(stray, "{}", { mode: 0o600 });
++    calls.length = 0;
++    assert.throws(() => heal(token), unknownEntry);
++    assert.deepEqual(calls.filter((c) => c.op === "inspect" && !c.directory).map((c) => c.path), [stray], "the unknown file is inspected natively before it is refused");
++    assert.ok(calls.some((c) => c.op === "inspect" && c.directory), "and the directories again");
++  });
++})));
++
++test("C75-AL-6 the slow refusal names the registry closure's full walks and memo hits, counted per admission and reset with it", () => {
++  try {
++    deadline.clearAdmissionDeadline();
++    deadline.setAdmissionDeadline({ startMs: 1000, budgetMs: 10000 });
++    assert.deepEqual(closureCounts(), { walks: 0, memoHits: 0 }, "an armed deadline starts at zero");
++    deadline.noteRegistryClosure?.("walk");
++    deadline.noteRegistryClosure?.("memo-hit");
++    deadline.noteRegistryClosure?.("memo-hit");
++    assert.deepEqual(closureCounts(), { walks: 1, memoHits: 2 });
++    deadline.assertAdmissionDeadline(2000);
++    assert.throws(() => deadline.assertAdmissionDeadline(10000), (error) => {
++      assert.equal(error.code, "GUARD-DISPATCH-SLOW");
++      assert.match(error.reason, /after 9\.0s \(2 checks: registry-read 2\)/u, "the class text keeps its shape");
++      assert.match(error.reason, /registry closure: full walks 1, memo hits 2/u, "the walks and the hits are shown");
++      return true;
++    });
++    deadline.setAdmissionDeadline({ startMs: 1000, budgetMs: 10000 });
++    assert.deepEqual(closureCounts(), { walks: 0, memoHits: 0 }, "a new admission resets the counters");
++    deadline.noteRegistryClosure?.("walk");
++    deadline.clearAdmissionDeadline();
++    assert.deepEqual(closureCounts(), { walks: 0, memoHits: 0 }, "clearing resets them");
++  } finally { deadline.clearAdmissionDeadline(); }
++});
+diff --git a/plugins/pipeline-core/lib/session-authority-registry-part-1.mjs b/plugins/pipeline-core/lib/session-authority-registry-part-1.mjs
+index 10b4a5ed75008fa628f4b7b13158bddb8e39a7e2..043a986563e70b298722b8742605c3188d0e42ad 100644
+--- a/plugins/pipeline-core/lib/session-authority-registry-part-1.mjs
++++ b/plugins/pipeline-core/lib/session-authority-registry-part-1.mjs
+@@ -10,7 +10,7 @@ import { hostname } from "node:os";
+ import { canonical } from "./po-approval-proof.mjs";
+ import { observeLinuxProcess } from "./native-platform-process-observer.mjs";
+ import { observeWindowsProcessIdentity } from "./windows-process-identity.mjs";
+-import { assertAdmissionDeadline } from "./admission-deadline.mjs";
++import { assertAdmissionDeadline, noteRegistryClosure } from "./admission-deadline.mjs";
+ import { createSourceDigestMemo, defaultSourceDigestMemoFile, sourceIdentity } from "./source-digest-memo.mjs";
+ import { inspectSignedDescriptorCustodyRepository, withCustodyTopologyScope } from "./worktree-lifecycle.mjs";
+ import * as onboarding from "./onboarding-continuity.mjs";
+@@ -77,6 +77,7 @@ function publicationImage(repo,path){
+ }
+ 
+ export function publish(repo,path,value,expected=null){
++  dropClosureMemo();
+   const held=publicationScope.getStore();
+   const originalBoundary=boundaryContext.getStore();
+   if(held&&(!equal(repo,held.repo)||held.closed||!originalBoundary||!boundaryBrands.has(originalBoundary.token)))fail('SDC-AUTHORITY-UNAVAILABLE','publication-capture-boundary');
+@@ -110,9 +111,9 @@ const FS_TRANSIENT=new Set(['EPERM','EBUSY','EACCES']);
+ 
+ const renameFile=(from,to)=>(testSeam.rename??renameSync)(from,to);
+ 
+-const unlinkFile=path=>(testSeam.unlink??unlinkSync)(path);
++const unlinkFile=path=>{dropClosureMemo();return (testSeam.unlink??unlinkSync)(path);};
+ 
+-export function moveFile(from,to){for(let attempt=0;;attempt+=1){try{return renameFile(from,to);}catch(error){if(attempt>=4||!FS_TRANSIENT.has(error?.code))throw error;lockSleep(25*(attempt+1));}}}
++export function moveFile(from,to){dropClosureMemo();for(let attempt=0;;attempt+=1){try{return renameFile(from,to);}catch(error){if(attempt>=4||!FS_TRANSIENT.has(error?.code))throw error;lockSleep(25*(attempt+1));}}}
+ 
+ export const SHA=/^[a-f0-9]{64}$/, ID=/^[A-Za-z0-9][A-Za-z0-9._-]{2,79}$/;
+ 
+@@ -772,7 +773,47 @@ export function statListedRegistryEntry(repo,child,lstat=lstatSync){
+   catch(error){if(error?.code==='ENOENT'&&child===`${ROOT}/registry.lock`)return null;throw error;}
+ }
+ 
+-function registryClosure(repo,state){const known=new Set([cataloguePath]);for(const row of state.rows){known.add(row.record.ref.path.slice(5));for(const m of row.members){known.add(m.ref.path.slice(5));if(m.release)known.add(m.release.ref.path.slice(5));}for(const c of row.certificates)known.add(c.ref.path.slice(5));}let count=0,total=0;function walk(path,depth){if(depth>6)fail('SDC-AUTHORITY-UNAVAILABLE','registry-depth-bound');const abs=safePath(repo,path);owned(lstatSync(abs),true,abs);for(const name of readdirSync(abs).sort()){assertAdmissionDeadline();const child=`${path}/${name}`,s=statListedRegistryEntry(repo,child);if(s===null)continue;if(++count>4096)fail('SDC-AUTHORITY-UNAVAILABLE','registry-entry-bound');if(s.isDirectory()){walk(child,depth+1);continue;}if(isWin()){const native=safePath(repo,child);if(!hasNativeWitness(native))owned(s,false,native);}else owned(s,false,null);total+=s.size;if(total>16777216)fail('SDC-AUTHORITY-UNAVAILABLE','registry-total-bound');if(known.has(child))continue;if(child===`${ROOT}/registry.lock`){const active=boundaryContext.getStore();if(!active||!equal(active.repository,repo))fail('SDC-LOCK-HELD','registry-lock-held');continue;}const read=readRecord(repo,child);if(read.value.schema===schema('release')){const row=state.rows.find(r=>r.participant.producerId===read.value.producerId);const member=row?.members.find(m=>m.value.memberId===read.value.memberId&&m.value.memberGeneration===read.value.memberGeneration);if(!member||member.value.phase!=='terminal-observed'||child!==releasePath(member.value))fail('SDC-AUTHORITY-CAS','unindexed-release');validateRelease(read.value,repo,member.value,row.participant);if(read.value.memberPreimageSha256!==member.ref.sha256)fail('SDC-AUTHORITY-CAS','release-prefix-preimage');continue;}if(read.value.schema===schema('target-certificate')){const c=read.value,row=state.rows.find(r=>r.participant.producerId===c.producerId),current=row?.certificates.find(p=>equal(p.value.target,c.target));exact(c,['schema','repositorySha256','producerId','participantSetSha256','sourceSha256','target','targetGeneration','memberRefs','releaseRefs','scopeFacts','projectionSha256'],'historical-certificate');sameRepository(c,repo);target(c.target);generation(c.targetGeneration);if(!current||c.targetGeneration>=current.value.targetGeneration||child!==certificatePath(c.producerId,c.target,c.targetGeneration))fail('SDC-AUTHORITY-CAS','unindexed-certificate');const {schema:ignored,repositorySha256:ignoredRepo,targetGeneration:ignoredGeneration,projectionSha256,...projected}=c;if(digest(projected)!==projectionSha256)fail('SDC-AUTHORITY-CAS','historical-certificate-digest');continue;}const printable=value=>String(value).replace(/[^\x20-\x7e]/g,'?').slice(0,100);fail('SDC-AUTHORITY-UNAVAILABLE',`unknown-registry-entry: ${printable(child.slice(ROOT.length+1))} (schema ${typeof read.value?.schema==='string'?printable(read.value.schema):'none'})`);}}walk(ROOT,0);}
++/**
++ * C75 AL (Claude 070_15 V7): the closure walk below checks every entry of the registry tree (owner, private path, bounds, unknown entries, the
++ * unindexed historical records) and one admission reads the state several times inside ONE boundary. The result is therefore memoized on the
++ * boundary's own data (never across boundaries or processes, never on disk) under a key that binds everything the walk proves: the repository,
++ * what the rows index (producer, member, release and certificate refs with their digests) and the identity of every walked directory and entry
++ * (dev, ino, mode, nlink, uid, size, mtime and ctime in nanoseconds, plus the sorted names). It is computed with lstat and readdir only; no
++ * native observation, so a hit costs no helper start. The first walk, a walk after any key change and every refused walk run the full walk below
++ * unchanged; a write through publish, moveFile or unlinkFile drops the memo. A key that cannot be computed (a bound, an unreadable entry) is no
++ * key: the full walk runs and raises its own refusal.
++ */
++function dropClosureMemo(){const active=boundaryContext.getStore();if(active)active.closureMemo=undefined;}
++
++function registryClosureKey(repo,state){
++  try{
++    const lines=[repoDigest(repo)],facts=s=>[s.dev,s.ino,s.mode,s.nlink,s.uid,s.size,s.mtimeNs,s.ctimeNs].join(':');let count=0;
++    for(const row of state.rows)lines.push(digest({participant:row.participant,record:row.record.ref,members:row.members.map(m=>[m.ref,m.release?m.release.ref:null]),certificates:row.certificates.map(c=>c.ref)}));
++    function scan(path,abs,depth){
++      if(depth>6)throw new Error('depth');
++      lines.push(`d ${path} ${facts(lstatSync(abs,{bigint:true}))}`);
++      for(const name of readdirSync(abs).sort()){
++        const child=`${path}/${name}`,at=resolve(abs,name);let s;
++        try{s=lstatSync(at,{bigint:true});}catch(error){if(error?.code==='ENOENT'){lines.push(`g ${child}`);continue;}throw error;}
++        if(++count>4096)throw new Error('entries');
++        if(s.isDirectory())scan(child,at,depth+1);else lines.push(`f ${child} ${facts(s)}`);
++      }
++    }
++    scan(ROOT,safePath(repo,ROOT),0);
++    return hash(lines.join('\n'));
++  }catch{return null;}
++}
++
++function registryClosure(repo,state){
++  const active=boundaryContext.getStore(),scope=active&&boundaryBrands.has(active.token)&&equal(active.repository,repo)?active:undefined,key=scope?registryClosureKey(repo,state):null;
++  if(key!==null&&scope.closureMemo===key){noteRegistryClosure('memo-hit');return;}
++  if(scope)scope.closureMemo=undefined;
++  noteRegistryClosure('walk');
++  registryClosureWalk(repo,state);
++  if(key!==null)scope.closureMemo=key;
++}
++
++function registryClosureWalk(repo,state){const known=new Set([cataloguePath]);for(const row of state.rows){known.add(row.record.ref.path.slice(5));for(const m of row.members){known.add(m.ref.path.slice(5));if(m.release)known.add(m.release.ref.path.slice(5));}for(const c of row.certificates)known.add(c.ref.path.slice(5));}let count=0,total=0;function walk(path,depth){if(depth>6)fail('SDC-AUTHORITY-UNAVAILABLE','registry-depth-bound');const abs=safePath(repo,path);owned(lstatSync(abs),true,abs);for(const name of readdirSync(abs).sort()){assertAdmissionDeadline();const child=`${path}/${name}`,s=statListedRegistryEntry(repo,child);if(s===null)continue;if(++count>4096)fail('SDC-AUTHORITY-UNAVAILABLE','registry-entry-bound');if(s.isDirectory()){walk(child,depth+1);continue;}if(isWin()){const native=safePath(repo,child);if(!hasNativeWitness(native))owned(s,false,native);}else owned(s,false,null);total+=s.size;if(total>16777216)fail('SDC-AUTHORITY-UNAVAILABLE','registry-total-bound');if(known.has(child))continue;if(child===`${ROOT}/registry.lock`){const active=boundaryContext.getStore();if(!active||!equal(active.repository,repo))fail('SDC-LOCK-HELD','registry-lock-held');continue;}const read=readRecord(repo,child);if(read.value.schema===schema('release')){const row=state.rows.find(r=>r.participant.producerId===read.value.producerId);const member=row?.members.find(m=>m.value.memberId===read.value.memberId&&m.value.memberGeneration===read.value.memberGeneration);if(!member||member.value.phase!=='terminal-observed'||child!==releasePath(member.value))fail('SDC-AUTHORITY-CAS','unindexed-release');validateRelease(read.value,repo,member.value,row.participant);if(read.value.memberPreimageSha256!==member.ref.sha256)fail('SDC-AUTHORITY-CAS','release-prefix-preimage');continue;}if(read.value.schema===schema('target-certificate')){const c=read.value,row=state.rows.find(r=>r.participant.producerId===c.producerId),current=row?.certificates.find(p=>equal(p.value.target,c.target));exact(c,['schema','repositorySha256','producerId','participantSetSha256','sourceSha256','target','targetGeneration','memberRefs','releaseRefs','scopeFacts','projectionSha256'],'historical-certificate');sameRepository(c,repo);target(c.target);generation(c.targetGeneration);if(!current||c.targetGeneration>=current.value.targetGeneration||child!==certificatePath(c.producerId,c.target,c.targetGeneration))fail('SDC-AUTHORITY-CAS','unindexed-certificate');const {schema:ignored,repositorySha256:ignoredRepo,targetGeneration:ignoredGeneration,projectionSha256,...projected}=c;if(digest(projected)!==projectionSha256)fail('SDC-AUTHORITY-CAS','historical-certificate-digest');continue;}const printable=value=>String(value).replace(/[^\x20-\x7e]/g,'?').slice(0,100);fail('SDC-AUTHORITY-UNAVAILABLE',`unknown-registry-entry: ${printable(child.slice(ROOT.length+1))} (schema ${typeof read.value?.schema==='string'?printable(read.value.schema):'none'})`);}}walk(ROOT,0);}
+ 
+ function stateReadOnce(repo,ports,{reconcile=true}={}){const catalogue=readRecord(repo,cataloguePath);closedCatalogue(catalogue.value,repo,ports);const rows=ports.map((pair,i)=>{const entry=catalogue.value.producers[i];exact(entry,['producerId','producerRef','producerGeneration'],'producer-index');if(entry.producerId!==pair.participant.producerId)fail('SDC-AUTHORITY-CAS','producer-index-order');const record=readRef(repo,entry.producerRef);const p=record.value;exact(p,['schema','repositorySha256','producerId','generation','participantSetSha256','sourceSha256','baseline','members','targetCertificates','lastTransitionSha256'],'producer');sameRepository(p,repo);generation(p.generation);sha(p.lastTransitionSha256);if(p.schema!==schema('producer')||p.producerId!==entry.producerId||p.generation!==entry.producerGeneration||p.participantSetSha256!==catalogue.value.participantSetSha256||p.sourceSha256!==pair.participant.sourceSha256||entry.producerRef.path!==`.git/${producerPath(p.producerId)}`)fail('SDC-AUTHORITY-CAS','producer-source-binding');memberships(p.baseline,pair.participant);if(!Array.isArray(p.members)||!Array.isArray(p.targetCertificates)||p.members.length>4096||p.targetCertificates.length>4096)fail('SDC-AUTHORITY-UNAVAILABLE','producer-record-bound');const members=p.members.map(e=>{exact(e,['memberId','memberGeneration','memberRef'],'member-index');const loaded=readRef(repo,e.memberRef);const m=validateMember(loaded.value,repo,pair.participant);if(m.memberId!==e.memberId||m.memberGeneration!==e.memberGeneration||e.memberRef.path!==`.git/${memberPath(m)}`)fail('SDC-AUTHORITY-CAS','member-index-binding');const release=m.releaseRef?readRef(repo,m.releaseRef):null;if(release)validateRelease(release.value,repo,m,pair.participant);return {...loaded,release};});if(new Set(members.map(m=>`${m.value.memberId}/${m.value.memberGeneration}`)).size!==members.length)fail('SDC-AUTHORITY-CAS','duplicate-member');const certificates=p.targetCertificates.map(e=>{exact(e,['target','targetGeneration','certificateRef'],'certificate-index');target(e.target);generation(e.targetGeneration);const loaded=readRef(repo,e.certificateRef),c=loaded.value;exact(c,['schema','repositorySha256','producerId','participantSetSha256','sourceSha256','target','targetGeneration','memberRefs','releaseRefs','scopeFacts','projectionSha256'],'target-certificate');sameRepository(c,repo);if(c.schema!==schema('target-certificate')||c.producerId!==p.producerId||!equal(c.target,e.target)||c.targetGeneration!==e.targetGeneration||c.participantSetSha256!==p.participantSetSha256||c.sourceSha256!==p.sourceSha256||e.certificateRef.path!==`.git/${certificatePath(p.producerId,c.target,c.targetGeneration)}`)fail('SDC-AUTHORITY-CAS','certificate-binding');for(const refs of [c.memberRefs,c.releaseRefs]){if(!Array.isArray(refs))fail('SDC-AUTHORITY-CAS','certificate-refs');refs.forEach(ref);}sourceFacts(c.scopeFacts,pair.participant.namespaceIds);const {schema:ignored,repositorySha256:ignoredRepo,targetGeneration:ignoredGen,projectionSha256,...projection}=c;if(c.projectionSha256!==digest(projection))fail('SDC-AUTHORITY-CAS','certificate-projection');return loaded;});const row={...pair,record,members,certificates};if(reconcile){let reconciled;try{reconciled=pair.port.reconcile({producerRecord:freeze(p),memberRecords:freeze(members.map(m=>m.value)),releaseRecords:freeze(members.filter(m=>m.release).map(m=>m.release.value))});}catch(error){if(error&&typeof error==='object'&&typeof error.repair!=='string')error.repair=driftRepair(repo,p.producerId,members,/drift/u.test(String(error.reason??''))?null:String(error.reason??error.message??'').slice(0,120));throw error;}const current=memberships(reconciled,pair.participant);if(!equal(current,p.baseline))driftFault(repo,p.producerId,members);}return row;});const state={catalogue,rows};registryClosure(repo,state);return state;}
+ 

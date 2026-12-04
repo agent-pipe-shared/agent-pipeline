@@ -68,6 +68,21 @@ test("prepare-dispatch critic-round prepare --delta is admitted by its real flag
     `critic-round close --root ${root} --folder f`]) {
     assert.equal(isSanctionedLifecycleCommand(node("prepare-dispatch.mjs", args), root), false, args);
   }
+  // C75 P R-1 (PO tile: attempt 2 replaces attempt 1): the PLAIN full round of C75 B (no --delta, no check command) with --confirm-full-round, the form SCF-PARTIAL-ROUND-FULL-REPEAT and the release note print.
+  const plain = `critic-round prepare --root ${root} --spec specs/f/spec.md --base main --candidate ${SHA} --model-id claude-sonnet-5-5 --effort high --confirm-full-round`;
+  for (const args of [plain, `${plain} --route-id r1 --adapter a1 --provider p1`, `${plain} --session-label s1`,
+    `critic-round prepare --confirm-full-round --root ${root} --effort high --model-id gpt-5.5 --agent-type critic --candidate ${SHA} --base ${SHA} --spec specs/f/spec.md`]) {
+    assert.equal(isSanctionedLifecycleCommand(node("prepare-dispatch.mjs", args), root), true, `plain full round: ${args}`);
+  }
+  for (const args of [plain.replace(" --confirm-full-round", ""), `${plain} --confirm-full-round`, `${plain} --commit`, `${plain} --delta-input scratch/d.json`, `${plain} --label l1`, `${plain} --evidence evidence/x.json`, `${plain} --guardrail g.md`,
+    `${plain} --registration-commit ${SHA}`, `${plain} --task-id t1`, `${plain} -- node x.mjs`, `${plain} extra`, `${plain} --unknown y`,
+    plain.replace(` --root ${root}`, " --root /elsewhere"), plain.replace(" --model-id claude-sonnet-5-5", ""), plain.replace("--effort high", "--effort ultra"), plain.replace("specs/f/spec.md", "../spec.md"), plain.replace("specs/f/spec.md", "/abs/spec.md"),
+    plain.replace(SHA, "abc"), plain.replace("--base main", "--base ../main"), `${plain} --agent-type bad;x`,
+    `critic-round close --root ${root} --folder f --confirm-full-round`, `critic ${plain.slice("critic-round prepare ".length)}`]) {
+    assert.equal(isSanctionedLifecycleCommand(node("prepare-dispatch.mjs", args), root), false, `plain full round refused: ${args}`);
+  }
+  // writes a round: a session that is not ready is not offered it (same as the delta shape)
+  assert.equal(isSanctionedLifecycleCommand(node("prepare-dispatch.mjs", plain), root, { notReady: true }), false);
 });
 
 test("the existing design-review admission and the goldfish verb are unchanged", () => {
@@ -142,6 +157,13 @@ test("through the real lifecycle guard the new verbs are admitted in a ready ses
     for (const command of [wave, delta, ledger]) assert.equal(exitOf(command, READY), 0, `ready: ${command}`);
     // C73 G7b: wave and delta write briefings and a round under the repository, so a session that is not ready may not start them; the read-only ledger run keeps its admission.
     for (const command of [wave, delta]) assert.equal(exitOf(command, NOT_READY), 2, `not ready: ${command}`);
+    // C75 P: the plain full round with --confirm-full-round and the batch triage file write too, so they follow the same ready-only lane
+    const plainRound = node("prepare-dispatch.mjs", `critic-round prepare --root ${dir} --spec specs/f/spec.md --base main --candidate ${SHA} --model-id claude-sonnet-5-5 --effort high --confirm-full-round`);
+    const triageFile = node("security-scan.mjs", "--record-triage-file scratch/triage.json");
+    for (const command of [plainRound, triageFile]) {
+      assert.equal(exitOf(command, READY), 0, `ready: ${command}`);
+      assert.equal(exitOf(command, NOT_READY), 2, `not ready: ${command}`);
+    }
     assert.equal(exitOf(ledger, NOT_READY), 0, "the read-only usage-ledger run is still admitted before readiness");
     // the design-review shape of the same script keeps its not-ready admission
     assert.equal(exitOf(node("prepare-dispatch.mjs", `design-review --root ${dir} --feature f --prd docs/p.md --spec specs/f/spec.md`), NOT_READY), 0);
@@ -260,6 +282,194 @@ test("G7f-2: the PowerShell dev-plan skip uses the readiness-narrowed list, so a
     const source = readFileSync(fileURLToPath(new URL("./evaluate.mjs", import.meta.url)), "utf8");
     assert.match(source, /sanctionedPowerShellNodeCall\(shellCommand, root, dependencies\)/u, "the early dev-plan skip passes the readiness dependencies");
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// C75 E1 T-PY (PO tile 2026-12-02): in a READY session the lifecycle guard refuses an inline interpreter program on every runner, not only guard-push, and the refusal names the admitted route.
+// Written before the change. Codex and Antigravity spawn guard-lifecycle-ready.mjs, which calls evaluateLifecycleReadyGuard, so the shared entry is driven with each runner's input spelling
+// (`command` for Claude and Codex, `CommandLine` for Antigravity's run_command).
+test("C75 E1 T-PY: a ready session refuses python, perl, ruby, node and PowerShell inline programs with the scratch-file route, and admits the file-running spellings", () => {
+  const dir = governedFixture("c75e1-inline-");
+  try {
+    const READY = () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" });
+    const NOT_READY = () => { throw new ProjectOnboardingReadyError("PORG-NOT-READY", "not ready", { intent: "session", lifecycleStatus: "partial" }); };
+    const run = (command, key = "command", ready = READY) => evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { [key]: command } }, { projectDir: dir, requireProjectOnboardingReadyFn: ready });
+    const refused = [
+      "python -c 'print(1)'", `python3 -c "print(1)"`, "python3 -I -c 'print(1)'", "python3 -Bc 'print(1)'", "python3 -W ignore -c 'print(1)'", "/usr/bin/python3.11 -c 'print(1)'", "py -3 -c 'print(1)'",
+      "perl -e 'print 1'", "perl -ne 'print'", "perl -E 'say 1'", "ruby -e 'puts 1'", "env python3 -c 'print(1)'", "env FOO=1 perl -e 'print 1'",
+      "node --input-type=module -e 'console.log(1)'", "node --no-warnings --eval 'console.log(1)'", "node --no-warnings -p '1+1'",
+      `powershell -NoProfile -Command "python -c 'print(1)'"`, `pwsh -c "& { node -e 'console.log(1)' }"`, `pwsh -Command "perl -e 'print 1'"`,
+    ];
+    for (const command of refused) {
+      for (const key of ["command", "CommandLine"]) {
+        const result = run(command, key);
+        assert.equal(result.exitCode, 2, `${key}: ${command}`);
+        assert.match(String(result.stderr), /GUARD-INLINE-PROGRAM-OPAQUE/u, `${key}: ${command}`);
+        assert.match(String(result.stderr), /scratch\/.*run that file|run that file.*scratch\//su, `the refusal names the scratch-file route: ${command}`);
+        assert.match(String(result.stderr), /no human override and none is offered/u, `no override is offered: ${command}`);
+      }
+    }
+    // The node forms with the flag first keep the refusal code they had; its text now also names the route.
+    for (const command of ["node -e 'console.log(1)'", "node --eval 'console.log(1)'", "node -p '1+1'"]) {
+      const result = run(command);
+      assert.equal(result.exitCode, 2, command);
+      assert.match(String(result.stderr), /GUARD-READ-COMMAND-UNSUPPORTED/u, command);
+      assert.match(String(result.stderr), /run that file/u, `the node refusal names the scratch-file route: ${command}`);
+      // The typed retry-actions JSON line that blocked() ends on stays the last line; the route sentence stands before it.
+      const lines = String(result.stderr).trimEnd().split("\n");
+      assert.equal(JSON.parse(lines.at(-1)).schema, "pipeline.guard-retry-actions.v1", `the retry line stays last: ${command}`);
+      assert.match(lines.slice(0, -1).join("\n"), /run that file/u, command);
+    }
+    // The PowerShell TOOL (Claude on Windows) has its own closed grammar that refuses every interpreter call in a READY session (GUARD-POWERSHELL-GRAMMAR); pinned so the lane stays at least as strict as the Bash one.
+    for (const command of ["python -c 'print(1)'", "perl -e 'print 1'", "node -e 'console.log(1)'"]) {
+      const result = evaluateLifecycleReadyGuard({ tool_name: "PowerShell", tool_input: { command } }, { projectDir: dir, requireProjectOnboardingReadyFn: READY });
+      assert.equal(result.exitCode, 2, `PowerShell tool: ${command}`);
+    }
+    // Admitted: running a file (the scratch-script scan checks it), a module, a test run, a flag that is only a script argument, PowerShell without another interpreter, and text that merely mentions an inline flag.
+    for (const command of [
+      "python3 scratch/probe.py", "python3 -m json.tool scratch/x.json", "python3 scratch/probe.py -c config", "perl scratch/probe.pl", "ruby scratch/probe.rb", "node scratch/probe.mjs", "node --test plugins/pipeline-core/lib/git-cmd.test.mjs",
+      "node --check scratch/probe.mjs", `powershell -NoProfile -Command "node -c scratch/probe.mjs"`, `pwsh -Command "perl -c scratch/probe.pl"`, `powershell -NoProfile -Command "Get-Date"`, "powershell -NoProfile -File scratch/probe.ps1", "echo python -c hi", "rg -n 'python -c' docs", "git commit -m 'run node -e later'",
+      `node -e "require('fs').writeFileSync('scratch/note.txt','hello')"`,
+    ]) {
+      assert.equal(run(command).exitCode, 0, command);
+    }
+    // Not ready: the lifecycle refusal still decides first.
+    const notReady = run("python -c 'print(1)'", "command", NOT_READY);
+    assert.equal(notReady.exitCode, 2);
+    assert.match(String(notReady.stderr), /GUARD-LIFECYCLE-NOT-READY/u);
+    assert.doesNotMatch(String(notReady.stderr), /GUARD-INLINE-PROGRAM-OPAQUE/u);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("C75 P R-13: security-scan --record-triage-file scratch/<list>.json is admitted by that exact form only, in a ready session", () => {
+  const scan = (args) => node("security-scan.mjs", args);
+  for (const args of [`--record-triage-file scratch/triage.json`, `--record-triage-file scratch/c75/triage-list.json`, `--record-triage-file scratch/triage.json --root ${root}`]) {
+    assert.equal(isSanctionedLifecycleCommand(scan(args), root), true, args);
+  }
+  for (const args of [`--record-triage-file`, `--record-triage-file triage.json`, `--record-triage-file docs/triage.json`, `--record-triage-file /scratch/triage.json`, `--record-triage-file scratch/../docs/t.json`, `--record-triage-file scratch/triage.txt`,
+    `--record-triage-file scratch/triage.json --root /elsewhere`, `--record-triage-file scratch/triage.json --root`, `--record-triage-file scratch/triage.json --decision fixed`, `--record-triage-file scratch/triage.json --reason x`,
+    `--record-triage-file scratch/triage.json --record-triage f1`, `--record-triage-file scratch/a.json --record-triage-file scratch/b.json`, `--record-triage-file scratch/triage.json extra`, `--root ${root} --record-triage-file scratch/triage.json --scan-mode full`,
+    `--record-triage f1 --decision fixed --reason x`, `--scan-mode full`, ``]) {
+    assert.equal(isSanctionedLifecycleCommand(scan(args), root), false, args);
+  }
+  // it writes receipts: a session that is not ready is not offered it
+  assert.equal(isSanctionedLifecycleCommand(scan(`--record-triage-file scratch/triage.json`), root, { notReady: true }), false);
+});
+
+// C75 AA (AC-264, Claude 070_15 V1, Spec unchanged): a shell write to a lifecycle State path is refused like the write tool's, in every lifecycle and on every shell lane; an empty legacy State file is
+// removed by exactly `rm .claude/pipeline-state.json`, also while the lifecycle is not ready. Written before the change (cases first); they drive the shared entry every runner's guard spawns.
+const AA_STATES = {
+  none: { schema: "pipeline.state.v0" },
+  draft: { schema: "pipeline.state.v0", activeFeature: { id: "f", planPath: "docs/f.md", phase: "design" }, planApproved: false },
+  implementing: { schema: "pipeline.state.v0", activeFeature: { id: "f", planPath: "docs/f.md", phase: "implementation" }, planApproved: true },
+};
+function aaFixture(prefix, lifecycle, legacy = null) {
+  const dir = governedFixture(prefix);
+  for (const sub of ["scratch", "docs", ".claude"]) mkdirSync(join(dir, sub), { recursive: true });
+  writeFileSync(join(dir, "project", "pipeline.yaml"), "schema: pipeline.manifest.v0\ngates:\n  dev-plan:\n    mode: blocking\n    type: human\n");
+  writeFileSync(join(dir, "project", "pipeline-state.json"), `${JSON.stringify(AA_STATES[lifecycle])}\n`);
+  if (legacy !== null) writeFileSync(join(dir, ".claude", "pipeline-state.json"), legacy);
+  return dir;
+}
+const AA_READY = () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" });
+const AA_NOT_READY = () => { throw new ProjectOnboardingReadyError("PORG-NOT-READY", "not ready", { intent: "session", lifecycleStatus: "migration-required" }); };
+const aaRun = (dir, command, { tool = "Bash", key = "command", ready = AA_READY } = {}) => evaluateLifecycleReadyGuard({ tool_name: tool, tool_input: { [key]: command } }, { projectDir: dir, requireProjectOnboardingReadyFn: ready });
+const AA_STATE_PATHS = [".claude/pipeline-state.json", "project/pipeline-state.json"];
+const AA_REPAIR = "rm .claude/pipeline-state.json";
+
+test("C75 AA: a shell command that writes, creates, truncates, moves, copies, links onto or deletes a lifecycle State path is refused in every lifecycle, and reads stay admitted", () => {
+  for (const lifecycle of Object.keys(AA_STATES)) {
+    const dir = aaFixture(`c75aa-${lifecycle}-`, lifecycle);
+    try {
+      for (const path of AA_STATE_PATHS) {
+        for (const command of [`touch ${path}`, `echo x > ${path}`, `echo x >> ${path}`, `: > ${path}`, `cp scratch/x ${path}`, `mv scratch/x ${path}`, `mv ${path} scratch/x`, `ln -s scratch/x ${path}`, `tee ${path}`,
+          `rm ${path}`, `rm -f ${path}`, `truncate -s 0 ${path}`, `sed -i s/a/b/ ${path}`, `touch ./${path}`, `touch scratch/../${path}`, `touch ${join(dir, path)}`]) {
+          for (const key of ["command", "CommandLine"]) {
+            const result = aaRun(dir, command, { key });
+            assert.equal(result.exitCode, 2, `${lifecycle} ${key}: ${command}`);
+            assert.match(String(result.stderr), /writer-owned/u, `${lifecycle}: ${command}`);
+            assert.match(String(result.stderr), /pipeline-state\.mjs/u, `the message names the sanctioned writer: ${command}`);
+          }
+        }
+        // the PowerShell tool and PowerShell syntax through a Bash tool
+        for (const command of [`Set-Content -Path ${path} -Value x`, `New-Item ${path}`, `Out-File ${path}`, `Add-Content ${path} x`, `Remove-Item ${path}`, `Copy-Item scratch/x ${path}`, `Move-Item scratch/x ${path}`]) {
+          for (const tool of ["PowerShell", "Bash"]) {
+            const result = aaRun(dir, command, { tool });
+            assert.equal(result.exitCode, 2, `${lifecycle} ${tool}: ${command}`);
+            assert.match(String(result.stderr), /writer-owned/u, `${lifecycle} ${tool}: ${command}`);
+          }
+        }
+        // a git verb that rewrites the file
+        for (const command of [`git checkout -- ${path}`, `git restore ${path}`, `git rm ${path}`]) {
+          const result = aaRun(dir, command);
+          assert.equal(result.exitCode, 2, command);
+          assert.match(String(result.stderr), /writer-owned/u, command);
+        }
+      }
+      // reads, a copy OUT of the file, a write elsewhere and the sanctioned writer's own inspect stay admitted
+      writeFileSync(join(dir, ".claude", "pipeline-state.json"), "{}\n"); // a read of an absent file is a different refusal; the controls read a file that exists
+      for (const path of AA_STATE_PATHS) {
+        for (const command of [`cat ${path}`, `rg -n schema ${path}`, `head -5 ${path}`, `wc -l ${path}`, `cp ${path} scratch/copy.json`, `git diff -- ${path}`, `git add -- ${path}`, `touch scratch/note-${lifecycle}.txt`]) {
+          const result = aaRun(dir, command);
+          assert.equal(result.exitCode, 0, `${lifecycle}: ${command}: ${String(result.stderr).slice(0, 300)}`);
+        }
+      }
+      const sanctioned = aaRun(dir, node("pipeline-state.mjs", "inspect"));
+      assert.equal(sanctioned.exitCode, 0, `the sanctioned writer is not refused: ${String(sanctioned.stderr).slice(0, 400)}`);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
+test("C75 AA: the empty legacy State repair `rm .claude/pipeline-state.json` is admitted ready and not ready, for an empty or whitespace file only, and nothing wider", () => {
+  for (const lifecycle of Object.keys(AA_STATES)) {
+    for (const blank of ["", " \n\t"]) {
+      const dir = aaFixture(`c75aa-rm-${lifecycle}-`, lifecycle, blank);
+      try {
+        for (const ready of [AA_READY, AA_NOT_READY]) {
+          for (const command of [AA_REPAIR, `rm -f .claude/pipeline-state.json`, `rm ./.claude/pipeline-state.json`]) {
+            const result = aaRun(dir, command, { ready });
+            assert.equal(result.exitCode, 0, `${lifecycle} ${ready === AA_READY ? "ready" : "not ready"} ${JSON.stringify(blank)}: ${command}: ${result.stderr}`);
+          }
+          // not the exact shape, or the canonical State: refused whatever the legacy file holds
+          for (const command of [`rm -rf .claude/pipeline-state.json`, `rm -r .claude/pipeline-state.json`, `rm .claude/pipeline-state.json project/pipeline-state.json`, `rm project/pipeline-state.json`, `rm -f project/pipeline-state.json`,
+            `rm .claude/pipeline-state.json scratch/x`, `mv .claude/pipeline-state.json scratch/x`, `truncate -s 0 .claude/pipeline-state.json`, `echo x > .claude/pipeline-state.json`, `touch project/pipeline-state.json`]) {
+            const result = aaRun(dir, command, { ready });
+            assert.equal(result.exitCode, 2, `${lifecycle} ${command}`);
+            assert.match(String(result.stderr), /writer-owned|GUARD-LIFECYCLE-NOT-READY/u, command);
+            if (ready === AA_READY) assert.match(String(result.stderr), /writer-owned/u, command);
+          }
+        }
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    }
+    // a legacy file with content, or none at all, is never admitted for rm
+    for (const legacy of ["{}\n", "x", null]) {
+      const dir = aaFixture(`c75aa-rmx-${lifecycle}-`, lifecycle, legacy);
+      try {
+        for (const ready of [AA_READY, AA_NOT_READY]) {
+          const result = aaRun(dir, AA_REPAIR, { ready });
+          assert.equal(result.exitCode, 2, `${lifecycle} ${JSON.stringify(legacy)}`);
+          if (ready === AA_READY) assert.match(String(result.stderr), /writer-owned/u);
+        }
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    }
+  }
+});
+
+test("C75 AA: a ready session names the harmless empty legacy State as a one-line advisory with the repair, and the not-ready refusal names the same command", () => {
+  const dir = aaFixture("c75aa-advice-", "none", "");
+  const clean = aaFixture("c75aa-clean-", "none");
+  try {
+    const ready = aaRun(dir, "touch scratch/a.txt");
+    assert.equal(ready.exitCode, 0, ready.stderr);
+    const lines = String(ready.stderr).split("\n").filter((line) => line.includes(AA_REPAIR));
+    assert.equal(lines.length, 1, `one advisory line names the repair: ${ready.stderr}`);
+    assert.match(lines[0], /\.claude\/pipeline-state\.json/u);
+    assert.equal(aaRun(clean, "touch scratch/a.txt").stderr.includes(AA_REPAIR), false, "no leftover, no advisory");
+    const notReady = aaRun(dir, "touch docs/a.txt", { ready: AA_NOT_READY });
+    assert.equal(notReady.exitCode, 2);
+    assert.match(String(notReady.stderr), /GUARD-LIFECYCLE-NOT-READY/u);
+    assert.ok(String(notReady.stderr).includes(AA_REPAIR), "the not-ready refusal names the exact repair command");
+    assert.equal(String(aaRun(clean, "touch docs/a.txt", { ready: AA_NOT_READY }).stderr).includes(AA_REPAIR), false, "without the leftover the refusal does not offer it");
+  } finally { rmSync(dir, { recursive: true, force: true }); rmSync(clean, { recursive: true, force: true }); }
 });
 
 registerTestCaseCompletion({ cases, fd: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD ?? "3"), maxBytes: 65536 });

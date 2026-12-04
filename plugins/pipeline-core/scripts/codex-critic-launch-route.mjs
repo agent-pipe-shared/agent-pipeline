@@ -15,7 +15,13 @@ function parseArgs(argv) {
   return { role: values["--role"], receiptPath: values["--receipt"] };
 }
 
-let route;
-try { route = decideCodexCriticLaunchRoute(parseArgs(process.argv.slice(2))); }
-catch { route = { agentType: "default", sandboxed: false, protection: "instruction-only", reason: "route-error" }; }
-process.stdout.write(`${JSON.stringify(route)}\n`);
+const args = process.argv.slice(2);
+if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
+  // `--help` or `-h` as the only argument: print the usage and decide nothing.
+  process.stdout.write("usage: codex-critic-launch-route.mjs --role critic|critic-high-risk [--receipt <absolute path of a codex-sandbox-preflight receipt>] (read-only; prints one JSON object with the agentType a Codex Critic is spawned with, always exit 0)\n");
+} else {
+  let route;
+  try { route = decideCodexCriticLaunchRoute(parseArgs(args)); }
+  catch { route = { agentType: "default", sandboxed: false, protection: "instruction-only", reason: "route-error" }; }
+  process.stdout.write(`${JSON.stringify(route)}\n`);
+}

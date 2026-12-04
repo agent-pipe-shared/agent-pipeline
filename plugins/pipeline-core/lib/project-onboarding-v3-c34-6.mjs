@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { appServerNextAction } from "./codex-onboarding-app-server.mjs";
 import { isSuccessfulSpawn } from "./successful-spawn.mjs";
 import { classifyOnboardingContinuity, explainContinuityUnavailable, INTAKE_CONSENT_APPLY_SCHEMA, observeBootstrapBindAcknowledgement, planOnboardingIntakeSpecMarker, observeOnboardingBootstrapAcknowledgementSignature, readOnboardingIntakeCheckpoint, observeOnboardingEnrollmentHistory } from "./onboarding-continuity.mjs";
-import { initialAnswersReceipt, unresolvedAuthorIdentityKeys } from "./project-onboarding-v3-author-identity.mjs";
+import { initialAnswersReceipt, unresolvedAuthorIdentityKeys, withAuthorPrefill } from "./project-onboarding-v3-author-identity.mjs";
 import { inspectConfirmedIntakeLanguageProjection } from "./onboarding-later-language.mjs";
 import { inspectRunnerProfileMigrationV3 } from "./runner-profile-migration-v3.mjs";
 import { loadManifest } from "./manifest.mjs";
@@ -20,7 +20,8 @@ import { recordGovernanceEnrollmentAfterOnboarding, readGovernanceEnrollmentReti
 import { ONBOARDING_SCRIPT, commandAction, deps, diagnostic, directoryIdentity, fileIdentity, lifecycleDiagnostic, safePath, safeRoot, sha256 } from "./project-onboarding-v3-core.mjs";
 import { AUTHENTICATED, HOST_REPOSITORY_INIT_SCRIPT, INTAKE_COORDINATOR_STATUSES, PLAN_SCHEMA, PO_AUTHORITY_REBIND_WRITER, SHA256_RE, observePoAuthorityDecision, observePoAuthorityRebind, physicalTreeSnapshot, requireRunner, rootEntries } from "./project-onboarding-v3-c34-1.mjs";
 import { READY_ONLY_RESULT_FIELD_BUILDERS, greenfieldScaffoldDecision, isHostControlLayout, runnerPermissionsReadback } from "./project-onboarding-v3-c34-2.mjs";
-import { continuityRepairPlanAction, emptyAppServer, emptyContinuity, gitCapability, lifecycleResult, partialCleanupRecoveryResult } from "./project-onboarding-v3-c34-3.mjs";
+import { continuityRepairPlanAction, emptyAppServer, emptyContinuity, gitCapability, legacyStateEmptyLeftoverWarning, lifecycleResult, partialCleanupRecoveryResult, pushReadyWarning } from "./project-onboarding-v3-c34-3.mjs";
+import { readProjectAuthority } from "./project-authority-read.mjs";
 import { PO_AUTHORITY_REBIND_UNAVAILABLE_DIAGNOSTICS, bootstrapBindPlanAction, collectGoalAction, collectPrdAcknowledgementAction, intakeCaptureAction, intakeConsentAction, intakeDesignQuestionsAction, intakeGeneratePlanAction, observeReadyAppServer, planLifecycleInspectAction } from "./project-onboarding-v3-c34-4.mjs";
 import { collectAuthorIdentityAction, collectProjectAttributesGapAction, collectProjectIgnoreGapAction, designToImplementationHandoverAction, ensurePreimage, ensureTargetParents, hostManagedFirstAnswersAction, missingProjectAttributeLines, missingProjectIgnorePatterns, readProjectAttributesText, readProjectIgnoreText, remoteAdoptionDiagnostic, rollback } from "./project-onboarding-v3-c34-5.mjs";
 
@@ -205,7 +206,7 @@ function readyLifecycleResult({ root, runner, intent, repository, runtime, conti
       return lifecycleResult({
         status: "intake-required",
         root, runner, intent, repository, runtime, continuity, appServer,
-        nextAction: intakeConsentAction(root, runner, checkpoint, missingAuthorIdentity, firstAnswers?.language ?? null),
+        nextAction: withAuthorPrefill(intakeConsentAction(root, runner, checkpoint, missingAuthorIdentity, firstAnswers?.language ?? null), root, fs),
         diagnostics: [lifecycleDiagnostic(
           "$.continuity",
           "intake_required",
@@ -620,6 +621,12 @@ function readyLifecycleResult({ root, runner, intent, repository, runtime, conti
   // PROJECT_ONBOARDING_READY_ONLY_RESULT_KEYS is its Object.keys() -- the two
   // cannot drift apart because they are the same object (backlog:
   // pipeline.ready-gate-hand-maintained-shape-mirror).
+  // C75 AN: a blank legacy State beside neutral authority (the AA leftover) is named, with its one repair, as a typed warning.
+  // The result stays ready; an authority read that fails adds nothing (the guard and the readers report it on their own).
+  let authorityRead = null;
+  try { authorityRead = readProjectAuthority({ rootDir: root }); } catch { authorityRead = null; }
+  const legacyLeftover = legacyStateEmptyLeftoverWarning(authorityRead);
+  if (legacyLeftover !== null) pushReadyWarning(residueObservation, legacyLeftover);
   const readyOnlyFields = {};
   for (const [key, build] of Object.entries(READY_ONLY_RESULT_FIELD_BUILDERS)) {
     readyOnlyFields[key] = build(root, fs);
@@ -786,7 +793,7 @@ export function applyProjectOnboardingV3(plan, { rootDir = plan?.root ?? process
     const missingAttributeLines = state.hostManaged ? [] : missingProjectAttributeLines(readProjectAttributesText(root, fs));
     const projectAttributesGap = missingAttributeLines.length > 0 ? { projectAttributesGapAction: collectProjectAttributesGapAction(missingAttributeLines) } : {};
     if (missingIdentity.length > 0) {
-      return { schema: PLAN_SCHEMA, status: "applied", root, changes: plan.changes, git: gitResult, authority, runnerPermissions, prePushHookInstall, preCommitHookInstall, commitMsgHookInstall, governanceEnrollment, nextAction: collectAuthorIdentityAction(missingIdentity), diagnostics: [], ...projectIgnoreGap, ...projectAttributesGap };
+      return { schema: PLAN_SCHEMA, status: "applied", root, changes: plan.changes, git: gitResult, authority, runnerPermissions, prePushHookInstall, preCommitHookInstall, commitMsgHookInstall, governanceEnrollment, nextAction: withAuthorPrefill(collectAuthorIdentityAction(missingIdentity), root, fs), diagnostics: [], ...projectIgnoreGap, ...projectAttributesGap };
     }
     return { schema: PLAN_SCHEMA, status: "applied", root, changes: plan.changes, git: gitResult, authority, runnerPermissions, prePushHookInstall, preCommitHookInstall, commitMsgHookInstall, governanceEnrollment, diagnostics: [], ...projectIgnoreGap, ...projectAttributesGap };
   } catch (error) {

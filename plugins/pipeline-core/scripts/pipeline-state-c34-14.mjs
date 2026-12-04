@@ -31,7 +31,7 @@ import { refusePlanAuthorityStagingPath } from "../lib/plan-authority-staging-gu
 import { isBlank, parseExactFlags, readState, statePath } from "../lib/pipeline-state-core.mjs";
 import { physicalRebindFile } from "../lib/pipeline-state-accepted-contract-core.mjs";
 import { PLAN_PRESENTATION_DWP_SCHEMA, SHA256_RE, observeDesignApprovalRequest, observeMiniPlanApproval, readPhysicalScratchJson, validPlanPresentation } from "../lib/pipeline-state-plan-approval-core.mjs";
-import { SUBMIT_PLAN_BROWNFIELD_ARCHITECTURE_CODES, psFacadeOps } from "./pipeline-state-c34-1.mjs";
+import { SUBMIT_PLAN_BROWNFIELD_ARCHITECTURE_CODES, designReviewSubmitRefusal, psFacadeOps } from "./pipeline-state-c34-1.mjs";
 import { sameJson, stateWriteSucceeded } from "./pipeline-state-c34-2.mjs";
 import { observeGateEstimateInputs, parseAllowedOptionalFlags, parseFlags, parseGateEstimateSetFlags, readCalibrationVerifyStatus } from "./pipeline-state-c34-4.mjs";
 import { committedGlobalChatHumanApproval, inspectSelectedPlanProfile } from "./pipeline-state-c34-5.mjs";
@@ -279,7 +279,10 @@ export function handleStateVerb_5(sCtx) {
       for (const advisory of Array.isArray(submitHandoffVerdict?.advisories) ? submitHandoffVerdict.advisories : []) console.error(`Advisory (${advisory?.code}): ${String(advisory?.message ?? "").replace(/\s+/gu, " ").trim()}`);
       // After the submission the PRD and Spec are immutable and the commit guard refuses them, so uncommitted bytes here could only leave through a cancel or reopen.
       if (["epic", "feature"].includes(profileName)) {
-        const uncommittedSources = uncommittedSubmissionSources(dir, authority.value.planPath, authority.value.specPath);
+        // C75 G (GW-12): the design review comes first; refused here with its repair, before any State write.
+        const reviewRefusal = designReviewSubmitRefusal(dir, { planPath: authority.value.planPath, specPath: authority.value.specPath, featureId: base.activeFeature?.id });
+        if (reviewRefusal !== null) { console.error(reviewRefusal); return 2; }
+        const uncommittedSources =uncommittedSubmissionSources(dir, authority.value.planPath, authority.value.specPath);
         if (uncommittedSources.length > 0) {
           console.error(`Error: submit-plan refused (PLAN-SUBMIT-UNCOMMITTED): commit these first, because a submitted PRD and Spec can no longer be committed afterwards: ${uncommittedSources.join(", ")}. Then run this command again. Zero State mutation.`);
           return 2;

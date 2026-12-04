@@ -133,7 +133,8 @@ test("a refused commit-tree read names the spelling that passes, and that spelli
 });
 
 test("a refused search inside a commit names the spelling that passes, and that spelling is admitted", () => {
-  const { code, stderr } = runGuard(`git grep -n -E "alpha\\|beta" ${head} -- README.md`);
+  // C75 E1 T-GREP restated in place: the backslash alternation `"alpha\|beta"` this case used to refuse is admitted now (decision S narrowed for `git grep`); a backslash before `$` is still not proven data and keeps the refusal and its hint.
+  const { code, stderr } = runGuard(`git grep -n -E "alpha\\$beta" ${head} -- README.md`);
   assert.equal(code, 2);
   assert.match(stderr, /git grep -n -F <literal> <commit> -- <path>/u);
   assertAllowed(`git grep -n -F fixture ${head} -- README.md`);
@@ -149,16 +150,15 @@ test("AC-194 no regression: the read-only classification does not open a hidden 
   // A push buried in the pattern's command substitution, a BRE backslash alternation (Ruling 81 option B),
   // a nested shell, and a plain push all stay refused.
   assertRefused('git grep --no-index "$(git push origin main:refs/heads/x)" -- probe.json');
-  assertRefused('git grep --no-index -n -e "\\(alpha\\|beta\\)" -- probe.json');
+  // C75 E1 T-GREP restated in place: `-e "\(alpha\|beta\)"` is a literal-backslash pattern and is admitted now (see the C75 E1 case below); the same position with an escaped `$(` substitution stays refused.
+  assertRefused('git grep --no-index -n -e "\\$(git push origin main:refs/heads/x)" -- probe.json');
   assertRefused("git grep --no-index needle -- probe.json $(git push origin main:refs/heads/x)");
   assertRefused('sh -c "git grep --no-index needle -- probe.json; git push origin main:refs/heads/x"');
 });
 
 // C73 S2 (Claude Critic, greenfield 070_15): `git grep -n -E <pattern> <revision> -- <files>` was refused as 'push target is not unambiguous'. Measured here, each shape through the real hook:
-// the forms below carry no backslash and no unquoted marker, so they are plain reads and are admitted for every flag, revision spelling and pathspec. The shapes that ARE still refused
-// (a backslash inside a double-quoted pattern, an unquoted `^{tree}` revision) are pinned by the cases above and below and need a change in hooks/guard-push-part-1.mjs
-// (provenNonPushMarkerCandidate: a backslash in double quotes before a character other than `"`, `\`, `$`, a backtick or a newline is a literal) and lib/git-cmd.mjs (hasBackslashOutsidePathTokens):
-// both outside this slice's write scope, reported as a follow-up, not decided here.
+// the forms below carry no backslash and no unquoted marker, so they are plain reads and are admitted for every flag, revision spelling and pathspec. The two shapes that were still refused then
+// (a backslash inside a double-quoted pattern, an unquoted `^{tree}` revision) are admitted by C75 E1 T-GREP (provenNonPushMarkerCandidate, now in lib/git-cmd-core.mjs); see the case at the end of this file.
 test("C73 S2: git grep -E with an alternation over a revision and a pathspec is a plain read in every quoting that holds no backslash", () => {
   for (const command of [
     `git grep -n -E 'fixture|x' ${head} -- README.md`,
@@ -181,4 +181,49 @@ test("C73 S2: git grep -E with an alternation over a revision and a pathspec is 
   for (const hidden of [`git grep -n -E 'fixture|x' ${head} -- README.md; git push origin main:refs/heads/x`, `git grep -n -E 'fixture|x' ${head} -- README.md && git push origin main:refs/heads/x`]) {
     assert.equal(runGuard(hidden).code, 2, `a push behind a git grep is still blocked: ${hidden}`);
   }
+});
+
+// C75 E1 T-GREP (PO tile 2026-12-02; Ruling 81 option B, restates decision S for the `grep` subcommand only): inside double quotes bash keeps a backslash that does not precede `"`, `\`, `$`, a backtick or a newline
+// as a literal character, so a regex such as "a\|b" or "\bfix" is data for `git grep`; and an unquoted `<revision>^{tree}` (a brace with no comma stays literal in bash) names a tree to search. Both are admitted for
+// `git grep` ONLY: the same backslash in a commit message and the same brace after another subcommand keep the refusal they had (decision S; PG-K153-07b/07c).
+test("C75 E1 T-GREP: git grep with a backslash in a double-quoted pattern and an unquoted <revision>^{tree} is a plain read", () => {
+  for (const command of [
+    `git grep -n -E "fixture\\|x" ${head} -- README.md`,
+    `git grep -n -E "\\bfix" ${head} -- README.md`,
+    `git grep --no-index -n -e "\\(alpha\\|beta\\)" -- probe.json`,
+    `git grep -n -E "(fix\\|x)" ${head} -- README.md`,
+    `git grep -n "a\\.b" HEAD -- README.md`,
+    `git grep -n -F fixture ${head}^{tree} -- README.md`,
+    `git grep -n -F fixture ${head}^{tree}`,
+    `git grep -n -E "fix\\|x" ${head}^{tree} -- README.md probe.json`,
+    `git grep -n -F fixture HEAD^{tree} -- README.md`,
+    `git grep -c -F fixture ${head}^{tree} -- README.md`,
+  ]) assertAllowed(command);
+  // Still refused: a backslash before a character the shell treats as an escape, a backslash outside `git grep`, another brace form or subcommand, a write, an expansion, a hidden push.
+  for (const command of [
+    `git grep -n -E "a\\\\b" ${head} -- README.md`,
+    `git grep -n -E "alpha\\$beta" ${head} -- README.md`,
+    `git grep -n "x\\\`y" ${head} -- README.md`,
+    `git grep -n "x\\"y" ${head} -- README.md`,
+    `git grep -n -E "fix\\|x\\" ${head} -- README.md`,
+    'git grep --no-index -n -e "\\$(git push origin main:refs/heads/x)" -- probe.json',
+    `git grep -n -O "a\\|b" ${head} -- README.md`,
+    `git grep -n -F fixture ${head}^{tree,commit} -- README.md`,
+    `git grep -n -F fixture ${head}^{blob} -- README.md`,
+    `git grep -n -F fixture ^{tree} -- README.md`,
+    `git grep -n -F fixture ${head}^{tree}x -- README.md`,
+    `git commit -m "a\\|b"`,
+    `git log -1 ${head}^{tree}`,
+    `git show ${head}^{tree}`,
+    `git cat-file -p ${head}^{tree}`,
+    `git ls-tree ${head}^{tree}`,
+  ]) assertRefused(command);
+  for (const hidden of [
+    `git grep -n -E "a\\|$(git push origin main:refs/heads/x)" ${head} -- README.md`,
+    `git grep -n -E "a\\|b" ${head} -- README.md; git push origin main:refs/heads/x`,
+    `git grep -n -E "a\\|b" ${head} -- README.md && git push origin main:refs/heads/x`,
+    `git grep -n -E "a\\|b" ${head}^{tree} > scratch/out.txt`,
+    `git grep -n -E "a\\|b" ${head}^{tree} | sh`,
+    `git grep -n -E "a\\|b" ${head}^{tree} -- README.md $(git push origin main:refs/heads/x)`,
+  ]) assert.equal(runGuard(hidden).code, 2, `still blocked: ${hidden}`);
 });

@@ -262,6 +262,72 @@ test("E4: a folder that really cannot be opened, another platform or another rea
   }
 });
 
+// --- C75 AH (AC-264, Claude 070_15 V7): five parallel launches, two refused WIN-AUTH-OPEN and one WIN-AUTH-CAS --------------------
+
+const casRefusal = () => ({ ok: false, code: "SDC-AUTHORITY-UNAVAILABLE", reason: "WIN-AUTH-CAS" });
+const diag = { reason: "WIN-AUTH-OPEN", path: "C:\\proj\\.git\\agent-pipeline\\run\\session-requesters", osError: 32, attempts: 4 };
+
+test("E5: a WIN-AUTH-CAS refusal (a sibling replaced the registry file) is contention too: retried, then succeeds", () => {
+  let calls = 0;
+  const result = readiness.prepareWithWindowsContentionRetry({ prepare: () => (++calls < 3 ? casRefusal() : { ok: true }), platform: "win32", ...roots, assess: folderFine, sleep: () => {}, waitCommand: WAIT });
+  assert.equal(result.ok, true);
+  assert.equal(calls, 3);
+});
+
+test("E5: the pause between launch attempts is jittered (a draw per pause) so parallel launches do not retry together", () => {
+  const pauses = (random) => { const slept = []; readiness.prepareWithWindowsContentionRetry({ prepare: open, platform: "win32", ...roots, assess: folderFine, sleep: (ms) => slept.push(ms), random, pauseMs: 400, attempts: 3 }); return slept; };
+  assert.deepEqual(pauses(() => 0), [200, 200]);
+  assert.deepEqual(pauses(() => 0.999), [600, 600]);
+});
+
+test("E5: a probe that meets the sibling's publication handle and is clean a moment later does not turn contention into a folder repair", () => {
+  let probes = 0, calls = 0;
+  const flaky = () => (++probes === 1 ? folderBroken() : folderFine());
+  const result = readiness.prepareWithWindowsContentionRetry({ prepare: () => (++calls < 2 ? open() : { ok: true }), platform: "win32", ...roots, assess: flaky, sleep: () => {}, waitCommand: WAIT });
+  assert.equal(result.ok, true, "the second probe is clean, so the launch is retried and lands");
+  let persistent = 0;
+  const still = readiness.prepareWithWindowsContentionRetry({ prepare: () => { persistent += 1; return open(); }, platform: "win32", ...roots, assess: folderBroken, sleep: () => {}, waitCommand: WAIT });
+  assert.equal(persistent, 1, "a folder that stays unreadable is still never retried");
+  assert.equal(still.repair, undefined);
+});
+
+test("E5: the final contention refusal names the attempt count and the last native refusal (path, Win32 error class), without any permission change", () => {
+  const result = readiness.prepareWithWindowsContentionRetry({ prepare: open, platform: "win32", ...roots, assess: folderFine, sleep: () => {}, waitCommand: WAIT, attempts: 3, diagnostic: () => diag });
+  assert.equal(result.contention, true);
+  assert.match(result.repair, /3 launch attempts/u);
+  assert.match(result.repair, /WIN-AUTH-OPEN on C:\\proj\\\.git\\agent-pipeline\\run\\session-requesters/u);
+  assert.match(result.repair, /Win32 error 32 \(sharing violation\)/u);
+  assert.match(result.repair, /4 native attempts/u);
+  assert.doesNotMatch(result.repair, /icacls/u);
+});
+
+test("E5: the launch retries stay under the admission deadline: a pause that does not fit into the remaining time is not taken", () => {
+  let calls = 0;
+  const result = readiness.prepareWithWindowsContentionRetry({ prepare: () => { calls += 1; return open(); }, platform: "win32", ...roots, assess: folderFine, sleep: () => assert.fail("no pause"), random: () => 0.5, pauseMs: 400, attempts: 5, remainingMs: () => 300 });
+  assert.equal(calls, 1);
+  assert.equal(result.contention, true, "still the contention refusal, with the one attempt it made");
+  assert.match(result.repair, /1 launch attempt\b/u);
+});
+
+test("E5: a refusal that is not contention still prints the Win32 error class and the attempt count of the failure its path names, and nothing of a different failure", () => {
+  const none = () => ({ schema: SCHEMA, status: "unavailable", causes: [] });
+  const path = "C:\\proj\\.git\\agent-pipeline\\run";
+  const text = readiness.describeWindowsAuthorityRefusal({ reason: "WIN-AUTH-OPEN", platform: "win32", ...roots, assess: none, failedPath: path, diagnostic: () => ({ reason: "WIN-AUTH-OPEN", path, osError: 5, attempts: 4 }) });
+  assert.match(text, /Last native refusal: WIN-AUTH-OPEN on C:\\proj\\\.git\\agent-pipeline\\run \(Win32 error 5 \(access denied\)\) after 4 native attempts\./u);
+  assert.match(text, /icacls/u, "the folder repair is still offered for a refusal that is not contention");
+  const other = readiness.describeWindowsAuthorityRefusal({ reason: "WIN-AUTH-OPEN", platform: "win32", ...roots, assess: none, failedPath: path, diagnostic: () => ({ reason: "WIN-AUTH-OPEN", path: "C:\\elsewhere", osError: 32, attempts: 4 }) });
+  assert.doesNotMatch(other, /Last native refusal/u);
+  const throwing = readiness.describeWindowsAuthorityRefusal({ reason: "WIN-AUTH-OPEN", platform: "win32", ...roots, assess: none, failedPath: path, diagnostic: () => { throw new Error("x"); } });
+  assert.doesNotMatch(throwing, /Last native refusal/u);
+});
+
+test("E5: the contention repair names the diagnostic and the attempt count BEFORE the wait command, so the guard's 800-character cut keeps them", () => {
+  const longWait = `node ${"C:\\very\\long\\plugin\\root\\".repeat(12)}scripts\\session-authority-repair.mjs wait --root C:\\proj --timeout 120`;
+  const result = readiness.prepareWithWindowsContentionRetry({ prepare: open, platform: "win32", ...roots, assess: folderFine, sleep: () => {}, waitCommand: longWait, attempts: 3, diagnostic: () => diag });
+  assert.ok(result.repair.indexOf("launch attempts made") < result.repair.indexOf("Wait for the first launch"), "counts first");
+  assert.ok(result.repair.slice(0, 800).includes("Win32 error 32 (sharing violation)"), "kept by the 800-character cut");
+});
+
 test("E4: the dispatch guard routes the native host preparation through the contention retry", () => {
   assert.ok(/prepareWithWindowsContentionRetry/u.test(readFileSync(here("../hooks/guard-dispatch.mjs"), "utf8")), "guard-dispatch uses the retry");
 });

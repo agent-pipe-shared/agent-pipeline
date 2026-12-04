@@ -30,6 +30,8 @@ import { deriveRegisteredCourseBases } from "../lib/critic-course-admission.mjs"
 import { describeCriticCarry, readCarriedForwardReadback } from "../lib/critic-evidence-carry.mjs";
 import { requiresPublicationReview } from "../lib/publication-review-requirement.mjs";
 import { criticalActionAuthority } from "../lib/critical-action-authorization-read.mjs";
+import { acceptedDecisionDigests } from "../lib/close-acceptance-record.mjs";
+import { proposedDismissalRows, undecidedDismissalSentence } from "../lib/security-triage-receipt.mjs";
 import { authorizeRecordedPush, isConsumerReleaseProject, isMergedFollowUpRecord, withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
 import { DESTINATION_RE, REMOTE_RE, buildPushChain, remoteCommit, renderPushChain } from "../lib/push-prepare-core.mjs";
 import { PIPELINE_STATE_SCRIPT_PATH, PUSH_THREAT_MODEL_PATH, checkEvidenceFreshness, checkWorkingTreeClean, gitOutput, parseArgs, rawGitStatus, readCandidateSource, readCandidateState, readJson, resolveHeadCommit, resolveVerifyRemedyPlan } from "./push-prepare-cli-support.mjs";
@@ -754,6 +756,8 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
   if (modelCheck?.ok === true && modelCheck.code === PUSH_THREAT_MODEL_TEMPLATE_STATE) notices.push({ id: modelCheck.id, code: modelCheck.code, message: modelCheck.message });
   const modeNotice = repositoryModeNotice(dir, { remote, destination }, deps);
   if (modeNotice !== null) notices.push(modeNotice);
+  // C75 AB (V2): a dismissal receipt no recorded acceptance of the project decided is an open item, never accepted (advice, like the notices above; the push gate is untouched).
+  try { const undecided = undecidedDismissalSentence(proposedDismissalRows(dir, { acceptedDigests: acceptedDecisionDigests(dir) })); if (undecided !== null) notices.push({ id: "security-triage", code: "SECURITY-TRIAGE-NOT-DECIDED", message: undecided }); } catch { /* advice only */ }
   if (notices.length > 0) report.notices = notices;
   // C72b C1 (C28): what is missing before the signature, as one ordered chain (additive; printed by printReport, also when the report is not ready).
   const chain = slim ? null : pushPreparationChain(dir, { by, remote, destination, modeNotice, modelCheck, checks, chatMode }, deps);
@@ -876,7 +880,7 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
   // (the PO reports nothing back) and then runs the approve-push line below. G20-76: the mirror name is one fixed fingerprint per
   // repository, so the wait carries the prepared subject and ends only for a proof whose request carries exactly it.
   const proofRelative = relative(dir, artifacts.proof).split(sep).join("/");
-  const awaitFields = /^scratch\//u.test(proofRelative) ? awaitSignatureFields({ root: resolve(dir), proofPath: proofRelative, subjectSha256: isProofSubjectSha256(subjectSha256) ? subjectSha256 : null, signCommand: authorizeCommand }) : null;
+  const awaitFields = /^scratch\//u.test(proofRelative) ? awaitSignatureFields({ root: resolve(dir), proofPath: proofRelative, subjectSha256: isProofSubjectSha256(subjectSha256) ? subjectSha256 : null, signCommand: authorizeCommand, expiresAt }) : null;
   if (awaitFields !== null) report.awaitSignature = awaitFields;
   return {
     ok: true,

@@ -11,6 +11,7 @@ import { coverageAnswers, formatRuleSetLine, formatSecurityCoverageLine } from "
 import { loadManifestSafe } from "../lib/manifest.mjs";
 import { resolveProjectAuthorityPaths } from "../lib/project-authority-read.mjs";
 import { resolveSecurityGateMode } from "../lib/security-completeness-gate.mjs";
+import { packageSourcesInputFromFiles } from "./toolchain-preflight.mjs";
 import { buildCapabilityPlan } from "../lib/security-capability-plan-builder.mjs";
 import { resolveApplicableControls } from "../lib/security-policy-resolver.mjs";
 import { assessTrustedExecutablePath, resolveTrustedSystemExecutable } from "./tool-identity.mjs";
@@ -712,6 +713,8 @@ export function isNonEmptyStr(value) {
   return typeof value === "string" && value.trim().length > 0;
 }
 
+export { packageSourcesInputFromFiles };
+
 /** C72 W3-CL2 (security 4a): every capability the scanner suite CAN provide, whichever scanners the manifest enables, so a disabled scanner never drops its capability from the plan. */
 export const suiteCapabilityIds = () => SCANNER_DEFS.map(({ adapter }) => adapter.CAPABILITY_CONTRACT_V2).filter((contract) => contract?.kind === "capability").map((contract) => contract.capabilityId);
 
@@ -730,7 +733,8 @@ export function capabilityPlanFacts(rootDir, { env = process.env, platform = pro
     if (new Set(["mixed", "invalid"]).has(authority.status)) return { active: false };
     const manifest = loadManifestSafe(rootDir, authority.status === "ready" ? { manifestRelPath: authority.manifest } : undefined);
     if (manifest === null || manifest?.gates?.security === undefined || resolveSecurityGateMode(manifest) !== "blocking") return { active: false };
-    const { plan, source } = planFn(rootDir, suiteCapabilityIds(), { "repo.gitHistory": true, ...infrastructureInputFromFiles(rootDir) });
+    // C75 GW-17: the SCA control applies only where the project carries package sources (decided from the tracked files; undecided stays required).
+    const { plan, source } = planFn(rootDir, suiteCapabilityIds(), { "repo.gitHistory": true, ...infrastructureInputFromFiles(rootDir), ...packageSourcesInputFromFiles(rootDir) });
     const installed = (key, adapter) => {
       let inst = adapter.isInstalled(env);
       if (inst.installed && key !== "license-check") { const assessed = assessTrustedExecutablePath(inst.path, { platform }); inst = assessed.ok ? { installed: true } : { installed: false }; }

@@ -45,7 +45,12 @@ export function runDesignSizeBudget(argv = process.argv.slice(2)) {
   } catch { return usage("--profile must be feature or epic"); }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+const HELP = "usage: design-size-budget.mjs --profile <feature|epic> --modules <n> --criteria <n> [--adrs <n>] | --root <dir> --prd <path> --spec <path> [--adr <path> ...] [--profile <feature|epic>] (read-only and advisory: prints one JSON line, schema pipeline.design-size-budget.v1; exit 0 for every advisory result, 2 for a usage error)";
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url) && process.argv.length === 3 && (process.argv[2] === "--help" || process.argv[2] === "-h")) {
+  // `--help` or `-h` as the only argument: print the usage and measure nothing.
+  process.stdout.write(`${HELP}\n`);
+} else if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const result = runDesignSizeBudget();
   process.stdout.write(`${JSON.stringify(result.report)}\n`);
   process.exitCode = result.exitCode;

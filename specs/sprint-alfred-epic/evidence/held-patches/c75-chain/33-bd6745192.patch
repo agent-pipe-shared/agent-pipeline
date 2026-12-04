@@ -1,0 +1,179 @@
+diff --git a/harness/verify-suites.json b/harness/verify-suites.json
+index 20845f46abf94df722eab451b52272816180683b..8275ee847a0a2da1afb122fa04a5d2935a698591 100644
+--- a/harness/verify-suites.json
++++ b/harness/verify-suites.json
+@@ -5159,7 +5159,7 @@
+     {
+       "name": "verdict-receipt-tests",
+       "file": "plugins/pipeline-core/lib/verdict-receipt.test.mjs",
+-      "invariantPinned": "The verdict receipt is bound to path, file id and ctime (content: size and mtime), is plain JSON in the private tree, lives at most four hours and is refused to an agent's Edit, Write and shell (ADR-0127 Decision 3, addendum 2026-11-29); the DACL variant is on since the Windows ctime bench of 2026-11-29 moved on every ACL, owner and inherited-ACE change, and an ACL write misses its old entry in every process through the moved ctime",
++      "invariantPinned": "The verdict receipt is bound to path, file id and ctime (content: size and mtime), is plain JSON in the private tree, lives at most four hours (the onboarding-readiness fact lives 15 minutes, ADR-0127 addendum) and is refused to an agent's Edit, Write and shell (ADR-0127 Decision 3, addendum 2026-11-29); the DACL variant is on since the Windows ctime bench of 2026-11-29 moved on every ACL, owner and inherited-ACE change, and an ACL write misses its old entry in every process through the moved ctime",
+       "nonOverlapNote": "Unique cases: lib/verdict-receipt.mjs; the gate-strength and private-state-write suites pin their own guards, this one the receipt record, lookup and purge"
+     },
+     {
+diff --git a/plugins/pipeline-core/lib/architecture-fitness-evaluators.mjs b/plugins/pipeline-core/lib/architecture-fitness-evaluators.mjs
+index b2720e0e8e31b3faa125bc54dd65d0c85625b78d..c9f450b19b81663c075144dc5376f14518d4339d 100644
+--- a/plugins/pipeline-core/lib/architecture-fitness-evaluators.mjs
++++ b/plugins/pipeline-core/lib/architecture-fitness-evaluators.mjs
+@@ -9,6 +9,7 @@ import path from "node:path";
+ import { pathMatchesPattern, resolveModuleForPath } from "./architecture-module-inventory.mjs";
+ import { isAuthorityCarryExtensionPath, isRecordOnlyPath } from "./record-only-paths.mjs";
+ import { DEFAULT_ROOT, SCHEMA_ARCHITECTURE_BASELINE } from "./architecture-fitness-baseline.mjs";
++import { DESIGN_REVIEW_RECEIPT_MAX_BYTES, DESIGN_REVIEW_RECEIPT_SCHEMA } from "./design-review-receipt.mjs";
+ 
+ export const SCHEMA_FITNESS_EVIDENCE = "pipeline.fitness-evidence.v1";
+ 
+@@ -173,6 +174,20 @@ const PIPELINE_CONFIG_PATH = /^(?:pipeline(?:\.user)?\.ya?ml|project\/[^/]+\.(?:
+ // Kept here, not in lib/record-only-paths.mjs: that set also decides what a push may carry, which this tile does not widen. A hand-written spec file (plan.json has no Pipeline writer) stays counted.
+ const PIPELINE_WRITTEN_SPECS_PATH = /^specs\/[^/]+\/design\/critic-review-unit\.json$/u;
+ 
++// C75 N2 T-AG8: the design review receipts scripts/design-review-receipt.mjs writes (flag wx) go to a --out path the caller names, so no fixed name exists to derive; the writer's own schema stamp
++// decides, read from the file (at most the receipt's size bound). A .json under specs/<feature>/ with another schema, an unreadable or oversized one stays counted. lifecycle.json is already a
++// record-only path; specs/<feature>/threat-model.json has no Pipeline writer (po-human-approval.mjs only reads it) and stays counted.
++const SPECS_JSON_PATH = /^specs\/[^/]+\/(?:[^/]+\/)*[^/]+\.json$/u;
++function isDesignReviewReceiptFile(rootDir, p) {
++  if (!SPECS_JSON_PATH.test(p)) return false;
++  try {
++    const full = path.join(rootDir, p);
++    const stat = fs.lstatSync(full);
++    if (!stat.isFile() || stat.size > DESIGN_REVIEW_RECEIPT_MAX_BYTES) return false;
++    return JSON.parse(fs.readFileSync(full, "utf8"))?.schema === DESIGN_REVIEW_RECEIPT_SCHEMA;
++  } catch { return false; }
++}
++
+ /**
+  * Class 1: Module Identity & Ownership
+  */
+@@ -184,7 +199,7 @@ export function evaluateModuleIdentityOwnership({ rootDir, inventory, candidateP
+     if (p.startsWith("scratch/") || p.startsWith(".git/") || p.endsWith(".md") || PIPELINE_CONFIG_PATH.test(p)) continue;
+     // Candidate 30e (first Antigravity greenfield report, class 1 `finding` on Pipeline metadata): the Pipeline's own records (evidence, lifecycle
+     // and result files, the pipeline state files, audit bundles) are no module's source; they are never a governed-module path.
+-    if (isRecordOnlyPath(p) || isAuthorityCarryExtensionPath(p) || PIPELINE_WRITTEN_SPECS_PATH.test(p)) continue;
++    if (isRecordOnlyPath(p) || isAuthorityCarryExtensionPath(p) || PIPELINE_WRITTEN_SPECS_PATH.test(p) || isDesignReviewReceiptFile(rootDir, p)) continue;
+     checked.push(p);
+     const mod = resolveModuleForPath(p, inventory) ?? moduleDeclaringSurface(p, inventory);
+     if (!mod) {
+diff --git a/plugins/pipeline-core/lib/dispatch-record-write-core.mjs b/plugins/pipeline-core/lib/dispatch-record-write-core.mjs
+index a8e451317e76c666739a8ba5ea700ed61de9cde1..d6dd1b348e7fdde37365b1bc040e6e38c596f108 100644
+--- a/plugins/pipeline-core/lib/dispatch-record-write-core.mjs
++++ b/plugins/pipeline-core/lib/dispatch-record-write-core.mjs
+@@ -402,7 +402,7 @@ function nativeDispatchAttempt({ repoRoot, runner, input, expectedPendingSha256
+   const root = physicalRoot(repoRoot);
+   const commonDir = resolveGitCommonDir(root);
+   const pending = runner === "codex" && input?.hook_event_name === "SubagentStop"
+-    ? readNativeCodexPending({ commonDir, input })
++    ? readNativeCodexPending({ commonDir, input, resolveLostAssociation: false })
+     : runner === "claude" && input?.hook_event_name === "PostToolUse" && ["Agent", "Task"].includes(input.tool_name)
+       ? readNativeGoldfishPending({ commonDir, runner, sessionId: input.session_id, correlationId: input.tool_use_id }) : null;
+   if (!pending?.ok || pending.state.root !== root || pending.state.commonDir !== commonDir
+@@ -487,7 +487,7 @@ export function writeNativeGoldfishAttemptTerminalAssociation({ repoRoot, record
+   const receipt = observed.receipt;
+   const pending = checked.runner === "codex"
+     ? readNativeCodexPending({ commonDir, input: { hook_event_name: "SubagentStop",
+-      session_id: receipt.sessionId, agent_id: receipt.agentId } })
++      session_id: receipt.sessionId, agent_id: receipt.agentId }, resolveLostAssociation: false })
+     : readNativeGoldfishPending({ commonDir, runner: checked.runner,
+       sessionId: receipt.sessionId, correlationId: receipt.toolUseId });
+   if (!pending.ok) fail("attempt-terminal-binding","original private pending invocation unavailable");
+diff --git a/plugins/pipeline-core/scripts/architecture-fitness.test.mjs b/plugins/pipeline-core/scripts/architecture-fitness.test.mjs
+index 62180c96297cdced4e117ca7b44fcb6f260ac5b6..912eb99eb13c4d3db4ea0dd9db4010e6825e73c8 100644
+--- a/plugins/pipeline-core/scripts/architecture-fitness.test.mjs
++++ b/plugins/pipeline-core/scripts/architecture-fitness.test.mjs
+@@ -369,6 +369,23 @@ describe("architecture-fitness evaluator & ratchet store (WP-D3, Issue #106, AC-
+       const handWritten = evaluateModuleIdentityOwnership({ rootDir: REPO_ROOT, inventory: declared, candidatePaths: ["specs/f/design/critic-review-unit.json", ...counted] });
+       assert.equal(handWritten.outcome, OUTCOME_FINDING);
+       assert.deepEqual(handWritten.violations.map((v) => v.target), counted);
++      // C75 N2 T-AG8: the design review receipts scripts/design-review-receipt.mjs writes (any name the caller chose under specs/<feature>/, recognised by the schema the writer stamps) are
++      // Pipeline-owned too; lifecycle.json is already a record-only path; threat-model.json has no Pipeline writer and stays counted, like a hand-written .json with another schema.
++      const root = fs.mkdtempSync(path.join(os.tmpdir(), "fitness-receipts-"));
++      try {
++        fs.mkdirSync(path.join(root, "specs", "f", "review"), { recursive: true });
++        fs.writeFileSync(path.join(root, "specs", "f", "review", "round-1-receipt.json"), JSON.stringify({ schema: "pipeline.design-review-receipt.v1", featureId: "f" }));
++        fs.writeFileSync(path.join(root, "specs", "f", "review", "hand.json"), JSON.stringify({ schema: "other.v1" }));
++        fs.writeFileSync(path.join(root, "specs", "f", "threat-model.json"), JSON.stringify({ schema: "pipeline.design-review-receipt.v1x" }));
++        fs.writeFileSync(path.join(root, "specs", "f", "broken.json"), "{ not json");
++        const receipts = evaluateModuleIdentityOwnership({ rootDir: root, inventory: declared, candidatePaths: ["specs/f/review/round-1-receipt.json", "specs/f/lifecycle.json", "src/a.js"] });
++        assert.equal(receipts.outcome, OUTCOME_PASS, JSON.stringify(receipts.violations));
++        assert.deepEqual(receipts.evidence.candidatePaths, ["src/a.js"]);
++        const stays = ["specs/f/review/hand.json", "specs/f/threat-model.json", "specs/f/broken.json", "specs/f/missing.json"];
++        const notReceipts = evaluateModuleIdentityOwnership({ rootDir: root, inventory: declared, candidatePaths: stays });
++        assert.equal(notReceipts.outcome, OUTCOME_FINDING);
++        assert.deepEqual(notReceipts.violations.map((v) => v.target), stays);
++      } finally { fs.rmSync(root, { recursive: true, force: true }); }
+     });
+ 
+     it("Class 1: the Pipeline's own configuration files (pipeline.user.yaml, pipeline.yaml, project/<file>.json|yaml) are no unowned finding; product source beside them still is (C73 G6 AG8)", () => {
+diff --git a/plugins/pipeline-core/scripts/dispatch-record-write.test.mjs b/plugins/pipeline-core/scripts/dispatch-record-write.test.mjs
+index dda27145fda55ca83d05d36f7db96e5229d6cc80..88c3084f1b019499419db5a3ef40692bf0946d04 100644
+--- a/plugins/pipeline-core/scripts/dispatch-record-write.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-record-write.test.mjs
+@@ -399,6 +399,11 @@ check("Critic addendum writer rejects drift and cannot overwrite an occupied tar
+ });
+ 
+ check("public writer cannot publish authored Claude/Codex v4 without the private native host path", () => {
++  // C75 N2 (R-17 follow-up): the record writer only inspects the Codex pending state; since C75 M1 the default read may wait for the lock and late-bind a lost association, so every call here is bind-free.
++  const coreSource = readFileSync(new URL("../lib/dispatch-record-write-core.mjs", import.meta.url), "utf8");
++  const codexReads = coreSource.match(/readNativeCodexPending\(\{[^;]*?\}\)(?=\s*[:;])/gu) ?? [];
++  assert.equal(codexReads.length, 2, "the two Codex pending reads of the record writer");
++  assert.ok(codexReads.every((call) => /resolveLostAssociation: false/u.test(call)), "an inspect-only Codex pending read never binds a lost association");
+   const report = { text: "Native return was delivered.", changedFiles: ["src/native.mjs"] };
+   const value = record({
+     schema: "pipeline.dispatch-record.v4", taskId: "NATIVE-PUBLIC-1", runner: "codex",
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-12.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-12.mjs
+index 0498c8369af55a9e503436c65d2689a2ce77a227..74007b374a482dd3141e40dccc18a8b8700cf76c 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-12.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-12.mjs
+@@ -83,7 +83,7 @@ export function runApproveCriticAcknowledgement({ dir, rest, base, now, deps })
+       // C21C: the signing step mirrors its public artifacts to these exact scratch names, so the agent waits for the proof itself and the PO reports nothing back.
+       const mirrorCommon = defaultGitCommonDir(dir);
+       const mirror = mirrorCommon.ok ? criticalScratchArtifactPaths(dir, mirrorCommon.path, kind) : null;
+-      const waiting = mirror === null ? null : awaitSignatureFields({ root, proofPath: `scratch/${basename(mirror.proof)}`, subjectSha256, signCommand: rendered });
++      const waiting = mirror === null ? null : awaitSignatureFields({ root, proofPath: `scratch/${basename(mirror.proof)}`, subjectSha256, signCommand: rendered, expiresAt });
+       console.log(JSON.stringify({ schema: "pipeline.critic-acknowledgement-signing.v1", status: "signature-required", code: "CRITICAL-PROOF-FLAGS-PROOF-REQUIRED",
+         signatureCommand: { ...rendered, kind, subjectSha256, subject, candidate, expiresAt, requiresPoApproval: true, executionBoundary: "attended-external-terminal", executed: false },
+         ...(waiting === null ? {} : { ...waiting, afterSigning: `${waiting.afterSigning.replace("then read the next step from the same inspect readback", "then run acknowledgeCommand unchanged and the identical close command again")}` }),
+@@ -166,7 +166,7 @@ export function runApproveSpecAddendum({ dir, rest, base, now, deps }) {
+       const rendered = authorizeCriticalActionCommand({ kind, repoRoot: root, featureId, plan: base.activeFeature?.planPath, spec: base.continuity?.authority?.spec?.path ?? subject.specPath, subjectSha256, expiresAt, addendum: subject.addendumPath });
+       const mirrorCommon = defaultGitCommonDir(dir);
+       const mirror = mirrorCommon.ok ? criticalScratchArtifactPaths(dir, mirrorCommon.path, kind) : null;
+-      const waiting = mirror === null ? null : awaitSignatureFields({ root, proofPath: `scratch/${basename(mirror.proof)}`, subjectSha256, signCommand: rendered });
++      const waiting = mirror === null ? null : awaitSignatureFields({ root, proofPath: `scratch/${basename(mirror.proof)}`, subjectSha256, signCommand: rendered, expiresAt });
+       console.log(JSON.stringify({ schema: "pipeline.spec-addendum-signing.v1", status: "signature-required", code: "CRITICAL-PROOF-FLAGS-PROOF-REQUIRED",
+         signatureCommand: { ...rendered, kind, subjectSha256, subject, candidate, expiresAt, requiresPoApproval: true, executionBoundary: "attended-external-terminal", executed: false },
+         ...(waiting === null ? {} : { ...waiting, afterSigning: `${waiting.afterSigning.replace("then read the next step from the same inspect readback", "then run recordCommand unchanged")}` }),
+@@ -249,7 +249,7 @@ export function runApproveGateChangeAcknowledgement({ dir, rest, base, now, deps
+       const rendered = authorizeCriticalActionCommand({ kind, repoRoot: root, featureId, plan: base.activeFeature?.planPath, spec: base.continuity?.authority?.spec?.path, subjectSha256, expiresAt });
+       const mirrorCommon = defaultGitCommonDir(dir);
+       const mirror = mirrorCommon.ok ? criticalScratchArtifactPaths(dir, mirrorCommon.path, kind) : null;
+-      const waiting = mirror === null ? null : awaitSignatureFields({ root, proofPath: `scratch/${basename(mirror.proof)}`, subjectSha256, signCommand: rendered });
++      const waiting = mirror === null ? null : awaitSignatureFields({ root, proofPath: `scratch/${basename(mirror.proof)}`, subjectSha256, signCommand: rendered, expiresAt });
+       console.log(JSON.stringify({ schema: "pipeline.gate-change-acknowledgement-signing.v1", status: "signature-required", code: "CRITICAL-PROOF-FLAGS-PROOF-REQUIRED",
+         signatureCommand: { ...rendered, kind, subjectSha256, subject, candidate, expiresAt, requiresPoApproval: true, executionBoundary: "attended-external-terminal", executed: false },
+         ...(waiting === null ? {} : { ...waiting, afterSigning: `${waiting.afterSigning.replace("then read the next step from the same inspect readback", "then run recordCommand unchanged and the identical close command again")}` }),
+@@ -319,7 +319,7 @@ export function runApproveMaintenanceRedCheck({ dir, rest, base, now, deps }) {
+       const rendered = authorizeCriticalActionCommand({ kind, repoRoot: root, featureId, plan: base.activeFeature?.planPath, spec: base.continuity?.authority?.spec?.path, subjectSha256, expiresAt });
+       const mirrorCommon = defaultGitCommonDir(dir);
+       const mirror = mirrorCommon.ok ? criticalScratchArtifactPaths(dir, mirrorCommon.path, kind) : null;
+-      const waiting = mirror === null ? null : awaitSignatureFields({ root, proofPath: `scratch/${basename(mirror.proof)}`, subjectSha256, signCommand: rendered });
++      const waiting = mirror === null ? null : awaitSignatureFields({ root, proofPath: `scratch/${basename(mirror.proof)}`, subjectSha256, signCommand: rendered, expiresAt });
+       console.log(JSON.stringify({ schema: "pipeline.maintenance-red-check-signing.v1", status: "signature-required", code: "CRITICAL-PROOF-FLAGS-PROOF-REQUIRED",
+         signatureCommand: { ...rendered, kind, subjectSha256, subject, candidate, expiresAt, requiresPoApproval: true, executionBoundary: "attended-external-terminal", executed: false },
+         ...(waiting === null ? {} : { ...waiting, afterSigning: `${waiting.afterSigning.replace("then read the next step from the same inspect readback", "then run recordCommand unchanged and generate the maintenance binding again")}` }),
+diff --git a/plugins/pipeline-core/scripts/pipeline-state.test.mjs b/plugins/pipeline-core/scripts/pipeline-state.test.mjs
+index d0120213a222ee5dabcb872086d5d02d6abbb514..a5a9292a93b4dc2ea8b8326bec2c1279529393ba 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state.test.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state.test.mjs
+@@ -4024,6 +4024,13 @@ c11Case("C21C the acknowledgement signing output carries the agent's own wait an
+     assert.match(out.proofPath, /^scratch\/critical-acknowledge-caller-authored-critic-proof-[a-f0-9]+\.json$/u);
+     assert.deepEqual(out.waitAction.argv.slice(-2), ["--subject", out.signatureCommand.subjectSha256], "an older signature's mirror must not end the wait");
+     assert.match(out.afterSigning, /acknowledgeCommand/u);
++    // C75 N2 (R-4): the card names the real expiry the request carries (stored form), never a guessed one.
++    assert.ok(out.poNow.includes(`The command can be signed until`) && out.poNow.includes(`(stored as ${out.signatureCommand.expiresAt})`), "the signing card shows its validity");
++    // Every lifecycle signing card of the module passes its own expiry to the wait fields (four callers: critic acknowledgement, spec addendum, gate change, maintenance red check).
++    const c34Twelve = readFileSync(new URL("./pipeline-state-c34-12.mjs", import.meta.url), "utf8");
++    const waitCalls = c34Twelve.split("\n").filter((line) => line.includes("awaitSignatureFields({"));
++    assert.equal(waitCalls.length, 4);
++    assert.ok(waitCalls.every((call) => /signCommand: rendered, expiresAt\b/u.test(call)), "each card passes the real expiry it carries");
+     const follow = out.acknowledgeCommand.argv;
+     assert.ok(follow.every((part) => !part.includes("<")), "the follow-up holds no placeholder");
+     assert.equal(follow[follow.indexOf("--by") + 1], "PO");

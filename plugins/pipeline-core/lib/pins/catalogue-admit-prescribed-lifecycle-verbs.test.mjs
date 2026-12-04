@@ -21,6 +21,7 @@ import { isSanctionedLifecycleCommand } from "../../hooks/guard-lifecycle-ready.
 import { run, statePath } from "../../scripts/pipeline-state.mjs";
 import { main as courseMain } from "../../scripts/design-course-session.mjs";
 import { createHash } from "node:crypto";
+import { writeCurrentDesignReviewReceipt } from "../design-review-receipt-test-support.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const pluginRoot = resolve(here, "../..");
@@ -68,6 +69,8 @@ function fixture(profile = "feature") {
     design: `specs/${featureId}/design.md`, traceability: `specs/${featureId}/traceability.md` };
   for (const name of names) writeFileSync(join(root, sourcePaths[name]), name === "prd" ? plan : name === "spec" ? spec : `${name} fixture bytes\n`);
   const sources = Object.fromEntries(names.map(name => [name, { path: sourcePaths[name], sha256: digest(readFileSync(join(root, sourcePaths[name]))) }]));
+  // C75 Q (GW-12): submit-plan of an epic/feature plan needs a design review receipt over the current PRD and Spec bytes; the sources are final here.
+  writeCurrentDesignReviewReceipt({ root, featureId, prdPath: planPath, specPath });
   const evidence = { schema: "pipeline.po-gate-authority-evidence.v1", humanFacing: "en",
     sourceSha256: "1".repeat(64), runtimeSha256: "2".repeat(64), receiptSha256: "3".repeat(64), repositoryFingerprint: "4".repeat(64) };
   const continuity = { schema: "pipeline.continuity.v0", featureId, revision: 0,

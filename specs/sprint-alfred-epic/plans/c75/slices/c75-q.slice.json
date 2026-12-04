@@ -1,0 +1,51 @@
+{
+  "id": "C75-Q-TEST-FIXTURES-SUBMIT-THEIR-PLAN-WITH-A-CURRENT-DESIGN-REVIEW-RECEIPT",
+  "wave": "c75",
+  "slug": "q-test-fixtures-submit-their-plan-with-a-current-design-review-receipt",
+  "title": "C75 Q (GW-12 follow-up): test fixtures that submit an epic or feature plan carry a current design-review receipt, so the suites stay green while submit-plan refuses a plan without one",
+  "goal": "PO tile GW-12 (submit-plan refuses without a current design-review receipt) landed with C75 G (specs/sprint-alfred-epic/evidence/held-patches/c75-g-submit-plan-needs-a-review-receipt-early-app-shell-one-serial-depth.notes.md). The integrated C75 candidate now has red suites whose fixtures submit an epic or feature plan without a receipt and meet PLAN-SUBMIT-REVIEW-MISSING. Measured on the chain clone (run-parallel, commit 491065d3f):\n- plugins/pipeline-core/hooks/design-course-command-admission.test.mjs 17 of 17 failed (K3G001-K3G017, all PLAN-SUBMIT-REVIEW-MISSING)\n- plugins/pipeline-core/scripts/pipeline-state-rebind-runner.test.mjs 4 of 18 failed (submit-plan cases and one inspect after submit)\n- plugins/pipeline-core/scripts/pipeline-state-observer-conformance.test.mjs 2 of 18\n- plugins/pipeline-core/lib/plan-authority-staging-guard.test.mjs 1 of 11\n- plugins/pipeline-core/lib/pins/design-course-run-v2-refuses-its-own-documented-routes.test.mjs 1 of 10 (A10)\n- plugins/pipeline-core/lib/pins/catalogue-admit-prescribed-lifecycle-verbs.test.mjs 33 of 35\n- plugins/pipeline-core/lib/pins/design-phase-d64-criterion-parser-and-sanitized-review-chain.test.mjs 4 of 14\n- plugins/pipeline-core/lib/pins/approval-bound-design-package-lives-in-an-ignored-directory.test.mjs 1 of 16\n- plugins/pipeline-core/lib/pins/lifecycle-coordination-commands-refused-as-implementation-writes.test.mjs 1 of 35\n- plugins/pipeline-core/lib/project-onboarding-v3.test.mjs red (shards exit 1; it was already red before C75 G; compare with the base clone, see below)\n\nFor each suite: confirm the cause by reading the failing assertion. Where it is PLAN-SUBMIT-REVIEW-MISSING or -STALE from a fixture that submits an epic or feature, give the fixture a real current receipt the way C75 G did for design-approval-route.e2e.test.mjs (find its fixture helper; prefer ONE shared test helper over copies, placed where the suites can import it). Never weaken the refusal, never stub the receipt check, never change the submission class of a fixture to avoid the check. Where a case asserts the old order on purpose (submit before review), restate it under QG-04 with GW-12 named. A red with any OTHER cause: do not fix it; quote it with file and case in the notes.\n\nproject-onboarding-v3.test.mjs: run it alone on your clone and on the C75 base clone scratch/clones/c75 (its HEAD is the base before the C75 packages; name it) and list which cases differ; fix only the ones caused by GW-12.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c75-q",
+  "base": "92b46af1367497450c86a378f229fbc2b812f747",
+  "agentType": "goldfish-deep",
+  "modelWhy": "deep tier: test-suite authorship (a shared fixture helper across ten suites, restated cases under QG-04)",
+  "write": [
+    "plugins/pipeline-core/hooks/design-course-command-admission.test.mjs",
+    "plugins/pipeline-core/scripts/pipeline-state-rebind-runner.test.mjs",
+    "plugins/pipeline-core/scripts/pipeline-state-observer-conformance.test.mjs",
+    "plugins/pipeline-core/lib/plan-authority-staging-guard.test.mjs",
+    "plugins/pipeline-core/lib/pins/design-course-run-v2-refuses-its-own-documented-routes.test.mjs",
+    "plugins/pipeline-core/lib/pins/catalogue-admit-prescribed-lifecycle-verbs.test.mjs",
+    "plugins/pipeline-core/lib/pins/design-phase-d64-criterion-parser-and-sanitized-review-chain.test.mjs",
+    "plugins/pipeline-core/lib/pins/approval-bound-design-package-lives-in-an-ignored-directory.test.mjs",
+    "plugins/pipeline-core/lib/pins/lifecycle-coordination-commands-refused-as-implementation-writes.test.mjs",
+    "plugins/pipeline-core/lib/project-onboarding-v3.test.mjs",
+    "one shared test helper for a fixture receipt (a new *-test-support.mjs or an existing test support module; name it in the notes)"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c75-g-submit-plan-needs-a-review-receipt-early-app-shell-one-serial-depth.notes.md (read only)",
+    "plugins/pipeline-core/scripts/design-approval-route.e2e.test.mjs (read only: the fixture receipt C75 G wrote)"
+  ],
+  "facts": [
+    "Your clone starts at the C75 build clone tip: candidate 74 plus the C75 chain and the C75 packages A-N2, O1, O2.",
+    "Another dispatch runs at the same time on lib/guard/command-catalogue*.mjs, lib/guard/c73-guard-follow-ups.test.mjs, critic-packet-release, runner-switch, session-critic-finalizer*, lib/spec-journey-coverage.mjs, lib/plan-handoff-readiness.mjs, lib/pins/acceptance-criteria-are-examined-as-whole-user-journeys.test.mjs and lib/guard-maintenance-window-kernel-closure.test.mjs: do not edit them.",
+    "No production file is yours: if a red needs a production change, name it in the notes and leave it.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with a timeout up to 600000 ms; never move a suite to the background and never edit while a suite runs.",
+    "A suite whose case list grows needs its case-completion row; do not add case ids, restate in place.",
+    "The held patch is saved against the clone base with save-patch and its check test applies it to scratch/clones/c75b (the chain clone), not to the real HEAD."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-q plugins/pipeline-core/hooks/design-course-command-admission.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-q plugins/pipeline-core/lib/pins/catalogue-admit-prescribed-lifecycle-verbs.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c75-q plugins/pipeline-core/scripts/pipeline-state-rebind-runner.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never weaken, stub or bypass the GW-12 receipt check; never change a fixture's submission class to dodge it.",
+    "Never fix a red with another cause; quote it instead."
+  ],
+  "stops": [
+    "A red needs a production change: name file, line and change in the notes, deliver the rest and hand back outcome succeeded."
+  ],
+  "budgetRationale": "ten suites with one shared fixture receipt helper and a base comparison for one suite",
+  "estimatedToolCalls": 170
+}

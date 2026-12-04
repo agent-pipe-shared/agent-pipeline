@@ -13,12 +13,19 @@ so only the final text of a turn is reliably shown. That second copy is the only
 permitted repeat. A runner without such a wake waits in the same turn. Waiting means the step's own
 bounded `waitAction` (`proof-wait.mjs`), run silently: no status message and no
 repeated request between waits, never a re-run of the driver; after a
-`PROOF-WAIT-TIMEOUT` run the same wait again, for at most four windows in all
-(about 38 minutes). If no proof is there after the last window, end the turn
-with one line saying the step still waits for the signature; the PO tells you
-once it is signed and you continue from the same readback. The waited time is labelled PO
+`PROOF-WAIT-TIMEOUT` polling ends after that one timeout: end the turn with one
+line saying the step waits for the PO's signature; the next session or turn
+checks the proof itself with the same inspect readback (no restart loop, no
+durable gate receipt). The signing card names until when its command can be
+signed, in local time first, then UTC. The waited time is labelled PO
 wait (`waitClass: "po-wait"`), never active agent time. A new commit voids the
 prepared approval.
+
+**Order, for every signing step (design, push, acceptance):** first write the
+signing command into your visible message text, then start the wait in the same
+turn; a refused wait is reissued unchanged at once. A wait started before the
+command stands in your text is refused with `GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN`;
+it cost eight retries in one run.
 
 > **Changed under [ADR-0061](../../../../../docs/adr/0061-uniform-human-approval-ceremony.md).**
 > In `signature` mode the human's part is now **one command, the word
@@ -262,6 +269,7 @@ Two things to pass on to the human:
   machine-scoped configuration plane, or from the documented environment
   variable — in that precedence. Recording it once in the machine plane removes
   the question permanently.
+- **The independent audit store** of the run audit manifest is the optional machine-plane key `auditStore` (an absolute directory outside any repository in `<home>/.agent-pipeline/machine.json`): push-init, the publication readback, the proof follow-up and the release read it when `--audit-store` is not given (precedence: flag, `auditStore`, `PIPELINE_AUDIT_STORE`).
 
 **When none of those sources resolve a value, this is a stop-and-ask
 condition, never a guess.** `po-human-approval.mjs` itself already refuses
@@ -308,6 +316,18 @@ ssh-key|credential-helper|configured-default` and, when the kind needs one,
 `--transport-reference <name>`),
 never in a tracked file or the calibrated handover; every later `push-init.mjs`
 reads it back as `transport` instead of asking again.
+
+**A recorded SSH key is named in the printed push line (C75 M2, R-20).** When the recorded kind is `ssh-key`,
+every push line `push-init.mjs` prints is one exact form, `git -c core.sshCommand="ssh -i <recorded key path> -o
+IdentitiesOnly=yes" push <remote> <source>:refs/heads/<branch>`, and its result carries `pushIdentity` (`status`
+`named`, or `no-named-form` with its repair when the key path has a space or a character the form cannot carry).
+Hand that line over unchanged: no temporary SSH config, no narrower hand-made form. `guard-push` admits the identity
+only when it equals, byte for byte, the identity derived from the transport recorded for the push's remote; another key,
+no `IdentitiesOnly`, an extra ssh option, a second `-c`, `GIT_SSH`/`GIT_SSH_COMMAND` or a repository calibrated for the
+anonymous-public host alias is refused with a `GUARD-PUSH-SSH-IDENTITY-*` code and its repair. The identity never
+replaces the approval: the push is judged by the same gates as the plain form. Right after it,
+`publication-readback.mjs record` checks the remote's ref against the pushed candidate (`--candidate <commit>`; HEAD when omitted)
+and prints one typed result.
 
 ### The two-step shape (superseded as a human step, still supported)
 

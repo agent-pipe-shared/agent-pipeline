@@ -47,7 +47,7 @@ function validatePrepareFlags(options, runner, host) {
 }
 
 const roundFlags = (options) => [["--effort", options.effort], ["--session-label", options.sessionLabel], ["--agent-type", options.agentType], ["--route-id", options.routeId], ["--adapter", options.adapter], ["--provider", options.provider]]
-  .flatMap(([flag, value]) => (value === undefined ? [] : [flag, value]));
+  .flatMap(([flag, value]) => (value === undefined ? [] : [flag, value])).concat(options.confirmFullRound === true ? ["--confirm-full-round"] : []); // C75-B R-1: the identical rerun keeps the confirmation
 
 /** The `critic` preparation's own rerun, rewritten so that the identical command after the evidence commit is this verb (every flag kept, the check command last). */
 function rerunAsRound(prepared, options, host) {
@@ -165,7 +165,11 @@ function prepareCriticRoundUnlocked(options, deps, host) {
   const runner = criticRunnerFromEnv(deps.env ?? process.env);
   const invalid = validatePrepareFlags(options, runner, host);
   if (invalid !== null) return invalid;
-  if (options.delta !== true && (options.deltaInput !== undefined || options.commit === true || options.confirmFullRound === true)) return argumentRefusal(host, "prepare", "--delta-input, --commit and --confirm-full-round belong to --delta (a delta round, which runs the delta round driver first); add --delta or remove them");
+  // C75-B R-1 (PO tile 2026-12-02): `--confirm-full-round` also works on a plain round (it only writes `confirmFullRound: true` into the admit request below); `--delta-input` and `--commit` still belong to --delta, and the refusal prints the exact form.
+  if (options.delta !== true && (options.deltaInput !== undefined || options.commit === true)) {
+    const given = [...(options.deltaInput === undefined ? [] : ["--delta-input"]), ...(options.commit === true ? ["--commit"] : [])].join(" and ");
+    return argumentRefusal(host, "prepare", `${given} belong to --delta (a delta round, which runs the delta round driver first); the working form is: node ${HERE.replace(/\\/gu, "/")}/prepare-dispatch.mjs critic-round prepare --root ${root} --spec <spec> --base <ref> --candidate <full commit id> --delta --delta-input <path> --label <name>${options.commit === true ? " --commit" : ""}${options.confirmFullRound === true ? " --confirm-full-round" : ""} -- <check command>; for a plain round remove ${given}`);
+  }
   if (options.delta === true) {
     const delta = deltaRound(options, deps, host);
     if (delta.refusal !== undefined) return delta.refusal;
@@ -229,6 +233,8 @@ function prepareCriticRoundUnlocked(options, deps, host) {
   setIfOpen(request, "sessionId", sessionId);
   setIfOpen(request, "verdictPath", defaults?.verdictPath ?? `${folderPath}/verdict.json`);
   setIfOpen(request, "event", null);
+  // C75-B R-1: the plain round's confirmation of a new FULL round after a released round that kept usable returns (SCF-PARTIAL-ROUND-FULL-REPEAT) is written here, so no hand edit of the scratch request is needed.
+  if (options.confirmFullRound === true) request.confirmFullRound = true;
   const route = { routeId: options.routeId ?? defaults?.route?.routeId, runner, adapter: options.adapter ?? defaults?.route?.adapter, provider: options.provider ?? defaults?.route?.provider, modelTier: options.modelId, effortTier: options.effort };
   for (const [key, value] of Object.entries(route)) setIfOpen(request.route, key, value);
   (deps.writeFile ?? nodeFs.writeFileSync)(requestTarget, `${JSON.stringify(request, null, 2)}\n`, "utf8");
@@ -243,7 +249,7 @@ function prepareCriticRoundUnlocked(options, deps, host) {
       // C72 W4-K4 (B21): the review unit is owned by an earlier, stuck packet of this round: the repair is the typed release, printed as the exact command (it releases only a packet that holds no Critic output).
       if (admit.output?.code === "CGB-CONFLICT") {
         return refuse(host, "admit", "prepare", "CGB-CONFLICT", String(admit.output?.detail ?? "the review unit is owned by another packet").slice(0, 1500),
-          `if the owner is this round's own stuck packet and it holds no Critic output, release it with node ${HERE.replace(/\\/gu, "/")}/prepare-dispatch.mjs ${VERB} close --root ${root} --folder ${folder} --release and run the identical prepare command again (a packet that holds a Critic output is recovered by the plain close command, never released)`);
+          `if the owner is this round's own stuck packet and it is stuck, release it with node ${HERE.replace(/\\/gu, "/")}/prepare-dispatch.mjs ${VERB} close --root ${root} --folder ${folder} --release and run the identical prepare command again (a packet that holds Critic output is released too: its outputs stay with it as evidence, and the plain close command without --release still recovers an output instead; if the prepare then refuses SCF-PARTIAL-ROUND-FULL-REPEAT, add --confirm-full-round to the same command)`);
       }
       return refuse(host, "admit", "prepare", String(admit.output?.code ?? "SCF-INTERNAL"), String(admit.output?.detail ?? "the admission returned no usable result").slice(0, 1500),
         `fix the cause the code names (the request stays at ${next.requestPath}) and run the identical command again: it reuses this round's packet id. If the round was already finalized, run the close command: it answers with the recorded outcome`);
@@ -271,7 +277,8 @@ export function closeCriticRound(options, deps, host) {
   if (options.release === true) {
     const released = releaseRoundPacket({ root, round: state });
     if (!released.ok) return refuse(host, "release", "close", released.code, released.message, "run the identical close command without the release option");
-    return host.outcome(VERB, "ready", { packetId: state.packetId, released: true, next: { note: "the stuck packet no longer owns the review unit: run the prepare command again; it admits a fresh packet under this folder. A new dispatch of the Critic is the last resort, and now it is needed" } });
+    // C75-B R-1: a packet that held Critic output is released too; `keptOutputs` says how many outputs stayed with it as evidence. A new FULL round after such a release is admitted with `--confirm-full-round` on the prepare command.
+    return host.outcome(VERB, "ready", { packetId: state.packetId, released: true, keptOutputs: released.keptOutputs, next: { note: `the stuck packet no longer owns the review unit${released.keptOutputs > 0 ? ` (its ${released.keptOutputs} Critic output file(s) stay with it as evidence and are not part of the next round)` : ""}: run the prepare command again${released.keptOutputs > 0 ? " (if it then refuses SCF-PARTIAL-ROUND-FULL-REPEAT because the release kept usable returns, add --confirm-full-round to the same command)" : ""}; it admits a fresh packet under this folder. A new dispatch of the Critic is the last resort, and now it is needed` } });
   }
   // A finished round answers with what it recorded (exit 0); the finalizer would refuse the replay.
   const recorded = (deps.recordedOutcome ?? recordedRoundOutcome)({ root, packetId: state.packetId });

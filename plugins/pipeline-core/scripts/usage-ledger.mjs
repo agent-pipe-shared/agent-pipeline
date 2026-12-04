@@ -7,7 +7,8 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { USAGE_ATTRIBUTION_LIMITS, UsageIngestionError, summarizeUsageAttribution } from "../lib/runner-usage-v1.mjs";
 import { readProjectRouting } from "../lib/runner-profiles-v3.mjs";
-import { KEY_SEP, SESSION_ID_RE, TIMELINE_MAX_BYTES, TIMELINE_MAX_LINES, actorFromSegments, skipInheritedCodexRecords, antigravityStepTimelineEvents, bucketOfAgentType, buildRoleSummary, buildRunSummary, buildTimeline, claudePhaseMarkers, codexRolloutRole, detectTimelineFormat, isTimelineObject, piiHits, readMeteringBundle, renderRunSummary, renderTimeline, rows, runUnitsOfDigest, usage } from "../lib/usage-ledger-core.mjs";
+import { countingFacts } from "../lib/usage-counting-rule.mjs";
+import { KEY_SEP, SESSION_ID_RE, TIMELINE_MAX_BYTES, TIMELINE_MAX_LINES, actorFromSegments, skipInheritedCodexRecords, antigravityStepTimelineEvents, modelDriftWarning, observedModelsOfStepRecords, bucketOfAgentType, buildRoleSummary, buildRunSummary, buildTimeline, claudePhaseMarkers, codexRolloutRole, detectTimelineFormat, isTimelineObject, piiHits, readMeteringBundle, renderRunSummary, renderTimeline, rows, runUnitsOfDigest, usage } from "../lib/usage-ledger-core.mjs";
 import { AUDIT_LIST_CAP } from "../lib/runner-transcript-recovery-cli-support.mjs";
 
 // Default price file lives next to this script (repo-relative by construction,
@@ -71,9 +72,12 @@ function readTranscriptRecords(file, failMessage, lineCap = Infinity) {
 // half is an ESTIMATE from the labelled list-price table (LIST_PRICES_PATH), always printed as "approx" with the table's asOf date and
 // never as exact; with no usable model or no listed price it stays unavailable and says why. A file without a usable token record prints
 // the same sentence as an empty `--row` and exits 0 (a missing row never fails a close).
-//   antigravity  the step reader sums input, output and cache-read tokens per model step; the transcript names no model, so the model is
-//                the `--model` argument, else the project's configured implement route; cache-read tokens are counted IN ADDITION to
-//                input (whether input already includes them is not measured, so this is an upper bound).
+//   antigravity  the step reader sums input, output and cache-read tokens per model step; the model is the one the steps record
+//                (`model source: observed in the transcript`; several distinct models are all named and nothing is priced), and only
+//                a transcript whose steps record none falls back to the `--model` argument, else the project's configured implement
+//                route. A declared model of another family than the observed one prints `Warning MODEL-DRIFT`, a warning and never
+//                a block. Cache-read tokens are counted IN ADDITION to input (whether input already includes them is not measured,
+//                so this is an upper bound).
 //   codex        the last complete cumulative `total_token_usage` of the rollout (the repository's own rule, runner-transcript-recovery
 //                `codexUsage`), the model from `turn_context`; Codex defines `input_tokens` to include `cached_input_tokens`, so the
 //                uncached part is input minus cached.
@@ -148,7 +152,14 @@ function antigravityRowLines(records, modelArg) {
   const sum = (key) => steps.reduce((total, event) => total + (event.usage[key] ?? 0), 0);
   const counts = { input: sum("input"), output: sum("output"), cached: sum("cacheRead") };
   const head = (key) => `- ${key}: ${fmtDe(counts.input)} in / ${fmtDe(counts.output)} out / n/a cache-write / ${fmtDe(counts.cached)} cache-read -> `;
-  const resolved = antigravityRowModel(modelArg);
+  const declared = antigravityRowModel(modelArg);
+  const observed = observedModelsOfStepRecords(records);
+  const drift = modelDriftWarning(declared, observed);
+  if (observed.length > 1) { // C75-C (R-2): several models in one transcript, no per-model split of the steps
+    return [`${head(`${observed.join(", ")} (model source: observed in the transcript)`)}$ unavailable (several models in one transcript, no per-model split)`, "TOTAL: n/a (no model with known price)", ...(drift === null ? [] : [drift]), "",
+      `Notes: token row from an Antigravity transcript, ${fmtDe(steps.length)} model step(s) summed; the transcript records ${observed.length} models, so no price applies; cache-write is not recorded.`];
+  }
+  const resolved = observed.length === 1 ? { model: observed[0], source: "observed in the transcript" } : declared;
   if (resolved === null) {
     return [
       `${head("antigravity-unrecorded")}$ unavailable (model not recorded; pass --model <name>)`,
@@ -161,9 +172,10 @@ function antigravityRowLines(records, modelArg) {
   return [
     `${head(`${resolved.model} (model source: ${resolved.source})`)}${half.cell}`,
     half.priced ? half.total : "TOTAL: n/a (no model with known price)",
+    ...(drift === null ? [] : [drift]),
     "",
     half.priced
-      ? `Notes: token row from an Antigravity transcript, ${fmtDe(steps.length)} model step(s) summed; ${ESTIMATE_NOTE(half.asOf)}; the transcript records no model, so the model comes from the ${resolved.source}; whether input already includes cached tokens is not measured, so they are counted in addition (upper bound); cache-write is not recorded.`
+      ? `Notes: token row from an Antigravity transcript, ${fmtDe(steps.length)} model step(s) summed; ${ESTIMATE_NOTE(half.asOf)}; ${observed.length === 1 ? "the model is the one the transcript records" : `the transcript records no model, so the model comes from the ${resolved.source}`}; whether input already includes cached tokens is not measured, so they are counted in addition (upper bound); cache-write is not recorded.`
       : `Notes: token row from an Antigravity transcript, ${fmtDe(steps.length)} model step(s) summed; no list price applies to the model, so no dollar figure is computed; cache-write is not recorded.`,
   ];
 }
@@ -269,6 +281,14 @@ function roleSources(runner, file, actor, records) {
   return null;
 }
 
+// C75 AG: the records of the direct subagent files of a Claude main session file; the counting rule merges them into the session's net time (the files the role summary above reads).
+function claudeChildRecordSets(file) {
+  const directory = path.join(file.replace(/\.jsonl$/u, ""), "subagents");
+  let names = [];
+  try { names = readdirSync(directory, { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl")).map((entry) => entry.name).sort(); } catch { /* a session without children */ }
+  return names.map((name) => readTranscriptRecords(path.join(directory, name), "usage-ledger --timeline: timeline-input-unreadable", TIMELINE_MAX_LINES).records);
+}
+
 function runTimeline(args) {
   if (args.includes("--row") || args.includes("--metering")) usage("--timeline is exclusive with --row and --metering.");
   let file;
@@ -291,7 +311,8 @@ function runTimeline(args) {
   const inherited = runner === "codex" ? skipInheritedCodexRecords(read.records) : { records: read.records, skipped: 0 };
   const partial = read.unreadLines > 0 || inherited.skipped > 0 ? { unreadLines: read.unreadLines, lineCap: TIMELINE_MAX_LINES, inheritedRecordsSkipped: inherited.skipped } : null;
   const actor = actorFromSegments(file.split(/[\\/]/u));
-  const timeline = buildTimeline(runner, inherited.records, actor, read.malformed, partial, roleSources(runner, file, actor, inherited.records));
+  const counting = countingFacts(runner, inherited.records, runner === "claude" && actor === "main" ? claudeChildRecordSets(file) : [], { childFile: actor !== "main" });
+  const timeline = buildTimeline(runner, inherited.records, actor, read.malformed, partial, roleSources(runner, file, actor, inherited.records), counting);
   console.log(json ? JSON.stringify(timeline) : renderTimeline(timeline));
   process.exit(0);
 }

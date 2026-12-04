@@ -10,14 +10,15 @@
  */
 import { createHash } from "node:crypto";
 import { spawnSyncClosed as spawnSync } from "./sync-process.mjs"; // stdin closed (C70 Q/R)
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { canonical, createPoApprovalIntent, verifyPoApprovalProof } from "./po-approval-proof.mjs";
 import { criticalActionSha256, criticalActionSubjectSha256 } from "./critical-action-approval-request.mjs";
 import { criticDispositionLines, criticDispositionSentence, isCriticDisposition, orderedCriticDisposition } from "./close-critic-disposition.mjs";
+import { featureRangeBase, parseCommitPaths } from "./close-commit-split.mjs";
 import { readHumanApprovalMode } from "./critical-human-proof-policy-read.mjs";
 import { readCriticalHumanProofPolicy } from "./critical-human-proof-policy.mjs";
-import { MAX_ACCEPTED_TRIAGE_ENTRIES } from "./security-triage-receipt.mjs"; // C73 S5a follow-up: the signed open-check list and the triage limit are one number
+import { MAX_ACCEPTED_TRIAGE_ENTRIES, TRIAGE_DISMISSAL_PREFIX, proposedFindingLine } from "./security-triage-receipt.mjs"; // C73 S5a follow-up: the signed open-check list and the triage limit are one number
 import { ACCEPTANCE_BEGIN, ACCEPTANCE_END, CHAT_RECORD_TYPE, SIGNED_RECORD_TYPE, parseAcceptanceRecord } from "./close-acceptance-record-read.mjs";
 
 // C70 U: the section markers and the parser live in the read-only module (a kernel path reads the record without importing this writer); re-exported unchanged, so no caller changes.
@@ -31,10 +32,46 @@ const sha256Hex = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const fallbackPath = (featureId) => `specs/${featureId}/evidence/human-acceptance.md`;
 const lines = (text) => String(text).split(/\r?\n/u);
 
-/** The checks the human is told are still open: the ones the caller named, then the standing one. */
-export function openChecksOf(named) {
+/**
+ * The checks the human is told are still open: the ones the caller named, then (C75 L2 R-16) the browser/device check of a browser product whose browser capability
+ * is not `ready` (named with its owner, never silently passed), then the standing one. A caller that does not pass `browser` gets exactly the list of before.
+ */
+export function openChecksOf(named, { browserProduct = false, browserCapabilityState, browserEvidenceUnproven = false, owner = "the product owner" } = {}) {
   const own = (Array.isArray(named) ? named : []).map((value) => String(value).replace(/\s+/gu, " ").trim().slice(0, 200)).filter((value) => value !== "").slice(0, MAX_ACCEPTED_TRIAGE_ENTRIES);
-  return [...own, STANDING_OPEN_CHECK];
+  const browser = browserProduct === true && (browserCapabilityState !== "ready" || browserEvidenceUnproven === true)
+    ? [`browser/device check of the product is not run here (browser capability: ${browserCapabilityState ?? "unobserved"}); owner: ${String(owner).replace(/\s+/gu, " ").trim().slice(0, 80) || "the product owner"}`]
+    : [];
+  return [...own, ...browser, STANDING_OPEN_CHECK];
+}
+
+/**
+ * C75 Y (AC-264 is the closest existing accepted criterion; PO tile 2026-12-03, Codex report P2: the tablet check stayed open after the reader rounds): why a close names the browser/device check, or null.
+ * "spec": the feature's own Spec requires browser-e2e evidence or names the reserved browser-smoke check (C75 O1 R-16, unchanged). "documentation": the own Spec does not, but the feature's diff changes user documentation AND an
+ * earlier Spec of the project is a browser product: the same item stays open, and a ready browser capability does not close it, because no reader of browser evidence of THIS candidate exists and a documentation change does not make
+ * any earlier evidence run. User documentation is the briefed fallback classifier (the existing documentation classifier of lib/administration-documentation-paths.mjs serves the Critic carry-forward and deliberately excludes the root README):
+ * a README file anywhere, or a file under docs/, never under docs/adr/ and never inside node_modules. Never a block: an unreadable Spec, listing or range reads as no item. The three readers are injected; the diff is read only for a browser project.
+ */
+const BROWSER_SPEC = /\bbrowser-e2e\b|(?<![A-Za-z0-9_./:-])command:browser-smoke(?![A-Za-z0-9_-])/u;
+export function isUserDocumentationPath(path) {
+  if (typeof path !== "string" || path === "" || path.length > 1024 || path.includes("\\") || /^docs\/adr\//iu.test(path)) return false;
+  const parts = path.split("/");
+  return !parts.some((part) => part === ".." || part === "node_modules") && (/^docs\/[^/]+/iu.test(path) || /^README(?:\.[A-Za-z0-9]+)?$/iu.test(parts.at(-1)));
+}
+export function closeBrowserBasis({ featureId, readSpec, listFeatures, changedPaths }) {
+  try {
+    if (BROWSER_SPEC.test(readSpec(featureId))) return "spec";
+    const earlierBrowserSpec = listFeatures().some((id) => { try { return BROWSER_SPEC.test(readSpec(id)); } catch { return false; } });
+    const paths = earlierBrowserSpec ? changedPaths() : null;
+    return Array.isArray(paths) && paths.some(isUserDocumentationPath) ? "documentation" : null;
+  } catch { return null; }
+}
+/** The paths of every commit of the feature's range (the range of lib/close-commit-split.mjs), or null when the range cannot be read. */
+export function featureRangeChangedPaths({ rootDir, featureId, head = "HEAD", runGit = null } = {}) {
+  const git = runGit ?? ((args) => spawnSync("git", ["-C", rootDir, ...args], { encoding: "utf8", timeout: 15000 }));
+  const range = featureRangeBase({ rootDir, featureId, head, runGit: git });
+  if (range.status !== "found") return null;
+  const listing = git(["-c", "core.quotepath=off", "log", "--first-parent", "-m", "--no-renames", "--name-only", "--format=%x00%H", range.base === null ? head : `${range.base}..${head}`]);
+  return listing?.status === 0 ? parseCommitPaths(String(listing.stdout ?? "")).flatMap((entry) => entry.paths) : null;
 }
 
 /**
@@ -119,11 +156,40 @@ export function acceptanceYesAnswersText(form) {
   return `${quote(ACCEPTANCE_YES_CORE[language])}${language === "de" ? " oder eine andere eindeutig zustimmende Antwort wie " : ", or another plainly positive answer such as "}${quote(ACCEPTANCE_YES_EXAMPLES[language])}`;
 }
 
+/**
+ * C75 AB (Claude 070_15 V2; PO tile 2026-12-03): the security findings the agent only PROPOSED to accept, named where the human decides (id, rule, file, reason); at most 8 are shown, the rest counted. `by` is what decides them
+ * ("answer" in the chat question, "signature" at the signing stop). Empty text for none, so a close without a dismissal keeps its text.
+ */
+export function proposedFindingsSentence(rows, language = "en", by = "answer") {
+  if (!Array.isArray(rows) || rows.length === 0) return "";
+  const shown = rows.slice(0, 8).map(proposedFindingLine).join("; "); const more = rows.length > 8 ? ` (+${rows.length - 8})` : "";
+  return language === "de" ? `Sicherheitsbefunde, vom Agenten vorgeschlagen, über die Ihre ${by === "signature" ? "Signatur" : "Antwort"} entscheidet: ${shown}${more}.` : `Security findings proposed by the agent, which your ${by} decides: ${shown}${more}.`;
+}
+/**
+ * C75 AB: the digest that names an acceptance in a decided receipt (`decidedBy.acceptanceSha256`): the proof digest of a signed acceptance, a digest of the candidate and the literal answer for an attribution record. Null when a signature has no proof digest.
+ */
+export function acceptanceDecisionDigest({ basis, authority = null, candidate, answer } = {}) {
+  if (basis === "signature") return SHA.test(authority?.proofSha256 ?? "") ? authority.proofSha256 : null;
+  return sha256Hex(Buffer.from(`${candidate}\n${answer}`, "utf8"));
+}
+/** The 16-character decision digests of every recorded acceptance of the project (any feature), for a reader that verifies a receipt's decidedBy claim against an acceptance record that exists. */
+export function acceptedDecisionDigests(root) {
+  let features = []; try { features = readdirSync(resolve(root, "specs")); } catch { return []; }
+  return features.flatMap((id) => {
+    if (!FEATURE.test(id)) return [];
+    const record = readAcceptanceRecord(root, id); if (record === null) return [];
+    const digest = record.basis === "signature" ? record.signature?.proof : acceptanceDecisionDigest({ basis: "attribution", candidate: record.candidate, answer: record.answer })?.slice(0, 16);
+    return typeof digest === "string" && digest.length >= 16 ? [digest] : [];
+  });
+}
+
 /** The one sentence the agent asks the human in the chat, in the project's language (the form's language); it names the clear yes answers. */
-export function acceptanceQuestion({ featureId, candidate, openChecks, form = ACCEPTANCE_YES_FORMS.en, verifyPassed = false, criticDisposition = null }) {
+export function acceptanceQuestion({ featureId, candidate, openChecks, form = ACCEPTANCE_YES_FORMS.en, verifyPassed = false, criticDisposition = null, proposedFindings = [] }) {
   // C30G-E1: the question is asked after the candidate Verify, and says so (verifyPassed); a caller that did not run the Verify keeps the text as it was.
   // C68 D1: a reduced-assurance Critic disposition is named in the question, so the answer accepts it knowingly; a full native Critic adds nothing.
-  const disposition = criticDispositionSentence(criticDisposition, formLanguage(form) === "de" ? "de" : "en");
+  // C75 AB: the findings the agent only proposed to accept are named here, so the answer decides them knowingly.
+  const language = formLanguage(form) === "de" ? "de" : "en";
+  const disposition = [criticDispositionSentence(criticDisposition, language), proposedFindingsSentence(proposedFindings, language)].filter((part) => part !== "").join(" ");
   if (formLanguage(form) === "de") {
     return `Nehmen Sie das Feature-Paket ${featureId} beim Kandidaten ${candidate} ab? ${verifyPassed ? "Der Kandidaten-Verify für diesen Kandidaten ist bestanden. " : ""}Der durchgeführte Close gilt als menschliche Abnahme dieses Feature-Pakets. ${disposition === "" ? "" : `${disposition} `}Noch offene Prüfungen: ${openChecks.join("; ")}. Zur Abnahme antworten Sie mit einer dieser Formen: ${acceptanceYesAnswersText(form)}; steht eine dieser Formen als erster Satz, darf danach Ihr nächster Auftrag folgen (er wird festgehalten, nicht als Teil der Abnahme gelesen); jede andere Antwort ist keine Abnahme.`;
   }
@@ -199,6 +265,8 @@ export function createFeatureAcceptanceRequest({ featureId, candidate, criticCou
   return { schema: FEATURE_ACCEPTANCE_REQUEST_SCHEMA, intentSha256: approvalIntent.sha256, approvalIntent, featureId, criticCourseKey, openChecks: [...openChecks], startedNote: note, candidate: { commit: candidate.commit, tree: candidate.tree }, ...(disposition === null ? {} : { criticDisposition: orderedCriticDisposition(disposition) }) };
 }
 
+// C75 AB (V2): the card line that says who decides the dismissed findings listed among the open checks: the agent only proposed them (derived from the signed open checks alone, so no request digest changes).
+const DISMISSAL_DECISION_LINE = Object.freeze({ en: "signing decides the dismissed security findings listed above: the agent only proposed them", de: "Mit der Signatur entscheiden Sie über die oben genannten zurückgestellten Sicherheitsbefunde: der Agent hat sie nur vorgeschlagen" });
 /** What the signer is shown, derived from the request alone and only when it re-derives to the digest being signed; null otherwise (the signature then refuses). */
 export function describeFeatureAcceptanceRequest(record, intentSha256) {
   if (!(exact(record, REQUEST_KEYS) || exact(record, REQUEST_KEYS_WITH_DISPOSITION)) || record.schema !== FEATURE_ACCEPTANCE_REQUEST_SCHEMA || record.intentSha256 !== intentSha256) return null;
@@ -215,6 +283,7 @@ export function describeFeatureAcceptanceRequest(record, intentSha256) {
       ...criticDispositionLines(record.criticDisposition),
       "the close ran the candidate Verify before asking and it passed (a statement of the close; the proof does not bind the Verify result)",
       ...record.openChecks.map((check) => `open check: ${check}`),
+      ...(record.openChecks.some((check) => check.startsWith(TRIAGE_DISMISSAL_PREFIX)) ? [DISMISSAL_DECISION_LINE.en] : []),
       record.startedNote === null ? "how it was really started: no note was given" : `how it was really started (the agent's note): ${record.startedNote}`,
       "this accepts ONLY this feature at this candidate; the open checks above stay open; it approves no push, publication or release",
     ],
@@ -302,6 +371,7 @@ export function describeMergedAcceptanceRequest(record, intentSha256) {
       : t(`how it was really started (the agent's statement, not verified): ${a.startedNote}`, `wie es wirklich gestartet wurde (Aussage des Agenten, nicht geprüft): ${a.startedNote}`),
     t(`what to test - acceptance criteria (spec sha256 ${a.criteria.specSha256}):`, `Was zu testen ist - Abnahmekriterien (Spec sha256 ${a.criteria.specSha256}):`), ...a.criteria.rows.map((row) => `  ${row.id}: ${row.text}`),
     ...a.openChecks.map((check) => t(`what to test - open check: ${check}`, `Was zu testen ist - offene Prüfung: ${check}`)),
+    ...(a.openChecks.some((check) => check.startsWith(TRIAGE_DISMISSAL_PREFIX)) ? [t(DISMISSAL_DECISION_LINE.en, DISMISSAL_DECISION_LINE.de)] : []),
     ...criticDispositionLines(a.criticDisposition),
     t(`the candidate Verify (a statement of the close; the proof does not bind the Verify result): ${a.verified}`, `Kandidaten-Verify (Aussage des Abschlusses; der Nachweis bindet das Verify-Ergebnis nicht): ${a.verified}`),
     t(`push target: remote ${record.subject.remote}, destination ${record.subject.destination}; threat model ${record.subject.threatModel.path} (sha256 ${record.subject.threatModel.sha256})`, `Push-Ziel: Remote ${record.subject.remote}, Ziel ${record.subject.destination}; Threat-Model ${record.subject.threatModel.path} (sha256 ${record.subject.threatModel.sha256})`),

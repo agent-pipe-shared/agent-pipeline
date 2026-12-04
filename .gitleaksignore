@@ -367,3 +367,18 @@ content-v1:a9a95283499460ba27cbfbfbfd808515b14748908a9aed85901be6363ee76269:spec
 content-v1:a8b3391fa0b366e8840f061e30e6bc0512bf92b1017573d24307116039056914:specs/sprint-alfred-epic/evidence/held-patches/w282-c20e-audit-push-proof-followup.patch:private-key:158:112
 # C20E-GITLEAKS-FP (2026-11-08): the follow-up patch names the rule in its own text, so its full-index blob hash line reads as a token; it cannot be ignored from inside that patch.
 content-v1:3e0c9a0f5914c7958b125112b862447a89e62af7d6d448707c6c06c2281015bc:specs/sprint-alfred-epic/evidence/held-patches/c20e-fix-chain/2-c929d9dde.patch:sourcegraph-access-token:2:50
+# C75 FV-7 (2026-12-02, PO tile "per-value ignores"): reviewed one by one; each value is a commit id of this repository (git cat-file -t: commit) quoted in a test
+# assertion inside a C72b held-patch record, not a token. Generated with the adapter's own exported gitleaksContentAuthorityLine() from the normalized findings.
+content-v1:6285af79f1ee61e88987ae69d205d80085bcab7bf68fd794391576835c7753b6:specs/sprint-alfred-epic/evidence/held-patches/c72b-chain/15-04018a154.patch:sourcegraph-access-token:262:32
+content-v1:45c8f599d23b78b1fe6b34a8327a372aba08deeedddb15dc09782e4c9a9d034d:specs/sprint-alfred-epic/evidence/held-patches/c72b-chain/15-04018a154.patch:sourcegraph-access-token:267:9
+content-v1:1950b70bbe656ee31c6f16143c0dcd4ba522a5b6b33d722af11de973396421a3:specs/sprint-alfred-epic/evidence/held-patches/c72b-chain/15-04018a154.patch:sourcegraph-access-token:268:9
+content-v1:b19dc65a439aecef667017872140bd7dd395f1a36319a8f86fd43e2c78598f75:specs/sprint-alfred-epic/evidence/held-patches/c72b-chain/15-04018a154.patch:sourcegraph-access-token:305:20
+content-v1:ba28f1b05f052be29e4cdc07c1f6f589b3f18775c9aa20225739e26bf30f0a66:specs/sprint-alfred-epic/evidence/held-patches/c72b-chain/15-04018a154.patch:sourcegraph-access-token:306:20
+content-v1:c6fd70009f0f909ef00f2eb249c833118d04aaae43b96ef2055d82a397fb3f26:specs/sprint-alfred-epic/evidence/held-patches/c72b-r1-the-full-verify-reds-of-c72-close-and-the-new-pins-are-registered.patch:sourcegraph-access-token:262:32
+content-v1:8cde2aa783f098048e6585e839ae5576a172d5f1f6f446614d96393f2d3d22db:specs/sprint-alfred-epic/evidence/held-patches/c72b-r1-the-full-verify-reds-of-c72-close-and-the-new-pins-are-registered.patch:sourcegraph-access-token:267:9
+content-v1:c6e7a5d4c3f8e1437ee15caf2604b448867558baffc35fa5ea425279ecd78e38:specs/sprint-alfred-epic/evidence/held-patches/c72b-r1-the-full-verify-reds-of-c72-close-and-the-new-pins-are-registered.patch:sourcegraph-access-token:268:9
+content-v1:53b0781954ddd6ef619163ed2d59b98ff24a4199b663692d2e3ea83488a521fa:specs/sprint-alfred-epic/evidence/held-patches/c72b-r1-the-full-verify-reds-of-c72-close-and-the-new-pins-are-registered.patch:sourcegraph-access-token:305:20
+content-v1:09e8bb5c23a9bd61d4616156839d628e1a2a719d0df893af24dc8dff90ec6f19:specs/sprint-alfred-epic/evidence/held-patches/c72b-r1-the-full-verify-reds-of-c72-close-and-the-new-pins-are-registered.patch:sourcegraph-access-token:306:20
+# C75 FV-7: commit ba1ad5d70 moved the synthetic SECRET-MARKER fixture of the headroom pin one line down (174:10 -> 175:10); same reviewed synthetic value, new line.
+# The stale 174:10 entry stays as a harmless record.
+content-v1:0a9d9038a1b06f3aa323dd651d82fe1588179688bb80df343f6d17c94d7dc8c0:plugins/pipeline-core/lib/pins/project-resource-budget-headroom-is-not-reported.test.mjs:generic-api-key:175:10

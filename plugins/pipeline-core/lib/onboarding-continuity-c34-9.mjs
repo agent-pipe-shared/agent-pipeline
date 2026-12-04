@@ -530,7 +530,8 @@ function specMarkerFile(root, relativePath) {
 function specMarkerObservation(options) {
   const detailed = observeDetailed(options);
   if (detailed.continuity.status !== "absent-pristine") {
-    fail("INTAKE-SPEC-MARKER-AUTHORITY", "mechanical staging repair requires absent-pristine continuity");
+    // C75 GW-2 (greenfield 070_15, Claude on Windows): the refusal named no route, so the agent hashed the Spec by hand and read plugin sources.
+    fail("INTAKE-SPEC-MARKER-AUTHORITY", `mechanical staging repair requires absent-pristine continuity (found ${detailed.continuity.status}); for a bound draft package, run \`pipeline-state.mjs submit-plan\`: it seals the current Spec digest into the draft PRD itself (commit the PRD, then run submit-plan again); for an approved plan the route is reopen-design`);
   }
   const resolved = resolveBootstrapBindInputs(options);
   const checkpoint = readOnboardingIntakeCheckpoint(options);

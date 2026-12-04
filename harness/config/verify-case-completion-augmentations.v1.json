@@ -424,7 +424,12 @@
           "NGHSQ03",
           "NGHSQ04",
           "NGHSQ05",
-          "NGHSQ06"
+          "NGHSQ06",
+          "NGHSZ01",
+          "NGHSZ02",
+          "NGHSZ03",
+          "NGHSZ04",
+          "NGHSZ05"
         ],
         "maxBytes": 65536
       }
@@ -838,7 +843,9 @@
           "NGHF78",
           "NGHF79",
           "NGHF80",
-          "NGHF81"
+          "NGHF81",
+          "NGHF82",
+          "NGHF83"
         ],
         "maxBytes": 65536
       }
@@ -925,7 +932,15 @@
           "APM018",
           "APM019",
           "APM020",
-          "APM021"
+          "APM021",
+          "APM022",
+          "APM023",
+          "APM024",
+          "APM025",
+          "APM026",
+          "APM027",
+          "APM028",
+          "APM029"
         ],
         "maxBytes": 65536
       }
@@ -1501,7 +1516,9 @@
           "NGFO08",
           "NGFO09",
           "NGFO10",
-          "NGFO11"
+          "NGFO11",
+          "NGFO12",
+          "NGFO13"
         ],
         "maxBytes": 65536
       }
@@ -2153,7 +2170,15 @@
           "AHC34",
           "AHC35",
           "AHC36",
-          "AHC37"
+          "AHC37",
+          "AHC38",
+          "AHC39",
+          "AHC40",
+          "AHC41",
+          "AHC42",
+          "AHC43",
+          "AHC44",
+          "AHC45"
         ],
         "maxBytes": 65536
       },
@@ -2399,7 +2424,8 @@
           "PAT35",
           "PAT36",
           "PAT37",
-          "PAT38"
+          "PAT38",
+          "PAT39"
         ],
         "maxBytes": 65536
       },
@@ -2664,7 +2690,8 @@
           "GD94",
           "GD95",
           "GD96",
-          "GD97"
+          "GD97",
+          "GD98"
         ],
         "maxBytes": 65536
       },
@@ -3430,7 +3457,11 @@
           "G23C008",
           "G23C009",
           "G23C010",
-          "G23C011"
+          "G23C011",
+          "G23C012",
+          "G23C013",
+          "G23C014",
+          "G23C015"
         ],
         "maxBytes": 65536
       }
@@ -4095,7 +4126,12 @@
           "C73GF012",
           "C73GF013",
           "C73GF014",
-          "C73GF015"
+          "C73GF015",
+          "C73GF016",
+          "C73GF017",
+          "C73GF018",
+          "C73GF019",
+          "C73GF020"
         ],
         "maxBytes": 65536
       }
@@ -4172,6 +4208,28 @@
         "maxBytes": 65536
       },
       "previousPolicySha256": "3d226e04c24e3029eba53b53069cac84d4dd0bcc0f4c49ab6f055e9a358f6c8d"
+    },
+    {
+      "name": "design-course-session-tests",
+      "file": "plugins/pipeline-core/scripts/design-course-session.test.mjs",
+      "caseCompletion": {
+        "schema": "pipeline.verify-case-completion-policy.v1",
+        "caseIds": [
+          "K3C001",
+          "K3C002",
+          "K3C003",
+          "K3C004",
+          "K3C005",
+          "K3C006",
+          "K3C007",
+          "K3C008",
+          "K3C009",
+          "K3C010",
+          "K3C011"
+        ],
+        "maxBytes": 65536
+      },
+      "previousPolicySha256": "f5bf80d6bd0dc7608fa8b268fed47e6cab12087d8e3c45db38d9949bfba14ea3"
     }
   ]
 }
