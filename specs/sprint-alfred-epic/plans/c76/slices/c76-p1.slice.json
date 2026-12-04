@@ -1,0 +1,49 @@
+{
+  "id": "C76-P1-THE-PROOF-WAIT-ADMISSION-NO-LONGER-DEPENDS-ON-REPLY-TEXT-THE-HOST-NEVER-PERSISTS",
+  "wave": "c76",
+  "slug": "p1-the-proof-wait-admission-no-longer-depends-on-reply-text-the-host-never-persists",
+  "title": "C76 P1 (push session 2026-12-04): the proof-wait admission no longer depends on reply text the host never persists",
+  "goal": "Live finding P-1 (C76 intake, specs/sprint-alfred-epic/plans/c76/intake.md, section A).\n\nIn a Claude Code session on WSL, `proof-wait.mjs` was refused with GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN four times in a row. Twice the reply text right before the call held the poNow sentence and the full `authorize-critical ... --kind push` block. Measured afterwards in the session transcript (jsonl): neither text that preceded a tool call in the same assistant message was ever written to the transcript. Only the turn's FINAL text, the text after the last tool call, was persisted. Earlier refusals of the same code sit near the start of the same transcript, so this is not a one-off. As a result the PO had to type 'done' by hand, which the flow says must never be needed. The admission check is `claudeProofWaitVisibilityRefusal` in plugins/pipeline-core/lib/guard/po-commands.mjs (about lines 270-360). It reads the transcript tail for an assistant text block holding the signing command, and since C73 S3-A it polls up to about 4 s for the hook's own tool_use_id. On this host the call gets flushed, but the preceding text never does, so the check cannot pass.\n\nThe rule's intent must stay: the PO must SEE the copy-safe signing command in the reply text (C47), and the wait runs in the background (run_in_background). Design a route that keeps that guarantee without relying on preceding text being persisted. One candidate, which you must check against the code before choosing it:\n- when the tool call is flushed but no text holds the command, admit the wait only if the transcript shows, in the CURRENT turn, the tool result of the step that printed this exact signing command (push-prepare / push-init / the acceptance step: same proof path and subject);\n- then move the visibility proof to the turn end: the Stop hook already sees the persisted final text, and the flow (afterSigning) requires the agent to repeat the poNow sentence with its command lines as the final text. A turn that ends while that wait runs and whose final text lacks the command is blocked at Stop, with the repair: print the command.\n\nAny design must:\n(a) keep the refusal for a wait that has no signing step in the turn at all;\n(b) keep the foreground refusal;\n(c) keep the merged acceptance-and-push test-list tokens rule for Codex and Antigravity unchanged;\n(d) never admit on a model's own claim.\nCorrect the misleading 'host had not written your current message within 4 s' wording for this case.\n\nIf no design keeps the guarantee, stop and name why (stop condition).\n\nCases (RED first):\n- the measured shape (the call flushed, no preceding text, the signing step's result in the turn) is admitted, and the turn end without the command in the final text is blocked;\n- no signing step in the turn: still refused;\n- a foreground wait: still refused;\n- the existing proof-wait cases stay green.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c76-p1",
+  "base": "ab6401ed8818f4f402be6cad5526877edc4c7514",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: guard and Stop-hook code with real design latitude on a human-visibility guarantee, with test authorship",
+  "write": [
+    "plugins/pipeline-core/lib/guard/po-commands.mjs and its existing tests",
+    "plugins/pipeline-core/hooks/proof-wait-stop-check.mjs (the existing Stop-side proof-wait check) and hooks/proof-wait-stop-check.test.mjs, lib/signed-proof-wait.test.mjs",
+    "plugins/pipeline-core/skills/pipeline-start/references/push-approval.md (only the wording of the wait step, if it changes)"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c76/intake.md (read only, section A, P-1)",
+    "plugins/pipeline-core/lib/guard/po-commands.mjs",
+    "plugins/pipeline-core/scripts/push-prepare.mjs (the awaitSignature block: poNow, signAndWaitPair, afterSigning)"
+  ],
+  "facts": [
+    "Your clone starts at the pushed C75 head plus the C76 intake commits (ab6401ed8).",
+    "Other C76 dispatches may run at the same time in their own clones: the mkdir follow-ups (protected-test-paths-core, PowerShell lane) and the stop-notice drift cause (hooks/native-goldfish-host.mjs). Do not touch their files.",
+    "Never read host session transcripts of this machine. Build every transcript shape as a synthetic jsonl fixture in your test temp directory.",
+    "Protected test files hooks/guard-push.test.mjs, guard-push-v2.test.mjs and guard-git.test.mjs are not yours to change.",
+    "Every production file stays at or below 1000 lines; lib/guard/shell-grammar.mjs is at its bound. Keep lib/guard-maintenance-window-kernel-closure.test.mjs and lib/guard/guard-split-contract.test.mjs green: a new first-party import of a never-liftable kernel module must be listed in lib/guard-maintenance-window-kernel-paths-b.mjs and the threat-model doc, or avoided.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> --test-timeout=120000 <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with the Bash timeout 600000 ms; never poll background output. A Full Verify runs on this machine in its own private HOME: do NOT run hooks/guard-lifecycle-ready.test.mjs in full. Run only your cases there with --test-name-pattern.",
+    "A node:test suite whose case list grows needs its case-completion row; the coordinator refreshes the rows after integration, so name each new case in the notes.",
+    "The held patch is saved against the clone base with save-patch and the check-root argument scratch/clones/c76; its check test applies it to scratch/clones/c76 (the chain clone), the repository root only where that clone is absent."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-p1 --test-timeout=120000 plugins/pipeline-core/hooks/proof-wait-stop-check.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-p1 --test-timeout=120000 plugins/pipeline-core/lib/signed-proof-wait.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-p1 --test-timeout=120000 plugins/pipeline-core/lib/pins/c75-af-wait-order-adr-decisions-and-status-line-eta.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never admit a proof wait on the agent's own statement that the command was shown.",
+    "Never weaken the foreground refusal or the Codex/Antigravity merged-signature token rule.",
+    "Never change what the guard admits outside the proof-wait admission and its Stop-side check."
+  ],
+  "stops": [
+    "No design keeps the guarantee that the PO sees the signing command: stop, explain why in the notes, deliver the RED cases only and hand back outcome blocked.",
+    "A needed change lies in a file outside this write scope: name file, line and change in the notes, deliver the rest and hand back outcome succeeded."
+  ],
+  "budgetRationale": "one guard admission plus one Stop-side check, synthetic transcript fixtures, about eight cases",
+  "estimatedToolCalls": 140
+}

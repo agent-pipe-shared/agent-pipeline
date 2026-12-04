@@ -1,0 +1,42 @@
+{
+  "id": "C76-FU2-THE-GOLDFISH-STOP-NOTICE-NAMES-THE-HOST-COMMIT-DRIFT-CAUSE-AND-THE-SIBLING",
+  "wave": "c76",
+  "slug": "fu2-the-goldfish-stop-notice-names-the-host-commit-drift-cause-and-the-sibling",
+  "title": "C76 FU2 (C75 AM follow-up): the Goldfish stop notice names the host-commit drift cause and the sibling",
+  "goal": "C75 AM made a host commit that does not land record a closed `drift` field in the stop-failure record: `{ cause, paths (<= 20), sibling?, headExpected, headObserved, attempts }`. The causes are index-locked, index-staged-foreign, head-moved-overlapping, head-moved-disjoint-but-refused, worktree-foreign-change and unknown. `goldfish-host-commit-recover.mjs plan` prints it as `causeLine`. The hook's own stop notice (plugins/pipeline-core/hooks/native-goldfish-host.mjs, `stopFailureNotice` about line 261, `nativeGoldfishHookMessage` about line 275) does not print it yet. So the operator sees the cause only after running the recover plan. AM notes, Follow-ups: 'print drift.cause and the sibling in that notice'.\n\nBuild: when the stop-failure record carries a valid drift record (read through the existing sanitizer `sanitizeHostCommitDrift` in lib/agy-host-commit-admission.mjs), the stop notice gains one bounded sentence:\n- the cause class;\n- the sibling dispatch id, when one is named;\n- the attempt count;\n- for a sibling cause, the same advice as the recover plan's `causeAdvice`: wait for that sibling's stop and rerun the printed wait-host-commit command before recovering.\nNo drift record, or a malformed one, changes nothing. Never print paths beyond the existing bound and never a host path outside the project. Keep the existing notice texts and their pins unchanged apart from the appended sentence.\n\nCases (RED first):\n- index-locked with 3 attempts;\n- index-staged-foreign naming a sibling, with the wait advice;\n- unknown (no sibling, no advice);\n- no drift record (unchanged text);\n- a malformed drift record (unchanged text).",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c76-fu2",
+  "base": "ab6401ed8818f4f402be6cad5526877edc4c7514",
+  "agentType": "goldfish-implementor",
+  "write": [
+    "plugins/pipeline-core/hooks/native-goldfish-host.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs (new cases for the notice; it already imports nativeGoldfishHookMessage)"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c75-am-a-host-commit-that-does-not-land-names-its-cause-and-retries-a-locked-index-once.notes.md (read only)",
+    "plugins/pipeline-core/hooks/native-goldfish-host.mjs",
+    "plugins/pipeline-core/lib/agy-host-commit-admission.mjs (sanitizeHostCommitDrift, read only)",
+    "plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs (causeLine / causeAdvice wording, read only)"
+  ],
+  "facts": [
+    "Your clone starts at the pushed C75 head plus the C76 intake commits (ab6401ed8).",
+    "Other C76 dispatches may run at the same time in their own clones: P1 (lib/guard/po-commands.mjs and a Stop hook) and FU1 (protected-test-paths-core, the PowerShell lane). Do not touch their files.",
+    "hooks/native-goldfish-host.mjs is a hook: keep its imports within the existing first-party set, or keep lib/guard-maintenance-window-kernel-closure.test.mjs green (a new first-party import of a kernel module must be listed in lib/guard-maintenance-window-kernel-paths-b.mjs).",
+    "Every production file stays at or below 1000 lines.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> --test-timeout=120000 <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with the Bash timeout 600000 ms; never poll background output. A Full Verify runs on this machine: run only your own suites.",
+    "A node:test suite whose case list grows needs its case-completion row; the coordinator refreshes the rows after integration, so name each new case in the notes.",
+    "The held patch is saved against the clone base with save-patch and the check-root argument scratch/clones/c76; its check test applies it to scratch/clones/c76 (the chain clone), the repository root only where that clone is absent."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-fu2 --test-timeout=120000 plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-fu2 --test-timeout=120000 plugins/pipeline-core/scripts/wait-host-commit.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never change the stop's control flow, the recovery or the record format; this is notice text only."
+  ],
+  "stops": [
+    "A needed change lies in a file outside this write scope: name file, line and change in the notes, deliver the rest and hand back outcome succeeded."
+  ],
+  "budgetRationale": "one appended sentence in one hook message, five cases",
+  "estimatedToolCalls": 60
+}
