@@ -1,0 +1,291 @@
+diff --git a/.github/workflows/cross-platform-smoke.yml b/.github/workflows/cross-platform-smoke.yml
+index bd40a5a62..ad766a953 100644
+--- a/.github/workflows/cross-platform-smoke.yml
++++ b/.github/workflows/cross-platform-smoke.yml
+@@ -64,7 +64,9 @@ jobs:
+         run: node --test --test-name-pattern="signature anchor reuses a key" plugins/pipeline-core/scripts/onboarding-init.test.mjs
+       - name: Printed signing commands and trust-anchor rotation
+         if: ${{ !cancelled() }}
+-        run: node --test --test-name-pattern="C21F:|ADR-0117" plugins/pipeline-core/scripts/po-human-approval.test.mjs
++        run: |
++          openssl version
++          node --test --test-name-pattern="C21F:|ADR-0117" plugins/pipeline-core/scripts/po-human-approval.test.mjs
+       - name: Runner read guard boundary
+         if: ${{ !cancelled() }}
+         run: node --test --test-name-pattern="external reports stay readable|greenfield passive PowerShell" plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+diff --git a/plugins/pipeline-core/lib/git-hook-runtime-snapshot.mjs b/plugins/pipeline-core/lib/git-hook-runtime-snapshot.mjs
+index a7f955643..9b0036d60 100644
+--- a/plugins/pipeline-core/lib/git-hook-runtime-snapshot.mjs
++++ b/plugins/pipeline-core/lib/git-hook-runtime-snapshot.mjs
+@@ -51,11 +51,13 @@ export function verifyGitHookRuntimeSnapshot(options={}){
+  VERIFIED.delete(key);const record={},result=verifyFullGitHookRuntimeSnapshot({...options,deadline,record,memo});
+  VERIFIED.set(key,record);if(VERIFIED.size>MAX_VERIFIED)VERIFIED.delete(VERIFIED.keys().next().value);return result;
+ }
+-function verifyFullGitHookRuntimeSnapshot({snapshotRoot,manifestSha256,deadline=Date.now()+DEFAULT_INSTALL_BUDGET_MS,onProgress,record=null,memo=null}={}){
++// C76 CI-G9: an ACL refusal names the status and a bounded, path-redacted reason of the verdict that fired (the code stays the first token).
++function aclFail(code,verdict){const reason=String(verdict?.reason??'no reason given').replace(/[A-Za-z]:[\\/][^\s]*|\/[^\s]*/gu,'<path>').replace(/[^\x20-\x7e]/gu,'?').slice(0,120);throw Object.assign(new Error(`${code}: windows ${verdict?.status??'unknown'}: ${reason}`),{code});}
++function verifyFullGitHookRuntimeSnapshot({snapshotRoot,manifestSha256,deadline=Date.now()+DEFAULT_INSTALL_BUDGET_MS,onProgress,record=null,memo=null,assessPaths=assessWindowsPrivatePaths}={}){
+  const root=resolve(snapshotRoot);ensureBudget(deadline);const rootStat=physicalFootprintPath(root,{directory:true});if(process.platform!=='win32'&&(rootStat.mode&0o777)!==0o700)footprintFail('GHS-MODE');const raw=readPhysicalFootprint(join(root,'snapshot.json'),{max:1048576,within:root});if(!raw||raw.sha256!==manifestSha256||(process.platform!=='win32'&&raw.mode!==0o600))footprintFail('GHS-MANIFEST');const manifest=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw.bytes));if(Object.keys(manifest).sort().join('|')!=='inventory|schema'||manifest.schema!==SCHEMA||!Array.isArray(manifest.inventory)||manifest.inventory.length>4096)footprintFail('GHS-MANIFEST');const paths=manifest.inventory.map(r=>r.path);if(new Set(paths).size!==paths.length||JSON.stringify(paths)!==JSON.stringify([...paths].sort()))footprintFail('GHS-MANIFEST');const budget={used:0,max:67108864},items=[],trustedFiles=new Map(memo?.files??[]),aclTargets=[];if(!memo||footprintFingerprint(rootStat)!==memo.rootFp)aclTargets.push({path:root,code:'GHS-MODE',identity:footprintIdentity(rootStat),directory:true,within:null});if(!memo||raw.fingerprint!==memo.manifestFp)aclTargets.push({path:raw.path,code:'GHS-MANIFEST',identity:raw.identity,directory:false,within:root});if(process.platform!=='win32'){if((rootStat.mode&0o777)!==0o700||raw.mode!==0o600)footprintFail('GHS-MANIFEST');}
+  for(let index=0;index<manifest.inventory.length;index++){ensureBudget(deadline);const entry=manifest.inventory[index];if(Object.keys(entry).sort().join('|')!=='path|sha256'||!publicPath(entry.path)||typeof entry.sha256!=='string'||!/^[a-f0-9]{64}$/.test(entry.sha256))footprintFail('GHS-MANIFEST');const row=readPhysicalFootprint(join(root,entry.path),{max:4194304,budget,within:root});if(!row||row.sha256!==entry.sha256||(process.platform!=='win32'&&row.mode!==0o600))footprintFail('GHS-CONTENT');items.push({path:row.path,identity:row.identity,fingerprint:row.fingerprint});if(trustedFiles.get(entry.path)!==row.fingerprint)aclTargets.push({path:row.path,code:'GHS-CONTENT',identity:row.identity,directory:false,within:root});if((index+1)%128===0||index+1===manifest.inventory.length)emitProgress(onProgress,'verify',index+1,manifest.inventory.length);}
+  const dirRows=snapshotDirectoryRows(root,paths);
+- if(process.platform==='win32'){const memoDirs=new Map(memo?.dirs??[]);for(const [dir,fp] of dirRows)if(memoDirs.get(dir)!==fp)aclTargets.push({path:join(root,dir),code:'GHS-MODE',identity:null,directory:true,within:root});if(aclTargets.length>0){const acl=assessWindowsPrivatePaths(aclTargets.map(target=>target.path),{timeoutForBatch:()=>Math.min(30000,deadline-Date.now()),batchSize:4096,onProgress:(done,total)=>{if(done%128===0||done===total)emitProgress(onProgress,'windows-acl',done,total);}});ensureBudget(deadline);if(acl.length!==aclTargets.length)footprintFail('GHS-MODE');for(let index=0;index<aclTargets.length;index++)if(acl[index]?.status!=='secure')footprintFail(aclTargets[index].code);for(const target of aclTargets){if(!target.identity)continue;const current=physicalFootprintPath(target.path,{directory:target.directory,within:target.within});if(JSON.stringify(footprintIdentity(current))!==JSON.stringify(target.identity))footprintFail('GHS-DRIFT');}}}
++ if(process.platform==='win32'||assessPaths!==assessWindowsPrivatePaths){const memoDirs=new Map(memo?.dirs??[]);for(const [dir,fp] of dirRows)if(memoDirs.get(dir)!==fp)aclTargets.push({path:join(root,dir),code:'GHS-MODE',identity:null,directory:true,within:root});if(aclTargets.length>0){const acl=assessPaths(aclTargets.map(target=>target.path),{timeoutForBatch:()=>Math.min(30000,deadline-Date.now()),batchSize:4096,onProgress:(done,total)=>{if(done%128===0||done===total)emitProgress(onProgress,'windows-acl',done,total);}});ensureBudget(deadline);if(acl.length!==aclTargets.length)footprintFail('GHS-MODE');for(let index=0;index<aclTargets.length;index++)if(acl[index]?.status!=='secure')aclFail(aclTargets[index].code,acl[index]);for(const target of aclTargets){if(!target.identity)continue;const current=physicalFootprintPath(target.path,{directory:target.directory,within:target.within});if(JSON.stringify(footprintIdentity(current))!==JSON.stringify(target.identity))footprintFail('GHS-DRIFT');}}}
+  if(JSON.stringify(paths)!==JSON.stringify(enumerate(root)))footprintFail('GHS-EXTRA');
+  // The per-entry checks above vet entries below the root only; the root and its ancestors are re-vetted once here.
+  if(JSON.stringify(footprintIdentity(physicalFootprintPath(root,{directory:true})))!==JSON.stringify(footprintIdentity(rootStat)))footprintFail('GHS-DRIFT');
+diff --git a/plugins/pipeline-core/lib/git-hook-runtime-snapshot.test.mjs b/plugins/pipeline-core/lib/git-hook-runtime-snapshot.test.mjs
+index 6577ce92a..0f2099890 100644
+--- a/plugins/pipeline-core/lib/git-hook-runtime-snapshot.test.mjs
++++ b/plugins/pipeline-core/lib/git-hook-runtime-snapshot.test.mjs
+@@ -5,7 +5,7 @@
+ // removed before a test ends.
+ import assert from "node:assert/strict";
+ import { createHash } from "node:crypto";
+-import { mkdirSync, linkSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
++import { mkdirSync, linkSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import test from "node:test";
+@@ -89,3 +89,30 @@ test("only the named catalog is admitted from the plugin root: other root files
+   assert.equal(manifest.inventory.some((r) => r.path === "other.json"), false);
+   assert.equal(manifest.inventory.some((r) => r.path === CATALOG), true);
+ });
++
++// C76 CI-G9: a Windows ACL refusal names the status and the bounded reason of the verdict that fired (injected assessment).
++// Publication already memoized a clean verification; touching the root and the manifest makes the next verification assess both again.
++const touch = (snap) => { const when = new Date(Date.now() + 5000); for (const path of [snap.root, join(snap.root, "snapshot.json")]) utimesSync(path, when, when); };
++const messageOf = (fn) => { try { fn(); } catch (error) { return { code: error?.code, message: String(error?.message) }; } return null; };
++test("C76 CI-G9: a non-secure ACL verdict on the manifest is refused as GHS-MANIFEST and its message names the reason", (t) => {
++  const f = fixture(t), snap = publish(f), reason = "private path DACL grants a non-owner principal";
++  touch(snap);
++  const caught = messageOf(() => verifyGitHookRuntimeSnapshot({
++    snapshotRoot: snap.root, manifestSha256: snap.manifestSha256,
++    assessPaths: (paths) => paths.map((_, index) => (index === 1 ? { status: "insecure", reason } : { status: "secure", reason: "ok" })),
++  }));
++  assert.equal(caught?.code, "GHS-MANIFEST");
++  assert.match(caught.message, /^GHS-MANIFEST\b/u);
++  assert.ok(caught.message.includes("insecure") && caught.message.includes(reason), caught.message);
++});
++test("C76 CI-G9: an unavailable ACL verdict on the root is refused as GHS-MODE with the reason, and a host path in a reason is redacted", (t) => {
++  const f = fixture(t), snap = publish(f);
++  touch(snap);
++  const caught = messageOf(() => verifyGitHookRuntimeSnapshot({
++    snapshotRoot: snap.root, manifestSha256: snap.manifestSha256,
++    assessPaths: (paths) => paths.map(() => ({ status: "unavailable", reason: "private-state root C:\\Users\\someone\\AppData\\x is not secure: DACL observation is unavailable" })),
++  }));
++  assert.equal(caught?.code, "GHS-MODE");
++  assert.ok(caught.message.includes("unavailable") && caught.message.includes("DACL observation"), caught.message);
++  assert.ok(!caught.message.includes("someone") && !caught.message.includes("AppData"), caught.message);
++});
+diff --git a/plugins/pipeline-core/lib/governance-scope.mjs b/plugins/pipeline-core/lib/governance-scope.mjs
+index 102b23e0b..0c9c39a17 100644
+--- a/plugins/pipeline-core/lib/governance-scope.mjs
++++ b/plugins/pipeline-core/lib/governance-scope.mjs
+@@ -394,7 +394,7 @@ export function createGovernanceScopeController({hostStateRoot}={}){
+       if(ctx.common&&current.raw){const pre=physical(target);if(!sameIdentity(identity(pre),current.raw.identity))fail('GS-PREIMAGE-DRIFT');}
+       if(JSON.stringify(physicalContext(ctx.root))!==JSON.stringify(ctx)||!sameIdentity(identity(physical(lock)),lockIdentity))fail('GS-SCOPE-DRIFT');
+       renameSync(lock,target);locked=false;syncDirectory(dirname(target));plans.delete(plan);
+-      const result=observe({rootDir:ctx.root});if(result.state!==record.state)fail('GS-WRITE-READBACK');
++      const result=observe({rootDir:ctx.root});if(result.state!==record.state)throw Object.assign(new Error(describeScopeReadbackFailure(result,record.state,lastWindowsVerdict)),{code:'GS-WRITE-READBACK',ownedGitTopology:false});
+       if(plan.decision==='enroll'&&retained&&ctx.common!==null)invokeEnrollmentRetirement('retire-enrollment',{root:ctx.root,scopeKey:ctx.scopeKey,barrierSha256:inspect(ctx).raw.sha256,by:plan.by});
+       if(plan.decision==='enroll'&&record.state!=='active'&&ctx.common===null)return {...result,enrollmentStatus:'awaiting-canonical-git-creation',nextAction:governanceEnrollmentRecoveryAction({rootDir:ctx.root})};return result;
+     }finally{if(fd!==null)closeSync(fd);if(locked){const actual=physical(lock,{missing:true});if(actual&&sameIdentity(identity(actual),lockIdentity))unlinkSync(lock);}}
+@@ -470,7 +470,15 @@ export function createGovernanceScopeController({hostStateRoot}={}){
+ 
+   const controller=Object.freeze({observe,planDecision,applyDecision,recordOnboardingEnrollment,withRetirementScopeLock});CONTROLLERS.add(controller);return controller;
+ }
+-function privatePath(path,directory){const st=physical(path,{directory});if(process.platform==='win32'){if(assessWindowsPrivatePath(path).status!=='secure')fail('GS-PRIVATE-MODE');}else if((st.mode&0o777)!==(directory?0o700:0o600))fail('GS-PRIVATE-MODE');}
++// C76 CI-G9: the last non-secure Windows verdict of privatePath, kept (bounded, path-redacted) so a GS-WRITE-READBACK refusal can name which verdict made the readback observe a different state.
++let lastWindowsVerdict=null;
++export function describeScopeReadbackFailure(result,expected,verdict){
++  const codes=Array.isArray(result?.diagnostics)?result.diagnostics.filter(c=>typeof c==='string'&&/^[A-Z0-9-]{1,40}$/u.test(c)).slice(0,8):[];
++  let text=`GS-WRITE-READBACK: observed=${String(result?.state).slice(0,40)} expected=${String(expected).slice(0,40)} diagnostics=${codes.join(',')||'none'}`;
++  if(verdict&&codes.includes('GS-PRIVATE-MODE')){const reason=String(verdict.reason??'no reason given').replace(/[A-Za-z]:[\\/][^\s]*|\/[^\s]*/gu,'<path>').replace(/[^\x20-\x7e]/gu,'?').slice(0,120);text+=` windows=${String(verdict.status).slice(0,20)}: ${reason}`;}
++  return text;
++}
++function privatePath(path,directory){const st=physical(path,{directory});if(process.platform==='win32'){const verdict=assessWindowsPrivatePath(path);if(verdict.status!=='secure'){lastWindowsVerdict={status:verdict.status,reason:verdict.reason};fail('GS-PRIVATE-MODE');}}else if((st.mode&0o777)!==(directory?0o700:0o600))fail('GS-PRIVATE-MODE');}
+ function syncDirectory(path){let fd;try{fd=openSync(path,constants.O_RDONLY);fsyncSync(fd);}catch(e){if(process.platform!=='win32'||!['EPERM','EINVAL','EISDIR','EACCES','ENOTSUP'].includes(e.code))throw e;}finally{if(fd!==undefined)closeSync(fd);}}
+ const GOVERNANCE_DIAGNOSTIC_SCRIPT=fileURLToPath(new URL('../scripts/governance-scope-diagnose.mjs',import.meta.url));
+ // This action is a physical read-only command description, never an authority token.
+diff --git a/plugins/pipeline-core/lib/governance-scope.test.mjs b/plugins/pipeline-core/lib/governance-scope.test.mjs
+index 518e08c31..f2b0ada43 100644
+--- a/plugins/pipeline-core/lib/governance-scope.test.mjs
++++ b/plugins/pipeline-core/lib/governance-scope.test.mjs
+@@ -332,8 +332,20 @@ test('C73-G10a: governanceScopeStatusText gives each state its own typed status
+  assert.deepEqual(lib.governanceScopeStatusText({state:'surprise'}).status,'unverifiable-active','an unknown state is never read as active');
+ });
+ 
++// C76 CI-G9: a GS-WRITE-READBACK refusal names the state it observed, the closed diagnostic codes, and (when the
++// private-mode check fired on Windows) the status and bounded reason of the DACL verdict, never a host path.
++test('C76 CI-G9: the write-readback refusal carries the observed state, the diagnostics and the bounded Windows verdict reason',async()=>{
++ const lib=await import('./governance-scope.mjs');assert.equal(typeof lib.describeScopeReadbackFailure,'function');
++ const base={state:'unverifiable-active',diagnostics:['GS-PRIVATE-MODE']};
++ const text=lib.describeScopeReadbackFailure(base,'declined',{status:'insecure',reason:'private-state root C:\\Users\\someone\\AppData\\x is not secure: private path owner is not the concrete current principal'});
++ assert.match(text,/^GS-WRITE-READBACK\b/u);assert.match(text,/observed=unverifiable-active/u);assert.match(text,/expected=declined/u);assert.match(text,/GS-PRIVATE-MODE/u);assert.match(text,/insecure/u);assert.match(text,/not secure/u);
++ assert.doesNotMatch(text,/someone|AppData/u);
++ const plain=lib.describeScopeReadbackFailure({state:'inactive',diagnostics:['GS-RECORD']},'active',null);
++ assert.match(plain,/observed=inactive/u);assert.match(plain,/GS-RECORD/u);assert.doesNotMatch(plain,/windows/iu);
++});
++
+ // Each original sibling callback is registered individually; no envelope case.
+-if (completionCases.length !== 29) throw new Error("Required completion declared case count drift");
++if (completionCases.length !== 30) throw new Error("Required completion declared case count drift");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openCompletionDescriptor(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/lib/private-boundary.mjs b/plugins/pipeline-core/lib/private-boundary.mjs
+index defe440d5..2e2c65a03 100644
+--- a/plugins/pipeline-core/lib/private-boundary.mjs
++++ b/plugins/pipeline-core/lib/private-boundary.mjs
+@@ -41,6 +41,18 @@ function fail(code, message) {
+   throw new PrivateBoundaryError(code, message);
+ }
+ 
++/**
++ * C76 CI-G9: the non-`secure` verdict of the Windows assessment carries a reason; a refusal names it so a CI log says
++ * which check fired. Bounded and closed in shape: host paths are redacted, only printable ASCII survives, 120 characters.
++ */
++function windowsVerdictDetail(state) {
++  const reason = String(state?.reason ?? "no reason given")
++    .replace(/[A-Za-z]:[\\/][^\s]*|\/[^\s]*/gu, "<path>")
++    .replace(/[^\x20-\x7e]/gu, "?")
++    .slice(0, 120);
++  return `${state?.status ?? "unknown"}: ${reason}`;
++}
++
+ function physicalDirectory(path, label) {
+   const resolved = resolve(path);
+   const info = lstatSync(resolved);
+@@ -72,7 +84,7 @@ export function assureWindowsPrivateDirectories(entries, {
+   for (const { directory, created } of entries) {
+     const state = created ? harden(directory) : assess(directory);
+     if (state.status !== "secure") {
+-      fail("PB-WINDOWS-ASSURANCE", "private-state directory Windows assurance is " + state.status);
++      fail("PB-WINDOWS-ASSURANCE", "private-state directory Windows assurance is " + windowsVerdictDetail(state));
+     }
+   }
+ }
+@@ -132,17 +144,18 @@ export function ensurePrivateDirectory(path) {
+   return directory;
+ }
+ 
+-export function assertPrivateRegularFile(path, label = "private file") {
++export function assertPrivateRegularFile(path, label = "private file", { assess = assessWindowsPrivatePath } = {}) {
+   const info = lstatSync(path);
+   const posixModeViolation = process.platform !== "win32" && (info.mode & 0o077) !== 0;
+   if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || posixModeViolation) {
+     fail("PB-FILE", `${label} must be a mode-0600 single-link regular file`);
+   }
+   if (process.platform === "win32") {
+-    const fileState = assessWindowsPrivatePath(path);
+-    const parentState = assessWindowsPrivatePath(dirname(path));
++    const fileState = assess(path);
++    const parentState = assess(dirname(path));
+     if (fileState.status !== "secure" || parentState.status !== "secure") {
+-      fail("PB-WINDOWS-ASSURANCE", `${label} Windows assurance is unavailable or insecure`);
++      const which = fileState.status !== "secure" ? "file " + windowsVerdictDetail(fileState) : "parent " + windowsVerdictDetail(parentState);
++      fail("PB-WINDOWS-ASSURANCE", `${label} Windows assurance is unavailable or insecure (${which})`);
+     }
+   }
+   return info;
+diff --git a/plugins/pipeline-core/lib/windows-private-state.test.mjs b/plugins/pipeline-core/lib/windows-private-state.test.mjs
+index bab26c741..2b40dbf72 100644
+--- a/plugins/pipeline-core/lib/windows-private-state.test.mjs
++++ b/plugins/pipeline-core/lib/windows-private-state.test.mjs
+@@ -17,7 +17,7 @@ import {
+ } from "./windows-private-state.mjs";
+ import * as windowsPrivateState from "./windows-private-state.mjs";
+ import { hasExpectedSpawnStatus, isSuccessfulSpawn } from "./successful-spawn.mjs";
+-import { PrivateBoundaryError, assureWindowsPrivateDirectories } from "./private-boundary.mjs";
++import { PrivateBoundaryError, assertPrivateRegularFile, assureWindowsPrivateDirectories } from "./private-boundary.mjs";
+ import { registerTestCaseCompletion } from "./test-case-completion.mjs";
+ import { openSync as openCompletionDescriptor } from "node:fs";
+ import { acquireContinuityLock, atomicWriteContinuityState, statePath } from "../scripts/pipeline-state.mjs";
+@@ -89,6 +89,34 @@ check("assesses raced-in components and fails closed without DACL proof", () =>
+   }), (error) => error instanceof PrivateBoundaryError && error.code === "PB-WINDOWS-ASSURANCE");
+   assert.deepEqual(assessed, ["raced"]);
+ });
++check("C76 CI-G9: PB-WINDOWS-ASSURANCE on a directory names the non-secure status and its reason", () => {
++  const reason = "private path owner is not the concrete current principal";
++  assert.throws(() => assureWindowsPrivateDirectories([{ directory: "raced", created: false }], {
++    assess: () => ({ status: "insecure", reason }),
++  }), (error) => error instanceof PrivateBoundaryError && error.code === "PB-WINDOWS-ASSURANCE"
++    && error.message.includes("insecure") && error.message.includes(reason));
++});
++check("C76 CI-G9: the reason in a PB-WINDOWS-ASSURANCE message never carries a host path", () => {
++  assert.throws(() => assureWindowsPrivateDirectories([{ directory: "raced", created: false }], {
++    assess: () => ({ status: "insecure", reason: "private-state root C:\\Users\\someone\\AppData\\Local\\Temp\\x is not secure: owner" }),
++  }), (error) => error.code === "PB-WINDOWS-ASSURANCE" && !error.message.includes("someone") && !error.message.includes("AppData") && error.message.includes("not secure"));
++});
++check("C76 CI-G9: PB-WINDOWS-ASSURANCE on a private file names which of file and parent was not secure, with its reason", () => {
++  const dir = mkdtempSync(join(tmpdir(), "pb-file-reason-"));
++  const file = join(dir, "f.json");
++  writeFileSync(file, "{}", { mode: 0o600 });
++  const platform = Object.getOwnPropertyDescriptor(process, "platform");
++  Object.defineProperty(process, "platform", { value: "win32" });
++  try {
++    const reason = "private path carries an explicit DACL entry for a non-owner principal";
++    assert.throws(() => assertPrivateRegularFile(file, "label", {
++      assess: (path) => (path === file ? { status: "insecure", reason } : { status: "secure", reason: "ok" }),
++    }), (error) => error.code === "PB-WINDOWS-ASSURANCE" && error.message.includes("file insecure") && error.message.includes(reason));
++  } finally {
++    Object.defineProperty(process, "platform", platform);
++    rmSync(dir, { recursive: true, force: true });
++  }
++});
+ check("sanitizeChildEnvironment strips PSModulePath in any casing and preserves everything else", () => {
+   const input = {
+     PSModulePath: "C:\\ps7-poisoned\\Modules",
+@@ -431,7 +459,7 @@ check("C59 off Windows the State writer never calls the hardener and the write i
+   assert.deepEqual(run.calls, []);
+ });
+ 
+-if (completionCases.length !== 32) throw new Error("case completion count drift: expected 32, got " + completionCases.length);
++if (completionCases.length !== 35) throw new Error("case completion count drift: expected 35, got " + completionCases.length);
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openCompletionDescriptor(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/scripts/po-human-approval.test.mjs b/plugins/pipeline-core/scripts/po-human-approval.test.mjs
+index b01d0dc82..08362231f 100644
+--- a/plugins/pipeline-core/scripts/po-human-approval.test.mjs
++++ b/plugins/pipeline-core/scripts/po-human-approval.test.mjs
+@@ -128,7 +128,7 @@ function withFixtureHome(dependencies = {}) {
+  *  2. `isTTY: true` is injected unless the case set its own (an encrypted key needs an attended
+  *     terminal, po-human-approval.mjs assertAttendedTerminalWhenPassphraseKey);
+  *  3. the spawn seam (the case's own, else real spawnSync) gets `-passin pass:<LEVER_PASSPHRASE>`
+- *     appended to every openssl call that names the key (production has no -passin; real OpenSSL would
++ *     placed right after the subcommand of every openssl call that names the key (production has no -passin; real OpenSSL would
+  *     prompt). Stubs that sign or derive with node:crypto (r76Spy, fakeSetupSpawn) honour `-passin`.
+  * Nothing is injected unless a key encrypted under LEVER_PASSPHRASE was found, so keys of other
+  * passphrases (encryptedKeyFixture), trap files and absent keys behave exactly as before. A case whose
+@@ -173,7 +173,8 @@ function applyKeyLever(argv, dependencies) {
+     const list = Array.isArray(args) ? args : [];
+     const namesKey = executable === "openssl" && !list.includes("-passin")
+       && list.some((entry) => /po-private\.pem$/u.test(String(entry)) || keyPaths.includes(resolve(String(entry))));
+-    return base(executable, namesKey ? [...list, "-passin", `pass:${LEVER_PASSPHRASE}`] : args, options);
++    // C76 CI-G10: `-passin` directly after the subcommand; appended last, the macOS runner's OpenSSL still opened its console prompt.
++    return base(executable, namesKey ? [list[0], "-passin", `pass:${LEVER_PASSPHRASE}`, ...list.slice(1)] : args, options);
+   };
+   return { ...dependencies, isTTY: dependencies.isTTY ?? true, spawn, [LEVER_ENGAGED]: true };
+ }
+@@ -8123,4 +8124,20 @@ test("C72-W5A C57: the approval scripts read --feature as --feature-id with one
+   assert.deepEqual(guessed.lines, ["--feature is read as --feature-id (the name this script prints); use --feature-id next time."]);
+   assert.ok(parseHumanArgs([...argv("--feature-id"), "--feature", "x"]).error, "both spellings are one flag given twice");
+ });
++test("C76 CI-G10: the key lever puts -passin directly after the openssl subcommand, never after the other arguments", () => {
++  const directory = outsideRepositoryTemp("c76-lever-key-");
++  try {
++    const { privateKey } = generateKeyPairSync("ed25519", { privateKeyEncoding: { type: "pkcs8", format: "pem" }, publicKeyEncoding: { type: "spki", format: "pem" } });
++    const keyPath = join(directory, "po-private.pem");
++    writeFileSync(keyPath, privateKey);
++    const seen = [];
++    const leveraged = applyKeyLever(["sign-intent", "--directory", directory], { spawn: (executable, args) => { seen.push([executable, args]); return { status: 0 }; } });
++    assert.equal(leveraged[LEVER_ENGAGED], true, "the lever engaged on the unencrypted fixture key");
++    leveraged.spawn("openssl", ["pkeyutl", "-sign", "-inkey", keyPath, "-rawin", "-in", "intent.bin", "-out", "sig.bin"], {});
++    assert.deepEqual(seen[0][1].slice(0, 3), ["pkeyutl", "-passin", `pass:${LEVER_PASSPHRASE}`], "-passin sits right after the subcommand");
++    assert.deepEqual(seen[0][1].slice(3), ["-sign", "-inkey", keyPath, "-rawin", "-in", "intent.bin", "-out", "sig.bin"], "the other arguments keep their order");
++    leveraged.spawn("openssl", ["version"], {});
++    assert.deepEqual(seen[1][1], ["version"], "a call that does not name the key is untouched");
++  } finally { rmSync(directory, { recursive: true, force: true }); }
++});
+ 

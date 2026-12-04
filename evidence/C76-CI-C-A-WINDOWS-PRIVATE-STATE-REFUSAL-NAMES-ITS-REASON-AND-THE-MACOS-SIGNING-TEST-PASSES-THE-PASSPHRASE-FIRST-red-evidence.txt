@@ -1,0 +1,30 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-ci-c --test-timeout=120000 plugins/pipeline-core/lib/windows-private-state.test.mjs --private-tmp --private-home
+label: red-windows-private-state
+exitCode: 0
+head: 39dd325ecfde2be71cb8102486fdcf3dff96a17c
+tree: 486752aa32d16a454757c5f84662bbbab67a02b6
+dirty: true
+--- stdout ---
+✖ WPS012 C76 CI-G9: PB-WINDOWS-ASSURANCE on a directory names the non-secure status and its reason (0.903086ms)
+✖ WPS013 C76 CI-G9: the reason in a PB-WINDOWS-ASSURANCE message never carries a host path (0.347179ms)
+✖ WPS014 C76 CI-G9: PB-WINDOWS-ASSURANCE on a private file names which of file and parent was not secure, with its reason (2.433121ms)
+✖ failing tests:
+✖ WPS012 C76 CI-G9: PB-WINDOWS-ASSURANCE on a directory names the non-secure status and its reason (0.903086ms)
+✖ WPS013 C76 CI-G9: the reason in a PB-WINDOWS-ASSURANCE message never carries a host path (0.347179ms)
+✖ WPS014 C76 CI-G9: PB-WINDOWS-ASSURANCE on a private file names which of file and parent was not secure, with its reason (2.433121ms)
+  AssertionError [ERR_ASSERTION]: The validation function is expected to return "true". Received false
+  PrivateBoundaryError: private-state directory Windows assurance is insecure
+    actual: PrivateBoundaryError: private-state directory Windows assurance is insecure
+  AssertionError [ERR_ASSERTION]: The validation function is expected to return "true". Received false
+  PrivateBoundaryError: private-state directory Windows assurance is insecure
+    actual: PrivateBoundaryError: private-state directory Windows assurance is insecure
+  AssertionError [ERR_ASSERTION]: The validation function is expected to return "true". Received false
+  PrivateBoundaryError: label Windows assurance is unavailable or insecure
+    actual: PrivateBoundaryError: label Windows assurance is unavailable or insecure
+ℹ tests 35
+ℹ pass 27
+ℹ fail 3
+ℹ skipped 5
+exit 1
+
+--- stderr ---
