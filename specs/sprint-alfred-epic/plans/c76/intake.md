@@ -1,0 +1,30 @@
+# Candidate 76 intake
+
+Base: `fc1cf868b` on `feat/sprint-alfred`. This is the C75 squash commit `80cc5ca34` plus its stamp, pushed by signed checkpoint on 2026-12-04. Installed version: `0.7.0+claude.20261204053654.80cc5ca`.
+
+## A. Findings from the C75 push session (2026-12-04)
+
+| ID | Where | Observation | Code check | Class |
+|---|---|---|---|---|
+| P-1 | Claude/WSL, resumed session | After the session was resumed, `proof-wait.mjs` was refused with `GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN` four times in a row, although the poNow sentence and the full `authorize-critical ... --kind push` block were in the visible reply text each time. The refusal says the host did not write the message within 4 s. The PO had to report "done" by hand, which the flow says should never be needed. | Not yet checked. Suspected cause: after a resume, the guard reads a transcript other than the live one (new session process, same conversation). | bug; check against code, RED case first |
+| P-2 | Claude/WSL | The first push try failed with HTTP 403. The active `gh` account (`roaspeci`) has no write access, while a second logged-in account (`agent-pipe-shared`) has it. `push-prepare` reported ready because it does not check the transport credential. The PO switched accounts with `gh auth switch`, and the same approval was then used to push. | Push-flow doc: the transport credential is not the approval proof, and the agent asks the PO one question. That route worked. | refusal text / readiness hint, minor: decide whether `push-prepare` should name the active credential before the signature |
+
+## B. GitHub `cross-platform-smoke` on the pushed C75
+
+Run 47277616013, on `fc1cf868b`. The C75 fixes CI-1, CI-2 and CI-3 hold. Ubuntu is GREEN in all 12 steps, the first fully green platform since at least 2026-11-24. Windows now passes step 1 and macOS steps 1-3. Each still stops at its next step, so the steps behind are still unseen: Windows steps 3-12, macOS steps 5-12.
+
+| ID | Platform | Step | Observation (from `gh run view 47277616013 --log-failed`) | Probable cause (to confirm with a RED case) | Class |
+|---|---|---|---|---|---|
+| CI-4 | windows-latest | Passive host read boundary (2nd) | `lib/passive-read-policy.test.mjs`: 10 cases red. Every recursive-screen case returns `false` where `true` is expected, from `:33` and the C22B grep screen cases `:484-:628` through the T-CI1 parity pin `:652` ("an ordinary tree is admitted"). Separately, `:86` fails with `ENOENT mkdtemp '\var\tmp\passive-root-interop-XXXXXX'`. | The fixtures sit under `os.tmpdir()`, which on a Windows runner is `%LOCALAPPDATA%\Temp`. `passive-read-policy.mjs:412-416` puts `APPDATA` and `LOCALAPPDATA` among the protected credential roots on win32, so every fixture lies inside a refused root. The `:86` case hard-codes the POSIX `/var/tmp`. Most likely a test defect: on win32 the fixture base has to lie outside `LOCALAPPDATA`, and the `/var/tmp` half has to be POSIX-only. Also decide whether a real Windows session should be able to grep under `%TEMP%`: today it is refused as a credential root. | test defect (likely) plus one product question |
+| CI-5 | macos-latest | Restricted governance store and Windows fsync (4th) | `lib/governance-event-store.test.mjs`: many cases fail with `WorktreeLifecycleError WT-PATH-ALIAS` ("repository path must be addressed by its physical path"), raised from `fixtureRoot` `:96`. | `fixtureRoot` (`:93-96`) runs `git init` under `os.tmpdir()`, which is a link on macOS (`/var` -> `/private/var`). The same class as CI-2: the fixture must be taken at its realpath. | test defect |
+
+Each fix can uncover the next red step behind it, so every fix round needs a new CI run.
+
+## C. Carried from C75 (intake "Open" and follow-ups)
+
+- `mkdir` of a protected test path is not yet judged by the protected-test-path rules.
+- The PowerShell aliases `md` and `mkdir` are not covered.
+- The stop notice does not yet print the drift cause of a commit that did not land.
+- An end-to-end inspect fixture for AN.
+- The Windows proof of AH, AL and AM in the next Windows greenfield run.
+- Full Verify on the installed C75: not run yet.
