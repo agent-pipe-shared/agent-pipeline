@@ -278,10 +278,10 @@ PO tiles on A1–A9 (2026-12-03): see `assumptions.md`. A8 becomes a package (re
 - **Built:** C75 chain `held-patches/c75-chain` with 70 patches (waves 1-8; build clone tip `8e3a0b448`).
   - Rehearsed clean: all 70 patches apply and 10 of 10 end-state checks pass on the applied rehearsal tree.
   - Integration on the build clone: 39 touched suites green after one kernel-closure fix; full `guard-lifecycle-ready` 471 pass, 0 fail, 3 skipped.
-- **Waiting:** the apply is the PO's. The assumptions A10-A21 in `assumptions.md` are open for the PO's review.
+- **Applied 2026-12-04:** the PO applied the chain, and post-sitting is 10 of 10 on the main tree. The PO squashed the unpushed range to `80cc5ca34`; it is stamped as `fc1cf868b`, installed, and pushed to `origin` with a signature. The assumptions A10-A21 in `assumptions.md` are open for the PO's review.
 - **Open:**
-  - Full Verify after install.
-  - GitHub `cross-platform-smoke` (red).
+  - Full Verify after install (running on `fc1cf868b`).
+  - GitHub `cross-platform-smoke` run 47277616013: Ubuntu green; Windows and macOS red at new, previously hidden steps (CI-4, CI-5 in the C76 intake).
   - Critic (paused).
   - PO acceptance.
   - Windows proof of AH, AL and AM (next Windows greenfield run).
