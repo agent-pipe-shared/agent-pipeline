@@ -1,0 +1,251 @@
+diff --git a/plugins/pipeline-core/install-agy.test.mjs b/plugins/pipeline-core/install-agy.test.mjs
+index adc9d8850..00bfbf7ff 100644
+--- a/plugins/pipeline-core/install-agy.test.mjs
++++ b/plugins/pipeline-core/install-agy.test.mjs
+@@ -103,7 +103,7 @@ test("G6: host matcher ownership, approval, manifest and preimage controls", (t)
+ 
+ test("G6: missing and aliased Source scripts refuse before any wiring mutation", (t) => {
+   for (const kind of ["missing", "alias"]) {
+-    const root = mkdtempSync(join(tmpdir(), "g6-source-script-"));
++    const root = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), "g6-source-script-")));
+     t.after(() => rmSync(root, { recursive: true, force: true }));
+     const configRoot = join(root, "config"), workspaceRoot = join(root, "workspace"), source = join(workspaceRoot, "source");
+     mkdirSync(join(configRoot, "config"), { recursive: true });
+@@ -219,7 +219,7 @@ test("Agy installer checks Git source before a managed copy can be bound or refr
+ });
+ 
+ test("Agy optional autonomous settings preserve unrelated keys and refuse malformed input", (t) => {
+-  const root = mkdtempSync(join(tmpdir(), "agy-installer-settings-"));
++  const root = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), "agy-installer-settings-")));
+   t.after(() => rmSync(root, { recursive: true, force: true }));
+   const targetFile = join(root, "settings.json");
+   const original = '{"custom":{"keep":true},"terminalSandbox":false}\n';
+@@ -238,7 +238,7 @@ test("Agy optional autonomous settings preserve unrelated keys and refuse malfor
+ });
+ 
+ test("Agy optional autonomous settings never follow file or parent aliases", (t) => {
+-  const root = mkdtempSync(join(tmpdir(), "agy-installer-settings-alias-"));
++  const root = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), "agy-installer-settings-alias-")));
+   t.after(() => rmSync(root, { recursive: true, force: true }));
+   const actual = join(root, "actual");
+   const alias = join(root, "alias");
+@@ -259,7 +259,7 @@ test("Agy installer defaults to the approved script directory and makes local de
+   });
+   assert.deepEqual(selectPluginSource({ answer: "2", scriptDir: "/approved/plugin", marketplaceRoot: "/local/marketplace", marketplaceAvailable: true }), {
+     kind: "local-marketplace",
+-    pluginRoot: "/local/marketplace/plugins/pipeline-core",
++    pluginRoot: join("/local/marketplace", "plugins", "pipeline-core"),
+   });
+   assert.throws(() => selectPluginSource({ answer: "2", scriptDir: "/approved/plugin", marketplaceRoot: "/missing", marketplaceAvailable: false }),
+     /Local development marketplace is unavailable; no plugin was registered/u);
+@@ -282,7 +282,7 @@ test("Agy installer shows an invalid source choice as a refusal before touching
+ });
+ 
+ test("Agy source install writes a receipt readable by the first preflight in an empty non-Git workspace", (t) => {
+-  const base = mkdtempSync(join(tmpdir(), "agy-first-preflight-"));
++  const base = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), "agy-first-preflight-")));
+   t.after(() => rmSync(base, { recursive: true, force: true }));
+   const home = join(base, "home");
+   const configRoot = join(home, ".gemini");
+@@ -378,7 +378,7 @@ function syntheticCheckout(base, name, marker) {
+ }
+ 
+ function discoveryFixture(t) {
+-  const base = mkdtempSync(join(tmpdir(), "agy-installer-cwd-discovery-"));
++  const base = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), "agy-installer-cwd-discovery-")));
+   t.after(() => rmSync(base, { recursive: true, force: true }));
+   const source = syntheticCheckout(base, "source", "approved");
+   const other = syntheticCheckout(base, "other", "different bytes");
+@@ -395,7 +395,7 @@ test("Agy installer discovery finds the Git source from the invoking directory w
+   const selected = { sourcePluginRoot: f.marketplaceRoot, discoveryPluginRoot: f.marketplaceRoot };
+   const resolved = resolveAntigravityInstallerAttestationSource({ ...selected, cwd: join(f.source.repo, "plugins") });
+   assert.equal(resolved.status, "attestable-source", JSON.stringify(resolved));
+-  assert.equal(realpathSync(resolved.attestationSourceRoot), realpathSync(f.source.pluginRoot));
++  assert.equal(realpathSync.native(resolved.attestationSourceRoot), realpathSync.native(f.source.pluginRoot));
+   const control = resolveAntigravityInstallerAttestationSource({ ...selected, cwd: f.notARepository });
+   assert.equal(control.status, "rejected", "the invoking directory is what supplied the locator");
+   assert.equal(control.reason, "ATR-SOURCE-CANDIDATE-UNAVAILABLE");
+@@ -421,7 +421,7 @@ test("Agy installer discovery never accepts a locator whose bytes differ and nam
+ });
+ 
+ function fixture(t) {
+-  const root = mkdtempSync(join(tmpdir(), "agy-installer-upgrade-"));
++  const root = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), "agy-installer-upgrade-")));
+   t.after(() => rmSync(root, { recursive: true, force: true }));
+   const oldRoot = join(root, "old", "plugins", "pipeline-core");
+   const newRoot = join(root, "new", "plugins", "pipeline-core");
+@@ -656,7 +656,7 @@ test("Agy --refresh readback reports the physical topology and never claims a lo
+ });
+ 
+ test("Agy marketplace sync replaces the copy with path APIs and refuses an unsafe target", (t) => {
+-  const root = mkdtempSync(join(tmpdir(), "agy-sync-"));
++  const root = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), "agy-sync-")));
+   t.after(() => rmSync(root, { recursive: true, force: true }));
+   const from = join(root, "src"), to = join(root, "m", "plugins", "pipeline-core");
+   mkdirSync(from, { recursive: true }); mkdirSync(to, { recursive: true });
+@@ -854,7 +854,7 @@ test("C39: Central Snapshot excludes fixtures without crashing local-worker-supe
+ 
+   const repoRoot = realpathSync(fileURLToPath(new URL("../..", import.meta.url)));
+   const pluginSrc = join(repoRoot, "plugins", "pipeline-core");
+-  const base = realpathSync(mkdtempSync(join(tmpdir(), "c39-central-snap-")));
++  const base = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), "c39-central-snap-")));
+   t.after(() => rmSync(base, { recursive: true, force: true }));
+   const snapshot = publishAgySnapshot({
+     sourcePluginRoot: pluginSrc,
+diff --git a/plugins/pipeline-core/lib/test-private-tmp.mjs b/plugins/pipeline-core/lib/test-private-tmp.mjs
+index a02cbbb91..41bc74090 100644
+--- a/plugins/pipeline-core/lib/test-private-tmp.mjs
++++ b/plugins/pipeline-core/lib/test-private-tmp.mjs
+@@ -18,7 +18,7 @@
+  * repository checkout, creation throws instead of degrading to a weaker
+  * location. The root is removed on a best-effort basis when the process exits.
+  */
+-import { chmodSync, existsSync, mkdtempSync, rmSync } from "node:fs";
++import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { dirname, isAbsolute, join, relative } from "node:path";
+ 
+@@ -79,7 +79,7 @@ export function privateTempRoot(options) {
+   const seams = options !== null && typeof options === "object" ? options : {};
+   const harden = typeof seams.harden === "function" ? seams.harden : hardenWindowsPrivateDirectory;
+   const assess = typeof seams.assess === "function" ? seams.assess : assessWindowsPrivatePath;
+-  const root = mkdtempSync(join(tmpdir(), ROOT_PREFIX));
++  const root = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), ROOT_PREFIX)));
+   try {
+     secureRoot(root, harden, assess);
+   } catch (error) {
+diff --git a/plugins/pipeline-core/scripts/antigravity-topology-integration.test.mjs b/plugins/pipeline-core/scripts/antigravity-topology-integration.test.mjs
+index 7f9fac1b9..44905e1ac 100644
+--- a/plugins/pipeline-core/scripts/antigravity-topology-integration.test.mjs
++++ b/plugins/pipeline-core/scripts/antigravity-topology-integration.test.mjs
+@@ -8,7 +8,7 @@ function test(name, run) {
+   completionCases.push({ id: "RC19C" + String(completionCases.length + 1).padStart(3, "0"), name, run });
+ }
+ import assert from 'node:assert/strict';
+-import {mkdirSync,mkdtempSync,writeFileSync,readFileSync,cpSync,rmSync,existsSync,symlinkSync,utimesSync} from 'node:fs';
++import {mkdirSync,mkdtempSync,realpathSync,writeFileSync,readFileSync,cpSync,rmSync,existsSync,symlinkSync,utimesSync} from 'node:fs';
+ import {tmpdir, devNull} from 'node:os';
+ import {join} from 'node:path';
+ import {pathToFileURL} from 'node:url';
+@@ -19,7 +19,7 @@ import {createGovernanceScopeController} from '../lib/governance-scope.mjs';
+ import {observeAntigravityLoadedTopologyWithWiring,observeAntigravityWorkspaceBindings,removeAntigravityWorkspaceRegistration} from '../lib/antigravity-topology-refresh-host.mjs';
+ import {rewriteAntigravityJsonBytes} from '../lib/antigravity-json-spans.mjs';
+ function fixture(t){
+- const base=mkdtempSync(join(tmpdir(),'agy-integrated-'));t.after(()=>rmSync(base,{recursive:true,force:true}));
++ const base=realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()),'agy-integrated-')));t.after(()=>rmSync(base,{recursive:true,force:true}));
+  const cfg=join(base,'gemini'),work=join(base,'workspace'),source=join(base,'source'),copy=join(cfg,'config','plugins','agent-pipeline-core');
+  mkdirSync(join(cfg,'config','plugins'),{recursive:true});mkdirSync(join(work,'.agents'),{recursive:true});mkdirSync(join(source,'hooks'),{recursive:true});mkdirSync(join(source,'scripts'));
+  const put=(path,v)=>writeFileSync(path,JSON.stringify(v)+'\n');put(join(source,'plugin.json'),{name:'agent-pipeline-core',version:'0.7.0'});put(join(source,'hooks.json'),{'pipeline-core':{PreInvocation:[{type:'command',command:'node hooks/antigravity-start-hint.mjs'}]}});writeFileSync(join(source,'hooks','antigravity-start-hint.mjs'),'// controlled fixture\n');
+diff --git a/plugins/pipeline-core/scripts/onboarding-init.test.mjs b/plugins/pipeline-core/scripts/onboarding-init.test.mjs
+index 749a18d84..63b5ca36b 100644
+--- a/plugins/pipeline-core/scripts/onboarding-init.test.mjs
++++ b/plugins/pipeline-core/scripts/onboarding-init.test.mjs
+@@ -22,7 +22,7 @@
+  */
+ import assert from "node:assert/strict";
+ import { spawn, spawnSync } from "node:child_process";
+-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
++import { chmodSync, existsSync, mkdtempSync, mkdirSync, realpathSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join, sep } from "node:path";
+ import test, { after } from "node:test";
+@@ -108,11 +108,11 @@ test("a failed first-anchor action returns an attended digest-bound recovery com
+ });
+ 
+ function freshRoot() {
+-  return mkdtempSync(join(tmpdir(), "onboarding-init-test-"));
++  return realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), "onboarding-init-test-")));
+ }
+ 
+ function freshHome() {
+-  return mkdtempSync(join(tmpdir(), "onboarding-init-test-home-"));
++  return realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), "onboarding-init-test-home-")));
+ }
+ 
+ function dispose(path) {
+diff --git a/plugins/pipeline-core/scripts/pre-commit-hook-install.test.mjs b/plugins/pipeline-core/scripts/pre-commit-hook-install.test.mjs
+index 3d0104015..97ce4c31b 100644
+--- a/plugins/pipeline-core/scripts/pre-commit-hook-install.test.mjs
++++ b/plugins/pipeline-core/scripts/pre-commit-hook-install.test.mjs
+@@ -15,7 +15,7 @@ import { after, test } from "node:test";
+ import assert from "node:assert/strict";
+ import { spawnSync } from "node:child_process";
+ import { createHash, generateKeyPairSync, sign } from "node:crypto";
+-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, cpSync, rmSync, unlinkSync, symlinkSync, statSync }  from "node:fs";
++import { mkdtempSync, mkdirSync, realpathSync, writeFileSync, readFileSync, existsSync, chmodSync, cpSync, rmSync, unlinkSync, symlinkSync, statSync }  from "node:fs";
+ import { tmpdir } from "node:os";
+ import { basename, join, resolve } from "node:path";
+ import { fileURLToPath, pathToFileURL } from "node:url";
+@@ -46,7 +46,7 @@ import { ensureAgentPipelineRoot } from "../lib/hardened-private-directory.mjs";
+ // class). The suite therefore runs against a frozen copy of the plugin root, made once at load and removed in after().
+ // PLUGIN_ROOT and every directory derived from it name the copy; the live tree is read only by that one copy.
+ const LIVE_PLUGIN_ROOT = fileURLToPath(new URL("..", import.meta.url));
+-const PLUGIN_ROOT = mkdtempSync(join(tmpdir(), "pre-commit-hook-plugin-"));
++const PLUGIN_ROOT = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), "pre-commit-hook-plugin-")));
+ cpSync(LIVE_PLUGIN_ROOT, PLUGIN_ROOT, { recursive: true });
+ after(() => { rmSync(PLUGIN_ROOT, { recursive: true, force: true, maxRetries: 3 }); });
+ const PLUGIN_LIB_DIR = join(PLUGIN_ROOT, "lib");
+@@ -142,7 +142,7 @@ after(() => {
+ });
+ 
+ function freshRepo(prefix, { commitInitial = true, pipelineEnrollment = true } = {}) {
+-  const dir = mkdtempSync(join(tmpdir(), `pre-commit-hook-${prefix}-`));
++  const dir = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), `pre-commit-hook-${prefix}-`)));
+   const git = (...args) => spawnSync("git", args, { cwd: dir, encoding: "utf8", timeout: 20000 });
+   git("init", "-q", "-b", "main");
+   git("config", "user.email", "goldfish@example.invalid");
+diff --git a/plugins/pipeline-core/scripts/pre-push-hook-install.test.mjs b/plugins/pipeline-core/scripts/pre-push-hook-install.test.mjs
+index 41c8d3765..0e8fd21ff 100644
+--- a/plugins/pipeline-core/scripts/pre-push-hook-install.test.mjs
++++ b/plugins/pipeline-core/scripts/pre-push-hook-install.test.mjs
+@@ -13,7 +13,7 @@ import { test, after } from "node:test";
+ import assert from "node:assert/strict";
+ import { createHash, generateKeyPairSync, sign } from "node:crypto";
+ import { spawnSync } from "node:child_process";
+-import { cpSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, appendFileSync, rmSync } from "node:fs";
++import { cpSync, mkdtempSync, mkdirSync, realpathSync, writeFileSync, readFileSync, existsSync, chmodSync, appendFileSync, rmSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { basename, isAbsolute, join } from "node:path";
+ import { fileURLToPath, pathToFileURL } from "node:url";
+@@ -40,7 +40,7 @@ import { createGovernanceScopeController } from "../lib/governance-scope.mjs";
+ // these cases with GHS-SOURCE-DRIFT. The suite therefore snapshots a frozen copy of the plugin root, made once at
+ // load and removed in after(); the lib dir, the snapshot inspections and the spawned installers all point at it.
+ const LIVE_PLUGIN_ROOT = fileURLToPath(new URL("..", import.meta.url));
+-const FROZEN_PLUGIN_ROOT = mkdtempSync(join(tmpdir(), "pre-push-hook-plugin-"));
++const FROZEN_PLUGIN_ROOT = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), "pre-push-hook-plugin-")));
+ cpSync(LIVE_PLUGIN_ROOT, FROZEN_PLUGIN_ROOT, { recursive: true });
+ after(() => { rmSync(FROZEN_PLUGIN_ROOT, { recursive: true, force: true, maxRetries: 3 }); });
+ const PLUGIN_LIB_DIR = join(FROZEN_PLUGIN_ROOT, "lib");
+@@ -85,7 +85,7 @@ function implModule() {
+ }
+ 
+ function freshRepo(prefix) {
+-  const dir = mkdtempSync(join(tmpdir(), `pre-push-hook-${prefix}-`));
++  const dir = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), `pre-push-hook-${prefix}-`)));
+   const git = (...args) => spawnSync("git", args, { cwd: dir, encoding: "utf8" });
+   git("init", "-q", "-b", "main");
+   git("config", "user.email", "goldfish@example.invalid");
+diff --git a/plugins/pipeline-core/scripts/scratch-sweep.test.mjs b/plugins/pipeline-core/scripts/scratch-sweep.test.mjs
+index 07597bbeb..9cd4d88f5 100644
+--- a/plugins/pipeline-core/scripts/scratch-sweep.test.mjs
++++ b/plugins/pipeline-core/scripts/scratch-sweep.test.mjs
+@@ -75,8 +75,8 @@ function setAge(file, days) {
+ 
+ /** A throwaway directory (a git repository unless `repo: false`) with helpers. */
+ function createFixture({ repo = true } = {}) {
+-  const root = fs.realpathSync(privateMkdtemp('scratch-sweep-test-'));
+-  const cwd = fs.realpathSync(privateMkdtemp('scratch-sweep-cwd-'));
++  const root = fs.realpathSync.native(privateMkdtemp('scratch-sweep-test-'));
++  const cwd = fs.realpathSync.native(privateMkdtemp('scratch-sweep-cwd-'));
+   const cleanups = [];
+   const fx = {
+     root,
+@@ -108,7 +108,7 @@ function createFixture({ repo = true } = {}) {
+     },
+     /** A directory outside the repository, removed with the fixture. */
+     outsideDir() {
+-      const dir = fs.realpathSync(privateMkdtemp('scratch-sweep-outside-'));
++      const dir = fs.realpathSync.native(privateMkdtemp('scratch-sweep-outside-'));
+       cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
+       return dir;
+     },
