@@ -70,4 +70,12 @@ Hazard for future squashes (FV75-7, FV75-9): a squash before push breaks every r
 - In the chain clone `scratch/clones/c76`: P1, FU2, CI-A1, CI-A2, CI-A3, CI-B and CI-C; FU1 partly (the PowerShell `md`/`mkdir` part).
 - FU1 part 1 (mkdir of a protected test path) needs `lib/protected-test-paths.mjs` and follows as FU1b on the FU1 base.
 - FV-A, FV-B and FV-C are briefed.
+- All 12 slices integrated (FU1b on the FU1 base). FV-B found that every red it owned was a stale fixture: since C75, the draft move to `docs/adr/materialized/`, the GW-17 scanner default and the GW-12 review receipt. It also fixed HL-2 and HL-3, which the test-in output filter had hidden.
+- Integrated chain `scratch/clones/c76`:
+  - `post-sitting-checks` 10 of 10;
+  - `check-sync-spawn-stdin` pass;
+  - `check-verify-suite-append` `VSA-HISTORY-APPEND-ONLY-RECORDED-RESTORATION`, 137 commits checked;
+  - 29 changed or formerly red suites green, including guard-lifecycle-ready (472 pass, 3 skipped), onboarding-init (87 of 87) and po-human-approval (278 of 278).
+- Exported as `held-patches/c76-chain` with 12 patches and `po-apply-0.7-candidate76.sh`. The rehearsal applied all 12 with `git apply --binary --index` onto the HEAD after the export. That changes exactly the 48 expected files; no product path differs between the chain base and that HEAD.
+- Open: the PO apply, then stamp, install and Full Verify after install. A signed push follows for the Windows and macOS CI run, which proves CI-A1 to CI-C. Critic paused; PO acceptance.
 - Measured process slip: three new slice files were written into the tree while Goldfish ran. They broke one host commit (CI-A1, NATIVE-HOST-COMMIT-PATH-MISMATCH), which landed on retry. FU2's first hand-back was invalid JSON, so its deliverables landed through `goldfish-host-commit-recover.mjs` (orchestrator-attested record).
