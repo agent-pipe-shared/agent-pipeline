@@ -45,4 +45,29 @@ Open PO question from the triage (CI-G3): the live named exception NE-5 (`AppDat
 - The stop notice does not yet print the drift cause of a commit that did not land.
 - An end-to-end inspect fixture for AN.
 - The Windows proof of AH, AL and AM in the next Windows greenfield run.
-- Full Verify on the installed C75: not run yet.
+- Full Verify on the installed C75: run, see section D.
+
+## D. C75 Full Verify after install (2026-12-04, commit `fc1cf868b`, clone `~/fvc/c75`, label `fv75`)
+
+The run had 1327 steps, 12 of them red, and took 6324 s. Each red step was rerun alone (`scripts/clone-slice/rerun-reds.mjs`, label `fv75r`). All 12 stayed red, so none is caused by load. None was red in the C74 Full Verify (section F of the C75 intake).
+
+| Id | Suite(s) | Cause | Class | Slice |
+|---|---|---|---|---|
+| FV75-1 | `sync-spawn-stdin-check` | new synchronous spawns with a stdin pipe: `onboarding-init.mjs:76,293`, `native-goldfish-host-state-part-3.mjs:31`, `run-audit-manifest.mjs:53,153` | C75 regression | FV-A |
+| FV75-2 | `pin-onboarding-test-runner-reports-async-pass-before-settlement-tests` | `toolchain-preflight.mjs` now imports `po-human-approval.mjs` and `check-clone-provisioning.mjs`, which are missing from the scanner fixture copy list | pin follows code | FV-A |
+| FV75-3 | `pin-greenfield-machine-output-and-skill-budget-tests` | `references/happy-path.md` is 34281 B against its 32768 B bound | C75 regression (size) | FV-A |
+| FV75-4 | `verify-case-completion-registry-tests` VCR01 | a stale pinned count; the CLI reports the registry valid (397 entries) | restatement | FV-A |
+| FV75-5 | `signed-spec-descriptor-tests` SSD001, `architecture-baseline-tests` 7.12-7.13d | `ENOENT .../docs/adr/draft-method-egm.json`: the create-adr draft sidecar is not where it is read | C75 regression, cause open | FV-B |
+| FV75-6 | `pipeline-state-tests` PS14c/f/h | `set-phase implementation refused: 2 open points` in the F1 integration fixture | C75 regression, cause open | FV-B |
+| FV75-7 | `verify-suite-append-history-check`, `-tests` | `VSA-PRIOR-ENTRY-CHANGED` at `80cc5ca34`: the squash folded commits whose in-place registry changes were recorded per commit | squash side effect | FV-C |
+| FV75-8 | `codex-isolated-critic-protected-preimage-tests` | `skills/critic-review/SKILL.md` changed in C75; the protected preimage pin holds the old digest | re-pin (protected, PO applies) | FV-C |
+| FV75-9 | `product-capability-inventory-tests`, `pin-capability-inventory-checker-is-red-at-head-tests` | the inventory `sourceBaseline` commit is no longer an ancestor of HEAD (replaced by the squash) | squash side effect, derived file | coordinator: `scripts/refresh-derived-files.mjs` on the chain clone |
+
+Hazard for future squashes (FV75-7, FV75-9): a squash before push breaks every record bound to a commit in the squashed range. After a squash, and before the stamp, re-record the verify-suite history entry for the squash commit and rebaseline the inventory.
+
+## E. Build round state (2026-12-04)
+
+- In the chain clone `scratch/clones/c76`: P1, FU2, CI-A1, CI-A2, CI-A3, CI-B and CI-C; FU1 partly (the PowerShell `md`/`mkdir` part).
+- FU1 part 1 (mkdir of a protected test path) needs `lib/protected-test-paths.mjs` and follows as FU1b on the FU1 base.
+- FV-A, FV-B and FV-C are briefed.
+- Measured process slip: three new slice files were written into the tree while Goldfish ran. They broke one host commit (CI-A1, NATIVE-HOST-COMMIT-PATH-MISMATCH), which landed on retry. FU2's first hand-back was invalid JSON, so its deliverables landed through `goldfish-host-commit-recover.mjs` (orchestrator-attested record).

@@ -1,0 +1,46 @@
+{
+  "id": "C76-FV-B-THE-CREATE-ADR-MATERIALIZATION-AND-THE-F1-SET-PHASE-REDS-OF-THE-C75-FULL-VERIFY-ARE-FIXED",
+  "wave": "c76",
+  "slug": "fv-b-the-create-adr-materialization-and-the-f1-set-phase-reds-of-the-c75-full-verify-are-fixed",
+  "title": "C76 FV-B: the create-adr materialization and the F1 set-phase reds of the C75 Full Verify are fixed",
+  "goal": "The Full Verify on the installed C75 (`fc1cf868b`) has three reds whose cause is not yet known. Each stayed red when rerun alone, and none was red in the C74 Full Verify (`00624914c`), so C75 introduced them. Find the cause of each, prove it with a RED observation, and fix it at the cause. Product code is fixed only where the product is wrong; a test is restated only where the test is wrong (QG-04, the reason named in a comment). PO rule: never revert good new logic to turn a test green.\n\n1. `signed-spec-descriptor-tests` SSD001 (`plugins/pipeline-core/lib/signed-spec-descriptor.test.mjs`) 'one genuinely signed Spec descriptor requires exact prospective ADR materialization via canonical state writer' fails with `ENOENT ... open '<fixture>/docs/adr/draft-method-egm.json'`.\n2. `architecture-baseline-tests` (`plugins/pipeline-core/scripts/architecture-baseline.test.mjs`), group '7. Shipped decision schemas and the create-adr generator (C20 G20-26)': cases 7.12, 7.13, 7.13b, 7.13c and 7.13d fail ('create-adr -> bind-adr-proposals -> approval -> materialize-architecture publishes the accepted record ...' and the supersede/re-approval cases). Probably the same cause as 1, a draft ADR sidecar that is no longer written at the path the materializer or the test reads. Check `git log` for create-adr / draft-method / materialize-architecture changes in C75 (the squash `80cc5ca34` holds them; the unsquashed range is on the local branch `backup/c75-unsquashed`, read only).\n3. `pipeline-state-tests` (`harness/scripts/pipeline-state.test.mjs`): `PS14c F1-integration: real set-phase subprocess exit 0` fails because `set-phase implementation refused: 2 open points`. PS14f and PS14h follow from it. Read the full stderr to see the two open points, then decide: product regression, or a fixture that must now supply a newly required input.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c76-fv-b",
+  "base": "ab6401ed8818f4f402be6cad5526877edc4c7514",
+  "agentType": "goldfish-deep",
+  "modelWhy": "unknown root cause across the create-adr / materialize-architecture chain and the set-phase gate: real in-task design latitude (product vs. test), class-high risk (gate code)",
+  "write": [
+    "the product module(s) that hold the cause (expected under plugins/pipeline-core/scripts/ or plugins/pipeline-core/lib/ for create-adr, materialize-architecture and pipeline-state set-phase); name each in the notes",
+    "plugins/pipeline-core/lib/signed-spec-descriptor.test.mjs (only if the test is wrong)",
+    "plugins/pipeline-core/scripts/architecture-baseline.test.mjs (only if the test is wrong)",
+    "harness/scripts/pipeline-state.test.mjs (only if the fixture is wrong)"
+  ],
+  "context": [
+    "plugins/pipeline-core/lib/signed-spec-descriptor.test.mjs",
+    "plugins/pipeline-core/scripts/architecture-baseline.test.mjs",
+    "harness/scripts/pipeline-state.test.mjs (around line 1591)",
+    "specs/sprint-alfred-epic/plans/c75/intake.md (what C75 built)"
+  ],
+  "facts": [
+    "Your clone starts at the pushed C75 head plus the C76 intake commits (ab6401ed8).",
+    "Other C76 dispatches run at the same time in their own clones: FU1 (protected-test-paths-core, the PowerShell dialect), FU2 (hooks/native-goldfish-host.mjs), FV-A (onboarding-init.mjs stdin, run-audit-manifest.mjs, native-goldfish-host-state-part-3.mjs, happy-path.md, VCR01). Do not touch their files.",
+    "Guard-owned files (hooks/, lib/guard/) are not in this scope; if the cause is there, stop and name it.",
+    "Every production file stays at or below 1000 lines.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> --test-timeout=120000 <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with the Bash timeout 600000 ms; never poll background output. architecture-baseline.test.mjs takes about 3 minutes and pipeline-state.test.mjs about 90 seconds.",
+    "A node:test suite whose case list grows needs its case-completion row; the coordinator refreshes the rows after integration, so name each new case in the notes.",
+    "The held patch is saved against the clone base with save-patch and the check-root argument scratch/clones/c76; its check test applies it to scratch/clones/c76 (the chain clone), the repository root only where that clone is absent."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-fv-b --test-timeout=120000 plugins/pipeline-core/lib/signed-spec-descriptor.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-fv-b --test-timeout=120000 plugins/pipeline-core/scripts/architecture-baseline.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-fv-b --test-timeout=120000 harness/scripts/pipeline-state.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never delete or weaken an assertion; never revert C75 logic only to turn a test green; never change the PRD or the Spec."
+  ],
+  "stops": [
+    "The cause lies in a guard-owned file or needs a PO decision (a gate's meaning changes): name it with file, line and the two options in the notes, deliver what is in scope and hand back outcome succeeded."
+  ],
+  "budgetRationale": "root-cause search in two chains, three slow suites",
+  "estimatedToolCalls": 110
+}

@@ -1,0 +1,45 @@
+{
+  "id": "C76-FV-C-THE-VERIFY-SUITE-HISTORY-WALK-ACCEPTS-THE-RECORDED-C75-SQUASH-AND-THE-CRITIC-PREIMAGE-IS-REPINNED",
+  "wave": "c76",
+  "slug": "fv-c-the-verify-suite-history-walk-accepts-the-recorded-c75-squash-and-the-critic-preimage-is-repinned",
+  "title": "C76 FV-C: the Verify-suite history walk accepts the recorded C75 squash, and the Critic protected preimage is re-pinned",
+  "goal": "Two Full Verify reds on the installed C75 (`fc1cf868b`) come from history and pins, not from behavior.\n\n1. `verify-suite-append-history-check` and `-tests`: `node harness/scripts/check-verify-suite-append.mjs` prints `{\"ok\":false,\"code\":\"VSA-PRIOR-ENTRY-CHANGED\",\"detail\":\"80cc5ca3412553d40d9187e8cdd09bbff0c171e8\"}`. `80cc5ca34` is the PO's squash of 170 C75 commits into one. The commits in that range that changed the registry in place carried their own recorded entries in `harness/verify-suite-history-recovery.json`: recorded rewrites, test-file moves and invariant rewrites, each bound to its own commit. After the squash, those commits are no longer on the first-parent history, so the one squash commit shows an in-place change that no recorded entry covers. Measure exactly which rows changed in place between `80cc5ca34^` and `80cc5ca34`. Then record the squash as ONE new entry of the matching existing kind, bound to commit `80cc5ca34`, its parent and both registry digests, so the walk accepts exactly that transition. Do not use a pattern or a skip. Check what the now-unreachable older entries do to the binding: `bindInvariantRewrite` is all-or-nothing. If an entry bound to an unreachable commit voids the list, fix that at the cause with the narrowest change and say why. Keep `check-verify-suite-append.test.mjs` green and add one case that pins the squash transition. Also describe in the notes the general hazard, that a squash before push invalidates commit-bound records, and the step a future squash needs.\n2. `codex-isolated-critic-protected-preimage-tests`: `plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.v1.json` pins `plugins/pipeline-core/skills/critic-review/SKILL.md` at `a7138d82...`; the file is now `c64486ed...`. Confirm with `git log -p` / the diff of `80cc5ca34` that the SKILL.md change is an intended C75 change (C72/C75 Critic routing wording), and nothing else. Then re-pin the digest, and only that digest, in the preimage file. Name the content change in the notes. That file is protected, and the PO applies it through the held patch.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c76-fv-c",
+  "base": "ab6401ed8818f4f402be6cad5526877edc4c7514",
+  "agentType": "goldfish-deep",
+  "modelWhy": "history-bound guard record (verify-suite recovery file and its checker): authoring guardrail/canon data with class-high risk",
+  "write": [
+    "harness/verify-suite-history-recovery.json (one new entry for 80cc5ca34)",
+    "harness/scripts/check-verify-suite-append.mjs (only if an unreachable older entry voids the binding; narrowest change)",
+    "harness/scripts/check-verify-suite-append.test.mjs (one new case)",
+    "plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.v1.json (the SKILL.md digest only)"
+  ],
+  "context": [
+    "harness/scripts/check-verify-suite-append.mjs",
+    "harness/verify-suite-history-recovery.json",
+    "scripts/record-test-file-move.mjs (how an earlier entry kind was recorded)",
+    "plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.test.mjs"
+  ],
+  "facts": [
+    "Your clone starts at the pushed C75 head plus the C76 intake commits (ab6401ed8); 80cc5ca34 is in its history.",
+    "The local branch backup/c75-unsquashed holds the unsquashed range: read only, never push it, never cite private names from it.",
+    "Other C76 dispatches run at the same time in their own clones (FU1, FU2, FV-A, FV-B); none touches these four files.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> --test-timeout=120000 <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with the Bash timeout 600000 ms. Run the CLI check with the clone as root (see its usage line).",
+    "A node:test suite whose case list grows needs its case-completion row; the coordinator refreshes the rows after integration, so name each new case in the notes.",
+    "The held patch is saved against the clone base with save-patch and the check-root argument scratch/clones/c76; its check test applies it to scratch/clones/c76 (the chain clone), the repository root only where that clone is absent."
+  ],
+  "targeted": [
+    "node harness/scripts/check-verify-suite-append.mjs (inside the clone)",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-fv-c --test-timeout=120000 harness/scripts/check-verify-suite-append.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-fv-c --test-timeout=120000 plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never add a skip, a pattern or a commit range to the recovery file; one entry bound to one commit and its bytes. Never re-pin any digest other than SKILL.md."
+  ],
+  "stops": [
+    "The SKILL.md diff contains anything that is not an intended wording change, or the squash transition cannot be expressed by an existing entry kind: name it in the notes and hand back outcome succeeded with what is in scope."
+  ],
+  "budgetRationale": "one history measurement, one recorded entry, one re-pin",
+  "estimatedToolCalls": 80
+}

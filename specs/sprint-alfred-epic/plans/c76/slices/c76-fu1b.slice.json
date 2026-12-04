@@ -1,0 +1,43 @@
+{
+  "id": "C76-FU1B-MKDIR-OF-A-PROTECTED-TEST-PATH-IS-JUDGED-BY-THE-PROTECTED-TEST-PATH-RULES",
+  "wave": "c76",
+  "slug": "fu1b-mkdir-of-a-protected-test-path-is-judged-by-the-protected-test-path-rules",
+  "title": "C76 FU1b (C75 AO follow-up, part 1 of FU1): mkdir of a protected test path is judged by the protected-test-path rules",
+  "goal": "FU1 delivered the PowerShell md/mkdir part and stopped on part 1, because part 1 needs `lib/protected-test-paths.mjs`. Its notes measure a recipe (held-patch notes `specs/sprint-alfred-epic/evidence/held-patches/c76-fu1-...-follow-the-write-rules.notes.md`, section 'Follow-up (1)', steps 1-5). Build it:\n1. `lib/protected-test-paths-core.mjs`: a parsed-only set `PARSED_ONLY_WRITE_EXECUTABLES` holding `mkdir`, next to `WRITE_EXECUTABLES`, which stays unchanged.\n2. `lib/protected-test-paths.mjs`: import it. The parsed branch (about line 708) treats it as a writer. The unparsed fallback (about line 773) stays as is, so a command that only names the word mkdir is not turned into a writer.\n3. The same file, the mkdir operand rule: skip the value of `-m MODE` / `--mode MODE` / `--mode=MODE` / a `-pm MODE` cluster, and mark the targets `directoryCreate: true`, so the dev-plan lane's existing directoryCreate branch decides the bare `scratch` root.\n4. `lib/guard/devplan-shell-lane.mjs`: stop naming mkdir operands twice (`mkdirWriteTargets()` keeps `md`, or the shared targets cover mkdir).\n5. Cases, RED first: `protectedTestPathShellHit` over `mkdir`, `mkdir -p`, `mkdir -p --`, `mkdir -m 755`, `mkdir -p scratch/x <protected path>` and `mkdir -p <protected path> scratch/x` returns the same rule, candidate and lane as `touch <protected path>`.\nThese must stay green unchanged: the C75-AO fallback pin in lib/protected-test-paths.test.mjs, the five C75-AO dev-plan cases in hooks/guard-devplan.test.mjs (`mkdir -m 755 app` names `app`; draft admits `mkdir scratch`, `mkdir -p scratch`, `mkdir -m 755 scratch/x`, `mkdir -p -m 755 scratch/x/y`) and every C76-FU1 case.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c76-fu1b",
+  "base": "0182a417fdac5e380eb2dcfb7920b5d0bfbaf6e4",
+  "agentType": "goldfish-deep",
+  "modelWhy": "authoring guardrail / hook code: a change in the protected-test-path guard lane and the dev-plan guard lane (class-high risk)",
+  "write": [
+    "plugins/pipeline-core/lib/protected-test-paths-core.mjs",
+    "plugins/pipeline-core/lib/protected-test-paths.mjs",
+    "plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs",
+    "plugins/pipeline-core/lib/protected-test-paths.test.mjs (new cases only)"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c76-fu1-mkdir-of-a-protected-test-path-and-the-powershell-md-mkdir-aliases-follow-the-write-rules.notes.md",
+    "plugins/pipeline-core/hooks/guard-devplan.test.mjs (C75-AO cases, read only)"
+  ],
+  "facts": [
+    "Your clone's base 0182a417f is ab6401ed8 PLUS the FU1 held patch, committed inside the clone. That commit exists only in your clone. Save the held patch FROM 0182a417fdac5e380eb2dcfb7920b5d0bfbaf6e4 (never from ab6401ed8), with the check-root scratch/clones/c76: the chain clone already holds FU1, so your patch must hold only your own delta.",
+    "No other Goldfish edits these four files at the same time; FV-A, FV-B and FV-C may run in their own clones.",
+    "Every production file stays at or below 1000 lines; lib/guard/ and lib/protected-test-paths*.mjs are guard kernel files: keep lib/guard-maintenance-window-kernel-closure.test.mjs green.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> --test-timeout=120000 <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with the Bash timeout 600000 ms; never poll background output. guard-devplan.test.mjs takes about 4 minutes.",
+    "A node:test suite whose case list grows needs its case-completion row; the coordinator refreshes the rows after integration, so name each new case in the notes."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-fu1b --test-timeout=120000 plugins/pipeline-core/lib/protected-test-paths.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-fu1b --test-timeout=120000 plugins/pipeline-core/hooks/guard-devplan.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-fu1b --test-timeout=120000 plugins/pipeline-core/hooks/guard-testpath.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-fu1b --test-timeout=120000 plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never put mkdir into WRITE_EXECUTABLES (the unparsed fallback must not widen); never weaken or delete an existing case; never touch the protected tests guard-push.test.mjs, guard-push-v2.test.mjs or guard-git.test.mjs."
+  ],
+  "stops": [
+    "A further file outside this scope is needed, or a C75-AO case cannot stay green: name file, line and the measured failure in the notes and hand back outcome succeeded with what is in scope."
+  ],
+  "budgetRationale": "a measured four-step recipe in two guard modules plus one case, two slow suites",
+  "estimatedToolCalls": 90
+}

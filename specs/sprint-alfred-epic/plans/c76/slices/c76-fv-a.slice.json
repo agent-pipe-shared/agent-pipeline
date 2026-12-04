@@ -1,0 +1,50 @@
+{
+  "id": "C76-FV-A-THE-C75-FULL-VERIFY-CODE-AND-PIN-REDS-ARE-FIXED",
+  "wave": "c76",
+  "slug": "fv-a-the-c75-full-verify-code-and-pin-reds-are-fixed",
+  "title": "C76 FV-A: the C75 Full Verify code and pin reds are fixed (sync spawn stdin, scanner copy list, happy-path size, VCR01)",
+  "goal": "The Full Verify on the installed C75 (`fc1cf868b`, 1327 steps, 12 red; each red one stayed red when rerun alone) has four reds that come from C75 content. Fix each at its cause (QG-04: never weaken an assertion to turn it green; a restated pin gets its own measured reason in a comment).\n\n1. `sync-spawn-stdin-check` (`node harness/scripts/check-sync-spawn-stdin.mjs`): `plugins/pipeline-core/scripts/onboarding-init.mjs:76,293` (2 calls, baseline 1), `plugins/pipeline-core/lib/native-goldfish-host-state-part-3.mjs:31` (1, not in the baseline), `plugins/pipeline-core/lib/run-audit-manifest.mjs:53,153` (2, not in the baseline). Close stdin at each site: use `lib/sync-process.mjs` (`spawnSyncClosed` / `execFileSyncClosed`) or pass stdin `'ignore'`. Raise no baseline. Lower one if a site disappears.\n2. `pin-onboarding-test-runner-reports-async-pass-before-settlement-tests` (`plugins/pipeline-core/lib/pins/onboarding-test-runner-reports-async-pass-before-settlement.test.mjs`): the case 'every relative import reachable from the copied scanner modules is itself in the copy list' finds `scripts/toolchain-preflight.mjs -> ./po-human-approval.mjs` and `-> ./check-clone-provisioning.mjs` missing from the fixture copy list. Then 'A2: the original installed-plugin scanner fixture completes with the current closure' fails. Add the missing modules, and their own relative-import closure, to the copy list. If the new import is unwanted in a scanner module, say so in the notes instead.\n3. `pin-greenfield-machine-output-and-skill-budget-tests`: the case 'each lazy reference stays under its per-file byte bound' fails because `plugins/pipeline-core/skills/pipeline-start/references/happy-path.md` is 34281 B against a 32768 B bound. Bring it under the bound without losing content. Move a self-contained section into an existing or new reference and link it, and keep every string other pins read from happy-path.md (search the pins and tests for `happy-path.md` first). Keep the vendored copy in sync wherever one exists. Never raise the bound.\n4. `verify-case-completion-registry-tests` VCR01 (`harness/scripts/check-verify-case-completion.test.mjs`): find the failing assertion. The CLI `node harness/scripts/check-verify-case-completion.mjs` reports the registry valid (397 entries, 367 classified), so it is probably a stale pinned count or a sites number. Restate only the measured numbers, in their own commented hunk, as the earlier restatements in that test do.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c76-fv-a",
+  "base": "ab6401ed8818f4f402be6cad5526877edc4c7514",
+  "agentType": "goldfish-implementor",
+  "write": [
+    "plugins/pipeline-core/scripts/onboarding-init.mjs (stdin only)",
+    "plugins/pipeline-core/lib/native-goldfish-host-state-part-3.mjs (stdin only)",
+    "plugins/pipeline-core/lib/run-audit-manifest.mjs (stdin only)",
+    "harness/config/sync-spawn-stdin-baseline.json (lower only, via --write-baseline)",
+    "plugins/pipeline-core/lib/pins/onboarding-test-runner-reports-async-pass-before-settlement.test.mjs (copy list)",
+    "plugins/pipeline-core/skills/pipeline-start/references/happy-path.md and one new or existing sibling reference (plus their vendored copies if any)",
+    "harness/scripts/check-verify-case-completion.test.mjs (VCR01 restated numbers only)"
+  ],
+  "context": [
+    "harness/scripts/check-sync-spawn-stdin.mjs",
+    "plugins/pipeline-core/lib/sync-process.mjs",
+    "plugins/pipeline-core/lib/pins/greenfield-machine-output-and-skill-budget.test.mjs",
+    "specs/sprint-alfred-epic/plans/c75/intake.md (section F, the C74 Full Verify triage, as the pattern)"
+  ],
+  "facts": [
+    "Your clone starts at the pushed C75 head plus the C76 intake commits (ab6401ed8).",
+    "Other C76 dispatches run at the same time in their own clones: FU1 (protected-test-paths-core, the PowerShell dialect) and FU2 (hooks/native-goldfish-host.mjs). Do not touch their files.",
+    "onboarding-init.mjs is also touched by no other C76 slice; native-goldfish-host-state-part-3.mjs is a lib module of the hook FU2 edits, but FU2 does not edit it.",
+    "Every production file stays at or below 1000 lines.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> --test-timeout=120000 <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with the Bash timeout 600000 ms; never poll background output. onboarding-init.test.mjs is long (about 10 minutes): run it once, at the end.",
+    "A node:test suite whose case list grows needs its case-completion row; the coordinator refreshes the rows after integration, so name each new case in the notes.",
+    "The held patch is saved against the clone base with save-patch and the check-root argument scratch/clones/c76; its check test applies it to scratch/clones/c76 (the chain clone), the repository root only where that clone is absent."
+  ],
+  "targeted": [
+    "node harness/scripts/check-sync-spawn-stdin.mjs --root scratch/agent-out/c76-fv-a",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-fv-a --test-timeout=120000 plugins/pipeline-core/lib/pins/onboarding-test-runner-reports-async-pass-before-settlement.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-fv-a --test-timeout=120000 plugins/pipeline-core/lib/pins/greenfield-machine-output-and-skill-budget.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-fv-a --test-timeout=120000 harness/scripts/check-verify-case-completion.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-fv-a --test-timeout=120000 plugins/pipeline-core/scripts/onboarding-init.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never raise a baseline or a byte bound, never delete or weaken an assertion; a restated number names its measurement."
+  ],
+  "stops": [
+    "A needed change lies in a file outside this write scope: name file, line and change in the notes, deliver the rest and hand back outcome succeeded."
+  ],
+  "budgetRationale": "four independent small fixes, each with one targeted suite",
+  "estimatedToolCalls": 90
+}
