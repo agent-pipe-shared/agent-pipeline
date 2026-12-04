@@ -37,6 +37,8 @@ Open PO question from the triage (CI-G3): the live named exception NE-5 (`AppDat
 | CI-4: should a Windows session read or grep under `%TEMP%` (inside `%LOCALAPPDATA%`, a protected credential root)? | no, it stays refused. Only the tests move their win32 fixture base outside `%LOCALAPPDATA%` |
 | Is C76 the 0.7.0 release candidate? | open: decided on the basis of the C76 results |
 | Critic | stays paused (also before the release). The release record must give the reason under ADR-0110 |
+| NE-5 (afternoon): does the live exception for single-file and non-recursive reads under `%TEMP%` conflict with "stays refused"? | keep the exception until it expires. "Refused" means the recursive search, as today. No code |
+| P-2 (afternoon): should push-prepare name the active push credential before the signature? | yes, as a notice only: name the active gh account and the remote owner, never block. C77 |
 
 ## C. Carried from C75 (intake "Open" and follow-ups)
 
