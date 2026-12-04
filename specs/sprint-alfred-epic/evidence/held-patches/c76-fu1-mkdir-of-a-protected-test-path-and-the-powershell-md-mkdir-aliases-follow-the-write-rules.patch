@@ -1,0 +1,188 @@
+diff --git a/plugins/pipeline-core/hooks/guard-devplan.test.mjs b/plugins/pipeline-core/hooks/guard-devplan.test.mjs
+index a6f955609..c8420d462 100644
+--- a/plugins/pipeline-core/hooks/guard-devplan.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-devplan.test.mjs
+@@ -1496,6 +1496,54 @@ for (const lifecycle of ["draft", "implementation"]) {
+   }
+ }
+ 
++// ---- C76 FU1 (C75 AO follow-up; AC-264 is the closest existing accepted criterion): the PowerShell aliases `md` and `mkdir` follow the New-Item directory rules ----
++// `mkdir app` already reached the dev-plan lane through AO (it parses the same argv); `md app` named no target and `md scratch\x` met the generic unknown-command refusal of the PowerShell lane.
++// Now both are the New-Item directory form: a product directory is refused in a draft lifecycle with AE's approval route, a scratch directory is admitted in every lifecycle.
++for (const lifecycle of ["draft", "implementation"]) {
++  const dir = freshDir(`c76fu1-${lifecycle}`);
++  writeManifest(dir, MANIFEST_BLOCKING);
++  if (lifecycle === "draft") writeState(dir, UNAPPROVED_STATE);
++  else {
++    writeAuthorityDocs(dir);
++    writeState(dir, v2AuthorityState({ repositoryFingerprint: "7".repeat(64) }));
++    writeAdvisorTransaction(dir);
++  }
++  const ready = { projectDir: dir, requireProjectOnboardingReadyFn: () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }) };
++  const verifyFU1 = (id, ok, detail) => {
++    if (checkFilter !== "" && !id.includes(checkFilter)) return;
++    if (ok) { pass++; console.log(`PASS  ${id}`); } else { failures.push(`${id}: ${detail}`); console.log(`FAIL  ${id}`); }
++  };
++  for (const [command, target] of [["md app", "app"], ["mkdir app", "app"], ["MD src/app", "src/app"], ["md -Path src/app", "src/app"], ["mkdir -Path src/app -Force", "src/app"], ["md app\\core", "app/core"]]) {
++    const printed = evaluateLifecycleReadyGuard({ tool_name: "PowerShell", tool_input: { command } }, ready);
++    const text = String(printed.stderr);
++    const hit = devPlanShellRefusalHit(command, dir, {}, "PowerShell");
++    if (lifecycle === "draft") {
++      verifyFU1(`C76-FU1 draft lifecycle refuses the PowerShell \`${command}\` with the approval route`, printed.exitCode === BLOCK && text.includes("GUARD-DEVPLAN-SHELL") && text.includes("lifecycle is \"draft\"")
++        && /no product files or directories are created before the plan approval/iu.test(text) && /vertical-slice Goldfish builds the scaffold/u.test(text) && /Next action:[^\n]*approve-plan/u.test(text), `exit ${printed.exitCode}: ${text.slice(0, 400)}`);
++      verifyFU1(`C76-FU1 draft lifecycle refusal of the PowerShell \`${command}\` names the directory \`${target}\``, hit?.verdict === "block" && hit.candidate === target, JSON.stringify(hit)?.slice(0, 300));
++    } else {
++      verifyFU1(`C76-FU1 implementation lifecycle leaves the PowerShell \`${command}\` to the dialect lane (no dev-plan refusal)`, hit === null || hit?.verdict !== "block", JSON.stringify(hit)?.slice(0, 300));
++      verifyFU1(`C76-FU1 implementation lifecycle prints no dev-plan refusal for the PowerShell \`${command}\``, !text.includes("GUARD-DEVPLAN"), text.slice(0, 300));
++    }
++  }
++  for (const command of ["md scratch/x", "mkdir scratch/x", ...(process.platform === "win32" ? ["md scratch\\x"] : []), "md -Path scratch/x -Force", "mkdir -Path scratch/x -Force", "md scratch"]) {
++    const printed = evaluateLifecycleReadyGuard({ tool_name: "PowerShell", tool_input: { command } }, ready);
++    verifyFU1(`C76-FU1 ${lifecycle} lifecycle still admits the PowerShell \`${command}\``, printed.exitCode === ALLOW && !String(printed.stderr).includes("GUARD-"), `exit ${printed.exitCode}: ${String(printed.stderr).slice(0, 300)}`);
++  }
++  // PowerShell carried by the Bash tool (Antigravity and Codex map their shell to `Bash`): measured on the base, `md app` was admitted there in both lifecycles; the dev-plan lane now reads `md` as the directory form on every tool.
++  for (const [command, target] of [["md app", "app"], ["md -Path src/app", "src/app"]]) {
++    const viaBash = evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command } }, ready);
++    const text = String(viaBash.stderr);
++    if (lifecycle === "draft") {
++      verifyFU1(`C76-FU1 draft lifecycle refuses \`${command}\` through the Bash tool with the approval route`, viaBash.exitCode === BLOCK && text.includes("GUARD-DEVPLAN-SHELL") && /Next action:[^\n]*approve-plan/u.test(text), `exit ${viaBash.exitCode}: ${text.slice(0, 300)}`);
++      verifyFU1(`C76-FU1 draft lifecycle refusal of \`${command}\` through the Bash tool names the directory \`${target}\``, devPlanShellRefusalHit(command, dir)?.candidate === target, JSON.stringify(devPlanShellRefusalHit(command, dir))?.slice(0, 300));
++    } else {
++      verifyFU1(`C76-FU1 implementation lifecycle prints no dev-plan refusal for \`${command}\` through the Bash tool`, !text.includes("GUARD-DEVPLAN"), `exit ${viaBash.exitCode}: ${text.slice(0, 300)}`);
++    }
++  }
++  verifyFU1(`C76-FU1 ${lifecycle} lifecycle still admits \`md scratch/x\` through the Bash tool`, evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command: "md scratch/x" } }, ready).exitCode === ALLOW, "md scratch/x refused through Bash");
++}
++
+ // ---- C71-G (ADR-0119 addendum 2026-11-29, AC-264): the admitted `node scratch/<name>.mjs` is read before it runs and refused when it writes outside scratch/ ----
+ // Measured shape (Windows greenfield 070_12, W1): a scratch script that appends to a product file while no feature was active was admitted.
+ {
+diff --git a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+index 15da14d18..9fa82f1f1 100644
+--- a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+@@ -9875,6 +9875,41 @@ test("greenfield passive PowerShell and native reads accept host-visible paths",
+   }
+ });
+ 
++// C76 FU1 (AC-264 is the closest existing accepted criterion): the PowerShell aliases `md` and `mkdir` of New-Item -ItemType Directory were refused by the generic unknown-command refusal;
++// they are classified as the New-Item directory form, with the same physically-contained scratch admission and the same refusal for everything else.
++test("C76-FU1: PowerShell md and mkdir are New-Item directory forms (scratch admitted, everything else refused)", () => {
++  const path = root();
++  try {
++    markGovernedFixture(path);
++    writeFileSync(join(path, "pipeline.user.yaml"), "marker\n");
++    mkdirSync(join(path, "scratch"));
++    const outside = mkdtempSync(join(tmpdir(), "c76fu1-outside-"));
++    dirLink(outside, join(path, "escape"));
++    try {
++      for (const status of PROJECT_ONBOARDING_CONTROLLING_NON_READY_STATUSES) {
++        const deps = { projectDir: path, requireProjectOnboardingReadyFn() { deny(status); } };
++        const ps = (command) => evaluateLifecycleReadyGuard({ tool_name: "PowerShell", tool_input: { command } }, deps);
++        // A backslash spelling is a path separator only on Windows; elsewhere the physical scratch boundary refuses it for New-Item as well, so the alias is exactly as wide.
++        const backslash = ps("md scratch\\x");
++        assert.equal(backslash.exitCode, process.platform === "win32" ? 0 : 2, `${status}: md scratch\\x`);
++        if (process.platform !== "win32") assert.equal(ps("New-Item -Path scratch\\x -ItemType Directory").exitCode, 2, status);
++        for (const command of ["md scratch/x", "mkdir scratch/x", "md -Path scratch/x", "mkdir -Path scratch/x -Force", "md scratch/x -Force", "MD scratch/x"]) {
++          assert.equal(ps(command).exitCode, 0, `${status}: ${command}`);
++        }
++        // New-Item itself keeps its admission (the existing case), so the aliases are exactly as wide.
++        assert.equal(ps("New-Item -Path scratch/nested -ItemType Directory -Force").exitCode, 0, status);
++        for (const command of ["md app", "mkdir src/app", "md scratch/../src/escape", "md scratch/*", "md escape/x", "md scratch/a scratch/b", "md -Path scratch/x -ItemType File",
++          "./md scratch/x", "scratch/mkdir scratch/x", "md -p scratch/x", "mkdir -Path", "md", "md $env:TEMP/x", "md ~/x", "md C:\\Users\\Synthetic\\x"]) {
++          const result = ps(command);
++          assert.equal(result.exitCode, 2, `${status}: ${command}`);
++          assert.match(result.stderr, /GUARD-POWERSHELL-GRAMMAR/u, command);
++        }
++        assert.match(ps("md app").stderr, /New-Item is limited to physically contained scratch files and directories/u);
++      }
++    } finally { rmSync(outside, { recursive: true, force: true }); }
++  } finally { rmSync(path, { recursive: true, force: true }); }
++});
++
+ /**
+  * NVA-INTAKESPECS-1. The design package is generated straight into `specs/<featureId>/`
+  * (ADR-0045's own location) instead of a `project/.onboarding-staging/` holding area. The
+diff --git a/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs b/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
+index 9d2c67e50..9f8b124db 100644
+--- a/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
++++ b/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
+@@ -64,7 +64,7 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
+       root,
+       toolName,
+       platform: dependencies.platform ?? process.platform,
+-    }), ...mkdirWriteTargets(command, root, dependencies.platform ?? process.platform)];
++    }), ...mkdirWriteTargets(command, root, dependencies.platform ?? process.platform, toolName)];
+     // C72 W2-G1 (C53): a PowerShell write cmdlet is a write on every runner, whichever shell tool carries it (Antigravity and Codex map theirs to `Bash`, and the POSIX
+     // extractor does not know a cmdlet). The shared classifier names every path the cmdlet writes; the refusal names the cmdlet and the path as written (`-WhatIf` is no exemption).
+     const cmdletTargets = classifyPowerShellCmdlets(command, root).filter((hit) => hit.kind === "write").flatMap((hit) => hit.targets.map((target) => ({
+@@ -663,17 +663,24 @@ function opaquePackageManagerCandidate(words) {
+ // C75 AO (PO tile 2026-12-03): a bare `mkdir` creates the directories it names, so a product directory before the plan approval is a write like `touch app/x`. Only THIS lane names them: the shared extraction
+ // (lib/protected-test-paths.mjs) stays unchanged on purpose, because `mkdir` in its WRITE_EXECUTABLES would also widen that module's unparsed-command fallback (a command that merely names the word beside a protected path).
+ // The operands are the non-flag words, `--`-aware; the value of `-m MODE` / `--mode MODE` (`mkdir -m 755 app`) is an option value, never a directory.
+-function mkdirWriteTargets(command, root, platform) {
+-  const parsed = parseGuardCommand(command, root, { platform });
++// C76 FU1: the PowerShell tool also spells it `md` (alias of New-Item -ItemType Directory) and `-Path <dir>`; its path separator is a backslash, which this lane reads as the same directory (the cmdlet targets below do the same).
++function mkdirWriteTargets(command, root, platform, toolName = "Bash") {
++  const shell = toolName === "PowerShell";
++  const parsed = parseGuardCommand(command, root, { platform: shell ? "win32" : platform });
+   if (parsed.parseStatus !== "accepted") return [];
+   const targets = [];
+   for (const segment of parsed.segments) {
+-    if (basename(segment.executable).toLowerCase().replace(/\.exe$/u, "") !== "mkdir") continue;
+-    const argv = segment.argv;
++    const executable = basename(segment.executable).toLowerCase().replace(/\.exe$/u, "");
++    if (executable !== "mkdir" && executable !== "md") continue;
++    // `md` is no POSIX command; it is the PowerShell spelling whichever shell tool carries it (Antigravity and Codex map their shell to `Bash`), so it always reads as the PowerShell form.
++    const powerShellForm = shell || executable === "md";
++    const argv = powerShellForm ? segment.argv.filter((arg) => !["-force", "-whatif", "-confirm"].includes(arg.toLowerCase())) : segment.argv;
++    const add = (candidate) => targets.push({ candidate: powerShellForm ? candidate.replaceAll("\\", "/") : candidate, lane: "write-command", directoryCreate: true });
+     for (let index = 0; index < argv.length; index += 1) {
+-      if (argv[index] === "--") { targets.push(...argv.slice(index + 1).map((candidate) => ({ candidate, lane: "write-command", directoryCreate: true }))); break; }
++      if (argv[index] === "--") { argv.slice(index + 1).forEach(add); break; }
++      if (powerShellForm && argv[index].toLowerCase() === "-path") continue;
+       if (argv[index] === "--mode" || /^-[A-Za-z]*m$/u.test(argv[index])) index += 1;
+-      else if (!argv[index].startsWith("-")) targets.push({ candidate: argv[index], lane: "write-command", directoryCreate: true });
++      else if (!argv[index].startsWith("-")) add(argv[index]);
+     }
+   }
+   return targets;
+diff --git a/plugins/pipeline-core/lib/guard/powershell-dialect.mjs b/plugins/pipeline-core/lib/guard/powershell-dialect.mjs
+index 96f1a04d1..329d0534f 100644
+--- a/plugins/pipeline-core/lib/guard/powershell-dialect.mjs
++++ b/plugins/pipeline-core/lib/guard/powershell-dialect.mjs
+@@ -246,10 +246,15 @@ function powerShellScopeVerdictFull(input, root, dependencies) {
+   // native Windows consumer). Exactly these three spellings, for the literal bare executable only (never a path); no other flag, no other argument.
+   if ((["node", "node.exe"].includes(executable.toLowerCase()) && argv.length === 1 && (argv[0] === "--version" || argv[0] === "-v"))
+     || (["git", "git.exe"].includes(executable.toLowerCase()) && argv.length === 1 && argv[0] === "--version")) return verdict(0);
+-  if (name === "new-item") {
+-    const named = powerShellNamedArgs(argv, ["-path", "-itemtype"], ["-force"]);
+-    const target = named?.values.get("-path");
+-    const itemType = named?.values.get("-itemtype")?.toLowerCase();
++  // C76 FU1 (C75 AO follow-up): `md` and `mkdir` are the PowerShell aliases of New-Item -ItemType Directory, so they are that one form, judged by the same physically-contained scratch rule and refused with the same text:
++  // `md <path> [-Force]`, `md -Path <path> [-Force]`; no other parameter and no second path.
++  // The bare word only (never a path such as `./md`: that runs a file of that name, not the alias).
++  const directoryAlias = ["md", "mkdir"].includes(executable.toLowerCase());
++  if (name === "new-item" || directoryAlias) {
++    const lead = directoryAlias && typeof argv[0] === "string" && !argv[0].startsWith("-");
++    const named = powerShellNamedArgs(lead ? argv.slice(1) : argv, directoryAlias ? ["-path"] : ["-path", "-itemtype"], ["-force"]);
++    const target = named === null ? undefined : lead ? (named.values.has("-path") ? undefined : argv[0]) : named.values.get("-path");
++    const itemType = directoryAlias ? "directory" : named?.values.get("-itemtype")?.toLowerCase();
+     if (target && ["directory", "file"].includes(itemType)
+       && powerShellScratchPath(target, root, dependencies, itemType === "directory")) {
+       return verdict(0);
+diff --git a/plugins/pipeline-core/lib/protected-test-paths.test.mjs b/plugins/pipeline-core/lib/protected-test-paths.test.mjs
+index 81a2c88d3..2ad4a95b1 100644
+--- a/plugins/pipeline-core/lib/protected-test-paths.test.mjs
++++ b/plugins/pipeline-core/lib/protected-test-paths.test.mjs
+@@ -587,3 +587,10 @@ test("C75-AO: a command that only names mkdir beside a protected path it reads i
+     assert.equal(protectedTestPathShellHit({ command, rules: GUARD_RULES, root: "/repo" }), null, command);
+   }
+ });
++
++// C76 FU1 (C75 AO follow-up; AC-264 is the closest existing accepted criterion): the admitted mkdir shapes are pinned against the protected-test-path lane, so making `mkdir` a writer there can never newly refuse them.
++test("C76-FU1: the admitted mkdir shapes name no protected test path", () => {
++  for (const command of ["mkdir scratch/x", "mkdir -p scratch/x", "mkdir -m 755 scratch/x", "mkdir -p .claude/worktrees/x", "mkdir -p src/app"]) {
++    assert.equal(protectedTestPathShellHit({ command, rules: GUARD_RULES, root: "/repo" }), null, command);
++  }
++});

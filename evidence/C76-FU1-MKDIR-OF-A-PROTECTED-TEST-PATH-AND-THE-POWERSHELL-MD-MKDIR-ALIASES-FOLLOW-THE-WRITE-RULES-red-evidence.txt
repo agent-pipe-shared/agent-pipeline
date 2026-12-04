@@ -1,0 +1,45 @@
+command: node --test --test-name-pattern=C76-FU1 scratch/agent-out/c76-fu1/plugins/pipeline-core/lib/protected-test-paths.test.mjs
+label: red-unit
+exitCode: 1
+head: eb82fa19fed5a413157194327ed3f4fd4fb1e7e9
+tree: 570f6cf6d91ce8a4ab8b3c978fc11f214f55fb56
+dirty: true
+--- stdout ---
+✖ C76-FU1: mkdir of a protected test path is judged like touch, in every spelling of the command (4.888304ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 1
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 423.815418
+
+✖ failing tests:
+
+test at scratch/agent-out/c76-fu1/plugins/pipeline-core/lib/protected-test-paths.test.mjs:592:1
+✖ C76-FU1: mkdir of a protected test path is judged like touch, in every spelling of the command (4.888304ms)
+  AssertionError [ERR_ASSERTION]: mkdir plugins/pipeline-core/hooks/guard-git.mjs
+  + actual - expected
+  
+  + undefined
+  - {
+  -   id: 'TP-ALIAS',
+  -   re: /plugins\/pipeline-core\/hooks\/guard-git\.mjs$/iu,
+  -   reason: 'alias pin'
+  - }
+  
+      at TestContext.<anonymous> (file://<repo-root>/scratch/agent-out/c76-fu1/plugins/pipeline-core/lib/protected-test-paths.test.mjs:597:12)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1382:25)
+      at Test.start (node:internal/test_runner/test:1242:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    expected: { id: 'TP-ALIAS', re: /plugins\/pipeline-core\/hooks\/guard-git\.mjs$/iu, reason: 'alias pin' },
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+--- stderr ---
