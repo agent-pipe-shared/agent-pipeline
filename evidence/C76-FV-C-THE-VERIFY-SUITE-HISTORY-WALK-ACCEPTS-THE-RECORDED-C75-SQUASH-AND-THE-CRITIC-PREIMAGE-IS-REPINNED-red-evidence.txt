@@ -1,0 +1,30 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-fv-c --test-timeout=120000 harness/scripts/check-verify-suite-append.test.mjs --private-tmp --private-home
+label: red-squash-entry
+exitCode: 0
+head: 4337ec1fe67f4881d702b1808f7611a2ad72bb98
+tree: af5c75d774813b3fc5d12a78da261e5d1e61028b
+dirty: true
+--- stdout ---
+✖ the recorded invariant rewrites are bound to their real commits and row names and the real repository passes the history check (6.068194ms)
+✖ the C75 squash commit is one recorded invariant rewrite of verdict-receipt-tests, bound to its parent and both registry bytes (C76 FV-C) (4.536595ms)
+✖ failing tests:
+✖ the recorded invariant rewrites are bound to their real commits and row names and the real repository passes the history check (6.068194ms)
+✖ the C75 squash commit is one recorded invariant rewrite of verdict-receipt-tests, bound to its parent and both registry bytes (C76 FV-C) (4.536595ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  -   [
+  -     '80cc5ca3412553d40d9187e8cdd09bbff0c171e8',
+  -     'verdict-receipt-tests'
+  -   ]
+    actual: [ [ 'ba1ee7a33ced60a1d48772e595615a04af0c9340', 'module-slice-proposal-tests' ], [ 'c763894ca59de9f4841b3358982f45e30b29a9f7', 'verdict-receipt-tests' ] ],
+    expected: [ [ 'ba1ee7a33ced60a1d48772e595615a04af0c9340', 'module-slice-proposal-tests' ], [ 'c763894ca59de9f4841b3358982f45e30b29a9f7', 'verdict-receipt-tests' ], [ '80cc5ca3412553d40d9187e8cdd09bbff0c171e8', 'verdict-receipt-tests' ] ],
+  AssertionError [ERR_ASSERTION]: the squash commit has a recorded invariant rewrite
+    actual: undefined,
+    expected: true,
+ℹ tests 35
+ℹ pass 33
+ℹ fail 2
+ℹ skipped 0
+exit 1
+
+--- stderr ---
