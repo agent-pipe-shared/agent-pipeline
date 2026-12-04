@@ -20,6 +20,15 @@ Run 47277616013, on `fc1cf868b`. The C75 fixes CI-1, CI-2 and CI-3 hold. Ubuntu 
 
 Each fix can uncover the next red step behind it, so every fix round needs a new CI run.
 
+**All-steps run 47284411264 (`ab6401ed8`, `if: !cancelled()`):** Ubuntu green; macOS 83 failing cases in 6 steps, Windows 71 in 10 steps. The triage, grouped CI-G1 to CI-G10, is in [ci-triage.md](ci-triage.md). Slices:
+- CI-A1: fixture roots for G1, G2 and G5;
+- CI-A2: the governance-store fixtures (G1, G7) plus the product containment check (G8);
+- CI-A3: the passive-read fixtures (G3, G5);
+- CI-B: the product journal mode bits (G6);
+- CI-C: reason codes for G9 and the openssl lever for G10.
+
+Open PO question from the triage (CI-G3): the live named exception NE-5 (`AppData/Local/Temp`, until 2027-04-22) admits single-file and non-recursive reads under `%TEMP%`, also of a declared key directory that sits there. Only recursive reads are refused. This needs a decision against the 2026-12-04 tile "%TEMP% stays refused".
+
 ## PO tiles 2026-12-04 (morning)
 
 | Question | Decision |

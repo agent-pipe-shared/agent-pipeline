@@ -1,0 +1,45 @@
+{
+  "id": "C76-CI-A1-TEST-FIXTURES-TAKE-THE-PHYSICAL-LONG-SPELLED-TEMP-ROOT-ON-MACOS-AND-WINDOWS",
+  "wave": "c76",
+  "slug": "ci-a1-test-fixtures-take-the-physical-long-spelled-temp-root-on-macos-and-windows",
+  "title": "C76 CI-A1 (CI-G1, CI-G2, CI-G5): test fixtures take the physical, long-spelled temp root on macOS and Windows",
+  "goal": "GitHub cross-platform-smoke run 47284411264 (all steps) has red cases that come from test fixtures, not from the product. The triage is specs/sprint-alfred-epic/plans/c76/ci-triage.md; read groups CI-G1, CI-G2 and CI-G5.\n- macOS: `os.tmpdir()` is /var/folders/... and /var is a link, so fixtures built on it hit the product's deliberate alias refusals (GS-ALIAS, PU-ALIAS, ATR-DIRECTORY, 'Unsafe Antigravity settings parent').\n- Windows: `os.tmpdir()` is the 8.3 short spelling C:\\Users\\RUNNER~1\\..., while git and native realpath report the long name. JS `realpathSync` does not expand 8.3; `realpathSync.native` does.\n\nFix the fixtures (TEST only) at the sites below so every fixture root is `realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), prefix)))` or the equivalent:\n- install-agy.test.mjs (at the plugin root, not under scripts/) :106 :222 :241 :285 :381 :424 :659, plus the assertions :398 and :857, which must use .native;\n- scripts/antigravity-topology-integration.test.mjs :22;\n- scripts/pre-commit-hook-install.test.mjs :49 :145;\n- scripts/pre-push-hook-install.test.mjs :43 :88;\n- scripts/onboarding-init.test.mjs :110 :114;\n- scripts/scratch-sweep.test.mjs :78 :79 :111 (.realpathSync -> .realpathSync.native);\n- lib/test-private-tmp.mjs :82 (the shared private fixture root).\nCI-G5: build the expectations in install-agy.test.mjs :255-262 with path.join/path.resolve instead of a hard-coded '/'.\n\nDo it inline at each site, without a new shared helper module, because other C76 dispatches edit other test files in parallel. Check the line numbers against the file; they come from the triage.\n\nLinux proof:\n- the touched suites stay green as they are;\n- `TMPDIR` set to a SYMLINK to a temp directory (create the link under your test temp) reproduces the macOS class on Linux. Run the touched suites that way once: RED before, GREEN after. If test-in.mjs cannot set TMPDIR to a link, record the closest equivalent you could run and say so.\nThe Windows 8.3 class cannot be proven on Linux: say so in the notes. The next CI run is the proof.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c76-ci-a1",
+  "base": "ab6401ed8818f4f402be6cad5526877edc4c7514",
+  "agentType": "goldfish-implementor",
+  "write": [
+    "plugins/pipeline-core/install-agy.test.mjs",
+    "plugins/pipeline-core/scripts/antigravity-topology-integration.test.mjs",
+    "plugins/pipeline-core/scripts/pre-commit-hook-install.test.mjs",
+    "plugins/pipeline-core/scripts/pre-push-hook-install.test.mjs",
+    "plugins/pipeline-core/scripts/onboarding-init.test.mjs",
+    "plugins/pipeline-core/scripts/scratch-sweep.test.mjs",
+    "plugins/pipeline-core/lib/test-private-tmp.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c76/ci-triage.md (read only)",
+    ".github/workflows/cross-platform-smoke.yml (read only)"
+  ],
+  "facts": [
+    "Your clone starts at ab6401ed8 (the pushed C75 plus the C76 intake).",
+    "Other C76 dispatches run at the same time in their own clones and edit: lib/governance-event-store* (CI-A2), lib/passive-read-policy.test.mjs and hooks/guard-lifecycle-ready.test.mjs (CI-A3), lib/onboarding-initial-answers-transaction* (CI-B), lib/private-boundary.mjs, lib/git-hook-runtime-snapshot.mjs, lib/governance-scope.mjs, scripts/po-human-approval.test.mjs (CI-C), lib/guard/po-commands.mjs (P1), the protected-test-path and PowerShell lanes (FU1), hooks/native-goldfish-host.mjs (FU2). Do not touch their files.",
+    "This is a test-only change: never change product behaviour. If a fixture fix shows a product defect, name it in the notes.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> --test-timeout=120000 <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with the Bash timeout 600000 ms; never poll background output. A Full Verify runs on this machine: run only your own suites.",
+    "The held patch is saved against the clone base with save-patch and the check-root argument scratch/clones/c76; its check test applies it to scratch/clones/c76 (the chain clone), the repository root only where that clone is absent."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-ci-a1 --test-timeout=120000 plugins/pipeline-core/install-agy.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-ci-a1 --test-timeout=120000 plugins/pipeline-core/scripts/scratch-sweep.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-ci-a1 --test-timeout=120000 plugins/pipeline-core/scripts/pre-commit-hook-install.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-ci-a1 --test-timeout=120000 plugins/pipeline-core/scripts/pre-push-hook-install.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never change a product file; never weaken an assertion; never skip a case on a platform to turn it green."
+  ],
+  "stops": [
+    "A fixture fix shows that a case can only pass by changing product code: leave that case, name it with file and line in the notes, deliver the rest and hand back outcome succeeded."
+  ],
+  "budgetRationale": "about 20 fixture sites in 7 files, a symlinked-TMPDIR repro on Linux",
+  "estimatedToolCalls": 110
+}

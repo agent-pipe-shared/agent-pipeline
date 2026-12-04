@@ -1,0 +1,39 @@
+{
+  "id": "C76-CI-B-THE-INITIAL-ANSWERS-JOURNAL-ACCEPTS-ITS-OWN-MARKER-ON-WINDOWS",
+  "wave": "c76",
+  "slug": "ci-b-the-initial-answers-journal-accepts-its-own-marker-on-windows",
+  "title": "C76 CI-B (CI-G6, product): the initial-answers journal accepts its own marker on Windows",
+  "goal": "GitHub cross-platform-smoke run 47284411264: 'Onboarding trust and language transaction' is red on Windows. All 11 cases of lib/onboarding-initial-answers-transaction.test.mjs fail with INITIAL-ANSWERS-JOURNAL-UNSAFE. The triage is specs/sprint-alfred-epic/plans/c76/ci-triage.md, group CI-G6.\n\nThis is a PRODUCT defect: every Windows user who answers the first onboarding questions hits it. lib/onboarding-initial-answers-transaction.mjs :76-77 refuses when `(stat.mode & 0o077) !== 0`. Node reports 0o666 for a writable file on win32, so the journal refuses the marker it just created with openSync(..., 0o600). The mode comparisons at :52 (`stat.mode & 0o777`) and :57 (`actual.mode === expected.mode`) are the next layer.\n\nFix it the way lib/governance-event-store-support-2.mjs :136-139 already does (`win32 ||`): compare mode bits only where the host honours them. On win32 the privacy of the journal is the DACL of the private directory, so use the existing Windows private-state assessment the module family already uses, if the journal's directory is a private-state path. Read the code and decide; do not invent a new assessment. Keep every other check (file type, symlink, nlink, size) on every platform. The test's chmodSync/postMode assertions (test :17, :31) need the same win32 allowance.\n\nRED first: a unit case that runs the marker check with the platform and lstat injected (stat mode 0o666, platform win32) is refused today and admitted after; the same mode on linux stays refused. If the module has no injection seam, add a minimal one (a dependencies parameter with defaults) and say so.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c76-ci-b",
+  "base": "ab6401ed8818f4f402be6cad5526877edc4c7514",
+  "agentType": "goldfish-implementor",
+  "write": [
+    "plugins/pipeline-core/lib/onboarding-initial-answers-transaction.mjs",
+    "plugins/pipeline-core/lib/onboarding-initial-answers-transaction.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c76/ci-triage.md (read only)",
+    "plugins/pipeline-core/lib/governance-event-store-support-2.mjs (read only, the win32 allowance pattern)"
+  ],
+  "facts": [
+    "Your clone starts at ab6401ed8 (the pushed C75 plus the C76 intake).",
+    "Other C76 dispatches run at the same time in their own clones; do not touch files outside your write scope.",
+    "Keep lib/guard-maintenance-window-kernel-closure.test.mjs green: if the module is a kernel module, a new first-party import must be listed in lib/guard-maintenance-window-kernel-paths-b.mjs (outside your scope: name it in the notes) or be avoided. Every production file stays at or below 1000 lines.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> --test-timeout=120000 <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with the Bash timeout 600000 ms; never poll background output. A Full Verify runs on this machine: run only your own suites.",
+    "A node:test suite whose case list grows needs its case-completion row; the coordinator refreshes the rows after integration, so name each new case in the notes.",
+    "The held patch is saved against the clone base with save-patch and the check-root argument scratch/clones/c76; its check test applies it to scratch/clones/c76 (the chain clone), the repository root only where that clone is absent."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-ci-b --test-timeout=120000 plugins/pipeline-core/lib/onboarding-initial-answers-transaction.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-ci-b --test-timeout=120000 plugins/pipeline-core/scripts/bootstrap-trust-recovery.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never relax the journal checks on POSIX hosts; never drop the file-type, symlink, link-count or size checks anywhere."
+  ],
+  "stops": [
+    "A needed change lies in a file outside this write scope: name file, line and change in the notes, deliver the rest and hand back outcome succeeded."
+  ],
+  "budgetRationale": "one platform allowance in three comparisons, an injection seam, about three cases",
+  "estimatedToolCalls": 60
+}

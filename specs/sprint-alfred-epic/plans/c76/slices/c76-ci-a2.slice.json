@@ -1,0 +1,44 @@
+{
+  "id": "C76-CI-A2-THE-GOVERNANCE-STORE-FIXTURES-ARE-PHYSICAL-AND-THE-RESTRICTED-STORE-CONTAINMENT-IS-CANONICAL",
+  "wave": "c76",
+  "slug": "ci-a2-the-governance-store-fixtures-are-physical-and-the-restricted-store-containment-is-canonical",
+  "title": "C76 CI-A2 (CI-G1, CI-G7, CI-G8): the governance-store fixtures are physical, and the restricted-store containment is canonical",
+  "goal": "GitHub cross-platform-smoke run 47284411264: the step 'Restricted governance store and Windows fsync' is red on macOS (58 cases) and Windows (10 cases). The triage is specs/sprint-alfred-epic/plans/c76/ci-triage.md; read groups CI-G1, CI-G7 and CI-G8.\n\nTEST part:\n(1) CI-G1: every fixture in lib/governance-event-store.test.mjs takes the physical temp root `realpathSync.native(tmpdir())`. Sites:\n- :94 and :1369;\n- the second layer :461 :853 :954 :1005 :1050 :1142 :1243 :1259 :1274 :1289 :1302 :1311 :1323 :1346.\nCheck the numbers against the file.\n(2) CI-G7: in `prepare()` (about :1378-1383) create and harden the binding directory the way production does: `ensureAgentPipelineRoot` then `ensureHardenedPrivateDirectory` (lib/hardened-private-directory.mjs), not mkdirSync plus a leaf-only harden.\n(3) Recheck the two cases that pass on macOS today for the wrong reason (missing identity refuses; file/root symlink aliases refuse). After the fix they must still pass, for the right reason.\n\nPRODUCT part, CI-G8 (RED first):\nlib/governance-event-store-support-1.mjs about :183-198 refuses GES-RESTRICTED-IN-REPOSITORY with a string-prefix test of `path.resolve(storeRoot)` against the realpath'd repository root. A case-different or 8.3 spelling on Windows, or an alias, bypasses 'restricted storage must be outside the repository'. Fix it:\n- compare canonical forms: the realpath (.native) of the nearest existing ancestor of storeRoot plus the remaining segments, judged with path.relative and case-folded on win32 (lib/path-spelling.mjs has samePathSpelling / relativeUnderRoot);\n- fix the order bug at about :222-231: `mkdir(target, {recursive:true})` runs before `assertNoSymlinkAncestry`, so a symlink-alias storeRoot creates the directory inside the repository before it is refused. Refuse first, create after.\nRED cases on Linux:\n- a symlink alias into the repository (`ln -s <repo> <tmp>/alias`, storeRoot `<tmp>/alias/restricted`, create true) is refused AND leaves no `<repo>/restricted`;\n- a storeRoot spelled through a symlinked ancestor of the repository is refused as in-repository;\n- the existing GES-RESTRICTED-IN-REPOSITORY case stays green.\nThe Windows case-folding and 8.3 halves cannot run on Linux: cover them with a unit case on the comparison function, and say so in the notes.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c76-ci-a2",
+  "base": "ab6401ed8818f4f402be6cad5526877edc4c7514",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: a security containment check in the governance store (canonical path comparison, refusal order) with test authorship",
+  "write": [
+    "plugins/pipeline-core/lib/governance-event-store.test.mjs",
+    "plugins/pipeline-core/lib/governance-event-store-support-1.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c76/ci-triage.md (read only)",
+    "plugins/pipeline-core/lib/path-spelling.mjs (read only)",
+    "plugins/pipeline-core/lib/hardened-private-directory.mjs (read only)"
+  ],
+  "facts": [
+    "Your clone starts at ab6401ed8 (the pushed C75 plus the C76 intake).",
+    "Other C76 dispatches run at the same time in their own clones; do not touch files outside your write scope. CI-A1 edits the install-agy, topology, hook-install, onboarding-init and scratch-sweep tests and lib/test-private-tmp.mjs.",
+    "lib/governance-event-store-support-1.mjs may be a never-liftable kernel module: keep lib/guard-maintenance-window-kernel-closure.test.mjs green; a new first-party import of a kernel module must be listed in lib/guard-maintenance-window-kernel-paths-b.mjs (outside your scope: name it in the notes) or be avoided. Every production file stays at or below 1000 lines.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> --test-timeout=120000 <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with the Bash timeout 600000 ms; never poll background output. A Full Verify runs on this machine: run only your own suites.",
+    "A node:test suite whose case list grows needs its case-completion row; the coordinator refreshes the rows after integration, so name each new case in the notes.",
+    "The held patch is saved against the clone base with save-patch and the check-root argument scratch/clones/c76; its check test applies it to scratch/clones/c76 (the chain clone), the repository root only where that clone is absent."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-ci-a2 --test-timeout=120000 plugins/pipeline-core/lib/governance-event-store.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-ci-a2 --test-timeout=120000 plugins/pipeline-core/lib/governance-event-store.win-fsync.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-ci-a2 --test-timeout=120000 plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never relax a refusal of the governance store; the containment may only get stricter.",
+    "Never skip a case on a platform to turn it green."
+  ],
+  "stops": [
+    "A needed change lies in a file outside this write scope: name file, line and change in the notes, deliver the rest and hand back outcome succeeded."
+  ],
+  "budgetRationale": "about 16 fixture sites, one fixture hardening, one product containment check with an order fix, about five cases",
+  "estimatedToolCalls": 120
+}

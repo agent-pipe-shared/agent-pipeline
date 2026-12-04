@@ -1,0 +1,40 @@
+{
+  "id": "C76-CI-A3-THE-PASSIVE-READ-FIXTURES-LIVE-OUTSIDE-LOCALAPPDATA-ON-WINDOWS",
+  "wave": "c76",
+  "slug": "ci-a3-the-passive-read-fixtures-live-outside-localappdata-on-windows",
+  "title": "C76 CI-A3 (CI-G3, CI-G5 part): the passive-read fixtures live outside %LOCALAPPDATA% on Windows",
+  "goal": "GitHub cross-platform-smoke run 47284411264: 'Passive host read boundary' (9 cases) and 'Runner read guard boundary' (1 case) are red on Windows. The triage is specs/sprint-alfred-epic/plans/c76/ci-triage.md; read groups CI-G3 and CI-G5.\n\nThe fixtures sit under os.tmpdir() = %LOCALAPPDATA%\\Temp. On win32 the recursive tree screens (lib/passive-read-policy.mjs about :283 :300 :353 :359) refuse anything inside APPDATA/LOCALAPPDATA. PO decision 2026-12-04: %TEMP% stays refused, and only the tests move their win32 fixture base.\n\nThere is already a relocation helper, hooks/guard-lifecycle-ready.test.mjs about :270-278. It never relocates on the runner, because it compares the 8.3 short TEMP spelling (RUNNER~1) with the long LOCALAPPDATA spelling (runneradmin) by a lowercase prefix. Fix it:\n- canonical comparison (realpathSync.native of both), or always use the sibling directory on win32;\n- export it from a small test-support module under lib/ (test-only, not a product module), so lib/passive-read-policy.test.mjs can use it at :14, :120, :461 and :629;\n- keep the sibling-of-checkout location: never repo scratch/, which is gitignored and skipped by `rg --files`.\nCI-G5: passive-read-policy.test.mjs :86 uses a hard-coded '/var/tmp': keep that half off win32 only, and on win32 use the relocated base.\n\nDo NOT change lib/passive-read-policy.mjs: what it admits stays exactly as it is. The NE-5 named-exception question goes to the PO separately.\nOn Linux the helper must keep the current fixture locations (a no-op off win32), so the Linux results stay identical; prove that by running the suites. Name the Windows-only part as unproven until the next CI run.",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c76-ci-a3",
+  "base": "ab6401ed8818f4f402be6cad5526877edc4c7514",
+  "agentType": "goldfish-implementor",
+  "write": [
+    "plugins/pipeline-core/lib/passive-read-policy.test.mjs",
+    "plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs (only the relocation helper at about :270-278 and its import)",
+    "one new test-support module plugins/pipeline-core/lib/win32-fixture-base-test-support.mjs (export the canonical relocation helper)"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c76/ci-triage.md (read only)",
+    "plugins/pipeline-core/lib/passive-read-policy.mjs (read only)"
+  ],
+  "facts": [
+    "Your clone starts at ab6401ed8 (the pushed C75 plus the C76 intake).",
+    "Other C76 dispatches run at the same time in their own clones. FU1 adds new mkdir/PowerShell cases to hooks/guard-lifecycle-ready.test.mjs in another region of that file: touch only the helper region and its import, so the two patches merge.",
+    "A new lib/ module must be registered where the repository requires it: the architecture map, the suite registration, the capability inventory, the consumer-safe paths. Run node scripts/post-sitting-checks.mjs --root scratch/agent-out/c76-ci-a3 once at the end and name any registration the coordinator must add.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> --test-timeout=120000 <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with the Bash timeout 600000 ms; never poll background output. A Full Verify runs on this machine: do NOT run hooks/guard-lifecycle-ready.test.mjs in full. Run only the cases that use the helper, with --test-name-pattern (for example 'external reports stay readable|greenfield passive PowerShell').",
+    "The held patch is saved against the clone base with save-patch and the check-root argument scratch/clones/c76; its check test applies it to scratch/clones/c76 (the chain clone), the repository root only where that clone is absent."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-ci-a3 --test-timeout=120000 plugins/pipeline-core/lib/passive-read-policy.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never change lib/passive-read-policy.mjs or any product file.",
+    "Never put fixtures under the repository's scratch/.",
+    "Never skip a case on a platform to turn it green."
+  ],
+  "stops": [
+    "A needed change lies in a file outside this write scope: name file, line and change in the notes, deliver the rest and hand back outcome succeeded."
+  ],
+  "budgetRationale": "one helper made canonical and shared, five fixture sites, Linux no-op proof",
+  "estimatedToolCalls": 80
+}

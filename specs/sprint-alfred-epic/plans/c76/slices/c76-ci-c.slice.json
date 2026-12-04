@@ -1,0 +1,46 @@
+{
+  "id": "C76-CI-C-A-WINDOWS-PRIVATE-STATE-REFUSAL-NAMES-ITS-REASON-AND-THE-MACOS-SIGNING-TEST-PASSES-THE-PASSPHRASE-FIRST",
+  "wave": "c76",
+  "slug": "ci-c-a-windows-private-state-refusal-names-its-reason-and-the-macos-signing-test-passes-the-passphrase-first",
+  "title": "C76 CI-C (CI-G9, CI-G10): a Windows private-state refusal names its reason, and the macOS signing test passes the passphrase first",
+  "goal": "GitHub cross-platform-smoke run 47284411264. The triage is specs/sprint-alfred-epic/plans/c76/ci-triage.md; read groups CI-G9 and CI-G10. Both causes are UNKNOWN, so this slice makes them measurable and fixes only what the code proves.\n\n(1) CI-G9, Windows, 10 cases: PB-WINDOWS-ASSURANCE (lib/private-boundary.mjs about :145), GHS-MANIFEST (lib/git-hook-runtime-snapshot.mjs about :58) and GS-WRITE-READBACK (lib/governance-scope.mjs about :397) refuse a file right after the Pipeline wrote it. The non-`secure` verdict of `assessWindowsPrivatePath` carries a reason (lib/windows-private-state.mjs about :95 owner, :102 foreign ACE, :536 unhardened root), but each message drops it. Carry the reason, a bounded closed string such as the reason code, into each of the three refusal messages and into their error detail, so the next CI run says which one fired. Do not change any verdict. Also: if the triage's backlog item backlog/items/2026-10-05-windows-os-temp-root-dacl-fails-private-state-assurance-for-test-fixtures.md proposes lib/test-private-tmp.mjs as the fixture root, check whether scripts/po-human-approval.test.mjs :96 (`outsideRepositoryTemp`) can use it. Change that test site only if it keeps the Linux result identical, and say what you did.\n(2) CI-G10, macOS, 2 cases: po-human-approval.test.mjs `applyKeyLever` (about :156-179) appends `-passin pass:<lever>` AFTER the other args when it calls the real openssl. On the macOS runner openssl then tried to prompt ('open_console ... errno=102', 'unable to get passphrase'). Put `-passin` directly after the openssl subcommand, which OpenSSL accepts on every version, and keep the Linux behaviour. Add one diagnostic line to the CI step: `openssl version` before the step's node command in .github/workflows/cross-platform-smoke.yml, step 'Printed signing commands and trust-anchor rotation', as its own `run:` line in a multi-line block, with `if: ${{ !cancelled() }}` kept. Then run node harness/scripts/check-github-actions-permissions.mjs.\n\nCases (RED first where the code allows):\n- each of the three refusals names its reason (test with injected assessments);\n- the lever places -passin right after the subcommand (assert on the argv it builds).",
+  "criterion": "AC-264",
+  "clone": "scratch/agent-out/c76-ci-c",
+  "base": "ab6401ed8818f4f402be6cad5526877edc4c7514",
+  "agentType": "goldfish-implementor",
+  "write": [
+    "plugins/pipeline-core/lib/private-boundary.mjs and lib/windows-private-state.test.mjs (new cases; there is no own private-boundary test file)",
+    "plugins/pipeline-core/lib/git-hook-runtime-snapshot.mjs and its existing test",
+    "plugins/pipeline-core/lib/governance-scope.mjs and its existing test",
+    "plugins/pipeline-core/scripts/po-human-approval.test.mjs (applyKeyLever and the :96 fixture root only)",
+    ".github/workflows/cross-platform-smoke.yml (only the one diagnostic line)"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c76/ci-triage.md (read only)",
+    "plugins/pipeline-core/lib/windows-private-state.mjs (read only)"
+  ],
+  "facts": [
+    "Your clone starts at ab6401ed8 (the pushed C75 plus the C76 intake).",
+    "Other C76 dispatches run at the same time in their own clones; do not touch files outside your write scope. CI-A1 edits lib/test-private-tmp.mjs, so do not change it; use it as it is.",
+    "These modules may be never-liftable kernel modules: keep lib/guard-maintenance-window-kernel-closure.test.mjs green and add no new first-party import to them. Every production file stays at or below 1000 lines.",
+    "Pinned refusal texts may exist; append the reason so existing pins keep matching, or restate a pin under QG-04 only where it asserted the whole message, and say so in the notes.",
+    "Run tests with `node scripts/clone-slice/test-in.mjs <clone> --test-timeout=120000 <file> --private-tmp --private-home`, one suite at a time, in the FOREGROUND with the Bash timeout 600000 ms; never poll background output. A Full Verify runs on this machine: run only your own suites; po-human-approval.test.mjs is large, so run it with --test-name-pattern for the lever cases and once in full at the end.",
+    "A node:test suite whose case list grows needs its case-completion row; the coordinator refreshes the rows after integration, so name each new case in the notes.",
+    "The held patch is saved against the clone base with save-patch and the check-root argument scratch/clones/c76; its check test applies it to scratch/clones/c76 (the chain clone), the repository root only where that clone is absent."
+  ],
+  "targeted": [
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-ci-c --test-timeout=120000 plugins/pipeline-core/lib/windows-private-state.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-ci-c --test-timeout=120000 plugins/pipeline-core/lib/git-hook-runtime-snapshot.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-ci-c --test-timeout=120000 plugins/pipeline-core/lib/governance-scope.test.mjs --private-tmp --private-home",
+    "node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-ci-c --test-timeout=120000 plugins/pipeline-core/scripts/po-human-approval.test.mjs --private-tmp --private-home"
+  ],
+  "forbidden": [
+    "Never change a private-state verdict or relax an assurance; only the messages gain the reason.",
+    "Never put a host path or a principal name into a refusal message; the reason is a closed code."
+  ],
+  "stops": [
+    "A needed change lies in a file outside this write scope: name file, line and change in the notes, deliver the rest and hand back outcome succeeded."
+  ],
+  "budgetRationale": "three refusal messages gain a reason code, one argv order in a test lever, one CI diagnostic line",
+  "estimatedToolCalls": 90
+}
