@@ -1,0 +1,102 @@
+diff --git a/harness/scripts/pipeline-state.test.mjs b/harness/scripts/pipeline-state.test.mjs
+index 4e944dfc0..9c81c06a9 100644
+--- a/harness/scripts/pipeline-state.test.mjs
++++ b/harness/scripts/pipeline-state.test.mjs
+@@ -66,6 +66,7 @@ import { materializeArchitectureDesignFixture } from "../../plugins/pipeline-cor
+ import { createCriticalActionApprovalRequest, criticalActionSubjectSha256 } from "../../plugins/pipeline-core/lib/critical-action-approval-request.mjs";
+ import { withPrivateCriticalApprovals } from "../../plugins/pipeline-core/lib/critical-action-authorization.mjs";
+ import { materializeTestDesignWorkflowPackage } from "../../plugins/pipeline-core/lib/test-design-workflow-fixture.mjs";
++import { writeCurrentDesignReviewReceipt } from "../../plugins/pipeline-core/lib/design-review-receipt-test-support.mjs";
+ 
+ const CLI = fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url));
+ const ALL_DIRS = [];
+@@ -1537,8 +1538,11 @@ function canonicalFixtureJson(value) {
+       "  push:",
+       "    mode: blocking",
+       "    type: human",
++      // QG-04 restatement (C76 FV-B): C75 GW-17 reads an absent scanner entry as enabled for a blocking security gate, so set-phase implementation refuses
++      // (SEC-CLOSE-SCANNER-NOT-EXECUTED) on a machine without gitleaks and semgrep. This F1 case measures that set-phase persists activeFeature.phase, not the scanner
++      // chain (pinned by security-close-chain-is-hard-per-calibration), so its project opts the gate out and the result no longer depends on the host's installed tools.
+       "  security:",
+-      "    mode: blocking",
++      "    mode: off",
+       "    type: automated",
+       "profiles:",
+       "  active: full-sdlc",
+@@ -5234,8 +5238,11 @@ runFeaturePackageReconcileTests();
+     ], attended));
+     return { presented, approved: approved.value, approvalText: approved.text };
+   };
++  // QG-04 restatement (C76 FV-B): since C75 Q (GW-12) submit-plan of a feature plan refuses (PLAN-SUBMIT-REVIEW-MISSING) without a design review receipt over the current
++  // PRD and Spec bytes. The refusal is not stubbed: the fixture writes the library's own receipt after its final sources are on disk, as the other submit-plan fixtures do.
++  writeCurrentDesignReviewReceipt({ root: dir, featureId: "hl-feature", prdPath: planPath, specPath });
+   const submitted = captureConsole(() => run(["submit-plan", "--by", "coordinator", "--profile", "feature"], deps));
+-  ok("HL-1 continuity-init exit 0", initialized === 0, `got ${initialized}`);
++  ok("HL-1continuity-init exit 0", initialized === 0, `got ${initialized}`);
+   ok("HL-2 submit-plan exit 0", submitted.value === 0, `got ${submitted.value}`);
+   ok("HL-3 submit-plan prints the human-legible briefing (not just digests)", submitted.text.includes("Briefing:") && submitted.text.includes("scope=") && submitted.text.includes("authorizes=") && submitted.text.includes("excludes="), submitted.text);
+ 
+diff --git a/plugins/pipeline-core/lib/signed-spec-descriptor.test.mjs b/plugins/pipeline-core/lib/signed-spec-descriptor.test.mjs
+index dedbc445b..a2e0d6bcd 100644
+--- a/plugins/pipeline-core/lib/signed-spec-descriptor.test.mjs
++++ b/plugins/pipeline-core/lib/signed-spec-descriptor.test.mjs
+@@ -8,18 +8,22 @@ import {inspectArchitectureDesign, inspectArchitectureMaterializationTargets, pu
+ import {prepareApprovedArchitectureMaterialization, readEffectiveDesignArchitectureAuthority} from './design-decision-bindings.mjs';
+ import {acquireContinuityLock, releaseContinuityLock} from '../scripts/pipeline-state.mjs';
+ import {registerTestCaseCompletion} from './test-case-completion.mjs';
++import {materializedDraftPath} from './architecture-prospective-materialization.mjs';
+ const cases=[];
+ const test=(id,name,run)=>cases.push({id,name,run});
+ const noOutputs=f=>f.outputPaths.every(path=>!existsSync(join(f.dir,path)));
+ // W3-P2: a fixture that is approved already holds the chosen ADR outputs (approve-plan publishes them); "unchanged" is the measure after a refused materialization.
+ const outputsOf=f=>f.outputPaths.map(path=>fxt.bytes(f,path));
+ const block=f=>'\n```pipeline-design-decision-bindings\n'+JSON.stringify(f.descriptor)+'\n```\n';
++// QG-04 restatement (C76 FV-B): materialize-architecture now moves the signed draft pair of a materialized decision byte for byte into docs/adr/materialized (C75 V10, moveMaterializedDrafts);
++// the signed bytes must still be the same, so a companion that left its physical path is read at materializedDraftPath(path). The measure (unchanged signed bytes) is not weakened.
++const signedBytes=(f,path)=>fxt.bytes(f,existsSync(join(f.dir,path))?path:materializedDraftPath(path));
+ const append=(f,path,text)=>fxt.write(f,path,Buffer.concat([fxt.bytes(f,path),Buffer.from(text)]));
+ 
+ test('SSD001','one genuinely signed Spec descriptor requires exact prospective ADR materialization via canonical state writer',()=>{
+   const f=fxt.makeAggregateFixture({descriptorCarrier:'spec'}), row=f.prospectiveManifest.decisions[0];
+   const signed=[fxt.PLAN,fxt.SPEC,...f.request.binding.sources.companions.map(ref=>ref.path)];
+-  const before=signed.map(path=>fxt.bytes(f,path));
++  const before=signed.map(path=>signedBytes(f,path));
+   assert.equal(fxt.state(f).planApproval.schema,'pipeline.plan-approval.v9');
+   assert.equal(inspectArchitectureDesign(f.dir).status,'materialization-required');
+   const approved=fxt.owned(f);assert.equal(approved.approvalBasis.intentSha256,f.request.approvalIntent.sha256);
+@@ -28,7 +32,7 @@ test('SSD001','one genuinely signed Spec descriptor requires exact prospective A
+   for (const target of prepared.inventoryTargets) assert.deepEqual(fxt.bytes(f,target.path),Buffer.from(target.bytes));
+   assert.equal(fxt.json(f,row.outputs.sidecar.path).status,'accepted');
+   assert.equal(readEffectiveDesignArchitectureAuthority({rootDir:f.dir}).ok,true);
+-  assert.deepEqual(signed.map(path=>fxt.bytes(f,path)),before);
++  assert.deepEqual(signed.map(path=>signedBytes(f,path)),before);
+   fxt.assertPrivateState(f,f.initialState);
+ });
+ test('SSD002','Spec-carried signed authority rolls back staged publication and retries through canonical writer',()=>{
+diff --git a/plugins/pipeline-core/scripts/architecture-baseline.test.mjs b/plugins/pipeline-core/scripts/architecture-baseline.test.mjs
+index eddca69eb..1f987b7de 100644
+--- a/plugins/pipeline-core/scripts/architecture-baseline.test.mjs
++++ b/plugins/pipeline-core/scripts/architecture-baseline.test.mjs
+@@ -22,7 +22,7 @@ import {
+ } from "./architecture-baseline.mjs";
+ import { validateAgainstSchema } from "../lib/schema-lite.mjs";
+ import { inspectAdrDraftBindings, inspectArchitectureDecisionAuthoringSources } from "../lib/architecture-effective-decisions.mjs";
+-import { inspectProspectiveArchitectureManifest } from "../lib/architecture-prospective-materialization.mjs";
++import { inspectProspectiveArchitectureManifest, materializedDraftPath } from "../lib/architecture-prospective-materialization.mjs";
+ 
+ // C20 G20-23 (c): fileURLToPath, not a string replace of "file://" (wrong on Windows); the path it names is unchanged.
+ const DECISION_SCHEMA_PATH = path.join(
+@@ -818,7 +818,12 @@ describe("architecture-baseline & architecture decision continuity (WP-D1)", ()
+       assert.equal(predecessor.status, "superseded");
+       assert.equal(predecessor.id, "9997-method-original");
+       for (const name of ["docs/adr/9998-method-egm.json", "docs/adr/9997-method-original.json"]) assert.equal(validate(path.join(f.dir, name)).status, 0, name);
+-      for (const [name, bytes] of drafts) assert.ok(fs.readFileSync(path.join(f.dir, name)).equals(bytes), `${name}: the signed proposal is never rewritten`);
++      // QG-04 restatement (C76 FV-B): materialize-architecture moves the draft pair of a materialized decision byte for byte into docs/adr/materialized (C75 V10), so the
++      // signed proposal is compared at its moved path (materializedDraftPath); "never rewritten" still means the exact signed bytes, and the old path is gone.
++      for (const [name, bytes] of drafts) {
++        assert.equal(fs.existsSync(path.join(f.dir, name)), false, `${name}: the materialized draft left docs/adr`);
++        assert.ok(fs.readFileSync(path.join(f.dir, materializedDraftPath(name))).equals(bytes), `${name}: the signed proposal is never rewritten`);
++      }
+       const effective = readEffectiveDesignArchitectureAuthority({ rootDir: f.dir });
+       assert.equal(effective.ok, true, JSON.stringify(effective));
+       assert.deepEqual(effective.decisions.map((entry) => entry.id), ["9998-method-egm"]);

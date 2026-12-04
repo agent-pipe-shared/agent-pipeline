@@ -1,0 +1,18 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-fv-b --test-timeout=120000 plugins/pipeline-core/lib/signed-spec-descriptor.test.mjs --private-tmp --private-home
+label: red-ssd001
+exitCode: 0
+head: 4337ec1fe67f4881d702b1808f7611a2ad72bb98
+tree: af5c75d774813b3fc5d12a78da261e5d1e61028b
+dirty: true
+--- stdout ---
+✖ SSD001 one genuinely signed Spec descriptor requires exact prospective ADR materialization via canonical state writer (16290.347833ms)
+✖ failing tests:
+✖ SSD001 one genuinely signed Spec descriptor requires exact prospective ADR materialization via canonical state writer (16290.347833ms)
+  Error: ENOENT: no such file or directory, open '<repo-root>/scratch/agent-out/c76-fv-b/scratch/architecture-prospective-method-2861102/unit-thlAAo/docs/adr/draft-method-egm.json'
+ℹ tests 6
+ℹ pass 5
+ℹ fail 1
+ℹ skipped 0
+exit 1
+
+--- stderr ---
