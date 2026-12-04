@@ -36,25 +36,38 @@ jobs:
           node-version: ${{ matrix.node }}
       - name: Physical scratch boundary and fixture ceiling
         run: node --test plugins/pipeline-core/lib/physical-scratch-boundary.test.mjs plugins/pipeline-core/lib/test-tmpdir.test.mjs
+      # Every test step after the first runs even when an earlier one failed (`!cancelled()`), so one run shows every red step of a
+      # platform instead of hiding the rest behind the first one; the job still fails on any red step.
       - name: Passive host read boundary
+        if: ${{ !cancelled() }}
         run: node --test plugins/pipeline-core/lib/passive-read-policy.test.mjs
       - name: Scratch sweep containment and single-file removal
+        if: ${{ !cancelled() }}
         run: node --test plugins/pipeline-core/scripts/scratch-sweep.test.mjs
       - name: Restricted governance store and Windows fsync
+        if: ${{ !cancelled() }}
         run: node --test plugins/pipeline-core/lib/governance-event-store.test.mjs plugins/pipeline-core/lib/governance-event-store.win-fsync.test.mjs
       - name: Antigravity installer and topology integration
+        if: ${{ !cancelled() }}
         run: node --test plugins/pipeline-core/install-agy.test.mjs plugins/pipeline-core/scripts/antigravity-topology-integration.test.mjs
       - name: Git hook installation (pre-commit and pre-push)
+        if: ${{ !cancelled() }}
         run: node --test --test-name-pattern="applyInstall then applyRemoval|staged NON-protected path|PB-WINDOWS-ASSURANCE" plugins/pipeline-core/scripts/pre-commit-hook-install.test.mjs
       - name: Consumer pre-push installation
+        if: ${{ !cancelled() }}
         run: node --test --test-name-pattern="onboarding pre-push offer executes" plugins/pipeline-core/scripts/pre-push-hook-install.test.mjs
       - name: Onboarding trust and language transaction
+        if: ${{ !cancelled() }}
         run: node --test plugins/pipeline-core/lib/onboarding-initial-answers-transaction.test.mjs plugins/pipeline-core/scripts/bootstrap-trust-recovery.test.mjs
       - name: Existing signing key reuse
+        if: ${{ !cancelled() }}
         run: node --test --test-name-pattern="signature anchor reuses a key" plugins/pipeline-core/scripts/onboarding-init.test.mjs
       - name: Printed signing commands and trust-anchor rotation
+        if: ${{ !cancelled() }}
         run: node --test --test-name-pattern="C21F:|ADR-0117" plugins/pipeline-core/scripts/po-human-approval.test.mjs
       - name: Runner read guard boundary
+        if: ${{ !cancelled() }}
         run: node --test --test-name-pattern="external reports stay readable|greenfield passive PowerShell" plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
       - name: Native secret-suppression path coverage
+        if: ${{ !cancelled() }}
         run: node --test plugins/pipeline-core/scripts/security-adapters/gitleaks.windows-suppression.test.mjs
