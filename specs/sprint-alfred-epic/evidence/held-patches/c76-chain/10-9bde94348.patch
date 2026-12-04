@@ -1,0 +1,143 @@
+diff --git a/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs b/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
+index 9f8b124db2e73797e80eac598e99840f1fc09ab5..ca8d0c7f55733243f79bee6b1ae396a440458589 100644
+--- a/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
++++ b/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
+@@ -660,8 +660,8 @@ function opaquePackageManagerCandidate(words) {
+   return null;
+ }
+ 
+-// C75 AO (PO tile 2026-12-03): a bare `mkdir` creates the directories it names, so a product directory before the plan approval is a write like `touch app/x`. Only THIS lane names them: the shared extraction
+-// (lib/protected-test-paths.mjs) stays unchanged on purpose, because `mkdir` in its WRITE_EXECUTABLES would also widen that module's unparsed-command fallback (a command that merely names the word beside a protected path).
++// C75 AO (PO tile 2026-12-03): a bare `mkdir` creates the directories it names, so a product directory before the plan approval is a write like `touch app/x`.
++// C76 FU1b: the shared extraction (lib/protected-test-paths.mjs, PARSED_ONLY_WRITE_EXECUTABLES) now names the POSIX `mkdir` operands itself (`--`-aware, the value of `-m MODE` / `--mode MODE` skipped, `directoryCreate`), so this function only covers the PowerShell spellings.
+ // The operands are the non-flag words, `--`-aware; the value of `-m MODE` / `--mode MODE` (`mkdir -m 755 app`) is an option value, never a directory.
+ // C76 FU1: the PowerShell tool also spells it `md` (alias of New-Item -ItemType Directory) and `-Path <dir>`; its path separator is a backslash, which this lane reads as the same directory (the cmdlet targets below do the same).
+ function mkdirWriteTargets(command, root, platform, toolName = "Bash") {
+@@ -671,7 +671,8 @@ function mkdirWriteTargets(command, root, platform, toolName = "Bash") {
+   const targets = [];
+   for (const segment of parsed.segments) {
+     const executable = basename(segment.executable).toLowerCase().replace(/\.exe$/u, "");
+-    if (executable !== "mkdir" && executable !== "md") continue;
++    // C76 FU1b: a POSIX `mkdir` is named by the shared extraction (lib/protected-test-paths.mjs, `directoryCreate` and the `-m MODE` skip included); only the PowerShell spellings stay here.
++    if (executable !== "md" && !(executable === "mkdir" && shell)) continue;
+     // `md` is no POSIX command; it is the PowerShell spelling whichever shell tool carries it (Antigravity and Codex map their shell to `Bash`), so it always reads as the PowerShell form.
+     const powerShellForm = shell || executable === "md";
+     const argv = powerShellForm ? segment.argv.filter((arg) => !["-force", "-whatif", "-confirm"].includes(arg.toLowerCase())) : segment.argv;
+diff --git a/plugins/pipeline-core/lib/protected-test-paths-core.mjs b/plugins/pipeline-core/lib/protected-test-paths-core.mjs
+index bb4bcf2d1024f071293eb89fc0107a74a51523b6..7e2f8d93574031ddf227d40fafa2d9d6f0eb875f 100644
+--- a/plugins/pipeline-core/lib/protected-test-paths-core.mjs
++++ b/plugins/pipeline-core/lib/protected-test-paths-core.mjs
+@@ -251,6 +251,12 @@ export const WRITE_EXECUTABLES = Object.freeze(new Set([
+   "touch", "dd", "patch", "split", "csplit", "gzip", "gunzip", "zip", "unzip", "tar",
+ ]));
+ 
++/**
++ * C76 FU1b: writers read ONLY from a parsed command (an authoritative argv). They are kept out of `WRITE_EXECUTABLES` on purpose: that set also drives the unparsed-command fallback, where `mkdir`
++ * would turn every command that merely names the word beside a protected path into a writer (the C75-AO fallback pin).
++ */
++export const PARSED_ONLY_WRITE_EXECUTABLES = Object.freeze(new Set(["mkdir"]));
++
+ /** `sed`/`perl`/`ruby` only rewrite in place when told to; the flag is what makes them writers. */
+ export const IN_PLACE_EXECUTABLES = Object.freeze(new Set(["sed", "perl", "ruby"]));
+ 
+diff --git a/plugins/pipeline-core/lib/protected-test-paths.mjs b/plugins/pipeline-core/lib/protected-test-paths.mjs
+index a92e3a8c1aec82332102e1611b80e1cd4e4eab2f..203a46da7aec8f59f5e4a7883b3ec82950e54647 100644
+--- a/plugins/pipeline-core/lib/protected-test-paths.mjs
++++ b/plugins/pipeline-core/lib/protected-test-paths.mjs
+@@ -4,7 +4,7 @@ import { isPhysicalScratchTarget } from "./physical-scratch-boundary.mjs";
+ import { basename } from "node:path";
+ import { classifyPowerShellCmdlets, isGitIndexOnlyInvocation, parseGuardCommand, sedWriteTargets } from "./guard-command-grammar-core.mjs";
+ import { scanShell } from "./git-cmd.mjs";
+-import { GIT_GLOBAL_OPTIONS_WITH_VALUE, GIT_NO_PATHSPEC_VERBS, GIT_NO_PATHSPEC_VERB_KNOWN_OPTIONS, GIT_SHELL_PAYLOAD_OPTIONS, GIT_TREEISH_PATHSPEC_VERBS, GIT_WRITE_VERBS, IN_PLACE_EXECUTABLES, IN_PLACE_FLAGS, OPAQUE_CODE_FLAGS, WRITE_EXECUTABLES, hit, normalizeSeparators } from "./protected-test-paths-core.mjs";
++import { GIT_GLOBAL_OPTIONS_WITH_VALUE, GIT_NO_PATHSPEC_VERBS, GIT_NO_PATHSPEC_VERB_KNOWN_OPTIONS, GIT_SHELL_PAYLOAD_OPTIONS, GIT_TREEISH_PATHSPEC_VERBS, GIT_WRITE_VERBS, IN_PLACE_EXECUTABLES, IN_PLACE_FLAGS, OPAQUE_CODE_FLAGS, PARSED_ONLY_WRITE_EXECUTABLES, WRITE_EXECUTABLES, hit, normalizeSeparators } from "./protected-test-paths-core.mjs";
+ 
+ export { TESTPATH_SHELL_DENIAL_CODE, WRITER_COMMIT_SCHEMA, WRITER_COMMIT_STORE_SEGMENTS, WRITER_GATE_STRENGTH_IDS, loadProtectedTestPathRules, protectedTestPathRuleFor, resolveGuardConfigPath, stagedClosedContinuityMatchesBinding, writerCommitAdmission, writerCommitConsume, writerCommitMac, writerCommitStoreDir } from "./protected-test-paths-core.mjs";
+ 
+@@ -150,6 +150,16 @@ function operands(argv) {
+   return values;
+ }
+ 
++function withoutMkdirModeValues(argv) {
++  const kept = [];
++  for (let index = 0; index < argv.length; index += 1) {
++    if (argv[index] === "--") { kept.push(...argv.slice(index)); break; }
++    kept.push(argv[index]);
++    if (argv[index] === "--mode" || /^-[A-Za-z]*m$/u.test(argv[index])) index += 1;
++  }
++  return kept;
++}
++
+ /**
+  * File operands a non-Git writer can actually modify.
+  *
+@@ -162,7 +172,8 @@ function operands(argv) {
+  * destination remain protected write candidates there.
+  */
+ function writeTargetOperands(executable, argv) {
+-  const values = operands(argv);
++  // C76 FU1b: the value of `-m MODE` / `--mode MODE` (also the last letter of a `-pm MODE` cluster) is an option value, never a directory; `--mode=MODE` is one flag token.
++  const values = operands(executable === "mkdir" ? withoutMkdirModeValues(argv) : argv);
+   if (["cp", "install", "ln"].includes(executable)) return values.length === 0 ? [] : [values.at(-1)];
+   return values;
+ }
+@@ -705,7 +716,7 @@ export function extractShellWriteTargets({ command, root, toolName = "Bash", pla
+       const verbIndex = isGit ? gitVerbIndex(argv) : 0;
+       const verb = isGit ? (argv[verbIndex] ?? null) : null;
+       const gitWrite = isGit && GIT_WRITE_VERBS.has(verb ?? "") && !isGitIndexOnlyInvocation(verb, argv.slice(verbIndex + 1));
+-      if (!WRITE_EXECUTABLES.has(executable) && !inPlace && !gitWrite) continue;
++      if (!WRITE_EXECUTABLES.has(executable) && !PARSED_ONLY_WRITE_EXECUTABLES.has(executable) && !inPlace && !gitWrite) continue;
+       // Match only the direct, closed stash readers; every other stash form stays a writer.
+       if (gitWrite && verb === "stash" && verbIndex === 0) {
+         if (isClosedStashReader(argv.slice(verbIndex + 1))) continue;
+@@ -725,7 +736,9 @@ export function extractShellWriteTargets({ command, root, toolName = "Bash", pla
+       const postVerbArgv = gitWrite ? argv.slice(verbIndex + 1) : [];
+       const targetOperands = gitWrite ? gitWriteTargetOperands(verb, postVerbArgv) : (sed ? sed.targets : writeTargetOperands(executable, argv));
+       for (const operand of targetOperands) {
+-        targets.push({ candidate: operand, lane: gitWrite ? "git-working-tree-write" : "write-command" });
++        targets.push(executable === "mkdir"
++          ? { candidate: operand, lane: "write-command", directoryCreate: true }
++          : { candidate: operand, lane: gitWrite ? "git-working-tree-write" : "write-command" });
+       }
+       // A shell payload carried by a git option (`rebase --exec <cmd>`) is a different token
+       // class from the subcommand's own operands, in the same argv: the operands are revisions
+diff --git a/plugins/pipeline-core/lib/protected-test-paths.test.mjs b/plugins/pipeline-core/lib/protected-test-paths.test.mjs
+index 2ad4a95b179e9f9e27a5f0ec41f969d743e65f70..f416dc99cd0d6a87eda8eb5193e86d7e9ea1a9da 100644
+--- a/plugins/pipeline-core/lib/protected-test-paths.test.mjs
++++ b/plugins/pipeline-core/lib/protected-test-paths.test.mjs
+@@ -594,3 +594,36 @@ test("C76-FU1: the admitted mkdir shapes name no protected test path", () => {
+     assert.equal(protectedTestPathShellHit({ command, rules: GUARD_RULES, root: "/repo" }), null, command);
+   }
+ });
++
++// C76 FU1b (C75 AO follow-up, part 1 of FU1; AC-264 is the closest existing accepted criterion): a parsed `mkdir` is judged by the protected-test-path rules like `touch`; the unparsed fallback stays narrow (the C75-AO pin above).
++test("C76-FU1b: mkdir of a protected test path is judged like touch (same rule, candidate and lane)", () => {
++  const expected = protectedTestPathShellHit({ command: `touch ${GUARD_FILE}`, rules: GUARD_RULES, root: "/repo" });
++  assert.equal(expected?.rule, GUARD_RULES[0]);
++  assert.equal(expected.lane, "write-command");
++  for (const command of [
++    `mkdir ${GUARD_FILE}`,
++    `mkdir -p ${GUARD_FILE}`,
++    `mkdir -p -- ${GUARD_FILE}`,
++    `mkdir -m 755 ${GUARD_FILE}`,
++    `mkdir --mode 755 ${GUARD_FILE}`,
++    `mkdir --mode=755 ${GUARD_FILE}`,
++    `mkdir -pm 755 ${GUARD_FILE}`,
++    `mkdir -p scratch/x ${GUARD_FILE}`,
++    `mkdir -p ${GUARD_FILE} scratch/x`,
++  ]) {
++    const result = protectedTestPathShellHit({ command, rules: GUARD_RULES, root: "/repo" });
++    assert.equal(result?.rule, expected.rule, command);
++    assert.equal(result?.candidate, expected.candidate, command);
++    assert.equal(result?.lane, expected.lane, command);
++  }
++});
++
++test("C76-FU1b: the mode value of mkdir is no target and the targets are marked as directory creation", () => {
++  const targetsOf = (command) => extractShellWriteTargets({ command, root: "/repo", toolName: "Bash", platform: "linux" });
++  for (const command of ["mkdir -m 755 app", "mkdir --mode 755 app", "mkdir --mode=755 app", "mkdir -pm 755 app", "mkdir -p -m 755 app"]) {
++    const targets = targetsOf(command);
++    assert.deepEqual(targets.map((target) => target.candidate), ["app"], command);
++    assert.ok(targets.every((target) => target.directoryCreate === true && target.lane === "write-command"), command);
++  }
++  assert.deepEqual(targetsOf("mkdir -p -- -odd scratch/x").map((target) => target.candidate), ["-odd", "scratch/x"]);
++});

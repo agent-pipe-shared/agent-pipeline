@@ -1,0 +1,109 @@
+diff --git a/plugins/pipeline-core/lib/onboarding-initial-answers-transaction.mjs b/plugins/pipeline-core/lib/onboarding-initial-answers-transaction.mjs
+index 9adcb00dc3773b9b748529e2bd9f432f1aa5efbb..3018e10098bbb3dc856bfe499c92d00539ccdcdc 100644
+--- a/plugins/pipeline-core/lib/onboarding-initial-answers-transaction.mjs
++++ b/plugins/pipeline-core/lib/onboarding-initial-answers-transaction.mjs
+@@ -3,6 +3,7 @@
+ import { createHash, randomBytes } from "node:crypto";
+ import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+ import { dirname } from "node:path";
++import { assessWindowsPrivatePath } from "./windows-private-state.mjs";
+ 
+ export const INITIAL_ANSWERS_PENDING_SCHEMA = "pipeline.onboarding-preference-projection-pending.v1";
+ const ROLES_BY_PURPOSE = Object.freeze({
+@@ -52,9 +53,11 @@ function snapshot(path) {
+   return { bytes: readFileSync(path), mode: stat.mode & 0o777 };
+ }
+ 
+-function sameBytes(actual, expected) {
++// win32 reports a writable file as 0o666 whatever its DACL says, so a mode comparison there cannot hold: privacy
++// on that host is the DACL of the private directory, assessed on the marker below.
++export function sameBytes(actual, expected, platform = process.platform) {
+   return actual.bytes === null ? expected.bytes === null
+-    : expected.bytes !== null && actual.mode === expected.mode && actual.bytes.equals(expected.bytes);
++    : expected.bytes !== null && (platform === "win32" || actual.mode === expected.mode) && actual.bytes.equals(expected.bytes);
+ }
+ 
+ function validExpectedPre(value) {
+@@ -66,15 +69,17 @@ function validExpectedPre(value) {
+     && value.mode >= 0o400 && value.mode <= 0o777;
+ }
+ 
+-function markerSnapshot(path) {
++export function markerSnapshot(path, { lstat = lstatSync, platform = process.platform, assess = assessWindowsPrivatePath } = {}) {
+   let stat;
+-  try { stat = lstatSync(path); }
++  try { stat = lstat(path); }
+   catch (error) {
+     if (error?.code === "ENOENT") return null;
+     throw error;
+   }
++  const win32 = platform === "win32";
+   if (!stat.isFile() || stat.isSymbolicLink() || ![1, 2].includes(stat.nlink)
+-    || stat.size > MAX_MARKER_BYTES || (stat.mode & 0o077) !== 0) {
++    || stat.size > MAX_MARKER_BYTES || (!win32 && (stat.mode & 0o077) !== 0)
++    || (win32 && assess(path).status !== "secure")) {
+     throw new Error("INITIAL-ANSWERS-JOURNAL-UNSAFE");
+   }
+   const bytes = readFileSync(path);
+diff --git a/plugins/pipeline-core/lib/onboarding-initial-answers-transaction.test.mjs b/plugins/pipeline-core/lib/onboarding-initial-answers-transaction.test.mjs
+index 38e7ca6421f01161bda85d66fc3a361016570164..d2bc2426ce92cc5547d9d27e14481c9de764546e 100644
+--- a/plugins/pipeline-core/lib/onboarding-initial-answers-transaction.test.mjs
++++ b/plugins/pipeline-core/lib/onboarding-initial-answers-transaction.test.mjs
+@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import test from "node:test";
+ import { MACHINE_PLANE_SCHEMA, machinePlaneFilePath, writeMachinePlane } from "./machine-plane.mjs";
+-import { beginInitialAnswersJournal, completeInitialAnswersJournal, readInitialAnswersJournal } from "./onboarding-initial-answers-transaction.mjs";
++import { beginInitialAnswersJournal, completeInitialAnswersJournal, markerSnapshot, readInitialAnswersJournal, sameBytes } from "./onboarding-initial-answers-transaction.mjs";
+ 
+ const sha256 = (value) => createHash("sha256").update(value).digest("hex");
+ 
+@@ -177,9 +177,12 @@ test("a broken target alias and a changed file mode are not accepted as absent o
+   try {
+     beginInitialAnswersJournal(changedMode);
+     chmodSync(changedMode.targets[0].path, 0o600);
+-    assert.throws(() => completeInitialAnswersJournal({ ...changedMode,
+-      publish() { throw new Error("must not publish"); },
+-    }), /DRIFT/u);
++    // win32 reports no POSIX mode bits, so a chmod is unobservable there (the DACL carries privacy).
++    if (process.platform !== "win32") {
++      assert.throws(() => completeInitialAnswersJournal({ ...changedMode,
++        publish() { throw new Error("must not publish"); },
++      }), /DRIFT/u);
++    }
+   } finally { rmSync(changedMode.root, { recursive: true, force: true }); }
+ });
+ 
+@@ -225,6 +228,32 @@ test("a crash between exclusive marker link and temporary cleanup is recoverable
+   } finally { rmSync(input.root, { recursive: true, force: true }); }
+ });
+ 
++test("a marker whose host reports 0o666 is admitted on win32 only when its DACL is secure, and refused on linux", () => {
++  const input = fixture();
++  try {
++    writeFileSync(input.markerPath, "{}\n");
++    const real = lstatSync(input.markerPath);
++    const lstat = () => ({ isFile: () => true, isSymbolicLink: () => false, nlink: 1, size: real.size, mode: 0o100666, dev: real.dev, ino: real.ino });
++    const secure = () => ({ status: "secure" });
++    assert.notEqual(markerSnapshot(input.markerPath, { platform: "win32", lstat, assess: secure }), null);
++    assert.throws(() => markerSnapshot(input.markerPath, { platform: "win32", lstat, assess: () => ({ status: "insecure" }) }), /JOURNAL-UNSAFE/u);
++    assert.throws(() => markerSnapshot(input.markerPath, { platform: "linux", lstat, assess: secure }), /JOURNAL-UNSAFE/u);
++    const linked = () => ({ ...lstat(), nlink: 3 });
++    assert.throws(() => markerSnapshot(input.markerPath, { platform: "win32", lstat: linked, assess: secure }), /JOURNAL-UNSAFE/u);
++  } finally { rmSync(input.root, { recursive: true, force: true }); }
++});
++
++test("a win32 host's 0o666 target mode does not make an exact postimage drift, a linux mode change still does", () => {
++  const input = fixture();
++  try {
++    const bytes = Buffer.from("x\n");
++    const expected = { bytes, mode: 0o600 };
++    assert.equal(sameBytes({ bytes, mode: 0o666 }, expected, "win32"), true);
++    assert.equal(sameBytes({ bytes, mode: 0o666 }, expected, "linux"), false);
++    assert.equal(sameBytes({ bytes: Buffer.from("y\n"), mode: 0o666 }, expected, "win32"), false);
++  } finally { rmSync(input.root, { recursive: true, force: true }); }
++});
++
+ test("an orphaned partial temporary without a marker never blocks a new journal", () => {
+   const input = fixture();
+   try {

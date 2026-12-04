@@ -1,0 +1,377 @@
+diff --git a/plugins/pipeline-core/lib/governance-event-store-support-1.mjs b/plugins/pipeline-core/lib/governance-event-store-support-1.mjs
+index b30e651dd2523465999c9719a5724a620f0330cd..b71937e801f6627ea34f9a5ef7c73ca03865053d 100644
+--- a/plugins/pipeline-core/lib/governance-event-store-support-1.mjs
++++ b/plugins/pipeline-core/lib/governance-event-store-support-1.mjs
+@@ -14,6 +14,7 @@ import { GOVERNANCE_ACTION_EVENT_SCHEMA, validateGovernanceActionEvent } from ".
+ import { EVENT_CLASSES, representedEventClasses, validateAgentDecisionEvent } from "./agent-decision-journal.mjs";
+ import { assessWindowsPrivatePath, hardenWindowsPrivateDirectory } from "./windows-private-state.mjs";
+ import { ensureAgentPipelineRoot, ensureHardenedPrivateDirectory } from "./hardened-private-directory.mjs";
++import { relativeUnderRoot } from "./path-spelling.mjs";
+ 
+ const REGISTRY_SCHEMA = "pipeline.governance-stream-registry.v1";
+ 
+@@ -190,10 +191,45 @@ export async function assertPhysicalRoot(repositoryRoot) {
+   return { root, fingerprint, acceptedFingerprints: new Set([fingerprint, ...legacyAliases]) };
+ }
+ 
+-function assertAbsoluteOutsideRepository(repositoryRoot, storeRoot) {
++/**
++ * Is `target` the root `root` or below it? Both are judged in their native form: win32 folds case and accepts either
++ * separator (`path.win32.relative` does both), and a spelling on another drive is outside. `relativeUnderRoot` adds the
++ * darwin measured case-insensitive volume rule. Pure: no file system access (C76 CI-G8; `platform` is a test seam).
++ */
++export function isPathInsideRoot(root, target, platform = process.platform) {
++  const api = platform === "win32" ? path.win32 : path.posix;
++  const relation = api.relative(root, target);
++  if (relation === "" || (relation !== ".." && !relation.startsWith(`..${api.sep}`) && !api.isAbsolute(relation))) return true;
++  return relativeUnderRoot(target, root, { platform }) !== null;
++}
++
++/**
++ * The physical (`realpath`, which resolves symbolic links, 8.3 short names and the stored case) form of the nearest
++ * existing ancestor of `target`, followed by the segments that do not exist yet. A dangling link stops at its parent, which
++ * is harmless here: `assertRestrictedRoot` refuses every symbolic link in the path before it creates anything.
++ */
++async function canonicalFuturePath(target) {
++  const missing = [];
++  let current = target;
++  for (;;) {
++    try {
++      return path.join(await realpath(current), ...missing);
++    } catch (error) {
++      if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") throw error;
++      const parent = path.dirname(current);
++      if (parent === current) throw error;
++      missing.unshift(path.basename(current));
++      current = parent;
++    }
++  }
++}
++
++async function assertAbsoluteOutsideRepository(repositoryRoot, storeRoot) {
+   if (typeof storeRoot !== "string" || !path.isAbsolute(storeRoot)) fail("GES-RESTRICTED-ROOT", "Restricted storage must use an absolute machine-local path.");
+   const target = path.resolve(storeRoot);
+-  if (target === repositoryRoot || target.startsWith(`${repositoryRoot}${path.sep}`)) fail("GES-RESTRICTED-IN-REPOSITORY", "Restricted storage must be outside the repository and Git history.");
++  // Canonical forms on both sides: a case-different or 8.3 spelling on win32, or a link into the repository, names the repository too.
++  // The typed (lexical) spelling is judged too, so the refusal is never narrower than it was.
++  if (isPathInsideRoot(path.resolve(repositoryRoot), target) || isPathInsideRoot(await canonicalFuturePath(repositoryRoot), await canonicalFuturePath(target))) fail("GES-RESTRICTED-IN-REPOSITORY", "Restricted storage must be outside the repository and Git history.");
+   return target;
+ }
+ 
+@@ -220,7 +256,10 @@ export async function assertNoSymlinkAncestry(target) {
+  * pattern, so this win32-only branch is unit-testable on any host.
+  */
+ export async function assertRestrictedRoot(repositoryRoot, storeRoot, { create = false } = {}, io = {}) {
+-  const target = assertAbsoluteOutsideRepository(repositoryRoot, storeRoot);
++  const target = await assertAbsoluteOutsideRepository(repositoryRoot, storeRoot);
++  // Refuse first, create after: a symbolic link anywhere in the path is refused BEFORE `mkdir` could create the directory
++  // through it (a link into the repository used to leave a directory inside the repository before the refusal).
++  await assertNoSymlinkAncestry(target);
+   let created = false;
+   if (create) {
+     const made = await mkdir(target, { recursive: true, mode: 0o700 });
+diff --git a/plugins/pipeline-core/lib/governance-event-store.test.mjs b/plugins/pipeline-core/lib/governance-event-store.test.mjs
+index c06f24ecd1e667a59a49b6208fa000b9dc35921a..22df37f81cd31ed9e7be19608c5ef58eac10266b 100644
+--- a/plugins/pipeline-core/lib/governance-event-store.test.mjs
++++ b/plugins/pipeline-core/lib/governance-event-store.test.mjs
+@@ -3,7 +3,7 @@
+ /** Stateful PHX-1 tests for portable governance event storage. */
+ import assert from "node:assert/strict";
+ import { execFileSync } from "node:child_process";
+-import { chmod, mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
++import { chmod, mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+ import * as existingIdentityFs from "node:fs";
+ import { randomBytes as existingIdentityRandomBytes } from "node:crypto";
+ import { join as existingIdentityJoin } from "node:path";
+@@ -13,6 +13,7 @@ import test from "node:test";
+ import { canonicalSha256, canonicalizeJson, sealGovernanceEvent } from "./governance-event.mjs";
+ import { buildGovernanceActionEvent } from "./governance-action-events.mjs";
+ import { derivePoGateRepositoryFingerprint } from "./po-gate-authority.mjs";
++import { ensureAgentPipelineRoot, ensureHardenedPrivateDirectory } from "./hardened-private-directory.mjs";
+ import { discoverRepository } from "./worktree-lifecycle.mjs";
+ import { createHash, generateKeyPairSync, sign } from "node:crypto";
+ import { CRITICAL_ACTION_KINDS, createCriticalActionApprovalRequest } from "./critical-action-approval-request.mjs";
+@@ -91,7 +92,7 @@ async function seedRepositoryBinding(root, repositoryFingerprint, legacyAliases
+ }
+ 
+ async function fixtureRoot() {
+-  const root = await mkdtemp(path.join(os.tmpdir(), "governance-event-store-"));
++  const root = await mkdtemp(path.join(physicalTmpdir(), "governance-event-store-"));
+   execFileSync("git", ["init", "-q", root]);
+   const repository = discoverRepository(root);
+   fingerprint = derivePoGateRepositoryFingerprint({ gitCommonDir: repository.commonDir, primaryRoot: repository.primaryRoot });
+@@ -185,6 +186,11 @@ async function append(root, event = intent()) {
+ 
+ async function cleanup(root) { await rm(root, { recursive: true, force: true }); }
+ 
++// C76 CI-G1: the store refuses every symbolic link in the path of a repository or a restricted root, and macOS reports its
++// temp directory through one (`/var` -> `/private/var`); a Windows runner reports an 8.3 short spelling. Every fixture
++// therefore starts from the PHYSICAL temp directory, the spelling the store itself compares against.
++function physicalTmpdir() { return existingIdentityFs.realpathSync.native(os.tmpdir()); }
++
+ // WIN-GES-T3: host-class probes. Whether a case can run on this host is decided by ATTEMPTING the operation
+ // here, never by a platform check. Same form as scripts/pipeline-start-preflight.test.mjs (SYMLINK-EPERM):
+ // only the privilege error skips, any other error is rethrown. A caller must `return` after a false result,
+@@ -208,7 +214,7 @@ const POSIX_MODE_HONOURED_SKIP_REASON = "POSIX-MODE-HONOURED: this host honours
+ let posixModeBitsHonouredProbe;
+ function hostHonoursPosixModeBits() {
+   posixModeBitsHonouredProbe ??= (async () => {
+-    const directory = await mkdtemp(path.join(os.tmpdir(), "governance-mode-probe-"));
++    const directory = await mkdtemp(path.join(physicalTmpdir(), "governance-mode-probe-"));
+     try {
+       const probe = path.join(directory, "probe");
+       await writeFile(probe, "probe");
+@@ -458,7 +464,7 @@ test("portable admission requires the exact effective policy and closed safe pay
+  * shared `fingerprint`/`capturePolicyDigest` module state so `intent()`
+  * still binds correctly with no further overrides. */
+ async function mandatoryFixtureRoot(mandatoryEventClasses) {
+-  const root = await mkdtemp(path.join(os.tmpdir(), "governance-event-store-mandatory-"));
++  const root = await mkdtemp(path.join(physicalTmpdir(), "governance-event-store-mandatory-"));
+   execFileSync("git", ["init", "-q", root]);
+   const repository = discoverRepository(root);
+   fingerprint = derivePoGateRepositoryFingerprint({ gitCommonDir: repository.commonDir, primaryRoot: repository.primaryRoot });
+@@ -850,7 +856,7 @@ test("ADR-0072 / K-AC-05 Finding 3 the read path re-checks a recorded dispositio
+ 
+ test("ADR-0072 / K-AC-05 Finding 4 a symlinked ancestor on the disposition path is refused on the read side too", async (t) => {
+   const { root } = await forkedLifecycleFixture(); t.after(() => cleanup(root));
+-  const outside = await mkdtemp(path.join(os.tmpdir(), "governance-fork-disposition-outside-")); t.after(() => cleanup(outside));
++  const outside = await mkdtemp(path.join(physicalTmpdir(), "governance-fork-disposition-outside-")); t.after(() => cleanup(outside));
+   await mkdir(path.join(outside, "lifecycle"), { recursive: true });
+   await writeFile(path.join(outside, "lifecycle/2.json"), "{}\n");
+   if (!await symlinkOrSkip(t, outside, path.join(root, "governance/events/fork-disposition"))) return;
+@@ -951,7 +957,7 @@ test("symlink, cross-repository, and writer-owned intent fields are rejected", a
+ const PLACEHOLDER_REPOSITORY_FINGERPRINT = "0".repeat(64);
+ 
+ async function placeholderRegistryFixtureRoot() {
+-  const root = await mkdtemp(path.join(os.tmpdir(), "governance-event-store-placeholder-registry-"));
++  const root = await mkdtemp(path.join(physicalTmpdir(), "governance-event-store-placeholder-registry-"));
+   execFileSync("git", ["init", "-q", root]);
+   const repository = discoverRepository(root);
+   fingerprint = derivePoGateRepositoryFingerprint({ gitCommonDir: repository.commonDir, primaryRoot: repository.primaryRoot });
+@@ -1002,7 +1008,7 @@ test("NVA-REPOID-1: a fingerprint present at first use is adopted as a legacy al
+   // Root B: a fresh checkout that already carries this repository's own
+   // committed event (as git would check it out) but has never been locally
+   // bound yet -- built WITHOUT seedRepositoryBinding.
+-  const rootB = await mkdtemp(path.join(os.tmpdir(), "governance-event-store-legacy-"));
++  const rootB = await mkdtemp(path.join(physicalTmpdir(), "governance-event-store-legacy-"));
+   execFileSync("git", ["init", "-q", rootB]);
+   const capturePolicyB = capturePolicyFixture();
+   await mkdir(path.join(rootB, "governance/events"), { recursive: true });
+@@ -1047,7 +1053,7 @@ test("NVA-REPOID-1: a fingerprint present at first use is adopted as a legacy al
+ });
+ 
+ test("NVA-REPOID-1: the same repository resolves to one identity across two different absolute access paths", async (t) => {
+-  const root = await mkdtemp(path.join(os.tmpdir(), "governance-event-store-path-"));
++  const root = await mkdtemp(path.join(physicalTmpdir(), "governance-event-store-path-"));
+   execFileSync("git", ["init", "-q", root]);
+   const capturePolicy = capturePolicyFixture(); capturePolicyDigest = canonicalSha256(capturePolicy);
+   await mkdir(path.join(root, "governance/events"), { recursive: true });
+@@ -1139,7 +1145,7 @@ test("restricted storage stays outside the repository, is owner-only encrypted,
+   // WIN-GES-T3 fixture fix: production only HARDENS a restricted root it creates (create: true) and only ASSESSES a
+   // pre-existing one, so a bare mkdtemp root fails the win32 DACL assessment before the case asserts anything. Create
+   // the root through that same production route; on a POSIX host this is a plain 0o700 mkdir.
+-  const restrictedParent = await mkdtemp(path.join(os.tmpdir(), "governance-restricted-")); t.after(() => cleanup(restrictedParent));
++  const restrictedParent = await mkdtemp(path.join(physicalTmpdir(), "governance-restricted-")); t.after(() => cleanup(restrictedParent));
+   const restrictedRoot = path.join(restrictedParent, "restricted");
+   await assertRestrictedRoot(root, restrictedRoot, { create: true });
+   const key = Buffer.alloc(32, 7);
+@@ -1195,6 +1201,71 @@ test("restricted storage stays outside the repository, is owner-only encrypted,
+   await assert.rejects(() => putRestrictedGovernanceEvent({ repositoryRoot: root, storeRoot: path.join(root, "restricted"), repositoryFingerprint: fingerprint, authorization: putAuthorization, key, keyGeneration: "key-1", expiresAtEpochMs: Date.now() + 60_000, event: restricted }), (error) => error.code === "GES-RESTRICTED-IN-REPOSITORY");
+ });
+ 
++// C76 CI-G8: "restricted storage must be outside the repository" is judged on CANONICAL forms (the physical spelling of the
++// nearest existing ancestor plus the remaining segments), and every refusal precedes every creation.
++async function physicalGitRepository(parent, name = "repo") {
++  const repository = path.join(parent, name);
++  await mkdir(repository);
++  execFileSync("git", ["init", "-q", repository]);
++  return realpath(repository);
++}
++
++test("C76 CI-G8: a symlink alias into the repository is refused as in-repository and creates nothing inside it", async (t) => {
++  const parent = await mkdtemp(path.join(physicalTmpdir(), "governance-restricted-alias-")); t.after(() => cleanup(parent));
++  const root = await physicalGitRepository(parent);
++  const alias = path.join(parent, "alias");
++  if (!await symlinkOrSkip(t, root, alias, "dir")) return;
++  await assert.rejects(() => assertRestrictedRoot(root, path.join(alias, "restricted"), { create: true }), (error) => error.code === "GES-RESTRICTED-IN-REPOSITORY");
++  await assert.rejects(() => stat(path.join(root, "restricted")), { code: "ENOENT" }, "the refusal must come before the directory is created inside the repository");
++  await assert.rejects(() => assertRestrictedRoot(root, alias), (error) => error.code === "GES-RESTRICTED-IN-REPOSITORY", "the alias of the repository root itself is the repository");
++});
++
++test("C76 CI-G8: a store root spelled through a symlinked ancestor of the repository is refused as in-repository", async (t) => {
++  const parent = await mkdtemp(path.join(physicalTmpdir(), "governance-restricted-ancestor-")); t.after(() => cleanup(parent));
++  const root = await physicalGitRepository(parent);
++  const link = path.join(await mkdtemp(path.join(physicalTmpdir(), "governance-restricted-ancestor-link-")), "link"); t.after(() => cleanup(path.dirname(link)));
++  if (!await symlinkOrSkip(t, parent, link, "dir")) return;
++  const spelled = path.join(link, "repo", "restricted");
++  await assert.rejects(() => assertRestrictedRoot(root, spelled, { create: true }), (error) => error.code === "GES-RESTRICTED-IN-REPOSITORY");
++  await assert.rejects(() => stat(path.join(root, "restricted")), { code: "ENOENT" }, "the refusal must come before the directory is created inside the repository");
++  await assert.rejects(() => assertRestrictedRoot(root, spelled), (error) => error.code === "GES-RESTRICTED-IN-REPOSITORY");
++});
++
++test("C76 CI-G8: a store root that is a symlink outside the repository is still refused, and nothing is created through it", async (t) => {
++  const parent = await mkdtemp(path.join(physicalTmpdir(), "governance-restricted-outside-link-")); t.after(() => cleanup(parent));
++  const root = await physicalGitRepository(parent);
++  const elsewhere = await mkdtemp(path.join(physicalTmpdir(), "governance-restricted-elsewhere-")); t.after(() => cleanup(elsewhere));
++  const alias = path.join(parent, "alias");
++  if (!await symlinkOrSkip(t, elsewhere, alias, "dir")) return;
++  await assert.rejects(() => assertRestrictedRoot(root, path.join(alias, "restricted"), { create: true }), (error) => error.code === "GES-SYMLINK");
++  await assert.rejects(() => stat(path.join(elsewhere, "restricted")), { code: "ENOENT" }, "a symlinked store root is refused before anything is created through it");
++});
++
++test("C76 CI-G8: a dangling link that points into the repository is refused and nothing is created behind it", async (t) => {
++  const parent = await mkdtemp(path.join(physicalTmpdir(), "governance-restricted-dangling-")); t.after(() => cleanup(parent));
++  const root = await physicalGitRepository(parent);
++  const alias = path.join(parent, "alias");
++  if (!await symlinkOrSkip(t, path.join(root, "not-yet"), alias, "dir")) return;
++  await assert.rejects(() => assertRestrictedRoot(root, path.join(alias, "restricted"), { create: true }), (error) => error.code === "GES-SYMLINK" || error.code === "GES-RESTRICTED-IN-REPOSITORY");
++  await assert.rejects(() => stat(path.join(root, "not-yet")), { code: "ENOENT" }, "nothing is created behind a dangling link");
++});
++
++test("C76 CI-G8: the containment comparison folds case and separators on win32 and never lets a sibling prefix pass", async () => {
++  const { isPathInsideRoot } = await import("./governance-event-store-support-1.mjs");
++  assert.equal(typeof isPathInsideRoot, "function");
++  // The Windows halves cannot run on a POSIX host: the comparison is the pure function below, fed win32 spellings.
++  assert.equal(isPathInsideRoot("C:\\Work\\Repo", "c:\\work\\repo\\Restricted", "win32"), true, "a case-different spelling is the same repository");
++  assert.equal(isPathInsideRoot("C:\\Work\\Repo", "C:/Work/Repo/restricted", "win32"), true, "a forward-slash spelling is the same repository");
++  assert.equal(isPathInsideRoot("C:\\Work\\Repo", "c:\\WORK\\REPO", "win32"), true, "the root itself in another case");
++  assert.equal(isPathInsideRoot("C:\\Work\\Repo", "C:\\Work\\Repo2\\restricted", "win32"), false, "a sibling that shares the prefix is outside");
++  assert.equal(isPathInsideRoot("C:\\Work\\Repo", "D:\\Work\\Repo\\restricted", "win32"), false, "another drive is outside");
++  assert.equal(isPathInsideRoot("C:\\Work\\Repo", "C:\\Work\\Store", "win32"), false);
++  assert.equal(isPathInsideRoot("/work/repo", "/work/repo/restricted", "linux"), true);
++  assert.equal(isPathInsideRoot("/work/repo", "/work/Repo/restricted", "linux"), false, "POSIX paths stay case-sensitive");
++  assert.equal(isPathInsideRoot("/work/repo", "/work/repo2/restricted", "linux"), false);
++  assert.equal(isPathInsideRoot("/work/repo", "/work/repo", "linux"), true);
++});
++
+ test("K-AC-10 multi-stream query preserves each stream's own origin, authority class, integrity, and assurance unflattened", async (t) => {
+   const root = await fixtureRoot(); t.after(() => cleanup(root));
+   const lifecycleAppended = await append(root);
+@@ -1240,7 +1311,7 @@ function secureWindowsIo(overrides = {}) {
+ 
+ test("PHX-WP-HAC11-WINACL: a newly-created restricted root on simulated win32 is hardened, never merely assessed", async (t) => {
+   const root = await fixtureRoot(); t.after(() => cleanup(root));
+-  const restrictedRoot = path.join(await mkdtemp(path.join(os.tmpdir(), "governance-restricted-winacl-")), "restricted");
++  const restrictedRoot = path.join(await mkdtemp(path.join(physicalTmpdir(), "governance-restricted-winacl-")), "restricted");
+   t.after(() => cleanup(path.dirname(restrictedRoot)));
+   let hardenCalledWith = null;
+   let assessCalled = false;
+@@ -1256,7 +1327,7 @@ test("PHX-WP-HAC11-WINACL: a newly-created restricted root on simulated win32 is
+ 
+ test("PHX-WP-HAC11-WINACL: a pre-existing restricted root on simulated win32 is only assessed, never hardened", async (t) => {
+   const root = await fixtureRoot(); t.after(() => cleanup(root));
+-  const restrictedRoot = await mkdtemp(path.join(os.tmpdir(), "governance-restricted-winacl-existing-")); t.after(() => cleanup(restrictedRoot));
++  const restrictedRoot = await mkdtemp(path.join(physicalTmpdir(), "governance-restricted-winacl-existing-")); t.after(() => cleanup(restrictedRoot));
+   let hardenCalled = false;
+   let assessCalledWith = null;
+   const io = secureWindowsIo({
+@@ -1271,7 +1342,7 @@ test("PHX-WP-HAC11-WINACL: a pre-existing restricted root on simulated win32 is
+ 
+ test("WIN-GES-D3: create:true on an existing, secure restricted root on simulated win32 assesses and skips re-hardening", async (t) => {
+   const root = await fixtureRoot(); t.after(() => cleanup(root));
+-  const restrictedRoot = await mkdtemp(path.join(os.tmpdir(), "governance-restricted-winacl-existing-secure-")); t.after(() => cleanup(restrictedRoot));
++  const restrictedRoot = await mkdtemp(path.join(physicalTmpdir(), "governance-restricted-winacl-existing-secure-")); t.after(() => cleanup(restrictedRoot));
+   let hardenCalled = false;
+   let assessCalledWith = null;
+   const io = secureWindowsIo({
+@@ -1286,7 +1357,7 @@ test("WIN-GES-D3: create:true on an existing, secure restricted root on simulate
+ 
+ test("WIN-GES-D3: create:true on an existing, insecure restricted root on simulated win32 assesses and repairs via harden", async (t) => {
+   const root = await fixtureRoot(); t.after(() => cleanup(root));
+-  const restrictedRoot = await mkdtemp(path.join(os.tmpdir(), "governance-restricted-winacl-existing-insecure-")); t.after(() => cleanup(restrictedRoot));
++  const restrictedRoot = await mkdtemp(path.join(physicalTmpdir(), "governance-restricted-winacl-existing-insecure-")); t.after(() => cleanup(restrictedRoot));
+   const calls = [];
+   const io = secureWindowsIo({
+     assess: (target) => { calls.push(["assess", target]); return { status: "insecure" }; },
+@@ -1299,7 +1370,7 @@ test("WIN-GES-D3: create:true on an existing, insecure restricted root on simula
+ 
+ test("PHX-WP-HAC11-WINACL: a non-secure simulated win32 DACL assessment fails closed", async (t) => {
+   const root = await fixtureRoot(); t.after(() => cleanup(root));
+-  const restrictedRoot = await mkdtemp(path.join(os.tmpdir(), "governance-restricted-winacl-insecure-")); t.after(() => cleanup(restrictedRoot));
++  const restrictedRoot = await mkdtemp(path.join(physicalTmpdir(), "governance-restricted-winacl-insecure-")); t.after(() => cleanup(restrictedRoot));
+   await assert.rejects(
+     () => assertRestrictedRoot(root, restrictedRoot, { create: false }, secureWindowsIo({ assess: () => ({ status: "insecure" }) })),
+     (error) => error instanceof GovernanceEventStoreError && error.code === "GES-RESTRICTED-WINDOWS-ASSURANCE",
+@@ -1308,7 +1379,7 @@ test("PHX-WP-HAC11-WINACL: a non-secure simulated win32 DACL assessment fails cl
+     () => assertRestrictedRoot(root, restrictedRoot, { create: false }, secureWindowsIo({ assess: () => ({ status: "unavailable" }) })),
+     (error) => error instanceof GovernanceEventStoreError && error.code === "GES-RESTRICTED-WINDOWS-ASSURANCE",
+   );
+-  const createRestrictedRoot = path.join(await mkdtemp(path.join(os.tmpdir(), "governance-restricted-winacl-insecure-create-")), "restricted");
++  const createRestrictedRoot = path.join(await mkdtemp(path.join(physicalTmpdir(), "governance-restricted-winacl-insecure-create-")), "restricted");
+   t.after(() => cleanup(path.dirname(createRestrictedRoot)));
+   await assert.rejects(
+     () => assertRestrictedRoot(root, createRestrictedRoot, { create: true }, secureWindowsIo({ harden: () => ({ status: "insecure" }) })),
+@@ -1320,7 +1391,7 @@ test("PHX-WP-HAC11-WINACL: non-win32 behavior is unaffected by the injectable io
+   // WIN-GES-T3: the injected platform is "linux" but the real stat mode of this host applies.
+   if (!await hostHonoursPosixModeBits()) { t.skip(POSIX_MODE_UNHONOURED_SKIP_REASON); return; }
+   const root = await fixtureRoot(); t.after(() => cleanup(root));
+-  const restrictedRoot = await mkdtemp(path.join(os.tmpdir(), "governance-restricted-winacl-posix-")); t.after(() => cleanup(restrictedRoot));
++  const restrictedRoot = await mkdtemp(path.join(physicalTmpdir(), "governance-restricted-winacl-posix-")); t.after(() => cleanup(restrictedRoot));
+   let assessCalled = false;
+   let hardenCalled = false;
+   const resolved = await assertRestrictedRoot(root, restrictedRoot, { create: false }, {
+@@ -1343,7 +1414,7 @@ test("PHX-WP-HAC11-WINACL: non-win32 behavior is unaffected by the injectable io
+ // platform.
+ test("PHX-WP-HAC11-WINACL-FIX2: simulated win32 ignores a real nonzero-group/other POSIX mode and relies solely on the DACL-assurance branch", async (t) => {
+   const root = await fixtureRoot(); t.after(() => cleanup(root));
+-  const restrictedRoot = await mkdtemp(path.join(os.tmpdir(), "governance-restricted-winacl-posixmode-"));
++  const restrictedRoot = await mkdtemp(path.join(physicalTmpdir(), "governance-restricted-winacl-posixmode-"));
+   t.after(() => cleanup(restrictedRoot));
+   // Real POSIX mode with nonzero group bits, deliberately irrelevant on win32:
+   // this is what forces execution through the mode-bit check at line 130.
+@@ -1364,9 +1435,9 @@ const EXISTING_IDENTITY_BINDING_SCHEMA = 'pipeline.governance-event-repository-b
+ // `harden:false` keeps the default-inherited DACL of os.tmpdir(), this host's own example of a binding that is not private.
+ // The two fixture preconditions make a red classify itself: a failed precondition means the hardener cannot produce the
+ // fixture here; a refusal that follows a passing precondition is a product finding, not a fixture fault.
+-const { hardenWindowsPrivateDirectory: hardenBindingDirectory, assessWindowsPrivatePath: assessBinding } = await import('./windows-private-state.mjs');
++const { assessWindowsPrivatePath: assessBinding } = await import('./windows-private-state.mjs');
+ function existingIdentityFixture(t,{harden=true}={}) {
+-  const root = existingIdentityFs.mkdtempSync(existingIdentityJoin(os.tmpdir(),'existing-identity-fixture-'));
++  const root = existingIdentityFs.mkdtempSync(existingIdentityJoin(physicalTmpdir(),'existing-identity-fixture-'));
+   t.after(()=>existingIdentityFs.rmSync(root,{recursive:true,force:true}));
+   execFileSync('git',['init','-q',root]);
+   const directory = existingIdentityJoin(root,'.git','agent-pipeline','governance-events');
+@@ -1378,8 +1449,12 @@ function existingIdentityFixture(t,{harden=true}={}) {
+   const prepare = () => {
+     if (prepared || !hardenOnWin32) return;
+     prepared = true;
+-    existingIdentityFs.mkdirSync(directory,{recursive:true});
+-    assert.equal(hardenBindingDirectory(directory).status,'secure','fixture precondition: the module family hardener could not harden the binding directory on this host');
++    // C76 CI-G7: create the chain the way production does (the `.git/agent-pipeline` root through its one hardened entry
++    // point, then the binding directory beneath it); a recursive mkdir plus a leaf-only harden left the root with the
++    // inherited DACL, which the module family's own assessment of the binding then refused on win32.
++    const { path: privateRoot } = ensureAgentPipelineRoot(existingIdentityJoin(root,'.git'));
++    ensureHardenedPrivateDirectory(privateRoot,directory);
++    assert.equal(assessBinding(directory).status,'secure','fixture precondition: the module family hardener could not harden the binding directory on this host');
+   };
+   const seed = input => {
+     prepare();
+@@ -1397,6 +1472,8 @@ const existingIdentityUnavailable = error => error.code === 'GES-EXISTING-REPOSI
+ test('existing repository identity: missing identity refuses without creating namespace or binding',async t=>{
+   const f=existingIdentityFixture(t); await assert.rejects(observeExistingIdentity({repositoryRoot:f.root}),existingIdentityUnavailable);
+   assert.equal(existingIdentityFs.existsSync(existingIdentityJoin(f.root,'.git','agent-pipeline')),false);
++  // C76 CI-G1 control: the same fixture root accepts a seeded binding, so the refusal above came from the missing identity and not from the root's own spelling.
++  f.seed();await existingIdentityAccepted(f,'control: with the binding seeded the same root is accepted');
+ });
+ test('existing repository identity: legacy identity refuses without migration or changed bytes',async t=>{
+   const f=existingIdentityFixture(t);f.seed();await existingIdentityAccepted(f,'control: the hardened v2 binding is accepted before the one mutation');
+@@ -1439,6 +1516,7 @@ test('existing repository identity: writable binding refuses',async t=>{
+ });
+ test('existing repository identity: file/root symlink aliases refuse',async t=>{
+   const f=existingIdentityFixture(t);f.seed();const alias=f.root+'-alias';
++  await existingIdentityAccepted(f,'control: the physical root is accepted before either alias is tried, so the refusals below come from the aliases');
+   if(!await symlinkOrSkip(t,f.root,alias))return;t.after(()=>existingIdentityFs.rmSync(alias,{force:true}));
+   await assert.rejects(observeExistingIdentity({repositoryRoot:alias}),existingIdentityUnavailable);
+   existingIdentityFs.chmodSync(f.path,0o600);const renamed=f.path+'.original';existingIdentityFs.writeFileSync(renamed,existingIdentityFs.readFileSync(f.path),{mode:0o600});existingIdentityFs.rmSync(f.path);
+@@ -1454,9 +1532,8 @@ test('existing repository identity: file/root symlink aliases refuse',async t=>{
+ test('WIN-GES-T3 pin: on a host without POSIX mode bits a correctly hardened existing-v2 binding is accepted',async t=>{
+   if(await hostHonoursPosixModeBits()){t.skip(POSIX_MODE_HONOURED_SKIP_REASON);return;}
+   const f=existingIdentityFixture(t);
+-  existingIdentityFs.mkdirSync(f.directory,{recursive:true});
+-  const{hardenWindowsPrivateDirectory}=await import('./windows-private-state.mjs');
+-  assert.equal(hardenWindowsPrivateDirectory(f.directory).status,'secure','pin precondition: the binding directory could not be hardened on this host');
++  f.prepare();
++  assert.equal(assessBinding(f.directory).status,'secure','pin precondition: the binding directory could not be hardened on this host');
+   const bound=await mintExistingIdentity({repositoryRoot:f.root});
+   assert.equal(await observeExistingIdentity({repositoryRoot:f.root}),bound,'a hardened sanctioned v2 binding must be accepted where POSIX mode bits do not exist');
+ });

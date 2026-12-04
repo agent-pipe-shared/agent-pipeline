@@ -1,0 +1,122 @@
+diff --git a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+index 15da14d18d0a309121e6fe015da8b5a6b7243a8a..89dd9dcf8ee6f03eff0e5cf87e0bfb90545fb242 100644
+--- a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+@@ -21,6 +21,7 @@ import {
+ } from "node:fs";
+ import { homedir, tmpdir as osTmpdir } from "node:os";
+ import { delimiter, dirname, join, relative, resolve } from "node:path";
++import { fixtureTmpBase } from "../lib/win32-fixture-base-test-support.mjs";
+ import { fileURLToPath } from "node:url";
+ import test from "node:test";
+ 
+@@ -267,14 +268,10 @@ const FILE_LINK_HOST_LIMIT = (() => {
+ // pipeline.windows-os-temp-root-dacl-fails-private-state-assurance-for-test-fixtures). Fixtures
+ // there cannot exercise the cases they were written for, so on win32 the fixture temp root moves to the
+ // repository's own ignored scratch directory; elsewhere this is exactly os.tmpdir().
++// The canonical comparison (the 8.3 short TEMP spelling against the long LOCALAPPDATA one) lives in the shared
++// test-support module, which passive-read-policy.test.mjs uses too.
+ function tmpdir() {
+-  const base = osTmpdir();
+-  const localAppData = process.platform === "win32" ? (process.env.LOCALAPPDATA ?? "") : "";
+-  if (localAppData === "" || !resolve(base).toLowerCase().startsWith(resolve(localAppData).toLowerCase())) return base;
+-  // A sibling of the checkout: exactly as private as the checkout's own ancestors, which the guard already has to accept.
+-  const root = join(dirname(resolve(SCRATCH_ROOT, "..")), ".pipeline-fixture-tmp");
+-  mkdirSync(root, { recursive: true });
+-  return root;
++  return fixtureTmpBase();
+ }
+ // D151: the original outside-root fixtures use the run's unique public temp
+ // child, never the private authority HOME or an existing /var/tmp directory.
+diff --git a/plugins/pipeline-core/lib/passive-read-policy.test.mjs b/plugins/pipeline-core/lib/passive-read-policy.test.mjs
+index c5a8ee689d37b8168682e5815a7a82716a5f3024..771f9035c165b34be6605104f26e180b9b62b467 100644
+--- a/plugins/pipeline-core/lib/passive-read-policy.test.mjs
++++ b/plugins/pipeline-core/lib/passive-read-policy.test.mjs
+@@ -2,11 +2,29 @@
+ import assert from "node:assert/strict";
+ import { spawnSync } from "node:child_process";
+ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+-import { tmpdir } from "node:os";
+ import { dirname, join } from "node:path";
+ import test from "node:test";
+ import * as policyModule from "./passive-read-policy.mjs";
+ import { isAllowedPassiveReadTarget } from "./passive-read-policy.mjs";
++import { fixtureTmpBase as tmpdir } from "./win32-fixture-base-test-support.mjs";
++
++// The recursive tree screens refuse anything inside %LOCALAPPDATA% on win32, and the OS temp root lives there:
++// the win32 fixture base is a sibling of the checkout (win32-fixture-base-test-support.mjs); elsewhere it is os.tmpdir().
++test("the win32 fixture base compares canonically, so the 8.3 short TEMP spelling is relocated", () => {
++  const canon = (path) => path.replace("RUNNER~1", "runneradmin");
++  const made = [];
++  const options = { platform: "win32", repoRoot: "/a/checkout", realpath: canon, mkdir: (dir) => made.push(dir) };
++  const moved = tmpdir({ ...options, tmp: "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp", localAppData: "C:\\Users\\runneradmin\\AppData\\Local" });
++  assert.notEqual(moved, "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp", "short TEMP inside long LOCALAPPDATA must move");
++  assert.equal(made.length, 1);
++  assert.ok(!/scratch/i.test(moved), "never the gitignored repo scratch/");
++  const outside = tmpdir({ ...options, tmp: "D:\\Temp", localAppData: "C:\\Users\\runneradmin\\AppData\\Local" });
++  assert.equal(outside, "D:\\Temp", "a temp root outside LOCALAPPDATA stays");
++});
++
++test("the fixture base is os.tmpdir() off win32", () => {
++  assert.equal(tmpdir({ platform: "linux", tmp: "/tmp/x", localAppData: "/tmp" }), "/tmp/x");
++});
+ 
+ test("recursive additional roots are exact physical boundaries and retain project key authority", (t) => {
+   // An additional root must be its own physical path (passive-read-policy.mjs, "exact physical boundaries"); the OS
+@@ -83,7 +101,7 @@ test("recursive additional roots are exact physical boundaries and retain projec
+ });
+ 
+ test("mixed exact-file and directory roots keep the transcript exact and memory recursively bounded", (t) => {
+-  const fixture = realpathSync(mkdtempSync(join("/var/tmp", "passive-root-interop-")));
++  const fixture = realpathSync(mkdtempSync(join(process.platform === "win32" ? tmpdir() : "/var/tmp", "passive-root-interop-")));
+   t.after(() => rmSync(fixture, { recursive: true, force: true }));
+   const root = join(fixture, "repo"), home = join(fixture, "home");
+   const session = join(fixture, "session"), memory = join(session, "memory");
+diff --git a/plugins/pipeline-core/lib/win32-fixture-base-test-support.mjs b/plugins/pipeline-core/lib/win32-fixture-base-test-support.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..3be5521dfbd4ea7708873882eb28485f74d0df01
+--- /dev/null
++++ b/plugins/pipeline-core/lib/win32-fixture-base-test-support.mjs
+@@ -0,0 +1,42 @@
++// Test-support only (not a product module): the directory test fixtures are created under.
++// On native Windows the OS temp root sits under %LOCALAPPDATA%, which the recursive tree screens of
++// passive-read-policy.mjs refuse by design, so fixtures there cannot exercise the cases they were
++// written for. On win32 the base moves to a sibling of the checkout; everywhere else it is exactly
++// os.tmpdir(). The comparison is canonical: the 8.3 short spelling of TEMP (RUNNER~1) and the long
++// spelling of LOCALAPPDATA (runneradmin) name the same directory and must compare equal.
++import { mkdirSync, realpathSync } from "node:fs";
++import { tmpdir as osTmpdir } from "node:os";
++import { dirname, join, resolve } from "node:path";
++import { fileURLToPath } from "node:url";
++
++const REPO_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
++
++function canonical(path, realpath) {
++  try { return realpath(path); } catch { return resolve(path); }
++}
++
++function sameOrInside(child, parent, platform) {
++  const fold = (value) => (platform === "win32" ? value.toLowerCase() : value);
++  const c = fold(child);
++  const p = fold(parent);
++  const trimmed = p.replace(/[\\/]+$/, "");
++  return c === trimmed || c.startsWith(`${trimmed}/`) || c.startsWith(`${trimmed}\\`);
++}
++
++/**
++ * @param {object} [options] injectable for tests: platform, tmp, localAppData, repoRoot, realpath, mkdir
++ * @returns {string} the fixture base directory
++ */
++export function fixtureTmpBase(options = {}) {
++  const platform = options.platform ?? process.platform;
++  const tmp = options.tmp ?? osTmpdir();
++  if (platform !== "win32") return tmp;
++  const localAppData = options.localAppData ?? process.env.LOCALAPPDATA ?? "";
++  const realpath = options.realpath ?? realpathSync.native;
++  if (localAppData !== "" && !sameOrInside(canonical(tmp, realpath), canonical(localAppData, realpath), platform)) return tmp;
++  // A sibling of the checkout: as private as the checkout's own ancestors, which the guard already accepts.
++  // Never the repository's scratch/: it is gitignored and skipped by `rg --files`.
++  const root = join(dirname(resolve(options.repoRoot ?? REPO_ROOT)), ".pipeline-fixture-tmp");
++  (options.mkdir ?? ((dir) => mkdirSync(dir, { recursive: true })))(root);
++  return root;
++}
