@@ -1,0 +1,40 @@
+command: node scripts/clone-slice/test-in.mjs scratch/agent-out/c76-p1 --test-timeout=120000 plugins/pipeline-core/lib/signed-proof-wait.test.mjs --private-tmp --private-home --test-name-pattern=C76
+label: red
+exitCode: 0
+head: e280f8f5fbaece835b3fc61e7611b2ef1ac57b0a
+tree: 14bf27e84fa8f175478eac0473ebfd7a14e63be9
+dirty: true
+--- stdout ---
+✖ C76 P1 (1): the measured shape (call flushed, no text before it, the signing step's result in the current turn) is admitted (19.249708ms)
+✖ C76 P1 (3): the foreground refusal and the merged-signature rule of the other runners stay, with the signing step in the turn (14.718072ms)
+✖ C76 P1 (4): the refusal for a missing signing step no longer says the host merely had not written the message, and names the route that works (3.942923ms)
+✖ failing tests:
+✖ C76 P1 (1): the measured shape (call flushed, no text before it, the signing step's result in the current turn) is admitted (19.249708ms)
+✖ C76 P1 (3): the foreground refusal and the merged-signature rule of the other runners stay, with the signing step in the turn (14.718072ms)
+✖ C76 P1 (4): the refusal for a missing signing step no longer says the host merely had not written the message, and names the route that works (3.942923ms)
+  AssertionError [ERR_ASSERTION]: the step that printed this exact signing command ran in this turn: the wait is admitted without the text the host never persists
+  + actual - expected
+  + {
+  +   exitCode: 2,
+  +   stderr: "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN: cannot wait for scratch/critical-push-proof-0123456789ab.json because the PO's signing command has not been printed in your visible assistant chat text yet.\n" +
+  +     'Your tool call is already in the transcript, so a message printed before it would be there too: it holds no signing command. Issuing this wait again without new reply text cannot succeed.\n' +
+  +     'Looked for (and your tool call is already in the transcript, so nothing is left to wait for): an authorize-critical or approve-critical command naming the kind "push".\n' +
+  +     'The PO sees only your own chat message text, never tool outputs, JSON fields, thinking blocks, or background jobs.\n' +
+  +     "Repair: put the exact signing command in your reply text now: the complete poNow sentence INCLUDING the full copy-safe po-human-approval.mjs signing command block verbatim in your visible chat reply (never say 'run the command above'), then issue the IDENTICAL wait command again at once, in the same turn, before ending it (this exact proof-wait.mjs call with run_in_background: true; do not change it), then write the same poNow sentence, including its command lines, once more as the final text of the message with no tool call after it (that second copy is the only permitted repeat); never end the turn without a running wait, because the PO must not have to say 'done'.\n"
+  + }
+  - null
+    actual: { exitCode: 2, stderr: `BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN: cannot wait for scratch/critical-push-proof-0123456789ab.json because the PO's signing command has not been printed in your visible assistant chat text yet.\nYour tool call is already in the transcript, so a message printed before it would be there too: it holds no signing command. Issuing this wait again without new reply text cannot succeed.\nLooked for (and your tool call is already in the transcript, so nothing is left to wait for): an authorize-critical or approve-critical command naming the kind "push".\nThe PO sees only your own chat message text, never tool outputs, JSON fields, thinking blocks, or background jobs.\nRepair: put the exact signing command in your reply text now: the complete poNow sentence INCLUDING the full copy-safe po-human-approval.mjs signing command block verbatim in your visible chat reply (never say 'run the command above'), then issue the IDENTICAL wait command again at once, in the same turn, before ending it (this exact proof-wait.mjs call with run_in_background: true; do not change it), then write the same poNow sentence, including its command lines, once more as the final text of the message with no tool call after it (that second copy is the only permitted repeat); never end the turn without a running wait, because the PO must not have to say 'done'.\n` },
+    expected: null,
+  AssertionError [ERR_ASSERTION]: admission by the signing step never lifts the foreground refusal
+    actual: `BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN: cannot wait for scratch/critical-push-proof-0123456789ab.json because the PO's signing command has not been printed in your visible assistant chat text yet.\nYour tool call is already in the transcript, so a message printed before it would be there too: it holds no signing command. Issuing this wait again without new reply text cannot succeed.\nLooked for (and your tool call is already in the transcript, so nothing is left to wait for): an authorize-critical or approve-critical command naming the kind "push".\nThe PO sees only your own chat message text, never tool outputs, JSON fields, thinking blocks, or background jobs.\nRepair: put the exact signing command in your reply text now: the complete poNow sentence INCLUDING the full copy-safe po-human-approval.mjs signing command block verbatim in your visible chat reply (never say 'run the command above'), then issue the IDENTICAL wait command again at once, in the same turn, before ending it (this exact proof-wait.mjs call with run_in_background: true; do not change it), then write the same poNow sentence, including its command lines, once more as the final text of the message with no tool call after it (that second copy is the only permitted repeat); never end the turn without a running wait, because the PO must not have to say 'done'.\n`,
+    expected: /GUARD-PROOF-WAIT-FOREGROUND/u,
+  AssertionError [ERR_ASSERTION]: flushed=true: the real cause is named
+    actual: `BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN: cannot wait for scratch/critical-push-proof-0123456789ab.json because the PO's signing command has not been printed in your visible assistant chat text yet.\nYour tool call is already in the transcript, so a message printed before it would be there too: it holds no signing command. Issuing this wait again without new reply text cannot succeed.\nLooked for (and your tool call is already in the transcript, so nothing is left to wait for): an authorize-critical or approve-critical command naming the kind "push".\nThe PO sees only your own chat message text, never tool outputs, JSON fields, thinking blocks, or background jobs.\nRepair: put the exact signing command in your reply text now: the complete poNow sentence INCLUDING the full copy-safe po-human-approval.mjs signing command block verbatim in your visible chat reply (never say 'run the command above'), then issue the IDENTICAL wait command again at once, in the same turn, before ending it (this exact proof-wait.mjs call with run_in_background: true; do not change it), then write the same poNow sentence, including its command lines, once more as the final text of the message with no tool call after it (that second copy is the only permitted repeat); never end the turn without a running wait, because the PO must not have to say 'done'.\n`,
+    expected: /text printed before a tool call in the same message is not always written to the transcript/u,
+ℹ tests 21
+ℹ pass 18
+ℹ fail 3
+ℹ skipped 0
+exit 1
+
+--- stderr ---
