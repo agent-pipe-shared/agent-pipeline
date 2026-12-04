@@ -20,6 +20,15 @@ Run 47277616013, on `fc1cf868b`. The C75 fixes CI-1, CI-2 and CI-3 hold. Ubuntu 
 
 Each fix can uncover the next red step behind it, so every fix round needs a new CI run.
 
+## PO tiles 2026-12-04 (morning)
+
+| Question | Decision |
+|---|---|
+| Push the all-steps workflow (`b80674675`) now, so one CI run shows every red step | yes, push now (one more signature) |
+| CI-4: should a Windows session read or grep under `%TEMP%` (inside `%LOCALAPPDATA%`, a protected credential root)? | no, it stays refused. Only the tests move their win32 fixture base outside `%LOCALAPPDATA%` |
+| Is C76 the 0.7.0 release candidate? | open: decided on the basis of the C76 results |
+| Critic | stays paused (also before the release). The release record must give the reason under ADR-0110 |
+
 ## C. Carried from C75 (intake "Open" and follow-ups)
 
 - `mkdir` of a protected test path is not yet judged by the protected-test-path rules.
