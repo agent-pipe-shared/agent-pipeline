@@ -200,6 +200,7 @@
           "docs/state-archive/2026-11-21--active-goal-and-matrix.md",
           "docs/state-archive/2026-11-27--candidates-65-to-66x.md",
           "docs/state-archive/2026-11-28--candidate-history-c67-to-c67f.md",
+          "docs/state-archive/2026-12-05--candidates-68-to-71.md",
           "docs/state.md"
         ]
       },
@@ -335,6 +336,7 @@
           "docs/adr/0125-codex-onboarding-allows-read-only-pipeline-scripts.md",
           "docs/adr/0126-the-first-implementation-wave-of-a-feature-is-one-end-to-end-slice.md",
           "docs/adr/0127-hook-cost-on-windows-one-process-per-tool-call-and-a-bounded-verdict-receipt.md",
+          "docs/adr/0128-candidate-77-elevated-windows-owner-ceremony-and-efficiency-decisions.md",
           "docs/adr/README.md"
         ]
       },
