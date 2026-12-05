@@ -52,3 +52,9 @@ export function resolvePrintedOnboardingInit(printed) {
     ...(collectInput ? { collectInput } : {}),
     ...(nextAction ? { final: { ...printed.final, nextAction } } : {}) };
 }
+
+const INTERNAL_FLAG_RE = /\s*--(?:step-cap|plan-sha256|trust-anchor-[a-z-]+)(?:\s+[^\s.,;)]+)?|\s*--activate\b/gu;
+/** GF16-25 & GF16-33: PO-facing onboarding summary hiding internal flags and reflecting combined consent+continue. */
+export function formatPoOnboardingSummary(result) {
+  return { combinedConsentContinue: result?.consentGiven === true || result?.combinedConsentContinue === true || result?.final?.consentGiven === true, summaryText: String(result?.collectInput?.guidance ?? result?.final?.nextAction?.guidance ?? "").replace(INTERNAL_FLAG_RE, "").replace(/\s{2,}/gu, " ").trim(), capturedFields: (Array.isArray(result?.collectInput?.inputs) ? result.collectInput.inputs : []).map((e) => e?.name).filter((n) => typeof n === "string" && n !== "") };
+}

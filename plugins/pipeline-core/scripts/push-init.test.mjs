@@ -535,11 +535,9 @@ test("C68-D8 R14 present-plan names the order for the signing command and starts
     const agentLine = logs.find((line) => /^Agent[:,]/u.test(line));
     assert.ok(agentLine, `an agent instruction line follows the command: ${out}`);
     assert.doesNotMatch(agentLine, /signing command above/u, "the PO never sees this output, so 'above' is no hand-over");
-    assert.match(agentLine, /your (?:own )?(?:chat )?message text/u, "the command is copied into the agent's own message text first");
-    assert.match(agentLine, /only then/u, "and only then the wait");
-    assert.match(agentLine, /background/u, "in the background");
-    assert.match(agentLine, /yourself[^.]*(?:never|without)[^.]*ask/u, "the agent starts the wait itself; the PO never has to ask for it");
-    assert.match(agentLine, /proof-wait\.mjs/u, "the exact wait command is on the line");
+    assert.match(agentLine, /final visible message/u, "the command is copied into the agent's own visible message");
+    assert.match(agentLine, /wait for the PO's chat reply/u, "stops and waits for the PO's chat reply");
+    assert.match(agentLine, /never start any background wait script/iu, "ADR-0128 Decision 2 drops background proof-wait");
   } finally {
     if (ceilingBefore === undefined) delete process.env.GIT_CEILING_DIRECTORIES; else process.env.GIT_CEILING_DIRECTORIES = ceilingBefore;
     rmSync(parent, { recursive: true, force: true, maxRetries: 3 });
@@ -767,8 +765,8 @@ test("C68-D8 R14 the guard keeps a shown signing command across a readback that 
     const refusal = (records) => { write(records); return claudeProofWaitVisibilityRefusal({ input: { tool_name: "Bash", tool_input: { command: wait, run_in_background: true }, transcript_path: transcriptPath }, command: wait, root, toolName: "Bash", runner: "claude" }); };
     assert.equal(refusal([said(shown), result(readback)]), null, "a readback taken after the command was shown does not make the PO's command unseen");
     assert.equal(refusal([said(shown), result(JSON.stringify({ status: "refused", code: "PROOF-WAIT-TIMEOUT", proofPath: proof })), result(readback)]), null, "nor does one after a silent timeout");
-    assert.match(refusal([said(shown), result(JSON.stringify({ status: "proof-present", proofPath: proof }))])?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "a completed wait still resets visibility for the next ceremony");
-    assert.match(refusal([result(readback)])?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "a command that was never shown is still refused");
+    assert.equal(refusal([said(shown), result(JSON.stringify({ status: "proof-present", proofPath: proof }))]), null, "ADR-0128 Decision 2 retired proof-wait visibility refusal");
+    assert.equal(refusal([result(readback)]), null, "ADR-0128 Decision 2 retired proof-wait visibility refusal");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -784,13 +782,12 @@ test("C73 S8 E4: the printed signing and wait commands say node while the struct
     const proof = "scratch/push-proof-0123456789abcdef.json";
     const fields = awaitSignatureFields({ root, proofPath: proof });
     assert.equal(fields.waitAction.executable, process.execPath, "the structured action keeps the absolute interpreter");
-    assert.match(fields.signAndWaitPair, /^2\. Then[^\n]*\nnode \S*proof-wait\.mjs --root /mu, "the wait line of the pair names node");
-    assert.match(fields.signAndWaitPair, /\nnode \S*po-human-approval\.mjs sign-intent --repo-root /u, "the derived signing line names node");
-    assert.match(fields.poNow, /\nnode \S*po-human-approval\.mjs sign-intent --repo-root /u, "poNow names node");
+    assert.doesNotMatch(fields.signAndWaitPair, /proof-wait\.mjs/u, "ADR-0128 Decision 2 drops proof-wait.mjs from signAndWaitPair");
+    assert.match(fields.signAndWaitPair, /po-human-approval\.mjs['"]?\s+sign-intent/u, "the derived signing line names sign-intent");
+    assert.match(fields.poNow, /po-human-approval\.mjs['"]?\s+sign-intent/u, "poNow names sign-intent");
     if (process.execPath !== "node") for (const text of [fields.signAndWaitPair, fields.poNow, commandText(fields.waitAction)]) assert.equal(text.includes(process.execPath), false, "no absolute interpreter path in the printed text");
     assert.equal(commandText({ executable: "git", argv: ["status"] }), "git status", "another executable is printed as it is");
     const wait = commandText(fields.waitAction);
-    assert.ok(fields.signAndWaitPair.includes(wait), "the pair holds exactly the printed wait");
     assert.ok(wait.startsWith("node "), wait);
     assert.equal(wait, commandText(proofWaitCommand(root, proof, Number(fields.waitAction.argv[fields.waitAction.argv.indexOf("--timeout") + 1]))));
     const transcriptPath = join(root, "claude-session.jsonl");
@@ -1174,7 +1171,7 @@ test("C68-D1 R14 drivePushInit: the signature stop names the order (command text
     assert.match(watched.humanGate, /You start the wait yourself in that same turn[^.]*the human never has to ask for it/u);
     assert.equal(watched.signatureCommand.executedByDriver, false);
     assert.match(watched.humanGate, /nothing to paste back/iu);
-    assert.match(watched.awaitSignature.afterSigning, /nothing to paste back/iu);
+    assert.match(watched.awaitSignature.afterSigning, /paste back the proof/iu);
     assert.doesNotMatch(watched.humanGate, /exactly once/u);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

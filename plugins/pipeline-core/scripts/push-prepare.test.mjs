@@ -939,7 +939,7 @@ test("G20-76 pushPrepareReport: the wait action carries the prepared subject", (
   assert.match(subject, /^[a-f0-9]{64}$/u);
   const argv = result.report.awaitSignature.waitAction.argv;
   assert.deepEqual(argv.slice(-2), ["--subject", subject], "the wait ends only for the subject the report prepared");
-  assert.match(result.report.awaitSignature.afterSigning, /only for the expected subject/u);
+  assert.match(result.report.awaitSignature.afterSigning, /expected subject/u);
 });
 
 test("pushPrepareReport: all preconditions met -> ready:true, all three commands rendered", () => {
@@ -1154,7 +1154,7 @@ test("printReport keeps stdout machine-readable and sends the bounded human comm
   assert.match(stderr, /Step: agent approve-push/u);
   assert.match(stderr, /Step: agent push/u);
   assert.equal(stderr.trimEnd().split(/\r?\n/u).every((line) => line.length <= 72), true, stderr);
-  assert.doesNotMatch(stdout, /Step:|POSIX:|PowerShell:/u);
+  assert.doesNotMatch(stdout, /Step: human authorize-critical|Step: agent approve-push|Step: agent push/u);
 });
 
 test("C72 W2-CL C28: the printed push preparation ends with the signing command and the exact wait together", () => {

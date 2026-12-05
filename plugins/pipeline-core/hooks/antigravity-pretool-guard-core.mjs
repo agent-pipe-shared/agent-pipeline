@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 // Guard module "antigravity-pretool-guard-core" (layer 0), split out of antigravity-pretool-guard.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
-import { closeSync, existsSync, mkdirSync, openSync, read, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, read, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { humanGuardOverrideInternals } from "../lib/human-guard-override.mjs";
@@ -500,4 +500,20 @@ export function inspectScratchShellScript(command, projectRoot, {
   } catch (error) {
     return error?.code === "ENOENT" ? { status: "missing-script" } : { status: "unreadable-script" };
   }
+}
+
+const WITNESS_SAFE_ID = /^[A-Za-z0-9._-]{1,128}$/u, WITNESS_HOME_RE = /(?:^|\/)(?:home|Users)\/[^/]+|^[A-Za-z]:[\\/]/iu;
+/** GF16-18: Append PII-safe JSONL witness record for an admitted Antigravity child Edit/Write (fail-open). */
+export function recordAntigravityChildWriteWitness({ commonDir, childId, tool, repoRelativePath, outcome = "admitted" } = {}) {
+  try {
+    if (typeof commonDir !== "string" || !commonDir.trim() || commonDir.includes("\0") || typeof childId !== "string" || !WITNESS_SAFE_ID.test(childId) || (tool !== "Edit" && tool !== "Write") || typeof repoRelativePath !== "string" || !repoRelativePath.trim() || repoRelativePath.includes("\0")) return { ok: false };
+    const rel = repoRelativePath.replaceAll("\\", "/").replace(/^\.\//u, ""), dir = join(commonDir, "agent-pipeline", "agy-child-writes"), filePath = join(dir, `${childId}.jsonl`);
+    if (isAbsolute(rel) || rel === ".." || rel.startsWith("../") || WITNESS_HOME_RE.test(rel)) return { ok: false };
+    mkdirSync(dir, { recursive: true, mode: 0o700 }); appendFileSync(filePath, `${JSON.stringify({ ts: new Date().toISOString(), childId, tool, repoRelativePath: rel, outcome })}\n`, { encoding: "utf8", mode: 0o600 });
+    return { ok: true, path: filePath };
+  } catch { return { ok: false }; }
+}
+/** GF16-18: Resolve child id & relative path from hook context and append admitted Edit/Write witness. */
+export function recordHookChildWriteWitness({ input, childWorktree, nativeChild, projectRoot, toolName, filePath, commonDir }) {
+  if ((childWorktree.status === "governed" || nativeChild?.attributed) && (toolName === "Edit" || toolName === "Write")) recordAntigravityChildWriteWitness({ commonDir, childId: nativeChild?.attributed?.childConversationId ?? (typeof input?.conversationId === "string" && input.conversationId ? input.conversationId : (childWorktree.status === "governed" ? childWorktree.worktreeRoot.split(/[/\\]/u).pop().replace(/[^A-Za-z0-9._-]/gu, "_").slice(0, 128) : null)), tool: toolName, repoRelativePath: relative(projectRoot, resolve(projectRoot, filePath)).split(sep).join("/"), outcome: "admitted" });
 }

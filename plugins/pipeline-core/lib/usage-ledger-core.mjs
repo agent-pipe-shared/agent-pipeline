@@ -71,6 +71,13 @@ const timelineNumber = (value) => (Number.isFinite(value) ? value : null);
 
 const timelineChars = (text) => [...text].length;
 
+const SAFE_ID = /^[A-Za-z0-9._-]{1,128}$/u, SAFE_OID = /^[a-f0-9]{40,64}$/u;
+function recordCorrelation(r) {
+  if (!isTimelineObject(r)) return {};
+  const runId = r.runId ?? r.sessionId ?? r.payload?.session_id, dispatchId = r.dispatchId ?? r.metadata?.dispatchId ?? r.message?.dispatchId, cc = r.candidateCommit ?? r.metadata?.candidateCommit ?? r.message?.candidateCommit;
+  return { ...(typeof runId === "string" && SAFE_ID.test(runId) ? { runId } : {}), ...(typeof dispatchId === "string" && SAFE_ID.test(dispatchId) ? { dispatchId } : {}), ...(typeof cc === "string" && SAFE_OID.test(cc) ? { candidateCommit: cc } : {}) };
+}
+
 // "main" for a top-level session file, "subagent:<basename>" for anything under a `subagents/` directory — the same
 // derivation `actorOf` uses for the table/row modes. Both separators are split, so a Windows path works anywhere.
 export function actorFromSegments(segments) {
@@ -256,7 +263,7 @@ function claudeTimelineEvents(records) {
       const usage = isTimelineObject(message.usage)
         ? { input: timelineNumber(message.usage.input_tokens), output: timelineNumber(message.usage.output_tokens), cacheWrite: timelineNumber(message.usage.cache_creation_input_tokens), cacheRead: timelineNumber(message.usage.cache_read_input_tokens) }
         : null;
-      const response = { kind: "response", ms, listed: true, model: typeof message.model === "string" ? message.model : null, usage };
+      const response = { kind: "response", ms, listed: true, model: typeof message.model === "string" ? message.model : null, usage, ...recordCorrelation(record) };
       const id = typeof message.id === "string" && message.id ? message.id : null;
       const prior = id ? byId.get(id) : null;
       if (prior) Object.assign(prior, response); // the same message streamed again: one response, last record wins
@@ -329,7 +336,7 @@ function codexTimelineEvents(records) {
         if (total !== null && total === previousCumulativeTotal) continue;
         if (total !== null) previousCumulativeTotal = total;
         const last = payload.info.last_token_usage;
-        events.push({ kind: "response", ms, listed: true, model: null, usage: { input: timelineNumber(last.input_tokens), output: timelineNumber(last.output_tokens), cacheWrite: null, cacheRead: timelineNumber(last.cached_input_tokens) } });
+        events.push({ kind: "response", ms, listed: true, model: null, usage: { input: timelineNumber(last.input_tokens), output: timelineNumber(last.output_tokens), cacheWrite: null, cacheRead: timelineNumber(last.cached_input_tokens) }, ...recordCorrelation(record) });
       }
     } else if (record.type === "response_item") {
       if (payload.type === "message" && payload.role === "assistant") events.push({ kind: "response", ms, listed: false, model: null, usage: null });
@@ -374,7 +381,7 @@ function antigravityTimelineEvents(records) {
     const usage = isTimelineObject(record.usage)
       ? { input: timelineNumber(record.usage.input_tokens), output: timelineNumber(record.usage.output_tokens), cacheWrite: null, cacheRead: timelineNumber(record.usage.cached_tokens) }
       : null;
-    events.push({ kind: "response", ms: timelineMs(record.timestamp), listed: true, model: null, usage });
+    events.push({ kind: "response", ms: timelineMs(record.timestamp), listed: true, model: null, usage, ...recordCorrelation(record) });
   }
   return events;
 }
@@ -402,7 +409,7 @@ export function antigravityStepTimelineEvents(records) {
       }
     } else if (record.type === "PLANNER_RESPONSE") {
       const usage = { input: timelineNumber(record.input_tokens), output: timelineNumber(record.output_tokens), cacheWrite: null, cacheRead: timelineNumber(record.cache_read_tokens) };
-      events.push({ kind: "response", ms, listed: true, model: typeof record.model === "string" && record.model !== "" ? record.model : null, usage });
+      events.push({ kind: "response", ms, listed: true, model: typeof record.model === "string" && record.model !== "" ? record.model : null, usage, ...recordCorrelation(record) });
       pending = (Array.isArray(record.tool_calls) ? record.tool_calls : []).map((call) => ({
         ms,
         waitCall: isTimelineObject(call) && isTimelineObject(call.args) && [call.args.CommandLine, call.args.command].some((command) => typeof command === "string" && PROOF_WAIT_RE.test(command)),
@@ -645,10 +652,11 @@ export function buildTimeline(format, records, actor, malformed, partial = null,
   const questionWaitMs = inSpans(questionSpans, union) - inSpans(questionSpans, merged);
   // C75 AG: calls, refusals (guard and script, apart) and net time are the ONE counting rule's `counting` facts (usage-counting-rule.mjs `countingFacts`, over this file and the subagent files merged into it, passed in by the caller); the turn arithmetic above stays the per-turn view.
   const refusals = counting?.refusalsByCode ?? {};
-  const responses = events.filter((event) => event.kind === "response" && event.listed).map((event) => ({
-    at: event.ms === null ? null : new Date(event.ms).toISOString(), actor, model: event.model,
-    usage: event.usage && { inputTokens: event.usage.input, outputTokens: event.usage.output, cacheWriteTokens: event.usage.cacheWrite, cacheReadTokens: event.usage.cacheRead },
-  }));
+  let currentTurn = 0, responses = [];
+  for (const e of events) {
+    if (e.kind === "human") currentTurn += 1;
+    else if (e.kind === "response" && e.listed) responses.push({ at: e.ms === null ? null : new Date(e.ms).toISOString(), actor, model: e.model, ...(e.runId ? { runId: e.runId } : {}), ...(currentTurn > 0 ? { turnIndex: currentTurn } : {}), ...(e.dispatchId ? { dispatchId: e.dispatchId } : {}), ...(e.candidateCommit ? { candidateCommit: e.candidateCommit } : {}), usage: e.usage && { inputTokens: e.usage.input, uncachedInputTokens: e.usage.input, outputTokens: e.usage.output, cacheWriteTokens: e.usage.cacheWrite, cacheReadTokens: e.usage.cacheRead } });
+  }
   const firstStamp = stamps.length > 0 ? Math.min(...stamps) : null;
   const lastStamp = stamps.length > 0 ? Math.max(...stamps) : null;
   const firstHumanMs = humanIndexes.length > 0 ? events[humanIndexes[0]].ms : null;
@@ -874,10 +882,12 @@ export function buildRunSummary(runner, list, entries) {
   // C75 AG: the rule is named only when every session read was counted by it.
   const read = entries.filter((entry) => entry.unavailable === undefined);
   const countingRule = read.length > 0 && read.every((entry) => entry.countingRule === COUNTING_RULE) ? COUNTING_RULE : null;
+  const totalRollup = rollup(units), childRollup = rollup(units.filter((u) => u.own === false || (u.role !== "main" && u.role !== "unclassified"))), tb = (r) => ({ uncachedInputTokens: r.tokens?.input ?? null, cacheReadTokens: r.tokens?.cacheRead ?? null, cacheWriteTokens: r.tokens?.cacheWrite ?? null, outputTokens: r.tokens?.output ?? null });
+  const tokenBreakdown = tb(totalRollup), parallelChildUsage = { sessions: childRollup.sessions, records: childRollup.records, steps: childRollup.steps, toolCalls: childRollup.toolCalls, ...tb(childRollup), activeMs: childRollup.activeMs, grossMs: childRollup.grossMs };
   return {
     schema: RUN_SCHEMA, runner, countingRule, sessionsListed: list.total ?? entries.length, sessionsRead: entries.filter((entry) => entry.unavailable === undefined).length,
     roles: RUN_ROLES.map((role) => ({ role, ...rollup(units.filter((unit) => unit.role === role)) })),
-    total: rollup(units), refusalsByCode: sortedCodes,
+    total: totalRollup, tokenBreakdown, parallelChildUsage, refusalsByCode: sortedCodes,
     unclassifiedAgentTypes: [...new Set(units.filter((unit) => unit.role === "unclassified").map((unit) => unit.agentType))].sort(),
     completeness: reasons.size === 0 ? "complete" : "partial", incompleteReasons: [...reasons].sort(),
     activeTimeRule: countingRule === null ? `sum of the gaps of at most ${RUN_IDLE_GAP_MS / 1000} s between consecutive records of a session; a longer gap is idle or human wait (no counting rule: the digest carries no counting facts)` : COUNTING_RULE_TEXT,

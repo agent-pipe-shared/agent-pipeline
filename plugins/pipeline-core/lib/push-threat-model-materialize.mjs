@@ -12,7 +12,7 @@
  * Reading only: nothing here writes a file. Remote URLs are never copied (they can carry credentials); names only.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { derivePatterns } from "./check-private-identifiers-core.mjs";
@@ -35,7 +35,7 @@ function readCalibration(root) {
 
 function gitLines(root, args) {
   try {
-    const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", timeout: 5000, shell: false });
+    const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", timeout: 5000, shell: false, stdio: ["ignore", "pipe", "pipe"] });
     return result.status === 0 && typeof result.stdout === "string" ? result.stdout.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean) : [];
   } catch { return []; }
 }
@@ -102,10 +102,23 @@ export function normalizePushThreatModelAnswers(answers) {
   return lines.every((line) => line !== "" && line.length <= PUSH_THREAT_MODEL_ANSWER_MAX) && pushThreatModelAnswerPrivateIdentifier(lines) === null ? lines : null;
 }
 
+export const PUSH_THREAT_MODEL_PREFILL_TAG = "Prefilled from repository facts — PO confirm or edit:";
+/** GF16-19: Auto-prefill the 3 fact-derived push threat model answers from concrete repository facts. */
+export function prefillPushThreatModelAnswers(root, facts = collectPushThreatModelFacts(root), deps = {}) {
+  const f = facts ?? {}, hr = typeof root === "string" && root.trim() !== "", workflows = Array.isArray(deps.workflows) ? deps.workflows.filter((n) => typeof n === "string" && n.trim()).sort() : [];
+  if (!Array.isArray(deps.workflows) && hr) try { const wf = join(root, ".github", "workflows"); if (existsSync(wf)) workflows.push(...readdirSync(wf).filter((n) => /\.(?:ya?ml)$/iu.test(n)).sort()); } catch {}
+  let vis = typeof deps.visibility === "string" && deps.visibility.trim() ? deps.visibility.trim() : "visibility not declared";
+  if (!deps.visibility && hr) try { const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")); vis = pkg?.private === true ? "private repository" : pkg?.private === false ? "public repository" : vis; } catch {}
+  const b = text(f.branch) ?? "HEAD", r = Array.isArray(f.remotes) && f.remotes.length ? f.remotes.join(", ") : "none configured", wf = workflows.length ? workflows.join(", ") : "none present", c = (v) => v.replace(/[\r\n]+/gu, " ").trim().slice(0, PUSH_THREAT_MODEL_ANSWER_MAX);
+  const raw = [c(`${PUSH_THREAT_MODEL_PREFILL_TAG} Project ${text(f.project) ?? "this project"} pushes branch ${b} to remote(s) ${r} (${vis}; mode ${text(f.repositoryMode) ?? "not set"}).`), c(`${PUSH_THREAT_MODEL_PREFILL_TAG} CI workflows under .github/workflows: ${wf}; stakes ${text(f.stakes) ?? "not set"}; a wrong commit on ${b} affects ${workflows.length ? `configured CI checks (${wf}) and downstream consumers` : "the target branch and its consumers (no CI workflow configured)"}.`), c(`${PUSH_THREAT_MODEL_PREFILL_TAG} Roll back or supersede a pushed commit via a follow-up revert commit (git revert) or PR on branch ${b} (never force-push or rewrite history).`)];
+  return { answers: [...raw.map((a) => (privateIdentifierCategory(a) === null ? a : `${PUSH_THREAT_MODEL_PREFILL_TAG} Redacted fact summary; PO confirm or edit.`)), null], prefilledIndices: [0, 1, 2], facts: { ...f, workflows, visibility: vis } };
+}
+
 /** The shipped template, whole and first, then the filled facts, then the one judgement section: marked while unanswered, the project's own four answers once recorded (`answers`). */
-export function renderPushThreatModel(templateText, facts, answers = null) {
+export function renderPushThreatModel(templateText, facts, answers = null, options = {}) {
   const recorded = answers === null ? null : normalizePushThreatModelAnswers(answers);
   if (answers !== null && recorded === null) throw new TypeError(`the four answers must be non-blank texts of at most ${PUSH_THREAT_MODEL_ANSWER_MAX} characters`);
+  const prefill = recorded === null ? prefillPushThreatModelAnswers(options?.rootDir ?? null, facts, options) : null;
   const one = (value) => (value === null || value === undefined || value === "" ? "not set" : `\`${String(value).replace(/[`\r\n]+/gu, " ").trim()}\``);
   const remotes = Array.isArray(facts.remotes) && facts.remotes.length > 0 ? facts.remotes.map(one).join(", ") : "not set";
   const lines = [
@@ -125,21 +138,21 @@ export function renderPushThreatModel(templateText, facts, answers = null) {
     "",
     "## Project judgement (the part only the project can answer)",
     "",
-    ...judgementLines(recorded),
+    ...judgementLines(recorded, prefill),
     "",
   ];
   const head = String(templateText);
   return `${head}${head.endsWith("\n") ? "" : "\n"}${lines.join("\n")}`;
 }
 
-/** The judgement block as the writer generates it: the marker and the four open questions, or the four questions with the recorded answers (no marker). */
-function judgementLines(recorded) {
+/** The judgement block as the writer generates it: the marker and the four open questions (with fact-prefilled drafts), or the four questions with the recorded answers (no marker). */
+function judgementLines(recorded, prefill = null) {
   return recorded === null ? [
     PUSH_THREAT_MODEL_UNCHANGED_MARKER,
     "",
-    "Answer each question for this project in plain words, then delete the marker line above. Until then this file reads as the unchanged template.",
+    `Answer each question for this project in plain words${prefill ? " (confirm or edit the prefilled answers below)" : ""}, then delete the marker line above. Until then this file reads as the unchanged template.`,
     "",
-    ...PUSH_THREAT_MODEL_QUESTIONS.map((question, index) => `${index + 1}. ${question}`),
+    ...PUSH_THREAT_MODEL_QUESTIONS.flatMap((q, i) => (prefill && typeof prefill.answers[i] === "string" ? [`${i + 1}. ${q}`, `   ${prefill.answers[i]}`] : [`${i + 1}. ${q}`])),
   ] : [
     "The project answered each question below (recorded by the sanctioned writer, `pipeline-state.mjs materialize-push-threat-model`).",
     "",
@@ -157,9 +170,11 @@ export function completePushThreatModelAnswers(existingText, answers) {
   if (recorded === null) return null;
   const body = lf(existingText);
   const open = judgementLines(null).join("\n");
-  if (body.split(open).length !== 2) return null;
-  const next = body.replace(open, () => judgementLines(recorded).join("\n"));
-  return String(existingText).includes("\r\n") ? next.replace(/\n/gu, "\r\n") : next;
+  if (body.split(open).length === 2) return ((n) => (String(existingText).includes("\r\n") ? n.replace(/\n/gu, "\r\n") : n))(body.replace(open, () => judgementLines(recorded).join("\n")));
+  if (body.split(PUSH_THREAT_MODEL_UNCHANGED_MARKER).length !== 2) return null;
+  const s = body.indexOf(PUSH_THREAT_MODEL_UNCHANGED_MARKER), q4 = `4. ${PUSH_THREAT_MODEL_QUESTIONS[3]}`, rel = body.slice(s).indexOf(q4), e = rel < 0 ? -1 : s + rel + q4.length, sl = e < 0 ? "" : body.slice(s, e);
+  if (e < 0 || !sl.includes("Answer each question for this project in plain words (confirm or edit the prefilled answers below), then delete the marker line above. Until then this file reads as the unchanged template.") || !PUSH_THREAT_MODEL_QUESTIONS.every((q, i) => sl.includes(`${i + 1}. ${q}`)) || sl.slice(sl.indexOf(`1. ${PUSH_THREAT_MODEL_QUESTIONS[0]}`)).split("\n").some((l) => !/^[1-4]\. /u.test(l) && !l.startsWith(`   ${PUSH_THREAT_MODEL_PREFILL_TAG}`))) return null;
+  return ((n) => (String(existingText).includes("\r\n") ? n.replace(/\n/gu, "\r\n") : n))(`${body.slice(0, s)}${judgementLines(recorded).join("\n")}${body.slice(e)}`);
 }
 
 /**

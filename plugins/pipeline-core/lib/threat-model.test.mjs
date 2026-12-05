@@ -63,4 +63,15 @@ assert.equal(referenceReceipt.modelDigest, threatModelDigest(referenceModel).dig
 assert.deepEqual(discoverThreatModel(process.cwd()), { ok: true, artifact: { featureId: "cyb-4", path: "specs/cyb-4/threat-model.json", sha256: "e4dd68ea838cabd33f8e746a4805846121cce20852dea4806e5799d878d36acc" } });
 assert.equal(evaluateThreatBoundary({ boundary: "release", applicability: "required", model: referenceModel, approvalReceipt: referenceReceipt, approvalProof: null, approvalAuthority, fresh: true, impact: impactFor(referenceModel) }).allowed, false);
 assert.deepEqual(evaluateThreatBoundaryCore({ boundary: "release", deliveryCandidate: candidate, applicability: "required", model: referenceModel, approvalReceipt: referenceReceipt, approvalProof: null, approvalAuthority, fresh: true, impact: impactFor(referenceModel) }), { allowed: false, code: "THREAT-BOUNDARY-CANDIDATE-MISMATCH" });
-console.log("39 threat-model checks passed");
+
+// GF16-19: prefill 3 fact-derived push threat model answers from repository facts with PO confirm/edit tag.
+{
+  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs"), { tmpdir } = await import("node:os"), { join } = await import("node:path"), tm = await import("./push-threat-model-materialize.mjs"), root = mkdtempSync(join(tmpdir(), "gf16-19-tm-"));
+  try {
+    mkdirSync(join(root, ".github", "workflows"), { recursive: true }); writeFileSync(join(root, ".github", "workflows", "ci.yml"), "name: CI\n"); writeFileSync(join(root, "package.json"), JSON.stringify({ name: "demo", private: true }));
+    const facts = { project: "demo", stakes: "high", repositoryMode: "remote-tracked", pushApproval: "signature", approvalMode: "signature", checkpointNamespace: null, branch: "main", remotes: ["origin"] }, p = tm.prefillPushThreatModelAnswers(root, facts), rendered = tm.renderPushThreatModel("# Threat Model\n", facts, null, { rootDir: root });
+    assert.ok(p.prefilledIndices.join() === "0,1,2" && p.answers[3] === null && [0, 1, 2].every((i) => p.answers[i].startsWith(tm.PUSH_THREAT_MODEL_PREFILL_TAG)) && /main.*origin.*private/u.test(p.answers[0]) && /ci\.yml/u.test(p.answers[1]) && /revert/iu.test(p.answers[2]));
+    assert.ok(tm.isPushThreatModelTemplateUnchanged(rendered, "# Threat Model\n") && !tm.isPushThreatModelTemplateUnchanged(tm.completePushThreatModelAnswers(rendered, [p.answers[0], p.answers[1], p.answers[2], "No extra residual risk."]), "# Threat Model\n"));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}
+console.log("40 threat-model checks passed");

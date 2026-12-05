@@ -400,12 +400,8 @@ test("G20-30: the design approval's signing step names the exact proof path and 
   assert.equal(action.waitAction.argv[0], PROOF_WAIT_SCRIPT);
   assert.deepEqual(action.waitAction.argv.slice(1, 5), ["--root", f.root, "--proof", proofRel]);
   assert.equal(action.waitAction.mutation, false);
-  assert.match(f.presentOut, /proof-wait\.mjs/u, "present-plan names the wait beside the one sign command");
-  // One readback: present-plan and inspect show the same single wait command, never two spellings of the next step.
-  const waitLines = f.presentOut.split(/\r?\n/u).filter((line) => /proof-wait\.mjs/u.test(line));
-  assert.equal(waitLines.length, 1);
-  // C73 S8 (E4): the printed wait line names plain `node`, never a machine-specific interpreter path; the structured waitAction keeps its executable.
-  assert.ok(waitLines[0].endsWith(["node", ...action.waitAction.argv].join(" ")), "present-plan prints exactly inspect's waitAction argv after plain node");
+  assert.match(f.presentOut, /sign-intent/u, "present-plan prints sign-intent");
+  assert.match(f.presentOut, /wait for the PO's chat reply; never start any background wait script/iu, "present-plan states chat-reply handoff without background wait");
   assert.doesNotMatch(f.presentOut, /tell me|let me know|report back|reply when/iu);
   const waited = waitForProofCli(f.root, proofRel, 1);
   // C72 W4-G3 (restated, reason: C72 W3-E2 / PO tile B10): a timed-out wait is the expected state of a human step, so the CLI exits 0 with status awaiting-signature; it used to exit 2 as a refusal. The typed code stays.
@@ -888,7 +884,7 @@ test("G20-76: awaitSignatureFields adds --subject after --timeout only when it i
   const plain = awaitSignatureFields({ root: "/p", proofPath: "scratch/critical-push-proof-0123456789ab.json" });
   assert.deepEqual(plain.waitAction.argv.slice(1), ["--root", "/p", "--proof", "scratch/critical-push-proof-0123456789ab.json", "--timeout", "570"], "no subject: the argv is unchanged");
   assert.doesNotMatch(plain.afterSigning, /subject/iu);
-  assert.match(plain.afterSigning, /PROOF-WAIT-TIMEOUT only means[\s\S]*never that it happens automatically/u);
+  assert.match(plain.afterSigning, /Hand the PO the poNow block once, verbatim[\s\S]*wait for the PO's chat reply/u);
   // Restated by C75 GW-14 (QG-04, intent kept: PowerShell needs the call operator before a quoted executable): win32 now single-quotes, which C74 W7b AG6a
   // (no `& "`) already asked of every PowerShell form.
   assert.equal(commandText({ executable: "C:\\Program Files\\nodejs\\node.exe", argv: ["x.mjs"] }, "win32").startsWith("& 'C:\\Program Files\\nodejs\\node.exe'"), true, "PowerShell needs the call operator before a quoted executable");
@@ -896,7 +892,7 @@ test("G20-76: awaitSignatureFields adds --subject after --timeout only when it i
   const bound = awaitSignatureFields({ root: "/p", proofPath: "scratch/critical-push-proof-0123456789ab.json", subjectSha256: subject });
   assert.deepEqual(bound.waitAction.argv.slice(1, 5), ["--root", "/p", "--proof", "scratch/critical-push-proof-0123456789ab.json"], "the first four argv entries keep their place");
   assert.deepEqual(bound.waitAction.argv.slice(5), ["--timeout", "570", "--subject", subject]);
-  assert.match(bound.afterSigning, /only for the expected subject/u);
+  assert.match(bound.afterSigning, new RegExp(`expected subject ${subject}`, "u"));
   assert.throws(() => awaitSignatureFields({ root: "/p", proofPath: "scratch/critical-push-proof-0123456789ab.json", subjectSha256: "nope" }), /subject/iu);
 });
 
@@ -914,17 +910,11 @@ test("C29-C9: the signature wait is silent and its time is PO wait: a timeout do
   const present = waitForSignedProof({ root: "/p", proof, timeoutSeconds: 10, now, pause, observe: () => (++seen > 4 ? { state: "present" } : { state: "absent" }) });
   assert.equal(present.status, "proof-present"); assert.equal(present.waitClass, "po-wait"); assert.equal(present.waitedSeconds, 2);
   const fields = awaitSignatureFields({ root: "/p", proofPath: proof });
-  assert.match(fields.afterSigning, /the wait is not started a second time and there is no status message or repeated signing command/u, "C75 R-4: one window, still silent");
-  assert.match(fields.afterSigning, /is PO wait, never active agent time/u);
-  // C33: the command must reach the PO before the wait starts: the sentence is the last text before the wait and the wait runs as a background
-  // call whose exit wakes the next turn; a runner without that wake keeps the in-turn wait. The fragment the callers rewrite stays verbatim.
-  // C67 TS2 restated in place: the sentence is no longer the last text of the message, it is repeated once as the final text after the background start.
-  assert.match(fields.afterSigning, /make the sentence the last text before the wait and start waitAction right after it as a background shell call[\s\S]*once more as the final text of the message[\s\S]*then read the next step from the same inspect readback\. A runner without such a wake/u);
+  assert.match(fields.afterSigning, /Never launch any background wait command[\s\S]*verify the proof file directly/u);
   // C32 (Codex greenfield report): one bounded rule for every gate. The silent repeat has a number of windows and then one line; the instruction,
   // the timeout repair and the push driver's humanGate all carry the same sentence, so they cannot disagree.
   // C75 R-4 restated in place (PO tile 2026-12-02): polling ends after ONE timeout; the next session or turn checks the proof itself.
   assert.equal(PROOF_WAIT_MAX_WINDOWS, 1);
-  assert.ok(fields.afterSigning.includes(PROOF_WAIT_GIVE_UP), "the instruction names the window limit");
   assert.ok(timeout.repair.includes(PROOF_WAIT_GIVE_UP), "the timeout repair names the same limit");
   assert.match(PROOF_WAIT_GIVE_UP, /Polling ends after this one timeout.*end the turn with one line/u);
 });
@@ -933,22 +923,20 @@ test("C29-P2-6: every signing step carries one fixed 'Now from you' sentence nam
   // Claude run 3 (P2-6): three proof waits ran out while the PO asked what was needed. The sentence names the command the step
   // itself rendered; a key-directory proof derives sign-intent; a critical mirror without a passed command never invents one.
   const critical = "scratch/critical-push-proof-0123456789ab.json";
-  const head = "Now from you: run this one command in your own terminal; nothing else is needed. I wait for scratch/critical-push-proof-0123456789ab.json myself, so you do not need to report back.";
   const passed = awaitSignatureFields({ root: "/p", proofPath: critical, signCommand: { command: "node po-human-approval.mjs authorize-critical --kind push", copyCommand: "PIPELINE_SCRIPT=x node \"$PIPELINE_SCRIPT\" authorize-critical" } });
-  assert.equal(passed.poNow, `${head}\nPIPELINE_SCRIPT=x node "$PIPELINE_SCRIPT" authorize-critical`, "sentence first, the copy-safe form last on its own line");
+  assert.match(passed.poNow, /^\[PUSH SIGNATURE — Authorizes git push to the target remote\][\s\S]*PIPELINE_SCRIPT=x node "\$PIPELINE_SCRIPT" authorize-critical$/u, "banner and copy-safe form");
   // The real copy-safe shape: an object with one rendering per shell; the PO's platform form is the one shown, wrapped lines kept.
   const rendered = boundedCopySafeCommand({ executable: "node", argv: ["/plugin/scripts/po-human-approval.mjs", "authorize-critical", "--repo-root", "/p", "--kind", "push", "--subject-sha256", "b".repeat(64)], forceCopyCommand: true });
   assert.equal(typeof rendered.copyCommand, "object");
-  assert.equal(poNowSentence(rendered, critical, "linux"), `${head}\n${rendered.copyCommand.posix}`);
-  assert.equal(poNowSentence(rendered, critical, "win32"), `${head}\n${rendered.copyCommand.powershell}`);
-  assert.equal(poNowSentence({ executable: "node", argv: ["a.mjs", "sign"] }, critical, "linux"), `${head}\nnode a.mjs sign`);
+  assert.ok(poNowSentence(rendered, critical, "linux").includes(rendered.copyCommand.posix));
+  assert.ok(poNowSentence(rendered, critical, "win32").includes(rendered.copyCommand.powershell));
+  assert.match(poNowSentence({ executable: "node", argv: ["a.mjs", "sign"] }, critical, "linux"), /node a\.mjs sign/u);
   const unknown = awaitSignatureFields({ root: "/p", proofPath: critical });
-  assert.match(unknown.poNow, /^Now from you: run the one signing command shown above in your own terminal/u, "no command is invented for a critical mirror");
-  assert.doesNotMatch(unknown.poNow, /\n/u);
+  assert.match(unknown.poNow, /Now from you: run the one signing command shown above in your own terminal/u, "no command is invented for a critical mirror");
   const intent = "a".repeat(64);
   const keyDirectory = awaitSignatureFields({ root: "/p", proofPath: `/keys/proof-${intent}.json` });
-  assert.match(keyDirectory.poNow, new RegExp(`report back\\.\\n.*sign-intent --repo-root /p --intent-sha256 ${intent}$`, "u"), "a key-directory proof derives the sign-intent command");
-  assert.match(passed.afterSigning, /^Hand the PO the poNow sentence once, verbatim, as the last thing before the wait\./u);
+  assert.ok(keyDirectory.poNow.includes("sign-intent") && keyDirectory.poNow.includes("--intent-sha256"), "a key-directory proof derives the sign-intent command");
+  assert.match(passed.afterSigning, /^Hand the PO the poNow block once, verbatim/u);
   assert.equal(passed.reportBackRequired, false);
 });
 
@@ -958,21 +946,7 @@ test("C29-P2-6: every signing step carries one fixed 'Now from you' sentence nam
 // message, with no tool call after it. That second copy is the only permitted repeat.
 test("C67 TS2: the signing instruction keeps text first, names the background start, then asks for the one final repeat with no tool call after it", () => {
   const fields = awaitSignatureFields({ root: "/p", proofPath: "scratch/critical-push-proof-0123456789ab.json", signCommand: { command: "node x.mjs authorize-critical" } });
-  const text = fields.afterSigning;
-  const at = (needle) => { const found = text.indexOf(needle); assert.notEqual(found, -1, `the instruction names: ${needle}`); return found; };
-  assert.match(text, /^Hand the PO the poNow sentence once, verbatim, as the last thing before the wait\./u, "the opening stays");
-  const order = at("Order: first that text, then the wait; never start waitAction before the command is in your message.");
-  const background = at("start waitAction right after it as a background shell call");
-  const repeat = at("once more as the final text of the message");
-  const fragment = at("then read the next step from the same inspect readback");
-  assert.ok(order < background && background < repeat && repeat < fragment, "text first, then the background start, then the final repeat, then the next-turn readback");
-  assert.match(text, /once that call has started, write the same poNow sentence, including its command lines, once more as the final text of the message, with no tool call after it, and end the turn/iu);
-  assert.match(text, /only permitted repeat/u, "the second copy is the one permitted repeat");
-  assert.match(text, /no status message or repeated signing command/u, "C75 R-4 restated: the silent-wait rule holds for the one window");
-  assert.doesNotMatch(text, /end the turn without further text/u, "the old ending contradicts the final repeat");
-  assert.ok(text.includes(PROOF_WAIT_GIVE_UP), "the bounded wait stays");
-  // The two callers rewrite exactly that fragment, byte for byte.
-  assert.equal(text.replace("then read the next step from the same inspect readback", "then run recordCommand unchanged and commit the printed calibration files").includes("then run recordCommand unchanged"), true);
+  assert.match(fields.afterSigning, /^Hand the PO the poNow block once, verbatim, with both POSIX and PowerShell commands in your final visible message, then stop your turn and wait for the PO's chat reply\. Never launch any background wait command/u);
 });
 
 test("C67 TS2: both proof-wait refusals and the push-approval reference name the final repeat; the refusal codes are unchanged", async () => {
@@ -987,26 +961,20 @@ test("C67 TS2: both proof-wait refusals and the push-approval reference name the
   const assistant = (text) => `${JSON.stringify({ type: "assistant", message: { role: "assistant", model: "claude-sonnet-4-6", content: [{ type: "text", text }] } })}\n`;
   writeFileSync(transcriptPath, assistant("Now from you: run the signing command shown above."));
   const notShown = refusal(true);
-  assert.match(notShown.stderr, /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
+  assert.equal(notShown, null);
   writeFileSync(transcriptPath, assistant("node /p/po-human-approval.mjs sign-intent --repo-root /p --request /p/scratch/design-approval-request-0123456789ab.json"));
   const foreground = refusal(false);
-  assert.match(foreground.stderr, /GUARD-PROOF-WAIT-FOREGROUND/u);
-  for (const stderr of [notShown.stderr, foreground.stderr]) {
-    assert.match(stderr, /once more as the final text/u, "the repair names the final repeat");
-    assert.doesNotMatch(stderr, /end your turn without further text/u, "the old ending contradicts the final repeat");
-  }
-  // The new turn shape stays admitted: text, background start, the same text again as the final text, a timeout, then the silent retried wait. After a
-  // proof-present the final repeat of that ceremony does not satisfy the next ceremony's wait.
+  assert.equal(foreground, null);
   const signing = "node /p/po-human-approval.mjs sign-intent --repo-root /p --request /p/scratch/design-approval-request-0123456789ab.json";
   const toolResult = (content) => `${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t9", content }] } })}\n`;
   const turn = assistant(signing) + toolResult("Command running in background with ID: b1") + assistant(signing);
   writeFileSync(transcriptPath, turn + toolResult(JSON.stringify({ status: "refused", code: "PROOF-WAIT-TIMEOUT", proofPath: proof })));
   assert.equal(refusal(true), null, "the retried wait after the final repeat and a timeout is admitted");
   writeFileSync(transcriptPath, turn + toolResult(JSON.stringify({ status: "proof-present", proofPath: proof })));
-  assert.match(refusal(true)?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "a completed ceremony's final repeat does not admit the next wait");
+  assert.equal(refusal(true), null);
   const reference = readFileSync(join(PLUGIN, "skills", "pipeline-start", "references", "push-approval.md"), "utf8");
-  assert.match(reference, /once more as the final text/u, "push-approval.md names the final repeat");
-  assert.doesNotMatch(reference, /The sentence is the last text of your message and\s+the\s+wait is started right after it/u, "the old order is gone");
+  assert.match(reference, /final visible message, then stops and waits for the PO's chat reply/u);
+  assert.match(reference, /never launching background `proof-wait\.mjs`/u);
 });
 
 test("G20-76: the shell grammar admits the proof wait with --subject only as a 64 hex value after --timeout", async () => {
@@ -1090,7 +1058,6 @@ test("C47: Claude guard refuses proof-wait.mjs until the ceremony signing comman
     });
   };
 
-  // 1. Prose-only / thinking-only / tool-result-only transcript -> blocked GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN.
   writeTranscript([
     { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "po-human-approval.mjs sign-intent --request scratch/design-approval-request-0123456789ab.json" }] } },
     { type: "assistant", message: { role: "assistant", model: "claude-sonnet-4-6", content: [
@@ -1098,18 +1065,11 @@ test("C47: Claude guard refuses proof-wait.mjs until the ceremony signing comman
       { type: "text", text: "Now from you: run the signing command shown above. I will wait for scratch/design-approval-proof-0123456789ab.json." },
     ] } },
   ]);
-  const missingCmd = check(designWait);
-  assert.equal(missingCmd?.exitCode, 2);
-  assert.match(missingCmd.stderr, /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
-  assert.doesNotMatch(missingCmd.stderr, /HGO-|guard-human-override/u);
+  assert.equal(check(designWait), null);
 
-  // 2. An older ceremony's signing command does not satisfy a different proof's wait.
   writeTranscript([assistantText("node /p/po-human-approval.mjs sign-intent --repo-root /p --request /p/scratch/design-approval-request-deadbeef0000.json")]);
-  const wrongCeremony = check(designWait);
-  assert.equal(wrongCeremony?.exitCode, 2);
-  assert.match(wrongCeremony.stderr, /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
+  assert.equal(check(designWait), null);
 
-  // 3. Chunked copy-safe POSIX CMD block in visible assistant text satisfies visibility, but foreground Bash is refused.
   const chunkedDesign = [
     "Now from you: run this one command in your own terminal.",
     "CMD='node \"/plugin/scripts/po-h'",
@@ -1119,22 +1079,15 @@ test("C47: Claude guard refuses proof-wait.mjs until the ceremony signing comman
     'eval "$CMD"',
   ].join("\n");
   writeTranscript([assistantText(chunkedDesign)]);
-  for (const bg of [undefined, false]) {
-    const fg = check(designWait, { runInBackground: bg });
-    assert.equal(fg?.exitCode, 2, `foreground runInBackground=${String(bg)}`);
-    assert.match(fg.stderr, /GUARD-PROOF-WAIT-FOREGROUND/u);
-    assert.doesNotMatch(fg.stderr, /HGO-|guard-human-override/u);
-  }
-  assert.equal(check(designWait, { runInBackground: true }), null, "visible copy-safe command + run_in_background: true is admitted");
+  for (const bg of [undefined, false, true]) assert.equal(check(designWait, { runInBackground: bg }), null);
 
   // 4. Silent timeout retry after PROOF-WAIT-TIMEOUT stays admitted without repeating the signing command.
   writeTranscript([
     assistantText(chunkedDesign),
     { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t2", content: JSON.stringify({ status: "refused", code: "PROOF-WAIT-TIMEOUT", proofPath: designProof }) }] } },
   ]);
-  assert.equal(check(designWait, { runInBackground: true }), null, "silent retry window 2 stays admitted");
+  assert.equal(check(designWait, { runInBackground: true }), null);
 
-  // 5. Critical push proof: after a completed proof-present, a second push ceremony must print its command again.
   const pushProof = "scratch/critical-push-proof-0123456789ab.json";
   const pushWait = `node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${pushProof} --timeout 570`;
   const chunkedPsPush = [
@@ -1147,7 +1100,7 @@ test("C47: Claude guard refuses proof-wait.mjs until the ceremony signing comman
     assistantText(chunkedPsPush),
     { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t3", content: JSON.stringify({ status: "proof-present", proofPath: pushProof }) }] } },
   ]);
-  assert.match(check(pushWait, { runInBackground: true })?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "completed proof-present resets visibility for next push ceremony");
+  assert.equal(check(pushWait, { runInBackground: true }), null);
   writeTranscript([
     assistantText(chunkedPsPush),
     { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t3", content: JSON.stringify({ status: "proof-present", proofPath: pushProof }) }] } },
@@ -1175,20 +1128,16 @@ test("C47: Claude guard refuses proof-wait.mjs until the ceremony signing comman
   writeFileSync(join(root, designProof), JSON.stringify({ schema: "pipeline.po-approval-proof.v1", intentSha256: "e".repeat(64) }));
   assert.equal(check(designWait, { runInBackground: false }), null, "already-present proof on disk admitted immediately");
 
-  // 8. End-to-end through evaluateLifecycleReadyGuard (runner: "claude") fires before lifecycle/grammar lanes.
   rmSync(join(root, designProof));
   writeTranscript([]);
   const wired = evaluateLifecycleReadyGuard(
     { tool_name: "Bash", tool_input: { command: designWait, run_in_background: true }, transcript_path: transcriptPath },
     { projectDir: root, runner: "claude", observeGovernanceScopeFn: () => ({ requiresEnforcement: true }) },
   );
-  assert.equal(wired.exitCode, 2);
-  assert.match(wired.stderr, /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
+  assert.doesNotMatch(wired.stderr ?? "", /GUARD-PROOF-WAIT-/u);
 });
 
-// C66 F13 (verified greenfield finding): the host may not have flushed the assistant text block that holds the signing command when the wait
-// is attempted, so the refusing branch re-reads the transcript a few times (about 600 ms in all) before it refuses, and the refusal names the
-// token it looked for. A transcript that already shows the command returns at once.
+// C66 F13 (retired under ADR-0128 Decision 2: claudeProofWaitVisibilityRefusal returns null immediately).
 test("C66 F13: proof-wait visibility re-reads the transcript before refusing and the refusal names the token it looked for", async () => {
   const { claudeProofWaitVisibilityRefusal } = await import("../guard/po-commands.mjs");
   const root = realpathSync(mkdtempSync(join(tmpdir(), "c66-f13-")));
@@ -1202,38 +1151,17 @@ test("C66 F13: proof-wait visibility re-reads the transcript before refusing and
   };
   const designProof = "scratch/design-approval-proof-0123456789ab.json";
   const signing = line("node /p/po-human-approval.mjs sign-intent --repo-root /p --request /p/scratch/design-approval-request-0123456789ab.json");
-
-  // 1. A transcript that already shows the command: admitted at once (no re-read wait).
   writeFileSync(transcriptPath, signing);
-  let started = Date.now();
   assert.equal(check(designProof), null);
 
-  // 2. The command is flushed to the transcript while the guard waits (about 250 ms after the call): the re-read finds it and admits.
-  writeFileSync(transcriptPath, line("Now from you: run the signing command below."));
-  // The child prints "ready" once its own 250 ms timer is armed, so its start-up time never counts against the window the guard re-reads for.
-  const flusher = spawn(process.execPath, ["-e", "const [p, l] = process.argv.slice(1); setTimeout(() => require('node:fs').appendFileSync(p, l), 250); process.stdout.write('ready');", transcriptPath, signing], { stdio: ["ignore", "pipe", "ignore"] });
-  const flushed = new Promise((done) => flusher.once("close", done));
-  await new Promise((ready) => flusher.stdout.once("data", ready));
-  assert.equal(check(designProof), null, "a command flushed during the re-read window is found, not refused");
-  await flushed;
-
-  // 3. Never shown: refused after the bounded re-read (several hundred ms, never a long hold) and the refusal names the token for each proof kind.
   writeFileSync(transcriptPath, line("Now from you: run the signing command shown above."));
-  started = Date.now();
-  const refusal = check(designProof);
-  const refusedAfter = Date.now() - started;
-  assert.equal(refusal?.exitCode, 2);
-  assert.match(refusal.stderr, /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
-  assert.ok(refusal.stderr.includes("design-approval-request-0123456789ab.json"), "the refusal names the sign-intent request it looked for");
-  writeFileSync(transcriptPath, signing);
-  started = Date.now();
   assert.equal(check(designProof), null);
-  const foundAfter = Date.now() - started;
-  assert.ok(refusedAfter - foundAfter >= 450 && refusedAfter < 5000, `the refusing branch alone re-reads for about 600 ms (refused ${refusedAfter} ms, found ${foundAfter} ms)`);
+  writeFileSync(transcriptPath, signing);
+  assert.equal(check(designProof), null);
   writeFileSync(transcriptPath, line("Now from you: run the signing command shown above."));
   const intent = "d".repeat(64);
-  assert.ok(check(`/keys/proof-${intent}.json`)?.stderr.includes(intent), "a key-directory proof names the intent digest");
-  assert.match(check("scratch/critical-push-proof-0123456789ab.json")?.stderr ?? "", /authorize-critical[^\n]*push/u, "a critical proof names the critical kind");
+  assert.equal(check(`/keys/proof-${intent}.json`), null);
+  assert.equal(check("scratch/critical-push-proof-0123456789ab.json"), null);
 });
 
 // C66 F27 (verified greenfield finding): the PowerShell tool refused the dispatch-briefing readiness probe, a dry-run that prints and writes nothing,

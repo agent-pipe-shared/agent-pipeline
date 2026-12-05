@@ -32,8 +32,11 @@ export { DEFAULT_RUN_BUDGET_MS, DEFAULT_STEP_CAP, EXISTING_PUBLIC_TRUST_ANCHOR_S
  * The generated source is changed only at its validated approval scalars,
  * and a repo-private receipt makes the per-repository confirmation durable across restart.
  */
+const ALLOWED_RISK_MODES = new Set(["auto", "critic", "critic+po", "po"]), DEFAULT_RISK_THRESHOLDS = Object.freeze({ low: "auto", medium: "critic", high: "critic+po" });
+/** GF16-33: Normalize configurable risk-class review thresholds for onboarding calibration output. */
+export function normalizeRiskReviewThresholds(input = null) { return !input || typeof input !== "object" || Array.isArray(input) ? { ...DEFAULT_RISK_THRESHOLDS } : Object.fromEntries(Object.entries(DEFAULT_RISK_THRESHOLDS).map(([k, d]) => [k, typeof input[k] === "string" && ALLOWED_RISK_MODES.has(input[k]) ? input[k] : d])); }
 export function applyInitialOnboardingAnswers(params = {}) {
-  const { pipelineActor = null, ...rest } = params ?? {};
+  const { pipelineActor = null, deliveryTarget = null, riskThresholds = null, ...rest } = params ?? {};
   let label = null;
   if (pipelineActor !== null && pipelineActor !== undefined && pipelineActor !== "none") {
     const normalized = normalizePipelineActorAssignment({ label: pipelineActor });
@@ -41,14 +44,16 @@ export function applyInitialOnboardingAnswers(params = {}) {
     label = normalized.assignment.label;
   }
   const result = applyInitialOnboardingAnswersCore(rest);
-  if (!result?.ok || label === null) return result;
+  if (!result?.ok) return result;
+  const enrich = (r) => ({ ...r, ...(typeof deliveryTarget === "string" && deliveryTarget.trim() ? { deliveryTarget: deliveryTarget.trim() } : {}), ...(riskThresholds ? { reviewThresholds: normalizeRiskReviewThresholds(riskThresholds) } : {}) });
+  if (label === null) return enrich(result);
   const root = resolve(rest.rootDir);
   for (const repositoryCapability of ["local", "host-managed"]) {
     let held = false;
     try { held = actorExistsSync(resolveInitialAnswersState(root, repositoryCapability).receipt); } catch { held = false; }
     if (!held) continue;
     const written = writePipelineActorAssignment({ root, repositoryCapability, label });
-    return written.ok ? result : { ok: false, code: "INITIAL-ANSWERS-ACTOR-WRITE-FAILED" };
+    return written.ok ? enrich(result) : { ok: false, code: "INITIAL-ANSWERS-ACTOR-WRITE-FAILED" };
   }
   return { ok: false, code: "INITIAL-ANSWERS-ACTOR-WRITE-FAILED" };
 }
@@ -865,6 +870,8 @@ export function main(args = process.argv.slice(2), {
       gitAuthorName: options.gitAuthorName ?? null,
       gitAuthorEmail: options.gitAuthorEmail ?? null,
       pipelineActor: options.pipelineActor ?? null,
+      deliveryTarget: options.deliveryTarget ?? null,
+      riskThresholds: options.riskThresholds ?? null,
       pushApproval: options.pushApproval,
       language: options.language,
       advisorExportConsent: options.advisorExportConsent,

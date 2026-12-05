@@ -2551,4 +2551,16 @@ check("C74-W7b B13: with PIPELINE_HOOK_LATENCY_FILE set the Antigravity hook app
   } finally { rmSync(unenrolled, { recursive: true, force: true }); rmSync(governed, { recursive: true, force: true }); rmSync(work, { recursive: true, force: true }); }
 });
 
+// GF16-18: Antigravity child-write-witness journal + Critic reader upgrade from orchestrator-attested to host-witnessed.
+check("GF16-18: admitted Edit/Write in governed Antigravity child appends PII-safe witness JSONL and upgrades Critic assurance to host-witnessed", async () => {
+  const [core, criticRead] = await Promise.all([import("./antigravity-pretool-guard-core.mjs"), import("../lib/session-critic-finalizer-read.mjs")]), commonDir = mkdtempSync(join(tmpdir(), "gf16-18-common-")), childId = "child-conv-gf16-18";
+  try {
+    assert.ok(criticRead.evaluateAntigravityCriticAssurance({ commonDir, childId, expectedPaths: ["src/app.mjs"] }).assurance === "orchestrator-attested" && core.recordAntigravityChildWriteWitness({ commonDir, childId, tool: "Write", repoRelativePath: "src/app.mjs", outcome: "admitted" }).ok);
+    const e = readFileSync(join(commonDir, "agent-pipeline", "agy-child-writes", `${childId}.jsonl`), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.deepEqual({ n: e.length, c: e[0].childId, t: e[0].tool, p: e[0].repoRelativePath, o: e[0].outcome, ts: typeof e[0].ts }, { n: 1, c: childId, t: "Write", p: "src/app.mjs", o: "admitted", ts: "string" });
+    assert.ok(!core.recordAntigravityChildWriteWitness({ commonDir: join(commonDir, "nonexistent", "\0bad"), childId, tool: "Edit", repoRelativePath: "src/a.mjs" }).ok && criticRead.evaluateAntigravityCriticAssurance({ commonDir, childId, expectedPaths: ["src/other.mjs"] }).assurance === "orchestrator-attested");
+    assert.deepEqual(criticRead.evaluateAntigravityCriticAssurance({ commonDir, childId, expectedPaths: ["src/app.mjs"] }), { assurance: "host-witnessed", source: "agy-child-writes", childId, entryCount: 1, witnessedPaths: ["src/app.mjs"] });
+  } finally { rmSync(commonDir, { recursive: true, force: true }); }
+});
+
 console.log(`\nAll ${passed} antigravity-pretool-guard tests passed.`);

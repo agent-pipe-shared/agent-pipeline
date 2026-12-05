@@ -2058,3 +2058,14 @@ test("GF16-15: AskUserQuestion without trailing assistant response and ask_quest
     for (const entry of [claudeNoFollowup, claudeSnake, agyQuestion]) rmSync(entry.dir, { recursive: true, force: true });
   }
 });
+
+// GF16-24: per-response/timeline correlation fields (runId, turnIndex, dispatchId, candidateCommit) and explicit cache vs uncached vs parallel-child accounting.
+test("GF16-24: timeline correlation fields and run summary separate cacheReadTokens, uncachedInputTokens, outputTokens, and parallelChildUsage", async () => {
+  const core = await import("../lib/usage-ledger-core.mjs"), commit = "a".repeat(40), f = timelineFile([{ type: "user", sessionId: "run-123", timestamp: "2026-08-19T10:00:00.000Z", message: { role: "user", content: "go" } }, { type: "assistant", sessionId: "run-123", dispatchId: "c77-w2-agy", candidateCommit: commit, timestamp: "2026-08-19T10:00:05.000Z", message: { id: "m1", model: "claude-sonnet-5", usage: { input_tokens: 120, cache_read_input_tokens: 900, cache_creation_input_tokens: 50, output_tokens: 40 }, content: [{ type: "text", text: "ok" }] } }]);
+  try {
+    const resp = JSON.parse(run(["--timeline", f.file, "--json"]).stdout).responses[0], s = core.buildRunSummary("codex", { total: 2 }, [{ units: [{ id: "main-1", own: true, role: "main", agentType: null, records: 10, steps: 2, toolCalls: 3, guardRefusals: 0, scriptStops: 0, tokens: { input: 200, output: 50, cacheWrite: 0, cacheRead: 1000 }, activeMs: 1000, grossMs: 2000 }], refusalsByCode: {}, reasons: [], countingRule: core.COUNTING_RULE }, { units: [{ id: "child-1", own: true, role: "goldfish", agentType: "goldfish-deep", records: 5, steps: 1, toolCalls: 2, guardRefusals: 0, scriptStops: 0, tokens: { input: 80, output: 20, cacheWrite: 0, cacheRead: 300 }, activeMs: 500, grossMs: 1000 }], refusalsByCode: {}, reasons: [], countingRule: core.COUNTING_RULE }]);
+    assert.deepEqual({ r: resp.runId, t: resp.turnIndex, d: resp.dispatchId, c: resp.candidateCommit, u: resp.usage.uncachedInputTokens, cr: resp.usage.cacheReadTokens, o: resp.usage.outputTokens }, { r: "run-123", t: 1, d: "c77-w2-agy", c: commit, u: 120, cr: 900, o: 40 });
+    assert.deepEqual(s.tokenBreakdown, { uncachedInputTokens: 280, cacheReadTokens: 1300, cacheWriteTokens: 0, outputTokens: 70 });
+    assert.deepEqual(s.parallelChildUsage, { sessions: 1, records: 5, steps: 1, toolCalls: 2, uncachedInputTokens: 80, cacheReadTokens: 300, cacheWriteTokens: 0, outputTokens: 20, activeMs: 500, grossMs: 1000 });
+  } finally { rmSync(f.dir, { recursive: true, force: true }); }
+});

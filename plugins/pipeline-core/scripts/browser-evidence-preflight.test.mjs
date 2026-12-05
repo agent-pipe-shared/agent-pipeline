@@ -203,8 +203,27 @@ test("C73 G4a: the static evidence server serves the app root and its files, ref
   }
 });
 
+test("GF16-39: machine-generated unavailable browser-verifier report helper emits structured markdown report", async () => {
+  const mod = await import("./browser-evidence-preflight.mjs"), { readFileSync } = await import("node:fs"), root = mkdtempSync(join(tmpdir(), "browser-unavail-report-"));
+  try {
+    assert.match(mod.renderUnavailableBrowserReport({ preflight: mod.preflightBrowserEvidence({ rootDir: root }), feature: "demo", criteria: ["AC-1", "AC-2"] }), /Status:\s*UNAVAILABLE[\s\S]*BEP-PLAYWRIGHT-PACKAGE-UNAVAILABLE[\s\S]*AC-1[\s\S]*AC-2/u);
+    const outPath = join(root, "specs", "demo", "evidence", "browser-verifier-report.md");
+    assert.ok(mod.main(["--root", root, "--emit-unavailable", outPath]) === 1 && /Status:\s*UNAVAILABLE/u.test(readFileSync(outPath, "utf8")));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+test("GF16-39: undeclared Playwright imports in tests/scripts are detected and flagged when missing from package.json", async () => {
+  const mod = await import("./browser-evidence-preflight.mjs"), root = mkdtempSync(join(tmpdir(), "browser-undeclared-pw-"));
+  try {
+    mkdirSync(join(root, "tests"), { recursive: true }); writeFileSync(join(root, "package.json"), JSON.stringify({ name: "app", devDependencies: {} })); writeFileSync(join(root, "tests", "e2e.test.mjs"), 'import { chromium } from "playwright";\n');
+    assert.deepEqual(mod.detectUndeclaredPlaywrightImports(root), { declared: false, importingFiles: ["tests/e2e.test.mjs"] });
+    assert.match(mod.preflightBrowserEvidence({ rootDir: root }).undeclaredPlaywrightWarning ?? "", /package\.json/u);
+    writeFileSync(join(root, "package.json"), JSON.stringify({ name: "app", devDependencies: { playwright: "^1.50.0" } }));
+    assert.ok(mod.detectUndeclaredPlaywrightImports(root).declared === true && mod.preflightBrowserEvidence({ rootDir: root }).undeclaredPlaywrightWarning === undefined);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 // Each original sibling callback is registered individually; no envelope case.
-if (completionCases.length !== 11) throw new Error("Required completion declared case count drift");
+if (completionCases.length !== 13) throw new Error("Required completion declared case count drift");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

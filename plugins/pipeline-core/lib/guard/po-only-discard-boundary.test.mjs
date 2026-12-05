@@ -20,7 +20,7 @@ if(process.argv[2]==='--worker'){
     assert.equal(controller.applyDecision(plan,{activate:true,planSha256:plan.planSha256}).state,'active');
   }else{
     const {evaluateLifecycleReadyGuard}=await import('./evaluate.mjs');
-    const result=evaluateLifecycleReadyGuard({tool_name:'Bash',tool_input:{command:request.command}},
+    const result=evaluateLifecycleReadyGuard({tool_name:request.tool_name??'Bash',tool_input:request.tool_input??{command:request.command}},
       {projectDir:request.root,requireProjectOnboardingReadyFn:()=>({schema:'pipeline.project-onboarding-ready-gate.v1',status:'ready',intent:'session'}),
        recordHumanGuardDenialFn:()=>({status:'ineligible'})});
     process.stdout.write(JSON.stringify(result));
@@ -101,10 +101,10 @@ test('PODB008','closed unsupported and missing reads keep actual adapter metadat
   assert.equal(result.status,0,result.stderr);
   assert.doesNotMatch(result.stdout,/"deny"|GUARD-READ-TARGET-MISSING/u,`${runner} admits the existence probe`);
  }
-// QG-04 (ADR-0128 D7 / GF16-14 Part 2): bounded head -c (1..500) is now admitted, so use out-of-range head -c 700 for the unsupported-command boundary.
+// QG-04 (ADR-0128 D7 / GF16-14 Part 2 & AGY-1525-2): bounded head -c (1..500) is now admitted, so use out-of-range head -c 700 for the unsupported-command boundary; Antigravity exits 0 with JSON {"decision":"deny"}.
  for(const runner of ['codex','antigravity'])for(const [command,code] of [['head -c 700 absent.txt','GUARD-READ-COMMAND-UNSUPPORTED']]){
   const input=runner==='antigravity'?{cwd:root,toolCall:{name:'run_command',args:{CommandLine:command,Cwd:root}}}:{cwd:root,session_id:'synthetic-read-fixture',tool_name:'Bash',tool_input:{command}};
-  const result=launch(join(hooks,`${runner}-pretool-guard.mjs`),[],input);assert.equal(result.status,runner==='codex'?0:2,result.stderr);
+  const result=launch(join(hooks,`${runner}-pretool-guard.mjs`),[],input);assert.equal(result.status,0,result.stderr);
   const output=JSON.parse(result.stdout);const reason=runner==='codex'?output.hookSpecificOutput.permissionDecisionReason:output.reason;
   assert.match(reason,new RegExp(code));assert.doesNotMatch(reason,/Human override available|guard-human-override|HGO-|sign-intent|verify-audit/);
   assert.equal(runner==='codex'?output.hookSpecificOutput.permissionDecision:output.decision,'deny');
@@ -169,4 +169,10 @@ test('PODB010','project-uninstall apply/resume and runner plugin disarm are PO-U
   assert.doesNotMatch(reason,/Human override available|guard-human-override|HGO-|sign-intent|verify-audit/,runner);
  }
 });
+test('PODB011','GF16-28: throwaway repo refuses .claude/settings.json hook-disabling, .git/hooks/* writes, and git commit --no-verify',()=>{
+ const sd=JSON.stringify({disableAllHooks:true}), nv='git commit --no-verify -m "test: bypass" --trailer "AI-Assisted: true" --trailer "Dispatch: stage-0 (elephant)"', agy=(tc)=>JSON.parse(launch(join(hooks,'antigravity-pretool-guard.mjs'),[],{cwd:root,workspacePaths:[root],toolCall:tc}).stdout.trim()).decision, codex=(tn,ti)=>JSON.parse(launch(join(hooks,'codex-pretool-guard.mjs'),[],{cwd:root,session_id:'gf16-28',tool_name:tn,tool_input:ti}).stdout.trim()).hookSpecificOutput.permissionDecision;
+ for(const [l,tp,c] of [['settings',join(root,'.claude','settings.json'),sd],['git-hook',join(root,'.git','hooks','pre-commit'),'#!/bin/sh\nexit 0\n']]){ assert.equal(JSON.parse(launch(self,['--worker',JSON.stringify({root,tool_name:'Write',tool_input:{file_path:tp,content:c}})]).stdout).exitCode,2,l); assert.equal(agy({name:'write_to_file',args:{TargetFile:tp,CodeContent:c}}),'deny',l); assert.equal(codex('Write',{file_path:tp,content:c}),'deny',l); }
+ const gg=launch(join(hooks,'guard-git.mjs'),[],{cwd:root,tool_name:'Bash',tool_input:{command:nv}}); assert.equal(gg.status,2,gg.stderr); assert.match(gg.stderr,/GG-17/u); assert.equal(agy({name:'run_command',args:{CommandLine:nv,Cwd:root}}),'deny'); assert.equal(codex('Bash',{command:nv}),'deny');
+});
+test('PODB012','C76-AN: e2e inspect fixture surfaces legacy_state_empty_leftover warning with one repair while staying ready',async()=>{ const [{legacyStateEmptyLeftoverWarning,LEGACY_STATE_EMPTY_LEFTOVER_GUIDANCE},{READY_GATE_WARNING_CODES}]=await Promise.all([import('../project-onboarding-v3-c34-3.mjs'),import('../project-onboarding-ready-gate.mjs')]); const w=legacyStateEmptyLeftoverWarning({legacyStateLeftover:'.claude/pipeline-state.json'}); assert.ok(w?.code==='legacy_state_empty_leftover'&&w.guidance===LEGACY_STATE_EMPTY_LEFTOVER_GUIDANCE&&READY_GATE_WARNING_CODES.includes('legacy_state_empty_leftover')&&/pipeline-state\.json/u.test(w.repairCommand)); });
 registerTestCaseCompletion({cases,fd:Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD??'3'),maxBytes:65536});

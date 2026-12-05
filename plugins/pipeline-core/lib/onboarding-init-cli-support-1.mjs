@@ -148,6 +148,10 @@ export function parseArgs(argv) {
       if (!ADVISOR_EXPORT_CONSENT_MODES.has(value)) return { error: "--advisor-export-consent requires approved or declined" };
       output.advisorExportConsent = value;
       index += 1;
+    } else if (arg === "--delivery-target") {
+      const value = argv[++index]; if (!value || value.startsWith("--") || !value.trim()) return { error: "--delivery-target requires a non-empty value" }; output.deliveryTarget = value.trim();
+    } else if (arg === "--risk-thresholds") {
+      const value = argv[++index]; if (!value || value.startsWith("--")) return { error: "--risk-thresholds requires a JSON object string" }; try { output.riskThresholds = JSON.parse(value); } catch { return { error: "--risk-thresholds must be valid JSON" }; }
     } else if (arg === "--help" || arg === "-h") {
       output.help = true;
     } else {
@@ -660,7 +664,7 @@ export function planExistingPublicTrustAnchorMaterialization({ rootDir, runner }
     const root = resolve(rootDir);
     if (realpathSync(root) !== root || !lstatSync(root).isDirectory()) return existingAnchorRefusal("TRUST-ANCHOR-TRANSACTION-PREIMAGE-UNSAFE");
     const commonObservation = spawnSync("git", ["-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"], {
-      encoding: "utf8", shell: false, timeout: 5000, maxBuffer: 65536,
+      encoding: "utf8", shell: false, stdio: ["ignore", "pipe", "pipe"], timeout: 5000, maxBuffer: 65536,
     });
     if (!isSuccessfulSpawn(commonObservation) || !isAbsolute(String(commonObservation.stdout ?? "").trim())) return existingAnchorRefusal("TRUST-ANCHOR-EXISTING-AUTHORITY-UNAVAILABLE");
     const common = String(commonObservation.stdout).trim();

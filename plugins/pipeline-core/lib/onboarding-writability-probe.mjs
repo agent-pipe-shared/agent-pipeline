@@ -29,8 +29,7 @@ const MEANING = Object.freeze({
 
 function defaultWriteProbe(directory) {
   const file = join(directory, `${WRITE_PROBE_PREFIX}${process.pid}-${randomBytes(4).toString("hex")}`);
-  writeFileSync(file, "", { flag: "wx", mode: 0o600 });
-  unlinkSync(file);
+  try { writeFileSync(file, "", { flag: "wx", mode: 0o600 }); } finally { try { unlinkSync(file); } catch {} }
 }
 
 function directoryExists(path) {

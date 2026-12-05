@@ -13,13 +13,12 @@ import * as queueLib from "../slice-queue.mjs";
 const read = (relative) => readFileSync(fileURLToPath(new URL(relative, import.meta.url)), "utf8");
 const REFERENCES = "../../skills/pipeline-start/references/";
 
-test("C75 AF V4 push-approval.md and the design-approval signing step state the proof-wait order", () => {
-  for (const file of ["push-approval.md", "happy-path.md"]) {
-    const text = read(`${REFERENCES}${file}`).replace(/\s+/gu, " ");
-    assert.match(text, /first write the signing command into your visible message text, then start the wait in the same turn/u, `${file}: the order`);
-    assert.match(text, /a refused wait is reissued unchanged at once/u, `${file}: the refused wait`);
-  }
-  assert.match(read(`${REFERENCES}push-approval.md`).replace(/\s+/gu, " "), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "push-approval.md names the refusal the order prevents");
+test("C75 AF V4 push-approval.md and happy-path.md state the signing command handoff (ADR-0128 Decision 2 retires background proof-wait)", () => {
+  const pushApproval = read(`${REFERENCES}push-approval.md`).replace(/\s+/gu, " ");
+  assert.match(pushApproval, /hands over `poNow` verbatim once[\s\S]*final visible message, then stops and waits for the PO's chat reply/u, "push-approval.md: ADR-0128 Decision 2 chat-reply handoff");
+  assert.match(pushApproval, /never launching background `proof-wait\.mjs`/u, "push-approval.md: no background proof-wait");
+  const happyPath = read(`${REFERENCES}happy-path.md`).replace(/\s+/gu, " ");
+  assert.match(happyPath, /same message gives the PO the exact signing command, relayed verbatim/u, "happy-path.md: signing command relayed verbatim");
 });
 
 test("C75 AF V6 roles/elephant.md carries the rule for decisions inside an approved ADR, and the vendored copy is the same file", () => {

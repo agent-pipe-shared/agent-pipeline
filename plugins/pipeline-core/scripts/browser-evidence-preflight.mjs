@@ -13,9 +13,9 @@
  * into a successful browser-E2E claim.
  */
 import { spawnSync } from "node:child_process";
-import { readFile } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFile, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { extname, resolve, sep } from "node:path";
+import { dirname, extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { playwrightInstallCommand } from "../lib/browser-capability-readback.mjs";
@@ -85,6 +85,7 @@ function probePlaywrightBrowser(rootDir, { spawnFn = spawnSync } = {}) {
       cwd: rootDir,
       encoding: "utf8",
       shell: false,
+      stdio: ["ignore", "pipe", "pipe"],
       timeout: 20_000,
     });
   } catch {
@@ -140,6 +141,8 @@ export function preflightBrowserEvidence({ rootDir = process.cwd(), requiredEvid
     });
   }
 
+  let uf = {};
+  try { const s = detectUndeclaredPlaywrightImports(rootDir); if (!s.declared && s.importingFiles.length > 0) uf = { undeclaredPlaywrightImports: s.importingFiles, undeclaredPlaywrightWarning: `Playwright is imported in ${s.importingFiles.join(", ")} without being declared in package.json.` }; } catch {}
   const observed = probePlaywrightBrowser(resolve(rootDir), deps);
   if (observed.state === "ready") {
     return Object.freeze({
@@ -153,6 +156,7 @@ export function preflightBrowserEvidence({ rootDir = process.cwd(), requiredEvid
       testExecuted: false,
       installAttempted: false,
       detail: "Playwright launched and closed its local Chromium browser; no product test was run by this preflight.",
+      ...uf,
       exitCode: 0,
     });
   }
@@ -162,6 +166,7 @@ export function preflightBrowserEvidence({ rootDir = process.cwd(), requiredEvid
   if (fallbackEvidence !== null) {
     return Object.freeze({
       ...installFields,
+      ...uf,
       schema: BROWSER_EVIDENCE_PREFLIGHT_SCHEMA,
       status: "degraded",
       code: "BEP-BROWSER-E2E-UNAVAILABLE-FALLBACK-DECLARED",
@@ -188,6 +193,7 @@ export function preflightBrowserEvidence({ rootDir = process.cwd(), requiredEvid
   return Object.freeze({
     ...unavailable(code, `Browser E2E is unavailable before any test ran (${observed.state}).${installSentence}`, { requiredEvidence, fallbackEvidence }),
     ...installFields,
+    ...uf,
     fallbackGuidance: fallbackGuidance(resolve(rootDir)),
     exitCode: 1,
   });
@@ -230,9 +236,20 @@ export async function startStaticEvidenceServer({ dir } = {}) {
   return { url: `http://127.0.0.1:${server.address().port}`, stop: () => new Promise((done) => { server.close(() => done()); server.closeAllConnections?.(); }) };
 }
 const CONTENT_TYPES = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png" };
+const PW_IMPORT_RE = /(?:from\s+["'](?:@playwright\/test|playwright)["']|require\(\s*["'](?:@playwright\/test|playwright)["']\s*\))/u, PW_EXT_RE = /\.(?:[cm]?[jt]sx?)$/u, SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", "coverage", "scratch"]);
+
+/** GF16-39: Scan project files for playwright imports missing from package.json. */
+export function detectUndeclaredPlaywrightImports(rootDir) {
+  const root = resolve(rootDir), importingFiles = []; let declared = false;
+  try { const p = JSON.parse(readFileSync(join(root, "package.json"), "utf8")); declared = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"].some((s) => p?.[s] && (Object.hasOwn(p[s], "playwright") || Object.hasOwn(p[s], "@playwright/test"))); } catch {}
+  for (const st = [root]; st.length > 0 && importingFiles.length < 200;) { const dir = st.pop(); try { for (const e of readdirSync(dir, { withFileTypes: true })) { const f = join(dir, e.name); if (e.isDirectory()) { if (!SKIP_DIRS.has(e.name) && !e.name.startsWith(".")) st.push(f); } else if (e.isFile() && PW_EXT_RE.test(e.name)) try { if (PW_IMPORT_RE.test(readFileSync(f, "utf8"))) importingFiles.push(relative(root, f).split(sep).join("/")); } catch {} } } catch {} }
+  return { declared, importingFiles: importingFiles.sort() };
+}
+/** GF16-39: Machine-generated unavailable browser-verifier report. */
+export function renderUnavailableBrowserReport({ preflight, feature = null, criteria = [] } = {}) { return ["# Browser Verifier Report (machine-generated)", "", "Status: UNAVAILABLE", "", ...(typeof feature === "string" && feature.trim() ? [`- Feature: ${feature.trim()}`] : []), `- Preflight schema: ${preflight?.schema ?? BROWSER_EVIDENCE_PREFLIGHT_SCHEMA}`, `- Preflight code: ${preflight?.code ?? "BEP-BROWSER-PROBE-FAILED"}`, `- Required evidence: ${preflight?.requiredEvidence ?? "browser-e2e"}`, `- Selected fallback evidence: ${preflight?.selectedEvidence ?? preflight?.fallbackEvidence ?? "none"}`, `- Detail: ${preflight?.detail ?? "Browser E2E capability is unavailable."}`, ...(typeof preflight?.installCommand === "string" ? [`- Install command (not run): \`${preflight.installCommand}\``] : []), ...(Array.isArray(preflight?.undeclaredPlaywrightImports) && preflight.undeclaredPlaywrightImports.length > 0 ? [`- Undeclared Playwright imports (missing from package.json): ${preflight.undeclaredPlaywrightImports.join(", ")}`] : []), "", "## Unverified Criteria", "", ...(Array.isArray(criteria) && criteria.length > 0 ? criteria.map((c) => `- ${String(c)}: not browser-verified (UNAVAILABLE)`) : ["- None listed; check feature acceptance criteria for browser-E2E coverage."]), ""].join("\n"); }
 
 export function parseBrowserEvidencePreflightArgs(argv) {
-  const values = { rootDir: process.cwd(), requiredEvidence: "browser-e2e", fallbackEvidence: null };
+  const values = { rootDir: process.cwd(), requiredEvidence: "browser-e2e", fallbackEvidence: null, emitUnavailable: null };
   if (argv.length % 2 !== 0) return null;
   const seen = new Set();
   for (let index = 0; index < argv.length; index += 2) {
@@ -243,20 +260,18 @@ export function parseBrowserEvidencePreflightArgs(argv) {
     if (flag === "--root") values.rootDir = value;
     else if (flag === "--required-evidence") values.requiredEvidence = value;
     else if (flag === "--fallback-evidence") values.fallbackEvidence = value;
+    else if (flag === "--emit-unavailable") values.emitUnavailable = value;
     else return null;
   }
   return values;
 }
 
-const USAGE = "usage: browser-evidence-preflight.mjs [--root <project-dir>] [--required-evidence static|offline-behaviour|browser-e2e] [--fallback-evidence static|offline-behaviour] (flag/value pairs; reads only, probes a local Playwright Chromium, runs no product test and installs nothing; prints one JSON line, exit 0 ready, 1 browser evidence unavailable, 2 degraded or invalid input)";
-
+const USAGE = "usage: browser-evidence-preflight.mjs [--root <project-dir>] [--required-evidence static|offline-behaviour|browser-e2e] [--fallback-evidence static|offline-behaviour] [--emit-unavailable <report-path>] (flag/value pairs; reads only, probes a local Playwright Chromium, runs no product test and installs nothing; prints one JSON line, exit 0 ready, 1 browser evidence unavailable, 2 degraded or invalid input)";
 export function main(argv = process.argv.slice(2)) {
-  // `--help` or `-h` as the only argument: print the usage and probe nothing.
   if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) { process.stdout.write(`${USAGE}\n`); return 0; }
   const parsed = parseBrowserEvidencePreflightArgs(argv);
-  const result = parsed === null
-    ? unavailable("BEP-INPUT-INVALID", "arguments must be complete, unique flag/value pairs")
-    : preflightBrowserEvidence(parsed);
+  const result = parsed === null ? unavailable("BEP-INPUT-INVALID", "arguments must be complete, unique flag/value pairs") : preflightBrowserEvidence(parsed);
+  if (parsed?.emitUnavailable && result.status !== "ready") { const out = resolve(parsed.rootDir, parsed.emitUnavailable); mkdirSync(dirname(out), { recursive: true }); writeFileSync(out, `${renderUnavailableBrowserReport({ preflight: result })}\n`, "utf8"); }
   process.stdout.write(`${JSON.stringify(result)}\n`);
   return result.exitCode;
 }

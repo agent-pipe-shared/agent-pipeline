@@ -3081,3 +3081,9 @@ if (MATRIX_CELL) {
     else checkRollbackCell(cell);
   });
 }
+
+test("GF16-25 & GF16-33: onboarding combines install+continue when consent exists, captures deliveryTarget & risk thresholds, and hides internal flags from PO view", async () => {
+  const [mod, outMod] = await Promise.all([import("./onboarding-init.mjs"), import("../lib/onboarding-driver-output.mjs")]);
+  const poSummary = outMod.formatPoOnboardingSummary({ outcome: "collect-input", consentGiven: true, collectInput: { kind: "collect-input", guidance: "Choose approval mode (--human-approval) and delivery target (--delivery-target); internal --step-cap 50 --plan-sha256 abc --trust-anchor-mode new --activate.", inputs: [{ name: "humanApprovalMode" }, { name: "deliveryTarget", optional: true }] } });
+  assert.ok(poSummary.combinedConsentContinue === true && !/--step-cap|--plan-sha256|--trust-anchor-|--activate/u.test(poSummary.summaryText)); assert.deepEqual(poSummary.capturedFields, ["humanApprovalMode", "deliveryTarget"]); assert.deepEqual(mod.normalizeRiskReviewThresholds({ low: "auto", medium: "critic", high: "critic+po" }), { low: "auto", medium: "critic", high: "critic+po" });
+});

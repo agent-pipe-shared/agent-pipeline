@@ -5,6 +5,9 @@
  */
 
 
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
 export const SESSION_CRITIC_RECEIPT_SCHEMA = "pipeline.session-critic-receipt.v1";
 export const SESSION_CRITIC_ASSURANCE = "functional-equivalent-read-only; OS isolation not asserted";
 export const PACKET_ID = /^[a-f0-9]{32}$/u;
@@ -117,5 +120,20 @@ export function validateSessionCriticReceipt(receipt) {
     || !OID.test(receipt.candidate.base) || !OID.test(receipt.candidate.commit) || !OID.test(receipt.candidate.tree)
     || !SHA256.test(receipt.reviewRange.diffSha256)) fail("SCF-RECEIPT");
   return receipt;
+}
+
+const AGY_WITNESS_ID = /^[A-Za-z0-9._-]{1,128}$/u;
+/** GF16-18: Read Antigravity child-write-witness records from `<commonDir>/agent-pipeline/agy-child-writes/<childId>.jsonl`. */
+export function readAntigravityChildWriteWitness({ commonDir, childId } = {}) {
+  if (typeof commonDir !== "string" || !commonDir.trim() || typeof childId !== "string" || !AGY_WITNESS_ID.test(childId)) return { status: "absent", childId: childId ?? null, entries: [], paths: [] };
+  const fp = join(commonDir, "agent-pipeline", "agy-child-writes", `${childId}.jsonl`);
+  if (!existsSync(fp)) return { status: "absent", childId, entries: [], paths: [] };
+  try { const entries = readFileSync(fp, "utf8").split(/\r?\n/u).map((l) => l.trim()).filter(Boolean).map((l) => JSON.parse(l)).filter((p) => p && typeof p === "object" && p.childId === childId && (p.tool === "Edit" || p.tool === "Write") && p.outcome === "admitted" && typeof p.repoRelativePath === "string" && p.repoRelativePath).map((p) => ({ ts: typeof p.ts === "string" ? p.ts : null, childId: p.childId, tool: p.tool, repoRelativePath: p.repoRelativePath.replaceAll("\\", "/"), outcome: p.outcome })); return { status: entries.length > 0 ? "available" : "absent", childId, entries, paths: [...new Set(entries.map((e) => e.repoRelativePath))].sort() }; } catch { return { status: "invalid", childId, entries: [], paths: [] }; }
+}
+/** GF16-18: Upgrade Antigravity Critic/audit reports to `host-witnessed` when corroborated by the child-write-witness journal. */
+export function evaluateAntigravityCriticAssurance({ commonDir, childId, expectedPaths = null } = {}) {
+  const w = readAntigravityChildWriteWitness({ commonDir, childId });
+  if (w.status !== "available" || !w.entries.length) return { assurance: "orchestrator-attested", source: w.status === "invalid" ? "witness-invalid" : "fallback", childId: childId ?? null, entryCount: 0, witnessedPaths: [] };
+  return Array.isArray(expectedPaths) && expectedPaths.length > 0 && !expectedPaths.every((p) => w.paths.includes(String(p).replaceAll("\\", "/").replace(/^\.\//u, ""))) ? { assurance: "orchestrator-attested", source: "uncorroborated", childId, entryCount: w.entries.length, witnessedPaths: w.paths } : { assurance: "host-witnessed", source: "agy-child-writes", childId, entryCount: w.entries.length, witnessedPaths: w.paths };
 }
 

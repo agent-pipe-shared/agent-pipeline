@@ -31,7 +31,7 @@ import { evaluateSlicingGuard } from "./guard-slicing.mjs";
 import { runAdapterGuard } from "../lib/adapter-guard-evaluate.mjs";
 import { crossRepositoryDenialReason } from "../lib/current-session-artifact-export.mjs";
 import { normalizeWin32DriveLetter } from "../lib/path-spelling.mjs";
-import { HOOK_STARTED_AT, PLUGIN_ROOT, allow, antigravityGuardPayload, bootstrapBarrierDenialReason, commandDisclosureFields, deny, diagnostic, foreignAntigravityExportReason, handOffAntigravityHostContext, humanOverrideFailureFields, inspectScratchShellScript, isBootstrapReadCommand, isBootstrapSkillReadTarget, nativeDispatchPreparationGuidance, nativeReadTargets, normalizeAntigravityToolInput, readStdinBounded, recordAntigravityCloseConversation, timedOutSpawnResult, withChildRecordLock } from "./antigravity-pretool-guard-core.mjs";
+import { HOOK_STARTED_AT, PLUGIN_ROOT, allow, antigravityGuardPayload, bootstrapBarrierDenialReason, commandDisclosureFields, deny, diagnostic, foreignAntigravityExportReason, handOffAntigravityHostContext, humanOverrideFailureFields, inspectScratchShellScript, isBootstrapReadCommand, isBootstrapSkillReadTarget, nativeDispatchPreparationGuidance, nativeReadTargets, normalizeAntigravityToolInput, readStdinBounded, recordAntigravityCloseConversation, recordHookChildWriteWitness, timedOutSpawnResult, withChildRecordLock } from "./antigravity-pretool-guard-core.mjs";
 
 export { allow, antigravityGuardPayload, bootstrapBarrierConsumeCommand, bootstrapBarrierDenialReason, deny, foreignAntigravityExportReason, inspectScratchShellScript, isBootstrapReadCommand, isBootstrapSkillReadTarget, nativeReadTargets, normalizeAntigravityToolInput, recordAntigravityCloseConversation } from "./antigravity-pretool-guard-core.mjs";
 
@@ -749,6 +749,7 @@ export async function runAntigravityPreToolGuard(rawInput) {
       consumed = { status: "invalid", code: "HGO-ADAPTER-FAILURE" };
     }
     if (consumed.status === "consumed") {
+      recordHookChildWriteWitness({ input, childWorktree, nativeChild, projectRoot, toolName, filePath, commonDir: childWorktree.status === "governed" ? dirname(dirname(childWorktree.adminDir)) : resolveGitCommonDir(projectRoot) });
       process.stderr.write(
         `[pipeline-human-override] exact one-time capability consumed; plan=${consumed.planSha256}.\n`,
       );
@@ -943,6 +944,7 @@ export async function runAntigravityPreToolGuard(rawInput) {
   if (foreignExport !== null) deny(foreignExport);
   handOffAntigravityHostContext({ input, command, projectRoot, toolName });
   recordAntigravityCloseConversation({ input, command, projectRoot, toolName });
+  recordHookChildWriteWitness({ input, childWorktree, nativeChild, projectRoot, toolName, filePath, commonDir: childWorktree.status === "governed" ? dirname(dirname(childWorktree.adminDir)) : resolveGitCommonDir(projectRoot) });
   allow();
 }
 
