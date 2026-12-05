@@ -1,0 +1,27 @@
+# c77-w1-bugs — C77 W1 P0/P1 tooling bugs & C76 P-2 carry-over
+
+Applies on the C77 base commit (`b1fcdcd5d892196ff3fc0c5787995698f3d48800`).
+Criterion binding: AC-264 is the closest existing accepted criterion (fresh bounded attempt under its unchanged Spec text); the PRD and the Spec are unchanged.
+
+## What it fixes
+
+- **GF16-6 (`plugins/pipeline-core/lib/push-prepare-core.mjs`):** `remoteCommit()` now reads `readPushTransport(remote, deps)` and passes `-c core.sshCommand=<sshIdentityCommand>` to `git ls-remote` when an `ssh-key` push transport is recorded for that remote. Remotes without a custom SSH transport and injected `lsRemoteSpawn` tests without custom SSH transport keep the plain `git ls-remote` invocation. `lib/publication-readback-core.mjs` already passes `deps` straight through to `remoteCommit()`.
+- **GF16-7 (`plugins/pipeline-core/lib/agy-native-goldfish.mjs`, `plugins/pipeline-core/scripts/runner-transcript-recovery.mjs`):** `antigravityBrainRoot(home, deps)` now probes `[join(home, ".gemini", "antigravity-cli", "brain"), join(home, ".gemini", "antigravity", "brain")]` and returns the first existing directory, defaulting to `.gemini/antigravity-cli/brain` when neither exists and preserving `.gemini/antigravity/brain` compatibility. `auditRunnerTranscripts()` resolves `antigravity` automatically when `--runner` is omitted and matching Antigravity brain sessions exist for the project (instead of returning `runner-not-resolvable`), fixing both `runner-transcript-recovery.mjs audit` and `usage-ledger.mjs --run`.
+- **GF16-15 (`plugins/pipeline-core/lib/usage-ledger-core.mjs`, `plugins/pipeline-core/lib/usage-counting-rule.mjs`):** Recognizes `AskUserQuestion` and `ask_question` intervals (and Codex `request_user_input`) across Claude, Antigravity steps, and Codex transcripts, and ensures `buildTimeline()` does not clip `question-window` intervals to `0` when no assistant `response` follows the `tool_result` within the same human turn. Updates `countingFacts` (`ASK_TOOL` and `agyEvents`) so `ask_question` waits are also classified as `humanWaitMs`.
+- **GF16-17 (`plugins/pipeline-core/lib/audit-bundle.mjs`):** `planAuditBundle()` checks for `specs/<featureId>/evidence/acceptance-signature-proof.json` (no symlinks, validated with `proofObjectValid`) and carries it into `plan.proofs` as `acceptance-approval` (e.g. `proofs/002-acceptance-approval.json`) when not already present. `evidenceSection()` updates `Human approval evidence` / `Trace verdict` so it reports `carried` and lists `approval-proofs:acceptance-approval` rather than `not carried` when `traceStatus` is `null` and `acceptance-approval` proof is carried.
+- **GF16-38 (`plugins/pipeline-core/lib/run-audit-manifest.mjs`, `plugins/pipeline-core/scripts/publication-readback.mjs`, `plugins/pipeline-core/scripts/audit-proof-followup.mjs`):** When no external audit store is configured (`store == null` and `storeConfigured !== true`), `rebuildRunAuditManifestsAfterPush()` emits `export: { status: "not-configured", code: "AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED", ... }` without adding an open gap to `openItems`. `AUDIT-MANIFEST-EXPORT-NOT-RUN` is preserved when an external store is configured (including invalid `MP-AUDIT-STORE` configuration) and export did not run.
+- **C76 P-2 (`plugins/pipeline-core/lib/push-prepare-core.mjs`, `plugins/pipeline-core/scripts/push-prepare.mjs`):** Adds `parseGitHubRemoteOwner()` and `readActiveGhAccount()` (using `spawnSyncClosed` so `check-sync-spawn-stdin` stays green). For GitHub push remotes, `pushPrepareReport()` emits a read-only `PUSH-GH-ACCOUNT-NOTICE` naming the active `gh` account (if available) and parsed GitHub remote owner in `report.notices` and before the signing command in `lines.authorize`. Advisory only; never blocks or fails if `gh` is absent or offline.
+
+## Cases (in existing registered suites)
+
+- `plugins/pipeline-core/scripts/publication-readback.test.mjs`: GF16-6 (`recordPublicationReadback` passes `core.sshCommand` and omits without SSH transport), GF16-38 (`AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED`, plus `C75 AD7` updated for unconfigured store).
+- `plugins/pipeline-core/scripts/runner-transcript-recovery.test.mjs`: GF16-7 (`antigravityBrainRoot` probing order and auto-resolving `antigravity` when `--runner` omitted).
+- `plugins/pipeline-core/scripts/usage-ledger.test.mjs`: GF16-7 (`usage-ledger --run` omitting `--runner` on `.gemini/antigravity-cli/brain`), GF16-15 (`AskUserQuestion` without trailing assistant response, `ask_question` in Claude and Antigravity steps).
+- `plugins/pipeline-core/lib/audit-bundle.test.mjs`: GF16-17 (`acceptance-signature-proof.json` carried into `proofs/002-acceptance-approval.json`, `Human approval evidence` / `Trace verdict` non-`not carried`, offline verify).
+- `plugins/pipeline-core/lib/run-audit-manifest.test.mjs`: GF16-38 (`AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED` when unconfigured vs `AUDIT-MANIFEST-EXPORT-NOT-RUN` when configured; `AD5`/`AJ1` updated for `storeConfigured` semantics).
+- `plugins/pipeline-core/scripts/push-prepare.test.mjs`: C76 P-2 (`parseGitHubRemoteOwner`, read-only `gh-account` notice before signature, non-blocking when `gh` is absent).
+
+## Not changed / not proven
+
+- `scripts/push-init.mjs`, `windows-private-state.mjs`, `signed-proof-wait.mjs`, `dispatch-briefing-build.mjs`, `shell-grammar.mjs` were not touched.
+- `node harness/scripts/verify.mjs` (Full Verify) was not run here; deferred to Coordinator.
