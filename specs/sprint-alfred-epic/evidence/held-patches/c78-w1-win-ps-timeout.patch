@@ -1,0 +1,271 @@
+diff --git a/plugins/pipeline-core/lib/test-private-tmp.mjs b/plugins/pipeline-core/lib/test-private-tmp.mjs
+index 41bc74090..4c746ee95 100644
+--- a/plugins/pipeline-core/lib/test-private-tmp.mjs
++++ b/plugins/pipeline-core/lib/test-private-tmp.mjs
+@@ -53,7 +53,11 @@ function enclosingGitEntry(start) {
+ 
+ function secureRoot(root, harden, assess) {
+   if (process.platform === "win32") {
+-    harden(root);
++    let hardened = harden(root);
++    if (hardened?.status === "unavailable") hardened = harden(root);
++    if (hardened?.status === "unavailable") {
++      throw fail("PRIVATE_TMP_ROOT_NOT_SECURE", `the Windows private temp root hardening is unavailable (status=unavailable, reason=${hardened.reason ?? "none"})`);
++    }
+     const state = assess(root);
+     if (state?.status !== "secure") {
+       throw fail("PRIVATE_TMP_ROOT_NOT_SECURE", `the Windows private temp root is not secure (status=${state?.status ?? "unknown"}, reason=${state?.reason ?? "none"})`);
+diff --git a/plugins/pipeline-core/lib/test-private-tmp.test.mjs b/plugins/pipeline-core/lib/test-private-tmp.test.mjs
+index 189a312d5..f60de5fed 100644
+--- a/plugins/pipeline-core/lib/test-private-tmp.test.mjs
++++ b/plugins/pipeline-core/lib/test-private-tmp.test.mjs
+@@ -380,3 +380,41 @@ test("TEMP-SEAM-CONTROLLED: child-only win32 view refuses insecure roots before
+   assert.equal(report.exists && report.same, true, "a secure attempt succeeds and is memoized");
+   assert.deepEqual(readdirSync(sandbox), [], "exit cleanup removes the successful root too");
+ });
++
++test("C78: secureRoot retries harden once on unavailable and surfaces PRIVATE_TMP_ROOT_NOT_SECURE with unavailable reason if both fail", async () => {
++  const sandbox = await child("c78-harden-unavailable-");
++  const report = runModuleChild([
++    'import { readdirSync } from "node:fs";',
++    'import { tmpdir } from "node:os";',
++    'if (process.platform !== "win32") Object.defineProperty(process, "platform", { value: "win32" });',
++    'const { privateTempRoot } = await import(process.argv[1]);',
++    "let failCalls = 0, failAssessCalls = 0;",
++    "let failedOutcome = null;",
++    "try {",
++    "  privateTempRoot({",
++    '    harden: () => { failCalls += 1; return { status: "unavailable", reason: "powershell-etimedout" }; },',
++    '    assess: () => { failAssessCalls += 1; return { status: "secure" }; },',
++    "  });",
++    "  failedOutcome = { code: null, message: null };",
++    "} catch (error) {",
++    "  failedOutcome = { code: error?.code ?? null, message: String(error?.message) };",
++    "}",
++    "const entriesAfterFail = readdirSync(tmpdir());",
++    "let recoverCalls = 0, recoverAssessCalls = 0;",
++    "const recoveredRoot = privateTempRoot({",
++    '  harden: () => { recoverCalls += 1; return recoverCalls === 1 ? { status: "unavailable", reason: "cold-start-timeout" } : { status: "secure" }; },',
++    '  assess: () => { recoverAssessCalls += 1; return { status: "secure" }; },',
++    "});",
++    "console.log(JSON.stringify({ failCalls, failAssessCalls, failedOutcome, entriesAfterFail, recoverCalls, recoverAssessCalls, recoveredRoot }));",
++  ].join("\n"), sandbox);
++  assert.equal(report.failCalls, 2, `harden unavailable must be retried once (calls=${report.failCalls})`);
++  assert.equal(report.failAssessCalls, 0, "failed harden must not be masked by calling assess");
++  assert.equal(report.failedOutcome.code, "PRIVATE_TMP_ROOT_NOT_SECURE");
++  assert.match(report.failedOutcome.message, /status=unavailable/);
++  assert.match(report.failedOutcome.message, /powershell-etimedout/);
++  assert.deepEqual(report.entriesAfterFail, [], "rejected root must be discarded when hardening remains unavailable");
++  assert.equal(report.recoverCalls, 2, "transient unavailable harden is retried once and succeeds");
++  assert.equal(report.recoverAssessCalls, 1, "recovered harden proceeds to assess once");
++  assert.equal(isInside(sandbox, report.recoveredRoot), true);
++  assert.deepEqual(readdirSync(sandbox), [], "exit cleanup removes the recovered root");
++});
+diff --git a/plugins/pipeline-core/lib/windows-private-state.mjs b/plugins/pipeline-core/lib/windows-private-state.mjs
+index 6b98fa740..17ea77330 100644
+--- a/plugins/pipeline-core/lib/windows-private-state.mjs
++++ b/plugins/pipeline-core/lib/windows-private-state.mjs
+@@ -40,6 +40,7 @@ export const WINDOWS_POWERSHELL_PATHS = Object.freeze([
+   "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+   "D:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+ ]);
++export const WINDOWS_POWERSHELL_TIMEOUT_MS = 20_000;
+ 
+ function unavailable(reason) { return { status: "unavailable", reason }; }
+ function insecure(reason) { return { status: "insecure", reason }; }
+@@ -275,20 +276,31 @@ function recordNativeObservation(startedAt, succeeded) {
+   if (!succeeded) nativeObservationCounters.failed += 1;
+ }
+ 
+-function invoke(path, script, { run = spawnSync, environment = process.env } = {}, operation = "observation") {
+-  const executable = fixedPowerShell();
++function invoke(path, script, options = {}, operation = "observation") {
++  const { run = spawnSync, environment = process.env, lstat = lstatSync, retryOnTimeout = true } = options ?? {};
++  const executable = fixedPowerShell(lstat);
+   if (executable === null) return unavailable("fixed Windows PowerShell is unavailable");
+-  const startedAt = Date.now();
+-  const result = run(executable, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], {
++  const args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script];
++  const spawnOptions = {
+     encoding: "utf8",
+-    timeout: 7_000,
++    timeout: WINDOWS_POWERSHELL_TIMEOUT_MS,
+     shell: false,
+     windowsHide: true,
+     env: { ...sanitizeChildEnvironment(environment), PIPELINE_PRIVATE_STATE_PATH: path },
+-  });
++  };
++  let startedAt = Date.now();
++  let result = run(executable, args, spawnOptions);
+   recordNativeObservation(startedAt, isSuccessfulSpawn(result));
+-  if (!isSuccessfulSpawn(result)) recordNativeFailure(operation, nativeFailureCode(result));
+-  if (!isSuccessfulSpawn(result)) return unavailable(childFailureReason(operation, result));
++  if (!isSuccessfulSpawn(result) && result?.error?.code === "ETIMEDOUT" && retryOnTimeout !== false) {
++    recordNativeFailure(operation, nativeFailureCode(result));
++    startedAt = Date.now();
++    result = run(executable, args, spawnOptions);
++    recordNativeObservation(startedAt, isSuccessfulSpawn(result));
++  }
++  if (!isSuccessfulSpawn(result)) {
++    recordNativeFailure(operation, nativeFailureCode(result));
++    return unavailable(childFailureReason(operation, result));
++  }
+   return result;
+ }
+ 
+@@ -305,7 +317,7 @@ export function observeWindowsPrivatePath(path, options = {}) {
+   // caller that judges a path RIGHT NOW (a guard's security decision): the memo key is the object identity, so it cannot see an in-process DACL
+   // change of an object it already observed as private. A fresh observation also drops the stale entry so later memoized readers agree with it.
+   const fresh = options.fresh === true;
+-  const memoable = options.run === undefined && options.environment === undefined && !fresh;
++  const memoable = options.run === undefined && options.environment === undefined && options.lstat === undefined && !fresh;
+   if (fresh) OBSERVATION_MEMO.delete(path);
+   const identity = memoable ? lstatIdentity(path) : null;
+   if (identity !== null) {
+@@ -476,7 +488,7 @@ function observePrivateBatch(executable, batch) {
+   ], {
+     input: Buffer.from(JSON.stringify(batch), "utf8").toString("base64") + "\n",
+     encoding: "utf8",
+-    timeout: 10_000,
++    timeout: WINDOWS_POWERSHELL_TIMEOUT_MS,
+     maxBuffer: 4 * 1024 * 1024,
+     shell: false,
+     windowsHide: true,
+@@ -581,13 +593,13 @@ export function assessWindowsPrivatePaths(paths, options = {}) {
+   const results = [];
+   for (let offset = 0; offset < paths.length; offset += batchSize) {
+     const batch = paths.slice(offset, offset + batchSize);
+-    const executable = fixedPowerShell();
++    const executable = fixedPowerShell(options.lstat);
+     if (executable === null) {
+       results.push(...batch.map(() => unavailable("fixed Windows PowerShell is unavailable")));
+       continue;
+     }
+     const run = options.run ?? spawnSync;
+-    const timeout = options.timeoutForBatch ? options.timeoutForBatch() : options.timeout ?? 7_000;
++    const timeout = options.timeoutForBatch ? options.timeoutForBatch() : options.timeout ?? WINDOWS_POWERSHELL_TIMEOUT_MS;
+     if (timeout <= 0) {
+       results.push(...batch.map(() => unavailable("native Windows DACL time budget expired")));
+       continue;
+diff --git a/plugins/pipeline-core/lib/windows-private-state.test.mjs b/plugins/pipeline-core/lib/windows-private-state.test.mjs
+index a3a57827a..33254eae0 100644
+--- a/plugins/pipeline-core/lib/windows-private-state.test.mjs
++++ b/plugins/pipeline-core/lib/windows-private-state.test.mjs
+@@ -547,7 +547,116 @@ check("CI-77-1 batchRowShapeOk and parseObservation accept optional elevation bo
+   }
+ });
+ 
+-if (completionCases.length !== 40) throw new Error("case completion count drift: expected 40, got " + completionCases.length);
++// C78 W1-1: harden Windows PowerShell cold-start timeout (20s default + 1 bounded ETIMEDOUT retry in invoke()).
++const fakePowerShellLstat = () => ({ isFile: () => true, isSymbolicLink: () => false });
++const okPowerShellObservation = JSON.stringify(secure());
++check("C78 WINDOWS_POWERSHELL_TIMEOUT_MS is 20_000 and observeWindowsPrivatePath/assessWindowsPrivatePaths default to timeout 20_000", () => {
++  assert.equal(windowsPrivateState.WINDOWS_POWERSHELL_TIMEOUT_MS, 20_000);
++  const singleTimeouts = [];
++  const observed = observeWindowsPrivatePath("C:/fixture/c78-timeout-single", {
++    lstat: fakePowerShellLstat,
++    run: (_exe, _args, opts) => {
++      singleTimeouts.push(opts.timeout);
++      return { status: 0, signal: null, stdout: okPowerShellObservation, stderr: "" };
++    },
++  });
++  assert.equal(observed.status, null, JSON.stringify(observed));
++  assert.deepEqual(singleTimeouts, [20_000]);
++
++  const batchTimeouts = [];
++  const batchTarget = "C:/fixture/c78-timeout-batch";
++  const batch = assessWindowsPrivatePaths([batchTarget], {
++    lstat: fakePowerShellLstat,
++    run: (_exe, _args, opts) => {
++      batchTimeouts.push(opts.timeout);
++      return { status: 0, signal: null, stdout: JSON.stringify([{ path: batchTarget, ...secure() }]), stderr: "" };
++    },
++  });
++  assert.deepEqual(batch.map((row) => row.status), ["secure"]);
++  assert.deepEqual(batchTimeouts, [20_000]);
++
++  const overrideTimeouts = [];
++  assessWindowsPrivatePaths([batchTarget], {
++    lstat: fakePowerShellLstat,
++    timeout: 12_345,
++    run: (_exe, _args, opts) => {
++      overrideTimeouts.push(opts.timeout);
++      return { status: 0, signal: null, stdout: JSON.stringify([{ path: batchTarget, ...secure() }]), stderr: "" };
++    },
++  });
++  assert.deepEqual(overrideTimeouts, [12_345]);
++});
++
++check("C78 invoke() via observeWindowsPrivatePath retries once on ETIMEDOUT and succeeds if the second call passes", () => {
++  let calls = 0;
++  const timedOut = { status: null, signal: "SIGTERM", stdout: "", stderr: "", error: Object.assign(new Error("spawnSync powershell ETIMEDOUT"), { code: "ETIMEDOUT" }) };
++  const ok = { status: 0, signal: null, stdout: okPowerShellObservation, stderr: "" };
++  const observed = observeWindowsPrivatePath("C:/fixture/c78-retry-ok", {
++    lstat: fakePowerShellLstat,
++    run: () => {
++      calls += 1;
++      return calls === 1 ? timedOut : ok;
++    },
++  });
++  assert.equal(calls, 2);
++  assert.equal(observed.status, null, JSON.stringify(observed));
++  assert.equal(observed.observation.owner, "DESKTOP\\agent");
++
++  let noRetryCalls = 0;
++  const noRetry = observeWindowsPrivatePath("C:/fixture/c78-no-retry", {
++    lstat: fakePowerShellLstat,
++    retryOnTimeout: false,
++    run: () => {
++      noRetryCalls += 1;
++      return timedOut;
++    },
++  });
++  assert.equal(noRetryCalls, 1);
++  assert.equal(noRetry.status, "unavailable");
++  assert.match(noRetry.reason, /ETIMEDOUT/);
++});
++
++check("C78 invoke() fails closed as unavailable after a second ETIMEDOUT or on any non-timeout error without retrying", () => {
++  let doubleTimeoutCalls = 0;
++  const timedOut = { status: null, signal: "SIGTERM", stdout: "", stderr: "", error: Object.assign(new Error("spawnSync powershell ETIMEDOUT"), { code: "ETIMEDOUT" }) };
++  const doubleTimeout = observeWindowsPrivatePath("C:/fixture/c78-retry-exhausted", {
++    lstat: fakePowerShellLstat,
++    run: () => {
++      doubleTimeoutCalls += 1;
++      return timedOut;
++    },
++  });
++  assert.equal(doubleTimeoutCalls, 2);
++  assert.equal(doubleTimeout.status, "unavailable");
++  assert.match(doubleTimeout.reason, /ETIMEDOUT/);
++
++  let eaccesCalls = 0;
++  const eacces = { status: null, signal: null, stdout: "", stderr: "", error: Object.assign(new Error("spawnSync powershell EACCES"), { code: "EACCES" }) };
++  const denied = observeWindowsPrivatePath("C:/fixture/c78-eacces", {
++    lstat: fakePowerShellLstat,
++    run: () => {
++      eaccesCalls += 1;
++      return eacces;
++    },
++  });
++  assert.equal(eaccesCalls, 1);
++  assert.equal(denied.status, "unavailable");
++  assert.match(denied.reason, /EACCES/);
++
++  let exitFailCalls = 0;
++  const exitFail = observeWindowsPrivatePath("C:/fixture/c78-exit-1", {
++    lstat: fakePowerShellLstat,
++    run: () => {
++      exitFailCalls += 1;
++      return { status: 1, signal: null, stdout: "", stderr: "" };
++    },
++  });
++  assert.equal(exitFailCalls, 1);
++  assert.equal(exitFail.status, "unavailable");
++  assert.match(exitFail.reason, /exit 1/);
++});
++
++if (completionCases.length !== 43) throw new Error("case completion count drift: expected 43, got " + completionCases.length);
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openCompletionDescriptor(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
