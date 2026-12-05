@@ -91,7 +91,17 @@ All three ran on the installed C75 (`0.7.0+<runner>.20261204053654.80cc5ca`). Ea
 
 ## D. Open PO decisions (tiles)
 
-GF16-2, GF16-3, GF16-8 (b), GF16-9, GF16-16, GF16-21 and the guard-semantics part of GF16-14.
+Decided by the PO in tiles on 2026-12-05:
+
+| Item | Decision |
+|---|---|
+| GF16-2 | `materialize-architecture` derives the composition root from the accepted ADRs into the boundary policy, so no override is needed. |
+| GF16-3 | The close heals itself: it runs the known repairs (heal, staging and committing Pipeline-owned state, refreshing a stale digest) and stops only for real decisions. |
+| GF16-8 (b) | The record step refuses a dispatch with neither RED evidence nor a reason. The refusal names both admitted routes. |
+| GF16-9 | The signature window becomes 3 hours. After a signature handoff the agent stops until the PO reports back (no wait agent, section F). An expired request gets a simpler renewal route. |
+| GF16-16 | A skeleton README is a close gate in the `feature` and `epic` profiles when `AGENTS.md` asks for a current README; `mini` keeps a notice. |
+| GF16-21 | Acceptance separates the verified scope from an accepted open check, with an owner and a date. This is information only, never a release condition. |
+| GF16-14 (guard semantics) | Pure reads pass, even when they name a gate file, and `> /dev/null` does not count as a mutation. |
 
 ## E. Proposed order
 

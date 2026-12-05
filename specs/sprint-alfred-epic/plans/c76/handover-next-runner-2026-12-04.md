@@ -8,11 +8,12 @@ Branch `feat/sprint-alfred`, remote `origin`. This file holds the detail behind 
 |---|---|
 | C75 | Applied, squashed by the PO (`80cc5ca34`), stamped (`fc1cf868b`), installed as `0.7.0+claude.20261204053654.80cc5ca` and pushed by signed checkpoint. |
 | CI on C75 | The all-steps run 47284411264 on `ab6401ed8`: Ubuntu green, macOS 83 failing cases in 6 steps, Windows 71 failing cases in 10 steps. C76 fixes these, but no CI run has proven that yet. |
+| CI on C76 | Run 47503440664 on `bcfb67cd4`: Ubuntu green. macOS has 3 red steps (was 6): hook install `PU-ALIAS` instead of `GHS-BASELINE-MISSING`, signing key reuse, and two C21F print/wait cases (the proof-wait goes in C77). Windows has 8 red steps (was 10); their logs are not read yet. |
 | C76 build | All 12 slices are integrated and green on Linux. The chain is exported (`67b581fd6`) and the rehearsal was clean. |
 | C76 apply | **Applied by the PO on 2026-12-05.** The 12 patches are `47e194f0e`..`70e0f5b53`, followed by the augmentations `93bc0b117` and the derived refresh `d89165de1`. They changed 49 files, the 48 of the rehearsal plus the augmentations. `post-sitting-checks` passed 10 of 10 on the main tree. |
 | C76 stamp | `53f7c8355`, `0.7.0+<runner>.20261205021108.d89165d`. |
 | Install | **Not done yet** (step 3 below). |
-| Local vs. origin | The local branch is ahead of `origin/feat/sprint-alfred` by the C76 build, export, docs, apply and stamp commits. Nothing here has been pushed. |
+| Local vs. origin | **Pushed 2026-12-05** by signed checkpoint (`ab6401ed8..bcfb67cd4`). **Publication:** refs/heads/feat/sprint-alfred on remote origin holds bcfb67cd4d27, read back 2026-12-05T09:17:07.486Z (confirmed). |
 | Goldfish | None in flight. |
 | Critic | Paused by PO decision; the release record must give the ADR-0110 reason. |
 | Full Verify after install | Not run for C76. |
@@ -58,7 +59,7 @@ Later on 2026-12-05 the PO added three decisions (C77 intake, section F):
 - **the first task of the next runner** is to triage the three reports again, in full, for toil, findings, improvements and good new requirements, and to implement them;
 - the proof-wait is dropped; a signature handoff ends with the signing command printed for each platform.
 
-The PO signed the first push preparation, but its proof expired at 04:05 UTC before the push ran: the proof-wait could not start (P-1, C75 installed), and the signature was not reported in chat within the window. A fresh `push-prepare` follows the evidence commit. Until C76 is installed, the PO replies in chat after signing.
+The PO signed the first push preparation, but its proof expired at 04:05 UTC before the push ran: the proof-wait could not start (P-1, C75 installed), and the signature was not reported in chat within the window. A second preparation expired at 08:48 UTC. The third was signed and pushed (see the table). The PO decided the open C77 tiles on the same day (C77 intake, section D). Next: read the CI run on `bcfb67cd4`, then install C76 and run the Full Verify after install, then the next runner's first task.
 
 1. **PO:** run the apply script from the repository root:
    `bash specs/sprint-alfred-epic/evidence/held-patches/c76-chain/po-apply-0.7-candidate76.sh`
