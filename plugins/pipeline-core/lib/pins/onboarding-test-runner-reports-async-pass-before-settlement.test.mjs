@@ -20,7 +20,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -178,11 +178,19 @@ describe("A2: the original installed-plugin scanner fixture completes with the c
   it("every relative import reachable from the copied scanner modules is itself in the copy list", () => {
     const copied = new Set(parseCopyMap().map((rel) => resolve(libDir, rel)));
     const missing = [];
+    // QG-04 restatement (C76 FV-A, measured on the C75 Full Verify): scripts/toolchain-preflight.mjs reaches po-human-approval.mjs
+    // (two call sites) and check-clone-provisioning.mjs only through `await import(...)` inside its report functions, which the
+    // scan path (security-scan-cli-support -> openRequiredScannerFindings) does not call; the fixture's COPY_MAP comment states the same
+    // (its dynamic imports are lazy and not on the scan path). Exactly those two lazy specs of that one file are exempt; every
+    // other relative import, static or dynamic, of every copied module is still required to be in the copy list.
+    const LAZY_NOT_ON_SCAN_PATH = new Map([["toolchain-preflight.mjs", new Set(["./po-human-approval.mjs", "./check-clone-provisioning.mjs"])]]);
     for (const file of copied) {
       if (!file.endsWith(".mjs")) continue;
       const source = readFileSync(file, "utf8");
       const specs = [...source.matchAll(/(?:from\s*|import\s*\(\s*|import\s+)["'](\.{1,2}\/[^"']+)["']/gu)].map((m) => m[1]);
+      const lazy = LAZY_NOT_ON_SCAN_PATH.get(basename(file));
       for (const spec of specs) {
+        if (lazy?.has(spec)) continue;
         const target = resolve(dirname(file), spec);
         if (!copied.has(target)) missing.push(`${file.slice(repoRoot.length + 1)} -> ${spec}`);
       }

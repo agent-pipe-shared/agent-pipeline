@@ -50,7 +50,7 @@ const verifyRepair = (run) => `node ${SCRIPT} verify --bundle audit-bundles/${ru
 // C75 AD (PO tile 2026-12-03, A8): the revisions after the first (a rebuild after the push adds the late receipts) are kept in the repository's PRIVATE git directory, `<git common dir>/agent-pipeline/run-audit-manifests/<feature>/<commit>/run-audit-manifest-NNN.json`,
 // never in the working tree: the committed first revision stays byte for byte, no commit follows the push and no signed approval is touched. In the store a revision sits beside the first one under its own name and is content-addressed like it.
 const REVISION_FILE = /^run-audit-manifest-([0-9]{3})\.json$/u; const revisionName = (revision) => `run-audit-manifest-${String(revision).padStart(3, "0")}.json`;
-function gitCommonDir(repo) { const run = spawnSync("git", ["-C", repo, "rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8", shell: false, timeout: 15_000 }); const text = run.status === 0 ? String(run.stdout).trim() : ""; return text === "" ? null : text; }
+function gitCommonDir(repo) { const run = spawnSync("git", ["-C", repo, "rev-parse", "--path-format=absolute", "--git-common-dir"], { encoding: "utf8", shell: false, timeout: 15_000, stdio: ["ignore", "pipe", "pipe"] }); const text = run.status === 0 ? String(run.stdout).trim() : ""; return text === "" ? null : text; }
 const localRevisionDir = (common, run) => join(common, "agent-pipeline", "run-audit-manifests", run.feature, run.commit);
 function localRevisions(common, run) {
   if (common === null) return [];
@@ -150,7 +150,7 @@ function followUpReceipts(run) {
   return found;
 }
 // Only a definite "this commit is not an ancestor of the pushed one" (exit 1) skips a bundle: a commit this repository does not know (exit 128) cannot be judged and is not skipped.
-const notInPushedHistory = (repo, run, publication) => publication !== null && typeof publication?.commit === "string" && spawnSync("git", ["-C", repo, "merge-base", "--is-ancestor", run.commit, publication.commit], { shell: false, timeout: 15_000 }).status === 1;
+const notInPushedHistory = (repo, run, publication) => publication !== null && typeof publication?.commit === "string" && spawnSync("git", ["-C", repo, "merge-base", "--is-ancestor", run.commit, publication.commit], { shell: false, timeout: 15_000, stdio: ["ignore", "pipe", "pipe"] }).status === 1;
 function reviseRun({ repo, common, run, publication }) {
   if (notInPushedHistory(repo, run, publication)) return { revision: localRevisions(common, run).at(-1)?.revision ?? 1, state: "skipped" };
   const first = parseRunAuditManifest(readFileSync(join(run.dir, RUN_AUDIT_MANIFEST_FILE)));

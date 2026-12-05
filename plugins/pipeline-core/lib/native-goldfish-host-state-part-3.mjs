@@ -28,7 +28,7 @@ import { agyReservationNamesSlice, governedCheckHandles, itemCheckSnapshot, nati
 // unchanged between the integrating commit and the candidate (and the working tree), (2) a terminal dispatch record of that dispatch covers every path of the integrating commit,
 // (3) the caller marks the result derived (nativeRegistry "unreadable", the label below). This only reads: no member is released, no integration record is written, no reservation is cleared.
 export const DERIVED_DELIVERY_LABEL='delivered (derived from commits)';
-const deriveGit=(root,args)=>spawnSync('git',['--literal-pathspecs','-C',root,...args],{env:agyHostGitEnvironment(),shell:false,timeout:30000,maxBuffer:16*1024*1024,encoding:'utf8'});
+const deriveGit=(root,args)=>spawnSync('git',['--literal-pathspecs','-C',root,...args],{env:agyHostGitEnvironment(),shell:false,timeout:30000,maxBuffer:16*1024*1024,encoding:'utf8',stdio:['ignore','pipe','pipe']});
 
 /** Condition 1: every check path and dependency is a blob at the integrating commit, and `git diff --quiet` shows no change from it to the candidate or from the candidate to the working tree. Anything else fails closed. */
 function checkerUnchangedSince({root,integrating,candidate,checks}){

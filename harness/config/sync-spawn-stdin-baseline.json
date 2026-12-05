@@ -181,7 +181,6 @@
     "plugins/pipeline-core/scripts/measure-tofu-push-e2e.mjs": 2,
     "plugins/pipeline-core/scripts/migrate-backlog-state.mjs": 1,
     "plugins/pipeline-core/scripts/observation-governance-bootstrap.mjs": 1,
-    "plugins/pipeline-core/scripts/onboarding-init.mjs": 1,
     "plugins/pipeline-core/scripts/pipeline-state-c34-1.mjs": 1,
     "plugins/pipeline-core/scripts/pipeline-state-c34-12.mjs": 2,
     "plugins/pipeline-core/scripts/pipeline-state-c34-3.mjs": 2,

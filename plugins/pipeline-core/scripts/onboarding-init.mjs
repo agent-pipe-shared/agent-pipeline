@@ -3,6 +3,7 @@
 // Usage: node plugins/pipeline-core/scripts/onboarding-init.mjs --root <project-dir> [--runner claude|codex|antigravity] [--step-cap <n>]
 
 import { spawnSync } from "node:child_process";
+import { spawnSyncClosed } from "../lib/sync-process.mjs";
 import { performance } from "node:perf_hooks";
 import { readFileSync, existsSync as actorExistsSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -73,7 +74,7 @@ function reachableNode(executable) {
 function probeExecutionRoute(executable) {
   const base = String(executable).split(/[\\/]/u).pop().toLowerCase();
   if (executable !== process.execPath && base !== "node" && base !== "node.exe") return { ok: true };
-  const result = spawnSync(reachableNode(executable), ["--version"], { encoding: "utf8", shell: false, timeout: 10_000, windowsHide: true });
+  const result = spawnSync(reachableNode(executable), ["--version"], { encoding: "utf8", shell: false, timeout: 10_000, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
   const code = result?.error?.code;
   return (result?.status === null || result?.status === undefined) && HOST_ROUTE_CODES.has(code) ? { ok: false, code } : { ok: true };
 }
@@ -290,7 +291,7 @@ function gitConfigReader(env) {
   const base = env ?? process.env;
   const home = base.PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE;
   const gitEnv = typeof home === "string" && home.length > 0 ? { ...base, HOME: home, USERPROFILE: home } : base;
-  return { spawnSync: (command, args, options) => spawnSync(command, args, { ...options, env: gitEnv }) };
+  return { spawnSync: (command, args, options) => spawnSyncClosed(command, args, { ...options, env: gitEnv }) };
 }
 
 function normalizeOnboardingDriverOutput(output, root, env = null) {
