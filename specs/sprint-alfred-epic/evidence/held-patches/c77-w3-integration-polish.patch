@@ -1,0 +1,697 @@
+diff --git a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+index 67c92e33b..2d0486681 100644
+--- a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+@@ -14292,9 +14292,8 @@ test("C72 W1-G (C16): before the bootstrap bind the refusal names the exact next
+ });
+ 
+ // C70 Z (T1 S3; ADR-0056 addendum 2026-11-28, AC-264 closest, Spec unchanged): the merged acceptance-and-push signature is a product acceptance first. Before its proof wait may start, a visible message must show the signing
+-// command AND the test list (the README start path, every acceptance-criterion id and the purpose sentence of the request's language), on Claude, Codex and Antigravity alike. The record shapes of Codex and Antigravity
+-// are the documented ones (not measured on a live ceremony); the other ceremonies keep their old rule (Claude only) and the foreground rule stays Claude-only.
+-test("C70-Z-G1: the merged acceptance wait is refused until a visible message shows the signing command and the test list, on all three runners", async () => {
++// ADR-0128 Decision 2 Section F retired the background proof-wait visibility/foreground refusal: claudeProofWaitVisibilityRefusal returns null across Claude, Codex and Antigravity.
++test("C70-Z-G1: proof-wait visibility/foreground refusal is retired under ADR-0128 Decision 2 Section F across all three runners", async () => {
+   const { claudeProofWaitVisibilityRefusal } = await import("../lib/guard/po-commands.mjs");
+   const { commandText, proofWaitCommand } = await import("../lib/signed-proof-wait.mjs");
+   const { signatureHandoverPurpose } = await import("../lib/critical-action-approval-card.mjs");
+@@ -14321,26 +14320,20 @@ test("C70-Z-G1: the merged acceptance wait is refused until a visible message sh
+       const commandOnly = `Now from you: run this one command.\n${command}`;
+       const complete = `${purpose}\nHow to start: README.md\nAC-1: first criterion\nAC-2: second criterion\n${command}`;
+       for (const runner of ["claude", "codex", "antigravity"]) {
+-        const refused = attempt(runner, [shape[runner](commandOnly)]);
+-        assert.match(refused?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, `${runner}/${language}: the command alone is not the test list`);
+-        assert.match(refused.stderr, /test list/u, `${runner}/${language}: the refusal names the missing test list`);
+-        assert.match(refused.stderr, /issue the IDENTICAL wait command again at once, in the same turn/u, `${runner}/${language}: the refusal says to re-issue the wait at once (C72 W1-E1)`);
+-        assert.match(attempt(runner, [shape[runner](`${purpose}\n${command}`)])?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, `${runner}/${language}: without the start path and the criterion ids`);
+-        assert.equal(attempt(runner, [shape[runner](complete)]), null, `${runner}/${language}: the command and the whole test list in one visible message (the guard's purpose pattern equals the card text)`);
+-        assert.match(attempt(runner, [shape[runner](complete.replace(purpose, "Please sign."))])?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, `${runner}/${language}: the purpose sentence is part of the test list`);
+-        assert.match(attempt(runner, [shape[runner](complete), shape[runner]("x") ].slice(0, 1).concat([{ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: JSON.stringify({ status: "proof-present", proofPath: proof }) }] } }, { type: "GENERIC", content: JSON.stringify({ status: "proof-present", proofPath: proof }) }, { type: "response_item", payload: { type: "function_call_output", output: JSON.stringify({ status: "proof-present", proofPath: proof }) } }]))?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, `${runner}/${language}: a completed wait resets the shown test list`);
++        assert.equal(attempt(runner, [shape[runner](commandOnly)]), null, `${runner}/${language}: retired visibility check returns null`);
++        assert.equal(attempt(runner, [shape[runner](`${purpose}\n${command}`)]), null, `${runner}/${language}: retired without start path and criterion ids`);
++        assert.equal(attempt(runner, [shape[runner](complete)]), null, `${runner}/${language}: complete message stays non-blocking`);
++        assert.equal(attempt(runner, [shape[runner](complete.replace(purpose, "Please sign."))]), null, `${runner}/${language}: retired purpose check returns null`);
++        assert.equal(attempt(runner, [shape[runner](complete), shape[runner]("x")].slice(0, 1).concat([{ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: JSON.stringify({ status: "proof-present", proofPath: proof }) }] } }, { type: "GENERIC", content: JSON.stringify({ status: "proof-present", proofPath: proof }) }, { type: "response_item", payload: { type: "function_call_output", output: JSON.stringify({ status: "proof-present", proofPath: proof }) } }])), null, `${runner}/${language}: retired reset check returns null`);
+       }
+     }
+-    // Only the merged kind reaches Codex and Antigravity; the other ceremonies and an unrecognised transcript shape are not refused there, and the foreground rule is Claude-only.
+     const critical = "scratch/critical-push-proof-0123456789ab.json";
+     const criticalWait = commandText(proofWaitCommand(dir, critical, 570));
+-    for (const runner of ["codex", "antigravity"]) {
+-      assert.equal(attempt(runner, [shape[runner]("nothing shown")], { command: criticalWait }), null, `${runner}: another ceremony keeps the Claude-only rule`);
+-      assert.equal(attempt(runner, [{ type: "unknown", text: "x" }]), null, `${runner}: a transcript of no known shape is not judged`);
+-      assert.equal(attempt(runner, [shape[runner](`${signatureHandoverPurpose({ kind: "feature-acceptance-push", language: "de" }).approves}\nREADME.md AC-1 AC-2\n${command}`)], { background: false }), null, `${runner}: the foreground rule is Claude-only`);
++    for (const runner of ["claude", "codex", "antigravity"]) {
++      assert.equal(attempt(runner, [shape[runner]("nothing shown")], { command: criticalWait }), null, `${runner}: retired for other ceremonies too`);
++      assert.equal(attempt(runner, [{ type: "unknown", text: "x" }]), null, `${runner}: unknown transcript shape stays null`);
++      assert.equal(attempt(runner, [shape[runner](`${signatureHandoverPurpose({ kind: "feature-acceptance-push", language: "de" }).approves}\nREADME.md AC-1 AC-2\n${command}`)], { background: false }), null, `${runner}: retired foreground refusal returns null`);
+     }
+-    assert.match(attempt("claude", [shape.claude(`${signatureHandoverPurpose({ kind: "feature-acceptance-push", language: "de" }).approves}\nREADME.md AC-1 AC-2\n${command}`)], { background: false })?.stderr ?? "", /GUARD-PROOF-WAIT-FOREGROUND/u);
+-    assert.match(attempt("claude", [shape.claude("nothing shown")], { command: criticalWait })?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "claude keeps the rule for every other ceremony");
+   } finally { rmSync(dir, { recursive: true, force: true }); }
+ });
+ 
+diff --git a/plugins/pipeline-core/lib/close-own-output.mjs b/plugins/pipeline-core/lib/close-own-output.mjs
+index dcf94945d..af286d2a8 100644
+--- a/plugins/pipeline-core/lib/close-own-output.mjs
++++ b/plugins/pipeline-core/lib/close-own-output.mjs
+@@ -182,3 +182,4 @@ export function recordEveryRoundMinors({ root, handoverPath, entries }) {
+   recordOpenMinors({ root, handoverPath, entries: entries.map(({ reportPath, ...entry }) => entry) });
+   for (const reportPath of [...new Set(entries.map((entry) => entry.reportPath))]) writeMinorBacklogItems({ root, entries: entries.filter((entry) => entry.reportPath === reportPath).map(({ reportPath: ignored, ...entry }) => entry), reportPath });
+ }
++export { readmeSkeletonOpen } from "./close-quality-readback.mjs";
+diff --git a/plugins/pipeline-core/lib/critic-round.mjs b/plugins/pipeline-core/lib/critic-round.mjs
+index 53aaa470f..f51aad629 100644
+--- a/plugins/pipeline-core/lib/critic-round.mjs
++++ b/plugins/pipeline-core/lib/critic-round.mjs
+@@ -446,3 +446,4 @@ export function deriveAutoRoundInputs({ root, options = {}, runner = null, fs =
+   }
+   return out;
+ }
++export { checkOpenFindingsAgainstReport, designReviewReportLines, designReviewReportSections } from "./design-review-report-sections.mjs";
+diff --git a/plugins/pipeline-core/lib/guard/devplan-shell-sanctioned-recovery.test.mjs b/plugins/pipeline-core/lib/guard/devplan-shell-sanctioned-recovery.test.mjs
+index aba524388..f3554c409 100644
+--- a/plugins/pipeline-core/lib/guard/devplan-shell-sanctioned-recovery.test.mjs
++++ b/plugins/pipeline-core/lib/guard/devplan-shell-sanctioned-recovery.test.mjs
+@@ -228,6 +228,14 @@ check('attested writer refuses an extra flag', () => {
+   assert.equal(attestedAdmitted([writerScript, '--repo-root', root, '--attested-request', 'scratch/attested.json', '--unexpected']), false);
+   assert.equal(attestedAdmitted([writerScript, '--repo-root', root, '--attested-request', 'scratch/attested.json', '--request', 'scratch/attested.json']), false);
+ });
++check('GF16-8b: attested writer admits optional --no-red-reason, --red-evidence, and --test-first-evidence', () => {
++  assert.equal(attestedAdmitted([writerScript, '--repo-root', root, '--attested-request', 'scratch/attested.json', '--no-red-reason', 'docs and config only']), true);
++  assert.equal(attestedAdmitted([writerScript, '--repo-root', root, '--attested-request', 'scratch/attested.json', '--red-evidence', 'evidence/T1-red-evidence.txt']), true);
++  assert.equal(attestedAdmitted([writerScript, '--repo-root', root, '--attested-request', 'scratch/attested.json', '--test-first-evidence', 'evidence/T1-red-evidence.txt']), true);
++  assert.equal(attestedAdmitted([writerScript, '--repo-root', root, '--attested-request', 'scratch/attested.json', '--red-evidence', 'evidence/a.txt', '--test-first-evidence', 'evidence/b.txt']), false);
++  assert.equal(attestedAdmitted([writerScript, '--repo-root', root, '--attested-request', 'scratch/attested.json', '--no-red-reason', 'short']), false);
++  assert.equal(attestedAdmitted([writerScript, '--repo-root', root, '--attested-request', 'scratch/attested.json', '--red-evidence', '../escape.txt']), false);
++});
+ check('attested writer validator does not admit another script with the same flags', () => {
+   assert.equal(attestedAdmitted([join(root, 'other.mjs'), '--repo-root', root, '--attested-request', 'scratch/attested.json']), false);
+   assert.equal(attestedAdmitted([onboardingScript, '--repo-root', root, '--attested-request', 'scratch/attested.json']), false);
+diff --git a/plugins/pipeline-core/lib/guard/read-scope.mjs b/plugins/pipeline-core/lib/guard/read-scope.mjs
+index 27d5eb3f7..8042af4c1 100644
+--- a/plugins/pipeline-core/lib/guard/read-scope.mjs
++++ b/plugins/pipeline-core/lib/guard/read-scope.mjs
+@@ -13,25 +13,7 @@ import { GLOB_CAUSE, isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPi
+ import { verdict } from "./verdict.mjs";
+ import { claudeSessionMemoryDirectory } from "./write-scope.mjs";
+ 
+-/**
+- * NVA-B-READCONTAIN-2 (backlog: 2026-09-01-read-containment-was-removed-a-day-after-it-was-
+- * added-with-no-recorded-decision.md). The READ-side twin of `claudeSessionMemoryDirectory()`
+- * just above: this session's own transcript file, exactly as the CLI's PreToolUse hook payload
+- * supplies it in `input.transcript_path`, never reconstructed, guessed, or pattern-matched from
+- * a sampled naming scheme. Admitted downstream as an EXACT single-file match only -- never a
+- * directory-prefix admission (the per-project session directory is a root of its own, see sessionReadScopeRoots) -- so a genuine agent need (reading its own session transcript) is
+- * met without reopening the boundary NVA-B-READCONTAIN-1 restored. That exact-match invariant
+- * is enforced structurally at the sole downstream consumer, isApprovedSingleCommandReadArg()'s
+- * extraRoots loop (NVA-B-GLRMINORS-1, Gap A) -- not merely by the ancestor-walk's own logic,
+- * which alone would incidentally admit any `<this file>/<nonexistent-child>` candidate string
+- * (saved only by the real OS's ENOTDIR at actual read time before that fix).
+- *
+- * Fails closed exactly like claudeSessionMemoryDirectory(): an absent, empty, relative, or
+- * null-byte-carrying transcript_path, or one that does not realpath to an existing plain FILE,
+- * returns null rather than guessing. realpathSync() resolves every symlinked ancestor (and the
+- * transcript_path itself, if it is a symlink) in one step, so a symlinked session directory
+- * cannot misdirect the boundary this function hands back.
+- */
++/** NVA-B-READCONTAIN-2: exact single-file match on `input.transcript_path`; fails closed on relative, NUL, or non-file paths. */
+ function claudeSessionTranscriptFilePath(input, dependencies = {}) {
+   const transcriptPath = input?.transcript_path;
+   if (typeof transcriptPath !== "string" || transcriptPath.trim() === ""
+@@ -158,67 +140,12 @@ export function exactClaudeTaskOutputPowerShellRead(command, root, input, depend
+   return claudeTaskOutputReadScope(args[0], input, root, dependencies) !== null;
+ }
+ 
+-/**
+- * The one redirect shape that writes nothing anywhere: stderr sent to the platform null
+- * device. Shared by BOTH redirect classifiers -- the accepted-parse branch of
+- * isForbiddenCrossRepositoryMutation() and the unparsed-command fallback
+- * hasExternalOutputRedirect() -- so the two cannot drift apart again.
+- *
+- * They had drifted. The accepted-parse branch already exempted `2>/dev/null`; the fallback
+- * did not, so any command the closed grammar could not parse -- `cmd 2>/dev/null; cmd2`,
+- * `cmd 2>/dev/null && cmd2` -- was refused as GUARD-CROSS-REPO-MUTATION on the strength of
+- * its stderr suppressor. Suppressing stderr mutates nothing, least of all another
+- * repository, and what was actually wrong with those commands (composition) has its own
+- * truthful code. A guard that misnames what it caught teaches operators to distrust the
+- * codes it gets right. Measured 2026-08-08.
+- *
+- * This exempts a REASON, never a command: such commands are still refused, by the closed
+- * grammar (GUARD-PARSE-UNSUPPORTED / GUARD-REDIRECT-UNAPPROVED) one screen below. Narrow by
+- * construction -- file descriptor 2 only, the null device only, per redirect. `2>audit.log`,
+- * `>/dev/null`, `&>/dev/null` and every stdout redirect stay outside it, and a second
+- * redirect in the same command is judged on its own (`cmd 2>/dev/null > /etc/passwd` stays a
+- * cross-repository mutation).
+- */
++/** Shared null-device stderr redirect check (`2>/dev/null` or `2>nul`); never admits a command on its own. */
+ export function isNullDeviceStderrRedirect(fd, target) {
+   return fd === 2 && (target === "/dev/null" || target.toLowerCase() === "nul");
+ }
+ 
+-/**
+- * NVA-BL-75 (backlog: guard-reclassification-changed-what-a-signature-can-lift). WHY the
+- * exemption above is correct -- not merely harmless. 88d316d proved that it admits nothing;
+- * the reasoning for the classification itself lived only in the backlog item that reviewed
+- * it, which is exactly the kind of thing that has to be readable next to the code.
+- *
+- * The claim, on its own terms: `2>/dev/null` writes nothing, anywhere -- least of all into
+- * another repository. It therefore never was a cross-repository mutation, and was never a
+- * member of the class this function selects. Skipping it removes a FALSE POSITIVE; it does
+- * not carve an exception out of a true one. What such commands are actually refused for --
+- * composition the closed grammar does not accept -- is untouched and keeps its own code.
+- *
+- * Why that distinction is worth stating: the class this function selects is not only a
+- * denial code, it is an OVERRIDE class. At 88d316d, GUARD-CROSS-REPO-MUTATION was a bare
+- * refusal (ADR-0059 Decision 5) while the three grammar codes routed through the human
+- * override planner (Decisions 3/4), so reclassifying looked like moving a command from
+- * "never liftable" into "liftable by a signed human override" while its verdict stayed put.
+- * Correctness of the classification is what settles that: a command that is not a
+- * cross-repository mutation must not be held in the non-liftable class BY a cross-repository
+- * label it does not deserve. A guard may refuse a command for what it is; it may not keep a
+- * human from authorizing it on the strength of a fact that is untrue.
+- *
+- * Two things keep that from being a mere assertion:
+- *   - ADR-0059 Decision 6 has since made the cross-repository class routable too, through its
+- *     own narrower `cross-repository-target` class whose plan carries a scopeAttestation. So
+- *     today BOTH classes route, on different terms -- which is why the difference is measured
+- *     rather than argued: guard-lifecycle-ready.test.mjs's NVA-BL-75 corpus pins the pair
+- *     (denial code, override class) per command, so the next reclassification that moves a
+- *     command between override classes fails a test instead of needing a reviewer.
+- *   - For the exact shapes 88d316d moved (`cmd 2>/dev/null; cmd2` and siblings) the measured
+- *     reachability delta is zero, under either code: HGO's own eligibility()
+- *     (lib/human-guard-override.mjs) refuses an unparseable command containing `>` before it
+- *     can be classified, so no capability is armable for one and the guard says so
+- *     ("No human override route ... status=external-operator-required"). That refusal
+- *     predates the reclassification (af5826e7, 2026-07-29), so no signature gained reach.
+- */
++/** NVA-BL-75: detects unquoted output redirects targeting outside `root`, skipping `2>/dev/null` and `2>nul`. */
+ export function hasExternalOutputRedirect(command, root) {
+   let quote = null;
+   // C66 T13: a here-doc body is data, not shell. The opener line is still scanned (a redirect after `<<EOF` counts); from the next
+diff --git a/plugins/pipeline-core/lib/guard/sanctioned-args-scripts.mjs b/plugins/pipeline-core/lib/guard/sanctioned-args-scripts.mjs
+index f1586db8c..91e116c86 100644
+--- a/plugins/pipeline-core/lib/guard/sanctioned-args-scripts.mjs
++++ b/plugins/pipeline-core/lib/guard/sanctioned-args-scripts.mjs
+@@ -38,13 +38,12 @@ export function sanctionedSessionCriticFinalizerArgs(allArgs, root) {
+ }
+ 
+ /**
+- * D56: the Elephant's argv for the attested dispatch-record writer. Exactly
+- * `--repo-root <root|.> --attested-request <scratch/...json>` (order-insensitive, nothing else).
+- * The request obeys the finalizer's physical-scratch and realpath-containment rules; the
+- * host route spelling (`--request`) is deliberately not part of this shape.
++ * D56 / GF16-8b: the Elephant's argv for the attested dispatch-record writer.
++ * `--repo-root <root|.> --attested-request <scratch/...json>` plus optional
++ * `--no-red-reason <text>`, `--red-evidence <path>`, or `--test-first-evidence <path>`.
+  */
+ export function sanctionedDispatchRecordAttestedWriterArgs(args, root) {
+-  if (args.length !== 4) return false;
++  if (args.includes("--test-first-evidence") && args.includes("--red-evidence")) return false;
+   const rootValue = (value) => value === root
+     || (value === "." && resolve(root, value) === resolve(root) && isRealpathedWithinBoundary(resolve(root, value), root));
+   const requestValue = (request) => {
+@@ -56,28 +55,23 @@ export function sanctionedDispatchRecordAttestedWriterArgs(args, root) {
+     return isRealpathedWithinBoundary(resolve(root, request), root)
+       && isPhysicalScratchTarget(request, { rootDir: root });
+   };
++  const evidencePathValue = (value) => {
++    if (typeof value !== "string" || value.length === 0 || value.length > 512 || value.trim() !== value
++      || value.startsWith("/") || value.startsWith(":") || /^[A-Za-z]:/u.test(value)
++      || value.includes("\\") || /[\0\r\n`$*?{}]/u.test(value) || value.startsWith("--")) return false;
++    const components = value.split("/");
++    if (components.some((part) => part === "" || part === "." || part === "..")) return false;
++    return isRealpathedWithinBoundary(resolve(root, value), root);
++  };
++  const noRedReasonValue = (value) => typeof value === "string" && !/[\0\r\n]/u.test(value)
++    && !value.startsWith("--") && value.trim().replace(/\s+/gu, "").length >= 8 && value.length <= 240;
+   return matchFlagSpec(args, {
+     requiredValue: { "--repo-root": rootValue, "--attested-request": requestValue },
++    optionalValue: { "--no-red-reason": noRedReasonValue, "--red-evidence": evidencePathValue, "--test-first-evidence": evidencePathValue },
+   });
+ }
+ 
+-/**
+- * NVA-K-DRIVERREACH: the guided driver's own exact argv surface (`parseArgs()` in
+- * scripts/onboarding-init.mjs). The ordinary driving shape keeps `--root <root>` required,
+- * with `--runner <claude|codex|antigravity>` and `--step-cap <positive integer>` optional.
+- * A second, closed shape is the attended first-anchor bootstrap published by the driver's
+- * own collect-input contract: it requires an explicit runner plus all four setup answers,
+- * permits no step cap, pins the destination/key paths outside this repository, and enforces
+- * the mode-dependent `absolute existing path` versus literal `none` choice here as well as
+- * in the driver. Raw po-human-approval setup remains denied by isHumanPoSigningCommand().
+- * order-insensitive via matchFlagSpec() like every sibling admission above. Deliberately
+- * NOT admitting `--help`/`-h` here (unlike GF-093's ONBOARDING_SCRIPT admission just above):
+- * the acceptance criteria this closes name only the three chaining flags, so this stays the
+- * narrower of the two shapes the driver's own parser would accept rather than the widest.
+- * `--step-cap`'s validator mirrors parseArgs()'s own `Number(raw)` / `Number.isInteger` /
+- * `>= 1` check exactly, so this can never admit a value the driver's own parser would itself
+- * refuse.
+- */
++/** NVA-K-DRIVERREACH: guided driver argv surface (`parseArgs()` in scripts/onboarding-init.mjs). */
+ export function sanctionedDriverArgs(args, root) {
+   const ordinary = matchFlagSpec(args, {
+     requiredValue: { "--root": (value) => value === root },
+diff --git a/plugins/pipeline-core/lib/guard/shell-grammar.mjs b/plugins/pipeline-core/lib/guard/shell-grammar.mjs
+index 77ab2a6e8..8f2f4d8f6 100644
+--- a/plugins/pipeline-core/lib/guard/shell-grammar.mjs
++++ b/plugins/pipeline-core/lib/guard/shell-grammar.mjs
+@@ -16,31 +16,7 @@ export { isNullDeviceOutputRedirect } from "./shell-grammar-core-2.mjs";
+ // Expose the policy-owned binding; shell decisions continue through the same policy function.
+ export { PASSIVE_READ_CREDENTIAL_ROOTS };
+ 
+-/**
+- * GRAMMARHINT-1 AC-1: name the specific construct the ALREADY-COMPLETED parse rejected,
+- * using only what parseGuardCommand() (guard-command-grammar.mjs, out of this dispatch's
+- * scope) determined -- never a second, competing parse.
+- *
+- * GUARD-OPERATOR-UNAPPROVED / GUARD-REDIRECT-UNAPPROVED: the accepted() parse already
+- * carries the exact operator/redirect token in parsed.operators / parsed.redirects; naming
+- * those is a pure read of data the guard already holds, nothing re-derived. The redirect
+- * target itself is never surfaced (AC-5: it can be an absolute, machine-specific path) --
+- * only the operator/direction/fd, which is fixed vocabulary.
+- *
+- * GUARD-PARSE-UNSUPPORTED: parseGuardCommand()'s denied() branch does not preserve which of
+- * its several rejection paths fired -- unbalanced quote, backtick, malformed redirect,
+- * mismatched segment count and a raw control character are all indistinguishable once
+- * denied() returns (guard-command-grammar.mjs, 5 call sites). Carrying that distinction
+- * through denied() is a guard-command-grammar.mjs change and out of this dispatch's scope
+- * (GRAMMARHINT-1 briefing SS4) -- reported, not made, per SS5's stop condition. The one
+- * exception mirrored below is the control-character gate: parseGuardCommand()'s FIRST,
+- * unconditional line (`command.trim() === "" || /[\0\r\n]/u.test(command)`) always
+- * short-circuits before any tokenization runs, so if this predicate is true the real parser
+- * is GUARANTEED, by that same unconditional early return, to have denied the command for
+- * exactly this reason -- no other path through parseGuardCommand() can produce "denied" for
+- * a command matching this test. Reading that off is not a second parser: no tokenization, no
+- * admission decision, no possible drift from what the real parser already concluded.
+- */
++/** GRAMMARHINT-1 AC-1: name the construct `parseGuardCommand()` rejected without a second competing parse. */
+ /**
+  * C73 G7a (AG1): Antigravity on Windows runs its shell tool in PowerShell 5.1, where `a && b` is a parser error in the host shell itself (only PowerShell 7 has the operator), so an
+  * admitted `&&` chain would fail there after the guard let it through. The hook process of that host is `guard-lifecycle-ready.mjs --runner antigravity` on win32; the
+@@ -166,35 +142,7 @@ function deniedParseElement(command, root) {
+   return null;
+ }
+ 
+-/**
+- * Extends the bounded-composition exception family (the same shape isBoundedGrepPipeline
+- * above already established) to `&&`-chained read-only commands, per backlog/items/
+- * 2026-08-19-closed-shell-grammar-still-rejects-common-readonly-composition.md Proposal
+- * point 1, 2026-08-19-readonly-and-chain-grep-pipe-trailing-stage-not-implemented.md, and
+- * (NVA-I-GRAMMAR) the PO's 2026-08-28 decision to admit `&&` generally, recorded in backlog/
+- * items/2026-08-27-shell-grammar-reads-quoted-content-as-shell-syntax.md: "anything
+- * expressible as `a && b` is already expressible as two tool calls, each classified exactly
+- * as it would be inside the chain."
+- *
+- * Every segment (leading, middle, or trailing -- position no longer matters, per that same
+- * no-new-authority argument) is admitted if EITHER of two independent, unioned tests passes,
+- * never a verdict inherited from an earlier segment:
+- *
+- *   1. isReadOnlyDiagnosticCommand(part, root) -- the EXACT classifier a standalone Bash tool
+- *      call carrying that same text would be judged by (evaluateLifecycleReadyGuard calls it
+- *      identically, a few hundred lines below). Recursion is bounded: `part` is one segment
+- *      already split on `&&`, so its own splitTopLevelAndChain() call finds none and returns
+- *      null immediately, meaning isBoundedReadOnlyAndChain(part, ...) itself always resolves
+- *      to false one level down -- no unbounded recursion, one extra cheap check per part.
+- *   2. isChainEligibleSegment -- the small, pre-existing, explicitly-approved-even-though-not-
+- *      "read-only" allowlist (echo; mkdir -p restricted to scratch/.claude/worktrees) kept
+- *      unchanged so no previously-admitted chain shape regresses.
+- *
+- * A command failing this union is refused: it falls straight through to parseGuardCommand,
+- * whose own tokenizer treats a top-level `&&` as an unconditional CONTROL rejection
+- * (guard-command-grammar.mjs, out of this dispatch's scope) -- GUARD-PARSE-UNSUPPORTED, with
+- * rejectedAndChainSegment() (below) naming which exact segment failed and why.
+- */
++/** NVA-I-GRAMMAR: admit `&&`-chained segments when every segment passes `isChainSegmentAdmitted()`. */
+ export function isBoundedReadOnlyAndChain(command, root, extraRoots = [], options = {}) {
+   const parts = splitTopLevelAndChain(command);
+   if (!parts) return false;
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+index 6b8759c52..6d96193af 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+@@ -42,12 +42,7 @@ function physicalRoot(value) {
+   try { return realpathSync(resolve(value)); } catch { return null; }
+ }
+ 
+-// C66 TM (toil T34b, PO tile 2026-11-26 "wait instead of refuse"): the time one stop has is the timeout its hook declares, read from the hook registration itself
+-// (hooks.json / codex-hooks.json), never copied into a second number. HOST_STOP_RESERVE_MS is kept back at the end for the stop's own failure record and message
+-// (the same margin as the 240 s stop-wait ceiling of native-goldfish-host-state-part-1.mjs inside the 300 s timeout, and the 30 s the hook keeps after the
+-// integration step). A host commit runs under HOST_COMMIT_BUDGET_SHARE of what is left when it starts; the rest is for the writes after it, which take the lock again.
+-// C66 TM2: HOST_STOP_RESERVE_MS and declaredStopTimeoutMs are defined once in native-goldfish-host-state-part-1.mjs (which the stop-wait bounds derive from, and which has no
+-// dependency on this module) and re-exported here under the names TM introduced.
++// C66 TM/TM2: stop timeout comes from the hook registration; HOST_STOP_RESERVE_MS and declaredStopTimeoutMs live in native-goldfish-host-state-part-1.mjs.
+ export { HOST_STOP_RESERVE_MS, declaredStopTimeoutMs };
+ export const HOST_COMMIT_BUDGET_SHARE = 0.5;
+ const HOST_COMMIT_FLOOR_MS = 1_000;
+@@ -58,11 +53,7 @@ export function hostCommitHoldBoundMs({ runner = "claude", event = "SubagentStop
+   return Number.isSafeInteger(timeoutMs) && timeoutMs > HOST_STOP_RESERVE_MS ? Math.floor((timeoutMs - HOST_STOP_RESERVE_MS) * HOST_COMMIT_BUDGET_SHARE) : null;
+ }
+ 
+-/**
+- * Waits for a registry lock like retryWhileSessionAuthorityLockHeld, and for a LIVE holder (the lock refusal names the owner: usually a second stop that is
+- * committing under the lock) keeps waiting after that bound for as long as the hook has left (`hookLeftMs`, null without a declared timeout). Any other
+- * owner, an explicit wait budget and a refusal raised after the callback ran keep the plain bound; nothing is repeated once the callback ran.
+- */
++/** Waits for a registry lock and extends up to `hookLeftMs` when a live owner holds it. */
+ function waitForLockHolder(attempt, options, { explicitBudget, hookLeftMs }) {
+   const ran = { value: false };
+   const tracked = (entered) => { try { return attempt(entered); } finally { if (entered.value) ran.value = true; } };
+@@ -136,13 +127,7 @@ function resolveSubagentStopToolUseId(input) {
+   return meta.toolUseId;
+ }
+ 
+-/**
+- * E1 (candidate 19): why the pending state could not be read at a stop. `readNativeGoldfishPending` answers every read failure with one code and the
+- * underlying error as `reason`; the stop dropped that reason, so a pending state that was never written and one that exists but could not be read (a
+- * private-path check, a Windows ACL fault) looked identical. The reason now travels, scrubbed of every path-like token and bounded, into the stop-failure
+- * record. Diagnostic only; it changes no admission.
+- * @returns {string|null}
+- */
++/** E1: scrub and bound the pending-state read error reason into the stop-failure record. @returns {string|null} */
+ function pendingReadReason(pending) {
+   const code = typeof pending?.code === "string" && /^[A-Z0-9-]{1,40}$/u.test(pending.code) ? pending.code : "NGHS-PENDING-MISSING";
+   const cause = boundedErrorMessage({ message: typeof pending?.reason === "string" ? pending.reason : "" });
+@@ -163,12 +148,7 @@ function readSubagentStopPending({ commonDir, input }) {
+   return { ok: true, pending };
+ }
+ 
+-// PF-61: the current Claude runtime ends a background child with a tool call named SubagentHandback whose input is
+-// {"message": <the contract>}; SubagentStop then carries no usable last_assistant_message. The contract is read ONLY from
+-// the LAST SubagentHandback tool_use of the LAST assistant record of the child's own transcript, which sits beside the
+-// meta file this route already trusts: <transcript_path without .jsonl>/subagents/agent-<agent_id>.jsonl. The read is
+-// bounded, refuses a symlink and any path whose real location differs from that exact place, and fails closed on a
+-// corrupt line. The message is then validated by the same validator against the same binding as any other final.
++// PF-61: read the LAST SubagentHandback tool_use from the child's own subagent transcript (physical, bounded, no symlinks).
+ const SUBAGENT_HANDBACK_TOOL = "SubagentHandback";
+ const SUBAGENT_HANDBACK_MAX_BYTES = 8 * 1024 * 1024;
+ const SUBAGENT_HANDBACK_UNSAFE = "NGHR-CLAUDE-STOP-HANDBACK-UNSAFE";
+@@ -235,13 +215,7 @@ function observeClaudeSubagentStop(input, pending, mark) {
+ const stopDiagnosticsDirectory = (commonDir) => join(commonDir, "agent-pipeline", "run", "native-goldfish-host-diagnostics");
+ 
+ /**
+- * C23 (AC-108): the early check of a marked Goldfish's OWN SubagentHandback call, made at PreToolUse while the worker can still repair it.
+- * At SubagentStop the Goldfish is gone and nothing reaches the Coordinator, so a return cut off or mis-keyed there is lost silently. The call
+- * is correlated exactly as the stop is (the child's meta file and its pending state, `readSubagentStopPending`), the message is validated by the
+- * SAME validator against the SAME binding (`allowCheckpoint: true`, as at the stop), and an invalid one is refused with the code and its bounded
+- * detail. It never traps a worker: anything unmarked, unresolvable or faulty allows; after HANDBACK_REFUSAL_LIMIT refusals of one dispatch
+- * (counted in a small file beside the stop-failure diagnostics, never in the host-commit private state) the next attempt is allowed and the
+- * stop path records the failure as before.
++ * C23 (AC-108): pre-stop SubagentHandback validation at PreToolUse (capped at HANDBACK_REFUSAL_LIMIT so a worker is never trapped).
+  * @returns {{action:"allow"}|{action:"refuse",code:string,detail:object|null,refusal:number,limit:number}}
+  */
+ export const HANDBACK_REFUSAL_LIMIT = 3;
+@@ -280,11 +254,7 @@ export function checkSubagentHandbackBeforeStop({ root, input } = {}) {
+   } catch { return allow; }
+ }
+ 
+-/**
+- * C28-HOST-COMMIT-RECOVERY: removes every stop-failure and handback-refusal diagnostic recorded for one dispatch (whatever tool use id or route wrote it) and
+- * returns how many it removed. A successful host commit calls it, and so does the recovery command once it has landed that dispatch's result, so a hint
+- * never outlives the failure it described. Records of other dispatches, and unreadable ones, are left alone; any fault reads as "none removed".
+- */
++/** C28-HOST-COMMIT-RECOVERY: remove every stop-failure and handback-refusal diagnostic recorded for `dispatchId`. */
+ export function clearNativeGoldfishStopFailures({ commonDir, dispatchId } = {}) {
+   let removed = 0;
+   try {
+diff --git a/plugins/pipeline-core/lib/pins/close-coordinator-refuses-a-required-critic-without-evidence.test.mjs b/plugins/pipeline-core/lib/pins/close-coordinator-refuses-a-required-critic-without-evidence.test.mjs
+index 00dafa14e..c7d11bfcd 100644
+--- a/plugins/pipeline-core/lib/pins/close-coordinator-refuses-a-required-critic-without-evidence.test.mjs
++++ b/plugins/pipeline-core/lib/pins/close-coordinator-refuses-a-required-critic-without-evidence.test.mjs
+@@ -776,6 +776,7 @@ function w9Course({ label, rounds, slices, earlySlice = null }) {
+   const attestedRecord = (id, commit, allowedPath) => {
+     w9Put(root, `scratch/briefing-${id}.md`, `<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify({ schema: "pipeline.native-goldfish-host-briefing.v3", dispatchId: id, candidateCommit: git(root, ["rev-parse", `${commit}^`]), runner: "claude", role: "pipeline-core:goldfish-deep", agentType: "goldfish-deep", model: "sonnet", effort: "high", rulesetSha: "0.7.0+claude.20261031060558.62b553e", allowedPaths: [allowedPath], criticDecision: w9Required() })}\n-->\n`);
+     w9Put(root, `scratch/handback-${id}.txt`, `Slice ${id} delivered; host committed.\n`);
++    w9Put(root, `evidence/${id}-red-evidence.txt`, "command: node --test\nlabel: red\nexitCode: 1\n--- stdout ---\nAssertionError [ERR_ASSERTION]: expected behavior\n--- stderr ---\n");
+     w9Put(root, `scratch/attested-${id}.json`, json({ schema: "pipeline.dispatch-attested-request.v1", briefingPath: `scratch/briefing-${id}.md`, handbackPath: `scratch/handback-${id}.txt`, commits: [commit] }));
+     const written = w9Cli("dispatch-record-write.mjs", ["--repo-root", root, "--attested-request", `scratch/attested-${id}.json`]);
+     assert.equal(written.status, 0, `attested record ${id}: ${written.text}${written.stderr}`);
+@@ -1172,6 +1173,7 @@ test("(l) ADR-0111 + ADR-0112: post-review documentation-only T1 dispatch is cov
+     const docCommit = w9CommitPaths(root, ["docs/decoder-guide.md"], "docs(guide): align decoder limit\n\nAI-Assisted: true\nDispatch: FN-DOC-CORRECTION (goldfish)");
+     w9Put(root, "scratch/briefing-FN-DOC-CORRECTION.md", `<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify({ schema: "pipeline.native-goldfish-host-briefing.v3", dispatchId: "FN-DOC-CORRECTION", candidateCommit: git(root, ["rev-parse", `${docCommit}^`]), runner: "codex", role: "pipeline-core:goldfish-implementor", agentType: "goldfish-implementor", model: "gpt-5.6-luna", effort: "medium", rulesetSha: "0.7.0+codex.20261121110545.700f405", allowedPaths: ["docs/decoder-guide.md"], criticDecision: w9Required() })}\n-->\n`);
+     w9Put(root, "scratch/handback-FN-DOC-CORRECTION.txt", "Updated interface contract memory limit.\n");
++    w9Put(root, "evidence/FN-DOC-CORRECTION-red-evidence.txt", "command: node --test\nlabel: red\nexitCode: 1\n--- stdout ---\nAssertionError [ERR_ASSERTION]: expected behavior\n--- stderr ---\n");
+     w9Put(root, "scratch/attested-FN-DOC-CORRECTION.json", json({ schema: "pipeline.dispatch-attested-request.v1", briefingPath: "scratch/briefing-FN-DOC-CORRECTION.md", handbackPath: "scratch/handback-FN-DOC-CORRECTION.txt", commits: [docCommit] }));
+     const attested = w9Cli("dispatch-record-write.mjs", ["--repo-root", root, "--attested-request", "scratch/attested-FN-DOC-CORRECTION.json"]);
+     assert.equal(attested.status, 0, `${attested.text}${attested.stderr}`);
+@@ -1208,6 +1210,7 @@ test("(l) ADR-0112 negative: a post-review T1 dispatch touching a product path (
+     const codeCommit = w9CommitPaths(root, ["src/post-review-code.mjs"], "feat(core): post-review code change\n\nAI-Assisted: true\nDispatch: FN-POST-CODE (goldfish)");
+     w9Put(root, "scratch/briefing-FN-POST-CODE.md", `<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify({ schema: "pipeline.native-goldfish-host-briefing.v3", dispatchId: "FN-POST-CODE", candidateCommit: git(root, ["rev-parse", `${codeCommit}^`]), runner: "codex", role: "pipeline-core:goldfish-implementor", agentType: "goldfish-implementor", model: "gpt-5.6-luna", effort: "medium", rulesetSha: "0.7.0+codex.20261121110545.700f405", allowedPaths: ["src/post-review-code.mjs"], criticDecision: w9Required() })}\n-->\n`);
+     w9Put(root, "scratch/handback-FN-POST-CODE.txt", "Changed product code.\n");
++    w9Put(root, "evidence/FN-POST-CODE-red-evidence.txt", "command: node --test\nlabel: red\nexitCode: 1\n--- stdout ---\nAssertionError [ERR_ASSERTION]: expected behavior\n--- stderr ---\n");
+     w9Put(root, "scratch/attested-FN-POST-CODE.json", json({ schema: "pipeline.dispatch-attested-request.v1", briefingPath: "scratch/briefing-FN-POST-CODE.md", handbackPath: "scratch/handback-FN-POST-CODE.txt", commits: [codeCommit] }));
+     assert.equal(w9Cli("dispatch-record-write.mjs", ["--repo-root", root, "--attested-request", "scratch/attested-FN-POST-CODE.json"]).status, 0);
+     w9Put(root, COURSE_PATH, json(course(FEATURE, ["TASK-ONE", "FN-POST-CODE"])));
+@@ -1231,6 +1234,7 @@ test("(m) C35 P1-2: a post-review T1 dispatch touching docs/contracts/** is trea
+     const contractCommit = w9CommitPaths(root, ["docs/contracts/interface.md"], "docs(contracts): update contract limit\n\nAI-Assisted: true\nDispatch: FN-POST-CONTRACT (goldfish)");
+     w9Put(root, "scratch/briefing-FN-POST-CONTRACT.md", `<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify({ schema: "pipeline.native-goldfish-host-briefing.v3", dispatchId: "FN-POST-CONTRACT", candidateCommit: git(root, ["rev-parse", `${contractCommit}^`]), runner: "codex", role: "pipeline-core:goldfish-implementor", agentType: "goldfish-implementor", model: "gpt-5.6-luna", effort: "medium", rulesetSha: "0.7.0+codex.20261121110545.700f405", allowedPaths: ["docs/contracts/interface.md"], criticDecision: w9Required() })}\n-->\n`);
+     w9Put(root, "scratch/handback-FN-POST-CONTRACT.txt", "Updated interface contract.\n");
++    w9Put(root, "evidence/FN-POST-CONTRACT-red-evidence.txt", "command: node --test\nlabel: red\nexitCode: 1\n--- stdout ---\nAssertionError [ERR_ASSERTION]: expected behavior\n--- stderr ---\n");
+     w9Put(root, "scratch/attested-FN-POST-CONTRACT.json", json({ schema: "pipeline.dispatch-attested-request.v1", briefingPath: "scratch/briefing-FN-POST-CONTRACT.md", handbackPath: "scratch/handback-FN-POST-CONTRACT.txt", commits: [contractCommit] }));
+     assert.equal(w9Cli("dispatch-record-write.mjs", ["--repo-root", root, "--attested-request", "scratch/attested-FN-POST-CONTRACT.json"]).status, 0);
+     w9Put(root, COURSE_PATH, json(course(FEATURE, ["TASK-ONE", "FN-POST-CONTRACT"])));
+diff --git a/plugins/pipeline-core/lib/pins/critic-course-consumer-chain-walk.test.mjs b/plugins/pipeline-core/lib/pins/critic-course-consumer-chain-walk.test.mjs
+index 7c0f6a92e..248e566e3 100644
+--- a/plugins/pipeline-core/lib/pins/critic-course-consumer-chain-walk.test.mjs
++++ b/plugins/pipeline-core/lib/pins/critic-course-consumer-chain-walk.test.mjs
+@@ -271,6 +271,7 @@ function walkCourse({ label, rounds, slices, rootBase = false, extraSliceBeforeG
+   const attestedRecord = (id, commit, allowedPath) => {
+     put(root, `scratch/briefing-${id}.md`, `<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify({ schema: "pipeline.native-goldfish-host-briefing.v3", dispatchId: id, candidateCommit: git(root, ["rev-parse", `${commit}^`]), runner: "claude", role: "pipeline-core:goldfish-deep", agentType: "goldfish-deep", model: "sonnet", effort: "high", rulesetSha: "0.7.0+claude.20261031060558.62b553e", allowedPaths: [allowedPath], criticDecision: required() })}\n-->\n`);
+     put(root, `scratch/handback-${id}.txt`, `Slice ${id} delivered; host committed.\n`);
++    put(root, `evidence/${id}-red-evidence.txt`, "command: node --test\nlabel: red\nexitCode: 1\n--- stdout ---\nAssertionError [ERR_ASSERTION]: expected behavior\n--- stderr ---\n");
+     put(root, `scratch/attested-${id}.json`, json({ schema: "pipeline.dispatch-attested-request.v1", briefingPath: `scratch/briefing-${id}.md`, handbackPath: `scratch/handback-${id}.txt`, commits: [commit] }));
+     const written = cli("dispatch-record-write.mjs", ["--repo-root", root, "--attested-request", `scratch/attested-${id}.json`]);
+     assert.equal(written.status, 0, `attested record ${id}: ${written.text}${written.stderr}`);
+diff --git a/plugins/pipeline-core/lib/po-gate-authority-read.mjs b/plugins/pipeline-core/lib/po-gate-authority-read.mjs
+index 7e70e4015..aef9fcf49 100644
+--- a/plugins/pipeline-core/lib/po-gate-authority-read.mjs
++++ b/plugins/pipeline-core/lib/po-gate-authority-read.mjs
+@@ -739,17 +739,26 @@ export function pbFail(code, message) {
+   throw new PrivateBoundaryError(code, message);
+ }
+ 
+-export function assertPrivateRegularFile(path, label = "private file") {
++function windowsVerdictDetail(state) {
++  const reason = String(state?.reason ?? "no reason given")
++    .replace(/[A-Za-z]:[\\/][^\s]*|\/[^\s]*/gu, "<path>")
++    .replace(/[^\x20-\x7e]/gu, "?")
++    .slice(0, 120);
++  return `${state?.status ?? "unknown"}: ${reason}`;
++}
++
++export function assertPrivateRegularFile(path, label = "private file", { assess = assessWindowsPrivatePath } = {}) {
+   const info = lstatSync(path);
+   const posixModeViolation = process.platform !== "win32" && (info.mode & 0o077) !== 0;
+   if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || posixModeViolation) {
+     pbFail("PB-FILE", `${label} must be a mode-0600 single-link regular file`);
+   }
+   if (process.platform === "win32") {
+-    const fileState = assessWindowsPrivatePath(path);
+-    const parentState = assessWindowsPrivatePath(dirname(path));
++    const fileState = assess(path);
++    const parentState = assess(dirname(path));
+     if (fileState.status !== "secure" || parentState.status !== "secure") {
+-      pbFail("PB-WINDOWS-ASSURANCE", `${label} Windows assurance is unavailable or insecure`);
++      const which = fileState.status !== "secure" ? "file " + windowsVerdictDetail(fileState) : "parent " + windowsVerdictDetail(parentState);
++      pbFail("PB-WINDOWS-ASSURANCE", `${label} Windows assurance is unavailable or insecure (${which})`);
+     }
+   }
+   return info;
+diff --git a/plugins/pipeline-core/scripts/close-coordinator.test.mjs b/plugins/pipeline-core/scripts/close-coordinator.test.mjs
+index 71b8abc17..eeb2c4657 100644
+--- a/plugins/pipeline-core/scripts/close-coordinator.test.mjs
++++ b/plugins/pipeline-core/scripts/close-coordinator.test.mjs
+@@ -1387,6 +1387,7 @@ async function b22Course(label, slices) {
+     sliceCommits[id] = b22Commit(root, [`src/${id}.mjs`], `feat(x): ${id}\n\nAI-Assisted: true\nDispatch: ${id} (goldfish)`);
+     b22Put(root, `scratch/briefing-${id}.md`, `<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify({ schema: "pipeline.native-goldfish-host-briefing.v3", dispatchId: id, candidateCommit: b22Git(root, ["rev-parse", `${sliceCommits[id]}^`]), runner: "claude", role: "pipeline-core:goldfish-deep", agentType: "goldfish-deep", model: "sonnet", effort: "high", rulesetSha: "0.7.0+claude.20261031060558.62b553e", allowedPaths: [`src/${id}.mjs`], criticDecision: b22Required() })}\n-->\n`);
+     b22Put(root, `scratch/handback-${id}.txt`, `Slice ${id} delivered; host committed.\n`);
++    b22Put(root, `evidence/${id}-red-evidence.txt`, "command: node --test\nlabel: red\nexitCode: 1\n--- stdout ---\nAssertionError [ERR_ASSERTION]: expected behavior\n--- stderr ---\n");
+     b22Put(root, `scratch/attested-${id}.json`, `${JSON.stringify({ schema: "pipeline.dispatch-attested-request.v1", briefingPath: `scratch/briefing-${id}.md`, handbackPath: `scratch/handback-${id}.txt`, commits: [sliceCommits[id]] }, null, 2)}\n`);
+     const written = b22Cli("./dispatch-record-write.mjs", ["--repo-root", root, "--attested-request", `scratch/attested-${id}.json`]);
+     assert.equal(written.status, 0, `attested record ${id}: ${written.text}`);
+diff --git a/plugins/pipeline-core/scripts/design-review-receipt.mjs b/plugins/pipeline-core/scripts/design-review-receipt.mjs
+index 1dc5ec5b9..e47e20ba8 100644
+--- a/plugins/pipeline-core/scripts/design-review-receipt.mjs
++++ b/plugins/pipeline-core/scripts/design-review-receipt.mjs
+@@ -37,7 +37,7 @@ import { dirname, join, sep } from "node:path";
+ 
+ import { createDesignReviewReceipt, describeDesignReviewFindingIdRefusal, describeDesignReviewSourcesRefusal, DESIGN_REVIEW_UNOBSERVED_ASSURANCE } from "../lib/design-review-receipt.mjs";
+ import { consumeDesignReviewObservation, listUnexportedDesignReviewObservations, markDesignReviewObservationExported, readDesignReviewObservation, readLastUnobservedDesignReview } from "../lib/design-review-observation.mjs";
+-import { checkOpenFindingsAgainstReport, designReviewReportLines, designReviewReportSections } from "../lib/design-review-report-sections.mjs";
++import { checkOpenFindingsAgainstReport, designReviewReportLines, designReviewReportSections } from "../lib/critic-round.mjs";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+ 
+diff --git a/plugins/pipeline-core/scripts/dispatch-record-write.mjs b/plugins/pipeline-core/scripts/dispatch-record-write.mjs
+index 9b8993dc5..fce0b1f15 100644
+--- a/plugins/pipeline-core/scripts/dispatch-record-write.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-record-write.mjs
+@@ -8,7 +8,7 @@ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { ROLE_TO_AGENT } from "../lib/native-goldfish-host-return.mjs";
+ import { nativeModelCheck } from "../lib/agy-native-goldfish.mjs";
+ import { MODEL_ASSURANCE_DECLARED_UNOBSERVED, MODEL_ASSURANCE_OBSERVED, DISPATCH_RECORD_SCHEMA, PREVIOUS_DISPATCH_RECORD_SCHEMA, denyPrivateAbsolutePaths, maskPrivateAbsolutePaths, normalizeDispatchRecordPath, reportSha256, validateDispatchRecord, validatePreviousDispatchRecord } from "../lib/dispatch-record.mjs";
+-import { canonicalRedEvidencePath } from "../lib/critic-verify-lifecycle-read.mjs";
++import { canonicalRedEvidencePath } from "../lib/critic-verify-lifecycle.mjs";
+ import { testFirstBriefedFromBinding } from "../lib/dispatch-briefing-build.mjs";
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+ import { criticDispositionAddendumPath, validateCriticDispositionAddendum } from "../lib/critic-disposition-addendum.mjs";
+@@ -67,7 +67,7 @@ const FEATURE_SAFE = /^[A-Za-z0-9._-]+$/u;
+ 
+ /**
+  * GF16-8a / GF16-8b: inspect a RED evidence file on disk (regular, non-symlink, non-empty,
+- * non-zero exit marker, and classified for harness/import errors vs missing-behaviour assertion).
++ * non-zero exit marker, and classified for harness or import errors vs missing-behaviour assertion).
+  */
+ export function classifyRedEvidenceFile(repoRoot, relativePath) {
+   let normalized;
+@@ -142,7 +142,7 @@ function resolveGoldfishTestFirst({ root, dispatchId, feature = null, explicitPa
+   const zero = inspections.find((entry) => entry.status === "zero-exit");
+   const bad = inspections.find((entry) => entry.status === "unverifiable" || entry.status === "no-exit-marker");
+   const prefix = harness
+-    ? `RED evidence at ${harness.path} is classified as red-harness-error (a harness/import/syntax error, not a missing-behaviour assertion). `
++    ? `RED evidence at ${harness.path} is classified as red-harness-error (a harness or import or syntax error, not a missing-behaviour assertion). `
+     : zero
+       ? `RED evidence at ${zero.path} exited 0 (not a failing RED run). `
+       : bad
+@@ -224,7 +224,8 @@ export function runAttestedRequest({ repoRoot, attestedRequestPath, dispatchId,
+   let request;
+   try { request = decodeJson(readPhysicalRequest(root, attestedRequestPath, dependencies)); } catch (error) { if (error?.code) throw error; fail("attested-request-shape", "attested request is not JSON"); }
+   // C75-C (R-2): `childConversationId` (optional, an Antigravity child's conversation id) lets the writer read the model the child's own brain transcript records.
+-  try { exactKeys(request, ["schema", "briefingPath", "handbackPath", "commits", ...(Object.hasOwn(request ?? {}, "childConversationId") ? ["childConversationId"] : [])], "attested request"); } catch { fail("attested-request-shape", "attested request is not a closed object"); }
++  const optionalKeys = ["childConversationId", "noRedReason", "redEvidencePath"].filter((key) => Object.hasOwn(request ?? {}, key));
++  try { exactKeys(request, ["schema", "briefingPath", "handbackPath", "commits", ...optionalKeys], "attested request"); } catch { fail("attested-request-shape", "attested request is not a closed object"); }
+   if (request.schema !== ATTESTED_REQUEST_SCHEMA) fail("attested-request-shape", `attested request schema must be ${ATTESTED_REQUEST_SCHEMA}`);
+   const briefingPath = attestedInputPath(request.briefingPath, "briefingPath");
+   const handbackPath = attestedInputPath(request.handbackPath, "handbackPath");
+@@ -262,8 +263,8 @@ export function runAttestedRequest({ repoRoot, attestedRequestPath, dispatchId,
+     root,
+     dispatchId: block.dispatchId,
+     feature: resolvedFeature,
+-    explicitPath: testFirstEvidencePath ?? redEvidencePath ?? null,
+-    noRedReason: noRedReason ?? null,
++    explicitPath: testFirstEvidencePath ?? redEvidencePath ?? request.redEvidencePath ?? null,
++    noRedReason: noRedReason ?? request.noRedReason ?? null,
+   });
+   const briefed = testFirstBriefedFromBinding(block);
+   const tfNote = testFirstLogNote(tf, briefed);
+diff --git a/plugins/pipeline-core/scripts/finish-feature-support.mjs b/plugins/pipeline-core/scripts/finish-feature-support.mjs
+index d070061a7..d10d61ff6 100644
+--- a/plugins/pipeline-core/scripts/finish-feature-support.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature-support.mjs
+@@ -4,8 +4,7 @@
+ import { createHash } from "node:crypto";
+ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+-import { dirtyEntriesOf } from "../lib/close-own-output.mjs";
+-import { readmeSkeletonOpen } from "../lib/close-quality-readback.mjs";
++import { dirtyEntriesOf, readmeSkeletonOpen } from "../lib/close-own-output.mjs";
+ import { ignoredLockfileWarnings } from "../lib/sbom-close.mjs";
+ import { durableApprovalReferences } from "../lib/durable-evidence.mjs";
+ import { dirname, isAbsolute, join, resolve } from "node:path";
+diff --git a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs
+index ad633c507..5cc252b38 100644
+--- a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs
++++ b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs
+@@ -717,6 +717,7 @@ test("C34-AUD part 2: a parallel wave of three Antigravity branches lands with e
+       writeFileSync(join(root, rel), `Read obligations.\n\n<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify(block)}\n-->\n\n### 1. Goal\nDeliver ${dispatchId}.\n`);
+       const hb = `scratch/handback-${dispatchId}.txt`;
+       writeFileSync(join(root, hb), `Delivered ${dispatchId} cleanly.\n`);
++      writeFileSync(join(root, "evidence", `${dispatchId}-red-evidence.txt`), "command: node --test\nlabel: red\nexitCode: 1\n--- stdout ---\nAssertionError [ERR_ASSERTION]: expected behavior\n--- stderr ---\n");
+       return { briefingPath: rel, handbackPath: hb };
+     };
+ 
+diff --git a/plugins/pipeline-core/scripts/orchestrator-commit-record.test.mjs b/plugins/pipeline-core/scripts/orchestrator-commit-record.test.mjs
+index ba5d4ea90..b7914539f 100644
+--- a/plugins/pipeline-core/scripts/orchestrator-commit-record.test.mjs
++++ b/plugins/pipeline-core/scripts/orchestrator-commit-record.test.mjs
+@@ -60,6 +60,7 @@ function fixture({ check = true, handback = true, briefing = true, allowedExtra
+     itemDelivery: { schema: "pipeline.item-delivery-briefing.v1", sliceId: ID, itemId: "x.y", checks: [{ id: "c1", path: "allowed/check.test.mjs", dependencies: ["allowed/check.test.mjs"] }] } };
+   if (briefing) writeFileSync(join(root, BRIEFING), `Goldfish task\n<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify(block)}\n-->\n`);
+   if (handback) writeFileSync(join(root, HANDBACK), `{"outcome":"succeeded","report":"delivered ${ID}"}\n`);
++  writeFileSync(join(root, "evidence", `${ID}-red-evidence.txt`), "command: node --test allowed/check.test.mjs\nlabel: red\nexitCode: 1\n--- stdout ---\nAssertionError [ERR_ASSERTION]: expected behavior\n--- stderr ---\n");
+   return { root, head };
+ }
+ 
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+index 60dd5151e..27b24f5b6 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+@@ -26,7 +26,7 @@ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+ import { buildDesignReviewBriefing } from "../lib/design-review-briefing.mjs";
+ import { BRIEFING_PACKAGE_FIELDS_HELP, briefingPackageSkeleton } from "../lib/dispatch-briefing-build.mjs";
+ import { fileNoticeStore, moduleCorrectionNotice } from "../lib/module-dispatch-scope.mjs";
+-import { canonicalRedEvidencePath } from "../lib/critic-verify-lifecycle-read.mjs";
++import { canonicalRedEvidencePath } from "../lib/critic-verify-lifecycle.mjs";
+ import { closeCriticRound, prepareCriticRound } from "./critic-round-cli.mjs";
+ export { canonicalRedEvidencePath };
+ 
+diff --git a/plugins/pipeline-core/scripts/runner-transcript-recovery.mjs b/plugins/pipeline-core/scripts/runner-transcript-recovery.mjs
+index ea738460f..a15eacc13 100644
+--- a/plugins/pipeline-core/scripts/runner-transcript-recovery.mjs
++++ b/plugins/pipeline-core/scripts/runner-transcript-recovery.mjs
+@@ -18,11 +18,7 @@ import { AUDIT_DEFAULT_LINES, AUDIT_LIST_CAP, AUDIT_MAX_LINES, READ_PAGE_BOUND_B
+ 
+ export { listRunnerTranscripts, readRunnerTranscript, readRunnerTranscriptWindow, recoverRunnerTranscript } from "../lib/runner-transcript-recovery-cli-support.mjs";
+ 
+-/**
+- * Claude: assistant message.usage, counted ONCE per unique message.id across the merged segments (a
+- * message is streamed as several rows and re-appears in a continuation segment); the last row of an
+- * id carries its final figures. Synthetic messages and rows without an id or usage are never counted.
+- */
++/** Claude: assistant message.usage, counted once per unique message.id across merged segments (skipping synthetic/unusable rows). */
+ function claudeUsage(records) {
+   const byMessage = new Map();
+   for (const row of records) {
+@@ -77,13 +73,7 @@ function recordTimestampMs(record) {
+ 
+ const isoOrNull = (ms) => (ms === null ? null : new Date(ms).toISOString());
+ 
+-// CGF-14 (AC-108): the effort of each PO answer, from events the runner really records. An answer runs from the PO message to
+-// the record before the next one. Every figure is observed or typed "unobserved": no role heuristic, no estimate, no diff of a
+-// cumulative total. The store is this export; nothing new is written anywhere.
+-//   claude       PO message = a user row that is not a tool_result, sidechain or meta row; model and usage per assistant message.id.
+-//   codex        PO message = event_msg user_message; model from turn_context; tokens from token_count last_token_usage only.
+-//   antigravity  no PO message is recorded: the answer starts at turn.started (startKind says so); usage from turn.completed.
+-// No transcript carries the pipeline phase or a task class, so those are listed as unobserved.
++// CGF-14 (AC-108): observed per-PO-answer effort across runners; unobserved phase/task-class fields stay explicitly listed.
+ export const RUNNER_EFFORT_SCHEMA = "pipeline.runner-effort-record.v1";
+ 
+ const unobservedUsage = () => ({ status: "unobserved", reason: "no-per-answer-usage-recorded" });
+@@ -236,11 +226,7 @@ function exportCandidates(options, sessionId = null) {
+   return indexed.candidates.length === 0 ? { unavailable: unavailable(options.runner, "no-prior-project-matching-transcript") } : indexed;
+ }
+ 
+-/**
+- * C29 (C1): the newest-first candidate bound may drop the requested session's older segments. The name index adds every
+- * segment named for the session (authenticated like any candidate), and the bound is only reported as reached when the
+- * name walk itself was cut short; spawned children are looked up the same way in `codexChildSessions`.
+- */
++/** C29 (C1): include older segments named for `sessionId` beyond the newest-first candidate bound. */
+ function withCodexNameIndex(found, options, sessionId) {
+   const sessionsDirectory = resolveCodexSessionsDirectory(options.env ?? process.env, options.homedirFn ?? homedir);
+   const root = realDirectory(options.rootDir);
+@@ -288,11 +274,8 @@ function compareSegments(left, right) {
+ }
+ 
+ const MAX_CHILD_SESSIONS = 256;
+-
+ const MAX_TURN_MARKERS = 500;
+-
+ const MAX_CHILD_META_BYTES = 64 * 1024;
+-
+ const TURN_MODELS = { claude: "claude-assistant-message-id", codex: "codex-task-started", antigravity: "antigravity-turn-started" };
+ 
+ // CGF-02: the event a Codex rollout writes when a turn ends, as measured in real rollouts of the 2026-11-08 greenfield runs.
+@@ -956,12 +939,7 @@ function parseArgs(argv) {
+   };
+ }
+ 
+-/**
+- * AC-175C: the CLI export for Antigravity. The host context comes from ONE place: the single-use handoff the pretool hook wrote
+- * for exactly this admitted argv of this conversation (lib/current-session-artifact-export.mjs). Claude and Codex never reach it.
+- * A missing or expired handoff leaves the context absent (`antigravity-host-context-unavailable`); a handoff that fails any
+- * binding is `antigravity-host-context-invalid`; the existing screens in exportRunnerTranscript then apply unchanged.
+- */
++/** AC-175C: Antigravity CLI export reads host context solely from the single-use handoff written by the pretool hook. */
+ function exportFromCommandLine(args, argv, seams) {
+   if (args.runner !== ANTIGRAVITY_RUNNER) return exportRunnerTranscript(args);
+   sweepAntigravityHostHandoffs({ root: args.rootDir });
