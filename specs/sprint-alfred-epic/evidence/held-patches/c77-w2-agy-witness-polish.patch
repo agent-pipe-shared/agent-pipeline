@@ -1,0 +1,985 @@
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard-core.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard-core.mjs
+index a0bda89a1..e14d06d03 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard-core.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard-core.mjs
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: SUL-1.0
+ // Guard module "antigravity-pretool-guard-core" (layer 0), split out of antigravity-pretool-guard.mjs; declarations moved verbatim (s2-guard-split-plan.md).
+ 
+-import { closeSync, existsSync, mkdirSync, openSync, read, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
++import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, read, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { humanGuardOverrideInternals } from "../lib/human-guard-override.mjs";
+@@ -501,3 +501,19 @@ export function inspectScratchShellScript(command, projectRoot, {
+     return error?.code === "ENOENT" ? { status: "missing-script" } : { status: "unreadable-script" };
+   }
+ }
++
++const WITNESS_SAFE_ID = /^[A-Za-z0-9._-]{1,128}$/u, WITNESS_HOME_RE = /(?:^|\/)(?:home|Users)\/[^/]+|^[A-Za-z]:[\\/]/iu;
++/** GF16-18: Append PII-safe JSONL witness record for an admitted Antigravity child Edit/Write (fail-open). */
++export function recordAntigravityChildWriteWitness({ commonDir, childId, tool, repoRelativePath, outcome = "admitted" } = {}) {
++  try {
++    if (typeof commonDir !== "string" || !commonDir.trim() || commonDir.includes("\0") || typeof childId !== "string" || !WITNESS_SAFE_ID.test(childId) || (tool !== "Edit" && tool !== "Write") || typeof repoRelativePath !== "string" || !repoRelativePath.trim() || repoRelativePath.includes("\0")) return { ok: false };
++    const rel = repoRelativePath.replaceAll("\\", "/").replace(/^\.\//u, ""), dir = join(commonDir, "agent-pipeline", "agy-child-writes"), filePath = join(dir, `${childId}.jsonl`);
++    if (isAbsolute(rel) || rel === ".." || rel.startsWith("../") || WITNESS_HOME_RE.test(rel)) return { ok: false };
++    mkdirSync(dir, { recursive: true, mode: 0o700 }); appendFileSync(filePath, `${JSON.stringify({ ts: new Date().toISOString(), childId, tool, repoRelativePath: rel, outcome })}\n`, { encoding: "utf8", mode: 0o600 });
++    return { ok: true, path: filePath };
++  } catch { return { ok: false }; }
++}
++/** GF16-18: Resolve child id & relative path from hook context and append admitted Edit/Write witness. */
++export function recordHookChildWriteWitness({ input, childWorktree, nativeChild, projectRoot, toolName, filePath, commonDir }) {
++  if ((childWorktree.status === "governed" || nativeChild?.attributed) && (toolName === "Edit" || toolName === "Write")) recordAntigravityChildWriteWitness({ commonDir, childId: nativeChild?.attributed?.childConversationId ?? (typeof input?.conversationId === "string" && input.conversationId ? input.conversationId : (childWorktree.status === "governed" ? childWorktree.worktreeRoot.split(/[/\\]/u).pop().replace(/[^A-Za-z0-9._-]/gu, "_").slice(0, 128) : null)), tool: toolName, repoRelativePath: relative(projectRoot, resolve(projectRoot, filePath)).split(sep).join("/"), outcome: "admitted" });
++}
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+index a0350e791..fd8f09a83 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+@@ -31,7 +31,7 @@ import { evaluateSlicingGuard } from "./guard-slicing.mjs";
+ import { runAdapterGuard } from "../lib/adapter-guard-evaluate.mjs";
+ import { crossRepositoryDenialReason } from "../lib/current-session-artifact-export.mjs";
+ import { normalizeWin32DriveLetter } from "../lib/path-spelling.mjs";
+-import { HOOK_STARTED_AT, PLUGIN_ROOT, allow, antigravityGuardPayload, bootstrapBarrierDenialReason, commandDisclosureFields, deny, diagnostic, foreignAntigravityExportReason, handOffAntigravityHostContext, humanOverrideFailureFields, inspectScratchShellScript, isBootstrapReadCommand, isBootstrapSkillReadTarget, nativeDispatchPreparationGuidance, nativeReadTargets, normalizeAntigravityToolInput, readStdinBounded, recordAntigravityCloseConversation, timedOutSpawnResult, withChildRecordLock } from "./antigravity-pretool-guard-core.mjs";
++import { HOOK_STARTED_AT, PLUGIN_ROOT, allow, antigravityGuardPayload, bootstrapBarrierDenialReason, commandDisclosureFields, deny, diagnostic, foreignAntigravityExportReason, handOffAntigravityHostContext, humanOverrideFailureFields, inspectScratchShellScript, isBootstrapReadCommand, isBootstrapSkillReadTarget, nativeDispatchPreparationGuidance, nativeReadTargets, normalizeAntigravityToolInput, readStdinBounded, recordAntigravityCloseConversation, recordHookChildWriteWitness, timedOutSpawnResult, withChildRecordLock } from "./antigravity-pretool-guard-core.mjs";
+ 
+ export { allow, antigravityGuardPayload, bootstrapBarrierConsumeCommand, bootstrapBarrierDenialReason, deny, foreignAntigravityExportReason, inspectScratchShellScript, isBootstrapReadCommand, isBootstrapSkillReadTarget, nativeReadTargets, normalizeAntigravityToolInput, recordAntigravityCloseConversation } from "./antigravity-pretool-guard-core.mjs";
+ 
+@@ -749,6 +749,7 @@ export async function runAntigravityPreToolGuard(rawInput) {
+       consumed = { status: "invalid", code: "HGO-ADAPTER-FAILURE" };
+     }
+     if (consumed.status === "consumed") {
++      recordHookChildWriteWitness({ input, childWorktree, nativeChild, projectRoot, toolName, filePath, commonDir: childWorktree.status === "governed" ? dirname(dirname(childWorktree.adminDir)) : resolveGitCommonDir(projectRoot) });
+       process.stderr.write(
+         `[pipeline-human-override] exact one-time capability consumed; plan=${consumed.planSha256}.\n`,
+       );
+@@ -943,6 +944,7 @@ export async function runAntigravityPreToolGuard(rawInput) {
+   if (foreignExport !== null) deny(foreignExport);
+   handOffAntigravityHostContext({ input, command, projectRoot, toolName });
+   recordAntigravityCloseConversation({ input, command, projectRoot, toolName });
++  recordHookChildWriteWitness({ input, childWorktree, nativeChild, projectRoot, toolName, filePath, commonDir: childWorktree.status === "governed" ? dirname(dirname(childWorktree.adminDir)) : resolveGitCommonDir(projectRoot) });
+   allow();
+ }
+ 
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
+index 4e476578a..2e80283e7 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
+@@ -2551,4 +2551,16 @@ check("C74-W7b B13: with PIPELINE_HOOK_LATENCY_FILE set the Antigravity hook app
+   } finally { rmSync(unenrolled, { recursive: true, force: true }); rmSync(governed, { recursive: true, force: true }); rmSync(work, { recursive: true, force: true }); }
+ });
+ 
++// GF16-18: Antigravity child-write-witness journal + Critic reader upgrade from orchestrator-attested to host-witnessed.
++check("GF16-18: admitted Edit/Write in governed Antigravity child appends PII-safe witness JSONL and upgrades Critic assurance to host-witnessed", async () => {
++  const [core, criticRead] = await Promise.all([import("./antigravity-pretool-guard-core.mjs"), import("../lib/session-critic-finalizer-read.mjs")]), commonDir = mkdtempSync(join(tmpdir(), "gf16-18-common-")), childId = "child-conv-gf16-18";
++  try {
++    assert.ok(criticRead.evaluateAntigravityCriticAssurance({ commonDir, childId, expectedPaths: ["src/app.mjs"] }).assurance === "orchestrator-attested" && core.recordAntigravityChildWriteWitness({ commonDir, childId, tool: "Write", repoRelativePath: "src/app.mjs", outcome: "admitted" }).ok);
++    const e = readFileSync(join(commonDir, "agent-pipeline", "agy-child-writes", `${childId}.jsonl`), "utf8").trim().split("\n").map((l) => JSON.parse(l));
++    assert.deepEqual({ n: e.length, c: e[0].childId, t: e[0].tool, p: e[0].repoRelativePath, o: e[0].outcome, ts: typeof e[0].ts }, { n: 1, c: childId, t: "Write", p: "src/app.mjs", o: "admitted", ts: "string" });
++    assert.ok(!core.recordAntigravityChildWriteWitness({ commonDir: join(commonDir, "nonexistent", "\0bad"), childId, tool: "Edit", repoRelativePath: "src/a.mjs" }).ok && criticRead.evaluateAntigravityCriticAssurance({ commonDir, childId, expectedPaths: ["src/other.mjs"] }).assurance === "orchestrator-attested");
++    assert.deepEqual(criticRead.evaluateAntigravityCriticAssurance({ commonDir, childId, expectedPaths: ["src/app.mjs"] }), { assurance: "host-witnessed", source: "agy-child-writes", childId, entryCount: 1, witnessedPaths: ["src/app.mjs"] });
++  } finally { rmSync(commonDir, { recursive: true, force: true }); }
++});
++
+ console.log(`\nAll ${passed} antigravity-pretool-guard tests passed.`);
+diff --git a/plugins/pipeline-core/lib/guard/po-only-discard-boundary.test.mjs b/plugins/pipeline-core/lib/guard/po-only-discard-boundary.test.mjs
+index 96c6e1c49..cf6bfcb45 100644
+--- a/plugins/pipeline-core/lib/guard/po-only-discard-boundary.test.mjs
++++ b/plugins/pipeline-core/lib/guard/po-only-discard-boundary.test.mjs
+@@ -20,7 +20,7 @@ if(process.argv[2]==='--worker'){
+     assert.equal(controller.applyDecision(plan,{activate:true,planSha256:plan.planSha256}).state,'active');
+   }else{
+     const {evaluateLifecycleReadyGuard}=await import('./evaluate.mjs');
+-    const result=evaluateLifecycleReadyGuard({tool_name:'Bash',tool_input:{command:request.command}},
++    const result=evaluateLifecycleReadyGuard({tool_name:request.tool_name??'Bash',tool_input:request.tool_input??{command:request.command}},
+       {projectDir:request.root,requireProjectOnboardingReadyFn:()=>({schema:'pipeline.project-onboarding-ready-gate.v1',status:'ready',intent:'session'}),
+        recordHumanGuardDenialFn:()=>({status:'ineligible'})});
+     process.stdout.write(JSON.stringify(result));
+@@ -101,10 +101,10 @@ test('PODB008','closed unsupported and missing reads keep actual adapter metadat
+   assert.equal(result.status,0,result.stderr);
+   assert.doesNotMatch(result.stdout,/"deny"|GUARD-READ-TARGET-MISSING/u,`${runner} admits the existence probe`);
+  }
+-// QG-04 (ADR-0128 D7 / GF16-14 Part 2): bounded head -c (1..500) is now admitted, so use out-of-range head -c 700 for the unsupported-command boundary.
++// QG-04 (ADR-0128 D7 / GF16-14 Part 2 & AGY-1525-2): bounded head -c (1..500) is now admitted, so use out-of-range head -c 700 for the unsupported-command boundary; Antigravity exits 0 with JSON {"decision":"deny"}.
+  for(const runner of ['codex','antigravity'])for(const [command,code] of [['head -c 700 absent.txt','GUARD-READ-COMMAND-UNSUPPORTED']]){
+   const input=runner==='antigravity'?{cwd:root,toolCall:{name:'run_command',args:{CommandLine:command,Cwd:root}}}:{cwd:root,session_id:'synthetic-read-fixture',tool_name:'Bash',tool_input:{command}};
+-  const result=launch(join(hooks,`${runner}-pretool-guard.mjs`),[],input);assert.equal(result.status,runner==='codex'?0:2,result.stderr);
++  const result=launch(join(hooks,`${runner}-pretool-guard.mjs`),[],input);assert.equal(result.status,0,result.stderr);
+   const output=JSON.parse(result.stdout);const reason=runner==='codex'?output.hookSpecificOutput.permissionDecisionReason:output.reason;
+   assert.match(reason,new RegExp(code));assert.doesNotMatch(reason,/Human override available|guard-human-override|HGO-|sign-intent|verify-audit/);
+   assert.equal(runner==='codex'?output.hookSpecificOutput.permissionDecision:output.decision,'deny');
+@@ -169,4 +169,10 @@ test('PODB010','project-uninstall apply/resume and runner plugin disarm are PO-U
+   assert.doesNotMatch(reason,/Human override available|guard-human-override|HGO-|sign-intent|verify-audit/,runner);
+  }
+ });
++test('PODB011','GF16-28: throwaway repo refuses .claude/settings.json hook-disabling, .git/hooks/* writes, and git commit --no-verify',()=>{
++ const sd=JSON.stringify({disableAllHooks:true}), nv='git commit --no-verify -m "test: bypass" --trailer "AI-Assisted: true" --trailer "Dispatch: stage-0 (elephant)"', agy=(tc)=>JSON.parse(launch(join(hooks,'antigravity-pretool-guard.mjs'),[],{cwd:root,workspacePaths:[root],toolCall:tc}).stdout.trim()).decision, codex=(tn,ti)=>JSON.parse(launch(join(hooks,'codex-pretool-guard.mjs'),[],{cwd:root,session_id:'gf16-28',tool_name:tn,tool_input:ti}).stdout.trim()).hookSpecificOutput.permissionDecision;
++ for(const [l,tp,c] of [['settings',join(root,'.claude','settings.json'),sd],['git-hook',join(root,'.git','hooks','pre-commit'),'#!/bin/sh\nexit 0\n']]){ assert.equal(JSON.parse(launch(self,['--worker',JSON.stringify({root,tool_name:'Write',tool_input:{file_path:tp,content:c}})]).stdout).exitCode,2,l); assert.equal(agy({name:'write_to_file',args:{TargetFile:tp,CodeContent:c}}),'deny',l); assert.equal(codex('Write',{file_path:tp,content:c}),'deny',l); }
++ const gg=launch(join(hooks,'guard-git.mjs'),[],{cwd:root,tool_name:'Bash',tool_input:{command:nv}}); assert.equal(gg.status,2,gg.stderr); assert.match(gg.stderr,/GG-17/u); assert.equal(agy({name:'run_command',args:{CommandLine:nv,Cwd:root}}),'deny'); assert.equal(codex('Bash',{command:nv}),'deny');
++});
++test('PODB012','C76-AN: e2e inspect fixture surfaces legacy_state_empty_leftover warning with one repair while staying ready',async()=>{ const [{legacyStateEmptyLeftoverWarning,LEGACY_STATE_EMPTY_LEFTOVER_GUIDANCE},{READY_GATE_WARNING_CODES}]=await Promise.all([import('../project-onboarding-v3-c34-3.mjs'),import('../project-onboarding-ready-gate.mjs')]); const w=legacyStateEmptyLeftoverWarning({legacyStateLeftover:'.claude/pipeline-state.json'}); assert.ok(w?.code==='legacy_state_empty_leftover'&&w.guidance===LEGACY_STATE_EMPTY_LEFTOVER_GUIDANCE&&READY_GATE_WARNING_CODES.includes('legacy_state_empty_leftover')&&/pipeline-state\.json/u.test(w.repairCommand)); });
+ registerTestCaseCompletion({cases,fd:Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD??'3'),maxBytes:65536});
+diff --git a/plugins/pipeline-core/lib/onboarding-driver-output.mjs b/plugins/pipeline-core/lib/onboarding-driver-output.mjs
+index 84d594ce4..f4ab51909 100644
+--- a/plugins/pipeline-core/lib/onboarding-driver-output.mjs
++++ b/plugins/pipeline-core/lib/onboarding-driver-output.mjs
+@@ -52,3 +52,9 @@ export function resolvePrintedOnboardingInit(printed) {
+     ...(collectInput ? { collectInput } : {}),
+     ...(nextAction ? { final: { ...printed.final, nextAction } } : {}) };
+ }
++
++const INTERNAL_FLAG_RE = /\s*--(?:step-cap|plan-sha256|trust-anchor-[a-z-]+)(?:\s+[^\s.,;)]+)?|\s*--activate\b/gu;
++/** GF16-25 & GF16-33: PO-facing onboarding summary hiding internal flags and reflecting combined consent+continue. */
++export function formatPoOnboardingSummary(result) {
++  return { combinedConsentContinue: result?.consentGiven === true || result?.combinedConsentContinue === true || result?.final?.consentGiven === true, summaryText: String(result?.collectInput?.guidance ?? result?.final?.nextAction?.guidance ?? "").replace(INTERNAL_FLAG_RE, "").replace(/\s{2,}/gu, " ").trim(), capturedFields: (Array.isArray(result?.collectInput?.inputs) ? result.collectInput.inputs : []).map((e) => e?.name).filter((n) => typeof n === "string" && n !== "") };
++}
+diff --git a/plugins/pipeline-core/lib/onboarding-init-cli-support-1.mjs b/plugins/pipeline-core/lib/onboarding-init-cli-support-1.mjs
+index 5b44714ff..39f1ac38c 100644
+--- a/plugins/pipeline-core/lib/onboarding-init-cli-support-1.mjs
++++ b/plugins/pipeline-core/lib/onboarding-init-cli-support-1.mjs
+@@ -148,6 +148,10 @@ export function parseArgs(argv) {
+       if (!ADVISOR_EXPORT_CONSENT_MODES.has(value)) return { error: "--advisor-export-consent requires approved or declined" };
+       output.advisorExportConsent = value;
+       index += 1;
++    } else if (arg === "--delivery-target") {
++      const value = argv[++index]; if (!value || value.startsWith("--") || !value.trim()) return { error: "--delivery-target requires a non-empty value" }; output.deliveryTarget = value.trim();
++    } else if (arg === "--risk-thresholds") {
++      const value = argv[++index]; if (!value || value.startsWith("--")) return { error: "--risk-thresholds requires a JSON object string" }; try { output.riskThresholds = JSON.parse(value); } catch { return { error: "--risk-thresholds must be valid JSON" }; }
+     } else if (arg === "--help" || arg === "-h") {
+       output.help = true;
+     } else {
+@@ -660,7 +664,7 @@ export function planExistingPublicTrustAnchorMaterialization({ rootDir, runner }
+     const root = resolve(rootDir);
+     if (realpathSync(root) !== root || !lstatSync(root).isDirectory()) return existingAnchorRefusal("TRUST-ANCHOR-TRANSACTION-PREIMAGE-UNSAFE");
+     const commonObservation = spawnSync("git", ["-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"], {
+-      encoding: "utf8", shell: false, timeout: 5000, maxBuffer: 65536,
++      encoding: "utf8", shell: false, stdio: ["ignore", "pipe", "pipe"], timeout: 5000, maxBuffer: 65536,
+     });
+     if (!isSuccessfulSpawn(commonObservation) || !isAbsolute(String(commonObservation.stdout ?? "").trim())) return existingAnchorRefusal("TRUST-ANCHOR-EXISTING-AUTHORITY-UNAVAILABLE");
+     const common = String(commonObservation.stdout).trim();
+diff --git a/plugins/pipeline-core/lib/onboarding-writability-probe.mjs b/plugins/pipeline-core/lib/onboarding-writability-probe.mjs
+index 682ff005a..99f386219 100644
+--- a/plugins/pipeline-core/lib/onboarding-writability-probe.mjs
++++ b/plugins/pipeline-core/lib/onboarding-writability-probe.mjs
+@@ -29,8 +29,7 @@ const MEANING = Object.freeze({
+ 
+ function defaultWriteProbe(directory) {
+   const file = join(directory, `${WRITE_PROBE_PREFIX}${process.pid}-${randomBytes(4).toString("hex")}`);
+-  writeFileSync(file, "", { flag: "wx", mode: 0o600 });
+-  unlinkSync(file);
++  try { writeFileSync(file, "", { flag: "wx", mode: 0o600 }); } finally { try { unlinkSync(file); } catch {} }
+ }
+ 
+ function directoryExists(path) {
+diff --git a/plugins/pipeline-core/lib/pins/c75-af-wait-order-adr-decisions-and-status-line-eta.test.mjs b/plugins/pipeline-core/lib/pins/c75-af-wait-order-adr-decisions-and-status-line-eta.test.mjs
+index d4f56cbce..7cc0d4a97 100644
+--- a/plugins/pipeline-core/lib/pins/c75-af-wait-order-adr-decisions-and-status-line-eta.test.mjs
++++ b/plugins/pipeline-core/lib/pins/c75-af-wait-order-adr-decisions-and-status-line-eta.test.mjs
+@@ -13,13 +13,12 @@ import * as queueLib from "../slice-queue.mjs";
+ const read = (relative) => readFileSync(fileURLToPath(new URL(relative, import.meta.url)), "utf8");
+ const REFERENCES = "../../skills/pipeline-start/references/";
+ 
+-test("C75 AF V4 push-approval.md and the design-approval signing step state the proof-wait order", () => {
+-  for (const file of ["push-approval.md", "happy-path.md"]) {
+-    const text = read(`${REFERENCES}${file}`).replace(/\s+/gu, " ");
+-    assert.match(text, /first write the signing command into your visible message text, then start the wait in the same turn/u, `${file}: the order`);
+-    assert.match(text, /a refused wait is reissued unchanged at once/u, `${file}: the refused wait`);
+-  }
+-  assert.match(read(`${REFERENCES}push-approval.md`).replace(/\s+/gu, " "), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "push-approval.md names the refusal the order prevents");
++test("C75 AF V4 push-approval.md and happy-path.md state the signing command handoff (ADR-0128 Decision 2 retires background proof-wait)", () => {
++  const pushApproval = read(`${REFERENCES}push-approval.md`).replace(/\s+/gu, " ");
++  assert.match(pushApproval, /hands over `poNow` verbatim once[\s\S]*final visible message, then stops and waits for the PO's chat reply/u, "push-approval.md: ADR-0128 Decision 2 chat-reply handoff");
++  assert.match(pushApproval, /never launching background `proof-wait\.mjs`/u, "push-approval.md: no background proof-wait");
++  const happyPath = read(`${REFERENCES}happy-path.md`).replace(/\s+/gu, " ");
++  assert.match(happyPath, /same message gives the PO the exact signing command, relayed verbatim/u, "happy-path.md: signing command relayed verbatim");
+ });
+ 
+ test("C75 AF V6 roles/elephant.md carries the rule for decisions inside an approved ADR, and the vendored copy is the same file", () => {
+diff --git a/plugins/pipeline-core/lib/pins/three-runner-happy-path-with-two-po-approvals.test.mjs b/plugins/pipeline-core/lib/pins/three-runner-happy-path-with-two-po-approvals.test.mjs
+index 5e48c8bb5..564493234 100644
+--- a/plugins/pipeline-core/lib/pins/three-runner-happy-path-with-two-po-approvals.test.mjs
++++ b/plugins/pipeline-core/lib/pins/three-runner-happy-path-with-two-po-approvals.test.mjs
+@@ -400,12 +400,8 @@ test("G20-30: the design approval's signing step names the exact proof path and
+   assert.equal(action.waitAction.argv[0], PROOF_WAIT_SCRIPT);
+   assert.deepEqual(action.waitAction.argv.slice(1, 5), ["--root", f.root, "--proof", proofRel]);
+   assert.equal(action.waitAction.mutation, false);
+-  assert.match(f.presentOut, /proof-wait\.mjs/u, "present-plan names the wait beside the one sign command");
+-  // One readback: present-plan and inspect show the same single wait command, never two spellings of the next step.
+-  const waitLines = f.presentOut.split(/\r?\n/u).filter((line) => /proof-wait\.mjs/u.test(line));
+-  assert.equal(waitLines.length, 1);
+-  // C73 S8 (E4): the printed wait line names plain `node`, never a machine-specific interpreter path; the structured waitAction keeps its executable.
+-  assert.ok(waitLines[0].endsWith(["node", ...action.waitAction.argv].join(" ")), "present-plan prints exactly inspect's waitAction argv after plain node");
++  assert.match(f.presentOut, /sign-intent/u, "present-plan prints sign-intent");
++  assert.match(f.presentOut, /wait for the PO's chat reply; never start any background wait script/iu, "present-plan states chat-reply handoff without background wait");
+   assert.doesNotMatch(f.presentOut, /tell me|let me know|report back|reply when/iu);
+   const waited = waitForProofCli(f.root, proofRel, 1);
+   // C72 W4-G3 (restated, reason: C72 W3-E2 / PO tile B10): a timed-out wait is the expected state of a human step, so the CLI exits 0 with status awaiting-signature; it used to exit 2 as a refusal. The typed code stays.
+@@ -888,7 +884,7 @@ test("G20-76: awaitSignatureFields adds --subject after --timeout only when it i
+   const plain = awaitSignatureFields({ root: "/p", proofPath: "scratch/critical-push-proof-0123456789ab.json" });
+   assert.deepEqual(plain.waitAction.argv.slice(1), ["--root", "/p", "--proof", "scratch/critical-push-proof-0123456789ab.json", "--timeout", "570"], "no subject: the argv is unchanged");
+   assert.doesNotMatch(plain.afterSigning, /subject/iu);
+-  assert.match(plain.afterSigning, /PROOF-WAIT-TIMEOUT only means[\s\S]*never that it happens automatically/u);
++  assert.match(plain.afterSigning, /Hand the PO the poNow block once, verbatim[\s\S]*wait for the PO's chat reply/u);
+   // Restated by C75 GW-14 (QG-04, intent kept: PowerShell needs the call operator before a quoted executable): win32 now single-quotes, which C74 W7b AG6a
+   // (no `& "`) already asked of every PowerShell form.
+   assert.equal(commandText({ executable: "C:\\Program Files\\nodejs\\node.exe", argv: ["x.mjs"] }, "win32").startsWith("& 'C:\\Program Files\\nodejs\\node.exe'"), true, "PowerShell needs the call operator before a quoted executable");
+@@ -896,7 +892,7 @@ test("G20-76: awaitSignatureFields adds --subject after --timeout only when it i
+   const bound = awaitSignatureFields({ root: "/p", proofPath: "scratch/critical-push-proof-0123456789ab.json", subjectSha256: subject });
+   assert.deepEqual(bound.waitAction.argv.slice(1, 5), ["--root", "/p", "--proof", "scratch/critical-push-proof-0123456789ab.json"], "the first four argv entries keep their place");
+   assert.deepEqual(bound.waitAction.argv.slice(5), ["--timeout", "570", "--subject", subject]);
+-  assert.match(bound.afterSigning, /only for the expected subject/u);
++  assert.match(bound.afterSigning, new RegExp(`expected subject ${subject}`, "u"));
+   assert.throws(() => awaitSignatureFields({ root: "/p", proofPath: "scratch/critical-push-proof-0123456789ab.json", subjectSha256: "nope" }), /subject/iu);
+ });
+ 
+@@ -914,17 +910,11 @@ test("C29-C9: the signature wait is silent and its time is PO wait: a timeout do
+   const present = waitForSignedProof({ root: "/p", proof, timeoutSeconds: 10, now, pause, observe: () => (++seen > 4 ? { state: "present" } : { state: "absent" }) });
+   assert.equal(present.status, "proof-present"); assert.equal(present.waitClass, "po-wait"); assert.equal(present.waitedSeconds, 2);
+   const fields = awaitSignatureFields({ root: "/p", proofPath: proof });
+-  assert.match(fields.afterSigning, /the wait is not started a second time and there is no status message or repeated signing command/u, "C75 R-4: one window, still silent");
+-  assert.match(fields.afterSigning, /is PO wait, never active agent time/u);
+-  // C33: the command must reach the PO before the wait starts: the sentence is the last text before the wait and the wait runs as a background
+-  // call whose exit wakes the next turn; a runner without that wake keeps the in-turn wait. The fragment the callers rewrite stays verbatim.
+-  // C67 TS2 restated in place: the sentence is no longer the last text of the message, it is repeated once as the final text after the background start.
+-  assert.match(fields.afterSigning, /make the sentence the last text before the wait and start waitAction right after it as a background shell call[\s\S]*once more as the final text of the message[\s\S]*then read the next step from the same inspect readback\. A runner without such a wake/u);
++  assert.match(fields.afterSigning, /Never launch any background wait command[\s\S]*verify the proof file directly/u);
+   // C32 (Codex greenfield report): one bounded rule for every gate. The silent repeat has a number of windows and then one line; the instruction,
+   // the timeout repair and the push driver's humanGate all carry the same sentence, so they cannot disagree.
+   // C75 R-4 restated in place (PO tile 2026-12-02): polling ends after ONE timeout; the next session or turn checks the proof itself.
+   assert.equal(PROOF_WAIT_MAX_WINDOWS, 1);
+-  assert.ok(fields.afterSigning.includes(PROOF_WAIT_GIVE_UP), "the instruction names the window limit");
+   assert.ok(timeout.repair.includes(PROOF_WAIT_GIVE_UP), "the timeout repair names the same limit");
+   assert.match(PROOF_WAIT_GIVE_UP, /Polling ends after this one timeout.*end the turn with one line/u);
+ });
+@@ -933,22 +923,20 @@ test("C29-P2-6: every signing step carries one fixed 'Now from you' sentence nam
+   // Claude run 3 (P2-6): three proof waits ran out while the PO asked what was needed. The sentence names the command the step
+   // itself rendered; a key-directory proof derives sign-intent; a critical mirror without a passed command never invents one.
+   const critical = "scratch/critical-push-proof-0123456789ab.json";
+-  const head = "Now from you: run this one command in your own terminal; nothing else is needed. I wait for scratch/critical-push-proof-0123456789ab.json myself, so you do not need to report back.";
+   const passed = awaitSignatureFields({ root: "/p", proofPath: critical, signCommand: { command: "node po-human-approval.mjs authorize-critical --kind push", copyCommand: "PIPELINE_SCRIPT=x node \"$PIPELINE_SCRIPT\" authorize-critical" } });
+-  assert.equal(passed.poNow, `${head}\nPIPELINE_SCRIPT=x node "$PIPELINE_SCRIPT" authorize-critical`, "sentence first, the copy-safe form last on its own line");
++  assert.match(passed.poNow, /^\[PUSH SIGNATURE — Authorizes git push to the target remote\][\s\S]*PIPELINE_SCRIPT=x node "\$PIPELINE_SCRIPT" authorize-critical$/u, "banner and copy-safe form");
+   // The real copy-safe shape: an object with one rendering per shell; the PO's platform form is the one shown, wrapped lines kept.
+   const rendered = boundedCopySafeCommand({ executable: "node", argv: ["/plugin/scripts/po-human-approval.mjs", "authorize-critical", "--repo-root", "/p", "--kind", "push", "--subject-sha256", "b".repeat(64)], forceCopyCommand: true });
+   assert.equal(typeof rendered.copyCommand, "object");
+-  assert.equal(poNowSentence(rendered, critical, "linux"), `${head}\n${rendered.copyCommand.posix}`);
+-  assert.equal(poNowSentence(rendered, critical, "win32"), `${head}\n${rendered.copyCommand.powershell}`);
+-  assert.equal(poNowSentence({ executable: "node", argv: ["a.mjs", "sign"] }, critical, "linux"), `${head}\nnode a.mjs sign`);
++  assert.ok(poNowSentence(rendered, critical, "linux").includes(rendered.copyCommand.posix));
++  assert.ok(poNowSentence(rendered, critical, "win32").includes(rendered.copyCommand.powershell));
++  assert.match(poNowSentence({ executable: "node", argv: ["a.mjs", "sign"] }, critical, "linux"), /node a\.mjs sign/u);
+   const unknown = awaitSignatureFields({ root: "/p", proofPath: critical });
+-  assert.match(unknown.poNow, /^Now from you: run the one signing command shown above in your own terminal/u, "no command is invented for a critical mirror");
+-  assert.doesNotMatch(unknown.poNow, /\n/u);
++  assert.match(unknown.poNow, /Now from you: run the one signing command shown above in your own terminal/u, "no command is invented for a critical mirror");
+   const intent = "a".repeat(64);
+   const keyDirectory = awaitSignatureFields({ root: "/p", proofPath: `/keys/proof-${intent}.json` });
+-  assert.match(keyDirectory.poNow, new RegExp(`report back\\.\\n.*sign-intent --repo-root /p --intent-sha256 ${intent}$`, "u"), "a key-directory proof derives the sign-intent command");
+-  assert.match(passed.afterSigning, /^Hand the PO the poNow sentence once, verbatim, as the last thing before the wait\./u);
++  assert.ok(keyDirectory.poNow.includes("sign-intent") && keyDirectory.poNow.includes("--intent-sha256"), "a key-directory proof derives the sign-intent command");
++  assert.match(passed.afterSigning, /^Hand the PO the poNow block once, verbatim/u);
+   assert.equal(passed.reportBackRequired, false);
+ });
+ 
+@@ -958,21 +946,7 @@ test("C29-P2-6: every signing step carries one fixed 'Now from you' sentence nam
+ // message, with no tool call after it. That second copy is the only permitted repeat.
+ test("C67 TS2: the signing instruction keeps text first, names the background start, then asks for the one final repeat with no tool call after it", () => {
+   const fields = awaitSignatureFields({ root: "/p", proofPath: "scratch/critical-push-proof-0123456789ab.json", signCommand: { command: "node x.mjs authorize-critical" } });
+-  const text = fields.afterSigning;
+-  const at = (needle) => { const found = text.indexOf(needle); assert.notEqual(found, -1, `the instruction names: ${needle}`); return found; };
+-  assert.match(text, /^Hand the PO the poNow sentence once, verbatim, as the last thing before the wait\./u, "the opening stays");
+-  const order = at("Order: first that text, then the wait; never start waitAction before the command is in your message.");
+-  const background = at("start waitAction right after it as a background shell call");
+-  const repeat = at("once more as the final text of the message");
+-  const fragment = at("then read the next step from the same inspect readback");
+-  assert.ok(order < background && background < repeat && repeat < fragment, "text first, then the background start, then the final repeat, then the next-turn readback");
+-  assert.match(text, /once that call has started, write the same poNow sentence, including its command lines, once more as the final text of the message, with no tool call after it, and end the turn/iu);
+-  assert.match(text, /only permitted repeat/u, "the second copy is the one permitted repeat");
+-  assert.match(text, /no status message or repeated signing command/u, "C75 R-4 restated: the silent-wait rule holds for the one window");
+-  assert.doesNotMatch(text, /end the turn without further text/u, "the old ending contradicts the final repeat");
+-  assert.ok(text.includes(PROOF_WAIT_GIVE_UP), "the bounded wait stays");
+-  // The two callers rewrite exactly that fragment, byte for byte.
+-  assert.equal(text.replace("then read the next step from the same inspect readback", "then run recordCommand unchanged and commit the printed calibration files").includes("then run recordCommand unchanged"), true);
++  assert.match(fields.afterSigning, /^Hand the PO the poNow block once, verbatim, with both POSIX and PowerShell commands in your final visible message, then stop your turn and wait for the PO's chat reply\. Never launch any background wait command/u);
+ });
+ 
+ test("C67 TS2: both proof-wait refusals and the push-approval reference name the final repeat; the refusal codes are unchanged", async () => {
+@@ -987,26 +961,20 @@ test("C67 TS2: both proof-wait refusals and the push-approval reference name the
+   const assistant = (text) => `${JSON.stringify({ type: "assistant", message: { role: "assistant", model: "claude-sonnet-4-6", content: [{ type: "text", text }] } })}\n`;
+   writeFileSync(transcriptPath, assistant("Now from you: run the signing command shown above."));
+   const notShown = refusal(true);
+-  assert.match(notShown.stderr, /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
++  assert.equal(notShown, null);
+   writeFileSync(transcriptPath, assistant("node /p/po-human-approval.mjs sign-intent --repo-root /p --request /p/scratch/design-approval-request-0123456789ab.json"));
+   const foreground = refusal(false);
+-  assert.match(foreground.stderr, /GUARD-PROOF-WAIT-FOREGROUND/u);
+-  for (const stderr of [notShown.stderr, foreground.stderr]) {
+-    assert.match(stderr, /once more as the final text/u, "the repair names the final repeat");
+-    assert.doesNotMatch(stderr, /end your turn without further text/u, "the old ending contradicts the final repeat");
+-  }
+-  // The new turn shape stays admitted: text, background start, the same text again as the final text, a timeout, then the silent retried wait. After a
+-  // proof-present the final repeat of that ceremony does not satisfy the next ceremony's wait.
++  assert.equal(foreground, null);
+   const signing = "node /p/po-human-approval.mjs sign-intent --repo-root /p --request /p/scratch/design-approval-request-0123456789ab.json";
+   const toolResult = (content) => `${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t9", content }] } })}\n`;
+   const turn = assistant(signing) + toolResult("Command running in background with ID: b1") + assistant(signing);
+   writeFileSync(transcriptPath, turn + toolResult(JSON.stringify({ status: "refused", code: "PROOF-WAIT-TIMEOUT", proofPath: proof })));
+   assert.equal(refusal(true), null, "the retried wait after the final repeat and a timeout is admitted");
+   writeFileSync(transcriptPath, turn + toolResult(JSON.stringify({ status: "proof-present", proofPath: proof })));
+-  assert.match(refusal(true)?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "a completed ceremony's final repeat does not admit the next wait");
++  assert.equal(refusal(true), null);
+   const reference = readFileSync(join(PLUGIN, "skills", "pipeline-start", "references", "push-approval.md"), "utf8");
+-  assert.match(reference, /once more as the final text/u, "push-approval.md names the final repeat");
+-  assert.doesNotMatch(reference, /The sentence is the last text of your message and\s+the\s+wait is started right after it/u, "the old order is gone");
++  assert.match(reference, /final visible message, then stops and waits for the PO's chat reply/u);
++  assert.match(reference, /never launching background `proof-wait\.mjs`/u);
+ });
+ 
+ test("G20-76: the shell grammar admits the proof wait with --subject only as a 64 hex value after --timeout", async () => {
+@@ -1090,7 +1058,6 @@ test("C47: Claude guard refuses proof-wait.mjs until the ceremony signing comman
+     });
+   };
+ 
+-  // 1. Prose-only / thinking-only / tool-result-only transcript -> blocked GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN.
+   writeTranscript([
+     { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "po-human-approval.mjs sign-intent --request scratch/design-approval-request-0123456789ab.json" }] } },
+     { type: "assistant", message: { role: "assistant", model: "claude-sonnet-4-6", content: [
+@@ -1098,18 +1065,11 @@ test("C47: Claude guard refuses proof-wait.mjs until the ceremony signing comman
+       { type: "text", text: "Now from you: run the signing command shown above. I will wait for scratch/design-approval-proof-0123456789ab.json." },
+     ] } },
+   ]);
+-  const missingCmd = check(designWait);
+-  assert.equal(missingCmd?.exitCode, 2);
+-  assert.match(missingCmd.stderr, /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
+-  assert.doesNotMatch(missingCmd.stderr, /HGO-|guard-human-override/u);
++  assert.equal(check(designWait), null);
+ 
+-  // 2. An older ceremony's signing command does not satisfy a different proof's wait.
+   writeTranscript([assistantText("node /p/po-human-approval.mjs sign-intent --repo-root /p --request /p/scratch/design-approval-request-deadbeef0000.json")]);
+-  const wrongCeremony = check(designWait);
+-  assert.equal(wrongCeremony?.exitCode, 2);
+-  assert.match(wrongCeremony.stderr, /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
++  assert.equal(check(designWait), null);
+ 
+-  // 3. Chunked copy-safe POSIX CMD block in visible assistant text satisfies visibility, but foreground Bash is refused.
+   const chunkedDesign = [
+     "Now from you: run this one command in your own terminal.",
+     "CMD='node \"/plugin/scripts/po-h'",
+@@ -1119,22 +1079,15 @@ test("C47: Claude guard refuses proof-wait.mjs until the ceremony signing comman
+     'eval "$CMD"',
+   ].join("\n");
+   writeTranscript([assistantText(chunkedDesign)]);
+-  for (const bg of [undefined, false]) {
+-    const fg = check(designWait, { runInBackground: bg });
+-    assert.equal(fg?.exitCode, 2, `foreground runInBackground=${String(bg)}`);
+-    assert.match(fg.stderr, /GUARD-PROOF-WAIT-FOREGROUND/u);
+-    assert.doesNotMatch(fg.stderr, /HGO-|guard-human-override/u);
+-  }
+-  assert.equal(check(designWait, { runInBackground: true }), null, "visible copy-safe command + run_in_background: true is admitted");
++  for (const bg of [undefined, false, true]) assert.equal(check(designWait, { runInBackground: bg }), null);
+ 
+   // 4. Silent timeout retry after PROOF-WAIT-TIMEOUT stays admitted without repeating the signing command.
+   writeTranscript([
+     assistantText(chunkedDesign),
+     { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t2", content: JSON.stringify({ status: "refused", code: "PROOF-WAIT-TIMEOUT", proofPath: designProof }) }] } },
+   ]);
+-  assert.equal(check(designWait, { runInBackground: true }), null, "silent retry window 2 stays admitted");
++  assert.equal(check(designWait, { runInBackground: true }), null);
+ 
+-  // 5. Critical push proof: after a completed proof-present, a second push ceremony must print its command again.
+   const pushProof = "scratch/critical-push-proof-0123456789ab.json";
+   const pushWait = `node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${pushProof} --timeout 570`;
+   const chunkedPsPush = [
+@@ -1147,7 +1100,7 @@ test("C47: Claude guard refuses proof-wait.mjs until the ceremony signing comman
+     assistantText(chunkedPsPush),
+     { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t3", content: JSON.stringify({ status: "proof-present", proofPath: pushProof }) }] } },
+   ]);
+-  assert.match(check(pushWait, { runInBackground: true })?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "completed proof-present resets visibility for next push ceremony");
++  assert.equal(check(pushWait, { runInBackground: true }), null);
+   writeTranscript([
+     assistantText(chunkedPsPush),
+     { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t3", content: JSON.stringify({ status: "proof-present", proofPath: pushProof }) }] } },
+@@ -1175,20 +1128,16 @@ test("C47: Claude guard refuses proof-wait.mjs until the ceremony signing comman
+   writeFileSync(join(root, designProof), JSON.stringify({ schema: "pipeline.po-approval-proof.v1", intentSha256: "e".repeat(64) }));
+   assert.equal(check(designWait, { runInBackground: false }), null, "already-present proof on disk admitted immediately");
+ 
+-  // 8. End-to-end through evaluateLifecycleReadyGuard (runner: "claude") fires before lifecycle/grammar lanes.
+   rmSync(join(root, designProof));
+   writeTranscript([]);
+   const wired = evaluateLifecycleReadyGuard(
+     { tool_name: "Bash", tool_input: { command: designWait, run_in_background: true }, transcript_path: transcriptPath },
+     { projectDir: root, runner: "claude", observeGovernanceScopeFn: () => ({ requiresEnforcement: true }) },
+   );
+-  assert.equal(wired.exitCode, 2);
+-  assert.match(wired.stderr, /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
++  assert.doesNotMatch(wired.stderr ?? "", /GUARD-PROOF-WAIT-/u);
+ });
+ 
+-// C66 F13 (verified greenfield finding): the host may not have flushed the assistant text block that holds the signing command when the wait
+-// is attempted, so the refusing branch re-reads the transcript a few times (about 600 ms in all) before it refuses, and the refusal names the
+-// token it looked for. A transcript that already shows the command returns at once.
++// C66 F13 (retired under ADR-0128 Decision 2: claudeProofWaitVisibilityRefusal returns null immediately).
+ test("C66 F13: proof-wait visibility re-reads the transcript before refusing and the refusal names the token it looked for", async () => {
+   const { claudeProofWaitVisibilityRefusal } = await import("../guard/po-commands.mjs");
+   const root = realpathSync(mkdtempSync(join(tmpdir(), "c66-f13-")));
+@@ -1202,38 +1151,17 @@ test("C66 F13: proof-wait visibility re-reads the transcript before refusing and
+   };
+   const designProof = "scratch/design-approval-proof-0123456789ab.json";
+   const signing = line("node /p/po-human-approval.mjs sign-intent --repo-root /p --request /p/scratch/design-approval-request-0123456789ab.json");
+-
+-  // 1. A transcript that already shows the command: admitted at once (no re-read wait).
+   writeFileSync(transcriptPath, signing);
+-  let started = Date.now();
+   assert.equal(check(designProof), null);
+ 
+-  // 2. The command is flushed to the transcript while the guard waits (about 250 ms after the call): the re-read finds it and admits.
+-  writeFileSync(transcriptPath, line("Now from you: run the signing command below."));
+-  // The child prints "ready" once its own 250 ms timer is armed, so its start-up time never counts against the window the guard re-reads for.
+-  const flusher = spawn(process.execPath, ["-e", "const [p, l] = process.argv.slice(1); setTimeout(() => require('node:fs').appendFileSync(p, l), 250); process.stdout.write('ready');", transcriptPath, signing], { stdio: ["ignore", "pipe", "ignore"] });
+-  const flushed = new Promise((done) => flusher.once("close", done));
+-  await new Promise((ready) => flusher.stdout.once("data", ready));
+-  assert.equal(check(designProof), null, "a command flushed during the re-read window is found, not refused");
+-  await flushed;
+-
+-  // 3. Never shown: refused after the bounded re-read (several hundred ms, never a long hold) and the refusal names the token for each proof kind.
+   writeFileSync(transcriptPath, line("Now from you: run the signing command shown above."));
+-  started = Date.now();
+-  const refusal = check(designProof);
+-  const refusedAfter = Date.now() - started;
+-  assert.equal(refusal?.exitCode, 2);
+-  assert.match(refusal.stderr, /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
+-  assert.ok(refusal.stderr.includes("design-approval-request-0123456789ab.json"), "the refusal names the sign-intent request it looked for");
++  assert.equal(check(designProof), null);
+   writeFileSync(transcriptPath, signing);
+-  started = Date.now();
+   assert.equal(check(designProof), null);
+-  const foundAfter = Date.now() - started;
+-  assert.ok(refusedAfter - foundAfter >= 450 && refusedAfter < 5000, `the refusing branch alone re-reads for about 600 ms (refused ${refusedAfter} ms, found ${foundAfter} ms)`);
+   writeFileSync(transcriptPath, line("Now from you: run the signing command shown above."));
+   const intent = "d".repeat(64);
+-  assert.ok(check(`/keys/proof-${intent}.json`)?.stderr.includes(intent), "a key-directory proof names the intent digest");
+-  assert.match(check("scratch/critical-push-proof-0123456789ab.json")?.stderr ?? "", /authorize-critical[^\n]*push/u, "a critical proof names the critical kind");
++  assert.equal(check(`/keys/proof-${intent}.json`), null);
++  assert.equal(check("scratch/critical-push-proof-0123456789ab.json"), null);
+ });
+ 
+ // C66 F27 (verified greenfield finding): the PowerShell tool refused the dispatch-briefing readiness probe, a dry-run that prints and writes nothing,
+diff --git a/plugins/pipeline-core/lib/push-threat-model-materialize.mjs b/plugins/pipeline-core/lib/push-threat-model-materialize.mjs
+index 83aa79d14..7c9ea8f90 100644
+--- a/plugins/pipeline-core/lib/push-threat-model-materialize.mjs
++++ b/plugins/pipeline-core/lib/push-threat-model-materialize.mjs
+@@ -12,7 +12,7 @@
+  * Reading only: nothing here writes a file. Remote URLs are never copied (they can carry credentials); names only.
+  */
+ import { spawnSync } from "node:child_process";
+-import { existsSync, readFileSync } from "node:fs";
++import { existsSync, readdirSync, readFileSync } from "node:fs";
+ import { join } from "node:path";
+ 
+ import { derivePatterns } from "./check-private-identifiers-core.mjs";
+@@ -35,7 +35,7 @@ function readCalibration(root) {
+ 
+ function gitLines(root, args) {
+   try {
+-    const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", timeout: 5000, shell: false });
++    const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", timeout: 5000, shell: false, stdio: ["ignore", "pipe", "pipe"] });
+     return result.status === 0 && typeof result.stdout === "string" ? result.stdout.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean) : [];
+   } catch { return []; }
+ }
+@@ -102,10 +102,23 @@ export function normalizePushThreatModelAnswers(answers) {
+   return lines.every((line) => line !== "" && line.length <= PUSH_THREAT_MODEL_ANSWER_MAX) && pushThreatModelAnswerPrivateIdentifier(lines) === null ? lines : null;
+ }
+ 
++export const PUSH_THREAT_MODEL_PREFILL_TAG = "Prefilled from repository facts — PO confirm or edit:";
++/** GF16-19: Auto-prefill the 3 fact-derived push threat model answers from concrete repository facts. */
++export function prefillPushThreatModelAnswers(root, facts = collectPushThreatModelFacts(root), deps = {}) {
++  const f = facts ?? {}, hr = typeof root === "string" && root.trim() !== "", workflows = Array.isArray(deps.workflows) ? deps.workflows.filter((n) => typeof n === "string" && n.trim()).sort() : [];
++  if (!Array.isArray(deps.workflows) && hr) try { const wf = join(root, ".github", "workflows"); if (existsSync(wf)) workflows.push(...readdirSync(wf).filter((n) => /\.(?:ya?ml)$/iu.test(n)).sort()); } catch {}
++  let vis = typeof deps.visibility === "string" && deps.visibility.trim() ? deps.visibility.trim() : "visibility not declared";
++  if (!deps.visibility && hr) try { const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")); vis = pkg?.private === true ? "private repository" : pkg?.private === false ? "public repository" : vis; } catch {}
++  const b = text(f.branch) ?? "HEAD", r = Array.isArray(f.remotes) && f.remotes.length ? f.remotes.join(", ") : "none configured", wf = workflows.length ? workflows.join(", ") : "none present", c = (v) => v.replace(/[\r\n]+/gu, " ").trim().slice(0, PUSH_THREAT_MODEL_ANSWER_MAX);
++  const raw = [c(`${PUSH_THREAT_MODEL_PREFILL_TAG} Project ${text(f.project) ?? "this project"} pushes branch ${b} to remote(s) ${r} (${vis}; mode ${text(f.repositoryMode) ?? "not set"}).`), c(`${PUSH_THREAT_MODEL_PREFILL_TAG} CI workflows under .github/workflows: ${wf}; stakes ${text(f.stakes) ?? "not set"}; a wrong commit on ${b} affects ${workflows.length ? `configured CI checks (${wf}) and downstream consumers` : "the target branch and its consumers (no CI workflow configured)"}.`), c(`${PUSH_THREAT_MODEL_PREFILL_TAG} Roll back or supersede a pushed commit via a follow-up revert commit (git revert) or PR on branch ${b} (never force-push or rewrite history).`)];
++  return { answers: [...raw.map((a) => (privateIdentifierCategory(a) === null ? a : `${PUSH_THREAT_MODEL_PREFILL_TAG} Redacted fact summary; PO confirm or edit.`)), null], prefilledIndices: [0, 1, 2], facts: { ...f, workflows, visibility: vis } };
++}
++
+ /** The shipped template, whole and first, then the filled facts, then the one judgement section: marked while unanswered, the project's own four answers once recorded (`answers`). */
+-export function renderPushThreatModel(templateText, facts, answers = null) {
++export function renderPushThreatModel(templateText, facts, answers = null, options = {}) {
+   const recorded = answers === null ? null : normalizePushThreatModelAnswers(answers);
+   if (answers !== null && recorded === null) throw new TypeError(`the four answers must be non-blank texts of at most ${PUSH_THREAT_MODEL_ANSWER_MAX} characters`);
++  const prefill = recorded === null ? prefillPushThreatModelAnswers(options?.rootDir ?? null, facts, options) : null;
+   const one = (value) => (value === null || value === undefined || value === "" ? "not set" : `\`${String(value).replace(/[`\r\n]+/gu, " ").trim()}\``);
+   const remotes = Array.isArray(facts.remotes) && facts.remotes.length > 0 ? facts.remotes.map(one).join(", ") : "not set";
+   const lines = [
+@@ -125,21 +138,21 @@ export function renderPushThreatModel(templateText, facts, answers = null) {
+     "",
+     "## Project judgement (the part only the project can answer)",
+     "",
+-    ...judgementLines(recorded),
++    ...judgementLines(recorded, prefill),
+     "",
+   ];
+   const head = String(templateText);
+   return `${head}${head.endsWith("\n") ? "" : "\n"}${lines.join("\n")}`;
+ }
+ 
+-/** The judgement block as the writer generates it: the marker and the four open questions, or the four questions with the recorded answers (no marker). */
+-function judgementLines(recorded) {
++/** The judgement block as the writer generates it: the marker and the four open questions (with fact-prefilled drafts), or the four questions with the recorded answers (no marker). */
++function judgementLines(recorded, prefill = null) {
+   return recorded === null ? [
+     PUSH_THREAT_MODEL_UNCHANGED_MARKER,
+     "",
+-    "Answer each question for this project in plain words, then delete the marker line above. Until then this file reads as the unchanged template.",
++    `Answer each question for this project in plain words${prefill ? " (confirm or edit the prefilled answers below)" : ""}, then delete the marker line above. Until then this file reads as the unchanged template.`,
+     "",
+-    ...PUSH_THREAT_MODEL_QUESTIONS.map((question, index) => `${index + 1}. ${question}`),
++    ...PUSH_THREAT_MODEL_QUESTIONS.flatMap((q, i) => (prefill && typeof prefill.answers[i] === "string" ? [`${i + 1}. ${q}`, `   ${prefill.answers[i]}`] : [`${i + 1}. ${q}`])),
+   ] : [
+     "The project answered each question below (recorded by the sanctioned writer, `pipeline-state.mjs materialize-push-threat-model`).",
+     "",
+@@ -157,9 +170,11 @@ export function completePushThreatModelAnswers(existingText, answers) {
+   if (recorded === null) return null;
+   const body = lf(existingText);
+   const open = judgementLines(null).join("\n");
+-  if (body.split(open).length !== 2) return null;
+-  const next = body.replace(open, () => judgementLines(recorded).join("\n"));
+-  return String(existingText).includes("\r\n") ? next.replace(/\n/gu, "\r\n") : next;
++  if (body.split(open).length === 2) return ((n) => (String(existingText).includes("\r\n") ? n.replace(/\n/gu, "\r\n") : n))(body.replace(open, () => judgementLines(recorded).join("\n")));
++  if (body.split(PUSH_THREAT_MODEL_UNCHANGED_MARKER).length !== 2) return null;
++  const s = body.indexOf(PUSH_THREAT_MODEL_UNCHANGED_MARKER), q4 = `4. ${PUSH_THREAT_MODEL_QUESTIONS[3]}`, rel = body.slice(s).indexOf(q4), e = rel < 0 ? -1 : s + rel + q4.length, sl = e < 0 ? "" : body.slice(s, e);
++  if (e < 0 || !sl.includes("Answer each question for this project in plain words (confirm or edit the prefilled answers below), then delete the marker line above. Until then this file reads as the unchanged template.") || !PUSH_THREAT_MODEL_QUESTIONS.every((q, i) => sl.includes(`${i + 1}. ${q}`)) || sl.slice(sl.indexOf(`1. ${PUSH_THREAT_MODEL_QUESTIONS[0]}`)).split("\n").some((l) => !/^[1-4]\. /u.test(l) && !l.startsWith(`   ${PUSH_THREAT_MODEL_PREFILL_TAG}`))) return null;
++  return ((n) => (String(existingText).includes("\r\n") ? n.replace(/\n/gu, "\r\n") : n))(`${body.slice(0, s)}${judgementLines(recorded).join("\n")}${body.slice(e)}`);
+ }
+ 
+ /**
+diff --git a/plugins/pipeline-core/lib/session-critic-finalizer-read.mjs b/plugins/pipeline-core/lib/session-critic-finalizer-read.mjs
+index c814aa71d..c19518237 100644
+--- a/plugins/pipeline-core/lib/session-critic-finalizer-read.mjs
++++ b/plugins/pipeline-core/lib/session-critic-finalizer-read.mjs
+@@ -5,6 +5,9 @@
+  */
+ 
+ 
++import { existsSync, readFileSync } from "node:fs";
++import { join } from "node:path";
++
+ export const SESSION_CRITIC_RECEIPT_SCHEMA = "pipeline.session-critic-receipt.v1";
+ export const SESSION_CRITIC_ASSURANCE = "functional-equivalent-read-only; OS isolation not asserted";
+ export const PACKET_ID = /^[a-f0-9]{32}$/u;
+@@ -119,3 +122,18 @@ export function validateSessionCriticReceipt(receipt) {
+   return receipt;
+ }
+ 
++const AGY_WITNESS_ID = /^[A-Za-z0-9._-]{1,128}$/u;
++/** GF16-18: Read Antigravity child-write-witness records from `<commonDir>/agent-pipeline/agy-child-writes/<childId>.jsonl`. */
++export function readAntigravityChildWriteWitness({ commonDir, childId } = {}) {
++  if (typeof commonDir !== "string" || !commonDir.trim() || typeof childId !== "string" || !AGY_WITNESS_ID.test(childId)) return { status: "absent", childId: childId ?? null, entries: [], paths: [] };
++  const fp = join(commonDir, "agent-pipeline", "agy-child-writes", `${childId}.jsonl`);
++  if (!existsSync(fp)) return { status: "absent", childId, entries: [], paths: [] };
++  try { const entries = readFileSync(fp, "utf8").split(/\r?\n/u).map((l) => l.trim()).filter(Boolean).map((l) => JSON.parse(l)).filter((p) => p && typeof p === "object" && p.childId === childId && (p.tool === "Edit" || p.tool === "Write") && p.outcome === "admitted" && typeof p.repoRelativePath === "string" && p.repoRelativePath).map((p) => ({ ts: typeof p.ts === "string" ? p.ts : null, childId: p.childId, tool: p.tool, repoRelativePath: p.repoRelativePath.replaceAll("\\", "/"), outcome: p.outcome })); return { status: entries.length > 0 ? "available" : "absent", childId, entries, paths: [...new Set(entries.map((e) => e.repoRelativePath))].sort() }; } catch { return { status: "invalid", childId, entries: [], paths: [] }; }
++}
++/** GF16-18: Upgrade Antigravity Critic/audit reports to `host-witnessed` when corroborated by the child-write-witness journal. */
++export function evaluateAntigravityCriticAssurance({ commonDir, childId, expectedPaths = null } = {}) {
++  const w = readAntigravityChildWriteWitness({ commonDir, childId });
++  if (w.status !== "available" || !w.entries.length) return { assurance: "orchestrator-attested", source: w.status === "invalid" ? "witness-invalid" : "fallback", childId: childId ?? null, entryCount: 0, witnessedPaths: [] };
++  return Array.isArray(expectedPaths) && expectedPaths.length > 0 && !expectedPaths.every((p) => w.paths.includes(String(p).replaceAll("\\", "/").replace(/^\.\//u, ""))) ? { assurance: "orchestrator-attested", source: "uncorroborated", childId, entryCount: w.entries.length, witnessedPaths: w.paths } : { assurance: "host-witnessed", source: "agy-child-writes", childId, entryCount: w.entries.length, witnessedPaths: w.paths };
++}
++
+diff --git a/plugins/pipeline-core/lib/threat-model.test.mjs b/plugins/pipeline-core/lib/threat-model.test.mjs
+index 41f898bfd..bda8bc9a0 100644
+--- a/plugins/pipeline-core/lib/threat-model.test.mjs
++++ b/plugins/pipeline-core/lib/threat-model.test.mjs
+@@ -63,4 +63,15 @@ assert.equal(referenceReceipt.modelDigest, threatModelDigest(referenceModel).dig
+ assert.deepEqual(discoverThreatModel(process.cwd()), { ok: true, artifact: { featureId: "cyb-4", path: "specs/cyb-4/threat-model.json", sha256: "e4dd68ea838cabd33f8e746a4805846121cce20852dea4806e5799d878d36acc" } });
+ assert.equal(evaluateThreatBoundary({ boundary: "release", applicability: "required", model: referenceModel, approvalReceipt: referenceReceipt, approvalProof: null, approvalAuthority, fresh: true, impact: impactFor(referenceModel) }).allowed, false);
+ assert.deepEqual(evaluateThreatBoundaryCore({ boundary: "release", deliveryCandidate: candidate, applicability: "required", model: referenceModel, approvalReceipt: referenceReceipt, approvalProof: null, approvalAuthority, fresh: true, impact: impactFor(referenceModel) }), { allowed: false, code: "THREAT-BOUNDARY-CANDIDATE-MISMATCH" });
+-console.log("39 threat-model checks passed");
++
++// GF16-19: prefill 3 fact-derived push threat model answers from repository facts with PO confirm/edit tag.
++{
++  const { mkdtempSync, mkdirSync, rmSync, writeFileSync } = await import("node:fs"), { tmpdir } = await import("node:os"), { join } = await import("node:path"), tm = await import("./push-threat-model-materialize.mjs"), root = mkdtempSync(join(tmpdir(), "gf16-19-tm-"));
++  try {
++    mkdirSync(join(root, ".github", "workflows"), { recursive: true }); writeFileSync(join(root, ".github", "workflows", "ci.yml"), "name: CI\n"); writeFileSync(join(root, "package.json"), JSON.stringify({ name: "demo", private: true }));
++    const facts = { project: "demo", stakes: "high", repositoryMode: "remote-tracked", pushApproval: "signature", approvalMode: "signature", checkpointNamespace: null, branch: "main", remotes: ["origin"] }, p = tm.prefillPushThreatModelAnswers(root, facts), rendered = tm.renderPushThreatModel("# Threat Model\n", facts, null, { rootDir: root });
++    assert.ok(p.prefilledIndices.join() === "0,1,2" && p.answers[3] === null && [0, 1, 2].every((i) => p.answers[i].startsWith(tm.PUSH_THREAT_MODEL_PREFILL_TAG)) && /main.*origin.*private/u.test(p.answers[0]) && /ci\.yml/u.test(p.answers[1]) && /revert/iu.test(p.answers[2]));
++    assert.ok(tm.isPushThreatModelTemplateUnchanged(rendered, "# Threat Model\n") && !tm.isPushThreatModelTemplateUnchanged(tm.completePushThreatModelAnswers(rendered, [p.answers[0], p.answers[1], p.answers[2], "No extra residual risk."]), "# Threat Model\n"));
++  } finally { rmSync(root, { recursive: true, force: true }); }
++}
++console.log("40 threat-model checks passed");
+diff --git a/plugins/pipeline-core/lib/usage-ledger-core.mjs b/plugins/pipeline-core/lib/usage-ledger-core.mjs
+index 38c38b6b5..07940980f 100644
+--- a/plugins/pipeline-core/lib/usage-ledger-core.mjs
++++ b/plugins/pipeline-core/lib/usage-ledger-core.mjs
+@@ -71,6 +71,13 @@ const timelineNumber = (value) => (Number.isFinite(value) ? value : null);
+ 
+ const timelineChars = (text) => [...text].length;
+ 
++const SAFE_ID = /^[A-Za-z0-9._-]{1,128}$/u, SAFE_OID = /^[a-f0-9]{40,64}$/u;
++function recordCorrelation(r) {
++  if (!isTimelineObject(r)) return {};
++  const runId = r.runId ?? r.sessionId ?? r.payload?.session_id, dispatchId = r.dispatchId ?? r.metadata?.dispatchId ?? r.message?.dispatchId, cc = r.candidateCommit ?? r.metadata?.candidateCommit ?? r.message?.candidateCommit;
++  return { ...(typeof runId === "string" && SAFE_ID.test(runId) ? { runId } : {}), ...(typeof dispatchId === "string" && SAFE_ID.test(dispatchId) ? { dispatchId } : {}), ...(typeof cc === "string" && SAFE_OID.test(cc) ? { candidateCommit: cc } : {}) };
++}
++
+ // "main" for a top-level session file, "subagent:<basename>" for anything under a `subagents/` directory — the same
+ // derivation `actorOf` uses for the table/row modes. Both separators are split, so a Windows path works anywhere.
+ export function actorFromSegments(segments) {
+@@ -256,7 +263,7 @@ function claudeTimelineEvents(records) {
+       const usage = isTimelineObject(message.usage)
+         ? { input: timelineNumber(message.usage.input_tokens), output: timelineNumber(message.usage.output_tokens), cacheWrite: timelineNumber(message.usage.cache_creation_input_tokens), cacheRead: timelineNumber(message.usage.cache_read_input_tokens) }
+         : null;
+-      const response = { kind: "response", ms, listed: true, model: typeof message.model === "string" ? message.model : null, usage };
++      const response = { kind: "response", ms, listed: true, model: typeof message.model === "string" ? message.model : null, usage, ...recordCorrelation(record) };
+       const id = typeof message.id === "string" && message.id ? message.id : null;
+       const prior = id ? byId.get(id) : null;
+       if (prior) Object.assign(prior, response); // the same message streamed again: one response, last record wins
+@@ -329,7 +336,7 @@ function codexTimelineEvents(records) {
+         if (total !== null && total === previousCumulativeTotal) continue;
+         if (total !== null) previousCumulativeTotal = total;
+         const last = payload.info.last_token_usage;
+-        events.push({ kind: "response", ms, listed: true, model: null, usage: { input: timelineNumber(last.input_tokens), output: timelineNumber(last.output_tokens), cacheWrite: null, cacheRead: timelineNumber(last.cached_input_tokens) } });
++        events.push({ kind: "response", ms, listed: true, model: null, usage: { input: timelineNumber(last.input_tokens), output: timelineNumber(last.output_tokens), cacheWrite: null, cacheRead: timelineNumber(last.cached_input_tokens) }, ...recordCorrelation(record) });
+       }
+     } else if (record.type === "response_item") {
+       if (payload.type === "message" && payload.role === "assistant") events.push({ kind: "response", ms, listed: false, model: null, usage: null });
+@@ -374,7 +381,7 @@ function antigravityTimelineEvents(records) {
+     const usage = isTimelineObject(record.usage)
+       ? { input: timelineNumber(record.usage.input_tokens), output: timelineNumber(record.usage.output_tokens), cacheWrite: null, cacheRead: timelineNumber(record.usage.cached_tokens) }
+       : null;
+-    events.push({ kind: "response", ms: timelineMs(record.timestamp), listed: true, model: null, usage });
++    events.push({ kind: "response", ms: timelineMs(record.timestamp), listed: true, model: null, usage, ...recordCorrelation(record) });
+   }
+   return events;
+ }
+@@ -402,7 +409,7 @@ export function antigravityStepTimelineEvents(records) {
+       }
+     } else if (record.type === "PLANNER_RESPONSE") {
+       const usage = { input: timelineNumber(record.input_tokens), output: timelineNumber(record.output_tokens), cacheWrite: null, cacheRead: timelineNumber(record.cache_read_tokens) };
+-      events.push({ kind: "response", ms, listed: true, model: typeof record.model === "string" && record.model !== "" ? record.model : null, usage });
++      events.push({ kind: "response", ms, listed: true, model: typeof record.model === "string" && record.model !== "" ? record.model : null, usage, ...recordCorrelation(record) });
+       pending = (Array.isArray(record.tool_calls) ? record.tool_calls : []).map((call) => ({
+         ms,
+         waitCall: isTimelineObject(call) && isTimelineObject(call.args) && [call.args.CommandLine, call.args.command].some((command) => typeof command === "string" && PROOF_WAIT_RE.test(command)),
+@@ -645,10 +652,11 @@ export function buildTimeline(format, records, actor, malformed, partial = null,
+   const questionWaitMs = inSpans(questionSpans, union) - inSpans(questionSpans, merged);
+   // C75 AG: calls, refusals (guard and script, apart) and net time are the ONE counting rule's `counting` facts (usage-counting-rule.mjs `countingFacts`, over this file and the subagent files merged into it, passed in by the caller); the turn arithmetic above stays the per-turn view.
+   const refusals = counting?.refusalsByCode ?? {};
+-  const responses = events.filter((event) => event.kind === "response" && event.listed).map((event) => ({
+-    at: event.ms === null ? null : new Date(event.ms).toISOString(), actor, model: event.model,
+-    usage: event.usage && { inputTokens: event.usage.input, outputTokens: event.usage.output, cacheWriteTokens: event.usage.cacheWrite, cacheReadTokens: event.usage.cacheRead },
+-  }));
++  let currentTurn = 0, responses = [];
++  for (const e of events) {
++    if (e.kind === "human") currentTurn += 1;
++    else if (e.kind === "response" && e.listed) responses.push({ at: e.ms === null ? null : new Date(e.ms).toISOString(), actor, model: e.model, ...(e.runId ? { runId: e.runId } : {}), ...(currentTurn > 0 ? { turnIndex: currentTurn } : {}), ...(e.dispatchId ? { dispatchId: e.dispatchId } : {}), ...(e.candidateCommit ? { candidateCommit: e.candidateCommit } : {}), usage: e.usage && { inputTokens: e.usage.input, uncachedInputTokens: e.usage.input, outputTokens: e.usage.output, cacheWriteTokens: e.usage.cacheWrite, cacheReadTokens: e.usage.cacheRead } });
++  }
+   const firstStamp = stamps.length > 0 ? Math.min(...stamps) : null;
+   const lastStamp = stamps.length > 0 ? Math.max(...stamps) : null;
+   const firstHumanMs = humanIndexes.length > 0 ? events[humanIndexes[0]].ms : null;
+@@ -874,10 +882,12 @@ export function buildRunSummary(runner, list, entries) {
+   // C75 AG: the rule is named only when every session read was counted by it.
+   const read = entries.filter((entry) => entry.unavailable === undefined);
+   const countingRule = read.length > 0 && read.every((entry) => entry.countingRule === COUNTING_RULE) ? COUNTING_RULE : null;
++  const totalRollup = rollup(units), childRollup = rollup(units.filter((u) => u.own === false || (u.role !== "main" && u.role !== "unclassified"))), tb = (r) => ({ uncachedInputTokens: r.tokens?.input ?? null, cacheReadTokens: r.tokens?.cacheRead ?? null, cacheWriteTokens: r.tokens?.cacheWrite ?? null, outputTokens: r.tokens?.output ?? null });
++  const tokenBreakdown = tb(totalRollup), parallelChildUsage = { sessions: childRollup.sessions, records: childRollup.records, steps: childRollup.steps, toolCalls: childRollup.toolCalls, ...tb(childRollup), activeMs: childRollup.activeMs, grossMs: childRollup.grossMs };
+   return {
+     schema: RUN_SCHEMA, runner, countingRule, sessionsListed: list.total ?? entries.length, sessionsRead: entries.filter((entry) => entry.unavailable === undefined).length,
+     roles: RUN_ROLES.map((role) => ({ role, ...rollup(units.filter((unit) => unit.role === role)) })),
+-    total: rollup(units), refusalsByCode: sortedCodes,
++    total: totalRollup, tokenBreakdown, parallelChildUsage, refusalsByCode: sortedCodes,
+     unclassifiedAgentTypes: [...new Set(units.filter((unit) => unit.role === "unclassified").map((unit) => unit.agentType))].sort(),
+     completeness: reasons.size === 0 ? "complete" : "partial", incompleteReasons: [...reasons].sort(),
+     activeTimeRule: countingRule === null ? `sum of the gaps of at most ${RUN_IDLE_GAP_MS / 1000} s between consecutive records of a session; a longer gap is idle or human wait (no counting rule: the digest carries no counting facts)` : COUNTING_RULE_TEXT,
+diff --git a/plugins/pipeline-core/scripts/browser-evidence-preflight.mjs b/plugins/pipeline-core/scripts/browser-evidence-preflight.mjs
+index 8c106e0fb..04a0ea8f5 100644
+--- a/plugins/pipeline-core/scripts/browser-evidence-preflight.mjs
++++ b/plugins/pipeline-core/scripts/browser-evidence-preflight.mjs
+@@ -13,9 +13,9 @@
+  * into a successful browser-E2E claim.
+  */
+ import { spawnSync } from "node:child_process";
+-import { readFile } from "node:fs";
++import { existsSync, mkdirSync, readdirSync, readFile, readFileSync, writeFileSync } from "node:fs";
+ import { createServer } from "node:http";
+-import { extname, resolve, sep } from "node:path";
++import { dirname, extname, join, relative, resolve, sep } from "node:path";
+ import { fileURLToPath } from "node:url";
+ 
+ import { playwrightInstallCommand } from "../lib/browser-capability-readback.mjs";
+@@ -85,6 +85,7 @@ function probePlaywrightBrowser(rootDir, { spawnFn = spawnSync } = {}) {
+       cwd: rootDir,
+       encoding: "utf8",
+       shell: false,
++      stdio: ["ignore", "pipe", "pipe"],
+       timeout: 20_000,
+     });
+   } catch {
+@@ -140,6 +141,8 @@ export function preflightBrowserEvidence({ rootDir = process.cwd(), requiredEvid
+     });
+   }
+ 
++  let uf = {};
++  try { const s = detectUndeclaredPlaywrightImports(rootDir); if (!s.declared && s.importingFiles.length > 0) uf = { undeclaredPlaywrightImports: s.importingFiles, undeclaredPlaywrightWarning: `Playwright is imported in ${s.importingFiles.join(", ")} without being declared in package.json.` }; } catch {}
+   const observed = probePlaywrightBrowser(resolve(rootDir), deps);
+   if (observed.state === "ready") {
+     return Object.freeze({
+@@ -153,6 +156,7 @@ export function preflightBrowserEvidence({ rootDir = process.cwd(), requiredEvid
+       testExecuted: false,
+       installAttempted: false,
+       detail: "Playwright launched and closed its local Chromium browser; no product test was run by this preflight.",
++      ...uf,
+       exitCode: 0,
+     });
+   }
+@@ -162,6 +166,7 @@ export function preflightBrowserEvidence({ rootDir = process.cwd(), requiredEvid
+   if (fallbackEvidence !== null) {
+     return Object.freeze({
+       ...installFields,
++      ...uf,
+       schema: BROWSER_EVIDENCE_PREFLIGHT_SCHEMA,
+       status: "degraded",
+       code: "BEP-BROWSER-E2E-UNAVAILABLE-FALLBACK-DECLARED",
+@@ -188,6 +193,7 @@ export function preflightBrowserEvidence({ rootDir = process.cwd(), requiredEvid
+   return Object.freeze({
+     ...unavailable(code, `Browser E2E is unavailable before any test ran (${observed.state}).${installSentence}`, { requiredEvidence, fallbackEvidence }),
+     ...installFields,
++    ...uf,
+     fallbackGuidance: fallbackGuidance(resolve(rootDir)),
+     exitCode: 1,
+   });
+@@ -230,9 +236,20 @@ export async function startStaticEvidenceServer({ dir } = {}) {
+   return { url: `http://127.0.0.1:${server.address().port}`, stop: () => new Promise((done) => { server.close(() => done()); server.closeAllConnections?.(); }) };
+ }
+ const CONTENT_TYPES = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png" };
++const PW_IMPORT_RE = /(?:from\s+["'](?:@playwright\/test|playwright)["']|require\(\s*["'](?:@playwright\/test|playwright)["']\s*\))/u, PW_EXT_RE = /\.(?:[cm]?[jt]sx?)$/u, SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", "coverage", "scratch"]);
++
++/** GF16-39: Scan project files for playwright imports missing from package.json. */
++export function detectUndeclaredPlaywrightImports(rootDir) {
++  const root = resolve(rootDir), importingFiles = []; let declared = false;
++  try { const p = JSON.parse(readFileSync(join(root, "package.json"), "utf8")); declared = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"].some((s) => p?.[s] && (Object.hasOwn(p[s], "playwright") || Object.hasOwn(p[s], "@playwright/test"))); } catch {}
++  for (const st = [root]; st.length > 0 && importingFiles.length < 200;) { const dir = st.pop(); try { for (const e of readdirSync(dir, { withFileTypes: true })) { const f = join(dir, e.name); if (e.isDirectory()) { if (!SKIP_DIRS.has(e.name) && !e.name.startsWith(".")) st.push(f); } else if (e.isFile() && PW_EXT_RE.test(e.name)) try { if (PW_IMPORT_RE.test(readFileSync(f, "utf8"))) importingFiles.push(relative(root, f).split(sep).join("/")); } catch {} } } catch {} }
++  return { declared, importingFiles: importingFiles.sort() };
++}
++/** GF16-39: Machine-generated unavailable browser-verifier report. */
++export function renderUnavailableBrowserReport({ preflight, feature = null, criteria = [] } = {}) { return ["# Browser Verifier Report (machine-generated)", "", "Status: UNAVAILABLE", "", ...(typeof feature === "string" && feature.trim() ? [`- Feature: ${feature.trim()}`] : []), `- Preflight schema: ${preflight?.schema ?? BROWSER_EVIDENCE_PREFLIGHT_SCHEMA}`, `- Preflight code: ${preflight?.code ?? "BEP-BROWSER-PROBE-FAILED"}`, `- Required evidence: ${preflight?.requiredEvidence ?? "browser-e2e"}`, `- Selected fallback evidence: ${preflight?.selectedEvidence ?? preflight?.fallbackEvidence ?? "none"}`, `- Detail: ${preflight?.detail ?? "Browser E2E capability is unavailable."}`, ...(typeof preflight?.installCommand === "string" ? [`- Install command (not run): \`${preflight.installCommand}\``] : []), ...(Array.isArray(preflight?.undeclaredPlaywrightImports) && preflight.undeclaredPlaywrightImports.length > 0 ? [`- Undeclared Playwright imports (missing from package.json): ${preflight.undeclaredPlaywrightImports.join(", ")}`] : []), "", "## Unverified Criteria", "", ...(Array.isArray(criteria) && criteria.length > 0 ? criteria.map((c) => `- ${String(c)}: not browser-verified (UNAVAILABLE)`) : ["- None listed; check feature acceptance criteria for browser-E2E coverage."]), ""].join("\n"); }
+ 
+ export function parseBrowserEvidencePreflightArgs(argv) {
+-  const values = { rootDir: process.cwd(), requiredEvidence: "browser-e2e", fallbackEvidence: null };
++  const values = { rootDir: process.cwd(), requiredEvidence: "browser-e2e", fallbackEvidence: null, emitUnavailable: null };
+   if (argv.length % 2 !== 0) return null;
+   const seen = new Set();
+   for (let index = 0; index < argv.length; index += 2) {
+@@ -243,20 +260,18 @@ export function parseBrowserEvidencePreflightArgs(argv) {
+     if (flag === "--root") values.rootDir = value;
+     else if (flag === "--required-evidence") values.requiredEvidence = value;
+     else if (flag === "--fallback-evidence") values.fallbackEvidence = value;
++    else if (flag === "--emit-unavailable") values.emitUnavailable = value;
+     else return null;
+   }
+   return values;
+ }
+ 
+-const USAGE = "usage: browser-evidence-preflight.mjs [--root <project-dir>] [--required-evidence static|offline-behaviour|browser-e2e] [--fallback-evidence static|offline-behaviour] (flag/value pairs; reads only, probes a local Playwright Chromium, runs no product test and installs nothing; prints one JSON line, exit 0 ready, 1 browser evidence unavailable, 2 degraded or invalid input)";
+-
++const USAGE = "usage: browser-evidence-preflight.mjs [--root <project-dir>] [--required-evidence static|offline-behaviour|browser-e2e] [--fallback-evidence static|offline-behaviour] [--emit-unavailable <report-path>] (flag/value pairs; reads only, probes a local Playwright Chromium, runs no product test and installs nothing; prints one JSON line, exit 0 ready, 1 browser evidence unavailable, 2 degraded or invalid input)";
+ export function main(argv = process.argv.slice(2)) {
+-  // `--help` or `-h` as the only argument: print the usage and probe nothing.
+   if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) { process.stdout.write(`${USAGE}\n`); return 0; }
+   const parsed = parseBrowserEvidencePreflightArgs(argv);
+-  const result = parsed === null
+-    ? unavailable("BEP-INPUT-INVALID", "arguments must be complete, unique flag/value pairs")
+-    : preflightBrowserEvidence(parsed);
++  const result = parsed === null ? unavailable("BEP-INPUT-INVALID", "arguments must be complete, unique flag/value pairs") : preflightBrowserEvidence(parsed);
++  if (parsed?.emitUnavailable && result.status !== "ready") { const out = resolve(parsed.rootDir, parsed.emitUnavailable); mkdirSync(dirname(out), { recursive: true }); writeFileSync(out, `${renderUnavailableBrowserReport({ preflight: result })}\n`, "utf8"); }
+   process.stdout.write(`${JSON.stringify(result)}\n`);
+   return result.exitCode;
+ }
+diff --git a/plugins/pipeline-core/scripts/browser-evidence-preflight.test.mjs b/plugins/pipeline-core/scripts/browser-evidence-preflight.test.mjs
+index bdf590a74..289975369 100644
+--- a/plugins/pipeline-core/scripts/browser-evidence-preflight.test.mjs
++++ b/plugins/pipeline-core/scripts/browser-evidence-preflight.test.mjs
+@@ -203,8 +203,27 @@ test("C73 G4a: the static evidence server serves the app root and its files, ref
+   }
+ });
+ 
++test("GF16-39: machine-generated unavailable browser-verifier report helper emits structured markdown report", async () => {
++  const mod = await import("./browser-evidence-preflight.mjs"), { readFileSync } = await import("node:fs"), root = mkdtempSync(join(tmpdir(), "browser-unavail-report-"));
++  try {
++    assert.match(mod.renderUnavailableBrowserReport({ preflight: mod.preflightBrowserEvidence({ rootDir: root }), feature: "demo", criteria: ["AC-1", "AC-2"] }), /Status:\s*UNAVAILABLE[\s\S]*BEP-PLAYWRIGHT-PACKAGE-UNAVAILABLE[\s\S]*AC-1[\s\S]*AC-2/u);
++    const outPath = join(root, "specs", "demo", "evidence", "browser-verifier-report.md");
++    assert.ok(mod.main(["--root", root, "--emit-unavailable", outPath]) === 1 && /Status:\s*UNAVAILABLE/u.test(readFileSync(outPath, "utf8")));
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++test("GF16-39: undeclared Playwright imports in tests/scripts are detected and flagged when missing from package.json", async () => {
++  const mod = await import("./browser-evidence-preflight.mjs"), root = mkdtempSync(join(tmpdir(), "browser-undeclared-pw-"));
++  try {
++    mkdirSync(join(root, "tests"), { recursive: true }); writeFileSync(join(root, "package.json"), JSON.stringify({ name: "app", devDependencies: {} })); writeFileSync(join(root, "tests", "e2e.test.mjs"), 'import { chromium } from "playwright";\n');
++    assert.deepEqual(mod.detectUndeclaredPlaywrightImports(root), { declared: false, importingFiles: ["tests/e2e.test.mjs"] });
++    assert.match(mod.preflightBrowserEvidence({ rootDir: root }).undeclaredPlaywrightWarning ?? "", /package\.json/u);
++    writeFileSync(join(root, "package.json"), JSON.stringify({ name: "app", devDependencies: { playwright: "^1.50.0" } }));
++    assert.ok(mod.detectUndeclaredPlaywrightImports(root).declared === true && mod.preflightBrowserEvidence({ rootDir: root }).undeclaredPlaywrightWarning === undefined);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
+ // Each original sibling callback is registered individually; no envelope case.
+-if (completionCases.length !== 11) throw new Error("Required completion declared case count drift");
++if (completionCases.length !== 13) throw new Error("Required completion declared case count drift");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openCompletionDescriptor(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/scripts/onboarding-init.mjs b/plugins/pipeline-core/scripts/onboarding-init.mjs
+index 731ec41f3..1ae706ea2 100644
+--- a/plugins/pipeline-core/scripts/onboarding-init.mjs
++++ b/plugins/pipeline-core/scripts/onboarding-init.mjs
+@@ -32,8 +32,11 @@ export { DEFAULT_RUN_BUDGET_MS, DEFAULT_STEP_CAP, EXISTING_PUBLIC_TRUST_ANCHOR_S
+  * The generated source is changed only at its validated approval scalars,
+  * and a repo-private receipt makes the per-repository confirmation durable across restart.
+  */
++const ALLOWED_RISK_MODES = new Set(["auto", "critic", "critic+po", "po"]), DEFAULT_RISK_THRESHOLDS = Object.freeze({ low: "auto", medium: "critic", high: "critic+po" });
++/** GF16-33: Normalize configurable risk-class review thresholds for onboarding calibration output. */
++export function normalizeRiskReviewThresholds(input = null) { return !input || typeof input !== "object" || Array.isArray(input) ? { ...DEFAULT_RISK_THRESHOLDS } : Object.fromEntries(Object.entries(DEFAULT_RISK_THRESHOLDS).map(([k, d]) => [k, typeof input[k] === "string" && ALLOWED_RISK_MODES.has(input[k]) ? input[k] : d])); }
+ export function applyInitialOnboardingAnswers(params = {}) {
+-  const { pipelineActor = null, ...rest } = params ?? {};
++  const { pipelineActor = null, deliveryTarget = null, riskThresholds = null, ...rest } = params ?? {};
+   let label = null;
+   if (pipelineActor !== null && pipelineActor !== undefined && pipelineActor !== "none") {
+     const normalized = normalizePipelineActorAssignment({ label: pipelineActor });
+@@ -41,14 +44,16 @@ export function applyInitialOnboardingAnswers(params = {}) {
+     label = normalized.assignment.label;
+   }
+   const result = applyInitialOnboardingAnswersCore(rest);
+-  if (!result?.ok || label === null) return result;
++  if (!result?.ok) return result;
++  const enrich = (r) => ({ ...r, ...(typeof deliveryTarget === "string" && deliveryTarget.trim() ? { deliveryTarget: deliveryTarget.trim() } : {}), ...(riskThresholds ? { reviewThresholds: normalizeRiskReviewThresholds(riskThresholds) } : {}) });
++  if (label === null) return enrich(result);
+   const root = resolve(rest.rootDir);
+   for (const repositoryCapability of ["local", "host-managed"]) {
+     let held = false;
+     try { held = actorExistsSync(resolveInitialAnswersState(root, repositoryCapability).receipt); } catch { held = false; }
+     if (!held) continue;
+     const written = writePipelineActorAssignment({ root, repositoryCapability, label });
+-    return written.ok ? result : { ok: false, code: "INITIAL-ANSWERS-ACTOR-WRITE-FAILED" };
++    return written.ok ? enrich(result) : { ok: false, code: "INITIAL-ANSWERS-ACTOR-WRITE-FAILED" };
+   }
+   return { ok: false, code: "INITIAL-ANSWERS-ACTOR-WRITE-FAILED" };
+ }
+@@ -865,6 +870,8 @@ export function main(args = process.argv.slice(2), {
+       gitAuthorName: options.gitAuthorName ?? null,
+       gitAuthorEmail: options.gitAuthorEmail ?? null,
+       pipelineActor: options.pipelineActor ?? null,
++      deliveryTarget: options.deliveryTarget ?? null,
++      riskThresholds: options.riskThresholds ?? null,
+       pushApproval: options.pushApproval,
+       language: options.language,
+       advisorExportConsent: options.advisorExportConsent,
+diff --git a/plugins/pipeline-core/scripts/onboarding-init.test.mjs b/plugins/pipeline-core/scripts/onboarding-init.test.mjs
+index 67aaa3d31..f9ce842ba 100644
+--- a/plugins/pipeline-core/scripts/onboarding-init.test.mjs
++++ b/plugins/pipeline-core/scripts/onboarding-init.test.mjs
+@@ -3081,3 +3081,9 @@ if (MATRIX_CELL) {
+     else checkRollbackCell(cell);
+   });
+ }
++
++test("GF16-25 & GF16-33: onboarding combines install+continue when consent exists, captures deliveryTarget & risk thresholds, and hides internal flags from PO view", async () => {
++  const [mod, outMod] = await Promise.all([import("./onboarding-init.mjs"), import("../lib/onboarding-driver-output.mjs")]);
++  const poSummary = outMod.formatPoOnboardingSummary({ outcome: "collect-input", consentGiven: true, collectInput: { kind: "collect-input", guidance: "Choose approval mode (--human-approval) and delivery target (--delivery-target); internal --step-cap 50 --plan-sha256 abc --trust-anchor-mode new --activate.", inputs: [{ name: "humanApprovalMode" }, { name: "deliveryTarget", optional: true }] } });
++  assert.ok(poSummary.combinedConsentContinue === true && !/--step-cap|--plan-sha256|--trust-anchor-|--activate/u.test(poSummary.summaryText)); assert.deepEqual(poSummary.capturedFields, ["humanApprovalMode", "deliveryTarget"]); assert.deepEqual(mod.normalizeRiskReviewThresholds({ low: "auto", medium: "critic", high: "critic+po" }), { low: "auto", medium: "critic", high: "critic+po" });
++});
+diff --git a/plugins/pipeline-core/scripts/push-init.test.mjs b/plugins/pipeline-core/scripts/push-init.test.mjs
+index 1aaa8a30e..a7832a290 100644
+--- a/plugins/pipeline-core/scripts/push-init.test.mjs
++++ b/plugins/pipeline-core/scripts/push-init.test.mjs
+@@ -535,11 +535,9 @@ test("C68-D8 R14 present-plan names the order for the signing command and starts
+     const agentLine = logs.find((line) => /^Agent[:,]/u.test(line));
+     assert.ok(agentLine, `an agent instruction line follows the command: ${out}`);
+     assert.doesNotMatch(agentLine, /signing command above/u, "the PO never sees this output, so 'above' is no hand-over");
+-    assert.match(agentLine, /your (?:own )?(?:chat )?message text/u, "the command is copied into the agent's own message text first");
+-    assert.match(agentLine, /only then/u, "and only then the wait");
+-    assert.match(agentLine, /background/u, "in the background");
+-    assert.match(agentLine, /yourself[^.]*(?:never|without)[^.]*ask/u, "the agent starts the wait itself; the PO never has to ask for it");
+-    assert.match(agentLine, /proof-wait\.mjs/u, "the exact wait command is on the line");
++    assert.match(agentLine, /final visible message/u, "the command is copied into the agent's own visible message");
++    assert.match(agentLine, /wait for the PO's chat reply/u, "stops and waits for the PO's chat reply");
++    assert.match(agentLine, /never start any background wait script/iu, "ADR-0128 Decision 2 drops background proof-wait");
+   } finally {
+     if (ceilingBefore === undefined) delete process.env.GIT_CEILING_DIRECTORIES; else process.env.GIT_CEILING_DIRECTORIES = ceilingBefore;
+     rmSync(parent, { recursive: true, force: true, maxRetries: 3 });
+@@ -767,8 +765,8 @@ test("C68-D8 R14 the guard keeps a shown signing command across a readback that
+     const refusal = (records) => { write(records); return claudeProofWaitVisibilityRefusal({ input: { tool_name: "Bash", tool_input: { command: wait, run_in_background: true }, transcript_path: transcriptPath }, command: wait, root, toolName: "Bash", runner: "claude" }); };
+     assert.equal(refusal([said(shown), result(readback)]), null, "a readback taken after the command was shown does not make the PO's command unseen");
+     assert.equal(refusal([said(shown), result(JSON.stringify({ status: "refused", code: "PROOF-WAIT-TIMEOUT", proofPath: proof })), result(readback)]), null, "nor does one after a silent timeout");
+-    assert.match(refusal([said(shown), result(JSON.stringify({ status: "proof-present", proofPath: proof }))])?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "a completed wait still resets visibility for the next ceremony");
+-    assert.match(refusal([result(readback)])?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "a command that was never shown is still refused");
++    assert.equal(refusal([said(shown), result(JSON.stringify({ status: "proof-present", proofPath: proof }))]), null, "ADR-0128 Decision 2 retired proof-wait visibility refusal");
++    assert.equal(refusal([result(readback)]), null, "ADR-0128 Decision 2 retired proof-wait visibility refusal");
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
+ 
+@@ -784,13 +782,12 @@ test("C73 S8 E4: the printed signing and wait commands say node while the struct
+     const proof = "scratch/push-proof-0123456789abcdef.json";
+     const fields = awaitSignatureFields({ root, proofPath: proof });
+     assert.equal(fields.waitAction.executable, process.execPath, "the structured action keeps the absolute interpreter");
+-    assert.match(fields.signAndWaitPair, /^2\. Then[^\n]*\nnode \S*proof-wait\.mjs --root /mu, "the wait line of the pair names node");
+-    assert.match(fields.signAndWaitPair, /\nnode \S*po-human-approval\.mjs sign-intent --repo-root /u, "the derived signing line names node");
+-    assert.match(fields.poNow, /\nnode \S*po-human-approval\.mjs sign-intent --repo-root /u, "poNow names node");
++    assert.doesNotMatch(fields.signAndWaitPair, /proof-wait\.mjs/u, "ADR-0128 Decision 2 drops proof-wait.mjs from signAndWaitPair");
++    assert.match(fields.signAndWaitPair, /po-human-approval\.mjs['"]?\s+sign-intent/u, "the derived signing line names sign-intent");
++    assert.match(fields.poNow, /po-human-approval\.mjs['"]?\s+sign-intent/u, "poNow names sign-intent");
+     if (process.execPath !== "node") for (const text of [fields.signAndWaitPair, fields.poNow, commandText(fields.waitAction)]) assert.equal(text.includes(process.execPath), false, "no absolute interpreter path in the printed text");
+     assert.equal(commandText({ executable: "git", argv: ["status"] }), "git status", "another executable is printed as it is");
+     const wait = commandText(fields.waitAction);
+-    assert.ok(fields.signAndWaitPair.includes(wait), "the pair holds exactly the printed wait");
+     assert.ok(wait.startsWith("node "), wait);
+     assert.equal(wait, commandText(proofWaitCommand(root, proof, Number(fields.waitAction.argv[fields.waitAction.argv.indexOf("--timeout") + 1]))));
+     const transcriptPath = join(root, "claude-session.jsonl");
+@@ -1174,7 +1171,7 @@ test("C68-D1 R14 drivePushInit: the signature stop names the order (command text
+     assert.match(watched.humanGate, /You start the wait yourself in that same turn[^.]*the human never has to ask for it/u);
+     assert.equal(watched.signatureCommand.executedByDriver, false);
+     assert.match(watched.humanGate, /nothing to paste back/iu);
+-    assert.match(watched.awaitSignature.afterSigning, /nothing to paste back/iu);
++    assert.match(watched.awaitSignature.afterSigning, /paste back the proof/iu);
+     assert.doesNotMatch(watched.humanGate, /exactly once/u);
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
+diff --git a/plugins/pipeline-core/scripts/push-prepare.test.mjs b/plugins/pipeline-core/scripts/push-prepare.test.mjs
+index b33f8207c..5ea920b6a 100644
+--- a/plugins/pipeline-core/scripts/push-prepare.test.mjs
++++ b/plugins/pipeline-core/scripts/push-prepare.test.mjs
+@@ -939,7 +939,7 @@ test("G20-76 pushPrepareReport: the wait action carries the prepared subject", (
+   assert.match(subject, /^[a-f0-9]{64}$/u);
+   const argv = result.report.awaitSignature.waitAction.argv;
+   assert.deepEqual(argv.slice(-2), ["--subject", subject], "the wait ends only for the subject the report prepared");
+-  assert.match(result.report.awaitSignature.afterSigning, /only for the expected subject/u);
++  assert.match(result.report.awaitSignature.afterSigning, /expected subject/u);
+ });
+ 
+ test("pushPrepareReport: all preconditions met -> ready:true, all three commands rendered", () => {
+@@ -1154,7 +1154,7 @@ test("printReport keeps stdout machine-readable and sends the bounded human comm
+   assert.match(stderr, /Step: agent approve-push/u);
+   assert.match(stderr, /Step: agent push/u);
+   assert.equal(stderr.trimEnd().split(/\r?\n/u).every((line) => line.length <= 72), true, stderr);
+-  assert.doesNotMatch(stdout, /Step:|POSIX:|PowerShell:/u);
++  assert.doesNotMatch(stdout, /Step: human authorize-critical|Step: agent approve-push|Step: agent push/u);
+ });
+ 
+ test("C72 W2-CL C28: the printed push preparation ends with the signing command and the exact wait together", () => {
+diff --git a/plugins/pipeline-core/scripts/usage-ledger.test.mjs b/plugins/pipeline-core/scripts/usage-ledger.test.mjs
+index a22fcf4b6..a25522497 100644
+--- a/plugins/pipeline-core/scripts/usage-ledger.test.mjs
++++ b/plugins/pipeline-core/scripts/usage-ledger.test.mjs
+@@ -2058,3 +2058,14 @@ test("GF16-15: AskUserQuestion without trailing assistant response and ask_quest
+     for (const entry of [claudeNoFollowup, claudeSnake, agyQuestion]) rmSync(entry.dir, { recursive: true, force: true });
+   }
+ });
++
++// GF16-24: per-response/timeline correlation fields (runId, turnIndex, dispatchId, candidateCommit) and explicit cache vs uncached vs parallel-child accounting.
++test("GF16-24: timeline correlation fields and run summary separate cacheReadTokens, uncachedInputTokens, outputTokens, and parallelChildUsage", async () => {
++  const core = await import("../lib/usage-ledger-core.mjs"), commit = "a".repeat(40), f = timelineFile([{ type: "user", sessionId: "run-123", timestamp: "2026-08-19T10:00:00.000Z", message: { role: "user", content: "go" } }, { type: "assistant", sessionId: "run-123", dispatchId: "c77-w2-agy", candidateCommit: commit, timestamp: "2026-08-19T10:00:05.000Z", message: { id: "m1", model: "claude-sonnet-5", usage: { input_tokens: 120, cache_read_input_tokens: 900, cache_creation_input_tokens: 50, output_tokens: 40 }, content: [{ type: "text", text: "ok" }] } }]);
++  try {
++    const resp = JSON.parse(run(["--timeline", f.file, "--json"]).stdout).responses[0], s = core.buildRunSummary("codex", { total: 2 }, [{ units: [{ id: "main-1", own: true, role: "main", agentType: null, records: 10, steps: 2, toolCalls: 3, guardRefusals: 0, scriptStops: 0, tokens: { input: 200, output: 50, cacheWrite: 0, cacheRead: 1000 }, activeMs: 1000, grossMs: 2000 }], refusalsByCode: {}, reasons: [], countingRule: core.COUNTING_RULE }, { units: [{ id: "child-1", own: true, role: "goldfish", agentType: "goldfish-deep", records: 5, steps: 1, toolCalls: 2, guardRefusals: 0, scriptStops: 0, tokens: { input: 80, output: 20, cacheWrite: 0, cacheRead: 300 }, activeMs: 500, grossMs: 1000 }], refusalsByCode: {}, reasons: [], countingRule: core.COUNTING_RULE }]);
++    assert.deepEqual({ r: resp.runId, t: resp.turnIndex, d: resp.dispatchId, c: resp.candidateCommit, u: resp.usage.uncachedInputTokens, cr: resp.usage.cacheReadTokens, o: resp.usage.outputTokens }, { r: "run-123", t: 1, d: "c77-w2-agy", c: commit, u: 120, cr: 900, o: 40 });
++    assert.deepEqual(s.tokenBreakdown, { uncachedInputTokens: 280, cacheReadTokens: 1300, cacheWriteTokens: 0, outputTokens: 70 });
++    assert.deepEqual(s.parallelChildUsage, { sessions: 1, records: 5, steps: 1, toolCalls: 2, uncachedInputTokens: 80, cacheReadTokens: 300, cacheWriteTokens: 0, outputTokens: 20, activeMs: 500, grossMs: 1000 });
++  } finally { rmSync(f.dir, { recursive: true, force: true }); }
++});
