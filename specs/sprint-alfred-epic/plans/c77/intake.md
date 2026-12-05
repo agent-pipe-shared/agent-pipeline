@@ -154,3 +154,12 @@ Ubuntu 12/12 green; macOS 3 red steps (4 cases); Windows 8 red steps (51 cases).
 | E2 (CI-77-1 Windows elevated owner) | Option B: widen read-side owner policy only (`BUILTIN\Administrators` / `S-1-5-32-544` admitted as owner when `isElevated === true`); DACL policy stays strict (`owner`-only ACEs). |
 | E3 (GF16-10 token/time lever) | Option A: slim `renderGoldfishBriefing` (~24 KiB → ~3–5 KiB) by keeping static rules in `agent-obligations.md` / `goldfish-task.md`, compact stdout + full JSON in `scratch/` for core scripts, and compact ~600–900 B first grammar refusals. |
 | E4 (Full C77 scope) | Option A: include all `GF16-29..39`, Antigravity child-write-witness journal (`GF16-18`), and onboarding/threat-model polish (`GF16-19/25`) across Wave 1 and Wave 2. |
+
+## H. Live Antigravity CLI 1.5.25 compatibility findings (2026-12-05)
+
+| ID | Severity | Symptom & root cause | Fix |
+|---|---|---|---|
+| **AGY-1525-1** | P0 (Blocker) | `agy 1.5.25` loads only 2 of 10 Pipeline agents (`consult-advisor`, `readiness-reviewer`); all 8 agents with `model: flash`/`model: pro` are dropped (`agy agents` omits them; `invoke_subagent` fails `not found or not allowed`). Builtin `migrate-agent-settings/SKILL.md:162`: *"Drop model and color."* | `transformAgyRunnerAgent` in `plugins/pipeline-core/lib/agy-central-snapshot.mjs` validates `model:` against `AGY_RUNNER_MODEL_MAP` (fail-closed `AGV-AGENT-MODEL-UNMAPPED`) and strips the `model:` line from the Antigravity runner view. |
+| **AGY-1525-2** | P0 (Security) | `agy 1.5.25` treats non-zero exit codes from user/workspace `PreToolUse` hooks as execution errors and fails open (`hooks.md:439-448`: blocking requires exit `0` + `{"decision":"deny","reason":"..."}`). `deny()` in `antigravity-pretool-guard-core.mjs` exited `2`. | `deny()` in `plugins/pipeline-core/hooks/antigravity-pretool-guard-core.mjs` exits `0` with `{"decision":"deny","reason":...}` on `stdout` + `BLOCKED:` on `stderr`. |
+
+- **PO decision (2026-12-05, Option A):** One-time EL-01 exception to ship `c77-w0-agy-1525-compat` first, apply + refresh Antigravity plugin, restart `agy 1.5.25`, then run C77 Wave 1 + Wave 2 under normal Goldfish dispatches with fail-closed `PreToolUse` guards.
