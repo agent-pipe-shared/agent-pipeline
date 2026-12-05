@@ -9,8 +9,10 @@ Branch `feat/sprint-alfred`, remote `origin`. This file holds the detail behind 
 | C75 | Applied, squashed by the PO (`80cc5ca34`), stamped (`fc1cf868b`), installed as `0.7.0+claude.20261204053654.80cc5ca` and pushed by signed checkpoint. |
 | CI on C75 | The all-steps run 47284411264 on `ab6401ed8`: Ubuntu green, macOS 83 failing cases in 6 steps, Windows 71 failing cases in 10 steps. C76 fixes these, but no CI run has proven that yet. |
 | C76 build | All 12 slices are integrated and green on Linux. The chain is exported (`67b581fd6`) and the rehearsal was clean. |
-| C76 apply | **Not applied yet.** It waits for the PO. |
-| Local vs. origin | The local branch is 18 commits ahead of `origin/feat/sprint-alfred` (the C76 build, export and docs commits). Nothing here has been pushed. |
+| C76 apply | **Applied by the PO on 2026-12-05.** The 12 patches are `47e194f0e`..`70e0f5b53`, followed by the augmentations `93bc0b117` and the derived refresh `d89165de1`. They changed 49 files, the 48 of the rehearsal plus the augmentations. `post-sitting-checks` passed 10 of 10 on the main tree. |
+| C76 stamp | `53f7c8355`, `0.7.0+<runner>.20261205021108.d89165d`. |
+| Install | **Not done yet** (step 3 below). |
+| Local vs. origin | The local branch is ahead of `origin/feat/sprint-alfred` by the C76 build, export, docs, apply and stamp commits. Nothing here has been pushed. |
 | Goldfish | None in flight. |
 | Critic | Paused by PO decision; the release record must give the ADR-0110 reason. |
 | Full Verify after install | Not run for C76. |
@@ -46,6 +48,8 @@ After the patches, the script commits the case-completion augmentations, runs `s
 **Rehearsal:** all 12 patches applied onto `67b581fd6` with `--binary --index` and changed exactly the 48 expected files. No product path differs between `ab6401ed8` and `67b581fd6`.
 
 ## Next steps, in order
+
+Steps 1 and 2 were done on 2026-12-05.
 
 1. **PO:** run the apply script from the repository root:
    `bash specs/sprint-alfred-epic/evidence/held-patches/c76-chain/po-apply-0.7-candidate76.sh`
