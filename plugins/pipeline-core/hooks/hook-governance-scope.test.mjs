@@ -31,7 +31,7 @@ test('inactive destructive union survives through Claude and native wrappers whi
  for(const command of ['git reset --hard','git push --force','bash -c "git reset --hard"','git -c core.hooksPath=/dev/null status']){
   const legacy=call(dir,'guard-git.mjs',{tool_input:{command}});assert.equal(legacy.status,2,command+': '+legacy.stderr);assert.match(legacy.stderr,/GG-/);assert.doesNotMatch(legacy.stderr,/OVERRIDE|Ledger:|HGO/);
   const codex=call(dir,'codex-pretool-guard.mjs',{tool_name:'Bash',tool_input:{command},cwd:dir});assert.equal(codex.status,0);assert.equal(JSON.parse(codex.stdout).hookSpecificOutput.permissionDecision,'deny');
-  const agy=call(dir,'antigravity-pretool-guard.mjs',{toolCall:{name:'run_command',args:{CommandLine:command,Cwd:dir}},workspacePaths:[dir]});assert.equal(agy.status,2);assert.match(agy.stdout+agy.stderr,/GG-/);
+  const agy=call(dir,'antigravity-pretool-guard.mjs',{toolCall:{name:'run_command',args:{CommandLine:command,Cwd:dir}},workspacePaths:[dir]});assert.equal(agy.status,0);assert.equal(JSON.parse(agy.stdout.trim()).decision,'deny');assert.match(agy.stdout+agy.stderr,/GG-/);
  }
  for(const command of ['git commit -m "ordinary message"','git push origin HEAD'])for(const name of ['guard-git.mjs','guard-push.mjs'])assert.equal(call(dir,name,{tool_input:{command}}).status,0,name+command);
  for(const command of ['git config --get core.hooksPath','git config core.hooksPath','git config --local --get-all core.hooksPath']){
@@ -43,8 +43,8 @@ test('inactive destructive union survives through Claude and native wrappers whi
 });
 test('active canonical consent retains native input/role and lifecycle refusals',t=>{
  const dir=fixture(t,true);const codex=call(dir,'codex-pretool-guard.mjs','malformed');assert.equal(JSON.parse(codex.stdout).hookSpecificOutput.permissionDecision,'deny');
- const oversized=call(dir,'antigravity-pretool-guard.mjs','x'.repeat(1024*1024+1));assert.equal(oversized.status,2);assert.match(oversized.stderr,/stdin-read-failed|hook budget/);
- const agy=call(dir,'antigravity-pretool-guard.mjs',{toolCall:{name:'define_subagent',args:{name:'critic',enable_write_tools:true}},workspacePaths:[dir]});assert.equal(agy.status,2);assert.match(agy.stdout+agy.stderr,/read.only|Hardening/);
+ const oversized=call(dir,'antigravity-pretool-guard.mjs','x'.repeat(1024*1024+1));assert.equal(oversized.status,0);assert.equal(JSON.parse(oversized.stdout.trim()).decision,'deny');assert.match(oversized.stderr,/stdin-read-failed|hook budget/);
+ const agy=call(dir,'antigravity-pretool-guard.mjs',{toolCall:{name:'define_subagent',args:{name:'critic',enable_write_tools:true}},workspacePaths:[dir]});assert.equal(agy.status,0);assert.equal(JSON.parse(agy.stdout.trim()).decision,'deny');assert.match(agy.stdout+agy.stderr,/read.only|Hardening/);
  const lifecycle=call(dir,'guard-lifecycle-ready.mjs',{tool_name:'Write',tool_input:{file_path:'src/impl.mjs'}});assert.equal(lifecycle.status,2);
 });
 test('actual enrolled Git record drift remains unverifiable-active and retains hardening',async t=>{

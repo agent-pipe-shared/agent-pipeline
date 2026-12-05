@@ -296,7 +296,7 @@ function runnerDecision(runner, toolCall, path, spawnChild = spawnSync) {
   let parsed;
   try { parsed = JSON.parse(String(child.stdout)); } catch { throw new Error("invalid child result: Antigravity output is not one JSON payload"); }
   if (parsed?.decision === "allow" && child.status === 0 && child.stderr === "") return {denied: false, text: ""};
-  if (parsed?.decision === "deny" && child.status === 2 && typeof parsed.reason === "string") {
+  if (parsed?.decision === "deny" && child.status === 0 && typeof parsed.reason === "string") {
     return {denied: true, text: parsed.reason};
   }
   throw new Error("invalid child result: unrecognized Antigravity payload or exit status");
@@ -322,7 +322,7 @@ test("A4 a failed child adapter process is not observed as an implicit allow", (
   const agyCall = {antigravity: {toolCall: {name: "view_file", args: {AbsolutePath: "/synthetic/docs/a.md"}}}};
   assert.deepEqual(runnerDecision("antigravity", agyCall, process.cwd(), () => child(0, '{"decision":"allow"}\n')),
     {denied: false, text: ""});
-  assert.deepEqual(runnerDecision("antigravity", agyCall, process.cwd(), () => child(2,
+  assert.deepEqual(runnerDecision("antigravity", agyCall, process.cwd(), () => child(0,
     '{"decision":"deny","reason":"blocked by fixture"}\n', "BLOCKED: blocked by fixture\n")),
   {denied: true, text: "blocked by fixture"});
   assert.throws(() => runnerDecision("antigravity", agyCall, process.cwd(), () => child(0)), /invalid child result/u);

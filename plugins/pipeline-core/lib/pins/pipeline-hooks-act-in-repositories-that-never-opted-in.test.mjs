@@ -175,7 +175,8 @@ test("AC-226 exception (a): destructive git union stays always-on in an ungovern
     const codex = call(dir, "codex-pretool-guard.mjs", { tool_name: "Bash", tool_input: { command }, cwd: dir });
     assert.equal(JSON.parse(codex.stdout).hookSpecificOutput.permissionDecision, "deny");
     const agy = call(dir, "antigravity-pretool-guard.mjs", { toolCall: { name: "run_command", args: { CommandLine: command, Cwd: dir } }, workspacePaths: [dir] });
-    assert.equal(agy.status, 2);
+    assert.equal(agy.status, 0);
+    assert.equal(JSON.parse(agy.stdout.trim()).decision, "deny");
     assert.match(agy.stdout + agy.stderr, /GG-/);
   }
   assert.deepEqual(tree(dir), before, "denial must not create audit keys or overrides in a foreign repo");
@@ -244,7 +245,9 @@ test("AC-226 item 6 (F7/F12): runner wrapper fail-closed input checks sit behind
   }
   // governed path keeps enforcing: the predicate is not a blanket disarm
   assert.equal(JSON.parse(call(activeDir, "codex-pretool-guard.mjs", "malformed").stdout).hookSpecificOutput.permissionDecision, "deny");
-  assert.equal(call(activeDir, "antigravity-pretool-guard.mjs", big).status, 2);
+  const activeAgy = call(activeDir, "antigravity-pretool-guard.mjs", big);
+  assert.equal(activeAgy.status, 0);
+  assert.equal(JSON.parse(activeAgy.stdout.trim()).decision, "deny");
   assert.equal(call(activeDir, "guard-lifecycle-ready.mjs", { tool_name: "Write", tool_input: { file_path: "src/impl.mjs" } }).status, 2);
 });
 

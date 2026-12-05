@@ -86,7 +86,10 @@ export function deny(reason, debug = undefined) {
   if (debug) diagnostic(debug.code, debug.fields);
   process.stderr.write(`BLOCKED: ${reason}\n`);
   process.stdout.write(`${JSON.stringify({ decision: "deny", reason })}\n`);
-  process.exit(2);
+  // AGY-1525-2 (2026-12-05, ADR-0128): Antigravity CLI 1.5.25 treats non-zero exit codes from
+  // user/workspace PreToolUse hooks as execution errors and fails OPEN. Blocking a tool call
+  // requires exit 0 with {"decision": "deny", "reason": "..."} on stdout (hooks.md Error Handling).
+  process.exit(0);
 }
 
 export function timedOutSpawnResult() {

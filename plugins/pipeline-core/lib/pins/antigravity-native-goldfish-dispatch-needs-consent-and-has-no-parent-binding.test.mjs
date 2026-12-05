@@ -383,7 +383,8 @@ test("C23: a child's commit reads a relative message file from its own worktree 
     assert.doesNotMatch(`${own.stdout}${own.stderr}`, gitDenied, `${own.stdout}${own.stderr}`);
     // The file really is looked up by that directory: a name that exists nowhere stays refused.
     const missing = commit("git commit -F scratch/commit-msg/absent.txt", wt.path);
-    assert.equal(missing.status, 2, `${missing.stdout}${missing.stderr}`);
+    assert.equal(missing.status, 0, `${missing.stdout}${missing.stderr}`);
+    assert.equal(JSON.parse(missing.stdout.trim()).decision, "deny", missing.stdout);
     assert.match(`${missing.stdout}${missing.stderr}`, gitDenied);
     // A host-supplied value on a call that is not a governed child is not carried: the parent's lookup stays in the project.
     const parent = runAdapter(fx, { ...payload(fx, { conversationId: PARENT, toolCall: { name: "run_command", args: { CommandLine: "git commit -F scratch/commit-msg/own.txt", Cwd: fx.workspace } } }), nativeChildCwd: wt.path });
@@ -401,12 +402,15 @@ test("M4b: the adapter governs a child's call in its worktree with the parent re
     const shell = (CommandLine, Cwd) => ({ name: "run_command", args: { CommandLine, Cwd } });
     // Governed like the parent: the push guard answers for the child exactly as it answers for the parent session.
     const parentPush = runAdapter(fx, payload(fx, { conversationId: PARENT, toolCall: shell("git push origin main", fx.workspace) }));
-    assert.equal(parentPush.status, 2, `${parentPush.stdout}${parentPush.stderr}`);
+    assert.equal(parentPush.status, 0, `${parentPush.stdout}${parentPush.stderr}`);
+    assert.equal(JSON.parse(parentPush.stdout.trim()).decision, "deny", parentPush.stdout);
     const childPush = runAdapter(fx, childPayload(fx, wt, shell("git push origin main", wt.path)));
-    assert.equal(childPush.status, 2, `the child's push must be governed: ${childPush.stdout}${childPush.stderr}`);
+    assert.equal(childPush.status, 0, `the child's push must be governed: ${childPush.stdout}${childPush.stderr}`);
+    assert.equal(JSON.parse(childPush.stdout.trim()).decision, "deny", childPush.stdout);
     // A write into the parent tree from the child is refused by name, never judged as an ordinary project write.
     const intoParent = runAdapter(fx, childPayload(fx, wt, { name: "write_to_file", args: { TargetFile: join(fx.workspace, "a.txt"), CodeContent: "x" } }));
-    assert.equal(intoParent.status, 2, `${intoParent.stdout}${intoParent.stderr}`);
+    assert.equal(intoParent.status, 0, `${intoParent.stdout}${intoParent.stderr}`);
+    assert.equal(JSON.parse(intoParent.stdout.trim()).decision, "deny", intoParent.stdout);
     assert.match(intoParent.stdout, /AGY-NATIVE-CHILD-WRITE-OUTSIDE-WORKTREE/u);
     // A write inside its own worktree is no longer a brain write (M4b item 2).
     const inside = runAdapter(fx, childPayload(fx, wt, { name: "write_to_file", args: { TargetFile: join(wt.path, "a.txt"), CodeContent: "x" } }));
@@ -423,7 +427,8 @@ test("M4b: the adapter governs a child's call in its worktree with the parent re
     mkdirSync(join(fx.workspace, ".git", "worktrees", "forged"), { recursive: true });
     writeFileSync(join(forged, ".git"), `gitdir: ${join(fx.workspace, ".git", "worktrees", "forged")}\n`);
     const unregistered = runAdapter(fx, { ...childPayload(fx, wt, shell("git push origin main", forged)), workspacePaths: [forged, fx.workspace] });
-    assert.equal(unregistered.status, 2, `${unregistered.stdout}${unregistered.stderr}`);
+    assert.equal(unregistered.status, 0, `${unregistered.stdout}${unregistered.stderr}`);
+    assert.equal(JSON.parse(unregistered.stdout.trim()).decision, "deny", unregistered.stdout);
     assert.match(unregistered.stdout, /AGY-NATIVE-WORKTREE-UNREGISTERED/u);
   } finally { rmSync(fx.base, { recursive: true, force: true }); }
 });
@@ -493,7 +498,8 @@ test("an agent write under the Antigravity brain or config directory is refused"
     const res = runAdapter(fx, payload(fx, {
       conversationId: PARENT, toolCall: { name: "write_to_file", args: { TargetFile: descriptorPath, CodeContent: "{}" } },
     }));
-    assert.equal(res.status, 2, `${res.stdout}${res.stderr}`);
+    assert.equal(res.status, 0, `${res.stdout}${res.stderr}`);
+    assert.equal(JSON.parse(res.stdout.trim()).decision, "deny", res.stdout);
     assert.match(res.stdout, /AGY-NATIVE-BRAIN-WRITE/u);
   } finally { rmSync(fx.base, { recursive: true, force: true }); }
 });

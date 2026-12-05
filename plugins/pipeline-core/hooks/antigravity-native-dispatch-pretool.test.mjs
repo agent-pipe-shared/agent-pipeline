@@ -77,16 +77,21 @@ function packetFor(value, entry, dispatchId) {
   };
 }
 
+function assertAgyDenied(result, detail) {
+  assert.equal(result.status, 0, detail ?? result.stderr);
+  assert.equal(JSON.parse(result.stdout.trim()).decision, "deny", detail ?? result.stdout);
+}
+
 const cases = [
   ["an unrelated write-capable host-defined array requires a Pipeline carrier", ({ root }) => {
     const result = invoke(root, [foreignEntry()]);
-    assert.equal(result.status, 2, result.stderr);
+    assertAgyDenied(result, result.stderr);
     assert.match(result.stderr, /DISPATCH-WRITE-CARRIER-REQUIRED/u);
     assert.doesNotMatch(result.stderr, /AGY-NATIVE-ARTIFACT-MISSING/u);
   }],
   ["missing preparation is denied by the immediate native hook", ({ root, nativeSubagents }) => {
     const result = invoke(root, nativeSubagents);
-    assert.equal(result.status, 2);
+    assertAgyDenied(result);
     assert.match(result.stderr, /AGY-NATIVE-ARTIFACT-MISSING/u);
     assert.match(result.stderr, /Structured executable \(tool\/API, not a shell command\): /u);
     assert.match(result.stderr, /Structured argv \(tool\/API, not a shell command\): /u);
@@ -106,9 +111,11 @@ const cases = [
     const output = JSON.parse(prepared.stdout);
     assert.equal(output.status, "prepared");
     assert.deepEqual(output.invocation.Subagents, value.nativeSubagents);
-    assert.equal(invoke(value.root, output.invocation.Subagents).status, 0);
+    const allowed = invoke(value.root, output.invocation.Subagents);
+    assert.equal(allowed.status, 0);
+    assert.equal(JSON.parse(allowed.stdout.trim()).decision, "allow");
     const replay = invoke(value.root, value.nativeSubagents);
-    assert.equal(replay.status, 2);
+    assertAgyDenied(replay);
     assert.match(replay.stderr, /AGY-NATIVE-ARTIFACT-MISSING/u);
   }],
   ["the actual flat tool form is prepared and admitted with the same one-use binding", (value) => {
@@ -123,8 +130,10 @@ const cases = [
     const output = JSON.parse(prepared.stdout);
     assert.equal(output.status, "prepared");
     assert.deepEqual(output.invocation, nativeSubagents[0]);
-    assert.equal(invoke(value.root, [output.invocation], "flat").status, 0);
-    assert.equal(invoke(value.root, [output.invocation], "flat").status, 2);
+    const allowed = invoke(value.root, [output.invocation], "flat");
+    assert.equal(allowed.status, 0);
+    assert.equal(JSON.parse(allowed.stdout.trim()).decision, "allow");
+    assertAgyDenied(invoke(value.root, [output.invocation], "flat"));
   }],
   ["mixed flat fields and batch array are rejected as ambiguous", (value) => {
     assert.equal(prepareAntigravityNativeDispatch(value).status, "prepared");
@@ -134,7 +143,7 @@ const cases = [
       input: JSON.stringify({ workspacePaths: [value.root], toolCall: { name: "invoke_subagent", args: { ...value.nativeSubagents[0], Subagents: value.nativeSubagents } } }),
       timeout: 8_000,
     });
-    assert.equal(result.status, 2);
+    assertAgyDenied(result);
     assert.match(result.stderr, /AGY-NATIVE-SHAPE-MIXED/u);
   }],
   ["undeclared flat fields such as effort are rejected", (value) => {
@@ -144,20 +153,22 @@ const cases = [
       input: JSON.stringify({ workspacePaths: [value.root], toolCall: { name: "invoke_subagent", args: { ...value.nativeSubagents[0], Effort: "deep" } } }),
       timeout: 8_000,
     });
-    assert.equal(result.status, 2);
+    assertAgyDenied(result);
     assert.match(result.stderr, /AGY-NATIVE-SHAPE-INVALID/u);
   }],
   ["an expired unconsumed batch is replaced before the immediate hook admits the fresh batch", (value) => {
     assert.equal(prepareAntigravityNativeDispatch({ ...value, nowEpochMs: 1_000, ttlMs: 1_000 }).status, "prepared");
     assert.equal(prepareAntigravityNativeDispatch({ ...value, nowEpochMs: Date.now() }).status, "prepared");
-    assert.equal(invoke(value.root, value.nativeSubagents).status, 0);
+    const allowed = invoke(value.root, value.nativeSubagents);
+    assert.equal(allowed.status, 0);
+    assert.equal(JSON.parse(allowed.stdout.trim()).decision, "allow");
   }],
   ["a mixed host and Pipeline array remains subject to Pipeline carrier admission", (value) => {
     const foreign = foreignEntry();
     const nativeSubagents = [foreign, ...value.nativeSubagents];
     const packets = [packetFor(value, foreign, "agy-native-hook-foreign"), ...value.packets];
     const missing = invoke(value.root, nativeSubagents);
-    assert.equal(missing.status, 2);
+    assertAgyDenied(missing);
     assert.match(missing.stderr, /DISPATCH-WRITE-CARRIER-REQUIRED/u);
     assert.equal(prepareAntigravityNativeDispatch({ root: value.root, packets, nativeSubagents }).status, "prepared");
     assert.match(invoke(value.root, nativeSubagents).stderr, /DISPATCH-WRITE-CARRIER-REQUIRED/u);
@@ -166,7 +177,7 @@ const cases = [
     assert.equal(prepareAntigravityNativeDispatch(value).status, "prepared");
     const foreign = foreignEntry();
     const result = invoke(value.root, [foreign, ...value.nativeSubagents]);
-    assert.equal(result.status, 2);
+    assertAgyDenied(result);
     assert.match(result.stderr, /DISPATCH-WRITE-CARRIER-REQUIRED/u);
   }],
   ["a mutated native prompt has zero eligibility", (value) => {
@@ -174,7 +185,7 @@ const cases = [
     const changed = structuredClone(value.nativeSubagents);
     changed[0].Prompt += "\nchanged";
     const result = invoke(value.root, changed);
-    assert.equal(result.status, 2);
+    assertAgyDenied(result);
     assert.match(result.stderr, /AGY-NATIVE-ARTIFACT-MISSING/u);
   }],
   ["candidate movement invalidates the prepared batch at the hook", (value) => {
@@ -183,7 +194,7 @@ const cases = [
     git(value.root, "add", "later.txt");
     git(value.root, "commit", "-q", "-m", "later");
     const result = invoke(value.root, value.nativeSubagents);
-    assert.equal(result.status, 2);
+    assertAgyDenied(result);
     assert.match(result.stderr, /AGY-NATIVE-ARTIFACT-STALE/u);
   }],
 ].map(([name, run], index) => ({ id: `ANDP${String(index + 1).padStart(2, "0")}`, name, run }));

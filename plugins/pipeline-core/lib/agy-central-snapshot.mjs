@@ -501,10 +501,13 @@ export function classifyAgySnapshot({ observation = {}, deps = {} } = {}) {
 // Layout: <anchor dir>/agy-runner-view/view-<viewSha256>/ - the tree IS the plugin, no manifest file is added to it.
 // The table is PO decision D13 (Antigravity model tier mapping): sonnet and haiku run on the flash tier, opus on the pro tier.
 // `inherit` is not a target, and every other `model:` value (inherit, flash, pro, any full model id) is a typed refusal.
+// AGY-1525-1 (2026-12-05, ADR-0128): Antigravity CLI 1.5.25 silently drops any plugin agent whose frontmatter contains
+// `model: flash` or `model: pro` (`agy agents` lists only agents without `model:`; builtin migrate-agent-settings/SKILL.md:
+// "Drop model and color."). transformAgyRunnerAgent still validates Claude source `model:` values against AGY_RUNNER_MODEL_MAP
+// (fail-closed AGV-AGENT-MODEL-UNMAPPED / AGV-AGENT-MODEL-AMBIGUOUS), then omits the `model:` line from the generated runner view.
+// Runtime model selection stays governed by invoke_subagent `Model` (flash for Goldfish) and Pro session inheritance for Critic.
 export const AGY_RUNNER_MODEL_MAP = Object.freeze({ sonnet: 'flash', haiku: 'flash', opus: 'pro' });
-// C37-ENFORCE-AGY-PARITY: Antigravity dispatches `critic` with NO Model parameter so it inherits its agent frontmatter model in its
-// read-only sandbox (`commandExecutionPolicy: sandbox`). Mapping `agents/critic.md` (`model: sonnet` for Claude) to `flash` ran
-// Antigravity Critics on Hydrogen/Flash instead of Pro/Carbon/Argon; this closed role override pins `agents/critic.md` to `pro`.
+// Superseded by AGY-1525-1 (retained as frozen export for compatibility; `model:` is omitted from the Antigravity runner view).
 export const AGY_RUNNER_AGENT_MODEL_OVERRIDES = Object.freeze({ 'agents/critic.md': 'pro' });
 // Candidate 19 (D1, AGY greenfield): the runner's tool registry has no Claude tool names; `invoke_subagent` failed at once with
 // `unknown component: tool "Read" not found in registry`, so no pipeline subagent could start. The frontmatter `tools:` list is rewritten through
@@ -542,10 +545,6 @@ export function transformAgyRunnerAgent(relPath, bytes) {
   if (hits.length === 1) {
     const match = /^model:[ \t]*(.*?)[ \t]*(\r?)$/.exec(lines[hits[0]]);
     if (!match || !Object.hasOwn(AGY_RUNNER_MODEL_MAP, match[1])) throw fail('AGV-AGENT-MODEL-UNMAPPED', relPath);
-    const mappedModel = Object.hasOwn(AGY_RUNNER_AGENT_MODEL_OVERRIDES, relPath)
-      ? AGY_RUNNER_AGENT_MODEL_OVERRIDES[relPath]
-      : AGY_RUNNER_MODEL_MAP[match[1]];
-    lines[hits[0]] = `model: ${mappedModel}${match[2]}`;
   }
   if (toolHits.length === 1) {
     const match = /^tools:[ \t]*\[(.*)\][ \t]*(\r?)$/.exec(lines[toolHits[0]]);
@@ -556,6 +555,7 @@ export function transformAgyRunnerAgent(relPath, bytes) {
   }
   const eol = lines[close].endsWith('\r') ? '\r' : '';
   lines.splice(close, 0, ...AGY_RUNNER_PINNED_KEYS.map((line) => `${line}${eol}`));
+  if (hits.length === 1) lines.splice(hits[0], 1);
   return Buffer.from(lines.join('\n'), 'utf8');
 }
 

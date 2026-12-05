@@ -2536,10 +2536,12 @@ check("C74-W7b B13: with PIPELINE_HOOK_LATENCY_FILE set the Antigravity hook app
     assert.equal(call(read, "").status, 0);
     assert.equal(existsSync(file), false, "no variable and an empty variable write nothing");
     assert.equal(call(read, file).status, 0);
-    assert.equal(call("{ not json", file, governed).status, 2, "a refused call");
+    const refused = call("{ not json", file, governed);
+    assert.equal(refused.status, 0, "AGY-1525-2: Antigravity PreToolUse deny exits 0 with decision=deny");
+    assert.equal(JSON.parse(refused.stdout.trim()).decision, "deny", "a refused call emits JSON deny");
     const lines = readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
     assert.equal(lines.length, 2, "one line per call");
-    assert.deepEqual(lines.map((line) => [line.tool, line.runner, line.exitCode]), [["view_file", "antigravity", 0], [null, "antigravity", 2]]);
+    assert.deepEqual(lines.map((line) => [line.tool, line.runner, line.exitCode]), [["view_file", "antigravity", 0], [null, "antigravity", 0]]);
     for (const line of lines) {
       assert.equal(line.schema, "pipeline.hook-latency.v1");
       assert.equal(line.hook, "antigravity-pretool-guard");

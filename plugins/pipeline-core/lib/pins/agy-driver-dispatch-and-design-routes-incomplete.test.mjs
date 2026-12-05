@@ -374,8 +374,9 @@ function runAdapter(root, toolCall) {
     cwd: root, env: { ...process.env, CLAUDE_PROJECT_DIR: root }, input: JSON.stringify({ workspacePaths: [root], toolCall }),
     encoding: "utf8", timeout: 60_000,
   });
-  if (result.status === 2) return { decision: "deny", reason: String(result.stderr) };
   assert.equal(result.status, 0, `adapter failed: ${result.stderr}`);
+  const parsed = JSON.parse(String(result.stdout).trim());
+  if (parsed.decision === "deny") return { decision: "deny", reason: String(parsed.reason ?? result.stderr) };
   return { decision: "allow", reason: "" };
 }
 const handoverWrite = (root) => ({ name: "write_to_file", args: { TargetFile: join(root, "docs", "state.md"), CodeContent: "# State\nupdated\n" } });

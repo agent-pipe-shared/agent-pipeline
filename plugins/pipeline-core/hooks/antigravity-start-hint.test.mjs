@@ -142,7 +142,8 @@ test("antigravity-start-hint: conversationId arms the lock consumed by the preto
       }),
       encoding: "utf8",
     });
-    assert.equal(tool.status, 2, tool.stderr);
+    assert.equal(tool.status, 0, tool.stderr);
+    assert.equal(JSON.parse(tool.stdout.trim()).decision, "deny", tool.stdout);
     assert.match(tool.stderr, /Mandatory Session Bootstrap/u);
     const bootstrapRead = spawnSync(process.execPath, [PRETOOL], {
       cwd: root,
@@ -244,7 +245,8 @@ test("C68-S1 (b): a governed Git worktree arms, enforces and consumes the sessio
       encoding: "utf8",
     });
     const blocked = pretool("node scratch/script.mjs");
-    assert.equal(blocked.status, 2, blocked.stderr);
+    assert.equal(blocked.status, 0, blocked.stderr);
+    assert.equal(JSON.parse(blocked.stdout.trim()).decision, "deny", blocked.stdout);
     assert.match(blocked.stderr, /Mandatory Session Bootstrap/u, "the pretool guard reads the barrier of the worktree session");
     const bootstrapRead = pretool("pwd");
     assert.equal(bootstrapRead.status, 0, bootstrapRead.stderr);
