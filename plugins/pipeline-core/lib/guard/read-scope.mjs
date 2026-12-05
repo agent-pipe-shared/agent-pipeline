@@ -9,7 +9,7 @@ import { readClaudeTaskOutputReadScope } from "../claude-task-output-read-scope.
 import { isBoundedReadOnlyPipeline, parseGuardCommand } from "../guard-command-grammar-core.mjs";
 import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, CLAUDE_BASH_SHELL_DIALECT_PLATFORM, MAX_CLAUDE_TASK_OUTPUT_READ_BYTES } from "./constants.mjs";
 import { commandPath, isPathWithinRoot, pathInside, rawReadCandidatePath } from "./path-containment.mjs";
-import { GLOB_CAUSE, isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isBoundedReadOnlyAndChain, isChainSegmentAdmitted, isReadOnlyDiagnosticCommand, isReadOnlySimpleWords, isSafeExactPassiveFile, passiveCandidate, qp4ReadTargetOperands, splitTopLevelAndChain } from "./shell-grammar.mjs";
+import { GLOB_CAUSE, isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isBoundedReadOnlyAndChain, isChainSegmentAdmitted, isNullDeviceOutputRedirect, isReadOnlyDiagnosticCommand, isReadOnlySimpleWords, isSafeExactPassiveFile, passiveCandidate, qp4ReadTargetOperands, splitTopLevelAndChain } from "./shell-grammar.mjs";
 import { verdict } from "./verdict.mjs";
 import { claudeSessionMemoryDirectory } from "./write-scope.mjs";
 
@@ -308,12 +308,17 @@ export function hasExternalOutputRedirect(command, root) {
  */
 export function isOutsideRootBoundedDiagnosticRead(parsed, root) {
   if (!parsed || parsed.parseStatus !== "accepted") return false;
-  const isBoundedRead = (roots) => isBoundedReadOnlyPipeline(parsed, root, roots)
-    || isBoundedGrepPipeline(parsed, root, roots)
-    || isBoundedCatPipeline(parsed, root, roots)
-    || isBoundedGitPipeline(parsed, root, roots);
+  const windows = parsed.dialect === "windows-readonly-pipeline";
+  const candidate = parsed.redirects.length >= 1 && parsed.redirects.length <= 2
+    && parsed.redirects.every((redirect) => isNullDeviceOutputRedirect(redirect, windows))
+    ? { ...parsed, redirects: [] }
+    : parsed;
+  const isBoundedRead = (roots) => isBoundedReadOnlyPipeline(candidate, root, roots)
+    || isBoundedGrepPipeline(candidate, root, roots)
+    || isBoundedCatPipeline(candidate, root, roots)
+    || isBoundedGitPipeline(candidate, root, roots);
   if (isBoundedRead(BOUNDED_PIPELINE_ADDITIONAL_ROOTS)) return false;
-  const scopeLifted = parsed.segments.flatMap((segment) => segment.argv
+  const scopeLifted = candidate.segments.flatMap((segment) => segment.argv
     .filter((token) => typeof token === "string" && token !== "" && !token.includes("\0"))
     .map((token) => {
       try { return rawReadCandidatePath(token, root); } catch { return null; }
@@ -376,12 +381,10 @@ export function isOutsideRootBoundedDiagnosticRead(parsed, root) {
  */
 export function isOutsideRootSingleCommandRead(parsed, root) {
   if (!parsed || parsed.parseStatus !== "accepted" || parsed.segments.length !== 1
-    || parsed.operators.length !== 0 || parsed.redirects.length > 1) return false;
-  if (parsed.redirects.length === 1) {
-    const redirect = parsed.redirects[0];
+    || parsed.operators.length !== 0 || parsed.redirects.length > 2) return false;
+  if (parsed.redirects.length >= 1) {
     const windows = parsed.dialect === "windows-direct";
-    const isAdmittedRedirect = redirect.fd === 2 && redirect.direction === ">"
-      && (windows ? redirect.target.toLowerCase() === "nul" : redirect.target === "/dev/null");
+    const isAdmittedRedirect = parsed.redirects.every((redirect) => isNullDeviceOutputRedirect(redirect, windows));
     if (!isAdmittedRedirect) return false;
   }
   const words = [parsed.segments[0].executable, ...parsed.segments[0].argv];
@@ -735,6 +738,9 @@ function singleReadTargetOperand(parsed) {
   const name = basename(executable).toLowerCase();
   let target = null;
   if (["cat", "wc", "stat", "file", "head", "tail"].includes(name) && argv.length === 1) target = argv[0];
+  if ((name === "head" || name === "tail") && argv.length === 3 && (argv[0] === "-n" || argv[0] === "-c")
+    && /^(?:[1-9]|[1-9][0-9]|[1-4][0-9]{2}|500)$/u.test(argv[1])) target = argv[2];
+  if ((name === "head" || name === "tail") && argv.length === 2 && /^-(?:[1-9]|[1-9][0-9]|[1-4][0-9]{2}|500)$/u.test(argv[0])) target = argv[1];
   if (["rg", "grep"].includes(name)) {
     const args = argv[0] === "-n" ? argv.slice(1) : argv;
     if (args.length === 2 && args[0] !== "" && !args[0].startsWith("-")) target = args[1];
@@ -969,8 +975,15 @@ export function readToolScopeVerdict(input, root, dependencies) {
   const identityHint = [path, selector].some((operand) => typeof operand === "string" && operand.includes(".main-session-model-identity"))
     ? "The Pipeline's model-identity file is one exact file per session, .claude/.main-session-model-identity-<session id>.json: list the names with the shell (ls -la .claude is admitted inside the project), then read the one file with the native Read tool, file_path set to its exact path.\n"
     : "";
+  // GF16-36: direct reads of Pipeline State hit GUARD-READ-TARGET; point straight to pipeline-state.mjs inspect.
+  const stateTargets = [path, selector, ...(toolName === "Glob" && typeof path === "string" && typeof selector === "string" ? [join(path, selector)] : [])];
+  const stateInspectHint = stateTargets.some((operand) => typeof operand === "string"
+    && /(?:^|\/)(?:\.claude|project)\/pipeline-state\.json$/u.test(operand.replaceAll("\\", "/")))
+    ? "Repair: read Pipeline state with `node <plugin-root>/scripts/pipeline-state.mjs inspect --root <project root> --intent session` instead of reading pipeline-state.json directly.\n"
+    : "";
   return verdict(2, `BLOCKED (guard-lifecycle-ready, plugin pipeline-core): ${READ_TARGET_CODE}: use an exact passive path outside protected credential roots.\n`
     + identityHint
+    + stateInspectHint
     + `${READ_TARGET_EXACT_FILE_ADVICE}\n${readTargetProtectedRootsAdvice()}\n`
     + (toolName === "Glob"
       ? "A Glob pattern is admitted when it ends in one literal non-credential extension (*.md, **/*.mjs, *.{md,mjs}) or lists one non-hidden project directory: <directory>/* or <directory>/**/* (a subtree), also with a name filter as the last part (<directory>/**/*ledger*), either with path set to that directory and the pattern * or **/*, or with the directory inside the pattern; a bare ** or * over the project root is not, because the root holds hidden directories.\n"

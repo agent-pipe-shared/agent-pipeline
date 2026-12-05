@@ -13,7 +13,7 @@ import { readHumanApprovalMode } from "../critical-human-proof-policy.mjs";
 import { readAuthoritySeal } from "../authority-seal-reader.mjs";
 import { AUTHORITY_RESTORE_SCRIPT, CONTROLLING_NON_READY_STATUSES, INTAKE_LIFECYCLE_STATUSES, PARTIAL_LIFECYCLE_INCIDENT_REPORT_PATH, PARTIAL_LIFECYCLE_SCRATCH_DIR, PIPELINE_STATE_SCRIPT, PLUGIN_ROOT } from "./constants.mjs";
 import { LEGACY_STATE_BLANK_REPAIR_COMMAND } from "../project-authority-read.mjs";
-import { GRAMMAR_DENIAL_GUIDANCE, GRAMMAR_DENIAL_REMEDY, GRAMMAR_DENIAL_REMEDY_SHORT, READ_COMMAND_UNSUPPORTED_CODE, READ_COMMAND_UNSUPPORTED_GUIDANCE, READ_COMMAND_UNSUPPORTED_NOTE, READ_CREDENTIAL_TARGET_CODE, READ_CREDENTIAL_TARGET_GUIDANCE, READ_CREDENTIAL_TARGET_REMEDY, READ_SCOPE_DENIAL_CODE, READ_SCOPE_DENIAL_GUIDANCE, READ_SCOPE_DENIAL_REMEDY } from "./grammar-denials.mjs";
+import { GRAMMAR_DENIAL_GUIDANCE, GRAMMAR_DENIAL_REMEDY_COMPACT, GRAMMAR_DENIAL_REMEDY_SHORT, READ_COMMAND_UNSUPPORTED_CODE, READ_COMMAND_UNSUPPORTED_GUIDANCE, READ_COMMAND_UNSUPPORTED_NOTE, READ_CREDENTIAL_TARGET_CODE, READ_CREDENTIAL_TARGET_GUIDANCE, READ_CREDENTIAL_TARGET_REMEDY, READ_SCOPE_DENIAL_CODE, READ_SCOPE_DENIAL_GUIDANCE, READ_SCOPE_DENIAL_REMEDY } from "./grammar-denials.mjs";
 import { CROSS_REPO_DENIAL_CODE, verdict } from "./verdict.mjs";
 import { REOPEN_DESIGN_PO_STEP, SPEC_ADDENDUM_INSTEAD } from "../reopen-design-po-step.mjs";
 
@@ -59,9 +59,9 @@ export function blocked(
       : readCredential
         ? READ_CREDENTIAL_TARGET_REMEDY
         : readUnsupported
-        // Candidate 28c (context baseline): the read-spelling refusal trims its grammar listing on repeat like the three grammar codes.
-        ? [READ_COMMAND_UNSUPPORTED_NOTE, ...(firstOccurrenceThisSession ? GRAMMAR_DENIAL_REMEDY : GRAMMAR_DENIAL_REMEDY_SHORT)]
-        : (firstOccurrenceThisSession ? GRAMMAR_DENIAL_REMEDY : GRAMMAR_DENIAL_REMEDY_SHORT);
+        // Candidate 28c (context baseline) + ADR-0128 D3 (GF16-10): compact first diagnostic + shorter repeat pointer.
+        ? [READ_COMMAND_UNSUPPORTED_NOTE, ...(firstOccurrenceThisSession ? GRAMMAR_DENIAL_REMEDY_COMPACT : GRAMMAR_DENIAL_REMEDY_SHORT)]
+        : (firstOccurrenceThisSession ? GRAMMAR_DENIAL_REMEDY_COMPACT : GRAMMAR_DENIAL_REMEDY_SHORT);
     return verdict(
       2,
       "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): "

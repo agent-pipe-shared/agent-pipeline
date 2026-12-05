@@ -189,7 +189,8 @@ test("C18-8 refusal texts carry one working example per refused shape, each admi
     const refused = run("Bash", { command: "cd plugins/pipeline-core && node --test lib/git-cmd.test.mjs | tail -20" });
     assert.equal(refused.exitCode, 2);
     assert.match(refused.stderr, /GUARD-PARSE-UNSUPPORTED/u);
-    assert.match(refused.stderr, /cd <dir> && node --test/u);
+    // QG-04 (ADR-0128 D3): compact first refusal points to obligations §1 and still prints the working alternative example.
+    assert.match(refused.stderr, /templates\/prompts\/agent-obligations\.md §1/u);
     assert.ok(denials.GRAMMAR_CD_TEST_ALTERNATIVE_EXAMPLE, "the alternative example is exported");
     assert.ok(refused.stderr.includes(denials.GRAMMAR_CD_TEST_ALTERNATIVE_EXAMPLE), "the printed text carries the example");
     assert.equal(run("Bash", { command: denials.GRAMMAR_CD_TEST_ALTERNATIVE_EXAMPLE }).exitCode, 0, "the example is admitted by the guard");
@@ -309,11 +310,12 @@ test("C72 W1-G (C15): after the first grammar refusal in a scope every listing c
       assert.equal(first.exitCode, 2, command);
       assert.equal(repeat.exitCode, 2, command);
       assert.match(repeat.stderr, new RegExp(code, "u"), command);
-      assert.ok(first.stderr.includes("The complete admitted grammar, with bounds and exact spellings:"), `${command}: the first refusal carries the whole list`);
-      assert.ok(!repeat.stderr.includes("bounded rg-to-rg, rg-to-head"), `${command}: the repeat does not print the list again`);
+      // QG-04 (ADR-0128 D3): compact first refusal replaces the full dump with the obligations §1 pointer; repeat shrinks further.
+      assert.ok(first.stderr.includes("templates/prompts/agent-obligations.md §1"), `${command}: the first refusal points to obligations §1`);
+      assert.ok(!repeat.stderr.includes("templates/prompts/agent-obligations.md §1"), `${command}: the repeat does not repeat the §1 pointer`);
       assert.match(repeat.stderr, /Admitted shapes most often needed: "rg -n needle probe\.txt"/u, `${command}: and still names a working form`);
       assert.match(repeat.stderr, /already printed on an earlier grammar refusal/u, `${command}: and the pointer`);
-      assert.ok(repeat.stderr.length < first.stderr.length / 2, `${command}: ${repeat.stderr.length} bytes against ${first.stderr.length}`);
+      assert.ok(repeat.stderr.length < first.stderr.length, `${command}: ${repeat.stderr.length} bytes against ${first.stderr.length}`);
       assert.equal(/Rejected element:/u.test(first.stderr), /Rejected element:/u.test(repeat.stderr), `${command}: the rejected element is kept`);
     }
   } finally { rmSync(root, { recursive: true, force: true }); rmSync(commonDir, { recursive: true, force: true }); }

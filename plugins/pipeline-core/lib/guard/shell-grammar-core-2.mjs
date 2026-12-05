@@ -181,17 +181,23 @@ export function isChainEligibleSegment(segment, root) {
  * (guard-lifecycle-ready.mjs and its test file only). Disclosed as a drawn boundary, not
  * implemented.
  */
+export function isNullDeviceOutputRedirect(redirect, windows = false) {
+  return Boolean(redirect)
+    && (redirect.fd === 2 || redirect.fd === null)
+    && redirect.direction === ">"
+    && typeof redirect.target === "string"
+    && (windows ? redirect.target.toLowerCase() === "nul" : redirect.target === "/dev/null");
+}
+
 export function simpleWordsAllowingTrailingStderrDevNullRedirect(command, root) {
   const parsed = parseGuardCommand(command, root, { platform: CLAUDE_BASH_SHELL_DIALECT_PLATFORM });
   if (parsed.parseStatus !== "accepted"
     || parsed.segments.length !== 1
     || parsed.operators.length !== 0
-    || parsed.redirects.length !== 1) return null;
-  const redirect = parsed.redirects[0];
+    || parsed.redirects.length < 1
+    || parsed.redirects.length > 2) return null;
   const windows = parsed.dialect === "windows-direct";
-  const isAdmittedRedirect = redirect.fd === 2 && redirect.direction === ">"
-    && (windows ? redirect.target.toLowerCase() === "nul" : redirect.target === "/dev/null");
-  if (!isAdmittedRedirect) return null;
+  if (!parsed.redirects.every((redirect) => isNullDeviceOutputRedirect(redirect, windows))) return null;
   return [parsed.segments[0].executable, ...parsed.segments[0].argv];
 }
 

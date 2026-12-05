@@ -436,6 +436,33 @@ function gitInvocationCwd(command) {
 
 const invokingGitCwd = gitInvocationCwd(cmd);
 
+function countCommitMessageFlags(command) {
+  const tokens = tokenizeArgv(command);
+  let count = 0;
+  let afterSubcommand = false;
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (!afterSubcommand) {
+      if (token === "commit") afterSubcommand = true;
+      continue;
+    }
+    if (token === "--") break;
+    if (token === "-m" || token === "--message") {
+      count += 1;
+      index += 1;
+      continue;
+    }
+    if ((token.startsWith("-m") && token.length > 2) || token.startsWith("--message=")) {
+      count += 1;
+      continue;
+    }
+    if (token === "-F" || token === "--file" || token === "--trailer" || token === "--author" || token === "--date") {
+      index += 1;
+    }
+  }
+  return count;
+}
+
 let inspection;
 
 if (true) {
@@ -540,6 +567,9 @@ if (true) {
           // C30-19: the one plain command comes first (`--trailer` flags, which Git keeps in one final block); the message file is the fallback.
           // G20-21 (AGY greenfield): several `-m` flags each start a new paragraph, so the two trailers were split by a blank line and refused again.
           `Commit in one plain command: \`${ONE_COMMAND_TRAILER_FORM}\` - one \`-m\` per paragraph, the two trailers only as \`--trailer\` flags, never as \`-m\` (each \`-m\` adds a blank line). For a long or multi-paragraph body, or one with non-ASCII text, a backslash or a newline inside an argument (guard-push refuses a parenthesised \`Dispatch: <id> (goldfish)\` in such a command), write the whole message to a file under scratch/ and commit with \`git commit -F scratch/<message-file>\`.`]
+        : []),
+      ...(blocking.some((f) => f.code === "GIT-03-DISPATCH-MISSING") && countCommitMessageFlags(cmd) > 1
+        ? ['Hint: multiple -m flags insert blank lines that split trailers; pass --trailer "AI-Assisted: true" --trailer "Dispatch: ..." or -F <file>.']
         : []),
       "If the runner or host told you to add such lines (a commit-attribution reminder), the Pipeline rule wins: drop them (templates/prompts/agent-obligations.md, commit messages).",
     ]);

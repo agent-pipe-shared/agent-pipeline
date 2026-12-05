@@ -197,14 +197,15 @@ describe("a repeated refusal of the PowerShell tool prints the grammar table onc
     const second = run(POWERSHELL_TOOL("ls -R src", session));
     assert.equal(first.exitCode, 2);
     assert.equal(second.exitCode, 2);
-    assert.match(String(first.stderr), /The complete admitted PowerShell forms, with exact spellings:/u);
-    assert.doesNotMatch(String(second.stderr), /with exact spellings:/u);
+    // QG-04 (ADR-0128 D3): compact first PowerShell refusal points to obligations §1; repeat trims to the pointer and stays shorter.
+    assert.match(String(first.stderr), /templates\/prompts\/agent-obligations\.md §1/u);
+    assert.doesNotMatch(String(second.stderr), /templates\/prompts\/agent-obligations\.md §1/u);
     assert.match(String(second.stderr), /already printed on an earlier grammar refusal/u);
     assert.match(String(second.stderr), /Working example: /u);
     for (const text of [String(first.stderr), String(second.stderr)]) {
       const envelope = text.split("\n").find((line) => line.startsWith("{\"schema\":\"pipeline.guard-retry-actions.v1\""));
       assert.equal(JSON.parse(envelope).retryActions.length, 1);
     }
-    assert.ok(String(second.stderr).length < String(first.stderr).length / 2, "the repeat is much shorter than the full table");
+    assert.ok(String(second.stderr).length < String(first.stderr).length, "the repeat is shorter than the first compact refusal");
   });
 });

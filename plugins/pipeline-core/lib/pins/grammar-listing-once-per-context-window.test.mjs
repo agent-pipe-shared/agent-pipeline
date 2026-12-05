@@ -12,7 +12,8 @@ import { evaluateLifecycleReadyGuard } from "../../hooks/guard-lifecycle-ready.m
 import { resetDenialClassesForSession } from "../guard/denial-telemetry.mjs";
 import { mkdtempTestScratch } from "../test-tmpdir.mjs";
 
-const FULL = /The complete admitted grammar, with bounds and exact spellings:/u;
+// QG-04 (ADR-0128 D3): first grammar refusal is compact and points to templates/prompts/agent-obligations.md §1 instead of printing the full listing.
+const FULL = /templates\/prompts\/agent-obligations\.md §1/u;
 const SHORT = /already printed on an earlier grammar refusal in this context window/u;
 const READ_SPELLING = "head -c 700 probe.txt";
 
@@ -46,7 +47,7 @@ test("a repeated read-spelling refusal in one window drops the full grammar list
     assert.doesNotMatch(second.stderr, FULL);
     assert.match(second.stderr, SHORT);
     assert.match(second.stderr, /Re-spell it with the admitted grammar/u, "the read-spelling note still says what to do");
-    assert.ok(second.stderr.length + 2000 < first.stderr.length, `${second.stderr.length} vs ${first.stderr.length}`);
+    assert.ok(second.stderr.length < first.stderr.length, `${second.stderr.length} vs ${first.stderr.length}`);
   } finally {
     rmSync(path, { recursive: true, force: true });
     rmSync(commonDir, { recursive: true, force: true });

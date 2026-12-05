@@ -9,8 +9,10 @@ import { loadProtectedTestPathRules, protectedTestPathShellHit, TESTPATH_SHELL_D
 import { GATE_STRENGTH_PATHS } from "../guard-gate-strength-core.mjs";
 import { resolveAuthorityArtifactPath } from "../project-authority-read.mjs";
 import { CLAUDE_BASH_SHELL_DIALECT_PLATFORM, PLUGIN_ROOT } from "./constants.mjs";
+import { parseGuardCommand } from "../guard-command-grammar-core.mjs";
 import { isPathWithinRealpathedRoot } from "./path-containment.mjs";
-import { isReadOnlyDiagnosticCommand, simpleWords } from "./shell-grammar.mjs";
+import { isDeniedGitReadOption, isReadOnlyGitSubcommand } from "./shell-grammar-core-1.mjs";
+import { isReadOnlyDiagnosticCommand, simpleWords, splitTopLevelAndChain } from "./shell-grammar.mjs";
 import { verdict } from "./verdict.mjs";
 import { isNodeInterpreterWord } from "../path-spelling.mjs";
 
@@ -78,6 +80,60 @@ import { isNodeInterpreterWord } from "../path-spelling.mjs";
  * `guard-gate-strength.mjs` and its audited override ceremony.
  */
 const GATE_STRENGTH_SHELL_SAFE_GIT_VERBS = Object.freeze(new Set(["add", "status", "commit", "diff", "log", "show", "ls-files", "check-ignore", "check-attr"]));
+
+const PURE_READ_SHELL_EXECUTABLES = Object.freeze(new Set([
+  "cat", "head", "tail", "wc", "ls", "stat", "file", "nl", "sha256sum", "shasum", "grep",
+]));
+
+const EXTRA_PURE_READ_GIT_VERBS = Object.freeze(new Set([
+  "grep", "blame", "diff-tree", "rev-list", "merge-base", "show-ref", "name-rev", "shortlog", "check-ignore", "check-attr",
+]));
+
+function isPureReadOnlySegment(segment) {
+  const name = basename(String(segment.executable ?? "")).toLowerCase().replace(/\.exe$/u, "");
+  const args = segment.argv;
+  if (PURE_READ_SHELL_EXECUTABLES.has(name)) return true;
+  if (name === "rg") {
+    const end = args.indexOf("--");
+    const flags = end === -1 ? args : args.slice(0, end);
+    return !flags.some((arg) => arg === "--pre" || arg.startsWith("--pre="));
+  }
+  if (name !== "git") return false;
+  let index = 0;
+  while (index < args.length && args[index].startsWith("-")) {
+    if (args[index] === "-C") {
+      if (typeof args[index + 1] !== "string" || args[index + 1] === "") return false;
+      index += 2;
+    } else if (["--no-pager", "-p", "--literal-pathspecs"].includes(args[index])) {
+      index += 1;
+    } else {
+      return false;
+    }
+  }
+  const verb = args[index];
+  if (typeof verb !== "string" || verb === "") return false;
+  const subargs = args.slice(index + 1);
+  if (subargs.some(isDeniedGitReadOption)) return false;
+  if (verb === "grep" && subargs.some((arg) => /^(?:-O|--o)/u.test(arg))) return false;
+  return isReadOnlyGitSubcommand(verb, subargs) || EXTRA_PURE_READ_GIT_VERBS.has(verb);
+}
+
+function isPureReadSingleOrPipeline(command, root) {
+  const parsed = parseGuardCommand(command, root, { platform: CLAUDE_BASH_SHELL_DIALECT_PLATFORM });
+  if (parsed.parseStatus !== "accepted") return false;
+  if (parsed.operators.some((entry) => entry.operator !== "|")) return false;
+  const windows = parsed.dialect === "windows-direct" || parsed.dialect === "windows-readonly-pipeline";
+  const redirectsOk = parsed.redirects.every((redirect) => redirect.direction === ">"
+    && (redirect.fd === null || redirect.fd === 1 || redirect.fd === 2)
+    && (windows ? redirect.target.toLowerCase() === "nul" : redirect.target === "/dev/null"));
+  return redirectsOk && parsed.segments.every(isPureReadOnlySegment);
+}
+
+function isPureReadShellCommand(command, root) {
+  const chainParts = splitTopLevelAndChain(command);
+  if (chainParts !== null) return chainParts.every((part) => isPureReadSingleOrPipeline(part, root));
+  return isPureReadSingleOrPipeline(command, root);
+}
 
 function isGateStrengthSafeGitCommand(command, root) {
   const words = simpleWords(command, root);
@@ -151,6 +207,7 @@ export function gateStrengthShellRefusal(command, root, dependencies = {}) {
   if (typeof command !== "string" || command === "") return null;
   if (isReadOnlyDiagnosticCommand(command, root)) return null;
   if (isGateStrengthSafeGitCommand(command, root)) return null;
+  if (isPureReadShellCommand(command, root)) return null;
   if (gateStrengthShellReadOnlyScriptExemption(command, root, dependencies)) return null;
   if (prepareDispatchCriticCommandAdmission(command, root, dependencies)) return null;
   if (criticDiagnosticEvidenceCommandAdmission(command, root, dependencies)) return null;

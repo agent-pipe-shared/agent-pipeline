@@ -769,7 +769,7 @@ export function isReadOnlyGitVerbCommand(args, cIndex) {
   return !args.slice(at + 1).some((arg) => isDeniedGitReadOption(arg) || (verb === "grep" && /^(?:-O|--o)/u.test(arg)));
 }
 
-function isDeniedGitReadOption(arg) {
+export function isDeniedGitReadOption(arg) {
   if (/^-o(?:$|[^-])/u.test(arg)) return true;
   if (!arg.startsWith("--")) return false;
   const equals = arg.indexOf("=");

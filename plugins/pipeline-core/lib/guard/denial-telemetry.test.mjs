@@ -10,7 +10,8 @@ import { evaluateLifecycleReadyGuard } from "../../hooks/guard-lifecycle-ready.m
 import { denialFirstOccurrences, isFirstDenialThisScope } from "./denial-telemetry.mjs";
 import { mkdtempTestScratch } from "../test-tmpdir.mjs";
 
-const FULL = /The complete admitted grammar, with bounds and exact spellings:/u;
+// QG-04 (ADR-0128 D3): first grammar refusal is compact and points to templates/prompts/agent-obligations.md §1 instead of printing the full listing.
+const FULL = /templates\/prompts\/agent-obligations\.md §1/u;
 const SHORT = /already printed on an earlier grammar refusal in this context window/u;
 const READ_SPELLING = "head -c 700 probe.txt"; // GUARD-READ-COMMAND-UNSUPPORTED
 const PARSE = 'git commit -m "line one\n\nline two"'; // GUARD-PARSE-UNSUPPORTED
@@ -123,8 +124,8 @@ test("C31-B1 rendered: code A then code B in one scope renders B short and stays
   assert.match(second.stderr, /Rejected element: the operator "\|"\./u);
   assert.match(second.stderr, /"schema":"pipeline\.guard-retry-actions\.v1"/u);
   // Hard limit 4: the short form names a runnable admitted command, not only a pointer.
-  assert.match(second.stderr, /for example "rg -n needle probe\.txt"/u);
-  assert.ok(second.stderr.length + 2500 < first.stderr.length, `${second.stderr.length} vs ${first.stderr.length}`);
+  assert.match(second.stderr, /Admitted shapes most often needed: "rg -n needle probe\.txt"/u);
+  assert.ok(second.stderr.length < first.stderr.length, `${second.stderr.length} vs ${first.stderr.length}`);
   const third = evaluateLifecycleReadyGuard(claude(REDIRECT, "rendered-1"), deps);
   assert.equal(third.exitCode, 2);
   assert.match(third.stderr, /GUARD-REDIRECT-UNAPPROVED/u);

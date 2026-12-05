@@ -10,10 +10,10 @@ import { isBoundedReadOnlyPipeline, parseGuardCommand } from "../guard-command-g
 import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, CLAUDE_BASH_SHELL_DIALECT_PLATFORM, PIPELINE_STATE_SCRIPT, PO_APPROVAL_GATE_SCRIPT, PO_HUMAN_APPROVAL_SCRIPT, PROOF_WAIT_SCRIPT } from "./constants.mjs";
 import { isProofSubjectSha256, normalizeProofReference, observeProofFile, proofReferenceKind, proofReferenceProblem } from "../signed-proof-wait.mjs";
 import { commandPath, isShellExternalPathToken, pathInside, pipelineSourceRoot } from "./path-containment.mjs";
-import { isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isBoundedReadOnlyAndChain, isReadOnlyDiagnosticCommand, isReadOnlyDiagnosticCommandWithTrailingStderrRedirect, simpleWords } from "./shell-grammar.mjs";
+import { isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isBoundedReadOnlyAndChain, isNullDeviceOutputRedirect, isReadOnlyDiagnosticCommand, isReadOnlyDiagnosticCommandWithTrailingStderrRedirect, isRejectedReadFamilyCommand, simpleWords } from "./shell-grammar.mjs";
 import { isReadOnlyGitVerbCommand } from "./shell-grammar-core-1.mjs";import { verdict } from "./verdict.mjs";
 import { sameNativePath } from "../path-spelling.mjs";
-import { hasExternalOutputRedirect, isNullDeviceStderrRedirect } from "./read-scope.mjs";
+import { hasExternalOutputRedirect, isNullDeviceStderrRedirect, isOutsideRootBoundedDiagnosticRead, isOutsideRootSingleCommandRead } from "./read-scope.mjs";
 
 // Signing parity (AC-262): one shared source for the "who acts next" sentences, so the Codex and
 // Antigravity adapters print the same words the refusal below does. Text only; no decision uses them.
@@ -746,10 +746,17 @@ export function isForbiddenCrossRepositoryMutation(command, root, dependencies =
   if (isBoundedGitPipeline(parsed, root, BOUNDED_PIPELINE_ADDITIONAL_ROOTS)) return false;
   if (isBoundedReadOnlyAndChain(command, root)) return false;
   if (isReadOnlyDiagnosticCommandWithTrailingStderrRedirect(command, root)) return false;
+  if (isReadOnlyDiagnosticCommand(command, root)) return false;
   if (parsed.parseStatus !== "accepted" && hasExternalOutputRedirect(command, root)) return true;
   if (parsed.parseStatus === "accepted" && parsed.redirects.length > 0) {
+    const windows = parsed.dialect === "windows-direct" || parsed.dialect === "windows-readonly-pipeline";
+    const readWithNullRedirect = parsed.redirects.every((redirect) => isNullDeviceOutputRedirect(redirect, windows))
+      && (isOutsideRootSingleCommandRead(parsed, root)
+        || isOutsideRootBoundedDiagnosticRead(parsed, root)
+        || isRejectedReadFamilyCommand(command, root));
     return parsed.redirects.some((redirect) => {
       if (isNullDeviceStderrRedirect(redirect.fd, redirect.target)) return false;
+      if (readWithNullRedirect && isNullDeviceOutputRedirect(redirect, windows)) return false;
       const target = commandPath(redirect.target, root);
       return target !== null && !pathInside(root, target);
     });

@@ -2598,14 +2598,10 @@ test("redirect-looking quoted data stays argv while hostile composition is typed
       assert.match(result.stderr, new RegExp(code, "u"), command);
       assert.doesNotMatch(result.stderr, /exact V4 ready result/u, command);
       assert.match(result.stderr, /one simple shell command per tool call/u, command);
-      assert.match(result.stderr, /separate parallel tool calls/u, command);
-      assert.match(result.stderr, /Do not construct a new composed command/u, command);
-      assert.match(result.stderr, /If typed retryActions are present/u, command);
-      // NVA-I-GRAMMAR DoD 5: the refusal states the COMPLETE admitted grammar with bounds and
-      // exact spellings, not just the shape names -- pinned property-style, against the
-      // guard's own ADMITTED_GRAMMAR_SHAPES table, in the dedicated test below.
-      assert.match(result.stderr, /The complete admitted grammar, with bounds and exact spellings:/u, command);
-      assert.match(result.stderr, /N in 1\.\.500/u, command);
+      // QG-04 (ADR-0128 D3): first grammar refusal is compact, names bounded 1..500, and points to templates/prompts/agent-obligations.md §1.
+      assert.match(result.stderr, /Repair: issue separate calls/u, command);
+      assert.match(result.stderr, /1\.\.500/u, command);
+      assert.match(result.stderr, /templates\/prompts\/agent-obligations\.md §1/u, command);
     }
 
     // A physical newline is now an alternative spelling of separately-admitted
@@ -2843,14 +2839,15 @@ test("GUARDFIX-2: the newline-in--m refusal carries no mutating action, and stat
 
     // ...and the printed guarantee about the envelope is true again (guardrails/git.md: a gate
     // states what it actually enforces). "typed" was the weakening that let a mutation in.
-    assert.match(result.stderr, /run only those exact read-only actions as separate tool calls/u);
+    // QG-04 (ADR-0128 D3): compact first refusal replaces the verbose retryActions sentence with the Repair line; never says "exact typed actions".
+    assert.match(result.stderr, /Repair: issue separate calls for reads\/tests/u);
     assert.doesNotMatch(result.stderr, /exact typed actions/u);
 
     // A grammar denial with no commit-message cause must not acquire the commit remediation.
     const composed = evaluateLifecycleReadyGuard(bash("rg -n lifecycle . && touch output.txt"), { projectDir: path });
     assert.equal(composed.exitCode, 2);
     assert.doesNotMatch(composed.stderr, /git commit -F/u);
-    assert.match(composed.stderr, /run only those exact read-only actions as separate tool calls/u);
+    assert.match(composed.stderr, /Repair: issue separate calls for reads\/tests/u);
   } finally { rmSync(path, { recursive: true, force: true }); }
 });
 
@@ -7830,7 +7827,8 @@ test("standalone head and tail accept only bounded counts and passive file opera
       "head -n 0 " + outsideFile, "tail -0 " + outsideFile,
       "head -n 0500 " + outsideFile, "tail -501 " + outsideFile,
       "head -f " + outsideFile, "tail --follow " + outsideFile,
-      "head -c 10 " + outsideFile, "tail -q " + outsideFile,
+      // QG-04 (ADR-0128 D7 / GF16-14 Part 2): bounded head -c (1..500) is now admitted; out-of-range head -c 501 stays refused.
+      "head -c 501 " + outsideFile, "tail -q " + outsideFile,
       "head -n 5 " + missing, "tail -5 " + missing,
       "head -n 5 " + credential, "tail -5 " + escaping,
     ]) assert.equal(isReadOnlyDiagnosticCommand(command, projectDir), false, command);
@@ -10219,10 +10217,14 @@ test("NVA-I-GRAMMAR DoD 5: every admitted-grammar-shape example is printed in th
     const refusal = evaluateLifecycleReadyGuard(bash("git status ; git log"), { projectDir: path });
     assert.equal(refusal.exitCode, 2);
     assert.match(refusal.stderr, /GUARD-PARSE-UNSUPPORTED/u);
+    // QG-04 (ADR-0128 D3): compact first refusal points to templates/prompts/agent-obligations.md §1 and prints the primary examples; every ADMITTED_GRAMMAR_SHAPES example stays independently admitted.
+    assert.ok(refusal.stderr.includes("templates/prompts/agent-obligations.md §1"), "refusal points to agent-obligations.md §1");
     assert.ok(ADMITTED_GRAMMAR_SHAPES.length > 0);
+    for (const shape of ADMITTED_GRAMMAR_SHAPES.slice(0, 2)) {
+      assert.ok(refusal.stderr.includes(shape.example), `compact refusal text missing primary example: ${shape.example}`);
+    }
     for (const shape of ADMITTED_GRAMMAR_SHAPES) {
       assert.ok(shape.example, `table entry missing a runnable example: ${shape.spelling}`);
-      assert.ok(refusal.stderr.includes(shape.example), `refusal text missing example: ${shape.example}`);
       assert.equal(isReadOnlyDiagnosticCommand(shape.example, path), true, shape.example);
     }
   } finally { rmSync(path, { recursive: true, force: true }); }
@@ -10304,9 +10306,8 @@ test("NVA-B-DENIALTRIM AC-1/AC-2/AC-3: a second same-class denial in one session
     const first = evaluateLifecycleReadyGuard(bashWithSession(command, sessionId), deps);
     assert.equal(first.exitCode, 2);
     assert.match(first.stderr, /GUARD-OPERATOR-UNAPPROVED/u);
-    // AC-2: the first denial of a class in a session still renders the full remedy text,
-    // including the admitted-grammar listing.
-    assert.match(first.stderr, /The complete admitted grammar, with bounds and exact spellings:/u);
+    // QG-04 (ADR-0128 D3): first denial renders compact form pointing to templates/prompts/agent-obligations.md §1.
+    assert.match(first.stderr, /templates\/prompts\/agent-obligations\.md §1/u);
     assert.match(first.stderr, /rg -n needle probe\.txt/u);
 
     const second = evaluateLifecycleReadyGuard(bashWithSession(command, sessionId), deps);
@@ -10317,8 +10318,8 @@ test("NVA-B-DENIALTRIM AC-1/AC-2/AC-3: a second same-class denial in one session
       second.stderr.length < first.stderr.length,
       `expected the second denial (${second.stderr.length} chars) to be shorter than the first (${first.stderr.length} chars)`,
     );
-    // The short form must not carry the full admitted-grammar listing (that is what shrank).
-    assert.doesNotMatch(second.stderr, /The complete admitted grammar, with bounds and exact spellings:/u);
+    // The short form must not carry the compact first-refusal §1 pointer (that is what shrank).
+    assert.doesNotMatch(second.stderr, /templates\/prompts\/agent-obligations\.md §1/u);
     // AC-3: still names what was rejected (the code, and the rejected-element line -- both
     // unchanged in both forms) and still names a route forward (the one-simple-command
     // constraint, plus where to find the full listing again).
@@ -10333,7 +10334,7 @@ test("NVA-B-DENIALTRIM AC-1/AC-2/AC-3: a second same-class denial in one session
     // A THIRD call with a DIFFERENT session id for the SAME command is full-length again.
     const differentSession = evaluateLifecycleReadyGuard(bashWithSession(command, "denialtrim-session-2"), deps);
     assert.equal(differentSession.exitCode, 2);
-    assert.match(differentSession.stderr, /The complete admitted grammar, with bounds and exact spellings:/u);
+    assert.match(differentSession.stderr, /templates\/prompts\/agent-obligations\.md §1/u);
     assert.equal(differentSession.stderr.length, first.stderr.length);
 
     // A call with a DIFFERENT listing code under the SAME session id now prints the SHORT text
@@ -10343,7 +10344,7 @@ test("NVA-B-DENIALTRIM AC-1/AC-2/AC-3: a second same-class denial in one session
     );
     assert.equal(differentCode.exitCode, 2);
     assert.match(differentCode.stderr, /GUARD-PARSE-UNSUPPORTED/u);
-    assert.doesNotMatch(differentCode.stderr, /The complete admitted grammar, with bounds and exact spellings:/u);
+    assert.doesNotMatch(differentCode.stderr, /templates\/prompts\/agent-obligations\.md §1/u);
     assert.match(differentCode.stderr, /already printed on an earlier grammar refusal in this context window/u);
   } finally {
     rmSync(path, { recursive: true, force: true });
@@ -10365,8 +10366,8 @@ test("NVA-B-DENIALTRIM AC-4: with no resolvable session identity, the guard rend
     const noSessionSecond = evaluateLifecycleReadyGuard(bashWithSession(command, null), noSessionDeps);
     assert.equal(noSessionFirst.exitCode, 2);
     assert.equal(noSessionSecond.exitCode, 2);
-    assert.match(noSessionFirst.stderr, /The complete admitted grammar, with bounds and exact spellings:/u);
-    assert.match(noSessionSecond.stderr, /The complete admitted grammar, with bounds and exact spellings:/u);
+    assert.match(noSessionFirst.stderr, /templates\/prompts\/agent-obligations\.md §1/u);
+    assert.match(noSessionSecond.stderr, /templates\/prompts\/agent-obligations\.md §1/u);
     assert.equal(noSessionSecond.stderr.length, noSessionFirst.stderr.length);
     // Fail-open must never write a state file either -- there is no session id to key one on.
     assert.equal(existsSync(join(commonDir, "agent-pipeline", "guard-denial-classes")), false);
@@ -10383,8 +10384,8 @@ test("NVA-B-DENIALTRIM AC-4: with no resolvable session identity, the guard rend
     );
     assert.equal(unresolvableFirst.exitCode, 2);
     assert.equal(unresolvableSecond.exitCode, 2);
-    assert.match(unresolvableFirst.stderr, /The complete admitted grammar, with bounds and exact spellings:/u);
-    assert.match(unresolvableSecond.stderr, /The complete admitted grammar, with bounds and exact spellings:/u);
+    assert.match(unresolvableFirst.stderr, /templates\/prompts\/agent-obligations\.md §1/u);
+    assert.match(unresolvableSecond.stderr, /templates\/prompts\/agent-obligations\.md §1/u);
     assert.equal(unresolvableSecond.stderr.length, unresolvableFirst.stderr.length);
   } finally {
     rmSync(path, { recursive: true, force: true });
@@ -10452,13 +10453,13 @@ test("NVA-B-TRIMKEY AC-4: a subagent's own first denial of a class renders full 
     // `bashWithSession()` already uses throughout this suite.
     const orchestratorFirst = evaluateLifecycleReadyGuard(bashWithSession(command, sharedSessionId), deps);
     assert.equal(orchestratorFirst.exitCode, 2);
-    assert.match(orchestratorFirst.stderr, /The complete admitted grammar, with bounds and exact spellings:/u);
+    assert.match(orchestratorFirst.stderr, /templates\/prompts\/agent-obligations\.md §1/u);
 
     // A second denial under the identical (session-id-only) scope DOES trim -- establishing,
     // before the subagent call below, that this session id is genuinely already "seen".
     const orchestratorSecond = evaluateLifecycleReadyGuard(bashWithSession(command, sharedSessionId), deps);
     assert.equal(orchestratorSecond.exitCode, 2);
-    assert.doesNotMatch(orchestratorSecond.stderr, /The complete admitted grammar, with bounds and exact spellings:/u);
+    assert.doesNotMatch(orchestratorSecond.stderr, /templates\/prompts\/agent-obligations\.md §1/u);
 
     // A freshly dispatched subagent, carrying the SAME session id but its OWN resolvable
     // transcript_path/agentId, hits the identical denial class for the first time in ITS OWN
@@ -10471,7 +10472,7 @@ test("NVA-B-TRIMKEY AC-4: a subagent's own first denial of a class renders full 
     };
     const subagentFirst = evaluateLifecycleReadyGuard(subagentInputPayload, deps);
     assert.equal(subagentFirst.exitCode, 2);
-    assert.match(subagentFirst.stderr, /The complete admitted grammar, with bounds and exact spellings:/u);
+    assert.match(subagentFirst.stderr, /templates\/prompts\/agent-obligations\.md §1/u);
     assert.equal(
       subagentFirst.stderr.length,
       orchestratorFirst.stderr.length,
@@ -10507,12 +10508,12 @@ test("NVA-B-GL09-ACTIVATE-1: runtime-keyed subagent denial trim is independent o
   const session_id = "runtime-trim-shared-session";
   try {
     const parentFirst = evaluateLifecycleReadyGuard(bashWithSession(command, session_id), deps);
-    assert.match(parentFirst.stderr, /The complete admitted grammar, with bounds and exact spellings:/u);
+    assert.match(parentFirst.stderr, /templates\/prompts\/agent-obligations\.md §1/u);
     const parentSecond = evaluateLifecycleReadyGuard(bashWithSession(command, session_id), deps);
-    assert.doesNotMatch(parentSecond.stderr, /The complete admitted grammar, with bounds and exact spellings:/u);
+    assert.doesNotMatch(parentSecond.stderr, /templates\/prompts\/agent-obligations\.md §1/u);
     const runtimeSubagent = { tool_name: "Bash", tool_input: { command }, transcript_path: transcriptPath, session_id, agent_id: "runtime-trim-agent", agent_type: "pipeline-core:goldfish-deep" };
     const first = evaluateLifecycleReadyGuard(runtimeSubagent, deps);
-    assert.match(first.stderr, /The complete admitted grammar, with bounds and exact spellings:/u);
+    assert.match(first.stderr, /templates\/prompts\/agent-obligations\.md §1/u);
     const second = evaluateLifecycleReadyGuard(runtimeSubagent, deps);
     assert.ok(second.stderr.length < first.stderr.length);
     assert.ok(existsSync(join(commonDir, "agent-pipeline", "guard-denial-classes", "agent-runtime-trim-agent.json")));
@@ -14571,5 +14572,227 @@ test("C75-AE the cross-repository refusal names scratch/ in the repository as th
   } finally {
     rmSync(project, { recursive: true, force: true });
     rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test("C77-W1-GUARD: GF16-14 Part 1 pure reads naming gate files pass GUARD-GATE-STRENGTH-SHELL while mutations stay refused", () => {
+  const path = root();
+  markGovernedFixture(path);
+  mkdirSync(join(path, "architecture"), { recursive: true });
+  mkdirSync(join(path, "harness"), { recursive: true });
+  mkdirSync(join(path, "plugins", "pipeline-core", "hooks"), { recursive: true });
+  mkdirSync(join(path, "scratch"), { recursive: true });
+  writeFileSync(join(path, "pipeline.user.yaml"), "gates:\n  push_approval: signature\n");
+  writeFileSync(join(path, "architecture", "boundary-policy.json"), "{\"rules\":[]}\n");
+  writeFileSync(join(path, "harness", "verify-suites.json"), "{\"suites\":[]}\n");
+  writeFileSync(join(path, "plugins", "pipeline-core", "hooks", "hooks.json"), "{}\n");
+  writeFileSync(join(path, "scratch", "x.json"), "{}\n");
+  const readiness = { schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" };
+  const run = (command) => evaluateLifecycleReadyGuard(bash(command), {
+    projectDir: path,
+    requireProjectOnboardingReadyFn: () => readiness,
+  });
+  try {
+    for (const command of [
+      "cat architecture/boundary-policy.json",
+      "cat architecture/boundary-policy.json | wc -l",
+      "head -n 5 harness/verify-suites.json",
+      "tail -n 5 plugins/pipeline-core/hooks/hooks.json",
+      "cat architecture/boundary-policy.json | tail -n 5",
+      "wc -l architecture/boundary-policy.json",
+      "rg -n rules architecture/boundary-policy.json",
+      "rg -n --no-heading rules architecture/boundary-policy.json",
+      "grep -n rules architecture/boundary-policy.json",
+      "grep -rn boundary-policy.json architecture",
+      "git show HEAD:architecture/boundary-policy.json",
+      "git diff architecture/boundary-policy.json",
+      "git log -n 5 -- harness/verify-suites.json | wc -l",
+      "git status --short pipeline.user.yaml",
+      "ls -la architecture/boundary-policy.json",
+      "stat architecture/boundary-policy.json",
+      "sha256sum architecture/boundary-policy.json",
+    ]) {
+      const res = run(command);
+      assert.doesNotMatch(String(res.stderr ?? ""), /GUARD-GATE-STRENGTH-SHELL/u, `pure read must not hit gate-strength shell: ${command}`);
+    }
+    for (const command of [
+      "cat architecture/boundary-policy.json",
+      "rg -n rules architecture/boundary-policy.json",
+      "grep -n rules architecture/boundary-policy.json",
+      "wc -l architecture/boundary-policy.json",
+      "stat architecture/boundary-policy.json",
+      "sha256sum architecture/boundary-policy.json",
+    ]) {
+      assert.equal(run(command).exitCode, 0, `pure read should pass: ${command}`);
+    }
+    for (const command of [
+      "sed -i s/rules/x/ architecture/boundary-policy.json",
+      "rm architecture/boundary-policy.json",
+      "mv architecture/boundary-policy.json scratch/x.json",
+      "cp scratch/x.json architecture/boundary-policy.json",
+      "echo {} > architecture/boundary-policy.json",
+      "cat scratch/x.json > architecture/boundary-policy.json",
+      "cat architecture/boundary-policy.json | tee scratch/x.json",
+      "git checkout -- architecture/boundary-policy.json",
+      "node -e 'require(\"fs\").writeFileSync(\"architecture/boundary-policy.json\",\"{}\")'",
+      "python3 -c 'open(\"architecture/boundary-policy.json\",\"w\")'",
+    ]) {
+      const res = run(command);
+      assert.equal(res.exitCode, 2, `mutation must stay refused: ${command}`);
+      assert.match(res.stderr, /GUARD-GATE-STRENGTH-SHELL|GUARD-INLINE-PROGRAM-OPAQUE|GUARD-READ-COMMAND-UNSUPPORTED/u, command);
+    }
+  } finally {
+    rmSync(path, { recursive: true, force: true });
+  }
+});
+
+test("C77-W1-GUARD: GF16-14 Part 2 null-device stdout/stderr redirects on reads are not mutation while real redirects and non-reads stay refused", () => {
+  const { project, outside } = aeFixture();
+  mkdirSync(join(project, "docs"), { recursive: true });
+  writeFileSync(join(project, "probe.txt"), "needle\n");
+  writeFileSync(join(project, "docs", "a.md"), "needle\n");
+  const outsideFile = qp4Fwd(join(outside, "docs", "note.md"));
+  const missingOutside = qp4Fwd(join(outside, "docs", "gone.md"));
+  try {
+    for (const command of [
+      "cat docs/a.md > /dev/null", "cat docs/a.md >/dev/null", "cat docs/a.md 2>/dev/null",
+      "cat docs/a.md > /dev/null 2>/dev/null", "rg -n needle probe.txt > /dev/null",
+      "rg -n needle probe.txt | head -n 5 > /dev/null", "git status --short > /dev/null",
+      "git log -n 5 > /dev/null", `cat ${outsideFile} > /dev/null`,
+    ]) {
+      assert.equal(isForbiddenCrossRepositoryMutation(command, project), false, `not cross-repo mutation: ${command}`);
+      assert.equal(isReadOnlyDiagnosticCommand(command, project), true, `admitted read: ${command}`);
+      const res = aeVerdict(bash(command), project);
+      assert.equal(res.exitCode, 0, `${command}\n${res.text}`);
+    }
+    const winNulParse = parseGuardCommand("cat docs/a.md > nul", project, { platform: "win32" });
+    assert.equal(winNulParse.parseStatus, "accepted");
+    assert.equal(winNulParse.redirects.length, 1);
+    assert.equal(winNulParse.redirects[0].target, "nul");
+    if (process.platform !== "win32") assert.equal(isReadOnlyDiagnosticCommand("cat docs/a.md > nul", project), false, "nul is a literal file on POSIX");
+    const outsideMissing = aeVerdict(bash(`cat ${missingOutside} > /dev/null`), project);
+    assert.equal(outsideMissing.exitCode, 2);
+    assert.match(outsideMissing.text, /GUARD-READ-SCOPE-OUTSIDE-ROOT/u);
+    assert.doesNotMatch(outsideMissing.text, /GUARD-CROSS-REPO-MUTATION|GUARD-REDIRECT-UNAPPROVED/u);
+    for (const command of [
+      "cat docs/a.md > out.txt", "cat docs/a.md > /tmp/elsewhere/out.txt", "cat docs/a.md 2> out.txt",
+      "cat docs/a.md >> /dev/null", "echo hi > /dev/null", "printf x > /dev/null", "rm docs/a.md > /dev/null",
+    ]) {
+      assert.equal(isReadOnlyDiagnosticCommand(command, project), false, `must not admit: ${command}`);
+      assert.equal(aeVerdict(bash(command), project).exitCode, 2, `must refuse: ${command}`);
+    }
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test("C77-W1-GUARD: GF16-14 Part 2 bounded tail -c and head -c (1..500) are admitted while out-of-range and bad targets stay refused", () => {
+  const { project, outside } = aeFixture();
+  writeFileSync(join(project, "probe.txt"), "needle\n");
+  const outsideFile = qp4Fwd(join(outside, "docs", "note.md"));
+  const missingOutside = qp4Fwd(join(outside, "docs", "gone.md"));
+  try {
+    for (const command of [
+      "head -c 1 probe.txt", "head -c 500 probe.txt", "tail -c 1 probe.txt", "tail -c 500 probe.txt",
+      `head -c 32 ${outsideFile}`, `tail -c 32 ${outsideFile}`, "head -c 64 probe.txt > /dev/null", "tail -c 32 probe.txt 2>/dev/null",
+    ]) {
+      assert.equal(isReadOnlyDiagnosticCommand(command, project), true, `admitted byte-slice read: ${command}`);
+      assert.equal(aeVerdict(bash(command), project).exitCode, 0, command);
+    }
+    for (const command of [
+      "head -c 0 probe.txt", "head -c 501 probe.txt", "tail -c 0 probe.txt", "tail -c 501 probe.txt",
+      "head -c 0500 probe.txt", "head -c -5 probe.txt", "tail -c +5 probe.txt", "head -c 4 /dev/urandom", `head -c 10 ${missingOutside}`,
+    ]) {
+      assert.equal(isReadOnlyDiagnosticCommand(command, project), false, `must refuse byte-slice read: ${command}`);
+      assert.equal(aeVerdict(bash(command), project).exitCode, 2, command);
+    }
+  } finally {
+    rmSync(project, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
+
+test("C77-W1-GUARD: GF16-10 compact first grammar refusals stay ~600-1200 B with code, element, repair and agent-obligations pointer", () => {
+  const path = root();
+  const commonDir = bootstrapCommonDirFixture();
+  markGovernedFixture(path);
+  writeFileSync(join(path, "pipeline.user.yaml"), "marker\n");
+  writeFileSync(join(path, "probe.txt"), "needle\n");
+  const readiness = { schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" };
+  try {
+    const cases = [
+      { tool_name: "Bash", tool_input: { command: "rg -n alpha probe.txt || echo no" }, code: "GUARD-PARSE-UNSUPPORTED", element: /Rejected element:/u },
+      { tool_name: "Bash", tool_input: { command: "rg -n lifecycle . | tee output.txt" }, code: "GUARD-OPERATOR-UNAPPROVED", element: /Rejected element: the operator "\|"/u },
+      { tool_name: "Bash", tool_input: { command: "echo hi > out.txt" }, code: "GUARD-REDIRECT-UNAPPROVED", element: /Rejected element: the redirect operator ">"/u },
+      { tool_name: "Bash", tool_input: { command: "head -c 700 probe.txt" }, code: "GUARD-READ-COMMAND-UNSUPPORTED", element: /GUARD-READ-COMMAND-UNSUPPORTED/u },
+      { tool_name: "PowerShell", tool_input: { command: "Remove-Item probe.txt" }, code: "GUARD-POWERSHELL-GRAMMAR", element: /GUARD-POWERSHELL-GRAMMAR/u },
+    ];
+    for (const entry of cases) {
+      const sessionId = `c77-compact-${entry.code}`;
+      const res = evaluateLifecycleReadyGuard(
+        { tool_name: entry.tool_name, tool_input: entry.tool_input, session_id: sessionId },
+        { projectDir: path, resolveGitCommonDirFn: () => commonDir, requireProjectOnboardingReadyFn: () => readiness },
+      );
+      assert.equal(res.exitCode, 2, entry.code);
+      const bytes = Buffer.byteLength(res.stderr, "utf8");
+      assert.ok(bytes <= 1200, `${entry.code} first refusal must be <= 1200 B, got ${bytes}:\n${res.stderr}`);
+      assert.match(res.stderr, new RegExp(entry.code, "u"));
+      assert.match(res.stderr, entry.element);
+      assert.match(res.stderr, /templates\/prompts\/agent-obligations\.md §1/u, `${entry.code} must point to agent-obligations.md §1`);
+      assert.doesNotMatch(res.stderr, /The complete admitted grammar, with bounds and exact spellings:/u, `${entry.code} must not dump full grammar`);
+      assert.doesNotMatch(res.stderr, /The complete admitted PowerShell forms, with exact spellings:/u, `${entry.code} must not dump full PowerShell table`);
+    }
+  } finally {
+    rmSync(path, { recursive: true, force: true });
+    rmSync(commonDir, { recursive: true, force: true });
+  }
+});
+
+test("C77-W1-GUARD: GF16-14 Part 3 GIT-03 multi -m hint and GF16-36 GUARD-READ-TARGET pipeline-state inspect hint", async () => {
+  const { evaluatePreToolUse } = await import("./guard-git.mjs");
+  const gitRoot = root();
+  markGovernedFixture(gitRoot);
+  writeFileSync(join(gitRoot, "pipeline.user.yaml"), "gates:\n  push_approval: signature\n");
+  try {
+    const multiM = await evaluatePreToolUse({
+      tool_name: "Bash",
+      tool_input: { command: 'git commit -m "feat: x" -m "Dispatch: c77-w1-guard (goldfish)" -m "AI-Assisted: true" -- a.md' },
+    }, { env: { CLAUDE_PROJECT_DIR: gitRoot }, cwd: gitRoot });
+    assert.equal(multiM.exitCode, 2);
+    assert.match(multiM.stderr, /GIT-03-DISPATCH-MISSING/u);
+    assert.match(
+      multiM.stderr,
+      /Hint: multiple -m flags insert blank lines that split trailers; pass --trailer "AI-Assisted: true" --trailer "Dispatch: \.\.\." or -F <file>\./u,
+    );
+    const singleM = await evaluatePreToolUse({
+      tool_name: "Bash",
+      tool_input: { command: 'git commit -m "feat: x" -- a.md' },
+    }, { env: { CLAUDE_PROJECT_DIR: gitRoot }, cwd: gitRoot });
+    assert.equal(singleM.exitCode, 2);
+    assert.match(singleM.stderr, /GIT-03-DISPATCH-MISSING/u);
+    assert.doesNotMatch(singleM.stderr, /Hint: multiple -m flags/u);
+  } finally {
+    rmSync(gitRoot, { recursive: true, force: true });
+  }
+
+  const stateRoot = qp4Fixture();
+  try {
+    const claudeStateRefusal = aeVerdict({ tool_name: "Read", tool_input: { file_path: join(stateRoot, ".claude", "pipeline-state.json") } }, stateRoot);
+    assert.equal(claudeStateRefusal.exitCode, 2);
+    assert.match(claudeStateRefusal.text, /GUARD-READ-TARGET/u);
+    assert.match(claudeStateRefusal.text, /pipeline-state\.mjs inspect/u);
+
+    const projectStateGlobRefusal = aeVerdict({ tool_name: "Glob", tool_input: { path: join(stateRoot, "project", "pipeline-state.json"), pattern: "*" } }, stateRoot);
+    assert.equal(projectStateGlobRefusal.exitCode, 2);
+    assert.match(projectStateGlobRefusal.text, /GUARD-READ-TARGET/u);
+    assert.match(projectStateGlobRefusal.text, /pipeline-state\.mjs inspect/u);
+
+    const unrelatedRefusal = aeVerdict({ tool_name: "Glob", tool_input: { path: stateRoot, pattern: "**/*" } }, stateRoot);
+    assert.equal(unrelatedRefusal.exitCode, 2);
+    assert.match(unrelatedRefusal.text, /GUARD-READ-TARGET/u);
+    assert.doesNotMatch(unrelatedRefusal.text, /pipeline-state\.mjs inspect/u);
+  } finally {
+    rmSync(stateRoot, { recursive: true, force: true });
   }
 });

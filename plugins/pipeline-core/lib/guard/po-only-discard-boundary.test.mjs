@@ -101,7 +101,8 @@ test('PODB008','closed unsupported and missing reads keep actual adapter metadat
   assert.equal(result.status,0,result.stderr);
   assert.doesNotMatch(result.stdout,/"deny"|GUARD-READ-TARGET-MISSING/u,`${runner} admits the existence probe`);
  }
- for(const runner of ['codex','antigravity'])for(const [command,code] of [['head -c 12 absent.txt','GUARD-READ-COMMAND-UNSUPPORTED']]){
+// QG-04 (ADR-0128 D7 / GF16-14 Part 2): bounded head -c (1..500) is now admitted, so use out-of-range head -c 700 for the unsupported-command boundary.
+ for(const runner of ['codex','antigravity'])for(const [command,code] of [['head -c 700 absent.txt','GUARD-READ-COMMAND-UNSUPPORTED']]){
   const input=runner==='antigravity'?{cwd:root,toolCall:{name:'run_command',args:{CommandLine:command,Cwd:root}}}:{cwd:root,session_id:'synthetic-read-fixture',tool_name:'Bash',tool_input:{command}};
   const result=launch(join(hooks,`${runner}-pretool-guard.mjs`),[],input);assert.equal(result.status,runner==='codex'?0:2,result.stderr);
   const output=JSON.parse(result.stdout);const reason=runner==='codex'?output.hookSpecificOutput.permissionDecisionReason:output.reason;

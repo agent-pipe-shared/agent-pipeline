@@ -12,7 +12,7 @@ import { exactReadyReceipt, verdict } from "./verdict.mjs";
 import * as constants from "./constants.mjs";
 import { PIPELINE_STATE_SCRIPT } from "./constants.mjs";
 import { resolveSanctionedScriptInvocation } from "./sanctioned-args-scripts.mjs";
-import { POWERSHELL_ADMITTED_SHAPES, POWERSHELL_GRAMMAR_EXAMPLES, READ_SCOPE_DENIAL_CODE, READ_TARGET_CODE } from "./grammar-denials.mjs";
+import { POWERSHELL_GRAMMAR_EXAMPLES, READ_SCOPE_DENIAL_CODE, READ_TARGET_CODE } from "./grammar-denials.mjs";
 import { blocked } from "./denial-route.mjs";
 import { isHalfMovedRepairArgv, isPhysicalIntakeScratchPath } from "./write-scope.mjs";
 import { ProjectOnboardingReadyError, requireProjectOnboardingReady } from "../project-onboarding-ready-gate.mjs";
@@ -154,15 +154,12 @@ function powerShellRefusal(sentence, shape, alternative = POWERSHELL_GRAMMAR_EXA
   const render = (text) => text.replaceAll("<plugin-root>", PLUGIN_ROOT);
   return `BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-POWERSHELL-GRAMMAR: ${sentence}\n`
     + `Working example: ${render(alternative)}\n`
-    + "The complete admitted PowerShell forms, with exact spellings:\n"
-    + POWERSHELL_ADMITTED_SHAPES.map((entry) => `- ${render(entry.spelling)}\n  e.g. ${render(entry.example)}\n`).join("")
+    + "Repair: send one literal PowerShell command (Get-Content, Get-ChildItem, Select-String, New-Item/Set-Content in scratch/, or read-only git/rg); full grammar: templates/prompts/agent-obligations.md §1.\n"
     + powerShellRetryEnvelope(render(retry));
 }
 
-// C72b G2 (C10 toil): the complete table of admitted PowerShell forms is printed on the FIRST grammar refusal of a scope (a dispatched agent, else the session, else the Antigravity
-// conversation: the same scope key and store as the Bash grammar listing); a later refusal keeps its sentence, its working example and its one typed retry action and points back
-// at the table. It is a token-cost trim only: a scope that cannot be resolved or stored prints the full table every time (fail open).
-const POWERSHELL_TABLE_HEADER = "The complete admitted PowerShell forms, with exact spellings:\n";
+// ADR-0128 D3 (GF16-10) + C72b G2: compact first refusal + shorter repeat pointer in one scope.
+const POWERSHELL_TABLE_HEADER = "Repair: send one literal PowerShell command";
 const RETRY_ENVELOPE_START = "{\"schema\":\"pipeline.guard-retry-actions.v1\"";
 
 function powerShellRepeatTrim(result, input, root, dependencies) {
@@ -173,7 +170,7 @@ function powerShellRepeatTrim(result, input, root, dependencies) {
   let first = true;
   try { first = isFirstDenialThisScope(input, root, "GUARD-POWERSHELL-GRAMMAR", dependencies ?? {}); } catch { first = true; }
   if (first) return result;
-  return verdict(2, `${result.stderr.slice(0, start)}The complete admitted PowerShell forms were already printed on an earlier grammar refusal in this context window; reuse one of them, for example the working example above.\n${result.stderr.slice(end)}`);
+  return verdict(2, `${result.stderr.slice(0, start)}Pointer was already printed on an earlier grammar refusal in this context window; see Working example above.\n${result.stderr.slice(end)}`);
 }
 
 // C75 E2 (GW-9, greenfield 070_15, Claude on Windows; PO tile "hard stop"). Claude Code offers only the PowerShell tool when it does not detect Git Bash; that lane admits read-only git and a few read-only

@@ -164,7 +164,9 @@ test("every PowerShell grammar refusal names the admitted alternative for the sh
     assert.match(result.stderr, /GUARD-POWERSHELL-GRAMMAR/u, command);
     assert.match(result.stderr, expected, `${command}\n${result.stderr}`);
     const printed = result.stderr.split("\n").map((line) => /^Working example: (.*)$/u.exec(line)?.[1] ?? /^\s+e\.g\. (.*)$/u.exec(line)?.[1]).filter(Boolean);
-    assert.ok(printed.length >= shapes.length + 1, `the refusal prints its working example and the whole table\n${result.stderr}`);
+    // QG-04 (ADR-0128 D3): compact PowerShell grammar refusal prints its working example and points to templates/prompts/agent-obligations.md §1 instead of dumping the full table.
+    assert.ok(printed.length >= 1, `the refusal prints its working example\n${result.stderr}`);
+    assert.match(result.stderr, /templates\/prompts\/agent-obligations\.md §1/u, `${command}: points to obligations §1`);
     for (const example of printed) assert.equal(ps(example).exitCode, 0, `the alternative printed for ${command} is admitted: ${example}`);
   }
 }));

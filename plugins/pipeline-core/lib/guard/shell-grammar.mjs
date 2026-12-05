@@ -8,9 +8,10 @@ import { isBoundedReadOnlyPipeline, isBoundedSingleRg, parseGuardCommand } from 
 import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, CLAUDE_BASH_SHELL_DIALECT_PLATFORM } from "./constants.mjs";
 import { isRealpathedWithinBoundary, pathInside, rawReadCandidatePath } from "./path-containment.mjs";
 import { areGitReadOperandsInsideRoot, isApprovedSingleCommandReadArg, isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isBoundedSystemDiagnosticPipeline, isNumberedFileReadArgs,isReadOnlyGitSubcommand, isReadOnlyGitVerbCommand, isSafeExactGrepArgs, isSystemDiagnosticName, isSystemDiagnosticPart, isSystemDiagnosticSource, passiveCandidate, simpleWords, splitTopLevelAndChain } from "./shell-grammar-core-1.mjs";
-import { STAT_METADATA_FORMATS, isChainEligibleSegment, isProjectRootOperand, isResourceHeadroomReadOnlyInvocation, isStatFormatBearingArg, simpleWordsAllowingTrailingStderrDevNullRedirect, splitTopLevelReadOnlyNewlineChain } from "./shell-grammar-core-2.mjs";
+import { STAT_METADATA_FORMATS, isChainEligibleSegment, isNullDeviceOutputRedirect, isProjectRootOperand, isResourceHeadroomReadOnlyInvocation, isStatFormatBearingArg, simpleWordsAllowingTrailingStderrDevNullRedirect, splitTopLevelReadOnlyNewlineChain } from "./shell-grammar-core-2.mjs";
 
 export { exactRoot, isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isReaderOnlyPipeline, isSafeExactPassiveFile, matchFlagSpec, passiveCandidate, simpleWords, splitTopLevelAndChain } from "./shell-grammar-core-1.mjs";
+export { isNullDeviceOutputRedirect } from "./shell-grammar-core-2.mjs";
 
 // Expose the policy-owned binding; shell decisions continue through the same policy function.
 export { PASSIVE_READ_CREDENTIAL_ROOTS };
@@ -301,7 +302,7 @@ function isStandaloneHeadTailReadArgs(args, root, extraRoots) {
   if (args.length === 0) return true; // Existing bare-command compatibility.
   let index = 0;
   let count;
-  if (args[0] === "-n") {
+  if (args[0] === "-n" || args[0] === "-c") {
     if (args.length < 2) return false;
     count = args[1];
     index = 2;
@@ -704,6 +705,20 @@ export function isReadOnlyDiagnosticCommand(command, root, extraRoots = []) {
   if (isBoundedGrepPipeline(parsed, root, pipelineRoots)) return true;
   if (isBoundedCatPipeline(parsed, root, pipelineRoots)) return true;
   if (isBoundedGitPipeline(parsed, root, pipelineRoots)) return true;
+  if (parsed.parseStatus === "accepted" && parsed.segments.length === 2 && parsed.operators[0]?.operator === "|"
+    && parsed.redirects.length >= 1 && parsed.redirects.length <= 2) {
+    const windows = parsed.dialect === "windows-readonly-pipeline";
+    if (parsed.redirects.every((redirect) => isNullDeviceOutputRedirect(redirect, windows))) {
+      const withoutNull = { ...parsed, redirects: [] };
+      const isBlobHash = parsed.segments[0]?.executable === "git"
+        && ["cat-file"].includes(parsed.segments[0]?.argv?.[0] === "--no-pager" ? parsed.segments[0]?.argv?.[1] : parsed.segments[0]?.argv?.[0])
+        && ["sha256sum", "shasum"].includes(parsed.segments[1]?.executable);
+      if (!isBlobHash && (isBoundedReadOnlyPipeline(withoutNull, root, pipelineRoots)
+        || isBoundedGrepPipeline(withoutNull, root, pipelineRoots)
+        || isBoundedCatPipeline(withoutNull, root, pipelineRoots)
+        || isBoundedGitPipeline(withoutNull, root, pipelineRoots))) return true;
+    }
+  }
   if (isBoundedReadOnlyNewlineChain(command, root, extraRoots)) return true;
   if (isBoundedReadOnlyAndChain(command, root, extraRoots)) return true;
   if (isReadOnlyDiagnosticCommandWithTrailingStderrRedirect(command, root, extraRoots)) return true;
@@ -712,8 +727,11 @@ export function isReadOnlyDiagnosticCommand(command, root, extraRoots = []) {
 
 export function isRejectedReadFamilyCommand(command, root) {
   const parsed = parseGuardCommand(command, root, { platform: CLAUDE_BASH_SHELL_DIALECT_PLATFORM });
+  const windows = parsed.dialect === "windows-direct";
+  const redirectsAllowed = parsed.redirects.length === 0
+    || (parsed.redirects.length <= 2 && parsed.redirects.every((redirect) => isNullDeviceOutputRedirect(redirect, windows)));
   if (parsed.parseStatus !== "accepted" || parsed.segments.length !== 1
-    || parsed.operators.length !== 0 || parsed.redirects.length !== 0) return false;
+    || parsed.operators.length !== 0 || !redirectsAllowed) return false;
   const { executable, argv } = parsed.segments[0];
   const name = basename(executable).toLowerCase();
   if (["cat", "rg", "grep", "head", "tail", "wc", "stat", "file", "ls", "nl"].includes(name)
