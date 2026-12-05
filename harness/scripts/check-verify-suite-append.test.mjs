@@ -808,8 +808,34 @@ test("the recorded invariant rewrites are bound to their real commits and row na
   assert.deepEqual(recovery.invariantRewrites?.map((item) => [item.commit, item.name]), [
     ["ba1ee7a33ced60a1d48772e595615a04af0c9340", "module-slice-proposal-tests"],
     ["c763894ca59de9f4841b3358982f45e30b29a9f7", "verdict-receipt-tests"],
+    ["80cc5ca3412553d40d9187e8cdd09bbff0c171e8", "verdict-receipt-tests"],
   ]);
   assert.ok(recovery.invariantRewrites.every((item) => item.signed === false));
   const result = checkVerifySuiteAppend({ rootDir: root });
   assert.equal(result.ok, true, JSON.stringify(result));
+});
+
+// C76 FV-C: the PO squashed the 170 unpushed C75 commits into one commit. The one registry change that is not an insertion
+// in that commit (a clause inserted in the middle of the verdict-receipt-tests invariant, next to two inserted rows) is
+// recorded as ONE invariant rewrite bound to the squash commit, its single parent and both registry digests.
+const SQUASH = "80cc5ca3412553d40d9187e8cdd09bbff0c171e8";
+const SQUASH_PARENT = "00624914c8ea2e3fca69adc37694f661584a1835";
+
+test("the C75 squash commit is one recorded invariant rewrite of verdict-receipt-tests, bound to its parent and both registry bytes (C76 FV-C)", () => {
+  const root = fileURLToPath(new URL("../..", import.meta.url));
+  const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", maxBuffer: 1 << 26 });
+  const recovery = JSON.parse(git("show", "HEAD:harness/verify-suite-history-recovery.json"));
+  const entry = recovery.invariantRewrites.find((item) => item.commit === SQUASH);
+  assert.ok(entry, "the squash commit has a recorded invariant rewrite");
+  assert.equal(entry.parent, SQUASH_PARENT);
+  assert.equal(entry.name, "verdict-receipt-tests");
+  assert.equal(entry.signed, false);
+  assert.equal(git("rev-list", "--parents", "-n", "1", SQUASH).trim(), `${SQUASH} ${SQUASH_PARENT}`);
+  const beforeBytes = git("show", `${SQUASH_PARENT}:harness/verify-suites.json`);
+  const afterBytes = git("show", `${SQUASH}:harness/verify-suites.json`);
+  const verdict = check.evaluateInvariantRewrite({ entry, commit: SQUASH, parent: SQUASH_PARENT, beforeBytes, afterBytes });
+  assert.equal(verdict.code, "VSA-INVREWRITE-VERIFIED", JSON.stringify(verdict));
+  // Exactly this transition: other bytes or another commit do not satisfy the entry.
+  assert.equal(check.evaluateInvariantRewrite({ entry, commit: SQUASH, parent: SQUASH_PARENT, beforeBytes, afterBytes: beforeBytes }).code, "VSA-INVREWRITE-AUTHORIZATION");
+  assert.equal(check.evaluateInvariantRewrite({ entry, commit: SQUASH_PARENT, parent: SQUASH_PARENT, beforeBytes, afterBytes }).code, "VSA-INVREWRITE-AUTHORIZATION");
 });

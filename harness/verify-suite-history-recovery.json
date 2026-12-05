@@ -124,6 +124,19 @@
       "owner": "Elephant",
       "signed": false,
       "reason": "Historical, unsigned exception recorded by the Elephant (the narrow exception form of the PO decision of 2026-11-28, applied to a second rewrite that the C72 Full Verify found): this one commit, c763894ca, replaced the pinned invariant text of the existing verdict-receipt-tests registry row in place. Narrow and not extendable by pattern: bound to this commit, its parent and their registry bytes, and the witness re-derives from bytes that every prior row survives in order and that exactly this one row differs, only in its invariantPinned text."
+    },
+    {
+      "schema": "pipeline.verify-suite-invariant-rewrite-entry.v1",
+      "commit": "80cc5ca3412553d40d9187e8cdd09bbff0c171e8",
+      "parent": "00624914c8ea2e3fca69adc37694f661584a1835",
+      "preimageSha256": "e1bbb96f0e8ff86707f5d2357b508f9cb98501d51a803fcb08518d7a7310332d",
+      "postimageSha256": "86fe129737f96d902ddac553cd88d0317fc699a937ba68a46f8f1e2445bd49d9",
+      "name": "verdict-receipt-tests",
+      "oldInvariantSha256": "edbb4e019abfea005aec0bfa782ef008b721eb28ce4de5d14107c581b5f5a0c3",
+      "newInvariantSha256": "36801f5e0f7447e0e1c582ebafbe89b11a61aa7523671813a9858cb2e7e5a325",
+      "owner": "Elephant",
+      "signed": false,
+      "reason": "Historical, unsigned exception recorded by the Elephant (the narrow exception form of the PO decision of 2026-11-28, applied to the PO's squash of the unpushed C75 range into one commit): this one commit, 80cc5ca34, inserted a clause in the middle of the pinned invariant of the existing verdict-receipt-tests registry row and inserted two rows; the in-place changes of the squashed commits no longer lie on the first-parent history. Narrow and not extendable by pattern: bound to this commit, its single parent and their registry bytes, and the witness re-derives from bytes that every prior row survives in order and that exactly this one row differs, only in its invariantPinned text."
     }
   ]
 }
