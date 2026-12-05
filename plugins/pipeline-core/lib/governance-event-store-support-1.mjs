@@ -14,6 +14,7 @@ import { GOVERNANCE_ACTION_EVENT_SCHEMA, validateGovernanceActionEvent } from ".
 import { EVENT_CLASSES, representedEventClasses, validateAgentDecisionEvent } from "./agent-decision-journal.mjs";
 import { assessWindowsPrivatePath, hardenWindowsPrivateDirectory } from "./windows-private-state.mjs";
 import { ensureAgentPipelineRoot, ensureHardenedPrivateDirectory } from "./hardened-private-directory.mjs";
+import { relativeUnderRoot } from "./path-spelling.mjs";
 
 const REGISTRY_SCHEMA = "pipeline.governance-stream-registry.v1";
 
@@ -190,10 +191,45 @@ export async function assertPhysicalRoot(repositoryRoot) {
   return { root, fingerprint, acceptedFingerprints: new Set([fingerprint, ...legacyAliases]) };
 }
 
-function assertAbsoluteOutsideRepository(repositoryRoot, storeRoot) {
+/**
+ * Is `target` the root `root` or below it? Both are judged in their native form: win32 folds case and accepts either
+ * separator (`path.win32.relative` does both), and a spelling on another drive is outside. `relativeUnderRoot` adds the
+ * darwin measured case-insensitive volume rule. Pure: no file system access (C76 CI-G8; `platform` is a test seam).
+ */
+export function isPathInsideRoot(root, target, platform = process.platform) {
+  const api = platform === "win32" ? path.win32 : path.posix;
+  const relation = api.relative(root, target);
+  if (relation === "" || (relation !== ".." && !relation.startsWith(`..${api.sep}`) && !api.isAbsolute(relation))) return true;
+  return relativeUnderRoot(target, root, { platform }) !== null;
+}
+
+/**
+ * The physical (`realpath`, which resolves symbolic links, 8.3 short names and the stored case) form of the nearest
+ * existing ancestor of `target`, followed by the segments that do not exist yet. A dangling link stops at its parent, which
+ * is harmless here: `assertRestrictedRoot` refuses every symbolic link in the path before it creates anything.
+ */
+async function canonicalFuturePath(target) {
+  const missing = [];
+  let current = target;
+  for (;;) {
+    try {
+      return path.join(await realpath(current), ...missing);
+    } catch (error) {
+      if (error?.code !== "ENOENT" && error?.code !== "ENOTDIR") throw error;
+      const parent = path.dirname(current);
+      if (parent === current) throw error;
+      missing.unshift(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+async function assertAbsoluteOutsideRepository(repositoryRoot, storeRoot) {
   if (typeof storeRoot !== "string" || !path.isAbsolute(storeRoot)) fail("GES-RESTRICTED-ROOT", "Restricted storage must use an absolute machine-local path.");
   const target = path.resolve(storeRoot);
-  if (target === repositoryRoot || target.startsWith(`${repositoryRoot}${path.sep}`)) fail("GES-RESTRICTED-IN-REPOSITORY", "Restricted storage must be outside the repository and Git history.");
+  // Canonical forms on both sides: a case-different or 8.3 spelling on win32, or a link into the repository, names the repository too.
+  // The typed (lexical) spelling is judged too, so the refusal is never narrower than it was.
+  if (isPathInsideRoot(path.resolve(repositoryRoot), target) || isPathInsideRoot(await canonicalFuturePath(repositoryRoot), await canonicalFuturePath(target))) fail("GES-RESTRICTED-IN-REPOSITORY", "Restricted storage must be outside the repository and Git history.");
   return target;
 }
 
@@ -220,7 +256,10 @@ export async function assertNoSymlinkAncestry(target) {
  * pattern, so this win32-only branch is unit-testable on any host.
  */
 export async function assertRestrictedRoot(repositoryRoot, storeRoot, { create = false } = {}, io = {}) {
-  const target = assertAbsoluteOutsideRepository(repositoryRoot, storeRoot);
+  const target = await assertAbsoluteOutsideRepository(repositoryRoot, storeRoot);
+  // Refuse first, create after: a symbolic link anywhere in the path is refused BEFORE `mkdir` could create the directory
+  // through it (a link into the repository used to leave a directory inside the repository before the refusal).
+  await assertNoSymlinkAncestry(target);
   let created = false;
   if (create) {
     const made = await mkdir(target, { recursive: true, mode: 0o700 });
