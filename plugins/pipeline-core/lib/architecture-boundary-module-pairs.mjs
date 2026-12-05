@@ -15,7 +15,7 @@ export const BOUNDARY_POLICY_SCHEMA = "pipeline.architecture-boundary-policy.v1"
 export const BOUNDARY_POLICY_PATH = "architecture/boundary-policy.json";
 export const DEFAULT_LINE_BOUND = 1000;
 export const MODULE_PAIR_ORIGIN = "design-approval";
-const POLICY_KEYS = new Set(["schema", "lineBound", "excludedPaths", "exceptions", "modulePairs"]);
+const POLICY_KEYS = new Set(["schema", "lineBound", "excludedPaths", "exceptions", "modulePairs", "compositionRoots"]);
 const EXCEPTION_KEYS = Object.freeze({
   "unowned-path": ["rule", "path", "reason"],
   "ambiguous-ownership": ["rule", "path", "reason"],
@@ -69,8 +69,17 @@ export function readBoundaryPolicy(rootDir) {
       if (!shaped) errors.push(`${BOUNDARY_POLICY_PATH}: modulePairs[${index}] must be {from, to, origin: "${MODULE_PAIR_ORIGIN}", designDigest} (from and to non-empty, designDigest a sha256 hex digest)`);
     });
   }
+  const compositionRoots = value.compositionRoots ?? [];
+  if (!Array.isArray(compositionRoots)) errors.push(`${BOUNDARY_POLICY_PATH}: compositionRoots must be a list`);
+  else {
+    compositionRoots.forEach((entry, index) => {
+      const shaped = (exactKeys(entry, ["pattern", "reason"]) || (exactKeys(entry, ["pattern", "reason", "adr"]) && nonEmpty(entry.adr)))
+        && nonEmpty(entry.pattern) && nonEmpty(entry.reason);
+      if (!shaped) errors.push(`${BOUNDARY_POLICY_PATH}: compositionRoots[${index}] must be {pattern, reason, adr?} (non-empty)`);
+    });
+  }
   if (errors.length) return { ok: false, errors };
-  return { ok: true, policy: { lineBound, excludedPaths, exceptions, ...(modulePairs.length ? { modulePairs } : {}), source: BOUNDARY_POLICY_PATH } };
+  return { ok: true, policy: { lineBound, excludedPaths, exceptions, ...(modulePairs.length ? { modulePairs } : {}), ...(compositionRoots.length ? { compositionRoots } : {}), source: BOUNDARY_POLICY_PATH } };
 }
 
 /** The digest an approval-time entry is bound to: the sha256 of the parsed design block exactly as the materialization receipt records it (`designSha256`). */

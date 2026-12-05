@@ -153,6 +153,7 @@ function testOwners(file, modules, mirrored) {
  */
 function observe(root, modules, policy, listed, readFile, extensions, keepUnowned = new Set(), modulePairs = new Set()) {
   const excluded = (file) => isGeneratedArtifact(file) || policy.excludedPaths.some((entry) => pathMatchesPattern(file, entry.pattern));
+  const isCompositionRoot = (file) => (policy.compositionRoots ?? []).some((entry) => pathMatchesPattern(file, entry.pattern));
   const sources = listed.filter((file) => extensions.has(path.extname(file)) && !excluded(file)).sort();
   const violations = [];
   const usage = new Map(); // module id -> { files, lines } of its source files
@@ -213,6 +214,7 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
       if (allowed.includes(targetOwners[0].id)) { reaches.push({ file, module: caller.id, target, targetModule: targetOwners[0].id }); continue; }
       if (modulePairs.has(modulePairKey(caller.id, targetOwners[0].id))) continue; // C72 W3-P2 (B7): a module pair of the active approved design
       if (isTestOrSupportFile(file)) continue; // C33-O1: a test's import of another module is an edge of the graph (recorded above), not a dependency finding
+      if (isCompositionRoot(file)) continue; // GF16-2 (ADR-0128 D4): composition roots declared in accepted ADRs may compose cross-module imports
       violations.push({ file, module: caller.id, rule: "forbidden-dependency", target,
         detail: `module ${caller.id} imports ${target} of module ${targetOwners[0].id}, which is not in its allowedDependencies [${allowed.join(", ")}]` });
     }
@@ -233,7 +235,7 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
       if (targetOwners.length !== 1 || targetOwners[0].id === caller.id) continue;
       if (!edges.has(caller.id)) edges.set(caller.id, new Set());
       edges.get(caller.id).add(targetOwners[0].id);
-      if (allowed.includes(targetOwners[0].id) || modulePairs.has(modulePairKey(caller.id, targetOwners[0].id))) continue;
+      if (allowed.includes(targetOwners[0].id) || modulePairs.has(modulePairKey(caller.id, targetOwners[0].id)) || isCompositionRoot(file)) continue;
       violations.push({ file, module: caller.id, rule: "forbidden-dependency", target,
         detail: `module ${caller.id} loads the script ${target} of module ${targetOwners[0].id} from ${file}, which is not in its allowedDependencies [${allowed.join(", ")}]` });
     }

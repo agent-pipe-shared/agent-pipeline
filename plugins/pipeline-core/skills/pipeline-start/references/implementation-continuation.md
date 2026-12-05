@@ -28,6 +28,13 @@ parallel subagents (Claude `Agent`, Codex `spawn_agent`, Antigravity
 disjoint modular slices also keep split Critic reviews faster and within
 context budgets.
 
+Vertical-Slice-Gate (`DBG-VERTICAL-SLICE-FIRST`, aligned identically across all
+runners — Claude, Codex, Antigravity): this is a technical first-slice
+sequencing rule requiring the first thin vertical slice (foundation + early
+shell with an executable acceptance check) to land before parallel module
+fan-out. It is not a separate human PO approval gate unless the project's Spec
+explicitly declares one, and creates no extra signature or confirmation detour.
+
 Before sealing a model-bearing native dispatch packet, run the installed
 `scripts/model-role-dispatch-select.mjs --repo-root <absolute-repo> --runner <current-runner> --task-route <registered-route>`.
 For Antigravity append

@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: SUL-1.0
 // Guard module "pipeline-state-c34-16" (layer 15), split out of pipeline-state.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { attachRunbookLink } from "../lib/runbook-link.mjs";
 import { readOpenDecisionsForPo } from "../lib/signed-proof-wait.mjs";
 import { fileURLToPath } from "node:url";
+import { inspectArchitectureEntryReadiness } from "../lib/architecture-entry-readiness.mjs";
+import { isStage0CommitExemptPath, isStage0WriterOutputPath } from "../lib/stage0-commit-footprint.mjs";
+import { writerCommitSteps } from "../lib/writer-commit-capability.mjs";
 import { withPrivateCriticalApprovals } from "../lib/critical-action-authorization.mjs";
 import { projectContinuityAuthorityDrift } from "../lib/continuity-authority-drift.mjs";
 import { coverOnboardingOutput } from "../lib/onboarding-consent-scope.mjs";
@@ -16,17 +21,17 @@ import { collectRigorJournalEntry, rigorVerifyRows, closeArchitectureFitnessDisp
 import { inspectPublicHandoverDuty, applyOrphanSessionCleanupBindingRelease, finishOrphanSessionCleanupBindingRelease, nextActionSection, planOrphanSessionCleanupBindingRelease } from "../lib/onboarding-continuity.mjs";
 import { inspectSessionClosure } from "../lib/worktree-lifecycle.mjs";
 import { criticalActionSubjectSha256 } from "../lib/critical-action-approval-request.mjs";
-import { criticalProofWaiverFor } from "../lib/critical-human-proof-policy.mjs";
+import { criticalProofWaiverFor, readHumanApprovalMode } from "../lib/critical-human-proof-policy.mjs";
 import { chatAttributionRecord } from "../lib/chat-gate-ceremony.mjs";
 import { lifecycleDigest as closeCoordinatorDigest, readCloseCoordinator } from "./publication-close-journal.mjs";
 import { physicalAuditPath, validateFeatureCloseAuditReceipt } from "../lib/feature-close-audit-receipt.mjs";
 import { readCriticVerifyLifecycle } from "../lib/critic-verify-lifecycle.mjs";
 import { assertPrivateRegularFile } from "../lib/private-boundary.mjs";
 import { reopenDesignNextActionText } from "../lib/authority-restore.mjs";
-import { SCHEMA_ID, isBlank, parseExactFlags, statePath } from "../lib/pipeline-state-core.mjs";
+import { SCHEMA_ID, isBlank, parseExactFlags, readState, statePath } from "../lib/pipeline-state-core.mjs";
 import { physicalRebindFile, sha256Bytes } from "../lib/pipeline-state-accepted-contract-core.mjs";
 import { designWorkflowGitCandidate } from "../lib/pipeline-state-plan-approval-core.mjs";
-import { ARCHITECTURE_IMPACT_VALUES, INSPECT_SCHEMA, PIPELINE_STATE_COMMANDS, defaultGitCommonDir, psFacadeOps } from "./pipeline-state-c34-1.mjs";
+import { ARCHITECTURE_IMPACT_VALUES, INSPECT_SCHEMA, PIPELINE_STATE_COMMANDS, PUSH_THREAT_MODEL_DEFAULT_PATH, defaultGitCommonDir, psFacadeOps } from "./pipeline-state-c34-1.mjs";
 import { buildRequestedGovernanceGateAction, evaluateOptInDecisionReference, publishRequestedGovernanceGateAction, readContinuityRequest, stateWriteSucceeded, validateContinuityCloseRequest } from "./pipeline-state-c34-2.mjs";
 import { authorizeCriticalLineMessage, criticalHumanProofPolicy } from "./pipeline-state-c34-3.mjs";
 import { verifyCriticalHumanProof } from "./pipeline-state-c34-4.mjs";
@@ -737,7 +742,55 @@ export function handleStateVerb_33(sCtx) {
       const inspectPath = payload.phase === "implementation" || payload.status === "approved" ? "implement"
         : payload.status === "draft" || payload.status === "awaiting-approval" ? "plan" : "start";
       const inspectRefused = lifecycle.ok === false || payload.nextAction?.kind === "repair-required";
-      console.log(JSON.stringify(attachRunbookLink(payload, { pathId: inspectPath, step: "inspect", refused: inspectRefused, rootDir: dir })));
+      const fullPayload = attachRunbookLink(payload, { pathId: inspectPath, step: "inspect", refused: inspectRefused, rootDir: dir });
+      const fullJson = JSON.stringify(fullPayload);
+      const fullOutput = rest.includes("--full-output");
+      if (fullOutput || Buffer.byteLength(fullJson, "utf8") <= 16384) {
+        console.log(fullJson);
+        return 0;
+      }
+      let detailsPath = null;
+      try {
+        const scratchDir = join(dir, "scratch");
+        if (existsSync(scratchDir) && lstatSync(scratchDir).isSymbolicLink()) throw new Error("symlink-scratch");
+        mkdirSync(scratchDir, { recursive: true });
+        const rel = "scratch/pipeline-state-inspect-details.json";
+        const abs = join(dir, rel);
+        if (existsSync(abs) && lstatSync(abs).isSymbolicLink()) throw new Error("symlink-details");
+        writeFileSync(abs, `${JSON.stringify(fullPayload, null, 2)}\n`, "utf8");
+        detailsPath = rel;
+      } catch { detailsPath = null; }
+      let approvalMode = null;
+      try { approvalMode = readHumanApprovalMode(dir, { legacyKind: "plan" })?.mode ?? null; } catch { approvalMode = null; }
+      const blockers = [...new Set([...(lifecycle.ok === false && lifecycle.code ? [lifecycle.code] : []),
+        ...(payload.nextAction?.kind === "repair-required" && payload.nextAction?.code ? [payload.nextAction.code] : [])])];
+      const warnings = [...(publicHandoverDuty.status !== "current" ? ["public-handover-stale"] : []),
+        ...(queueHeadLagging ? ["queue-head-lagging"] : [])];
+      const compact = {
+        schema: INSPECT_SCHEMA,
+        compact: true,
+        activeFeature: fullPayload.activeFeature,
+        phase: fullPayload.phase,
+        planApproved: fullPayload.planApproved,
+        profile: base.planSubmission?.profile ?? base.planApproval?.profile ?? null,
+        approvalMode,
+        pendingSignatures: fullPayload.pendingSignatures,
+        nextAction: fullPayload.nextAction,
+        blockers,
+        warnings,
+        detailsPath,
+      };
+      if (Buffer.byteLength(JSON.stringify(compact), "utf8") > 4096 && compact.activeFeature && typeof compact.activeFeature.planPath === "string" && compact.activeFeature.planPath.length > 200) {
+        compact.activeFeature = { ...compact.activeFeature, planPath: `${compact.activeFeature.planPath.slice(0, 197)}...` };
+      }
+      if (Buffer.byteLength(JSON.stringify(compact), "utf8") > 4096 && Array.isArray(compact.pendingSignatures) && compact.pendingSignatures.length > 0) {
+        compact.pendingSignatures = { count: compact.pendingSignatures.length, seeDetailsPath: detailsPath };
+      }
+      if (Buffer.byteLength(JSON.stringify(compact), "utf8") > 4096 && compact.nextAction && typeof compact.nextAction === "object") {
+        const { kind, invocation, executionBoundary, executable, argv, mutation, requiresConfirmation } = compact.nextAction;
+        compact.nextAction = { kind: kind ?? null, ...(invocation ? { invocation } : {}), ...(executionBoundary ? { executionBoundary } : {}), ...(executable ? { executable } : {}), ...(argv ? { argv } : {}), ...(mutation !== undefined ? { mutation } : {}), ...(requiresConfirmation !== undefined ? { requiresConfirmation } : {}), truncated: true, seeDetailsPath: detailsPath };
+      }
+      console.log(JSON.stringify(compact));
       return 0;
     }
 
@@ -828,5 +881,74 @@ export function handleStateVerb_38(sCtx) {
   if (printed === undefined) { for (const line of err) console.error(line); return 2; }
   for (const line of err.filter((entry) => !/refused \(CRITICAL-PROOF-FLAGS-PROOF-REQUIRED\)/u.test(entry))) console.error(line);
   console.log(JSON.stringify({ ...printed, readOnly: true, mutation: false, verb: "render-signing-request" }));
+  return 0;
+}
+
+/** GF16-11 PART A: one-shot transition from approved design to implementation with a single clean stage-0 commit step. */
+export function handleStateVerb_39(sCtx) {
+  const { deps, dir, rest, existing, base } = sCtx;
+  const parsed = rest.length === 0 ? { ok: true, value: {} } : parseExactFlags(rest, new Set(["verify-command"]));
+  if (!parsed.ok) {
+    console.error(`Error: enter-implementation refused (${parsed.error ?? "invalid flags"}); admits optional --verify-command <command>.`);
+    return 2;
+  }
+  if (existing.status !== "ok" || !base.activeFeature?.id) {
+    console.error("Error: enter-implementation refused (ENTER-IMPLEMENTATION-NO-FEATURE); no active feature.");
+    return 2;
+  }
+  const lifecycle = inspectPlanLifecycle(dir, base);
+  const initialPhase = base.activeFeature.phase ?? null;
+  if (initialPhase !== "implementation" && (lifecycle.ok === false || lifecycle.status !== "approved")) {
+    console.error(`Error: enter-implementation refused (ENTER-IMPLEMENTATION-NOT-APPROVED); lifecycle status is ${lifecycle.status ?? "unknown"}.`);
+    return 2;
+  }
+  const runStep = (stepArgs) => {
+    const out = [];
+    const origLog = console.log;
+    console.log = (...args) => out.push(args.join(" "));
+    try { return psFacadeOps.run(stepArgs, deps); }
+    finally { console.log = origLog; }
+  };
+  const steps = [];
+  const readiness = (deps.architectureEntryReadiness ?? ((root, planPath, options) => inspectArchitectureEntryReadiness(root, planPath, options)))(dir, base.activeFeature.planPath, { designDeps: deps });
+  if (initialPhase !== "implementation" && readiness?.status === "materialization-required") {
+    const rc = runStep(["materialize-architecture"]);
+    if (rc !== 0) return rc;
+    steps.push({ step: "materialize-architecture", status: "done" });
+  } else {
+    steps.push({ step: "materialize-architecture", status: "skipped", reason: readiness?.status ?? "ready" });
+  }
+  const postMat = readState(dir);
+  const curPhase = postMat.status === "ok" ? (postMat.state?.activeFeature?.phase ?? null) : initialPhase;
+  if (curPhase !== "implementation") {
+    const spArgs = ["set-phase", "--phase", "implementation", ...(parsed.value["verify-command"] ? ["--verify-command", parsed.value["verify-command"]] : [])];
+    const rc = runStep(spArgs);
+    if (rc !== 0) return rc;
+    steps.push({ step: "set-phase", status: "done" });
+  } else {
+    steps.push({ step: "set-phase", status: "skipped", reason: "already-implementation" });
+  }
+  if (!existsSync(join(dir, PUSH_THREAT_MODEL_DEFAULT_PATH))) {
+    const rc = runStep(["materialize-push-threat-model"]);
+    if (rc !== 0) return rc;
+    steps.push({ step: "materialize-push-threat-model", status: "done" });
+  } else {
+    steps.push({ step: "materialize-push-threat-model", status: "skipped", reason: "already-present" });
+  }
+  let nextCommit = null;
+  const gitStat = spawnSync("git", ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024 });
+  if (gitStat.status === 0 && typeof gitStat.stdout === "string") {
+    const dirty = [...new Set(gitStat.stdout.split("\0").filter(Boolean).map((entry) => entry.slice(3)))]
+      .filter((p) => p && !p.startsWith("scratch/") && !p.endsWith(".lock")).sort();
+    const stage0Paths = dirty.filter((p) => isStage0CommitExemptPath(p) || isStage0WriterOutputPath(p));
+    const otherPaths = dirty.filter((p) => !isStage0CommitExemptPath(p) && !isStage0WriterOutputPath(p));
+    if (stage0Paths.length > 0) {
+      const msg = "chore(pipeline): enter implementation";
+      nextCommit = { paths: stage0Paths, message: msg, dispatch: "stage-0 (elephant)", steps: writerCommitSteps(stage0Paths, msg, "stage-0 (elephant)"), ...(otherPaths.length > 0 ? { otherPaths } : {}) };
+    } else if (otherPaths.length > 0) {
+      nextCommit = { paths: [], steps: [], otherPaths };
+    }
+  }
+  console.log(JSON.stringify({ schema: "pipeline.enter-implementation.v1", featureId: base.activeFeature.id, phase: "implementation", steps, nextCommit }));
   return 0;
 }

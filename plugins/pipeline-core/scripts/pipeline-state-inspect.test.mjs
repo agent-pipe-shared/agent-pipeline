@@ -819,3 +819,91 @@ test('inspect retains awaiting approval only for actual unchanged PRD and Spec b
   assert.equal(payload.lifecycle.code, 'PLAN-LIFECYCLE-CURRENT'); assert.equal(payload.status, 'awaiting-approval');
   assert.equal(payload.planApproved, false); assert.deepEqual(readFileSync(statePathValue), before);
 });
+
+test('GF16-11 PART A: enter-implementation admission, draft refusal, orchestration, nextCommit receipt, and idempotency', async () => {
+  const { isSanctionedLifecycleCommand } = await import('../lib/guard/command-catalogue.mjs');
+  const { existsSync } = await import('node:fs');
+  const draftRoot = freshRoot('enter-impl-draft');
+  gitInitRoot(draftRoot);
+  assert.equal(run(['set-feature', '--id', 'widget', '--plan-path', 'specs/widget/prd.md'], { dir: draftRoot, now: () => NOW }), 0);
+  assert.equal(isSanctionedLifecycleCommand(`node '${PIPELINE_STATE_SCRIPT_PATH}' enter-implementation`, draftRoot), true);
+  assert.equal(isSanctionedLifecycleCommand(`node '${PIPELINE_STATE_SCRIPT_PATH}' enter-implementation --verify-command 'node --test'`, draftRoot), true);
+  assert.equal(isSanctionedLifecycleCommand(`node '${PIPELINE_STATE_SCRIPT_PATH}' enter-implementation --bogus`, draftRoot), false);
+  const refused = invoke(draftRoot, ['enter-implementation']);
+  assert.notEqual(refused.status, 0, 'enter-implementation must refuse before plan approval');
+  assert.equal(JSON.parse(readFileSync(resolveStatePath(draftRoot), 'utf8')).activeFeature.phase, 'design');
+
+  const root = approvedFixture('enter-impl-ok', 'node --test');
+  gitInitRoot(root);
+  setLocalGitUserName(root, 'Test');
+  spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: root });
+  spawnSync('git', ['add', '-A'], { cwd: root });
+  spawnSync('git', ['commit', '-qm', 'init'], { cwd: root });
+  let archPhase = 'materialization-required';
+  let materializedCalls = 0;
+  const origConsoleLog = console.log;
+  const readiness = () => ({ status: archPhase });
+  // Step 1-4 orchestration: when ready, transitions phase -> implementation, creates push-threat-model, and emits single nextCommit receipt
+  archPhase = 'ready';
+  const res = invoke(root, ['enter-implementation'], { architectureEntryReadiness: readiness });
+  console.log = origConsoleLog;
+  assert.equal(res.status, 0, `${res.err}\n${res.out}`);
+  const receipt = JSON.parse(res.out.trim().split('\n').pop());
+  assert.equal(receipt.schema, 'pipeline.enter-implementation.v1');
+  assert.equal(receipt.phase, 'implementation');
+  assert.equal(JSON.parse(readFileSync(resolveStatePath(root), 'utf8')).activeFeature.phase, 'implementation');
+  assert.equal(existsSync(join(root, 'project/push-threat-model.md')), true);
+  assert.ok(receipt.nextCommit && Array.isArray(receipt.nextCommit.steps) && receipt.nextCommit.steps.length > 0, JSON.stringify(receipt));
+  assert.equal(receipt.nextCommit.steps.some((s) => s.includes('commit-pipeline-owned.mjs')), false, 'must avoid CPO-FOREIGN-CHANGES on docs/state.md');
+  assert.ok(receipt.nextCommit.paths.includes('project/push-threat-model.md') && receipt.nextCommit.paths.includes('project/pipeline-state.json'));
+
+  const rerun = invoke(root, ['enter-implementation'], { architectureEntryReadiness: readiness });
+  assert.equal(rerun.status, 0, rerun.err);
+  const rerunReceipt = JSON.parse(rerun.out.trim().split('\n').pop());
+  assert.equal(rerunReceipt.phase, 'implementation');
+  assert.equal(materializedCalls, 0);
+});
+
+test('GF16-11 PART B: inspect compacts stdout > 16384 bytes to scratch/pipeline-state-inspect-details.json and supports --full-output', async () => {
+  const { isSanctionedLifecycleCommand } = await import('../lib/guard/command-catalogue.mjs');
+  const root = approvedFixture('inspect-compact', 'node --test');
+  assert.equal(isSanctionedLifecycleCommand(`node '${PIPELINE_STATE_SCRIPT_PATH}' inspect --full-output`, root), true);
+  const statePath = resolveStatePath(root);
+  const state = JSON.parse(readFileSync(statePath, 'utf8'));
+  const hugeVerify = `node --test # ${'x'.repeat(18000)}`;
+  writeFileSync(join(root, 'project', 'pipeline.json'), JSON.stringify({ ...JSON.parse(readFileSync(join(root, 'project', 'pipeline.json'), 'utf8')), verify: hugeVerify }, null, 2));
+  writeFileSync(statePath, JSON.stringify({ ...state, activeFeature: { ...state.activeFeature, planPath: `specs/f-${'a'.repeat(17000)}/prd.md` } }, null, 2));
+  const readyArch = { architectureEntryReadiness: () => ({ status: 'ready' }) };
+
+  const compactRes = invoke(root, ['inspect'], readyArch);
+  assert.equal(compactRes.status, 0, compactRes.err);
+  assert.ok(Buffer.byteLength(compactRes.out, 'utf8') <= 4096, `compact stdout was ${Buffer.byteLength(compactRes.out, 'utf8')} bytes`);
+  const compact = JSON.parse(compactRes.out);
+  assert.equal(compact.schema, 'pipeline.inspect.v1');
+  assert.equal(compact.compact, true);
+  assert.equal(compact.detailsPath, 'scratch/pipeline-state-inspect-details.json');
+  for (const key of ['activeFeature', 'phase', 'planApproved', 'profile', 'approvalMode', 'pendingSignatures', 'nextAction', 'blockers', 'warnings']) {
+    assert.ok(Object.hasOwn(compact, key), `missing compact key: ${key}`);
+  }
+  const details = JSON.parse(readFileSync(join(root, compact.detailsPath), 'utf8'));
+  assert.equal(details.schema, 'pipeline.inspect.v1');
+  assert.ok(typeof details.nextActionText === 'string');
+
+  const fullRes = invoke(root, ['inspect', '--full-output'], readyArch);
+  assert.equal(fullRes.status, 0, fullRes.err);
+  assert.ok(Buffer.byteLength(fullRes.out, 'utf8') > 16384, '--full-output must emit full payload inline');
+  const full = JSON.parse(fullRes.out);
+  assert.equal(Object.hasOwn(full, 'compact'), false);
+  assert.ok(typeof full.nextActionText === 'string');
+});
+
+test('GF16-35: Vertical-Slice-Gate (DBG-VERTICAL-SLICE-FIRST) is documented identically as technical sequencing, not a PO gate', () => {
+  const dc = readFileSync(fileURLToPath(new URL('../skills/pipeline-start/references/design-course.md', import.meta.url)), 'utf8');
+  const ic = readFileSync(fileURLToPath(new URL('../skills/pipeline-start/references/implementation-continuation.md', import.meta.url)), 'utf8');
+  for (const [label, text] of [['design-course.md', dc], ['implementation-continuation.md', ic]]) {
+    assert.match(text, /DBG-VERTICAL-SLICE-FIRST/u, `${label} must name DBG-VERTICAL-SLICE-FIRST`);
+    assert.match(text, /Vertical-Slice-Gate/iu, `${label} must name Vertical-Slice-Gate`);
+    assert.match(text, /not a (?:separate )?(?:human )?PO (?:approval )?gate/iu, `${label} must clarify it is not a PO gate`);
+    assert.match(text, /Claude.*Codex.*Antigravity|all runners/iu, `${label} must align semantics across runners`);
+  }
+});

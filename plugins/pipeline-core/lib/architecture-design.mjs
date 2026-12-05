@@ -12,7 +12,8 @@ import { rereadApprovedDesignWorkflowPackage } from "./design-workflow-package.m
 import { verifyStoredDesignWorkflowPackageSignature } from "./design-workflow-approval.mjs";
 import { readCriticalHumanProofPolicy } from "./critical-human-proof-policy.mjs";
 import { inspectApprovedDesignDecisionBindings, readApprovedDesignDecisionBindingsHandle, retainApprovedDesignArchitectureReference, prepareApprovedArchitectureMaterialization } from "./design-decision-bindings.mjs";
-import { moveMaterializedDrafts } from "./architecture-prospective-materialization.mjs";
+import { deriveCompositionRootsFromAdrs, moveMaterializedDrafts } from "./architecture-prospective-materialization.mjs";
+export { deriveCompositionRootsFromAdrs };
 import { designAdvisoryAdmission } from "./guard-devplan-policy.mjs";
 import { validateAgainstSchema } from "./schema-lite.mjs";
 import { initialGreenfieldMapTargets } from "./architecture-map-scaffold.mjs";
@@ -871,7 +872,7 @@ const BASELINE_BOUNDARY_CLASSES = Object.freeze([
   ["static", "static assets served as they are, not module source"],
   ["assets", "static assets served as they are, not module source"],
 ]);
-export function baselineBoundaryPolicy(modules) {
+export function baselineBoundaryPolicy(modules, options = {}) {
   const reaches = (directory) => modules.some(module => (module.ownedPaths ?? []).some((owned) => {
     const glob = /\/\*\*?$/u.test(owned);
     const base = owned.replace(/\/\*\*?$/u, "").replace(/\/$/u, "");
@@ -880,8 +881,9 @@ export function baselineBoundaryPolicy(modules) {
   }));
   const excludedPaths = BASELINE_BOUNDARY_CLASSES.filter(([directory]) => !reaches(directory))
     .map(([directory, reason]) => ({ pattern: `${directory}/**`, reason: `${reason}; written by materialize-architecture` }));
-  return excludedPaths.length === 0 ? null
-    : { schema: "pipeline.architecture-boundary-policy.v1", lineBound: 1000, excludedPaths, exceptions: [] };
+  const compositionRoots = options.compositionRoots ?? (options.rootDir ? deriveCompositionRootsFromAdrs(options.rootDir, { prospectiveTargets: options.prospectiveTargets }) : []);
+  return excludedPaths.length === 0 && compositionRoots.length === 0 ? null
+    : { schema: "pipeline.architecture-boundary-policy.v1", lineBound: 1000, excludedPaths, exceptions: [], ...(compositionRoots.length > 0 ? { compositionRoots } : {}) };
 }
 
 /** Fixed target writer; caller must hold the sanctioned lifecycle writer's selected State lock. */
@@ -898,8 +900,10 @@ export function inspectArchitectureMaterializationTargets(rootDir, deps = {}) {
   const receiptTarget = inspected.receipt ? { path: "architecture/design-materialization.json", bytes: json(inspected.receipt),
     ...(inspected.receiptPreimageSha256 ? { preimageSha256: inspected.receiptPreimageSha256 } : {}) } : null;
   // C31-M3: create-only, never part of the receipt (a later policy edit is no artifact drift), and only while the policy is absent, so a settled or hand-adopted map is never touched again.
-  const policy = inspected.receipt && inspected.status === "materialization-required" && !existsSync(join(root, BASELINE_BOUNDARY_POLICY_PATH))
-    ? baselineBoundaryPolicy(inspected.input.modules) : null;
+  const policyMissing = !existsSync(join(root, BASELINE_BOUNDARY_POLICY_PATH));
+  const policy = !policyMissing ? null
+    : inspected.receipt && inspected.status === "materialization-required" ? baselineBoundaryPolicy(inspected.input.modules, { rootDir: root, prospectiveTargets: prospective.targets })
+    : prospective.targets.length > 0 ? ((roots) => roots.length > 0 ? { schema: "pipeline.architecture-boundary-policy.v1", lineBound: 1000, excludedPaths: [], exceptions: [], compositionRoots: roots } : null)(deriveCompositionRootsFromAdrs(root, { prospectiveTargets: prospective.targets })) : null;
   const policyTargets = policy === null ? [] : [{ path: BASELINE_BOUNDARY_POLICY_PATH, bytes: json(policy) }];
   const scaffoldInventoryBytes = initialGreenfieldMapTargets("fresh")[1]?.bytes ?? null;
   const scaffoldInventoryTargets = inspected.receipt && inspected.status === "materialization-required"
@@ -919,12 +923,12 @@ export function inspectArchitectureMaterializationTargets(rootDir, deps = {}) {
     }]
     : [];
   const mapTargets = inspected.receipt && inspected.status === "materialization-required"
-    ? [...inspected.targets, ...scaffoldInventoryTargets, ...policyTargets, receiptTarget] : [];
+    ? [...inspected.targets, ...scaffoldInventoryTargets, ...policyTargets, receiptTarget] : policyTargets;
   // The retained authority is the final publication of the single transaction.
   const targets = [...prospective.targets.filter(target => target.path !== prospective.referencePath),
     ...mapTargets, ...prospective.targets.filter(target => target.path === prospective.referencePath)];
   requireValue(new Set(targets.map(target => target.path)).size === targets.length, "ARCHITECTURE-DESIGN-DUPLICATE-TARGET");
-  const mapInventory = inspected.receipt ? [...inspected.targets, ...scaffoldInventoryTargets, ...policyTargets, receiptTarget] : [];
+  const mapInventory = inspected.receipt ? [...inspected.targets, ...scaffoldInventoryTargets, ...policyTargets, receiptTarget] : policyTargets;
   const prospectiveInventory = prospective.inventoryTargets ?? [];
   const sealedTargets = [...prospectiveInventory.filter(target => target.path !== prospective.referencePath),
     ...mapInventory, ...prospectiveInventory.filter(target => target.path === prospective.referencePath)];

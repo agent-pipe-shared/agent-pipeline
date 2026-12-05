@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 /** Pure prospective content validation. It grants no approval or write authority; the one file operation is moveMaterializedDrafts, run by the materializer after the accepted records exist. */
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { canonicalizeJson, parseStrictJson } from './governance-event.mjs';
 import { validateArchitectureDecisionSidecar } from './architecture-effective-decisions.mjs';
@@ -138,4 +138,63 @@ export function inspectProspectiveArchitectureManifest({ manifest, sources, read
   }
   need(ids.join('\0') === [...new Set(ids)].sort().join('\0'), 'ORDER');
   return { files, targets, decisions, materialized: targets.every(target => target.present) };
+}
+
+const COMP_ROOT_LINE = /^[ \t]*(?:[-*]\s+)?composition[-_ ]roots?\s*:\s*(.+)$/gimu;
+const COMP_ROOT_SEC = /^##\s+Composition[- ]roots?\b[^\n]*\n([\s\S]*?)(?=^#{1,6}\s|$(?![\s\S]))/gimu;
+const COMP_ROOT_BULLET = /^[ \t]*(?:[-*]|\d+\.)\s+([^\n]+)/gmu;
+const COMP_ROOT_PAT = /^[A-Za-z0-9][A-Za-z0-9._/*-]*$/u;
+
+function cleanCompositionRootPattern(raw) {
+  const token = String(raw ?? '').trim().replace(/^[`"'\[]+|[`"'\]]+$/gu, '').trim();
+  if (!token || token.startsWith('REPLACE:') || token.includes('\\') || token.split('/').includes('..') || !COMP_ROOT_PAT.test(token)) return null;
+  return token;
+}
+
+function extractCompositionRootPatterns(mdText) {
+  const found = [];
+  for (const match of mdText.matchAll(COMP_ROOT_LINE)) {
+    const raw = match[1].replace(/^\[|\]$/gu, '');
+    for (const part of raw.split(',')) { const p = cleanCompositionRootPattern(part); if (p) found.push(p); }
+  }
+  for (const sec of mdText.matchAll(COMP_ROOT_SEC)) {
+    for (const item of sec[1].matchAll(COMP_ROOT_BULLET)) {
+      const p = cleanCompositionRootPattern(item[1].replace(/\s+[—-]\s+.*$/u, '').split(/\s+/u)[0]);
+      if (p) found.push(p);
+    }
+  }
+  return found;
+}
+
+/** Derive composition-root boundary-policy entries from accepted ADRs (disk docs/adr/*.md + prospective targets). Draft/rejected/superseded ADRs are ignored. */
+export function deriveCompositionRootsFromAdrs(rootDir, { prospectiveTargets = [] } = {}) {
+  const mdByPath = new Map(), jsonByPath = new Map();
+  const adrDir = join(rootDir, 'docs', 'adr');
+  if (existsSync(adrDir)) {
+    for (const ent of readdirSync(adrDir, { withFileTypes: true })) {
+      if (!ent.isFile() || ent.name.startsWith('draft-')) continue;
+      const rel = `docs/adr/${ent.name}`;
+      if (ent.name.endsWith('.md')) mdByPath.set(rel, readFileSync(join(adrDir, ent.name), 'utf8'));
+      else if (ent.name.endsWith('.json')) { try { jsonByPath.set(rel, JSON.parse(readFileSync(join(adrDir, ent.name), 'utf8'))); } catch { /* ignore invalid */ } }
+    }
+  }
+  for (const target of prospectiveTargets) {
+    if (typeof target?.path !== 'string' || !/^docs\/adr\/(?!draft-)[^/]+\.(?:md|json)$/u.test(target.path)) continue;
+    const text = typeof target.bytes === 'string' ? target.bytes : Buffer.from(target.bytes).toString('utf8');
+    if (target.path.endsWith('.md')) mdByPath.set(target.path, text);
+    else { try { jsonByPath.set(target.path, JSON.parse(text)); } catch { /* ignore invalid */ } }
+  }
+  const byPattern = new Map();
+  for (const rel of [...mdByPath.keys()].sort()) {
+    const mdText = mdByPath.get(rel);
+    const sidecar = jsonByPath.get(rel.replace(/\.md$/u, '.json'));
+    const status = sidecar ? String(sidecar.status ?? '').toLowerCase()
+      : ((/^[ \t]*status\s*:\s*([a-z-]+)\b/imu.exec(mdText) ?? /^##\s*Status\s*\n+\s*([a-z-]+)\b/imu.exec(mdText))?.[1]?.toLowerCase() ?? '');
+    if (status !== 'accepted') continue;
+    const adr = rel.slice('docs/adr/'.length, -3);
+    for (const pattern of extractCompositionRootPatterns(mdText)) {
+      if (!byPattern.has(pattern)) byPattern.set(pattern, { pattern, reason: `composition root declared in accepted ADR ${adr}`, adr });
+    }
+  }
+  return [...byPattern.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([, v]) => v);
 }

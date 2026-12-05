@@ -998,3 +998,81 @@ test("C75 L2 R-8: the materialization prints the commit-pipeline-owned command, 
     assert.match(mixed, /afterwards commit the Pipeline's own files \(architecture\/design-materialization\.json\)/u, mixed);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("GF16-2: accepted ADR composition roots materialize into boundary-policy.json and exempt HTML script and relative imports", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { checkArchitectureBoundaries } = await import("../scripts/architecture-boundary-check.mjs");
+  const { stage, mod } = await hf9Load();
+  const base = hf9Design();
+  const shellMod = { id: "shell", responsibility: "App composition root", nonResponsibilities: [], ownedPaths: ["src/index.html", "src/shell/**"],
+    publicContracts: ["src/index.html"], allowedDependencies: [], authorityEffects: [], verificationEntryPoints: ["tests/shell.test.mjs"], adrReferences: [] };
+  const coreMod = { id: "core", responsibility: "Core domain", nonResponsibilities: [], ownedPaths: ["src/core/**"],
+    publicContracts: ["src/core/boot.js"], allowedDependencies: [], authorityEffects: [], verificationEntryPoints: ["tests/core.test.mjs"], adrReferences: [] };
+  const designInput = { ...base, modules: [shellMod, coreMod], implementationSurface: ["src/index.html", "src/shell/app.mjs", "src/core/boot.js"],
+    fitnessModel: { ...base.fitnessModel, modules: [shellMod, coreMod].map(({ id, ownedPaths, allowedDependencies, authorityEffects, verificationEntryPoints }) => ({ id, ownedPaths, allowedDependencies, authorityEffects, verificationEntryPoints })) } };
+  const fixture = hf9Fixture(stage, { block: true, scaffold: "exact", designInput });
+  const adrMd = "# ADR-0001: Composition root\n\nStatus: Accepted\ncomposition-root: src/index.html\n\n## Composition root\n- `src/shell/**`\n";
+  hf9Put(fixture.root, "docs/adr/0001-composition-root.md", adrMd);
+  hf9Put(fixture.root, "docs/adr/0001-composition-root.json", JSON.stringify({ schema: "pipeline.architecture-decision.v1", id: "0001-composition-root", title: "Composition root", status: "accepted", digest: hf9Sha(adrMd), scope: "project", date: "2026-12-05" }, null, 2));
+  const materialized = mod.materializeArchitectureDesign(fixture.root, { lock: m3Lock(fixture.root) });
+  assert.equal(materialized.status, "materialized", materialized.code);
+  const policy = JSON.parse(readFileSync(join(fixture.root, M3_POLICY), "utf8"));
+  assert.ok(Array.isArray(policy.compositionRoots), "boundary-policy.json must carry compositionRoots");
+  assert.ok(policy.compositionRoots.some((r) => r.pattern === "src/index.html"), JSON.stringify(policy.compositionRoots));
+  assert.ok(policy.compositionRoots.some((r) => r.pattern === "src/shell/**"), JSON.stringify(policy.compositionRoots));
+  hf9Put(fixture.root, "src/index.html", "<!doctype html><script src=\"./core/boot.js\"></script>\n");
+  hf9Put(fixture.root, "src/shell/app.mjs", "import { x } from '../core/boot.js';\nexport const y = x;\n");
+  hf9Put(fixture.root, "src/core/boot.js", "export const x = 1;\n");
+  hf9Put(fixture.root, "tests/shell.test.mjs", "import test from 'node:test'; test('ok', () => {});\n");
+  hf9Put(fixture.root, "tests/core.test.mjs", "import test from 'node:test'; test('ok', () => {});\n");
+  assert.equal(spawnSync("git", ["init", "-q"], { cwd: fixture.root }).status, 0);
+  assert.equal(spawnSync("git", ["add", "-A"], { cwd: fixture.root }).status, 0);
+  assert.equal(spawnSync("git", ["commit", "-qm", "init"], { cwd: fixture.root }).status, 0);
+  const checked = checkArchitectureBoundaries({ rootDir: fixture.root });
+  assert.equal(checked.status, "pass", JSON.stringify(checked.violations));
+  assert.deepEqual(checked.violations.filter((v) => v.rule === "forbidden-dependency"), []);
+});
+
+test("GF16-2: draft, rejected, and superseded ADRs do not exempt dependencies and non-root forbidden imports still fail", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { checkArchitectureBoundaries } = await import("../scripts/architecture-boundary-check.mjs");
+  const { stage, mod } = await hf9Load();
+  const base = hf9Design();
+  const shellMod = { id: "shell", responsibility: "Shell", nonResponsibilities: [], ownedPaths: ["src/shell/**"], publicContracts: ["src/shell/app.mjs"], allowedDependencies: [], authorityEffects: [], verificationEntryPoints: ["tests/shell.test.mjs"], adrReferences: [] };
+  const otherMod = { id: "other", responsibility: "Other", nonResponsibilities: [], ownedPaths: ["src/other/**"], publicContracts: ["src/other/bad.mjs"], allowedDependencies: [], authorityEffects: [], verificationEntryPoints: ["tests/other.test.mjs"], adrReferences: [] };
+  const coreMod = { id: "core", responsibility: "Core", nonResponsibilities: [], ownedPaths: ["src/core/**"], publicContracts: ["src/core/boot.js"], allowedDependencies: [], authorityEffects: [], verificationEntryPoints: ["tests/core.test.mjs"], adrReferences: [] };
+  const designInput = { ...base, modules: [shellMod, otherMod, coreMod], implementationSurface: ["src/shell/app.mjs", "src/other/bad.mjs", "src/core/boot.js"],
+    fitnessModel: { ...base.fitnessModel, modules: [shellMod, otherMod, coreMod].map(({ id, ownedPaths, allowedDependencies, authorityEffects, verificationEntryPoints }) => ({ id, ownedPaths, allowedDependencies, authorityEffects, verificationEntryPoints })) } };
+  const fixture = hf9Fixture(stage, { block: true, scaffold: "exact", designInput });
+  hf9Put(fixture.root, "docs/adr/draft-other.md", "# Draft\n\ncomposition-root: src/other/**\n");
+  hf9Put(fixture.root, "docs/adr/0002-rejected.md", "# ADR-0002: No\n\nStatus: Rejected\ncomposition-root: src/other/**\n");
+  hf9Put(fixture.root, "docs/adr/0003-superseded.md", "# ADR-0003: Old\n\ncomposition-root: src/other/**\n");
+  hf9Put(fixture.root, "docs/adr/0003-superseded.json", JSON.stringify({ schema: "pipeline.architecture-decision.v1", id: "0003-superseded", title: "Old", status: "superseded", digest: hf9Sha("# ADR-0003: Old\n\ncomposition-root: src/other/**\n"), scope: "project", date: "2026-12-05" }, null, 2));
+  const acceptedMd = "# ADR-0001: Shell\n\ncomposition-root: src/shell/**\n";
+  hf9Put(fixture.root, "docs/adr/0001-shell.md", acceptedMd);
+  hf9Put(fixture.root, "docs/adr/0001-shell.json", JSON.stringify({ schema: "pipeline.architecture-decision.v1", id: "0001-shell", title: "Shell", status: "accepted", digest: hf9Sha(acceptedMd), scope: "project", date: "2026-12-05" }, null, 2));
+  const prospective = mod.deriveCompositionRootsFromAdrs(fixture.root, {
+    prospectiveTargets: [
+      { path: "docs/adr/0004-prospective.md", bytes: "# ADR-0004\n\ncomposition-root: src/prospective/**\n" },
+      { path: "docs/adr/0004-prospective.json", bytes: JSON.stringify({ status: "accepted" }) },
+    ],
+  });
+  assert.ok(prospective.some((r) => r.pattern === "src/prospective/**"), JSON.stringify(prospective));
+  assert.equal(prospective.some((r) => r.pattern === "src/other/**"), false, "draft/rejected/superseded ADRs must be excluded");
+  const materialized = mod.materializeArchitectureDesign(fixture.root, { lock: m3Lock(fixture.root) });
+  assert.equal(materialized.status, "materialized", materialized.code);
+  const policy = JSON.parse(readFileSync(join(fixture.root, M3_POLICY), "utf8"));
+  assert.equal((policy.compositionRoots ?? []).some((r) => r.pattern === "src/other/**"), false);
+  hf9Put(fixture.root, "src/shell/app.mjs", "export const s = 1;\n");
+  hf9Put(fixture.root, "src/other/bad.mjs", "import { x } from '../core/boot.js';\nexport const z = x;\n");
+  hf9Put(fixture.root, "src/core/boot.js", "export const x = 1;\n");
+  hf9Put(fixture.root, "tests/shell.test.mjs", "import test from 'node:test'; test('ok', () => {});\n");
+  hf9Put(fixture.root, "tests/other.test.mjs", "import test from 'node:test'; test('ok', () => {});\n");
+  hf9Put(fixture.root, "tests/core.test.mjs", "import test from 'node:test'; test('ok', () => {});\n");
+  assert.equal(spawnSync("git", ["init", "-q"], { cwd: fixture.root }).status, 0);
+  assert.equal(spawnSync("git", ["add", "-A"], { cwd: fixture.root }).status, 0);
+  assert.equal(spawnSync("git", ["commit", "-qm", "init"], { cwd: fixture.root }).status, 0);
+  const checked = checkArchitectureBoundaries({ rootDir: fixture.root });
+  assert.notEqual(checked.status, "pass");
+  assert.ok(checked.violations.some((v) => v.rule === "forbidden-dependency" && v.file === "src/other/bad.mjs"), JSON.stringify(checked.violations));
+});

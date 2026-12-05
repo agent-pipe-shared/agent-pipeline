@@ -304,7 +304,7 @@ function sanctionedBrowserEvidencePreflightArgs(args, root) {
 // C72b G1: `pipeline-state.mjs <verb> --help|-h` prints the usage and never runs the verb (pipeline-state.mjs, runPipelineState: verbs of PIPELINE_STATE_COMMANDS and configure-verify, except rebind-approval).
 // Closed to the verbs the lifecycle guidance sends an agent to in draft; the pin compares this list with the script's own and runs each `--help` against an empty directory.
 export const PIPELINE_STATE_HELP_VERBS = new Set(["configure-verify", "set-feature", "submit-plan", "cancel-submitted-plan", "present-plan", "approve-plan", "bind-plan-spec", "prepare-seal", "seal-plan-approval", "recapture-design-input",
-  "set-phase", "set-gate-estimate", "revoke-plan", "close-feature", "approve-push", "prepare-push-subject", "render-signing-request", "materialize-architecture", "materialize-push-threat-model", "update-public-handover"]);
+  "set-phase", "enter-implementation", "set-gate-estimate", "revoke-plan", "close-feature", "approve-push", "prepare-push-subject", "render-signing-request", "materialize-architecture", "materialize-push-threat-model", "update-public-handover"]);
 
 function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
   // Every shape below compares its root argument byte for byte. `D:/x` and `D:\x` name one folder on Windows, so the check sees the canonical spelling; Linux keeps its one spelling.

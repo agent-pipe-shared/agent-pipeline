@@ -236,6 +236,12 @@ was needed; capability evidence is not an Advisor answer.
    own PO gate; `module-slice-proposal.mjs` prints `earlyShell` and a late shell is a
    notice, never a refusal. The queue and the proposal count serial depth by one
    definition (`serialDepthDefinition`: slices not done or cancelled).
+   Vertical-Slice-Gate (`DBG-VERTICAL-SLICE-FIRST`, aligned identically across
+   all runners — Claude, Codex, Antigravity): a technical first-slice
+   sequencing rule requiring the first thin vertical slice (foundation + early
+   shell with an executable check) to land before parallel module fan-out. It is
+   not a separate human PO approval gate unless the project's Spec explicitly
+   declares one, and creates no extra signature or confirmation detour.
    Architecture Decision Records (ADRs) in draft: before `submit-plan`, author
    a numbered ADR via `node <plugin-root>/scripts/create-adr.mjs --root <root>
    --slug <slug> --title "<title>"` (or `--from-design` after declaring the
