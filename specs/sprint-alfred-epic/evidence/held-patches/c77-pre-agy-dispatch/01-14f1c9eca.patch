@@ -1,0 +1,149 @@
+diff --git a/.agents/plugins.json b/.agents/plugins.json
+deleted file mode 100644
+index 1e9a8387803b77c4fb410452e292ba772028eceb..0000000000000000000000000000000000000000
+--- a/.agents/plugins.json
++++ /dev/null
+@@ -1,7 +0,0 @@
+-{
+-  "entries": [
+-    {
+-      "path": "plugins/pipeline-core"
+-    }
+-  ]
+-}
+diff --git a/plugins/pipeline-core/lib/agy-central-snapshot.mjs b/plugins/pipeline-core/lib/agy-central-snapshot.mjs
+index d2b87e872813180cdfab50c82f2911fafbf89374..898590e0f23346a9a73b719ada102f70b5ff356c 100644
+--- a/plugins/pipeline-core/lib/agy-central-snapshot.mjs
++++ b/plugins/pipeline-core/lib/agy-central-snapshot.mjs
+@@ -501,13 +501,10 @@ export function classifyAgySnapshot({ observation = {}, deps = {} } = {}) {
+ // Layout: <anchor dir>/agy-runner-view/view-<viewSha256>/ - the tree IS the plugin, no manifest file is added to it.
+ // The table is PO decision D13 (Antigravity model tier mapping): sonnet and haiku run on the flash tier, opus on the pro tier.
+ // `inherit` is not a target, and every other `model:` value (inherit, flash, pro, any full model id) is a typed refusal.
+-// AGY-1525-1 (2026-12-05, ADR-0128): Antigravity CLI 1.5.25 silently drops any plugin agent whose frontmatter contains
+-// `model: flash` or `model: pro` (`agy agents` lists only agents without `model:`; builtin migrate-agent-settings/SKILL.md:
+-// "Drop model and color."). transformAgyRunnerAgent still validates Claude source `model:` values against AGY_RUNNER_MODEL_MAP
+-// (fail-closed AGV-AGENT-MODEL-UNMAPPED / AGV-AGENT-MODEL-AMBIGUOUS), then omits the `model:` line from the generated runner view.
+-// Runtime model selection stays governed by invoke_subagent `Model` (flash for Goldfish) and Pro session inheritance for Critic.
+ export const AGY_RUNNER_MODEL_MAP = Object.freeze({ sonnet: 'flash', haiku: 'flash', opus: 'pro' });
+-// Superseded by AGY-1525-1 (retained as frozen export for compatibility; `model:` is omitted from the Antigravity runner view).
++// C37-ENFORCE-AGY-PARITY: Antigravity dispatches `critic` with NO Model parameter so it inherits its agent frontmatter model in its
++// read-only sandbox (`commandExecutionPolicy: sandbox`). Mapping `agents/critic.md` (`model: sonnet` for Claude) to `flash` ran
++// Antigravity Critics on Hydrogen/Flash instead of Pro/Carbon/Argon; this closed role override pins `agents/critic.md` to `pro`.
+ export const AGY_RUNNER_AGENT_MODEL_OVERRIDES = Object.freeze({ 'agents/critic.md': 'pro' });
+ // Candidate 19 (D1, AGY greenfield): the runner's tool registry has no Claude tool names; `invoke_subagent` failed at once with
+ // `unknown component: tool "Read" not found in registry`, so no pipeline subagent could start. The frontmatter `tools:` list is rewritten through
+@@ -545,6 +542,10 @@ export function transformAgyRunnerAgent(relPath, bytes) {
+   if (hits.length === 1) {
+     const match = /^model:[ \t]*(.*?)[ \t]*(\r?)$/.exec(lines[hits[0]]);
+     if (!match || !Object.hasOwn(AGY_RUNNER_MODEL_MAP, match[1])) throw fail('AGV-AGENT-MODEL-UNMAPPED', relPath);
++    const mappedModel = Object.hasOwn(AGY_RUNNER_AGENT_MODEL_OVERRIDES, relPath)
++      ? AGY_RUNNER_AGENT_MODEL_OVERRIDES[relPath]
++      : AGY_RUNNER_MODEL_MAP[match[1]];
++    lines[hits[0]] = `model: ${mappedModel}${match[2]}`;
+   }
+   if (toolHits.length === 1) {
+     const match = /^tools:[ \t]*\[(.*)\][ \t]*(\r?)$/.exec(lines[toolHits[0]]);
+@@ -555,7 +556,6 @@ export function transformAgyRunnerAgent(relPath, bytes) {
+   }
+   const eol = lines[close].endsWith('\r') ? '\r' : '';
+   lines.splice(close, 0, ...AGY_RUNNER_PINNED_KEYS.map((line) => `${line}${eol}`));
+-  if (hits.length === 1) lines.splice(hits[0], 1);
+   return Buffer.from(lines.join('\n'), 'utf8');
+ }
+ 
+diff --git a/plugins/pipeline-core/lib/pins/antigravity-global-refresh-recovers-and-installs-a-runner-view.test.mjs b/plugins/pipeline-core/lib/pins/antigravity-global-refresh-recovers-and-installs-a-runner-view.test.mjs
+index 10847aa053dd184f8a0e9ba7b18ad16243b7a7b2..fd4cd78c482b7f4357cf28ae2577b46c613198a9 100644
+--- a/plugins/pipeline-core/lib/pins/antigravity-global-refresh-recovers-and-installs-a-runner-view.test.mjs
++++ b/plugins/pipeline-core/lib/pins/antigravity-global-refresh-recovers-and-installs-a-runner-view.test.mjs
+@@ -219,8 +219,8 @@ test('half-done state through the runner view: validate and install the generate
+   assert.deepEqual(cli.calls.filter((argv) => argv[1] === 'install').map((argv) => argv[2]), validated);
+   assert.equal(validated[0].startsWith(w.repo), false, 'the view lives outside every repository');
+   const installedAgents = files(join(w.managed, 'agents'));
+-  assert.doesNotMatch(installedAgents['a.md'].toString().split('---')[1], /^model:/m, 'AGY-1525-1: runner view omits frontmatter model key so agy 1.5.25 loads the agent');
+-  assert.doesNotMatch(installedAgents['b.md'].toString().split('---')[1], /^model:/m, 'AGY-1525-1: runner view omits frontmatter model key so agy 1.5.25 loads the agent');
++  assert.match(installedAgents['a.md'].toString(), /^model: flash$/m, 'sonnet runs on the flash tier (D13)');
++  assert.match(installedAgents['b.md'].toString(), /^model: flash$/m, 'haiku runs on the flash tier (D13)');
+   const raw = readFileSync(w.registryPath, 'utf8');
+   assert.ok(raw.includes(FOREIGN_ENTRY(w)));
+   assert.deepEqual(JSON.parse(raw).entries.map((entry) => entry.path), [w.foreign, validated[0]]);
+@@ -237,8 +237,8 @@ test('the runner view differs from the shared source only in the mapped model li
+   assert.deepEqual(Object.keys(made).sort(), Object.keys(source).sort(), 'the same file set, tests included');
+   const changed = Object.keys(source).filter((path) => !source[path].equals(made[path])).sort();
+   assert.deepEqual(changed, ['agents/a.md', 'agents/b.md']);
+-  assert.equal(made['agents/a.md'].toString(), source['agents/a.md'].toString().replace('\nmodel: sonnet\n---\n', `\n${SUBAGENT_ONLY}---\n`));
+-  assert.equal(made['agents/b.md'].toString(), source['agents/b.md'].toString().replace('\nmodel: haiku\n---\n', `\n${SUBAGENT_ONLY}---\n`));
++  assert.equal(made['agents/a.md'].toString(), source['agents/a.md'].toString().replace('\nmodel: sonnet\n---\n', `\nmodel: flash\n${SUBAGENT_ONLY}---\n`));
++  assert.equal(made['agents/b.md'].toString(), source['agents/b.md'].toString().replace('\nmodel: haiku\n---\n', `\nmodel: flash\n${SUBAGENT_ONLY}---\n`));
+   assert.match(made['agents/a.md'].toString(), /\nmodel: sonnet\n$/, 'a body line is not frontmatter and stays');
+   assert.equal(made['skills/critic-review/NOTES.md'].toString(), 'model: sonnet\nuntouched outside agents\n');
+   assert.deepEqual({ ...snap.AGY_RUNNER_MODEL_MAP }, { sonnet: 'flash', haiku: 'flash', opus: 'pro' }, 'PO decision D13: exactly this closed table');
+@@ -253,9 +253,9 @@ test('the runner view differs from the shared source only in the mapped model li
+ 
+ test('the transform is one closed table: frontmatter model line only, anything unmapped is refused with a typed code', () => {
+   const mapped = (model) => snap.transformAgyRunnerAgent('agents/x.md', Buffer.from(`---\nname: x\nmodel: ${model}\n---\nbody\n`)).toString();
+-  assert.equal(mapped('sonnet'), `---\nname: x\n${SUBAGENT_ONLY}---\nbody\n`);
+-  assert.equal(mapped('haiku'), `---\nname: x\n${SUBAGENT_ONLY}---\nbody\n`);
+-  assert.equal(mapped('opus'), `---\nname: x\n${SUBAGENT_ONLY}---\nbody\n`);
++  assert.equal(mapped('sonnet'), `---\nname: x\nmodel: flash\n${SUBAGENT_ONLY}---\nbody\n`);
++  assert.equal(mapped('haiku'), `---\nname: x\nmodel: flash\n${SUBAGENT_ONLY}---\nbody\n`);
++  assert.equal(mapped('opus'), `---\nname: x\nmodel: pro\n${SUBAGENT_ONLY}---\nbody\n`);
+   for (const model of ['inherit', 'flash', 'pro', 'fast', 'claude-sonnet-4-5', 'Opus', '']) {
+     assert.throws(() => mapped(model), { code: 'AGV-AGENT-MODEL-UNMAPPED' }, model);
+   }
+@@ -270,7 +270,7 @@ test('the transform is one closed table: frontmatter model line only, anything u
+ test('the runner view also maps the frontmatter tools list to the runner registry names, one closed table, typed refusals (D1)', () => {
+   const view = (tools, model = 'model: sonnet\n') => snap.transformAgyRunnerAgent('agents/x.md', Buffer.from(`---\nname: x\n${model}tools: ${tools}\n---\nbody\n`)).toString();
+   assert.equal(view('[Read, Grep, Glob]', ''), `---\nname: x\ntools: [read_file, grep_search, find_by_name]\n${SUBAGENT_ONLY}---\nbody\n`, 'an agent without a model line still gets its tools mapped');
+-  assert.equal(view('[Read, Edit, Write, Grep, Glob, Bash]'), `---\nname: x\ntools: [read_file, edit_file, write_file, grep_search, find_by_name, run_command]\n${SUBAGENT_ONLY}---\nbody\n`);
++  assert.equal(view('[Read, Edit, Write, Grep, Glob, Bash]'), `---\nname: x\nmodel: flash\ntools: [read_file, edit_file, write_file, grep_search, find_by_name, run_command]\n${SUBAGENT_ONLY}---\nbody\n`);
+   assert.equal(view('[]', ''), `---\nname: x\ntools: []\n${SUBAGENT_ONLY}---\nbody\n`, 'an empty list stays empty');
+   assert.throws(() => view('[Read, WebFetch]'), { code: 'AGV-AGENT-TOOL-UNMAPPED' });
+   assert.throws(() => view('[read_file]'), { code: 'AGV-AGENT-TOOL-UNMAPPED' }, 'a name that is already native is not silently accepted');
+@@ -538,8 +538,8 @@ test('installed-plugin-attestation-host readback: a view install verifies; the v
+ test('option 3: the central snapshot carries the mapped model lines and its own verify stays honest', (t) => {
+   const w = world(t);
+   const published = snap.publishAgySnapshot({ sourcePluginRoot: w.pluginRoot, attestationSourceRoot: w.pluginRoot, deps: w.snapshotDeps });
+-  assert.equal(readFileSync(join(published.root, 'agents', 'a.md'), 'utf8'), agentFile('sonnet').replace('\nmodel: sonnet\n---\n', `\n${SUBAGENT_ONLY}---\n`));
+-  assert.equal(readFileSync(join(published.root, 'agents', 'b.md'), 'utf8'), agentFile('haiku').replace('\nmodel: haiku\n---\n', `\n${SUBAGENT_ONLY}---\n`));
++  assert.equal(readFileSync(join(published.root, 'agents', 'a.md'), 'utf8'), agentFile('sonnet').replace('\nmodel: sonnet\n---\n', `\nmodel: flash\n${SUBAGENT_ONLY}---\n`));
++  assert.equal(readFileSync(join(published.root, 'agents', 'b.md'), 'utf8'), agentFile('haiku').replace('\nmodel: haiku\n---\n', `\nmodel: flash\n${SUBAGENT_ONLY}---\n`));
+   assert.equal(readFileSync(join(published.root, 'skills', 'critic-review', 'NOTES.md'), 'utf8'), 'model: sonnet\nuntouched outside agents\n', 'outside agents/ nothing is mapped');
+   const verified = snap.verifyAgySnapshot({ root: published.root, snapshotSha256: published.snapshotSha256 });
+   assert.equal(verified.status, 'verified');
+@@ -548,7 +548,7 @@ test('option 3: the central snapshot carries the mapped model lines and its own
+   chmodSync(target, 0o600);
+   writeFileSync(target, agentFile('sonnet'));
+   assert.throws(() => snap.verifyAgySnapshot({ root: published.root, snapshotSha256: published.snapshotSha256 }), (error) => typeof error?.code === 'string' && /^AGS-/.test(error.code));
+-  writeFileSync(target, agentFile('sonnet').replace('\nmodel: sonnet\n---\n', `\n${SUBAGENT_ONLY}---\n`) + '\n');
++  writeFileSync(target, agentFile('sonnet').replace('\nmodel: sonnet\n---\n', `\nmodel: flash\n${SUBAGENT_ONLY}---\n`) + '\n');
+   assert.throws(() => snap.verifyAgySnapshot({ root: published.root, snapshotSha256: published.snapshotSha256 }), (error) => typeof error?.code === 'string' && /^AGS-/.test(error.code));
+ });
+ 
+@@ -568,7 +568,7 @@ const SHIPPED_AGENT_DIR = join(import.meta.dirname, '..', '..', 'agents');
+ 
+ test('the runner view pins mainAgent false, subagent true, sandbox and inheritCustomizations in this order just before the closing line', () => {
+   const out = snap.transformAgyRunnerAgent('agents/x.md', Buffer.from('---\nname: x\nmodel: sonnet\n---\nbody\n')).toString();
+-  assert.equal(out, `---\nname: x\n${PINNED_KEYS.join('\n')}\n---\nbody\n`);
++  assert.equal(out, `---\nname: x\nmodel: flash\n${PINNED_KEYS.join('\n')}\n---\nbody\n`);
+ });
+ 
+ test('all ten shipped agent files (C72 added critic-high-risk) carry the four keys in order, keep their model and tools rewrites, and the Claude sources stay unchanged', () => {
+@@ -580,7 +580,8 @@ test('all ten shipped agent files (C72 added critic-high-risk) carry the four ke
+     const close = lines.indexOf('---', 1);
+     assert.deepEqual(lines.slice(close - 4, close), PINNED_KEYS, `${name}: four keys in order just before the closing line`);
+     const front = lines.slice(1, close - 4).join('\n');
+-    assert.doesNotMatch(front, /^model:/m, `${name}: AGY-1525-1 omits frontmatter model line so agy 1.5.25 loads all shipped agents`);
++    assert.doesNotMatch(front, /^model: (sonnet|haiku|opus)$/m, `${name}: model rewritten`);
++    if (name === 'critic') assert.match(front, /^model: pro$/m, 'critic: role override maps model to pro on Antigravity');
+     assert.doesNotMatch(front, /^tools:.*\b(Read|Write|Edit|Bash|Grep|Glob)\b/m, `${name}: tools rewritten`);
+     assert.equal(/^inheritMcp:/m.test(lines.join('\n')), false, `${name}: inheritMcp untouched`);
+     assert.ok(source.equals(before), `${name}: the source bytes are unchanged`);
+@@ -590,7 +591,7 @@ test('all ten shipped agent files (C72 added critic-high-risk) carry the four ke
+ 
+ test('a CRLF agent file stays CRLF with the four keys, a file without frontmatter is returned unchanged', () => {
+   const crlf = snap.transformAgyRunnerAgent('agents/x.md', Buffer.from('---\r\nname: x\r\nmodel: haiku\r\n---\r\nbody\r\n')).toString();
+-  assert.equal(crlf, `---\r\nname: x\r\n${PINNED_KEYS.join('\r\n')}\r\n---\r\nbody\r\n`);
++  assert.equal(crlf, `---\r\nname: x\r\nmodel: flash\r\n${PINNED_KEYS.join('\r\n')}\r\n---\r\nbody\r\n`);
+   assert.equal(crlf.replace(/\r\n/g, '').includes('\n'), false, 'no bare LF appears');
+   const plain = Buffer.from('no frontmatter\nmodel: sonnet\n');
+   assert.equal(snap.transformAgyRunnerAgent('agents/x.md', plain), plain);
