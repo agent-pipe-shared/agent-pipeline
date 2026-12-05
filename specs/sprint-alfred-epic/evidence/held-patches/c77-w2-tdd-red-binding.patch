@@ -1,0 +1,718 @@
+diff --git a/plugins/pipeline-core/lib/critic-verify-lifecycle-read.mjs b/plugins/pipeline-core/lib/critic-verify-lifecycle-read.mjs
+index e583d31c7..92de6f242 100644
+--- a/plugins/pipeline-core/lib/critic-verify-lifecycle-read.mjs
++++ b/plugins/pipeline-core/lib/critic-verify-lifecycle-read.mjs
+@@ -19,6 +19,20 @@ import { CVL_OID as OID, PACKET, cvlFail as fail, exact, candidate, bytesSha256
+ 
+ export const SHA = /^[a-f0-9]{64}$/u;
+ export const FEATURE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
++const CANONICAL_RED_ID = /^[A-Za-z0-9._-]+$/u;
++const EVIDENCE_OR_STATE_PATH = /^(?:evidence\/.+|specs\/[^/]+\/evidence\/.+|docs\/state\.md)$/u;
++
++/** GF16-22: single canonical RED evidence artifact path (`evidence/<dispatchId>-red-evidence.txt`). */
++export function canonicalRedEvidencePath(dispatchId) {
++  return typeof dispatchId === "string" && CANONICAL_RED_ID.test(dispatchId) && dispatchId !== "." && dispatchId !== ".."
++    ? `evidence/${dispatchId}-red-evidence.txt`
++    : null;
++}
++
++/** GF16-22: true only for evidence or state paths whose commits do not change the product tree. */
++export function isEvidenceOrStateOnlyPath(path) {
++  return coursePath(path) && EVIDENCE_OR_STATE_PATH.test(path);
++}
+ 
+ /** Pure projection; only readConsumedCriticCourseResult supplies journal authority. */
+ export function projectConsumedCriticFindings({ packetId, findings }) {
+@@ -186,3 +200,59 @@ export function readConsumedCourseClaimBinding(input) {
+       code: /^(?:CVL|CPP|SCF)-/u.test(error?.code ?? "") ? error.code : "CVL-COURSE-INVALID" });
+   }
+ }
++
++/**
++ * GF16-22: check whether HEAD drifted past a frozen product candidate commit.
++ * Commits in `candidateCommit..headCommit` whose diff touches ONLY `evidence/**`,
++ * `specs/<feature>/evidence/**`, or `docs/state.md` (regular non-executable files)
++ * leave the product tree identical and are not counted as candidate drift.
++ */
++export function candidateProductDrifted({ repoRoot, candidateCommit, headCommit = "HEAD" } = {}, spawn = spawnSync) {
++  const result = (drifted, extra = {}) => Object.freeze({
++    drifted, evidenceOnly: false, candidateCommit: candidateCommit ?? null, headCommit: headCommit ?? null,
++    passedOverCommits: Object.freeze([]), changedPaths: Object.freeze([]), offendingPaths: Object.freeze([]), ...extra,
++  });
++  try {
++    if (typeof repoRoot !== "string" || repoRoot === "" || !OID.test(candidateCommit ?? "")
++      || typeof headCommit !== "string" || headCommit === "") return result(true, { reason: "invalid-input" });
++    const root = realpathSync(repoRoot);
++    const headOid = courseGitBytes(root, ["rev-parse", "--verify", `${headCommit}^{commit}`], spawn).toString("utf8").trim();
++    if (!OID.test(headOid)) return result(true, { reason: "unreadable-head" });
++    if (candidateCommit === headOid) return result(false, { headCommit: headOid });
++    try { courseGitBytes(root, ["merge-base", "--is-ancestor", candidateCommit, headOid], spawn); }
++    catch { return result(true, { reason: "not-ancestor", headCommit: headOid }); }
++    const commits = courseGitBytes(root, ["rev-list", "--reverse", `${candidateCommit}..${headOid}`], spawn)
++      .toString("utf8").split("\n").map((line) => line.trim()).filter(Boolean);
++    if (commits.length === 0 || commits.length > 512 || commits.some((oid) => !OID.test(oid))) {
++      return result(true, { reason: "unreadable-range", headCommit: headOid });
++    }
++    const allChanged = new Set();
++    const offending = new Set();
++    for (const commit of commits) {
++      const parents = courseGitBytes(root, ["rev-list", "--parents", "-n", "1", commit], spawn)
++        .toString("utf8").trim().split(/\s+/u);
++      if (parents.length !== 2 || parents[0] !== commit) {
++        return result(true, { reason: "merge-or-root-commit", headCommit: headOid });
++      }
++      const raw = courseGitBytes(root, ["diff", "--raw", "-z", "--no-renames", "--no-abbrev", parents[1], commit, "--"], spawn).toString("utf8");
++      const fields = raw.split("\0").filter(Boolean);
++      if (fields.length === 0 || fields.length % 2 !== 0) {
++        return result(true, { reason: "empty-or-unreadable-diff", headCommit: headOid });
++      }
++      for (let index = 0; index < fields.length; index += 2) {
++        const meta = /^:(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ ([AMD])$/u.exec(fields[index]);
++        const path = fields[index + 1];
++        if (!meta) return result(true, { reason: "unreadable-diff-entry", headCommit: headOid });
++        allChanged.add(path);
++        const regularModes = (meta[1] === "000000" || meta[1] === "100644") && (meta[2] === "000000" || meta[2] === "100644");
++        if (!regularModes || !isEvidenceOrStateOnlyPath(path)) offending.add(path);
++      }
++    }
++    if (offending.size > 0) {
++      return result(true, { reason: "product-changed", headCommit: headOid, changedPaths: Object.freeze([...allChanged]), offendingPaths: Object.freeze([...offending]) });
++    }
++    return result(false, { evidenceOnly: true, headCommit: headOid, passedOverCommits: Object.freeze(commits), changedPaths: Object.freeze([...allChanged]) });
++  } catch {
++    return result(true, { reason: "unreadable" });
++  }
++}
+diff --git a/plugins/pipeline-core/lib/critic-verify-lifecycle.mjs b/plugins/pipeline-core/lib/critic-verify-lifecycle.mjs
+index 280fc8a61..7f6e2384a 100644
+--- a/plugins/pipeline-core/lib/critic-verify-lifecycle.mjs
++++ b/plugins/pipeline-core/lib/critic-verify-lifecycle.mjs
+@@ -11,7 +11,7 @@
+ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+ import { isAbsolute, join, resolve } from "node:path";
+ import { canonicalJson, sha256, readConsumedCandidateReceipt } from "./critic-packet-preflight-read.mjs";
+-import { SHA, FEATURE_ID } from "./critic-verify-lifecycle-read.mjs";
++import { SHA, FEATURE_ID, candidateProductDrifted, canonicalRedEvidencePath } from "./critic-verify-lifecycle-read.mjs";
+ import { classifyRegisteredEvidenceOnlyCommits } from "./critic-course-admission.mjs";
+ import { decideCriticEvidenceCarry, featureBoundDirectoryIds } from "./critic-evidence-carry.mjs";
+ import { loadResidualAcceptanceDepsForPacket } from "./critic-verify-readiness-read.mjs";
+@@ -121,7 +121,7 @@ export function recordCriticVerifyLifecycle({ repoRoot = null, featureId = null,
+   criticPacketId, candidate: sourceCandidate, evidencePath, evidence }, deps = {}) {
+   if (typeof gitCommonDir !== "string" || gitCommonDir.length === 0 || !PACKET.test(criticPacketId ?? "") || !candidate(sourceCandidate)
+     || typeof evidencePath !== "string" || evidencePath.length === 0 || !evidence || typeof evidence !== "object"
+-    || (featureId === null) !== (repoRoot === null)) fail("CVL-INPUT", "Critic/Verify lifecycle input is invalid.");
++    || (featureId !== null && (typeof repoRoot !== "string" || repoRoot.length === 0))) fail("CVL-INPUT", "Critic/Verify lifecycle input is invalid.");
+   if (evidence.schema !== "pipeline.verify-evidence.v0" || evidence.exitCode !== 0 || !candidate(evidence.candidate)
+     || evidence.candidate.commit !== sourceCandidate.commit || evidence.candidate.tree !== sourceCandidate.tree) fail("CVL-VERIFY", "Passing Verify evidence is not bound to the current candidate.");
+   const common = resolve(gitCommonDir);
+@@ -129,8 +129,22 @@ export function recordCriticVerifyLifecycle({ repoRoot = null, featureId = null,
+   const carry = featureId === null ? null : inspectConsumedCriticEvidenceCarryForward({
+     repoRoot, gitCommonDir: common, featureId, criticPacketId, targetCandidate: sourceCandidate,
+   }, deps);
++  let reviewedCandidate = carry === null ? sourceCandidate : carry.proof.reviewedCandidate;
++  if (carry === null && repoRoot !== null) {
++    try {
++      const consumed = (deps.readConsumedCandidateReceiptFn ?? readConsumedCandidateReceipt)({
++        controlRoot: join(common, "agent-pipeline", "critic-packets"), packetId: criticPacketId,
++      });
++      const candidateCommit = consumed?.packet?.candidate?.commit;
++      const candidateTree = consumed?.packet?.candidate?.tree;
++      if (candidate({ commit: candidateCommit, tree: candidateTree }) && candidateCommit !== sourceCandidate.commit) {
++        const drift = candidateProductDrifted({ repoRoot, candidateCommit, headCommit: sourceCandidate.commit });
++        if (!drift.drifted && drift.evidenceOnly) reviewedCandidate = { commit: candidateCommit, tree: candidateTree };
++      }
++    } catch { /* let readBoundConsumedCriticReceipt handle unavailable or stale receipts */ }
++  }
+   const bound = readBoundConsumedCriticReceipt({ gitCommonDir: common, criticPacketId,
+-    candidate: carry === null ? sourceCandidate : carry.proof.reviewedCandidate }, deps);
++    candidate: reviewedCandidate }, deps);
+   const { critic } = bound;
+   const verifyEvidenceSha256 = bytesSha256(canonicalJson(evidence));
+   const criticReceiptSha256 = bound.criticReceiptSha256;
+@@ -182,7 +196,8 @@ export function readCriticVerifyLifecycle({ repoRoot = null, gitCommonDir, id,
+     || !SHA.test(receipt.critic.receiptSha256 ?? "") || !SHA.test(receipt.critic.verdictSha256 ?? "")
+     || !exact(receipt.critic.reviewRange, ["base", "commit", "diffSha256"])
+     || !OID.test(receipt.critic.reviewRange.base ?? "")
+-    || (!carrying && receipt.critic.reviewRange.commit !== sourceCandidate.commit)
++    || (!carrying && receipt.critic.reviewRange.commit !== sourceCandidate.commit
++      && (typeof repoRoot !== "string" || !isAbsolute(repoRoot) || candidateProductDrifted({ repoRoot, candidateCommit: receipt.critic.reviewRange.commit, headCommit: sourceCandidate.commit }).drifted))
+     || (carrying && !OID.test(receipt.critic.reviewRange.commit ?? ""))
+     || !SHA.test(receipt.critic.reviewRange.diffSha256 ?? "")
+     || !exact(receipt.verify, ["evidencePath", "evidenceSha256", "verifyRunTerminalSha256"])
+@@ -221,8 +236,20 @@ export function readCriticVerifyLifecycle({ repoRoot = null, gitCommonDir, id,
+       fail("CVL-CARRY-DRIFT", "Private evidence-only carry proof differs from Git or the consumed review.");
+     }
+   }
++  const reviewedForRead = carry !== null
++    ? carry.proof.reviewedCandidate
++    : (receipt.critic.reviewRange.commit !== sourceCandidate.commit && typeof repoRoot === "string" && isAbsolute(repoRoot)
++      ? (() => {
++        try {
++          const consumed = (readDeps.readConsumedCandidateReceiptFn ?? readConsumedCandidateReceipt)({
++            controlRoot: join(resolve(gitCommonDir), "agent-pipeline", "critic-packets"), packetId: receipt.critic.packetId,
++          });
++          return candidate(consumed?.packet?.candidate) ? consumed.packet.candidate : sourceCandidate;
++        } catch { return sourceCandidate; }
++      })()
++      : sourceCandidate);
+   const bound = readBoundConsumedCriticReceipt({ gitCommonDir, criticPacketId: receipt.critic.packetId,
+-    candidate: carry === null ? sourceCandidate : carry.proof.reviewedCandidate }, readDeps);
++    candidate: reviewedForRead }, readDeps);
+   if ((bound.residual === null) !== !residualRecord
+     || (residualRecord && canonicalJson(receipt.residualAcceptance) !== canonicalJson(bound.residual))) {
+     fail("CVL-CRITIC-DRIFT", "Private lifecycle residual acceptance differs from the consumed review and acceptance.");
+@@ -253,4 +280,4 @@ export function readCriticVerifyLifecycle({ repoRoot = null, gitCommonDir, id,
+ }
+ 
+ // The consumed-course readers live in critic-verify-lifecycle-read.mjs (write-free home); re-exported unchanged so every importer keeps this path.
+-export { projectConsumedCriticFindings, courseGitBytes, readConsumedCriticCourseResult, readConsumedCourseClaimBinding } from "./critic-verify-lifecycle-read.mjs";
++export { canonicalRedEvidencePath, isEvidenceOrStateOnlyPath, candidateProductDrifted, projectConsumedCriticFindings, courseGitBytes, readConsumedCriticCourseResult, readConsumedCourseClaimBinding } from "./critic-verify-lifecycle-read.mjs";
+diff --git a/plugins/pipeline-core/lib/critic-verify-lifecycle.test.mjs b/plugins/pipeline-core/lib/critic-verify-lifecycle.test.mjs
+index 4bfde4d18..e2a5dfd86 100644
+--- a/plugins/pipeline-core/lib/critic-verify-lifecycle.test.mjs
++++ b/plugins/pipeline-core/lib/critic-verify-lifecycle.test.mjs
+@@ -1087,3 +1087,69 @@ test("C34-RES CVL-CRITIC-FAILED surfaces exact residual verifier refusal codes i
+     );
+   }
+ });
++
++// GF16-22: single canonical RED path helper and decoupling evidence-only / docs/state.md commits from product candidate drift.
++test("GF16-22 canonicalRedEvidencePath is exported by critic-verify-lifecycle-read and critic-verify-lifecycle", async () => {
++  const readMod = await import("./critic-verify-lifecycle-read.mjs");
++  const mainMod = await import("./critic-verify-lifecycle.mjs");
++  assert.equal(typeof readMod.canonicalRedEvidencePath, "function");
++  assert.equal(readMod.canonicalRedEvidencePath, mainMod.canonicalRedEvidencePath);
++  assert.equal(readMod.canonicalRedEvidencePath("c77-w2-tdd"), "evidence/c77-w2-tdd-red-evidence.txt");
++  assert.equal(readMod.canonicalRedEvidencePath("../bad"), null);
++});
++
++test("GF16-22 candidateProductDrifted ignores commits touching only evidence/**, specs/**/evidence/**, or docs/state.md", async (t) => {
++  const { candidateProductDrifted } = await import("./critic-verify-lifecycle-read.mjs");
++  const repoRoot = mkdtempSync(join(tmpdir(), "cvl-drift-"));
++  t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
++  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", repoRoot, ...args], { encoding: "utf8" }).trim();
++  git("init", "-q");
++  mkdirSync(join(repoRoot, "src"), { recursive: true });
++  writeFileSync(join(repoRoot, "src/app.mjs"), "export const x = 1;\n");
++  git("add", "src/app.mjs");
++  git("commit", "-qm", "product candidate");
++  const frozenCommit = git("rev-parse", "HEAD");
++  const frozenTree = git("rev-parse", `${frozenCommit}^{tree}`);
++
++  assert.equal(candidateProductDrifted({ repoRoot, candidateCommit: frozenCommit, headCommit: frozenCommit }).drifted, false);
++
++  mkdirSync(join(repoRoot, "evidence"), { recursive: true });
++  mkdirSync(join(repoRoot, "specs/feat/evidence"), { recursive: true });
++  mkdirSync(join(repoRoot, "docs"), { recursive: true });
++  writeFileSync(join(repoRoot, "evidence/c77-w2-tdd-red-evidence.txt"), "exitCode: 1\n");
++  writeFileSync(join(repoRoot, "specs/feat/evidence/run.log"), "ok\n");
++  writeFileSync(join(repoRoot, "docs/state.md"), "# state\n");
++  git("add", "evidence/c77-w2-tdd-red-evidence.txt", "specs/feat/evidence/run.log", "docs/state.md");
++  git("commit", "-qm", "evidence and state only");
++  const evidenceHead = git("rev-parse", "HEAD");
++  const evidenceTree = git("rev-parse", `${evidenceHead}^{tree}`);
++
++  const cleanDrift = candidateProductDrifted({ repoRoot, candidateCommit: frozenCommit, headCommit: evidenceHead });
++  assert.equal(cleanDrift.drifted, false);
++  assert.equal(cleanDrift.evidenceOnly, true);
++
++  // Lifecycle recording without featureId also tolerates evidence-only / docs/state.md commits after reviewed candidate.
++  const common = fixture(t);
++  const source = critic({ candidate: { base: oid("f"), commit: frozenCommit, tree: frozenTree }, reviewRange: { base: oid("f"), commit: frozenCommit, diffSha256: sha("1") } });
++  const targetVerify = { schema: "pipeline.verify-evidence.v0", exitCode: 0, candidate: { commit: evidenceHead, tree: evidenceTree }, verifyRun: { terminalSha256: sha("c") } };
++  const recorded = recordCriticVerifyLifecycle({ repoRoot, gitCommonDir: common, criticPacketId: source.packetId, candidate: { commit: evidenceHead, tree: evidenceTree }, evidencePath: "evidence/verify.json", evidence: targetVerify }, {
++    readConsumedCandidateReceiptFn: () => consumed(source),
++  });
++  assert.equal(recorded.receipt.candidate.commit, evidenceHead);
++
++  // A product change still triggers drift and CVL-CRITIC-STALE.
++  writeFileSync(join(repoRoot, "src/app.mjs"), "export const x = 2;\n");
++  git("add", "src/app.mjs");
++  git("commit", "-qm", "product edit");
++  const productHead = git("rev-parse", "HEAD");
++  const productTree = git("rev-parse", `${productHead}^{tree}`);
++  const drifted = candidateProductDrifted({ repoRoot, candidateCommit: frozenCommit, headCommit: productHead });
++  assert.equal(drifted.drifted, true);
++  assert.ok(drifted.offendingPaths.includes("src/app.mjs"));
++  assert.throws(() => recordCriticVerifyLifecycle({
++    repoRoot, gitCommonDir: common, criticPacketId: source.packetId,
++    candidate: { commit: productHead, tree: productTree },
++    evidencePath: "evidence/verify.json",
++    evidence: { ...targetVerify, candidate: { commit: productHead, tree: productTree } },
++  }, { readConsumedCandidateReceiptFn: () => consumed(source) }), error => error.code === "CVL-CRITIC-STALE");
++});
+diff --git a/plugins/pipeline-core/scripts/dispatch-record-write.mjs b/plugins/pipeline-core/scripts/dispatch-record-write.mjs
+index 5367f0628..9b8993dc5 100644
+--- a/plugins/pipeline-core/scripts/dispatch-record-write.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-record-write.mjs
+@@ -2,18 +2,21 @@
+ // SPDX-License-Identifier: SUL-1.0
+ import { execFileSync } from "node:child_process";
+ import { createHash } from "node:crypto";
+-import { readFileSync, readdirSync } from "node:fs";
+-import { join } from "node:path";
++import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
++import { join, resolve } from "node:path";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { ROLE_TO_AGENT } from "../lib/native-goldfish-host-return.mjs";
+ import { nativeModelCheck } from "../lib/agy-native-goldfish.mjs";
+-import { MODEL_ASSURANCE_DECLARED_UNOBSERVED, MODEL_ASSURANCE_OBSERVED, DISPATCH_RECORD_SCHEMA, PREVIOUS_DISPATCH_RECORD_SCHEMA, maskPrivateAbsolutePaths, reportSha256, validateDispatchRecord, validatePreviousDispatchRecord } from "../lib/dispatch-record.mjs";
++import { MODEL_ASSURANCE_DECLARED_UNOBSERVED, MODEL_ASSURANCE_OBSERVED, DISPATCH_RECORD_SCHEMA, PREVIOUS_DISPATCH_RECORD_SCHEMA, denyPrivateAbsolutePaths, maskPrivateAbsolutePaths, normalizeDispatchRecordPath, reportSha256, validateDispatchRecord, validatePreviousDispatchRecord } from "../lib/dispatch-record.mjs";
++import { canonicalRedEvidencePath } from "../lib/critic-verify-lifecycle-read.mjs";
++import { testFirstBriefedFromBinding } from "../lib/dispatch-briefing-build.mjs";
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+ import { criticDispositionAddendumPath, validateCriticDispositionAddendum } from "../lib/critic-disposition-addendum.mjs";
+ import { parseStrictJson } from "../lib/governance-event.mjs";
+ import { criticAddendumBindingFinding, evaluateRepositoryCriticSkipCoverage, walkDispatchRecords } from "./check-critic-skip-coverage.mjs";
+ import { CRITIC_REQUIRED_SCHEMA, criticDisposition } from "../lib/critic-skip-decision.mjs";
+-import { writeDispatchRecord, writeOrchestratorAttestedDispatchRecord, hostObservedModelOfDispatch, observedModelOfConversation, fail, exactKeys, physicalRoot, readPhysicalRequest, decodeJson, gitText, publishExclusiveBytes } from "../lib/dispatch-record-write-core.mjs";
++import { writeDispatchRecord, writeDispatchRecordObject, writeOrchestratorAttestedDispatchRecord, hostObservedModelOfDispatch, observedModelOfConversation, fail, exactKeys, physicalRoot, readPhysicalRequest, decodeJson, gitText, publishExclusiveBytes } from "../lib/dispatch-record-write-core.mjs";
++export { canonicalRedEvidencePath };
+ export {
+   writeDispatchRecord,
+   writeDispatchRecordObject,
+@@ -57,6 +60,108 @@ export function writeCriticDispositionAddendumObject({ repoRoot, addendum }, dep
+ const ATTESTED_REQUEST_SCHEMA = "pipeline.dispatch-attested-request.v1";
+ const BRIEFING_MARKER = /^<!-- pipeline-native-goldfish-host-commit:[^\n]*\n([\s\S]*?)\n-->/mu;
+ const ATTESTED_PATH_PREFIXES = ["scratch/", "evidence/", "specs/"];
++const RED_HARNESS_ERROR = /\b(?:require|module|exports|__dirname|__filename) is not defined\b|\bSyntaxError\b|Cannot find module|ERR_MODULE_NOT_FOUND|ERR_REQUIRE_ESM|ERR_UNKNOWN_FILE_EXTENSION/u;
++const RED_BEHAVIOUR_ASSERTION = /\bAssertionError\b|ERR_ASSERTION|\bactual:|\bexpected:/u;
++const RED_EVIDENCE_READ_BYTES = 1 << 20;
++const FEATURE_SAFE = /^[A-Za-z0-9._-]+$/u;
++
++/**
++ * GF16-8a / GF16-8b: inspect a RED evidence file on disk (regular, non-symlink, non-empty,
++ * non-zero exit marker, and classified for harness/import errors vs missing-behaviour assertion).
++ */
++export function classifyRedEvidenceFile(repoRoot, relativePath) {
++  let normalized;
++  try { normalized = normalizeDispatchRecordPath(relativePath, "RED evidence path"); }
++  catch { return { ok: false, status: "unverifiable", path: String(relativePath ?? ""), cause: "invalid-path", exitCode: null }; }
++  try {
++    const realRoot = realpathSync(repoRoot);
++    const abs = resolve(realRoot, normalized);
++    const info = lstatSync(abs);
++    if (!info.isFile() || info.isSymbolicLink() || info.size === 0) {
++      return { ok: false, status: "unverifiable", path: normalized, cause: "not-regular-nonempty-file", exitCode: null };
++    }
++    if (realpathSync(abs) !== join(realRoot, normalized)) {
++      return { ok: false, status: "unverifiable", path: normalized, cause: "escapes-repo-root", exitCode: null };
++    }
++    const text = readFileSync(abs).subarray(0, RED_EVIDENCE_READ_BYTES).toString("utf8");
++    const explicitExit = /^exitCode:\s*([0-9]+)\b/mu.exec(text);
++    let exitCode = null;
++    if (explicitExit) {
++      exitCode = Number(explicitExit[1]);
++      if (exitCode === 0) {
++        return { ok: false, status: "zero-exit", path: normalized, cause: "zero-exit", exitCode: 0 };
++      }
++    } else {
++      const altExit = /\b(?:exitCode|exit code|exit)\s*[:=]\s*([1-9][0-9]*)\b/iu.exec(text);
++      if (!altExit) {
++        return { ok: false, status: "no-exit-marker", path: normalized, cause: "no-nonzero-exit-marker", exitCode: null };
++      }
++      exitCode = Number(altExit[1]);
++    }
++    if (RED_HARNESS_ERROR.test(text) && !RED_BEHAVIOUR_ASSERTION.test(text)) {
++      return { ok: false, status: "red-harness-error", path: normalized, cause: "harness-error", exitCode };
++    }
++    return { ok: true, status: "attested", path: normalized, cause: RED_BEHAVIOUR_ASSERTION.test(text) ? "behaviour-assertion" : "nonzero-exit", exitCode };
++  } catch (error) {
++    return { ok: false, status: error?.code === "ENOENT" ? "missing" : "unverifiable", path: normalized, cause: error?.code ?? "unreadable", exitCode: null };
++  }
++}
++
++function validateNoRedReason(reason, dispatchId) {
++  const canonical = canonicalRedEvidencePath(dispatchId) ?? "evidence/<id>-red-evidence.txt";
++  const routes = `Admitted routes for ${dispatchId}: (1) capture failing RED evidence at ${canonical} via capture-evidence.mjs (or pass --test-first-evidence / --red-evidence <path>), OR (2) pass --no-red-reason "<reason>" (minimum 8 non-space characters) for non-RED slices.`;
++  if (typeof reason !== "string" || /[\0\r\n]/u.test(reason)) {
++    fail("DRW-TEST-FIRST-REQUIRED", `--no-red-reason must be a single-line string with at least 8 non-space characters. ${routes}`);
++  }
++  const trimmed = reason.trim();
++  if (trimmed.replace(/\s+/gu, "").length < 8 || trimmed.length > 240) {
++    fail("DRW-TEST-FIRST-REQUIRED", `--no-red-reason must have at least 8 non-space characters (and at most 240 characters). ${routes}`);
++  }
++  try { denyPrivateAbsolutePaths({ reason: trimmed }, "no-red-reason"); }
++  catch { fail("DRW-TEST-FIRST-REQUIRED", `--no-red-reason must not contain a private absolute path. ${routes}`); }
++  return trimmed;
++}
++
++function resolveGoldfishTestFirst({ root, dispatchId, feature = null, explicitPath = null, noRedReason = null }) {
++  const canonical = canonicalRedEvidencePath(dispatchId);
++  const featurePath = typeof feature === "string" && FEATURE_SAFE.test(feature) && feature !== "." && feature !== ".." && typeof dispatchId === "string" && dispatchId !== ""
++    ? `specs/${feature}/evidence/${dispatchId}-red-evidence.txt`
++    : null;
++  const candidates = explicitPath !== null && explicitPath !== undefined
++    ? [explicitPath]
++    : [canonical, featurePath].filter((p) => typeof p === "string");
++  const inspections = candidates.map((path) => classifyRedEvidenceFile(root, path));
++  const hit = inspections.find((entry) => entry.ok && entry.status === "attested");
++  if (hit) {
++    return { status: "attested", source: explicitPath ? "explicit" : "auto-bound", ...hit };
++  }
++  if (noRedReason !== null && noRedReason !== undefined) {
++    return { status: "absent", noRedReason: validateNoRedReason(noRedReason, dispatchId) };
++  }
++  const harness = inspections.find((entry) => entry.status === "red-harness-error");
++  const zero = inspections.find((entry) => entry.status === "zero-exit");
++  const bad = inspections.find((entry) => entry.status === "unverifiable" || entry.status === "no-exit-marker");
++  const prefix = harness
++    ? `RED evidence at ${harness.path} is classified as red-harness-error (a harness/import/syntax error, not a missing-behaviour assertion). `
++    : zero
++      ? `RED evidence at ${zero.path} exited 0 (not a failing RED run). `
++      : bad
++        ? `RED evidence at ${bad.path} is ${bad.status} (${bad.cause}). `
++        : `No valid RED evidence or --no-red-reason provided for Goldfish dispatch ${dispatchId}. `;
++  const routePath = canonical ?? "evidence/<id>-red-evidence.txt";
++  fail(
++    "DRW-TEST-FIRST-REQUIRED",
++    `${prefix}Admitted routes: (1) ${routePath} via capture-evidence.mjs (or --test-first-evidence / --red-evidence <path>) OR (2) --no-red-reason "<reason>" (min 8 non-space chars).`,
++  );
++}
++
++function testFirstLogNote(tf, briefed) {
++  const briefedTag = `testFirstBriefed: ${briefed ? "yes" : "no"}.`;
++  if (tf.status === "attested") {
++    return `testFirstEvidence: attested (${tf.source}; path: ${tf.path}; exitCode: ${tf.exitCode}). ${briefedTag}`;
++  }
++  return `testFirstEvidence: absent; no-RED reason: ${tf.noRedReason}. ${briefedTag}`;
++}
+ export function attestedInputPath(value, label) {
+   if (typeof value !== "string" || value === "" || value.startsWith("/") || /^[A-Za-z]:/u.test(value) || value.includes("\\")
+     || value.split("/").some((part) => part === ".." || part === "." || part === "")
+@@ -114,7 +219,7 @@ function readAgyBranchIntegrationLog(root, dispatchId, commits) {
+  * D56 Elephant-side CLI mode. Reconstructs the full orchestrator-attested v4 record from three inputs only: the generated
+  * Goldfish briefing, the hand-back text the Elephant received, and the commit chain. Every other field is refused, never defaulted.
+  */
+-export function runAttestedRequest({ repoRoot, attestedRequestPath }, dependencies = {}) {
++export function runAttestedRequest({ repoRoot, attestedRequestPath, dispatchId, testFirstEvidencePath, redEvidencePath, noRedReason, feature }, dependencies = {}) {
+   const root = physicalRoot(repoRoot);
+   let request;
+   try { request = decodeJson(readPhysicalRequest(root, attestedRequestPath, dependencies)); } catch (error) { if (error?.code) throw error; fail("attested-request-shape", "attested request is not JSON"); }
+@@ -129,6 +234,9 @@ export function runAttestedRequest({ repoRoot, attestedRequestPath }, dependenci
+   const handbackBytes = readPhysicalRequest(root, handbackPath, dependencies);
+   const decode = (bytes, code) => { try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { fail(code, "input is not valid UTF-8"); } };
+   const block = readAttestedBriefingBlock(briefingBytes);
++  if (dispatchId !== undefined && dispatchId !== block.dispatchId) {
++    fail("attested-dispatch-id", `--dispatch-id (${dispatchId}) does not match briefing dispatchId (${block.dispatchId})`);
++  }
+   const handbackText = decode(handbackBytes, "attested-handback");
+   let text = handbackText;
+   if (handbackText.trimStart().startsWith("{")) {
+@@ -149,6 +257,16 @@ export function runAttestedRequest({ repoRoot, attestedRequestPath }, dependenci
+   }
+   const outside = [...changed].filter((path) => !inAllowedScope(path, block.allowedPaths));
+   if (outside.length !== 0) fail("attested-scope", `commit paths outside the briefed allowedPaths: ${outside.join(", ")}. allowedPaths holds exact files (a directory is resolved to the files it held when the briefing was generated, so a file created later is outside). repair: generate a new briefing whose --path list names every one of these files (node <plugin-root>/scripts/dispatch-briefing.mjs binding ... --path <file>), then pass that briefing in the attested request`);
++  const resolvedFeature = feature ?? (/^specs\/([A-Za-z0-9._-]+)\//u.exec(block.itemDelivery?.criterionLocator?.sourcePath ?? "")?.[1] ?? null);
++  const tf = resolveGoldfishTestFirst({
++    root,
++    dispatchId: block.dispatchId,
++    feature: resolvedFeature,
++    explicitPath: testFirstEvidencePath ?? redEvidencePath ?? null,
++    noRedReason: noRedReason ?? null,
++  });
++  const briefed = testFirstBriefedFromBinding(block);
++  const tfNote = testFirstLogNote(tf, briefed);
+   const report = { text, changedFiles: [...changed].sort() };
+   const branchLog = block.runner === "antigravity" ? readAgyBranchIntegrationLog(root, block.dispatchId, request.commits) : null;
+   // C72 W6-OM (C54): only an Antigravity record can say `observed`, and only from the host-owned child worktree record of THIS dispatch (never read for another runner); a mismatch with the
+@@ -161,16 +279,17 @@ export function runAttestedRequest({ repoRoot, attestedRequestPath }, dependenci
+   const observedModel = seen.status === "observed" ? seen.model : null;
+   const observedConversationId = transcriptSeen.status === "observed" ? request.childConversationId : null;
+   const mismatch = observedModel !== null && nativeModelCheck(observedModel, { value: block.model }).status === "mismatch";
++  const baseNote = block.runner === "claude"
++    ? "tool-use count and worker model not observed"
++    : observedModel !== null
++      ? "tool-use count not observed; the worker model is the one observed for the child, from the Antigravity host record or the child's own brain transcript (attestation.observedModel); model and effort in the record are the briefing's declaration"
++      : "tool-use count and worker model not observed; model and effort are the briefing's declaration, not an observation";
+   const record = {
+     schema: DISPATCH_RECORD_SCHEMA, runner: block.runner, taskId: block.dispatchId, agentType: block.agentType, model: block.model, effort: block.effort,
+     rulesetSha: block.rulesetSha, dispatcher: "Elephant", candidateCommit: request.commits[request.commits.length - 1], resultSha256: reportSha256(text),
+     outcome: "completed-orchestrator-attested", commits: [...request.commits],
+     log: [
+-      { phase: "orchestrator-attested", toolUseCount: 0, note: block.runner === "claude"
+-        ? "tool-use count and worker model not observed"
+-        : observedModel !== null
+-          ? "tool-use count not observed; the worker model is the one observed for the child, from the Antigravity host record or the child's own brain transcript (attestation.observedModel); model and effort in the record are the briefing's declaration"
+-          : "tool-use count and worker model not observed; model and effort are the briefing's declaration, not an observation" },
++      { phase: "orchestrator-attested", toolUseCount: 0, note: `${baseNote} ${tfNote}` },
+       ...(mismatch ? [{ phase: "model-observation", toolUseCount: 0, note: `model-mismatch;declared:${block.model};observed:${observedModel}` }] : []),
+       ...(branchLog === null ? [] : [branchLog]),
+     ], report,
+@@ -188,7 +307,14 @@ export function runAttestedRequest({ repoRoot, attestedRequestPath }, dependenci
+   const advisory = criticCoverageAdvisory(listUncoveredCriticRecords({ root, taskIds: [record.taskId], coverageOptions: dependencies.coverageOptions ?? {} }));
+   // C75-C (R-2): a drift between the declared and the observed model is a visible warning on the receipt (the record already carries the `model-observation` log note); never a refusal.
+   const drift = mismatch ? { schema: MODEL_DRIFT_WARNING_SCHEMA, blocking: false, declared: block.model, observed: observedModel, text: `MODEL-DRIFT: declared ${block.model}, observed ${observedModel}; the record keeps the declaration and names the observation; a warning, never a block.` } : null;
+-  return { ...receipt, ...(drift === null ? {} : { modelDrift: drift }), ...(advisory === null ? {} : { criticCoverageAdvisory: advisory }) };
++  return {
++    ...receipt,
++    testFirstEvidence: tf.status,
++    ...(tf.path ? { testFirstEvidencePath: tf.path } : {}),
++    ...(tf.noRedReason ? { noRedReason: tf.noRedReason } : {}),
++    ...(drift === null ? {} : { modelDrift: drift }),
++    ...(advisory === null ? {} : { criticCoverageAdvisory: advisory }),
++  };
+ }
+ 
+ export const MODEL_DRIFT_WARNING_SCHEMA = "pipeline.model-drift-warning.v1";
+@@ -269,13 +395,52 @@ export function runCriticAddendumRequest({ repoRoot, criticAddendumPath }, depen
+   return writeCriticDispositionAddendumObject({ repoRoot: root, addendum }, { ...dependencies, verifyBinding });
+ }
+ 
+-const USAGE = "usage: dispatch-record-write.mjs --root <path> (--request <repo-relative-json> | --attested-request <repo-relative-json> | --critic-addendum <repo-relative-json>); --repo-root is the same flag";
++function writeDispatchRequestWithTestFirst(args, dependencies = {}) {
++  const { repoRoot, requestPath, dispatchId, testFirstEvidencePath, redEvidencePath, noRedReason, feature } = args;
++  const hasTestFirstOption = [dispatchId, testFirstEvidencePath, redEvidencePath, noRedReason, feature].some((value) => value !== undefined);
++  if (!hasTestFirstOption) return writeDispatchRecord({ repoRoot, requestPath }, dependencies);
++  const root = physicalRoot(repoRoot);
++  const raw = readPhysicalRequest(root, requestPath, dependencies);
++  let request;
++  try { request = decodeJson(raw); } catch (error) { if (error?.code === "request-json") throw error; fail("request-json", "dispatch record request is not JSON"); }
++  exactKeys(request, ["schema", "target", "record"], "dispatch record write request");
++  const id = dispatchId ?? request.record?.taskId;
++  if (dispatchId !== undefined && request.record?.taskId !== undefined && dispatchId !== request.record.taskId) {
++    fail("DRW-DISPATCH-ID-MISMATCH", `--dispatch-id (${dispatchId}) does not match request record.taskId (${request.record.taskId})`);
++  }
++  const existingNotes = (Array.isArray(request.record?.log) ? request.record.log : []).map((entry) => entry?.note ?? "").join("\n");
++  if (/\btestFirstEvidence:\s*attested\b/u.test(existingNotes) || /\bno[- ]RED(?: reason)?\s*:/u.test(existingNotes)) {
++    return writeDispatchRecordObject({ repoRoot: root, target: request.target, record: request.record }, dependencies);
++  }
++  const tf = resolveGoldfishTestFirst({
++    root,
++    dispatchId: id,
++    feature: feature ?? null,
++    explicitPath: testFirstEvidencePath ?? redEvidencePath ?? null,
++    noRedReason: noRedReason ?? null,
++  });
++  const nextRecord = structuredClone(request.record);
++  const tfNote = testFirstLogNote(tf, false);
++  if (Array.isArray(nextRecord?.log) && nextRecord.log.length > 0) {
++    nextRecord.log[0] = { ...nextRecord.log[0], note: nextRecord.log[0].note ? `${nextRecord.log[0].note} ${tfNote}` : tfNote };
++  }
++  const receipt = writeDispatchRecordObject({ repoRoot: root, target: request.target, record: nextRecord }, dependencies);
++  return {
++    ...receipt,
++    testFirstEvidence: tf.status,
++    ...(tf.path ? { testFirstEvidencePath: tf.path } : {}),
++    ...(tf.noRedReason ? { noRedReason: tf.noRedReason } : {}),
++  };
++}
++
++const USAGE = "usage: dispatch-record-write.mjs --root <path> (--request <repo-relative-json> | --attested-request <repo-relative-json> | --critic-addendum <repo-relative-json>) [--dispatch-id <id>] [--test-first-evidence <path> | --red-evidence <path>] [--no-red-reason <text>] [--feature <id>]; --repo-root is the same flag";
++const OPTIONAL_FLAGS = new Set(["--dispatch-id", "--test-first-evidence", "--red-evidence", "--no-red-reason", "--feature"]);
+ export function parseArgs(argv) {
+   const values = {}; const rootSpellings = new Set();
+   for (let index = 0; index < argv.length; index += 2) {
+     // C70-S2: --root is an exact alias of --repo-root (every other Pipeline script spells it --root); both spellings together only with one value.
+     const given = argv[index]; const key = given === "--root" ? "--repo-root" : given; const value = argv[index + 1];
+-    if (!["--repo-root", "--request", "--attested-request", "--critic-addendum"].includes(key) || !value) fail("usage", USAGE);
++    if ((!["--repo-root", "--request", "--attested-request", "--critic-addendum"].includes(key) && !OPTIONAL_FLAGS.has(key)) || !value) fail("usage", USAGE);
+     if (key === "--repo-root") {
+       if (rootSpellings.has(given) || (Object.hasOwn(values, key) && values[key] !== value)) fail("usage", USAGE);
+       rootSpellings.add(given);
+@@ -284,14 +449,22 @@ export function parseArgs(argv) {
+   }
+   const modes = ["--request", "--attested-request", "--critic-addendum"].filter((key) => values[key] !== undefined);
+   if (!values["--repo-root"] || modes.length !== 1) fail("usage", USAGE);
+-  if (modes[0] === "--request") return { repoRoot: values["--repo-root"], requestPath: values["--request"] };
+-  if (modes[0] === "--critic-addendum") return { repoRoot: values["--repo-root"], criticAddendumPath: values["--critic-addendum"] };
+-  return { repoRoot: values["--repo-root"], attestedRequestPath: values["--attested-request"] };
++  if (values["--test-first-evidence"] !== undefined && values["--red-evidence"] !== undefined) fail("usage", USAGE);
++  const extra = {
++    ...(values["--dispatch-id"] !== undefined ? { dispatchId: values["--dispatch-id"] } : {}),
++    ...(values["--test-first-evidence"] !== undefined ? { testFirstEvidencePath: values["--test-first-evidence"] } : {}),
++    ...(values["--red-evidence"] !== undefined ? { redEvidencePath: values["--red-evidence"] } : {}),
++    ...(values["--no-red-reason"] !== undefined ? { noRedReason: values["--no-red-reason"] } : {}),
++    ...(values["--feature"] !== undefined ? { feature: values["--feature"] } : {}),
++  };
++  if (modes[0] === "--request") return { repoRoot: values["--repo-root"], requestPath: values["--request"], ...extra };
++  if (modes[0] === "--critic-addendum") return { repoRoot: values["--repo-root"], criticAddendumPath: values["--critic-addendum"], ...extra };
++  return { repoRoot: values["--repo-root"], attestedRequestPath: values["--attested-request"], ...extra };
+ }
+ if (isDirectInvocation(import.meta.url)) {
+   try {
+     const args = parseArgs(process.argv.slice(2));
+-    process.stdout.write(`${JSON.stringify(args.criticAddendumPath !== undefined ? runCriticAddendumRequest(args) : args.attestedRequestPath !== undefined ? runAttestedRequest(args) : writeDispatchRecord(args))}\n`);
++    process.stdout.write(`${JSON.stringify(args.criticAddendumPath !== undefined ? runCriticAddendumRequest(args) : args.attestedRequestPath !== undefined ? runAttestedRequest(args) : writeDispatchRequestWithTestFirst(args))}\n`);
+   }
+   catch (error) { process.stderr.write(`DISPATCH-RECORD-WRITE-FAILED: ${error.code ?? "error"}: ${error.message}\n`); process.exitCode = 2; }
+ }
+diff --git a/plugins/pipeline-core/scripts/dispatch-record-write.test.mjs b/plugins/pipeline-core/scripts/dispatch-record-write.test.mjs
+index 88c3084f1..6e464c044 100644
+--- a/plugins/pipeline-core/scripts/dispatch-record-write.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-record-write.test.mjs
+@@ -557,14 +557,18 @@ function briefingBody(overrides = {}) {
+     allowedPaths: ["src/x.mjs"], criticDecision: attestedRecord().criticRequired, ...overrides };
+   return `Read the obligations first.\n\n<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify(block)}\n-->\n\n### 1. Goal\nDo it.\n`;
+ }
+-function cliFixture({ briefing = briefingBody(), handback = "Delivered x.\n", request = {} } = {}) {
++function cliFixture({ briefing = briefingBody(), handback = "Delivered x.\n", request = {}, withRed = true } = {}) {
+   const root = attestedRoot(); mkdirSync(join(root, "scratch"));
+   writeFileSync(join(root, "scratch", "briefing.md"), briefing); writeFileSync(join(root, "scratch", "handback.txt"), handback);
+   writeFileSync(join(root, "scratch", "attested-request.json"), JSON.stringify({ schema: "pipeline.dispatch-attested-request.v1", briefingPath: "scratch/briefing.md",
+     handbackPath: "scratch/handback.txt", commits: [ATT_COMMIT], ...request }));
++  if (withRed) {
++    const id = /"dispatchId":"([^"]+)"/u.exec(briefing)?.[1] ?? "NVA-ATT-1";
++    writeFileSync(join(root, "evidence", `${id}-red-evidence.txt`), "command: node --test test.mjs\nlabel: red\nexitCode: 1\n--- stdout ---\nAssertionError [ERR_ASSERTION]: expected missing behaviour\n--- stderr ---\n");
++  }
+   return root;
+ }
+-const runCli = (root, dependencies = gitReaders()) => writerModule.runAttestedRequest({ repoRoot: root, attestedRequestPath: "scratch/attested-request.json" }, dependencies);
++const runCli = (root, dependencies = gitReaders(), options = {}) => writerModule.runAttestedRequest({ repoRoot: root, attestedRequestPath: "scratch/attested-request.json", ...options }, dependencies);
+ 
+ check("attested CLI: a briefing, a hand-back and one trailer-bearing commit reconstruct a record that validates as orchestrator-attested", () => {
+   const root = cliFixture();
+@@ -578,7 +582,11 @@ check("attested CLI: a briefing, a hand-back and one trailer-bearing commit reco
+     assert.equal(persisted.attestation.briefingSha256, sha256Hex(readFileSync(join(root, "scratch", "briefing.md"))));
+     assert.equal(persisted.attestation.handbackSha256, sha256Hex(readFileSync(join(root, "scratch", "handback.txt"))));
+     assert.equal(persisted.runner, "claude"); assert.deepEqual(persisted.criticRequired, attestedRecord().criticRequired);
+-    assert.deepEqual(persisted.log, [{ phase: "orchestrator-attested", toolUseCount: 0, note: "tool-use count and worker model not observed" }]);
++    assert.equal(persisted.log.length, 1);
++    assert.equal(persisted.log[0].phase, "orchestrator-attested");
++    assert.equal(persisted.log[0].toolUseCount, 0);
++    assert.match(persisted.log[0].note, /^tool-use count and worker model not observed/u);
++    assert.match(persisted.log[0].note, /\btestFirstEvidence: attested\b/u);
+   } finally { rmSync(root, { recursive: true, force: true }); }
+   const json = cliFixture({ handback: JSON.stringify({ report: "From the JSON hand-back." }) });
+   try { assert.equal(validateDispatchRecord(JSON.parse(readFileSync(join(json, runCli(json).target)))).report.text, "From the JSON hand-back."); }
+@@ -1005,8 +1013,96 @@ check("W6-OM writer: a claimed observed is accepted only when exactly one host r
+   refusedWith("record-attestation", () => writeVia([], attestedRecord({ runner: "antigravity", model: "flash", attestation: { ...attestedRecord().attestation, modelAssurance: "declared-unobserved", observedConversationId: OM_CONV } })));
+ });
+ 
+-// QG-04: 46 -> 47 (a Claude record on a configured route), 47 -> 48 (C70-S2: the --root alias), 48 -> 51 (C72 W6-OM: three cases); the corpus is otherwise unchanged.
+-assert.equal(cases.length, 51,"the complete dispatch-record writer corpus must be registered before execution begins");
++// C77 W2 TDD (GF16-8a/8b, GF16-22): canonical RED path, auto-bind, --no-red-reason enforcement, and harness-error classification.
++check("GF16-22 canonicalRedEvidencePath returns the single canonical RED path and rejects unsafe ids", () => {
++  assert.equal(typeof writerModule.canonicalRedEvidencePath, "function");
++  assert.equal(writerModule.canonicalRedEvidencePath("c77-w2-tdd"), "evidence/c77-w2-tdd-red-evidence.txt");
++  for (const bad of ["", ".", "..", "../x", "a/b", "a*", undefined, null, 7]) {
++    assert.equal(writerModule.canonicalRedEvidencePath(bad), null);
++  }
++});
++
++check("GF16-8a auto-binds canonical RED evidence file (root and feature-scoped) when regular non-empty with non-zero exit", () => {
++  const root = cliFixture();
++  try {
++    const receipt = runCli(root);
++    assert.equal(receipt.testFirstEvidence, "attested");
++    assert.equal(receipt.testFirstEvidencePath, "evidence/NVA-ATT-1-red-evidence.txt");
++    const persisted = JSON.parse(readFileSync(join(root, receipt.target), "utf8"));
++    assert.match(persisted.log[0].note, /testFirstEvidence: attested/u);
++    assert.match(persisted.log[0].note, /evidence\/NVA-ATT-1-red-evidence\.txt/u);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++
++  const featRoot = cliFixture({
++    withRed: false,
++    briefing: briefingBody({ itemDelivery: { criterionLocator: { sourcePath: "specs/my-feat/spec.md" } } }),
++  });
++  try {
++    mkdirSync(join(featRoot, "specs/my-feat/evidence"), { recursive: true });
++    writeFileSync(join(featRoot, "specs/my-feat/evidence/NVA-ATT-1-red-evidence.txt"), "command: node --test\nlabel: red\nexitCode: 1\n--- stdout ---\nERR_ASSERTION\n--- stderr ---\n");
++    const receipt = runCli(featRoot);
++    assert.equal(receipt.testFirstEvidence, "attested");
++    assert.equal(receipt.testFirstEvidencePath, "specs/my-feat/evidence/NVA-ATT-1-red-evidence.txt");
++  } finally { rmSync(featRoot, { recursive: true, force: true }); }
++});
++
++check("GF16-8b refuses Goldfish dispatch without RED evidence or --no-red-reason with DRW-TEST-FIRST-REQUIRED naming both routes", () => {
++  const missingRoot = cliFixture({ withRed: false });
++  try {
++    assert.throws(
++      () => runCli(missingRoot),
++      (error) => error?.code === "DRW-TEST-FIRST-REQUIRED"
++        && /evidence\/NVA-ATT-1-red-evidence\.txt/u.test(error.message)
++        && /capture-evidence\.mjs/u.test(error.message)
++        && /--no-red-reason/u.test(error.message),
++    );
++    assert.equal(existsSync(join(missingRoot, "evidence/dispatch-record-NVA-ATT-1.json")), false);
++  } finally { rmSync(missingRoot, { recursive: true, force: true }); }
++
++  const zeroExitRoot = cliFixture({ withRed: false });
++  try {
++    writeFileSync(join(zeroExitRoot, "evidence/NVA-ATT-1-red-evidence.txt"), "command: node --test\nlabel: green\nexitCode: 0\n--- stdout ---\npass\n--- stderr ---\n");
++    refusedWith("DRW-TEST-FIRST-REQUIRED", () => runCli(zeroExitRoot));
++  } finally { rmSync(zeroExitRoot, { recursive: true, force: true }); }
++
++  const shortReasonRoot = cliFixture({ withRed: false });
++  try {
++    refusedWith("DRW-TEST-FIRST-REQUIRED", () => runCli(shortReasonRoot, gitReaders(), { noRedReason: "  abc  " }));
++  } finally { rmSync(shortReasonRoot, { recursive: true, force: true }); }
++});
++
++check("GF16-8b accepts --no-red-reason with >= 8 non-space chars and records no-RED reason in log note", () => {
++  const root = cliFixture({ withRed: false });
++  try {
++    const receipt = runCli(root, gitReaders(), { noRedReason: "docs and config only slice" });
++    assert.equal(receipt.testFirstEvidence, "absent");
++    assert.equal(receipt.noRedReason, "docs and config only slice");
++    const persisted = validateDispatchRecord(JSON.parse(readFileSync(join(root, receipt.target), "utf8")));
++    assert.match(persisted.log[0].note, /no-RED reason: docs and config only slice/u);
++    assert.deepEqual(writerModule.parseArgs(["--root", "r", "--attested-request", "b.json", "--no-red-reason", "docs only change"]), {
++      repoRoot: "r", attestedRequestPath: "b.json", noRedReason: "docs only change",
++    });
++    assert.deepEqual(writerModule.parseArgs(["--root", "r", "--request", "a.json", "--dispatch-id", "T1", "--red-evidence", "evidence/T1-red-evidence.txt"]), {
++      repoRoot: "r", requestPath: "a.json", dispatchId: "T1", redEvidencePath: "evidence/T1-red-evidence.txt",
++    });
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++check("GF16-8b classifies harness/import errors as red-harness-error and refuses unless --no-red-reason is given", () => {
++  const root = cliFixture({ withRed: false });
++  try {
++    writeFileSync(join(root, "evidence/NVA-ATT-1-red-evidence.txt"), "command: node --test\nlabel: red\nexitCode: 1\n--- stdout ---\n--- stderr ---\nReferenceError: require is not defined in ES module scope\n");
++    const classified = writerModule.classifyRedEvidenceFile(root, "evidence/NVA-ATT-1-red-evidence.txt");
++    assert.equal(classified.status, "red-harness-error");
++    assert.throws(
++      () => runCli(root),
++      (error) => error?.code === "DRW-TEST-FIRST-REQUIRED" && /red-harness-error/u.test(error.message),
++    );
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++// QG-04: 46 -> 47 (a Claude record on a configured route), 47 -> 48 (C70-S2: the --root alias), 48 -> 51 (C72 W6-OM: three cases), 51 -> 56 (C77 W2 TDD: GF16-8a/8b/22); the corpus is otherwise unchanged.
++assert.equal(cases.length, 56,"the complete dispatch-record writer corpus must be registered before execution begins");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+index 6003d2aeb..60dd5151e 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+@@ -26,7 +26,9 @@ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+ import { buildDesignReviewBriefing } from "../lib/design-review-briefing.mjs";
+ import { BRIEFING_PACKAGE_FIELDS_HELP, briefingPackageSkeleton } from "../lib/dispatch-briefing-build.mjs";
+ import { fileNoticeStore, moduleCorrectionNotice } from "../lib/module-dispatch-scope.mjs";
++import { canonicalRedEvidencePath } from "../lib/critic-verify-lifecycle-read.mjs";
+ import { closeCriticRound, prepareCriticRound } from "./critic-round-cli.mjs";
++export { canonicalRedEvidencePath };
+ 
+ export const DISPATCH_PREPARATION_SCHEMA = "pipeline.dispatch-preparation.v1";
+ const HERE = dirname(fileURLToPath(import.meta.url));
+@@ -269,7 +271,8 @@ export function prepareGoldfishDispatch({ root, packagePath, out = null, noGoldf
+   // C73 S4d (3): the build bound a module slice; from correction round 4 on the answer carries ONE report-only notice (never a stop; status, exit and call stay as they are).
+   // C74 (W4b follow-up): with the root's marker store the notice is shown once per round, the same rule as the delta round.
+   const correction = moduleCorrectionNotice(parsedPackage.module, parsedPackage.id, fileNoticeStore(root));
+-  const common = { runner, briefing, sha256: built.value.sha256 ?? null, warnings, ...(repeated.length === 0 ? {} : { warningsRepeated: repeated }), ...(correction === null ? {} : { correctionNotice: correction }), ...(beforeDispatch === null ? {} : { beforeDispatch }) };
++  const redEvidence = canonicalRedEvidencePath(parsedPackage.id);
++  const common = { runner, briefing, sha256: built.value.sha256 ?? null, warnings, ...(redEvidence === null ? {} : { redEvidencePath: redEvidence }), ...(repeated.length === 0 ? {} : { warningsRepeated: repeated }), ...(correction === null ? {} : { correctionNotice: correction }), ...(beforeDispatch === null ? {} : { beforeDispatch }) };
+   if (runner === "codex") {
+     const prepared = step("codex-native-dispatch-prepare.mjs", ["prepare", "--root", root, "--briefing", briefing]);
+     if (prepared.exit !== 0 || !["prepared", "not-applicable"].includes(prepared.value?.status)) return stopped(verb, "codex-prepare", asReason(prepared), "PREP-CODEX-PREPARE-FAILED");
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+index 9851b88ae..e5857dd55 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+@@ -1708,3 +1708,13 @@ test("C73 G5 AG7b: --delta needs its evidence name, input file and check command
+   assert.equal(Object.hasOwn(kPrepare(K_CLAUDE).request(), "confirmFullRound"), false, "without the flag the request is unchanged");
+   assert.match(PREPARE_DISPATCH_HELP, /critic-round prepare[^\n]*\n[^\n]*--delta --delta-input <path>/u);
+ });
++
++test("GF16-22 prepare-dispatch reuses and exports canonicalRedEvidencePath matching the template and record writer", () => {
++  assert.equal(typeof prepareFill.canonicalRedEvidencePath, "function");
++  assert.equal(prepareFill.canonicalRedEvidencePath("c77-w2-tdd"), "evidence/c77-w2-tdd-red-evidence.txt");
++  assert.equal(prepareFill.canonicalRedEvidencePath("../bad"), null);
++  const steps = stub({ "dispatch-briefing.mjs probe": ok(READY), "dispatch-briefing.mjs build": ok(BUILT) });
++  const result = prepareGoldfishDispatch(input, { readFile: () => JSON.stringify({ runner: "claude", id: "SLICE-99" }), runCommand: steps.runCommand });
++  assert.equal(result.status, "ready");
++  assert.equal(result.redEvidencePath, "evidence/SLICE-99-red-evidence.txt");
++});
