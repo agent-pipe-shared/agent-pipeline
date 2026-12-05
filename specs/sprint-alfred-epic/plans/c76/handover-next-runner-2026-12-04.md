@@ -53,6 +53,13 @@ Steps 1 and 2 were done on 2026-12-05.
 
 PO decision of 2026-12-05: before step 3, the Elephant waits for the intake of the three running 070-series greenfield reports (Claude on Windows; Codex and Antigravity on WSL). Those reports set the next steps. After the intake, the Elephant updates the repository (intake, state, handover) and then the push follows. The watch tool is `scripts/greenfield-watch/gf-reports.mjs`. The three reports arrived on 2026-12-05, and their intake is [C77 intake](../c77/intake.md). Per the PO, the C76 push comes next; install and Full Verify follow it.
 
+Later on 2026-12-05 the PO added three decisions (C77 intake, section F):
+- the reports are committed as evidence under [evidence/greenfield-070-16](../../evidence/greenfield-070-16/README.md) and pushed with C76;
+- **the first task of the next runner** is to triage the three reports again, in full, for toil, findings, improvements and good new requirements, and to implement them;
+- the proof-wait is dropped; a signature handoff ends with the signing command printed for each platform.
+
+The PO signed the first push preparation, but its proof expired at 04:05 UTC before the push ran: the proof-wait could not start (P-1, C75 installed), and the signature was not reported in chat within the window. A fresh `push-prepare` follows the evidence commit. Until C76 is installed, the PO replies in chat after signing.
+
 1. **PO:** run the apply script from the repository root:
    `bash specs/sprint-alfred-epic/evidence/held-patches/c76-chain/po-apply-0.7-candidate76.sh`
    The patches touch protected plugin source and test paths, so only the PO applies them.

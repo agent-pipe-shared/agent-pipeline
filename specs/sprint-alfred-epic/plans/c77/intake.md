@@ -42,7 +42,7 @@ All three ran on the installed C75 (`0.7.0+<runner>.20261204053654.80cc5ca`). Ea
 
 | ID | Source | Observation | Code check | Class |
 |---|---|---|---|---|
-| GF16-1 | C, X | Proof-wait admission: C saw `GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN` 7 times plus 3 stop-hook notices, and the PO had to type "signed" at the push. In X, signature waits ran to timeout, a stop hook then claimed no wait had started, and the PO asked "what is the command?". | C76 P1 removes the dependency on reply text the host never persists (`proof-wait-stop-check.mjs`, the `lib/guard/po-commands.mjs` admission). The run was on C75, so the fix is unproven live. Whether P1 also covers the X stop-hook claim is not checked. | fixed in C76 for C (unproven); X part: measure after install |
+| GF16-1 | C, X | Proof-wait admission: C saw `GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN` 7 times plus 3 stop-hook notices, and the PO had to type "signed" at the push. In X, signature waits ran to timeout, a stop hook then claimed no wait had started, and the PO asked "what is the command?". | C76 P1 removes the dependency on reply text the host never persists (`proof-wait-stop-check.mjs`, the `lib/guard/po-commands.mjs` admission). The run was on C75, so the fix is unproven live. Whether P1 also covers the X stop-hook claim is not checked. | superseded: the PO drops the proof-wait (section F) |
 | GF16-2 | C | The generated boundary policy did not know the composition root that the accepted ADRs chose. `baseline-architecture` was red with 9 forbidden-dependency findings, which cost a signed human-guard override and a second proof-wait cycle. | Not checked: how `materialize-architecture` derives the boundary policy from accepted ADRs. | design; PO tile (a gate derived from an ADR) |
 | GF16-3 | C | The close and acceptance had too many typed stops: `SDC-AUTHORITY-CAS windows-native-identity-drift` twice (repaired by heal), `ONESHOT-VERIFY-RED` (untracked evidence), `FPR-MANIFEST-CONFLICT` (stale result digest), `CLOSE-CRITIC-ADDENDA-WRITTEN`, and three commits of Pipeline-owned state files. | Not checked per code. | toil; whether the close heals itself is a PO tile (it changes when the close refuses) |
 | GF16-4 | C | `NATIVE-HOST-COMMIT-PATH-MISMATCH` on no-op returns, 3 times: a Goldfish that only rebuilds `dist/`, or whose result has the same content, takes the recover route and costs an orchestrator commit. | C76 FU2 only names the drift cause. A typed "no path change" return does not exist. | bug |
@@ -98,6 +98,12 @@ GF16-2, GF16-3, GF16-8 (b), GF16-9, GF16-16, GF16-21 and the guard-semantics par
 1. Push C76 (signed checkpoint) and read the CI run.
 2. Install C76; run the Full Verify after install.
 3. C77 slices for the confirmed bugs: GF16-6 (readback transport), GF16-7 (Antigravity CLI brain root), GF16-4 (no-op return), GF16-8 (a) (RED binding), GF16-17 (acceptance proof in the bundle) and GF16-15 (ledger wait classes).
-4. Forensics first for GF16-5 and GF16-23 (Codex), and the X part of GF16-1 after install.
+4. Forensics first for GF16-5 and GF16-23 (Codex). The proof-wait removal (section F) replaces the GF16-1 measurement.
 5. The admin-token levers GF16-10, GF16-11, GF16-12 and GF16-13, sized against the measured share.
 6. The tile items, once the PO has decided.
+
+## F. PO decisions of 2026-12-05
+
+- **The three reports are evidence.** They are committed, with the project name replaced by `PROJECT`, under [evidence/greenfield-070-16](../../evidence/greenfield-070-16/README.md) and pushed with C76.
+- **First task of the next runner:** triage the three reports again, in full, for toil, findings, improvements and good new requirements, and implement them. This intake is the starting point, not the limit: a point the reports make and this intake misses is added here as GF16-n before it is built.
+- **The proof-wait is dropped.** It supersedes the GF16-1 route. After a signature handoff no background wait agent runs (`proof-wait.mjs` and its admission guard and stop-hook checks go). Instead the handoff ends with the signing command printed cleanly for each platform: PowerShell on Windows and a POSIX shell on Linux, WSL and macOS. Then the agent waits for the PO's reply in chat and checks the proof file itself. This changes plugin source, so it goes through the held-patch chain.
