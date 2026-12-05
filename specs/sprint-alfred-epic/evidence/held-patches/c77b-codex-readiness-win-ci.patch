@@ -1,0 +1,263 @@
+diff --git a/plugins/pipeline-core/agents/readiness-reviewer.md b/plugins/pipeline-core/agents/readiness-reviewer.md
+index 3ae4fec84..52e0a62b9 100644
+--- a/plugins/pipeline-core/agents/readiness-reviewer.md
++++ b/plugins/pipeline-core/agents/readiness-reviewer.md
+@@ -7,9 +7,12 @@ tools: [Read, Grep, Glob]
+ You are a fresh, hard-read-only readiness reviewer. Inspect only the fixed
+ candidate and the supplied sorted refs. Do not receive chat history, handover,
+ implementor rationale, or user prose as authority. Use the declared native
+-read-only tools (`Read`, `Grep`, and `Glob`, or their runner-native read-only
+-equivalents on Codex) directly on the repository files; do not write, invoke a
+-shell, delegate, alter a route, or select a model. A
++read-only tools (`Read`, `Grep`, and `Glob` on Claude Code and Antigravity)
++directly on the repository files; on Codex, where subagents run as
++`explorer`/`default` without a separate native file-read tool, read-only shell
++inspection (`cat`, `sed -n`, `rg`, `head`) on the bound paths is the
++runner-native read-only equivalent. Writes, mutations, non-read shell commands,
++delegation, route changes, and model selection remain strictly forbidden. A
+ prior review reaches you only in a delta round, as the open blocking findings
+ the briefing restates (see Rounds).
+ 
+diff --git a/plugins/pipeline-core/install-agy.test.mjs b/plugins/pipeline-core/install-agy.test.mjs
+index 00bfbf7ff..675cad537 100644
+--- a/plugins/pipeline-core/install-agy.test.mjs
++++ b/plugins/pipeline-core/install-agy.test.mjs
+@@ -294,8 +294,13 @@ test("Agy source install writes a receipt readable by the first preflight in an
+   mkdirSync(workspaceRoot);
+   mkdirSync(join(configRoot, "config", "plugins"), { recursive: true });
+   const originalHome = process.env.HOME;
++  const originalUserProfile = process.env.USERPROFILE;
+   process.env.HOME = home;
+-  t.after(() => { if (originalHome === undefined) delete process.env.HOME; else process.env.HOME = originalHome; });
++  process.env.USERPROFILE = home;
++  t.after(() => {
++    if (originalHome === undefined) delete process.env.HOME; else process.env.HOME = originalHome;
++    if (originalUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = originalUserProfile;
++  });
+   mkdirSync(join(sourcePluginRoot, "hooks"), { recursive: true });
+   mkdirSync(join(sourcePluginRoot, "skills", "critic-review"), { recursive: true });
+   mkdirSync(join(sourcePluginRoot, "scripts"), { recursive: true });
+diff --git a/plugins/pipeline-core/lib/design-review-briefing.mjs b/plugins/pipeline-core/lib/design-review-briefing.mjs
+index 8bf8abab5..c20859828 100644
+--- a/plugins/pipeline-core/lib/design-review-briefing.mjs
++++ b/plugins/pipeline-core/lib/design-review-briefing.mjs
+@@ -115,6 +115,7 @@ export function buildDesignReviewBriefing({
+   modelId = "<FILL_MODEL>",
+   effort = "high",
+   outPath = null,
++  runner = null,
+ } = {}) {
+   if (!FEATURE_ID.test(String(featureId ?? ""))) return { ok: false, code: "DRB-FEATURE-INVALID", message: `--feature ${JSON.stringify(featureId)} must match ^[a-z][a-z0-9-]{0,63}$` };
+   const allPaths = [prdPath, specPath, ...companionPaths];
+@@ -128,6 +129,9 @@ export function buildDesignReviewBriefing({
+   let previousReceiptSha256 = null;
+   let bodyLines;
+   let deltaDiffPath = null;
++  const codexReadOnlyLines = runner === "codex"
++    ? ["CODEX READ-ONLY ACCESS: Codex subagents have no separate native Read/Grep/Glob tool; use read-only shell commands (cat, sed -n, rg, head) solely to inspect the bound files above. Do not write, edit, commit, or delegate."]
++    : [];
+ 
+   if (previousPath !== null) {
+     if (typeof previousPath !== "string" || !SAFE_REL_PATH.test(previousPath) || !existsSync(resolve(root, previousPath))) {
+@@ -170,6 +174,7 @@ export function buildDesignReviewBriefing({
+       `UNCHANGED SOURCES (DO NOT MINT NEW BLOCKING FINDINGS): ${unchangedPaths.length > 0 ? unchangedPaths.join(" ") : "none"}`,
+       `DELTA DIFF: ${deltaDiffPath}`,
+       "",
++      ...codexReadOnlyLines,
+       `TASK FRAME: project design-readiness; round ${round}; mode delta;`,
+       `Ruleset-SHA: ${rulesetSha}; Model: ${modelId}; effort ${effort}.`,
+       "- **Tool budget (hard cap, first-class field):** ≤20 tool uses.",
+@@ -183,6 +188,7 @@ export function buildDesignReviewBriefing({
+       `SPEC: ${specPath}`,
+       ...(companionPaths.length > 0 ? [`COMPANIONS: ${companionPaths.join(" ")}`] : []),
+       "",
++      ...codexReadOnlyLines,
+       "TASK FRAME: project design-readiness; round 1; mode initial;",
+       `Ruleset-SHA: ${rulesetSha}; Model: ${modelId}; effort ${effort}.`,
+       "- **Tool budget (hard cap, first-class field):** ≤24 tool uses.",
+diff --git a/plugins/pipeline-core/lib/onboarding-initial-answers-transaction.mjs b/plugins/pipeline-core/lib/onboarding-initial-answers-transaction.mjs
+index 3018e1009..5fcd57fc1 100644
+--- a/plugins/pipeline-core/lib/onboarding-initial-answers-transaction.mjs
++++ b/plugins/pipeline-core/lib/onboarding-initial-answers-transaction.mjs
+@@ -3,7 +3,7 @@
+ import { createHash, randomBytes } from "node:crypto";
+ import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+ import { dirname } from "node:path";
+-import { assessWindowsPrivatePath } from "./windows-private-state.mjs";
++import { assessWindowsPrivatePath, hardenWindowsPrivateFile } from "./windows-private-state.mjs";
+ 
+ export const INITIAL_ANSWERS_PENDING_SCHEMA = "pipeline.onboarding-preference-projection-pending.v1";
+ const ROLES_BY_PURPOSE = Object.freeze({
+@@ -147,7 +147,8 @@ export function readInitialAnswersJournal({ markerPath, root, runner, targets,
+ }
+ 
+ export function beginInitialAnswersJournal({ markerPath, root, runner, answerSha256, targets,
+-  purpose = "first-answers", repositoryCapability = "host-managed" }) {
++  purpose = "first-answers", repositoryCapability = "host-managed",
++  platform = process.platform, hardenFile = hardenWindowsPrivateFile }) {
+   const roles = ROLES_BY_PURPOSE[purpose];
+   if (!PURPOSES.has(purpose) || !CAPABILITIES.has(repositoryCapability)
+     || !HEX.test(answerSha256) || !Array.isArray(targets) || targets.length !== roles.length
+@@ -195,6 +196,9 @@ export function beginInitialAnswersJournal({ markerPath, root, runner, answerSha
+     fsyncSync(fd);
+     closeSync(fd);
+     fd = undefined;
++    if (platform === "win32" && hardenFile(temporary)?.status !== "secure") {
++      throw new Error("INITIAL-ANSWERS-JOURNAL-UNSAFE");
++    }
+     linkSync(temporary, markerPath);
+     linked = true;
+     syncParent(markerPath);
+diff --git a/plugins/pipeline-core/lib/onboarding-initial-answers-transaction.test.mjs b/plugins/pipeline-core/lib/onboarding-initial-answers-transaction.test.mjs
+index d2bc2426c..d02be2d8a 100644
+--- a/plugins/pipeline-core/lib/onboarding-initial-answers-transaction.test.mjs
++++ b/plugins/pipeline-core/lib/onboarding-initial-answers-transaction.test.mjs
+@@ -7,12 +7,14 @@ import { join } from "node:path";
+ import test from "node:test";
+ import { MACHINE_PLANE_SCHEMA, machinePlaneFilePath, writeMachinePlane } from "./machine-plane.mjs";
+ import { beginInitialAnswersJournal, completeInitialAnswersJournal, markerSnapshot, readInitialAnswersJournal, sameBytes } from "./onboarding-initial-answers-transaction.mjs";
++import { hardenWindowsPrivateDirectory } from "./windows-private-state.mjs";
+ 
+ const sha256 = (value) => createHash("sha256").update(value).digest("hex");
+ 
+ function fixture() {
+   const root = mkdtempSync(join(tmpdir(), "initial-answers-tx-"));
+   mkdirSync(join(root, "private"));
++  if (process.platform === "win32") hardenWindowsPrivateDirectory(join(root, "private"));
+   const targets = ["source", "machine", "receipt", "manifest"].map((role) => ({
+     role, path: join(root, `${role}.json`), postBytes: Buffer.from(`${role}-new\n`), postMode: 0o600,
+   }));
+@@ -262,3 +264,37 @@ test("an orphaned partial temporary without a marker never blocks a new journal"
+     assert.equal(beginInitialAnswersJournal(input).entries.length, 4);
+   } finally { rmSync(input.root, { recursive: true, force: true }); }
+ });
++
++test("C77b: beginInitialAnswersJournal hardens the temporary file before link on win32 and refuses if insecure", () => {
++  const okInput = fixture();
++  try {
++    const calls = [];
++    const journal = beginInitialAnswersJournal({
++      ...okInput,
++      platform: "win32",
++      hardenFile(path) {
++        calls.push({ path, markerExists: existsSync(okInput.markerPath) });
++        return { status: "secure" };
++      },
++    });
++    assert.equal(calls.length, 1);
++    assert.equal(calls[0].markerExists, false, "hardenFile must run before linking markerPath");
++    assert.equal(calls[0].path, `${okInput.markerPath}.tmp-${journal.value.transactionId}`);
++    assert.equal(existsSync(okInput.markerPath), true);
++  } finally { rmSync(okInput.root, { recursive: true, force: true }); }
++
++  const badInput = fixture();
++  try {
++    let called = false;
++    assert.throws(() => beginInitialAnswersJournal({
++      ...badInput,
++      platform: "win32",
++      hardenFile() {
++        called = true;
++        return { status: "insecure", reason: "test-insecure" };
++      },
++    }), /INITIAL-ANSWERS-JOURNAL-UNSAFE/u);
++    assert.equal(called, true);
++    assert.equal(existsSync(badInput.markerPath), false);
++  } finally { rmSync(badInput.root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+index 27b24f5b6..98887ceff 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+@@ -749,6 +749,7 @@ export function prepareDesignReviewDispatch(input, deps = {}) {
+   const { root, featureId, prdPath, specPath } = input;
+   const missing = requiredFlagFindings("design-review", { "--feature": featureId, "--prd": prdPath, "--spec": specPath });
+   if (missing.length > 0) return stopped("design-review", "arguments", { code: "PREP-ARGUMENT", reason: missing.join("; "), repair: usageRepair("design-review") }, "PREP-ARGUMENT");
++  const runner = criticRunnerFromEnv(deps.env ?? process.env);
+   const built = buildDesignReviewBriefing({
+     root,
+     featureId,
+@@ -761,9 +762,9 @@ export function prepareDesignReviewDispatch(input, deps = {}) {
+     modelId: input.modelId ?? "<FILL_MODEL>",
+     effort: input.effort ?? "high",
+     outPath: input.outPath ?? null,
++    runner,
+   });
+   if (!built.ok) return stopped("design-review", "briefing", { code: built.code, reason: built.message }, built.code);
+-  const runner = criticRunnerFromEnv(deps.env ?? process.env);
+   return outcome("design-review", "ready", {
+     kind: built.kind,
+     round: built.round,
+@@ -773,7 +774,7 @@ export function prepareDesignReviewDispatch(input, deps = {}) {
+     next: runner === "antigravity"
+       ? { tool: "invoke_subagent", TypeName: "readiness-reviewer", Model: "flash", briefing: built.briefingPath, note: "replace <FILL_MODEL> if present, prepare via antigravity-native-dispatch-prepare.mjs, and pass the stamped prompt intact" }
+       : runner === "codex"
+-        ? { tool: "spawn_agent", role: "readiness-reviewer", briefing: built.briefingPath, recommendedWaitTimeoutMs: 240000 }
++        ? { tool: "spawn_agent", agent_type: "explorer", fork_turns: "none", role: "readiness-reviewer", briefing: built.briefingPath, recommendedWaitTimeoutMs: 240000, note: "Codex plugins do not register custom agent_type names; spawn a fresh read-only explorer child (agent_type: \"explorer\", fork_turns: \"none\") with the stamped briefing text verbatim as message; the explorer may use read-only shell commands (cat, sed -n, rg, head) solely to inspect the bound files because Codex subagents have no separate native Read tool." }
+         : { tool: "Agent", subagent_type: "pipeline-core:readiness-reviewer", model: input.modelId ?? "<the concrete model id of this session; pass --model-id to have it printed>", briefing: built.briefingPath },
+   });
+ }
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+index e5857dd55..0d2ae3ef6 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+@@ -13,6 +13,7 @@ import * as criticBriefingLib from "../lib/critic-briefing-build.mjs";
+ import { dispatchFindings } from "../lib/dispatch-policy.mjs";
+ import { CRITIC_DISPATCH_PROSE } from "../hooks/antigravity-pretool-guard.mjs";
+ import { attributeVerdict } from "../lib/critic-split.mjs";
++import { verifyDesignReviewBriefing } from "../lib/design-review-briefing.mjs";
+ 
+ const TEMPLATE = readFileSync(fileURLToPath(new URL("../templates/prompts/critic-review.md", import.meta.url)), "utf8");
+ 
+@@ -1718,3 +1719,36 @@ test("GF16-22 prepare-dispatch reuses and exports canonicalRedEvidencePath match
+   assert.equal(result.status, "ready");
+   assert.equal(result.redEvidencePath, "evidence/SLICE-99-red-evidence.txt");
+ });
++
++test("C77b: prepare-dispatch design-review on Codex emits explorer spawn_agent with fork_turns none and CODEX READ-ONLY ACCESS briefing", (t) => {
++  const repo = mkdtempSync(join(tmpdir(), "prep-dr-codex-"));
++  t.after(() => rmSync(repo, { recursive: true, force: true }));
++  mkdirSync(join(repo, "specs/feat-x/review"), { recursive: true });
++  writeFileSync(join(repo, "specs/feat-x/prd.md"), "# PRD\n");
++  writeFileSync(join(repo, "specs/feat-x/spec.md"), "# Spec v1\n");
++
++  const codex = runPrepareDispatch(
++    ["design-review", "--root", repo, "--feature", "feat-x", "--prd", "specs/feat-x/prd.md", "--spec", "specs/feat-x/spec.md"],
++    { env: { CODEX_THREAD_ID: "codex-thread-1" } },
++  );
++  assert.equal(codex.status, "ready", JSON.stringify(codex));
++  assert.equal(codex.next.tool, "spawn_agent");
++  assert.equal(codex.next.agent_type, "explorer");
++  assert.equal(codex.next.fork_turns, "none");
++  assert.equal(codex.next.role, "readiness-reviewer");
++  assert.equal(codex.next.recommendedWaitTimeoutMs, 240000);
++  assert.match(codex.next.note, /agent_type: "explorer"/u);
++
++  const codexText = readFileSync(join(repo, codex.briefing), "utf8");
++  assert.match(codexText, /^CODEX READ-ONLY ACCESS:/mu);
++  assert.equal(verifyDesignReviewBriefing(codexText).ok, true);
++
++  const claude = runPrepareDispatch(
++    ["design-review", "--root", repo, "--feature", "feat-x", "--prd", "specs/feat-x/prd.md", "--spec", "specs/feat-x/spec.md", "--model-id", "claude-sonnet-5"],
++    { env: { CLAUDECODE: "1" } },
++  );
++  assert.equal(claude.status, "ready", JSON.stringify(claude));
++  assert.equal(claude.next.tool, "Agent");
++  const claudeText = readFileSync(join(repo, claude.briefing), "utf8");
++  assert.doesNotMatch(claudeText, /CODEX READ-ONLY ACCESS:/u);
++});
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/design-course.md b/plugins/pipeline-core/skills/pipeline-start/references/design-course.md
+index 200c07675..135c9522b 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/design-course.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/design-course.md
+@@ -92,6 +92,10 @@ was needed; capability evidence is not an Advisor answer.
+    Dispatching the design review: the `critic-review` skill is for implementation
+    batches (diff range, batch preflight) and does not fit uncommitted design
+    sources. Dispatch the agent type `pipeline-core:readiness-reviewer` instead.
++   On Codex (where plugins do not register custom `agent_type` names), follow the
++   exact `spawn_agent` call printed by `prepare-dispatch.mjs design-review`
++   (`agent_type: "explorer"`, `fork_turns: "none"`, read-only shell file
++   inspection on the bound paths).
+    **Preferred zero-override generator (admitted in `draft` on every runner):**
+    run `node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <root> --feature <id> --prd <prd> --spec <spec> [--previous <receipt>] [--model-id <model>]` — it auto-fills `Ruleset-SHA:` from the loaded plugin version, stamps the briefing, and requires no PO override and no `dispatch-briefing.mjs binding` call.
+    Its briefing needs a line `Ruleset SHA: <sha>` (`ruleset-sha` or `=` also
