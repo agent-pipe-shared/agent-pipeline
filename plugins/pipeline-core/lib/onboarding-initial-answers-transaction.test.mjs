@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { MACHINE_PLANE_SCHEMA, machinePlaneFilePath, writeMachinePlane } from "./machine-plane.mjs";
-import { beginInitialAnswersJournal, completeInitialAnswersJournal, readInitialAnswersJournal } from "./onboarding-initial-answers-transaction.mjs";
+import { beginInitialAnswersJournal, completeInitialAnswersJournal, markerSnapshot, readInitialAnswersJournal, sameBytes } from "./onboarding-initial-answers-transaction.mjs";
 
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 
@@ -177,9 +177,12 @@ test("a broken target alias and a changed file mode are not accepted as absent o
   try {
     beginInitialAnswersJournal(changedMode);
     chmodSync(changedMode.targets[0].path, 0o600);
-    assert.throws(() => completeInitialAnswersJournal({ ...changedMode,
-      publish() { throw new Error("must not publish"); },
-    }), /DRIFT/u);
+    // win32 reports no POSIX mode bits, so a chmod is unobservable there (the DACL carries privacy).
+    if (process.platform !== "win32") {
+      assert.throws(() => completeInitialAnswersJournal({ ...changedMode,
+        publish() { throw new Error("must not publish"); },
+      }), /DRIFT/u);
+    }
   } finally { rmSync(changedMode.root, { recursive: true, force: true }); }
 });
 
@@ -222,6 +225,32 @@ test("a crash between exclusive marker link and temporary cleanup is recoverable
     } }), { status: "completed" });
     assert.equal(existsSync(alias), false);
     assert.equal(existsSync(input.markerPath), false);
+  } finally { rmSync(input.root, { recursive: true, force: true }); }
+});
+
+test("a marker whose host reports 0o666 is admitted on win32 only when its DACL is secure, and refused on linux", () => {
+  const input = fixture();
+  try {
+    writeFileSync(input.markerPath, "{}\n");
+    const real = lstatSync(input.markerPath);
+    const lstat = () => ({ isFile: () => true, isSymbolicLink: () => false, nlink: 1, size: real.size, mode: 0o100666, dev: real.dev, ino: real.ino });
+    const secure = () => ({ status: "secure" });
+    assert.notEqual(markerSnapshot(input.markerPath, { platform: "win32", lstat, assess: secure }), null);
+    assert.throws(() => markerSnapshot(input.markerPath, { platform: "win32", lstat, assess: () => ({ status: "insecure" }) }), /JOURNAL-UNSAFE/u);
+    assert.throws(() => markerSnapshot(input.markerPath, { platform: "linux", lstat, assess: secure }), /JOURNAL-UNSAFE/u);
+    const linked = () => ({ ...lstat(), nlink: 3 });
+    assert.throws(() => markerSnapshot(input.markerPath, { platform: "win32", lstat: linked, assess: secure }), /JOURNAL-UNSAFE/u);
+  } finally { rmSync(input.root, { recursive: true, force: true }); }
+});
+
+test("a win32 host's 0o666 target mode does not make an exact postimage drift, a linux mode change still does", () => {
+  const input = fixture();
+  try {
+    const bytes = Buffer.from("x\n");
+    const expected = { bytes, mode: 0o600 };
+    assert.equal(sameBytes({ bytes, mode: 0o666 }, expected, "win32"), true);
+    assert.equal(sameBytes({ bytes, mode: 0o666 }, expected, "linux"), false);
+    assert.equal(sameBytes({ bytes: Buffer.from("y\n"), mode: 0o666 }, expected, "win32"), false);
   } finally { rmSync(input.root, { recursive: true, force: true }); }
 });
 

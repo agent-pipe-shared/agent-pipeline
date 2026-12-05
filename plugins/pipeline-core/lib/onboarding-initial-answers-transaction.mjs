@@ -3,6 +3,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { assessWindowsPrivatePath } from "./windows-private-state.mjs";
 
 export const INITIAL_ANSWERS_PENDING_SCHEMA = "pipeline.onboarding-preference-projection-pending.v1";
 const ROLES_BY_PURPOSE = Object.freeze({
@@ -52,9 +53,11 @@ function snapshot(path) {
   return { bytes: readFileSync(path), mode: stat.mode & 0o777 };
 }
 
-function sameBytes(actual, expected) {
+// win32 reports a writable file as 0o666 whatever its DACL says, so a mode comparison there cannot hold: privacy
+// on that host is the DACL of the private directory, assessed on the marker below.
+export function sameBytes(actual, expected, platform = process.platform) {
   return actual.bytes === null ? expected.bytes === null
-    : expected.bytes !== null && actual.mode === expected.mode && actual.bytes.equals(expected.bytes);
+    : expected.bytes !== null && (platform === "win32" || actual.mode === expected.mode) && actual.bytes.equals(expected.bytes);
 }
 
 function validExpectedPre(value) {
@@ -66,15 +69,17 @@ function validExpectedPre(value) {
     && value.mode >= 0o400 && value.mode <= 0o777;
 }
 
-function markerSnapshot(path) {
+export function markerSnapshot(path, { lstat = lstatSync, platform = process.platform, assess = assessWindowsPrivatePath } = {}) {
   let stat;
-  try { stat = lstatSync(path); }
+  try { stat = lstat(path); }
   catch (error) {
     if (error?.code === "ENOENT") return null;
     throw error;
   }
+  const win32 = platform === "win32";
   if (!stat.isFile() || stat.isSymbolicLink() || ![1, 2].includes(stat.nlink)
-    || stat.size > MAX_MARKER_BYTES || (stat.mode & 0o077) !== 0) {
+    || stat.size > MAX_MARKER_BYTES || (!win32 && (stat.mode & 0o077) !== 0)
+    || (win32 && assess(path).status !== "secure")) {
     throw new Error("INITIAL-ANSWERS-JOURNAL-UNSAFE");
   }
   const bytes = readFileSync(path);
