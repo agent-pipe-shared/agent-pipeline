@@ -6,7 +6,10 @@
  * printed the command and ended its turn without a wait, and the PO had to type "done". The transcript reader is the one the wait guard uses (lib/guard/po-commands.mjs),
  * so "shown" means a text block of the assistant, never a tool result or script output.
  *
- * The one case in which this hook holds a turn, and it never traps the session:
+ * C76 P1 (live finding P-1): the Claude host never persists the text that precedes a tool call, so the wait guard also admits a wait on the signing step's own tool result in the current turn; this hook then
+ * carries the visibility guarantee at the turn end: a running wait whose signing command is missing from the turn's FINAL text holds the stop once (`pendingFinalTextWithoutCommand`, its own marker key `final-text:<proof>`).
+ *
+ * The two cases in which this hook holds a turn (a command shown with no wait started; a wait running without the command in the final text), and it never traps the session:
  *   - once per pending proof: the key is written to `.claude/.proof-wait-stop-<session_id>.json` BEFORE the block is emitted; a failed write, an unresolvable session id,
  *     an unreadable transcript or any fault emits nothing (a loop here would be worse than silence);
  *   - `stop_hook_active` (the host's own sign that a stop hook already continued this stop) never blocks again.
@@ -23,7 +26,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
-import { pendingSigningWithoutWait } from "../lib/guard/po-commands.mjs";
+import { pendingFinalTextWithoutCommand, pendingSigningWithoutWait, proofNamesWithRunningWaitAfterSigningStep } from "../lib/guard/po-commands.mjs";
 import { nativeHookSessionId } from "../lib/native-hook-failure-memory.mjs";
 import { commandText, PROOF_WAIT_DEFAULT_SECONDS, proofWaitCommand, signCommandForProof } from "../lib/signed-proof-wait.mjs";
 
@@ -123,6 +126,12 @@ function writeMarker(path, blocked) {
 
 /** The instruction: what is pending, the exact wait command where it can be derived, and why ending the turn is wrong. */
 export function blockReason(entry, root, runner = "claude") {
+  // C76 P1: the wait runs (admitted on the signing step's own result), the command is missing from the FINAL text: the instruction is to print it, never to start a second wait.
+  if (entry.kind === "final-text") {
+    const sign = signCommandForProof(root, entry.proofPath);
+    return `Pipeline: the wait for ${entry.proofName} is running and the signing step printed the PO's signing command in this turn, but your final message does not carry it. The PO reliably sees only the final text of a turn (the text before a tool call is not always shown), so they would not find the command. `
+      + `Ending the turn now is wrong: write the poNow sentence of that signing step (report.awaitSignature.poNow), INCLUDING its command lines, as the final text of your message with no tool call after it${sign === null ? "" : `: ${commandText(sign)}`}; do not start a second wait, the first keeps running. This is said once for this proof.`;
+  }
   const wait = entry.proofPath === null
     ? `the identical wait for ${entry.proofName} that the signing step printed (awaitSignature.waitAction), with --root and --proof set as printed`
     : commandText(proofWaitCommand(root, entry.proofPath));
@@ -140,14 +149,19 @@ export function blockReason(entry, root, runner = "claude") {
 /** The proofs whose signing command was shown and for which no wait was started after it. */
 function pendingProofs({ input, root, runner }) {
   const transcriptPath = input?.transcript_path ?? (typeof input?.artifactDirectoryPath === "string" ? join(input.artifactDirectoryPath, ".system_generated", "logs", "transcript.jsonl") : undefined);
-  return runner === "claude" ? pendingSigningWithoutWait(transcriptPath, root) : pendingForRunner(runner, transcriptPath, root);
+  if (runner !== "claude") return pendingForRunner(runner, transcriptPath, root);
+  // C76 P1: a wait that runs after the signing step's printout, whose command only the final text shows, is the expected shape, not the "shown, no wait after it" one.
+  const running = proofNamesWithRunningWaitAfterSigningStep(transcriptPath, root);
+  return [...pendingSigningWithoutWait(transcriptPath, root).filter((entry) => !running.has(entry.proofName)), ...pendingFinalTextWithoutCommand(transcriptPath, root)];
 }
+
+const blockKey = (entry) => entry.blockKey ?? entry.proofName;
 
 /** Pure decision: the block output for the first pending proof not yet blocked, or null. */
 export function decideStop({ input, root, blocked = [], runner = "claude" }) {
   if (input?.stop_hook_active === true) return null;
   const pending = pendingProofs({ input, root, runner });
-  const entry = pending.find((candidate) => !blocked.includes(candidate.proofName));
+  const entry = pending.find((candidate) => !blocked.includes(blockKey(candidate)));
   return entry === undefined ? null : { entry, reason: blockReason(entry, root, runner) };
 }
 
@@ -175,7 +189,7 @@ if (isDirectInvocation(import.meta.url)) {
       const marker = markerPath(root, sessionId, runner);
       const blocked = readMarker(marker);
       const decided = decideStop({ input, root, blocked, runner });
-      if (decided !== null && writeMarker(marker, [...blocked, decided.entry.proofName])) {
+      if (decided !== null && writeMarker(marker, [...blocked, blockKey(decided.entry)])) {
         process.stdout.write(`${JSON.stringify({ decision: "block", reason: decided.reason })}\n`);
         process.exit(0);
       }

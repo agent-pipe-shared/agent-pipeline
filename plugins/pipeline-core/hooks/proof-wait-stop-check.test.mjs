@@ -5,12 +5,13 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { boundedCopySafeCommand } from "../lib/copy-safe-command.mjs";
 import { PROJECT_IGNORE_SEED } from "../lib/project-onboarding-v3-c34-1.mjs";
-import { poNowSentence, PROOF_WAIT_SCRIPT } from "../lib/signed-proof-wait.mjs";
+import { renderHumanStep } from "../lib/human-command-render.mjs";
+import { awaitSignatureFields, poNowSentence, PROOF_WAIT_SCRIPT } from "../lib/signed-proof-wait.mjs";
 
 const PO_HUMAN_APPROVAL_SCRIPT = fileURLToPath(new URL("../scripts/po-human-approval.mjs", import.meta.url));
 
@@ -319,4 +320,69 @@ test("C73 G2 (AG6d): the Antigravity reason carries the signing command, because
   assert.match(noted.stderr, /sign-intent/u);
   assert.match(noted.stderr, /po-human-approval\.mjs/u);
   assert.match(noted.stderr, /final message/u);
+});
+
+// C76 P1 (live finding P-1, 2026-12-04; AC-264 is the closest existing accepted criterion, Spec unchanged). The wait guard admits a wait on the signing step's own result in the turn, because the text before a tool call is never
+// persisted on this host; the visibility proof moves to the turn end: a turn that ends while that wait runs and whose FINAL text lacks the signing command is held once, with the repair "print the command".
+const P1_PROOF = "scratch/critical-push-proof-0123456789ab.json";
+const P1_SUBJECT = "a".repeat(64);
+const p1Prompt = (value = "push it") => ({ type: "user", message: { role: "user", content: [{ type: "text", text: value }] } });
+const p1Use = (id, command) => toolUse(command, id);
+const p1Result = (id, content, isError = false) => ({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content, ...(isError ? { is_error: true } : {}) }] } });
+function p1Sign(root, proofPath = P1_PROOF) {
+  return renderHumanStep({ label: "human authorize-critical", executable: process.execPath, argv: [PO_HUMAN_APPROVAL_SCRIPT, "authorize-critical", "--repo-root", root, "--kind", "push", "--request", "scratch/critical-push-request-0123456789ab.json", "--authority", "scratch/critical-push-authority-0123456789ab.json"] });
+}
+const p1Fields = (root, subject = P1_SUBJECT) => awaitSignatureFields({ root, proofPath: P1_PROOF, subjectSha256: subject, signCommand: p1Sign(root) });
+// The real shape of push-prepare's output: stdout is ONE pretty JSON document, followed by the human lines of stderr (the host's tool result is both).
+const p1StepResult = (root, subject = P1_SUBJECT) => `${JSON.stringify({ ok: true, ready: true, report: { awaitSignature: p1Fields(root, subject) } }, null, 2)}\nHuman signature: authorizes only this prepared remote push.\n\n${p1Sign(root).text}\n`;
+const P1_STEP = (name = "push-prepare.mjs") => join(dirname(PROOF_WAIT_SCRIPT), name);
+const p1Wait = (root, subject = P1_SUBJECT) => `node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${P1_PROOF}${subject === null ? "" : ` --subject ${subject}`} --timeout 570`;
+// The measured turn: the step ran, then the wait was started with no text before it (the host never persisted it).
+const p1Turn = (root, subject = P1_SUBJECT) => [p1Prompt(), p1Use("toolu_step", `node ${P1_STEP()} --by po --remote origin --destination refs/heads/main`), p1Result("toolu_step", p1StepResult(root, subject)), p1Use("toolu_wait", p1Wait(root, subject)), p1Result("toolu_wait", "Command running in background with ID: bg1")];
+
+test("C76 P1 (5): a turn that ends while the wait runs, the signing step printed the command in this turn and the FINAL text lacks it, is held once with the repair 'print the command' and no second wait", () => {
+  const root = freshRoot();
+  const held = stop(root, [...p1Turn(root), text("The signature is awaited.")], { sessionId: "p1-a" });
+  assert.equal(held.decision, "block");
+  assert.ok(held.reason.includes("critical-push-proof-0123456789ab.json"), "the proof is named");
+  assert.match(held.reason, /final (text|message)/u);
+  assert.match(held.reason, /poNow/u, "the sentence to copy is named (a critical mirror has no derivable sign-intent command)");
+  assert.match(held.reason, /do not start (a second|another) wait/u);
+  assert.match(held.reason, /said once for this proof/u);
+  assert.ok(readFileSync(join(root, ".claude", ".proof-wait-stop-p1-a.json"), "utf8").includes("final-text:"), "the once-marker has its own key, so an earlier 'no wait' block of the same proof cannot swallow it");
+  assert.deepEqual(stop(root, [...p1Turn(root), text("The signature is awaited.")], { sessionId: "p1-a" }), {}, "blocked once only");
+  assert.deepEqual(stop(root, [...p1Turn(root), text("Still waiting.")], { sessionId: "p1-b", active: true }), {}, "the host's own continuation never blocks again (no trap)");
+});
+
+test("C76 P1 (6): the final text that repeats the poNow sentence with its command passes; so does a turn with no signing step, a later turn, a refused wait, a present proof", () => {
+  const root = freshRoot();
+  const fields = p1Fields(root);
+  assert.deepEqual(stop(root, [...p1Turn(root), text(fields.poNow)], { sessionId: "p1-c" }), {}, "the final text holds the command");
+  assert.equal(stop(root, [...p1Turn(root), text(`${fields.poNow.split("\n")[0]}`)], { sessionId: "p1-c2" }).decision, "block", "the sentence without its command lines is not the command");
+  // Text before the last tool call is not the final text: the host never shows it.
+  assert.equal(stop(root, [p1Prompt(), p1Use("toolu_step", `node ${P1_STEP()}`), p1Result("toolu_step", p1StepResult(root)), text(fields.poNow), p1Use("toolu_wait", p1Wait(root)), p1Result("toolu_wait", "Command running in background with ID: bg1"), text("Waiting.")], { sessionId: "p1-d" }).decision, "block", "the command came before the wait: not final text");
+  assert.deepEqual(stop(root, [p1Prompt(), p1Use("toolu_wait", p1Wait(root)), p1Result("toolu_wait", "Command running in background with ID: bg1"), text("Waiting.")], { sessionId: "p1-e" }), {}, "no signing step in this turn: nothing known to hold");
+  assert.deepEqual(stop(root, [...p1Turn(root), p1Prompt("a later turn"), text("Waiting.")], { sessionId: "p1-f" }), {}, "the turn that started the wait is over");
+  const refused = [p1Prompt(), p1Use("toolu_step", `node ${P1_STEP()}`), p1Result("toolu_step", p1StepResult(root)), p1Use("toolu_wait", p1Wait(root)), p1Result("toolu_wait", "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-FOREGROUND: x", true), text("Waiting.")];
+  assert.deepEqual(stop(root, refused, { sessionId: "p1-g" }), {}, "a wait that never ran is not a running wait (the sibling check reads the shown/no-wait state)");
+  const present = freshRoot();
+  writeFileSync(join(present, P1_PROOF), `${JSON.stringify({ schema: "pipeline.po-approval-proof.v1" })}\n`);
+  assert.equal(stop(present, [...p1Turn(present), text("Waiting.")], { sessionId: "p1-h0" }).decision, "block", "a proof file that does not belong to the awaited subject is stale, not a collected proof: the wait still runs");
+  assert.deepEqual(stop(present, [...p1Turn(present, null), text("Waiting.")], { sessionId: "p1-h" }), {}, "the proof is on disk");
+  assert.deepEqual(stop(root, [...p1Turn(root), p1Result("toolu_wait", JSON.stringify({ status: "proof-present", proofPath: P1_PROOF })), text("Signed.")], { sessionId: "p1-i" }), {}, "a collected proof-present closes the ceremony");
+  // A queued prompt in the record that also carries the wait's tool result is no turn start (the turn's step and wait still count).
+  const queued = p1Turn(root); queued[4] = { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_wait", content: "Command running in background with ID: bg1" }, { type: "text", text: "continue" }] } };
+  assert.equal(stop(root, [...queued, text("Waiting.")], { sessionId: "p1-j" }).decision, "block", "a record with a tool result never starts a turn");
+});
+
+test("C76 P1 (7): the merged acceptance-and-push proof is held at the turn end when the final text has the command but not the test list; the full card passes", () => {
+  const root = freshRoot();
+  const proof = "scratch/acceptance-push-proof-0123456789ab.json";
+  writeFileSync(join(root, "scratch", "acceptance-push-request-0123456789ab.json"), JSON.stringify({ schema: "pipeline.feature-acceptance-push-request.v1", language: "en", subject: { acceptance: { start: { path: "README.md" }, criteria: { ids: ["AC-1"] } } } }));
+  const fields = awaitSignatureFields({ root, proofPath: proof });
+  const wait = `node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${proof} --timeout 570`;
+  const turn = [p1Prompt(), p1Use("toolu_step", `node ${P1_STEP("pipeline-state.mjs")} request-acceptance`), p1Result("toolu_step", `${JSON.stringify({ awaitSignature: fields }, null, 2)}\n`), p1Use("toolu_wait", wait), p1Result("toolu_wait", "Command running in background with ID: bg1")];
+  assert.equal(stop(root, [...turn, text(fields.poNow)], { sessionId: "p1-k" }).decision, "block", "the command without the test list");
+  const card = `${fields.poNow}\nStart: README.md. Criteria: AC-1. I tested this result and accept it, and it may be pushed.`;
+  assert.deepEqual(stop(root, [...turn, text(card)], { sessionId: "p1-l" }), {}, "the command with the test list");
 });

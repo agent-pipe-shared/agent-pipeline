@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { claudeProofWaitVisibilityRefusal } from "./guard/po-commands.mjs";
+import { renderHumanStep } from "./human-command-render.mjs";
 import { statePath } from "./pipeline-state-core.mjs";
 import { sha256CanonicalJson } from "./plan-spec-state-v2.mjs";
 import { awaitSignatureFields, commandText, proofReferenceKind, PROOF_WAIT_SCRIPT, readOpenDecisionsForPo, waitForSignedProof } from "./signed-proof-wait.mjs";
@@ -311,4 +312,98 @@ test("C75 GW-14 the win32 proof wait parses back to its exact argv in the guard'
   assert.deepEqual([...parsed.segments[0].argv], action.argv, "the guard reads back exactly the argv the renderer printed");
   const linux = commandText(proofWaitCommand("/home/u/proj", "scratch/design-approval-proof-0123456789abcdef.json", 570), "linux");
   assert.ok(!linux.includes("'"), `POSIX output is unchanged: ${linux}`);
+});
+
+// C76 P1 (live finding P-1, 2026-12-04, Claude on WSL; AC-264 is the closest existing accepted criterion, Spec unchanged). Measured in the session transcript: the text that precedes a tool call in the same assistant
+// message is never written to the transcript (only a turn's FINAL text is), so a wait whose poNow sentence and signing command were in that text was refused four times and the PO had to type "done". The admission now also
+// holds when the CURRENT turn's transcript shows the tool result of the step that printed this exact signing command (bound to its own tool call); the visibility proof moves to the turn end (hooks/proof-wait-stop-check.mjs).
+const P1_PO_SCRIPT = fileURLToPath(new URL("../scripts/po-human-approval.mjs", import.meta.url));
+const P1_PROOF = "scratch/critical-push-proof-0123456789ab.json";
+const P1_SUBJECT = "a".repeat(64);
+const p1Line = (record) => `${JSON.stringify(record)}\n`;
+const p1Prompt = (text = "push it") => p1Line({ type: "user", message: { role: "user", content: [{ type: "text", text }] } });
+const p1Use = (id, command) => p1Line({ type: "assistant", message: { role: "assistant", model: "claude-sonnet-5-5", content: [{ type: "tool_use", id, name: "Bash", input: { command } }] } });
+const p1Result = (id, content) => p1Line({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content }] } });
+// The signing step's printed result, built by the real printer (a long root so the copy-safe rendering wraps over several lines; JSON escapes its newlines, as the host's tool result does).
+// The real shape of push-prepare's output: stdout is ONE pretty JSON document (the report), stderr carries the human lines; the host's Bash tool result is stdout followed by stderr.
+function p1StepResult(root, { proofPath = P1_PROOF, subject = P1_SUBJECT, kind = "push", stderr = true, prefix = "" } = {}) {
+  const signCommand = renderHumanStep({ label: "human authorize-critical", executable: process.execPath, argv: [P1_PO_SCRIPT, "authorize-critical", "--repo-root", root, "--kind", kind, "--request", `scratch/critical-${kind}-request-0123456789ab.json`, "--authority", `scratch/critical-${kind}-authority-0123456789ab.json`] });
+  const report = { ok: true, ready: true, report: { awaitSignature: awaitSignatureFields({ root, proofPath, subjectSha256: subject, signCommand }) } };
+  return `${prefix}${JSON.stringify(report, null, 2)}\n${stderr ? `Human signature: authorizes only this prepared remote push.\n\n${signCommand.text}\n\nAgent, after the human line above (the PO reports nothing back):\nrun report.awaitSignature.waitAction (proof-wait.mjs), then\nthe approve-push line below.\n` : ""}`;
+}
+const p1StepCommand = (root) => `node ${join(dirname(PROOF_WAIT_SCRIPT), "push-prepare.mjs")} --by po --remote origin --destination refs/heads/main`;
+const p1Wait = (root, proof = P1_PROOF, subject = P1_SUBJECT) => `node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${proof}${subject === null ? "" : ` --subject ${subject}`} --timeout 570`;
+function p1Guard(root, transcript, { command = p1Wait(root), background = true, id = "toolu_wait", flushed = true, runner = "claude", extra = {} } = {}) {
+  const transcriptPath = join(root, "session.jsonl");
+  writeFileSync(transcriptPath, `${transcript}${flushed ? p1Use(id, command) : ""}`);
+  return claudeProofWaitVisibilityRefusal({ input: { tool_name: "Bash", tool_use_id: id, tool_input: { command, run_in_background: background }, transcript_path: transcriptPath }, command, root, toolName: "Bash", runner, rereadDelaysMs: [5, 5], ...extra });
+}
+
+test("C76 P1 (1): the measured shape (call flushed, no text before it, the signing step's result in the current turn) is admitted", () => {
+  const root = freshRoot();
+  const stepped = `${p1Prompt()}${p1Use("toolu_step", p1StepCommand(root))}${p1Result("toolu_step", p1StepResult(root))}`;
+  assert.equal(p1Guard(root, stepped), null, "the step that printed this exact signing command ran in this turn: the wait is admitted without the text the host never persists");
+  const started = Date.now();
+  assert.equal(p1Guard(root, stepped, { flushed: false }), null, "the unflushed branch is admitted too, and without the 4 s poll");
+  assert.ok(Date.now() - started < 400, `no flush poll was needed (${Date.now() - started} ms)`);
+  // The same holds for the non-critical kinds: a sign-intent command printed by a step in this turn.
+  const proof = "scratch/design-approval-proof-0123456789ab.json";
+  const design = `${p1Prompt()}${p1Use("toolu_d", `node ${join(dirname(PROOF_WAIT_SCRIPT), "pipeline-state.mjs")} request-design-approval`)}${p1Result("toolu_d", JSON.stringify({ awaitSignature: awaitSignatureFields({ root, proofPath: proof }) }))}`;
+  assert.equal(p1Guard(root, design, { command: waitCommand(root, proof) }), null);
+  // The result text is the JSON document with other text around it (a note before it, the human lines of stderr after it): both the stdout-only and the embedded shapes are read.
+  for (const shape of [{ stderr: false }, { stderr: false, prefix: "note: prepared from the cached state\n" }, { prefix: "note: prepared from the cached state\n" }]) {
+    assert.equal(p1Guard(root, `${p1Prompt()}${p1Use("toolu_step", p1StepCommand(root))}${p1Result("toolu_step", p1StepResult(root, shape))}`), null, JSON.stringify(shape));
+  }
+  // A user record that carries the step's result AND a text block (a queued prompt) is no turn start: the result still counts.
+  const withQueued = `${p1Prompt()}${p1Use("toolu_step", p1StepCommand(root))}${p1Line({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_step", content: p1StepResult(root) }, { type: "text", text: "continue" }] } })}`;
+  assert.equal(p1Guard(root, withQueued), null);
+});
+
+test("C76 P1 (1b): the merged acceptance-and-push proof on Claude is admitted by the signing step too; its test list is judged at the turn end", () => {
+  const root = freshRoot();
+  const proof = "scratch/acceptance-push-proof-0123456789ab.json";
+  writeFileSync(join(root, "scratch", "acceptance-push-request-0123456789ab.json"), JSON.stringify({ schema: "pipeline.feature-acceptance-push-request.v1", language: "en", subject: { acceptance: { start: { path: "README.md" }, criteria: { ids: ["AC-1"] } } } }));
+  const stepped = `${p1Prompt()}${p1Use("toolu_step", p1StepCommand(root))}${p1Result("toolu_step", `${JSON.stringify({ awaitSignature: awaitSignatureFields({ root, proofPath: proof }) }, null, 2)}\n`)}`;
+  assert.equal(p1Guard(root, stepped, { command: p1Wait(root, proof, null) }), null);
+});
+
+test("C76 P1 (2): no signing step in the turn at all is still refused: no result, a result of an earlier turn, a result without its own tool call, another proof, another subject, a forged echo", () => {
+  const root = freshRoot();
+  const result = p1StepResult(root);
+  const refusedWith = (transcript, options) => p1Guard(root, transcript, options)?.stderr ?? "";
+  assert.match(refusedWith(p1Prompt()), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "nothing printed in the turn");
+  assert.match(refusedWith(`${p1Prompt("first")}${p1Use("toolu_step", p1StepCommand(root))}${p1Result("toolu_step", result)}${p1Prompt("a later turn")}`), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "the step ran in an earlier turn");
+  assert.match(refusedWith(`${p1Prompt()}${p1Result("toolu_orphan", result)}`), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "a result bound to no tool call of the turn");
+  assert.match(refusedWith(`${p1Prompt()}${p1Use("toolu_step", p1StepCommand(root))}${p1Result("toolu_step", p1StepResult(root, { proofPath: "scratch/critical-push-proof-ffffffffffff.json" }))}`), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "the step printed another proof's command");
+  assert.match(refusedWith(`${p1Prompt()}${p1Use("toolu_step", p1StepCommand(root))}${p1Result("toolu_step", p1StepResult(root, { subject: "b".repeat(64) }))}`), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "the step printed the command for another subject");
+  assert.match(refusedWith(`${p1Prompt()}${p1Use("toolu_echo", `echo ${JSON.stringify(result)}`)}${p1Result("toolu_echo", result)}`), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "an echo of the text is no signing step (a model's own claim)");
+  assert.match(refusedWith(`${p1Prompt()}${p1Use("toolu_step", p1StepCommand(root))}${p1Result("toolu_step", JSON.stringify({ proofPath: P1_PROOF, note: "po-human-approval.mjs authorize-critical push" }))}`), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "a result that is not a signing step's awaitSignature block");
+  for (const forged of [`node ${join(root, "scratch", "scripts", "x.mjs")} --go`, `node -e "console.log(1)"`, `node ${join(root, "scratch", "push-prepare.mjs")}`, `node ${join(dirname(PROOF_WAIT_SCRIPT), "po-human-approval.mjs")} sign-intent`, `echo node ${join(dirname(PROOF_WAIT_SCRIPT), "push-prepare.mjs")}`]) {
+    assert.match(refusedWith(`${p1Prompt()}${p1Use("toolu_f", forged)}${p1Result("toolu_f", result)}`), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, `a call that does not run a script of the plugin's own scripts directory is no signing step: ${forged}`);
+  }
+  assert.match(refusedWith(`${p1Prompt()}${p1Use("toolu_step", p1StepCommand(root))}${p1Line({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_step", content: result, is_error: true }] } })}`), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "a failed step printed nothing to rely on");
+  const closed = `${p1Prompt()}${p1Use("toolu_step", p1StepCommand(root))}${p1Result("toolu_step", result)}${p1Use("toolu_w1", p1Wait(root))}${p1Result("toolu_w1", JSON.stringify({ status: "proof-present", proofPath: P1_PROOF }))}`;
+  assert.match(refusedWith(closed), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "a collected proof-present closes the ceremony: a later wait is a new one");
+});
+
+test("C76 P1 (3): the foreground refusal and the merged-signature rule of the other runners stay, with the signing step in the turn", () => {
+  const root = freshRoot();
+  const stepped = `${p1Prompt()}${p1Use("toolu_step", p1StepCommand(root))}${p1Result("toolu_step", p1StepResult(root))}`;
+  assert.match(p1Guard(root, stepped, { background: false })?.stderr ?? "", /GUARD-PROOF-WAIT-FOREGROUND/u, "admission by the signing step never lifts the foreground refusal");
+  // Codex and Antigravity are held to the text rule for the merged acceptance-and-push signature; their transcripts have no such route.
+  const proof = "scratch/acceptance-push-proof-0123456789ab.json";
+  writeFileSync(join(root, "scratch", "acceptance-push-request-0123456789ab.json"), JSON.stringify({ schema: "pipeline.feature-acceptance-push-request.v1", language: "en", subject: { acceptance: { start: { path: "README.md" }, criteria: { ids: ["AC-1"] } } } }));
+  const codex = `${p1Line({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "Preparing." }] } })}${p1Line({ type: "response_item", payload: { type: "function_call_output", output: p1StepResult(root, { proofPath: proof }) } })}`;
+  const refusal = p1Guard(root, codex, { command: p1Wait(root, proof), runner: "codex", flushed: false });
+  assert.match(refusal?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "a Codex result of a signing step does not admit the merged wait");
+});
+
+test("C76 P1 (4): the refusal for a missing signing step no longer says the host merely had not written the message, and names the route that works", () => {
+  const root = freshRoot();
+  for (const flushed of [true, false]) {
+    const stderr = p1Guard(root, p1Prompt(), { flushed })?.stderr ?? "";
+    assert.match(stderr, /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, `flushed=${flushed}`);
+    assert.match(stderr, /text printed before a tool call in the same message is not always written to the transcript/u, `flushed=${flushed}: the real cause is named`);
+    assert.match(stderr, /run the step that prints the signing command[^\n]*in this same turn/u, `flushed=${flushed}: the step's result in this turn admits the wait`);
+  }
 });

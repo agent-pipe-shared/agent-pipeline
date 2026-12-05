@@ -3,7 +3,7 @@
 
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { PASSIVE_READ_CREDENTIAL_ROOTS } from "../passive-read-policy.mjs";
 import { HUMAN_PO_SIGNING_COMMANDS } from "../po-human-approval-commands-core.mjs";
 import { isBoundedReadOnlyPipeline, parseGuardCommand } from "../guard-command-grammar-core.mjs";
@@ -295,6 +295,81 @@ function transcriptShowsSigningCommandAfterReread(transcriptPath, proofPath, run
   return { shown: false, callFlushed: toolUseId === null ? null : false, waitedMs: delays.reduce((sum, delayMs) => sum + delayMs, 0) };
 }
 
+// C76 P1 (live finding P-1, 2026-12-04, Claude on WSL): measured in the session transcript, the text that precedes a tool call in the same assistant message is never written to it (only a turn's FINAL text is), so a wait
+// whose poNow sentence and signing command were in that text was refused four times. The second proof of "the PO was shown the command" is the signing step's own tool result in the CURRENT turn: the result of the plugin
+// script that printed this exact signing command (awaitSignature.signAndWaitPair), bound to its own tool call in the same turn, for this proof path and (when the wait names one) this subject. A model's own claim never counts:
+// a result with no tool call of the turn behind it, a call that does not run a plugin script (an echo), or a block that is no awaitSignature printout admits nothing. The visibility itself then moves to the turn end
+// (pendingFinalTextWithoutCommand, read by hooks/proof-wait-stop-check.mjs): the PO reliably sees the FINAL text of a turn, so a turn that ends while the wait runs without the command there is held once.
+// A signing step is `node <script>.mjs ...` run from the plugin's own scripts directory (the one proof-wait.mjs lives in), read with the same word parser as the wait command; the wait and the signing script themselves are not steps.
+function isSigningStepCommand(command, root, toolName) {
+  const words = simpleWords(toolName === "PowerShell" ? command.replace(/^\s*&\s+/u, "") : command, root, toolName === "PowerShell" ? { platform: "win32" } : {});
+  if (!words || words.length < 2 || !/^node(?:\.exe)?$/iu.test(words[0].split(/[\\/]/u).pop())) return false;
+  const script = resolve(root, words[1]);
+  return /\.mjs$/u.test(script) && basename(script) !== "proof-wait.mjs" && basename(script) !== "po-human-approval.mjs" && sameNativePath(dirname(script), dirname(PROOF_WAIT_SCRIPT));
+}
+const recordBlocks = (record) => (Array.isArray(record?.message?.content) ? record.message.content.filter((block) => block !== null && typeof block === "object") : []);
+// A user record that is a prompt (text), not only tool results, starts a turn; a host-injected meta record, and any record that carries a tool result (even beside a queued prompt), does not.
+const startsTurn = (record) => record.type === "user" && record.isMeta !== true && !recordBlocks(record).some((block) => block.type === "tool_result")
+  && (typeof record.message?.content === "string" || recordBlocks(record).length > 0);
+
+/** The records of the turn the transcript ends in (after the last user prompt), or null when the transcript cannot be read. */
+function currentTurnRecords(transcriptPath) {
+  const tail = readTranscriptTailUtf8(transcriptPath);
+  if (tail === null) return null;
+  let turn = [];
+  for (const line of tail.split(/\r?\n/u)) {
+    let record;
+    try { record = JSON.parse(line.trim()); } catch { continue; }
+    if (record === null || typeof record !== "object") continue;
+    if (startsTurn(record)) turn = []; else turn.push(record);
+  }
+  return turn;
+}
+
+// A signing step prints ONE JSON document (its report) on stdout, and the host's Bash tool result is stdout followed by stderr (the human lines), so the document is not the whole text: every `{` at the start of a line is tried
+// as the start of a balanced JSON object, and its strings (the signing command with real newlines) are read as well as the raw text.
+function jsonDocumentEnd(text, start) {
+  let depth = 0; let inString = false;
+  for (let index = start; index < text.length; index += 1) {
+    const char = text[index];
+    if (inString) { if (char === "\\") index += 1; else if (char === "\"") inString = false; continue; }
+    if (char === "\"") inString = true; else if (char === "{") depth += 1; else if (char === "}" && --depth === 0) return index + 1;
+  }
+  return -1;
+}
+function resultStrings(raw) {
+  const strings = [raw];
+  const walk = (value, depth) => { if (typeof value === "string") strings.push(value); else if (depth < 8 && value !== null && typeof value === "object") for (const item of Object.values(value)) walk(item, depth + 1); };
+  let tried = 0;
+  for (const match of raw.matchAll(/^\{/gmu)) {
+    const end = jsonDocumentEnd(raw, match.index);
+    if (end < 0 || ++tried > 4) continue;
+    try { walk(JSON.parse(raw.slice(match.index, end)), 0); } catch { /* not a document: the raw text alone is read */ }
+  }
+  return strings;
+}
+
+function turnHasSigningStepResult(records, proofPath, subjectSha256, root) {
+  const commands = new Map();
+  let printed = false;
+  for (const record of records) {
+    for (const block of recordBlocks(record)) {
+      if (record.type === "assistant" && block.type === "tool_use" && typeof block.id === "string" && typeof block.input?.command === "string") commands.set(block.id, { command: block.input.command, toolName: block.name });
+      if (record.type !== "user" || block.type !== "tool_result") continue;
+      const result = toolResultText(block.content);
+      if (/"status"\s*:\s*"proof-present"/u.test(result) && result.includes(proofPath)) { printed = false; continue; }
+      const step = commands.get(block.tool_use_id);
+      if (block.is_error === true || step === undefined || !isSigningStepCommand(step.command, root, step.toolName) || !result.includes("signAndWaitPair") || !result.includes(proofPath) || (subjectSha256 !== null && !result.includes(subjectSha256))) continue;
+      if (resultStrings(result).some((text) => assistantTextShowsSigningCommand(text, proofPath))) printed = true;
+    }
+  }
+  return printed;
+}
+
+const SIGNING_STEP_ROUTE_NOTE = "Note that text printed before a tool call in the same message is not always written to the transcript by the host (measured: only a turn's final text is), so a message printed before this wait may never be readable here. "
+  + "The wait is also admitted when the transcript shows, in THIS turn, the result of the step that printed this exact signing command: run the step that prints the signing command (push-prepare, push-init, the approval or acceptance step) in this same turn, then start the wait, "
+  + "and repeat the poNow sentence with its command lines as the final text of the turn (a turn that ends while the wait runs without the command in its final text is held at Stop).\n";
+
 /** C73 G7a: how the awaited proof-wait call is started in the background, in the words of each runner's own tool (Claude: run_in_background; Codex: a background session; Antigravity: a background command). */
 export function proofWaitBackgroundWording(runner) {
   if (runner === "codex") return "this exact proof-wait.mjs call as a background session (a command session that keeps running while you write your reply, never a foreground call that blocks the turn)";
@@ -339,15 +414,19 @@ export function claudeProofWaitVisibilityRefusal({ input, command, root, toolNam
     return null;
   }
   const toolUseId = typeof input?.tool_use_id === "string" && input.tool_use_id !== "" && input.tool_use_id.length <= 200 ? input.tool_use_id : null;
-  const seen = transcriptShowsSigningCommandAfterReread(transcriptPath, target.proofPath, runner, tokens, { toolUseId, delaysMs: Array.isArray(rereadDelaysMs) ? rereadDelaysMs : null });
+  // C76 P1: Claude only (the other runners keep the text rule): the signing step's own result in this turn admits the wait; the final-text check at Stop carries the visibility guarantee from here.
+  const stepRecords = runner === "claude" ? currentTurnRecords(transcriptPath) : null;
+  const stepPrinted = stepRecords !== null && turnHasSigningStepResult(stepRecords, target.proofPath, target.subjectSha256, root);
+  const seen = stepPrinted ? { shown: true, callFlushed: null } : transcriptShowsSigningCommandAfterReread(transcriptPath, target.proofPath, runner, tokens, { toolUseId, delaysMs: Array.isArray(rereadDelaysMs) ? rereadDelaysMs : null });
   if (!seen.shown) {
     // C73 S3-A: what the re-read established, in words: a flushed call means the missing text is real (retrying the same call cannot help); an unflushed one means the host had not written the message (one identical retry is right).
+    // C76 P1: the host may never write the text before a tool call at all, so both notes name the signing-step route that does not depend on it.
     const lookedFor = seen.callFlushed === true ? "your tool call is already in the transcript, so nothing is left to wait for" : `re-read the transcript for ${seen.waitedMs === undefined ? "about 600 ms" : `${Math.round(seen.waitedMs / 100) / 10} s`}`;
-    const flushNote = seen.callFlushed === true
-      ? "Your tool call is already in the transcript, so a message printed before it would be there too: it holds no signing command. Issuing this wait again without new reply text cannot succeed.\n"
+    const flushNote = (seen.callFlushed === true
+      ? "Your tool call is already in the transcript, and the transcript holds no signing command in a message the guard can read. Issuing this wait again without new reply text cannot succeed.\n"
       : (seen.callFlushed === false
         ? `The host had not written your current message to the transcript within ${Math.round((seen.waitedMs ?? 0) / 100) / 10} s, so a signing command printed in it could not be read. If you did print it in this message, issue the identical wait command once more (no new text is needed); if you did not, put it in your reply text first.\n`
-        : "");
+        : "")) + SIGNING_STEP_ROUTE_NOTE;
     return verdict(
       2,
       "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN: "
@@ -431,6 +510,51 @@ export function pendingSigningWithoutWait(transcriptPath, root) {
     }
   }
   return [...proofs.values()].filter((entry) => entry.state === "shown" && (entry.proofPath === null || observeProofFile(root, entry.proofPath).state !== "present"));
+}
+
+/**
+ * C76 P1: the turn-end half of the wait admission by the signing step's result. A wait that is running (started in the current turn, not refused, no proof-present or awaiting-signature result for it, no proof file on disk) whose
+ * proof's signing command was printed by a signing step of this same turn is pending when the turn's FINAL text (the assistant text after the last tool call or tool result, the only text the host reliably shows) lacks that
+ * command. The test list of a merged acceptance-and-push proof is judged here too, with the guard's own tokens. Claude transcripts only. `blockKey` is distinct from the proof name so an earlier "shown, no wait" block of the same proof cannot swallow it.
+ */
+export function pendingFinalTextWithoutCommand(transcriptPath, root) {
+  const records = typeof transcriptPath === "string" && existsSync(transcriptPath) ? currentTurnRecords(transcriptPath) : null;
+  if (records === null) return [];
+  const lastToolIndex = records.reduce((last, record, index) => (recordBlocks(record).some((block) => block.type === "tool_use" || block.type === "tool_result") ? index : last), -1);
+  const finalTexts = records.slice(lastToolIndex + 1).filter((record) => record.type === "assistant" && record.message?.model !== "<synthetic>")
+    .flatMap((record) => (typeof record.message.content === "string" ? [record.message.content] : recordBlocks(record).filter((block) => block.type === "text" && typeof block.text === "string").map((block) => block.text)));
+  return [...runningWaitsAfterSigningStep(records, root).values()]
+    .filter((target) => !finalTexts.some((text) => assistantTextShowsSigningCommand(text, target.proofPath, mergedTestListTokens(root, target.proofPath))))
+    .map((target) => ({ proofName: basename(target.proofPath), proofPath: target.proofPath, kind: "final-text", blockKey: `final-text:${basename(target.proofPath)}` }));
+}
+
+/** The proof names of the waits that run in the current turn after a signing step printed their command: for these, a command that only the final text shows is the expected shape, not a "shown, no wait started after it" ceremony. */
+export function proofNamesWithRunningWaitAfterSigningStep(transcriptPath, root) {
+  const records = typeof transcriptPath === "string" && existsSync(transcriptPath) ? currentTurnRecords(transcriptPath) : null;
+  return records === null ? new Set() : new Set([...runningWaitsAfterSigningStep(records, root).values()].map((target) => basename(target.proofPath)));
+}
+
+// proofPath -> wait target, for each proof-wait call of the turn that is not refused, has no proof-present or awaiting-signature result, has no matching proof file on disk, and follows a signing step of this turn for that proof.
+function runningWaitsAfterSigningStep(records, root) {
+  const running = new Map();
+  records.forEach((record, index) => {
+    if (record.type !== "assistant") return;
+    for (const block of recordBlocks(record)) {
+      if (block.type !== "tool_use" || typeof block.input?.command !== "string" || !block.input.command.includes("proof-wait.mjs")) continue;
+      const target = parseProofWaitCommandTarget(block.input.command, root, block.name === "PowerShell" ? "PowerShell" : "Bash");
+      if (target === null || !target.hasRoot || target.problem !== null || running.has(target.proofPath)) continue;
+      let alive = true;
+      for (const later of records.slice(index + 1)) {
+        for (const result of recordBlocks(later).filter((candidate) => later.type === "user" && candidate.type === "tool_result")) {
+          const text = toolResultText(result.content);
+          if (result.tool_use_id === block.id && (result.is_error === true || REFUSED_RESULT.test(text))) alive = false;
+          if (/"status"\s*:\s*"(?:proof-present|awaiting-signature)"/u.test(text) && text.includes(target.proofPath)) alive = false;
+        }
+      }
+      if (alive && observeProofFile(root, target.proofPath, target.subjectSha256).state !== "present" && turnHasSigningStepResult(records.slice(0, index + 1), target.proofPath, target.subjectSha256, root)) running.set(target.proofPath, target);
+    }
+  });
+  return running;
 }
 
 /**
