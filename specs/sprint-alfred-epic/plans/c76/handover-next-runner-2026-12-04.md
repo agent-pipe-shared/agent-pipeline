@@ -62,6 +62,7 @@ Steps 1 and 2 were done on 2026-12-05.
    - the PO's one `authorize-critical --kind push` signature;
    - `approve-push`, then the push, then `publication-readback`.
 
+   The checkpoint lane requires the pushed HEAD commit to carry exactly one `Checkpoint-Intent:` trailer, and the tree must be clean. The stamp commit carries one, but the docs commits after it may not. So the last commit before the push needs the trailer: commit the FV record with one, or add a final commit that has it. Do not amend.
    The signature binds HEAD, so nothing may be committed or written to the tree until the push returns. Before the push, check that the active `gh` account has write access to the remote; the first C75 push failed with HTTP 403 on the wrong account (P-2).
 6. **Agent:** read the `cross-platform-smoke` run on the pushed head (`gh run view <id> --log-failed`). It is the first proof of CI-A1 to CI-C on Windows and macOS. Each fix can uncover the next red step, so expect another fix round.
 7. **PO:** the release decision, made on the C76 results (FV, CI, greenfield).
