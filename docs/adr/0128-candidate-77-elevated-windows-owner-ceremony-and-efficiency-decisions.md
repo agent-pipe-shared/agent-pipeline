@@ -76,22 +76,18 @@ but surfaced:
    `.git/agent-pipeline/agy-child-writes/<childId>.jsonl` for admitted Antigravity child write calls,
    allowing Critic/audit finalizers to upgrade Antigravity records from `orchestrator-attested` to
    host-witnessed when the journal is present and intact.
-9. **Antigravity CLI 1.5.25 compatibility (`AGY-1525-1` & `AGY-1525-2`, PO decision 2026-12-05 Option A):**
-   - `AGY-1525-1`: Antigravity CLI `1.5.25` silently drops plugin agents whose frontmatter carries `model: flash`
-     or `model: pro` (`agy agents` lists only `consult-advisor` and `readiness-reviewer`; builtin
-     `migrate-agent-settings/SKILL.md` states *"Drop model and color"*). `transformAgyRunnerAgent` in
-     `plugins/pipeline-core/lib/agy-central-snapshot.mjs` continues to validate Claude source `model:` values
-     strictly against `AGY_RUNNER_MODEL_MAP` (fail-closed `AGV-AGENT-MODEL-UNMAPPED` / `AGV-AGENT-MODEL-AMBIGUOUS`)
-     and omits the `model:` line from the generated Antigravity runner view so all 10 Pipeline role agents load.
-     Runtime model selection stays governed by `invoke_subagent` `Model` (`flash` for Goldfishes) and Pro session
-     inheritance for `critic`.
-   - `AGY-1525-2`: Antigravity CLI `1.5.25` treats non-zero exit codes in user/workspace `PreToolUse` hooks as
-     execution errors and fails open (`hooks.md` Error Handling: blocking requires exit `0` with
-     `{"decision": "deny", "reason": "..."}` on `stdout`). `deny()` in
+9. **Antigravity CLI 1.5.25 compatibility (`AGY-1525-2`, PO decision 2026-12-05 Option A):**
+   - `AGY-1525-2` (**kept, live-proven**): Antigravity CLI `1.5.25` treats non-zero exit codes in user/workspace
+     `PreToolUse` hooks as execution errors and fails open (`hooks.md` Error Handling: blocking requires exit `0`
+     with `{"decision": "deny", "reason": "..."}` on `stdout`). `deny()` in
      `plugins/pipeline-core/hooks/antigravity-pretool-guard-core.mjs` exits `0` with that JSON deny envelope
-     (keeping `BLOCKED:` on `stderr`).
-   - PO granted a one-time EL-01 exception to ship `c77-w0-agy-1525-compat` first so `agy 1.5.25` can reload all
-     10 agents and fail-closed hooks before Wave 1 and Wave 2 Goldfishes run on `agy 1.5.25`.
+     (keeping `BLOCKED:` on `stderr`). Verified live on `agy 1.5.25`.
+   - `AGY-1525-1` (**reverted in `c77-pre-agy1525-r2`**): Omitting frontmatter `model:` in `transformAgyRunnerAgent`
+     broke `dispatch-briefing.mjs` (`DBG-AGENT-UNRESOLVED` via `agent-model-registry.mjs:83`). The actual cause of
+     subagent shadowing in the `agent-pipeline` source repo was Antigravity loading `<workspace>/plugins/pipeline-core/`
+     (raw Claude sources with `model: sonnet`) ahead of `~/.gemini/config/plugins/agent-pipeline-core/`. Consumer
+     repositories have no `plugins/pipeline-core/` directory and load the runner view (`model: flash` / `model: pro`,
+     `mainAgent: false`, `subagent: true`) normally. Self-application C77 build proceeds in Claude Code.
 
 ## Consequences
 
