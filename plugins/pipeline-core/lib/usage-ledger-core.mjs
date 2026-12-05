@@ -192,6 +192,7 @@ export function timelineProofWaitMs(text) {
 // the payload as its paired result). Events: {kind:"sig-window", from, to}; {kind:"child-start"|"child-return", id} for a dispatch or
 // background task of a turn (Claude only: the other formats record no child start and return, so they never produce these events).
 const PROOF_WAIT_RE = /\bproof-wait\.mjs\b/u;
+const QUESTION_TOOL_RE = /^(?:AskUserQuestion|ask_question)$/u;
 const SIGNATURE_POLL_GAP_MS = 120000; // two proof-wait windows closer than this are one wait (a polled wait is first call to last result)
 const timelineNoticeText = (content) => (typeof content === "string" ? content : Array.isArray(content) ? content.map((block) => (isTimelineObject(block) && typeof block.text === "string" ? block.text : "")).join("\n") : "");
 
@@ -214,7 +215,7 @@ function claudeTimelineEvents(records) {
         const waitCall = typeof command === "string" && PROOF_WAIT_RE.test(command);
         const background = isTimelineObject(block.input) && block.input.run_in_background === true;
         const child = !waitCall && ((block.name === "Task" || block.name === "Agent") || (block.name === "Bash" && background));
-        info.set(block.id, { ms, waitCall, background, child, question: block.name === "AskUserQuestion" });
+        info.set(block.id, { ms, waitCall, background, child, question: QUESTION_TOOL_RE.test(String(block.name ?? "")) });
         if (waitCall && ms !== null) {
           for (const [id, from] of openBackground) { events.push({ kind: "sig-window", from, to: ms }); openBackground.delete(id); }
           if (background) openBackground.set(block.id, ms);
@@ -305,6 +306,7 @@ function codexTimelineEvents(records) {
   const events = [];
   const calls = new Map(); // call_id -> group of the call that the output answers
   const waitCalls = new Map(); // call_id of a proof-wait call -> its start ms
+  const questionCalls = new Map(); // call_id of a question tool -> its start ms
   const pollSessions = new Map(); // call_id of a write_stdin poll -> the session id it polls (C72 W2-CL, C51)
   const openSessions = new Map(); // session id of a background proof-wait -> start ms, until a poll reports it ended
   let previousCumulativeTotal = null;
@@ -336,11 +338,14 @@ function codexTimelineEvents(records) {
           const command = codexCallCommand(payload);
           calls.set(payload.call_id, timelineToolGroup(payload.name ?? (payload.type === "local_shell_call" ? "shell" : undefined), command));
           if (typeof command === "string" && PROOF_WAIT_RE.test(command) && ms !== null && !waitCalls.has(payload.call_id)) waitCalls.set(payload.call_id, ms);
+          if ((QUESTION_TOOL_RE.test(String(payload.name ?? "")) || payload.name === "request_user_input") && ms !== null && !questionCalls.has(payload.call_id)) questionCalls.set(payload.call_id, ms);
           if (payload.name === "write_stdin" && typeof payload.arguments === "string") { try { const id = JSON.parse(payload.arguments)?.session_id; if (id !== undefined && id !== null) pollSessions.set(payload.call_id, String(id)); } catch { /* not a poll */ } }
         }
       } else if (payload.type === "function_call_output" || payload.type === "custom_tool_call_output") {
         const outputText = timelineResultText(payload.output);
         const waitedMs = timelineProofWaitMs(outputText);
+        const qFrom = questionCalls.get(payload.call_id);
+        if (qFrom !== undefined && ms !== null && ms >= qFrom) events.push({ kind: "question-window", from: qFrom, to: ms });
         const from = waitCalls.get(payload.call_id);
         const windowed = from !== undefined && ms !== null && ms >= from;
         // C72 W2-CL (C51): a proof-wait started in the background answers "Process running with session ID <n>"; the wait ends at the later write_stdin poll of that session that no longer says it runs.
@@ -398,10 +403,15 @@ export function antigravityStepTimelineEvents(records) {
     } else if (record.type === "PLANNER_RESPONSE") {
       const usage = { input: timelineNumber(record.input_tokens), output: timelineNumber(record.output_tokens), cacheWrite: null, cacheRead: timelineNumber(record.cache_read_tokens) };
       events.push({ kind: "response", ms, listed: true, model: typeof record.model === "string" && record.model !== "" ? record.model : null, usage });
-      pending = (Array.isArray(record.tool_calls) ? record.tool_calls : []).map((call) => ({ ms, waitCall: isTimelineObject(call) && isTimelineObject(call.args) && [call.args.CommandLine, call.args.command].some((command) => typeof command === "string" && PROOF_WAIT_RE.test(command)) }));
+      pending = (Array.isArray(record.tool_calls) ? record.tool_calls : []).map((call) => ({
+        ms,
+        waitCall: isTimelineObject(call) && isTimelineObject(call.args) && [call.args.CommandLine, call.args.command].some((command) => typeof command === "string" && PROOF_WAIT_RE.test(command)),
+        question: isTimelineObject(call) && QUESTION_TOOL_RE.test(String(call.name ?? "")),
+      }));
     } else if (record.type === "GENERIC") {
       const call = pending.shift();
       const text = [record.error, record.content].filter((value) => typeof value === "string").join("\n");
+      if (call?.question && call.ms !== null && ms !== null && ms >= call.ms) events.push({ kind: "question-window", from: call.ms, to: ms });
       let windowed = false;
       if (call?.waitCall && call.ms !== null) {
         const refused = timelineRefusal(text, true) !== null; // the guard's denial or a typed refusal; an ERROR status alone is also a timed-out wait
@@ -579,6 +589,7 @@ export function buildTimeline(format, records, actor, malformed, partial = null,
   let unattendedTotal = 0;
   const childrenRecorded = format === "claude"; // only this format records a child's start and its return
   const turnSpans = [];
+  const questionSpans = [];
   const humanTurns = humanIndexes.map((from, ordinal) => {
     const human = events[from];
     const next = events[humanIndexes[ordinal + 1]];
@@ -587,6 +598,9 @@ export function buildTimeline(format, records, actor, malformed, partial = null,
     const answerMs = answers.length > 0 ? Math.max(...answers.map((event) => event.ms)) : null;
     const durationMs = human.ms !== null && answerMs !== null && answerMs >= human.ms ? answerMs - human.ms : null;
     if (durationMs !== null) turnSpans.push([human.ms, answerMs]);
+    const qEnds = inTurn.filter((event) => event.kind === "question-window" && event.to !== null).map((event) => event.to);
+    const qEndMs = human.ms !== null && (answerMs !== null || qEnds.length > 0) ? Math.max(answerMs ?? human.ms, ...qEnds) : null;
+    if (qEndMs !== null && qEndMs >= human.ms) questionSpans.push([human.ms, qEndMs]);
     const returned = new Set(inTurn.filter((event) => event.kind === "child-return").map((event) => event.id));
     const openChildren = inTurn.filter((event) => event.kind === "child-start" && !returned.has(event.id)).length;
     let waitAfterMs = null;
@@ -616,9 +630,9 @@ export function buildTimeline(format, records, actor, malformed, partial = null,
     if (last && window[0] <= last[1] + SIGNATURE_POLL_GAP_MS) last[1] = Math.max(last[1], window[1]);
     else merged.push([...window]);
   }
-  const inTurns = (list) => list.reduce((sum, [from, to]) => sum + (humanTurns.length === 0 ? to - from
-    : turnSpans.reduce((inside, [start, end]) => inside + Math.max(0, Math.min(to, end) - Math.max(from, start)), 0)), 0);
-  const windowMs = inTurns(merged);
+  const inSpans = (spans, list) => list.reduce((sum, [from, to]) => sum + (humanTurns.length === 0 ? to - from
+    : spans.reduce((inside, [start, end]) => inside + Math.max(0, Math.min(to, end) - Math.max(from, start)), 0)), 0);
+  const windowMs = inSpans(turnSpans, merged);
   const signatureWaitMs = windowMs + events.filter((event) => event.kind === "po-wait").reduce((sum, event) => sum + event.ms, 0);
   // C71 D (W11): question windows are merged with the signature windows, so a moment inside both is counted once (as signature wait);
   // the question wait is what the union adds to the signature windows.
@@ -628,7 +642,7 @@ export function buildTimeline(format, records, actor, malformed, partial = null,
     if (last && window[0] <= last[1]) last[1] = Math.max(last[1], window[1]);
     else union.push([...window]);
   }
-  const questionWaitMs = inTurns(union) - windowMs;
+  const questionWaitMs = inSpans(questionSpans, union) - inSpans(questionSpans, merged);
   // C75 AG: calls, refusals (guard and script, apart) and net time are the ONE counting rule's `counting` facts (usage-counting-rule.mjs `countingFacts`, over this file and the subagent files merged into it, passed in by the caller); the turn arithmetic above stays the per-turn view.
   const refusals = counting?.refusalsByCode ?? {};
   const responses = events.filter((event) => event.kind === "response" && event.listed).map((event) => ({

@@ -1103,3 +1103,27 @@ test("C75 AD2: with every dispatch either RED or reasoned there is no open item,
   writeFileSync(join(bundle, "README.md"), older); manifest.readmeSha256 = sha(Buffer.from(older, "utf8")); writeFileSync(manifestPath, `${JSON.stringify(manifest)}\n`);
   assert.equal((await verifyAuditBundle({ bundleRoot: bundle })).status, "verified");
 });
+
+// GF16-17: when specs/<featureId>/evidence/acceptance-signature-proof.json exists, copy it into proofs/ and report carried/verified in Human approval evidence / Trace verdict.
+test("GF16-17: acceptance-signature-proof.json is copied into proofs/ and reported in Human approval evidence / Trace verdict instead of not carried", async () => {
+  const input = fixture();
+  try {
+    mkdirSync(join(input.root, "specs", "bundle-fixture", "evidence"), { recursive: true });
+    const planProof = signedProof("1".repeat(64));
+    const acceptanceProof = signedProof("2".repeat(64));
+    writeFileSync(join(input.root, "specs", "bundle-fixture", "evidence", "acceptance-signature-proof.json"), `${JSON.stringify(acceptanceProof)}\n`);
+    const plan = planWith(input, { candidate: CANDIDATE, proofs: [{ kind: "plan-approval", proof: planProof }], evidence: closeShapedEvidence({ verifyLatestPath: undefined }) });
+    const carried = plan.proofs.find((entry) => entry.kind === "acceptance-approval");
+    assert.ok(carried, `expected acceptance-approval in plan.proofs: ${JSON.stringify(plan.proofs)}`);
+    assert.equal(carried.bundlePath, "proofs/002-acceptance-approval.json");
+    await buildAuditBundle({ repositoryRoot: input.root, outputPath: "bundle", plan });
+    const bundle = join(input.root, "bundle");
+    assert.equal(JSON.parse(readFileSync(join(bundle, "proofs", "002-acceptance-approval.json"), "utf8")).intentSha256, acceptanceProof.intentSha256);
+    const readme = readFileSync(join(bundle, "README.md"), "utf8");
+    assert.match(readme, /## Human approval evidence/u);
+    assert.doesNotMatch(readme, /Trace verdict:\s*`not carried`/u);
+    assert.match(readme, /Trace verdict:\s*`(?:verified|carried)[^`]*`/u);
+    assert.match(readme, /002-acceptance-approval\.json/u);
+    assert.equal((await verifyAuditBundle({ bundleRoot: bundle })).status, "verified");
+  } finally { rmSync(input.root, { recursive: true, force: true }); }
+});

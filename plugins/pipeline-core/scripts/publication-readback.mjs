@@ -52,7 +52,8 @@ async function withRunAuditManifest(result, input) {
   try {
     const { rebuildRunAuditManifestsAfterPush, resolveAuditStore } = await import("../lib/run-audit-manifest.mjs");
     const resolved = resolveAuditStore({ flag: input.auditStore }); // C75 AK2: the flag, else the machine-plane store, else PIPELINE_AUDIT_STORE
-    const rebuilt = rebuildRunAuditManifestsAfterPush({ root: input.root, publication: { commit: result.record.head, status: "confirmed", recordedAt: result.record.recordedAt }, store: resolved.store });
+    const storeConfigured = resolved.source !== "none" || resolved.openItem !== undefined;
+    const rebuilt = rebuildRunAuditManifestsAfterPush({ root: input.root, publication: { commit: result.record.head, status: "confirmed", recordedAt: result.record.recordedAt }, store: resolved.store, storeConfigured });
     if (rebuilt.status === "no-run-manifest") return result;
     const { openItems, ...summary } = rebuilt; const items = [...(resolved.openItem === undefined ? [] : [resolved.openItem]), ...openItems];
     return { ...result, runAuditManifest: summary, ...(items.length === 0 ? {} : { openItems: items }) };

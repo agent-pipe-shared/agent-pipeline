@@ -28,7 +28,11 @@ function evidenceSection(manifest) {
   // C28c: the software bill of materials is its own section: the close's record, then the two documents it names.
   const sboms = manifest.evidence.items.filter((entry) => entry.item.startsWith("sbom"));
   const sbomText = sboms.length === 0 ? "" : `\n## Software bill of materials\n\nThe close reads the lockfiles pinned in the repository (JavaScript, Python, Go, Rust, JVM, .NET, Ruby, PHP, Dart, Swift, Elixir, C/C++ and committed CycloneDX files) and records the components in CycloneDX 1.6 and SPDX 2.3; the component list carries no dependency edges. \`SBOM-NOT-APPLICABLE\` means no component was found, with the reason in the record. \`SBOM-OVERRIDDEN\` means the PO signed an override of a blocked state; the record names every finding it covered and the signing key, and the signed request and proof travel in the bundle (\`AB-SBOM-OVERRIDE\` is the verifier's finding when the signature or its binding does not hold; whether the key is the project's is decided at the close, so compare the key reference with the project's policy): the SBOM is then incomplete by that decision, not by accident.\n\n${sboms.map(line).join("\n")}\n`;
-  const approvalText = approval.length === 0 ? "" : `\n## Human approval evidence\n\nTrace verdict: \`${manifest.evidence.traceStatus ?? "not carried"}\` (\`traced\`, \`attribution-only\` or \`untraceable\`; a chat approval is an attribution record, never proof). A gap is a typed absence, not a pass.\n\n${approval.map(line).join("\n")}\n`;
+  const acceptanceProofs = (manifest.proofs ?? []).filter((entry) => entry.kind === "acceptance-approval");
+  const traceVerdict = manifest.evidence.traceStatus ?? (acceptanceProofs.length > 0 ? "carried" : "not carried");
+  const acceptanceLines = manifest.evidence.traceStatus === null ? acceptanceProofs.map((entry) => `- approval-proofs:${entry.kind}: carried at \`${entry.path}\``) : [];
+  const approvalLines = [...approval.map(line), ...acceptanceLines];
+  const approvalText = approvalLines.length === 0 ? "" : `\n## Human approval evidence\n\nTrace verdict: \`${traceVerdict}\` (\`traced\`, \`attribution-only\` or \`untraceable\`; a chat approval is an attribution record, never proof). A gap is a typed absence, not a pass.\n\n${approvalLines.join("\n")}\n`;
   const reportText = reports.length === 0 ? "" : `\n## Critic round reports\n\nOne entry per Critic round of the feature. \`REPORT-NOT-EXPORTED\` means the round's report was never exported into the repository's tracked evidence (it lived outside the tracked tree), and \`UNREADABLE\` that the named file was missing or empty at the close: the report is NOT part of this bundle.\n\n${reports.map(line).join("\n")}\n`;
   // ADR-0096: the gate-definition changes of the feature range, each with the proof that admitted it.
   const gates = manifest.evidence.items.filter((entry) => entry.item === "gate-changes");
@@ -656,7 +660,23 @@ export function planAuditBundle({ repositoryRoot, manifestPath, bundleId, coreVe
   const exportMetadata = sanitizeExportEvidence(exportEvidence);
   const carried = evidence === undefined ? null : collectEvidence(root, packageCheck.receipt.candidate, evidence, artifacts.length);
   if (carried !== null) artifacts.push(...carried.artifacts);
-  const carriedProofs = proofs === undefined ? undefined : Object.freeze(planProofs(proofs));
+  let resolvedProofs = proofs;
+  const featureId = typeof manifest?.feature?.id === "string" ? manifest.feature.id : bundleId;
+  if (/^[a-z][a-z0-9-]{2,63}$/u.test(featureId ?? "") && (resolvedProofs === undefined || Array.isArray(resolvedProofs))) {
+    const proofPath = `specs/${featureId}/evidence/acceptance-signature-proof.json`;
+    try {
+      noSymlinkPath(root, proofPath, "AB-EVIDENCE-PATH");
+      const file = readEvidenceFile(root, proofPath);
+      const parsed = file && jsonOrNull(file.bytes);
+      if (proofObjectValid(parsed)) {
+        const base = resolvedProofs === undefined ? [] : [...resolvedProofs];
+        if (!base.some((entry) => entry?.kind === "acceptance-approval" || entry?.proof?.intentSha256 === parsed.intentSha256) && base.length < 16) {
+          resolvedProofs = [...base, { kind: "acceptance-approval", proof: parsed }];
+        }
+      }
+    } catch { /* absent or symlinked acceptance proof is not auto-carried */ }
+  }
+  const carriedProofs = resolvedProofs === undefined ? undefined : Object.freeze(planProofs(resolvedProofs));
   return Object.freeze({ schema: "pipeline.audit-bundle-plan.v1", status: "preview", bundleId, candidate: Object.freeze({ ...packageCheck.receipt.candidate }), effectivePolicy: policy, effectivePolicySha256: canonicalSha256(policy), artifacts: Object.freeze(artifacts.map((entry) => Object.freeze(entry))), ...(exportMetadata !== undefined ? { exportMetadata } : {}), ...(carried !== null ? { evidence: carried.evidence } : {}), ...(carriedProofs !== undefined ? { proofs: carriedProofs } : {}), ...(evidenceIndex !== undefined ? { evidenceIndex } : {}) });
 }
 

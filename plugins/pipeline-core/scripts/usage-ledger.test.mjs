@@ -2002,3 +2002,59 @@ test("C75-AG (codex) a repeated call id and its repeated output count once; a ty
     rmSync(fx.base, { recursive: true, force: true });
   }
 });
+
+// GF16-7: usage-ledger --run without --runner auto-resolves antigravity when .gemini/antigravity-cli/brain has matching sessions.
+test("GF16-7: usage-ledger --run omits --runner and auto-resolves antigravity from .gemini/antigravity-cli/brain", () => {
+  const fx = runFixture();
+  try {
+    const convId = "11111111-1111-4111-8111-111111111111";
+    const transcript = join(fx.env.HOME, ".gemini", "antigravity-cli", "brain", convId, ".system_generated", "logs", "transcript.jsonl");
+    runWrite(transcript, [
+      { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: "2026-09-01T10:00:00.000Z", content: "start" },
+      { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-09-01T10:00:05.000Z", input_tokens: 100, output_tokens: 20, cache_read_tokens: 10, model: "gemini-4-hydrogen-high", tool_calls: [{ name: "run_command", args: { CommandLine: "ls" } }] },
+      { step_index: 2, source: "MODEL", type: "GENERIC", status: "DONE", created_at: "2026-09-01T10:00:06.000Z", content: `working in ${fx.project}` },
+    ]);
+    const out = run(["--run", "--root", fx.project, "--json"], { env: fx.env });
+    assert.equal(out.status, 0, out.stderr);
+    const data = JSON.parse(out.stdout);
+    assert.equal(data.runner, "antigravity");
+    assert.equal(data.sessionsListed, 1);
+    assert.equal(data.total.toolCalls, 1);
+  } finally {
+    rmSync(fx.base, { recursive: true, force: true });
+  }
+});
+
+// GF16-15: AskUserQuestion / ask_question intervals are attributed to questionWaitMs (even when no assistant response follows the tool_result in that turn, and on Antigravity steps).
+test("GF16-15: AskUserQuestion without trailing assistant response and ask_question in Claude and Antigravity attribute questionWaitMs", () => {
+  const claudeNoFollowup = timelineFile([
+    claudeUser("2026-08-19T10:00:00.000Z", "build it"),
+    claudeCall("2026-08-19T10:00:10.000Z", "msg_1", toolUse("toolu_q", "AskUserQuestion", { questions: [{ question: "Proceed?" }] })),
+    claudeUser("2026-08-19T16:18:10.000Z", [toolResult("toolu_q", "User answered: yes")]),
+    claudeUser("2026-08-19T16:18:20.000Z", "continue"),
+    claudeAssistant("2026-08-19T16:18:30.000Z", "msg_2", { input_tokens: 1, output_tokens: 1 }),
+  ]);
+  const claudeSnake = timelineFile([
+    claudeUser("2026-08-19T10:00:00.000Z", "build it"),
+    claudeCall("2026-08-19T10:00:10.000Z", "msg_1", toolUse("toolu_q2", "ask_question", { Question: "Proceed?" })),
+    claudeUser("2026-08-19T10:10:10.000Z", [toolResult("toolu_q2", "yes")]),
+    claudeAssistant("2026-08-19T10:10:20.000Z", "msg_2", { input_tokens: 1, output_tokens: 1 }),
+  ]);
+  const agyQuestion = timelineFile([
+    { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: "2026-08-19T10:00:00.000Z", content: "build it" },
+    { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-08-19T10:00:10.000Z", input_tokens: 10, output_tokens: 5, cache_read_tokens: 0, tool_calls: [{ name: "ask_question", args: { Question: "Proceed?" } }] },
+    { step_index: 2, source: "MODEL", type: "GENERIC", status: "DONE", created_at: "2026-08-19T10:15:10.000Z", content: "yes" },
+    { step_index: 3, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-08-19T10:15:20.000Z", input_tokens: 10, output_tokens: 5, cache_read_tokens: 0, tool_calls: [] },
+  ]);
+  try {
+    const d1 = JSON.parse(run(["--timeline", claudeNoFollowup.file, "--json"]).stdout);
+    assert.equal(d1.questionWaitMs, 22680000, "6.3 h AskUserQuestion attributed even if human interrupts right after tool_result");
+    const d2 = JSON.parse(run(["--timeline", claudeSnake.file, "--json"]).stdout);
+    assert.equal(d2.questionWaitMs, 600000, "ask_question recognized in Claude");
+    const d3 = JSON.parse(run(["--timeline", agyQuestion.file, "--json"]).stdout);
+    assert.equal(d3.questionWaitMs, 900000, "ask_question recognized in Antigravity steps");
+    assert.equal(d3.totals.humanWaitMs, 900000, "counting rule attributes Antigravity ask_question wait to humanWaitMs");
+  } finally {
+    for (const entry of [claudeNoFollowup, claudeSnake, agyQuestion]) rmSync(entry.dir, { recursive: true, force: true });
+  }
+});

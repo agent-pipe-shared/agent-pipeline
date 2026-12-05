@@ -727,7 +727,9 @@ function snapshotSession(runner, sessionId, options) {
 function antigravityListing(options) {
   const root = realDirectory(options.rootDir);
   if (root === null) return { unavailable: unavailable(ANTIGRAVITY_RUNNER, "project-root-unavailable") };
-  const home = (typeof options.homedirFn === "function" ? options.homedirFn : homedir)();
+  const home = typeof options.homedirFn === "function" ? options.homedirFn()
+    : typeof options.env?.HOME === "string" && options.env.HOME !== "" ? options.env.HOME
+      : typeof options.env?.USERPROFILE === "string" && options.env.USERPROFILE !== "" ? options.env.USERPROFILE : homedir();
   const listed = listAntigravityBrain({ brainRoot: options.antigravityBrainRoot ?? antigravityBrainRoot(home), projectRoots: [root, options.rootDir] });
   if (listed.status !== "available") return { unavailable: unavailable(ANTIGRAVITY_RUNNER, listed.reason) };
   if (listed.conversations.length === 0) return { unavailable: unavailable(ANTIGRAVITY_RUNNER, "no-project-matching-transcript") };
@@ -753,10 +755,16 @@ function snapshotAntigravityConversation(sessionId, conversations) {
  */
 export function auditRunnerTranscripts({ sessionId, fromLine = 1, maxLines = AUDIT_DEFAULT_LINES, ...options } = {}) {
   const env = options.env ?? process.env;
-  const runner = typeof options.runner === "string" && options.runner !== "" ? options.runner : auditRunnerFromEnvironment(env);
-  if (runner === null) return unavailable("unknown", "runner-not-resolvable");
-  // C75-C (R-3): Antigravity is listed from the per-user brain (`listAntigravityBrain`); a brain that cannot be listed stays the typed `antigravity-brain-not-listable`.
-  const agy = runner === ANTIGRAVITY_RUNNER ? antigravityListing(options) : null;
+  let runner = typeof options.runner === "string" && options.runner !== "" ? options.runner : auditRunnerFromEnvironment(env);
+  let agy = null;
+  if (runner === null) {
+    // GF16-7: auto-resolve antigravity when an Antigravity brain directory has matching sessions for this project.
+    const probe = antigravityListing({ ...options, env });
+    if (!probe?.unavailable) { runner = ANTIGRAVITY_RUNNER; agy = probe; }
+    else return unavailable("unknown", "runner-not-resolvable");
+  } else if (runner === ANTIGRAVITY_RUNNER) {
+    agy = antigravityListing({ ...options, env });
+  }
   if (agy?.unavailable) return agy.unavailable;
   if (agy === null && runner !== CLAUDE_RUNNER && runner !== CODEX_RUNNER) return unavailable(runner, "runner-transcript-source-unavailable");
   const scoped = { ...options, runner, env, includeCurrent: true, excludeSession: undefined };

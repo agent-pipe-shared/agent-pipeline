@@ -37,7 +37,8 @@ function latestClosedFeature(root) {
 export function rebuildManifestsAfterFollowUp({ root, head, store = null }) {
   try {
     const resolved = resolveAuditStore({ flag: store }); // C75 AK2: the flag, else the machine-plane store, else PIPELINE_AUDIT_STORE
-    const rebuilt = rebuildRunAuditManifestsAfterPush({ root, publication: { commit: head, status: "confirmed", recordedAt: new Date().toISOString() }, store: resolved.store });
+    const storeConfigured = resolved.source !== "none" || resolved.openItem !== undefined;
+    const rebuilt = rebuildRunAuditManifestsAfterPush({ root, publication: { commit: head, status: "confirmed", recordedAt: new Date().toISOString() }, store: resolved.store, storeConfigured });
     if (rebuilt.status === "no-run-manifest") return {};
     const { openItems, ...summary } = rebuilt; const items = [...(resolved.openItem === undefined ? [] : [resolved.openItem]), ...openItems];
     return { runAuditManifest: summary, ...(items.length === 0 ? {} : { openItems: items }) };

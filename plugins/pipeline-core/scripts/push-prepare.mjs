@@ -33,7 +33,7 @@ import { criticalActionAuthority } from "../lib/critical-action-authorization-re
 import { acceptedDecisionDigests } from "../lib/close-acceptance-record.mjs";
 import { proposedDismissalRows, undecidedDismissalSentence } from "../lib/security-triage-receipt.mjs";
 import { authorizeRecordedPush, isConsumerReleaseProject, isMergedFollowUpRecord, withPushApprovalForDestination } from "../lib/critical-action-authorization.mjs";
-import { DESTINATION_RE, REMOTE_RE, buildPushChain, remoteCommit, renderPushChain } from "../lib/push-prepare-core.mjs";
+import { DESTINATION_RE, REMOTE_RE, buildPushChain, parseGitHubRemoteOwner, readActiveGhAccount, remoteCommit, renderPushChain } from "../lib/push-prepare-core.mjs";
 import { PIPELINE_STATE_SCRIPT_PATH, PUSH_THREAT_MODEL_PATH, checkEvidenceFreshness, checkWorkingTreeClean, gitOutput, parseArgs, rawGitStatus, readCandidateSource, readCandidateState, readJson, resolveHeadCommit, resolveVerifyRemedyPlan } from "./push-prepare-cli-support.mjs";
 
 export { PIPELINE_STATE_SCRIPT_PATH, PUSH_THREAT_MODEL_PATH, USAGE, checkEvidenceFreshness, checkWorkingTreeClean, parseArgs, resolveHeadCommit, resolveVerifyRemedy, resolveVerifyRemedyPlan } from "./push-prepare-cli-support.mjs";
@@ -758,6 +758,18 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
   if (modeNotice !== null) notices.push(modeNotice);
   // C75 AB (V2): a dismissal receipt no recorded acceptance of the project decided is an open item, never accepted (advice, like the notices above; the push gate is untouched).
   try { const undecided = undecidedDismissalSentence(proposedDismissalRows(dir, { acceptedDigests: acceptedDecisionDigests(dir) })); if (undecided !== null) notices.push({ id: "security-triage", code: "SECURITY-TRIAGE-NOT-DECIDED", message: undecided }); } catch { /* advice only */ }
+  const ghNotice = (() => {
+    try {
+      const url = gitOutput(dir, ["remote", "get-url", "--push", remote], deps) ?? gitOutput(dir, ["remote", "get-url", remote], deps);
+      const owner = parseGitHubRemoteOwner(url);
+      if (owner === null) return null;
+      const ghAccount = typeof deps.ghAccount === "string" ? deps.ghAccount : readActiveGhAccount(deps);
+      const accountText = ghAccount ? `active gh account "${ghAccount}"` : "active gh account unavailable";
+      const mismatch = ghAccount && ghAccount !== owner ? " (differs from remote owner)" : "";
+      return { id: "gh-account", code: "PUSH-GH-ACCOUNT-NOTICE", ghAccount, remoteOwner: owner, message: `Notice: ${accountText}; GitHub remote "${remote}" owner "${owner}"${mismatch}.` };
+    } catch { return null; }
+  })();
+  if (ghNotice !== null) notices.push(ghNotice);
   if (notices.length > 0) report.notices = notices;
   // C72b C1 (C28): what is missing before the signature, as one ordered chain (additive; printed by printReport, also when the report is not ready).
   const chain = slim ? null : pushPreparationChain(dir, { by, remote, destination, modeNotice, modelCheck, checks, chatMode }, deps);
@@ -893,6 +905,7 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
         "the approve-push line below.",
       ].join("\n"),
       authorize: [
+        ...(ghNotice === null ? [] : [ghNotice.message]),
         "Human signature: authorizes only this prepared remote push.",
         "The configured approval directory is resolved automatically.",
         "It is not printed, and no second apply is needed.",

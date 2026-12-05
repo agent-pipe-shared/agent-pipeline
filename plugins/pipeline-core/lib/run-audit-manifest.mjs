@@ -176,7 +176,7 @@ const oneLine = (error) => String(error?.message ?? error).replace(/\s+/gu, " ")
  * `AUDIT-MANIFEST-EXPORT-NOT-RUN | -REFUSED | -PARTIAL`, `AUDIT-MANIFEST-READBACK-<VERDICT>`), each with its repair. A project whose bundles carry no run manifest has nothing to do (`no-run-manifest`, no open item).
  * @returns {{schema: string, status: "rebuilt"|"unchanged"|"refused"|"no-run-manifest", runs: object[], export: object|null, readback: object|null, openItems: string[]}}
  */
-export function rebuildRunAuditManifestsAfterPush({ root, publication = null, store = null } = {}) {
+export function rebuildRunAuditManifestsAfterPush({ root, publication = null, store = null, storeConfigured = false } = {}) {
   const result = { schema: RUN_AUDIT_REBUILD_SCHEMA, status: "no-run-manifest", runs: [], export: null, readback: null, openItems: [] };
   let repo; let runs;
   try { repo = realpathSync(resolve(root)); runs = bundlesOf(repo); } catch (error) { return { ...result, status: "refused", openItems: [`AUDIT-MANIFEST-REBUILD-REFUSED ${error?.code ?? "RAM-FAILED"}: ${oneLine(error)}`] }; }
@@ -188,7 +188,14 @@ export function rebuildRunAuditManifestsAfterPush({ root, publication = null, st
     catch (error) { result.runs.push({ feature: run.feature, commit: run.commit, revision: null, state: "refused", code: error?.code ?? "RAM-FAILED" }); result.openItems.push(`AUDIT-MANIFEST-REBUILD-REFUSED ${error?.code ?? "RAM-FAILED"} (${run.feature}/${run.commit}): ${oneLine(error)}`); }
   }
   result.status = result.runs.some((run) => run.state === "revised") ? "rebuilt" : result.runs.some((run) => run.state === "refused") ? "refused" : "unchanged";
-  if (store === null || store === undefined) { result.openItems.push(`AUDIT-MANIFEST-EXPORT-NOT-RUN the rebuilt run audit manifest was not exported to an independent evidence store; repair: ${EXPORT_COMMANDS}, or record the readback again with --audit-store <directory>`); return result; }
+  if (store === null || store === undefined) {
+    if (storeConfigured === true) {
+      result.openItems.push(`AUDIT-MANIFEST-EXPORT-NOT-RUN the rebuilt run audit manifest was not exported to an independent evidence store; repair: ${EXPORT_COMMANDS}, or record the readback again with --audit-store <directory>`);
+    } else {
+      result.export = { status: "not-configured", code: "AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED", message: "AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED no external audit store is configured in project/machine config (informational; export skipped)" };
+    }
+    return result;
+  }
   try { result.export = exportRunAuditManifests({ root: repo, to: store }); } catch (error) { result.openItems.push(`AUDIT-MANIFEST-EXPORT-REFUSED ${error?.code ?? "RAM-FAILED"}: ${oneLine(error)}`); return result; }
   if (result.export.status !== "exported") result.openItems.push(`AUDIT-MANIFEST-EXPORT-PARTIAL ${(result.export.refused ?? []).map((entry) => `${entry.feature}/${entry.commit} ${entry.code}`).join("; ")}; repair: ${(result.export.refused ?? []).map((entry) => entry.repair).join("; ")}`.slice(0, 600));
   try {

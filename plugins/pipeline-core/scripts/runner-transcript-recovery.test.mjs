@@ -820,3 +820,37 @@ test("C73 S7 audit: Antigravity and an unresolvable or ambiguous runner are type
     assert.equal(auditRun(["--root", project, "--runner", "claude"], { CLAUDE_CONFIG_DIR: claudeHome }).reason, "runner-session-storage-unavailable");
   });
 });
+
+// GF16-7: antigravityBrainRoot probes .gemini/antigravity-cli/brain then .gemini/antigravity/brain; omitting --runner resolves antigravity when brain sessions match.
+test("GF16-7: antigravityBrainRoot prefers antigravity-cli over antigravity and omitting --runner resolves antigravity automatically", async () => {
+  const { antigravityBrainRoot } = await import("../lib/agy-native-goldfish.mjs");
+  const base = mkdtempSync(join(tmpdir(), "gf16-7-brain-"));
+  try {
+    const emptyHome = join(base, "empty");
+    const legacyHome = join(base, "legacy");
+    const cliHome = join(base, "cli");
+    const bothHome = join(base, "both");
+    mkdirSync(emptyHome, { recursive: true });
+    mkdirSync(join(legacyHome, ".gemini", "antigravity", "brain"), { recursive: true });
+    mkdirSync(join(cliHome, ".gemini", "antigravity-cli", "brain"), { recursive: true });
+    mkdirSync(join(bothHome, ".gemini", "antigravity", "brain"), { recursive: true });
+    mkdirSync(join(bothHome, ".gemini", "antigravity-cli", "brain"), { recursive: true });
+    assert.equal(antigravityBrainRoot(emptyHome), join(emptyHome, ".gemini", "antigravity-cli", "brain"));
+    assert.equal(antigravityBrainRoot(legacyHome), join(legacyHome, ".gemini", "antigravity", "brain"));
+    assert.equal(antigravityBrainRoot(cliHome), join(cliHome, ".gemini", "antigravity-cli", "brain"));
+    assert.equal(antigravityBrainRoot(bothHome), join(bothHome, ".gemini", "antigravity-cli", "brain"));
+    withExportFixture(({ fixture, project }) => {
+      const cliBrain = join(fixture, "agy-cli-home");
+      const logs = join(cliBrain, ".gemini", "antigravity-cli", "brain", AGY_MAIN, ".system_generated", "logs");
+      mkdirSync(logs, { recursive: true });
+      writeFileSync(join(logs, "transcript.jsonl"), `${agyStepRows(project, true).map((row) => JSON.stringify(row)).join("\n")}\n`);
+      const env = { HOME: cliBrain, USERPROFILE: cliBrain };
+      const withFlag = auditRun(["--root", project, "--runner", "antigravity"], env);
+      assert.equal(withFlag.status, "available", JSON.stringify(withFlag));
+      const autoDetected = auditRun(["--root", project], env);
+      assert.equal(autoDetected.status, "available", JSON.stringify(autoDetected));
+      assert.equal(autoDetected.runner, "antigravity");
+      assert.equal(autoDetected.sessions[0].sessionId, AGY_MAIN);
+    });
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});

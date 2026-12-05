@@ -46,7 +46,7 @@ function countResult(counts, text, fallback) {
   counts.codes.set(found.code, (counts.codes.get(found.code) ?? 0) + 1);
 }
 
-const ASK_TOOL = /^(AskUserQuestion|ExitPlanMode)$/u;
+const ASK_TOOL = /^(AskUserQuestion|ask_question|ExitPlanMode)$/u;
 const SYSTEM_USER_TEXT = /^\s*<(system-reminder|task-notification|local-command|command-message|user-prompt-submit-hook|bash-stdout|bash-stderr)/u;
 
 const claudeToolOf = (block) => {
@@ -161,22 +161,25 @@ function codexEvents(records, state, counts, child) {
 function agyEvents(records, state, counts, child) {
   const events = [];
   const seen = new Set();
+  let pendingQuestions = [];
   for (const record of records) {
     if (!isObj(record) || !Number.isInteger(record.step_index) || seen.has(record.step_index)) continue;
     seen.add(record.step_index);
     const t = toMs(record.created_at);
     const th = child ? 1 : 0;
     if (record.type === "GENERIC") {
+      const isAskEnd = pendingQuestions.shift() === true;
       const text = [record.error, record.content].filter((value) => typeof value === "string").join("\n");
       countResult(counts, text, false);
-      if (t !== null) events.push({ t, th, tools: [], waitedMs: proofWaitPayloadMs(text) });
+      if (t !== null) events.push({ t, th, tools: [], waitedMs: proofWaitPayloadMs(text), askEnd: !th && isAskEnd });
     } else if (t === null) continue;
     else if (record.type === "USER_INPUT") events.push({ t, th, human: !th && record.source === "USER_EXPLICIT", act: false, tools: [] });
     else if (record.type === "PLANNER_RESPONSE") {
       const calls = Array.isArray(record.tool_calls) ? record.tool_calls.filter(isObj) : [];
+      pendingQuestions = calls.map((call) => ASK_TOOL.test(String(call.name ?? "")));
       const tools = calls.map((call) => ({ name: String(call.name ?? ""), text: clip(isObj(call.args) ? (call.args.CommandLine ?? call.args.command ?? call.args.TargetFile ?? call.args.Path ?? "") : "") }));
       counts.toolCalls += calls.length;
-      events.push({ t, th, tools, turnEnd: !th && calls.length === 0 });
+      events.push({ t, th, tools, turnEnd: !th && calls.length === 0, askStart: !th && pendingQuestions.some(Boolean) });
     }
   }
   return events;

@@ -260,7 +260,8 @@ test("AD5 an export or readback that fails after the push is a named open item a
   const { root, store, publication } = await pushedFixture();
   const inside = ram.rebuildRunAuditManifestsAfterPush({ root, publication, store: join(root, "store") });
   assert.equal(inside.status, "rebuilt", "the rebuild itself succeeded"); assert.equal(inside.export, null); assert.match(inside.openItems[0], /^AUDIT-MANIFEST-EXPORT-REFUSED RAM-STORE-INSIDE-REPO: .*repair: /u); assert.equal(existsSync(join(root, "store")), false);
-  const idle = ram.rebuildRunAuditManifestsAfterPush({ root, publication, store: null }); assert.match(idle.openItems[0], /^AUDIT-MANIFEST-EXPORT-NOT-RUN .*repair: .*audit-bundle\.mjs export --root .* --to /u);
+  const idle = ram.rebuildRunAuditManifestsAfterPush({ root, publication, store: null }); assert.deepEqual(idle.openItems, []); assert.equal(idle.export?.code, "AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED");
+  const configuredIdle = ram.rebuildRunAuditManifestsAfterPush({ root, publication, store: null, storeConfigured: true }); assert.match(configuredIdle.openItems[0], /^AUDIT-MANIFEST-EXPORT-NOT-RUN .*repair: .*audit-bundle\.mjs export --root .* --to /u);
   mkdirSync(join(store, ".."), { recursive: true }); writeFileSync(store, "a file"); // a store that is a file: the export refuses, the call still returns
   const blocked = ram.rebuildRunAuditManifestsAfterPush({ root, publication, store });
   assert.match(blocked.openItems[0], /^AUDIT-MANIFEST-EXPORT-REFUSED RAM-STORE-NOT-DIRECTORY/u); assert.equal(blocked.runs[0].revision, 2, "the local revision is kept");
@@ -319,7 +320,16 @@ test("AJ1 the proof follow-up raises the revision and lists the proof, a repeat 
   assert.equal(existsSync(join(storeDir(store), REVISION(3))), true, "the store holds the revision with the proof"); assert.deepEqual(done.openItems ?? [], []);
   const bytes = readFileSync(join(dir, REVISION(3)));
   assert.equal(followUp.rebuildManifestsAfterFollowUp({ root, head: PUSHED, store }).runAuditManifest.runs[0].state, "unchanged", "a repeat is idempotent"); assert.equal(existsSync(join(dir, REVISION(4))), false); assert.deepEqual(readFileSync(join(dir, REVISION(3))), bytes);
-  const idle = followUp.rebuildManifestsAfterFollowUp({ root, head: PUSHED, store: null }); assert.match(idle.openItems[0], /^AUDIT-MANIFEST-EXPORT-NOT-RUN /u, "no store: a named open item");
+  const idleHome = mkdtempSync(join(tmpdir(), "aj1-idle-")); const savedEnv = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, PIPELINE_AUDIT_STORE: process.env.PIPELINE_AUDIT_STORE };
+  try {
+    process.env.HOME = idleHome; process.env.USERPROFILE = idleHome; delete process.env.PIPELINE_AUDIT_STORE;
+    const idle = followUp.rebuildManifestsAfterFollowUp({ root, head: PUSHED, store: null });
+    assert.equal(idle.openItems, undefined, "unconfigured store emits no open item");
+    assert.equal(idle.runAuditManifest?.export?.code, "AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED");
+  } finally {
+    for (const [k, v] of Object.entries(savedEnv)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+    rmSync(idleHome, { recursive: true, force: true });
+  }
   const broken = followUp.rebuildManifestsAfterFollowUp({ root: join(root, "absent"), head: PUSHED, store }); assert.match(broken.openItems[0], /^AUDIT-MANIFEST-REBUILD-REFUSED /u, "a failure is an open item, never a throw");
   const plain = await bundleFixture(); spawnSync("git", ["init", "-q", plain.root]); rmSync(join(plain.bundle, "run-audit-manifest.json")); assert.deepEqual(followUp.rebuildManifestsAfterFollowUp({ root: plain.root, head: PUSHED, store: plain.store }), {}, "a project without a run manifest gets nothing added");
   assert.equal(verifyAuditBundleSync({ bundleRoot: bundle }).status, "verified");
@@ -383,4 +393,16 @@ test("AK2-4 the guard admits audit-proof-followup --audit-store only in the pinn
   for (const args of [base, `${base} --audit-store relative/store`, `${base} --audit-store ${root}/store`, `${base} --audit-store ${store}/../x`, `${base} --audit-store ${store} --audit-store ${store}`, `--root /elsewhere --remote origin --destination refs/heads/main --audit-store ${store}`,
     `--root ${root} --remote origin --audit-store ${store}`, `${base} --audit-store ${store} --extra`, `${base} --audit-store ${store} stray`, `${base} --audit-store`, `${base} --candidate ${"a".repeat(40)} --audit-store ${store}`, `${base} --to ${store}`, `record ${base} --audit-store ${store}`]) assert.equal(isSanctionedLifecycleCommand(node(args), root), false, args);
   assert.equal(isSanctionedLifecycleCommand(node(`${base} --audit-store ${store}`), root, { notReady: true }), false, "a write outside the repository is a ready-session lane");
+});
+
+// GF16-38: unconfigured audit store reports AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED (informational, empty openItems), while a configured store that did not run keeps AUDIT-MANIFEST-EXPORT-NOT-RUN.
+test("GF16-38: unconfigured store emits AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED without an open item; configured-but-unrun keeps NOT-RUN", async () => {
+  const ram = await import("./run-audit-manifest.mjs");
+  const { root, publication } = await pushedFixture();
+  const unconfigured = ram.rebuildRunAuditManifestsAfterPush({ root, publication, store: null });
+  assert.deepEqual(unconfigured.openItems, []);
+  assert.equal(unconfigured.export?.code, "AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED");
+  assert.match(unconfigured.export?.message ?? "", /AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED/u);
+  const configuredUnrun = ram.rebuildRunAuditManifestsAfterPush({ root, publication, store: null, storeConfigured: true });
+  assert.match(configuredUnrun.openItems[0], /^AUDIT-MANIFEST-EXPORT-NOT-RUN /u);
 });

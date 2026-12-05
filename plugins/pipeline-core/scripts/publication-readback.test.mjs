@@ -179,8 +179,56 @@ test("C75 AD7: a confirmed record rebuilds the run manifest as a new revision, e
   assert.equal(Object.hasOwn(result, "openItems"), false); assert.equal(readFileSync(join(store, "runs", feature, "a".repeat(40), "run-audit-manifest-002.json"), "utf8").includes('"revision":2'), true);
   assert.equal(context.git("status", "--porcelain", "--untracked-files=all"), before, "no commit is needed and the working tree gains nothing");
   assert.equal(readFileSync(join(dir, "run-audit-manifest.json"), "utf8").includes("revision"), false, "the committed first revision is untouched");
-  const idle = run(...base); assert.equal(idle.status, 0); assert.match(JSON.parse(idle.stdout).openItems[0], /^AUDIT-MANIFEST-EXPORT-NOT-RUN /u);
+  const emptyHome = mkdtempSync(join(tmpdir(), "prb-ad7-empty-"));
+  const idle = spawnSync(process.execPath, [SCRIPT, ...base], { encoding: "utf8", env: { ...process.env, HOME: emptyHome, USERPROFILE: emptyHome, PIPELINE_AUDIT_STORE: "" } });
+  rmSync(emptyHome, { recursive: true, force: true });
+  assert.equal(idle.status, 0);
+  const idleOut = JSON.parse(idle.stdout);
+  assert.equal(Object.hasOwn(idleOut, "openItems"), false);
+  assert.equal(idleOut.runAuditManifest?.export?.code, "AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED");
   const inside = run(...base, "--audit-store", join(context.root, "store")); assert.equal(inside.status, 0, "a refused store never undoes the push or changes the exit code"); assert.equal(JSON.parse(inside.stdout).status, "confirmed"); assert.match(JSON.parse(inside.stdout).openItems[0], /^AUDIT-MANIFEST-EXPORT-REFUSED RAM-STORE-INSIDE-REPO/u);
   for (const bad of [["--audit-store", "relative/store"], ["--audit-store", store, "--audit-store", store]]) { const refused = run(...base, ...bad); assert.equal(refused.status === 2 || JSON.parse(refused.stdout).openItems?.[0]?.startsWith("AUDIT-MANIFEST-EXPORT-REFUSED"), true, bad.join(" ")); }
   assert.equal(run("inspect", "--root", context.root, "--audit-store", store).status, 2, "inspect takes no store");
+}));
+
+// GF16-6: recordPublicationReadback / remoteCommit must pass -c core.sshCommand=... from recorded SSH pushTransport.
+test("GF16-6: recordPublicationReadback passes recorded ssh-key core.sshCommand to git ls-remote and omits it without custom SSH transport", () => fixture((context) => {
+  const calls = [];
+  const lsRemoteSpawn = (cmd, args) => { calls.push([cmd, args]); return { status: 0, stdout: `${context.head}\t${DESTINATION}\n`, stderr: "" }; };
+  const fakeHome = mkdtempSync(join(tmpdir(), "gf16-6-home-"));
+  try {
+    mkdirSync(join(fakeHome, ".agent-pipeline"), { recursive: true });
+    const keyPath = join(fakeHome, ".ssh", "id_gf16_6");
+    writeFileSync(join(fakeHome, ".agent-pipeline", "machine.json"), JSON.stringify({
+      schema: "pipeline.machine-plane.v1", poKeyDirectory: null, pushApprovalDefault: "signature", routing: null, language: null, session: null, usage: null, updatedAt: "2026-12-05T00:00:00.000Z",
+      pushTransport: { publish: { kind: "ssh-key", reference: keyPath } },
+    }));
+    const withSsh = recordPublicationReadback({ root: context.root, remote: "publish", destination: DESTINATION }, { lsRemoteSpawn, homedirFn: () => fakeHome });
+    assert.equal(withSsh.exitCode, 0);
+    assert.equal(calls.length, 1);
+    const sshArgIndex = calls[0][1].indexOf("-c");
+    assert.ok(sshArgIndex >= 0, `expected -c core.sshCommand in ${JSON.stringify(calls[0][1])}`);
+    assert.equal(calls[0][1][sshArgIndex + 1], `core.sshCommand=ssh -i ${keyPath} -o IdentitiesOnly=yes`);
+    const otherHome = mkdtempSync(join(tmpdir(), "gf16-6-none-"));
+    try {
+      const noSsh = recordPublicationReadback({ root: context.root, remote: "publish", destination: DESTINATION }, { lsRemoteSpawn, homedirFn: () => otherHome });
+      assert.equal(noSsh.exitCode, 0);
+      assert.deepEqual(calls[1][1], ["-C", context.root, "ls-remote", "--", "publish", DESTINATION]);
+    } finally { rmSync(otherHome, { recursive: true, force: true }); }
+  } finally { rmSync(fakeHome, { recursive: true, force: true }); }
+}));
+
+// GF16-38: when no external audit store is configured, report AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED (informational) without an open failure/gap.
+test("GF16-38: publication-readback record emits AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED (no openItems) when no audit store is configured", () => fixtureAsync(async (context) => {
+  const emptyHome = mkdtempSync(join(tmpdir(), "gf16-38-home-"));
+  try {
+    await withBundle(context);
+    const env = { ...process.env, HOME: emptyHome, USERPROFILE: emptyHome };
+    delete env.PIPELINE_AUDIT_STORE;
+    const done = spawnSync(process.execPath, [SCRIPT, "record", "--root", context.root, "--remote", "publish", "--destination", DESTINATION], { encoding: "utf8", env });
+    assert.equal(done.status, 0, done.stdout);
+    const parsed = JSON.parse(done.stdout);
+    assert.equal(Object.hasOwn(parsed, "openItems"), false, `unconfigured store should not emit openItems: ${JSON.stringify(parsed.openItems)}`);
+    assert.equal(parsed.runAuditManifest?.export?.code, "AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED");
+  } finally { rmSync(emptyHome, { recursive: true, force: true }); }
 }));

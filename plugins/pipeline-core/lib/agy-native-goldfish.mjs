@@ -173,7 +173,14 @@ export function evaluateNativeChildCall(input, { routeSource } = {}) {
 const BRAIN_CONVERSATION_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
 const BRAIN_EXAMINED_CAP = 400;
 const BRAIN_TRANSCRIPT_MAX_BYTES = 64 * 1024 * 1024;
-export const antigravityBrainRoot = (home) => join(home, ".gemini", "antigravity", "brain");
+export function antigravityBrainRoot(home, deps = {}) {
+  const exists = deps.existsSync ?? existsSync;
+  const candidates = [
+    join(home, ".gemini", "antigravity-cli", "brain"),
+    join(home, ".gemini", "antigravity", "brain"),
+  ];
+  return candidates.find((candidate) => exists(candidate)) ?? candidates[0];
+}
 
 /** `{ status: "unavailable", reason }` (the brain directory cannot be listed) or `{ status: "available", conversations: [{ conversationId, filePath, mtimeMs, role: { child, agentType } }], boundReached }`, newest first. Reads, never writes. */
 export function listAntigravityBrain({ brainRoot, projectRoots }) {

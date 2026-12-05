@@ -2,13 +2,42 @@
 // Moved verbatim from scripts/push-prepare.mjs (candidate 33, slice C33-L3PR1); the script imports and re-exports remoteCommit and keeps its CLI.
 // C72b C1 (C28) adds the documentation path classes and the push preparation chain below; both are pure.
 import { spawnSync } from "node:child_process";
+import { homedir } from "node:os";
 import { boundedCopySafeCommand } from "./copy-safe-command.mjs";
+import { resolveRecordedKeyPath, sshIdentityCommand } from "./git-cmd-core.mjs";
+import { readPushTransport } from "./machine-plane.mjs";
 import { PUSH_THREAT_MODEL_QUESTIONS } from "./push-threat-model-materialize.mjs";
+import { spawnSyncClosed } from "./sync-process.mjs";
 import { writerCommitSteps } from "./writer-commit-capability.mjs";
 
 export const REMOTE_RE = /^[A-Za-z0-9._-]{1,80}$/u;
 export const DESTINATION_RE = /^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u;
 const REMOTE_OBJECT_ID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+const GITHUB_OWNER_RE = /^(?:https?:\/\/github\.com\/|ssh:\/\/[^@]+@github\.com\/|git@github\.com:)([A-Za-z0-9._-]+)\/[^/\s]+?(?:\.git)?\/?$/u;
+
+export function parseGitHubRemoteOwner(url) {
+  if (typeof url !== "string") return null;
+  const match = GITHUB_OWNER_RE.exec(url.trim());
+  return match ? match[1] : null;
+}
+
+export function readActiveGhAccount(deps = {}) {
+  try {
+    const spawn = deps.ghSpawn ?? spawnSyncClosed;
+    const res = spawn("gh", ["auth", "status"], { encoding: "utf8", shell: false, timeout: 3000, maxBuffer: 65536 });
+    if (res?.error || res?.status !== 0) return null;
+    const text = `${res.stdout ?? ""}\n${res.stderr ?? ""}`;
+    const blocks = text.split(/(?=Logged in to github\.com\b)/u);
+    let first = null;
+    for (const block of blocks) {
+      const match = /Logged in to github\.com\s+(?:account|as)\s+([A-Za-z0-9._-]+)/u.exec(block);
+      if (!match) continue;
+      first ??= match[1];
+      if (/Active account:\s*true\b/iu.test(block)) return match[1];
+    }
+    return first;
+  } catch { return null; }
+}
 
 /**
  * D161: the commit the remote holds at `destination`, or `null` for anything short of one
@@ -19,9 +48,21 @@ const REMOTE_OBJECT_ID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 export function remoteCommit(dir, remote, destination, deps = {}) {
   if (!REMOTE_RE.test(remote ?? "") || String(remote).startsWith("-")) return null;
   if (!DESTINATION_RE.test(destination ?? "")) return null;
-  const spawn = deps.lsRemoteSpawn ?? spawnSync;
+  const spawn = deps.lsRemoteSpawn ?? spawnSyncClosed;
+  let sshOption = [];
+  if (deps.readPushTransport !== false) {
+    try {
+      const readTransport = deps.readPushTransport ?? readPushTransport;
+      const recorded = readTransport(remote, deps);
+      if (recorded?.kind === "ssh-key") {
+        const home = typeof deps.homedirFn === "function" ? deps.homedirFn() : homedir();
+        const sshCommand = sshIdentityCommand(resolveRecordedKeyPath(recorded.reference, dir, home));
+        if (sshCommand !== null) sshOption = ["-c", `core.sshCommand=${sshCommand}`];
+      }
+    } catch { /* fall back to default git ls-remote */ }
+  }
   try {
-    const result = spawn("git", ["-C", dir, "ls-remote", "--", remote, destination],
+    const result = spawn("git", ["-C", dir, ...sshOption, "ls-remote", "--", remote, destination],
       { encoding: "utf8", shell: false, timeout: 15000, maxBuffer: 65536, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
     if (result?.status !== 0 || typeof result.stdout !== "string") return null;
     const matches = result.stdout.split("\n").filter((line) => line !== "").map((line) => line.split("\t"))

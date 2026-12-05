@@ -2414,3 +2414,42 @@ test("C72b-R5 AC-264: push preparation asks the shared carry-forward reader, so 
     assert.equal(Object.hasOwn(reused, "caveat"), false);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+// C76 P-2: read-only notice naming active gh account (if available) and parsed GitHub remote owner before the push signature.
+test("C76 P-2: push-prepare emits read-only gh account and remote owner notice before push signature and never blocks if gh is absent", async () => {
+  const core = await import("../lib/push-prepare-core.mjs");
+  assert.equal(typeof core.parseGitHubRemoteOwner, "function");
+  assert.equal(core.parseGitHubRemoteOwner("https://github.com/octo-owner/repo.git"), "octo-owner");
+  assert.equal(core.parseGitHubRemoteOwner("git@github.com:octo-owner/repo.git"), "octo-owner");
+  assert.equal(core.parseGitHubRemoteOwner("ssh://git@github.com/octo-owner/repo"), "octo-owner");
+  assert.equal(core.parseGitHubRemoteOwner("https://example.invalid/owner/repo.git"), null);
+
+  const { root, prepare } = c1Fixture({ model: true, mode: "remote-tracked" });
+  try {
+    const withRemote = (extra) => prepare({
+      spawn: (cmd, args) => {
+        if (cmd === "git" && args.includes("get-url")) return { status: 0, stdout: "git@github.com:octo-owner/my-repo.git\n", stderr: "" };
+        if (cmd === "git" && args.includes("remote")) return { status: 0, stdout: "origin\n", stderr: "" };
+        return { status: 1, stdout: "", stderr: "" };
+      },
+      ...extra,
+    });
+    const ok = withRemote({
+      ghSpawn: () => ({ status: 0, stdout: "github.com\n  ✓ Logged in to github.com account octo-user (keyring)\n  - Active account: true\n", stderr: "" }),
+    });
+    assert.equal(ok.report.ready, true);
+    const notice = ok.report.notices?.find((entry) => entry.id === "gh-account");
+    assert.ok(notice, `expected gh-account notice in ${JSON.stringify(ok.report.notices)}`);
+    assert.match(notice.message, /octo-user/u);
+    assert.match(notice.message, /octo-owner/u);
+    assert.ok(ok.lines.authorize.some((line) => line.includes("octo-user") && line.includes("octo-owner")), `expected notice before signature: ${JSON.stringify(ok.lines.authorize)}`);
+
+    const missingGh = withRemote({
+      ghSpawn: () => ({ error: Object.assign(new Error("ENOENT"), { code: "ENOENT" }), status: null, stdout: "", stderr: "" }),
+    });
+    assert.equal(missingGh.report.ready, true, "missing gh never blocks push-prepare");
+    const offlineNotice = missingGh.report.notices?.find((entry) => entry.id === "gh-account");
+    assert.ok(offlineNotice, "owner notice still emitted when gh is absent");
+    assert.match(offlineNotice.message, /octo-owner/u);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
