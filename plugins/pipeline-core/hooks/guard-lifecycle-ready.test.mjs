@@ -9872,6 +9872,41 @@ test("greenfield passive PowerShell and native reads accept host-visible paths",
   }
 });
 
+// C76 FU1 (AC-264 is the closest existing accepted criterion): the PowerShell aliases `md` and `mkdir` of New-Item -ItemType Directory were refused by the generic unknown-command refusal;
+// they are classified as the New-Item directory form, with the same physically-contained scratch admission and the same refusal for everything else.
+test("C76-FU1: PowerShell md and mkdir are New-Item directory forms (scratch admitted, everything else refused)", () => {
+  const path = root();
+  try {
+    markGovernedFixture(path);
+    writeFileSync(join(path, "pipeline.user.yaml"), "marker\n");
+    mkdirSync(join(path, "scratch"));
+    const outside = mkdtempSync(join(tmpdir(), "c76fu1-outside-"));
+    dirLink(outside, join(path, "escape"));
+    try {
+      for (const status of PROJECT_ONBOARDING_CONTROLLING_NON_READY_STATUSES) {
+        const deps = { projectDir: path, requireProjectOnboardingReadyFn() { deny(status); } };
+        const ps = (command) => evaluateLifecycleReadyGuard({ tool_name: "PowerShell", tool_input: { command } }, deps);
+        // A backslash spelling is a path separator only on Windows; elsewhere the physical scratch boundary refuses it for New-Item as well, so the alias is exactly as wide.
+        const backslash = ps("md scratch\\x");
+        assert.equal(backslash.exitCode, process.platform === "win32" ? 0 : 2, `${status}: md scratch\\x`);
+        if (process.platform !== "win32") assert.equal(ps("New-Item -Path scratch\\x -ItemType Directory").exitCode, 2, status);
+        for (const command of ["md scratch/x", "mkdir scratch/x", "md -Path scratch/x", "mkdir -Path scratch/x -Force", "md scratch/x -Force", "MD scratch/x"]) {
+          assert.equal(ps(command).exitCode, 0, `${status}: ${command}`);
+        }
+        // New-Item itself keeps its admission (the existing case), so the aliases are exactly as wide.
+        assert.equal(ps("New-Item -Path scratch/nested -ItemType Directory -Force").exitCode, 0, status);
+        for (const command of ["md app", "mkdir src/app", "md scratch/../src/escape", "md scratch/*", "md escape/x", "md scratch/a scratch/b", "md -Path scratch/x -ItemType File",
+          "./md scratch/x", "scratch/mkdir scratch/x", "md -p scratch/x", "mkdir -Path", "md", "md $env:TEMP/x", "md ~/x", "md C:\\Users\\Synthetic\\x"]) {
+          const result = ps(command);
+          assert.equal(result.exitCode, 2, `${status}: ${command}`);
+          assert.match(result.stderr, /GUARD-POWERSHELL-GRAMMAR/u, command);
+        }
+        assert.match(ps("md app").stderr, /New-Item is limited to physically contained scratch files and directories/u);
+      }
+    } finally { rmSync(outside, { recursive: true, force: true }); }
+  } finally { rmSync(path, { recursive: true, force: true }); }
+});
+
 /**
  * NVA-INTAKESPECS-1. The design package is generated straight into `specs/<featureId>/`
  * (ADR-0045's own location) instead of a `project/.onboarding-staging/` holding area. The

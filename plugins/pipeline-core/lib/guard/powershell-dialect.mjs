@@ -246,10 +246,15 @@ function powerShellScopeVerdictFull(input, root, dependencies) {
   // native Windows consumer). Exactly these three spellings, for the literal bare executable only (never a path); no other flag, no other argument.
   if ((["node", "node.exe"].includes(executable.toLowerCase()) && argv.length === 1 && (argv[0] === "--version" || argv[0] === "-v"))
     || (["git", "git.exe"].includes(executable.toLowerCase()) && argv.length === 1 && argv[0] === "--version")) return verdict(0);
-  if (name === "new-item") {
-    const named = powerShellNamedArgs(argv, ["-path", "-itemtype"], ["-force"]);
-    const target = named?.values.get("-path");
-    const itemType = named?.values.get("-itemtype")?.toLowerCase();
+  // C76 FU1 (C75 AO follow-up): `md` and `mkdir` are the PowerShell aliases of New-Item -ItemType Directory, so they are that one form, judged by the same physically-contained scratch rule and refused with the same text:
+  // `md <path> [-Force]`, `md -Path <path> [-Force]`; no other parameter and no second path.
+  // The bare word only (never a path such as `./md`: that runs a file of that name, not the alias).
+  const directoryAlias = ["md", "mkdir"].includes(executable.toLowerCase());
+  if (name === "new-item" || directoryAlias) {
+    const lead = directoryAlias && typeof argv[0] === "string" && !argv[0].startsWith("-");
+    const named = powerShellNamedArgs(lead ? argv.slice(1) : argv, directoryAlias ? ["-path"] : ["-path", "-itemtype"], ["-force"]);
+    const target = named === null ? undefined : lead ? (named.values.has("-path") ? undefined : argv[0]) : named.values.get("-path");
+    const itemType = directoryAlias ? "directory" : named?.values.get("-itemtype")?.toLowerCase();
     if (target && ["directory", "file"].includes(itemType)
       && powerShellScratchPath(target, root, dependencies, itemType === "directory")) {
       return verdict(0);

@@ -587,3 +587,10 @@ test("C75-AO: a command that only names mkdir beside a protected path it reads i
     assert.equal(protectedTestPathShellHit({ command, rules: GUARD_RULES, root: "/repo" }), null, command);
   }
 });
+
+// C76 FU1 (C75 AO follow-up; AC-264 is the closest existing accepted criterion): the admitted mkdir shapes are pinned against the protected-test-path lane, so making `mkdir` a writer there can never newly refuse them.
+test("C76-FU1: the admitted mkdir shapes name no protected test path", () => {
+  for (const command of ["mkdir scratch/x", "mkdir -p scratch/x", "mkdir -m 755 scratch/x", "mkdir -p .claude/worktrees/x", "mkdir -p src/app"]) {
+    assert.equal(protectedTestPathShellHit({ command, rules: GUARD_RULES, root: "/repo" }), null, command);
+  }
+});

@@ -64,7 +64,7 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
       root,
       toolName,
       platform: dependencies.platform ?? process.platform,
-    }), ...mkdirWriteTargets(command, root, dependencies.platform ?? process.platform)];
+    }), ...mkdirWriteTargets(command, root, dependencies.platform ?? process.platform, toolName)];
     // C72 W2-G1 (C53): a PowerShell write cmdlet is a write on every runner, whichever shell tool carries it (Antigravity and Codex map theirs to `Bash`, and the POSIX
     // extractor does not know a cmdlet). The shared classifier names every path the cmdlet writes; the refusal names the cmdlet and the path as written (`-WhatIf` is no exemption).
     const cmdletTargets = classifyPowerShellCmdlets(command, root).filter((hit) => hit.kind === "write").flatMap((hit) => hit.targets.map((target) => ({
@@ -663,17 +663,24 @@ function opaquePackageManagerCandidate(words) {
 // C75 AO (PO tile 2026-12-03): a bare `mkdir` creates the directories it names, so a product directory before the plan approval is a write like `touch app/x`. Only THIS lane names them: the shared extraction
 // (lib/protected-test-paths.mjs) stays unchanged on purpose, because `mkdir` in its WRITE_EXECUTABLES would also widen that module's unparsed-command fallback (a command that merely names the word beside a protected path).
 // The operands are the non-flag words, `--`-aware; the value of `-m MODE` / `--mode MODE` (`mkdir -m 755 app`) is an option value, never a directory.
-function mkdirWriteTargets(command, root, platform) {
-  const parsed = parseGuardCommand(command, root, { platform });
+// C76 FU1: the PowerShell tool also spells it `md` (alias of New-Item -ItemType Directory) and `-Path <dir>`; its path separator is a backslash, which this lane reads as the same directory (the cmdlet targets below do the same).
+function mkdirWriteTargets(command, root, platform, toolName = "Bash") {
+  const shell = toolName === "PowerShell";
+  const parsed = parseGuardCommand(command, root, { platform: shell ? "win32" : platform });
   if (parsed.parseStatus !== "accepted") return [];
   const targets = [];
   for (const segment of parsed.segments) {
-    if (basename(segment.executable).toLowerCase().replace(/\.exe$/u, "") !== "mkdir") continue;
-    const argv = segment.argv;
+    const executable = basename(segment.executable).toLowerCase().replace(/\.exe$/u, "");
+    if (executable !== "mkdir" && executable !== "md") continue;
+    // `md` is no POSIX command; it is the PowerShell spelling whichever shell tool carries it (Antigravity and Codex map their shell to `Bash`), so it always reads as the PowerShell form.
+    const powerShellForm = shell || executable === "md";
+    const argv = powerShellForm ? segment.argv.filter((arg) => !["-force", "-whatif", "-confirm"].includes(arg.toLowerCase())) : segment.argv;
+    const add = (candidate) => targets.push({ candidate: powerShellForm ? candidate.replaceAll("\\", "/") : candidate, lane: "write-command", directoryCreate: true });
     for (let index = 0; index < argv.length; index += 1) {
-      if (argv[index] === "--") { targets.push(...argv.slice(index + 1).map((candidate) => ({ candidate, lane: "write-command", directoryCreate: true }))); break; }
+      if (argv[index] === "--") { argv.slice(index + 1).forEach(add); break; }
+      if (powerShellForm && argv[index].toLowerCase() === "-path") continue;
       if (argv[index] === "--mode" || /^-[A-Za-z]*m$/u.test(argv[index])) index += 1;
-      else if (!argv[index].startsWith("-")) targets.push({ candidate: argv[index], lane: "write-command", directoryCreate: true });
+      else if (!argv[index].startsWith("-")) add(argv[index]);
     }
   }
   return targets;

@@ -1496,6 +1496,54 @@ for (const lifecycle of ["draft", "implementation"]) {
   }
 }
 
+// ---- C76 FU1 (C75 AO follow-up; AC-264 is the closest existing accepted criterion): the PowerShell aliases `md` and `mkdir` follow the New-Item directory rules ----
+// `mkdir app` already reached the dev-plan lane through AO (it parses the same argv); `md app` named no target and `md scratch\x` met the generic unknown-command refusal of the PowerShell lane.
+// Now both are the New-Item directory form: a product directory is refused in a draft lifecycle with AE's approval route, a scratch directory is admitted in every lifecycle.
+for (const lifecycle of ["draft", "implementation"]) {
+  const dir = freshDir(`c76fu1-${lifecycle}`);
+  writeManifest(dir, MANIFEST_BLOCKING);
+  if (lifecycle === "draft") writeState(dir, UNAPPROVED_STATE);
+  else {
+    writeAuthorityDocs(dir);
+    writeState(dir, v2AuthorityState({ repositoryFingerprint: "7".repeat(64) }));
+    writeAdvisorTransaction(dir);
+  }
+  const ready = { projectDir: dir, requireProjectOnboardingReadyFn: () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }) };
+  const verifyFU1 = (id, ok, detail) => {
+    if (checkFilter !== "" && !id.includes(checkFilter)) return;
+    if (ok) { pass++; console.log(`PASS  ${id}`); } else { failures.push(`${id}: ${detail}`); console.log(`FAIL  ${id}`); }
+  };
+  for (const [command, target] of [["md app", "app"], ["mkdir app", "app"], ["MD src/app", "src/app"], ["md -Path src/app", "src/app"], ["mkdir -Path src/app -Force", "src/app"], ["md app\\core", "app/core"]]) {
+    const printed = evaluateLifecycleReadyGuard({ tool_name: "PowerShell", tool_input: { command } }, ready);
+    const text = String(printed.stderr);
+    const hit = devPlanShellRefusalHit(command, dir, {}, "PowerShell");
+    if (lifecycle === "draft") {
+      verifyFU1(`C76-FU1 draft lifecycle refuses the PowerShell \`${command}\` with the approval route`, printed.exitCode === BLOCK && text.includes("GUARD-DEVPLAN-SHELL") && text.includes("lifecycle is \"draft\"")
+        && /no product files or directories are created before the plan approval/iu.test(text) && /vertical-slice Goldfish builds the scaffold/u.test(text) && /Next action:[^\n]*approve-plan/u.test(text), `exit ${printed.exitCode}: ${text.slice(0, 400)}`);
+      verifyFU1(`C76-FU1 draft lifecycle refusal of the PowerShell \`${command}\` names the directory \`${target}\``, hit?.verdict === "block" && hit.candidate === target, JSON.stringify(hit)?.slice(0, 300));
+    } else {
+      verifyFU1(`C76-FU1 implementation lifecycle leaves the PowerShell \`${command}\` to the dialect lane (no dev-plan refusal)`, hit === null || hit?.verdict !== "block", JSON.stringify(hit)?.slice(0, 300));
+      verifyFU1(`C76-FU1 implementation lifecycle prints no dev-plan refusal for the PowerShell \`${command}\``, !text.includes("GUARD-DEVPLAN"), text.slice(0, 300));
+    }
+  }
+  for (const command of ["md scratch/x", "mkdir scratch/x", ...(process.platform === "win32" ? ["md scratch\\x"] : []), "md -Path scratch/x -Force", "mkdir -Path scratch/x -Force", "md scratch"]) {
+    const printed = evaluateLifecycleReadyGuard({ tool_name: "PowerShell", tool_input: { command } }, ready);
+    verifyFU1(`C76-FU1 ${lifecycle} lifecycle still admits the PowerShell \`${command}\``, printed.exitCode === ALLOW && !String(printed.stderr).includes("GUARD-"), `exit ${printed.exitCode}: ${String(printed.stderr).slice(0, 300)}`);
+  }
+  // PowerShell carried by the Bash tool (Antigravity and Codex map their shell to `Bash`): measured on the base, `md app` was admitted there in both lifecycles; the dev-plan lane now reads `md` as the directory form on every tool.
+  for (const [command, target] of [["md app", "app"], ["md -Path src/app", "src/app"]]) {
+    const viaBash = evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command } }, ready);
+    const text = String(viaBash.stderr);
+    if (lifecycle === "draft") {
+      verifyFU1(`C76-FU1 draft lifecycle refuses \`${command}\` through the Bash tool with the approval route`, viaBash.exitCode === BLOCK && text.includes("GUARD-DEVPLAN-SHELL") && /Next action:[^\n]*approve-plan/u.test(text), `exit ${viaBash.exitCode}: ${text.slice(0, 300)}`);
+      verifyFU1(`C76-FU1 draft lifecycle refusal of \`${command}\` through the Bash tool names the directory \`${target}\``, devPlanShellRefusalHit(command, dir)?.candidate === target, JSON.stringify(devPlanShellRefusalHit(command, dir))?.slice(0, 300));
+    } else {
+      verifyFU1(`C76-FU1 implementation lifecycle prints no dev-plan refusal for \`${command}\` through the Bash tool`, !text.includes("GUARD-DEVPLAN"), `exit ${viaBash.exitCode}: ${text.slice(0, 300)}`);
+    }
+  }
+  verifyFU1(`C76-FU1 ${lifecycle} lifecycle still admits \`md scratch/x\` through the Bash tool`, evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command: "md scratch/x" } }, ready).exitCode === ALLOW, "md scratch/x refused through Bash");
+}
+
 // ---- C71-G (ADR-0119 addendum 2026-11-29, AC-264): the admitted `node scratch/<name>.mjs` is read before it runs and refused when it writes outside scratch/ ----
 // Measured shape (Windows greenfield 070_12, W1): a scratch script that appends to a product file while no feature was active was admitted.
 {
