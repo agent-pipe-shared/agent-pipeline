@@ -21,6 +21,7 @@ import {
 } from "node:fs";
 import { homedir, tmpdir as osTmpdir } from "node:os";
 import { delimiter, dirname, join, relative, resolve } from "node:path";
+import { fixtureTmpBase } from "../lib/win32-fixture-base-test-support.mjs";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
@@ -267,14 +268,10 @@ const FILE_LINK_HOST_LIMIT = (() => {
 // pipeline.windows-os-temp-root-dacl-fails-private-state-assurance-for-test-fixtures). Fixtures
 // there cannot exercise the cases they were written for, so on win32 the fixture temp root moves to the
 // repository's own ignored scratch directory; elsewhere this is exactly os.tmpdir().
+// The canonical comparison (the 8.3 short TEMP spelling against the long LOCALAPPDATA one) lives in the shared
+// test-support module, which passive-read-policy.test.mjs uses too.
 function tmpdir() {
-  const base = osTmpdir();
-  const localAppData = process.platform === "win32" ? (process.env.LOCALAPPDATA ?? "") : "";
-  if (localAppData === "" || !resolve(base).toLowerCase().startsWith(resolve(localAppData).toLowerCase())) return base;
-  // A sibling of the checkout: exactly as private as the checkout's own ancestors, which the guard already has to accept.
-  const root = join(dirname(resolve(SCRATCH_ROOT, "..")), ".pipeline-fixture-tmp");
-  mkdirSync(root, { recursive: true });
-  return root;
+  return fixtureTmpBase();
 }
 // D151: the original outside-root fixtures use the run's unique public temp
 // child, never the private authority HOME or an existing /var/tmp directory.

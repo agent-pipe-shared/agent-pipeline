@@ -2,11 +2,29 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import * as policyModule from "./passive-read-policy.mjs";
 import { isAllowedPassiveReadTarget } from "./passive-read-policy.mjs";
+import { fixtureTmpBase as tmpdir } from "./win32-fixture-base-test-support.mjs";
+
+// The recursive tree screens refuse anything inside %LOCALAPPDATA% on win32, and the OS temp root lives there:
+// the win32 fixture base is a sibling of the checkout (win32-fixture-base-test-support.mjs); elsewhere it is os.tmpdir().
+test("the win32 fixture base compares canonically, so the 8.3 short TEMP spelling is relocated", () => {
+  const canon = (path) => path.replace("RUNNER~1", "runneradmin");
+  const made = [];
+  const options = { platform: "win32", repoRoot: "/a/checkout", realpath: canon, mkdir: (dir) => made.push(dir) };
+  const moved = tmpdir({ ...options, tmp: "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp", localAppData: "C:\\Users\\runneradmin\\AppData\\Local" });
+  assert.notEqual(moved, "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp", "short TEMP inside long LOCALAPPDATA must move");
+  assert.equal(made.length, 1);
+  assert.ok(!/scratch/i.test(moved), "never the gitignored repo scratch/");
+  const outside = tmpdir({ ...options, tmp: "D:\\Temp", localAppData: "C:\\Users\\runneradmin\\AppData\\Local" });
+  assert.equal(outside, "D:\\Temp", "a temp root outside LOCALAPPDATA stays");
+});
+
+test("the fixture base is os.tmpdir() off win32", () => {
+  assert.equal(tmpdir({ platform: "linux", tmp: "/tmp/x", localAppData: "/tmp" }), "/tmp/x");
+});
 
 test("recursive additional roots are exact physical boundaries and retain project key authority", (t) => {
   // An additional root must be its own physical path (passive-read-policy.mjs, "exact physical boundaries"); the OS
@@ -83,7 +101,7 @@ test("recursive additional roots are exact physical boundaries and retain projec
 });
 
 test("mixed exact-file and directory roots keep the transcript exact and memory recursively bounded", (t) => {
-  const fixture = realpathSync(mkdtempSync(join("/var/tmp", "passive-root-interop-")));
+  const fixture = realpathSync(mkdtempSync(join(process.platform === "win32" ? tmpdir() : "/var/tmp", "passive-root-interop-")));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
   const root = join(fixture, "repo"), home = join(fixture, "home");
   const session = join(fixture, "session"), memory = join(session, "memory");
