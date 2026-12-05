@@ -66,6 +66,7 @@ import { materializeArchitectureDesignFixture } from "../../plugins/pipeline-cor
 import { createCriticalActionApprovalRequest, criticalActionSubjectSha256 } from "../../plugins/pipeline-core/lib/critical-action-approval-request.mjs";
 import { withPrivateCriticalApprovals } from "../../plugins/pipeline-core/lib/critical-action-authorization.mjs";
 import { materializeTestDesignWorkflowPackage } from "../../plugins/pipeline-core/lib/test-design-workflow-fixture.mjs";
+import { writeCurrentDesignReviewReceipt } from "../../plugins/pipeline-core/lib/design-review-receipt-test-support.mjs";
 
 const CLI = fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url));
 const ALL_DIRS = [];
@@ -1537,8 +1538,11 @@ function canonicalFixtureJson(value) {
       "  push:",
       "    mode: blocking",
       "    type: human",
+      // QG-04 restatement (C76 FV-B): C75 GW-17 reads an absent scanner entry as enabled for a blocking security gate, so set-phase implementation refuses
+      // (SEC-CLOSE-SCANNER-NOT-EXECUTED) on a machine without gitleaks and semgrep. This F1 case measures that set-phase persists activeFeature.phase, not the scanner
+      // chain (pinned by security-close-chain-is-hard-per-calibration), so its project opts the gate out and the result no longer depends on the host's installed tools.
       "  security:",
-      "    mode: blocking",
+      "    mode: off",
       "    type: automated",
       "profiles:",
       "  active: full-sdlc",
@@ -5234,8 +5238,11 @@ runFeaturePackageReconcileTests();
     ], attended));
     return { presented, approved: approved.value, approvalText: approved.text };
   };
+  // QG-04 restatement (C76 FV-B): since C75 Q (GW-12) submit-plan of a feature plan refuses (PLAN-SUBMIT-REVIEW-MISSING) without a design review receipt over the current
+  // PRD and Spec bytes. The refusal is not stubbed: the fixture writes the library's own receipt after its final sources are on disk, as the other submit-plan fixtures do.
+  writeCurrentDesignReviewReceipt({ root: dir, featureId: "hl-feature", prdPath: planPath, specPath });
   const submitted = captureConsole(() => run(["submit-plan", "--by", "coordinator", "--profile", "feature"], deps));
-  ok("HL-1 continuity-init exit 0", initialized === 0, `got ${initialized}`);
+  ok("HL-1continuity-init exit 0", initialized === 0, `got ${initialized}`);
   ok("HL-2 submit-plan exit 0", submitted.value === 0, `got ${submitted.value}`);
   ok("HL-3 submit-plan prints the human-legible briefing (not just digests)", submitted.text.includes("Briefing:") && submitted.text.includes("scope=") && submitted.text.includes("authorizes=") && submitted.text.includes("excludes="), submitted.text);
 

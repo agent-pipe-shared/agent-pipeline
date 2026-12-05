@@ -22,7 +22,7 @@ import {
 } from "./architecture-baseline.mjs";
 import { validateAgainstSchema } from "../lib/schema-lite.mjs";
 import { inspectAdrDraftBindings, inspectArchitectureDecisionAuthoringSources } from "../lib/architecture-effective-decisions.mjs";
-import { inspectProspectiveArchitectureManifest } from "../lib/architecture-prospective-materialization.mjs";
+import { inspectProspectiveArchitectureManifest, materializedDraftPath } from "../lib/architecture-prospective-materialization.mjs";
 
 // C20 G20-23 (c): fileURLToPath, not a string replace of "file://" (wrong on Windows); the path it names is unchanged.
 const DECISION_SCHEMA_PATH = path.join(
@@ -818,7 +818,12 @@ describe("architecture-baseline & architecture decision continuity (WP-D1)", () 
       assert.equal(predecessor.status, "superseded");
       assert.equal(predecessor.id, "9997-method-original");
       for (const name of ["docs/adr/9998-method-egm.json", "docs/adr/9997-method-original.json"]) assert.equal(validate(path.join(f.dir, name)).status, 0, name);
-      for (const [name, bytes] of drafts) assert.ok(fs.readFileSync(path.join(f.dir, name)).equals(bytes), `${name}: the signed proposal is never rewritten`);
+      // QG-04 restatement (C76 FV-B): materialize-architecture moves the draft pair of a materialized decision byte for byte into docs/adr/materialized (C75 V10), so the
+      // signed proposal is compared at its moved path (materializedDraftPath); "never rewritten" still means the exact signed bytes, and the old path is gone.
+      for (const [name, bytes] of drafts) {
+        assert.equal(fs.existsSync(path.join(f.dir, name)), false, `${name}: the materialized draft left docs/adr`);
+        assert.ok(fs.readFileSync(path.join(f.dir, materializedDraftPath(name))).equals(bytes), `${name}: the signed proposal is never rewritten`);
+      }
       const effective = readEffectiveDesignArchitectureAuthority({ rootDir: f.dir });
       assert.equal(effective.ok, true, JSON.stringify(effective));
       assert.deepEqual(effective.decisions.map((entry) => entry.id), ["9998-method-egm"]);

@@ -8,18 +8,22 @@ import {inspectArchitectureDesign, inspectArchitectureMaterializationTargets, pu
 import {prepareApprovedArchitectureMaterialization, readEffectiveDesignArchitectureAuthority} from './design-decision-bindings.mjs';
 import {acquireContinuityLock, releaseContinuityLock} from '../scripts/pipeline-state.mjs';
 import {registerTestCaseCompletion} from './test-case-completion.mjs';
+import {materializedDraftPath} from './architecture-prospective-materialization.mjs';
 const cases=[];
 const test=(id,name,run)=>cases.push({id,name,run});
 const noOutputs=f=>f.outputPaths.every(path=>!existsSync(join(f.dir,path)));
 // W3-P2: a fixture that is approved already holds the chosen ADR outputs (approve-plan publishes them); "unchanged" is the measure after a refused materialization.
 const outputsOf=f=>f.outputPaths.map(path=>fxt.bytes(f,path));
 const block=f=>'\n```pipeline-design-decision-bindings\n'+JSON.stringify(f.descriptor)+'\n```\n';
+// QG-04 restatement (C76 FV-B): materialize-architecture now moves the signed draft pair of a materialized decision byte for byte into docs/adr/materialized (C75 V10, moveMaterializedDrafts);
+// the signed bytes must still be the same, so a companion that left its physical path is read at materializedDraftPath(path). The measure (unchanged signed bytes) is not weakened.
+const signedBytes=(f,path)=>fxt.bytes(f,existsSync(join(f.dir,path))?path:materializedDraftPath(path));
 const append=(f,path,text)=>fxt.write(f,path,Buffer.concat([fxt.bytes(f,path),Buffer.from(text)]));
 
 test('SSD001','one genuinely signed Spec descriptor requires exact prospective ADR materialization via canonical state writer',()=>{
   const f=fxt.makeAggregateFixture({descriptorCarrier:'spec'}), row=f.prospectiveManifest.decisions[0];
   const signed=[fxt.PLAN,fxt.SPEC,...f.request.binding.sources.companions.map(ref=>ref.path)];
-  const before=signed.map(path=>fxt.bytes(f,path));
+  const before=signed.map(path=>signedBytes(f,path));
   assert.equal(fxt.state(f).planApproval.schema,'pipeline.plan-approval.v9');
   assert.equal(inspectArchitectureDesign(f.dir).status,'materialization-required');
   const approved=fxt.owned(f);assert.equal(approved.approvalBasis.intentSha256,f.request.approvalIntent.sha256);
@@ -28,7 +32,7 @@ test('SSD001','one genuinely signed Spec descriptor requires exact prospective A
   for (const target of prepared.inventoryTargets) assert.deepEqual(fxt.bytes(f,target.path),Buffer.from(target.bytes));
   assert.equal(fxt.json(f,row.outputs.sidecar.path).status,'accepted');
   assert.equal(readEffectiveDesignArchitectureAuthority({rootDir:f.dir}).ok,true);
-  assert.deepEqual(signed.map(path=>fxt.bytes(f,path)),before);
+  assert.deepEqual(signed.map(path=>signedBytes(f,path)),before);
   fxt.assertPrivateState(f,f.initialState);
 });
 test('SSD002','Spec-carried signed authority rolls back staged publication and retries through canonical writer',()=>{
