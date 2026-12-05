@@ -51,7 +51,7 @@ After the patches, the script commits the case-completion augmentations, runs `s
 
 Steps 1 and 2 were done on 2026-12-05.
 
-PO decision of 2026-12-05: before step 3, the Elephant waits for the intake of the three running 070-series greenfield reports (Claude on Windows; Codex and Antigravity on WSL). Those reports set the next steps. After the intake, the Elephant updates the repository (intake, state, handover) and then the push follows. The watch tool is `scripts/greenfield-watch/gf-reports.mjs`.
+PO decision of 2026-12-05: before step 3, the Elephant waits for the intake of the three running 070-series greenfield reports (Claude on Windows; Codex and Antigravity on WSL). Those reports set the next steps. After the intake, the Elephant updates the repository (intake, state, handover) and then the push follows. The watch tool is `scripts/greenfield-watch/gf-reports.mjs`. The three reports arrived on 2026-12-05, and their intake is [C77 intake](../c77/intake.md). Per the PO, the C76 push comes next; install and Full Verify follow it.
 
 1. **PO:** run the apply script from the repository root:
    `bash specs/sprint-alfred-epic/evidence/held-patches/c76-chain/po-apply-0.7-candidate76.sh`
@@ -90,6 +90,8 @@ These are for reference only; the next runner does not need them to continue.
 - The C75 Full Verify clone outside the repository. Its run record is `evidence/verify-latest.json` (labels `fv75` and `fv75r`).
 
 ## Carried to C77
+
+The full list, including the findings of the 070_16 greenfields, is in [the C77 intake](../c77/intake.md).
 
 - P-2 (PO tile 2026-12-04): `push-prepare` names the active `gh` account and the remote owner before the signature, as a notice only, never a block.
 - `po-human-approval.test.mjs` `outsideRepositoryTemp` (`:96`): a follow-up from CI-C.

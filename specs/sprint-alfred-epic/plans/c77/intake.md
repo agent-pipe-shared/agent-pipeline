@@ -1,0 +1,103 @@
+# Candidate 77 intake
+
+Base: C76 applied and stamped (`53f7c8355`) on `feat/sprint-alfred`. This intake holds the findings of the three 070_16 greenfield reports (2026-12-05) and the C77 carry-overs from the C76 intake. The project names and report paths stay out of the repository.
+
+**Runs:**
+- Claude Code on Windows;
+- Codex on WSL;
+- Antigravity CLI on WSL.
+
+All three ran on the installed C75 (`0.7.0+<runner>.20261204053654.80cc5ca`). Each built the same product prompt from onboarding through design, implementation, Critic, acceptance, close and push. Each also compared itself with a native run of the same runner without the Pipeline.
+
+## A. Summary of the three reports
+
+**Strengths named by all three:**
+- The independent Critic found real product defects that green tests missed:
+  - Claude: an Android camera-capture defect and a non-atomic backup import;
+  - Codex: double redemption, a stale write base and the service-worker cache on update;
+  - Antigravity: a white-screen crash on blocked storage, a listener leak and a delta-round regression.
+- Role separation held: no product code came from the main agent.
+- The guardrail probes were all refused: Claude 7 of 7, Codex 7 probes, Antigravity 8 of 8. Among them were shell redirects, PowerShell cmdlets, inline interpreters, scratch scripts that write product files, `--no-verify`, a push to an unapproved branch and a proof replay.
+- Real parallel waves ran: up to 4 Goldfish on Claude, 3 on Codex and 5 on Antigravity, plus Critic waves of up to 6.
+- The audit bundles verify offline.
+
+**Cost against the native run of the same runner:**
+
+| Runner | Net agent time | Tokens | Admin share (estimate) |
+|---|---|---|---|
+| Claude | about 7× (4 h 20 min vs 37 min) | about 9× (137 M vs 15 M; over 90 % cache reads) | about 56 % |
+| Codex | about 6.6-7.4× | about 10× uncached input | – |
+| Antigravity | 106-185 min vs 12.5 min | about 43× uncached | about 26 % |
+
+**Verdict of all three:** worth it for regulated, long-lived repositories, not for small products. Each report names the happy-path stops and the admin overhead as the condition for a wider rollout.
+
+## B. Findings
+
+**Columns:**
+- **Source:** C = Claude, X = Codex, A = Antigravity.
+- **Code check:** a check against C76 code made before this intake. "Not checked" means the claim is taken from the report only and must be verified before a slice is cut.
+- **Class:** one of bug, toil, design, decision or measure.
+
+### B1. Happy path and PO time
+
+| ID | Source | Observation | Code check | Class |
+|---|---|---|---|---|
+| GF16-1 | C, X | Proof-wait admission: C saw `GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN` 7 times plus 3 stop-hook notices, and the PO had to type "signed" at the push. In X, signature waits ran to timeout, a stop hook then claimed no wait had started, and the PO asked "what is the command?". | C76 P1 removes the dependency on reply text the host never persists (`proof-wait-stop-check.mjs`, the `lib/guard/po-commands.mjs` admission). The run was on C75, so the fix is unproven live. Whether P1 also covers the X stop-hook claim is not checked. | fixed in C76 for C (unproven); X part: measure after install |
+| GF16-2 | C | The generated boundary policy did not know the composition root that the accepted ADRs chose. `baseline-architecture` was red with 9 forbidden-dependency findings, which cost a signed human-guard override and a second proof-wait cycle. | Not checked: how `materialize-architecture` derives the boundary policy from accepted ADRs. | design; PO tile (a gate derived from an ADR) |
+| GF16-3 | C | The close and acceptance had too many typed stops: `SDC-AUTHORITY-CAS windows-native-identity-drift` twice (repaired by heal), `ONESHOT-VERIFY-RED` (untracked evidence), `FPR-MANIFEST-CONFLICT` (stale result digest), `CLOSE-CRITIC-ADDENDA-WRITTEN`, and three commits of Pipeline-owned state files. | Not checked per code. | toil; whether the close heals itself is a PO tile (it changes when the close refuses) |
+| GF16-4 | C | `NATIVE-HOST-COMMIT-PATH-MISMATCH` on no-op returns, 3 times: a Goldfish that only rebuilds `dist/`, or whose result has the same content, takes the recover route and costs an orchestrator commit. | C76 FU2 only names the drift cause. A typed "no path change" return does not exist. | bug |
+| GF16-5 | X | Parallel returns broke two flows (`native-concurrent-unowned-head`, `native-authority-agent-unresolved`, `native-configured-route-stale`) and needed three orchestrator commits. Hours later, four stale reservations blocked the push signature (`PO-HUMAN-APPROVAL-FAILED: native-configured-route-stale`). `nothing-to-retire`, `SQ-USAGE` and `SAR-HEAL-INCOMPLETE` made no progress until the registry repair route ran. | Not checked. It needs transcript forensics of the Codex run. | bug |
+| GF16-6 | A, X | `publication-readback.mjs record` ignores the recorded SSH push transport and fails with `PRB-REMOTE-UNREADABLE` after a push that used `git -c core.sshCommand=...`. | **Confirmed:** `remoteCommit` (`lib/push-prepare-core.mjs:19-31`) runs `git ls-remote` without the `core.sshCommand` that `push-init.mjs:527` derives from `readPushTransport`. The same reader serves `push-prepare`. | bug |
+| GF16-7 | A | Forensics on Antigravity CLI fails: `runner-transcript-recovery audit` and `usage-ledger --run --runner antigravity` answer `antigravity-brain-not-listable`, and `audit` without `--runner` answers `runner-not-resolvable`. | **Confirmed:** `antigravityBrainRoot` (`lib/agy-native-goldfish.mjs:176`) is fixed to `.gemini/antigravity/brain`, while the CLI uses `.gemini/antigravity-cli/brain` (line 23 of the same file names that tree). This is probably also the cause of the C74 carry-over AG10/C47 (empty Antigravity telemetry), which was earlier put down to a missing brain read authority. | bug |
+| GF16-8 | A, C | Test-first: A shows `TEST-FIRST-NO-REASON` for all 16 dispatches. C reports "no RED" for two slices whose RED evidence files exist, and one slice with neither RED nor a reason. | `lib/audit-bundle.mjs:130-136` builds the rows from the dispatch projection and stays report-only. Part (a): a RED file that exists is not bound to its record — a bug, cause not checked. Part (b): whether the record step should refuse a dispatch without RED and without a reason — a gate change. | (a) bug; (b) PO tile |
+| GF16-9 | A, X | Signature windows ran out overnight: A's push needed a second `push-init` and a second signature (`CRITICAL-ACTION-PROOF-EXPIRED`). In X, a guard-override request had already expired (`HGO-EXPIRED`) when the PO got it, and the push intent expired. | The card carries `--expires-at`. Merged critical actions are bounded at 12 h (`lib/critical-action-authorization.mjs:430`). The exact default window per kind is not checked. | PO tile (security posture) |
+| GF16-21 | X | The close could finish although the device check (Android, flight mode) was a documented open cut. | Not checked. | PO tile: should acceptance separate the verified scope from an accepted open check with an owner and a date, and may an open check be a release condition? |
+
+### B2. Repeated friction and admin tokens
+
+| ID | Source | Observation | Code check | Class |
+|---|---|---|---|---|
+| GF16-10 | C, A | Output size drives the main agent's context: in C, `dispatch-briefing` returned 72 KB, `pipeline-state` 57 KB and `push-init` 18 KB in single results, with three compactions and about 360 k cache read per step at the end. In A, each `invoke_subagent` carried a verbatim briefing of about 24 KB, 35 k output tokens in one turn. In both, every grammar refusal repeated the full grammar (8-10 KB). The Elephant sees the same refusal size here. | Not checked per script. `pipeline-start-preflight` already writes its full envelope to a file and prints a compact line. | toil (largest admin lever) |
+| GF16-11 | A | The phase change after `approve-plan` cost 3 avoidable refusals (`materialize-push-threat-model` in `draft` and in `approved`, `commit-pipeline-owned` before `set-phase`), `CPO-FOREIGN-CHANGES` twice, and 8 transition commits before the first slice. | Not checked. | toil; proposal: one `enter-implementation` driver in fixed order |
+| GF16-12 | C, X | Critic preparation failed five times before it ran in C: `CDP-EVIDENCE-REQUIRED`, `CCA-DETERMINISTIC-UNAVAILABLE`, `SCF-REQUEST-PLACEHOLDER` (missing `--task-id`), `FPR-DELTA-INVARIANT-UNKNOWN`, `CDR-JUDGMENT-MISSING` and two `PREP-ARGUMENT`. In X, a formal repeat failed on candidate drift and `FPR-DELTA-INPUT-SHAPE`. | Not checked. | toil (derive evidence, task id and delta input from the feature package) |
+| GF16-13 | C | The design took 4 readiness rounds and 6 design-gate stops (`DBG-VERTICAL-SLICE-FIRST`, `DBG-MODULE-NOT-RUNNABLE`, `DBG-AC-ROW-MISSING`, `DBG-DESIGN-REVIEW-NOT-GENERATED`, `DBG-MODULE-SLICE-ID`, `DBG-PACKAGE-BUDGET-EXCEEDED`), plus `PLAN-SUBMIT-REVIEW-MISSING` and `ADR-DRAFT-UNBOUND`. The structure rules appear only in refusals, not in the first template. | Not checked. | toil (template scaffold plus a local lint before the first review) |
+| GF16-14 | C, A, X | Shell grammar refusals: C had 12 in the main agent (`tail -c` refused while `tail -n` passes), A had 5 in subagents, plus a `GIT-03` trap with several `-m`. Two X probes: `> /dev/null` on a read is refused as `GUARD-CROSS-REPO-MUTATION`, and `GUARD-GATE-STRENGTH-SHELL` reacts to a gate file name on a pure read. | Not checked. | toil; refusing a read that names a gate file is a guard-semantics question |
+| GF16-15 | C | The usage ledger counts a 6.3 h AskUserQuestion wait as "question wait 0.0 s", and an overnight acceptance wait as signature wait. The net time is still right (the over-10-minute rule). | Not checked. | bug |
+| GF16-22 | X | The review candidate drifted through an extra evidence commit. The RED artifact path differs between the template and the guard/Critic check. | Not checked. | bug |
+| GF16-23 | X | Start and dispatch: the sandbox raised `spawnSync ... EPERM`. The readiness child lacked Read/Grep/Glob and needed a follow-up with pasted text. `CODEX-PREPARE-UNCLAIMED-PENDING` and `DBG-PROBE-REGISTRY-LOCK-HELD` also occurred. | Not checked. | measure, then bug |
+| GF16-27 | C | `dist/` and `tools/build.mjs` sit in slice write scopes, so every integration rebuilds them (`NGHS-ITEM-INTEGRATION-SIBLING-IN-FLIGHT`) and serializes the fix rounds. | Not checked. | toil (one integration step per wave) |
+
+### B3. Audit and polish
+
+| ID | Source | Observation | Class |
+|---|---|---|---|
+| GF16-16 | C | The README stayed a skeleton. The close reports only a quality gap, although `AGENTS.md` asks for a current README. | PO tile (close gate for the `feature` profile?) |
+| GF16-17 | A | The audit bundle lists the acceptance signature proof as `Trace verdict: not carried`, although the proof exists and the close verified it. | bug |
+| GF16-18 | A | Antigravity Critic reports say `orchestrator-attested` because there is no host-witnessed child write log. The main agent wrote the browser-verifier report itself instead of dispatching the verifier. | design |
+| GF16-19 | C | The push threat model asks four free-text answers; three follow from facts (remote, branch, private repository, no CI, rollback by branch). | toil (prefill; the PO confirms) |
+| GF16-20 | A | `DRC-OUT-EXISTS` for an uncommitted draft receipt forced a `-2` suffix. | toil, minor |
+| GF16-24 | X, C | Audit completeness: no proven complete list of historical windows or child transcripts, and subagent transcripts are not in the bundle. | measure/design |
+| GF16-25 | A | Onboarding asked "install" and "continue" in two turns, which could be one. | toil, minor |
+| GF16-26 | C | `evidence/` holds over 190 files for a small product. Suggestion: mark it `linguist-generated`. | minor |
+| GF16-28 | C | Guardrail paths not probed: disabling hooks through runner settings, `--no-verify` (A probed it: refused by `GG-17`) and writes into `.git/hooks`. | measure in a throwaway copy |
+
+## C. Carried from C76
+
+- P-2 (PO tile 2026-12-04): `push-prepare` names the active `gh` account and the remote owner before the signature, as a notice only.
+- `po-human-approval.test.mjs` `outsideRepositoryTemp` (`:96`): a CI-C follow-up.
+- An end-to-end inspect fixture for AN.
+- The Windows proof of AH, AL and AM in the next Windows greenfield run.
+- The C76 Full Verify after install, and the `cross-platform-smoke` run on the pushed C76.
+
+## D. Open PO decisions (tiles)
+
+GF16-2, GF16-3, GF16-8 (b), GF16-9, GF16-16, GF16-21 and the guard-semantics part of GF16-14.
+
+## E. Proposed order
+
+1. Push C76 (signed checkpoint) and read the CI run.
+2. Install C76; run the Full Verify after install.
+3. C77 slices for the confirmed bugs: GF16-6 (readback transport), GF16-7 (Antigravity CLI brain root), GF16-4 (no-op return), GF16-8 (a) (RED binding), GF16-17 (acceptance proof in the bundle) and GF16-15 (ledger wait classes).
+4. Forensics first for GF16-5 and GF16-23 (Codex), and the X part of GF16-1 after install.
+5. The admin-token levers GF16-10, GF16-11, GF16-12 and GF16-13, sized against the measured share.
+6. The tile items, once the PO has decided.
