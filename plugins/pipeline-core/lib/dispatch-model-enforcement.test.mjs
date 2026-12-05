@@ -557,3 +557,19 @@ test("DME-T35c a near-miss spelling of web-fetch is not the duty-bound type and 
     assert.match(result.findings[0].message, /implementation work uses duty\.implement/u, subagentType);
   }
 });
+
+test("GF16-34 DISPATCH-MODEL-MISSING names the exact required flag/field and configured default model", () => {
+  const claudeMissing = evaluateDispatchModel({ runner: "claude", subagentType: "pipeline-core:goldfish-implementor", model: undefined, routeSource: routes() });
+  assert.equal(claudeMissing.findings[0].code, "DISPATCH-MODEL-MISSING");
+  assert.match(claudeMissing.findings[0].message, /required parameter: `model`/u);
+  assert.match(claudeMissing.findings[0].message, /configured default model: "sonnet"/u);
+
+  const agySource = {
+    ok: true,
+    taskRoutes: [{ runner: "antigravity", taskRoute: "duty.implement", nativeTier: "flash" }],
+  };
+  const agyMissing = evaluateDispatchModel({ runner: "antigravity", subagentType: "goldfish-implementor", model: undefined, routeSource: agySource });
+  assert.equal(agyMissing.findings[0].code, "DISPATCH-MODEL-MISSING");
+  assert.match(agyMissing.findings[0].message, /required field: Subagents\[\]\.Model/u);
+  assert.match(agyMissing.findings[0].message, /configured default model: "flash"/u);
+});

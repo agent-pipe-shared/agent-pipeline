@@ -964,3 +964,35 @@ test("C66-DR: without --stage nothing is staged and no commit command is printed
   assert.equal(existsSync(join(repo, RECEIPT2)), false, "a refused answer writes no receipt");
   assert.equal(gitIn(repo, "diff", "--cached", "--name-only"), "");
 }));
+
+test("GF16-20: --overwrite-uncommitted overwrites an uncommitted draft receipt, while committed receipts stay refused with DRC-OUT-EXISTS", withRepo((repo) => {
+  gitIn(repo, "init", "-q");
+  writeFileSync(join(repo, RECEIPT1), "{\"draft\":true}\n");
+  // Without --overwrite-uncommitted, still refused
+  const refusedDefault = runMain(baseArgv(repo));
+  assert.equal(refusedDefault.code, 2);
+  assert.equal(refusedDefault.json.code, "DRC-OUT-EXISTS");
+  // With --overwrite-uncommitted on untracked draft, succeeds and overwrites
+  const overwritten = runMain([...baseArgv(repo), "--overwrite-uncommitted"]);
+  assert.equal(overwritten.code, 0, overwritten.stderr);
+  assert.equal(overwritten.json.status, "created");
+  const parsed = parseDesignReviewReceipt(readFileSync(join(repo, RECEIPT1)));
+  assert.equal(parsed.ok, true);
+  // Once committed in git HEAD, --overwrite-uncommitted STILL refuses with DRC-OUT-EXISTS
+  gitIn(repo, "add", "--", RECEIPT1);
+  gitIn(repo, "commit", "-m", "commit receipt");
+  const refusedCommitted = runMain([...baseArgv(repo), "--overwrite-uncommitted"]);
+  assert.equal(refusedCommitted.code, 2);
+  assert.equal(refusedCommitted.json.code, "DRC-OUT-EXISTS");
+}));
+
+test("GF16-34: DRC-FINDINGS-SPLIT names the exact sections, line numbers, and an example --open-finding fix", withRepo((repo) => {
+  writeFileSync(join(repo, REPORT1), SPLIT(["DESIGN-REVIEW-1", "DESIGN-REVIEW-2"], ["DESIGN-QUESTION-1"]));
+  const wrong = createReceiptFromDisk(request(repo, { openFindingIds: ["DESIGN-QUESTION-1", "DESIGN-REVIEW-99"] }), { env: CLAUDE, now });
+  assert.equal(wrong.ok, false);
+  assert.equal(wrong.code, "DRC-FINDINGS-SPLIT");
+  assert.match(wrong.message, /"Questions:"/u);
+  assert.match(wrong.message, /report line \d+/u);
+  assert.match(wrong.message, /"Blocking findings:"/u);
+  assert.match(wrong.message, /Example fix:.*--open-finding DESIGN-REVIEW-1 --open-finding DESIGN-REVIEW-2/u);
+}));

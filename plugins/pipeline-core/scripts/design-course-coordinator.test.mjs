@@ -54,7 +54,80 @@ test("the readiness route names prepare-dispatch.mjs design-review and design-re
   assert.doesNotMatch(reviewer, /codex-design-readiness-host\.mjs/u);
 });
 
-if (completionCases.length !== 2) throw new Error("case completion count drift: expected 2, got " + completionCases.length);
+test("GF16-13: lintDesignPackage returns one consolidated checklist covering Vertical-Slice-First, AC table rows, module slice IDs, size-budget fit, and ADR draft binding", async () => {
+  const mod = await import("../lib/design-size-budget.mjs");
+  assert.equal(typeof mod.lintDesignPackage, "function", "lintDesignPackage must be exported");
+  const root = mkdtempSync(join(tmpdir(), "design-lint-"));
+  try {
+    mkdirSync(join(root, "specs", "feat-x"), { recursive: true });
+    mkdirSync(join(root, "docs", "adr"), { recursive: true });
+    writeFileSync(join(root, "docs", "adr", "draft-cache-policy.md"), "# Draft ADR: Cache Policy\n\nStatus: draft\n");
+    writeFileSync(join(root, "specs", "feat-x", "prd.md"), "# PRD\n\n```pipeline-architecture-design\n" + JSON.stringify({
+      schema: "pipeline.architecture-design.v1",
+      repositoryKind: "greenfield",
+      disposition: { decision: "approved-scoped", scope: ["src/", "tests/", "docs/contracts/"], rationale: "test" },
+      modules: [
+        { id: "core", responsibility: "core", nonResponsibilities: ["ui"], ownedPaths: ["src/core/**"], publicContracts: ["docs/contracts/core.md"], allowedDependencies: [], authorityEffects: [], verificationEntryPoints: ["tests/core.test.mjs"], adrReferences: ["docs/adr/draft-cache-policy.md"] },
+        { id: "ui", responsibility: "ui", nonResponsibilities: ["core"], ownedPaths: ["src/ui/**"], publicContracts: ["docs/contracts/ui.md"], allowedDependencies: ["core"], authorityEffects: [], verificationEntryPoints: ["tests/ui.test.mjs"], adrReferences: [] },
+      ],
+      implementationSurface: ["src/core/a.mjs"],
+      fitnessModel: { schema: "pipeline.fitness-model.v1", profileId: "default", revision: 1, allowedBoundaryCrossings: [], antiFragmentationPolicy: { rejectTrivialFacades: true } },
+    }) + "\n```\n");
+    // Broken spec: no Vertical-Slice-First, no AC- table row, oversized text
+    writeFileSync(join(root, "specs", "feat-x", "spec.md"), `# Spec\n\n${"word ".repeat(2600)}\n`);
+    const result = mod.lintDesignPackage({ root, prdPath: "specs/feat-x/prd.md", specPath: "specs/feat-x/spec.md", profile: "feature" });
+    assert.equal(result.ok, false);
+    const codes = new Set(result.fixes.map((f) => f.code));
+    for (const expected of ["LINT-VERTICAL-SLICE-FIRST", "LINT-AC-TABLE", "LINT-MODULE-SLICE-ID", "LINT-SIZE-BUDGET", "LINT-ADR-DRAFT-UNBOUND"]) {
+      assert.ok(codes.has(expected), `expected consolidated fix ${expected}, got ${JSON.stringify([...codes])}`);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("GF16-13: pre-structured Spec scaffold pre-populates Vertical-Slice, AC table, module slice IDs, size-budget, and foundational decisions headings and passes lint", async () => {
+  const mod = await import("../lib/design-size-budget.mjs");
+  const coord = await import("./design-course-coordinator.mjs");
+  assert.equal(typeof mod.renderPrestructuredSpecScaffold, "function", "renderPrestructuredSpecScaffold must be exported");
+  assert.equal(typeof coord.lintDesignPackage, "function", "design-course-coordinator.mjs must re-export lintDesignPackage");
+  const scaffold = mod.renderPrestructuredSpecScaffold({
+    taskId: "FEAT-1",
+    title: "Sample Feature",
+    profile: "feature",
+    modules: [{ id: "core", ownedPaths: ["src/core/**"] }, { id: "ui", ownedPaths: ["src/ui/**"] }],
+  });
+  assert.match(scaffold, /Slice order \(vertical first\)/iu);
+  assert.match(scaffold, /\| # \| Criterion \| Evidence \|/u);
+  assert.match(scaffold, /\| AC-1 \|/u);
+  assert.match(scaffold, /slice-core/u);
+  assert.match(scaffold, /Size budget/iu);
+  assert.match(scaffold, /## Foundational decisions/u);
+
+  const root = mkdtempSync(join(tmpdir(), "design-scaffold-pass-"));
+  try {
+    mkdirSync(join(root, "specs", "feat-ok"), { recursive: true });
+    writeFileSync(join(root, "specs", "feat-ok", "prd.md"), "# PRD\n\n```pipeline-architecture-design\n" + JSON.stringify({
+      schema: "pipeline.architecture-design.v1",
+      repositoryKind: "greenfield",
+      disposition: { decision: "approved-scoped", scope: ["src/", "tests/", "docs/contracts/"], rationale: "test" },
+      modules: [
+        { id: "core", responsibility: "core", nonResponsibilities: ["ui"], ownedPaths: ["src/core/**"], publicContracts: ["docs/contracts/core.md"], allowedDependencies: [], authorityEffects: [], verificationEntryPoints: ["tests/core.test.mjs"], adrReferences: [] },
+        { id: "ui", responsibility: "ui", nonResponsibilities: ["core"], ownedPaths: ["src/ui/**"], publicContracts: ["docs/contracts/ui.md"], allowedDependencies: ["core"], authorityEffects: [], verificationEntryPoints: ["tests/ui.test.mjs"], adrReferences: [] },
+      ],
+      implementationSurface: ["src/core/a.mjs"],
+      fitnessModel: { schema: "pipeline.fitness-model.v1", profileId: "default", revision: 1, allowedBoundaryCrossings: [], antiFragmentationPolicy: { rejectTrivialFacades: true } },
+    }) + "\n```\n");
+    writeFileSync(join(root, "specs", "feat-ok", "spec.md"), scaffold);
+    const { runDesignSizeBudget } = await import("./design-size-budget.mjs");
+    const linted = runDesignSizeBudget(["--lint", "--root", root, "--prd", "specs/feat-ok/prd.md", "--spec", "specs/feat-ok/spec.md", "--profile", "feature"]);
+    assert.equal(linted.exitCode, 0, JSON.stringify(linted));
+    assert.equal(linted.report.ok, true, JSON.stringify(linted.report.fixes));
+    const cliScaffold = runDesignSizeBudget(["--scaffold", "--profile", "feature", "--task-id", "FEAT-2", "--title", "CLI"]);
+    assert.equal(cliScaffold.exitCode, 0);
+    assert.match(cliScaffold.report.scaffold, /# Spec FEAT-2: CLI/u);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+if (completionCases.length !== 4) throw new Error("case completion count drift: expected 4, got " + completionCases.length);
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

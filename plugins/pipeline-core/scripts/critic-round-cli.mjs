@@ -15,7 +15,8 @@ import { fileURLToPath } from "node:url";
 import { CODEX_T1_ASSURANCE_BY_ADAPTER, CRITIC_FILL_VOCABULARY, fillCriticBriefing } from "../lib/critic-briefing-build.mjs";
 import { criticRunnerFromEnv } from "../lib/critic-route-assurance.mjs";
 import { addCriticReviewLineage } from "../lib/feature-package-registration.mjs";
-import { acquireRoundLock, admitOutcome, collectRoundVerdict, CRITIC_ROUND_SCHEMA, readRoundState, reboundRequestRoute, releaseRoundPacket, roundCloseCommand, salvageCapturedReturn, writeRoundState } from "../lib/critic-round.mjs";
+import { acquireRoundLock, admitOutcome, collectRoundVerdict, CRITIC_ROUND_SCHEMA, deriveAutoRoundInputs, readRoundState, reboundRequestRoute, releaseRoundPacket, roundCloseCommand, salvageCapturedReturn, writeRoundState } from "../lib/critic-round.mjs";
+import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { SAFE_ID, admitRequestPlaceholderPaths } from "../lib/session-critic-finalizer-read.mjs";
 import { runCriticSplitMergeForRound } from "./critic-split-merge.mjs";
 import { recordedRoundOutcome, runSessionCriticFinalizerCli } from "./session-critic-finalizer.mjs";
@@ -29,10 +30,32 @@ const CODE_PREFIX =/^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+: /u;
 /** C72 W2-K1: the refusals of the collect step whose cause is a Source return that was never issued; the recovery mode of close replays the Critic's captured final message for exactly these. */
 const RECOVERABLE_COLLECT = new Set(["CRR-NO-RECORD", "CSM-PACKET-NO-RECORDS", "CSM-CHILD-MISSING", "CSM-CHILD-PENDING"]);
 
+/** GF16-12: Complete, copyable usage examples for critic-round prepare (--auto and explicit flags). */
+export const CRITIC_ROUND_PREPARE_EXAMPLE = "node <plugin-root>/scripts/critic-round-cli.mjs prepare --root . --auto --model-id claude-sonnet-4-6";
+export const CRITIC_ROUND_HELP = `Usage:
+  node <plugin-root>/scripts/critic-round-cli.mjs prepare --root <root> [--auto] [--spec <path>] [--base <ref>] [--candidate <full commit id>] --model-id <id> [--effort <effort>] [--route-id <id> --adapter <id> --provider <id> | --agent-type <type> on Codex] [--task-id <id>] [--evidence <path>]... [--delta [--delta-input <path>] [--commit] [--confirm-full-round]] [--label <name> -- <check command>]
+  node <plugin-root>/scripts/critic-round-cli.mjs close --root <root> --folder <folder> [--message-file <path>] [--allow-caller-authored-fallback] [--stage] [--release]
+
+--auto derives missing --spec, --base, --candidate, --task-id, existing Verify evidence paths, runner route defaults, and delta input shape from the active feature package.
+
+Example (auto-derived):
+  ${CRITIC_ROUND_PREPARE_EXAMPLE}
+
+Example (explicit):
+  node <plugin-root>/scripts/critic-round-cli.mjs prepare --root . --spec specs/feat-x/spec.md --base <base-sha> --candidate <head-sha> --task-id feat-x-r1 --evidence specs/feat-x/evidence/verify.json --model-id claude-sonnet-4-6 --effort high --route-id session-critic --adapter session-functional-equivalent --provider anthropic
+`;
+
 /** The file functions of the injected `deps` (tests keep the round in memory); the real ones otherwise. */
-const fsOf = (deps) => ({ existsSync: deps.exists ?? nodeFs.existsSync, readFileSync: deps.readFile ?? nodeFs.readFileSync, mkdirSync: deps.mkdir ?? nodeFs.mkdirSync, writeFileSync: deps.writeFile ?? nodeFs.writeFileSync, ...(deps.writeFile === undefined && deps.mkdir === undefined ? { renameSync: nodeFs.renameSync } : {}) });
+const fsOf = (deps) => ({ existsSync: deps.exists ?? nodeFs.existsSync, readFileSync: deps.readFile ?? nodeFs.readFileSync, mkdirSync: deps.mkdir ?? nodeFs.mkdirSync, writeFileSync: deps.writeFile ?? nodeFs.writeFileSync, readdirSync: deps.readdir ?? nodeFs.readdirSync, ...(deps.writeFile === undefined && deps.mkdir === undefined ? { renameSync: nodeFs.renameSync } : {}) });
 const refuse = (host, step, sub, code, reason, repair = host.usageRepair(`${VERB} ${sub}`)) => host.stopped(VERB, step, { code, reason, repair }, code);
-const argumentRefusal = (host, sub, reason) => refuse(host, "arguments", sub, "PREP-ARGUMENT", reason);
+const argumentRefusal = (host, sub, reason) => refuse(
+  host,
+  "arguments",
+  sub,
+  "PREP-ARGUMENT",
+  reason,
+  sub === "prepare" ? `${host.usageRepair(`${VERB} ${sub}`)} ; Example: ${CRITIC_ROUND_PREPARE_EXAMPLE}` : host.usageRepair(`${VERB} ${sub}`),
+);
 
 function validatePrepareFlags(options, runner, host) {
   const { modelId, effort, sessionLabel, agentType, routeId, adapter, provider } = options;
@@ -163,6 +186,19 @@ export function prepareCriticRound(options, deps, host) {
 function prepareCriticRoundUnlocked(options, deps, host) {
   const root = options.root;
   const runner = criticRunnerFromEnv(deps.env ?? process.env);
+  if (options.auto === true) {
+    const hadExplicitTaskId = options.taskId !== undefined;
+    options = deriveAutoRoundInputs({ root, options, runner, fs: fsOf(deps), spawn: deps.runCommand ?? nodeSpawn });
+    if (!hadExplicitTaskId && typeof options.taskId === "string" && options.taskId !== "") {
+      // Only pass --task-id to preflight if a real dispatch record exists; otherwise fill request.taskId before admit.
+      const evDir = join(root, "evidence");
+      let hasRecord = false;
+      try {
+        hasRecord = fsOf(deps).existsSync(join(evDir, `dispatch-record-${options.taskId}.json`));
+      } catch { hasRecord = false; }
+      if (!hasRecord) options = { ...options, autoTaskId: options.taskId, taskId: undefined };
+    }
+  }
   const invalid = validatePrepareFlags(options, runner, host);
   if (invalid !== null) return invalid;
   // C75-B R-1 (PO tile 2026-12-02): `--confirm-full-round` also works on a plain round (it only writes `confirmFullRound: true` into the admit request below); `--delta-input` and `--commit` still belong to --delta, and the refusal prints the exact form.
@@ -231,6 +267,7 @@ function prepareCriticRoundUnlocked(options, deps, host) {
   const request = JSON.parse(String((deps.readFile ?? nodeFs.readFileSync)(requestTarget, "utf8")));
   const sessionId = [defaults?.sessionId, `${options.sessionLabel ?? "critic"}-${String(request.packetId).slice(0, 8)}`].find((candidate) => typeof candidate === "string" && SAFE_ID.test(candidate));
   setIfOpen(request, "sessionId", sessionId);
+  if (typeof options.autoTaskId === "string" && options.autoTaskId !== "") setIfOpen(request, "taskId", options.autoTaskId);
   setIfOpen(request, "verdictPath", defaults?.verdictPath ?? `${folderPath}/verdict.json`);
   setIfOpen(request, "event", null);
   // C75-B R-1: the plain round's confirmation of a new FULL round after a released round that kept usable returns (SCF-PARTIAL-ROUND-FULL-REPEAT) is written here, so no hand edit of the scratch request is needed.
@@ -343,4 +380,79 @@ export function closeCriticRound(options, deps, host) {
   const lineage = output.lineage ?? null;
   return finished(host, state, [...(Array.isArray(output.paths) ? output.paths : []), ...(Array.isArray(lineage?.commitPaths) ? lineage.commitPaths : [])],
     { origin: collected.origin, callerAuthored: collected.callerAuthored, lineage, ...(recovery === null ? {} : { recovery }), ...(output.staged === undefined ? {} : { staged: output.staged }), ...(output.stageRefused === undefined ? {} : { stageRefused: output.stageRefused }) });
+}
+
+const CLI_SINGLE_FLAGS = new Map([
+  ["--root", "root"], ["--spec", "spec"], ["--base", "base"], ["--candidate", "candidate"],
+  ["--task-id", "taskId"], ["--prior-critic", "priorCritic"], ["--delta-request", "deltaRequest"],
+  ["--correction-input-bindings", "correctionInputBindings"], ["--registration-commit", "registrationCommit"],
+  ["--successor-of", "successorOf"], ["--model-id", "modelId"], ["--effort", "effort"],
+  ["--session-label", "sessionLabel"], ["--agent-type", "agentType"], ["--route-id", "routeId"],
+  ["--adapter", "adapter"], ["--provider", "provider"], ["--delta-input", "deltaInput"],
+  ["--label", "label"], ["--folder", "folder"], ["--message-file", "messageFile"],
+]);
+const CLI_BOOL_FLAGS = new Map([
+  ["--auto", "auto"], ["--delta", "delta"], ["--commit", "commit"], ["--confirm-full-round", "confirmFullRound"],
+  ["--allow-caller-authored-fallback", "allowCallerAuthoredFallback"], ["--stage", "stage"], ["--release", "release"],
+]);
+
+/** GF16-12: Standalone CLI entry for critic-round-cli.mjs supporting --help and --auto. */
+export function runCriticRoundCli(argv = process.argv.slice(2), deps = {}, host = null) {
+  if (argv.length === 0 || (argv.length === 1 && ["--help", "-h"].includes(argv[0]))) {
+    return { exitCode: 0, help: CRITIC_ROUND_HELP };
+  }
+  const sub = argv[0];
+  const cliHost = host ?? {
+    usageRepair: (verb) => `usage: ${verb === "critic-round prepare" ? CRITIC_ROUND_PREPARE_EXAMPLE : "node <plugin-root>/scripts/critic-round-cli.mjs close --root <root> --folder <folder>"}`,
+    stopped: (verb, step, stop, code) => ({ status: "stopped", verb, step, stop: { code, ...stop } }),
+    outcome: (verb, status, extra = {}) => ({ verb, status, ...extra }),
+    lastJson: (text) => {
+      for (const line of String(text ?? "").trim().split(/\r?\n/u).reverse()) {
+        try { return JSON.parse(line); } catch { /* not JSON */ }
+      }
+      return null;
+    },
+    criticArgv: () => [],
+    prepareCriticDispatch: () => ({ status: "stopped", stop: { code: "PREP-HOST-UNAVAILABLE", reason: "host prepareCriticDispatch not supplied" } }),
+    prepareCriticFill: () => ({ status: "stopped", stop: { code: "PREP-HOST-UNAVAILABLE", reason: "host prepareCriticFill not supplied" } }),
+    SELF: fileURLToPath(import.meta.url),
+  };
+  if (!["prepare", "close"].includes(sub)) {
+    return { exitCode: 2, result: argumentRefusal(cliHost, "prepare", `expected prepare or close, got ${JSON.stringify(sub)}`) };
+  }
+  const split = argv.indexOf("--");
+  const flagSlice = split < 0 ? argv.slice(1) : argv.slice(1, split);
+  const options = { verb: VERB, round: sub, evidence: [], guardrails: [], command: split < 0 ? [] : argv.slice(split + 1) };
+  for (let i = 0; i < flagSlice.length; i += 1) {
+    const token = flagSlice[i];
+    if (CLI_BOOL_FLAGS.has(token)) { options[CLI_BOOL_FLAGS.get(token)] = true; continue; }
+    if (token === "--evidence" || token === "--guardrail") {
+      const value = flagSlice[i + 1];
+      if (value === undefined || value.startsWith("--")) return { exitCode: 2, result: argumentRefusal(cliHost, sub, `${token} needs a value`) };
+      options[token === "--evidence" ? "evidence" : "guardrails"].push(value);
+      i += 1;
+      continue;
+    }
+    if (CLI_SINGLE_FLAGS.has(token)) {
+      const value = flagSlice[i + 1];
+      if (value === undefined || value.startsWith("--")) return { exitCode: 2, result: argumentRefusal(cliHost, sub, `${token} needs a value`) };
+      options[CLI_SINGLE_FLAGS.get(token)] = value;
+      i += 1;
+      continue;
+    }
+    return { exitCode: 2, result: argumentRefusal(cliHost, sub, `unknown flag ${token}`) };
+  }
+  if (typeof options.root !== "string" || options.root === "") {
+    return { exitCode: 2, result: argumentRefusal(cliHost, sub, "--root <root> is required") };
+  }
+  options.root = resolve(options.root);
+  const result = (sub === "prepare" ? prepareCriticRound : closeCriticRound)(options, deps, cliHost);
+  return { exitCode: result?.status === "ready" ? 0 : 2, result };
+}
+
+if (isDirectInvocation(import.meta.url)) {
+  const ran = runCriticRoundCli();
+  if (ran.help !== undefined) process.stdout.write(ran.help);
+  else process.stdout.write(`${JSON.stringify(ran.result, null, 2)}\n`);
+  process.exitCode = ran.exitCode;
 }

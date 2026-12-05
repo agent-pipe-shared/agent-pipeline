@@ -22,6 +22,7 @@ import { CRITIC_SOURCE_RETURN_VERDICT_FILE, extractCriticVerdict, issueCriticSou
 import { criticNoRecordRoute } from "./dispatch-budget-notice.mjs";
 import { releaseCriticPacket } from "./critic-packet-release.mjs";
 import { moveFile } from "./session-authority-registry-part-1.mjs";
+import { parseArchitectureDesign } from "./architecture-design.mjs";
 
 export const CRITIC_ROUND_SCHEMA = "pipeline.critic-round.v1";
 const RUNNERS = new Set(["claude", "codex", "antigravity"]);
@@ -324,4 +325,124 @@ export function admitOutcome(outcome, round = null) {
     return { status: "already-admitted", packetId: round.packetId, next: { step: "finalize", requestPath: round.requestPath } };
   }
   return { status: "refused", code, message };
+}
+
+// ---- GF16-12: automatic derivation of critic-round prepare inputs from the active feature package ----
+const FULL_HEX_40 = /^[0-9a-f]{40}$/u;
+const SAFE_FEATURE_ID = /^[a-z][a-z0-9-]{0,63}$/u;
+const EVIDENCE_SCHEMAS = new Set(["pipeline.verify-evidence.v0", "pipeline.critic-diagnostic-evidence.v1"]);
+const safeReadJson = (fs, filePath) => { try { return JSON.parse(String(fs.readFileSync(filePath, "utf8"))); } catch { return null; } };
+
+function ownedPathMatches(filePath, pattern) {
+  const norm = String(filePath).replace(/\\/gu, "/"), pat = String(pattern).replace(/\\/gu, "/");
+  if (pat === norm) return true;
+  if (pat.endsWith("/**")) return norm.startsWith(pat.slice(0, -2));
+  if (pat.endsWith("/")) return norm.startsWith(pat);
+  if (!pat.includes("*")) return false;
+  return new RegExp(`^${pat.replace(/[.+^${}()|[\]\\]/gu, "\\$&").replace(/\*\*/gu, ".*").replace(/\*/gu, "[^/]*")}$`, "u").test(norm);
+}
+
+function resolvePrdPath(root, featureId, state, fs) {
+  for (const c of [state?.activeFeature?.planPath, state?.planSubmission?.planPath]) {
+    if (typeof c === "string" && c !== "" && fs.existsSync(resolve(root, c))) return c;
+  }
+  if (!featureId || !fs.existsSync(join(root, "specs", featureId))) return null;
+  try {
+    const files = fs.readdirSync(join(root, "specs", featureId)).filter((n) => /^prd(?:[._-].*)?\.md$/iu.test(n)).sort();
+    return files.length > 0 ? `specs/${featureId}/${files[0]}` : null;
+  } catch { return null; }
+}
+
+function collectCandidateEvidencePaths(root, featureId, candidateCommit, fs) {
+  if (!FULL_HEX_40.test(String(candidateCommit ?? ""))) return [];
+  const matches = [];
+  const checkFile = (relPath) => {
+    const full = resolve(root, relPath);
+    if (!fs.existsSync(full)) return;
+    const doc = safeReadJson(fs, full);
+    if (doc !== null && EVIDENCE_SCHEMAS.has(doc.schema) && (doc?.candidate?.commit ?? doc?.commit) === candidateCommit) matches.push(relPath);
+  };
+  if (featureId && fs.existsSync(join(root, "specs", featureId, "evidence"))) {
+    try {
+      for (const n of fs.readdirSync(join(root, "specs", featureId, "evidence")).filter((e) => e.endsWith(".json")).sort()) checkFile(`specs/${featureId}/evidence/${n}`);
+    } catch { /* ignore */ }
+  }
+  checkFile("evidence/verify-latest.json");
+  return [...new Set(matches)];
+}
+
+/** GF16-12: Automatically derives missing critic-round prepare inputs from the active feature package. */
+export function deriveAutoRoundInputs({ root, options = {}, runner = null, fs = nodeFs, spawn = spawnSync } = {}) {
+  const out = { ...options };
+  if (typeof root !== "string" || root === "") return out;
+  const git = (args) => { try { const r = spawn("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); return r.status === 0 ? String(r.stdout ?? "").trim() : null; } catch { return null; } };
+  const state = safeReadJson(fs, join(root, ".claude", "pipeline-state.json"));
+  const stateFeatureId = [state?.planSubmission?.featureId, state?.activeFeature?.id].find((id) => typeof id === "string" && SAFE_FEATURE_ID.test(id)) ?? null;
+  if (out.spec === undefined) {
+    if (typeof state?.planSubmission?.specPath === "string" && state.planSubmission.specPath !== "") out.spec = state.planSubmission.specPath;
+    else if (stateFeatureId !== null && fs.existsSync(join(root, "specs", stateFeatureId, "spec.md"))) out.spec = `specs/${stateFeatureId}/spec.md`;
+  }
+  const featureId = (typeof out.spec === "string" ? /^(?:\.\/)?specs\/([a-z][a-z0-9-]{0,63})\//u.exec(out.spec.replace(/\\/gu, "/"))?.[1] : null) ?? stateFeatureId;
+  if (out.candidate === undefined) { const head = git(["rev-parse", "HEAD"]); if (head !== null && FULL_HEX_40.test(head)) out.candidate = head; }
+  const manifest = featureId ? safeReadJson(fs, join(root, "specs", featureId, "lifecycle.json")) : null;
+  let maxRound = 0, lastLineageCommit = null;
+  for (const artifact of Array.isArray(manifest?.artifacts) ? manifest.artifacts : []) {
+    if (artifact?.class !== "candidate-evidence" || typeof artifact.path !== "string") continue;
+    const rec = safeReadJson(fs, resolve(root, artifact.path));
+    const roundNum = rec?.course?.reviewRound;
+    if (Number.isSafeInteger(roundNum) && roundNum >= maxRound) { maxRound = roundNum; if (FULL_HEX_40.test(String(rec?.candidateCommit ?? ""))) lastLineageCommit = rec.candidateCommit; }
+  }
+  const nextRound = maxRound + 1;
+  if (out.base === undefined) {
+    if (lastLineageCommit !== null && lastLineageCommit !== out.candidate) out.base = lastLineageCommit;
+    else if (FULL_HEX_40.test(String(out.candidate ?? ""))) { const p = git(["rev-parse", "--verify", `${out.candidate}~1^{commit}`]); if (p !== null && FULL_HEX_40.test(p)) out.base = p; }
+  }
+  if (out.taskId === undefined) {
+    let matchedTaskId = null;
+    if (fs.existsSync(join(root, "evidence")) && FULL_HEX_40.test(String(out.candidate ?? ""))) {
+      try {
+        for (const n of fs.readdirSync(join(root, "evidence")).filter((f) => /^dispatch-record-.*\.json$/u.test(f)).sort()) {
+          const rec = safeReadJson(fs, join(root, "evidence", n));
+          if (rec?.candidateCommit === out.candidate && typeof rec?.taskId === "string" && rec.taskId !== "") { matchedTaskId = rec.taskId; break; }
+        }
+      } catch { /* ignore */ }
+    }
+    out.taskId = matchedTaskId ?? `${featureId ?? "round"}-critic-r${nextRound}`;
+  }
+  if ((!Array.isArray(out.evidence) || out.evidence.length === 0) && (out.label === undefined || out.label === null)) {
+    const foundEvidence = collectCandidateEvidencePaths(root, featureId, out.candidate, fs);
+    if (foundEvidence.length > 0) out.evidence = foundEvidence;
+  }
+  if (runner === "claude" || runner === "codex" || runner === "antigravity") {
+    out.effort ??= "high";
+    if (runner === "codex") out.agentType ??= "critic";
+    else { out.routeId ??= "session-critic"; out.adapter ??= "session-functional-equivalent"; out.provider ??= runner === "antigravity" ? "google" : "anthropic"; }
+  }
+  if (out.delta === true) {
+    out.deltaInput ??= `scratch/critic-delta-${featureId ?? "round"}.json`;
+    out.label ??= `critic-delta-${FULL_HEX_40.test(String(out.candidate ?? "")) ? out.candidate.slice(0, 12) : `r${nextRound}`}`;
+    if (!Array.isArray(out.command) || out.command.length === 0) out.command = ["node", "--version"];
+    const deltaAbs = resolve(root, out.deltaInput), existingDelta = fs.existsSync(deltaAbs) ? safeReadJson(fs, deltaAbs) : null;
+    const prdPath = resolvePrdPath(root, featureId, state, fs);
+    let modules = [];
+    if (prdPath !== null) {
+      const prdText = String(fs.readFileSync(resolve(root, prdPath), "utf8"));
+      try { modules = parseArchitectureDesign(prdText).modules; } catch {
+        const m = /^```pipeline-architecture-design\r?\n([\s\S]*?)^```\s*$/mu.exec(prdText);
+        if (m !== null) { try { const parsed = JSON.parse(m[1]); if (Array.isArray(parsed?.modules)) modules = parsed.modules; } catch { modules = []; } }
+      }
+    }
+    const diffOut = FULL_HEX_40.test(String(out.base ?? "")) && FULL_HEX_40.test(String(out.candidate ?? "")) ? git(["diff", "--name-only", out.base, out.candidate]) : null;
+    const map = { ...(existingDelta?.pathInvariantMap && typeof existingDelta.pathInvariantMap === "object" && !Array.isArray(existingDelta.pathInvariantMap) ? existingDelta.pathInvariantMap : {}) };
+    const evPrefix = featureId ? `specs/${featureId}/evidence/` : null;
+    for (const file of diffOut === null ? [] : diffOut.split(/\r?\n/u).map((s) => s.trim()).filter(Boolean)) {
+      if (Array.isArray(map[file]) && map[file].length > 0) continue;
+      if (evPrefix !== null && file.startsWith(evPrefix)) map[file] = ["pipeline-evidence-artifact"];
+      else { const owners = modules.filter((m) => Array.isArray(m.ownedPaths) && m.ownedPaths.some((pat) => ownedPathMatches(file, pat))).map((m) => m.id); map[file] = owners.length > 0 ? owners : [featureId ?? "feature-change"]; }
+    }
+    const populated = { coordinatorImpactConfirmed: typeof existingDelta?.coordinatorImpactConfirmed === "boolean" ? existingDelta.coordinatorImpactConfirmed : true, impactAmbiguous: typeof existingDelta?.impactAmbiguous === "boolean" ? existingDelta.impactAmbiguous : false, pathInvariantMap: map };
+    fs.mkdirSync(dirname(deltaAbs), { recursive: true });
+    fs.writeFileSync(deltaAbs, `${JSON.stringify(populated, null, 2)}\n`, "utf8");
+  }
+  return out;
 }

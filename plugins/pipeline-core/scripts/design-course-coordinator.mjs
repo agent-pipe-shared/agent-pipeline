@@ -7,6 +7,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, resolve, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
+export { DESIGN_LINT_SCHEMA, lintDesignPackage, renderPrestructuredSpecScaffold } from "../lib/design-size-budget.mjs";
 
 const RUNNERS = new Set(["claude", "codex", "antigravity"]);
 function fail(code) { throw Object.assign(new Error(code), { code }); }

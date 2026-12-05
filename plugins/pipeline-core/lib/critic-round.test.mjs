@@ -525,3 +525,92 @@ test("C73-FE1 writeRoundState retries ONE transient EPERM on the rename onto rou
     assert.deepEqual(readdirSyncOf(join(fx.root, "scratch", "critic-briefing", "f2")), [], "the temp file of a failed rename is removed");
   } finally { setSessionAuthorityRegistryTestSeam(undefined); cleanup(fx); }
 });
+
+test("GF16-12 critic-round prepare --auto derives task-id, verify evidence, and delta input shape from active feature package; --help and PREP-ARGUMENT include copyable usage example", async () => {
+  const mod = await lib();
+  assert.equal(typeof mod.deriveAutoRoundInputs, "function", "deriveAutoRoundInputs helper must be exported from lib/critic-round.mjs");
+  const fx = fixture("claude");
+  try {
+    mkdirSync(join(fx.root, ".claude"), { recursive: true });
+    mkdirSync(join(fx.root, "specs", "feat-auto", "evidence"), { recursive: true });
+    writeFileSync(join(fx.root, "specs", "feat-auto", "spec.md"), "# Spec\n\n## Acceptance criteria\n\n| # | Criterion | Evidence |\n|---|---|---|\n| AC-1 | WHEN auto runs, THE SYSTEM SHALL derive inputs. | tests/a.test.mjs |\n");
+    writeFileSync(join(fx.root, "specs", "feat-auto", "prd.md"), "# PRD\n\n```pipeline-architecture-design\n" + JSON.stringify({
+      schema: "pipeline.architecture-design.v1",
+      repositoryKind: "greenfield",
+      disposition: { decision: "approved-scoped", scope: ["src/"], rationale: "single slice" },
+      modules: [{ id: "core", responsibility: "core logic", nonResponsibilities: [], ownedPaths: ["src/**"], publicContracts: [], allowedDependencies: [], authorityEffects: [], verificationEntryPoints: ["tests/a.test.mjs"], adrReferences: [] }],
+      implementationSurface: ["src/a.mjs"],
+      fitnessModel: { schema: "pipeline.fitness-model.v1", profileId: "default", revision: 1, allowedBoundaryCrossings: [], antiFragmentationPolicy: { rejectTrivialFacades: true } },
+    }) + "\n```\n");
+    mkdirSync(join(fx.root, "src"), { recursive: true });
+    writeFileSync(join(fx.root, "src", "a.mjs"), "export const a = 1;\n");
+    const git = (...args) => spawnSync("git", ["-C", fx.root, "-c", "user.name=T", "-c", "user.email=t@x.invalid", ...args], { encoding: "utf8" });
+    assert.equal(git("add", ".").status, 0);
+    assert.equal(git("commit", "-m", "base").status, 0);
+    const base = git("rev-parse", "HEAD").stdout.trim();
+    writeFileSync(join(fx.root, "src", "a.mjs"), "export const a = 2;\n");
+    assert.equal(git("add", "src/a.mjs").status, 0);
+    assert.equal(git("commit", "-m", "candidate").status, 0);
+    const candidate = git("rev-parse", "HEAD").stdout.trim();
+    const evRel = "specs/feat-auto/evidence/verify-crit.json";
+    writeFileSync(join(fx.root, evRel), JSON.stringify({ schema: "pipeline.verify-evidence.v0", mode: "critic", candidate: { commit: candidate } }));
+    writeFileSync(join(fx.root, ".claude", "pipeline-state.json"), JSON.stringify({
+      activeFeature: { id: "feat-auto", planPath: "specs/feat-auto/prd.md" },
+      planSubmission: { featureId: "feat-auto", specPath: "specs/feat-auto/spec.md", planPath: "specs/feat-auto/prd.md" },
+    }));
+    writeFileSync(join(fx.root, "specs", "feat-auto", "lifecycle.json"), JSON.stringify({
+      featureId: "feat-auto",
+      artifacts: [{ class: "candidate-evidence", path: "specs/feat-auto/evidence/r1-lineage.json" }],
+    }));
+    writeFileSync(join(fx.root, "specs", "feat-auto", "evidence", "r1-lineage.json"), JSON.stringify({
+      course: { reviewRound: 1 }, candidateCommit: base,
+    }));
+    const derived = mod.deriveAutoRoundInputs({
+      root: fx.root,
+      runner: "claude",
+      options: { root: fx.root, auto: true, delta: true },
+    });
+    assert.equal(derived.spec, "specs/feat-auto/spec.md");
+    assert.equal(derived.base, base);
+    assert.equal(derived.candidate, candidate);
+    assert.match(derived.taskId, /^feat-auto-/u);
+    assert.ok(derived.evidence.includes(evRel), `expected verify evidence ${evRel}, got ${JSON.stringify(derived.evidence)}`);
+    assert.equal(derived.routeId, "session-critic");
+    assert.equal(derived.adapter, "session-functional-equivalent");
+    assert.equal(derived.provider, "anthropic");
+    assert.equal(derived.effort, "high");
+    assert.ok(typeof derived.deltaInput === "string" && derived.deltaInput.startsWith("scratch/"), "derived deltaInput path");
+    const deltaDoc = JSON.parse(readFileSync(join(fx.root, derived.deltaInput), "utf8"));
+    assert.equal(deltaDoc.coordinatorImpactConfirmed, true);
+    assert.equal(deltaDoc.impactAmbiguous, false);
+    assert.deepEqual(deltaDoc.pathInvariantMap["src/a.mjs"], ["core"]);
+
+    const { runCriticRoundCli, prepareCriticRound, CRITIC_ROUND_HELP } = await import("../scripts/critic-round-cli.mjs");
+    assert.match(CRITIC_ROUND_HELP, /--auto/u);
+    assert.match(CRITIC_ROUND_HELP, /Example.*:\s+node <plugin-root>\/scripts\/critic-round-cli\.mjs prepare/u);
+    const bad = runCriticRoundCli(["prepare", "--root", fx.root], { env: { CLAUDECODE: "1" } });
+    assert.equal(bad.exitCode, 2);
+    assert.equal(bad.result.stop.code, "PREP-ARGUMENT");
+    assert.match(bad.result.stop.repair, /Example:.*critic-round-cli\.mjs prepare --root .*--auto/u);
+    // Also verify prepareCriticRound({ auto: true }) passes auto-derived taskId/evidence/route into request without SCF-REQUEST-PLACEHOLDER
+    const autoHost = {
+      usageRepair: () => "usage",
+      stopped: (verb, step, info) => ({ status: "stopped", verb, step, stop: info }),
+      outcome: (verb, status, extra = {}) => ({ verb, status, ...extra }),
+      criticArgv: () => ["critic"],
+      lastJson: () => null,
+      SELF: "prepare-dispatch.mjs",
+      prepareCriticDispatch: (opts) => {
+        mkdirSync(join(fx.root, "scratch", "critic-briefing", "auto-f"), { recursive: true });
+        writeFileSync(join(fx.root, "scratch", "req.json"), JSON.stringify({ packetId: PACKET_ID, taskId: "<FILL taskId: missing>", sessionId: "<FILL>", verdictPath: "<FILL>", route: { routeId: "<FILL>", runner: "<FILL>", adapter: "<FILL>", provider: "<FILL>", modelTier: "<FILL>", effortTier: "<FILL>" } }));
+        writeFileSync(join(fx.root, "scratch", "critic-briefing", "auto-f", "b.md"), "briefing");
+        return { status: "ready", candidate: opts.candidate, next: { requestPath: "scratch/req.json", briefings: [{ path: "scratch/critic-briefing/auto-f/b.md", entryId: "e1" }] } };
+      },
+      prepareCriticFill: () => ({ status: "ready", next: { subagent_type: "pipeline-core:critic", model: "claude-sonnet-4-6", prompt: "ok" } }),
+    };
+    const preparedAuto = prepareCriticRound({ root: fx.root, auto: true, modelId: "claude-sonnet-4-6" }, { env: { CLAUDECODE: "1" }, admitCli: () => ({ exitCode: 0, output: { status: "admitted" } }) }, autoHost);
+    assert.equal(preparedAuto.status, "ready", JSON.stringify(preparedAuto));
+    const reqWritten = JSON.parse(readFileSync(join(fx.root, "scratch", "req.json"), "utf8"));
+    assert.match(reqWritten.taskId, /^feat-auto-/u, "auto-derived taskId fills request placeholder");
+  } finally { cleanup(fx); }
+});

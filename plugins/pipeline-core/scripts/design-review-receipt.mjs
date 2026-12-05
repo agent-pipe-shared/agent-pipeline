@@ -37,14 +37,14 @@ import { dirname, join, sep } from "node:path";
 
 import { createDesignReviewReceipt, describeDesignReviewFindingIdRefusal, describeDesignReviewSourcesRefusal, DESIGN_REVIEW_UNOBSERVED_ASSURANCE } from "../lib/design-review-receipt.mjs";
 import { consumeDesignReviewObservation, listUnexportedDesignReviewObservations, markDesignReviewObservationExported, readDesignReviewObservation, readLastUnobservedDesignReview } from "../lib/design-review-observation.mjs";
-import { checkOpenFindingsAgainstReport, designReviewReportLines } from "../lib/design-review-report-sections.mjs";
+import { checkOpenFindingsAgainstReport, designReviewReportLines, designReviewReportSections } from "../lib/design-review-report-sections.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 
 export const DESIGN_REVIEW_RECEIPT_CREATE_SCHEMA = "pipeline.design-review-receipt-create.v1";
 
 const USAGE = "Usage: design-review-receipt.mjs create --repo <repo-root> --feature <feature-id> --report <critic-report> --prd <prd> --spec <spec> "
-  + "[--original-report <path>] [--companion <path>]... [--previous <receipt>] [--open-finding <id>]... [--sources-at <commit>] [--requested-route <route>] [--observed-identity <identity>] [--fallback-reason-code <RRP-code>] [--stage [--answer <path>]...] --out <receipt>\n"
+  + "[--original-report <path>] [--companion <path>]... [--previous <receipt>] [--open-finding <id>]... [--sources-at <commit>] [--requested-route <route>] [--observed-identity <identity>] [--fallback-reason-code <RRP-code>] [--overwrite-uncommitted] [--stage [--answer <path>]...] --out <receipt>\n"
   + "       design-review-receipt.mjs export-report --repo <repo-root> --out <report> [--observation <sha256>]\n"
   + "Every path is repo-relative. The review time, runner, reviewer model and all digests are derived, never supplied. On Claude the "
   + "reviewer model is read from the host's record of the readiness-reviewer dispatch, found by the report's digest (export-report "
@@ -162,12 +162,30 @@ function missingParentMessage(outPath, specPath = null) {
   return `the output directory does not exist: ${directory} (this command never creates one; create it by writing any file into it with the Write tool, or choose an existing directory such as the feature's own specs folder, then run the command again with --out ${outPath}${ready}; during draft place design review receipts inside ${known ? featureDirectory : "specs/<feature>"}/ rather than evidence/)`;
 }
 
-/** Resolve the output location: a new file in an existing directory inside the repository. */
-function resolveOutput(repoReal, outPath, specPath = null, { createParent = false } = {}) {
+function isCommittedInGitHead(repoReal, outPath) {
+  try {
+    execFileSync("git", ["rev-parse", "--verify", "--quiet", "HEAD"], { cwd: repoReal, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    const entry = execFileSync("git", ["ls-tree", "HEAD", "--", outPath], { cwd: repoReal, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return entry !== "";
+  } catch {
+    return false;
+  }
+}
+
+/** Resolve the output location: a new file (or an uncommitted draft when overwriteUncommitted is true) in an existing directory inside the repository. */
+function resolveOutput(repoReal, outPath, specPath = null, { createParent = false, overwriteUncommitted = false } = {}) {
   const absolute = join(repoReal, ...outPath.split("/"));
   try {
-    lstatSync(absolute);
-    return refuse("DRC-OUT-EXISTS", `the output already exists and is never overwritten: ${outPath}; choose a new --out path (for example the same name with a -2 suffix) and run the command again`);
+    const existing = lstatSync(absolute);
+    if (overwriteUncommitted) {
+      if (existing.isSymbolicLink() || !existing.isFile() || !isInside(repoReal, realpathSync(absolute))) {
+        return refuse("DRC-FILE-UNSAFE", `output must be a regular file inside the repository: ${outPath}`);
+      }
+      if (!isCommittedInGitHead(repoReal, outPath)) {
+        return { ok: true, absolute, overwrite: true };
+      }
+    }
+    return refuse("DRC-OUT-EXISTS", `the output already exists and is never overwritten: ${outPath}; choose a new --out path (for example the same name with a -2 suffix) and run the command again${overwriteUncommitted ? " (file is committed in git HEAD)" : " (or pass --overwrite-uncommitted when the existing file is an uncommitted draft)"}`);
   } catch (error) {
     if (error?.code !== "ENOENT") {
       return refuse("DRC-OUT-PARENT-MISSING", `the output directory is not usable (${error?.code ?? "unreadable"}): ${outputDirectory(outPath)} (a path component is not a directory or cannot be read; choose an existing directory inside the repository, such as the feature's own specs folder, then run the command again with --out ${outPath})`);
@@ -281,7 +299,7 @@ export function createReceiptFromDisk(input, deps = {}) {
     return refuse("DRC-REPO-INVALID", "the repository root is not an existing directory");
   }
 
-  const output = resolveOutput(repoReal, request.outPath, request.specPath);
+  const output = resolveOutput(repoReal, request.outPath, request.specPath, { overwriteUncommitted: request.overwriteUncommitted === true });
   if (!output.ok) return output;
 
   // C31a: the PRD, Spec and companion bytes come from the working tree, or from the named commit when --sources-at is given.
@@ -325,14 +343,20 @@ export function createReceiptFromDisk(input, deps = {}) {
   const split = splitText === null ? { ok: true } : checkOpenFindingsAgainstReport(splitText, openFindingIds);
   if (!split.ok) {
     const parts = [];
-    // C31a: name the report line each id was read from, so a misread section is visible instead of retried unchanged.
-    const readAt = designReviewReportLines(splitText).blocking;
+    // C31a/GF16-34: name the report line and section each id was read from, plus an exact example fix.
+    const reportLines = designReviewReportLines(splitText);
+    const sections = designReviewReportSections(splitText);
+    const readAt = reportLines.blocking;
     const withLine = (id) => (readAt[id] === undefined ? id : `${id} (report line ${readAt[id]})`);
+    const withQuestionLine = (id) => (reportLines.questions[id] === undefined ? `${id} (under "Questions:")` : `${id} (under "Questions:" at report line ${reportLines.questions[id]})`);
     if (split.missing.length > 0) parts.push(`the report lists blocking finding(s) not passed as --open-finding: ${split.missing.map(withLine).join(", ")}; if one of them is an earlier-round item the reviewer marks resolved, the report keeps it under "Blocking findings:" without a label line of its own ending in a colon: pass it as --open-finding as well (a delta round withdraws it) and have the next briefing ask for earlier-round status under such a label line`);
-    if (split.questionsAsFindings.length > 0) parts.push(`a question is not an open finding and is never passed as one: ${split.questionsAsFindings.join(", ")}`);
+    if (split.questionsAsFindings.length > 0) parts.push(`a question is not an open finding and is never passed as one: ${split.questionsAsFindings.map(withQuestionLine).join(", ")}`);
     const other = split.extra.filter((id) => !split.questionsAsFindings.includes(id));
-    if (other.length > 0) parts.push(`--open-finding id(s) the report does not list under "Blocking findings": ${other.join(", ")}`);
-    return refuse("DRC-FINDINGS-SPLIT", `design review receipt refused: DRC-FINDINGS-SPLIT: ${parts.join("; ")}. The open findings of a receipt are exactly the report's blocking findings (C30-6); pass one --open-finding per id under "Blocking findings:" and none for a question.`);
+    if (other.length > 0) parts.push(`--open-finding id(s) the report does not list under "Blocking findings:": ${other.join(", ")} (found under "Blocking findings:": ${sections.structured && sections.blocking.length > 0 ? sections.blocking.join(", ") : "none"})`);
+    const exampleFix = sections.structured && sections.blocking.length > 0
+      ? `Example fix: pass ${sections.blocking.map((id) => `--open-finding ${id}`).join(" ")}, or move non-blocking items under "Questions:".`
+      : `Example fix: omit --open-finding when "Blocking findings:" has no open items, or list genuine blockers under "Blocking findings:".`;
+    return refuse("DRC-FINDINGS-SPLIT", `design review receipt refused: DRC-FINDINGS-SPLIT: ${parts.join("; ")}. The open findings of a receipt are exactly the report's blocking findings (C30-6); pass one --open-finding per id under "Blocking findings:" and none for a question. ${exampleFix}`);
   }
   let previous = null;
   if (previousPath !== null) {
@@ -446,7 +470,7 @@ export function createReceiptFromDisk(input, deps = {}) {
   }
 
   try {
-    writeFileSync(output.absolute, created.bytes, { flag: "wx" });
+    writeFileSync(output.absolute, created.bytes, output.overwrite === true ? undefined : { flag: "wx" });
   } catch (error) {
     if (error?.code === "EEXIST") return refuse("DRC-OUT-EXISTS", `the output already exists and is never overwritten: ${request.outPath}; choose a new --out path (for example the same name with a -2 suffix) and run the command again`);
     if (error?.code === "ENOENT") return refuse("DRC-OUT-PARENT-MISSING", missingParentMessage(request.outPath, request.specPath));
@@ -524,6 +548,7 @@ function parseArgv(argv) {
   const single = new Map();
   const repeated = { companionPaths: [], openFindingIds: [], answerPaths: [] };
   let stage = false;
+  let overwriteUncommitted = false;
   let index = 0;
   while (index < rest.length) {
     const token = rest[index];
@@ -532,6 +557,12 @@ function parseArgv(argv) {
     if (token === "--stage") {
       if (stage) return refuse("DRC-USAGE", `--stage was given more than once\n${USAGE}`);
       stage = true;
+      index += 1;
+      continue;
+    }
+    if (token === "--overwrite-uncommitted") {
+      if (overwriteUncommitted) return refuse("DRC-USAGE", `--overwrite-uncommitted was given more than once\n${USAGE}`);
+      overwriteUncommitted = true;
       index += 1;
       continue;
     }
@@ -558,7 +589,7 @@ function parseArgv(argv) {
   const missing = REQUIRED.find((name) => !single.has(name));
   if (missing !== undefined) return refuse("DRC-USAGE", `missing --${missing}\n${USAGE}`);
   if (repeated.answerPaths.length > 0 && !stage) return refuse("DRC-USAGE", `--answer names files to stage and needs --stage\n${USAGE}`);
-  const request = { ...repeated, stage, previousPath: null, originalReportPath: null, sourcesAt: null, requestedRoute: null, observedIdentity: null, fallbackReasonCode: null };
+  const request = { ...repeated, stage, overwriteUncommitted, previousPath: null, originalReportPath: null, sourcesAt: null, requestedRoute: null, observedIdentity: null, fallbackReasonCode: null };
   for (const [name, key] of SINGLE_FLAGS) if (single.has(name)) request[key] = single.get(name);
   return { ok: true, command: "create", request };
 }

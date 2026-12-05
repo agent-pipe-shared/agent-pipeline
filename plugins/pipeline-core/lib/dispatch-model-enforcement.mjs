@@ -232,10 +232,11 @@ function decideDispatchModel({ runner, subagentType, model, effort, routeSource,
       }] };
     }
     if (!ANTIGRAVITY_MODELS.includes(model)) {
+      const isMissing = model === undefined || model === null || model === "" || model === "inherit";
+      const defaultHint = `configured default model: "${expected[0] ?? "flash"}"`;
       return { ok: false, skipped: null, findings: [{
-        code: model === undefined || model === null || model === "" || model === "inherit"
-          ? "DISPATCH-MODEL-MISSING" : "DISPATCH-MODEL-UNROUTED",
-        message: `Antigravity Subagents[].Model must be explicitly set to "flash_lite", "flash", or "pro" for each entry; "inherit" and omitted values inherit the session model. ${expected.length > 0 ? `The configured route for ${type} selects ${expected.map((value) => `"${value}"`).join(" or ")}. ` : ""}Re-issue the same invoke_subagent call with each entry's Model set explicitly.`,
+        code: isMissing ? "DISPATCH-MODEL-MISSING" : "DISPATCH-MODEL-UNROUTED",
+        message: `Antigravity Subagents[].Model must be explicitly set to "flash_lite", "flash", or "pro" for each entry; "inherit" and omitted values inherit the session model. ${expected.length > 0 ? `The configured route for ${type} selects ${expected.map((value) => `"${value}"`).join(" or ")}. ` : ""}(required field: Subagents[].Model; ${defaultHint}). Re-issue the same invoke_subagent call with each entry's Model set explicitly.`,
       }] };
     }
     if (expected.length === 0) {
@@ -267,6 +268,7 @@ function decideDispatchModel({ runner, subagentType, model, effort, routeSource,
     // The same greenfield then met DISPATCH-OPUS-NO-BATCH-RATIONALE (MP-07, dispatch-policy.mjs) after following an Opus route,
     // so a Critic route on the Opus tier names that prompt condition in the same breath.
     const opusCritic = CRITIC_TYPES.includes(subagentType) && ownRoutes.some((route) => /\bopus\b/iu.test(route.selector.value));
+    const defaultModel = ownRoutes[0]?.selector?.value ?? defaultSelector;
     const routeHint = ownRoutes.length > 0
       ? `${subagentType} serves ${ownRoutes.map((route) => `${route.taskRoute} = "${route.selector.value}"`).join(" / ")}`
         + (opusCritic ? `; an Opus Critic prompt also needs a non-empty \`Batch scope (MP-07):\` line and a rationale line naming critical architecture or security (else DISPATCH-OPUS-NO-BATCH-RATIONALE)` : "")
@@ -275,7 +277,7 @@ function decideDispatchModel({ runner, subagentType, model, effort, routeSource,
       code: "DISPATCH-MODEL-MISSING",
       message: `the dispatch names no model, so it would inherit the session's model; the configured routing decides the model, not the dispatcher. `
         + `Re-issue the same dispatch with the tool-layer \`model\` parameter set to one of the configured selectors (${allSelectors.map((value) => `"${value}"`).join(", ")}; `
-        + `${routeHint}).`,
+        + `${routeHint}; required parameter: \`model\`; configured default model: "${defaultModel}").`,
     }] };
   }
   // The model's family alias is the only thing a PO model exception can name; a model with no such alias can never be excepted.
