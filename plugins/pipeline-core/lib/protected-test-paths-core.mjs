@@ -251,6 +251,12 @@ export const WRITE_EXECUTABLES = Object.freeze(new Set([
   "touch", "dd", "patch", "split", "csplit", "gzip", "gunzip", "zip", "unzip", "tar",
 ]));
 
+/**
+ * C76 FU1b: writers read ONLY from a parsed command (an authoritative argv). They are kept out of `WRITE_EXECUTABLES` on purpose: that set also drives the unparsed-command fallback, where `mkdir`
+ * would turn every command that merely names the word beside a protected path into a writer (the C75-AO fallback pin).
+ */
+export const PARSED_ONLY_WRITE_EXECUTABLES = Object.freeze(new Set(["mkdir"]));
+
 /** `sed`/`perl`/`ruby` only rewrite in place when told to; the flag is what makes them writers. */
 export const IN_PLACE_EXECUTABLES = Object.freeze(new Set(["sed", "perl", "ruby"]));
 

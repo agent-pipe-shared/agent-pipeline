@@ -594,3 +594,36 @@ test("C76-FU1: the admitted mkdir shapes name no protected test path", () => {
     assert.equal(protectedTestPathShellHit({ command, rules: GUARD_RULES, root: "/repo" }), null, command);
   }
 });
+
+// C76 FU1b (C75 AO follow-up, part 1 of FU1; AC-264 is the closest existing accepted criterion): a parsed `mkdir` is judged by the protected-test-path rules like `touch`; the unparsed fallback stays narrow (the C75-AO pin above).
+test("C76-FU1b: mkdir of a protected test path is judged like touch (same rule, candidate and lane)", () => {
+  const expected = protectedTestPathShellHit({ command: `touch ${GUARD_FILE}`, rules: GUARD_RULES, root: "/repo" });
+  assert.equal(expected?.rule, GUARD_RULES[0]);
+  assert.equal(expected.lane, "write-command");
+  for (const command of [
+    `mkdir ${GUARD_FILE}`,
+    `mkdir -p ${GUARD_FILE}`,
+    `mkdir -p -- ${GUARD_FILE}`,
+    `mkdir -m 755 ${GUARD_FILE}`,
+    `mkdir --mode 755 ${GUARD_FILE}`,
+    `mkdir --mode=755 ${GUARD_FILE}`,
+    `mkdir -pm 755 ${GUARD_FILE}`,
+    `mkdir -p scratch/x ${GUARD_FILE}`,
+    `mkdir -p ${GUARD_FILE} scratch/x`,
+  ]) {
+    const result = protectedTestPathShellHit({ command, rules: GUARD_RULES, root: "/repo" });
+    assert.equal(result?.rule, expected.rule, command);
+    assert.equal(result?.candidate, expected.candidate, command);
+    assert.equal(result?.lane, expected.lane, command);
+  }
+});
+
+test("C76-FU1b: the mode value of mkdir is no target and the targets are marked as directory creation", () => {
+  const targetsOf = (command) => extractShellWriteTargets({ command, root: "/repo", toolName: "Bash", platform: "linux" });
+  for (const command of ["mkdir -m 755 app", "mkdir --mode 755 app", "mkdir --mode=755 app", "mkdir -pm 755 app", "mkdir -p -m 755 app"]) {
+    const targets = targetsOf(command);
+    assert.deepEqual(targets.map((target) => target.candidate), ["app"], command);
+    assert.ok(targets.every((target) => target.directoryCreate === true && target.lane === "write-command"), command);
+  }
+  assert.deepEqual(targetsOf("mkdir -p -- -odd scratch/x").map((target) => target.candidate), ["-odd", "scratch/x"]);
+});

@@ -4,7 +4,7 @@ import { isPhysicalScratchTarget } from "./physical-scratch-boundary.mjs";
 import { basename } from "node:path";
 import { classifyPowerShellCmdlets, isGitIndexOnlyInvocation, parseGuardCommand, sedWriteTargets } from "./guard-command-grammar-core.mjs";
 import { scanShell } from "./git-cmd.mjs";
-import { GIT_GLOBAL_OPTIONS_WITH_VALUE, GIT_NO_PATHSPEC_VERBS, GIT_NO_PATHSPEC_VERB_KNOWN_OPTIONS, GIT_SHELL_PAYLOAD_OPTIONS, GIT_TREEISH_PATHSPEC_VERBS, GIT_WRITE_VERBS, IN_PLACE_EXECUTABLES, IN_PLACE_FLAGS, OPAQUE_CODE_FLAGS, WRITE_EXECUTABLES, hit, normalizeSeparators } from "./protected-test-paths-core.mjs";
+import { GIT_GLOBAL_OPTIONS_WITH_VALUE, GIT_NO_PATHSPEC_VERBS, GIT_NO_PATHSPEC_VERB_KNOWN_OPTIONS, GIT_SHELL_PAYLOAD_OPTIONS, GIT_TREEISH_PATHSPEC_VERBS, GIT_WRITE_VERBS, IN_PLACE_EXECUTABLES, IN_PLACE_FLAGS, OPAQUE_CODE_FLAGS, PARSED_ONLY_WRITE_EXECUTABLES, WRITE_EXECUTABLES, hit, normalizeSeparators } from "./protected-test-paths-core.mjs";
 
 export { TESTPATH_SHELL_DENIAL_CODE, WRITER_COMMIT_SCHEMA, WRITER_COMMIT_STORE_SEGMENTS, WRITER_GATE_STRENGTH_IDS, loadProtectedTestPathRules, protectedTestPathRuleFor, resolveGuardConfigPath, stagedClosedContinuityMatchesBinding, writerCommitAdmission, writerCommitConsume, writerCommitMac, writerCommitStoreDir } from "./protected-test-paths-core.mjs";
 
@@ -150,6 +150,16 @@ function operands(argv) {
   return values;
 }
 
+function withoutMkdirModeValues(argv) {
+  const kept = [];
+  for (let index = 0; index < argv.length; index += 1) {
+    if (argv[index] === "--") { kept.push(...argv.slice(index)); break; }
+    kept.push(argv[index]);
+    if (argv[index] === "--mode" || /^-[A-Za-z]*m$/u.test(argv[index])) index += 1;
+  }
+  return kept;
+}
+
 /**
  * File operands a non-Git writer can actually modify.
  *
@@ -162,7 +172,8 @@ function operands(argv) {
  * destination remain protected write candidates there.
  */
 function writeTargetOperands(executable, argv) {
-  const values = operands(argv);
+  // C76 FU1b: the value of `-m MODE` / `--mode MODE` (also the last letter of a `-pm MODE` cluster) is an option value, never a directory; `--mode=MODE` is one flag token.
+  const values = operands(executable === "mkdir" ? withoutMkdirModeValues(argv) : argv);
   if (["cp", "install", "ln"].includes(executable)) return values.length === 0 ? [] : [values.at(-1)];
   return values;
 }
@@ -705,7 +716,7 @@ export function extractShellWriteTargets({ command, root, toolName = "Bash", pla
       const verbIndex = isGit ? gitVerbIndex(argv) : 0;
       const verb = isGit ? (argv[verbIndex] ?? null) : null;
       const gitWrite = isGit && GIT_WRITE_VERBS.has(verb ?? "") && !isGitIndexOnlyInvocation(verb, argv.slice(verbIndex + 1));
-      if (!WRITE_EXECUTABLES.has(executable) && !inPlace && !gitWrite) continue;
+      if (!WRITE_EXECUTABLES.has(executable) && !PARSED_ONLY_WRITE_EXECUTABLES.has(executable) && !inPlace && !gitWrite) continue;
       // Match only the direct, closed stash readers; every other stash form stays a writer.
       if (gitWrite && verb === "stash" && verbIndex === 0) {
         if (isClosedStashReader(argv.slice(verbIndex + 1))) continue;
@@ -725,7 +736,9 @@ export function extractShellWriteTargets({ command, root, toolName = "Bash", pla
       const postVerbArgv = gitWrite ? argv.slice(verbIndex + 1) : [];
       const targetOperands = gitWrite ? gitWriteTargetOperands(verb, postVerbArgv) : (sed ? sed.targets : writeTargetOperands(executable, argv));
       for (const operand of targetOperands) {
-        targets.push({ candidate: operand, lane: gitWrite ? "git-working-tree-write" : "write-command" });
+        targets.push(executable === "mkdir"
+          ? { candidate: operand, lane: "write-command", directoryCreate: true }
+          : { candidate: operand, lane: gitWrite ? "git-working-tree-write" : "write-command" });
       }
       // A shell payload carried by a git option (`rebase --exec <cmd>`) is a different token
       // class from the subcommand's own operands, in the same argv: the operands are revisions

@@ -660,8 +660,8 @@ function opaquePackageManagerCandidate(words) {
   return null;
 }
 
-// C75 AO (PO tile 2026-12-03): a bare `mkdir` creates the directories it names, so a product directory before the plan approval is a write like `touch app/x`. Only THIS lane names them: the shared extraction
-// (lib/protected-test-paths.mjs) stays unchanged on purpose, because `mkdir` in its WRITE_EXECUTABLES would also widen that module's unparsed-command fallback (a command that merely names the word beside a protected path).
+// C75 AO (PO tile 2026-12-03): a bare `mkdir` creates the directories it names, so a product directory before the plan approval is a write like `touch app/x`.
+// C76 FU1b: the shared extraction (lib/protected-test-paths.mjs, PARSED_ONLY_WRITE_EXECUTABLES) now names the POSIX `mkdir` operands itself (`--`-aware, the value of `-m MODE` / `--mode MODE` skipped, `directoryCreate`), so this function only covers the PowerShell spellings.
 // The operands are the non-flag words, `--`-aware; the value of `-m MODE` / `--mode MODE` (`mkdir -m 755 app`) is an option value, never a directory.
 // C76 FU1: the PowerShell tool also spells it `md` (alias of New-Item -ItemType Directory) and `-Path <dir>`; its path separator is a backslash, which this lane reads as the same directory (the cmdlet targets below do the same).
 function mkdirWriteTargets(command, root, platform, toolName = "Bash") {
@@ -671,7 +671,8 @@ function mkdirWriteTargets(command, root, platform, toolName = "Bash") {
   const targets = [];
   for (const segment of parsed.segments) {
     const executable = basename(segment.executable).toLowerCase().replace(/\.exe$/u, "");
-    if (executable !== "mkdir" && executable !== "md") continue;
+    // C76 FU1b: a POSIX `mkdir` is named by the shared extraction (lib/protected-test-paths.mjs, `directoryCreate` and the `-m MODE` skip included); only the PowerShell spellings stay here.
+    if (executable !== "md" && !(executable === "mkdir" && shell)) continue;
     // `md` is no POSIX command; it is the PowerShell spelling whichever shell tool carries it (Antigravity and Codex map their shell to `Bash`), so it always reads as the PowerShell form.
     const powerShellForm = shell || executable === "md";
     const argv = powerShellForm ? segment.argv.filter((arg) => !["-force", "-whatif", "-confirm"].includes(arg.toLowerCase())) : segment.argv;
