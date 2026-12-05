@@ -33,6 +33,8 @@ import { commitAdmittedNativeGoldfishReturn } from "./agy-host-commit-execution.
 import { writeNativeGoldfishStopOutcome } from "./native-goldfish-stop-outcome.mjs";
 import * as stopOutcomeExports from "./native-goldfish-stop-outcome.mjs";
 import { waitForHostCommit } from "../scripts/wait-host-commit.mjs";
+import { prepareCodexNativeDispatch } from "../scripts/codex-native-dispatch-prepare.mjs";
+import { withSessionAuthorityBoundary } from "./session-authority-registry.mjs";
 
 // Controlled METHOD fixture: genuine Source requester/member custody, not provider-host proof.
 function sourceRuntime(root) {
@@ -1727,6 +1729,73 @@ const cases = [
     for (const bad of [{ cause: "made-up", attempts: 1 }, "index-locked", [], null]) {
       assert.equal(nativeGoldfishHookMessage(null, { stopFailure: failure(bad) }), plain, JSON.stringify(bad));
     }
+  } },
+  { id: "NGHF85", name: "GF16-4: typed noOp true return on clean tree records read-only-completed without creating a commit or leaving pending drift (Claude and Codex)", run: () => {
+    for (const [runner, version, makeInput] of [
+      ["claude", 1, (b, text) => ({ hook_event_name: "PostToolUse", tool_name: "Agent", session_id: "session-claude", tool_use_id: "tool-claude", tool_input: { subagent_type: b.role, prompt: "marked" }, tool_response: { status: "completed", resolvedModel: b.model, content: [{ type: "text", text }] } })],
+      ["codex", 2, (_b, text) => codexStop(text)],
+    ]) {
+      fixture(({ root, commonDir, binding, dependencies, facts, git }) => {
+        git("checkout", "--", "src/change.mjs");
+        const headBefore = git("rev-parse", "HEAD");
+        const text = finalText(binding, { changedPaths: [], noOp: true, report: "No changes needed; already present." });
+        const result = finalizeNativeGoldfishHostReturn({ runner, root, input: makeInput(binding, text) }, dependencies);
+        assert.equal(result.status, "no-op-recorded", JSON.stringify(result));
+        assert.equal(result.code, "NGHF-NOOP-RECORDED");
+        assert.equal(result.noOp, true);
+        assert.equal(result.commit, null);
+        assert.equal(facts.commits, 0);
+        assert.equal(git("rev-parse", "HEAD"), headBefore);
+        assert.equal(facts.publishedRecord?.outcome, "read-only-completed");
+        assert.equal(facts.publishedRecord?.outcomeClassification?.kind, "read-only");
+        assert.deepEqual(facts.publishedRecord?.commits, []);
+        assert.deepEqual(facts.publishedRecord?.report?.changedFiles, []);
+        assert.equal(privateEntries(commonDir, "authority-terminal-").length, 1);
+      }, runner, version);
+    }
+  } },
+  { id: "NGHF86", name: "GF16-4: claiming noOp true with actual working-tree changes is strictly refused with path mismatch", run: () => fixture(({ root, binding, dependencies, facts, git, stopInput }) => {
+    const headBefore = git("rev-parse", "HEAD");
+    const text = finalText(binding, { changedPaths: [], noOp: true, report: "Claimed no-op." });
+    const refused = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input: { hook_event_name: "PostToolUse", tool_name: "Agent", session_id: "session-claude", tool_use_id: "tool-claude", tool_input: { subagent_type: binding.role, prompt: "marked" }, tool_response: { status: "completed", resolvedModel: binding.model, content: [{ type: "text", text }] } } }, dependencies);
+    assert.equal(refused.code, "NATIVE-HOST-COMMIT-PATH-MISMATCH", JSON.stringify(refused));
+    assert.equal(facts.commits, 0);
+    assert.equal(git("rev-parse", "HEAD"), headBefore);
+  }, "claude") },
+  { id: "NGHF87", name: "GF16-5: terminal Codex pending state on disk does not cause native-configured-route-stale after HEAD moves", run: () => fixture(({ root, binding, dependencies, git }) => {
+    const text = finalText(binding);
+    const done = finalizeNativeGoldfishHostReturn({ runner: "codex", root, input: codexStop(text) }, dependencies);
+    assert.equal(done.status, "authored-commit-recorded", JSON.stringify(done));
+    writeFileSync(join(root, "src/later.mjs"), "export const later = 1;\n");
+    git("add", "src/later.mjs");
+    git("commit", "-qm", "later advance after codex finished");
+    const repo = inspectSignedDescriptorCustodyRepository(root);
+    assert.doesNotThrow(() => withSessionAuthorityBoundary({ repository: repo }, () => "ok"));
+  }, "codex", 2) },
+  { id: "NGHF88", name: "GF16-23/37: codex-native-dispatch-prepare diagnoses unborn HEAD and sandbox EPERM cleanly", run: () => {
+    const unborn = fixtureRoot("codex-unborn-");
+    try {
+      execFileSync("git", ["-C", unborn, "init", "-q"]);
+      mkdirSync(join(unborn, ".claude"), { recursive: true });
+      mkdirSync(join(unborn, "scratch"), { recursive: true });
+      writeFileSync(join(unborn, ".claude/pipeline.yaml"), "schema: pipeline.manifest.v0\n");
+      const ctrl = createGovernanceScopeController({ hostStateRoot: join(unborn, "fixture-host") });
+      const plan = ctrl.planDecision({ rootDir: unborn, decision: "enroll", by: "test" });
+      ctrl.applyDecision(plan, { activate: true, planSha256: plan.planSha256 });
+      writeFileSync(join(unborn, "scratch/b.md"), "briefing\n");
+      const emptyRes = prepareCodexNativeDispatch({ root: unborn, briefing: "scratch/b.md", env: { ...process.env, CODEX_THREAD_ID: "thread-unborn" } });
+      assert.equal(emptyRes.status, "rejected", JSON.stringify(emptyRes));
+      assert.equal(emptyRes.code, "CODEX-PREPARE-UNBORN-HEAD", JSON.stringify(emptyRes));
+    } finally { rmSync(unborn, { recursive: true, force: true }); }
+    fixture(({ root, binding }) => {
+      mkdirSync(join(root, "scratch"), { recursive: true });
+      const briefingText = `Goldfish task\n<!-- pipeline-native-goldfish-host-commit:v2\n${JSON.stringify({ ...binding, dispatchId: "NGHF-EPERM-1" })}\n-->\n${NATIVE_GOLDFISH_HOST_DIRECTIVE}`;
+      writeFileSync(join(root, "scratch/b.md"), briefingText);
+      const epermRes = prepareCodexNativeDispatch({ root, briefing: "scratch/b.md", env: { ...process.env, CODEX_THREAD_ID: "thread-eperm" },
+        spawn: () => ({ status: null, error: Object.assign(new Error("spawnSync EPERM"), { code: "EPERM" }) }) });
+      assert.equal(epermRes.status, "rejected", JSON.stringify(epermRes));
+      assert.equal(epermRes.code, "CODEX-PREPARE-SANDBOX-EPERM", JSON.stringify(epermRes));
+    }, "codex", 2);
   } },
 ];
 

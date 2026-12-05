@@ -45,8 +45,8 @@ const BRIEFING_FIELDS = ["schema", "dispatchId", "candidateCommit", "candidateTr
 const CODEX_BRIEFING_FIELDS = ["schema", "dispatchId", "candidateCommit", "candidateTree", "runner", "role",
   "nativeAgentType", "model", "effort", "rulesetSha", "allowedPaths", "criticDecision"];
 const FINAL_FIELDS = ["schema", "dispatchId", "candidateCommit", "outcome", "report", "changedPaths"];
-// The keys a return may carry beside FINAL_FIELDS, each only when present (testFirst: AC-239; followUps: C71 O).
-const OPTIONAL_FINAL_FIELDS = ["testFirst", "followUps"];
+// The keys a return may carry beside FINAL_FIELDS, each only when present (testFirst: AC-239; followUps: C71 O; noOp: GF16-4).
+const OPTIONAL_FINAL_FIELDS = ["testFirst", "followUps", "noOp"];
 const withoutOptionalFields = (value) => (value !== null && typeof value === "object" && !Array.isArray(value)
   ? Object.fromEntries(Object.entries(value).filter(([key]) => !OPTIONAL_FINAL_FIELDS.includes(key))) : value);
 
@@ -146,6 +146,7 @@ function finalShapeCondition(value, binding, allowCheckpoint) {
   const named = (condition, paths) => (paths === undefined ? { condition } : { condition, paths: paths.slice(0, 5) });
   const hasTestFirst = value !== null && typeof value === "object" && !Array.isArray(value) && Object.hasOwn(value, "testFirst");
   const hasFollowUps = value !== null && typeof value === "object" && !Array.isArray(value) && Object.hasOwn(value, "followUps");
+  const hasNoOp = value !== null && typeof value === "object" && !Array.isArray(value) && Object.hasOwn(value, "noOp");
   if (!exact(withoutOptionalFields(value), FINAL_FIELDS)) return fieldsCondition(value);
   if (value.schema !== NATIVE_GOLDFISH_RETURN_SCHEMA) return named("schema");
   if (value.dispatchId !== binding.dispatchId) return named("dispatch-id");
@@ -155,9 +156,15 @@ function finalShapeCondition(value, binding, allowCheckpoint) {
   if (value.report.trim() === "") return named("report-empty");
   if (Buffer.byteLength(value.report, "utf8") > 1024 * 1024) return named("report-oversize");
   if (!Array.isArray(value.changedPaths)) return named("changed-paths-type");
+  if (hasNoOp) {
+    if (typeof value.noOp !== "boolean") return named("no-op-type");
+    if (value.noOp !== true) return named("no-op-false");
+    if (value.outcome !== "succeeded") return named("no-op-not-on-success");
+    if (value.changedPaths.length !== 0) return named("no-op-with-changed-paths");
+  }
   // C29 K-36 (Glossover): a Goldfish that stops on a stop condition before any edit hands back a checkpoint with no changed path; the
-  // checkpoint commits nothing and keeps the reservation live, so an empty list is admitted for it. A success still names its files.
-  if (value.changedPaths.length === 0 && value.outcome !== "checkpoint") return named("changed-paths-empty");
+  // checkpoint commits nothing and keeps the reservation live, so an empty list is admitted for it. A success still names its files unless noOp: true (GF16-4).
+  if (value.changedPaths.length === 0 && value.outcome !== "checkpoint" && value.noOp !== true) return named("changed-paths-empty");
   if (value.changedPaths.length > 64) return named("changed-paths-too-many");
   if (!value.changedPaths.every(normalizedPath)) return named("path-not-normalized");
   if (new Set(value.changedPaths).size !== value.changedPaths.length) return named("paths-duplicate");
@@ -265,6 +272,7 @@ export function validateNativeGoldfishFinal(text, { binding, allowCheckpoint = f
     resultSha256, reportSha256: createHashSha256(value.report), changedPaths: [...value.changedPaths].sort(),
     ...(Object.hasOwn(value, "testFirst") ? { testFirst: structuredClone(value.testFirst) } : {}),
     ...(Object.hasOwn(value, "followUps") ? { followUps: [...value.followUps] } : {}),
+    ...(value.noOp === true ? { noOp: true } : {}),
   } };
 }
 

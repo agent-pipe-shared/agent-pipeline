@@ -154,16 +154,19 @@ export function safePath(repo,path){if(typeof path!=='string'||isAbsolute(path)|
 // Native observations are private physical CAS witnesses, never owner brands.
 const windowsRecordFacts=new WeakMap();
 
+const witnessKey=(path)=>isWin()?String(path).replace(/\//gu,'\\').toLowerCase():path;
+
 function nativeWitness(path,observation,replace=false){
   const context=boundaryContext.getStore()??legacyControlContext.getStore();
   const witnesses=context?.nativeWitnesses;
-  if(witnesses){const previous=witnesses.get(path);if(!replace&&previous!==undefined&&previous!==observation.nativeFacts)fail('SDC-AUTHORITY-CAS','windows-native-identity-drift');witnesses.set(path,observation.nativeFacts);}
+  const key=witnessKey(path);
+  if(witnesses){const previous=witnesses.get(key);if(!replace&&previous!==undefined&&previous!==observation.nativeFacts)fail('SDC-AUTHORITY-CAS','windows-native-identity-drift');witnesses.set(key,observation.nativeFacts);}
   return observation;
 }
 
 // C19I-W238 O7: a path this boundary already observed natively (a record it read, the lock it created, a record it published) has a witness;
 // the closure walk does not ask the native helper about it a second time. A file the boundary never observed has none and is inspected.
-function hasNativeWitness(path){const context=boundaryContext.getStore()??legacyControlContext.getStore();return context?.nativeWitnesses?.has(path)===true;}
+function hasNativeWitness(path){const context=boundaryContext.getStore()??legacyControlContext.getStore();return context?.nativeWitnesses?.has(witnessKey(path))===true;}
 
 function retainNativePublication(){
   const current=boundaryContext.getStore();if(current)current.retainDomainTransition=true;
@@ -237,7 +240,7 @@ function retainLeftovers(repo,paths,cause){
   for(const path of paths){
     const abs=safePath(repo,path);
     try{lstatSync(abs);}catch(error){if(error?.code==='ENOENT')continue;kept.push(`${path.slice(ROOT.length+1)} (${error?.code??'error'})`);continue;}
-    try{const to=`${aside}/${path.slice(ROOT.length+1)}`;privateDirectories(repo,to);moveFile(abs,safePath(repo,to));witnesses?.delete(abs);moved+=1;}
+    try{const to=`${aside}/${path.slice(ROOT.length+1)}`;privateDirectories(repo,to);moveFile(abs,safePath(repo,to));witnesses?.delete(witnessKey(abs));moved+=1;}
     catch(error){kept.push(`${path.slice(ROOT.length+1)} (${error?.code??'error'})`);}
   }
   if(kept.length)fail('SDC-AUTHORITY-UNAVAILABLE',`unindexed-record-retained: ${kept.join(', ')} could not be moved aside; ${cause}`.slice(0,480));
@@ -508,7 +511,7 @@ export function releaseSessionAuthorityLock({repository:input,reason,judge=judge
   return freeze({status:'released',aside,owner:observed.owner,pid:observed.pid,ageSeconds:observed.ageSeconds,postcondition,nextAction:freeze({kind:'none'})});
 }
 
-export function withSessionAuthorityBoundary({repository:input},callback){const repo=repository(input);if(typeof callback!=='function')fail('SDC-AUTHORITY-UNAVAILABLE','invalid-boundary-callback');const active=boundaryContext.getStore();if(active&&boundaryBrands.has(active.token)){if(!equal(active.repository,repo))fail('SDC-ROOT','nested-boundary-repository');return callback(active.token);}const path=LOCK_PATH,{abs,nativeLock}=acquireRegistryLock(repo,'pipeline.session-authority-lock.v2','registry-lock-held');const lock=readRaw(repo,path).ref;const token=Object.freeze({});const data={repository:repo,token,...(isWin()?{nativeWitnesses:new Map([[abs,nativeLock.nativeFacts]])}:{})};boundaryBrands.set(token,data);try{return withCustodyTopologyScope(()=>boundaryContext.run(data,()=>{data.lazyHeal=entryHeal(repo);const result=callback(token);if(result&&typeof result.then==='function')fail('SDC-AUTHORITY-UNAVAILABLE','asynchronous-boundary');return result;}));}finally{boundaryBrands.delete(token);if(!equal(readRaw(repo,path).ref,lock))fail('SDC-LOCK-HELD','registry-lock-ownership-changed');if(data.retainDomainTransition===true)fail('SDC-LOCK-HELD','domain-transition-partial-effect-retained');if(isWin())nativeLockRemove(abs,lock,nativeLock);else{unlinkSync(abs);syncDirectory(dirname(abs));}}}
+export function withSessionAuthorityBoundary({repository:input},callback){const repo=repository(input);if(typeof callback!=='function')fail('SDC-AUTHORITY-UNAVAILABLE','invalid-boundary-callback');const active=boundaryContext.getStore();if(active&&boundaryBrands.has(active.token)){if(!equal(active.repository,repo))fail('SDC-ROOT','nested-boundary-repository');return callback(active.token);}const path=LOCK_PATH,{abs,nativeLock}=acquireRegistryLock(repo,'pipeline.session-authority-lock.v2','registry-lock-held');const lock=readRaw(repo,path).ref;const token=Object.freeze({});const data={repository:repo,token,...(isWin()?{nativeWitnesses:new Map([[witnessKey(abs),nativeLock.nativeFacts]])}:{})};boundaryBrands.set(token,data);try{return withCustodyTopologyScope(()=>boundaryContext.run(data,()=>{data.lazyHeal=entryHeal(repo);const result=callback(token);if(result&&typeof result.then==='function')fail('SDC-AUTHORITY-UNAVAILABLE','asynchronous-boundary');return result;}));}finally{boundaryBrands.delete(token);if(!equal(readRaw(repo,path).ref,lock))fail('SDC-LOCK-HELD','registry-lock-ownership-changed');if(data.retainDomainTransition===true)fail('SDC-LOCK-HELD','domain-transition-partial-effect-retained');if(isWin())nativeLockRemove(abs,lock,nativeLock);else{unlinkSync(abs);syncDirectory(dirname(abs));}}}
 
 // PF-86 c2: a read path WITHOUT the registry lock. The generation is the digest of the catalogue record reference (every producer or
 // member change republishes it), read before and after the scan; a scan whose generation moved is refused, never returned. The

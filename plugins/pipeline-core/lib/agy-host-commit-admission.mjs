@@ -316,8 +316,12 @@ function assessHostCommit({ baseline, final, allowedPaths, evidencePaths = [] } 
     return { ...fail("AGY-HOST-COMMIT-PATH-MISMATCH"), detail: { extraPaths: boundedPaths(extra), missingPaths: boundedPaths(missing),
       extraCount: extra.length, missingCount: missing.length, ...leftDetail } };
   }
-  if (actual.length === 0 || !actual.every((path) => allowedPaths.includes(path))) {
+  const noOpReturn = final.noOp === true && final.changedPaths.length === 0 && actual.length === 0 && ignoredOwn === null;
+  if ((!noOpReturn && actual.length === 0) || !actual.every((path) => allowedPaths.includes(path))) {
     return { ...fail("AGY-HOST-COMMIT-CONSENT-PATH"), detail: { outsideAllowed: boundedPaths(actual.filter((path) => !allowedPaths.includes(path))), ...leftDetail } };
+  }
+  if (noOpReturn) {
+    return { ok: true, code: "AGY-HOST-COMMIT-NO-OP", noOp: true, root: baseline.root, candidateCommit: admittedAgainst, paths: [], admittedBlobs: [], ...(left.length > 0 ? { siblingOwnedPaths: left.slice(0, 20) } : {}), ...(tolerated ? { headMoved: true, baselineCommit: baseline.candidateCommit } : {}) };
   }
   const admittedPaths = ignoredOwn === null ? actual : [...new Set([...actual, ignoredOwn])].sort();
   const admittedBlobs = [];

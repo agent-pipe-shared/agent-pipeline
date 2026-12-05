@@ -520,7 +520,11 @@ export function nativeAuthorityScan(owner) {
       ||state.root!==owner.repository.primaryRoot||state.commonDir!==owner.repository.commonDir
       ||!state.binding||!OID.test(state.binding.candidateCommit??'')
       ||entry.relativePath!==key('pending',state.runner,`${state.sessionId}\0${state.toolUseId}`)) throw nativeManagedFault('native-authority-pending-binding');
-    if(state.schema===NATIVE_GOLDFISH_CONFIGURED_HOST_STATE_SCHEMA)recheckConfiguredNativeRoute(state);
+    const isTerminal = byName.has(`authority-terminal-${entry.sourceFact.sha256}.json`);
+    const isExpiredUnclaimedCodex = state.runner === 'codex' && state.agentId === null
+      && !read.entries.some(e => e.relativePath.startsWith('agent-') && e.value?.pendingFile === entry.relativePath)
+      && Number.isSafeInteger(state.createdAtMs) && Date.now() - state.createdAtMs > codexBindWindowMs(state.toolUseId);
+    if(state.schema===NATIVE_GOLDFISH_CONFIGURED_HOST_STATE_SCHEMA&&!isTerminal&&!isExpiredUnclaimedCodex)recheckConfiguredNativeRoute(state);
     let operation=owner.operations.get(entry.relativePath);
     const retainedOwner=byName.get(`authority-owner-${entry.sourceFact.sha256}.json`);
     if(retainedOwner&&(!exact(retainedOwner.value,['schema','pendingSha256','association','bindingSha256'])||retainedOwner.value.pendingSha256!==entry.sourceFact.sha256
@@ -543,6 +547,11 @@ export function nativeAuthorityScan(owner) {
     const terminal=byName.get(`authority-terminal-${entry.sourceFact.sha256}.json`);
     if(terminal){
       const value=terminal.value;
+      if(value.noOp===true){
+        if(!exact(value,['schema','pendingSha256','bindingSha256','recordSha256','noOp'])
+          ||value.pendingSha256!==entry.sourceFact.sha256||value.bindingSha256!==operation.bindingSha256
+          ||!SHA.test(value.recordSha256))throw nativeManagedFault('native-authority-terminal-binding');
+      }else{
       if(!exact(value,['schema','pendingSha256','bindingSha256','terminalAssociationSha256','observationSha256','recordSha256'])
         ||value.pendingSha256!==entry.sourceFact.sha256||value.bindingSha256!==operation.bindingSha256
         ||![value.terminalAssociationSha256,value.observationSha256,value.recordSha256].every(v=>SHA.test(v)))throw nativeManagedFault('native-authority-terminal-binding');
@@ -558,6 +567,7 @@ export function nativeAuthorityScan(owner) {
           parent=proof.commit;
         }
         if(parent!==receipt.value.parent)throw nativeManagedFault('native-concurrent-receipt-parent');
+      }
       }
       operation.phase='terminal-observed';
     }

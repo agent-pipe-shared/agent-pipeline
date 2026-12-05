@@ -148,6 +148,12 @@ function fromOutcome(outcome, waitedSeconds, root, record = null) {
     const note = refused ? ` The stop's Main integration step was refused (${outcome.integrationCode ?? "no code recorded"}${outcome.integrationReason ? `: ${outcome.integrationReason}` : ""}). The delivery itself is committed; do not re-dispatch it. ${release}` : "";
     return { exitCode: 0, result: { ...common, status: "committed", commit: outcome.commit, integration: outcome.integration, ...integrationDetail, ...(followUps.length > 0 ? { followUps } : {}), message: `The host commit is in and the stop has finished.${note}${followUpNote} ${CONTINUE}` } };
   }
+  if (outcome.status === "no-op-recorded") {
+    const fromStop = cleanFollowUps(outcome.followUps);
+    const followUps = fromStop.length > 0 ? fromStop : recordedFollowUps(root, outcome.dispatchId);
+    const followUpNote = followUps.length === 0 ? "" : ` The task reported ${followUps.length} follow-up${followUps.length === 1 ? "" : "s"} outside its write scope (followUps): brief ${followUps.length === 1 ? "it" : "them"} separately; nothing needs a recovery.`;
+    return { exitCode: 0, result: { ...common, status: "no-op", commit: null, integration: outcome.integration, ...(followUps.length > 0 ? { followUps } : {}), message: `The no-op return is recorded and the stop has finished cleanly.${followUpNote} ${CONTINUE}` } };
+  }
   // A continued child gets no new launch notice, and this record stays on disk: the next wait must start after it or it would answer "checkpoint" again before the real stop.
   if (outcome.status === "checkpoint-recorded") {
     const nextAfter = new Date(Date.parse(outcome.observedAt) + 1).toISOString();
@@ -237,7 +243,7 @@ export function waitForHostCommit({ root, dispatch, after, timeoutSeconds = DEFA
     const elapsed = now() - started;
     const outcome = readNativeGoldfishStopOutcome({ commonDir, dispatchId: dispatch, after });
     if (outcome !== null) {
-      const failed = !["authored-commit-recorded", "checkpoint-recorded"].includes(outcome.status);
+      const failed = !["authored-commit-recorded", "no-op-recorded", "checkpoint-recorded"].includes(outcome.status);
       return fromOutcome(outcome, Math.round(elapsed / 1_000), root, failed ? failureOf(commonDir, dispatch, after) : null);
     }
     if (elapsed >= timeoutSeconds * 1_000) {

@@ -28,7 +28,7 @@ const SEARCH_VALUE = new Set([
   "-A", "--after-context", "-B", "--before-context", "-C", "--context",
   "-t", "--type", "-T", "--type-not", "-e", "--regexp",
   "-m", "--max-count", "--max-depth", "-g", "--glob", "-f", "--file",
-  "--max-columns", "--sort", "--sortr",
+  "--max-columns", "--sort", "--sortr", "-r", "--replace",
 ]);
 // Recursive rg must use its default hidden/ignore policy. Only a basename
 // extension filter is admitted below; path globs and hidden-name selectors
@@ -434,7 +434,7 @@ function validateRg(argv, root, windows, additionalRoots = []) {
       seen.add(arg);
       if (values.has(arg)) {
         const value = args[index + 1];
-        if (typeof value !== "string" || value === "" || value.startsWith("-")) return false;
+        if (typeof value !== "string" || (value === "" ? !["-r", "--replace"].includes(arg) : value.startsWith("-"))) return false;
         if (NUMERIC_VALUE.has(arg) && !canonicalInteger(value, 500)) return false;
         // TR-B-F (T74): rg reads --max-columns 0 as "no limit", so only a positive bound (1..500) is admitted for it.
         if (arg === "--max-columns" && value === "0") return false;

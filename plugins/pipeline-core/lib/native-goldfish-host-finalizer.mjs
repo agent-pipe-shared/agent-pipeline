@@ -111,7 +111,7 @@ function subagentStopAlreadyObserved({ commonDir, state }) {
 
 /** C73 G1: whether the stop outcome of this dispatch, written at or after `sinceMs`, already records a host commit (a replayed stop is then no second delivery). Any fault reads as "no". */
 function hostCommitRecordedFor(commonDir, dispatchId, sinceMs) {
-  try { return typeof dispatchId === "string" && readNativeGoldfishStopOutcome({ commonDir, dispatchId, after: new Date(sinceMs).toISOString() })?.status === "authored-commit-recorded"; } catch { return false; }
+  try { const s = typeof dispatchId === "string" && readNativeGoldfishStopOutcome({ commonDir, dispatchId, after: new Date(sinceMs).toISOString() })?.status; return s === "authored-commit-recorded" || s === "no-op-recorded"; } catch { return false; }
 }
 
 // Claude SubagentStop completion of an explicit background dispatch (completionRoute "subagent-stop"). The stop input
@@ -357,7 +357,7 @@ function recordSubagentStopOutcome({ stop, dispatch, unresolved }, result, input
         ...(sanitizeStopFailureLock(unresolved.lock) ? { lock: sanitizeStopFailureLock(unresolved.lock) } : {}), ...(handback === null ? {} : { handback }), observedAt: new Date().toISOString() })}\n`, { mode: 0o600 });
       return;
     }
-    if (result?.status === "authored-commit-recorded") {
+    if (result?.status === "authored-commit-recorded" || result?.status === "no-op-recorded") {
       clearNativeGoldfishStopFailures({ commonDir, dispatchId: stop ? stop.state.binding.dispatchId : dispatch.dispatchId });
       return;
     }
@@ -642,18 +642,19 @@ function draftRecord({ state, observation, commitReadback, testFirstEvidence = "
   const binding = state.binding;
   const decision = validateCriticDecision(binding.criticDecision,
     { required: binding.criticDecision.schema === CRITIC_REQUIRED_SCHEMA });
+  const isNoOp = observation.final.noOp === true && commitReadback?.noOp === true;
   const pathFinding = criticDecisionPathFinding(decision, observation.final.changedPaths);
   if (pathFinding) return { ok: false, code: "NGHF-CRITIC-PATH-DISPOSITION" };
-  const report = { text: observation.final.report, changedFiles: [...observation.final.changedPaths].sort() };
+  const report = { text: observation.final.report, changedFiles: isNoOp ? [] : [...observation.final.changedPaths].sort() };
   const record = {
     schema: "pipeline.dispatch-record.v4", runner: state.runner,
     taskId: binding.dispatchId, agentType: binding.agentType,
     model: binding.model, effort: binding.effort, rulesetSha: binding.rulesetSha,
-    dispatcher: "Elephant", candidateCommit: commitReadback.commit,
-    resultSha256: observation.final.reportSha256, outcome: "completed", commits: [commitReadback.commit],
+    dispatcher: "Elephant", candidateCommit: isNoOp ? binding.candidateCommit : commitReadback.commit,
+    resultSha256: observation.final.reportSha256, outcome: isNoOp ? "read-only-completed" : "completed", commits: isNoOp ? [] : [commitReadback.commit],
     log: observedNativeHostProgress({ state, observation }).map((entry) => entry.phase === "host-return-observed"
       ? { ...entry, note: `${entry.note} ${testFirstNote(testFirstEvidence, testFirstCauses, testFirstBriefedFromBinding(binding))}${gitleaksNote(gitleaks)}${observation.resolvedModelDiffers ? ` resolvedModel: ${observation.resolvedModelDiffers} (the record names the configured ${binding.model}; the tool layer carries only the family alias).` : ""}` } : entry), report,
-    outcomeClassification: { schema: OUTCOME_CLASSIFICATION_SCHEMA, kind: "authored-commit" },
+    outcomeClassification: { schema: OUTCOME_CLASSIFICATION_SCHEMA, kind: isNoOp ? "read-only" : "authored-commit" },
     ...(decision.schema === CRITIC_REQUIRED_SCHEMA ? { criticRequired: decision } : { criticSkip: decision }),
   };
   try { validateDispatchRecord(record); }
@@ -804,6 +805,7 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
       if(nativeAuthority)admission=assessSourceOwnedNativeHostCommit({baseline:state.baseline,final:observation.final,allowedPaths:state.binding.allowedPaths,evidencePaths:declaredRedEvidencePaths(state.binding),authority:nativeAuthority});
       else if(attempt>1)admission=(dependencies.assess??assessAgyHostCommit)({baseline:state.baseline,final:observation.final,allowedPaths:state.binding.allowedPaths,evidencePaths:declaredRedEvidencePaths(state.binding)});
       if(!admission?.ok)return admission;
+      if (admission.noOp === true) return { ok: true, code: "AGY-HOST-COMMIT-NO-OP", noOp: true, commit: null };
       // C18-1C: after a tolerated sibling commit the commit is made on the HEAD the admission was made against; the recorded pending
       // state is not rewritten, only the baseline handed to this one commit call carries that HEAD as its parent.
       const commitBaseline = admission.headMoved ? { ...state.baseline, candidateCommit: admission.candidateCommit } : state.baseline;
@@ -838,8 +840,23 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
   if (!committed?.ok) return { ...withDetail(fail(neutralHostCommitFailure(committed ?? {}).code ?? "NGHF-COMMIT-FAILED"), neutralHostCommitFailure(committed ?? {}).detail), ...(committed?.timeLimit ? { stage: "host-commit", causeReason: "host-commit-time-limit" } : {}), ...(committed?.drift ? { drift: committed.drift } : {}), commit: committed?.commit ?? null };
 
   let postCommitStage = "attempt-admission";
-  let attempt, releaseMarker = null;
+  let attempt = null, releaseMarker = null;
   try {
+    if (committed.noOp === true) {
+      postCommitStage = "record-draft";
+      const { status: testFirstEvidence, causes: testFirstCauses } = testFirstEvidenceDetail(physical, observation.final.testFirst);
+      const drafted = (dependencies.draftRecord ?? draftRecord)({ state, observation, commitReadback: committed, testFirstEvidence, testFirstCauses, gitleaks: null });
+      if (!drafted.ok) return { ...fail(drafted.code), commit: null };
+      postCommitStage = "v4-publication";
+      const published = (dependencies.writeRecord ?? writeHostObservedNativeGoldfishDispatchRecord)({
+        repoRoot: physical, target: `evidence/dispatch-record-${state.binding.dispatchId}.json`, record: drafted.record,
+      });
+      postCommitStage = "authority-terminal-release";
+      const delivery = publishNativeAuthorityTerminal({ physical, commonDir, pending, state, stored: null, published, terminalAssociation: null, record: drafted.record, noOp: true, lockWait: postCommitLockWait() });
+      const deliveryResult = state.delivery ? { ...delivery, pendingSha256: pending.sha256, ...(typeof state.delivery.sliceId === "string" ? { sliceId: state.delivery.sliceId } : {}) } : null;
+      const followUps = followUpNotes(observation.final);
+      return { attempt: null, terminalAssociation: null, testFirstEvidence, testFirstBriefed: testFirstBriefedFromBinding(state.binding), gitleaks: null, ...(followUps.length > 0 ? { followUps } : {}), ...(deliveryResult ? { delivery: deliveryResult } : {}), status: "no-op-recorded", code: "NGHF-NOOP-RECORDED", noOp: true, commit: null, record: { target: published.target, sha256: published.sha256, authorship: "host-observed-local" } };
+    }
     attempt = bindNativeGoldfishDispatchAttempt({ repoRoot: physical, runner, input: attemptInput,
       expectedPendingSha256: observedAttempt.pendingSha256 });
     postCommitStage = "record-draft";
@@ -929,10 +946,10 @@ function nativeTerminalPublicRead(root,ref){
     return parseStrictJson(bytes);
   }finally{closeSync(fd);}
 }
-function publishNativeAuthorityTerminal({physical,commonDir,pending,state,stored,published,terminalAssociation,record,lockWait=null}){
+function publishNativeAuthorityTerminal({physical,commonDir,pending,state,stored,published,terminalAssociation,record,noOp=false,lockWait=null}){
   const repository=inspectSignedDescriptorCustodyRepository(physical);
   if(repository.commonDir!==commonDir)throw nativeManagedFault('native-terminal-repository');
-  const terminalHandle=Object.freeze({});nativeAuthorityTerminals.set(terminalHandle,{repository,pendingSha256:pending.sha256,state,stored,published,terminalAssociation,record});
+  const terminalHandle=Object.freeze({});nativeAuthorityTerminals.set(terminalHandle,{repository,pendingSha256:pending.sha256,state,stored,published,terminalAssociation,record,noOp:noOp===true});
   // w237: no inspection here. completeNativeGoldfishAuthority makes the identical first call on the same handle with nothing written in between.
   return completeNativeGoldfishAuthority({repository,terminalHandle,lockWait});
 }
@@ -940,8 +957,16 @@ export function inspectNativeGoldfishAuthorityTerminal({repository,terminalHandl
   const entry=nativeAuthorityTerminals.get(terminalHandle);
   if(!entry||entry.repository.primaryRoot!==repository.primaryRoot||entry.repository.commonDir!==repository.commonDir)throw nativeManagedFault('native-terminal-unowned');
   nativeManagedRepository(repository);
-  const record=nativeTerminalPublicRead(repository.primaryRoot,entry.published),association=nativeTerminalPublicRead(repository.primaryRoot,entry.terminalAssociation);
+  const record=nativeTerminalPublicRead(repository.primaryRoot,entry.published);
   validateDispatchRecord(record);
+  if(entry.noOp===true){
+    if(record.taskId!==entry.state.binding.dispatchId||record.outcome!=='read-only-completed'||record.outcomeClassification?.kind!=='read-only'||record.commits.length!==0||(record.report?.changedFiles?.length??-1)!==0)throw nativeManagedFault('native-terminal-linkage');
+    let currentPendingSha256=null;
+    try{const internals=nativeGoldfishHostStateInternals;currentPendingSha256=internals.readPrivate(repository.commonDir,internals.key('pending',entry.state.runner,`${entry.state.sessionId}\0${entry.state.toolUseId}`)).sha256;}catch{currentPendingSha256=null;}
+    if(currentPendingSha256!==entry.pendingSha256)throw nativeManagedFault('native-terminal-pending-cas');
+    return Object.freeze({pendingSha256:entry.pendingSha256,noOp:true,recordSha256:entry.published.sha256,commit:null});
+  }
+  const association=nativeTerminalPublicRead(repository.primaryRoot,entry.terminalAssociation);
   if(nativeManagedDigest(nativeAuthoredRecordBytes(record))!==entry.published.sha256||record.taskId!==entry.state.binding.dispatchId
     ||record.outcome!=='completed'||record.outcomeClassification?.kind!=='authored-commit'
     ||association.schema!=='pipeline.dispatch-attempt-terminal.v1'||association.taskId!==record.taskId

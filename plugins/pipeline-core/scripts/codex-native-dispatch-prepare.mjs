@@ -54,6 +54,31 @@ const clean = (text, max) => String(text).replace(/[\u0000-\u001f\u007f]+/gu, " 
 // The one digest definition of the briefing text (guard-dispatch briefingSha256): CRLF normalised to LF, nothing else.
 const briefingDigest = (text) => createHash("sha256").update(text.replace(/\r\n/gu, "\n"), "utf8").digest("hex");
 const rejected = (code, reason, repair) => ({ schema: CODEX_PREPARE_SCHEMA, status: "rejected", code, reason, ...(repair ? { repair } : {}), modelCalls: 0 });
+
+/** Pre-lock startup diagnostic for sandbox subprocess refusals (EPERM) and unborn HEAD repositories. */
+export function diagnoseCodexStartupFailure({ root, error = null } = {}) {
+  if (error?.code === "EPERM" || error?.code === "EACCES") {
+    return rejected("CODEX-PREPARE-SANDBOX-EPERM",
+      `sandbox refused subprocess execution (${error.code}) while preparing Codex dispatch`,
+      "run outside the restrictive sandbox or inspect sandbox capability with node <plugin-root>/scripts/codex-sandbox-preflight.mjs");
+  }
+  if (typeof root === "string" && root !== "") {
+    const head = spawnSync("git", ["-C", root, "rev-parse", "--verify", "HEAD^{commit}"], {
+      encoding: "utf8", shell: false, timeout: 10_000, stdio: ["ignore", "pipe", "pipe"],
+    });
+    if (head.error?.code === "EPERM" || head.error?.code === "EACCES") {
+      return rejected("CODEX-PREPARE-SANDBOX-EPERM",
+        `sandbox refused git HEAD check (${head.error.code}) while preparing Codex dispatch`,
+        "run outside the restrictive sandbox or inspect sandbox capability with node <plugin-root>/scripts/codex-sandbox-preflight.mjs");
+    }
+    if (head.status !== 0) {
+      return rejected("CODEX-PREPARE-UNBORN-HEAD",
+        "repository has no commits yet (unborn HEAD); role and baseline resolution require an initial commit before dispatching",
+        "create an initial commit on a branch (e.g. git commit -m 'init') and run prepare again");
+    }
+  }
+  return null;
+}
 // C66 WP-6 (S3): the spawn message may be a verified pointer to the prepared briefing file instead of the retyped briefing. No host probe of Codex start
 // context has run (not probed), so the route is OFF unless this exact value is set; any other value keeps the full text. The stop hook re-checks the digest.
 export const CODEX_BRIEFING_BY_REFERENCE_ENV = "PIPELINE_CODEX_BRIEFING_BY_REFERENCE";
@@ -94,7 +119,7 @@ function readBriefing(root, relativePath) {
  * Returns a closed result object: status "prepared" (use result.spawn_agent), "not-applicable" (an ungoverned repository: nothing to
  * prepare) or "rejected" (the guard's or this command's code, reason and repair; no state was left).
  */
-export function prepareCodexNativeDispatch({ root, briefing, env = process.env, spawn = spawnSync } = {}) {
+export function prepareCodexNativeDispatch({ root, briefing, claim = false, env = process.env, spawn = spawnSync } = {}) {
   let physicalRoot;
   try { physicalRoot = realpathSync(resolve(root)); } catch { return rejected("CODEX-PREPARE-ROOT", "--root is not a readable directory", "pass the repository root"); }
   const read = readBriefing(physicalRoot, briefing);
@@ -113,6 +138,8 @@ export function prepareCodexNativeDispatch({ root, briefing, env = process.env, 
     return rejected("CODEX-PREPARE-SESSION-UNAVAILABLE", `the Codex session id is unavailable (${identity.code})`,
       "run this command from the Codex session's own shell (it exposes CODEX_THREAD_ID); the pending state is bound to that session, and a shell outside it cannot prepare a dispatch for it");
   }
+  const startupDiag = diagnoseCodexStartupFailure({ root: physicalRoot });
+  if (startupDiag) return startupDiag;
   const commonDir = resolveGitCommonDir(physicalRoot);
   const dispatchId = parsed.ok ? parsed.binding.dispatchId : null;
   // C66 WP-6 (S2 change A, greenfield F4): the launch handshake is serial. A started child is matched to its prepared state by session, agent type, model and
@@ -143,6 +170,9 @@ export function prepareCodexNativeDispatch({ root, briefing, env = process.env, 
   const ran = spawn(process.execPath, [GUARD], { cwd: physicalRoot, input: JSON.stringify(hookInput), encoding: "utf8", timeout: GUARD_TIMEOUT_MS,
     maxBuffer: 8 * 1024 * 1024, env: { ...env, CLAUDE_PROJECT_DIR: physicalRoot } });
   const stderr = String(ran.stderr ?? "");
+  if (ran.error?.code === "EPERM" || ran.error?.code === "EACCES") {
+    return diagnoseCodexStartupFailure({ error: ran.error });
+  }
   if (ran.error || ran.status === null || (ran.status !== 0 && ran.status !== 1 && ran.status !== 2)) {
     return rejected("CODEX-PREPARE-GUARD-FAILED", `the dispatch admission did not complete (${clean(ran.error?.code ?? ran.error?.name ?? ran.signal ?? `exit ${ran.status}`, 60)})`,
       "run the same command again; if it repeats, inspect the session authority with node <plugin-root>/scripts/session-authority-repair.mjs inspect --root <repository-root>");
@@ -182,7 +212,7 @@ export function prepareCodexNativeDispatch({ root, briefing, env = process.env, 
   // C75 M1 (T-C9 follow-up): the same wait as a command action, so the recorded onboarding consent (step dispatch-prepare) covers it at the output edge below and prints its
   // escalation justification; the plain string above stays for every reader of it. Without a recorded yes the answer is returned unchanged.
   const waitAction = waitCommand === null ? null : { kind: "command", executable: "node", argv: [WAIT_SCRIPT, "--root", physicalRoot, "--dispatch", dispatchId, "--after", waitAfter], mutation: false, requiresConfirmation: true };
-  const prepared = { schema: CODEX_PREPARE_SCHEMA, status: "prepared", dispatchId, preparedToken, bindWindowSeconds, briefingDelivery, ...(spawnCall === null ? {} : { spawnCall }), ...(waitCommand === null ? {} : { hostCommitWaitCommand: waitCommand, hostCommitWaitAction: waitAction }),...(briefingDelivery === "full-text" && !byReference ? { briefingDeliveryNote: FULL_TEXT_NOTE } : {}), briefingSha256,
+  const prepared = { schema: CODEX_PREPARE_SCHEMA, status: "prepared", dispatchId, preparedToken, bindWindowSeconds, briefingDelivery, ...(claim === true ? { claimMode: "coupled" } : {}), ...(spawnCall === null ? {} : { spawnCall }), ...(waitCommand === null ? {} : { hostCommitWaitCommand: waitCommand, hostCommitWaitAction: waitAction }),...(briefingDelivery === "full-text" && !byReference ? { briefingDeliveryNote: FULL_TEXT_NOTE } : {}), briefingSha256,
     // C66 TA1 (T8): like the Critic path, the child starts from its briefing alone and never inherits the parent's history.
     spawn_agent: { agent_type: agentType, message: pointer ? pointerMessage : text, fork_turns: "none" },
     waitContract: { minTimeoutMs: 240_000, maxIdleProbesWhileWorkerRunning: 2 },
@@ -193,11 +223,12 @@ export function prepareCodexNativeDispatch({ root, briefing, env = process.env, 
 }
 
 function argvRequest(argv) {
-  if (argv.length !== 5 || argv[0] !== "prepare" || argv[1] !== "--root" || argv[3] !== "--briefing") return null;
-  return { root: argv[2], briefing: argv[4] };
+  if ((argv.length !== 5 && !(argv.length === 6 && argv[5] === "--claim"))
+    || argv[0] !== "prepare" || argv[1] !== "--root" || argv[3] !== "--briefing") return null;
+  return { root: argv[2], briefing: argv[4], claim: argv.length === 6 };
 }
 
-const CODEX_PREPARE_HELP = `Usage: codex-native-dispatch-prepare.mjs prepare --root <repository-root> --briefing scratch/<briefing>.md
+const CODEX_PREPARE_HELP = `Usage: codex-native-dispatch-prepare.mjs prepare --root <repository-root> --briefing scratch/<briefing>.md [--claim]
        codex-native-dispatch-prepare.mjs --help | -h
 
 Admits a generated Goldfish briefing on Codex through guard-dispatch.mjs, writes its pending SubagentStart state,

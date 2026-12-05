@@ -253,3 +253,19 @@ test("C31-B1 rendered: a read-scope refusal first never hides the first full lis
   const again = evaluateLifecycleReadyGuard(claude(READ_SCOPE, "rendered-2"), deps);
   assert.equal(again.stderr, scope.stderr);
 }));
+
+test("C77 Hidden #2: rg admits read-only -r and --replace formatting flags (including empty replacement) while outside-root targets remain refused", () => withFixture(({ root, deps }) => {
+  mkdirSync(join(root, "src"), { recursive: true });
+  writeFileSync(join(root, "src", "a.mjs"), "export function demo() {}\n");
+  for (const [label, command] of [
+    ["short-r", "rg -n -r '$1' 'function (\\w+)' src/a.mjs"],
+    ["long-replace", "rg --replace '$1' 'function (\\w+)' src/a.mjs | head -5"],
+    ["empty-replace", 'rg --replace "" "export " src/a.mjs'],
+  ]) {
+    const res = evaluateLifecycleReadyGuard(claude(command, `rg-replace-${label}`), deps);
+    assert.equal(res.exitCode, 0, `${label}: ${res.stderr}`);
+  }
+  const outside = evaluateLifecycleReadyGuard(claude("rg --replace '$1' '(\\w+)' ~/.ssh/id_rsa", "rg-replace-outside"), deps);
+  assert.equal(outside.exitCode, 2);
+  assert.match(outside.stderr, /GUARD-READ-SCOPE-OUTSIDE-ROOT/u);
+}));

@@ -25,6 +25,8 @@ import { createControlledMethodRuntimeFixture } from "./session-requester-bridge
 import { NATIVE_GOLDFISH_HOST_DIRECTIVE } from "./native-goldfish-host-return.mjs";
 import { prepareNativeGoldfishHostState } from "./native-goldfish-host-state.mjs";
 import { nativeContractFixtureParent, prepareApprovedItemCourseFixture } from "./test-item-approved-course-fixture.mjs";
+import { evaluateWindowsPrivateState, evaluateWindowsPrivateFileUnderRoot } from "./windows-private-state.mjs";
+import { planSettledPending } from "./settled-pending-plan.mjs";
 
 const { initializeSessionAuthorityRegistry, withSessionAuthorityBoundary } = registry;
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -306,3 +308,33 @@ test("C67-TN2-2 the read-only inspect reads past a dead owner's lock and writes 
   assert.deepEqual(listing(), before, "the read took no lock and wrote nothing: the directory listing is equal before and after");
   assert.equal(existsSync(lock), true, "the dead owner's lock is left for heal");
 }));
+
+test("ADR-0128 D1: Windows private-state owner admits elevated BUILTIN\\Administrators only when isElevated and ownerIsElevatedAdminBuiltin are true; ACEs stay strict", () => {
+  const base = { currentOwner: "HOST\\Tester", owner: "VORDEFINIERT\\Administratoren", reparsePoint: false, principals: ["host\\tester"], inheritedFlags: [false] };
+  assert.equal(evaluateWindowsPrivateState(base).status, "insecure", "absent elevation flags fail closed");
+  assert.equal(evaluateWindowsPrivateState({ ...base, isElevated: false, ownerIsElevatedAdminBuiltin: true }).status, "insecure");
+  assert.equal(evaluateWindowsPrivateState({ ...base, isElevated: true, ownerIsElevatedAdminBuiltin: false }).status, "insecure");
+  assert.equal(evaluateWindowsPrivateState({ ...base, isElevated: true, ownerIsElevatedAdminBuiltin: true }).status, "secure");
+  assert.equal(evaluateWindowsPrivateState({ ...base, principals: ["host\\tester", "BUILTIN\\Administrators"], isElevated: true, ownerIsElevatedAdminBuiltin: true }).status, "insecure");
+  const rootVerdict = { status: "secure", rootPath: "C:\\repo\\.git\\agent-pipeline" };
+  assert.equal(evaluateWindowsPrivateFileUnderRoot(base, rootVerdict).status, "insecure");
+  assert.equal(evaluateWindowsPrivateFileUnderRoot({ ...base, isElevated: true, ownerIsElevatedAdminBuiltin: true }, rootVerdict).status, "secure");
+});
+
+test("GF16-5: planSettledPending includes matching Codex agent-* associations with pending-codex-* so retiring leaves no native-authority-agent-unresolved", () => {
+  const dir = mkdtempSync(join(nativeContractFixtureParent(), "gf16-5-settled-agent-"));
+  try {
+    const pendingName = `pending-codex-${"a".repeat(64)}.json`;
+    const pendingBytes = JSON.stringify({ schema: "pipeline.native-goldfish-host-state.v1" });
+    const pendingSha256 = createHash("sha256").update(pendingBytes).digest("hex");
+    const agentName = `agent-codex-${"b".repeat(64)}.json`;
+    const terminalName = `authority-terminal-${pendingSha256}.json`;
+    writeFileSync(join(dir, pendingName), pendingBytes);
+    writeFileSync(join(dir, terminalName), JSON.stringify({ pendingSha256 }));
+    writeFileSync(join(dir, agentName), JSON.stringify({ schema: "pipeline.native-goldfish-host-agent-binding.v1", pendingFile: pendingName, pendingSha256 }));
+    const planned = planSettledPending({ pendingDir: dir, reservations: [{ pending: pendingName, status: "ok", settled: "integrated", dispatchId: "D-1", sliceId: "S-1" }] });
+    assert.equal(planned.kept.length, 0);
+    assert.equal(planned.retire.length, 1);
+    assert.deepEqual(planned.retire[0].siblings, [agentName, terminalName].sort());
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

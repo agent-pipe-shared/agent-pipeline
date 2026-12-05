@@ -16,6 +16,14 @@ const SETTLED_STATES = new Set(["integrated", "integrated-by-commit", "cancelled
 // any authority record whose pendingSha256 has no pending file (native-authority-orphan-prefix), so all of them travel together.
 // 2026-10-30: heal moved only the terminal and integration records and so left orphans that locked every dispatch.
 const authoritySiblingOf = (name, pendingSha256) => new RegExp(`^authority-[a-z][a-z-]*-${pendingSha256}(?:-\\d+)?\\.json$`, "u").test(name);
+const agentSiblingOf = (pendingDir, entry, pendingSha256, pendingName) => {
+  if (!entry.startsWith("agent-") || !entry.endsWith(".json")) return false;
+  try {
+    if (lstatSync(join(pendingDir, entry)).isSymbolicLink()) return false;
+    const assoc = JSON.parse(readFileSync(join(pendingDir, entry), "utf8"));
+    return assoc?.pendingSha256 === pendingSha256 || assoc?.pendingFile === pendingName;
+  } catch { return false; }
+};
 
 /**
  * W7: which pending states of the reservation rows of `session-authority-repair inspect` may leave the authority namespace (read-only).
@@ -41,7 +49,7 @@ export function planSettledPending({ pendingDir, reservations }) {
       const pendingSha256 = createHash("sha256").update(readFileSync(path)).digest("hex");
       const siblings = [];
       let blocked = null;
-      for (const sibling of names.filter((entry) => authoritySiblingOf(entry, pendingSha256)).sort()) {
+      for (const sibling of names.filter((entry) => authoritySiblingOf(entry, pendingSha256) || agentSiblingOf(pendingDir, entry, pendingSha256, name)).sort()) {
         if (lstatSync(join(pendingDir, sibling)).isSymbolicLink()) blocked = `${sibling} is a symlink`; else siblings.push(sibling);
       }
       if (blocked !== null) { kept.push({ name, reason: blocked }); continue; }

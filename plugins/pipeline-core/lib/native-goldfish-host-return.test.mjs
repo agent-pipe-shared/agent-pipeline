@@ -401,6 +401,25 @@ const cases = [
     assert.match(text, /"greenCommands":\["<check one>","<check two>"\]/u);
     assert.match(text, /never both/u);
   }],
+  ["NGHR21 GF16-4: typed noOp true allows succeeded return with changedPaths [] while bare changedPaths [] stays refused", () => {
+    const noOpValid = validateNativeGoldfishFinal(JSON.stringify({ ...final, changedPaths: [], noOp: true }), { binding });
+    assert.equal(noOpValid.ok, true, JSON.stringify(noOpValid));
+    assert.equal(noOpValid.final.noOp, true);
+    assert.deepEqual(noOpValid.final.changedPaths, []);
+    const bareEmpty = validateNativeGoldfishFinal(JSON.stringify({ ...final, changedPaths: [] }), { binding });
+    assert.equal(bareEmpty.ok, false);
+    assert.equal(bareEmpty.detail?.condition, "changed-paths-empty");
+    for (const [patch, condition] of [
+      [{ changedPaths: [], noOp: "yes" }, "no-op-type"],
+      [{ changedPaths: [], noOp: false }, "no-op-false"],
+      [{ outcome: "checkpoint", changedPaths: [], noOp: true }, "no-op-not-on-success"],
+      [{ changedPaths: ["src/change.mjs"], noOp: true }, "no-op-with-changed-paths"],
+    ]) {
+      const bad = validateNativeGoldfishFinal(JSON.stringify({ ...final, ...patch }), { binding, allowCheckpoint: true });
+      assert.equal(bad.code, "NGHR-FINAL-SHAPE", JSON.stringify(bad));
+      assert.equal(bad.detail?.condition, condition, JSON.stringify(bad));
+    }
+  }],
 ];
 
 const temp = mkdtempSync(join(tmpdir(), "native-goldfish-host-return-"));

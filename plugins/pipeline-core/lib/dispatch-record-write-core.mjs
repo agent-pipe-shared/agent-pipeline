@@ -295,8 +295,14 @@ function publishDispatchRecord(root, targetPath, inputRecord, dependencies,
   const nativeGoldfishAuthored = record.schema === "pipeline.dispatch-record.v4"
     && ["claude", "codex"].includes(record.runner)
     && record.outcomeClassification.kind === "authored-commit";
+  const nativeGoldfishNoOp = record.schema === "pipeline.dispatch-record.v4"
+    && ["claude", "codex"].includes(record.runner)
+    && record.outcome === "read-only-completed"
+    && record.outcomeClassification.kind === "read-only"
+    && record.commits.length === 0
+    && (record.report?.changedFiles?.length ?? -1) === 0;
   if (hostObservedAgy && !agyAuthored) fail("record-host-observation", "host-observed route requires authored Agy v4");
-  if (hostObservedNativeGoldfish && !nativeGoldfishAuthored) fail("record-host-observation", "native host-observed route requires authored Claude/Codex v4");
+  if (hostObservedNativeGoldfish && !nativeGoldfishAuthored && !nativeGoldfishNoOp) fail("record-host-observation", "native host-observed route requires authored or no-op Claude/Codex v4");
   if (nativeGoldfishAuthored && !hostObservedNativeGoldfish) {
     fail("record-host-observation", "authored Claude/Codex v4 must use the native host-observed writer");
   }

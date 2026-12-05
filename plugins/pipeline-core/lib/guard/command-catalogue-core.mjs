@@ -465,7 +465,8 @@ export function sanctionedAntigravityNativeDispatchPrepareArgs(args, root) {
 const CODEX_DISPATCH_BRIEFING = /^scratch\/[A-Za-z0-9][A-Za-z0-9._/-]{0,200}\.md$/u;
 
 export function sanctionedCodexNativeDispatchPrepareArgs(args, root) {
-  return args.length === 5 && args[0] === "prepare" && args[1] === "--root" && args[2] === root
+  return (args.length === 5 || (args.length === 6 && args[5] === "--claim"))
+    && args[0] === "prepare" && args[1] === "--root" && args[2] === root
     && args[3] === "--briefing" && CODEX_DISPATCH_BRIEFING.test(args[4])
     && !args[4].split("/").some((part) => part === "." || part === "..");
 }

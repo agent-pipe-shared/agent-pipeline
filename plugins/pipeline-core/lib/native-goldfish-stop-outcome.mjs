@@ -22,7 +22,7 @@ function replayOfCommittedStop(path, result) {
   if (!REPLAY_CODES.has(result?.code) || typeof result?.commit === "string") return false;
   try {
     const earlier = JSON.parse(readFileSync(path, "utf8"));
-    return earlier?.schema === SCHEMA && typeof earlier.commit === "string" && earlier.code === "NGHF-AUTHORED-RECORD-VERIFIED";
+    return earlier?.schema === SCHEMA && (earlier.code === "NGHF-NOOP-RECORDED" || (typeof earlier.commit === "string" && earlier.code === "NGHF-AUTHORED-RECORD-VERIFIED"));
   } catch { return false; }
 }
 
@@ -53,7 +53,7 @@ export function writeNativeGoldfishStopOutcome({ commonDir, dispatchId, result, 
     const path = pathOf(commonDir, dispatchId), temporary = `${path}.tmp`;
     if (replayOfCommittedStop(path, result)) return true;
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    const followUps = result?.status === "authored-commit-recorded" ? cleanFollowUps(result.followUps) : [];
+    const followUps = ["authored-commit-recorded", "no-op-recorded"].includes(result?.status) ? cleanFollowUps(result.followUps) : [];
     const kept = result?.status === "checkpoint-recorded" ? [handback].flat().find((text) => contractNaming(dispatchId, text)) : undefined;
     writeFileSync(temporary, `${JSON.stringify({ schema: SCHEMA, dispatchId, status: result?.status ?? null, code: result?.code ?? null, commit: typeof result?.commit === "string" ? result.commit : null,
       ...(followUps.length > 0 ? { followUps } : {}),
