@@ -1,0 +1,274 @@
+diff --git a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+index a1dc8a225..a8097d39f 100644
+--- a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
++++ b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+@@ -696,6 +696,7 @@ export function admittedShellShapesBlock() {
+   return [
+     "**Admitted shell shapes (read from the guard's own grammar; the text its refusals print):**",
+     GRAMMAR_DENIAL_REMEDY_SHORT[2],
++    "Windows/POSIX shell rule: run one simple command per tool call (no ';', '&&', '|', or 'node -e'); run tests directly with 'node --test <file>' and edit files only with native write/edit tools.",
+     `Inline \`node -e\`/\`-p\` refused: Write \`scratch/<name>.mjs\`, run \`node scratch/<name>.mjs\` as its own tool call. \`${READ_COMMAND_UNSUPPORTED_CODE}\`/\`${READ_SCOPE_DENIAL_CODE}\`/\`${READ_TARGET_CODE}\`/${Object.keys(GRAMMAR_DENIAL_GUIDANCE).join("/")}: \`agent-obligations.md\` §1.`,
+   ].join("\n");
+ }
+diff --git a/plugins/pipeline-core/lib/guard/command-catalogue-core.mjs b/plugins/pipeline-core/lib/guard/command-catalogue-core.mjs
+index 84c52d69b..25ffa9e49 100644
+--- a/plugins/pipeline-core/lib/guard/command-catalogue-core.mjs
++++ b/plugins/pipeline-core/lib/guard/command-catalogue-core.mjs
+@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
+ import { lstatSync, readFileSync, realpathSync } from "node:fs";
+ import { dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
+ import { readState as readDesignCourseState } from "../pipeline-state-core.mjs";
++import { isCredentialReadTarget, isHostCredentialLocation, PASSIVE_READ_CREDENTIAL_ROOTS } from "../passive-read-policy.mjs";
+ import { ARCHITECTURE_MEASURE_SCRIPT, ARCHITECTURE_FITNESS_SCRIPT, VALID_RUNNERS } from "./constants.mjs";
+ import { exactRoot, matchFlagSpec } from "./shell-grammar.mjs";
+ 
+@@ -681,6 +682,26 @@ export function sanctionedAuditBundleRunStoreArgs(args, root) {
+ 
+ const SAFE_LEDGER_LABEL = /^[A-Za-z0-9][A-Za-z0-9 ._:/-]{0,127}$/u;
+ const SAFE_LEDGER_MODEL = /^[A-Za-z0-9._-]{1,80}$/u;
++const AGY_BRAIN_TRANSCRIPT = /^((?:\/|[A-Za-z]:\/).+?)\/\.gemini\/(antigravity[A-Za-z0-9._-]*)\/brain\/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\/\.system_generated\/logs\/transcript\.jsonl$/u;
++function safeAntigravityBrainTranscriptPath(value, root) {
++  if (typeof value !== "string" || value.length === 0 || value.length > 400 || value.startsWith("-") || /[\u0000-\u001f\u007f]/u.test(value)) return false;
++  const normalized = value.replace(/\\/gu, "/");
++  const parts = normalized.split("/");
++  if (parts.some((part, index) => part === "." || part === ".." || (part === "" && index > 0))) return false;
++  const match = AGY_BRAIN_TRANSCRIPT.exec(normalized);
++  if (match === null) return false;
++  const lower = normalized.toLowerCase();
++  if (PASSIVE_READ_CREDENTIAL_ROOTS.posixAbsolutePaths.some((entry) => lower === entry.toLowerCase() || lower.startsWith(`${entry.toLowerCase()}/`))) return false;
++  if (PASSIVE_READ_CREDENTIAL_ROOTS.systemPseudoRoots.some((entry) => lower === entry.toLowerCase() || lower.startsWith(`${entry.toLowerCase()}/`))) return false;
++  if (isHostCredentialLocation(normalized)) return false;
++  const lowerHome = `${match[1].toLowerCase()}/`;
++  if (PASSIVE_READ_CREDENTIAL_ROOTS.homeRelativePaths.some((entry) => lowerHome.includes(`/${entry.toLowerCase()}/`))) return false;
++  if (/^[a-z]:\//u.test(lowerHome) && PASSIVE_READ_CREDENTIAL_ROOTS.windowsProfileRelativePaths.some((entry) => lowerHome.includes(`/${entry.toLowerCase()}/`))) return false;
++  if (isAbsolute(value)) {
++    try { if (isCredentialReadTarget(value, { rootDir: root })) return false; } catch { return false; }
++  }
++  return true;
++}
+ function safeContainedLedgerPath(value, root) {
+   if (typeof value !== "string" || value.length === 0 || value.length > 400 || value.startsWith("-") || /[\u0000-\u001f\u007f\\]/u.test(value)) return false;
+   const parts = value.split("/");
+@@ -691,7 +712,7 @@ function safeContainedLedgerPath(value, root) {
+   return normRoot.length > 0 && value.startsWith(`${normRoot}/`) && value.length > normRoot.length + 1;
+ }
+ 
+-/** `usage-ledger.mjs` read-only modes: `--run --root <root> [--runner ...] [--json]`, `--timeline <contained-file> [--json]`, and `--row [label] --codex-rollout|--antigravity-transcript <contained-file> [--model <name>]`. */
++/** `usage-ledger.mjs` read-only modes: `--run --root <root> [--runner ...] [--json]`, `--timeline <contained-or-brain-file> [--json]`, and `--row [label] --codex-rollout|--antigravity-transcript <contained-or-brain-file> [--model <name>]`. */
+ export function sanctionedUsageLedgerRunArgs(args, root) {
+   const runFlags = readFlagsStrict(args, 0, { valued: ["--root", "--runner"], switches: ["--run", "--json"] });
+   if (runFlags !== null && runFlags.switches.has("--run")) {
+@@ -699,7 +720,8 @@ export function sanctionedUsageLedgerRunArgs(args, root) {
+   }
+   const timelineFlags = readFlagsStrict(args, 0, { valued: ["--timeline"], switches: ["--json"] });
+   if (timelineFlags !== null && timelineFlags.values.has("--timeline")) {
+-    return safeContainedLedgerPath(timelineFlags.values.get("--timeline"), root);
++    const file = timelineFlags.values.get("--timeline");
++    return safeContainedLedgerPath(file, root) || safeAntigravityBrainTranscriptPath(file, root);
+   }
+   let rowSeen = false, transcriptFlag = null, transcriptFile = null, modelSeen = false;
+   for (let index = 0; index < args.length; index += 1) {
+@@ -713,8 +735,10 @@ export function sanctionedUsageLedgerRunArgs(args, root) {
+         index += 1;
+       }
+     } else if (token === "--codex-rollout" || token === "--antigravity-transcript") {
+-      if (transcriptFlag !== null || !safeContainedLedgerPath(args[index + 1], root)) return false;
+-      transcriptFlag = token; transcriptFile = args[index + 1]; index += 1;
++      const file = args[index + 1];
++      const allowed = safeContainedLedgerPath(file, root) || (token === "--antigravity-transcript" && safeAntigravityBrainTranscriptPath(file, root));
++      if (transcriptFlag !== null || !allowed) return false;
++      transcriptFlag = token; transcriptFile = file; index += 1;
+     } else if (token === "--model") {
+       const value = args[index + 1];
+       if (modelSeen || typeof value !== "string" || value.startsWith("-") || !SAFE_LEDGER_MODEL.test(value)) return false;
+diff --git a/plugins/pipeline-core/lib/guard/devplan-shell-sanctioned-recovery.test.mjs b/plugins/pipeline-core/lib/guard/devplan-shell-sanctioned-recovery.test.mjs
+index b7361542a..ce611c24b 100644
+--- a/plugins/pipeline-core/lib/guard/devplan-shell-sanctioned-recovery.test.mjs
++++ b/plugins/pipeline-core/lib/guard/devplan-shell-sanctioned-recovery.test.mjs
+@@ -410,4 +410,46 @@ check('GF17-4b: read-only usage-ledger --timeline and --row transcript analysis
+   }
+ });
+ 
++// AGY17-8 (AC-264): Antigravity brain transcript paths admitted for read-only --timeline and --row --antigravity-transcript.
++check('AGY17-8: read-only usage-ledger --timeline and --row --antigravity-transcript admit exact Antigravity brain paths and refuse traversal, control chars, and credential roots', async () => {
++  const { sanctionedUsageLedgerRunArgs } = await import(new URL('./command-catalogue-core.mjs', import.meta.url));
++  const convId = '11111111-1111-4111-8111-111111111111';
++  const posixCli = `/home/alice/.gemini/antigravity-cli/brain/${convId}/.system_generated/logs/transcript.jsonl`;
++  const macBrain = `/Users/alice/.gemini/antigravity/brain/${convId}/.system_generated/logs/transcript.jsonl`;
++  const winSlash = `C:/Users/alice/.gemini/antigravity-cli/brain/${convId}/.system_generated/logs/transcript.jsonl`;
++  const winBackslash = `C:\\Users\\alice\\.gemini\\antigravity\\brain\\${convId}\\.system_generated\\logs\\transcript.jsonl`;
++
++  for (const command of [
++    `node ${usageLedgerScript} --timeline ${posixCli}`,
++    `node ${usageLedgerScript} --timeline ${macBrain} --json`,
++    `node ${usageLedgerScript} --timeline ${winSlash} --json`,
++    `node ${usageLedgerScript} --timeline '${winBackslash}'`,
++    `node ${usageLedgerScript} --row C78 --antigravity-transcript ${posixCli}`,
++    `node ${usageLedgerScript} --row "C78 W3" --antigravity-transcript ${winSlash} --model gemini-4-neon-high`,
++    `node ${usageLedgerScript} --row --antigravity-transcript '${winBackslash}'`,
++  ]) {
++    assert.equal(isSanctionedLifecycleCommand(command, root), true, command);
++    assert.equal(isSanctionedLifecycleCommand(command, root, { notReady: true }), true, `notReady: ${command}`);
++  }
++  assert.equal(sanctionedUsageLedgerRunArgs(['--timeline', winBackslash, '--json'], root), true);
++  assert.equal(sanctionedUsageLedgerRunArgs(['--row', '--antigravity-transcript', winBackslash], root), true);
++
++  for (const badPath of [
++    `/home/alice/.gemini/antigravity-cli/brain/${convId}/../oauth_creds.json`,
++    `/home/alice/.gemini/antigravity-cli/brain/not-a-uuid/.system_generated/logs/transcript.jsonl`,
++    `/home/alice/.gemini/antigravity-cli/brain/${convId}/.system_generated/logs/other.jsonl`,
++    `/home/alice/.gemini/oauth_creds.json`,
++    `/etc/shadow/.gemini/antigravity/brain/${convId}/.system_generated/logs/transcript.jsonl`,
++    `/home/alice/.ssh/.gemini/antigravity/brain/${convId}/.system_generated/logs/transcript.jsonl`,
++    `/home/alice/.config/gcloud/.gemini/antigravity/brain/${convId}/.system_generated/logs/transcript.jsonl`,
++    `C:\\Users\\alice\\.aws\\.gemini\\antigravity\\brain\\${convId}\\.system_generated\\logs\\transcript.jsonl`,
++    `C:\\Users\\alice\\AppData\\Roaming\\.gemini\\antigravity\\brain\\${convId}\\.system_generated\\logs\\transcript.jsonl`,
++    `/home/alice/.gemini/antigravity/brain/${convId}/.system_generated/logs/transcript.jsonl\x07`,
++  ]) {
++    assert.equal(sanctionedUsageLedgerRunArgs(['--timeline', badPath], root), false, `timeline reject: ${badPath}`);
++    assert.equal(sanctionedUsageLedgerRunArgs(['--row', '--antigravity-transcript', badPath], root), false, `row reject: ${badPath}`);
++  }
++  assert.equal(isSanctionedLifecycleCommand(`node ${usageLedgerScript} --row --codex-rollout ${posixCli}`, root), false);
++});
++
+ registerTestCaseCompletion({ cases, fd: 3, maxBytes: 16384 });
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs b/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
+index c3e569245..424a77fb6 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
+@@ -621,6 +621,10 @@ export function generateDispatchBinding(options, deps = {}) {
+     }
+     if (waited || observationFault === "SDC-LOCK-HELD") {
+       observeOnce();
++      for (let attempt = 0; attempt < 4 && observationFault === "SDC-LOCK-HELD" && deps.softRefusals === undefined && now() - waitStartedMs < waitLimitMs(); attempt += 1) {
++        pause(50);
++        observeOnce();
++      }
+       identity = observation?.rulesetSource?.loadedIdentity;
+       identityStatus = observationFault ?? (identity ? String(identity.status) : "absent");
+       if (observationFault === "SDC-LOCK-HELD") refuse("DBG-RULESET-LOCK-HELD", `the session-authority registry lock was still contended when the ruleset identity was read again, so no fallback identity is taken; repair: retry this command`);
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+index b8290d271..071480118 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+@@ -4784,3 +4784,45 @@ test("C77-GF16-30: packageAdvisories, build and probe warn DBG-MECHANIC-CAP-RISK
+   assert.ok(probed.warnings.some((entry) => entry.code === "DBG-MECHANIC-CAP-RISK"), `probe must surface DBG-MECHANIC-CAP-RISK, got ${JSON.stringify(probed.warnings)}`);
+ });
+ 
++test("AGY17-5: transient SDC-LOCK-HELD retries up to 4 times with pause(50) when softRefusals is undefined, and never in probe mode", async () => {
++  const { runDispatchBriefing } = await lib();
++  const fx = makeFixture();
++  let clock = 0; let observed = 0; const pauses = [];
++  const recovered = runDispatchBriefing(argvOf(fx), depsOf(fx, {
++    observePreflight: () => { observed += 1; if (observed <= 4) { const error = new Error("held"); error.code = "SDC-LOCK-HELD"; throw error; } return availableObserver(); },
++    snapshotPluginRoot: () => ({ contentSha256: "e".repeat(64) }),
++    registryLock: () => ({ status: "absent" }),
++    now: () => clock,
++    pause: (ms) => { pauses.push(ms); clock += ms; },
++  }));
++  assert.equal(recovered.ok, true, JSON.stringify(recovered).slice(0, 300));
++  assert.equal(recovered.binding.rulesetSha, RULESET);
++  assert.equal(observed, 5);
++  assert.deepEqual(pauses, [50, 50, 50]);
++
++  let probeObserved = 0; const probePauses = [];
++  const probed = runDispatchBriefing(argvOf(fx), depsOf(fx, {
++    softRefusals: [],
++    observePreflight: () => { probeObserved += 1; const error = new Error("held"); error.code = "SDC-LOCK-HELD"; throw error; },
++    snapshotPluginRoot: () => ({ contentSha256: "e".repeat(64) }),
++    registryLock: () => ({ status: "absent" }),
++    pause: (ms) => { probePauses.push(ms); },
++  }));
++  assert.equal(probed.ok, false);
++  assert.equal(probed.code, "DBG-RULESET-LOCK-HELD");
++  assert.equal(probeObserved, 2);
++  assert.deepEqual(probePauses, []);
++});
++
++test("AGY17-6: admittedShellShapesBlock includes the compact Windows/POSIX shell positive-list rule right after the admitted-shapes line", async () => {
++  const { runDispatchBriefing } = await lib();
++  const g = await guardGrammar();
++  const { fx, argv } = packageFixture();
++  const { text } = runDispatchBriefing(argv, depsOf(fx));
++  const expectedRule = "Windows/POSIX shell rule: run one simple command per tool call (no ';', '&&', '|', or 'node -e'); run tests directly with 'node --test <file>' and edit files only with native write/edit tools.";
++  const lines = text.split("\n");
++  const shapesIndex = lines.indexOf(g.GRAMMAR_DENIAL_REMEDY_SHORT[2]);
++  assert.ok(shapesIndex >= 0, "admitted-shapes line must be present");
++  assert.equal(lines[shapesIndex + 1], expectedRule);
++});
++
+diff --git a/plugins/pipeline-core/scripts/runner-transcript-recovery-hosts.test.mjs b/plugins/pipeline-core/scripts/runner-transcript-recovery-hosts.test.mjs
+index 164332caf..bdb8b7404 100644
+--- a/plugins/pipeline-core/scripts/runner-transcript-recovery-hosts.test.mjs
++++ b/plugins/pipeline-core/scripts/runner-transcript-recovery-hosts.test.mjs
+@@ -564,3 +564,27 @@ test("AC-175C: the stale-handoff sweep removes expired and foreign leftovers and
+ // ---------------------------------------------------------------------------------------------
+ // C20 G20-31: the forensics reader paginates and separates 'metadata complete' from 'all events read'.
+ // ---------------------------------------------------------------------------------------------
++
++test("AGY17-4: extractRunnerUsage aggregates Antigravity PLANNER_RESPONSE tokens when turn.completed is absent while keeping turn.completed precedence", () => {
++  const stepRecords = [
++    { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: "2026-09-01T10:00:00.000Z", content: "start" },
++    { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-09-01T10:00:02.000Z", input_tokens: 10, cache_read_tokens: 2, output_tokens: 3 },
++    { step_index: 2, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", created_at: "2026-09-01T10:00:05.000Z", input_tokens: 5, output_tokens: 1 },
++  ];
++  assert.deepEqual(recovery.extractRunnerUsage("antigravity", stepRecords), {
++    status: "available",
++    source: "antigravity-planner-response",
++    observations: 2,
++    counters: { input_tokens: 15, cached_input_tokens: 2, output_tokens: 4 },
++  });
++  const mixed = [
++    ...stepRecords,
++    { type: "turn.completed", timestamp: stamp("11:00:02"), usage: { input_tokens: 10, cached_input_tokens: 1, output_tokens: 2 } },
++  ];
++  assert.deepEqual(recovery.extractRunnerUsage("antigravity", mixed), {
++    status: "available",
++    source: "antigravity-turn-completed",
++    observations: 1,
++    counters: { input_tokens: 10, cached_input_tokens: 1, output_tokens: 2 },
++  });
++});
+diff --git a/plugins/pipeline-core/scripts/runner-transcript-recovery.mjs b/plugins/pipeline-core/scripts/runner-transcript-recovery.mjs
+index a15eacc13..ddcbe8d01 100644
+--- a/plugins/pipeline-core/scripts/runner-transcript-recovery.mjs
++++ b/plugins/pipeline-core/scripts/runner-transcript-recovery.mjs
+@@ -31,7 +31,7 @@ function claudeUsage(records) {
+   return summedUsage("claude-assistant-message-usage", [...byMessage.values()]);
+ }
+ 
+-/** Antigravity: the sum of every turn.completed usage. Pure; no storage adapter exists for this runner yet. */
++/** Antigravity: turn.completed usage, or PLANNER_RESPONSE step tokens when no turn.completed exists. */
+ function antigravityUsage(records) {
+   const turns = [];
+   for (const row of records) {
+@@ -39,7 +39,14 @@ function antigravityUsage(records) {
+     const counters = observedCounters(row.usage, ANTIGRAVITY_USAGE_KEYS);
+     if (counters !== null) turns.push(counters);
+   }
+-  return summedUsage("antigravity-turn-completed", turns);
++  if (turns.length > 0) return summedUsage("antigravity-turn-completed", turns);
++  const stepTurns = [];
++  for (const row of records) {
++    if (row?.type !== "PLANNER_RESPONSE") continue;
++    const counters = observedCounters({ input_tokens: row.input_tokens ?? undefined, cached_input_tokens: row.cache_read_tokens ?? undefined, output_tokens: row.output_tokens ?? undefined }, ANTIGRAVITY_USAGE_KEYS);
++    if (counters !== null) stepTurns.push(counters);
++  }
++  return summedUsage("antigravity-planner-response", stepTurns);
+ }
+ 
+ /** Per-runner usage over already-parsed, merged records; `{status:"unavailable"}` when the transcript carries none. */
+diff --git a/plugins/pipeline-core/scripts/usage-ledger.test.mjs b/plugins/pipeline-core/scripts/usage-ledger.test.mjs
+index 01c695c95..04bbbd59c 100644
+--- a/plugins/pipeline-core/scripts/usage-ledger.test.mjs
++++ b/plugins/pipeline-core/scripts/usage-ledger.test.mjs
+@@ -1696,6 +1696,9 @@ test("C75-C --run (antigravity): the brain of the per-user home is listed for th
+     const roles = runRoles(data);
+     assert.deepEqual([data.runner, data.sessionsListed, data.sessionsRead], ["antigravity", 2, 2]);
+     assert.deepEqual([roles.main.sessions, roles.critic.sessions, roles.unclassified.sessions], [1, 1, 0], "the foreign conversation is not this project's");
++    assert.deepEqual(data.total.tokens, { input: 20, output: 4, cacheWrite: null, cacheRead: 2 });
++    assert.deepEqual(roles.main.tokens, { input: 10, output: 2, cacheWrite: null, cacheRead: 1 });
++    assert.deepEqual(roles.critic.tokens, { input: 10, output: 2, cacheWrite: null, cacheRead: 1 });
+     assert.equal(data.completeness, "partial");
+     assert.ok(data.incompleteReasons.includes("antigravity-child-sessions-not-recorded"), JSON.stringify(data.incompleteReasons));
+     for (const needle of [fx.base, fx.project, ids.main, ids.child, ids.foreign]) assert.equal(result.stdout.includes(needle), false, "no path and no conversation id");
