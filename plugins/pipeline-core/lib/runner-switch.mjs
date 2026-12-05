@@ -183,7 +183,7 @@ export function prepareRunnerSwitchPacketRebind({ rootDir, packetId, toRunner, t
     : (() => { const s = readCriticSourceReturn({ controlRoot, packetId }); return s === null ? [] : [{ entryId: "single", verdictSha256: s.verdictSha256 }]; })();
   const { state: projectState } = readProjectState(root);
   const featureId = projectState?.activeFeature?.id ?? "unscoped-review";
-  const expiry = expiresAt ?? new Date(now.getTime() + 60 * 60 * 1000).toISOString();
+  const expiry = expiresAt ?? new Date(now.getTime() + 3 * 60 * 60 * 1000).toISOString();
   const built = createRunnerSwitchRebindRequest({
     featureId,
     packetId,

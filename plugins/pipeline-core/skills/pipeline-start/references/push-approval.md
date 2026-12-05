@@ -1,31 +1,8 @@
 # The push-approval gate, and what a human actually has to do
 
 Load this when a session reaches, explains, or is about to discuss the push
-gate. Everything here is about the moment a **human** has to act; the session's
-own job is to state it clearly once and then wait. Stating it means relaying the
-step's `poNow` sentence verbatim, once: it names the one command and says the
-PO reports nothing back. The sentence comes first, then the wait is started
-right after it as a background call (`run_in_background`) whose exit wakes you;
-once that call has started, write the same sentence, command lines included,
-once more as the final text of the message, with no tool call after it, and end
-the turn: the remote and desktop views fold the text that precedes a tool call,
-so only the final text of a turn is reliably shown. That second copy is the only
-permitted repeat. A runner without such a wake waits in the same turn. Waiting means the step's own
-bounded `waitAction` (`proof-wait.mjs`), run silently: no status message and no
-repeated request between waits, never a re-run of the driver; after a
-`PROOF-WAIT-TIMEOUT` polling ends after that one timeout: end the turn with one
-line saying the step waits for the PO's signature; the next session or turn
-checks the proof itself with the same inspect readback (no restart loop, no
-durable gate receipt). The signing card names until when its command can be
-signed, in local time first, then UTC. The waited time is labelled PO
-wait (`waitClass: "po-wait"`), never active agent time. A new commit voids the
-prepared approval.
-
-**Order, for every signing step (design, push, acceptance):** first write the
-signing command into your visible message text, then start the wait in the same
-turn; a refused wait is reissued unchanged at once. A wait started before the
-command stands in your text is refused with `GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN`;
-it cost eight retries in one run.
+gate. Everything here is about the moment a **human** has to act; the session hands over `poNow` verbatim once (distinct ACCEPTANCE / GUARD OVERRIDE / PUSH / PLAN banner plus POSIX and PowerShell commands) in its final visible message, then stops and waits for the PO's chat reply—never launching background `proof-wait.mjs` or asking the PO to paste back the proof.
+Once they reply, verify the proof directly (or via `inspect`). Validity defaults to 3h (merged acceptance+push 12h), local time then UTC, with renewal guidance; a new commit voids the prepared approval.
 
 > **Changed under [ADR-0061](../../../../../docs/adr/0061-uniform-human-approval-ceremony.md).**
 > In `signature` mode the human's part is now **one command, the word

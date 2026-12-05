@@ -828,7 +828,7 @@ export function authorizeCriticalLineMessage(dir, base, kind, candidate, subject
     const plan = base?.activeFeature?.planPath;
     if (typeof featureId !== "string" || featureId === "" || typeof plan !== "string" || plan === "") return null;
     const spec = `${dirname(plan).split(sep).join("/")}/spec.md`;
-    const expiresAt = new Date((Date.parse((deps.now ?? (() => new Date().toISOString()))()) || Date.now()) + 3_600_000).toISOString();
+    const expiresAt = new Date((Date.parse((deps.now ?? (() => new Date().toISOString()))()) || Date.now()) + 3 * 3_600_000).toISOString();
     const prepared = prepareAuthorizeCriticalLine({ kind, candidate, subject, repoRoot: realpathSync(resolve(dir)), featureId, plan, spec, expiresAt });
     return `${prepared.signaturePurpose ? `${prepared.signaturePurpose.text} ` : ""}Signing line for the PO (plugin-built, relay verbatim; --subject-sha256 ${prepared.subjectSha256} is computed from the prepared ${kind} subject): ${prepared.command}`;
   } catch { return null; }

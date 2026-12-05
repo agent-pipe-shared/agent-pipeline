@@ -24,6 +24,8 @@ export const canonical = (value) => Array.isArray(value) ? `[${value.map(canonic
 
 export const PO_APPROVAL_INTENT_SCHEMA = "pipeline.po-approval-intent.v1";
 export const PO_APPROVAL_PROOF_SCHEMA = "pipeline.po-approval-proof.v1";
+/** ADR-0128 Decision 2 (GF16-9): default signature window raised from 1 h to 3 h. */
+export const DEFAULT_SIGNATURE_WINDOW_MS = 3 * 60 * 60 * 1000;
 
 /** The agent may create this request but cannot authorize it. */
 /**

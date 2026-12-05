@@ -186,7 +186,7 @@ test("R6-2 case 7: State without continuity -> continuityAuthorityDrift is an ex
   // `runbook` (G5, the typed link of the first call of a standard command) and `sealSituation` (late binding step 5, the seal readback).
   // C28 restatement: a third additive read-only key, `featureStatus` (the close projection's four status facts, candidate 28b), is named here too.
   // C60 restatement: `authoritativeStatus` (compact factual lifecycle projection) is an additive read-only key too.
-  const ADDITIVE_KEYS = new Set(["runbook", "sealSituation", "featureStatus", "authoritativeStatus"]);
+  const ADDITIVE_KEYS = new Set(["runbook", "sealSituation", "featureStatus", "authoritativeStatus", "pendingSignatures"]);
   assert.deepEqual(Object.keys(payload).filter((key) => key !== KEY && !ADDITIVE_KEYS.has(key)).sort(), [...ORIGINAL_KEYS].sort(), "no other key appears or disappears");
   assert.equal(payload.schema, "pipeline.inspect.v1");
   assert.equal(typeof payload.generatedAt, "string");

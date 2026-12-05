@@ -785,10 +785,10 @@ export function criticFallbackAckForPresentation(deps) {
 // started by the agent itself without being asked; the PO reports nothing back.
 // C72 W2-E (B10): the signing command and its exact wait are printed as ONE pair (awaitSignatureFields' signAndWaitPair, the block every other signing step prints), so the command and the wait cannot be separated
 // and a wait refused for an unshown command is issued again at once instead of ending the turn. The wait stays on one line of its own at the end of the block.
-export function signAndWaitBlock({ root, proofPath, signCommandText }) {
+export function signAndWaitBlock({ root, proofPath, signCommandText, actionKind = null }) {
   return [
-    "Agent: the PO sees only your own chat message text, never this output. Copy the signing command below, including its command lines, into your message text first; only then start the wait yourself, in the background (run_in_background), without waiting to be asked (the PO reports nothing back); end the turn with the same sentence as final text. If the wait is refused because the command is not in your message text yet, put it there and issue the identical wait again at once, in the same turn: never end the turn without a running wait.",
-    awaitSignatureFields({ root, proofPath, signCommand: signCommandText }).signAndWaitPair,
+    "Agent: the PO sees only your own chat message text, never this output. Hand the signing block below verbatim (with its action banner and both POSIX and PowerShell commands) into your final visible message, then stop your turn and wait for the PO's chat reply; never start any background wait script.",
+    awaitSignatureFields({ root, proofPath, signCommand: signCommandText, actionKind }).poNow,
   ].join("\n");
 }
 

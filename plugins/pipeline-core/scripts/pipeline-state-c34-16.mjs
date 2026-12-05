@@ -3,6 +3,7 @@
 
 import { readFileSync } from "node:fs";
 import { attachRunbookLink } from "../lib/runbook-link.mjs";
+import { readOpenDecisionsForPo } from "../lib/signed-proof-wait.mjs";
 import { fileURLToPath } from "node:url";
 import { withPrivateCriticalApprovals } from "../lib/critical-action-authorization.mjs";
 import { projectContinuityAuthorityDrift } from "../lib/continuity-authority-drift.mjs";
@@ -722,6 +723,7 @@ export function handleStateVerb_33(sCtx) {
         continuityAuthorityDrift: drift,
         // Late binding step 5: read-only, writes nothing; the situation, the next command and the exits (reopen-design is always one).
         sealSituation: inspectSealSituation(dir, base),
+        pendingSignatures: readOpenDecisionsForPo(dir) ?? [],
         publicHandoverDuty: {
           ...publicHandoverDuty,
           nextAction: publicHandoverDuty.status === "current" ? null : {

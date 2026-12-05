@@ -427,7 +427,10 @@ export function withPushApprovalForDestination(state, projectDir, remote, destin
  * them, and H is admitted only by `authorizeAcceptedCandidateFollowUp`. Chat mode (a waived push), a longer expiry than 12 hours from now, an unreadable repository, a predicate
  * refusal or fault, a missing final verification: every one falls back to the exact-commit rule (a refusal of the predicate also names its typed code, `followUp`).
  */
-const MERGED_EXPIRY_MS = 12 * 3_600_000;
+/** ADR-0128 Decision 2 (GF16-9): default signature window 3 h; merged critical cap 12 h. */
+export const DEFAULT_SIGNATURE_WINDOW_MS = 3 * 60 * 60 * 1000, MERGED_EXPIRY_MS = 12 * 3_600_000;
+export const defaultSignatureExpiresAt = (now = Date.now(), w = DEFAULT_SIGNATURE_WINDOW_MS) => { const b = typeof now === "string" ? Date.parse(now) : now; return new Date((Number.isFinite(b) ? b : Date.now()) + (Number.isFinite(w) && w > 0 ? w : DEFAULT_SIGNATURE_WINDOW_MS)).toISOString(); };
+export const signatureRenewalHint = ({ actionKind = "signature" } = {}) => (actionKind === "human-guard-override" ? "If this guard-override request expired before signing, re-issue a fresh request via refreeze-plan (or the override prepare command) and show the new signing command." : "If this signature request expired before signing, re-issue a fresh request with a new 3-hour window and show the new signing command (no prior work is lost).");
 const MERGED_OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const MERGED_FEATURE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const FOLLOW_UP_BUDGET_MS = 8000; // the predicate's whole share of the guard's hook budget (24 s on the tightest runner)

@@ -778,7 +778,7 @@ export function reconcileSigningRoute(dir, state, manifest, planSha256, deps) {
   const subject = { manifest, planSha256, candidate };
   try {
     subjectSha256 = criticalActionSubjectSha256({ kind: approvalKind, candidate, subject });
-    expiresAt = new Date((Date.parse((deps.now ?? (() => new Date().toISOString()))()) || Date.now()) + 3_600_000).toISOString();
+    expiresAt = new Date((Date.parse((deps.now ?? (() => new Date().toISOString()))()) || Date.now()) + 3 * 3_600_000).toISOString();
   } catch (error) { return unavailable(`the subject digest could not be computed (${error?.message ?? "invalid subject"})`); }
   try {
     const rendered = authorizeCriticalActionCommand({ kind: approvalKind, repoRoot: root, featureId, plan, spec, subjectSha256, expiresAt });

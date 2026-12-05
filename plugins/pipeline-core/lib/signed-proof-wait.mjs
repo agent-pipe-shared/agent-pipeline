@@ -14,12 +14,35 @@
  * carries exactly that subject (the comparison pipeline-state approve-push makes) AND the proof signs that request's own intent.
  * Still no signature is verified and no key is read: the wait compares two strings the files already carry.
  */
-import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { boundedCopySafeCommand } from "./copy-safe-command.mjs";
+import { DEFAULT_SIGNATURE_WINDOW_MS, signatureRenewalHint } from "./critical-action-authorization.mjs";
 import { CRITICAL_ACTION_APPROVAL_REQUEST_SCHEMA } from "./critical-action-approval-request.mjs";
 import { readState } from "./pipeline-state-core.mjs";
 import { sha256CanonicalJson } from "./plan-spec-state-v2.mjs";
+
+export { DEFAULT_SIGNATURE_WINDOW_MS, signatureRenewalHint };
+
+export const SIGNATURE_ACTION_KINDS = Object.freeze(["acceptance", "human-guard-override", "push", "plan", "sbom-override", "signature"]);
+const ACTION_COPY = Object.freeze({ acceptance: ["ACCEPTANCE SIGNATURE — Signs final product acceptance for the feature", "Record final PO acceptance for the feature and authorize the prepared action."], "human-guard-override": ["GUARD OVERRIDE SIGNATURE — Authorizes a guard override ONLY (this is NOT product acceptance)", "Authorize the scoped guard override only (does NOT accept the feature)."], push: ["PUSH SIGNATURE — Authorizes git push to the target remote", "Authorize pushing the verified branch/commit to the target remote."], plan: ["PLAN APPROVAL SIGNATURE — Approves the feature design/plan", "Approve the presented feature design/plan so implementation can begin."], "sbom-override": ["SBOM OVERRIDE SIGNATURE — Authorizes an SBOM override", "Authorize the scoped SBOM gate override."], signature: ["PO SIGNATURE — Authorizes the requested pipeline action", "Sign the pending pipeline request."] });
+export function inferSignatureActionKind({ actionKind = null, proofPath = "" } = {}) {
+  if (typeof actionKind === "string" && SIGNATURE_ACTION_KINDS.includes(actionKind)) return actionKind;
+  const n = typeof proofPath === "string" ? proofPath.replaceAll("\\", "/") : "";
+  return n.includes("acceptance") ? "acceptance" : (n.includes("critical-") || n.includes("push")) ? "push" : (n.includes("design-") || n.includes("plan-")) ? "plan" : n.includes("sbom") ? "sbom-override" : KEY_DIRECTORY_PROOF.test(basename(n)) ? "human-guard-override" : "signature";
+}
+export const signatureActionBanner = (k = "signature") => (ACTION_COPY[k] ?? ACTION_COPY.signature)[0];
+const defaultPurposeForKind = (k) => (ACTION_COPY[k] ?? ACTION_COPY.signature)[1];
+function signingCommandForms(c) {
+  if (typeof c === "string" && c.trim()) return { posix: c, windows: c };
+  if (!c || typeof c !== "object") return null;
+  if (c.copyCommand?.posix && c.copyCommand?.powershell) return { posix: c.copyCommand.posix, windows: c.copyCommand.powershell };
+  if (typeof c.executable === "string" && Array.isArray(c.argv)) { const cc = boundedCopySafeCommand({ executable: c.executable === process.execPath ? "node" : c.executable, argv: c.argv, forceCopyCommand: true }).copyCommand; return { posix: cc.posix, windows: cc.powershell }; }
+  const s = typeof c.copyCommand === "string" && c.copyCommand.trim() ? c.copyCommand : (typeof c.command === "string" && c.command.trim() ? c.command : null);
+  return s ? { posix: s, windows: s } : null;
+}
+const formatDualCommands = (f) => (!f ? null : f.posix === f.windows ? f.posix : `POSIX:\n${f.posix}\nPowerShell:\n${f.windows}`);
 
 export const PROOF_WAIT_SCHEMA = "pipeline.signed-proof-wait.v1";
 // Greenfields 2026-11-08: 120 s ended every wait before a human had signed (8 and 39 minutes measured). Below the 600 s cap of a foreground shell call.
@@ -175,14 +198,10 @@ function signingLine(signCommand, platform = process.platform) {
  * PO, verbatim and once, before it waits. The sentence comes first, the one command last on its own lines (a copy-safe rendering can
  * span several lines); without a known command it names the signing step instead of inventing one.
  */
-export function poNowSentence(signCommand, proofPath, platform = process.platform, { expiresAt = null, timeZone = undefined, notice = null } = {}) {
-  const line = signingLine(signCommand, platform);
-  const tail = `I wait for ${proofPath} myself, so you do not need to report back.`;
-  // C75 D (R-4): the card names how long the command stays valid (local time first, then UTC); no known expiry means no sentence, never a guessed one.
-  const extra = [signingValiditySentence(expiresAt, timeZone), notice].filter((part) => part !== null && part !== undefined).map((part) => ` ${part}`).join("");
-  return line === null
-    ? `Now from you: run the one signing command shown above in your own terminal; nothing else is needed. ${tail}${extra}`
-    : `Now from you: run this one command in your own terminal; nothing else is needed. ${tail}${extra}\n${line}`;
+export function poNowSentence(signCommand, proofPath, platform = process.platform, { expiresAt = null, timeZone = undefined, notice = null, actionKind = null, purpose = null } = {}) {
+  const kind = inferSignatureActionKind({ actionKind, proofPath }), line = signingLine(signCommand, platform), forms = signingCommandForms(signCommand) ?? (line ? { posix: line, windows: line } : null), cmdBlock = formatDualCommands(forms), validity = signingValiditySentence(expiresAt, timeZone), hdr = `[${signatureActionBanner(kind)}]\n${purpose ? `Purpose: ${purpose}\n` : ""}`;
+  const extra = [validity, validity === null ? null : signatureRenewalHint({ actionKind: kind }), notice].filter((p) => p != null).map((p) => ` ${p}`).join(""), tail = `Run this in your own terminal, then reply in chat once signed (proof path: ${proofPath}; nothing to paste back).${extra}`;
+  return cmdBlock === null ? `${hdr}Now from you: run the one signing command shown above in your own terminal; nothing else is needed. ${tail}` : `${hdr}Now from you: run the signing command for your shell in your own terminal; nothing else is needed. ${tail}\n${cmdBlock}`;
 }
 
 /** C75 D (GW-14 edge): on win32 a command part holding an apostrophe keeps the JSON double-quoted form, which the guard reads with doubled backslashes, so the printed command is refused by its own guard. The typed notice names the cause and the way on. */
@@ -194,42 +213,10 @@ export function win32ApostropheNotice(commands, platform = process.platform) {
     : null;
 }
 
-export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEFAULT_SECONDS, subjectSha256 = null, signCommand = undefined, platform = process.platform, expiresAt = null, timeZone = undefined }) {
-  const wait = proofWaitCommand(root, proofPath, seconds, subjectSha256);
-  const signCommandValue = signCommand === undefined ? signCommandForProof(root, proofPath) : signCommand;
-  const notice = win32ApostropheNotice([wait, signCommandValue], platform);
-  // C72 W1-E1 (B10, D1): the signing command and the exact wait for the same proof, printed as ONE pair, so the agent copies both and the wait cannot be left out.
-  const signAndWaitPair = [
-    "1. Signing command: copy it verbatim into your reply text for the PO:",
-    signingLine(signCommandValue, platform) ?? "(the signing step printed it; it cannot be derived here)",
-    `2. Then, in the same turn, the exact wait for ${proofPath}, as a background shell call (run_in_background; on Codex one foreground exec_command, see afterSigning):`,
-    text(wait, platform),
-    ...(notice === null ? [] : [notice]),
-  ].join("\n");
-  return {
-    proofPath,
-    poNow: poNowSentence(signCommandValue, proofPath, platform, { expiresAt, timeZone, notice }),
-    signAndWaitPair,
-    reportBackRequired: false,
-    waitAction: {
-      kind: "command", ...wait, mutation: false, requiresConfirmation: false,
-      expected: { schema: PROOF_WAIT_SCHEMA, statuses: ["proof-present"] },
-    },
-    // C68 D1 (A17): all three runners saw the PO paste a proof that this wait had already collected. The PO has nothing to paste back: the proof file is the whole hand-over.
-    afterSigning: `Hand the PO the poNow sentence once, verbatim, as the last thing before the wait. `
-      // C33A (Claude greenfield 2026-11-21, again after P2-6): the agent started the wait first and then wrote "with the command above"; the PO
-      // never sees a tool result, so the command never reached them.
-      + "The PO sees only the text of your own message, never a tool result, a JSON field or a background task: copy poNow INCLUDING its command lines into your message text, and never refer to a command shown above or elsewhere. "
-      + "Order: first that text, then the wait; never start waitAction before the command is in your message. "
-      + `Do not ask the PO to report back. After handing over the one signing command once, make the sentence the last text before the wait and start waitAction right after it as a background shell call (run_in_background, a shell-tool timeout above ${seconds} seconds; it returns as soon as ${proofPath} exists, or after ${seconds}s with one recovery). `
-      // C67 TS2 (PO 2026-11-27, Claude Code: the signing output was still swallowed): the remote and desktop views fold the text that precedes a tool call together with it and
-      // reliably show only the final text of a turn, so the same sentence is written once more after the background call has started. The guard still wants the first copy before the wait.
-      + "Once that call has started, write the same poNow sentence, including its command lines, once more as the final text of the message, with no tool call after it, and end the turn: the remote and desktop views fold the text that precedes a tool call, so the PO reliably sees only the final text of a turn. This second copy is the only permitted repeat. "
-      + `The exit of the background call wakes you for your next turn, then read the next step from the same inspect readback. A runner without such a wake, or a refused background call, runs waitAction in the same turn directly after the sentence instead. ${CODEX_WAIT_ROUTE(seconds)} Signing is a human step and can take many minutes: PROOF-WAIT-TIMEOUT only means the file is not there yet (status awaiting-signature, exit code 0), so the wait is not started a second time and there is no status message or repeated signing command. ${PROOF_WAIT_GIVE_UP} The waited time (waitedSeconds, waitClass "${PROOF_WAIT_CLASS}") is PO wait, never active agent time. Tell the PO which command to run, never that it happens automatically. Nothing to paste back: the PO pastes no proof, no output and no confirmation; the proof file written at ${proofPath} is the whole hand-over and this wait collects it.`
-      + (subjectSha256 === null ? "" : ` The wait ends only for the expected subject ${subjectSha256}: an older signature's file at that path does not end it.`)
-      // C72 W1-E1 (B10, D1): the agent that started the wait before its reply text carried the command, met the refusal and then ended its turn without a wait; the PO had to type "done".
-      + " signAndWaitPair holds the signing command and its exact wait command as one block to copy. A wait refused because the command is not in your reply text is issued again at once, in the same turn, unchanged, after you put the command in your reply text; the turn never ends without a running wait.",
-  };
+export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEFAULT_SECONDS, subjectSha256 = null, signCommand = undefined, platform = process.platform, expiresAt = null, timeZone = undefined, actionKind = null, purpose = null }) {
+  const resolvedKind = inferSignatureActionKind({ actionKind, proofPath }), actionBanner = signatureActionBanner(resolvedKind), resolvedPurpose = typeof purpose === "string" && purpose.trim() ? purpose : defaultPurposeForKind(resolvedKind), wait = proofWaitCommand(root, proofPath, seconds, subjectSha256), signCmd = signCommand === undefined ? signCommandForProof(root, proofPath) : signCommand, commands = signingCommandForms(signCmd), notice = win32ApostropheNotice([signCmd], platform);
+  const signAndWaitPair = [`[${actionBanner}]`, "Signing command (copy both POSIX and PowerShell verbatim into your reply text for the PO):", formatDualCommands(commands) ?? "(the signing step printed it; it cannot be derived here)", ...(notice === null ? [] : [notice])].join("\n");
+  return { proofPath, actionKind: resolvedKind, actionBanner, purpose: resolvedPurpose, commands, reportBackRequired: false, signAndWaitPair, poNow: poNowSentence(signCmd, proofPath, platform, { expiresAt, timeZone, notice, actionKind: resolvedKind, purpose: resolvedPurpose }), waitAction: { kind: "command", ...wait, mutation: false, requiresConfirmation: false, expected: { schema: PROOF_WAIT_SCHEMA, statuses: ["proof-present"] } }, afterSigning: `Hand the PO the poNow block once, verbatim, with both POSIX and PowerShell commands in your final visible message, then stop your turn and wait for the PO's chat reply. Never launch any background wait command or ask the PO to paste back the proof file. Once the PO replies in chat, verify the proof file directly at ${proofPath} (then read the next step from the same inspect readback).${subjectSha256 === null ? "" : ` The proof must match expected subject ${subjectSha256}.`}` };
 }
 
 /**
@@ -268,27 +255,37 @@ export function describeOpenForPo({ deadlineMs, timeZone = defaultTimeZone(), ot
 const OPEN_FOR_PO_MAX = 5;
 const validMs = (value) => (typeof value === "string" && Number.isFinite(Date.parse(value)) ? Date.parse(value) : null);
 
-/**
- * C67-TI2 T10: the other decisions open for the PO, read from the State: a pending push challenge (expiry) and a presented design approval request whose approval is not bound
- * yet. Read-only: readState takes no lock and writes nothing. Null when the State cannot be read (the summary then keeps today's sentence); never throws, at most 5 entries.
- */
-export function readOpenDecisionsForPo(root) {
+const signCmds = (r, args) => signingCommandForms({ executable: "node", argv: [PO_HUMAN_APPROVAL_SCRIPT, "sign-intent", "--repo-root", r, ...args] });
+const readJsonSafe = (p) => { try { return JSON.parse(readFileSync(p, "utf8")); } catch { return null; } };
+const expiryOf = (o) => (typeof o?.action?.expiresAt === "string" ? o.action.expiresAt : (typeof o?.expiresAt === "string" ? o.expiresAt : null));
+const listSorted = (d) => { try { return existsSync(d) ? readdirSync(d).sort() : []; } catch { return []; } };
+const card = (kind, actionKind, extra, expiresAt, tz, purpose) => { const atMs = validMs(expiresAt); return { kind, actionKind, actionBanner: signatureActionBanner(actionKind), ...extra, purpose: typeof purpose === "string" && purpose.trim() ? purpose : defaultPurposeForKind(actionKind), expiresAt, expiryText: atMs === null ? null : whenTextIn(atMs, tz), atMs: extra.atMs ?? atMs, atLabel: extra.atLabel ?? "expires" }; };
+
+function readDirPendingCards(root, tz, seen) {
+  const cards = [], scratchDir = join(root, "scratch"), overrideDir = join(root, ".git", "agent-pipeline", "human-guard-overrides");
+  for (const name of listSorted(scratchDir)) {
+    const reqPath = `scratch/${name}`, proofName = name.replace("request-", "proof-"), req = /^[A-Za-z0-9._-]*request-[A-Za-z0-9._-]+\.json$/u.test(name) && !name.startsWith("design-approval-request-") && !seen.has(reqPath) && !existsSync(join(scratchDir, proofName)) ? readJsonSafe(join(scratchDir, name)) : null;
+    if (!req || typeof req !== "object") continue;
+    const hasAcc = Boolean(req.subject?.acceptance) || name.includes("acceptance"), ak = hasAcc ? "acceptance" : inferSignatureActionKind({ proofPath: `scratch/${proofName}` }), fid = req.subject?.acceptance?.featureId;
+    cards.push(card(hasAcc ? "acceptance-push-request" : "signature-request", ak, { requestPath: reqPath, proofPath: `scratch/${proofName}`, what: `${ak} request ${reqPath}`, commands: signCmds(root, ["--request", reqPath]) }, expiryOf(req), tz, req.purpose || (hasAcc ? `Accept feature ${typeof fid === "string" ? fid : ""} and authorize the prepared push.`.replace("  ", " ") : "")));
+  }
+  for (const name of listSorted(overrideDir)) {
+    const raw = name.endsWith(".json") ? readJsonSafe(join(overrideDir, name)) : null, sha = /^[a-f0-9]{64}$/u.test(raw?.intentSha256 ?? "") ? raw.intentSha256 : (/^([a-f0-9]{64})\.json$/u.exec(name)?.[1] ?? null), exp = expiryOf(raw);
+    if (sha !== null && validMs(exp) !== null) cards.push(card("human-guard-override-request", "human-guard-override", { intentSha256: sha, what: `guard-override request ${sha.slice(0, 12)}`, commands: signCmds(root, ["--intent-sha256", sha]) }, exp, tz, raw?.purpose));
+  }
+  return cards;
+}
+
+/** C67-TI2 T10 + ADR-0128 GF16-32: pending decisions and signature cards open for the PO across restarts. Read-only; null when State unreadable. */
+export function readOpenDecisionsForPo(root, { timeZone = undefined } = {}) {
   try {
     const read = readState(root);
     if (read?.status !== "ok" || read.state === null || typeof read.state !== "object") return null;
-    const { pendingPushChallenge: push, planPresentation: presentation, planApproval: approval, planSubmission: submission, activeFeature } = read.state;
-    const found = [];
-    if (push && typeof push === "object" && /^PO-[A-F0-9]{4}$/u.test(push.code ?? "") && validMs(push.expiresAt) !== null) {
-      found.push({ kind: "push-challenge", what: `push challenge ${push.code} for ${String(push.remote).slice(0, 80)} ${String(push.destination).slice(0, 200)}`, atMs: validMs(push.expiresAt), atLabel: "expires" });
-    }
-    const requestPath = presentation?.designApprovalRequestPath;
-    // C72 W1-E1 (C33): a request that was booked (the feature closed, or a newer submission replaced the presented one) is history, not an open decision; the State keeps `planPresentation` after the booking.
-    let presentationIsCurrent = false;
-    try { presentationIsCurrent = activeFeature !== null && typeof activeFeature === "object" && submission !== null && typeof submission === "object" && presentation?.submissionSha256 === sha256CanonicalJson(submission); } catch { /* an unreadable submission is not a current presentation */ }
-    if (typeof requestPath === "string" && /^scratch\/design-approval-request-[a-f0-9]{64}\.json$/u.test(requestPath) && !approval?.designApprovalBinding && presentationIsCurrent) {
-      found.push({ kind: "design-approval-request", what: `design approval request ${requestPath} presented, not signed yet`, atMs: validMs(presentation.presentedAt), atLabel: "presented" });
-    }
-    return found.slice(0, OPEN_FOR_PO_MAX);
+    const tz = timeZone === undefined ? defaultTimeZone() : timeZone, { pendingPushChallenge: push, planPresentation: pres, planApproval: appr, planSubmission: sub, activeFeature } = read.state, found = [], seen = new Set(), reqPath = pres?.designApprovalRequestPath;
+    if (push && typeof push === "object" && /^PO-[A-F0-9]{4}$/u.test(push.code ?? "") && validMs(push.expiresAt) !== null) found.push(card("push-challenge", "push", { what: `push challenge ${push.code} for ${String(push.remote).slice(0, 80)} ${String(push.destination).slice(0, 200)}`, commands: null }, push.expiresAt, tz));
+    let cur = false; try { cur = activeFeature !== null && typeof activeFeature === "object" && sub !== null && typeof sub === "object" && pres?.submissionSha256 === sha256CanonicalJson(sub); } catch {}
+    if (typeof reqPath === "string" && /^scratch\/design-approval-request-[a-f0-9]{64}\.json$/u.test(reqPath) && !appr?.designApprovalBinding && cur) { seen.add(reqPath); found.push(card("design-approval-request", "plan", { requestPath: reqPath, what: `design approval request ${reqPath} presented, not signed yet`, commands: signCmds(root, ["--request", reqPath]), atMs: validMs(pres.presentedAt), atLabel: "presented" }, expiryOf(readJsonSafe(join(root, reqPath))), tz)); }
+    return [...found, ...readDirPendingCards(root, tz, seen)].slice(0, OPEN_FOR_PO_MAX);
   } catch { return null; }
 }
 

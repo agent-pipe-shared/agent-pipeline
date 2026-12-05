@@ -78,7 +78,7 @@ export function runApproveCriticAcknowledgement({ dir, rest, base, now, deps }) 
     try {
       const root = realpathSync(resolve(dir));
       const subjectSha256 = criticalActionSubjectSha256({ kind, candidate, subject });
-      const expiresAt = new Date((Date.parse(approvedAt) || Date.now()) + 3_600_000).toISOString();
+      const expiresAt = new Date((Date.parse(approvedAt) || Date.now()) + 3 * 3_600_000).toISOString();
       const rendered = authorizeCriticalActionCommand({ kind, repoRoot: root, featureId: base.activeFeature?.id, plan: base.activeFeature?.planPath, spec: base.continuity?.authority?.spec?.path, subjectSha256, expiresAt, criticPacket: packetId });
       // C21C: the signing step mirrors its public artifacts to these exact scratch names, so the agent waits for the proof itself and the PO reports nothing back.
       const mirrorCommon = defaultGitCommonDir(dir);
@@ -162,7 +162,7 @@ export function runApproveSpecAddendum({ dir, rest, base, now, deps }) {
     summary();
     // Signature mode without a proof: the signing command for exactly this subject is rendered (never run); the PO's terminal signs it.
     try {
-      const expiresAt = new Date((Date.parse(approvedAt) || Date.now()) + 3_600_000).toISOString();
+      const expiresAt = new Date((Date.parse(approvedAt) || Date.now()) + 3 * 3_600_000).toISOString();
       const rendered = authorizeCriticalActionCommand({ kind, repoRoot: root, featureId, plan: base.activeFeature?.planPath, spec: base.continuity?.authority?.spec?.path ?? subject.specPath, subjectSha256, expiresAt, addendum: subject.addendumPath });
       const mirrorCommon = defaultGitCommonDir(dir);
       const mirror = mirrorCommon.ok ? criticalScratchArtifactPaths(dir, mirrorCommon.path, kind) : null;
@@ -245,7 +245,7 @@ export function runApproveGateChangeAcknowledgement({ dir, rest, base, now, deps
   const approvedAt = now();
   if (!waived && (isBlank(flags["proof-request"]) || isBlank(flags["proof-authority"]) || isBlank(flags.proof))) {
     try {
-      const expiresAt = new Date((Date.parse(approvedAt) || Date.now()) + 3_600_000).toISOString();
+      const expiresAt = new Date((Date.parse(approvedAt) || Date.now()) + 3 * 3_600_000).toISOString();
       const rendered = authorizeCriticalActionCommand({ kind, repoRoot: root, featureId, plan: base.activeFeature?.planPath, spec: base.continuity?.authority?.spec?.path, subjectSha256, expiresAt });
       const mirrorCommon = defaultGitCommonDir(dir);
       const mirror = mirrorCommon.ok ? criticalScratchArtifactPaths(dir, mirrorCommon.path, kind) : null;
@@ -315,7 +315,7 @@ export function runApproveMaintenanceRedCheck({ dir, rest, base, now, deps }) {
   const approvedAt = now();
   if (!waived && (isBlank(flags["proof-request"]) || isBlank(flags["proof-authority"]) || isBlank(flags.proof))) {
     try {
-      const expiresAt = new Date((Date.parse(approvedAt) || Date.now()) + 3_600_000).toISOString();
+      const expiresAt = new Date((Date.parse(approvedAt) || Date.now()) + 3 * 3_600_000).toISOString();
       const rendered = authorizeCriticalActionCommand({ kind, repoRoot: root, featureId, plan: base.activeFeature?.planPath, spec: base.continuity?.authority?.spec?.path, subjectSha256, expiresAt });
       const mirrorCommon = defaultGitCommonDir(dir);
       const mirror = mirrorCommon.ok ? criticalScratchArtifactPaths(dir, mirrorCommon.path, kind) : null;

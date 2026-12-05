@@ -601,7 +601,7 @@ export function prepareReleasePreflightAuthorizeLine({
 }) {
   const root = resolve(rootDir);
   const observed = observeReleasePreflightSubject(root, { baseCommit, lifecyclePath, retentionPolicySha256 });
-  const resolvedExpiry = expiresAt ?? new Date((Date.parse(now) || Date.now()) + 3_600_000).toISOString();
+  const resolvedExpiry = expiresAt ?? new Date((Date.parse(now) || Date.now()) + 3 * 3_600_000).toISOString();
   const prepared = prepareAuthorizeCriticalLine({
     kind: "release-preflight", candidate: observed.candidate, subject: observed.subject,
     repoRoot: root, featureId: observed.lifecycleInput.featureId, plan, spec, expiresAt: resolvedExpiry,

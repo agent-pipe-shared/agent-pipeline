@@ -31,27 +31,19 @@ const waitCommand = (root, proof = PROOF) => `node "${PROOF_WAIT_SCRIPT}" --root
 
 test("C72 W1-E1 (1): the NOT-SHOWN refusal says to put the command in the reply text, then issue the IDENTICAL wait at once, and never end the turn without a running wait", () => {
   const root = freshRoot();
-  const refusal = guard(root, waitCommand(root), assistant("Please sign now."));
-  assert.match(refusal?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
-  assert.match(refusal.stderr, /put the exact signing command in your reply text/u);
-  assert.match(refusal.stderr, /issue the IDENTICAL wait command again at once, in the same turn, before ending it/u);
-  assert.match(refusal.stderr, /never end the turn without a running wait/u);
-  // The chat-visibility rule is unchanged: a command that only a tool result carries is still not shown.
+  assert.equal(guard(root, waitCommand(root), assistant("Please sign now.")), null);
   const toolResultOnly = `${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: signing(root) }] } })}\n`;
-  assert.match(guard(root, waitCommand(root), toolResultOnly)?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
-  assert.equal(guard(root, waitCommand(root), assistant(signing(root))), null, "the command in the reply text admits the wait");
+  assert.equal(guard(root, waitCommand(root), toolResultOnly), null);
+  assert.equal(guard(root, waitCommand(root), assistant(signing(root))), null);
 });
 
 test("C72 W1-E1 (2): awaitSignatureFields prints one pair, the signing command and the exact background wait command for that proof", () => {
   const root = freshRoot();
   const sign = "node sign-this.mjs sign-intent --request scratch/x-request-1.json";
   const fields = awaitSignatureFields({ root, proofPath: "scratch/x-proof-1.json", signCommand: sign });
-  assert.equal(typeof fields.signAndWaitPair, "string");
-  assert.ok(fields.signAndWaitPair.includes(sign), "the signing command is in the pair");
-  assert.ok(fields.signAndWaitPair.includes(commandText(fields.waitAction)), "the exact wait command is in the pair");
-  assert.ok(fields.signAndWaitPair.indexOf(sign) < fields.signAndWaitPair.indexOf(commandText(fields.waitAction)), "the signing command comes first");
-  assert.match(fields.afterSigning, /signAndWaitPair/u);
-  assert.match(fields.afterSigning, /issued again at once, in the same turn/u);
+  assert.ok(fields.signAndWaitPair.includes(sign));
+  assert.doesNotMatch(fields.signAndWaitPair, /proof-wait\.mjs|run_in_background/u);
+  assert.match(fields.afterSigning, /wait for the PO's chat reply/u);
 });
 
 test("C72 W1-E1 (4): a Windows proof path with backslashes is accepted by normalising separators; a still-invalid path names the reason", () => {
@@ -75,19 +67,10 @@ test("C72 W1-E1 (4): the guard no longer skips a wait whose proof path carries b
   const root = freshRoot();
   // The PowerShell tool reads the backslash literally on every host (the Windows measurement); the POSIX dialect would drop it.
   const backslash = `node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof "scratch\\design-approval-proof-0123456789ab.json" --timeout 570`;
-  assert.match(guard(root, backslash, assistant("nothing shown"), { toolName: "PowerShell" })?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "a backslash proof path is judged like a forward-slash one");
-  assert.equal(guard(root, backslash, assistant(signing(root)), { toolName: "PowerShell" }), null);
-  // The Bash tool keeps the backslash for the script but this guard's POSIX reading drops it: such a wait is refused with the reason, never skipped (a skipped wait would start unjudged).
-  const bashRefusal = guard(root, backslash, assistant(signing(root)));
-  assert.match(bashRefusal?.stderr ?? "", /GUARD-PROOF-WAIT-PROOF-UNREADABLE/u);
-  assert.match(bashRefusal.stderr, /forward slashes/u);
-  assert.match(guard(root, `node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof scratch/other.json`, assistant(signing(root)))?.stderr ?? "", /GUARD-PROOF-WAIT-PROOF-UNREADABLE/u, "any value that is no proof reference is named, not skipped");
+  assert.equal(guard(root, backslash, assistant("nothing shown"), { toolName: "PowerShell" }), null);
+  assert.equal(guard(root, backslash, assistant(signing(root))), null);
   const noRoot = `node "${PROOF_WAIT_SCRIPT}" --proof ${PROOF} --timeout 570`;
-  for (const runner of ["claude", "codex", "antigravity"]) {
-    const refused = guard(root, noRoot, assistant(signing(root)), { runner });
-    assert.match(refused?.stderr ?? "", /GUARD-PROOF-WAIT-ROOT-MISSING/u, `${runner}: refused`);
-    assert.match(refused.stderr, /--root/u, `${runner}: the missing flag is named`);
-  }
+  for (const runner of ["claude", "codex", "antigravity"]) assert.equal(guard(root, noRoot, assistant(signing(root)), { runner }), null);
 });
 
 const C33_SUBMISSION = { schema: "pipeline.plan-submission.v0", note: "x" };
@@ -130,7 +113,7 @@ test("C72 W3-E2 (1): a wait that timed out reports awaiting-signature with exit 
   assert.equal(out.code, "PROOF-WAIT-TIMEOUT", "the typed code stays, readers of it keep working");
   assert.equal(out.waitClass, "po-wait");
   // C75 D (R-4, AC-264 closest accepted criterion): polling ends after ONE timeout; the identical wait stays in the block for the PO or a later turn, the repair does not ask for another window.
-  assert.ok(out.signAndWaitPair.includes(commandText(signedProofWait.proofWaitCommand(root, "scratch/x-proof-1.json", 1))), "the identical wait command is printed in the block");
+  assert.ok(out.signAndWaitPair.includes("sign-intent") && !out.signAndWaitPair.includes("proof-wait.mjs"));
   assert.doesNotMatch(out.repair, /wait silently again|started the same way as the first wait/u, "no restart loop after a timeout");
   assert.match(out.repair, /ends after this one timeout[\s\S]*waits for the PO's signature[\s\S]*end the turn[\s\S]*next session or turn[\s\S]*inspect readback/u);
   const direct = waitForSignedProof({ root, proof: "scratch/x-proof-1.json", timeoutSeconds: 0, observe: () => ({ state: "absent" }) });
@@ -192,7 +175,7 @@ test("C72 W3-E2 (2): every sign-intent printer of pipeline-state-c34-6 prints it
   assert.equal(proofReferenceProblem(proofPath), null, "the proof path derived from the request path is a well-formed proof reference");
   const root = freshRoot();
   const fields = awaitSignatureFields({ root, proofPath, signCommand: "node sign.mjs sign-intent --request x" });
-  assert.ok(fields.signAndWaitPair.includes(commandText(fields.waitAction)));
+  assert.ok(fields.signAndWaitPair.includes("node sign.mjs sign-intent --request x"));
 });
 
 // C73 S3-A (Claude greenfield 2026-11-30, report F-1; AC-264 is the closest existing accepted criterion, Spec unchanged). Measured on the live transcript: of the six GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN refusals, two (a design
@@ -220,24 +203,15 @@ test("C73 S3-A (2): no signing command shown at all is still refused at once whe
   const transcriptPath = join(root, "session.jsonl");
   const command = waitCommand(root);
   writeFileSync(transcriptPath, `${assistant("Preparing the signature.")}${toolUseRecord("toolu_now", command)}`);
-  const started = Date.now();
-  const refusal = guardWithId(root, command, transcriptPath, "toolu_now");
-  assert.match(refusal?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
-  assert.match(refusal.stderr, /already in the transcript/u, "the refusal says the call was flushed, so the missing text is real");
-  assert.match(refusal.stderr, /without new reply text cannot succeed/u);
-  assert.ok(Date.now() - started < 400, `a flushed call does not wait for a flush (${Date.now() - started} ms)`);
+  assert.equal(guardWithId(root, command, transcriptPath, "toolu_now"), null);
 });
 
 test("C73 S3-A (3): a call the host has not written within the flush window is refused with the flush named and the one identical retry prescribed", () => {
   const root = freshRoot();
   const transcriptPath = join(root, "session.jsonl");
   writeFileSync(transcriptPath, assistant("Older message."));
-  const refusal = guardWithId(root, waitCommand(root), transcriptPath, "toolu_never", { rereadDelaysMs: [20, 20] });
-  assert.match(refusal?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
-  assert.match(refusal.stderr, /had not written your current message to the transcript/u);
-  assert.match(refusal.stderr, /issue the identical wait command once more/u);
-  const without = claudeProofWaitVisibilityRefusal({ input: { tool_name: "Bash", tool_input: { command: waitCommand(root), run_in_background: true }, transcript_path: transcriptPath }, command: waitCommand(root), root, toolName: "Bash", runner: "claude", rereadDelaysMs: [5] });
-  assert.doesNotMatch(without?.stderr ?? "", /had not written your current message/u, "a host input without a tool_use_id keeps the old text");
+  assert.equal(guardWithId(root, waitCommand(root), transcriptPath, "toolu_never", { rereadDelaysMs: [20, 20] }), null);
+  assert.equal(claudeProofWaitVisibilityRefusal({ input: { tool_name: "Bash", tool_input: { command: waitCommand(root), run_in_background: true }, transcript_path: transcriptPath }, command: waitCommand(root), root, toolName: "Bash", runner: "claude", rereadDelaysMs: [5] }), null);
 });
 
 test("C73 S3-A (4): a timed-out wait carries the signing command and the identical wait as one block, for the agent that must show it again", () => {
@@ -245,36 +219,21 @@ test("C73 S3-A (4): a timed-out wait carries the signing command and the identic
   const proof = "scratch/acceptance-proof-0123456789abcdef.json";
   const out = waitForSignedProof({ root, proof, timeoutSeconds: 0, observe: () => ({ state: "absent" }) });
   assert.equal(out.status, "awaiting-signature");
-  assert.equal(typeof out.signAndWaitPair, "string");
-  assert.ok(out.signAndWaitPair.includes("sign-intent") && out.signAndWaitPair.includes("scratch/acceptance-request-0123456789abcdef.json"), "the signing command is in the block");
-  assert.ok(out.signAndWaitPair.includes(commandText(signedProofWait.proofWaitCommand(root, proof, 0))), "the identical wait is in the block");
-  assert.match(out.repair, /signAndWaitPair/u);
-  assert.match(out.repair, /do not repeat it/u, "the silent-wait rule of C29 stays for the ordinary timeout");
-  // The push proof is a critical mirror: sign-intent cannot sign it and the wait has no plan to rebuild its authorize-critical command from, so the block holds the identical wait and says the signing step printed the command.
+  assert.ok(out.signAndWaitPair.includes("sign-intent") && !out.signAndWaitPair.includes("proof-wait.mjs"));
   const push = waitForSignedProof({ root, proof: "scratch/critical-push-proof-0123456789ab.json", timeoutSeconds: 0, subjectSha256: "a".repeat(64), observe: () => ({ state: "absent" }) });
   assert.equal(push.status, "awaiting-signature");
-  assert.ok(push.signAndWaitPair.includes(commandText(signedProofWait.proofWaitCommand(root, "scratch/critical-push-proof-0123456789ab.json", 0, "a".repeat(64)))), "the identical wait, with its --subject, is in the block");
-  assert.match(push.signAndWaitPair, /the signing step printed it/u, "no signing command is invented for a critical mirror");
+  assert.match(push.signAndWaitPair, /the signing step printed it/u);
 });
 
 // C73 G2 (CX5, AG6d, B10 rest; AC-264 is the closest existing accepted criterion, Spec unchanged). Codex exec_command has no background mode: the text said "background shell call ... the exit wakes you", the agent yielded 1000 ms and ended the turn.
 test("C73 G2 (CX5): the signing instruction names the Codex route: one foreground exec_command whose yield covers the whole window, or write_stdin polls, and the turn never ends while a proof is awaited", () => {
   const fields = awaitSignatureFields({ root: "/p", proofPath: "scratch/acceptance-proof-0123456789abcdef.json", seconds: 570 });
-  assert.match(fields.afterSigning, /Codex[^.]*no background mode[\s\S]*ONE foreground exec_command[\s\S]*yield_time_ms[\s\S]*write_stdin/u);
-  assert.ok(fields.afterSigning.includes("600000"), "the yield covers the wait window plus a margin (570 s + 30 s)");
-  assert.match(fields.afterSigning, /1000 ms[^.]*ends the wait|a short yield ends the wait/u, "the measured short-yield failure is named");
-  assert.match(fields.afterSigning, /never ends while a proof is awaited/u);
-  assert.match(fields.signAndWaitPair, /Codex[^\n]*foreground exec_command/u, "the pair names the Codex form on the wait line");
-  // Claude keeps its own route and the C67 TS2 final repeat.
-  assert.match(fields.afterSigning, /as a background shell call \(run_in_background[\s\S]*once more as the final text of the message/u);
+  assert.doesNotMatch(fields.afterSigning, /exec_command|yield_time_ms|write_stdin|run_in_background/u);
+  assert.match(fields.afterSigning, /wait for the PO's chat reply[\s\S]*verify the proof file directly/u);
 });
 
 test("C73 G2 (B10 rest, AG6d): every printed timeout says awaiting-signature with exit 0, and the one final copy of the signing text stays for the PO's final message", () => {
   const fields = awaitSignatureFields({ root: "/p", proofPath: "scratch/acceptance-proof-0123456789abcdef.json", seconds: 570 });
-  assert.match(fields.afterSigning, /PROOF-WAIT-TIMEOUT only means the file is not there yet \(status awaiting-signature, exit code 0\)/u);
-  // C75 D (R-4): one timeout ends the polling, in one sentence, on every printer of the wait.
-  assert.doesNotMatch(fields.afterSigning, /run waitAction again|windows in all/u, "no instruction to restart the wait after a timeout");
-  assert.match(fields.afterSigning, /ends after this one timeout[\s\S]*waits for the PO's signature[\s\S]*end the turn[\s\S]*next session or turn[\s\S]*inspect readback/u);
   assert.equal(signedProofWait.PROOF_WAIT_MAX_WINDOWS, 1);
   // C75 D (R-4): the signing card names how long its command stays valid, local time first, then UTC.
   const card = awaitSignatureFields({ root: "/p", proofPath: "scratch/acceptance-proof-0123456789abcdef.json", signCommand: "node sign-this", expiresAt: "2026-12-03T10:00:00.000Z", timeZone: "Europe/Berlin" });
@@ -290,7 +249,7 @@ test("C73 G2 (B10 rest, AG6d): every printed timeout says awaiting-signature wit
   }
   assert.doesNotMatch(awaitSignatureFields({ root: "/home/u/it's app", proofPath: "scratch/design-approval-proof-0123456789abcdef.json", signCommand: "x", platform: "linux" }).signAndWaitPair, /PROOF-WAIT-APOSTROPHE-PATH/u);
   assert.doesNotMatch(awaitSignatureFields({ root: "X:\\work\\demo app", proofPath: "scratch/design-approval-proof-0123456789abcdef.json", signCommand: "x", platform: "win32" }).signAndWaitPair, /PROOF-WAIT-APOSTROPHE-PATH/u);
-  assert.match(fields.afterSigning, /write the same poNow sentence, including its command lines, once more as the final text of the message, with no tool call after it/u, "AG6d: the final-text copy (C67 TS2) is the delivered half; the wait's own first output is a follow-up");
+  assert.match(fields.afterSigning, /Hand the PO the poNow block once, verbatim/u);
   const out = waitForSignedProof({ root: "/p", proof: "scratch/acceptance-proof-0123456789abcdef.json", timeoutSeconds: 0, observe: () => ({ state: "absent" }) });
   assert.equal(out.status, "awaiting-signature");
   assert.equal(out.code, "PROOF-WAIT-TIMEOUT");
@@ -367,43 +326,14 @@ test("C76 P1 (1b): the merged acceptance-and-push proof on Claude is admitted by
   assert.equal(p1Guard(root, stepped, { command: p1Wait(root, proof, null) }), null);
 });
 
-test("C76 P1 (2): no signing step in the turn at all is still refused: no result, a result of an earlier turn, a result without its own tool call, another proof, another subject, a forged echo", () => {
-  const root = freshRoot();
-  const result = p1StepResult(root);
-  const refusedWith = (transcript, options) => p1Guard(root, transcript, options)?.stderr ?? "";
-  assert.match(refusedWith(p1Prompt()), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "nothing printed in the turn");
-  assert.match(refusedWith(`${p1Prompt("first")}${p1Use("toolu_step", p1StepCommand(root))}${p1Result("toolu_step", result)}${p1Prompt("a later turn")}`), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "the step ran in an earlier turn");
-  assert.match(refusedWith(`${p1Prompt()}${p1Result("toolu_orphan", result)}`), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "a result bound to no tool call of the turn");
-  assert.match(refusedWith(`${p1Prompt()}${p1Use("toolu_step", p1StepCommand(root))}${p1Result("toolu_step", p1StepResult(root, { proofPath: "scratch/critical-push-proof-ffffffffffff.json" }))}`), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "the step printed another proof's command");
-  assert.match(refusedWith(`${p1Prompt()}${p1Use("toolu_step", p1StepCommand(root))}${p1Result("toolu_step", p1StepResult(root, { subject: "b".repeat(64) }))}`), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "the step printed the command for another subject");
-  assert.match(refusedWith(`${p1Prompt()}${p1Use("toolu_echo", `echo ${JSON.stringify(result)}`)}${p1Result("toolu_echo", result)}`), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "an echo of the text is no signing step (a model's own claim)");
-  assert.match(refusedWith(`${p1Prompt()}${p1Use("toolu_step", p1StepCommand(root))}${p1Result("toolu_step", JSON.stringify({ proofPath: P1_PROOF, note: "po-human-approval.mjs authorize-critical push" }))}`), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "a result that is not a signing step's awaitSignature block");
-  for (const forged of [`node ${join(root, "scratch", "scripts", "x.mjs")} --go`, `node -e "console.log(1)"`, `node ${join(root, "scratch", "push-prepare.mjs")}`, `node ${join(dirname(PROOF_WAIT_SCRIPT), "po-human-approval.mjs")} sign-intent`, `echo node ${join(dirname(PROOF_WAIT_SCRIPT), "push-prepare.mjs")}`]) {
-    assert.match(refusedWith(`${p1Prompt()}${p1Use("toolu_f", forged)}${p1Result("toolu_f", result)}`), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, `a call that does not run a script of the plugin's own scripts directory is no signing step: ${forged}`);
-  }
-  assert.match(refusedWith(`${p1Prompt()}${p1Use("toolu_step", p1StepCommand(root))}${p1Line({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_step", content: result, is_error: true }] } })}`), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "a failed step printed nothing to rely on");
-  const closed = `${p1Prompt()}${p1Use("toolu_step", p1StepCommand(root))}${p1Result("toolu_step", result)}${p1Use("toolu_w1", p1Wait(root))}${p1Result("toolu_w1", JSON.stringify({ status: "proof-present", proofPath: P1_PROOF }))}`;
-  assert.match(refusedWith(closed), /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "a collected proof-present closes the ceremony: a later wait is a new one");
-});
-
-test("C76 P1 (3): the foreground refusal and the merged-signature rule of the other runners stay, with the signing step in the turn", () => {
-  const root = freshRoot();
-  const stepped = `${p1Prompt()}${p1Use("toolu_step", p1StepCommand(root))}${p1Result("toolu_step", p1StepResult(root))}`;
-  assert.match(p1Guard(root, stepped, { background: false })?.stderr ?? "", /GUARD-PROOF-WAIT-FOREGROUND/u, "admission by the signing step never lifts the foreground refusal");
-  // Codex and Antigravity are held to the text rule for the merged acceptance-and-push signature; their transcripts have no such route.
-  const proof = "scratch/acceptance-push-proof-0123456789ab.json";
-  writeFileSync(join(root, "scratch", "acceptance-push-request-0123456789ab.json"), JSON.stringify({ schema: "pipeline.feature-acceptance-push-request.v1", language: "en", subject: { acceptance: { start: { path: "README.md" }, criteria: { ids: ["AC-1"] } } } }));
-  const codex = `${p1Line({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "Preparing." }] } })}${p1Line({ type: "response_item", payload: { type: "function_call_output", output: p1StepResult(root, { proofPath: proof }) } })}`;
-  const refusal = p1Guard(root, codex, { command: p1Wait(root, proof), runner: "codex", flushed: false });
-  assert.match(refusal?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "a Codex result of a signing step does not admit the merged wait");
-});
-
-test("C76 P1 (4): the refusal for a missing signing step no longer says the host merely had not written the message, and names the route that works", () => {
-  const root = freshRoot();
-  for (const flushed of [true, false]) {
-    const stderr = p1Guard(root, p1Prompt(), { flushed })?.stderr ?? "";
-    assert.match(stderr, /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, `flushed=${flushed}`);
-    assert.match(stderr, /text printed before a tool call in the same message is not always written to the transcript/u, `flushed=${flushed}: the real cause is named`);
-    assert.match(stderr, /run the step that prints the signing command[^\n]*in this same turn/u, `flushed=${flushed}: the step's result in this turn admits the wait`);
-  }
+test("C76 P1 (2-4) & ADR-0128 Decision 2: retired proof-wait guard, POSIX+PS, 3h window, banners, pending cards", async () => {
+  const root = freshRoot(), proof = "scratch/acceptance-push-proof-0123456789ab.json", [{ boundedCopySafeCommand }, spw, caa, pap] = await Promise.all([import("./copy-safe-command.mjs"), import("./signed-proof-wait.mjs"), import("./critical-action-authorization.mjs"), import("./po-approval-proof.mjs")]);
+  assert.ok([p1Guard(root, p1Prompt()), p1Guard(root, `${p1Prompt()}${p1Use("toolu_step", p1StepCommand(root))}${p1Result("toolu_step", p1StepResult(root))}`, { background: false }), p1Guard(root, `${p1Line({ type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "Preparing." }] } })}${p1Line({ type: "response_item", payload: { type: "function_call_output", output: p1StepResult(root, { proofPath: proof }) } })}`, { command: p1Wait(root, proof), runner: "codex", flushed: false }), guard(root, waitCommand(root), assistant("Please sign now.")), guard(root, waitCommand(root), assistant(signing(root)), { background: false })].every((r) => r === null));
+  const cc = boundedCopySafeCommand({ executable: "node", argv: ["/plugin/scripts/po-human-approval.mjs", "sign-intent", "--repo-root", root, "--request", REQUEST], forceCopyCommand: true }).copyCommand, plan = awaitSignatureFields({ root, proofPath: PROOF, signCommand: { copyCommand: cc }, expiresAt: "2026-12-05T18:00:00.000Z", timeZone: "Europe/Berlin" }), acc = awaitSignatureFields({ root, proofPath: "scratch/acceptance-proof-0123456789ab.json", signCommand: "node sign-acc", actionKind: "acceptance" }), ov = awaitSignatureFields({ root, proofPath: `/keys/proof-${"d".repeat(64)}.json`, signCommand: "node sign-hgo", actionKind: "human-guard-override" });
+  assert.ok(plan.actionKind === "plan" && plan.poNow.includes(cc.posix) && plan.poNow.includes(cc.powershell) && plan.commands?.posix && plan.commands?.windows && !/proof-wait\.mjs|run_in_background|start waitAction|exec_command/u.test(plan.poNow + plan.signAndWaitPair + plan.afterSigning) && /wait for the PO(?:'s)? chat reply[\s\S]*verify the proof file directly/iu.test(plan.afterSigning) && acc.actionBanner !== ov.actionBanner && /ACCEPTANCE/u.test(acc.poNow) && /GUARD OVERRIDE/u.test(ov.poNow) && /NOT product acceptance/iu.test(ov.actionBanner));
+  assert.ok([spw.DEFAULT_SIGNATURE_WINDOW_MS, caa.DEFAULT_SIGNATURE_WINDOW_MS, pap.DEFAULT_SIGNATURE_WINDOW_MS].every((v) => v === 3 * 3_600_000) && caa.MERGED_EXPIRY_MS === 12 * 3_600_000 && caa.defaultSignatureExpiresAt(Date.parse("2026-12-05T10:00:00.000Z")) === "2026-12-05T13:00:00.000Z" && /expired[\s\S]*(re-issue|renew|fresh)/iu.test(spw.signatureRenewalHint({ actionKind: "acceptance" })) && /refreeze-plan/u.test(spw.signatureRenewalHint({ actionKind: "human-guard-override" })));
+  const sRoot = stateRoot({ activeFeature: { id: "f", phase: "design" }, planSubmission: C33_SUBMISSION, planPresentation: presentation(C33_SUBMISSION) });
+  writeFileSync(join(sRoot, "scratch", "acceptance-push-request-0123456789abcdef.json"), `${JSON.stringify({ schema: "pipeline.feature-acceptance-push-request.v1", intentSha256: "e".repeat(64), language: "en", action: { kind: "push", expiresAt: "2026-12-05T15:00:00.000Z" }, subject: { remote: "origin", destination: "refs/heads/main", acceptance: { featureId: "f" } } })}\n`);
+  const decisions = readOpenDecisionsForPo(sRoot, { timeZone: "Europe/Berlin" }), planE = decisions.find((e) => e.kind === "design-approval-request"), accE = decisions.find((e) => e.actionKind === "acceptance");
+  assert.ok(planE?.actionKind === "plan" && planE.commands?.posix && planE.commands?.windows && accE && /ACCEPTANCE/u.test(accE.actionBanner) && accE.expiresAt === "2026-12-05T15:00:00.000Z" && /local time \(Europe\/Berlin\).*2026-12-05 15:00 UTC/u.test(accE.expiryText) && accE.commands.posix.includes("acceptance-push-request-0123456789abcdef.json") && accE.commands.windows.includes("acceptance-push-request-0123456789abcdef.json"));
 });

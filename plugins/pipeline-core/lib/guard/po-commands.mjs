@@ -385,6 +385,8 @@ export function proofWaitBackgroundWording(runner) {
  * signing command for this ceremony and (2) `Bash` runs the wait with `run_in_background: true`.
  */
 export function claudeProofWaitVisibilityRefusal({ input, command, root, toolName, runner, rereadDelaysMs = null }) {
+  // ADR-0128 Decision 2 retired the background proof-wait launch requirement and its visibility/foreground refusals.
+  return null;
   // C70 Z: Claude keeps the rule for every ceremony; Codex and Antigravity are held to it for the merged acceptance-and-push signature only (their other ceremonies are unchanged).
   if (!["claude", "codex", "antigravity"].includes(runner) || (toolName !== "Bash" && toolName !== "PowerShell")) return null;
   const target = parseProofWaitCommandTarget(command, root, toolName);

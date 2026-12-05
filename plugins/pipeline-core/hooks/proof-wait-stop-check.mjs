@@ -157,13 +157,8 @@ function pendingProofs({ input, root, runner }) {
 
 const blockKey = (entry) => entry.blockKey ?? entry.proofName;
 
-/** Pure decision: the block output for the first pending proof not yet blocked, or null. */
-export function decideStop({ input, root, blocked = [], runner = "claude" }) {
-  if (input?.stop_hook_active === true) return null;
-  const pending = pendingProofs({ input, root, runner });
-  const entry = pending.find((candidate) => !blocked.includes(blockKey(candidate)));
-  return entry === undefined ? null : { entry, reason: blockReason(entry, root, runner) };
-}
+/** Pure decision: ADR-0128 Decision 2 retired the proof-wait stop block, so this always returns null. */
+export function decideStop() { return null; }
 
 async function readInput() {
   const chunks = [];
