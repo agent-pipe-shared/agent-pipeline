@@ -624,3 +624,20 @@ test("MSP15: the proposal checks that a thin end-to-end shell follows the founda
     assert.match(text, /earlyShell/u, name);
   }
 });
+
+test("C77-GF16-27: proposeSlicesFromModules warns MSP-BUILD-ARTIFACT-SCOPE when a slice mixes dist/, build/, or tools/build.* with source files", () => {
+  const mixed = proposeSlicesFromModules([
+    mod("ui", ["src/ui/**", "packages/ui/dist/"]),
+    mod("api", ["src/api/**", "packages/api/build/", "tools/api/build.mjs"]),
+    mod("core", ["src/core/**"]),
+    mod("integrate", ["dist/**", "build/**", "tools/build.mjs"]),
+  ]);
+  assert.equal(mixed.ok, true);
+  const buildWarnings = mixed.warnings.filter((w) => w.code === "MSP-BUILD-ARTIFACT-SCOPE");
+  assert.equal(buildWarnings.length, 2, `expected 2 mixed build-artifact warnings (ui + api), got ${JSON.stringify(mixed.warnings)}`);
+  assert.ok(buildWarnings.some((w) => w.sliceId === "slice-ui" && /end-of-wave integration slice/iu.test(w.message)));
+  assert.ok(buildWarnings.some((w) => w.sliceId === "slice-api" && /end-of-wave integration slice/iu.test(w.message)));
+  assert.equal(buildWarnings.some((w) => w.sliceId === "slice-core"), false, "pure source slice does not warn");
+  assert.equal(buildWarnings.some((w) => w.sliceId === "slice-integrate"), false, "dedicated build-only integration slice does not warn");
+});
+

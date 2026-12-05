@@ -73,11 +73,29 @@ export function splitPartOverloaded(files, lines, max = SPLIT_MAX_CHANGED_FILES)
   return files > max || (files >= SPLIT_HEAVY_PART_FILES && lines > SPLIT_MAX_PART_LINES);
 }
 
-/** The base tool budget a Critic part of `files` paths is briefed with: the smallest base cap whose checkpoint comes after the estimated review, never above the working cap. */
-export function criticToolBudget(files) {
+export const CRITIC_MIN_TOOL_BUDGET = 40;
+export const CRITIC_DIFF_SCALED_MAX_BUDGET = 80;
+export const CRITIC_SEAMS_MIN_BUDGET = 60;
+
+/**
+ * The base tool budget a Critic part of `files` paths is briefed with: at least `CRITIC_MIN_TOOL_BUDGET` (40),
+ * scaled with diff size (`files` and `diffLines`, stepped up to `CRITIC_DIFF_SCALED_MAX_BUDGET` = 80) and
+ * `CRITIC_SEAMS_MIN_BUDGET` (60) for cross-cutting `seams` passes, never above `CRITIC_WORKING_CAP`.
+ */
+export function criticToolBudget(files, { diffLines = 0, isSeams = false } = {}) {
   const need = criticReviewNeed(Math.max(0, Number.isSafeInteger(files) ? files : 0));
-  for (let budget = 1; budget < CRITIC_WORKING_CAP; budget += 1) if (dispatchCheckpointThreshold(budget) >= need) return budget;
-  return CRITIC_WORKING_CAP;
+  let needBudget = CRITIC_WORKING_CAP;
+  for (let budget = 1; budget < CRITIC_WORKING_CAP; budget += 1) {
+    if (dispatchCheckpointThreshold(budget) >= need) { needBudget = budget; break; }
+  }
+  const lines = Number.isFinite(diffLines) && diffLines > 0 ? diffLines : 0;
+  const diffFloor = lines > 3000 ? CRITIC_DIFF_SCALED_MAX_BUDGET
+    : lines > 1500 ? 70
+      : lines > 750 ? 60
+        : lines > 250 ? 50
+          : CRITIC_MIN_TOOL_BUDGET;
+  const seamsFloor = isSeams ? CRITIC_SEAMS_MIN_BUDGET : CRITIC_MIN_TOOL_BUDGET;
+  return Math.min(CRITIC_WORKING_CAP, Math.max(needBudget, diffFloor, seamsFloor));
 }
 
 /**
@@ -273,7 +291,7 @@ function pathLines(root, candidate, paths) {
  * actual changed diff lines (`git diff --numstat`: added + deleted) instead of whole-blob candidate LOC so
  * small surgical fixes across 20-40 files stay 1 fast Delta Critic unless changed lines exceed 3,000.
  */
-function diffChangedLines(root, base, candidate, paths) {
+export function diffChangedLines(root, base, candidate, paths) {
   const lines = new Map(paths.map((path) => [path, 0]));
   if (paths.length === 0) return lines;
   const run = spawnSync("git", ["-C", root, "-c", "core.quotepath=false", "diff", "--numstat", "--no-renames", "-z", base, candidate], {

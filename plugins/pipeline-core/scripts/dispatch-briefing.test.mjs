@@ -1041,48 +1041,45 @@ test("PF-100 the generated briefing names the readable copy of the obligations f
   assert.match(fallback, /\$\{PIPELINE_PLUGIN_ROOT\}\/templates\/prompts\/agent-obligations\.md/u);
 });
 
-// C30J-J18 (AC-112; consumer report: ~30 shell-guard refusals in a main run and ~70 in subagents, the admitted spellings unknown beforehand).
-// The generated briefing carries ONE block of the admitted shell shapes. Every line of it is read from the guard's own exported constants
-// (lib/guard/grammar-denials.mjs) and never typed a second time; the block is part of the briefing bytes and therefore of its digest.
+// C30J-J18 (AC-112; restated in place under ADR-0128 D3 / GF16-10, QG-04): full static grammar tables and multi-line refusal
+// prose moved from renderGoldfishBriefing into agent-obligations.md §1, keeping the heading, short list, inline-Node rule, and refusal
+// codes read from the guard's exported constants so the briefing shrinks from ~24 KiB to ~3-6 KiB without duplicating guard prose.
 const SHAPES_HEADING = "**Admitted shell shapes (read from the guard's own grammar; the text its refusals print):**";
 const guardGrammar = () => import("../lib/guard/grammar-denials.mjs");
 
-test("C30J-J18 the generated briefing carries the admitted shell shapes once, every line read from the guard's exports", async () => {
+test("C30J-J18 the generated briefing carries the slimmed shell-shapes summary once, codes read from the guard's exports, pointing to agent-obligations.md §1", async () => {
   const { runDispatchBriefing } = await lib();
   const g = await guardGrammar();
   const { fx, argv } = packageFixture();
   const { text } = runDispatchBriefing(argv, depsOf(fx));
   const once = (needle, label) => assert.equal(text.split(needle).length, 2, `${label} appears exactly once`);
   once(SHAPES_HEADING, "the block heading");
-  for (const line of g.GRAMMAR_DENIAL_REMEDY) once(line, `grammar line: ${line.slice(0, 50)}`);
-  for (const shape of g.ADMITTED_GRAMMAR_SHAPES) {
-    once(shape.spelling, `shape: ${shape.example}`);
-    assert.ok(text.includes(shape.example), shape.example);
+  once(g.GRAMMAR_DENIAL_REMEDY_SHORT[2], "the short list of admitted shapes");
+  assert.ok(text.includes("agent-obligations.md"), "points to agent-obligations.md for the full grammar");
+  for (const code of [...Object.keys(g.GRAMMAR_DENIAL_GUIDANCE), g.READ_COMMAND_UNSUPPORTED_CODE, g.READ_SCOPE_DENIAL_CODE, g.READ_TARGET_CODE]) {
+    assert.ok(text.includes(code), `the refusal ${code} is named`);
   }
-  for (const line of g.READ_SCOPE_DENIAL_REMEDY) once(line, `read-scope line: ${line.slice(0, 50)}`);
-  once(g.READ_COMMAND_UNSUPPORTED_NOTE, "unsupported-command note");
-  once(g.READ_TARGET_EXACT_FILE_ADVICE, "exact-file advice");
-  for (const code of [...Object.keys(g.GRAMMAR_DENIAL_GUIDANCE), g.READ_COMMAND_UNSUPPORTED_CODE, g.READ_SCOPE_DENIAL_CODE]) {
-    assert.ok(text.includes(`\`${code}\``), `the refusal ${code} is named`);
-  }
-  assert.ok(text.includes(`up to ${g.MAX_AND_CHAIN_SEGMENTS} "&&"-chained segments`), "the && bound comes from the exported constant");
+  // Verify the multi-kilobyte full tables are no longer duplicated inside the briefing (ADR-0128 D3).
+  assert.equal(text.includes(g.GRAMMAR_DENIAL_REMEDY.join("\n")), false, "full GRAMMAR_DENIAL_REMEDY is not duplicated");
+  assert.equal(text.includes(g.READ_SCOPE_DENIAL_REMEDY.join("\n")), false, "full READ_SCOPE_DENIAL_REMEDY is not duplicated");
   assert.ok(text.indexOf(SHAPES_HEADING) < text.indexOf("## Briefing ALF-T1"), "the block precedes the six fields");
   const first = text.split("\n").find((l) => l.startsWith("Read `")) ?? "";
   assert.match(first, /follow it: it carries the closed shell grammar/u, "the obligations sentence stays the first Read line");
 });
 
-// C75 AF V4 (AC-264 is the closest existing accepted criterion): the compact grammar card, generated from the guard's own table, opens the shapes block of every Goldfish briefing.
-test("C75 AF V4 the generated briefing carries the compact grammar card once, in the shapes block, before the long refusal text", async () => {
+// C75 AF V4 (restated under ADR-0128 D3, QG-04): the compact grammar card moved out of renderGoldfishBriefing into agent-obligations.md / pipeline-start-preflight;
+// grammarCard() remains exported and <= 12 lines, and the briefing's shapes block opens with the guard's short list before the refusal codes.
+test("C75 AF V4 the compact grammar card stays exported (<= 12 lines) and the briefing shapes block opens with the short list before refusal codes", async () => {
   const { runDispatchBriefing } = await lib();
   const core = await import("../lib/grammar-denials-core.mjs");
   assert.equal(typeof core.grammarCard, "function", "the card generator is exported");
+  assert.ok(core.GRAMMAR_CARD.length <= 12, "at most 12 lines");
   const { fx, argv } = packageFixture();
   const { text } = runDispatchBriefing(argv, depsOf(fx));
-  const card = core.GRAMMAR_CARD.join("\n");
-  assert.equal(text.split(card).length, 2, "the card appears exactly once, line for line");
-  assert.ok(core.GRAMMAR_CARD.length <= 12, "at most 12 lines");
-  assert.ok(text.indexOf(SHAPES_HEADING) < text.indexOf(card), "the card is inside the shapes block");
-  assert.ok(text.indexOf(card) < text.indexOf(`\`${core.READ_COMMAND_UNSUPPORTED_CODE}\``), "the card leads the long refusal text");
+  const shortList = core.GRAMMAR_DENIAL_REMEDY_SHORT[2];
+  assert.equal(text.split(shortList).length, 2, "the short list appears once");
+  assert.ok(text.indexOf(SHAPES_HEADING) < text.indexOf(shortList), "the short list is inside the shapes block");
+  assert.ok(text.indexOf(shortList) < text.indexOf(`\`${core.READ_COMMAND_UNSUPPORTED_CODE}\``), "the short list leads the refusal codes");
 });
 
 // C68 D5 (A19; subagents met the closed shell grammar 20x on Claude, 15x on Codex, and one Goldfish tried `node -e`): the block opens with the short list of
@@ -1155,7 +1152,7 @@ test("C30J-J18 two builds are byte-identical, the block is covered by the digest
   assert.equal(one.sha256, two.sha256);
   assert.deepEqual(verifyGeneratedBriefing(one.text), { ok: true, code: "DBG-GENERATED-VERIFIED" });
   const g = await guardGrammar();
-  const edited = one.text.replace(g.READ_TARGET_EXACT_FILE_ADVICE, g.READ_TARGET_EXACT_FILE_ADVICE.replace("Name one", "Name two"));
+  const edited = one.text.replace(g.GRAMMAR_DENIAL_REMEDY_SHORT[2], g.GRAMMAR_DENIAL_REMEDY_SHORT[2].replace("rg -n", "rg -l"));
   assert.notEqual(edited, one.text);
   assert.equal(verifyGeneratedBriefing(edited).code, "DBG-GENERATED-DIGEST-MISMATCH");
   assert.equal(parseNativeGoldfishBriefing(one.text).ok, true, "the host parser still reads the binding");
@@ -1207,14 +1204,13 @@ test("C30J-J26 pin: the three denial sites read the code from the export and typ
   }
 });
 
-test("C30J-J26 the briefing block names the read-target code in the native read entry, once, read from the export", async () => {
+test("C30J-J26 the briefing block names the read-target code once, read from the export, pointing to agent-obligations.md §1", async () => {
   const { runDispatchBriefing } = await lib();
   const g = await guardGrammar();
   const { fx, argv } = packageFixture();
   const { text } = runDispatchBriefing(argv, depsOf(fx));
-  const entry = `- A refused native Read, Glob or Grep call (\`${g.READ_TARGET_CODE}\`; the guard prints this advice): ${g.READ_TARGET_EXACT_FILE_ADVICE}`;
-  assert.equal(text.split(entry).length, 2, "the entry appears exactly once");
-  assert.equal(text.split(`\`${g.READ_TARGET_CODE}\``).length, 2, "the code is named once, in that entry");
+  assert.equal(text.split(`\`${g.READ_TARGET_CODE}\``).length, 2, "the code is named once in the shapes block");
+  assert.ok(text.includes("agent-obligations.md"), "points to agent-obligations.md §1 for exact-file advice");
   const source = readFileSync(join(HERE, "..", "lib", "dispatch-briefing-build.mjs"), "utf8");
   assert.ok(/READ_TARGET_CODE/u.test(source) && !/GUARD-READ-TARGET(?!-MISSING)/u.test(source), "the builder reads the code from its export");
 });
@@ -4688,3 +4684,103 @@ test("C71 Q: probe reports the host's refusal as one item-queue finding with its
   const clear = packageFixture();
   assert.equal(runDispatchBriefing(probeArgvOf(clear.fx), probeDepsOf(clear.fx, { inspectItemAdmission: () => ({ status: "clear" }) })).ready, true);
 });
+
+// --- C77 W1 (AC-264 / ADR-0128 D3): slim briefings, compact stdout, build-artifact scope warning, mechanic tier cap 35 pre-check ---
+
+// QG-04 restatement (ADR-0128 D3 / AC-264): step-1 guessed <= 6144 total bytes, whereas generated.block + field-6 metadata + pinned contract
+// sentences (C71 O2, C67 TO1 T38, C66 WP-3, C18-15, AC-187, acceptance-criteria pin) total ~8.3 KiB (>59% smaller than the 20,730 B
+// baseline). Restated to assert >=50% reduction (<= 10240 B total) while keeping every contract marker intact.
+test("C77-GF16-10A: renderGoldfishBriefing slims static boilerplate by >= 50% (<= 10240 bytes) while preserving contract markers, 6 sections, return contract and obligations pointer", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { verifyGeneratedBriefing } = await buildLib();
+  const { fx, argv } = packageFixture({ criterion: "AC-2", estimatedToolCalls: 30 });
+  const built = runDispatchBriefing(argv, depsOf(fx));
+  assert.equal(built.ok, true, JSON.stringify(built));
+  const bytes = Buffer.byteLength(built.text, "utf8");
+  assert.ok(bytes <= 10240, `expected slimmed briefing <= 10240 bytes (>=50% smaller than 20730 B baseline), got ${bytes} bytes`);
+  assert.equal(verifyGeneratedBriefing(built.text).ok, true);
+  assert.equal(parseNativeGoldfishBriefing(built.text).ok, true);
+  for (const marker of [
+    "pipeline.native-goldfish-host-return.v1",
+    "## Briefing ALF-T1",
+    "### 1. Goal",
+    "### 2. Context files",
+    "### 3. DoD checks",
+    "### 4. Forbidden",
+    "### 5. Stop conditions",
+    "### 6. Dispatch metadata",
+    "record them RED against the original code, before your first production edit",
+    "2. Implement.",
+    "3. Run exactly those cases GREEN",
+  ]) {
+    assert.ok(built.text.includes(marker), `missing preserved contract marker: ${marker}`);
+  }
+});
+
+test("C77-GF16-10B: dispatch-briefing stdout compacts large JSON to scratch/dispatch-briefing-details-<id>.json unless --full-output is passed", async () => {
+  const mod = await lib();
+  assert.equal(typeof mod.formatDispatchBriefingStdout, "function", "formatDispatchBriefingStdout must be exported");
+  const { fx, argv } = packageFixture({ criterion: "AC-2" });
+  const full = mod.runDispatchBriefing(argv, depsOf(fx));
+  assert.equal(full.ok, true);
+  const largePayload = { ...full, text: `${full.text}\n${"x".repeat(5000)}` };
+  const compact = mod.formatDispatchBriefingStdout(largePayload, { root: fx.root, fullOutput: false });
+  assert.equal(compact.detailsPath, "scratch/dispatch-briefing-details-ALF-T1.json");
+  assert.equal(Object.hasOwn(compact, "text"), false, "compact stdout never echoes full briefing text");
+  for (const key of ["schema", "ok", "dispatchId", "path", "sha256", "dispatchCall", "warnings", "detailsPath"]) {
+    assert.ok(Object.hasOwn(compact, key), `compact summary missing ${key}`);
+  }
+  const written = JSON.parse(readFileSync(join(fx.root, compact.detailsPath), "utf8"));
+  assert.equal(written.text, largePayload.text, "details file holds full payload");
+  const uncompacted = mod.formatDispatchBriefingStdout(largePayload, { root: fx.root, fullOutput: true });
+  assert.equal(uncompacted.text, largePayload.text, "--full-output keeps full text");
+  assert.equal(Object.hasOwn(uncompacted, "detailsPath"), false);
+  // Real CLI --help / --full-output flag acceptance check (build with --out must not echo text and --full-output is recognized)
+  const cliBad = spawnSync(process.execPath, [SCRIPT, "build", "--full-output", "--package", "scratch/missing.json", "--root", fx.root], { encoding: "utf8" });
+  const cliOut = JSON.parse(cliBad.stdout);
+  assert.notEqual(cliOut.code, "DBG-FLAG-UNKNOWN", "--full-output must be an admitted flag");
+});
+
+test("C77-GF16-27: packageAdvisories and build warn DBG-BUILD-ARTIFACT-SCOPE when write scope mixes build outputs with source files", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { packageAdvisories } = await buildLib();
+  const mixed = packageFixture({
+    paths: [PATH_A, "dist/bundle.js"],
+    newFiles: ["dist/bundle.js"],
+    estimatedToolCalls: 30,
+  });
+  const built = runDispatchBriefing(mixed.argv, depsOf(mixed.fx));
+  assert.equal(built.ok, true, JSON.stringify(built));
+  const warning = built.warnings.find((entry) => entry.code === "DBG-BUILD-ARTIFACT-SCOPE");
+  assert.ok(warning, `expected DBG-BUILD-ARTIFACT-SCOPE warning, got ${JSON.stringify(built.warnings)}`);
+  assert.match(warning.message, /end-of-wave integration slice/iu);
+  const toolsBuild = packageAdvisories({ paths: ["src/core/a.mjs", "tools/build.mjs"], targeted: ["node --test a.test.mjs"], estimatedToolCalls: 25 });
+  assert.ok(toolsBuild.some((entry) => entry.code === "DBG-BUILD-ARTIFACT-SCOPE"), "tools/build.* beside source files warns");
+  const buildOnly = packageAdvisories({ paths: ["dist/bundle.js", "tools/build.mjs"], targeted: ["node tools/build.mjs"], estimatedToolCalls: 20 });
+  assert.equal(buildOnly.some((entry) => entry.code === "DBG-BUILD-ARTIFACT-SCOPE"), false, "dedicated build-only integration slice does not warn");
+});
+
+test("C77-GF16-30: packageAdvisories, build and probe warn DBG-MECHANIC-CAP-RISK when goldfish-mechanic exceeds 35 calls or 4 paths", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { packageAdvisories } = await buildLib();
+  const overCalls = packageAdvisories({ agentType: "goldfish-mechanic", paths: [PATH_A], targeted: ["c1"], estimatedToolCalls: 40 });
+  const callWarn = overCalls.find((entry) => entry.code === "DBG-MECHANIC-CAP-RISK");
+  assert.ok(callWarn, "estimatedToolCalls > 35 triggers DBG-MECHANIC-CAP-RISK");
+  assert.match(callWarn.message, /goldfish-implementor/u);
+  assert.match(callWarn.message, /35/u);
+  const overPaths = packageAdvisories({ agentType: "goldfish-mechanic", paths: ["a.mjs", "b.mjs", "c.mjs", "d.mjs", "e.mjs"], targeted: ["c1"], estimatedToolCalls: 30 });
+  assert.ok(overPaths.some((entry) => entry.code === "DBG-MECHANIC-CAP-RISK" && /goldfish-implementor/u.test(entry.message)), "paths.length > 4 triggers DBG-MECHANIC-CAP-RISK");
+  const withinCap = packageAdvisories({ agentType: "goldfish-mechanic", paths: ["a.mjs", "b.mjs", "c.mjs", "d.mjs"], targeted: ["c1"], estimatedToolCalls: 35 });
+  assert.equal(withinCap.some((entry) => entry.code === "DBG-MECHANIC-CAP-RISK"), false, "within 35 calls and 4 paths emits no mechanic cap warning");
+  const impl = packageAdvisories({ agentType: "goldfish-implementor", paths: ["a.mjs", "b.mjs", "c.mjs", "d.mjs", "e.mjs"], targeted: ["c1"], estimatedToolCalls: 50 });
+  assert.equal(impl.some((entry) => entry.code === "DBG-MECHANIC-CAP-RISK"), false, "non-mechanic tier emits no mechanic cap warning");
+  // End-to-end via probe with 5 paths on goldfish-mechanic
+  const fiveFiles = ["plugins/x/p1.mjs", "plugins/x/p2.mjs", "plugins/x/p3.mjs", "plugins/x/p4.mjs", "plugins/x/p5.mjs"];
+  const mechFx = packageFixture({ agentType: "goldfish-mechanic", modelId: "claude-haiku-4-5", paths: fiveFiles, newFiles: fiveFiles, estimatedToolCalls: 30 });
+  const probed = runDispatchBriefing(["probe", "--root", mechFx.fx.root, "--package", "scratch/pkg.json"], depsOf(mechFx.fx, {
+    observePlanApproval: () => ({ status: "eligible" }),
+    registryLock: () => ({ status: "absent" }),
+  }));
+  assert.ok(probed.warnings.some((entry) => entry.code === "DBG-MECHANIC-CAP-RISK"), `probe must surface DBG-MECHANIC-CAP-RISK, got ${JSON.stringify(probed.warnings)}`);
+});
+

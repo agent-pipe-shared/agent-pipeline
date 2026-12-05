@@ -15,9 +15,9 @@ export const cliHelp = directInvocation && cliArguments.some(argument => argumen
 
 export const USAGE = `Usage:
   node <plugin-root>/scripts/dispatch-briefing.mjs --help | -h
-   node <plugin-root>/scripts/dispatch-briefing.mjs binding --dispatch-id <id> --item <slug> --agent-type <type> --model-id <model> --check <test-path> [--path <path>]... [--maintenance] [--parallel-correction]
-  node <plugin-root>/scripts/dispatch-briefing.mjs build --package <package.json> [--out scratch/<briefing>.md] [--root <directory>]
-  node <plugin-root>/scripts/dispatch-briefing.mjs probe --package <package.json> [--root <directory>]
+   node <plugin-root>/scripts/dispatch-briefing.mjs binding --dispatch-id <id> --item <slug> --agent-type <type> --model-id <model> --check <test-path> [--path <path>]... [--maintenance] [--parallel-correction] [--full-output]
+  node <plugin-root>/scripts/dispatch-briefing.mjs build --package <package.json> [--out scratch/<briefing>.md] [--root <directory>] [--full-output]
+  node <plugin-root>/scripts/dispatch-briefing.mjs probe --package <package.json> [--root <directory>] [--full-output]
 
 Package fields (JSON object, pipeline.dispatch-briefing-package.v1):
   required strings: id, item, agentType, modelId, check, title, ac, goal

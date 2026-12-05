@@ -520,12 +520,79 @@ export function probeDispatchReadiness(options, deps = {}) {
   };
 }
 
+export const DISPATCH_BRIEFING_STDOUT_THRESHOLD_BYTES = 4096;
+
+/**
+ * GF16-10 (ADR-0128 D3): compacts CLI stdout payloads larger than `thresholdBytes` unless `--full-output` is set,
+ * writing the full JSON payload to `scratch/dispatch-briefing-details-<id>.json` and returning a compact summary.
+ */
+export function formatDispatchBriefingStdout(result, { root = process.cwd(), fullOutput = false, thresholdBytes = DISPATCH_BRIEFING_STDOUT_THRESHOLD_BYTES } = {}) {
+  if (fullOutput || result === null || typeof result !== "object") return result;
+  const raw = JSON.stringify(result);
+  if (Buffer.byteLength(raw, "utf8") <= thresholdBytes) return result;
+  const rawId = typeof result.dispatchId === "string" && result.dispatchId !== "" ? result.dispatchId : "result";
+  const safeId = rawId.replace(/[^A-Za-z0-9._-]+/gu, "-").replace(/^-+|-+$/gu, "") || "result";
+  const detailsPath = `scratch/dispatch-briefing-details-${safeId}.json`;
+  try {
+    const target = resolve(root, detailsPath);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, `${raw}\n`, "utf8");
+  } catch {
+    return result;
+  }
+  if (result.schema === BRIEFING_BUILD_SCHEMA) {
+    const compactWarnings = Array.isArray(result.warnings)
+      ? result.warnings.map((w) => (w && typeof w === "object" ? { code: w.code, message: w.message } : w))
+      : result.warnings;
+    const summary = {
+      schema: result.schema,
+      ok: result.ok,
+      dispatchId: result.dispatchId,
+      path: result.path ?? null,
+      sha256: result.sha256,
+      dispatchCall: result.dispatchCall,
+      warnings: compactWarnings,
+      detailsPath,
+    };
+    if (Buffer.byteLength(JSON.stringify(summary), "utf8") > thresholdBytes && Array.isArray(compactWarnings)) {
+      summary.warnings = compactWarnings.map((w) => (w && typeof w === "object" ? { code: w.code } : w));
+    }
+    return summary;
+  }
+  if (result.schema === DISPATCH_PROBE_SCHEMA) {
+    const summary = {
+      schema: result.schema,
+      ok: result.ok,
+      ready: result.ready,
+      findings: result.findings,
+      warnings: result.warnings,
+      ...(result.dispatchCall === undefined ? {} : { dispatchCall: result.dispatchCall }),
+      detailsPath,
+    };
+    if (Buffer.byteLength(JSON.stringify(summary), "utf8") > thresholdBytes && Array.isArray(result.findings)) {
+      summary.findings = result.findings.map((f) => ({ code: f.code, check: f.check }));
+      summary.warnings = Array.isArray(result.warnings) ? result.warnings.map((w) => ({ code: w.code })) : result.warnings;
+    }
+    return summary;
+  }
+  return {
+    schema: result.schema,
+    ok: result.ok,
+    ...(result.code === undefined ? {} : { code: result.code }),
+    ...(result.dispatchId === undefined ? {} : { dispatchId: result.dispatchId }),
+    ...(result.message === undefined ? {} : { message: String(result.message).slice(0, 400) }),
+    ...(result.warnings === undefined ? {} : { warnings: result.warnings }),
+    detailsPath,
+  };
+}
+
 /** Argv in, result object out; never throws for a refusal. */
 export function runDispatchBriefing(argv, deps = {}) {
   try {
-    if (Array.isArray(argv) && argv[0] === "probe") return probeDispatchReadiness(parseProbeArgv(argv), deps);
-    if (Array.isArray(argv) && argv[0] === "build") return buildDispatchBriefing(parseBuildArgv(argv), deps);
-    return generateDispatchBinding(parseBindingArgv(argv), deps);
+    const filtered = Array.isArray(argv) ? argv.filter((entry) => entry !== "--full-output") : argv;
+    if (Array.isArray(filtered) && filtered[0] === "probe") return probeDispatchReadiness(parseProbeArgv(filtered), deps);
+    if (Array.isArray(filtered) && filtered[0] === "build") return buildDispatchBriefing(parseBuildArgv(filtered), deps);
+    return generateDispatchBinding(parseBindingArgv(filtered), deps);
   } catch (error) {
     const code = error instanceof BriefingRefusal || error instanceof BriefingPackageRefusal ? error.code : "DBG-INTERNAL";
     return { schema: DISPATCH_REFUSAL_SCHEMA, ok: false, code, message: String(error?.message ?? error),
@@ -534,7 +601,12 @@ export function runDispatchBriefing(argv, deps = {}) {
 }
 
 if (directInvocation && !cliHelp) {
-  const result = runDispatchBriefing(process.argv.slice(2));
-  process.stdout.write(`${JSON.stringify(result)}\n`);
+  const cliArgs = process.argv.slice(2);
+  const fullOutput = cliArgs.includes("--full-output");
+  const rootAt = cliArgs.indexOf("--root");
+  const cliRoot = rootAt >= 0 && typeof cliArgs[rootAt + 1] === "string" ? cliArgs[rootAt + 1] : process.cwd();
+  const result = runDispatchBriefing(cliArgs);
+  const printed = formatDispatchBriefingStdout(result, { root: cliRoot, fullOutput });
+  process.stdout.write(`${JSON.stringify(printed)}\n`);
   if (!result.ok) process.exitCode = 2;
 }

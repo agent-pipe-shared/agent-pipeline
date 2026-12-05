@@ -651,3 +651,55 @@ test("C73-G8 (C41) the cross-cutting entry may repeat paths of the parts and not
   assert.equal(splitLib.mergeSplitVerdicts(split, children(cd1Verdict("seams"))).verdict.pass, true, "a clean pass of every entry stays a pass");
   assert.equal(splitLib.mergeSplitVerdicts(split, children(cd1Verdict("seams")).slice(0, 2)).code, "CSM-CHILD-MISSING", "the seam pass is an entry like the others: without its return the round is not complete");
 });
+
+test("C77-GF16-29: criticToolBudget scales from base 40 up to 80 for large diffLines and seams diffs, and critic-briefing-build wires both", async () => {
+  const { criticToolBudget } = splitLib;
+  assert.ok(criticToolBudget(1) >= 40, `expected base floor >= 40 for 1 file, got ${criticToolBudget(1)}`);
+  assert.ok(criticToolBudget(3) >= 40, `expected base floor >= 40 for 3 files, got ${criticToolBudget(3)}`);
+  const smallDiff = criticToolBudget(3, { diffLines: 50 });
+  const mediumDiff = criticToolBudget(3, { diffLines: 800 });
+  const largeDiff = criticToolBudget(3, { diffLines: 3500 });
+  assert.ok(smallDiff >= 40 && smallDiff < mediumDiff && mediumDiff <= largeDiff && largeDiff >= 75 && largeDiff <= 85,
+    `expected stepped diffLines scaling: small=${smallDiff}, medium=${mediumDiff}, large=${largeDiff}`);
+  const seamsSmall = criticToolBudget(3, { isSeams: true });
+  assert.ok(seamsSmall >= 60 && seamsSmall <= 85, `seams Critic with 3 files gets >= 60 budget, got ${seamsSmall}`);
+
+  // Wiring check in critic-briefing-build.mjs: seams entry and large diff get scaled budget in rendered Claude/Codex & Antigravity briefings
+  const { renderCriticBriefings } = await import("./critic-briefing-build.mjs");
+  const templateText = (await import("node:fs")).readFileSync(new URL("../templates/prompts/critic-review.md", import.meta.url), "utf8");
+  const fx = rangeFixture({ "src/a/big.mjs": 2200, "src/a/small.mjs": 10 });
+  try {
+    const preflight = {
+      status: "packet-ready",
+      admitRequest: { trigger: "T1" },
+      dispatch: { reviewerInput: { baseCommit: fx.result.base.commit, candidateCommit: fx.result.candidate.commit, rulesetSha: "c".repeat(64), specPath: "README.md" } },
+      split: {
+        entries: [
+          {
+            id: "seams",
+            moduleId: null,
+            paths: ["src/a/big.mjs", "src/a/small.mjs"],
+            scopeMarker: "scope:seams",
+            reviewerInput: { baseCommit: fx.result.base.commit, candidateCommit: fx.result.candidate.commit, rulesetSha: "c".repeat(64), specPath: "README.md", changedPaths: ["src/a/big.mjs", "src/a/small.mjs"] },
+            batchScopeLine: "Batch scope (MP-07): seams pass.",
+          },
+        ],
+      },
+    };
+    const claudeBrief = renderCriticBriefings({
+      preflight,
+      templateText,
+      commits: [fx.result.base.commit, fx.result.candidate.commit],
+      runner: "claude",
+      root: fx.root,
+      projectName: "p",
+    }).briefings[0].text;
+    const match = /Tool budget \(hard cap, first-class field\):\*\* ≤(\d+) tool uses/u.exec(claudeBrief);
+    assert.ok(match, "rendered Critic briefing includes Tool budget line");
+    const cap = Number(match[1]);
+    assert.ok(cap >= 70 && cap <= 85, `expected seams + 2210-line diff Critic budget >= 70, got ${cap}`);
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+

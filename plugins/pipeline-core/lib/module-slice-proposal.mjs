@@ -22,6 +22,7 @@
  * the cap (`DEFAULT_MAX_SERIAL_DEPTH`, raised by `--max-serial-depth`), so a briefing build that asks this library never refuses on depth.
  */
 import { DEFAULT_MAX_SERIAL_DEPTH, DEFAULT_SHARED_SURFACES, MAX_SERIAL_DEPTH_LIMIT, SERIAL_DEPTH_DEFINITION, normalizeScope, scopesOverlap, serialDepthPlanSha256, sliceSerialDepth } from "./slice-queue.mjs";
+import { findBuildArtifactScopeEntries } from "./dispatch-briefing-build.mjs";
 
 export { DEFAULT_MAX_SERIAL_DEPTH, MAX_SERIAL_DEPTH_LIMIT, SERIAL_DEPTH_DEFINITION };
 export const MODULE_SLICE_PROPOSAL_SCHEMA = "pipeline.module-slice-proposal.v1";
@@ -230,6 +231,11 @@ export function proposeSlicesFromModules(modules, options = {}) {
       const surface = DEFAULT_SHARED_SURFACES.find((candidate) => scopesOverlap(slice.writeScope, [candidate]));
       if (surface !== undefined) {
         warnings.push({ code: "MSP-SHARED-SURFACE", sliceId: slice.id, surface, message: `the queue refuses the write scope of ${slice.id}: it covers ${surface}, which only the Elephant writes; narrow the owned paths of module ${(slice.bundledModules ?? [slice.moduleId]).join(", ")} or keep that module out of the queue` });
+      }
+      // GF16-27: warn when a slice mixes generated build outputs (`dist/`, `build/`, `tools/build.*`) alongside module source files.
+      const { buildPaths, nonBuildPaths } = findBuildArtifactScopeEntries(slice.writeScope);
+      if (buildPaths.length > 0 && nonBuildPaths.length > 0) {
+        warnings.push({ code: "MSP-BUILD-ARTIFACT-SCOPE", sliceId: slice.id, buildPaths, message: `slice ${slice.id} mixes generated build output(s) (${buildPaths.join(", ")}) with module source files; parallel module/fix waves will serialize on the shared build output — move build outputs to a dedicated end-of-wave integration slice` });
       }
     }
     return { ok: true, schema: MODULE_SLICE_PROPOSAL_SCHEMA, modules: ids.length, serialDepth, criticalPath, planSha256, serialDepthDefinition: SERIAL_DEPTH_DEFINITION, earlyShell, waves, slices, bundled, serialized: [], warnings, addCommands };

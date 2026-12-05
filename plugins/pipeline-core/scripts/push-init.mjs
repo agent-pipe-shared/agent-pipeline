@@ -106,9 +106,9 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
@@ -144,7 +144,7 @@ export const PUSH_INIT_SCRIPT_PATH = fileURLToPath(import.meta.url);
 export const RECONCILIATION_SCRIPT_RELATIVE_PATH = "harness/scripts/check-doc-reconciliation.mjs";
 
 export function usage() {
-  return "Usage: node plugins/pipeline-core/scripts/push-init.mjs --target --root <project-dir> [--by <name>] (read-only: names the configured push target and the exact push-init command from local git configuration, no network probe)\n       node plugins/pipeline-core/scripts/push-init.mjs --root <project-dir> --by <name> --remote <remote> --destination refs/heads/<branch> [--checkpoint | --base <ref> --candidate <ref> [--record-ref <ref>]] [--transport-kind ssh-key|credential-helper|configured-default [--transport-reference <key path or helper name>]]\n--transport-reference value: ssh-key: path of the private key file (never its content); credential-helper: name of the configured Git credential helper; configured-default: none.";
+  return "Usage: node plugins/pipeline-core/scripts/push-init.mjs --target --root <project-dir> [--by <name>] (read-only: names the configured push target and the exact push-init command from local git configuration, no network probe)\n       node plugins/pipeline-core/scripts/push-init.mjs --root <project-dir> --by <name> --remote <remote> --destination refs/heads/<branch> [--checkpoint | --base <ref> --candidate <ref> [--record-ref <ref>]] [--transport-kind ssh-key|credential-helper|configured-default [--transport-reference <key path or helper name>]] [--full-output]\n--transport-reference value: ssh-key: path of the private key file (never its content); credential-helper: name of the configured Git credential helper; configured-default: none.";
 }
 
 const REFERENCE_HINTS = {
@@ -166,6 +166,8 @@ export function parseArgs(argv) {
       output.checkpoint = true;
     } else if (arg === "--target") {
       output.target = true;
+    } else if (arg === "--full-output") {
+      output.fullOutput = true;
     } else if (["--root", "--by", "--remote", "--destination", "--base", "--candidate", "--record-ref"].includes(arg)) {
       const value = argv[index + 1];
       if (typeof value !== "string" || value === "" || value.startsWith("--")) return { error: `${arg} requires a value` };
@@ -819,6 +821,47 @@ function drivePushInitCore({
   };
 }
 
+export const PUSH_INIT_DETAILS_PATH = "scratch/push-init-details.json";
+export const PUSH_INIT_STDOUT_THRESHOLD_BYTES = 4096;
+
+/**
+ * GF16-10 (ADR-0128 D3): when stdout JSON exceeds `thresholdBytes` and `--full-output` is unset, write the full
+ * payload to `scratch/push-init-details.json` and print a compact summary preserving `status`, `code`, `ready`,
+ * signing commands, and `nextAction`.
+ */
+export function formatPushInitStdout(payload, { root, ready, fullOutput = false, thresholdBytes = PUSH_INIT_STDOUT_THRESHOLD_BYTES } = {}) {
+  if (fullOutput || payload === null || typeof payload !== "object") return payload;
+  const fullJson = JSON.stringify(payload, null, 2);
+  if (Buffer.byteLength(fullJson, "utf8") <= thresholdBytes) return payload;
+  if (typeof root !== "string" || root === "") return payload;
+  try {
+    const target = resolve(root, PUSH_INIT_DETAILS_PATH);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, `${fullJson}\n`, "utf8");
+  } catch {
+    return payload;
+  }
+  const compact = {
+    schema: payload.schema,
+    ...(payload.root === undefined ? {} : { root: payload.root }),
+    ...(payload.outcome === undefined ? {} : { outcome: payload.outcome }),
+    ready: ready === true,
+    ...(payload.status === undefined ? {} : { status: payload.status }),
+    ...(payload.code === undefined ? {} : { code: payload.code }),
+    ...(payload.nextAction === undefined ? {} : { nextAction: payload.nextAction }),
+  };
+  for (const key of ["by", "remote", "destination", "humanApproval", "subjectSha256", "signatureCommand", "awaitSignature", "humanGate", "gitPushLine", "approvePushLines", "pushAction", "mergedFollowUp", "verifiedCommit", "headCommit", "followOn", "readback", "error", "criticCoverageAdvisory", "notices", "runbook"]) {
+    if (payload[key] !== undefined) compact[key] = payload[key];
+  }
+  if (Array.isArray(payload.checks)) {
+    const failed = payload.checks.filter((check) => check && check.ok === false);
+    if (failed.length > 0) compact.checks = failed;
+  }
+  if (payload.recovery !== undefined) compact.recovery = payload.recovery;
+  compact.detailsPath = PUSH_INIT_DETAILS_PATH;
+  return compact;
+}
+
 export function main(args = process.argv.slice(2), {
   write = process.stdout.write.bind(process.stdout),
   writeError = process.stderr.write.bind(process.stderr),
@@ -848,7 +891,9 @@ export function main(args = process.argv.slice(2), {
   });
   const ready = ["chat-ready", "signature-required", "checkpoint-ready", "deliver-verified-candidate", "merged-ready"].includes(result.outcome);
   // C19-G5: the typed runbook link (push path, the driver step) is added last, once per session, and always on a refusal.
-  write(`${JSON.stringify(attachRunbookLink(result, { pathId: "push", step: "driver", refused: !ready, rootDir: options.root }), null, 2)}\n`);
+  const attached = attachRunbookLink(result, { pathId: "push", step: "driver", refused: !ready, rootDir: options.root });
+  const printed = formatPushInitStdout(attached, { root: options.root, ready, fullOutput: options.fullOutput === true });
+  write(`${JSON.stringify(printed, null, 2)}\n`);
   return ready ? 0 : 1;
 }
 

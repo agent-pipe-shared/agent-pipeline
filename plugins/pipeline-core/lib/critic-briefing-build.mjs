@@ -17,7 +17,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, posix, relative, resolve } from "node:path";
-import { criticToolBudget } from "./critic-split.mjs";
+import { criticToolBudget, diffChangedLines, isSeamsEntry } from "./critic-split.mjs";
 import { GRAMMAR_CARD } from "./grammar-denials-core.mjs";
 import { inspectSpecRiskTrace } from "./spec-risk-trace.mjs";
 import { stampCriticBriefing, verifyCriticBriefing } from "./briefing-file-reference.mjs";
@@ -253,6 +253,19 @@ function untracedRiskIds(root, specPath) {
   } catch { return []; }
 }
 
+function budgetCapForPaths({ root, facts, entry, paths }) {
+  if (paths === null) return 30;
+  const isSeams = isSeamsEntry(entry) || entry?.id === "seams";
+  let diffLines = 0;
+  if (typeof root === "string" && root !== "" && paths.length > 0 && typeof facts?.base === "string" && typeof facts?.candidate === "string") {
+    try {
+      const map = diffChangedLines(root, facts.base, facts.candidate, paths);
+      for (const count of map.values()) diffLines += count;
+    } catch { diffLines = 0; }
+  }
+  return criticToolBudget(paths.length, { diffLines, isSeams });
+}
+
 function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath = null, strippedDispatchPaths = [], ordinal, promptLines, projectName, entry, runner, reviewPaths, root, sharedDirs = null }) {
   const placeholders = [];
   const open = (name, hint) => { placeholders.push(name); return fill(name, hint); };
@@ -290,7 +303,7 @@ function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPa
     EFFORT: open("EFFORT", "the effort the dispatch call requests"),
     T1_ASSURANCE: runner === "codex" ? open("T1_ASSURANCE", "the Codex Critic lane and its assurance") : FUNCTIONAL_EQUIVALENT_ASSURANCE,
     // The base cap follows the path count (PO decision 2026-11-10), never above the working cap of the shipped Critic definition; without a count the template default stays.
-    TOOL_BUDGET: paths === null ? "≤30 tool uses" : `≤${criticToolBudget(paths.length)} tool uses`,
+    TOOL_BUDGET: `≤${budgetCapForPaths({ root, facts, entry, paths })} tool uses`,
     PROJECT_NAME: projectName,
     CALIBRATION_FILE: "n/a",
     AC_IDS: ordinal !== null
@@ -390,7 +403,7 @@ function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, r
   if (typeof root !== "string" || !posix.isAbsolute(root.replace(/\\/gu, "/")) && !/^[A-Za-z]:[\\/]/u.test(root)) refuse("CBB-ROOT", "an Antigravity envelope needs the absolute repository root");
   const abs = (path) => `${root.replace(/[\\/]+$/u, "")}/${path}`;
   const paths = entry ? (entry.reviewerInput?.changedPaths ?? entry.paths ?? []) : (Array.isArray(reviewPaths) && reviewPaths.length > 0 ? reviewPaths : null);
-  const budgetCap = paths === null ? 30 : criticToolBudget(paths.length);
+  const budgetCap = budgetCapForPaths({ root, facts, entry, paths });
   // C68 D4 (F6): the stripped dispatch projections travel as evidence rows too (the body names them in DISPATCH_LIST_PATH); the envelope dropped them before.
   const extraEvidence = [...(bindingsPath === null ? [] : [bindingsPath]), ...(deltaTargetsPath === null ? [] : [deltaTargetsPath]), ...(Array.isArray(strippedDispatchPaths) ? strippedDispatchPaths : [])];
   const placeholders = [];

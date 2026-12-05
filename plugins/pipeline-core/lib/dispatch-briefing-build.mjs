@@ -322,6 +322,19 @@ export function buildBriefingPackageSkeleton(source) {
 
 // PF-65: a package naming more delivery files than this, with no coordinator facts, makes a bounded implementor spend its tool budget on orientation.
 export const ORIENTATION_PATH_BOUND = 6;
+// GF16-30: mechanic tier hard cap (35) and conservative write-scope file count bound (4).
+export const MECHANIC_TIER_CAP = 35;
+export const MECHANIC_PATH_BOUND = 4;
+// GF16-27: generated build output paths that serialize parallel module/fix waves when mixed with source files.
+const BUILD_ARTIFACT_ENTRY = /(?:^|\/)(?:dist|build)(?:\/|$)|(?:^|\/)tools\/build\.[^/]+$/u;
+
+/** Returns sorted entries in `paths` that target generated build outputs (`dist/`, `build/`, `tools/build.*`). */
+export function findBuildArtifactScopeEntries(paths = []) {
+  const unique = [...new Set((Array.isArray(paths) ? paths : []).filter((entry) => typeof entry === "string" && entry !== ""))];
+  const buildPaths = unique.filter((entry) => BUILD_ARTIFACT_ENTRY.test(entry));
+  const nonBuildPaths = unique.filter((entry) => !BUILD_ARTIFACT_ENTRY.test(entry));
+  return { buildPaths, nonBuildPaths };
+}
 
 /** The estimate floor 8 + 3 x delivery paths + 5 x targeted checks (C67 TO1, T38): the 5 calls per check are the RED run, the GREEN run, the final rerun, reading the result and one wait. */
 export function estimateFloor(pkg) {
@@ -330,8 +343,7 @@ export function estimateFloor(pkg) {
 
 /**
  * Advisory (never blocking) findings about a valid package, as {code, message} warnings: an orientation-heavy delivery
- * without facts, then an estimate below the floor. The floor 8 + 3 x paths + 5 x targeted checks (RED run, GREEN run, final rerun, reading the
- * result, one wait per check) is an uncalibrated heuristic until recorded runs calibrate it.
+ * without facts, an estimate below the floor, mixed build-artifact write scopes (GF16-27), and mechanic cap pre-checks (GF16-30).
  */
 export function packageAdvisories(pkg) {
   const warnings = [];
@@ -342,6 +354,24 @@ export function packageAdvisories(pkg) {
   const floor = estimateFloor(pkg);
   if (pkg.estimatedToolCalls === undefined || pkg.estimatedToolCalls < floor) {
     warnings.push({ code: "DBG-PACKAGE-ESTIMATE-LOW", message: `estimatedToolCalls ${pkg.estimatedToolCalls === undefined ? "is absent" : `${pkg.estimatedToolCalls} is below the floor`}; the floor for ${pathCount} delivery path(s) is ${floor} (8 + 3 x paths + 5 x targeted checks); repair: set "estimatedToolCalls" to at least ${floor}` });
+  }
+  // GF16-27: warn when a slice mixes generated build outputs (`dist/`, `build/`, `tools/build.*`) with module source files.
+  const { buildPaths, nonBuildPaths } = findBuildArtifactScopeEntries([...(pkg.paths ?? []), ...(pkg.newFiles ?? [])]);
+  if (buildPaths.length > 0 && nonBuildPaths.length > 0) {
+    warnings.push({ code: "DBG-BUILD-ARTIFACT-SCOPE", message: `the write scope mixes generated build output(s) (${buildPaths.join(", ")}) with module source files; parallel module/fix waves will serialize on the shared build output — move build outputs to a dedicated end-of-wave integration slice (or declare generatedPaths + buildLast)` });
+  }
+  // GF16-30: warn before dispatch when a mechanic-tier package risks hitting the 35-call cap.
+  if (pkg?.agentType === "goldfish-mechanic") {
+    const reasons = [];
+    if (Number.isSafeInteger(pkg.estimatedToolCalls) && pkg.estimatedToolCalls > MECHANIC_TIER_CAP) {
+      reasons.push(`estimatedToolCalls ${pkg.estimatedToolCalls} > ${MECHANIC_TIER_CAP}`);
+    }
+    if (pathCount > MECHANIC_PATH_BOUND) {
+      reasons.push(`${pathCount} delivery paths > ${MECHANIC_PATH_BOUND}`);
+    }
+    if (reasons.length > 0) {
+      warnings.push({ code: "DBG-MECHANIC-CAP-RISK", message: `goldfish-mechanic has a ${MECHANIC_TIER_CAP}-call tier cap and this package has ${reasons.join(" and ")}, so it risks hitting the cap mid-dispatch; repair: switch "agentType" to "goldfish-implementor" or split the slice` });
+    }
   }
   return warnings;
 }
@@ -590,7 +620,7 @@ export function testFirstBriefedFromBinding(binding) {
 const testFirstEvidenceParagraphApplies = (pkg) => typeof pkg?.criterion === "string" && testFirstBriefed(pkg);
 export function testFirstEvidenceParagraph(pkg) {
   if (!testFirstEvidenceParagraphApplies(pkg)) return "";
-  return `\n\nTest-first evidence in the return (optional, self-attested): add one more key to the JSON object, \`testFirst\`: \`{"red":[{"command":"<the RED command>","exitCode":<its non-zero exit code>,"evidencePath":"<repo-relative evidence file>"}],"greenCommand":"<the GREEN command>"}\`; one combined green run is fine, or, for several green checks, give \`"greenCommands":["<check one>","<check two>"]\` (at most 16 commands) in place of \`greenCommand\`, never both. Write the evidence file${redEvidencePath(pkg) === null ? "" : ` at \`${redEvidencePath(pkg)}\``} with the redacting evidence writer the template names, from the RED run you made before your first production edit: one RED artefact per slice, from a run that failed on a missing-behaviour assertion. A RED run that failed in the test harness (\`require\` in an ES module, a syntax error, a module that cannot be loaded) proves no missing behaviour: the host reads the file and records it as \`red-harness-error\`, not as test-first evidence. The host only checks that each evidence file exists, is a regular non-empty file inside the repository, and shows the result as \`testFirstEvidence\` (attested, unverifiable or absent) in the dispatch record; the flag is for the Critic and the close readback, never a gate, and the host never refuses a commit because of it. It is your own statement plus file existence: nobody observes the order of events.`;
+  return `\n\nTest-first evidence (self-attested): optional \`testFirst\` \`{"red":[{"command":"<RED command>","exitCode":<non-zero exit code>,"evidencePath":"${redEvidencePath(pkg) ?? "<evidence file>"}"}],"greenCommand":"<the GREEN command>"}\` — one combined green run is fine — or \`"greenCommands":["<check one>","<check two>"]\` (max 16), never both; one RED artefact per slice${redEvidencePath(pkg) === null ? "" : ` at \`${redEvidencePath(pkg)}\``} before edit from missing behaviour (\`require\` in an ES module -> \`red-harness-error\`); host sets \`testFirstEvidence\`, never a gate.`;
 }
 
 // C31-M4 (L8): the briefing asks for test-first evidence but its write scope never named a file for it, so no RED evidence was written.
@@ -629,7 +659,7 @@ const reportCommittedClause = (runner) => (runner === "antigravity" ? "the commi
 export function boundedCaptureLine(pkg) {
   const set = pkg?.checkTimeoutSeconds;
   const bound = set ?? DEFAULT_CHECK_TIMEOUT_SECONDS;
-  return `  Bounded form: capture every check, and the RED run of the test-first step, with \`node <plugin-root>/scripts/capture-evidence.mjs --out <evidence file> --label <label>${set === undefined ? "" : ` --timeout ${set}`} -- <command> [args...]\`; each run is bounded to ${bound} s${set === undefined ? " (the CLI default)" : ""}: past it the whole process tree is ended, the partial output stays in the evidence file and one line starting \`CAPTURE-TIMEOUT\` is printed. Report that as a failed check; never wait past the bound. Per-test timeout: a test command carries one, so one hanging test fails fast with its own name instead of holding the run to the bound above: \`node --test --test-timeout=<ms>\` for node:test (the generator adds \`--test-timeout=120000\` to a briefed \`node --test\` check that sets none), vitest \`--test-timeout=<ms>\`, jest \`--testTimeout=<ms>\`.${pkg?.runner === "codex" ? " Codex: submit EVERY capture-evidence call with the shell tool's escalation flag from the first call (sandbox_permissions: \"require_escalated\" and a one-line justification); a sandbox-first attempt ends in `spawnSync ... EPERM`, which is the sandbox boundary, not a home-directory problem." : ""}${redEvidencePath(pkg) === null ? "" : ` The RED run of the test-first step uses exactly \`--out ${redEvidencePath(pkg)}\`, this dispatch's one RED evidence path (the only evidence path the host commit readers recognise as this dispatch's own); every other check keeps its own \`--out\` file.`}`;
+  return `  Bounded form: capture every check (and RED run) with \`node <plugin-root>/scripts/capture-evidence.mjs --out <evidence file> --label <label>${set === undefined ? "" : ` --timeout ${set}`} -- <command> [args...]\` (${bound} s${set === undefined ? " default" : ""}; \`CAPTURE-TIMEOUT\` = failed). Per-test timeout: so one hanging test fails fast with its own name: \`node --test --test-timeout=<ms>\` (120000 default), vitest \`--test-timeout=<ms>\`, jest \`--testTimeout=<ms>\`.${pkg?.runner === "codex" ? ' Codex: `sandbox_permissions: "require_escalated"` from first call (EPERM is the sandbox boundary, not a home-directory problem).' : ""}${redEvidencePath(pkg) === null ? "" : ` The RED run of the test-first step uses exactly \`--out ${redEvidencePath(pkg)}\`.`}`;
 }
 
 function commitLine(pkg, dispatchId) {
@@ -641,15 +671,15 @@ function commitLine(pkg, dispatchId) {
 // criterion except the purely mechanical tier. About 110 words; the rule itself lives in roles/goldfish.md and this is its short rendering.
 export function smallestChangeParagraph(pkg) {
   if (typeof pkg?.criterion !== "string" || pkg.agentType === "goldfish-mechanic") return "";
-  return `\n\nSmallest complete change (role rule GF-10): before the first edit, list what the change must reach (callers, tests, fixtures, configuration, exports). Deliver the briefed outcome with the smallest change that fully works: reuse what exists, keep the structure, prefer removing code to adding it, and add no abstraction, wrapper, option, dependency or code for later that the briefing did not ask for. Fix a defect once at its shared cause. Moved code keeps its validation and error handling; never shorten validation at a trust boundary, data-loss handling, security or anything the briefing names. Report what you left out on purpose, and any risk, under "Deliberately not changed".`;
+  return `\n\nSmallest complete change (role rule GF-10): list reach; reuse code, keep structure, fix shared cause, no unrequested abstractions/deps, preserve validation/security; list omissions under "Deliberately not changed".`;
 }
 
 // Antigravity greenfield 2026-11-10: the briefing said "shared checkout" while the Antigravity guard refuses a code-writing child
 // without Workspace "branch" (AGY-NATIVE-WORKSPACE-NOT-ISOLATED, agy-native-goldfish.mjs), so the run followed the briefing into a refusal.
 export function worktreeLine(runner) {
   return runner === "antigravity"
-    ? "Worktree: own branch workspace — the code-writing child is dispatched with Workspace: \"branch\" (its own git worktree on its own branch); the write scope is disjoint from every other running dispatch."
-    : "Worktree: no — shared checkout; the write scope is disjoint from every other running dispatch.";
+    ? "Worktree: own branch workspace — the code-writing child is dispatched with Workspace: \"branch\" (disjoint scope)."
+    : "Worktree: no — shared checkout; disjoint scope.";
 }
 
 /** Renders the full briefing; `generated` is the binding builder's result for this package. */
@@ -661,31 +691,12 @@ export function obligationsReadSentence(obligationsPath) {
     : "Read `templates/prompts/agent-obligations.md` at the repository root first (a project that has no such file reads the identical copy at `${PIPELINE_PLUGIN_ROOT}/templates/prompts/agent-obligations.md`)";
 }
 
-// C30J-J18 (consumer report: ~30 shell-guard refusals in a main run, ~70 in subagents; the admitted spellings were unknown beforehand).
-// ONE block, read from the guard's own exports (lib/guard/grammar-denials.mjs) so that it prints exactly what a refusal prints and can
-// never be typed a second time. The native read-tool refusal's entry names its code from the exported READ_TARGET_CODE (C30J-J26). Pure: no input.
+// ADR-0128 D3 (GF16-10): slim static shell-grammar boilerplate to the compact card, short list, inline-Node rule, and code pointers to agent-obligations.md §1.
 export function admittedShellShapesBlock() {
   return [
     "**Admitted shell shapes (read from the guard's own grammar; the text its refusals print):**",
-    "",
-    // C75 AF V4: the compact card, generated from the same table, ahead of the long text.
-    ...GRAMMAR_CARD,
-    "",
-    // C68 D5 (A19): the short list the guard prints on a repeat refusal, up front. Inline Node code is refused; the guard's own remediation (grammarRemediation in
-    // lib/guard/shell-grammar.mjs, outside this layer) names the route this sentence states; the briefing suite pins the two together.
     GRAMMAR_DENIAL_REMEDY_SHORT[2],
-    "Inline Node code (`node -e`, `node -p`) is refused: write the code to a file under `scratch/` with the Write tool, then run `node scratch/<name>.mjs` as its own tool call.",
-    "",
-    `- \`${READ_COMMAND_UNSUPPORTED_CODE}\`: ${READ_COMMAND_UNSUPPORTED_GUIDANCE} ${READ_COMMAND_UNSUPPORTED_NOTE}`,
-    ...Object.entries(GRAMMAR_DENIAL_GUIDANCE).map(([code, guidance]) => `- \`${code}\`: ${guidance}`),
-    "",
-    "What every shell grammar refusal prints (repair and the complete list of admitted shapes):",
-    ...GRAMMAR_DENIAL_REMEDY,
-    "",
-    `- \`${READ_SCOPE_DENIAL_CODE}\`: ${READ_SCOPE_DENIAL_GUIDANCE}`,
-    ...READ_SCOPE_DENIAL_REMEDY.map((line) => `  - ${line}`),
-    "",
-    `- A refused native Read, Glob or Grep call (\`${READ_TARGET_CODE}\`; the guard prints this advice): ${READ_TARGET_EXACT_FILE_ADVICE}`,
+    `Inline \`node -e\`/\`-p\` refused: Write \`scratch/<name>.mjs\`, run \`node scratch/<name>.mjs\` as its own tool call. \`${READ_COMMAND_UNSUPPORTED_CODE}\`/\`${READ_SCOPE_DENIAL_CODE}\`/\`${READ_TARGET_CODE}\`/${Object.keys(GRAMMAR_DENIAL_GUIDANCE).join("/")}: \`agent-obligations.md\` §1.`,
   ].join("\n");
 }
 
@@ -748,7 +759,7 @@ function addedTestCasesSentence(pkg, allowedPaths) {
 
 export function antigravityPathRuleParagraph(runner) {
   if (runner !== "antigravity") return "";
-  return "Antigravity path rule (read before your first tool call): native file tools (`read_file`, `write_file`, `edit_file`) accept ABSOLUTE paths only. Prepend your active worktree root directory (shown in `Active Workspaces` / `Command Working Directory` of your session context, `<worktree-root>/<repo-relative-path>`) to every repository-relative path in this briefing. Shell commands (`rg`, `git`, `node`) already run in `<worktree-root>` and take repository-relative paths. Set a `run_command` notification timeout so a hung test cannot hold the session.\n\n";
+  return "Antigravity path rule (read before your first tool call): native file tools (`read_file`, `write_file`, `edit_file`) accept ABSOLUTE `<worktree-root>/<repo-relative-path>` paths only; shell commands run in `<worktree-root>` with repo-relative paths. Set a `run_command` notification timeout so a hung test cannot hold the session.\n\n";
 }
 
 // C66 TC1 (T25): a briefed node test command that sets no timeout is rendered with one, so a hung case fails instead of holding the run.
@@ -777,7 +788,7 @@ export function renderGoldfishBriefing(pkg, generated, calibration, budget = { r
     : `- Final integrated Verify — Coordinator owner, after the local candidate exists: \`${calibration.verify}\`; not yours to run.`;
   const lineBoundCheck = lineBound === null || lineBound === undefined ? ""
     : `\n- File-length bound (\`architecture/boundary-policy.json\`): keep every owned file at or below ${lineBound.lineBound} lines${lineBound.ratchets.length === 0 ? "" : ` (ratcheted owned exception(s): ${lineBound.ratchets.map((entry) => `\`${entry.path}\` ≤ ${entry.maxLines}`).join(", ")})`}; verify line counts (\`wc -l ${b.allowedPaths.join(" ")}\`) before committing or reporting so no file exceeds the bound.`;
-  const body = `${antigravityPathRuleParagraph(pkg.runner)}${obligationsReadSentence(obligationsPath)} and follow it: it carries the closed shell grammar, the protected test paths and the commit rules, generated from the guards themselves.
+  const body = `${antigravityPathRuleParagraph(pkg.runner)}${obligationsReadSentence(obligationsPath)} and follow it: it carries the closed shell grammar, protected test paths and commit rules.
 
 ${admittedShellShapesBlock()}
 
@@ -785,13 +796,13 @@ ${generated.block}
 
 ${commitDirective(pkg.runner)}
 
-**Final return contract (your final message is exactly this JSON object and nothing else, one text block):**
+**Final return (JSON only):**
 
 \`\`\`json
 {"schema":"pipeline.native-goldfish-host-return.v1","dispatchId":"${b.dispatchId}","candidateCommit":"${b.candidateCommit}","outcome":"succeeded","report":"<the report below as one string>","changedPaths":["<sorted repository-relative paths you changed, each in the write scope>"],"followUps":["<optional, omit this key when there is none: one entry per non-green check that is red at the base too or pinned by a file outside the write scope>"]}
 \`\`\`
 
-\`outcome\` is \`succeeded\` when the briefed change is delivered and every targeted check below is green, or when every targeted check that is not green is either (a) red on the briefed base commit too, with the failing case ids of the base run quoted in the report, or (b) red only because a file outside the write scope pins the old behaviour, naming that file and line; each such check is one \`followUps\` entry (optional, only on \`succeeded\`: at most 10 strings of at most 500 bytes each, no private absolute path), and the host commits that result like any success. \`checkpoint\` stays for the budget checkpoint, a stop condition before the change is delivered, and a targeted check the change itself turned red; the final message is then still this same JSON object with \`outcome\` set to \`checkpoint\` and without \`followUps\` (the host refuses that key there): the \`report\` string carries the condensed report plus a continuation card (done, remaining, next step), and \`changedPaths\` lists the files you have changed so far, so the host keeps the reservation live and the work can be resumed (a checkpoint commits nothing). Never invent another \`outcome\` word. When no file at all has been changed (a stop condition met before any edit), it is still this same JSON object with \`outcome\` \`checkpoint\` and \`changedPaths\` \`[]\`; a plain-text stop report is never read by the host. \`changedPaths\` is sorted, has no duplicates, and lists only paths from the write scope. The \`report\` string holds the condensed report of the final-report section of \`templates/prompts/goldfish-task.md\` (committed: ${reportCommittedClause(pkg.runner)}; verified green with commands and counts; remains undone; recovery needs). It contains no absolute local path, no home directory, no account or session identifier.${testFirstEvidenceParagraph(pkg)}${smallestChangeParagraph(pkg)}
+\`outcome\` is \`succeeded\` when delivered and checks are green, or every targeted check that is not green is either (a) red on the briefed base commit too (quote failing case ids), or (b) red only because a file outside the write scope pins the old behaviour (naming that file and line) — one \`followUps\` entry each (only on \`succeeded\`, at most 10 strings of at most 500 bytes, no private absolute path). \`checkpoint\` stays for the budget checkpoint, a stop condition before the change is delivered, or a targeted check the change itself turned red (continuation card: done, remaining, next step; commits nothing) and without \`followUps\`. Never invent another \`outcome\` word; if no file at all has been changed, \`checkpoint\` and \`changedPaths\` \`[]\`. \`report\`: \`goldfish-task.md\` (committed: ${reportCommittedClause(pkg.runner)}; no local/home/session ids).${testFirstEvidenceParagraph(pkg)}${smallestChangeParagraph(pkg)}
 
 ## Briefing ${b.dispatchId}: ${pkg.title}
 
@@ -805,54 +816,37 @@ ${arch === "" ? "" : `${arch}\n`}${bullets(pkg.context)}${reconContextLine(pkg)}
 
 ### 3. DoD checks
 
-- Acceptance criteria: ${pkg.ac}.
-- Source binding: ${pkg.criterion === undefined ? "the accepted original-item row" : `existing accepted criterion ${pkg.criterion} (fresh bounded attempt under its unchanged Spec text)`}; candidate ${b.candidateCommit}, write scope ${b.allowedPaths.join(", ")}, check ${pkg.check}.${addedTestCasesSentence(pkg, b.allowedPaths)} Report the targeted outcome and leave integrated review and PO acceptance to the Coordinator.
-- Project resource headroom: unknown — no project resource limit applies to this change.
+- AC: ${pkg.ac}.
+- Source binding: ${pkg.criterion ?? "original-item"}; candidate ${b.candidateCommit.slice(0, 12)}, scope ${b.allowedPaths.join(", ")}, check ${pkg.check}.${addedTestCasesSentence(pkg, b.allowedPaths)}
 - Targeted checks — Goldfish owner:
 ${pkg.targeted.map((command) => `  - ${withTestTimeout(command)}`).join("\n")}
   Record each printed GREEN line with its counts.
 ${boundedCaptureLine(pkg)}
-- Quick check: missing — unknown, no quick PASS.
-- Required broader checks: ${pkg.broader ?? "none named by this package"}.
+- Quick check: missing — unknown, no quick PASS.${pkg.broader === undefined ? "" : `\n- Required broader checks: ${pkg.broader}.`}
 ${verify}${lineBoundCheck}
-- Test-first, in this order and in this one dispatch (QG-04/QG-07; PO 2026-10-21):
-  1. Write the criterion-bound cases from the acceptance criterion and the approved Spec, never from the code you are about to write; run them and record them RED against the original code, before your first production edit.
-  2. Implement.
-  3. Run exactly those cases GREEN, correct the implementation until they pass, then run the targeted checks below.
-  A case written in step 1 is changed after step 2 only with a written justification in the report that ties it to the criterion; never weaken it to make the implementation pass. Update only the cases the owned outcome needs.
-- Journey coverage: for a user-facing criterion, examine whole user journeys and state transitions, not only the unit - every entry path, a reload in the middle of a transition, a second action after an error, a concurrent import, every dynamic text context the Spec names - and assert the actual effect (stored state or produced output), not only that text changed. Report journey coverage per criterion as covered / not covered.
-- Failure classes: when this assignment repairs a review finding or a reported defect, treat each one as an example of its failure class, not as a single case. Find the other inputs and state transitions of that class in the code you touch, repair and test them in this dispatch, and name in the report which cases each class covered. A case outside the write scope is reported, not repaired.
-- Test fixtures mirror the real input, absolute paths included where a hook receives them.
-- A new test FILE is not run by Verify until it is registered in the project's Verify suite list; prefer adding cases to an existing registered test file. If a new file is unavoidable, name it in the report as needing registration.${generatedOutputBullet(pkg)}${visualCheckBlock(pkg)}
+- Test-first (QG-04/07): 1. Write cases from Spec (never from the code you are about to write); record them RED against the original code, before your first production edit. 2. Implement. 3. Run exactly those cases GREEN, then targeted checks (step-1 case changed after step 2 only with a written justification).
+- Journey coverage: test whole user journeys and actual effect (covered/not covered).
+- Failure classes: when this assignment repairs a review finding or a reported defect, fix & test that class in scope.
+- Fixtures mirror real input (absolute paths included); prefer existing test files; if new, name it in the report as needing registration.${generatedOutputBullet(pkg)}${visualCheckBlock(pkg)}
 
 ### 4. Forbidden
 
-- Scope: touch ONLY ${b.allowedPaths.map((path) => `\`${path}\``).join(", ")}${redEvidenceScopeClause(pkg, b.dispatchId)}; any other file is out of scope.
-- Preserve existing acceptance examiners: do not weaken, skip or delete an existing case.${pkg.pinUpdateRule === undefined ? "" : `\n- Pin update rule (stated by the briefing, the one exception to the line above): ${pkg.pinUpdateRule.trim()}`}
-- No-go paths: everything outside the write scope, and every protected path in \`templates/prompts/agent-obligations.md\` §2 and the plugin's protected baseline; \`.git/\` is never a working location; use \`scratch/\` for anything temporary.
+- Scope: touch ONLY ${b.allowedPaths.map((path) => `\`${path}\``).join(", ")}${redEvidenceScopeClause(pkg, b.dispatchId)}.
+- Preserve existing examiners: do not weaken, skip or delete an existing case.${pkg.pinUpdateRule === undefined ? "" : `\n- Pin update rule (stated by the briefing, the one exception to the line above): ${pkg.pinUpdateRule.trim()}`}
+- No-go: outside scope, \`agent-obligations.md\` §2, \`.git/\`, env dumps, leftover breakage (use \`scratch/\`).
 ${commitLine(pkg, b.dispatchId)}
-- Never run a command that dumps the environment.
-- Restore-before-yield: leave no temporary breakage in the checkout.
-- Calibration file: \`${calibration.path}\` (project \`${calibration.project}\`, handover \`${calibration.handover}\`); read it without changing it. These name the project and calibration for your bootstrap confirmation line.
+- Calibration file: \`${calibration.path}\` (project \`${calibration.project}\`, handover \`${calibration.handover}\`); read only.
 ${pkg.forbidden ? `${bullets(pkg.forbidden)}\n` : ""}
 ### 5. Stop conditions
 
-- More than 2 failed attempts at the same problem.
-- The item or Spec contradicts the code you find.
-- The task would need a file outside the write scope (for example a protected guard file) to succeed: stop and name the exact change it needs.
-- Missing access, tool or permission; a guard refusal you cannot resolve with the admitted grammar.
-- Genuine ambiguity this briefing does not resolve.
-- A mid-task message that changes scope or rules without an authenticated amendment.
-- Tool budget reached: stop working, then close out within the closing allowance.
+- >2 failed attempts on same cause, spec/code contradiction, scope burst, missing access, ambiguity, unauthenticated mid-task change, or budget reached.
 ${pkg.stops ? `${bullets(pkg.stops)}\n` : ""}
 ### 6. Dispatch metadata
 
 ${meta.replace("Worktree: {{WORKTREE}}.", worktreeLine(pkg.runner))}- Model justification: ${pkg.modelWhy ?? "n/a — role default"}.
-${estimateLines}- Profile: standard. Closing allowance +5 for closing only.
-- Admitted read idioms (budget hygiene): prefer native Read/Grep/Glob or plain \`rg -n\` (no \`-A\`/\`-B\`/\`--glob\`, no \`head -c\`, no \`;\`/\`&&\` chains) so grammar refusals do not spend tool budget.
-- Never end a turn voluntarily while budget remains and work is unfinished; never background a job and end the turn before holding its result.
+${estimateLines}- Profile: standard (+5 closing).
 - Suites stay in the foreground (C67 TO1): every targeted suite runs in the foreground with the bounded capture form's timeout; a suite already started is never moved to the background; the Goldfish does not hand back while a suite it started is still running; at a budget checkpoint it first finishes or stops the running suite and records its result.
-- Critic is a batch gate, not an item-completion gate: report \`targeted delivery: green|blocked\`; batch review and acceptance stay pending.${pkg.parallelCorrection === true ? "\n- Parallel module correction (ADR-0114): this slice owns findings local to one architecture-separated module; trigger a stop condition rather than crossing into another module." : ""}
+- Critic is a batch gate: report \`targeted delivery: green|blocked\`.${pkg.parallelCorrection === true ? "\n- Parallel module correction (ADR-0114): this slice owns findings local to one architecture-separated module; trigger a stop condition rather than crossing into another module." : ""}
 `;
   if ((body.match(GENERATOR_MARKER_ANY) ?? []).length !== 0) {
     refuse("DBG-PACKAGE-MARKER-IN-TEXT", "the package text contains the generator marker; repair: remove it from the package fields");

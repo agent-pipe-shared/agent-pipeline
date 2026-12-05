@@ -2089,3 +2089,56 @@ test("C74 W4b F:127: --target answers the push target from the repository's own 
     assert.match(answer.probes, /none/u);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("C77-GF16-10B: push-init CLI compacts stdout > 4 KB to scratch/push-init-details.json while preserving status, code, ready, signing commands, and nextAction; --full-output prints full JSON", () => {
+  const root = mkdtempSync(join(SCRATCH, "push-init-compact-"));
+  try {
+    const parsedFull = parseArgs(["--root", root, "--by", "tester", "--remote", "origin", "--destination", "refs/heads/main", "--full-output"]);
+    assert.equal(parsedFull.error, undefined, "--full-output must be accepted by parseArgs");
+    assert.equal(parsedFull.fullOutput, true);
+
+    const largeDriveResult = {
+      schema: "pipeline.push-init.v1",
+      root,
+      outcome: "signature-required",
+      status: "awaiting-signature",
+      code: "PUSH-SIGN-NEEDED",
+      nextAction: { kind: "human-sign", command: "node po-human-approval.mjs authorize-critical" },
+      steps: Array.from({ length: 40 }, (_, i) => ({ id: `step-${i}`, ok: true, detail: "x".repeat(120) })),
+      signatureCommand: { executedByDriver: false, lines: ["node po-human-approval.mjs authorize-critical --request scratch/req.json"] },
+      humanGate: "Hand the signature command to the human once.",
+      followOn: { executedByDriver: false, gitPushLine: "git push origin HEAD:refs/heads/main" },
+    };
+
+    const compactChunks = [];
+    const exitCompact = main(["--root", root, "--by", "tester", "--remote", "origin", "--destination", "refs/heads/main"], {
+      write: (t) => compactChunks.push(t),
+      writeError: () => {},
+      drive: () => largeDriveResult,
+    });
+    assert.equal(exitCompact, 0);
+    const compactOut = JSON.parse(compactChunks.join(""));
+    assert.equal(compactOut.detailsPath, "scratch/push-init-details.json");
+    assert.equal(compactOut.ready, true);
+    assert.equal(compactOut.status, "awaiting-signature");
+    assert.equal(compactOut.code, "PUSH-SIGN-NEEDED");
+    assert.deepEqual(compactOut.signatureCommand, largeDriveResult.signatureCommand);
+    assert.deepEqual(compactOut.nextAction, largeDriveResult.nextAction);
+    assert.equal(Object.hasOwn(compactOut, "steps"), false, "bulky steps array moved to details file");
+    assert.ok(Buffer.byteLength(compactChunks.join(""), "utf8") < Buffer.byteLength(JSON.stringify(largeDriveResult, null, 2), "utf8"));
+    const saved = JSON.parse(readFileSync(join(root, "scratch/push-init-details.json"), "utf8"));
+    assert.equal(saved.steps.length, 40, "details file retains full payload");
+
+    const fullChunks = [];
+    const exitFull = main(["--root", root, "--by", "tester", "--remote", "origin", "--destination", "refs/heads/main", "--full-output"], {
+      write: (t) => fullChunks.push(t),
+      writeError: () => {},
+      drive: () => largeDriveResult,
+    });
+    assert.equal(exitFull, 0);
+    const fullOut = JSON.parse(fullChunks.join(""));
+    assert.equal(Object.hasOwn(fullOut, "detailsPath"), false);
+    assert.equal(fullOut.steps.length, 40);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
