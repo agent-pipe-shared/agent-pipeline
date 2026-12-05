@@ -38,3 +38,19 @@ const RUNTIME_SCAFFOLD_PATHS = Object.freeze([
 
 /** The fixed runtime-initialization path set not exempt through another rule (frozen, repository-relative). */
 export function onboardingRuntimeScaffoldPaths() { return RUNTIME_SCAFFOLD_PATHS; }
+
+// GF16-26: mark generated evidence trees as linguist-generated=true so GitHub PR diffs fold them cleanly.
+export const EVIDENCE_LINGUIST_ATTRIBUTE_LINES = Object.freeze([
+  "evidence/** linguist-generated=true",
+  "specs/**/evidence/** linguist-generated=true",
+]);
+
+/** Idempotently appends missing GF16-26 linguist-generated lines to a .gitattributes string. */
+export function appendEvidenceLinguistAttributes(existingText = "") {
+  const raw = typeof existingText === "string" ? existingText : String(existingText ?? "");
+  const present = new Set(raw.split(/\r?\n/u).map((line) => line.trim()).filter((line) => line.length > 0));
+  const missing = EVIDENCE_LINGUIST_ATTRIBUTE_LINES.filter((line) => !present.has(line));
+  if (missing.length === 0) return raw;
+  const separator = raw === "" || raw.endsWith("\n") ? "" : "\n";
+  return `${raw}${separator}${missing.join("\n")}\n`;
+}

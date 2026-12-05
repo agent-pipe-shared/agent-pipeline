@@ -16,21 +16,34 @@ const HEX32 = /^[a-f0-9]{32}$/u;
 // ---- C64a: the session-authority identity drift is healed once inside the same run, bounded ----------------------------------------------------------
 export const DRIFT_REPAIR_TIMEOUT_MS = 120000;
 const REPAIR_SCRIPT = fileURLToPath(new URL("../scripts/session-authority-repair.mjs", import.meta.url));
-/** A refused step whose typed refusal is SDC-AUTHORITY-CAS with the reason windows-native-identity-drift (decided in session-authority-registry-part-1.mjs). */
-// The typed refusal the coordinator and the State writer print is one JSON object on stdout ({ code, message }, the message being the reason); the plain-text form `SDC-AUTHORITY-CAS: windows-native-identity-drift`
+const ROUTINE_REPAIR_SCRIPT = fileURLToPath(new URL("../scripts/routine-repair.mjs", import.meta.url));
+/** A refused step whose typed refusal is healable authority drift (`windows-native-identity-drift` or `catalogue-source-closure`). */
+// The typed refusal the coordinator and the State writer print is one JSON object on stdout ({ code, message }, the message being the reason); the plain-text form
 // is read on stderr. A failed Verify whose output merely MENTIONS the code (a test title, a log line) is neither.
 export const identityDriftIn = (out) => {
   if (out?.status === 0) return false;
   let refusal = null; try { refusal = JSON.parse(String(out?.stdout ?? "")); } catch { refusal = null; }
-  if (refusal !== null && typeof refusal === "object") return refusal.code === "SDC-AUTHORITY-CAS" && `${refusal.message ?? ""} ${refusal.reason ?? ""}`.includes("windows-native-identity-drift");
-  return /^(?:Error: )?SDC-AUTHORITY-CAS:? windows-native-identity-drift\b/mu.test(String(out?.stderr ?? ""));
+  if (refusal !== null && typeof refusal === "object") {
+    const detail = `${refusal.message ?? ""} ${refusal.reason ?? ""}`;
+    return (refusal.code === "SDC-AUTHORITY-CAS" || refusal.code === "SDC-AUTHORITY-UNAVAILABLE")
+      && (detail.includes("windows-native-identity-drift") || detail.includes("catalogue-source-closure"));
+  }
+  return /^(?:Error: )?(?:SDC-AUTHORITY-CAS|SDC-AUTHORITY-UNAVAILABLE):? (?:windows-native-identity-drift|catalogue-source-closure)\b/mu.test(String(out?.stderr ?? ""));
+};
+
+/** A refused step whose typed refusal is COR-BINDING-HELD. */
+export const bindingHeldIn = (out) => {
+  if (out?.status === 0) return false;
+  let refusal = null; try { refusal = JSON.parse(String(out?.stdout ?? "")); } catch { refusal = null; }
+  if (refusal !== null && typeof refusal === "object") return refusal.code === "COR-BINDING-HELD";
+  return /^(?:Error: )?COR-BINDING-HELD\b/mu.test(String(out?.stderr ?? ""));
 };
 
 /**
- * Wraps a command runner: the first step of the run that stops on the identity drift runs `session-authority-repair.mjs heal` once (killed past `timeoutMs`, so a hang is a typed
+ * Wraps a command runner: the first step of the run that stops on healable authority drift runs `session-authority-repair.mjs heal` once (killed past `timeoutMs`, so a hang is a typed
  * refusal naming the repair, never a 300-450 s wait) and the step is retried once. A second drift, a refused repair and every other refusal come back as they are, so they stop as today.
  */
-export function withIdentityDriftHeal(runner, { root, repairScript = REPAIR_SCRIPT, repairRun = null, timeoutMs = DRIFT_REPAIR_TIMEOUT_MS } = {}) {
+export function withIdentityDriftHeal(runner, { root, repairScript = REPAIR_SCRIPT, repairRun = null, timeoutMs = DRIFT_REPAIR_TIMEOUT_MS, onHeal = null } = {}) {
   let healed = false;
   const run = repairRun ?? ((executable, argv, options) => spawnSyncClosed(executable, argv, { cwd: root, encoding: "utf8", shell: false, outputThroughFiles: true, env: { ...process.env, CLAUDE_PROJECT_DIR: root }, ...options }));
   return (executable, argv) => {
@@ -43,7 +56,26 @@ export function withIdentityDriftHeal(runner, { root, repairScript = REPAIR_SCRI
       error.code = "ONESHOT-AUTHORITY-REPAIR-TIMEOUT";
       throw error;
     }
-    return repaired?.status === 0 ? runner(executable, argv) : out;
+    if (repaired?.status !== 0) return out;
+    if (typeof onHeal === "function") onHeal("authority-drift-healed");
+    return runner(executable, argv);
+  };
+}
+
+/**
+ * Wraps a command runner: the first step that stops with COR-BINDING-HELD runs `routine-repair.mjs run heal --root <root>` once and retries the step.
+ */
+export function withBindingHeldHeal(runner, { root, routineRepairScript = ROUTINE_REPAIR_SCRIPT, healRun = null, onHeal = null } = {}) {
+  let healed = false;
+  const run = healRun ?? runner;
+  return (executable, argv) => {
+    const out = runner(executable, argv);
+    if (healed || !bindingHeldIn(out)) return out;
+    healed = true;
+    const repaired = run(process.execPath, [routineRepairScript, "run", "heal", "--root", root, "--reason", "auto-heal held binding during one-shot close"]);
+    if (repaired?.status !== 0) return out;
+    if (typeof onHeal === "function") onHeal("binding-held-healed");
+    return runner(executable, argv);
   };
 }
 

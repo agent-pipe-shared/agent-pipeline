@@ -21,6 +21,53 @@ export const CHAT_RECORD_TYPE = "- Record type: an attribution record of the hum
 export const SIGNED_RECORD_TYPE = "- Record type: a signed acceptance by the PO's key; the proof and its request are kept in this feature's evidence folder; the performed close counts as the human acceptance of this feature package.";
 // C68 D1: the Critic disposition the acceptance names, one line of its closed shape (absent for a full native Critic, so such a record stays byte-identical to what the close always wrote).
 export const DISPOSITION_LINE = /^- Critic disposition: (\{.*\})\s*$/u;
+export const VERIFIED_SCOPE_HEADING = "## Verified scope";
+export const ACCEPTED_OPEN_CHECKS_HEADING = "## Accepted open checks (informational)";
+export const OPEN_CHECKS_NOTE = "- Note: accepted open checks are informational-only and never a release-blocking condition.";
+const VERIFIED_SCOPE_LINE = /^- `([^`]+)`: (.*)$/u;
+const ACCEPTED_OPEN_CHECK_LINE = /^- `([^`]+)` \(owner: `([^`]*)`, targetDate: `([^`]*)`, informationalOnly: true, releaseBlocking: false\): (.*)$/u;
+
+/** Accepted open checks are always informational-only and never release-blocking (ADR-0128 Decision 8). */
+export const isReleaseBlockingOpenCheck = () => false;
+
+/** Normalizes verifiedScope entries (`{ id, description }`). */
+export function normalizeVerifiedScope(entries = []) {
+  if (!Array.isArray(entries)) return [];
+  return entries.filter((entry) => entry && typeof entry.id === "string" && typeof entry.description === "string")
+    .map((entry) => ({ id: entry.id, description: entry.description }));
+}
+
+/** Normalizes acceptedOpenChecks entries (`{ id, description, owner, targetDate, informationalOnly: true, releaseBlocking: false }`). */
+export function normalizeAcceptedOpenChecks(entries = []) {
+  if (!Array.isArray(entries)) return [];
+  return entries.filter((entry) => entry && typeof entry.id === "string" && typeof entry.description === "string")
+    .map((entry) => ({
+      id: entry.id,
+      description: entry.description,
+      owner: typeof entry.owner === "string" ? entry.owner : "",
+      targetDate: typeof entry.targetDate === "string" ? entry.targetDate : "",
+      informationalOnly: true,
+      releaseBlocking: false,
+    }));
+}
+
+/** Renders the optional `## Verified scope` and `## Accepted open checks (informational)` lines inside the managed block. */
+export function renderStructuredAcceptanceLines({ verifiedScope = null, acceptedOpenChecks = null } = {}) {
+  const scope = normalizeVerifiedScope(verifiedScope);
+  const open = normalizeAcceptedOpenChecks(acceptedOpenChecks);
+  const out = [];
+  if (scope.length > 0) {
+    out.push(VERIFIED_SCOPE_HEADING, ...scope.map((entry) => `- \`${entry.id}\`: ${entry.description}`));
+  }
+  if (open.length > 0) {
+    out.push(
+      ACCEPTED_OPEN_CHECKS_HEADING,
+      ...open.map((entry) => `- \`${entry.id}\` (owner: \`${entry.owner}\`, targetDate: \`${entry.targetDate}\`, informationalOnly: true, releaseBlocking: false): ${entry.description}`),
+      OPEN_CHECKS_NOTE,
+    );
+  }
+  return out;
+}
 
 /** The record a text carries, or null. */
 export function parseAcceptanceRecord(text) {
@@ -31,12 +78,43 @@ export function parseAcceptanceRecord(text) {
   for (const line of block) { const match = answer.exec(line); if (match !== null) { try { literal = JSON.parse(match[1]); } catch { literal = null; } } }
   if (!found || typeof literal !== "string" || literal.trim() === "") return null;
   const checksAt = block.findIndex((line) => line.trim() === "- Open checks:");
-  const openChecks = checksAt < 0 ? [] : block.slice(checksAt + 1).filter((line) => /^ {2}- /u.test(line)).map((line) => line.slice(4).trim());
+  const openChecks = [];
+  if (checksAt >= 0) {
+    for (let index = checksAt + 1; index < block.length; index += 1) {
+      if (/^ {2}- /u.test(block[index])) openChecks.push(block[index].slice(4).trim());
+      else break;
+    }
+  }
   // `signature` only for a well-formed Basis line inside the managed section; every other record (chat, or written by an older plugin) is an attribution record.
   const signedAt = block.map((line) => BASIS_LINE.exec(line)).find((match) => match !== null);
   let disposition = null;
   for (const line of block) { const match = DISPOSITION_LINE.exec(line); if (match !== null) { try { const value = JSON.parse(match[1]); if (isCriticDisposition(value)) disposition = value; } catch { disposition = null; } } }
-  return { candidate: found[1], answer: literal, openChecks, basis: signedAt ? "signature" : "attribution", signature: signedAt ? { keyReference: signedAt[1], intent: signedAt[2], proof: signedAt[3] } : null, ...(disposition === null ? {} : { criticDisposition: disposition }) };
+  const sliceHeading = (heading) => {
+    const start = block.findIndex((line) => line.trim() === heading);
+    if (start < 0) return null;
+    const out = [];
+    for (let index = start + 1; index < block.length; index += 1) {
+      const line = block[index];
+      if (line.startsWith("## ") || line === CHAT_RECORD_TYPE || line === SIGNED_RECORD_TYPE) break;
+      out.push(line);
+    }
+    return out;
+  };
+  const rawScope = sliceHeading(VERIFIED_SCOPE_HEADING);
+  const rawAccepted = sliceHeading(ACCEPTED_OPEN_CHECKS_HEADING);
+  const verifiedScope = rawScope === null ? null : rawScope.map((line) => VERIFIED_SCOPE_LINE.exec(line)).filter(Boolean).map((m) => ({ id: m[1], description: m[2] }));
+  const acceptedOpenChecks = rawAccepted === null ? null : rawAccepted.map((line) => ACCEPTED_OPEN_CHECK_LINE.exec(line)).filter(Boolean)
+    .map((m) => ({ id: m[1], description: m[4], owner: m[2], targetDate: m[3], informationalOnly: true, releaseBlocking: false }));
+  return {
+    candidate: found[1],
+    answer: literal,
+    openChecks,
+    basis: signedAt ? "signature" : "attribution",
+    signature: signedAt ? { keyReference: signedAt[1], intent: signedAt[2], proof: signedAt[3] } : null,
+    ...(disposition === null ? {} : { criticDisposition: disposition }),
+    ...(verifiedScope === null ? {} : { verifiedScope }),
+    ...(acceptedOpenChecks === null ? {} : { acceptedOpenChecks }),
+  };
 }
 
 /**
@@ -60,7 +138,9 @@ export function isCloseWrittenAcceptanceSection(text) {
   const expected = [ACCEPTANCE_BEGIN, "## Human acceptance of this feature package", "", `- Candidate: \`${record.candidate}\``, `- Answer (literal): ${JSON.stringify(record.answer)}`,
     ...(record.signature === null ? [] : [`- Basis: signature (key ${record.signature.keyReference}, intent ${record.signature.intent}, proof ${record.signature.proof})`]),
     ...(record.criticDisposition === undefined ? [] : [`- Critic disposition: ${JSON.stringify(orderedCriticDisposition(record.criticDisposition))}`]), "- Open checks:",
-    ...record.openChecks.map((check) => `  - ${check}`), record.signature === null ? CHAT_RECORD_TYPE : SIGNED_RECORD_TYPE, ACCEPTANCE_END];
+    ...record.openChecks.map((check) => `  - ${check}`),
+    ...renderStructuredAcceptanceLines({ verifiedScope: record.verifiedScope, acceptedOpenChecks: record.acceptedOpenChecks }),
+    record.signature === null ? CHAT_RECORD_TYPE : SIGNED_RECORD_TYPE, ACCEPTANCE_END];
   const actual = all.slice(from, to + 1);
   return actual.length === expected.length && expected.every((line, index) => line === actual[index]);
 }

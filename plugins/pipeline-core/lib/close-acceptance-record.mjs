@@ -19,10 +19,10 @@ import { featureRangeBase, parseCommitPaths } from "./close-commit-split.mjs";
 import { readHumanApprovalMode } from "./critical-human-proof-policy-read.mjs";
 import { readCriticalHumanProofPolicy } from "./critical-human-proof-policy.mjs";
 import { MAX_ACCEPTED_TRIAGE_ENTRIES, TRIAGE_DISMISSAL_PREFIX, proposedFindingLine } from "./security-triage-receipt.mjs"; // C73 S5a follow-up: the signed open-check list and the triage limit are one number
-import { ACCEPTANCE_BEGIN, ACCEPTANCE_END, CHAT_RECORD_TYPE, SIGNED_RECORD_TYPE, parseAcceptanceRecord } from "./close-acceptance-record-read.mjs";
+import { ACCEPTANCE_BEGIN, ACCEPTANCE_END, CHAT_RECORD_TYPE, SIGNED_RECORD_TYPE, isReleaseBlockingOpenCheck, normalizeAcceptedOpenChecks, normalizeVerifiedScope, parseAcceptanceRecord, renderStructuredAcceptanceLines } from "./close-acceptance-record-read.mjs";
 
 // C70 U: the section markers and the parser live in the read-only module (a kernel path reads the record without importing this writer); re-exported unchanged, so no caller changes.
-export { ACCEPTANCE_BEGIN, ACCEPTANCE_END, parseAcceptanceRecord };
+export { ACCEPTANCE_BEGIN, ACCEPTANCE_END, isReleaseBlockingOpenCheck, normalizeAcceptedOpenChecks, normalizeVerifiedScope, parseAcceptanceRecord };
 export const CLOSED_BLOCK_BEGIN = "<!-- pipeline:closed-state:begin -->";
 export const CLOSED_BLOCK_END = "<!-- pipeline:closed-state:end -->";
 /** The standing open check: what a close can never observe about the product. Always part of the list the human is asked about. */
@@ -427,12 +427,13 @@ function basisLineOf(basis, authority) {
   }
   return `- Basis: signature (key ${authority.keyReference}, intent ${authority.intentSha256.slice(0, 16)}, proof ${authority.proofSha256.slice(0, 16)})`;
 }
-export function renderAcceptanceSection({ candidate, answer, openChecks, basis, authority, criticDisposition = null }) {
+export function renderAcceptanceSection({ candidate, answer, openChecks, basis, authority, criticDisposition = null, verifiedScope = null, acceptedOpenChecks = null }) {
   const basisLine = basisLineOf(basis, authority);
   if (criticDisposition !== null && !isCriticDisposition(criticDisposition)) throw new TypeError("the acceptance record names a Critic disposition only in its closed shape");
   return [ACCEPTANCE_BEGIN, "## Human acceptance of this feature package", "",
     `- Candidate: \`${candidate}\``, `- Answer (literal): ${JSON.stringify(answer)}`, ...(basisLine === null ? [] : [basisLine]),
     ...(criticDisposition === null ? [] : [`- Critic disposition: ${JSON.stringify(orderedCriticDisposition(criticDisposition))}`]), "- Open checks:", ...openChecks.map((check) => `  - ${check}`),
+    ...renderStructuredAcceptanceLines({ verifiedScope, acceptedOpenChecks }),
     basisLine === null ? CHAT_RECORD_TYPE : SIGNED_RECORD_TYPE,
     ACCEPTANCE_END].join("\n");
 }

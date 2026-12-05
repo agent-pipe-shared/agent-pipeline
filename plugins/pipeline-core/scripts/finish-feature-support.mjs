@@ -2,7 +2,10 @@
 // Guard module "finish-feature-support" (layer 0), split out of finish-feature.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirtyEntriesOf } from "../lib/close-own-output.mjs";
+import { readmeSkeletonOpen } from "../lib/close-quality-readback.mjs";
 import { ignoredLockfileWarnings } from "../lib/sbom-close.mjs";
 import { durableApprovalReferences } from "../lib/durable-evidence.mjs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -583,3 +586,101 @@ export function restoreBeforeAcceptanceStop({ runner, featureId, stage, code }) 
 
 // C32 (Codex greenfield report): a lone --help prints the usage and exits zero, like the other scripts of the close.
 export const FINISH_HELP = "Usage: finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--critic-packet-id <32-hex>] [--resume-lifecycle-id <id>] [--open-check \"<check>\" ...] [--human-acceptance \"<the fixed yes form>\" | --human-decline \"<the human's literal answer>\"] [--sbom-override-proof scratch/sbom-override-proof-<16 hex>.json] [--acceptance-proof scratch/acceptance-proof-<16 hex>.json] [--started-note \"<one line: how you really started the result>\"] [--stage] [--full-output]\n       finish-feature.mjs --root <repo> --by <name> --architecture-impact <value> --audit-request <repo-relative-json> --critic-verify-lifecycle <receipt-id> [--continuity-close-request <repo-relative-json>] [--resume-lifecycle-id <id>]\nThe first form is the normal close on every runner: it collects the evidence itself and stops with the next step; the second takes every input already at hand. Each prints one JSON object on stdout; a stop prints its repair on stderr and exits 2. The first form prints a compact object (the report parts a reader of details needs are in scratch/finish-feature-details.json, named by its details key); --full-output prints the whole object.";
+
+/** GF16-16 (ADR-0128 Decision 6): blocks feature/epic close with CLOSE-README-SKELETON when AGENTS.md asks for a current README and README.md still holds onboarding placeholders. */
+export function readmeSkeletonCloseGate({ root, state, rerun }) {
+  const profile = state?.planSubmission?.profile ?? state?.selectedProfile ?? state?.activeFeature?.profile ?? null;
+  if (profile !== "feature" && profile !== "epic") return null;
+  let agentsText = null;
+  try { agentsText = readFileSync(resolve(root, "AGENTS.md"), "utf8"); } catch { agentsText = null; }
+  if (typeof agentsText !== "string" || !/README\.md/u.test(agentsText) || !/\b(?:current|how to start|how to test)\b/iu.test(agentsText)) return null;
+  const open = readmeSkeletonOpen({ exists: (path) => existsSync(resolve(root, path)), readBytes: (path) => readFileSync(resolve(root, path)) });
+  if (!open) return null;
+  return {
+    stage: "readme-gate",
+    code: "CLOSE-README-SKELETON",
+    reason: `README.md still carries onboarding placeholder text while AGENTS.md asks to keep README.md current for this ${profile} close (required sections: How to start, How to test).`,
+    repair: `fill the required sections of README.md (How to start, How to test), commit README.md, and rerun the identical command: ${rerun}`,
+  };
+}
+
+/** GF16-3 (ADR-0128 Decision 5): auto-commits written critic addenda or Pipeline-owned outputs when all named paths exist and no unrelated staged changes conflict. */
+export function autoCommitCloseOutputs({ runner, root, paths, message, forceAdd = false, stages = null, stageName = "critic-addenda-auto-committed" }) {
+  if (!Array.isArray(paths) || paths.length === 0) return false;
+  const clean = paths.every((path) => typeof path === "string" && path !== "" && !isAbsolute(path) && !path.split("/").includes("..") && existsSync(resolve(root, path)));
+  if (!clean) return false;
+  const staged = runner("git", ["diff", "--cached", "--name-only"]);
+  if (staged?.status !== 0 || String(staged.stdout ?? "").trim() !== "") return false;
+  const addArgs = ["add", ...(forceAdd ? ["-f"] : []), "--", ...paths];
+  if (runner("git", addArgs)?.status !== 0) return false;
+  const msgDir = mkdirSync(join(tmpdir(), `close-auto-msg-${process.pid}`), { recursive: true });
+  const msgPath = join(msgDir ?? join(tmpdir(), `close-auto-msg-${process.pid}`), "commit-msg.txt");
+  writeFileSync(msgPath, `${String(message ?? "chore(evidence): bind close outputs").trim()}\n`);
+  try {
+    const committed = runner("git", ["commit", "-q", "-F", msgPath, "--", ...paths]);
+    if (committed?.status !== 0) {
+      runner("git", ["reset", "--", ...paths]);
+      return false;
+    }
+    if (Array.isArray(stages)) stages.push(stageName);
+    return true;
+  } finally {
+    rmSync(join(tmpdir(), `close-auto-msg-${process.pid}`), { recursive: true, force: true });
+  }
+}
+
+/** GF16-3 (ADR-0128 Decision 5): auto-reconciles agent-runnable FPR-MANIFEST-CONFLICT once; refuses when PO signature is required. */
+export function autoReconcileManifestConflict({ runner, root, registerOut, manifestPath, stateWriter = STATE_WRITER }) {
+  if (!registerOut || registerOut.status === 0) return false;
+  let parsed = null;
+  try { parsed = JSON.parse(String(registerOut.stdout ?? "")); } catch { parsed = null; }
+  const code = parsed?.code ?? (/FPR-MANIFEST-CONFLICT/u.test(String(registerOut.stderr ?? "")) ? "FPR-MANIFEST-CONFLICT" : null);
+  if (code !== "FPR-MANIFEST-CONFLICT") return false;
+  const detail = `${parsed?.reason ?? ""} ${registerOut.stderr ?? ""} ${registerOut.stdout ?? ""}`;
+  const targetManifest = typeof parsed?.manifestPath === "string" ? parsed.manifestPath : manifestPath;
+  if (/\bneeds the PO's own signature\b|\brequiresPoApproval\b|"signatureCommand"/iu.test(detail) && !/requiredAuthority["']?\s*[:=]\s*["']?agent/iu.test(detail)) {
+    return false;
+  }
+  if (/feature-package-rebind-mutable/u.test(detail)) {
+    return runner(process.execPath, [stateWriter, "feature-package-rebind-mutable", "--root", root, "--manifest", targetManifest])?.status === 0;
+  }
+  if (/continuity-result-bootstrap-plan|feature-package-reconcile/u.test(detail)) {
+    const planOut = runner(process.execPath, [stateWriter, "continuity-result-bootstrap-plan"]);
+    let plan = null; try { plan = planOut?.status === 0 ? JSON.parse(String(planOut.stdout ?? "")) : null; } catch { plan = null; }
+    const cmd = plan?.reconcileCommand;
+    const isAgent = plan?.preview?.requiredAuthority === "agent" || (Array.isArray(cmd?.requiredInputs) && cmd.requiredInputs.length === 0 && !plan?.signatureCommand);
+    if (!isAgent || !Array.isArray(cmd?.argv)) return false;
+    return runner(cmd.executable ?? process.execPath, cmd.argv)?.status === 0;
+  }
+  return false;
+}
+
+const isSelfProducedUntrackedVerifyArtifact = (path, featureId) => isPipelineTransientRunFile(path) || path.startsWith("evidence/") || (typeof featureId === "string" && path.startsWith(`specs/${featureId}/evidence/`));
+
+/** GF16-3 (ADR-0128 Decision 5): removes stale untracked self-produced artifacts on dirty Verify failure and retries once; preserves foreign files and restores if retry stays dirty. */
+export function runVerifyWithStaleCleanup({ runner, root, featureId, verifyArgv, isReused = false, stages = [], verifyReport = null, failedWithTransientFn = null }) {
+  let verify = isReused ? { status: 0 } : runner(process.execPath, verifyArgv);
+  if (!isReused && typeof failedWithTransientFn === "function" && failedWithTransientFn(verify)) {
+    stages.push("verify-candidate-rerun");
+    if (verifyReport) verifyReport.rerun = "WIN-AUTH-OPEN";
+    verify = runner(process.execPath, verifyArgv);
+  }
+  if (isReused || verify?.status === 0) return verify;
+  let reportedDirty = false;
+  try { reportedDirty = JSON.parse(String(verify?.stdout ?? "")).status === "dirty"; } catch { reportedDirty = false; }
+  if (!reportedDirty) return verify;
+  const dirty = dirtyEntriesOf(runner);
+  if (dirty.length === 0 || dirty.some((entry) => entry.tracked || !isSelfProducedUntrackedVerifyArtifact(entry.path, featureId))) return verify;
+  const held = holdOutputs(root, dirty.map((entry) => entry.path).filter((path) => existsSync(resolve(root, path))));
+  if (held.length === 0) return verify;
+  for (const item of held) rmSync(resolve(root, item.path), { force: true });
+  const retried = runner(process.execPath, verifyArgv);
+  if (retried?.status === 0) {
+    stages.push("verify-dirty-self-cleaned");
+    return retried;
+  }
+  let stillDirty = false;
+  try { stillDirty = JSON.parse(String(retried?.stdout ?? "")).status === "dirty"; } catch { stillDirty = false; }
+  if (stillDirty) putBackOutputs(root, held);
+  return retried;
+}

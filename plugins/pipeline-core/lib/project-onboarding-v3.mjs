@@ -41,6 +41,7 @@ export { ENROLLMENT_GIT_CREATION_SCHEMA, applyProjectOnboardingManifestRepairV4 
 export { applyProjectOnboardingKickoffPromotionV4, applyProjectOnboardingKickoffV4, applyProjectRemoteAdoptionV4, planEnrollmentGitCreation, planProjectOnboardingKickoffPromotionV4, planProjectOnboardingKickoffV4, planProjectRemoteAdoptionV4, withReaskRefusals } from "./project-onboarding-v3-c34-8.mjs";
 export { freshCriticalHumanProofPolicyBytes, freshGateChapter, freshManifestBytes, freshSettingsJsonBytes, observeLocalTrustAnchorPointer } from "./project-onboarding-v3-core.mjs";
 export { planProjectOnboardingManifestRepair, planProjectOnboardingManifestRepairV4, planProjectOnboardingSourceRecoveryV4 } from "./project-onboarding-v3-recovery-core.mjs";
+export { EVIDENCE_LINGUIST_ATTRIBUTE_LINES, appendEvidenceLinguistAttributes } from "./onboarding-scaffold-paths.mjs";
 
 // Behavioural seam for the criterion-bound AC-174 pin: the handover decision is exercised through the
 // real function with the module's existing `fs.inspectArchitectureDesign` injection, not by reading source text.

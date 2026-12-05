@@ -108,3 +108,83 @@ test("C75 AB: the decision digest of an acceptance is its proof digest for a sig
   assert.notEqual(chat, acceptanceDecisionDigest({ basis: "attribution", candidate: "a".repeat(40), answer: "yes, accepted" }));
   assert.equal(acceptanceDecisionDigest({ basis: "signature", authority: null, candidate: "a".repeat(40), answer: "x" }), null);
 });
+
+// C77-W2 GF16-21 (ADR-0128 Decision 8; AC-264): acceptance record explicitly separates verifiedScope from info-only acceptedOpenChecks.
+test("C77-W2 GF16-21: structured acceptance record separates verifiedScope from acceptedOpenChecks (informational-only, never release-blocking) and renders distinct sections in acceptance.md", async () => {
+  const { mkdtempSync, readFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const mod = await import("./close-acceptance-record.mjs");
+  const readMod = await import("./close-acceptance-record-read.mjs");
+  assert.equal(typeof mod.normalizeAcceptedOpenChecks, "function");
+  assert.equal(typeof mod.isReleaseBlockingOpenCheck, "function");
+
+  const openChecksInput = [
+    { id: "CHK-ANDROID", description: "Manual flight-mode check on Android device", owner: "qa-lead", targetDate: "2026-12-15" },
+    { id: "CHK-SAFARI", description: "Safari tablet viewport verification", owner: "po", targetDate: "2026-12-20" },
+  ];
+  const normalized = mod.normalizeAcceptedOpenChecks(openChecksInput);
+  assert.equal(normalized.length, 2);
+  for (const entry of normalized) {
+    assert.equal(entry.informationalOnly, true);
+    assert.equal(entry.releaseBlocking, false);
+    assert.equal(mod.isReleaseBlockingOpenCheck(entry), false, "accepted open checks are informational-only and never release-blocking");
+  }
+
+  const verifiedScope = [
+    { id: "verify:unit", description: "Automated unit suite passed (42/42)" },
+    { id: "verify:security", description: "Security scan passed with 0 blocking findings" },
+  ];
+  const candidate = "a".repeat(40);
+  const rendered = mod.renderAcceptanceSection({
+    candidate,
+    answer: "yes, I accept",
+    openChecks: [STANDING_OPEN_CHECK],
+    verifiedScope,
+    acceptedOpenChecks: openChecksInput,
+  });
+
+  assert.match(rendered, /^## Verified scope$/mu);
+  assert.match(rendered, /^## Accepted open checks \(informational\)$/mu);
+  assert.ok(rendered.indexOf("## Verified scope") < rendered.indexOf("## Accepted open checks (informational)"));
+  assert.match(rendered, /verify:unit/u);
+  assert.match(rendered, /CHK-ANDROID/u);
+  assert.match(rendered, /qa-lead/u);
+  assert.match(rendered, /2026-12-15/u);
+  assert.match(rendered, /informational-only|never a release-blocking condition/iu);
+  assert.equal(readMod.isCloseWrittenAcceptanceSection(rendered), true, "close-written check recognizes structured acceptance sections");
+
+  const parsed = mod.parseAcceptanceRecord(rendered);
+  assert.equal(parsed.candidate, candidate);
+  assert.equal(parsed.answer, "yes, I accept");
+  assert.deepEqual(parsed.openChecks, [STANDING_OPEN_CHECK]);
+  assert.deepEqual(parsed.verifiedScope, verifiedScope);
+  assert.equal(parsed.acceptedOpenChecks.length, 2);
+  assert.deepEqual(parsed.acceptedOpenChecks[0], {
+    id: "CHK-ANDROID",
+    description: "Manual flight-mode check on Android device",
+    owner: "qa-lead",
+    targetDate: "2026-12-15",
+    informationalOnly: true,
+    releaseBlocking: false,
+  });
+
+  const root = mkdtempSync(join(tmpdir(), "gf16-21-"));
+  try {
+    const written = mod.writeAcceptanceRecord({
+      root,
+      featureId: "feature-abc",
+      record: { candidate, answer: "yes, I accept", openChecks: [STANDING_OPEN_CHECK], verifiedScope, acceptedOpenChecks: openChecksInput },
+    });
+    assert.deepEqual(written, ["specs/feature-abc/acceptance.md"]);
+    const onDisk = readFileSync(join(root, "specs/feature-abc/acceptance.md"), "utf8");
+    assert.match(onDisk, /## Verified scope/u);
+    assert.match(onDisk, /## Accepted open checks \(informational\)/u);
+    const readBack = mod.readAcceptanceRecord(root, "feature-abc");
+    assert.deepEqual(readBack.verifiedScope, verifiedScope);
+    assert.equal(readBack.acceptedOpenChecks.length, 2);
+    assert.equal(readBack.acceptedOpenChecks[1].owner, "po");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -4663,3 +4663,217 @@ test("C74 W4b F:127: the close names the configured push target and the exact pu
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
+test("C77-W2 GF16-3 (1): oneShotClose auto-heals SDC-AUTHORITY-CAS catalogue-source-closure and COR-BINDING-HELD once and retries", () => {
+  const f = oneShotFixture();
+  try {
+    let sawVerify = false;
+    const heals = [];
+    const runner = (executable, argv) => {
+      const script = executable === "git" ? "git" : String(argv?.[0] ?? "").split("/").at(-1);
+      if (script === "verify-evidence-producer.mjs" && !sawVerify) {
+        sawVerify = true;
+        return { status: 2, stdout: JSON.stringify({ code: "SDC-AUTHORITY-CAS", reason: "catalogue-source-closure" }), stderr: "SDC-AUTHORITY-CAS: catalogue-source-closure\n" };
+      }
+      return f.runner(executable, argv);
+    };
+    const repairRun = (executable, argv) => {
+      heals.push([String(argv?.[0] ?? "").split("/").at(-1), ...argv.slice(1)]);
+      return { status: 0, stdout: JSON.stringify({ status: "healed" }), stderr: "" };
+    };
+    const res = oneShotClose(f.input, { runCommand: runner, authorityRepairRun: repairRun });
+    assert.equal(res.status, "commit-required", JSON.stringify(res).slice(0, 400));
+    assert.equal(heals.length, 1);
+    assert.equal(heals[0][0], "session-authority-repair.mjs");
+    assert.equal(heals[0][1], "heal");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+
+  const g = oneShotFixture({ continuity: true, resultBound: false, bootstrap: "agent" });
+  try {
+    let sawBindingHeld = false;
+    const routineHeals = [];
+    const runner = (executable, argv) => {
+      const script = executable === "git" ? "git" : String(argv?.[0] ?? "").split("/").at(-1);
+      if (script === "pipeline-state.mjs" && argv[1] === "continuity-result-bootstrap-plan" && !sawBindingHeld) {
+        sawBindingHeld = true;
+        return { status: 2, stdout: JSON.stringify({ code: "COR-BINDING-HELD", reason: "stale binding held" }), stderr: "COR-BINDING-HELD: stale binding held\n" };
+      }
+      if (script === "routine-repair.mjs") {
+        routineHeals.push(argv.slice(1));
+        return { status: 0, stdout: JSON.stringify({ status: "applied" }), stderr: "" };
+      }
+      return g.runner(executable, argv);
+    };
+    const res = oneShotClose(g.input, { runCommand: runner });
+    assert.notEqual(res.stop?.code, "COR-BINDING-HELD", JSON.stringify(res).slice(0, 400));
+    assert.equal(routineHeals.length, 1);
+    assert.deepEqual(routineHeals[0].slice(0, 4), ["run", "heal", "--root", g.root]);
+  } finally { rmSync(g.root, { recursive: true, force: true }); }
+});
+
+test("C77-W2 GF16-3 (2): oneShotClose auto-commits written critic addenda and continues straight to Verify", () => {
+  const f = oneShotFixture({ addendaWritten: true });
+  try {
+    const addendumPath = "specs/feature-abc/evidence/critic-addendum-r1.json";
+    writeFileSync(join(f.root, addendumPath), JSON.stringify({ round: 1, passed: true }) + "\n");
+    const runner = (executable, argv) => {
+      const res = f.runner(executable, argv);
+      if (executable !== "git" && argv?.[0]?.endsWith("close-coordinator.mjs") && argv[1] === "critic-addenda" && res.status === 0) {
+        f.addendaCommitted();
+      }
+      return res;
+    };
+    const res = oneShotClose(f.input, { runCommand: runner });
+    assert.equal(res.status, "commit-required", JSON.stringify(res).slice(0, 400));
+    assert.ok(f.calls.includes("verify-evidence-producer.mjs"), "auto-committed addenda and continued directly to Verify");
+    assert.ok(res.stages.includes("critic-addenda"));
+    assert.ok(res.stages.includes("critic-addenda-auto-committed"));
+    assert.match(f.git("log", "-n", "2", "--oneline"), /bind the Critic course|critic/iu);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C77-W2 GF16-3 (3): oneShotClose auto-reconciles agent-runnable FPR-MANIFEST-CONFLICT once and retries; PO-signed reconcile still stops", () => {
+  const f = oneShotFixture();
+  try {
+    let conflicted = false;
+    const reconciles = [];
+    const runner = (executable, argv) => {
+      const script = executable === "git" ? "git" : String(argv?.[0] ?? "").split("/").at(-1);
+      if (script === "register-feature-package.mjs" && !conflicted) {
+        conflicted = true;
+        return {
+          status: 2,
+          stdout: JSON.stringify({
+            status: "refused",
+            code: "FPR-MANIFEST-CONFLICT",
+            manifestPath: "specs/feature-abc/lifecycle.json",
+            reason: "Mutable (specs/feature-abc/spec.md): run node pipeline-state.mjs feature-package-rebind-mutable --root " + f.root + " --manifest specs/feature-abc/lifecycle.json (agent-run, no signature)",
+          }),
+          stderr: "",
+        };
+      }
+      if (script === "pipeline-state.mjs" && argv[1] === "feature-package-rebind-mutable") {
+        reconciles.push(argv.slice(1));
+        return { status: 0, stdout: JSON.stringify({ status: "rebound" }), stderr: "" };
+      }
+      return f.runner(executable, argv);
+    };
+    const res = oneShotClose(f.input, { runCommand: runner });
+    assert.equal(res.status, "commit-required", JSON.stringify(res).slice(0, 400));
+    assert.equal(reconciles.length, 1);
+    assert.ok(res.stages.includes("feature-package-auto-reconciled"));
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+
+  const poGated = oneShotFixture();
+  try {
+    let reconcileAttempted = false;
+    const runner = (executable, argv) => {
+      const script = executable === "git" ? "git" : String(argv?.[0] ?? "").split("/").at(-1);
+      if (script === "register-feature-package.mjs") {
+        return {
+          status: 2,
+          stdout: JSON.stringify({
+            status: "refused",
+            code: "FPR-MANIFEST-CONFLICT",
+            manifestPath: "specs/feature-abc/lifecycle.json",
+            reason: "Immutable or append-only (specs/feature-abc/evidence/verify-old.json): feature-package-reconcile ceremony needs the PO's own signature",
+          }),
+          stderr: "",
+        };
+      }
+      if (script === "pipeline-state.mjs" && (argv[1] === "feature-package-rebind-mutable" || argv[1] === "feature-package-reconcile")) {
+        reconcileAttempted = true;
+      }
+      return poGated.runner(executable, argv);
+    };
+    const res = oneShotClose(poGated.input, { runCommand: runner });
+    assert.equal(res.status, "stopped", JSON.stringify(res).slice(0, 400));
+    assert.equal(res.stage, "register-verify-evidence");
+    assert.equal(reconcileAttempted, false, "PO-signed manifest conflict must never auto-reconcile");
+  } finally { rmSync(poGated.root, { recursive: true, force: true }); }
+});
+
+test("C77-W2 GF16-3 (4): oneShotClose cleans stale untracked self-produced Verify artifacts on dirty failure and retries, while foreign dirty files still stop", () => {
+  const f = oneShotFixture();
+  try {
+    writeFileSync(join(f.root, "specs/feature-abc/evidence/verify-candidate.json"), "{\"stale\":true}\n");
+    mkdirSync(join(f.root, "evidence"), { recursive: true });
+    writeFileSync(join(f.root, "evidence/stale-verify.json"), "{\"stale\":true}\n");
+    const runner = (executable, argv) => {
+      const script = executable === "git" ? "git" : String(argv?.[0] ?? "").split("/").at(-1);
+      if (script === "verify-evidence-producer.mjs") {
+        if (existsSync(join(f.root, "evidence/stale-verify.json"))) {
+          return { status: 1, stdout: JSON.stringify({ status: "dirty", dirty: ["evidence/stale-verify.json"] }), stderr: "" };
+        }
+      }
+      return f.runner(executable, argv);
+    };
+    const res = oneShotClose(f.input, { runCommand: runner });
+    assert.equal(res.status, "commit-required", JSON.stringify(res).slice(0, 400));
+    assert.ok(res.stages.includes("verify-dirty-self-cleaned"));
+    assert.equal(existsSync(join(f.root, "evidence/stale-verify.json")), false);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+
+  const foreign = oneShotFixture();
+  try {
+    writeFileSync(join(foreign.root, "notes.txt"), "foreign uncommitted edit\n");
+    const runner = (executable, argv) => {
+      const script = executable === "git" ? "git" : String(argv?.[0] ?? "").split("/").at(-1);
+      if (script === "verify-evidence-producer.mjs") {
+        return { status: 1, stdout: JSON.stringify({ status: "dirty", dirty: ["notes.txt"] }), stderr: "" };
+      }
+      return foreign.runner(executable, argv);
+    };
+    const res = oneShotClose(foreign.input, { runCommand: runner });
+    assert.equal(res.status, "stopped", JSON.stringify(res).slice(0, 400));
+    assert.equal(res.stop.code, "ONESHOT-VERIFY-RED");
+    assert.equal(existsSync(join(foreign.root, "notes.txt")), true, "foreign dirty file is preserved");
+  } finally { rmSync(foreign.root, { recursive: true, force: true }); }
+});
+
+test("C77-W2 GF16-16: skeleton README blocks close with CLOSE-README-SKELETON for feature/epic when AGENTS.md asks for a current README, stays notice-only for mini, and passes when filled", () => {
+  const agents = "# Project\n\nThe root `README.md` says how to start and test the project; keep it current.\n";
+  const skeleton = "# Shop\n\n## How to start\n\nNot filled yet.\n\n## How to test\n\nNot filled yet.\n";
+  const filled = "# Shop\n\n## How to start\n\nRun `npm start`.\n\n## How to test\n\nRun `npm test`.\n";
+  const setProfile = (f, profile) => {
+    const cur = JSON.parse(readFileSync(join(f.root, STATE_PATH), "utf8"));
+    writeFileSync(join(f.root, STATE_PATH), `${JSON.stringify({ ...cur, planSubmission: { profile } })}\n`);
+    writeFileSync(join(f.root, "AGENTS.md"), agents);
+    f.git("add", "--", STATE_PATH, "AGENTS.md");
+    f.git("commit", "-q", "-m", `chore: set profile ${profile}`);
+  };
+
+  for (const profile of ["feature", "epic"]) {
+    const blocked = oneShotFixture();
+    try {
+      setProfile(blocked, profile);
+      commitReadme(blocked, skeleton);
+      const res = oneShotClose(blocked.input, { runCommand: blocked.runner });
+      assert.equal(res.status, "stopped", `${profile}: ${JSON.stringify(res).slice(0, 300)}`);
+      assert.equal(res.stage, "readme-gate");
+      assert.equal(res.stop.code, "CLOSE-README-SKELETON");
+      assert.match(res.stop.reason, /How to start[\s\S]*How to test/u);
+      assert.match(res.stop.repair, /How to start[\s\S]*How to test/u);
+      assert.deepEqual(blocked.calls, [], "blocks before running Verify");
+    } finally { rmSync(blocked.root, { recursive: true, force: true }); }
+  }
+
+  const mini = oneShotFixture({ acceptance: false });
+  try {
+    setProfile(mini, "mini");
+    commitReadme(mini, skeleton);
+    const res = oneShotClose(mini.input, { runCommand: mini.runner });
+    assert.equal(res.stop?.code, "ONESHOT-ACCEPTANCE-REQUIRED", `mini stays non-blocking at readme-gate: ${JSON.stringify(res).slice(0, 300)}`);
+    assert.deepEqual(res.qualityGaps, ["README skeleton"]);
+  } finally { rmSync(mini.root, { recursive: true, force: true }); }
+
+  const ok = oneShotFixture();
+  try {
+    setProfile(ok, "feature");
+    commitReadme(ok, filled);
+    const res = oneShotClose(ok.input, { runCommand: ok.runner });
+    assert.equal(res.status, "commit-required", JSON.stringify(res).slice(0, 300));
+    assert.equal(res.qualityGaps, undefined);
+  } finally { rmSync(ok.root, { recursive: true, force: true }); }
+});
+
+

@@ -14,6 +14,7 @@ import { CRITICAL_HUMAN_PROOF_POLICY_PATH } from "./critical-human-proof-policy.
 import { readMachinePlane } from "./machine-plane.mjs";
 import { ONBOARDING_SCRIPT, SOURCE, commandAction, decodeUtf8Strict, deps, describe, diagnostic, freshBaselines, readBoundPhysicalFile, runtimePaths, safePath, safeRoot, sha256, stable } from "./project-onboarding-v3-core.mjs";
 import { currentRuntimeBaselines } from "./project-onboarding-v3-recovery-core.mjs";
+import { appendEvidenceLinguistAttributes } from "./onboarding-scaffold-paths.mjs";
 
 // Wave 4 onboarding coordinator, step 6 (design SSa.4/SSe; NVA-W5-COORD-STEP6-1).
 // The three new v4Inspection statuses a genuinely fresh repo now settles into
@@ -159,13 +160,16 @@ export function projectEvidenceIgnoreFinding(gitignoreText) {
 // Same single-source rule as the ignore patterns: the required lines are derived from
 // the seed. Seeded only for a project that owns no .gitattributes; an owned file is
 // never rewritten, only asked about (mutation:false).
-export const PROJECT_ATTRIBUTES_SEED = [
+export const PROJECT_ATTRIBUTES_SEED = appendEvidenceLinguistAttributes([
   "specs/**/evidence/** text eol=lf",
   "evidence/** text eol=lf",
   "",
-].join("\n");
+].join("\n"));
 
-export const REQUIRED_PROJECT_ATTRIBUTE_LINES = PROJECT_ATTRIBUTES_SEED.split("\n").filter((line) => line.length > 0);
+export const REQUIRED_PROJECT_ATTRIBUTE_LINES = [
+  "specs/**/evidence/** text eol=lf",
+  "evidence/** text eol=lf",
+];
 
 export const SETTINGS_ALLOWLIST_MERGE_SCRIPT = fileURLToPath(new URL("../scripts/settings-allowlist-merge.mjs", import.meta.url));
 

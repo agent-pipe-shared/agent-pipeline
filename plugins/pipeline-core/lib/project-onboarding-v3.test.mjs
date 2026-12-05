@@ -10990,12 +10990,24 @@ test("F4 portable rollback preserves foreign content when a created target's ino
 // project that owns no .gitattributes, and only ASKS (mutation:false) for a project that does.
 const D47_ATTRIBUTE_LINES = ["specs/**/evidence/** text eol=lf", "evidence/** text eol=lf"];
 const D47_ATTRIBUTE_SEED = `${D47_ATTRIBUTE_LINES.join("\n")}\n`;
+const GF16_26_LINGUIST_LINES = ["evidence/** linguist-generated=true", "specs/**/evidence/** linguist-generated=true"];
+const GF16_26_FULL_ATTRIBUTE_SEED = `${[...D47_ATTRIBUTE_LINES, ...GF16_26_LINGUIST_LINES].join("\n")}\n`;
 const d47Apply = (path) => applyProjectOnboardingV3(
   planProjectOnboardingV3({ runner: "codex", rootDir: path, deps: fakeDeps }),
   { rootDir: path, activate: true, deps: fakeDeps },
 );
 
-test("D47-GA-1 a fresh onboarding seeds .gitattributes with exactly the evidence line-ending lines, and git agrees", () => {
+test("D47-GA-1 a fresh onboarding seeds .gitattributes with exactly the evidence line-ending lines, and git agrees", async () => {
+  const { appendEvidenceLinguistAttributes } = await import("./onboarding-scaffold-paths.mjs");
+  assert.equal(typeof appendEvidenceLinguistAttributes, "function", "GF16-26: onboarding-scaffold-paths exports appendEvidenceLinguistAttributes");
+  const once = appendEvidenceLinguistAttributes("* text=auto\n");
+  assert.equal(once, `* text=auto\n${GF16_26_LINGUIST_LINES.join("\n")}\n`);
+  assert.equal(appendEvidenceLinguistAttributes(once), once, "GF16-26: appending linguist-generated lines is idempotent");
+  assert.equal(
+    appendEvidenceLinguistAttributes("evidence/** linguist-generated=true\n"),
+    "evidence/** linguist-generated=true\nspecs/**/evidence/** linguist-generated=true\n",
+    "GF16-26: existing line is not duplicated",
+  );
   const fresh = root();
   try {
     hostGit(fresh, ["init", "--initial-branch=main"]);
@@ -11003,14 +11015,16 @@ test("D47-GA-1 a fresh onboarding seeds .gitattributes with exactly the evidence
     assert.equal(plan.targets.some((target) => target.path === ".gitattributes"), true, "a project without .gitattributes gets a seed target");
     const applied = applyProjectOnboardingV3(plan, { rootDir: fresh, activate: true, deps: fakeDeps });
     assert.equal(applied.status, "applied");
-    assert.equal(readFileSync(join(fresh, ".gitattributes"), "utf8"), D47_ATTRIBUTE_SEED, "exactly the attribute lines and nothing else");
+    assert.equal(readFileSync(join(fresh, ".gitattributes"), "utf8"), GF16_26_FULL_ATTRIBUTE_SEED, "GF16-26: seeded .gitattributes carries eol=lf and linguist-generated=true lines");
     assert.equal(Object.prototype.hasOwnProperty.call(applied, "projectAttributesGapAction"), false, "a fresh seed needs no ask");
-    const attr = (candidate) => spawnSync("git", ["check-attr", "text", "eol", "--", candidate], { cwd: fresh, encoding: "utf8" }).stdout;
+    const attr = (candidate) => spawnSync("git", ["check-attr", "text", "eol", "linguist-generated", "--", candidate], { cwd: fresh, encoding: "utf8" }).stdout;
     for (const candidate of ["specs/f1/evidence/a.log", "specs/f1/evidence/sub/b.json", "evidence/c.log"]) {
       assert.match(attr(candidate), /text: set/u, `git must set text for ${candidate}`);
       assert.match(attr(candidate), /eol: lf/u, `git must set eol=lf for ${candidate}`);
+      assert.match(attr(candidate), /linguist-generated: true/u, `GF16-26: git must set linguist-generated=true for ${candidate}`);
     }
     assert.match(attr("src/app.js"), /text: unspecified/u, "unrelated paths stay untouched");
+    assert.match(attr("src/app.js"), /linguist-generated: unspecified/u, "unrelated paths keep linguist-generated unspecified");
   } finally { dispose(fresh); }
 });
 
