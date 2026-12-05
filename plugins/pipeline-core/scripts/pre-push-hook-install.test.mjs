@@ -13,7 +13,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, appendFileSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, mkdirSync, realpathSync, writeFileSync, readFileSync, existsSync, chmodSync, appendFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -40,7 +40,7 @@ import { createGovernanceScopeController } from "../lib/governance-scope.mjs";
 // these cases with GHS-SOURCE-DRIFT. The suite therefore snapshots a frozen copy of the plugin root, made once at
 // load and removed in after(); the lib dir, the snapshot inspections and the spawned installers all point at it.
 const LIVE_PLUGIN_ROOT = fileURLToPath(new URL("..", import.meta.url));
-const FROZEN_PLUGIN_ROOT = mkdtempSync(join(tmpdir(), "pre-push-hook-plugin-"));
+const FROZEN_PLUGIN_ROOT = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), "pre-push-hook-plugin-")));
 cpSync(LIVE_PLUGIN_ROOT, FROZEN_PLUGIN_ROOT, { recursive: true });
 after(() => { rmSync(FROZEN_PLUGIN_ROOT, { recursive: true, force: true, maxRetries: 3 }); });
 const PLUGIN_LIB_DIR = join(FROZEN_PLUGIN_ROOT, "lib");
@@ -85,7 +85,7 @@ function implModule() {
 }
 
 function freshRepo(prefix) {
-  const dir = mkdtempSync(join(tmpdir(), `pre-push-hook-${prefix}-`));
+  const dir = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), `pre-push-hook-${prefix}-`)));
   const git = (...args) => spawnSync("git", args, { cwd: dir, encoding: "utf8" });
   git("init", "-q", "-b", "main");
   git("config", "user.email", "goldfish@example.invalid");

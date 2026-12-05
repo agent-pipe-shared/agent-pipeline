@@ -8,7 +8,7 @@ function test(name, run) {
   completionCases.push({ id: "RC19C" + String(completionCases.length + 1).padStart(3, "0"), name, run });
 }
 import assert from 'node:assert/strict';
-import {mkdirSync,mkdtempSync,writeFileSync,readFileSync,cpSync,rmSync,existsSync,symlinkSync,utimesSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,realpathSync,writeFileSync,readFileSync,cpSync,rmSync,existsSync,symlinkSync,utimesSync} from 'node:fs';
 import {tmpdir, devNull} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -19,7 +19,7 @@ import {createGovernanceScopeController} from '../lib/governance-scope.mjs';
 import {observeAntigravityLoadedTopologyWithWiring,observeAntigravityWorkspaceBindings,removeAntigravityWorkspaceRegistration} from '../lib/antigravity-topology-refresh-host.mjs';
 import {rewriteAntigravityJsonBytes} from '../lib/antigravity-json-spans.mjs';
 function fixture(t){
- const base=mkdtempSync(join(tmpdir(),'agy-integrated-'));t.after(()=>rmSync(base,{recursive:true,force:true}));
+ const base=realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()),'agy-integrated-')));t.after(()=>rmSync(base,{recursive:true,force:true}));
  const cfg=join(base,'gemini'),work=join(base,'workspace'),source=join(base,'source'),copy=join(cfg,'config','plugins','agent-pipeline-core');
  mkdirSync(join(cfg,'config','plugins'),{recursive:true});mkdirSync(join(work,'.agents'),{recursive:true});mkdirSync(join(source,'hooks'),{recursive:true});mkdirSync(join(source,'scripts'));
  const put=(path,v)=>writeFileSync(path,JSON.stringify(v)+'\n');put(join(source,'plugin.json'),{name:'agent-pipeline-core',version:'0.7.0'});put(join(source,'hooks.json'),{'pipeline-core':{PreInvocation:[{type:'command',command:'node hooks/antigravity-start-hint.mjs'}]}});writeFileSync(join(source,'hooks','antigravity-start-hint.mjs'),'// controlled fixture\n');

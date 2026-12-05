@@ -15,7 +15,7 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, cpSync, rmSync, unlinkSync, symlinkSync, statSync }  from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, writeFileSync, readFileSync, existsSync, chmodSync, cpSync, rmSync, unlinkSync, symlinkSync, statSync }  from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -46,7 +46,7 @@ import { ensureAgentPipelineRoot } from "../lib/hardened-private-directory.mjs";
 // class). The suite therefore runs against a frozen copy of the plugin root, made once at load and removed in after().
 // PLUGIN_ROOT and every directory derived from it name the copy; the live tree is read only by that one copy.
 const LIVE_PLUGIN_ROOT = fileURLToPath(new URL("..", import.meta.url));
-const PLUGIN_ROOT = mkdtempSync(join(tmpdir(), "pre-commit-hook-plugin-"));
+const PLUGIN_ROOT = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), "pre-commit-hook-plugin-")));
 cpSync(LIVE_PLUGIN_ROOT, PLUGIN_ROOT, { recursive: true });
 after(() => { rmSync(PLUGIN_ROOT, { recursive: true, force: true, maxRetries: 3 }); });
 const PLUGIN_LIB_DIR = join(PLUGIN_ROOT, "lib");
@@ -142,7 +142,7 @@ after(() => {
 });
 
 function freshRepo(prefix, { commitInitial = true, pipelineEnrollment = true } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), `pre-commit-hook-${prefix}-`));
+  const dir = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), `pre-commit-hook-${prefix}-`)));
   const git = (...args) => spawnSync("git", args, { cwd: dir, encoding: "utf8", timeout: 20000 });
   git("init", "-q", "-b", "main");
   git("config", "user.email", "goldfish@example.invalid");

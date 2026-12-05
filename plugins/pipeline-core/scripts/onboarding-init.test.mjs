@@ -22,7 +22,7 @@
  */
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, realpathSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import test, { after } from "node:test";
@@ -108,11 +108,11 @@ test("a failed first-anchor action returns an attended digest-bound recovery com
 });
 
 function freshRoot() {
-  return mkdtempSync(join(tmpdir(), "onboarding-init-test-"));
+  return realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), "onboarding-init-test-")));
 }
 
 function freshHome() {
-  return mkdtempSync(join(tmpdir(), "onboarding-init-test-home-"));
+  return realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), "onboarding-init-test-home-")));
 }
 
 function dispose(path) {

@@ -103,7 +103,7 @@ test("G6: host matcher ownership, approval, manifest and preimage controls", (t)
 
 test("G6: missing and aliased Source scripts refuse before any wiring mutation", (t) => {
   for (const kind of ["missing", "alias"]) {
-    const root = mkdtempSync(join(tmpdir(), "g6-source-script-"));
+    const root = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), "g6-source-script-")));
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const configRoot = join(root, "config"), workspaceRoot = join(root, "workspace"), source = join(workspaceRoot, "source");
     mkdirSync(join(configRoot, "config"), { recursive: true });
@@ -219,7 +219,7 @@ test("Agy installer checks Git source before a managed copy can be bound or refr
 });
 
 test("Agy optional autonomous settings preserve unrelated keys and refuse malformed input", (t) => {
-  const root = mkdtempSync(join(tmpdir(), "agy-installer-settings-"));
+  const root = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), "agy-installer-settings-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const targetFile = join(root, "settings.json");
   const original = '{"custom":{"keep":true},"terminalSandbox":false}\n';
@@ -238,7 +238,7 @@ test("Agy optional autonomous settings preserve unrelated keys and refuse malfor
 });
 
 test("Agy optional autonomous settings never follow file or parent aliases", (t) => {
-  const root = mkdtempSync(join(tmpdir(), "agy-installer-settings-alias-"));
+  const root = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), "agy-installer-settings-alias-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const actual = join(root, "actual");
   const alias = join(root, "alias");
@@ -259,7 +259,7 @@ test("Agy installer defaults to the approved script directory and makes local de
   });
   assert.deepEqual(selectPluginSource({ answer: "2", scriptDir: "/approved/plugin", marketplaceRoot: "/local/marketplace", marketplaceAvailable: true }), {
     kind: "local-marketplace",
-    pluginRoot: "/local/marketplace/plugins/pipeline-core",
+    pluginRoot: join("/local/marketplace", "plugins", "pipeline-core"),
   });
   assert.throws(() => selectPluginSource({ answer: "2", scriptDir: "/approved/plugin", marketplaceRoot: "/missing", marketplaceAvailable: false }),
     /Local development marketplace is unavailable; no plugin was registered/u);
@@ -282,7 +282,7 @@ test("Agy installer shows an invalid source choice as a refusal before touching 
 });
 
 test("Agy source install writes a receipt readable by the first preflight in an empty non-Git workspace", (t) => {
-  const base = mkdtempSync(join(tmpdir(), "agy-first-preflight-"));
+  const base = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), "agy-first-preflight-")));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const home = join(base, "home");
   const configRoot = join(home, ".gemini");
@@ -378,7 +378,7 @@ function syntheticCheckout(base, name, marker) {
 }
 
 function discoveryFixture(t) {
-  const base = mkdtempSync(join(tmpdir(), "agy-installer-cwd-discovery-"));
+  const base = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), "agy-installer-cwd-discovery-")));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const source = syntheticCheckout(base, "source", "approved");
   const other = syntheticCheckout(base, "other", "different bytes");
@@ -395,7 +395,7 @@ test("Agy installer discovery finds the Git source from the invoking directory w
   const selected = { sourcePluginRoot: f.marketplaceRoot, discoveryPluginRoot: f.marketplaceRoot };
   const resolved = resolveAntigravityInstallerAttestationSource({ ...selected, cwd: join(f.source.repo, "plugins") });
   assert.equal(resolved.status, "attestable-source", JSON.stringify(resolved));
-  assert.equal(realpathSync(resolved.attestationSourceRoot), realpathSync(f.source.pluginRoot));
+  assert.equal(realpathSync.native(resolved.attestationSourceRoot), realpathSync.native(f.source.pluginRoot));
   const control = resolveAntigravityInstallerAttestationSource({ ...selected, cwd: f.notARepository });
   assert.equal(control.status, "rejected", "the invoking directory is what supplied the locator");
   assert.equal(control.reason, "ATR-SOURCE-CANDIDATE-UNAVAILABLE");
@@ -421,7 +421,7 @@ test("Agy installer discovery never accepts a locator whose bytes differ and nam
 });
 
 function fixture(t) {
-  const root = mkdtempSync(join(tmpdir(), "agy-installer-upgrade-"));
+  const root = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), "agy-installer-upgrade-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const oldRoot = join(root, "old", "plugins", "pipeline-core");
   const newRoot = join(root, "new", "plugins", "pipeline-core");
@@ -656,7 +656,7 @@ test("Agy --refresh readback reports the physical topology and never claims a lo
 });
 
 test("Agy marketplace sync replaces the copy with path APIs and refuses an unsafe target", (t) => {
-  const root = mkdtempSync(join(tmpdir(), "agy-sync-"));
+  const root = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), "agy-sync-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const from = join(root, "src"), to = join(root, "m", "plugins", "pipeline-core");
   mkdirSync(from, { recursive: true }); mkdirSync(to, { recursive: true });
@@ -854,7 +854,7 @@ test("C39: Central Snapshot excludes fixtures without crashing local-worker-supe
 
   const repoRoot = realpathSync(fileURLToPath(new URL("../..", import.meta.url)));
   const pluginSrc = join(repoRoot, "plugins", "pipeline-core");
-  const base = realpathSync(mkdtempSync(join(tmpdir(), "c39-central-snap-")));
+  const base = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), "c39-central-snap-")));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const snapshot = publishAgySnapshot({
     sourcePluginRoot: pluginSrc,

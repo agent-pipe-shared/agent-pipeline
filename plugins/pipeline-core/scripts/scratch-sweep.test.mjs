@@ -75,8 +75,8 @@ function setAge(file, days) {
 
 /** A throwaway directory (a git repository unless `repo: false`) with helpers. */
 function createFixture({ repo = true } = {}) {
-  const root = fs.realpathSync(privateMkdtemp('scratch-sweep-test-'));
-  const cwd = fs.realpathSync(privateMkdtemp('scratch-sweep-cwd-'));
+  const root = fs.realpathSync.native(privateMkdtemp('scratch-sweep-test-'));
+  const cwd = fs.realpathSync.native(privateMkdtemp('scratch-sweep-cwd-'));
   const cleanups = [];
   const fx = {
     root,
@@ -108,7 +108,7 @@ function createFixture({ repo = true } = {}) {
     },
     /** A directory outside the repository, removed with the fixture. */
     outsideDir() {
-      const dir = fs.realpathSync(privateMkdtemp('scratch-sweep-outside-'));
+      const dir = fs.realpathSync.native(privateMkdtemp('scratch-sweep-outside-'));
       cleanups.push(() => fs.rmSync(dir, { recursive: true, force: true }));
       return dir;
     },

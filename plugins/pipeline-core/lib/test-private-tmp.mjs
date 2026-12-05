@@ -18,7 +18,7 @@
  * repository checkout, creation throws instead of degrading to a weaker
  * location. The root is removed on a best-effort basis when the process exits.
  */
-import { chmodSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 
@@ -79,7 +79,7 @@ export function privateTempRoot(options) {
   const seams = options !== null && typeof options === "object" ? options : {};
   const harden = typeof seams.harden === "function" ? seams.harden : hardenWindowsPrivateDirectory;
   const assess = typeof seams.assess === "function" ? seams.assess : assessWindowsPrivatePath;
-  const root = mkdtempSync(join(tmpdir(), ROOT_PREFIX));
+  const root = realpathSync.native(mkdtempSync(join(realpathSync.native(tmpdir()), ROOT_PREFIX)));
   try {
     secureRoot(root, harden, assess);
   } catch (error) {
