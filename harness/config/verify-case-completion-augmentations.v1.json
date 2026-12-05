@@ -846,7 +846,11 @@
           "NGHF81",
           "NGHF82",
           "NGHF83",
-          "NGHF84"
+          "NGHF84",
+          "NGHF85",
+          "NGHF86",
+          "NGHF87",
+          "NGHF88"
         ],
         "maxBytes": 65536
       }
@@ -1117,7 +1121,8 @@
           "DLR067",
           "DLR068",
           "DLR069",
-          "DLR070"
+          "DLR070",
+          "DLR071"
         ],
         "maxBytes": 65536
       }
@@ -2738,7 +2743,12 @@
           "WPS032",
           "WPS033",
           "WPS034",
-          "WPS035"
+          "WPS035",
+          "WPS036",
+          "WPS037",
+          "WPS038",
+          "WPS039",
+          "WPS040"
         ],
         "maxBytes": 65536
       },
@@ -2878,7 +2888,12 @@
           "DRW48",
           "DRW49",
           "DRW50",
-          "DRW51"
+          "DRW51",
+          "DRW52",
+          "DRW53",
+          "DRW54",
+          "DRW55",
+          "DRW56"
         ],
         "maxBytes": 65536
       },
@@ -2955,7 +2970,8 @@
           "NGHR17",
           "NGHR18",
           "NGHR19",
-          "NGHR20"
+          "NGHR20",
+          "NGHR21"
         ],
         "maxBytes": 65536
       },
@@ -3744,7 +3760,9 @@
           "PODB007",
           "PODB008",
           "PODB009",
-          "PODB010"
+          "PODB010",
+          "PODB011",
+          "PODB012"
         ],
         "maxBytes": 65536
       },
@@ -3800,7 +3818,9 @@
         "schema": "pipeline.verify-case-completion-policy.v1",
         "caseIds": [
           "K19001",
-          "K19002"
+          "K19002",
+          "K19003",
+          "K19004"
         ],
         "maxBytes": 65536
       },
@@ -4050,7 +4070,9 @@
           "RC20C008",
           "RC20C009",
           "RC20C010",
-          "RC20C011"
+          "RC20C011",
+          "RC20C012",
+          "RC20C013"
         ],
         "maxBytes": 65536
       },
