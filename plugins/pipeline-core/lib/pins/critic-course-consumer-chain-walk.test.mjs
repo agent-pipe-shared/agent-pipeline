@@ -271,6 +271,7 @@ function walkCourse({ label, rounds, slices, rootBase = false, extraSliceBeforeG
   const attestedRecord = (id, commit, allowedPath) => {
     put(root, `scratch/briefing-${id}.md`, `<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify({ schema: "pipeline.native-goldfish-host-briefing.v3", dispatchId: id, candidateCommit: git(root, ["rev-parse", `${commit}^`]), runner: "claude", role: "pipeline-core:goldfish-deep", agentType: "goldfish-deep", model: "sonnet", effort: "high", rulesetSha: "0.7.0+claude.20261031060558.62b553e", allowedPaths: [allowedPath], criticDecision: required() })}\n-->\n`);
     put(root, `scratch/handback-${id}.txt`, `Slice ${id} delivered; host committed.\n`);
+    put(root, `evidence/${id}-red-evidence.txt`, "command: node --test\nlabel: red\nexitCode: 1\n--- stdout ---\nAssertionError [ERR_ASSERTION]: expected behavior\n--- stderr ---\n");
     put(root, `scratch/attested-${id}.json`, json({ schema: "pipeline.dispatch-attested-request.v1", briefingPath: `scratch/briefing-${id}.md`, handbackPath: `scratch/handback-${id}.txt`, commits: [commit] }));
     const written = cli("dispatch-record-write.mjs", ["--repo-root", root, "--attested-request", `scratch/attested-${id}.json`]);
     assert.equal(written.status, 0, `attested record ${id}: ${written.text}${written.stderr}`);

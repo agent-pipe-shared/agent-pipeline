@@ -4,8 +4,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirtyEntriesOf } from "../lib/close-own-output.mjs";
-import { readmeSkeletonOpen } from "../lib/close-quality-readback.mjs";
+import { dirtyEntriesOf, readmeSkeletonOpen } from "../lib/close-own-output.mjs";
 import { ignoredLockfileWarnings } from "../lib/sbom-close.mjs";
 import { durableApprovalReferences } from "../lib/durable-evidence.mjs";
 import { dirname, isAbsolute, join, resolve } from "node:path";

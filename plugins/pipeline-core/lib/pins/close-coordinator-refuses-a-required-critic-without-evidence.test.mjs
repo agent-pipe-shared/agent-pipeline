@@ -776,6 +776,7 @@ function w9Course({ label, rounds, slices, earlySlice = null }) {
   const attestedRecord = (id, commit, allowedPath) => {
     w9Put(root, `scratch/briefing-${id}.md`, `<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify({ schema: "pipeline.native-goldfish-host-briefing.v3", dispatchId: id, candidateCommit: git(root, ["rev-parse", `${commit}^`]), runner: "claude", role: "pipeline-core:goldfish-deep", agentType: "goldfish-deep", model: "sonnet", effort: "high", rulesetSha: "0.7.0+claude.20261031060558.62b553e", allowedPaths: [allowedPath], criticDecision: w9Required() })}\n-->\n`);
     w9Put(root, `scratch/handback-${id}.txt`, `Slice ${id} delivered; host committed.\n`);
+    w9Put(root, `evidence/${id}-red-evidence.txt`, "command: node --test\nlabel: red\nexitCode: 1\n--- stdout ---\nAssertionError [ERR_ASSERTION]: expected behavior\n--- stderr ---\n");
     w9Put(root, `scratch/attested-${id}.json`, json({ schema: "pipeline.dispatch-attested-request.v1", briefingPath: `scratch/briefing-${id}.md`, handbackPath: `scratch/handback-${id}.txt`, commits: [commit] }));
     const written = w9Cli("dispatch-record-write.mjs", ["--repo-root", root, "--attested-request", `scratch/attested-${id}.json`]);
     assert.equal(written.status, 0, `attested record ${id}: ${written.text}${written.stderr}`);
@@ -1172,6 +1173,7 @@ test("(l) ADR-0111 + ADR-0112: post-review documentation-only T1 dispatch is cov
     const docCommit = w9CommitPaths(root, ["docs/decoder-guide.md"], "docs(guide): align decoder limit\n\nAI-Assisted: true\nDispatch: FN-DOC-CORRECTION (goldfish)");
     w9Put(root, "scratch/briefing-FN-DOC-CORRECTION.md", `<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify({ schema: "pipeline.native-goldfish-host-briefing.v3", dispatchId: "FN-DOC-CORRECTION", candidateCommit: git(root, ["rev-parse", `${docCommit}^`]), runner: "codex", role: "pipeline-core:goldfish-implementor", agentType: "goldfish-implementor", model: "gpt-5.6-luna", effort: "medium", rulesetSha: "0.7.0+codex.20261121110545.700f405", allowedPaths: ["docs/decoder-guide.md"], criticDecision: w9Required() })}\n-->\n`);
     w9Put(root, "scratch/handback-FN-DOC-CORRECTION.txt", "Updated interface contract memory limit.\n");
+    w9Put(root, "evidence/FN-DOC-CORRECTION-red-evidence.txt", "command: node --test\nlabel: red\nexitCode: 1\n--- stdout ---\nAssertionError [ERR_ASSERTION]: expected behavior\n--- stderr ---\n");
     w9Put(root, "scratch/attested-FN-DOC-CORRECTION.json", json({ schema: "pipeline.dispatch-attested-request.v1", briefingPath: "scratch/briefing-FN-DOC-CORRECTION.md", handbackPath: "scratch/handback-FN-DOC-CORRECTION.txt", commits: [docCommit] }));
     const attested = w9Cli("dispatch-record-write.mjs", ["--repo-root", root, "--attested-request", "scratch/attested-FN-DOC-CORRECTION.json"]);
     assert.equal(attested.status, 0, `${attested.text}${attested.stderr}`);
@@ -1208,6 +1210,7 @@ test("(l) ADR-0112 negative: a post-review T1 dispatch touching a product path (
     const codeCommit = w9CommitPaths(root, ["src/post-review-code.mjs"], "feat(core): post-review code change\n\nAI-Assisted: true\nDispatch: FN-POST-CODE (goldfish)");
     w9Put(root, "scratch/briefing-FN-POST-CODE.md", `<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify({ schema: "pipeline.native-goldfish-host-briefing.v3", dispatchId: "FN-POST-CODE", candidateCommit: git(root, ["rev-parse", `${codeCommit}^`]), runner: "codex", role: "pipeline-core:goldfish-implementor", agentType: "goldfish-implementor", model: "gpt-5.6-luna", effort: "medium", rulesetSha: "0.7.0+codex.20261121110545.700f405", allowedPaths: ["src/post-review-code.mjs"], criticDecision: w9Required() })}\n-->\n`);
     w9Put(root, "scratch/handback-FN-POST-CODE.txt", "Changed product code.\n");
+    w9Put(root, "evidence/FN-POST-CODE-red-evidence.txt", "command: node --test\nlabel: red\nexitCode: 1\n--- stdout ---\nAssertionError [ERR_ASSERTION]: expected behavior\n--- stderr ---\n");
     w9Put(root, "scratch/attested-FN-POST-CODE.json", json({ schema: "pipeline.dispatch-attested-request.v1", briefingPath: "scratch/briefing-FN-POST-CODE.md", handbackPath: "scratch/handback-FN-POST-CODE.txt", commits: [codeCommit] }));
     assert.equal(w9Cli("dispatch-record-write.mjs", ["--repo-root", root, "--attested-request", "scratch/attested-FN-POST-CODE.json"]).status, 0);
     w9Put(root, COURSE_PATH, json(course(FEATURE, ["TASK-ONE", "FN-POST-CODE"])));
@@ -1231,6 +1234,7 @@ test("(m) C35 P1-2: a post-review T1 dispatch touching docs/contracts/** is trea
     const contractCommit = w9CommitPaths(root, ["docs/contracts/interface.md"], "docs(contracts): update contract limit\n\nAI-Assisted: true\nDispatch: FN-POST-CONTRACT (goldfish)");
     w9Put(root, "scratch/briefing-FN-POST-CONTRACT.md", `<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify({ schema: "pipeline.native-goldfish-host-briefing.v3", dispatchId: "FN-POST-CONTRACT", candidateCommit: git(root, ["rev-parse", `${contractCommit}^`]), runner: "codex", role: "pipeline-core:goldfish-implementor", agentType: "goldfish-implementor", model: "gpt-5.6-luna", effort: "medium", rulesetSha: "0.7.0+codex.20261121110545.700f405", allowedPaths: ["docs/contracts/interface.md"], criticDecision: w9Required() })}\n-->\n`);
     w9Put(root, "scratch/handback-FN-POST-CONTRACT.txt", "Updated interface contract.\n");
+    w9Put(root, "evidence/FN-POST-CONTRACT-red-evidence.txt", "command: node --test\nlabel: red\nexitCode: 1\n--- stdout ---\nAssertionError [ERR_ASSERTION]: expected behavior\n--- stderr ---\n");
     w9Put(root, "scratch/attested-FN-POST-CONTRACT.json", json({ schema: "pipeline.dispatch-attested-request.v1", briefingPath: "scratch/briefing-FN-POST-CONTRACT.md", handbackPath: "scratch/handback-FN-POST-CONTRACT.txt", commits: [contractCommit] }));
     assert.equal(w9Cli("dispatch-record-write.mjs", ["--repo-root", root, "--attested-request", "scratch/attested-FN-POST-CONTRACT.json"]).status, 0);
     w9Put(root, COURSE_PATH, json(course(FEATURE, ["TASK-ONE", "FN-POST-CONTRACT"])));

@@ -42,12 +42,7 @@ function physicalRoot(value) {
   try { return realpathSync(resolve(value)); } catch { return null; }
 }
 
-// C66 TM (toil T34b, PO tile 2026-11-26 "wait instead of refuse"): the time one stop has is the timeout its hook declares, read from the hook registration itself
-// (hooks.json / codex-hooks.json), never copied into a second number. HOST_STOP_RESERVE_MS is kept back at the end for the stop's own failure record and message
-// (the same margin as the 240 s stop-wait ceiling of native-goldfish-host-state-part-1.mjs inside the 300 s timeout, and the 30 s the hook keeps after the
-// integration step). A host commit runs under HOST_COMMIT_BUDGET_SHARE of what is left when it starts; the rest is for the writes after it, which take the lock again.
-// C66 TM2: HOST_STOP_RESERVE_MS and declaredStopTimeoutMs are defined once in native-goldfish-host-state-part-1.mjs (which the stop-wait bounds derive from, and which has no
-// dependency on this module) and re-exported here under the names TM introduced.
+// C66 TM/TM2: stop timeout comes from the hook registration; HOST_STOP_RESERVE_MS and declaredStopTimeoutMs live in native-goldfish-host-state-part-1.mjs.
 export { HOST_STOP_RESERVE_MS, declaredStopTimeoutMs };
 export const HOST_COMMIT_BUDGET_SHARE = 0.5;
 const HOST_COMMIT_FLOOR_MS = 1_000;
@@ -58,11 +53,7 @@ export function hostCommitHoldBoundMs({ runner = "claude", event = "SubagentStop
   return Number.isSafeInteger(timeoutMs) && timeoutMs > HOST_STOP_RESERVE_MS ? Math.floor((timeoutMs - HOST_STOP_RESERVE_MS) * HOST_COMMIT_BUDGET_SHARE) : null;
 }
 
-/**
- * Waits for a registry lock like retryWhileSessionAuthorityLockHeld, and for a LIVE holder (the lock refusal names the owner: usually a second stop that is
- * committing under the lock) keeps waiting after that bound for as long as the hook has left (`hookLeftMs`, null without a declared timeout). Any other
- * owner, an explicit wait budget and a refusal raised after the callback ran keep the plain bound; nothing is repeated once the callback ran.
- */
+/** Waits for a registry lock and extends up to `hookLeftMs` when a live owner holds it. */
 function waitForLockHolder(attempt, options, { explicitBudget, hookLeftMs }) {
   const ran = { value: false };
   const tracked = (entered) => { try { return attempt(entered); } finally { if (entered.value) ran.value = true; } };
@@ -136,13 +127,7 @@ function resolveSubagentStopToolUseId(input) {
   return meta.toolUseId;
 }
 
-/**
- * E1 (candidate 19): why the pending state could not be read at a stop. `readNativeGoldfishPending` answers every read failure with one code and the
- * underlying error as `reason`; the stop dropped that reason, so a pending state that was never written and one that exists but could not be read (a
- * private-path check, a Windows ACL fault) looked identical. The reason now travels, scrubbed of every path-like token and bounded, into the stop-failure
- * record. Diagnostic only; it changes no admission.
- * @returns {string|null}
- */
+/** E1: scrub and bound the pending-state read error reason into the stop-failure record. @returns {string|null} */
 function pendingReadReason(pending) {
   const code = typeof pending?.code === "string" && /^[A-Z0-9-]{1,40}$/u.test(pending.code) ? pending.code : "NGHS-PENDING-MISSING";
   const cause = boundedErrorMessage({ message: typeof pending?.reason === "string" ? pending.reason : "" });
@@ -163,12 +148,7 @@ function readSubagentStopPending({ commonDir, input }) {
   return { ok: true, pending };
 }
 
-// PF-61: the current Claude runtime ends a background child with a tool call named SubagentHandback whose input is
-// {"message": <the contract>}; SubagentStop then carries no usable last_assistant_message. The contract is read ONLY from
-// the LAST SubagentHandback tool_use of the LAST assistant record of the child's own transcript, which sits beside the
-// meta file this route already trusts: <transcript_path without .jsonl>/subagents/agent-<agent_id>.jsonl. The read is
-// bounded, refuses a symlink and any path whose real location differs from that exact place, and fails closed on a
-// corrupt line. The message is then validated by the same validator against the same binding as any other final.
+// PF-61: read the LAST SubagentHandback tool_use from the child's own subagent transcript (physical, bounded, no symlinks).
 const SUBAGENT_HANDBACK_TOOL = "SubagentHandback";
 const SUBAGENT_HANDBACK_MAX_BYTES = 8 * 1024 * 1024;
 const SUBAGENT_HANDBACK_UNSAFE = "NGHR-CLAUDE-STOP-HANDBACK-UNSAFE";
@@ -235,13 +215,7 @@ function observeClaudeSubagentStop(input, pending, mark) {
 const stopDiagnosticsDirectory = (commonDir) => join(commonDir, "agent-pipeline", "run", "native-goldfish-host-diagnostics");
 
 /**
- * C23 (AC-108): the early check of a marked Goldfish's OWN SubagentHandback call, made at PreToolUse while the worker can still repair it.
- * At SubagentStop the Goldfish is gone and nothing reaches the Coordinator, so a return cut off or mis-keyed there is lost silently. The call
- * is correlated exactly as the stop is (the child's meta file and its pending state, `readSubagentStopPending`), the message is validated by the
- * SAME validator against the SAME binding (`allowCheckpoint: true`, as at the stop), and an invalid one is refused with the code and its bounded
- * detail. It never traps a worker: anything unmarked, unresolvable or faulty allows; after HANDBACK_REFUSAL_LIMIT refusals of one dispatch
- * (counted in a small file beside the stop-failure diagnostics, never in the host-commit private state) the next attempt is allowed and the
- * stop path records the failure as before.
+ * C23 (AC-108): pre-stop SubagentHandback validation at PreToolUse (capped at HANDBACK_REFUSAL_LIMIT so a worker is never trapped).
  * @returns {{action:"allow"}|{action:"refuse",code:string,detail:object|null,refusal:number,limit:number}}
  */
 export const HANDBACK_REFUSAL_LIMIT = 3;
@@ -280,11 +254,7 @@ export function checkSubagentHandbackBeforeStop({ root, input } = {}) {
   } catch { return allow; }
 }
 
-/**
- * C28-HOST-COMMIT-RECOVERY: removes every stop-failure and handback-refusal diagnostic recorded for one dispatch (whatever tool use id or route wrote it) and
- * returns how many it removed. A successful host commit calls it, and so does the recovery command once it has landed that dispatch's result, so a hint
- * never outlives the failure it described. Records of other dispatches, and unreadable ones, are left alone; any fault reads as "none removed".
- */
+/** C28-HOST-COMMIT-RECOVERY: remove every stop-failure and handback-refusal diagnostic recorded for `dispatchId`. */
 export function clearNativeGoldfishStopFailures({ commonDir, dispatchId } = {}) {
   let removed = 0;
   try {

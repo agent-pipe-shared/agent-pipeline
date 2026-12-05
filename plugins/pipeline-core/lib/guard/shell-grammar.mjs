@@ -16,31 +16,7 @@ export { isNullDeviceOutputRedirect } from "./shell-grammar-core-2.mjs";
 // Expose the policy-owned binding; shell decisions continue through the same policy function.
 export { PASSIVE_READ_CREDENTIAL_ROOTS };
 
-/**
- * GRAMMARHINT-1 AC-1: name the specific construct the ALREADY-COMPLETED parse rejected,
- * using only what parseGuardCommand() (guard-command-grammar.mjs, out of this dispatch's
- * scope) determined -- never a second, competing parse.
- *
- * GUARD-OPERATOR-UNAPPROVED / GUARD-REDIRECT-UNAPPROVED: the accepted() parse already
- * carries the exact operator/redirect token in parsed.operators / parsed.redirects; naming
- * those is a pure read of data the guard already holds, nothing re-derived. The redirect
- * target itself is never surfaced (AC-5: it can be an absolute, machine-specific path) --
- * only the operator/direction/fd, which is fixed vocabulary.
- *
- * GUARD-PARSE-UNSUPPORTED: parseGuardCommand()'s denied() branch does not preserve which of
- * its several rejection paths fired -- unbalanced quote, backtick, malformed redirect,
- * mismatched segment count and a raw control character are all indistinguishable once
- * denied() returns (guard-command-grammar.mjs, 5 call sites). Carrying that distinction
- * through denied() is a guard-command-grammar.mjs change and out of this dispatch's scope
- * (GRAMMARHINT-1 briefing SS4) -- reported, not made, per SS5's stop condition. The one
- * exception mirrored below is the control-character gate: parseGuardCommand()'s FIRST,
- * unconditional line (`command.trim() === "" || /[\0\r\n]/u.test(command)`) always
- * short-circuits before any tokenization runs, so if this predicate is true the real parser
- * is GUARANTEED, by that same unconditional early return, to have denied the command for
- * exactly this reason -- no other path through parseGuardCommand() can produce "denied" for
- * a command matching this test. Reading that off is not a second parser: no tokenization, no
- * admission decision, no possible drift from what the real parser already concluded.
- */
+/** GRAMMARHINT-1 AC-1: name the construct `parseGuardCommand()` rejected without a second competing parse. */
 /**
  * C73 G7a (AG1): Antigravity on Windows runs its shell tool in PowerShell 5.1, where `a && b` is a parser error in the host shell itself (only PowerShell 7 has the operator), so an
  * admitted `&&` chain would fail there after the guard let it through. The hook process of that host is `guard-lifecycle-ready.mjs --runner antigravity` on win32; the
@@ -166,35 +142,7 @@ function deniedParseElement(command, root) {
   return null;
 }
 
-/**
- * Extends the bounded-composition exception family (the same shape isBoundedGrepPipeline
- * above already established) to `&&`-chained read-only commands, per backlog/items/
- * 2026-08-19-closed-shell-grammar-still-rejects-common-readonly-composition.md Proposal
- * point 1, 2026-08-19-readonly-and-chain-grep-pipe-trailing-stage-not-implemented.md, and
- * (NVA-I-GRAMMAR) the PO's 2026-08-28 decision to admit `&&` generally, recorded in backlog/
- * items/2026-08-27-shell-grammar-reads-quoted-content-as-shell-syntax.md: "anything
- * expressible as `a && b` is already expressible as two tool calls, each classified exactly
- * as it would be inside the chain."
- *
- * Every segment (leading, middle, or trailing -- position no longer matters, per that same
- * no-new-authority argument) is admitted if EITHER of two independent, unioned tests passes,
- * never a verdict inherited from an earlier segment:
- *
- *   1. isReadOnlyDiagnosticCommand(part, root) -- the EXACT classifier a standalone Bash tool
- *      call carrying that same text would be judged by (evaluateLifecycleReadyGuard calls it
- *      identically, a few hundred lines below). Recursion is bounded: `part` is one segment
- *      already split on `&&`, so its own splitTopLevelAndChain() call finds none and returns
- *      null immediately, meaning isBoundedReadOnlyAndChain(part, ...) itself always resolves
- *      to false one level down -- no unbounded recursion, one extra cheap check per part.
- *   2. isChainEligibleSegment -- the small, pre-existing, explicitly-approved-even-though-not-
- *      "read-only" allowlist (echo; mkdir -p restricted to scratch/.claude/worktrees) kept
- *      unchanged so no previously-admitted chain shape regresses.
- *
- * A command failing this union is refused: it falls straight through to parseGuardCommand,
- * whose own tokenizer treats a top-level `&&` as an unconditional CONTROL rejection
- * (guard-command-grammar.mjs, out of this dispatch's scope) -- GUARD-PARSE-UNSUPPORTED, with
- * rejectedAndChainSegment() (below) naming which exact segment failed and why.
- */
+/** NVA-I-GRAMMAR: admit `&&`-chained segments when every segment passes `isChainSegmentAdmitted()`. */
 export function isBoundedReadOnlyAndChain(command, root, extraRoots = [], options = {}) {
   const parts = splitTopLevelAndChain(command);
   if (!parts) return false;

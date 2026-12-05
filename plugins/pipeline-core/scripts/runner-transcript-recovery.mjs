@@ -18,11 +18,7 @@ import { AUDIT_DEFAULT_LINES, AUDIT_LIST_CAP, AUDIT_MAX_LINES, READ_PAGE_BOUND_B
 
 export { listRunnerTranscripts, readRunnerTranscript, readRunnerTranscriptWindow, recoverRunnerTranscript } from "../lib/runner-transcript-recovery-cli-support.mjs";
 
-/**
- * Claude: assistant message.usage, counted ONCE per unique message.id across the merged segments (a
- * message is streamed as several rows and re-appears in a continuation segment); the last row of an
- * id carries its final figures. Synthetic messages and rows without an id or usage are never counted.
- */
+/** Claude: assistant message.usage, counted once per unique message.id across merged segments (skipping synthetic/unusable rows). */
 function claudeUsage(records) {
   const byMessage = new Map();
   for (const row of records) {
@@ -77,13 +73,7 @@ function recordTimestampMs(record) {
 
 const isoOrNull = (ms) => (ms === null ? null : new Date(ms).toISOString());
 
-// CGF-14 (AC-108): the effort of each PO answer, from events the runner really records. An answer runs from the PO message to
-// the record before the next one. Every figure is observed or typed "unobserved": no role heuristic, no estimate, no diff of a
-// cumulative total. The store is this export; nothing new is written anywhere.
-//   claude       PO message = a user row that is not a tool_result, sidechain or meta row; model and usage per assistant message.id.
-//   codex        PO message = event_msg user_message; model from turn_context; tokens from token_count last_token_usage only.
-//   antigravity  no PO message is recorded: the answer starts at turn.started (startKind says so); usage from turn.completed.
-// No transcript carries the pipeline phase or a task class, so those are listed as unobserved.
+// CGF-14 (AC-108): observed per-PO-answer effort across runners; unobserved phase/task-class fields stay explicitly listed.
 export const RUNNER_EFFORT_SCHEMA = "pipeline.runner-effort-record.v1";
 
 const unobservedUsage = () => ({ status: "unobserved", reason: "no-per-answer-usage-recorded" });
@@ -236,11 +226,7 @@ function exportCandidates(options, sessionId = null) {
   return indexed.candidates.length === 0 ? { unavailable: unavailable(options.runner, "no-prior-project-matching-transcript") } : indexed;
 }
 
-/**
- * C29 (C1): the newest-first candidate bound may drop the requested session's older segments. The name index adds every
- * segment named for the session (authenticated like any candidate), and the bound is only reported as reached when the
- * name walk itself was cut short; spawned children are looked up the same way in `codexChildSessions`.
- */
+/** C29 (C1): include older segments named for `sessionId` beyond the newest-first candidate bound. */
 function withCodexNameIndex(found, options, sessionId) {
   const sessionsDirectory = resolveCodexSessionsDirectory(options.env ?? process.env, options.homedirFn ?? homedir);
   const root = realDirectory(options.rootDir);
@@ -288,11 +274,8 @@ function compareSegments(left, right) {
 }
 
 const MAX_CHILD_SESSIONS = 256;
-
 const MAX_TURN_MARKERS = 500;
-
 const MAX_CHILD_META_BYTES = 64 * 1024;
-
 const TURN_MODELS = { claude: "claude-assistant-message-id", codex: "codex-task-started", antigravity: "antigravity-turn-started" };
 
 // CGF-02: the event a Codex rollout writes when a turn ends, as measured in real rollouts of the 2026-11-08 greenfield runs.
@@ -956,12 +939,7 @@ function parseArgs(argv) {
   };
 }
 
-/**
- * AC-175C: the CLI export for Antigravity. The host context comes from ONE place: the single-use handoff the pretool hook wrote
- * for exactly this admitted argv of this conversation (lib/current-session-artifact-export.mjs). Claude and Codex never reach it.
- * A missing or expired handoff leaves the context absent (`antigravity-host-context-unavailable`); a handoff that fails any
- * binding is `antigravity-host-context-invalid`; the existing screens in exportRunnerTranscript then apply unchanged.
- */
+/** AC-175C: Antigravity CLI export reads host context solely from the single-use handoff written by the pretool hook. */
 function exportFromCommandLine(args, argv, seams) {
   if (args.runner !== ANTIGRAVITY_RUNNER) return exportRunnerTranscript(args);
   sweepAntigravityHostHandoffs({ root: args.rootDir });

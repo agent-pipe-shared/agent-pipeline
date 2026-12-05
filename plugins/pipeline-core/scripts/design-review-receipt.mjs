@@ -37,7 +37,7 @@ import { dirname, join, sep } from "node:path";
 
 import { createDesignReviewReceipt, describeDesignReviewFindingIdRefusal, describeDesignReviewSourcesRefusal, DESIGN_REVIEW_UNOBSERVED_ASSURANCE } from "../lib/design-review-receipt.mjs";
 import { consumeDesignReviewObservation, listUnexportedDesignReviewObservations, markDesignReviewObservationExported, readDesignReviewObservation, readLastUnobservedDesignReview } from "../lib/design-review-observation.mjs";
-import { checkOpenFindingsAgainstReport, designReviewReportLines, designReviewReportSections } from "../lib/design-review-report-sections.mjs";
+import { checkOpenFindingsAgainstReport, designReviewReportLines, designReviewReportSections } from "../lib/critic-round.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 

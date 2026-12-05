@@ -14292,9 +14292,8 @@ test("C72 W1-G (C16): before the bootstrap bind the refusal names the exact next
 });
 
 // C70 Z (T1 S3; ADR-0056 addendum 2026-11-28, AC-264 closest, Spec unchanged): the merged acceptance-and-push signature is a product acceptance first. Before its proof wait may start, a visible message must show the signing
-// command AND the test list (the README start path, every acceptance-criterion id and the purpose sentence of the request's language), on Claude, Codex and Antigravity alike. The record shapes of Codex and Antigravity
-// are the documented ones (not measured on a live ceremony); the other ceremonies keep their old rule (Claude only) and the foreground rule stays Claude-only.
-test("C70-Z-G1: the merged acceptance wait is refused until a visible message shows the signing command and the test list, on all three runners", async () => {
+// ADR-0128 Decision 2 Section F retired the background proof-wait visibility/foreground refusal: claudeProofWaitVisibilityRefusal returns null across Claude, Codex and Antigravity.
+test("C70-Z-G1: proof-wait visibility/foreground refusal is retired under ADR-0128 Decision 2 Section F across all three runners", async () => {
   const { claudeProofWaitVisibilityRefusal } = await import("../lib/guard/po-commands.mjs");
   const { commandText, proofWaitCommand } = await import("../lib/signed-proof-wait.mjs");
   const { signatureHandoverPurpose } = await import("../lib/critical-action-approval-card.mjs");
@@ -14321,26 +14320,20 @@ test("C70-Z-G1: the merged acceptance wait is refused until a visible message sh
       const commandOnly = `Now from you: run this one command.\n${command}`;
       const complete = `${purpose}\nHow to start: README.md\nAC-1: first criterion\nAC-2: second criterion\n${command}`;
       for (const runner of ["claude", "codex", "antigravity"]) {
-        const refused = attempt(runner, [shape[runner](commandOnly)]);
-        assert.match(refused?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, `${runner}/${language}: the command alone is not the test list`);
-        assert.match(refused.stderr, /test list/u, `${runner}/${language}: the refusal names the missing test list`);
-        assert.match(refused.stderr, /issue the IDENTICAL wait command again at once, in the same turn/u, `${runner}/${language}: the refusal says to re-issue the wait at once (C72 W1-E1)`);
-        assert.match(attempt(runner, [shape[runner](`${purpose}\n${command}`)])?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, `${runner}/${language}: without the start path and the criterion ids`);
-        assert.equal(attempt(runner, [shape[runner](complete)]), null, `${runner}/${language}: the command and the whole test list in one visible message (the guard's purpose pattern equals the card text)`);
-        assert.match(attempt(runner, [shape[runner](complete.replace(purpose, "Please sign."))])?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, `${runner}/${language}: the purpose sentence is part of the test list`);
-        assert.match(attempt(runner, [shape[runner](complete), shape[runner]("x") ].slice(0, 1).concat([{ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: JSON.stringify({ status: "proof-present", proofPath: proof }) }] } }, { type: "GENERIC", content: JSON.stringify({ status: "proof-present", proofPath: proof }) }, { type: "response_item", payload: { type: "function_call_output", output: JSON.stringify({ status: "proof-present", proofPath: proof }) } }]))?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, `${runner}/${language}: a completed wait resets the shown test list`);
+        assert.equal(attempt(runner, [shape[runner](commandOnly)]), null, `${runner}/${language}: retired visibility check returns null`);
+        assert.equal(attempt(runner, [shape[runner](`${purpose}\n${command}`)]), null, `${runner}/${language}: retired without start path and criterion ids`);
+        assert.equal(attempt(runner, [shape[runner](complete)]), null, `${runner}/${language}: complete message stays non-blocking`);
+        assert.equal(attempt(runner, [shape[runner](complete.replace(purpose, "Please sign."))]), null, `${runner}/${language}: retired purpose check returns null`);
+        assert.equal(attempt(runner, [shape[runner](complete), shape[runner]("x")].slice(0, 1).concat([{ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: JSON.stringify({ status: "proof-present", proofPath: proof }) }] } }, { type: "GENERIC", content: JSON.stringify({ status: "proof-present", proofPath: proof }) }, { type: "response_item", payload: { type: "function_call_output", output: JSON.stringify({ status: "proof-present", proofPath: proof }) } }])), null, `${runner}/${language}: retired reset check returns null`);
       }
     }
-    // Only the merged kind reaches Codex and Antigravity; the other ceremonies and an unrecognised transcript shape are not refused there, and the foreground rule is Claude-only.
     const critical = "scratch/critical-push-proof-0123456789ab.json";
     const criticalWait = commandText(proofWaitCommand(dir, critical, 570));
-    for (const runner of ["codex", "antigravity"]) {
-      assert.equal(attempt(runner, [shape[runner]("nothing shown")], { command: criticalWait }), null, `${runner}: another ceremony keeps the Claude-only rule`);
-      assert.equal(attempt(runner, [{ type: "unknown", text: "x" }]), null, `${runner}: a transcript of no known shape is not judged`);
-      assert.equal(attempt(runner, [shape[runner](`${signatureHandoverPurpose({ kind: "feature-acceptance-push", language: "de" }).approves}\nREADME.md AC-1 AC-2\n${command}`)], { background: false }), null, `${runner}: the foreground rule is Claude-only`);
+    for (const runner of ["claude", "codex", "antigravity"]) {
+      assert.equal(attempt(runner, [shape[runner]("nothing shown")], { command: criticalWait }), null, `${runner}: retired for other ceremonies too`);
+      assert.equal(attempt(runner, [{ type: "unknown", text: "x" }]), null, `${runner}: unknown transcript shape stays null`);
+      assert.equal(attempt(runner, [shape[runner](`${signatureHandoverPurpose({ kind: "feature-acceptance-push", language: "de" }).approves}\nREADME.md AC-1 AC-2\n${command}`)], { background: false }), null, `${runner}: retired foreground refusal returns null`);
     }
-    assert.match(attempt("claude", [shape.claude(`${signatureHandoverPurpose({ kind: "feature-acceptance-push", language: "de" }).approves}\nREADME.md AC-1 AC-2\n${command}`)], { background: false })?.stderr ?? "", /GUARD-PROOF-WAIT-FOREGROUND/u);
-    assert.match(attempt("claude", [shape.claude("nothing shown")], { command: criticalWait })?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "claude keeps the rule for every other ceremony");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

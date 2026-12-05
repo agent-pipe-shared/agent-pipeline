@@ -739,17 +739,26 @@ export function pbFail(code, message) {
   throw new PrivateBoundaryError(code, message);
 }
 
-export function assertPrivateRegularFile(path, label = "private file") {
+function windowsVerdictDetail(state) {
+  const reason = String(state?.reason ?? "no reason given")
+    .replace(/[A-Za-z]:[\\/][^\s]*|\/[^\s]*/gu, "<path>")
+    .replace(/[^\x20-\x7e]/gu, "?")
+    .slice(0, 120);
+  return `${state?.status ?? "unknown"}: ${reason}`;
+}
+
+export function assertPrivateRegularFile(path, label = "private file", { assess = assessWindowsPrivatePath } = {}) {
   const info = lstatSync(path);
   const posixModeViolation = process.platform !== "win32" && (info.mode & 0o077) !== 0;
   if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || posixModeViolation) {
     pbFail("PB-FILE", `${label} must be a mode-0600 single-link regular file`);
   }
   if (process.platform === "win32") {
-    const fileState = assessWindowsPrivatePath(path);
-    const parentState = assessWindowsPrivatePath(dirname(path));
+    const fileState = assess(path);
+    const parentState = assess(dirname(path));
     if (fileState.status !== "secure" || parentState.status !== "secure") {
-      pbFail("PB-WINDOWS-ASSURANCE", `${label} Windows assurance is unavailable or insecure`);
+      const which = fileState.status !== "secure" ? "file " + windowsVerdictDetail(fileState) : "parent " + windowsVerdictDetail(parentState);
+      pbFail("PB-WINDOWS-ASSURANCE", `${label} Windows assurance is unavailable or insecure (${which})`);
     }
   }
   return info;

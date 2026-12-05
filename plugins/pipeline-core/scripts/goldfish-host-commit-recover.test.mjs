@@ -717,6 +717,7 @@ test("C34-AUD part 2: a parallel wave of three Antigravity branches lands with e
       writeFileSync(join(root, rel), `Read obligations.\n\n<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify(block)}\n-->\n\n### 1. Goal\nDeliver ${dispatchId}.\n`);
       const hb = `scratch/handback-${dispatchId}.txt`;
       writeFileSync(join(root, hb), `Delivered ${dispatchId} cleanly.\n`);
+      writeFileSync(join(root, "evidence", `${dispatchId}-red-evidence.txt`), "command: node --test\nlabel: red\nexitCode: 1\n--- stdout ---\nAssertionError [ERR_ASSERTION]: expected behavior\n--- stderr ---\n");
       return { briefingPath: rel, handbackPath: hb };
     };
 

@@ -38,13 +38,12 @@ export function sanctionedSessionCriticFinalizerArgs(allArgs, root) {
 }
 
 /**
- * D56: the Elephant's argv for the attested dispatch-record writer. Exactly
- * `--repo-root <root|.> --attested-request <scratch/...json>` (order-insensitive, nothing else).
- * The request obeys the finalizer's physical-scratch and realpath-containment rules; the
- * host route spelling (`--request`) is deliberately not part of this shape.
+ * D56 / GF16-8b: the Elephant's argv for the attested dispatch-record writer.
+ * `--repo-root <root|.> --attested-request <scratch/...json>` plus optional
+ * `--no-red-reason <text>`, `--red-evidence <path>`, or `--test-first-evidence <path>`.
  */
 export function sanctionedDispatchRecordAttestedWriterArgs(args, root) {
-  if (args.length !== 4) return false;
+  if (args.includes("--test-first-evidence") && args.includes("--red-evidence")) return false;
   const rootValue = (value) => value === root
     || (value === "." && resolve(root, value) === resolve(root) && isRealpathedWithinBoundary(resolve(root, value), root));
   const requestValue = (request) => {
@@ -56,28 +55,23 @@ export function sanctionedDispatchRecordAttestedWriterArgs(args, root) {
     return isRealpathedWithinBoundary(resolve(root, request), root)
       && isPhysicalScratchTarget(request, { rootDir: root });
   };
+  const evidencePathValue = (value) => {
+    if (typeof value !== "string" || value.length === 0 || value.length > 512 || value.trim() !== value
+      || value.startsWith("/") || value.startsWith(":") || /^[A-Za-z]:/u.test(value)
+      || value.includes("\\") || /[\0\r\n`$*?{}]/u.test(value) || value.startsWith("--")) return false;
+    const components = value.split("/");
+    if (components.some((part) => part === "" || part === "." || part === "..")) return false;
+    return isRealpathedWithinBoundary(resolve(root, value), root);
+  };
+  const noRedReasonValue = (value) => typeof value === "string" && !/[\0\r\n]/u.test(value)
+    && !value.startsWith("--") && value.trim().replace(/\s+/gu, "").length >= 8 && value.length <= 240;
   return matchFlagSpec(args, {
     requiredValue: { "--repo-root": rootValue, "--attested-request": requestValue },
+    optionalValue: { "--no-red-reason": noRedReasonValue, "--red-evidence": evidencePathValue, "--test-first-evidence": evidencePathValue },
   });
 }
 
-/**
- * NVA-K-DRIVERREACH: the guided driver's own exact argv surface (`parseArgs()` in
- * scripts/onboarding-init.mjs). The ordinary driving shape keeps `--root <root>` required,
- * with `--runner <claude|codex|antigravity>` and `--step-cap <positive integer>` optional.
- * A second, closed shape is the attended first-anchor bootstrap published by the driver's
- * own collect-input contract: it requires an explicit runner plus all four setup answers,
- * permits no step cap, pins the destination/key paths outside this repository, and enforces
- * the mode-dependent `absolute existing path` versus literal `none` choice here as well as
- * in the driver. Raw po-human-approval setup remains denied by isHumanPoSigningCommand().
- * order-insensitive via matchFlagSpec() like every sibling admission above. Deliberately
- * NOT admitting `--help`/`-h` here (unlike GF-093's ONBOARDING_SCRIPT admission just above):
- * the acceptance criteria this closes name only the three chaining flags, so this stays the
- * narrower of the two shapes the driver's own parser would accept rather than the widest.
- * `--step-cap`'s validator mirrors parseArgs()'s own `Number(raw)` / `Number.isInteger` /
- * `>= 1` check exactly, so this can never admit a value the driver's own parser would itself
- * refuse.
- */
+/** NVA-K-DRIVERREACH: guided driver argv surface (`parseArgs()` in scripts/onboarding-init.mjs). */
 export function sanctionedDriverArgs(args, root) {
   const ordinary = matchFlagSpec(args, {
     requiredValue: { "--root": (value) => value === root },

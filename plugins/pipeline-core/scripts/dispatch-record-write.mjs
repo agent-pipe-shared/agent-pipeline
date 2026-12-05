@@ -8,7 +8,7 @@ import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { ROLE_TO_AGENT } from "../lib/native-goldfish-host-return.mjs";
 import { nativeModelCheck } from "../lib/agy-native-goldfish.mjs";
 import { MODEL_ASSURANCE_DECLARED_UNOBSERVED, MODEL_ASSURANCE_OBSERVED, DISPATCH_RECORD_SCHEMA, PREVIOUS_DISPATCH_RECORD_SCHEMA, denyPrivateAbsolutePaths, maskPrivateAbsolutePaths, normalizeDispatchRecordPath, reportSha256, validateDispatchRecord, validatePreviousDispatchRecord } from "../lib/dispatch-record.mjs";
-import { canonicalRedEvidencePath } from "../lib/critic-verify-lifecycle-read.mjs";
+import { canonicalRedEvidencePath } from "../lib/critic-verify-lifecycle.mjs";
 import { testFirstBriefedFromBinding } from "../lib/dispatch-briefing-build.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { criticDispositionAddendumPath, validateCriticDispositionAddendum } from "../lib/critic-disposition-addendum.mjs";
@@ -67,7 +67,7 @@ const FEATURE_SAFE = /^[A-Za-z0-9._-]+$/u;
 
 /**
  * GF16-8a / GF16-8b: inspect a RED evidence file on disk (regular, non-symlink, non-empty,
- * non-zero exit marker, and classified for harness/import errors vs missing-behaviour assertion).
+ * non-zero exit marker, and classified for harness or import errors vs missing-behaviour assertion).
  */
 export function classifyRedEvidenceFile(repoRoot, relativePath) {
   let normalized;
@@ -142,7 +142,7 @@ function resolveGoldfishTestFirst({ root, dispatchId, feature = null, explicitPa
   const zero = inspections.find((entry) => entry.status === "zero-exit");
   const bad = inspections.find((entry) => entry.status === "unverifiable" || entry.status === "no-exit-marker");
   const prefix = harness
-    ? `RED evidence at ${harness.path} is classified as red-harness-error (a harness/import/syntax error, not a missing-behaviour assertion). `
+    ? `RED evidence at ${harness.path} is classified as red-harness-error (a harness or import or syntax error, not a missing-behaviour assertion). `
     : zero
       ? `RED evidence at ${zero.path} exited 0 (not a failing RED run). `
       : bad
@@ -224,7 +224,8 @@ export function runAttestedRequest({ repoRoot, attestedRequestPath, dispatchId, 
   let request;
   try { request = decodeJson(readPhysicalRequest(root, attestedRequestPath, dependencies)); } catch (error) { if (error?.code) throw error; fail("attested-request-shape", "attested request is not JSON"); }
   // C75-C (R-2): `childConversationId` (optional, an Antigravity child's conversation id) lets the writer read the model the child's own brain transcript records.
-  try { exactKeys(request, ["schema", "briefingPath", "handbackPath", "commits", ...(Object.hasOwn(request ?? {}, "childConversationId") ? ["childConversationId"] : [])], "attested request"); } catch { fail("attested-request-shape", "attested request is not a closed object"); }
+  const optionalKeys = ["childConversationId", "noRedReason", "redEvidencePath"].filter((key) => Object.hasOwn(request ?? {}, key));
+  try { exactKeys(request, ["schema", "briefingPath", "handbackPath", "commits", ...optionalKeys], "attested request"); } catch { fail("attested-request-shape", "attested request is not a closed object"); }
   if (request.schema !== ATTESTED_REQUEST_SCHEMA) fail("attested-request-shape", `attested request schema must be ${ATTESTED_REQUEST_SCHEMA}`);
   const briefingPath = attestedInputPath(request.briefingPath, "briefingPath");
   const handbackPath = attestedInputPath(request.handbackPath, "handbackPath");
@@ -262,8 +263,8 @@ export function runAttestedRequest({ repoRoot, attestedRequestPath, dispatchId, 
     root,
     dispatchId: block.dispatchId,
     feature: resolvedFeature,
-    explicitPath: testFirstEvidencePath ?? redEvidencePath ?? null,
-    noRedReason: noRedReason ?? null,
+    explicitPath: testFirstEvidencePath ?? redEvidencePath ?? request.redEvidencePath ?? null,
+    noRedReason: noRedReason ?? request.noRedReason ?? null,
   });
   const briefed = testFirstBriefedFromBinding(block);
   const tfNote = testFirstLogNote(tf, briefed);

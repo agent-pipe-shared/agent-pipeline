@@ -228,6 +228,14 @@ check('attested writer refuses an extra flag', () => {
   assert.equal(attestedAdmitted([writerScript, '--repo-root', root, '--attested-request', 'scratch/attested.json', '--unexpected']), false);
   assert.equal(attestedAdmitted([writerScript, '--repo-root', root, '--attested-request', 'scratch/attested.json', '--request', 'scratch/attested.json']), false);
 });
+check('GF16-8b: attested writer admits optional --no-red-reason, --red-evidence, and --test-first-evidence', () => {
+  assert.equal(attestedAdmitted([writerScript, '--repo-root', root, '--attested-request', 'scratch/attested.json', '--no-red-reason', 'docs and config only']), true);
+  assert.equal(attestedAdmitted([writerScript, '--repo-root', root, '--attested-request', 'scratch/attested.json', '--red-evidence', 'evidence/T1-red-evidence.txt']), true);
+  assert.equal(attestedAdmitted([writerScript, '--repo-root', root, '--attested-request', 'scratch/attested.json', '--test-first-evidence', 'evidence/T1-red-evidence.txt']), true);
+  assert.equal(attestedAdmitted([writerScript, '--repo-root', root, '--attested-request', 'scratch/attested.json', '--red-evidence', 'evidence/a.txt', '--test-first-evidence', 'evidence/b.txt']), false);
+  assert.equal(attestedAdmitted([writerScript, '--repo-root', root, '--attested-request', 'scratch/attested.json', '--no-red-reason', 'short']), false);
+  assert.equal(attestedAdmitted([writerScript, '--repo-root', root, '--attested-request', 'scratch/attested.json', '--red-evidence', '../escape.txt']), false);
+});
 check('attested writer validator does not admit another script with the same flags', () => {
   assert.equal(attestedAdmitted([join(root, 'other.mjs'), '--repo-root', root, '--attested-request', 'scratch/attested.json']), false);
   assert.equal(attestedAdmitted([onboardingScript, '--repo-root', root, '--attested-request', 'scratch/attested.json']), false);

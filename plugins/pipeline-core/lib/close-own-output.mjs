@@ -182,3 +182,4 @@ export function recordEveryRoundMinors({ root, handoverPath, entries }) {
   recordOpenMinors({ root, handoverPath, entries: entries.map(({ reportPath, ...entry }) => entry) });
   for (const reportPath of [...new Set(entries.map((entry) => entry.reportPath))]) writeMinorBacklogItems({ root, entries: entries.filter((entry) => entry.reportPath === reportPath).map(({ reportPath: ignored, ...entry }) => entry), reportPath });
 }
+export { readmeSkeletonOpen } from "./close-quality-readback.mjs";

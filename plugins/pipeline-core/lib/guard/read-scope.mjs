@@ -13,25 +13,7 @@ import { GLOB_CAUSE, isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPi
 import { verdict } from "./verdict.mjs";
 import { claudeSessionMemoryDirectory } from "./write-scope.mjs";
 
-/**
- * NVA-B-READCONTAIN-2 (backlog: 2026-09-01-read-containment-was-removed-a-day-after-it-was-
- * added-with-no-recorded-decision.md). The READ-side twin of `claudeSessionMemoryDirectory()`
- * just above: this session's own transcript file, exactly as the CLI's PreToolUse hook payload
- * supplies it in `input.transcript_path`, never reconstructed, guessed, or pattern-matched from
- * a sampled naming scheme. Admitted downstream as an EXACT single-file match only -- never a
- * directory-prefix admission (the per-project session directory is a root of its own, see sessionReadScopeRoots) -- so a genuine agent need (reading its own session transcript) is
- * met without reopening the boundary NVA-B-READCONTAIN-1 restored. That exact-match invariant
- * is enforced structurally at the sole downstream consumer, isApprovedSingleCommandReadArg()'s
- * extraRoots loop (NVA-B-GLRMINORS-1, Gap A) -- not merely by the ancestor-walk's own logic,
- * which alone would incidentally admit any `<this file>/<nonexistent-child>` candidate string
- * (saved only by the real OS's ENOTDIR at actual read time before that fix).
- *
- * Fails closed exactly like claudeSessionMemoryDirectory(): an absent, empty, relative, or
- * null-byte-carrying transcript_path, or one that does not realpath to an existing plain FILE,
- * returns null rather than guessing. realpathSync() resolves every symlinked ancestor (and the
- * transcript_path itself, if it is a symlink) in one step, so a symlinked session directory
- * cannot misdirect the boundary this function hands back.
- */
+/** NVA-B-READCONTAIN-2: exact single-file match on `input.transcript_path`; fails closed on relative, NUL, or non-file paths. */
 function claudeSessionTranscriptFilePath(input, dependencies = {}) {
   const transcriptPath = input?.transcript_path;
   if (typeof transcriptPath !== "string" || transcriptPath.trim() === ""
@@ -158,67 +140,12 @@ export function exactClaudeTaskOutputPowerShellRead(command, root, input, depend
   return claudeTaskOutputReadScope(args[0], input, root, dependencies) !== null;
 }
 
-/**
- * The one redirect shape that writes nothing anywhere: stderr sent to the platform null
- * device. Shared by BOTH redirect classifiers -- the accepted-parse branch of
- * isForbiddenCrossRepositoryMutation() and the unparsed-command fallback
- * hasExternalOutputRedirect() -- so the two cannot drift apart again.
- *
- * They had drifted. The accepted-parse branch already exempted `2>/dev/null`; the fallback
- * did not, so any command the closed grammar could not parse -- `cmd 2>/dev/null; cmd2`,
- * `cmd 2>/dev/null && cmd2` -- was refused as GUARD-CROSS-REPO-MUTATION on the strength of
- * its stderr suppressor. Suppressing stderr mutates nothing, least of all another
- * repository, and what was actually wrong with those commands (composition) has its own
- * truthful code. A guard that misnames what it caught teaches operators to distrust the
- * codes it gets right. Measured 2026-08-08.
- *
- * This exempts a REASON, never a command: such commands are still refused, by the closed
- * grammar (GUARD-PARSE-UNSUPPORTED / GUARD-REDIRECT-UNAPPROVED) one screen below. Narrow by
- * construction -- file descriptor 2 only, the null device only, per redirect. `2>audit.log`,
- * `>/dev/null`, `&>/dev/null` and every stdout redirect stay outside it, and a second
- * redirect in the same command is judged on its own (`cmd 2>/dev/null > /etc/passwd` stays a
- * cross-repository mutation).
- */
+/** Shared null-device stderr redirect check (`2>/dev/null` or `2>nul`); never admits a command on its own. */
 export function isNullDeviceStderrRedirect(fd, target) {
   return fd === 2 && (target === "/dev/null" || target.toLowerCase() === "nul");
 }
 
-/**
- * NVA-BL-75 (backlog: guard-reclassification-changed-what-a-signature-can-lift). WHY the
- * exemption above is correct -- not merely harmless. 88d316d proved that it admits nothing;
- * the reasoning for the classification itself lived only in the backlog item that reviewed
- * it, which is exactly the kind of thing that has to be readable next to the code.
- *
- * The claim, on its own terms: `2>/dev/null` writes nothing, anywhere -- least of all into
- * another repository. It therefore never was a cross-repository mutation, and was never a
- * member of the class this function selects. Skipping it removes a FALSE POSITIVE; it does
- * not carve an exception out of a true one. What such commands are actually refused for --
- * composition the closed grammar does not accept -- is untouched and keeps its own code.
- *
- * Why that distinction is worth stating: the class this function selects is not only a
- * denial code, it is an OVERRIDE class. At 88d316d, GUARD-CROSS-REPO-MUTATION was a bare
- * refusal (ADR-0059 Decision 5) while the three grammar codes routed through the human
- * override planner (Decisions 3/4), so reclassifying looked like moving a command from
- * "never liftable" into "liftable by a signed human override" while its verdict stayed put.
- * Correctness of the classification is what settles that: a command that is not a
- * cross-repository mutation must not be held in the non-liftable class BY a cross-repository
- * label it does not deserve. A guard may refuse a command for what it is; it may not keep a
- * human from authorizing it on the strength of a fact that is untrue.
- *
- * Two things keep that from being a mere assertion:
- *   - ADR-0059 Decision 6 has since made the cross-repository class routable too, through its
- *     own narrower `cross-repository-target` class whose plan carries a scopeAttestation. So
- *     today BOTH classes route, on different terms -- which is why the difference is measured
- *     rather than argued: guard-lifecycle-ready.test.mjs's NVA-BL-75 corpus pins the pair
- *     (denial code, override class) per command, so the next reclassification that moves a
- *     command between override classes fails a test instead of needing a reviewer.
- *   - For the exact shapes 88d316d moved (`cmd 2>/dev/null; cmd2` and siblings) the measured
- *     reachability delta is zero, under either code: HGO's own eligibility()
- *     (lib/human-guard-override.mjs) refuses an unparseable command containing `>` before it
- *     can be classified, so no capability is armable for one and the guard says so
- *     ("No human override route ... status=external-operator-required"). That refusal
- *     predates the reclassification (af5826e7, 2026-07-29), so no signature gained reach.
- */
+/** NVA-BL-75: detects unquoted output redirects targeting outside `root`, skipping `2>/dev/null` and `2>nul`. */
 export function hasExternalOutputRedirect(command, root) {
   let quote = null;
   // C66 T13: a here-doc body is data, not shell. The opener line is still scanned (a redirect after `<<EOF` counts); from the next

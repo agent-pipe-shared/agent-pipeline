@@ -1387,6 +1387,7 @@ async function b22Course(label, slices) {
     sliceCommits[id] = b22Commit(root, [`src/${id}.mjs`], `feat(x): ${id}\n\nAI-Assisted: true\nDispatch: ${id} (goldfish)`);
     b22Put(root, `scratch/briefing-${id}.md`, `<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify({ schema: "pipeline.native-goldfish-host-briefing.v3", dispatchId: id, candidateCommit: b22Git(root, ["rev-parse", `${sliceCommits[id]}^`]), runner: "claude", role: "pipeline-core:goldfish-deep", agentType: "goldfish-deep", model: "sonnet", effort: "high", rulesetSha: "0.7.0+claude.20261031060558.62b553e", allowedPaths: [`src/${id}.mjs`], criticDecision: b22Required() })}\n-->\n`);
     b22Put(root, `scratch/handback-${id}.txt`, `Slice ${id} delivered; host committed.\n`);
+    b22Put(root, `evidence/${id}-red-evidence.txt`, "command: node --test\nlabel: red\nexitCode: 1\n--- stdout ---\nAssertionError [ERR_ASSERTION]: expected behavior\n--- stderr ---\n");
     b22Put(root, `scratch/attested-${id}.json`, `${JSON.stringify({ schema: "pipeline.dispatch-attested-request.v1", briefingPath: `scratch/briefing-${id}.md`, handbackPath: `scratch/handback-${id}.txt`, commits: [sliceCommits[id]] }, null, 2)}\n`);
     const written = b22Cli("./dispatch-record-write.mjs", ["--repo-root", root, "--attested-request", `scratch/attested-${id}.json`]);
     assert.equal(written.status, 0, `attested record ${id}: ${written.text}`);

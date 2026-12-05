@@ -26,7 +26,7 @@ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { buildDesignReviewBriefing } from "../lib/design-review-briefing.mjs";
 import { BRIEFING_PACKAGE_FIELDS_HELP, briefingPackageSkeleton } from "../lib/dispatch-briefing-build.mjs";
 import { fileNoticeStore, moduleCorrectionNotice } from "../lib/module-dispatch-scope.mjs";
-import { canonicalRedEvidencePath } from "../lib/critic-verify-lifecycle-read.mjs";
+import { canonicalRedEvidencePath } from "../lib/critic-verify-lifecycle.mjs";
 import { closeCriticRound, prepareCriticRound } from "./critic-round-cli.mjs";
 export { canonicalRedEvidencePath };
 

@@ -446,3 +446,4 @@ export function deriveAutoRoundInputs({ root, options = {}, runner = null, fs = 
   }
   return out;
 }
+export { checkOpenFindingsAgainstReport, designReviewReportLines, designReviewReportSections } from "./design-review-report-sections.mjs";
