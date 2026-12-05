@@ -7,12 +7,14 @@ import { join } from "node:path";
 import test from "node:test";
 import { MACHINE_PLANE_SCHEMA, machinePlaneFilePath, writeMachinePlane } from "./machine-plane.mjs";
 import { beginInitialAnswersJournal, completeInitialAnswersJournal, markerSnapshot, readInitialAnswersJournal, sameBytes } from "./onboarding-initial-answers-transaction.mjs";
+import { hardenWindowsPrivateDirectory } from "./windows-private-state.mjs";
 
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "initial-answers-tx-"));
   mkdirSync(join(root, "private"));
+  if (process.platform === "win32") hardenWindowsPrivateDirectory(join(root, "private"));
   const targets = ["source", "machine", "receipt", "manifest"].map((role) => ({
     role, path: join(root, `${role}.json`), postBytes: Buffer.from(`${role}-new\n`), postMode: 0o600,
   }));
@@ -261,4 +263,38 @@ test("an orphaned partial temporary without a marker never blocks a new journal"
     assert.equal(readInitialAnswersJournal(input), null);
     assert.equal(beginInitialAnswersJournal(input).entries.length, 4);
   } finally { rmSync(input.root, { recursive: true, force: true }); }
+});
+
+test("C77b: beginInitialAnswersJournal hardens the temporary file before link on win32 and refuses if insecure", () => {
+  const okInput = fixture();
+  try {
+    const calls = [];
+    const journal = beginInitialAnswersJournal({
+      ...okInput,
+      platform: "win32",
+      hardenFile(path) {
+        calls.push({ path, markerExists: existsSync(okInput.markerPath) });
+        return { status: "secure" };
+      },
+    });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].markerExists, false, "hardenFile must run before linking markerPath");
+    assert.equal(calls[0].path, `${okInput.markerPath}.tmp-${journal.value.transactionId}`);
+    assert.equal(existsSync(okInput.markerPath), true);
+  } finally { rmSync(okInput.root, { recursive: true, force: true }); }
+
+  const badInput = fixture();
+  try {
+    let called = false;
+    assert.throws(() => beginInitialAnswersJournal({
+      ...badInput,
+      platform: "win32",
+      hardenFile() {
+        called = true;
+        return { status: "insecure", reason: "test-insecure" };
+      },
+    }), /INITIAL-ANSWERS-JOURNAL-UNSAFE/u);
+    assert.equal(called, true);
+    assert.equal(existsSync(badInput.markerPath), false);
+  } finally { rmSync(badInput.root, { recursive: true, force: true }); }
 });

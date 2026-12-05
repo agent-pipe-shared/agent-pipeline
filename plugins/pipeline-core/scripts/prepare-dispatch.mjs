@@ -749,6 +749,7 @@ export function prepareDesignReviewDispatch(input, deps = {}) {
   const { root, featureId, prdPath, specPath } = input;
   const missing = requiredFlagFindings("design-review", { "--feature": featureId, "--prd": prdPath, "--spec": specPath });
   if (missing.length > 0) return stopped("design-review", "arguments", { code: "PREP-ARGUMENT", reason: missing.join("; "), repair: usageRepair("design-review") }, "PREP-ARGUMENT");
+  const runner = criticRunnerFromEnv(deps.env ?? process.env);
   const built = buildDesignReviewBriefing({
     root,
     featureId,
@@ -761,9 +762,9 @@ export function prepareDesignReviewDispatch(input, deps = {}) {
     modelId: input.modelId ?? "<FILL_MODEL>",
     effort: input.effort ?? "high",
     outPath: input.outPath ?? null,
+    runner,
   });
   if (!built.ok) return stopped("design-review", "briefing", { code: built.code, reason: built.message }, built.code);
-  const runner = criticRunnerFromEnv(deps.env ?? process.env);
   return outcome("design-review", "ready", {
     kind: built.kind,
     round: built.round,
@@ -773,7 +774,7 @@ export function prepareDesignReviewDispatch(input, deps = {}) {
     next: runner === "antigravity"
       ? { tool: "invoke_subagent", TypeName: "readiness-reviewer", Model: "flash", briefing: built.briefingPath, note: "replace <FILL_MODEL> if present, prepare via antigravity-native-dispatch-prepare.mjs, and pass the stamped prompt intact" }
       : runner === "codex"
-        ? { tool: "spawn_agent", role: "readiness-reviewer", briefing: built.briefingPath, recommendedWaitTimeoutMs: 240000 }
+        ? { tool: "spawn_agent", agent_type: "explorer", fork_turns: "none", role: "readiness-reviewer", briefing: built.briefingPath, recommendedWaitTimeoutMs: 240000, note: "Codex plugins do not register custom agent_type names; spawn a fresh read-only explorer child (agent_type: \"explorer\", fork_turns: \"none\") with the stamped briefing text verbatim as message; the explorer may use read-only shell commands (cat, sed -n, rg, head) solely to inspect the bound files because Codex subagents have no separate native Read tool." }
         : { tool: "Agent", subagent_type: "pipeline-core:readiness-reviewer", model: input.modelId ?? "<the concrete model id of this session; pass --model-id to have it printed>", briefing: built.briefingPath },
   });
 }

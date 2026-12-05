@@ -13,6 +13,7 @@ import * as criticBriefingLib from "../lib/critic-briefing-build.mjs";
 import { dispatchFindings } from "../lib/dispatch-policy.mjs";
 import { CRITIC_DISPATCH_PROSE } from "../hooks/antigravity-pretool-guard.mjs";
 import { attributeVerdict } from "../lib/critic-split.mjs";
+import { verifyDesignReviewBriefing } from "../lib/design-review-briefing.mjs";
 
 const TEMPLATE = readFileSync(fileURLToPath(new URL("../templates/prompts/critic-review.md", import.meta.url)), "utf8");
 
@@ -1717,4 +1718,37 @@ test("GF16-22 prepare-dispatch reuses and exports canonicalRedEvidencePath match
   const result = prepareGoldfishDispatch(input, { readFile: () => JSON.stringify({ runner: "claude", id: "SLICE-99" }), runCommand: steps.runCommand });
   assert.equal(result.status, "ready");
   assert.equal(result.redEvidencePath, "evidence/SLICE-99-red-evidence.txt");
+});
+
+test("C77b: prepare-dispatch design-review on Codex emits explorer spawn_agent with fork_turns none and CODEX READ-ONLY ACCESS briefing", (t) => {
+  const repo = mkdtempSync(join(tmpdir(), "prep-dr-codex-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  mkdirSync(join(repo, "specs/feat-x/review"), { recursive: true });
+  writeFileSync(join(repo, "specs/feat-x/prd.md"), "# PRD\n");
+  writeFileSync(join(repo, "specs/feat-x/spec.md"), "# Spec v1\n");
+
+  const codex = runPrepareDispatch(
+    ["design-review", "--root", repo, "--feature", "feat-x", "--prd", "specs/feat-x/prd.md", "--spec", "specs/feat-x/spec.md"],
+    { env: { CODEX_THREAD_ID: "codex-thread-1" } },
+  );
+  assert.equal(codex.status, "ready", JSON.stringify(codex));
+  assert.equal(codex.next.tool, "spawn_agent");
+  assert.equal(codex.next.agent_type, "explorer");
+  assert.equal(codex.next.fork_turns, "none");
+  assert.equal(codex.next.role, "readiness-reviewer");
+  assert.equal(codex.next.recommendedWaitTimeoutMs, 240000);
+  assert.match(codex.next.note, /agent_type: "explorer"/u);
+
+  const codexText = readFileSync(join(repo, codex.briefing), "utf8");
+  assert.match(codexText, /^CODEX READ-ONLY ACCESS:/mu);
+  assert.equal(verifyDesignReviewBriefing(codexText).ok, true);
+
+  const claude = runPrepareDispatch(
+    ["design-review", "--root", repo, "--feature", "feat-x", "--prd", "specs/feat-x/prd.md", "--spec", "specs/feat-x/spec.md", "--model-id", "claude-sonnet-5"],
+    { env: { CLAUDECODE: "1" } },
+  );
+  assert.equal(claude.status, "ready", JSON.stringify(claude));
+  assert.equal(claude.next.tool, "Agent");
+  const claudeText = readFileSync(join(repo, claude.briefing), "utf8");
+  assert.doesNotMatch(claudeText, /CODEX READ-ONLY ACCESS:/u);
 });

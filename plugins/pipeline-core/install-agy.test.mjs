@@ -294,8 +294,13 @@ test("Agy source install writes a receipt readable by the first preflight in an 
   mkdirSync(workspaceRoot);
   mkdirSync(join(configRoot, "config", "plugins"), { recursive: true });
   const originalHome = process.env.HOME;
+  const originalUserProfile = process.env.USERPROFILE;
   process.env.HOME = home;
-  t.after(() => { if (originalHome === undefined) delete process.env.HOME; else process.env.HOME = originalHome; });
+  process.env.USERPROFILE = home;
+  t.after(() => {
+    if (originalHome === undefined) delete process.env.HOME; else process.env.HOME = originalHome;
+    if (originalUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = originalUserProfile;
+  });
   mkdirSync(join(sourcePluginRoot, "hooks"), { recursive: true });
   mkdirSync(join(sourcePluginRoot, "skills", "critic-review"), { recursive: true });
   mkdirSync(join(sourcePluginRoot, "scripts"), { recursive: true });

@@ -92,6 +92,10 @@ was needed; capability evidence is not an Advisor answer.
    Dispatching the design review: the `critic-review` skill is for implementation
    batches (diff range, batch preflight) and does not fit uncommitted design
    sources. Dispatch the agent type `pipeline-core:readiness-reviewer` instead.
+   On Codex (where plugins do not register custom `agent_type` names), follow the
+   exact `spawn_agent` call printed by `prepare-dispatch.mjs design-review`
+   (`agent_type: "explorer"`, `fork_turns: "none"`, read-only shell file
+   inspection on the bound paths).
    **Preferred zero-override generator (admitted in `draft` on every runner):**
    run `node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <root> --feature <id> --prd <prd> --spec <spec> [--previous <receipt>] [--model-id <model>]` — it auto-fills `Ruleset-SHA:` from the loaded plugin version, stamps the briefing, and requires no PO override and no `dispatch-briefing.mjs binding` call.
    Its briefing needs a line `Ruleset SHA: <sha>` (`ruleset-sha` or `=` also

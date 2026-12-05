@@ -115,6 +115,7 @@ export function buildDesignReviewBriefing({
   modelId = "<FILL_MODEL>",
   effort = "high",
   outPath = null,
+  runner = null,
 } = {}) {
   if (!FEATURE_ID.test(String(featureId ?? ""))) return { ok: false, code: "DRB-FEATURE-INVALID", message: `--feature ${JSON.stringify(featureId)} must match ^[a-z][a-z0-9-]{0,63}$` };
   const allPaths = [prdPath, specPath, ...companionPaths];
@@ -128,6 +129,9 @@ export function buildDesignReviewBriefing({
   let previousReceiptSha256 = null;
   let bodyLines;
   let deltaDiffPath = null;
+  const codexReadOnlyLines = runner === "codex"
+    ? ["CODEX READ-ONLY ACCESS: Codex subagents have no separate native Read/Grep/Glob tool; use read-only shell commands (cat, sed -n, rg, head) solely to inspect the bound files above. Do not write, edit, commit, or delegate."]
+    : [];
 
   if (previousPath !== null) {
     if (typeof previousPath !== "string" || !SAFE_REL_PATH.test(previousPath) || !existsSync(resolve(root, previousPath))) {
@@ -170,6 +174,7 @@ export function buildDesignReviewBriefing({
       `UNCHANGED SOURCES (DO NOT MINT NEW BLOCKING FINDINGS): ${unchangedPaths.length > 0 ? unchangedPaths.join(" ") : "none"}`,
       `DELTA DIFF: ${deltaDiffPath}`,
       "",
+      ...codexReadOnlyLines,
       `TASK FRAME: project design-readiness; round ${round}; mode delta;`,
       `Ruleset-SHA: ${rulesetSha}; Model: ${modelId}; effort ${effort}.`,
       "- **Tool budget (hard cap, first-class field):** ≤20 tool uses.",
@@ -183,6 +188,7 @@ export function buildDesignReviewBriefing({
       `SPEC: ${specPath}`,
       ...(companionPaths.length > 0 ? [`COMPANIONS: ${companionPaths.join(" ")}`] : []),
       "",
+      ...codexReadOnlyLines,
       "TASK FRAME: project design-readiness; round 1; mode initial;",
       `Ruleset-SHA: ${rulesetSha}; Model: ${modelId}; effort ${effort}.`,
       "- **Tool budget (hard cap, first-class field):** ≤24 tool uses.",

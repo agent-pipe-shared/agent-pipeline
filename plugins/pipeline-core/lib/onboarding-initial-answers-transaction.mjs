@@ -3,7 +3,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { assessWindowsPrivatePath } from "./windows-private-state.mjs";
+import { assessWindowsPrivatePath, hardenWindowsPrivateFile } from "./windows-private-state.mjs";
 
 export const INITIAL_ANSWERS_PENDING_SCHEMA = "pipeline.onboarding-preference-projection-pending.v1";
 const ROLES_BY_PURPOSE = Object.freeze({
@@ -147,7 +147,8 @@ export function readInitialAnswersJournal({ markerPath, root, runner, targets,
 }
 
 export function beginInitialAnswersJournal({ markerPath, root, runner, answerSha256, targets,
-  purpose = "first-answers", repositoryCapability = "host-managed" }) {
+  purpose = "first-answers", repositoryCapability = "host-managed",
+  platform = process.platform, hardenFile = hardenWindowsPrivateFile }) {
   const roles = ROLES_BY_PURPOSE[purpose];
   if (!PURPOSES.has(purpose) || !CAPABILITIES.has(repositoryCapability)
     || !HEX.test(answerSha256) || !Array.isArray(targets) || targets.length !== roles.length
@@ -195,6 +196,9 @@ export function beginInitialAnswersJournal({ markerPath, root, runner, answerSha
     fsyncSync(fd);
     closeSync(fd);
     fd = undefined;
+    if (platform === "win32" && hardenFile(temporary)?.status !== "secure") {
+      throw new Error("INITIAL-ANSWERS-JOURNAL-UNSAFE");
+    }
     linkSync(temporary, markerPath);
     linked = true;
     syncParent(markerPath);
