@@ -1,0 +1,524 @@
+diff --git a/plugins/pipeline-core/agents/critic.md b/plugins/pipeline-core/agents/critic.md
+index be048dc97..9dd1fe1b6 100644
+--- a/plugins/pipeline-core/agents/critic.md
++++ b/plugins/pipeline-core/agents/critic.md
+@@ -124,6 +124,8 @@ Hunt: spec fidelity (every acceptance criterion) · scope (only briefed areas to
+ 
+ **Phase 2 — evidence gate (CR-05).** Each candidate survives only with (1) evidence (`file:line` / diff hunk / artifact quote), (2) an explicit anchor (spec criterion, guardrail rule, register/ADR decision), (3) a concrete consequence with severity `blocker`/`major`/`minor`. Skip rules: nothing CI/`verify` already enforces; no style opinions without anchor; no unanchored hypotheticals. **"No findings" is a valid and desirable result** — never manufacture findings to justify the run. The negative thesis never appears in the report.
+ 
++**Read & output economy (all runners):** fetch your entry's diff in ONE batched `git diff <base>..<candidate> -- <paths>` call instead of per-file diffs; do not re-read `roles/critic.md` or `docs/operating-model.md` once loaded; batch Phase 1 candidates into ONE Write to `critic-notes.md` and Phase 2 surviving findings into ONE Edit; keep `Deliberately not flagged` to at most 8 concise bullets; and note that `evidence/dispatch-critic-addendum-<taskId>.json` is the canonical force-tracked disposition path (not a gitignore defect).
++
+ ## Report format (English; findings most severe first)
+ 
+ 1. **Findings** — per finding: `Gap` · `Risk` (consequence + severity) · `Evidence` · `Spec reference`.
+diff --git a/plugins/pipeline-core/lib/critic-round.mjs b/plugins/pipeline-core/lib/critic-round.mjs
+index 140e1bf81..1ca252b86 100644
+--- a/plugins/pipeline-core/lib/critic-round.mjs
++++ b/plugins/pipeline-core/lib/critic-round.mjs
+@@ -410,6 +410,35 @@ export function deriveAutoRoundInputs({ root, options = {}, runner = null, fs =
+     if (lastLineageCommit !== null && lastLineageCommit !== out.candidate) out.base = lastLineageCommit;
+     else if (FULL_HEX_40.test(String(out.candidate ?? ""))) { const p = git(["rev-parse", "--verify", `${out.candidate}~1^{commit}`]); if (p !== null && FULL_HEX_40.test(p)) out.base = p; }
+   }
++  if (
++    maxRound >= 1
++    && out.delta === undefined
++    && options.delta !== false
++    && out.confirmFullRound !== true
++    && lastLineageCommit !== null
++    && (options.base === undefined || options.base === lastLineageCommit)
++    && FULL_HEX_40.test(String(out.candidate ?? ""))
++    && lastLineageCommit !== out.candidate
++  ) {
++    const numstat = git(["diff", "--numstat", "--no-renames", lastLineageCommit, out.candidate]);
++    if (numstat !== null && numstat !== "") {
++      let changedFiles = 0;
++      let changedLines = 0;
++      for (const line of numstat.split(/\r?\n/u)) {
++        if (line === "") continue;
++        const parts = line.split("\t");
++        if (parts.length < 3) continue;
++        changedFiles += 1;
++        const added = parts[0] === "-" ? 50 : Number(parts[0]);
++        const deleted = parts[1] === "-" ? 50 : Number(parts[1]);
++        changedLines += (Number.isSafeInteger(added) ? added : 0) + (Number.isSafeInteger(deleted) ? deleted : 0);
++      }
++      if (changedFiles > 0 && changedFiles <= 18 && changedLines <= 3000) {
++        out.delta = true;
++        out.autoDeltaActivated = true;
++      }
++    }
++  }
+   if (out.taskId === undefined) {
+     let matchedTaskId = null;
+     if (fs.existsSync(join(root, "evidence")) && FULL_HEX_40.test(String(out.candidate ?? ""))) {
+diff --git a/plugins/pipeline-core/lib/critic-round.test.mjs b/plugins/pipeline-core/lib/critic-round.test.mjs
+index 9764c5521..ad2e20736 100644
+--- a/plugins/pipeline-core/lib/critic-round.test.mjs
++++ b/plugins/pipeline-core/lib/critic-round.test.mjs
+@@ -608,7 +608,7 @@ test("GF16-12 critic-round prepare --auto derives task-id, verify evidence, and
+       },
+       prepareCriticFill: () => ({ status: "ready", next: { subagent_type: "pipeline-core:critic", model: "claude-sonnet-4-6", prompt: "ok" } }),
+     };
+-    const preparedAuto = prepareCriticRound({ root: fx.root, auto: true, modelId: "claude-sonnet-4-6" }, { env: { CLAUDECODE: "1" }, admitCli: () => ({ exitCode: 0, output: { status: "admitted" } }) }, autoHost);
++    const preparedAuto = prepareCriticRound({ root: fx.root, auto: true, delta: false, modelId: "claude-sonnet-4-6" }, { env: { CLAUDECODE: "1" }, admitCli: () => ({ exitCode: 0, output: { status: "admitted" } }) }, autoHost);
+     assert.equal(preparedAuto.status, "ready", JSON.stringify(preparedAuto));
+     const reqWritten = JSON.parse(readFileSync(join(fx.root, "scratch", "req.json"), "utf8"));
+     assert.match(reqWritten.taskId, /^feat-auto-/u, "auto-derived taskId fills request placeholder");
+@@ -678,3 +678,112 @@ test("GF17-5 deriveAutoRoundInputs discovers candidate-bound verify, full-test-s
+     assert.match(reviewerAgent, /Input-path parity/u);
+   } finally { cleanup(fx); }
+ });
++
++test("AGY17-1a deriveAutoRoundInputs automatically enables delta mode for R2+ when diff <= 18 files and <= 3000 lines, and respects opt-outs and bounds", async () => {
++  const mod = await lib();
++  const fx = fixture("antigravity");
++  try {
++    mkdirSync(join(fx.root, ".claude"), { recursive: true });
++    mkdirSync(join(fx.root, "specs", "feat-r2", "evidence"), { recursive: true });
++    mkdirSync(join(fx.root, "src"), { recursive: true });
++    writeFileSync(join(fx.root, "specs", "feat-r2", "spec.md"), "# Spec\n");
++    writeFileSync(join(fx.root, "specs", "feat-r2", "prd.md"), "# PRD\n");
++    writeFileSync(join(fx.root, "src", "a.mjs"), "export const a = 1;\n");
++    const git = (...args) => spawnSync("git", ["-C", fx.root, "-c", "user.name=T", "-c", "user.email=t@x.invalid", ...args], { encoding: "utf8" });
++    assert.equal(git("add", "src").status, 0);
++    assert.equal(git("commit", "-m", "initial").status, 0);
++    const initial = git("rev-parse", "HEAD").stdout.trim();
++    writeFileSync(join(fx.root, "src", "a.mjs"), "export const a = 2;\n");
++    assert.equal(git("add", "src").status, 0);
++    assert.equal(git("commit", "-m", "r1").status, 0);
++    const r1 = git("rev-parse", "HEAD").stdout.trim();
++    writeFileSync(join(fx.root, "src", "a.mjs"), "export const a = 3;\nexport const b = 4;\n");
++    assert.equal(git("add", "src").status, 0);
++    assert.equal(git("commit", "-m", "r2 small").status, 0);
++    const r2Small = git("rev-parse", "HEAD").stdout.trim();
++
++    writeFileSync(join(fx.root, ".claude", "pipeline-state.json"), JSON.stringify({
++      activeFeature: { id: "feat-r2", planPath: "specs/feat-r2/prd.md" },
++      planSubmission: { featureId: "feat-r2", specPath: "specs/feat-r2/spec.md", planPath: "specs/feat-r2/prd.md" },
++    }));
++    writeFileSync(join(fx.root, "specs", "feat-r2", "lifecycle.json"), JSON.stringify({
++      featureId: "feat-r2",
++      artifacts: [{ class: "candidate-evidence", path: "specs/feat-r2/evidence/r1-lineage.json" }],
++    }));
++    writeFileSync(join(fx.root, "specs", "feat-r2", "evidence", "r1-lineage.json"), JSON.stringify({
++      course: { reviewRound: 1 }, candidateCommit: r1,
++    }));
++
++    const autoDelta = mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true } });
++    assert.equal(autoDelta.base, r1);
++    assert.equal(autoDelta.candidate, r2Small);
++    assert.equal(autoDelta.delta, true, "R2+ small diff auto-activates delta");
++    assert.equal(autoDelta.autoDeltaActivated, true, "autoDeltaActivated flag set");
++    assert.ok(typeof autoDelta.deltaInput === "string" && autoDelta.deltaInput.startsWith("scratch/"));
++    assert.ok(typeof autoDelta.label === "string" && autoDelta.label.startsWith("critic-delta-"));
++
++    const confirmFull = mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, confirmFullRound: true } });
++    assert.equal(confirmFull.delta, undefined, "confirmFullRound suppresses auto-delta");
++    assert.equal(confirmFull.autoDeltaActivated, undefined);
++
++    const optOut = mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, delta: false } });
++    assert.equal(optOut.delta, false, "explicit delta:false suppresses auto-delta");
++    assert.equal(optOut.autoDeltaActivated, undefined);
++
++    const explicitBase = mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, base: initial } });
++    assert.equal(explicitBase.delta, undefined, "explicit non-lineage base suppresses auto-delta");
++    assert.equal(explicitBase.autoDeltaActivated, undefined);
++
++    // 19 changed files exceeds file bound (18) -> no auto-delta
++    assert.equal(git("checkout", "-q", r1).status, 0);
++    for (let i = 0; i < 19; i += 1) writeFileSync(join(fx.root, "src", `m${i}.mjs`), `export const m${i} = ${i};\n`);
++    assert.equal(git("add", "src").status, 0);
++    assert.equal(git("commit", "-m", "r2 many files").status, 0);
++    const r2Many = git("rev-parse", "HEAD").stdout.trim();
++    const tooManyFiles = mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, candidate: r2Many } });
++    assert.equal(tooManyFiles.delta, undefined, ">18 changed files does not auto-activate delta");
++    assert.equal(tooManyFiles.autoDeltaActivated, undefined);
++
++    // 1 file with > 3000 changed lines exceeds line bound (3000) -> no auto-delta
++    assert.equal(git("checkout", "-q", r1).status, 0);
++    writeFileSync(join(fx.root, "src", "big.mjs"), Array.from({ length: 3005 }, (_, i) => `export const x${i} = ${i};`).join("\n"));
++    assert.equal(git("add", "src").status, 0);
++    assert.equal(git("commit", "-m", "r2 many lines").status, 0);
++    const r2Heavy = git("rev-parse", "HEAD").stdout.trim();
++    const tooManyLines = mod.deriveAutoRoundInputs({ root: fx.root, runner: "antigravity", options: { root: fx.root, auto: true, candidate: r2Heavy } });
++    assert.equal(tooManyLines.delta, undefined, ">3000 changed lines does not auto-activate delta");
++    assert.equal(tooManyLines.autoDeltaActivated, undefined);
++
++    // End-to-end prepareCriticRound({ auto: true }) on R2+ small diff invokes critic-delta-round.mjs automatically
++    const { prepareCriticRound } = await import("../scripts/critic-round-cli.mjs");
++    const deltaCalls = [];
++    const e2eHost = {
++      usageRepair: () => "usage",
++      stopped: (verb, step, info) => ({ status: "stopped", verb, step, stop: info }),
++      outcome: (verb, status, extra = {}) => ({ verb, status, ...extra }),
++      criticArgv: () => ["critic"],
++      lastJson: (t) => JSON.parse(String(t)),
++      SELF: "prepare-dispatch.mjs",
++      prepareCriticDispatch: () => ({ status: "stopped", stop: { code: "E2E-REACHED-DISPATCH" } }),
++    };
++    const e2eDeps = {
++      env: { CLAUDECODE: "1" },
++      runCommand: (exe, args) => {
++        if (args[0] === "-C") return spawnSync(exe, args, { encoding: "utf8" });
++        deltaCalls.push(args);
++        return {
++          status: 0,
++          stdout: JSON.stringify({
++            status: "complete",
++            launch: `node x.mjs critic-round prepare --root ${fx.root} --spec specs/feat-r2/spec.md --base ${r1} --candidate ${r2Small} --model-id claude-sonnet-4-6 --effort high`,
++          }),
++          stderr: "",
++        };
++      },
++    };
++    const e2eRes = prepareCriticRound({ root: fx.root, auto: true, candidate: r2Small, modelId: "claude-sonnet-4-6" }, e2eDeps, e2eHost);
++    assert.equal(e2eRes.stop?.code, "E2E-REACHED-DISPATCH", JSON.stringify(e2eRes));
++    assert.equal(deltaCalls.length, 1, "prepareCriticRound auto-invoked critic-delta-round.mjs");
++    assert.ok(deltaCalls[0][0].endsWith("critic-delta-round.mjs"));
++  } finally { cleanup(fx); }
++});
+diff --git a/plugins/pipeline-core/lib/critic-split.mjs b/plugins/pipeline-core/lib/critic-split.mjs
+index 2aa3dc388..d6585ac6f 100644
+--- a/plugins/pipeline-core/lib/critic-split.mjs
++++ b/plugins/pipeline-core/lib/critic-split.mjs
+@@ -453,17 +453,20 @@ export function buildCriticSplit({ root, result }) {
+   const range = `${base.slice(0, 12)}..${candidate.slice(0, 12)}`;
+   // A delta round reviews the correction diff only (its verdict is confined to the changed hunks), so it gets no cross-cutting pass.
+   const seams = !isDelta && parts.length >= 2 && !parts.some((part) => part.id === SPLIT_SEAMS_ENTRY_ID) ? seamPaths(root, candidate, parts) : [];
++  const scopeOnlyPrefix = " Scope boundary: report findings ONLY for files in this entry (citing only another entry's path fails CSM-CHILD-OUT-OF-SCOPE)";
++  const globalOwnerDirective = " Global checks owner: perform authorship, verify-evidence trajectory, and dependency-registry checks once here for the round.";
++  const delegateGlobalDirective = `${scopeOnlyPrefix}; global authorship/verify-evidence/dependency checks belong to the seams entry (or part 1 when no seams entry exists) — do not repeat them here.`;
+   return {
+     schema: CRITIC_SPLIT_SCHEMA, base, candidate, maxChangedFiles: SPLIT_MAX_CHANGED_FILES, changedFileCount: changed.length,
+     plan: { status: plan.status, path: plan.path },
+     entries: [...parts.map((group, index) => ({
+       id: group.id, moduleId: group.moduleId, paths: group.paths, scopeMarker: splitScopeMarker(group.id),
+       reviewerInput: { ...result.dispatch.reviewerInput, changedPaths: group.paths },
+-      batchScopeLine: `Batch scope (MP-07): ${group.label} of the reviewed range ${range} (${group.paths.length} of ${changed.length} changed files), part ${index + 1} of ${parts.length} of one split review round.`,
++      batchScopeLine: `Batch scope (MP-07): ${group.label} of the reviewed range ${range} (${group.paths.length} of ${changed.length} changed files), part ${index + 1} of ${parts.length} of one split review round.${seams.length === 0 && index === 0 ? `${scopeOnlyPrefix}.${globalOwnerDirective}` : delegateGlobalDirective}`,
+     })), ...(seams.length === 0 ? [] : [{
+       id: SPLIT_SEAMS_ENTRY_ID, moduleId: null, paths: seams, scopeMarker: splitScopeMarker(SPLIT_SEAMS_ENTRY_ID),
+       reviewerInput: { ...result.dispatch.reviewerInput, changedPaths: seams },
+-      batchScopeLine: `Batch scope (MP-07): the cross-cutting pass of the reviewed range ${range} over the seams between its ${parts.length} parts (${seams.length} changed files that another part imports; the parts review their own paths only). Review the contracts between the parts, the shared state and the ordering across them, and any defect class that recurs in several parts; a finding may cite any path of the range, once.`,
++      batchScopeLine: `Batch scope (MP-07): the cross-cutting pass of the reviewed range ${range} over the seams between its ${parts.length} parts (${seams.length} changed files that another part imports; the parts review their own paths only). Review the contracts between the parts, the shared state and the ordering across them, and any defect class that recurs in several parts; a finding may cite any path of the range, once.${globalOwnerDirective}`,
+     }])],
+   };
+ }
+diff --git a/plugins/pipeline-core/lib/critic-split.test.mjs b/plugins/pipeline-core/lib/critic-split.test.mjs
+index 1d9a7239f..05e567d2a 100644
+--- a/plugins/pipeline-core/lib/critic-split.test.mjs
++++ b/plugins/pipeline-core/lib/critic-split.test.mjs
+@@ -742,3 +742,43 @@ test("C77-GF16-29: criticToolBudget scales from base 40 up to 80 for large diffL
+   }
+ });
+ 
++test("AGY17-1b and AGY17-9: split entries enforce scope-boundary and single global-checks owner, and critic.md defines Read & output economy + addendum path", async () => {
++  // With seams entry: non-seams entries get scope boundary + do-not-repeat; seams gets Global checks owner
++  const fxSeams = seamFixture();
++  try {
++    const split = buildCriticSplit({ root: fxSeams.root, result: fxSeams.result });
++    assert.ok(split !== null);
++    const seams = split.entries.find((e) => e.id === splitLib.SPLIT_SEAMS_ENTRY_ID);
++    assert.ok(seams !== undefined);
++    for (const entry of split.entries.filter((e) => e.id !== splitLib.SPLIT_SEAMS_ENTRY_ID)) {
++      assert.match(entry.batchScopeLine, /Scope boundary: report findings ONLY for files in this entry \(citing only another entry's path fails CSM-CHILD-OUT-OF-SCOPE\)/u);
++      assert.match(entry.batchScopeLine, /do not repeat them here/u);
++      assert.doesNotMatch(entry.batchScopeLine, /Global checks owner:/u);
++    }
++    assert.match(seams.batchScopeLine, /Global checks owner: perform authorship, verify-evidence trajectory, and dependency-registry checks once here for the round\./u);
++  } finally { rmSync(fxSeams.root, { recursive: true, force: true }); }
++
++  // Without seams entry: part 1 gets Global checks owner (and scope boundary); part 2+ gets scope boundary + do-not-repeat
++  const fxPlain = rangeFixture(many(SPLIT_MAX_CHANGED_FILES + 5, 5));
++  try {
++    const split = buildCriticSplit({ root: fxPlain.root, result: fxPlain.result });
++    assert.ok(split !== null && split.entries.length >= 2);
++    assert.equal(split.entries.some((e) => e.id === splitLib.SPLIT_SEAMS_ENTRY_ID), false);
++    assert.match(split.entries[0].batchScopeLine, /Scope boundary: report findings ONLY for files in this entry/u);
++    assert.match(split.entries[0].batchScopeLine, /Global checks owner: perform authorship, verify-evidence trajectory, and dependency-registry checks once here for the round\./u);
++    for (const entry of split.entries.slice(1)) {
++      assert.match(entry.batchScopeLine, /Scope boundary: report findings ONLY for files in this entry/u);
++      assert.match(entry.batchScopeLine, /do not repeat them here/u);
++      assert.doesNotMatch(entry.batchScopeLine, /Global checks owner:/u);
++    }
++  } finally { rmSync(fxPlain.root, { recursive: true, force: true }); }
++
++  // critic.md Read & output economy + AGY17-9 addendum path note
++  const { readFileSync } = await import("node:fs");
++  const criticMd = readFileSync(new URL("../agents/critic.md", import.meta.url), "utf8");
++  assert.match(criticMd, /Read & output economy/u);
++  assert.match(criticMd, /git diff <base>\.\.<candidate> -- <paths>/u);
++  assert.match(criticMd, /at most 8/u);
++  assert.match(criticMd, /evidence\/dispatch-critic-addendum-<taskId>\.json/u);
++});
++
+diff --git a/plugins/pipeline-core/scripts/agy-native-integrate.mjs b/plugins/pipeline-core/scripts/agy-native-integrate.mjs
+index bca405219..ec2cbd3ff 100644
+--- a/plugins/pipeline-core/scripts/agy-native-integrate.mjs
++++ b/plugins/pipeline-core/scripts/agy-native-integrate.mjs
+@@ -24,7 +24,7 @@
+  */
+ import { createHash } from "node:crypto";
+ import { spawnSync } from "node:child_process";
+-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
++import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join, posix, resolve, isAbsolute, relative } from "node:path";
+ import { fileURLToPath } from "node:url";
+@@ -39,6 +39,7 @@ const BRANCH = /^subagent-[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/u;
+ const SYNTAX = "plan|apply --root <root> --branch <subagent-...> --allowed-path <p>... [--expect-sha256 <digest>] [--commit-dispatch-id <briefed dispatch id> [--briefing <briefing file> --handback <hand-back file>] | --keep-authorship <briefed dispatch id>, apply only]";
+ const DISPATCH_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/u; // the same token the recovery route accepts
+ const MAX_COMMITS = 200;
++const MAX_PRESERVED_EVIDENCE_BYTES = 2 * 1024 * 1024;
+ 
+ const git = (cwd, args, input, extraEnv = null) => {
+   const res = spawnSync("git", args, {
+@@ -299,6 +300,85 @@ export function integratedResultCovers({ root, commonDir, paths }) {
+   });
+ }
+ 
++/**
++ * AGY17-3: preserve ephemeral child worktree RED evidence and briefing text under `<root>/evidence/`
++ * before Antigravity deletes the child's branched worktree. Fail-open / non-blocking on any read error.
++ */
++export function preserveWorktreeEvidence({ root, branch, dispatchId, briefingPath = null } = {}) {
++  let redEvidencePath = null;
++  let briefingCopyPath = null;
++  if (typeof root !== "string" || root === "" || typeof dispatchId !== "string" || !DISPATCH_ID.test(dispatchId)) {
++    return { redEvidencePath, briefingCopyPath };
++  }
++  let rootReal;
++  try { rootReal = realpathSync(resolve(root)); } catch { return { redEvidencePath, briefingCopyPath }; }
++  try {
++    if (typeof branch === "string" && branch !== "") {
++      const list = git(rootReal, ["worktree", "list", "--porcelain"]);
++      if (list.ok) {
++        let childWorktree = null;
++        for (const block of list.out.split(/\r?\n\r?\n/u)) {
++          let wtPath = null;
++          let wtBranch = null;
++          for (const line of block.split(/\r?\n/u)) {
++            if (line.startsWith("worktree ")) wtPath = line.slice("worktree ".length).trim();
++            else if (line.startsWith("branch ")) wtBranch = line.slice("branch ".length).trim();
++          }
++          if (wtPath !== null && wtBranch === `refs/heads/${branch}`) {
++            try {
++              const wtReal = realpathSync(wtPath);
++              if (wtReal !== rootReal) { childWorktree = wtReal; break; }
++            } catch { /* unreadable worktree */ }
++          }
++        }
++        if (childWorktree !== null) {
++          const srcRed = join(childWorktree, "evidence", `${dispatchId}-red-evidence.txt`);
++          const srcInfo = lstatSync(srcRed);
++          if (srcInfo.isFile() && !srcInfo.isSymbolicLink() && srcInfo.size <= MAX_PRESERVED_EVIDENCE_BYTES) {
++            const dstRel = `evidence/${dispatchId}-red-evidence.txt`;
++            const dstAbs = join(rootReal, dstRel);
++            let skip = false;
++            try {
++              const dstInfo = lstatSync(dstAbs);
++              if (dstInfo.isSymbolicLink() || dstInfo.isDirectory() || (dstInfo.isFile() && dstInfo.size > 0)) skip = true;
++            } catch { /* absent */ }
++            if (!skip) {
++              mkdirSync(join(rootReal, "evidence"), { recursive: true });
++              copyFileSync(srcRed, dstAbs);
++              redEvidencePath = dstRel;
++            }
++          }
++        }
++      }
++    }
++  } catch { redEvidencePath = null; }
++  try {
++    if (typeof briefingPath === "string" && briefingPath !== "") {
++      const srcBrief = resolve(rootReal, briefingPath);
++      const relBrief = relative(rootReal, srcBrief);
++      if (relBrief !== "" && !relBrief.startsWith("..") && !isAbsolute(relBrief)) {
++        const srcInfo = lstatSync(srcBrief);
++        if (srcInfo.isFile() && !srcInfo.isSymbolicLink() && srcInfo.size <= MAX_PRESERVED_EVIDENCE_BYTES) {
++          const srcReal = realpathSync(srcBrief);
++          const realRel = relative(rootReal, srcReal);
++          if (realRel !== "" && !realRel.startsWith("..") && !isAbsolute(realRel)) {
++            const dstBriefRel = `evidence/briefing-${dispatchId}.md`;
++            const dstBriefAbs = join(rootReal, dstBriefRel);
++            let skip = false;
++            try { lstatSync(dstBriefAbs); skip = true; } catch { /* absent */ }
++            if (!skip) {
++              mkdirSync(join(rootReal, "evidence"), { recursive: true });
++              copyFileSync(srcReal, dstBriefAbs);
++              briefingCopyPath = dstBriefRel;
++            }
++          }
++        }
++      }
++    }
++  } catch { briefingCopyPath = null; }
++  return { redEvidencePath, briefingCopyPath };
++}
++
+ export function apply(options) {
+   if (!options.expect || !/^[a-f0-9]{64}$/u.test(options.expect)) {
+     return { schema: PLAN_SCHEMA, status: "refused", code: "AGYI-EXPECT-SHA256-REQUIRED", paths: [],
+@@ -310,7 +390,7 @@ export function apply(options) {
+     return { ...planned, status: "refused", code: "AGYI-PLAN-DIGEST-MISMATCH", paths: [],
+       refusals: [refuse("AGYI-PLAN-DIGEST-MISMATCH", "HEAD, the branch or the change moved since plan", `run plan again and use its new planSha256: ${["node", SELF, "plan", "--root", planned.root, "--branch", planned.branch, ...options.allowed.flatMap((p) => ["--allowed-path", p])].map(shellWord).join(" ")}`)] };
+   }
+-  if (options.keepAuthorship != null) return landWithAuthorship(planned, options.keepAuthorship);
++  if (options.keepAuthorship != null) return landWithAuthorship(planned, options.keepAuthorship, options.briefing ?? null);
+   const fallbackReason = planned.replayAuthorship?.eligible === true
+     ? "patch route (--commit-dispatch-id) selected instead of --keep-authorship"
+     : (planned.replayAuthorship?.reason ?? planned.fastForward?.reason ?? "branch metadata could not be kept");
+@@ -328,7 +408,8 @@ export function apply(options) {
+   const next = `the child's change is now in the working tree, uncommitted: commit it with the existing recovery route: node ${shellWord(RECOVER)} plan --root ${shellWord(planned.root)} --dispatch-id <the briefed dispatch id> ${planned.paths.map((p) => `--allowed-path ${shellWord(p)}`).join(" ")}, then the same command as apply with the --expect-sha256 digest it printed`;
+   if (options.commitDispatchId == null) return { ...planned, status: "applied", code: "AGYI-APPLIED", authorshipPreserved: false, authorshipFallbackReason: fallbackReason, worktreeCleanup, next };
+   const commit = commitThroughRecovery(planned, options.commitDispatchId, { briefing: options.briefing, handback: options.handback });
+-  return { ...planned, status: "applied", code: "AGYI-APPLIED", authorshipPreserved: false, authorshipFallbackReason: fallbackReason, commit, worktreeCleanup,
++  const preservedEvidence = preserveWorktreeEvidence({ root: planned.root, branch: planned.branch, dispatchId: options.commitDispatchId, briefingPath: options.briefing ?? null });
++  return { ...planned, status: "applied", code: "AGYI-APPLIED", authorshipPreserved: false, authorshipFallbackReason: fallbackReason, commit, preservedEvidence, worktreeCleanup,
+     next: commit.status !== "committed" ? next
+       : commit.record ? "nothing left to do for this child: its change is committed with the dispatch trailer and the typed orchestrator-attested dispatch record is written (not host-observed evidence)"
+         : "its change is committed with the dispatch trailer; no dispatch record is written (the briefing and hand-back files were not passed): write it with dispatch-record-write.mjs --attested-request, or pass --briefing and --handback next time" };
+@@ -338,7 +419,7 @@ export function apply(options) {
+  * C29 R5 (ADR-0099) + C34-AUD: land the child's commits keeping their original authorship and trailers — by fast-forward when `base === head`,
+  * or by atomic commit-tree replay onto `HEAD` when a parallel sibling branch already moved `HEAD`.
+  */
+-function landWithAuthorship(planned, dispatchId) {
++function landWithAuthorship(planned, dispatchId, briefingPath = null) {
+   const refused = (code, message, next) => ({ ...planned, status: "refused", code, paths: [], refusals: [refuse(code, message, next)] });
+   const replay = planned.replayAuthorship;
+   if (!planned.fastForward?.eligible && !replay?.eligible) {
+@@ -363,9 +444,10 @@ function landWithAuthorship(planned, dispatchId) {
+   }
+   const landed = git(planned.root, ["merge", "--ff-only", "--quiet", targetTip]);
+   if (!landed.ok) return refused("AGYI-FAST-FORWARD-FAILED", String(landed.err).trim().split("\n").slice(-2).join(" | "), "nothing was landed (a fast-forward is all-or-nothing); plan again");
++  const preservedEvidence = dispatchId != null ? preserveWorktreeEvidence({ root: planned.root, branch: planned.branch, dispatchId, briefingPath }) : null;
+   const recordWriter = fileURLToPath(new URL("./dispatch-record-write.mjs", import.meta.url));
+   const worktreeCleanup = "Once committed, call manage_subagents(Action: \"kill\", ConversationIds: [\"<childId>\"]) so Antigravity deletes the child's branched worktree (logs and artifacts are preserved).";
+-  return { ...planned, status: "landed", code: "AGYI-LANDED-WITH-AUTHORSHIP", landed: { mode, commits: landedCommits, originalCommits: replay.commits, dispatchId }, worktreeCleanup,
++  return { ...planned, status: "landed", code: "AGYI-LANDED-WITH-AUTHORSHIP", landed: { mode, commits: landedCommits, originalCommits: replay.commits, dispatchId }, ...(preservedEvidence ? { preservedEvidence } : {}), worktreeCleanup,
+     next: `the child's commits are on HEAD with their original authorship (${mode}). Write the dispatch record over exactly these commits: put {"schema":"pipeline.dispatch-attested-request.v1","briefingPath":"<generated briefing>","handbackPath":"<the child's hand-back text>","commits":${JSON.stringify(landedCommits)}} into a file under scratch/, then node ${shellWord(recordWriter)} --root ${shellWord(planned.root)} --attested-request <that file>` };
+ }
+ 
+diff --git a/plugins/pipeline-core/scripts/agy-native-integrate.test.mjs b/plugins/pipeline-core/scripts/agy-native-integrate.test.mjs
+index 96f42c449..51fe7ba6f 100644
+--- a/plugins/pipeline-core/scripts/agy-native-integrate.test.mjs
++++ b/plugins/pipeline-core/scripts/agy-native-integrate.test.mjs
+@@ -4,11 +4,13 @@
+ // CRLF working tree before the fast-forward and replay facts are read; a real content conflict still refuses.
+ import assert from "node:assert/strict";
+ import { spawnSync } from "node:child_process";
+-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
++import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import test from "node:test";
+-import { apply, plan } from "./agy-native-integrate.mjs";
++import * as agyi from "./agy-native-integrate.mjs";
++
++const { apply, plan } = agyi;
+ 
+ const git = (cwd, ...args) => {
+   const res = spawnSync("git", args, { cwd, encoding: "utf8", shell: false });
+@@ -82,3 +84,102 @@ test("C58: a real content conflict (HEAD moved on in the same lines) still refus
+     assert.equal(planned.code, "AGYI-APPLY-CONFLICT");
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
++
++test("AGY17-3: preserveWorktreeEvidence copies child worktree RED log and briefing before worktree removal, refuses symlinks/oversize, and never overwrites non-empty", () => {
++  assert.equal(typeof agyi.preserveWorktreeEvidence, "function", "preserveWorktreeEvidence must be exported");
++  const root = crlfRepository();
++  let wt = null;
++  try {
++    const branch = "subagent-red-preserve";
++    const child = childBranch(root, branch);
++    wt = child.worktree;
++    mkdirSync(join(wt, "evidence"), { recursive: true });
++    writeFileSync(join(wt, "evidence", `${DISPATCH}-red-evidence.txt`), "RED output line 1\n");
++    mkdirSync(join(root, "scratch"), { recursive: true });
++    writeFileSync(join(root, "scratch", "briefing.md"), "# Briefing text\n");
++
++    const first = agyi.preserveWorktreeEvidence({ root, branch, dispatchId: DISPATCH, briefingPath: "scratch/briefing.md" });
++    assert.equal(first.redEvidencePath, `evidence/${DISPATCH}-red-evidence.txt`);
++    assert.equal(first.briefingCopyPath, `evidence/briefing-${DISPATCH}.md`);
++    assert.equal(readFileSync(join(root, first.redEvidencePath), "utf8"), "RED output line 1\n");
++    assert.equal(readFileSync(join(root, first.briefingCopyPath), "utf8"), "# Briefing text\n");
++
++    // Simulate worktree removal — preserved evidence stays on root!
++    rmSync(wt, { recursive: true, force: true });
++    wt = null;
++    assert.equal(existsSync(join(root, "evidence", `${DISPATCH}-red-evidence.txt`)), true);
++
++    // Existing non-empty RED file and briefing copy are never overwritten
++    const child2 = childBranch(root, "subagent-red-no-overwrite");
++    wt = child2.worktree;
++    mkdirSync(join(wt, "evidence"), { recursive: true });
++    writeFileSync(join(wt, "evidence", `${DISPATCH}-red-evidence.txt`), "NEW OVERWRITE ATTEMPT\n");
++    writeFileSync(join(root, "scratch", "briefing.md"), "# NEW BRIEFING\n");
++    const second = agyi.preserveWorktreeEvidence({ root, branch: "subagent-red-no-overwrite", dispatchId: DISPATCH, briefingPath: "scratch/briefing.md" });
++    assert.equal(second.redEvidencePath, null);
++    assert.equal(second.briefingCopyPath, null);
++    assert.equal(readFileSync(join(root, "evidence", `${DISPATCH}-red-evidence.txt`), "utf8"), "RED output line 1\n");
++    assert.equal(readFileSync(join(root, "evidence", `briefing-${DISPATCH}.md`), "utf8"), "# Briefing text\n");
++    rmSync(wt, { recursive: true, force: true });
++    wt = null;
++
++    // Symlink RED evidence is skipped (fail-open)
++    const child3 = childBranch(root, "subagent-red-symlink");
++    wt = child3.worktree;
++    mkdirSync(join(wt, "evidence"), { recursive: true });
++    writeFileSync(join(wt, "secret.txt"), "secret");
++    symlinkSync(join(wt, "secret.txt"), join(wt, "evidence", "SLINK-red-evidence.txt"));
++    const symRes = agyi.preserveWorktreeEvidence({ root, branch: "subagent-red-symlink", dispatchId: "SLINK", briefingPath: null });
++    assert.equal(symRes.redEvidencePath, null);
++    assert.equal(existsSync(join(root, "evidence", "SLINK-red-evidence.txt")), false);
++  } finally {
++    if (wt) rmSync(wt, { recursive: true, force: true });
++    rmSync(root, { recursive: true, force: true });
++  }
++});
++
++test("AGY17-3: apply with keepAuthorship preserves child worktree RED log on AGYI-LANDED-WITH-AUTHORSHIP and apply with commitDispatchId preserves on AGYI-APPLIED", () => {
++  const root = crlfRepository();
++  let wt1 = null;
++  let wt2 = null;
++  try {
++    const b1 = "subagent-land-red";
++    const c1 = childBranch(root, b1);
++    wt1 = c1.worktree;
++    mkdirSync(join(wt1, "evidence"), { recursive: true });
++    writeFileSync(join(wt1, "evidence", `${DISPATCH}-red-evidence.txt`), "RED on landed branch\n");
++    const p1 = plan({ root, branch: b1, allowed: [FILE], expect: null });
++    assert.equal(p1.status, "ready", JSON.stringify(p1.refusals));
++    const landed = apply({ root, branch: b1, allowed: [FILE], expect: p1.planSha256, keepAuthorship: DISPATCH });
++    assert.equal(landed.status, "landed", JSON.stringify(landed.refusals));
++    assert.deepEqual(landed.preservedEvidence, { redEvidencePath: `evidence/${DISPATCH}-red-evidence.txt`, briefingCopyPath: null });
++    assert.equal(readFileSync(join(root, "evidence", `${DISPATCH}-red-evidence.txt`), "utf8"), "RED on landed branch\n");
++    rmSync(wt1, { recursive: true, force: true });
++    wt1 = null;
++
++    // Second branch via patch route (--commit-dispatch-id) with a distinct dispatchId
++    const id2 = "C78-PATCH-RED";
++    const b2 = "subagent-apply-red";
++    wt2 = join(root, "..", `${b2}-worktree-${process.pid}`);
++    git(root, "worktree", "add", "-q", "-b", b2, wt2, "HEAD");
++    writeFileSync(join(wt2, FILE), "one\ntwo changed again\nthree\n");
++    git(wt2, "add", "--", FILE);
++    git(wt2, "commit", "-q", "-m", "feat: second change");
++    mkdirSync(join(wt2, "evidence"), { recursive: true });
++    writeFileSync(join(wt2, "evidence", `${id2}-red-evidence.txt`), "RED on patch-applied branch\n");
++    mkdirSync(join(root, "scratch"), { recursive: true });
++    writeFileSync(join(root, "scratch", "b2.md"), "# B2 briefing\n");
++    writeFileSync(join(root, "scratch", "h2.md"), "# B2 handback\n");
++    const p2 = plan({ root, branch: b2, allowed: [FILE], expect: null });
++    assert.equal(p2.status, "ready", JSON.stringify(p2.refusals));
++    const applied = apply({ root, branch: b2, allowed: [FILE], expect: p2.planSha256, commitDispatchId: id2, briefing: "scratch/b2.md", handback: "scratch/h2.md" });
++    assert.equal(applied.status, "applied", JSON.stringify(applied.refusals));
++    assert.deepEqual(applied.preservedEvidence, { redEvidencePath: `evidence/${id2}-red-evidence.txt`, briefingCopyPath: `evidence/briefing-${id2}.md` });
++    assert.equal(readFileSync(join(root, "evidence", `${id2}-red-evidence.txt`), "utf8"), "RED on patch-applied branch\n");
++    assert.equal(readFileSync(join(root, "evidence", `briefing-${id2}.md`), "utf8"), "# B2 briefing\n");
++  } finally {
++    if (wt1) rmSync(wt1, { recursive: true, force: true });
++    if (wt2) rmSync(wt2, { recursive: true, force: true });
++    rmSync(root, { recursive: true, force: true });
++  }
++});
