@@ -117,3 +117,40 @@ Decided by the PO in tiles on 2026-12-05:
 - **The three reports are evidence.** They are committed, with the project name replaced by `PROJECT`, under [evidence/greenfield-070-16](../../evidence/greenfield-070-16/README.md) and pushed with C76.
 - **First task of the next runner:** triage the three reports again, in full, for toil, findings, improvements and good new requirements, and implement them. This intake is the starting point, not the limit: a point the reports make and this intake misses is added here as GF16-n before it is built.
 - **The proof-wait is dropped.** It supersedes the GF16-1 route. After a signature handoff no background wait agent runs (`proof-wait.mjs` and its admission guard and stop-hook checks go). Instead the handoff ends with the signing command printed cleanly for each platform: PowerShell on Windows and a POSIX shell on Linux, WSL and macOS. Then the agent waits for the PO's reply in chat and checks the proof file itself. This changes plugin source, so it goes through the held-patch chain.
+
+## G. Full re-audit additions (2026-12-05) — CI root causes & GF16-29..39
+
+### G1. C76 CI failures (`cross-platform-smoke` run `47519019186` on `1a64a81b3`)
+
+Ubuntu 12/12 green; macOS 3 red steps (4 cases); Windows 8 red steps (51 cases).
+
+| ID | Platform | Root cause (verified in code and CI logs) | Fix slice |
+|---|---|---|---|
+| CI-77-1 | Windows (all 8 red steps, 51 cases) | Elevated Administrator token (`runneradmin` on GitHub Actions, or any elevated Windows terminal) sets NTFS default owner of newly created files to `BUILTIN\Administrators` (`S-1-5-32-544`), not the concrete user SID, even inside a hardened directory whose DACL restricts access solely to the current user. `evaluateWindowsPrivateState` / `evaluateWindowsPrivateFileUnderRoot` rejected every new file with `private path owner is not the concrete current principal`. | `c77-w1-ci-win-macos` (PO tile E2 Option B: keep strict DACL, admit `S-1-5-32-544` as owner only when `isElevated === true`) |
+| CI-77-2 | macOS (Git hook installation, 1 case) | `pre-commit-hook-install.test.mjs:1006` used `tmpdir()` instead of `physicalTmpdir()`, causing `/var` symlink `PU-ALIAS` before `GHS-BASELINE-MISSING` (missed C76 CI-G1 site). | `c77-w1-ci-win-macos` |
+| CI-77-3 | macOS (Signing key reuse + Printed signing commands, 3 cases) | OpenSSL 4.1.0 `ui_open_session()` calls `tcgetattr(0)` on GitHub Actions' inherited stdin socket (`stdio: "inherit"`), failing with macOS `EOPNOTSUPP` (`errno=102`) before `ui_read()` reads `-passin`. Fix: test-only `-passin` spawn wrappers (`po-human-approval.test.mjs:177`, `onboarding-init.test.mjs:75`) pass `stdio: ["ignore", "inherit", "inherit"]` (no production change). | `c77-w1-ci-win-macos` |
+
+### G2. Additional findings from the three 070_16 reports (`GF16-29`..`GF16-39`)
+
+| ID | Source | Observation | Class | Slice |
+|---|---|---|---|---|
+| GF16-29 | C (§4 #10) | Seams-Critic exhausted its default tool budget mid-review and required a manual budget grant + continuation turn. Scale Critic tool budget dynamically by diff size. | toil (time/tokens) | `c77-w1-token-briefing-slim` |
+| GF16-30 | C (§4 #11) | Mechanic-tier cap (35) caused a wasted attempt and switch to `goldfish-implementor`. Pre-check tier cap against estimated scope in `dispatch-briefing` / `prepare-dispatch`. | toil | `c77-w1-token-briefing-slim` |
+| GF16-31 | X (§2 P0, §4 Close) | Stale `human-guard-override` command reached the PO instead of `acceptance` at close. Separate acceptance and guard-override commands visually and structurally with distinct banners/action kinds. | bug/UX | `c77-w1-drop-proof-wait` |
+| GF16-32 | X (§2 P0, §3) | Pending signature commands were lost across restarts; 216 `wait`/`wait_agent` polling calls made up ~40 % of Codex main calls. Persist pending-signature card in read-only inspect state and curb subagent micro-polling. | toil (time/tokens) | `c77-w1-drop-proof-wait` + `c77-w2-parallel-noop-codex` |
+| GF16-33 | X (§2 P2) | Capture approval mode and optional delivery target cleanly in onboarding; hide low-level technical flags from default PO view; risk-class review thresholds. | toil/UX | `c77-w2-agy-witness-onboarding-polish` |
+| GF16-34 | C (§4 #12) | `DRC-FINDINGS-SPLIT` (2×) and `DISPATCH-MODEL-MISSING` (1×) during design review receipt creation and dispatch. Improve actionable diagnostics and defaults. | toil | `c77-w2-design-critic-auto` |
+| GF16-35 | A (§4.3), X, C | Vertical-Slice-Gate semantics differed across runner reports (technical first-slice sequencing vs. human gate). Clarify consistently across design/implementation references and briefing checks. | docs/design | `c77-w2-arch-and-enter-impl` |
+| GF16-36 | A (§3 #2, #14) | Direct `read_file` on `.claude/pipeline-state.json` hit `GUARD-READ-TARGET`, and `bootstrap-binding-required` hit `GUARD-LIFECYCLE-NOT-READY` before `inspect --intent session`. Crisp 1-line `pipeline-state.mjs inspect` hint. | toil | `c77-w1-guard-grammar-refusals` |
+| GF16-37 | X (§4 Dispatch/Parallel) | Serial claim and decoupled prepare+claim produced `CODEX-PREPARE-UNCLAIMED-PENDING` and `DBG-PROBE-REGISTRY-LOCK-HELD`; pre-validate packages and couple prepare+claim on Codex. | bug/toil | `c77-w2-parallel-noop-codex` |
+| GF16-38 | C (§7.2), X, A | `AUDIT-MANIFEST-EXPORT-NOT-RUN` flagged as an open gap even when no external audit store is configured. Emit `AUDIT-MANIFEST-EXPORT-NOT-CONFIGURED` (informational) when unconfigured. | polish/audit | `c77-w1-p0-bugs` |
+| GF16-39 | C (§7.5), A (§2 #7) | Undeclared Playwright dependency triggered Critic Finding 4 (Claude); on Antigravity, Elephant wrote prose `browser-verifier-report.md` when Playwright was missing. Emit machine-generated unavailable-probe report and guard undeclared Playwright dependency. | bug/audit | `c77-w2-agy-witness-onboarding-polish` |
+
+### G3. Second-round PO decisions (2026-12-05, tiles E1–E4, ADR-0128)
+
+| Tile | Decision |
+|---|---|
+| E1 (Full Verify order) | Build C77 directly; defer Full Verify until the PO's explicit call (parallel to next greenfield runs). |
+| E2 (CI-77-1 Windows elevated owner) | Option B: widen read-side owner policy only (`BUILTIN\Administrators` / `S-1-5-32-544` admitted as owner when `isElevated === true`); DACL policy stays strict (`owner`-only ACEs). |
+| E3 (GF16-10 token/time lever) | Option A: slim `renderGoldfishBriefing` (~24 KiB → ~3–5 KiB) by keeping static rules in `agent-obligations.md` / `goldfish-task.md`, compact stdout + full JSON in `scratch/` for core scripts, and compact ~600–900 B first grammar refusals. |
+| E4 (Full C77 scope) | Option A: include all `GF16-29..39`, Antigravity child-write-witness journal (`GF16-18`), and onboarding/threat-model polish (`GF16-19/25`) across Wave 1 and Wave 2. |
