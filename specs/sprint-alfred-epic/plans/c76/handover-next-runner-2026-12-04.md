@@ -51,6 +51,8 @@ After the patches, the script commits the case-completion augmentations, runs `s
 
 Steps 1 and 2 were done on 2026-12-05.
 
+PO decision of 2026-12-05: before step 3, the Elephant waits for the intake of the three running 070-series greenfield reports (Claude on Windows; Codex and Antigravity on WSL). Those reports set the next steps. After the intake, the Elephant updates the repository (intake, state, handover) and then the push follows. The watch tool is `scripts/greenfield-watch/gf-reports.mjs`.
+
 1. **PO:** run the apply script from the repository root:
    `bash specs/sprint-alfred-epic/evidence/held-patches/c76-chain/po-apply-0.7-candidate76.sh`
    The patches touch protected plugin source and test paths, so only the PO applies them.
